@@ -154,7 +154,7 @@ sudo apt install -y \
 ### 2. Clone and build
 
 ```bash
-git clone https://github.com/<your-username>/ashwire.git
+git clone https://github.com/ahmetpurcek/ashwire.git
 cd ashwire
 
 cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
