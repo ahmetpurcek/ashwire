@@ -1,5 +1,5 @@
 <p align="center">
-  <img src="brand/png/icon/ashwire-icon-dark-256px.png" alt="Ashwire Logo" width="96" />
+  <img src="docs/ashwire-mark-light-256px.png" alt="Ashwire Logo" width="96" />
 </p>
 
 <h1 align="center">Ashwire</h1>
@@ -48,7 +48,7 @@ ARP Discovery ──► Watchlist (Scope) ──► SIPHON (L2–L7 Dissector)
 
 1. [Modules & Features](#modules--features)
 2. [Screenshots](#screenshots)
-3. [Installation & Build (Debian / Ubuntu / Kali)](#installation--build-debian--ubuntu--kali)
+3. [Installation & Build (Kali / Ubuntu / Debian)](#installation--build-debian--ubuntu--kali)
 4. [How to Use](#how-to-use)
 5. [Demo Mode (`--demo`)](#demo-mode---demo)
 6. [Headless IDS Mode (`--headless`)](#headless-ids-mode---headless)
@@ -117,7 +117,7 @@ ARP Discovery ──► Watchlist (Scope) ──► SIPHON (L2–L7 Dissector)
 
 ---
 
-## Installation & Build (Debian / Ubuntu / Kali)
+## Installation & Build (Kali / Ubuntu / Debian)
 
 Ashwire's `CMakeLists.txt` links only what the application directly uses (`raylib >= 6.0`, `libpcap`, `pthread`, `libm`, and optional `OpenSSL::Crypto` for QUIC SNI). Unused direct dependencies (`glfw3`, `OpenGL`, `X11`, `libdl`) have been removed from the target.
 
