@@ -10,7 +10,7 @@
 
 <p align="center">
   <img src="https://img.shields.io/badge/Language-C11-555555?style=flat-square" alt="C11" />
-  <img src="https://img.shields.io/badge/Platform-Linux%20(Debian%20%2F%20Ubuntu%20%2F%20Kali)-E63946?style=flat-square" alt="Linux" />
+  <img src="https://img.shields.io/badge/Platform-Linux%20(Kali%20%2F%20Ubuntu%20%2F%20Debian)-E63946?style=flat-square" alt="Linux" />
   <img src="https://img.shields.io/badge/UI-Raylib%206%20%2B%20raygui-F4A261?style=flat-square" alt="Raylib" />
   <img src="https://img.shields.io/badge/Capture-libpcap-2A9D8F?style=flat-square" alt="libpcap" />
 </p>
