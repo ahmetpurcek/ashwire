@@ -4194,6 +4194,115 @@ void ids_set_mac_context(const char *local_mac, const char *gateway_mac,
         ids_binding_seed(g_local_ip, g_local_mac);
 }
 
+/* ========== Demo modu tohumlama ========== */
+static uint32_t ids_demo_parse_ip(const char *ip) {
+    unsigned int a = 0, b = 0, c = 0, d = 0;
+    if (!ip || sscanf(ip, "%u.%u.%u.%u", &a, &b, &c, &d) != 4) return 0;
+    return ((uint32_t)a << 24) | ((uint32_t)b << 16) | ((uint32_t)c << 8) | (uint32_t)d;
+}
+
+void ids_demo_seed_alert(const IdsGuiAlert *a) {
+    if (!a) return;
+    platform_mutex_lock(&g_ids_lock);
+    if (g_alert_count < IDS_MAX_GUI_ALERTS) {
+        g_alert_buf[g_alert_count++] = *a;
+    }
+    platform_mutex_unlock(&g_ids_lock);
+}
+
+void ids_demo_seed_host(const char *ip, const char *hostname,
+                        uint32_t attack_score, uint32_t victim_score,
+                        uint64_t sent_pkts, uint64_t recv_pkts,
+                        uint32_t flows_as_src, uint32_t flows_as_dst,
+                        uint32_t unique_target_ips, uint32_t unique_target_ports,
+                        uint32_t flags) {
+    uint32_t raw = ids_demo_parse_ip(ip);
+    if (!raw) return;
+    platform_mutex_lock(&g_ids_lock);
+    if (g_host_count < IDS_MAX_HOSTS) {
+        IdsHost *h = &g_hosts[g_host_count++];
+        memset(h, 0, sizeof(*h));
+        h->ip = raw;
+        h->sent_pkts = sent_pkts;
+        h->recv_pkts = recv_pkts;
+        h->flows_as_src = flows_as_src;
+        h->flows_as_dst = flows_as_dst;
+        h->unique_target_ips = unique_target_ips;
+        h->unique_target_ports = unique_target_ports;
+        h->attack_score = attack_score;
+        h->victim_score = victim_score;
+        h->flags = flags;
+        if (hostname) strncpy(h->hostname, hostname, sizeof(h->hostname) - 1);
+        h->last_seen = time(NULL);
+        h->active = 1;
+    }
+    platform_mutex_unlock(&g_ids_lock);
+}
+
+void ids_demo_seed_flow(const char *src_ip, const char *dst_ip,
+                        uint16_t src_port, uint16_t dst_port,
+                        uint8_t proto, uint64_t pkt_count, uint64_t byte_count) {
+    uint32_t s = ids_demo_parse_ip(src_ip);
+    uint32_t d = ids_demo_parse_ip(dst_ip);
+    if (!s || !d) return;
+    platform_mutex_lock(&g_ids_lock);
+    if (g_flow_count < IDS_MAX_FLOWS) {
+        IdsFlow *f = &g_flows[g_flow_count++];
+        memset(f, 0, sizeof(*f));
+        f->src_ip = s;
+        f->dst_ip = d;
+        f->src_port = src_port;
+        f->dst_port = dst_port;
+        f->proto = proto;
+        f->pkt_count = pkt_count;
+        f->byte_count = byte_count;
+        f->first_seen = time(NULL) - 180;
+        f->last_seen = time(NULL);
+        f->active = 1;
+    }
+    platform_mutex_unlock(&g_ids_lock);
+}
+
+void ids_demo_seed_incident(const char *attacker_ip, const char *victim_ip,
+                            uint32_t alert_count, uint32_t flags, int killchain,
+                            const char *worst_severity, double max_score,
+                            const char *last_sig, time_t first_seen, time_t last_seen) {
+    uint32_t att = ids_demo_parse_ip(attacker_ip);
+    uint32_t vic = ids_demo_parse_ip(victim_ip);
+    if (!att || !vic) return;
+    platform_mutex_lock(&g_ids_lock);
+    if (g_incident_count < IDS_MAX_INCIDENTS) {
+        IdsIncidentInt *ic = &g_incidents[g_incident_count++];
+        memset(ic, 0, sizeof(*ic));
+        ic->attacker = att;
+        ic->victim = vic;
+        ic->alert_count = alert_count;
+        ic->flags = flags;
+        ic->killchain = killchain;
+        if (worst_severity) strncpy(ic->worst_severity, worst_severity, sizeof(ic->worst_severity) - 1);
+        ic->max_score = max_score;
+        if (last_sig) strncpy(ic->last_sig, last_sig, sizeof(ic->last_sig) - 1);
+        ic->first_seen = first_seen;
+        ic->last_seen = last_seen;
+        g_ids.incident_count = (uint32_t)g_incident_count;
+    }
+    platform_mutex_unlock(&g_ids_lock);
+}
+
+void ids_demo_set_stats(uint64_t pkts, uint64_t alerts, int trackers,
+                        uint32_t active_flows, uint32_t host_count,
+                        uint64_t suppressed_fps) {
+    platform_mutex_lock(&g_ids_lock);
+    g_ids.running = 1;
+    g_ids.total_pkts_processed = pkts;
+    g_ids.total_alerts = alerts;
+    g_ids.active_trackers = trackers;
+    g_ids.active_flows = active_flows;
+    g_ids.host_count = host_count;
+    g_ids.suppressed_fps = suppressed_fps;
+    platform_mutex_unlock(&g_ids_lock);
+}
+
 
 
 

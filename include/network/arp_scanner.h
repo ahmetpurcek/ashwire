@@ -98,6 +98,9 @@ typedef struct {
 void scanner_log(const char *fmt, ...);
 void scanner_get_log(ScanLog *out);
 
+/* Demo modu: sentetik tarama sonuclarini yukle */
+void scanner_demo_set_results(const ScanResults *res);
+
 #endif /* ARP_SCANNER_H */
 
 

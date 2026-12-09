@@ -10,6 +10,7 @@
  */
 #include "platform.h"
 #include "utils.h"
+#include "demo.h"
 #include "arp_scanner.h"
 #include "siphon.h"
 #include "warden.h"
@@ -39,6 +40,7 @@ static void usage(const char *argv0) {
     printf(
         "Kullanim:\n"
         "  %s                            (GUI modu)\n"
+        "  %s --demo                     (Vitrin/Demo GUI modu — root gerektirmez, aga dokunmaz)\n"
         "  %s --headless [SECENEKLER]    (GUI'siz IDS modu)\n"
         "\n"
         "Headless secenekleri:\n"
@@ -52,7 +54,7 @@ static void usage(const char *argv0) {
         "  --duration <sn>       Calisma suresi (0 = sonsuz, Ctrl+C ile dur)\n"
         "  --out <dosya>         Uyarilari JSONL olarak bu dosyaya da yaz\n"
         "  --quiet               Uyari basliklarini stdout'a yazma (sadece sayac)\n\n",
-        argv0, argv0);
+        argv0, argv0, argv0);
 }
 
 /* CIDR'i IDS_SCOPE_MAX sinirina kadar genisletip diziye doldurur. */
@@ -298,14 +300,24 @@ static int headless_run(int argc, char *argv[]) {
 }
 
 int main(int argc, char *argv[]) {
+    if (argc > 1 && (!strcmp(argv[1], "--help") || !strcmp(argv[1], "-h"))) {
+        usage(argv[0]);
+        return 0;
+    }
     if (argc > 1 && !strcmp(argv[1], "--headless"))
         return headless_run(argc, argv);
 
-    printf("=== ASHWIRE ===\n");
+    int demo_mode = 0;
+    for (int i = 1; i < argc; i++) {
+        if (!strcmp(argv[i], "--demo")) demo_mode = 1;
+    }
+    if (demo_mode) demo_set_active(1);
+
+    printf("=== ASHWIRE%s ===\n", demo_mode ? " [DEMO]" : "");
     printf("Platform: %s\n", PLATFORM_NAME);
 
     /* Paket yakalama (pcap), ARP spoof ve NDP zehirleme root gerektirir */
-    if (geteuid() != 0) {
+    if (!demo_mode && geteuid() != 0) {
         fprintf(stderr,
                 "UYARI: Root olarak calismiyorsunuz!\n"
                 "Paket yakalama, ARP spoof ve NDP islemleri root yetkisi "
@@ -329,11 +341,18 @@ int main(int argc, char *argv[]) {
     aegis_init();
     dossier_init();
 
-    /* Otonom ağ taramasını başlat */
-    scanner_start_auto_scan(15);
+    if (demo_mode) {
+        demo_init_all();
+    } else {
+        /* Otonom ağ taramasını başlat */
+        scanner_start_auto_scan(15);
+    }
 
     /* GUI başlat */
     gui_init(1280, 720);
+    if (demo_mode) {
+        demo_setup_gui();
+    }
 
     /* Ana döngü */
     while (!gui_should_close()) {

@@ -182,4 +182,14 @@ int  arbiter_fw_active(void);
 void arbiter_set_test_sink(RawInjectSink fn, void *ud);
 void arbiter_set_test_iface_ok(int ok);   /* ham soket yokmus gibi davran */
 
+/* ---- Demo modu tohumlama ---- */
+void arbiter_demo_seed_rule(const char *ip, const char *domain, int mode, unsigned long hits);
+void arbiter_demo_seed_obs(const char *ip, const char *domain, unsigned char kind,
+                           unsigned long count, const char *resolved_ip,
+                           ArbiterObsMethod method, int event_samples);
+void arbiter_demo_seed_stats(unsigned long sinkholed, unsigned long rst_sent,
+                             unsigned long icmp_sent, unsigned long observed,
+                             unsigned long fw_events);
+void arbiter_demo_bump_hit(int rule_idx, int is_dns, int is_quic);
+
 #endif /* ARBITER_H */

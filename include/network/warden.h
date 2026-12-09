@@ -196,6 +196,25 @@ int  ids_get_incidents_snapshot(IdsIncident *out, int max_count);
 int  ids_set_alert_status(int index, int status);
 int  ids_set_alert_note(int index, const char *note);
 
+/* Demo modu tohumlama API */
+void ids_demo_seed_alert(const IdsGuiAlert *a);
+void ids_demo_seed_host(const char *ip, const char *hostname,
+                        uint32_t attack_score, uint32_t victim_score,
+                        uint64_t sent_pkts, uint64_t recv_pkts,
+                        uint32_t flows_as_src, uint32_t flows_as_dst,
+                        uint32_t unique_target_ips, uint32_t unique_target_ports,
+                        uint32_t flags);
+void ids_demo_seed_flow(const char *src_ip, const char *dst_ip,
+                        uint16_t src_port, uint16_t dst_port,
+                        uint8_t proto, uint64_t pkt_count, uint64_t byte_count);
+void ids_demo_seed_incident(const char *attacker_ip, const char *victim_ip,
+                            uint32_t alert_count, uint32_t flags, int killchain,
+                            const char *worst_severity, double max_score,
+                            const char *last_sig, time_t first_seen, time_t last_seen);
+void ids_demo_set_stats(uint64_t pkts, uint64_t alerts, int trackers,
+                        uint32_t active_flows, uint32_t host_count,
+                        uint64_t suppressed_fps);
+
 #endif /* NETWORK_IDS_H */
 
 

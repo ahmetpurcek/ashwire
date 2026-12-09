@@ -13,6 +13,7 @@
 #include "arbiter.h"
 #include "arbiter_internal.h"
 #include "raw_inject.h"
+#include "demo.h"
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -185,7 +186,7 @@ void arbiter_set_iface(const char *iface) {
         if (dc_ri.ok) { raw_inject_close(&dc_ri); }
         strncpy(dc_iface, iface, sizeof(dc_iface) - 1);
         dc_iface[sizeof(dc_iface) - 1] = '\0';
-        dc_ensure_raw();
+        if (!demo_is_active()) dc_ensure_raw();
     }
     platform_mutex_unlock(&dc_lock);
 }
@@ -216,6 +217,7 @@ void arbiter_set_gateway_mac(const unsigned char mac[6]) {
 
 int arbiter_raw_ready(void) {
     if (!dc_inited) return 0;
+    if (demo_is_active()) return 1;
     if (dc_test_raw_ok) return 1;
     return dc_ri.ok ? 1 : 0;
 }
@@ -973,6 +975,13 @@ int dc_exec_out(char *const argv[], char *out, size_t outsz) {
 
 int arbiter_fw_init(void) {
     if (!dc_inited) arbiter_init();
+    if (demo_is_active()) {
+        platform_mutex_lock(&dc_fw_lock);
+        dc_fw_ready = 1;
+        dc_stats.fw_ready = 1;
+        platform_mutex_unlock(&dc_fw_lock);
+        return 0;
+    }
     const char *bin = dc_ipt_path();
 
     platform_mutex_lock(&dc_fw_lock);
@@ -1001,6 +1010,14 @@ int arbiter_fw_init(void) {
 
 void arbiter_fw_cleanup(void) {
     if (!dc_inited) return;
+    if (demo_is_active()) {
+        platform_mutex_lock(&dc_fw_lock);
+        dc_fw_count = 0;
+        dc_fw_ready = 0;
+        dc_stats.fw_ready = 0;
+        platform_mutex_unlock(&dc_fw_lock);
+        return;
+    }
     const char *bin = dc_ipt_path();
 
     platform_mutex_lock(&dc_fw_lock);
@@ -1049,6 +1066,14 @@ int arbiter_fw_block_ip(const char *victim, const char *ip,
     platform_mutex_lock(&dc_fw_lock);
     if (!dc_fw_ready) { platform_mutex_unlock(&dc_fw_lock); arbiter_fw_init(); platform_mutex_lock(&dc_fw_lock); }
     if (dc_fw_find(victim, ip, ARB_FW_KIND_IP) >= 0) { platform_mutex_unlock(&dc_fw_lock); return 0; }
+
+    if (demo_is_active()) {
+        dc_fw_store(victim, ip, ARB_FW_KIND_IP, owner_ip, owner_domain);
+        dc_stats.fw_ip_rules = (unsigned long)dc_fw_count;
+        __sync_fetch_and_add(&dc_stats.fw_events, 1);
+        platform_mutex_unlock(&dc_fw_lock);
+        return 0;
+    }
 
     char *a[] = {(char*)bin, "-A", ARB_FW_CHAIN, "-s", (char*)victim, "-d", (char*)ip,
                  "-j", "DROP", NULL};
@@ -1124,6 +1149,14 @@ int arbiter_fw_block_dns(const char *victim, const char *domain,
     if (!dc_fw_ready) { platform_mutex_unlock(&dc_fw_lock); arbiter_fw_init(); platform_mutex_lock(&dc_fw_lock); }
     if (dc_fw_find(victim, domain, ARB_FW_KIND_DNS) >= 0) { platform_mutex_unlock(&dc_fw_lock); return 0; }
 
+    if (demo_is_active()) {
+        dc_fw_store(victim, domain, ARB_FW_KIND_DNS, owner_ip, owner_domain);
+        dc_stats.fw_dns_rules = (unsigned long)dc_fw_count;
+        __sync_fetch_and_add(&dc_stats.fw_events, 1);
+        platform_mutex_unlock(&dc_fw_lock);
+        return 0;
+    }
+
     char pat[1024];
     if (dc_dns_hexpattern(domain, pat, sizeof(pat)) != 0) {
         platform_mutex_unlock(&dc_fw_lock);
@@ -1149,6 +1182,11 @@ int arbiter_fw_block_dns(const char *victim, const char *domain,
 
 /* dc_fw_lock tutulurken cagrilir; i'inci girdiyi cekirdekten ve listeden sil */
 static void dc_fw_del_at(int i) {
+    if (demo_is_active()) {
+        for (int k = i; k < dc_fw_count - 1; k++) dc_fw[k] = dc_fw[k + 1];
+        dc_fw_count--;
+        return;
+    }
     const char *bin = dc_ipt_path();
     DecFwEnt *e = &dc_fw[i];
     if (e->kind == ARB_FW_KIND_IP) {
@@ -1206,6 +1244,17 @@ void arbiter_fw_prime(const char *owner_ip, const char *domain) {
     if (!dc_inited) arbiter_init();
     if (!owner_ip || !owner_ip[0] || strcmp(owner_ip, "*") == 0) return;
     if (!domain || !domain[0] || strcmp(domain, "*") == 0) return;
+    if (demo_is_active()) {
+        const char *base = domain;
+        while (*base == '*' || *base == '.') base++;
+        if (!base[0]) return;
+        struct in_addr tmp;
+        if (inet_pton(AF_INET, base, &tmp) == 1)
+            arbiter_fw_block_ip(owner_ip, base, owner_ip, domain);
+        else
+            arbiter_fw_block_dns(owner_ip, base, owner_ip, domain);
+        return;
+    }
 
     /* Bastaki joker/kok noktalari soy:
      *   "*.youtube.com" -> "youtube.com",  "*youtube.com" -> "youtube.com" */
@@ -1407,4 +1456,82 @@ void arbiter_set_test_sink(RawInjectSink fn, void *ud) {
 
 void arbiter_set_test_iface_ok(int ok) {
     dc_test_raw_ok = ok ? 1 : 0;
+}
+
+/* ==================================================================
+ *   Demo modu tohumlama
+ * ================================================================== */
+
+void arbiter_demo_seed_rule(const char *ip, const char *domain, int mode, unsigned long hits) {
+    int idx = arbiter_add_rule(ip, domain, mode);
+    if (idx < 0) return;
+    platform_mutex_lock(&dc_lock);
+    dc_rules[idx].hits = hits;
+    dc_rules[idx].last_hit = dc_now();
+    dc_refresh_obs_blocked();
+    platform_mutex_unlock(&dc_lock);
+}
+
+void arbiter_demo_seed_obs(const char *ip, const char *domain, unsigned char kind,
+                           unsigned long count, const char *resolved_ip,
+                           ArbiterObsMethod method, int event_samples) {
+    if (!dc_inited) arbiter_init();
+    if (!ip || !ip[0] || !domain || !domain[0]) return;
+    char ndom[ARB_DOMAIN_LEN];
+    dc_norm_domain(domain, ndom, sizeof(ndom));
+    if (!ndom[0]) return;
+
+    platform_mutex_lock(&dc_lock);
+    if (dc_obs_count < ARB_OBS_MAX) {
+        ArbiterObs *o = &dc_obs[dc_obs_count++];
+        memset(o, 0, sizeof(*o));
+        strncpy(o->ip, ip, ARB_IP_LEN - 1);
+        strncpy(o->domain, ndom, ARB_DOMAIN_LEN - 1);
+        o->kind = kind;
+        o->count = count;
+        o->last_seen = dc_now();
+        int n = event_samples;
+        if (n < 1) n = 1;
+        if (n > ARBITER_OBS_EVENT_CAP) n = ARBITER_OBS_EVENT_CAP;
+        time_t now = time(NULL);
+        for (int i = 0; i < n; i++) {
+            ArbiterObsEvent *ev = &o->events[i];
+            ev->ts = now - (n - 1 - i) * 35;
+            if (resolved_ip) strncpy(ev->resolved_ip, resolved_ip, MAX_IP_LEN - 1);
+            ev->method = method;
+        }
+        o->event_count = n;
+        o->event_head = n % ARBITER_OBS_EVENT_CAP;
+    }
+    dc_refresh_obs_blocked();
+    platform_mutex_unlock(&dc_lock);
+}
+
+void arbiter_demo_seed_stats(unsigned long sinkholed, unsigned long rst_sent,
+                             unsigned long icmp_sent, unsigned long observed,
+                             unsigned long fw_events) {
+    if (!dc_inited) arbiter_init();
+    platform_mutex_lock(&dc_lock);
+    dc_stats.sinkholed = sinkholed;
+    dc_stats.rst_sent = rst_sent;
+    dc_stats.icmp_sent = icmp_sent;
+    dc_stats.observed = observed;
+    dc_stats.sent_total = sinkholed + rst_sent + icmp_sent;
+    dc_stats.fw_events = fw_events;
+    platform_mutex_unlock(&dc_lock);
+}
+
+void arbiter_demo_bump_hit(int rule_idx, int is_dns, int is_quic) {
+    if (!dc_inited) return;
+    platform_mutex_lock(&dc_lock);
+    dc_stats.observed++;
+    if (rule_idx >= 0 && rule_idx < dc_rule_count && dc_rules[rule_idx].enabled && dc_enabled) {
+        dc_rules[rule_idx].hits++;
+        dc_rules[rule_idx].last_hit = dc_now();
+        if (is_dns) dc_stats.sinkholed++;
+        else if (is_quic) dc_stats.icmp_sent++;
+        else dc_stats.rst_sent++;
+        dc_stats.sent_total = dc_stats.sinkholed + dc_stats.rst_sent + dc_stats.icmp_sent;
+    }
+    platform_mutex_unlock(&dc_lock);
 }

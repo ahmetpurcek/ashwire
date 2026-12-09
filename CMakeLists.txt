@@ -4,17 +4,21 @@ project(Ashwire C)
 set(CMAKE_C_STANDARD 11)
 set(CMAKE_C_STANDARD_REQUIRED ON)
 
-# Build tipi belirtilmediyse Release kullan
+# Default to Release if no build type is specified
 if(NOT CMAKE_BUILD_TYPE)
     set(CMAKE_BUILD_TYPE Release)
 endif()
 
-# Kaynak dosyalar
+option(ASHWIRE_FETCH_RAYLIB
+    "Download and build raylib 6.2 automatically if system raylib >= 6.0 is not found"
+    ON)
+
+# Source files
 set(SOURCES
-    # kok
+    # entry point
     src/main.c
 
-    # gui (Ashwire arayuz modulleri; sira bagimsizdir)
+    # gui (Ashwire interface modules)
     src/gui/gui_app.c
     src/gui/gui_atlas.c
     src/gui/gui_warden.c
@@ -30,6 +34,7 @@ set(SOURCES
     # core
     src/core/platform.c
     src/core/utils.c
+    src/core/demo.c
 
     # network
     src/network/arp_scanner.c
@@ -51,12 +56,9 @@ set(SOURCES
     src/sonar/cve_db.c
 )
 
-# Hedef
 add_executable(ashwire ${SOURCES})
 
-# Header dizinleri (yalnizca bu hedef icin)
-# Not: #include "x.h" satirlari degismeden derlensin diye her alt klasor
-# ayri ayri aranir; header adlari tum agacta benzersizdir.
+# Header directories (headers have unique names across subtrees)
 target_include_directories(ashwire PRIVATE
     ${CMAKE_CURRENT_SOURCE_DIR}/include
     ${CMAKE_CURRENT_SOURCE_DIR}/include/core
@@ -66,75 +68,84 @@ target_include_directories(ashwire PRIVATE
     ${CMAKE_CURRENT_SOURCE_DIR}/src/gui
 )
 
-# GNU uzantilari (raw soket, getifaddrs vb.)
+# GNU extensions (raw sockets, getifaddrs, localtime_r, etc.)
 target_compile_definitions(ashwire PRIVATE _GNU_SOURCE)
 
-# Derleme bayraklari
+# Compiler warnings
 target_compile_options(ashwire PRIVATE
     -Wall -Wextra -Wno-unused-parameter -Wno-missing-field-initializers
 )
 
-# --- Derleme bagimliliklari ---
+# --- Build dependencies ---
 find_package(PkgConfig REQUIRED)
 
-# raylib (pkg-config). Paylasilan kutuphane libglfw3'e NEEDED ile baglidir;
-# statik raylib ise glfw3'u dogrudan bu hedefe ister (raylib.pc Requires.private).
-pkg_check_modules(RAYLIB REQUIRED IMPORTED_TARGET raylib)
-target_link_libraries(ashwire PRIVATE PkgConfig::RAYLIB)
+# 1) raylib >= 6.0: prefer system package (pkg-config / CMake), fall back to FetchContent
+pkg_check_modules(RAYLIB QUIET IMPORTED_TARGET "raylib>=6.0")
+if(RAYLIB_FOUND)
+    message(STATUS "raylib found via pkg-config: ${RAYLIB_VERSION}")
+    target_link_libraries(ashwire PRIVATE PkgConfig::RAYLIB)
+else()
+    find_package(raylib 6.0 QUIET)
+    if(raylib_FOUND)
+        message(STATUS "raylib found via CMake package: ${raylib_VERSION}")
+        target_link_libraries(ashwire PRIVATE raylib)
+    elseif(ASHWIRE_FETCH_RAYLIB)
+        message(STATUS "System raylib >= 6.0 not found; fetching raylib 6.2 via FetchContent...")
+        include(FetchContent)
+        set(BUILD_EXAMPLES OFF CACHE BOOL "" FORCE)
+        set(BUILD_GAMES OFF CACHE BOOL "" FORCE)
+        FetchContent_Declare(
+            raylib
+            GIT_REPOSITORY https://github.com/raysan5/raylib.git
+            GIT_TAG 6.2
+            GIT_SHALLOW TRUE
+        )
+        FetchContent_MakeAvailable(raylib)
+        target_link_libraries(ashwire PRIVATE raylib)
+    else()
+        message(FATAL_ERROR
+            "raylib >= 6.0 not found. Install libraylib-dev (>= 6.0) or configure with -DASHWIRE_FETCH_RAYLIB=ON.")
+    endif()
+endif()
 
-pkg_check_modules(GLFW3 REQUIRED IMPORTED_TARGET glfw3)
-target_link_libraries(ashwire PRIVATE PkgConfig::GLFW3)
-message(STATUS "GLFW bulundu: ${GLFW3_VERSION} (raylib pencere arka ucu)")
-
-# libpcap
+# 2) libpcap (required for live packet capture)
 pkg_check_modules(PCAP REQUIRED IMPORTED_TARGET libpcap)
 target_link_libraries(ashwire PRIVATE PkgConfig::PCAP)
 
-# OpenSSL (QUIC Initial SNI cikarimi — opsiyonel; libcrypto varsa aktif)
+# 3) OpenSSL libcrypto (optional — enables QUIC Initial SNI extraction)
 find_package(OpenSSL)
 if(OpenSSL_FOUND)
     target_compile_definitions(ashwire PRIVATE HAVE_OPENSSL)
     target_link_libraries(ashwire PRIVATE OpenSSL::Crypto)
-    message(STATUS "OpenSSL bulundu: QUIC SNI cikarimi aktif")
+    message(STATUS "OpenSSL found: QUIC Initial SNI extraction enabled")
 else()
-    message(STATUS "OpenSSL yok: derleme surer; QUIC SNI cikarimi devre disi")
+    message(STATUS "OpenSSL not found: continuing without QUIC Initial SNI extraction")
 endif()
 
-# Threads (pthread) — build-essential icindeki libc ile gelir
+# 4) Threads (pthread) & math (libm)
 find_package(Threads REQUIRED)
-target_link_libraries(ashwire PRIVATE Threads::Threads)
+target_link_libraries(ashwire PRIVATE Threads::Threads m)
 
-# OpenGL (raylib icin zorunlu; libgl1-mesa-dev / libgl-dev)
-find_package(OpenGL REQUIRED)
-target_link_libraries(ashwire PRIVATE OpenGL::GL)
-
-# X11 (raylib veya glfw statik derlendiyse semboller burada cozulur)
-find_package(X11)
-if(X11_FOUND)
-    target_link_libraries(ashwire PRIVATE ${X11_LIBRARIES})
-    message(STATUS "X11 bulundu: statik raylib/glfw baglantisi icin eklendi")
-else()
-    message(STATUS "X11 basliklari yok: paylasilan raylib/glfw ile derleme surer")
-endif()
-
-# m (math) ve dl (dynamic loading)
-target_link_libraries(ashwire PRIVATE m dl)
-
-# --- Calisma zamani araclari (derlemeyi durdurmaz) ---
+# --- Runtime tools (informational only; do not block build) ---
 find_program(IPTABLES_BIN iptables)
 if(IPTABLES_BIN)
-    message(STATUS "iptables bulundu: ${IPTABLES_BIN} (Arbiter ASHWIRE_SB zinciri)")
+    message(STATUS "iptables found: ${IPTABLES_BIN} (ARBITER ASHWIRE_SB chain)")
 else()
-    message(STATUS "iptables yok: DNS/RST bloklama calisir; cekirdek DROP katmani devre disi")
+    message(STATUS "iptables not found: DNS/RST blocking works; kernel DROP layer disabled")
 endif()
 
 find_program(IP_BIN ip)
 if(IP_BIN)
-    message(STATUS "ip bulundu: ${IP_BIN} (ip route / ip neigh)")
+    message(STATUS "ip found: ${IP_BIN} (route & neighbor resolution)")
 else()
-    message(STATUS "ip yok: varsayilan rota ve komsu tablosu cozumlenemeyebilir (iproute2)")
+    message(STATUS "ip not found: install iproute2 for default route / neighbor table")
 endif()
 
-message(STATUS "Platform: ${CMAKE_SYSTEM_NAME}")
-message(STATUS "Derleyici: ${CMAKE_C_COMPILER}")
+find_program(TC_BIN tc)
+if(TC_BIN)
+    message(STATUS "tc found: ${TC_BIN} (ARBITER HTB rate limiter)")
+else()
+    message(STATUS "tc not found: install iproute2 to enable ARBITER rate limiting")
+endif()
 
+message(STATUS "Platform: ${CMAKE_SYSTEM_NAME} | Compiler: ${CMAKE_C_COMPILER}")

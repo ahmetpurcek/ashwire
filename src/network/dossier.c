@@ -9,6 +9,7 @@
  *    Markdown (.md) ve yapisal JSON (.json) tek tik rapor uretimi.
  */
 #include "dossier.h"
+#include "demo.h"
 #include "arp_block.h"
 #include "atlas.h"
 
@@ -127,6 +128,7 @@ static void dos_load_notes_locked(void) {
 }
 
 static int dos_save_notes_locked(void) {
+    if (demo_is_active()) return 0;
     if (!g_dos_note_path[0]) return -1;
     FILE *fp = fopen(g_dos_note_path, "w");
     if (!fp) return -1;
@@ -156,7 +158,7 @@ void dossier_init(void) {
     snprintf(g_dos_note_path, sizeof(g_dos_note_path), "%.255s/dossier_notes.conf", cfg_dir);
 
     platform_mutex_lock(&g_dos_lock);
-    dos_load_notes_locked();
+    if (!demo_is_active()) dos_load_notes_locked();
     platform_mutex_unlock(&g_dos_lock);
 }
 

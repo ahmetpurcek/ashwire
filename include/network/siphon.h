@@ -171,6 +171,11 @@ int  full_monitor_activity_slots(char *out, int max_len);
 /* ===== ARP spoof watchdog / son görülme ===== */
 double arp_spoof_target_last_seen(const char *ip);
 
+/* ===== Demo modu enjeksiyon & durum ===== */
+void full_monitor_demo_inject_frame(const unsigned char *data, int caplen, double ts);
+void full_monitor_demo_set_active(int on, const char *iface,
+                                  const char *own_mac, const char *own_ip);
+
 #endif /* NETWORK_MONITOR_H */
 
 

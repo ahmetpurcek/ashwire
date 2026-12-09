@@ -5,6 +5,7 @@
  */
 
 #include "siphon.h"
+#include "demo.h"
 #include "arp_scanner.h"
 #include "warden.h"
 #include "arbiter.h"
@@ -2019,6 +2020,13 @@ static void *monitor_thread(void *arg) {
 }
 
 void full_monitor_start(const char *iface) {
+    if (demo_is_active()) {
+        running = 1;
+        g_capture_mode = 2;
+        if (iface && iface[0])
+            strncpy(g_capture_opened_iface, iface, sizeof(g_capture_opened_iface) - 1);
+        return;
+    }
     if (running) return;
     running = 1;
     char *copy = iface ? strdup(iface) : NULL;
@@ -2028,6 +2036,11 @@ void full_monitor_start(const char *iface) {
 }
 
 void full_monitor_stop(void) {
+    if (demo_is_active()) {
+        running = 0;
+        g_capture_mode = 0;
+        return;
+    }
     running = 0;
     if (pcap_handle) pcap_breakloop(pcap_handle);
     platform_sleep_ms(150);  /* thread'in kapanması için kısa bekle */
@@ -3057,6 +3070,14 @@ static void spoof_lock_ensure_init(void) {
 }
 
 void arp_spoof_start(const char *target_ip, const char *gateway_ip, const char *iface) {
+    if (demo_is_active()) {
+        spoof_lock_ensure_init();
+        if (target_ip) strncpy(g_spoof_target_ip, target_ip, sizeof(g_spoof_target_ip) - 1);
+        if (gateway_ip) strncpy(g_spoof_gateway_ip, gateway_ip, sizeof(g_spoof_gateway_ip) - 1);
+        if (iface) strncpy(g_spoof_iface, iface, sizeof(g_spoof_iface) - 1);
+        g_arp_spoof_running = 1;
+        return;
+    }
     if (g_arp_spoof_running) return;
     if (!target_ip || !gateway_ip || !iface) return;
 
@@ -3078,6 +3099,14 @@ void arp_spoof_start(const char *target_ip, const char *gateway_ip, const char *
 
 /* Tum agi dinleme: hedef listesi arp_spoof_sync_targets ile beslenir */
 void arp_spoof_start_all(const char *gateway_ip, const char *iface) {
+    if (demo_is_active()) {
+        spoof_lock_ensure_init();
+        if (gateway_ip) strncpy(g_spoof_gateway_ip, gateway_ip, sizeof(g_spoof_gateway_ip) - 1);
+        if (iface) strncpy(g_spoof_iface, iface, sizeof(g_spoof_iface) - 1);
+        g_spoof_target_ip[0] = '\0';
+        g_arp_spoof_running = 1;
+        return;
+    }
     if (g_arp_spoof_running) return;
     if (!gateway_ip || !iface) return;
 
@@ -3186,6 +3215,7 @@ int arp_spoof_get_partner_count(void) {
 
 /* IPv4/IPv6 forwarding durumu (diagnostik): 1=acik, 0=kapali, -1=okunamadi */
 int arp_spoof_ip_forward_status(void) {
+    if (demo_is_active()) return 1;
     int v = -1;
     FILE *f = fopen("/proc/sys/net/ipv4/ip_forward", "r");
     if (f) {
@@ -3196,6 +3226,7 @@ int arp_spoof_ip_forward_status(void) {
 }
 
 int arp_spoof_ipv6_forward_status(void) {
+    if (demo_is_active()) return 1;
     int v = -1;
     FILE *f = fopen("/proc/sys/net/ipv6/conf/all/forwarding", "r");
     if (f) {
@@ -3208,6 +3239,14 @@ int arp_spoof_ipv6_forward_status(void) {
 void arp_spoof_stop(void) {
     if (!g_arp_spoof_running) return;
     g_arp_spoof_running = 0;
+
+    if (demo_is_active()) {
+        g_spoof_target_ip[0] = '\0';
+        g_spoof_target_count = 0;
+        g_spoof_partner_count = 0;
+        g_full_mitm_mode = 0;
+        return;
+    }
 
     /* Thread'in temizlik yapması için bekle */
     platform_sleep_ms(1500);
@@ -3234,5 +3273,44 @@ int arp_spoof_is_running(void) {
 
 const char *arp_spoof_get_target(void) {
     return g_spoof_target_ip;
+}
+
+/* ===== Demo modu enjeksiyon & durum ===== */
+void full_monitor_demo_set_active(int on, const char *iface,
+                                  const char *own_mac, const char *own_ip) {
+    spoof_lock_ensure_init();
+    running = on ? 1 : 0;
+    g_capture_mode = on ? 2 : 0;
+    g_arp_spoof_running = on ? 1 : 0;
+    if (iface && iface[0]) {
+        strncpy(g_capture_opened_iface, iface, sizeof(g_capture_opened_iface) - 1);
+        strncpy(g_spoof_iface, iface, sizeof(g_spoof_iface) - 1);
+    }
+    if (own_mac && own_mac[0] && spoof_parse_mac(own_mac, g_own_mac_mirror) == 0)
+        g_own_mac_mirror_valid = 1;
+    if (own_ip && own_ip[0]) {
+        strncpy(g_own_ip_monitor, own_ip, sizeof(g_own_ip_monitor) - 1);
+        g_own_ip_monitor_valid = 1;
+    }
+}
+
+void full_monitor_demo_inject_frame(const unsigned char *data, int caplen, double ts) {
+    if (!initialized || !data || caplen <= 0) return;
+    PacketRecord pkt;
+    if (!full_monitor_dissect_frame(DLT_EN10MB, data, caplen, &pkt)) return;
+    pkt.timestamp = ts;
+
+    platform_mutex_lock(&global_lock);
+    pkt.packet_number = total_captured + 1;
+    packet_buffer[write_idx] = pkt;
+    write_idx = (write_idx + 1) % PACKET_BUFFER_SIZE;
+    total_captured++;
+    if (packet_count < PACKET_BUFFER_SIZE) packet_count++;
+    stats.total = total_captured;
+    platform_mutex_unlock(&global_lock);
+
+    act_note(&pkt);
+    atlas_ingest_packet(&pkt);
+    g_ids.total_pkts_processed++;
 }
 

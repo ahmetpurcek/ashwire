@@ -7,6 +7,7 @@
  * (PTR) ve istege bagli asenkron GeoIP/ASN sorgusu saglar.
  */
 #include "atlas.h"
+#include "demo.h"
 #include "warden.h"
 #include "sonar.h"
 #include "arbiter.h"
@@ -761,7 +762,7 @@ void atlas_request_geoip(const char *ip) {
     int slot = -1;
     for (int i = 0; i < g_at_geo_n; i++) {
         if (strcmp(g_at_geo[i].ip, ip) == 0) {
-            if (g_at_geo[i].state == 1) { /* zaten sorgulaniyor */
+            if (g_at_geo[i].state == 1 || (demo_is_active() && g_at_geo[i].state == 2)) {
                 platform_mutex_unlock(&g_at_lock);
                 return;
             }
@@ -1894,4 +1895,32 @@ int atlas_get_host_rates(AtlasHostRate *out, int max_count) {
     }
     platform_mutex_unlock(&g_at_lock);
     return n;
+}
+
+void atlas_demo_seed_geo(const char *ip, const char *domain, const char *ptr,
+                         const char *country, const char *city,
+                         const char *isp, const char *asn, const char *org) {
+    if (!g_at_inited || !ip || !ip[0]) return;
+    double now = at_now_sec();
+    platform_mutex_lock(&g_at_lock);
+    if (domain && domain[0]) at_dns_map_put_locked(ip, domain, now);
+    if (ptr && ptr[0] && g_at_rdns_n < AT_RDNS_CAP) {
+        AtRdnsEntry *re = &g_at_rdns[g_at_rdns_n++];
+        memset(re, 0, sizeof(*re));
+        snprintf(re->ip, sizeof(re->ip), "%.45s", ip);
+        snprintf(re->ptr, sizeof(re->ptr), "%.95s", ptr);
+        re->state = 2;
+    }
+    if (g_at_geo_n < AT_GEO_CAP) {
+        AtGeoEntry *ge = &g_at_geo[g_at_geo_n++];
+        memset(ge, 0, sizeof(*ge));
+        snprintf(ge->ip, sizeof(ge->ip), "%.45s", ip);
+        ge->state = 2;
+        if (country) snprintf(ge->country, sizeof(ge->country), "%.39s", country);
+        if (city)    snprintf(ge->city, sizeof(ge->city), "%.39s", city);
+        if (isp)     snprintf(ge->isp, sizeof(ge->isp), "%.63s", isp);
+        if (asn)     snprintf(ge->asn, sizeof(ge->asn), "%.63s", asn);
+        if (org)     snprintf(ge->org, sizeof(ge->org), "%.47s", org);
+    }
+    platform_mutex_unlock(&g_at_lock);
 }

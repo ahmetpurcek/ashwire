@@ -219,4 +219,9 @@ typedef struct {
 
 int atlas_get_host_rates(AtlasHostRate *out, int max_count);
 
+/* Demo modu: dis IP GeoIP / PTR / DNS zenginlestirme tohumu */
+void atlas_demo_seed_geo(const char *ip, const char *domain, const char *ptr,
+                         const char *country, const char *city,
+                         const char *isp, const char *asn, const char *org);
+
 #endif /* ATLAS_H */

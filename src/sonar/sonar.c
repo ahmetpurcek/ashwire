@@ -18,6 +18,7 @@
  *  - T0-T5 timing template + token-bucket pacing + adaptif RTT timeout
  */
 #include "sonar.h"
+#include "demo.h"
 #include "service_probe.h"
 #include "cve_db.h"
 #include "utils.h"
@@ -3513,6 +3514,7 @@ int portscan_get_stealth(StealthConfig *out) {
 int portscan_start_multi(const char **targets, int target_count,
                          PortScanType type, const PortSpec *port_spec,
                          ScanConcurrencyMode mode) {
+    if (demo_is_active()) return 0;
     if (!g_initialized || !targets || target_count <= 0 ||
         target_count > PS_MAX_TARGETS || !port_spec ||
         type < 0 || type >= PS_SCAN_TYPE_COUNT)
@@ -3775,4 +3777,37 @@ void portscan_start_list(const char *target_ip, PortScanType type,
     portscan_spec_list(&spec, ports, port_count);
     const char *targets[1] = { target_ip };
     portscan_start_multi(targets, 1, type, &spec, PS_MODE_SEQUENTIAL);
+}
+
+/* ---------- Demo modu: hedef sonucu ekle ---------- */
+void portscan_demo_add_target(const PortScanResults *res) {
+    if (!g_initialized || !res || !res->target_ip[0]) return;
+    PsTargetRecord *rec = calloc(1, sizeof(PsTargetRecord));
+    if (!rec) return;
+    strncpy(rec->target_ip, res->target_ip, MAX_IP_LEN - 1);
+    struct in_addr a;
+    if (inet_pton(AF_INET, res->target_ip, &a) == 1) rec->ip_addr = a.s_addr;
+    platform_mutex_init(&rec->lock);
+    platform_mutex_init(&rec->rtt_lock);
+    rec->data = *res;
+    rec->data.ports = NULL;
+    rec->data.ports_capacity = 0;
+    if (res->ports && res->ports_count > 0) {
+        rec->data.ports = malloc((size_t)res->ports_count * sizeof(PortResult));
+        if (rec->data.ports) {
+            memcpy(rec->data.ports, res->ports,
+                   (size_t)res->ports_count * sizeof(PortResult));
+            rec->data.ports_capacity = res->ports_count;
+            rec->data.ports_count = res->ports_count;
+        } else {
+            rec->data.ports_count = 0;
+        }
+    }
+    rec->data.generation = 1;
+    platform_mutex_lock(&g_targets_lock);
+    PsTargetRecord **pp = &g_targets;
+    while (*pp) pp = &(*pp)->next;
+    *pp = rec;
+    g_target_count++;
+    platform_mutex_unlock(&g_targets_lock);
 }

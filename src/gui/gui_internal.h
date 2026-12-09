@@ -118,6 +118,7 @@ void draw_panel_dashboard(int W, int H);
 void draw_panel_atlas(int W, int H);
 void gui_atlas_cleanup(void);
 void gui_siphon_filter_ip(const char *ip);
+void gui_siphon_select_target(const char *ip);
 void gui_sonar_focus_ip(const char *ip);
 void gui_arbiter_focus_ip(const char *ip);
 void capture_stop_all(void);

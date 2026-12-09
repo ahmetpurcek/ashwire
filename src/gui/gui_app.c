@@ -6,6 +6,7 @@
  * include'lar ve paylasim icin extern/prototip bildirimleri duzenlendi.
  */
 #include "gui_internal.h"
+#include "demo.h"
 
 /* ===== Modul durumu ===== */
 GuiTab g_active_tab = TAB_DASHBOARD;
@@ -178,6 +179,9 @@ void gui_draw(void) {
 
   /* Periyodik veri yenileme (her 2 saniye) */
   double now = GetTime();
+  if (demo_is_active() && (g_capture_all || g_capture_active_ip[0])) {
+    demo_tick(now);
+  }
   if (now - g_last_refresh > 2.0) {
     scanner_get_results(&g_scan);
     scanner_get_log(&g_scanlog);
@@ -287,4 +291,42 @@ void gui_draw(void) {
 void gui_select_device(const char *ip) {
   strncpy(g_selected_device_ip, ip, MAX_IP_LEN - 1);
   g_scroll_device_detail = 0;
+}
+
+void demo_setup_gui(void) {
+  if (!demo_is_active()) return;
+  scanner_get_results(&g_scan);
+  scanner_get_log(&g_scanlog);
+
+  /* Tum kesfedilen cihazlari Izleme Listesine ekle -> WARDEN + ARBITER kapsaminda */
+  for (int i = 0; i < g_scan.device_count; i++) {
+    if (!mon_list_has(g_scan.devices[i].ip))
+      mon_list_toggle(g_scan.devices[i].ip);
+  }
+  mon_list_sync_scope();
+
+  /* Aktif ag izleme durumunu ac */
+  g_capture_all = 1;
+  g_capture_active_ip[0] = '\0';
+  strncpy(g_capture_iface, g_scan.local_iface, MAX_IFACE_LEN - 1);
+  g_nm_flow_dirty = 1;
+
+  ids_set_mac_context(g_scan.local_mac, g_scan.gateway_mac,
+                      g_scan.gateway_ip, g_scan.local_ip);
+  arp_block_set_context(g_scan.local_iface, g_scan.local_mac,
+                        g_scan.gateway_ip, g_scan.gateway_mac,
+                        g_scan.local_ip);
+  blocklist_refresh();
+  g_ids_alert_count =
+      ids_get_alerts_snapshot(g_ids_alerts_snapshot, IDS_MAX_GUI_ALERTS);
+  ids_rebuild_alert_view();
+
+  /* AEGIS baseline'ini hemen olustur */
+  aegis_refresh_baseline(&g_scan);
+
+  /* SIPHON acildiginda saldirganin canli paketleri + PDU/Hex hazir gorunsun */
+  gui_siphon_select_target("10.42.0.199");
+  g_selected_packet_num = 89; /* HTTP SQLi paketi (10.42.0.199 -> 10.42.0.10) */
+
+  g_last_refresh = GetTime();
 }

@@ -4,6 +4,7 @@
  * /proc/net/arp + ping sweep + ip neigh kullanır.
  */
 #include "arp_scanner.h"
+#include "demo.h"
 #include <stdio.h>
 #include <string.h>
 #include <stdarg.h>
@@ -172,6 +173,19 @@ static int _compare_devices(const void *a, const void *b) {
 /* ========== Tam Ağ Taraması ========== */
 int scanner_full_scan(void) {
     platform_mutex_lock(&g_results_lock);
+    if (demo_is_active()) {
+        platform_mutex_lock(&g_results_lock);
+        time_t now = time(NULL);
+        g_results.scan_count++;
+        g_results.last_scan_time = now;
+        for (int i = 0; i < g_results.device_count; i++)
+            g_results.devices[i].last_seen = now;
+        int cnt = g_results.device_count;
+        platform_mutex_unlock(&g_results_lock);
+        scanner_log("Ag taramasi tamamlandi: %d aktif cihaz dogrulandi", cnt);
+        return cnt;
+    }
+
     if (g_results.is_scanning) {
         platform_mutex_unlock(&g_results_lock);
         return -1;
@@ -308,6 +322,13 @@ int scanner_full_scan(void) {
 void scanner_get_results(ScanResults *out) {
     platform_mutex_lock(&g_results_lock);
     memcpy(out, &g_results, sizeof(ScanResults));
+    platform_mutex_unlock(&g_results_lock);
+}
+
+void scanner_demo_set_results(const ScanResults *res) {
+    if (!res) return;
+    platform_mutex_lock(&g_results_lock);
+    memcpy(&g_results, res, sizeof(ScanResults));
     platform_mutex_unlock(&g_results_lock);
 }
 

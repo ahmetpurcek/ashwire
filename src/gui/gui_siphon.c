@@ -96,6 +96,13 @@ void gui_siphon_filter_ip(const char *ip) {
   g_active_tab = TAB_SIPHON;
 }
 
+void gui_siphon_select_target(const char *ip) {
+  if (!ip || !ip[0]) return;
+  strncpy(g_nm_target, ip, MAX_IP_LEN - 1);
+  g_nm_target[MAX_IP_LEN - 1] = '\0';
+  g_nm_flow_dirty = 1;
+}
+
 static int nm_switch(int label_x, Rectangle r, int on, const char *label) {
   int hov = CheckCollisionPointRec(GetMousePosition(), r);
   int lmax = (int)r.x - label_x - 8;

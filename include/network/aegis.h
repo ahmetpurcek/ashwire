@@ -189,4 +189,12 @@ const char *aegis_mode_name(AegisMode m);
 const char *aegis_trigger_name(AegisTriggerKind t);
 const char *aegis_status_name(AegisEventStatus s);
 
+/* Demo modu tohumlama (diske yazmaz) */
+void aegis_demo_seed_state(AegisMode mode,
+                           const AegisEvent *events, int ev_n,
+                           const AegisSafeEntry *safe, int safe_n,
+                           const uint32_t *rule_triggers, int trig_n,
+                           uint64_t tot_trig, uint64_t tot_applied,
+                           uint64_t tot_reverted, uint64_t tot_expired);
+
 #endif /* AEGIS_H */

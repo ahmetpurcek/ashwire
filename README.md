@@ -1,365 +1,253 @@
-# Ashwire
+<p align="center">
+  <img src="brand/png/icon/ashwire-icon-dark-256px.png" alt="Ashwire Logo" width="96" />
+</p>
 
-**Linux LAN security console — discovery, capture, IDS, active response, and 3D topology in one window.**
+<h1 align="center">Ashwire</h1>
 
-Ashwire is a C11 desktop application built on Raylib/raygui. It watches a LAN segment, turns one packet/device pipeline into several views (packet list, alerts, per-site observations), and can act on the network through raw packet injection and iptables.
+<p align="center">
+  <strong>Native Linux local network (LAN) security &amp; management console — discovery, 3D topology, packet analysis, IDS, active response, and reporting in one window.</strong>
+</p>
 
-The user interface is in Turkish. UI labels are quoted in this document exactly as they appear on screen.
+<p align="center">
+  <img src="https://img.shields.io/badge/Language-C11-555555?style=flat-square" alt="C11" />
+  <img src="https://img.shields.io/badge/Platform-Linux%20(Debian%20%2F%20Ubuntu%20%2F%20Kali)-E63946?style=flat-square" alt="Linux" />
+  <img src="https://img.shields.io/badge/UI-Raylib%206%20%2B%20raygui-F4A261?style=flat-square" alt="Raylib" />
+  <img src="https://img.shields.io/badge/Capture-libpcap-2A9D8F?style=flat-square" alt="libpcap" />
+</p>
 
-> **Authorized use only.** Use Ashwire only on networks and devices you own or have explicit permission to test. See [Legal](#10-legal).
+<p align="center">
+  <img src="docs/screenshots/atlas.png" alt="Ashwire ATLAS 3D Network Topology" width="100%" />
+</p>
+
+> **Authorized use only.** Use Ashwire only on networks and devices you own or have explicit permission to test. See [Legal](#legal).
+
+---
+
+## Overview
+
+**Ashwire** is a native desktop application designed for Linux that gives you full visibility and control over the local network (LAN) you are connected to. Instead of juggling disconnected terminal scripts and separate tools, Ashwire unifies discovery, live traffic inspection, intrusion detection, port/CVE scanning, kernel-level enforcement, and reporting inside a single window.
+
+Built from scratch in **C (C11)** with **Raylib** and **libpcap** — with no heavy web/Electron runtime — every module is fed in real time by **one shared packet pipeline**:
+
+```text
+ARP Discovery ──► Watchlist (Scope) ──► SIPHON (L2–L7 Dissector)
+                                             │
+                                             ├──► ATLAS   (3D Topology & Live Traffic)
+                                             ├──► WARDEN  (IDS, Threat Map & Incidents)
+                                             ├──► ARBITER (DNS/RST/iptables & tc/HTB)
+                                             └──► AEGIS   (Playbook Mini SOAR)
+                                                        │
+                     SONAR (Ports & Offline CVEs) ──────┴──► DOSSIER (360° Risk & Reports)
+```
+
+> **UI Language:** The desktop interface is in **Turkish**. Throughout this guide, on-screen button and panel labels are quoted exactly as they appear in the app.
 
 ---
 
 ## Contents
 
-1. [Overview](#1-overview)
-2. [Features](#2-features)
-3. [Requirements](#3-requirements)
-4. [Installation (Kali/Debian)](#4-installation-kalidebian)
-5. [Build](#5-build)
-6. [Running](#6-running)
-7. [GUI tour](#7-gui-tour)
-8. [Project layout](#8-project-layout)
-9. [Limits and operational notes](#9-limits-and-operational-notes)
-10. [Legal](#10-legal)
+1. [Modules & Features](#modules--features)
+2. [Screenshots](#screenshots)
+3. [Installation & Build (Debian / Ubuntu / Kali)](#installation--build-debian--ubuntu--kali)
+4. [How to Use](#how-to-use)
+5. [Demo Mode (`--demo`)](#demo-mode---demo)
+6. [Headless IDS Mode (`--headless`)](#headless-ids-mode---headless)
+7. [Limits & Operational Notes](#limits--operational-notes)
+8. [Legal](#legal)
 
 ---
 
-## 1. Overview
+## Modules & Features
 
-Ashwire is not a collection of unrelated scripts. The same `PacketRecord` produced by the capture layer feeds the packet viewer, the IDS and the ARBITER engine. Device discovery feeds the watchlist, which in turn bounds what the IDS and the capture session will process.
-
-| Stage | Engine | Result |
-|---|---|---|
-| 1. Discovery | `arp_scanner` | Devices on the local segment, with vendor/hostname and device class |
-| 2. Scope | `gui_scope` → `ids_scope_set()` / `arbiter_set_scope()` | Watchlist (`İZLEME LİSTESİ`) used by capture and IDS |
-| 3. Visibility | `siphon` + `filter_engine` | Dissected packets, PDU/hex view, display filter, `.pcap` export |
-| 4. Detection | `warden` | Signature and behavioural alerts with severity, score, confidence and evidence bits |
-| 5. Response | `arp_block`, `arbiter` + `raw_inject` | ARP black-hole, DNS sinkhole / TCP RST / ICMP, iptables `ASHWIRE_SB` |
-
-```
-arp_scanner ──► İZLEME LİSTESİ (scope) ──► siphon ──► filter_engine ──► SIPHON
-                                              │
-                                              ├──► warden ──► WARDEN / headless JSONL
-                                              └──► arbiter ──► raw_inject + iptables ASHWIRE_SB
-
-arp_block ──► KES / AÇ (per device, raw ARP)
-```
-
-### 1.1 Scope semantics
-
-The watchlist is the IDS scope boundary. Its behaviour is not identical on every surface:
-
-| Surface | Watchlist behaviour |
+| Tab | What it does |
 |---|---|
-| Live capture / IDS | `AĞI İZLE` refuses to start with an empty list. With an empty list the IDS processes nothing (`ids_scope_allows()` returns false). |
-| Per-device capture | The `İZLE` button on a device row starts a capture session for that device even if it is not in the list. |
-| ARBITER | The GUI mirrors the watchlist into the ARBITER scope. An empty scope means "all observed devices". |
-| ARP black-hole | Independent; triggered per device with `KES` / `AÇ`. |
-| Port scanner | Independent; target is selected manually. |
-
-### 1.2 Enforcement position
-
-Ashwire is not an inline gateway. To act on another device's traffic it must first be in path:
-
-- `İZLE` on a device starts two-way ARP spoofing and full-MITM partner poisoning, so traffic between that device and the rest of the LAN passes through the host.
-- `AĞI İZLE` starts gateway-level spoofing for the devices in the watchlist.
-
-Without that position, the reactive DNS/RST/ICMP engines cannot see the victim's packets. The iptables chain is also attached to `INPUT` and `OUTPUT`, so rules can always affect the local host's own traffic.
+| **DASHBOARD** *(Discovery & List)* | Automatically discovers and lists active hosts (`IP`/`MAC`) on the local subnet via ARP. Manages the monitoring Watchlist (`İZLEME LİSTESİ`) and 1-click ARP black-hole isolation (`KES` / `AÇ`). |
+| **ATLAS** *(3D Network Topology)* | Combines telemetry from every engine into an interactive 3D graph (Orbit, Tiered, and Force layouts) showing LAN hosts, live packet pulses, threat edges, and on-demand GeoIP/ASN enrichment for external WAN targets. |
+| **SIPHON** *(Packet Analyzer)* | Wireshark-style 3-pane live capture viewer with L2–L7 dissection, expandable PDU layer tree, byte-range highlighted Hex/ASCII dump, Wireshark-like display filters, `.pcap` recording, and DNS / HTTP / TLS SNI / QUIC Initial SNI extraction. |
+| **WARDEN** *(IDS)* | Signature and behavioral detection engine catching port scans (fast & stealth), brute force, ARP spoofing/MITM, floods, cleartext credentials, and DNS tunneling/DGA. Includes false-positive suppression, interactive Threat Map (`HOSTLAR` / `OLAYLAR`), kill-chain correlation, SOC triage, and a GUI-less `--headless` JSONL mode. |
+| **SONAR** *(Port & Vulnerability Scanner)* | Multi-target stealth port & service scanner supporting 11 scan modes (`TCP Connect`, `SYN`, `FIN`, `NULL`, `XMAS`, `ACK`, `Window`, `Maimon`, `UDP`, `-sO`), `T0`–`T5` timing templates, decoy/MAC-spoof/fragmentation options, and offline CVE/CVSS matching (`assets/cve_db.tsv`). |
+| **ARBITER** *(Blocking & Rate Limiting)* | Enforces per-device and per-domain blocking rules (`exact`, `*.domain`, glob, IP) combining DNS sinkhole, TCP RST, ICMP for QUIC, and a deterministic kernel `iptables` chain (`ASHWIRE_SB`). Also shapes per-IP download/upload bandwidth via Linux `tc`/HTB and tracks site visit history. |
+| **AEGIS** *(Mini SOAR)* | Playbook-driven response engine with 4 modes: `KAPALI` (Off), `GÖZLEM` (Dry-Run), `ONAY BEKLE` (Approval Queue), and `TAM OTONOM` (Autonomous). Includes gateway/local/safelist protection, MAC baseline detection, timed quarantine (`TTL`), and a 1-click Emergency Brake rollback. |
+| **DOSSIER** *(Risk Profile & Reporting)* | Aggregates signals from all modules into transparent 0–100 per-device risk scores (WARDEN / SONAR / ARBITER / AEGIS breakdown) and a network posture grade (`A`–`F`). Provides a unified timeline, hardening recommendations, persistent analyst notes, and 1-click HTML, Markdown, and JSON report exports. |
 
 ---
 
-## 2. Features
+## Screenshots
 
-| Area | What is available |
-|---|---|
-| **Device discovery** | Raw ARP sweep combined with `/proc/net/arp` and `ip neigh`; hostname/vendor lookup; device classification (router, computer, phone, IoT); automatic background scan every 15 s |
-| **Watchlist** | `İZLEME LİSTESİ` panel; `TÜMÜNÜ EKLE`, per-device add/remove; drives IDS scope and mirrors into ARBITER |
-| **Live capture** | `libpcap` capture with a limited `procfs` fallback when permissions are missing; L2–L7 dissection; DNS qname, TLS SNI, HTTP `Host` and QUIC SNI written to `app_domain` |
-| **Packet viewer** | Wireshark-style 3-pane layout: live packet table (with quick protocol chips, `SAAT` / `GÖRELİ` / `DELTA` timestamps, `AKIŞI TAKİP ET`, pause/resume, keyboard `↑`/`↓`/`Esc`), expandable PDU layer tree, fixed-grid Hex/ASCII dump with live layer byte-range highlighting, `FullStats` breakdown, own-ARP hiding, and editable/timestamped `.pcap` recording (`/tmp/ashwire.pcap` or `/tmp/ashwire_YYYYMMDD_HHMMSS.pcap`) |
-| **Display filter** | Wireshark-style syntax: `ip.addr/src/dst`, `tcp/udp.port`, protocol names, unary `!` / `not`, numeric `frame.len >/>=/</<=`, `domain`/`sni`/`tls.sni`/`http.host`/`dns.qry`, `tcp.flags.*` (`syn`, `ack`, `fin`, `rst`, `psh`, `urg`, `ece`, `cwr`), `info contains`, `&&`/`||` and parentheses |
-| **IDS** | 20 payload signatures plus stateful behavioural detectors: ARP spoof/MITM, fast and slow port scans, SSH brute force, floods, DNS tunnel/DGA, malware/exploit indicators. Alerts carry severity, score, confidence and `IDS_EV_*` evidence bits; duplicate alerts and false positives (`Bastırılan FP`) are tracked and suppressed; includes interactive `TEHDİT HARİTASI` (`HOSTLAR` / `OLAYLAR`) and 1-click SOC triage |
-| **ARP black-hole** | Two-way forged ARP replies cut a device's path to the gateway (`KES`); correct replies restore it (`AÇ`). This is not a MITM and does not forward traffic |
-| **ARBITER** | Shared `HEDEF IP` selector feeding `BLOCKLIST` (`SİTELER` / `IP'LER` views; exact, subdomain, `*.domain`, glob and `*` rules; DNS sinkhole, TCP RST, or both; ICMP `port unreachable` for QUIC; deterministic iptables `ASHWIRE_SB` chain in `FORWARD`, `INPUT` and `OUTPUT`), `RATE LIMITER` (per-IP `tc`/HTB bandwidth shaping with explicit `İND/YÜK` presets up to `200/100 Mbit`), and `HISTORY` |
-| **Site observations** | `HISTORY` ledger shows which device contacted which domain, hit count, last-seen time, method filter chips (`DNS`, `TLS`, `HTTP`, `QUIC`), expandable event details, and active rule status |
-| **QUIC SNI** | OpenSSL-based SNI extraction from QUIC Initial packets (UDP/443), used by the dissector and by site rules |
-| **Port scanner** | Multi-target selection (discovered devices + extra IP/CIDR/range input); 11 scan modes (`TCP Connect`, `TCP SYN`, `TCP SYN + Frag`, `TCP FIN`, `TCP NULL`, `TCP XMAS`, `TCP ACK`, `TCP Window`, `TCP Maimon`, `UDP`, `IP Protokol (nmap -sO)`); `Top 100`, `1-1024`, `ÖZEL`, `Tümü` port specs; `T0`–`T5` timing templates; advanced rate/jitter/retry/TTL/decoy/MAC-spoof/fragmentation/adaptive-RTT/`-sV` version detection; `PARALEL` or `SIRALI KUYRUK` execution; TLS & confidence badges |
-| **Headless IDS** | GUI-less IDS with stdout output, JSONL export, duration limit and FP-suppression counters (SIEM / FP measurement) |
-| **Global text selection & clipboard** | Browser-style panel-scoped mouse drag selection across all tabs, double-click smart token selection (IPs, MACs, URLs, domains, CVEs), triple-click full-span selection (copies untruncated text even on `"..."` clipped cells), `Ctrl+C` / `Esc`, right-click context menu on active selection (`Seçimi Kopyala`, `Seçimi Temizle`), `I-beam` hover cursor, and enhanced text inputs (`Ctrl+A/C/X/V`, double-click select all, right-click `Kopyala / Yapıştır / Kes / Temizle`) |
+*All screenshots below were captured directly from `./build/ashwire --demo` using synthetic lab data.*
 
----
-
-## 3. Requirements
-
-### 3.1 Build-time
-
-| Component | Detected by | Kali/Debian package | Required | Used for |
-|---|---|---|---|---|
-| C11 compiler | CMake | `build-essential` | Yes | GCC/Clang |
-| CMake ≥ 3.16 | — | `cmake` | Yes | Build system |
-| pkg-config | CMake | `pkg-config` | Yes | `raylib`, `glfw3`, `libpcap` discovery |
-| raylib | `pkg-config raylib` | `libraylib-dev` | Yes | Window, input, textures |
-| GLFW | `pkg-config glfw3` | `libglfw3-dev` | Yes | raylib window backend |
-| libpcap | `pkg-config libpcap` | `libpcap-dev` | Yes | Live capture |
-| OpenSSL | `find_package(OpenSSL)` | `libssl-dev` | Optional | QUIC Initial SNI extraction (`OpenSSL::Crypto`) |
-| OpenGL | `find_package(OpenGL)` | `libgl1-mesa-dev` | Yes | raylib renderer |
-| X11 headers | `find_package(X11)` | `libx11-dev` `libxrandr-dev` `libxinerama-dev` `libxcursor-dev` `libxi-dev` `libxext-dev` | No at configure time | Static raylib/GLFW linking |
-| pthread, libm, libdl | CMake / linker | `build-essential` | Yes | Threads, math, dynamic loading |
-
-Notes:
-
-- **OpenSSL is optional.** If `libssl-dev` is present, `OpenSSL::Crypto` enables QUIC Initial SNI extraction; if absent, the build continues with QUIC SNI disabled.
-- `libraylib-dev` in current Kali provides raylib 6.2.0 (`libraylib-dev 6.2+ds-1`). This tree is verified against that version. Older raylib/raygui combinations are not verified.
-
-### 3.2 Run-time
-
-| Tool | Package | Needed for | Missing behaviour |
-|---|---|---|---|
-| `iptables` | `iptables` | `ASHWIRE_SB` kernel DROP layer | DNS/RST/ICMP injection still works; kernel layer is disabled |
-| `ip`, `tc` | `iproute2` | Default route, neighbour table, and `ARBITER` HTB rate limiting | Interface/gateway autodetection or `RATE LIMITER` shaping unavailable |
-| `xhost` | `x11-xserver-utils` | Giving root access to the X11 display | Only needed when launching the GUI with `sudo` |
+<table>
+  <tr>
+    <td width="50%">
+      <strong>DASHBOARD — Discovery, Watchlist &amp; ARP Black-Hole</strong><br/>
+      <img src="docs/screenshots/dashboard.png" alt="Dashboard" />
+    </td>
+    <td width="50%">
+      <strong>WARDEN — IDS Alerts, Threat Map &amp; SOC Triage</strong><br/>
+      <img src="docs/screenshots/warden.png" alt="Warden IDS" />
+    </td>
+  </tr>
+  <tr>
+    <td width="50%">
+      <strong>SIPHON — Wireshark-Style PDU &amp; Hex/ASCII Analyzer</strong><br/>
+      <img src="docs/screenshots/siphon.png" alt="Siphon Packet Analyzer" />
+    </td>
+    <td width="50%">
+      <strong>SONAR — Stealth Port Scan &amp; Offline CVE Matching</strong><br/>
+      <img src="docs/screenshots/sonar.png" alt="Sonar Port Scanner" />
+    </td>
+  </tr>
+  <tr>
+    <td width="50%">
+      <strong>ARBITER — Domain/IP Blocking &amp; tc/HTB Rate Limiter</strong><br/>
+      <img src="docs/screenshots/arbiter.png" alt="Arbiter" />
+    </td>
+    <td width="50%">
+      <strong>AEGIS — Playbook Mini SOAR &amp; Approval Queue</strong><br/>
+      <img src="docs/screenshots/aegis.png" alt="Aegis SOAR" />
+    </td>
+  </tr>
+  <tr>
+    <td colspan="2" align="center">
+      <strong>DOSSIER — 360° Device Risk Profile &amp; 1-Click Report Studio</strong><br/>
+      <img src="docs/screenshots/dossier.png" alt="Dossier" width="75%" />
+    </td>
+  </tr>
+</table>
 
 ---
 
-## 4. Installation (Kali/Debian)
+## Installation & Build (Debian / Ubuntu / Kali)
 
-### 4.1 Install build dependencies
+Ashwire's `CMakeLists.txt` links only what the application directly uses (`raylib >= 6.0`, `libpcap`, `pthread`, `libm`, and optional `OpenSSL::Crypto` for QUIC SNI). Unused direct dependencies (`glfw3`, `OpenGL`, `X11`, `libdl`) have been removed from the target.
+
+If your distro does **not** ship `raylib >= 6.0` in `apt` (such as Debian 12 Bookworm, Ubuntu 22.04/24.04, Linux Mint, or Pop!_OS), CMake automatically downloads and builds **raylib 6.2** via `FetchContent` during configure.
+
+### 1. Install dependencies
+
+#### Option A — Kali Linux / Debian Testing (Trixie+) / distros with `libraylib-dev >= 6.0`
 
 ```bash
 sudo apt update
-
-# Toolchain and pkg-config
-sudo apt install -y build-essential cmake pkg-config git
-
-# Capture and optional OpenSSL (QUIC SNI)
-sudo apt install -y libpcap-dev libssl-dev
-
-# raylib + GLFW + OpenGL + X11 development headers
-sudo apt install -y libraylib-dev libglfw3-dev \
-    libgl1-mesa-dev libgles2-mesa-dev \
-    libx11-dev libxrandr-dev libxinerama-dev libxcursor-dev \
-    libxi-dev libxext-dev
+sudo apt install -y \
+    build-essential cmake pkg-config git \
+    libpcap-dev libssl-dev libraylib-dev \
+    iptables iproute2
 ```
 
-`libraylib-dev` pulls the matching runtime package (`libraylib620` on current Kali).
-
-### 4.2 Verify the dependencies
+#### Option B — Debian 12 / Ubuntu 22.04 & 24.04 / Linux Mint / Pop!_OS (auto-fetches raylib 6.2)
 
 ```bash
-cmake --version
-gcc --version
-pkg-config --version
-
-pkg-config --modversion raylib
-pkg-config --modversion glfw3
-pkg-config --modversion libpcap
-pkg-config --modversion openssl
+sudo apt update
+sudo apt install -y \
+    build-essential cmake pkg-config git \
+    libpcap-dev libssl-dev \
+    libgl1-mesa-dev libx11-dev libxcursor-dev libxinerama-dev \
+    libxi-dev libxrandr-dev libxkbcommon-dev libwayland-dev \
+    iptables iproute2
 ```
 
-Expected on the verified host: raylib 6.2.0, GLFW 3.5.1, libpcap 1.11.0, OpenSSL 3.6.5.
+> - `libssl-dev` is **optional** (enables QUIC Initial SNI extraction; the build succeeds without it).
+> - `iptables` and `iproute2` (`ip`, `tc`) are **runtime tools** used for route/neighbor lookup, ARBITER kernel DROP rules, and HTB rate limiting.
+> - On **X11** sessions, install `x11-xserver-utils` if you need `xhost` when launching the GUI with `sudo`.
 
-### 4.3 If raylib is not packaged
-
-If `pkg-config --modversion raylib` fails, build raylib from source. The GLFW, OpenGL and X11 packages from step 4.1 are also inputs to this build.
-
-```bash
-git clone --depth 1 https://github.com/raysan5/raylib.git /tmp/raylib-src
-cmake -S /tmp/raylib-src -B /tmp/raylib-src/build \
-    -DCMAKE_BUILD_TYPE=Release -DBUILD_SHARED_LIBS=ON
-cmake --build /tmp/raylib-src/build -j"$(nproc)"
-sudo cmake --install /tmp/raylib-src/build
-sudo ldconfig
-
-pkg-config --modversion raylib
-```
-
-If `pkg-config` still cannot see the installation:
+### 2. Clone and build
 
 ```bash
-export PKG_CONFIG_PATH="/usr/local/lib/pkgconfig:$PKG_CONFIG_PATH"
-```
+git clone https://github.com/<your-username>/ashwire.git
+cd ashwire
 
-For a system-wide runtime path, make sure `/usr/local/lib` is in the linker cache (usually handled by `ldconfig`), or add it to `/etc/ld.so.conf.d/` and run `sudo ldconfig` again.
-
-For reproducible builds, pin a raylib release tag instead of cloning the default branch.
-
-### 4.4 Install run-time tools
-
-```bash
-sudo apt install -y iptables iproute2
-
-# Only needed to launch the GUI with sudo on X11
-sudo apt install -y x11-xserver-utils
-```
-
----
-
-## 5. Build
-
-### 5.1 Configure and compile
-
-From the project root:
-
-```bash
 cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
 cmake --build build -j"$(nproc)"
 ```
 
-`CMAKE_BUILD_TYPE` defaults to `Release` if omitted. The project uses C11 and `_GNU_SOURCE`.
+The compiled binary is written to `build/ashwire`.
 
-Ninja is optional:
+> **Offline / system-only builds:** Pass `-DASHWIRE_FETCH_RAYLIB=OFF` to disable the automatic `FetchContent` fallback.
 
-```bash
-sudo apt install -y ninja-build
-cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release
-cmake --build build
-```
-
-### 5.2 Expected configure output
-
-On the verified host, configure prints (abridged):
-
-```text
--- Checking for module 'raylib'
---   Found raylib, version 6.2.0
--- Checking for module 'glfw3'
---   Found glfw3, version 3.5.1
--- GLFW bulundu: 3.5.1 (raylib pencere arka ucu)
--- Checking for module 'libpcap'
---   Found libpcap, version 1.11.0
--- Found OpenSSL: /usr/lib/x86_64-linux-gnu/libcrypto.so (found version "3.6.5")
--- OpenSSL bulundu: QUIC SNI cikarimi aktif
--- Found OpenGL: /usr/lib/x86_64-linux-gnu/libOpenGL.so
--- Found X11: /usr/include
--- iptables bulundu: /usr/sbin/iptables (Arbiter ASHWIRE_SB zinciri)
--- ip bulundu: /usr/sbin/ip (ip route / ip neigh)
--- Platform: Linux
--- Derleyici: /usr/bin/cc
-```
-
-The build messages are Turkish because they come from the project's `CMakeLists.txt`.
-
-The binary is written to:
-
-```text
-build/ashwire
-```
-
-### 5.3 Verify the build
+### 3. Quick verification
 
 ```bash
-test -x build/ashwire && echo "binary: OK"
-file build/ashwire
-ldd build/ashwire | grep -E 'raylib|glfw|pcap|crypto'
-./build/ashwire --headless --help
+./build/ashwire --help
+./build/ashwire --demo
 ```
-
-The last command prints the headless usage and exits successfully. Note that `--help` is only handled in headless mode; `./build/ashwire --help` without `--headless` starts the GUI.
-
-### 5.4 Clean and out-of-tree rebuild
-
-A reproducible check that does not touch the existing `build/` directory:
-
-```bash
-rm -rf /tmp/ashwire-build
-cmake -S . -B /tmp/ashwire-build -DCMAKE_BUILD_TYPE=Release
-cmake --build /tmp/ashwire-build -j"$(nproc)"
-file /tmp/ashwire-build/ashwire
-```
-
-To rebuild in place:
-
-```bash
-rm -rf build
-cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
-cmake --build build -j"$(nproc)"
-```
-
-### 5.5 Troubleshooting
-
-| Symptom | Cause | Fix |
-|---|---|---|
-| `Could NOT find PkgConfig` | `pkg-config` missing | `sudo apt install pkg-config` |
-| `None of the required 'raylib' found` | raylib dev package missing | `sudo apt install libraylib-dev`, or build from source (4.3) |
-| `Package 'glfw3', required by 'virtual:world', not found` | GLFW dev package missing | `sudo apt install libglfw3-dev` |
-| `Package 'libpcap', required by 'virtual:world', not found` | libpcap dev package missing | `sudo apt install libpcap-dev` |
-| `Could NOT find OpenGL` | GL headers missing | `sudo apt install libgl1-mesa-dev` |
-| `X11 basliklari yok: paylasilan raylib/glfw ile derleme surer` | X11 headers absent; not fatal for shared raylib | Install the X11 dev packages if you use static raylib/GLFW |
-| `error while loading shared libraries: libraylib.so...` | Source-installed raylib not in loader cache | `sudo ldconfig`; check `/usr/local/lib` |
-| `Failed to initialize GLFW` / `cannot open display` | No `DISPLAY`, or `sudo` lost X11 authorization | Run from a graphical session; use `xhost +local:root` before `sudo -E` |
-| `XDG_RUNTIME_DIR is invalid or not set` | GLFW warning under some sessions | Usually harmless; the window still opens |
-| `FONT: Roboto-Regular.ttf bulunamadi` | `assets/` not next to the binary or project root | Keep `assets/fonts/` with the deployment, or run from the project root |
-| No devices / no packets | Wrong interface, missing privileges, or empty watchlist | Run as root; check the default-route interface; add devices with `TÜMÜNÜ EKLE` |
-
-### 5.6 Build notes
-
-- The project is built with `-Wall -Wextra -Wno-unused-parameter -Wno-missing-field-initializers`. The build is not `-Werror`.
-- There is no automated test suite (`ctest`) in the tree. The verification steps in 5.3 and 6.4 are the intended build/runtime checks.
-- `build/` is git-ignored.
 
 ---
 
-## 6. Running
+## How to Use
 
-### 6.1 GUI
+### Launching the GUI
 
-```bash
-./build/ashwire
-```
+Full capture, MITM positioning, raw port scans, ARP black-hole, `iptables`, and `tc` shaping require root privileges:
 
-Device discovery starts automatically (background scan every 15 seconds). The font is resolved relative to the executable directory and the project root, so running from `build/` works.
-
-### 6.2 Root vs. non-root
-
-The full feature set needs root:
-
-| Capability | Needs root | Reason |
-|---|---|---|
-| Live capture | Yes (unless `CAP_NET_RAW` is granted) | `AF_PACKET` / libpcap |
-| ARP black-hole | Yes | Raw ARP frame injection |
-| ARBITER | Yes | Raw injection + `iptables` |
-| Port scanner (GUI) | Raw modes (`TCP SYN`, `FIN`, `NULL`, `XMAS`, `ACK`, `Window`, `Maimon`, `UDP`, `-sO`): Yes; `TCP Connect`: No | Raw IP/TCP/UDP packet crafting (`CAP_NET_RAW`) |
-
-Run with root and X11 access:
-
+**On X11:**
 ```bash
 xhost +local:root
 sudo -E ./build/ashwire
 xhost -local:root
 ```
 
-Without root the application still opens: capture falls back to `procfs` (local socket events only) and raw-socket enforcement is disabled. The UI reports this state (for example `ARP motoru kapalı (root/cap_net_raw gerekli)`).
-
-### 6.3 First run
-
-1. Wait for `AĞDAKİ CİHAZLAR` to populate.
-2. Click `TÜMÜNÜ EKLE` (or add devices one by one with `İzleme Listesine Ekle`).
-3. Start `AĞI İZLE` from the header. With an empty watchlist the app refuses and shows `İzleme listesi boş: önce cihaz ekleyin (TÜMÜNÜ EKLE)`.
-4. To capture and MITM a single device, select it and click `İZLE` on its row.
-5. Use `KES` / `AÇ` for the ARP black-hole.
-
-### 6.4 Headless IDS
-
+**On Wayland (KDE / GNOME):**
 ```bash
-sudo ./build/ashwire --headless [OPTIONS]
+xhost +SI:localuser:root
+sudo -E ./build/ashwire
+xhost -SI:localuser:root
 ```
 
-`--help` / `-h` is handled here, not in GUI mode.
+**Without root (limited mode):**
+```bash
+./build/ashwire
+```
+The GUI still opens, falls back to `procfs` for local socket visibility, and allows `TCP Connect` scans in SONAR, while raw-socket and kernel enforcement features stay safely disabled.
 
-| Option | Description |
+### Typical Workflow (Step by Step)
+
+1. **Discover devices (`DASHBOARD`):** Ashwire automatically runs an ARP sweep every 15 seconds and populates `AĞDAKİ CİHAZLAR`.
+2. **Define your scope (`İZLEME LİSTESİ`):** Click `TÜMÜNÜ EKLE` to watch the whole LAN, or toggle individual devices. Capture and IDS only process hosts in this watchlist.
+3. **Start live monitoring:**
+   - Click **`AĞI İZLE`** in the top header to monitor all watchlisted devices (starts `libpcap` + gateway-level ARP positioning).
+   - Or click **`İZLE`** on a single device row to focus full-MITM capture on that host.
+   - Click **`KES`** / **`AÇ`** on a device row to immediately cut or restore its LAN gateway connectivity (ARP black-hole).
+4. **Visualize & inspect (`ATLAS` & `SIPHON`):**
+   - Switch to **`ATLAS`** to explore the 3D topology, switch layouts (`YÖRÜNGE` / `KATMAN` / `KUVVET`), enable `DIŞ HEDEFLER`, and click any external node to query GeoIP/ASN.
+   - Switch to **`SIPHON`** to filter live traffic (`ip.addr == ...`, `tls.sni`, `dns`, `tcp.flags.syn`, `!arp`), expand PDU layers with synchronized Hex/ASCII highlighting, or save a `.pcap` file.
+5. **Triage threats (`WARDEN`):** Filter alerts by severity, inspect evidence flags and confidence %, switch `TEHDİT HARİTASI` between `HOSTLAR` and `OLAYLAR`, and mark alerts as `İNCELEMEDE`, `ONAYLANDI`, or `YANLIŞ POZİTİF`.
+6. **Scan & check CVEs (`SONAR`):** Pick one or more targets, choose scan type (`TCP SYN`, `UDP`, etc.), port set, and timing (`T0`–`T5`), then click `TARAMAYI BAŞLAT`. Matched CVEs appear in the bottom drawer with CVSS scores and upgrade advice.
+7. **Enforce policies (`ARBITER` & `AEGIS`):**
+   - In **`ARBITER`**, select target IP(s) on the left to add domain/IP block rules (`BLOCKLIST`), apply download/upload caps (`RATE LIMITER`), or block directly from observed traffic (`HISTORY`).
+   - In **`AEGIS`**, start in `GÖZLEM (DRY-RUN)` or `ONAY BEKLE`, verify your Safelist (`BEYAZ LİSTE`), and approve/revert automated actions — or hit **`TÜM MÜDAHALELERİ GERİ AL (ACİL FREN)`** at any time.
+8. **Export audit reports (`DOSSIER`):** Review each host's 0–100 risk breakdown, add persistent analyst notes, and export a standalone **HTML**, **Markdown**, or **JSON** report for a single host or the entire network.
+
+### Troubleshooting
+
+| Symptom | Fix |
 |---|---|
-| `--iface <name>` | Capture interface (default: auto) |
-| `--scope <ip,ip,...>` | Watchlist as a comma-separated IP list |
-| `--scope-cidr <CIDR>` | Build the watchlist from a CIDR (e.g. `192.168.1.0/24`) |
-| `--local-ip <ip>` | This host's IP (self-traffic filter) |
-| `--local-mac <mac>` | This host's MAC (ARP spoof detection) |
-| `--gateway-ip <ip>` | Gateway IP (default: auto) |
-| `--gateway-mac <mac>` | Gateway MAC (default: auto) |
-| `--duration <sec>` | Run time (`0` = until Ctrl+C) |
-| `--out <file>` | Also write alerts as JSONL |
-| `--quiet` | Suppress alert lines on stdout; keep counters |
+| `Cannot open display` / GLFW fails under `sudo` | Run `xhost +SI:localuser:root` (Wayland) or `xhost +local:root` (X11), then launch with `sudo -E ./build/ashwire`. |
+| `İzleme listesi boş` when clicking `AĞI İZLE` | Add devices to `İZLEME LİSTESİ` first (`TÜMÜNÜ EKLE`). |
+| `FONT: Roboto-Regular.ttf bulunamadı` | Run from the project root (`./build/ashwire`) or keep `assets/` next to the binary. |
+| Build fails fetching raylib offline | Install `libraylib-dev >= 6.0` locally or configure with `-DASHWIRE_FETCH_RAYLIB=OFF` after installing raylib from source. |
 
-Example:
+---
+
+## Demo Mode (`--demo`)
+
+Want to explore the full interface, test features safely, or record a showcase without touching a real network or needing `sudo`?
+
+```bash
+./build/ashwire --demo
+```
+
+In `--demo` mode:
+- **Zero root required** and **zero real network activity** (no raw sockets, no `libpcap`, no `iptables`, no `tc`).
+- **Zero disk side effects** — never modifies `~/.config/ashwire/aegis.conf` or `dossier_notes.conf`.
+- Launches with a coherent synthetic lab scenario (`10.42.0.0/24`, 12 hosts, 14 WARDEN alerts, 5 correlated incidents, 5 SONAR targets matched against `assets/cve_db.tsv`, 8 ARBITER rules, 4 rate limits, 7 AEGIS events, pre-populated ATLAS GeoIP/ASN, and live dissected packets flowing through SIPHON & ATLAS).
+- Interactive buttons (`KES`/`AÇ`, `ONAYLA`/`GERİ AL`, `BANLA`, filters, 3D camera, report export) work safely in memory.
+
+---
+
+## Headless IDS Mode (`--headless`)
+
+Run WARDEN without a GUI for continuous monitoring, SIEM pipelines, or false-positive benchmarking:
 
 ```bash
 sudo ./build/ashwire --headless \
@@ -369,149 +257,41 @@ sudo ./build/ashwire --headless \
     --out alarms.jsonl
 ```
 
-Scope is mandatory for useful output. With no `--scope` / `--scope-cidr`, the run prints `Izleme kapsami: 0 IP`, processes no packets and produces zero alerts.
-
-At exit the summary reports:
-
-```text
-[HEADLESS] islenen paket : <n>
-[HEADLESS] toplam uyari : <n>
-[HEADLESS] bastirilan FP: <n>
-[HEADLESS] aktif tracker: <n>
-[HEADLESS] gorulen benzersiz uyari: <n>
-```
-
-JSONL field layout (illustrative values, not a captured alert):
-
-```json
-{"ts":"YYYY-MM-DD HH:MM:SS","sig":"...","src":"192.168.1.50","dst":"192.168.1.1","dport":0,"score":0.00,"sev":"...","conf":0,"ev":0,"desc":"..."}
-```
-
-| Field | Meaning |
+| Option | Description |
 |---|---|
-| `ts` | Alert timestamp |
-| `sig` | Signature/rule name |
-| `src`, `dst` | Source and destination IP |
-| `dport` | Destination port |
-| `score` | Numeric risk score |
-| `sev` | Severity label |
-| `conf` | Confidence (0–100) |
-| `ev` | Evidence bitmask |
-| `desc` | Human-readable description |
+| `--iface <name>` | Capture interface (default: auto-detected) |
+| `--scope <ip,ip,...>` | Comma-separated watchlist IPs |
+| `--scope-cidr <CIDR>` | Generate watchlist from CIDR (e.g. `192.168.1.0/24`) |
+| `--local-ip <ip>` | Host IP (self-traffic filter) |
+| `--local-mac <mac>` | Host MAC (ARP spoof detection) |
+| `--gateway-ip <ip>` | Gateway IP (default: auto) |
+| `--gateway-mac <mac>` | Gateway MAC (default: auto) |
+| `--duration <sec>` | Run duration in seconds (`0` = until `Ctrl+C`) |
+| `--out <file>` | Write alerts to a JSONL file |
+| `--quiet` | Suppress per-alert stdout lines; print final counters only |
 
----
+> **Note:** `--scope` or `--scope-cidr` is required. With an empty scope, the IDS processes zero packets.
 
-## 7. GUI tour
-
-The application uses a unified dark console HUD (Ashwire Ember Node vector logo, top-level navigation tabs, live passive/active status indicator, `AĞI İZLE` trigger, and clock) across seven top-level tabs (`DASHBOARD`, `ATLAS`, `WARDEN`, `SIPHON`, `SONAR`, `ARBITER`, `AEGIS`), with global mouse text selection (`Ctrl+C`, right-click `Seçimi Kopyala` / `Seçimi Temizle` on active selections, double-click smart token selection, and full clipboard shortcuts in all text inputs).
-
-### 7.1 DASHBOARD
-
-Two-region layout:
-
-- **Left — `AĞDAKİ CİHAZLAR`**: live search filter (`Filtrele: IP, MAC, hostname, üretici...`), discovered devices with `AĞ GEÇİDİ` / `YEREL` badges, and per-device `İZLE` (capture + MITM) and `KES` / `AÇ` (ARP black-hole) buttons.
-- **Right — telemetry, lists & logs**:
-  - Top stat cards: `CİHAZ`, `AĞ GEÇİDİ`, and `BU CİHAZ`.
-  - Side-by-side `İZLEME LİSTESİ` (IDS/capture scope; `TÜMÜNÜ EKLE`, per-item remove, `BOŞALT`) and `ENGELLENEN CİHAZLAR` (active ARP black-hole entries).
-  - Compact `CİHAZ DETAYI` (IP, MAC, hostname, vendor, security flags) when a device is selected.
-  - Scrollable `TARAMA KAYITLARI` discovery log.
-
-### 7.2 WARDEN
-
-Two-region SOC layout:
-
-- **Left**: engine telemetry summary (rules, packets, flows, alerts, `Bastırılan FP`, correlation), live search filter, severity filter chips, `FP gizle` toggle, and an interactive single-screen `TEHDİT HARİTASI` (`HOSTLAR` / `OLAYLAR` mode toggle).
-- **Right**: four clickable severity cards (`KRİTİK`, `YÜKSEK`, `ORTA`, `DÜŞÜK`), `TEHDİT ALARMLARI` table, and bottom `ALARM DETAYI` drawer displaying confidence %, `IDS_EV_*` evidence pills, and 1-click SOC triage actions.
-- When the IDS is idle, the panel shows `IDS pasif — 'Ağı İzle' ile ağ trafiğini analiz edin.`
-
-### 7.3 SIPHON
-
-Wireshark-style 3-pane packet analyzer:
-
-- **Controls & stats**: target selection, `AĞI İZLE` / `DURDUR`, ARP spoof state (`ARP SPOOF: AKTIF` / `KAPALI`) and poisoned peer count, live `FullStats` protocol breakdown, `Kendi ARP gizle`, and editable/timestamped `PCAP KAYDET` export (`/tmp/ashwire.pcap` or `/tmp/ashwire_YYYYMMDD_HHMMSS.pcap`).
-- **Filter bar**: display filter supporting `!`/`not`, `frame.len`, `domain`/`sni`/`tls.sni`/`http.host`/`dns.qry`, `tcp.flags.*`, `ip.*`, `tcp/udp.port`, `info contains`, quick protocol chips, `SAAT` / `GÖRELİ` / `DELTA` timestamp modes, and `AKIŞI TAKİP ET` stream isolation.
-- **3-pane view**: top live packet list (with `↑`/`↓`/`Esc` navigation and smooth auto-scroll), bottom-left expandable PDU layer tree, and bottom-right fixed-grid Hex/ASCII dump highlighting the exact `offset..offset+length` bytes of the selected PDU layer.
-
-### 7.4 SONAR
-
-- **Left configuration panel**: multi-target selection from discovered hosts plus extra IP/CIDR/range input; 11 scan modes (`TCP Connect`, `TCP SYN`, `TCP SYN + Frag`, `TCP FIN`, `TCP NULL`, `TCP XMAS`, `TCP ACK`, `TCP Window`, `TCP Maimon`, `UDP`, `IP Protokol (nmap -sO)`); port presets (`Top 100`, `1-1024`, `ÖZEL`, `Tümü`); timing templates (`T0`–`T5`); expandable advanced tuning (`min-rate`/`max-rate pps`, `jitter %`, `retry`, `TTL min/max`, `decoy`, `MAC spoof`, `Fragment`, `Adaptif RTT timeout`, `Sürüm tespiti (nmap -sV)`); and `PARALEL` / `SIRALI KUYRUK` execution mode.
-- **Right results panels**: per-host progress cards at top (with CVE count, max CVSS, and `KRİTİK` badges plus a live `CVE YENİLE` reload button); port results table (`PORT`, `SERVİS`, `VERSİYON`, `CVE / CVSS`, `DURUM`, `YÖNTEM`, `RTT`, `TTL`, `BANNER / BİLGİ`) with a `Yalnız CVE'li` filter; and bottom port detail drawer showing `TLS`/`güven %` badges alongside a scrollable list of all matched offline CVEs (severity, CVSS, affected range, description, and remediation). Offline rules live in `assets/cve_db.tsv` (and optional `~/.config/ashwire/cve_db.tsv` user overlay) so new CVEs can be added and reloaded without recompiling.
-
-### 7.5 ARBITER
-
-Unified top sub-tab bar (`BLOCKLIST`, `RATE LIMITER`, `HISTORY`) backed by a shared left `ARBITER` engine/telemetry + `HEDEF IP` selector panel:
-
-- **`BLOCKLIST`**: switch between `SİTELER` (domain-grouped) and `IP'LER` (host-grouped) views; `DNS`, `RST`, or `İkisi` mode; configurable sinkhole address; global engine toggle; exact, `*`, `*.example.com`, and glob domain rules with mode + hit badges, per-rule `ENGELİ AÇ`, and `TÜMÜNÜ TEMİZLE`.
-- **`RATE LIMITER`**: per-IP `tc`/HTB download/upload shaping with explicit `Ön-ayar (İND/YÜK)` presets (`1/0.5` through `200/100 Mbit`), custom download/upload inputs, active shaper list, and clear-all control.
-- **`HISTORY`**: observed sites per device with hit count, last-seen timestamp, blocked state (`BLOKLA` / `ENGELİ AÇ`), method filter chips (`DNS`, `TLS`, `HTTP`, `QUIC`), expandable event drawer, and `GEÇMİŞİ TEMİZLE`.
-
----
-
-## 8. Project layout
-
-Key files (not an exhaustive tree):
-
-```text
-ashwire/
-├── CMakeLists.txt
-├── README.md
-├── assets/
-│   ├── cve_db.tsv                   # SONAR offline CVE/CVSS matching table
-│   └── fonts/Roboto-Regular.ttf
-├── brand/                           # Ashwire vector/PNG logos and window icons
-├── lib/raygui.h
-├── include/
-│   ├── gui.h
-│   ├── core/{platform.h,utils.h}
-│   ├── network/{arp_scanner,arp_block,siphon,warden,filter_engine,
-│   │            raw_inject,quic_sni,arbiter,arbiter_ratelimit,atlas,aegis}.h
-│   └── sonar/{sonar,service_probe,cve_db}.h
-└── src/
-    ├── main.c
-    ├── core/{platform.c,utils.c}
-    ├── gui/{gui_app,gui_dashboard,gui_atlas,gui_warden,gui_siphon,
-    │        gui_sonar,gui_arbiter,gui_aegis,gui_scope,gui_widgets}.c
-    ├── gui/gui_internal.h
-    ├── network/{arp_scanner,arp_block,siphon,warden,filter_engine,
-    │            raw_inject,quic_sni,arbiter,arbiter_ratelimit,atlas,aegis}.c
-    └── sonar/{sonar,service_probe,cve_db}.c
+**JSONL output format:**
+```json
+{"ts":"2026-12-09 15:00:01","sig":"Hizli TCP SYN Port Taramasi","src":"192.168.1.50","dst":"192.168.1.10","dport":443,"score":0.81,"sev":"YUKSEK","conf":92,"ev":9,"desc":"..."}
 ```
 
-Module dependency map (direct, file-level):
-
-| Module | Responsibility | Main dependencies |
-|---|---|---|
-| `core/platform.c` | Threads, mutexes, interfaces, process helpers | libc, pthread |
-| `core/utils.c` | Dynamic arrays, string/IP/time helpers | libc |
-| `network/arp_scanner.c` | Discovery and classification | platform, utils |
-| `network/siphon.c` | Capture, dissection, `PacketRecord`, pcap writer | platform, utils, quic_sni |
-| `network/filter_engine.c` | Display-filter parser/evaluator | siphon |
-| `network/warden.c` | Signatures, flow/host state, scoring | siphon, platform |
-| `network/raw_inject.c` | Raw Ethernet/IP/UDP/TCP/ICMP frames | platform |
-| `network/arp_block.c` | ARP black-hole | raw_inject, platform |
-| `network/arbiter.c` | Rules, injection, iptables, observations | siphon, raw_inject, platform |
-| `network/arbiter_ratelimit.c` | Per-IP bandwidth shaping (`tc`/HTB) | platform, iproute2 |
-| `network/atlas.c` | Real-time 3D network topology & traffic graph | siphon, warden, sonar, arbiter, arp_block |
-| `network/aegis.c` | Autonomous SOAR rule & response engine | warden, sonar, arbiter, arp_block, atlas |
-| `sonar/sonar.c` | Raw & connect port/protocol scanning, timing, evasion | platform, utils, service_probe, cve_db |
-| `sonar/cve_db.c` | Offline TSV CVE/CVSS rule loader, semver range evaluator & matcher | platform |
-| `gui/gui_widgets.c` | Shared UI components, global mouse text selection, clipboard & context menus | raylib, raygui |
-| `gui/gui_*.c` | Rendering and UI actions for all 7 tabs | gui_widgets, gui_internal, all engines |
+On exit, headless mode prints a summary (`islenen paket`, `toplam uyari`, `bastirilan FP`, `aktif tracker`, `gorulen benzersiz uyari`).
 
 ---
 
-## 9. Limits and operational notes
+## Limits & Operational Notes
 
-- **Raw SONAR modes need root/`CAP_NET_RAW`.** `TCP SYN`, `FIN`, `NULL`, `XMAS`, `ACK`, `Window`, `Maimon`, `UDP`, and `IP Protokol (nmap -sO)` craft raw packets; without privileges, use `TCP Connect`.
-- **ARBITER needs an in-path position.** Without the ARP spoof/MITM started by `İZLE` or `AĞI İZLE`, only the local host's own traffic can be enforced through `INPUT`/`OUTPUT`.
-- **ARP black-hole is not a MITM.** It does not forward traffic; it only poisons ARP entries. Removal restores connectivity, and ARP entries also age out on their own.
-- **IDS needs a non-empty watchlist.** This applies to both GUI and headless mode. Empty scope means zero processed packets.
-- **Non-root mode is limited.** Capture falls back to `procfs`, and raw injection, raw SONAR modes, ARP black-hole, ARBITER and iptables are unavailable.
-- **No automated test suite.** Build and runtime verification are manual (sections 5.3 and 6.4).
-- **Warnings are expected.** The current GCC build emits warnings but is not built with `-Werror`.
+- **Privileges:** Live `libpcap` capture, ARP positioning/black-hole, ARBITER injection/`iptables`/`tc`, and raw SONAR scan modes (`SYN`, `FIN`, `NULL`, `XMAS`, `ACK`, `Window`, `Maimon`, `UDP`, `-sO`) require root or `CAP_NET_RAW`/`CAP_NET_ADMIN`. Without privileges, use `--demo` or non-root fallback (`procfs` + `TCP Connect`).
+- **In-path requirement for ARBITER:** Ashwire is not an inline router. To enforce DNS/RST/ICMP rules on another host's traffic, start `İZLE` or `AĞI İZLE` first so traffic traverses the host; the `iptables` chain also hooks `INPUT`/`OUTPUT` for local host rules.
+- **ARP black-hole vs. MITM:** `KES` / `AÇ` poisons ARP entries without forwarding traffic (isolation, not MITM). Removing the block sends corrective ARP replies to restore connectivity.
+- **Mandatory watchlist scope:** Both GUI and headless IDS require a non-empty watchlist to process packets.
+- **Offline CVE database:** SONAR reads `assets/cve_db.tsv` (plus an optional user overlay at `~/.config/ashwire/cve_db.tsv`) and can reload rules live via `CVE YENİLE` without recompiling.
+- **Persistent user config:** AEGIS rules and DOSSIER analyst notes are stored under `~/.config/ashwire/` (skipped in `--demo` mode).
 
 ---
 
-## 10. Legal
+## Legal
 
-Ashwire is intended for education and authorized security testing only. Using it against networks or devices you do not own, or do not have explicit permission to test, may be illegal. The user is solely responsible for compliance with applicable law and for any consequences of use.
+Ashwire is developed for **education, research, and authorized network administration / security testing only**. Running active discovery, MITM interception, packet injection, ARP blocking, or port scanning against networks or devices you do not own or lack explicit written permission to test may violate applicable laws. You are solely responsible for ensuring lawful and authorized use.

@@ -41,6 +41,7 @@
 #include "arbiter.h"
 #include "arbiter_ratelimit.h"
 #include "arbiter_internal.h"
+#include "demo.h"
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -341,6 +342,11 @@ static void dc_rl_teardown(void) {
 
 static int dc_rl_kernel_apply(const char *tc, const char *ipt,
                               const char *iface, ArbiterRateLimitRule *r) {
+    if (demo_is_active()) {
+        r->down_eff_kbps = r->down_kbps;
+        r->up_eff_kbps = r->up_kbps;
+        return ARB_RL_OK;
+    }
     unsigned slot = r->mark & 0xFFFFu;
     char cls_lan[32], cls_ifb[32], rate[32], mstr[16];
 
@@ -397,7 +403,7 @@ static int dc_rl_kernel_apply(const char *tc, const char *ipt,
  * (arayuz kaybolduysa en azindan tc tarafi temizlenir). */
 static void dc_rl_kernel_clear(const char *tc, const char *ipt,
                                const char *iface, ArbiterRateLimitRule *r) {
-    if (!r->mark) {
+    if (demo_is_active() || !r->mark) {
         r->applied = 0;
         r->down_eff_kbps = 0;
         r->up_eff_kbps = 0;
@@ -558,7 +564,12 @@ int arbiter_ratelimit_set(const char *ip, int down_kbps, int up_kbps) {
     r->error = ARB_RL_OK;
     r->applied = 0;
 
-    if (!have_iface) {
+    if (demo_is_active()) {
+        r->down_eff_kbps = r->down_kbps;
+        r->up_eff_kbps = r->up_kbps;
+        r->applied = 1;
+        rc = ARB_RL_OK;
+    } else if (!have_iface) {
         rc = ARB_RL_ERR_IFACE;
     } else if (!tc) {
         rc = ARB_RL_ERR_TC;

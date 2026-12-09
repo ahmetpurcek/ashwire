@@ -15,6 +15,7 @@
  * toparlar. MAC'i hiç çözülememiş hedeflerde kendiliğinden düzelme beklenir.
  */
 #include "arp_block.h"
+#include "demo.h"
 #include "platform.h"
 
 #include <stdio.h>
@@ -423,6 +424,10 @@ void arp_block_init(void) {
     block_lock_ensure();
     if (g_running) return;
     g_running = 1;
+    if (demo_is_active()) {
+        g_engine_ok = 1;
+        return;
+    }
     platform_thread_create(&g_thread, arp_block_worker, NULL);
     platform_thread_detach(g_thread);
     fprintf(stderr, "[ARP_BLOCK] Motor baslatildi.\n");
@@ -431,6 +436,7 @@ void arp_block_init(void) {
 void arp_block_cleanup(void) {
     if (!g_running) return;
     g_running = 0;
+    if (demo_is_active()) return;
     platform_sleep_ms(1500);   /* işçi restore paketlerini göndersin */
 }
 

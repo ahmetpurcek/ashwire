@@ -6,6 +6,7 @@
  * sureli (TTL) ve kalici (disk) kurallarla mudahale eder.
  */
 #include "aegis.h"
+#include "demo.h"
 #include "warden.h"
 #include "sonar.h"
 #include "arbiter.h"
@@ -502,12 +503,12 @@ void aegis_init(void) {
     platform_mutex_unlock(&g_ag_lock);
 
     /* Kayitli konfigurasyon varsa yukle (yoksa varsayilanlar kalir) */
-    aegis_load_config();
+    if (!demo_is_active()) aegis_load_config();
 }
 
 void aegis_cleanup(void) {
     if (!g_ag_inited) return;
-    aegis_save_config();
+    if (!demo_is_active()) aegis_save_config();
     platform_mutex_destroy(&g_ag_lock);
     g_ag_inited = 0;
 }
@@ -536,6 +537,7 @@ AegisMode aegis_get_mode(void) {
 }
 
 int aegis_save_config(void) {
+    if (demo_is_active()) return 0;
     if (!g_ag_inited || !g_ag_cfg_path[0]) return -1;
     char tmp_path[280];
     snprintf(tmp_path, sizeof(tmp_path), "%.255s.tmp", g_ag_cfg_path);
@@ -990,6 +992,10 @@ void aegis_tick(const ScanResults *scan) {
         platform_mutex_unlock(&g_ag_lock);
     }
 
+    /* Demo modunda yalnizca TTL geri sayim/bitis ve baseline kurulur;
+     * hazir kurgulanmis olay akisi uzerine tekrarli otomatik alarm basilmaz. */
+    if (demo_is_active()) return;
+
     /* 3. Mod KAPALI ise yeni kural degerlendirmesi yapma */
     AegisRule rules[AEGIS_MAX_RULES];
     int rn = 0;
@@ -1405,4 +1411,42 @@ const char *aegis_status_name(AegisEventStatus s) {
     case AEGIS_EV_FAILED:       return "HATA";
     default:                    return "-";
     }
+}
+
+void aegis_demo_seed_state(AegisMode mode,
+                           const AegisEvent *events, int ev_n,
+                           const AegisSafeEntry *safe, int safe_n,
+                           const uint32_t *rule_triggers, int trig_n,
+                           uint64_t tot_trig, uint64_t tot_applied,
+                           uint64_t tot_reverted, uint64_t tot_expired) {
+    if (!g_ag_inited) aegis_init();
+    double now_mono = ag_now_mono();
+    platform_mutex_lock(&g_ag_lock);
+    g_ag_mode = mode;
+    if (rule_triggers && trig_n > 0) {
+        int n = (trig_n < g_ag_rule_n) ? trig_n : g_ag_rule_n;
+        for (int i = 0; i < n; i++) {
+            g_ag_rules[i].trigger_count = rule_triggers[i];
+            if (rule_triggers[i] > 0) g_ag_rules[i].last_triggered = now_mono - (double)(i * 45 + 12);
+        }
+    }
+    g_ag_safe_n = 0;
+    if (safe && safe_n > 0) {
+        for (int i = 0; i < safe_n && g_ag_safe_n < AEGIS_MAX_SAFELIST; i++)
+            g_ag_safe[g_ag_safe_n++] = safe[i];
+    }
+    g_ag_event_n = 0;
+    g_ag_next_ev_id = 1;
+    if (events && ev_n > 0) {
+        for (int i = 0; i < ev_n && g_ag_event_n < AEGIS_MAX_EVENTS; i++) {
+            g_ag_events[g_ag_event_n] = events[i];
+            g_ag_events[g_ag_event_n].id = g_ag_next_ev_id++;
+            g_ag_event_n++;
+        }
+    }
+    g_ag_stat_triggers = tot_trig;
+    g_ag_stat_applied  = tot_applied;
+    g_ag_stat_reverted = tot_reverted;
+    g_ag_stat_expired  = tot_expired;
+    platform_mutex_unlock(&g_ag_lock);
 }

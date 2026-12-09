@@ -307,4 +307,7 @@ const char *portscan_timing_name(int level);
 /* Seçilen template'in çözülmüş değerlerini döndürür (GUI önizlemesi). */
 void        portscan_timing_preview(int level, StealthConfig *out);
 
+/* Demo modu: tamamlanmis tarama hedefini dogrudan ekle */
+void        portscan_demo_add_target(const PortScanResults *res);
+
 #endif /* SONAR_H */
