@@ -79,6 +79,8 @@ typedef struct {
     int              min_conf;         /* 0..100 */
     float            threshold_val;    /* CVSS esigi veya KB/s esigi */
     char             pattern[128];     /* imza / domain / port listesi / vendor (virgullu) */
+    char             target_ip[MAX_IP_LEN];      /* "" = any LAN host, else specific host IP */
+    char             action_domain[MAX_DOMAIN_LEN]; /* explicit domain for BLOCK DOMAIN ("" = matched) */
     unsigned         actions;          /* AEGIS_ACT_* bitmask */
     int              rl_down_kbps;     /* Hiz limiti indirme (kbps) */
     int              rl_up_kbps;       /* Hiz limiti yukleme (kbps) */

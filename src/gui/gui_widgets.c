@@ -152,46 +152,61 @@ void ui_end_scissor(void) {
   EndScissorMode();
 }
 
+/* Global +2pt okunabilirlik olcegi (min 9pt etiket, 10pt govde/buton, 11pt baslik).
+ * 11pt ve uzeri boyutlar (ust header, buyuk sayaclar) aynen korunur. */
+static inline int ui_eff_sz(int size) {
+  if (size <= 0) return 9;
+  if (size <= 7) return 9;
+  if (size == 8) return 10;
+  if (size == 9) return 11;
+  if (size == 10) return 11;
+  return size;
+}
+
 void DrawTextC(const char *text, int x, int y, int size, Color color) {
   if (!text) return;
+  int es = ui_eff_sz(size);
   if (g_custom_font.texture.id > 0) {
-    DrawTextEx(g_custom_font, text, (Vector2){(float)x, (float)y}, (float)size,
+    DrawTextEx(g_custom_font, text, (Vector2){(float)x, (float)y}, (float)es,
                1.0f, color);
   } else {
-    DrawText(text, x, y, size, color);
+    DrawText(text, x, y, es, color);
   }
-  ts_record_span(text, x, y, size, 1.0f);
+  ts_record_span(text, x, y, es, 1.0f);
 }
 
 void DrawTextBold(const char *text, int x, int y, int size, float spacing,
                   Color color) {
   if (!text) return;
+  int es = ui_eff_sz(size);
   if (g_custom_font.texture.id > 0) {
-    DrawTextEx(g_custom_font, text, (Vector2){(float)x, (float)y}, (float)size,
+    DrawTextEx(g_custom_font, text, (Vector2){(float)x, (float)y}, (float)es,
                spacing, color);
     DrawTextEx(g_custom_font, text, (Vector2){(float)x + 0.65f, (float)y},
-               (float)size, spacing, color);
+               (float)es, spacing, color);
   } else {
-    DrawText(text, x, y, size, color);
-    DrawText(text, x + 1, y, size, color);
+    DrawText(text, x, y, es, color);
+    DrawText(text, x + 1, y, es, color);
   }
-  ts_record_span(text, x, y, size, spacing);
+  ts_record_span(text, x, y, es, spacing);
 }
 
 int ui_text_w(const char *text, int size) {
+  int es = ui_eff_sz(size);
   if (g_custom_font.texture.id > 0) {
-    Vector2 m = MeasureTextEx(g_custom_font, text, (float)size, 1.0f);
+    Vector2 m = MeasureTextEx(g_custom_font, text, (float)es, 1.0f);
     return (int)m.x;
   }
-  return MeasureText(text, size);
+  return MeasureText(text, es);
 }
 
 int ui_text_w_sp(const char *text, int size, float spacing) {
+  int es = ui_eff_sz(size);
   if (g_custom_font.texture.id > 0) {
-    Vector2 m = MeasureTextEx(g_custom_font, text, (float)size, spacing);
+    Vector2 m = MeasureTextEx(g_custom_font, text, (float)es, spacing);
     return (int)m.x;
   }
-  return MeasureText(text, size);
+  return MeasureText(text, es);
 }
 
 void DrawRoundedPanel(Rectangle r, Color bg, Color border) {
@@ -318,21 +333,22 @@ void draw_dot_label(int x, int y, Color dot, const char *label,
   DrawTextC(label, x + 12, y, size, text);
 }
 
-/* IDS backend ASCII onem belirteci -> ekranda Turkce gosterim */
+/* IDS backend severity token -> English display label */
 const char *sev_tr(const char *sev) {
   if (!sev) return "";
-  if (strcmp(sev, "KRITIK") == 0) return "KRİTİK";
-  if (strcmp(sev, "YUKSEK") == 0) return "YÜKSEK";
-  if (strcmp(sev, "DUSUK") == 0)  return "DÜŞÜK";
-  return sev; /* ORTA zaten dogru */
+  if (strcmp(sev, "KRITIK") == 0 || strcmp(sev, "CRITICAL") == 0) return "CRITICAL";
+  if (strcmp(sev, "YUKSEK") == 0 || strcmp(sev, "HIGH") == 0)     return "HIGH";
+  if (strcmp(sev, "ORTA") == 0   || strcmp(sev, "MEDIUM") == 0)   return "MEDIUM";
+  if (strcmp(sev, "DUSUK") == 0  || strcmp(sev, "LOW") == 0)      return "LOW";
+  return sev;
 }
 
-/* Secilen onem derecesi -> renk (IDS alarmlari) */
+/* Severity -> color (IDS alerts) */
 Color severity_color(const char *sev) {
-  if (sev && strcmp(sev, "KRITIK") == 0) return COLOR_RED;
-  if (sev && strcmp(sev, "YUKSEK") == 0) return COLOR_ORANGE;
-  if (sev && strcmp(sev, "ORTA") == 0) return COLOR_YELLOW;
-  return COLOR_GREEN; /* DUSUK / bilinmeyen */
+  if (sev && (strcmp(sev, "KRITIK") == 0 || strcmp(sev, "CRITICAL") == 0)) return COLOR_RED;
+  if (sev && (strcmp(sev, "YUKSEK") == 0 || strcmp(sev, "HIGH") == 0))     return COLOR_ORANGE;
+  if (sev && (strcmp(sev, "ORTA") == 0   || strcmp(sev, "MEDIUM") == 0))   return COLOR_YELLOW;
+  return COLOR_GREEN;
 }
 
 /* CVE onem derecesi -> renk (port tarayici) */
@@ -398,11 +414,12 @@ void draw_panel_title(int x, int y, const char *title, int size,
 
 /* Saydam dolgulu rozet (yazi genisligine gore) */
 void draw_badge(int x, int y, const char *text, int size, Color color) {
+  int es = ui_eff_sz(size);
   int w = ui_text_w(text, size) + 12;
-  DrawRectangleRounded((Rectangle){(float)x, (float)y, (float)w, size + 6},
+  DrawRectangleRounded((Rectangle){(float)x, (float)y, (float)w, (float)(es + 6)},
                        0.5f, 4, ui_alpha(color, 26));
   DrawRectangleRoundedLinesEx(
-      (Rectangle){(float)x, (float)y, (float)w, (float)(size + 6)}, 0.5f, 4,
+      (Rectangle){(float)x, (float)y, (float)w, (float)(es + 6)}, 0.5f, 4,
       1.0f, ui_alpha(color, 70));
   DrawTextC(text, x + 6, y + 3, size, color);
 }
@@ -433,14 +450,14 @@ void ui_clip_text(int x, int y, int size, Color col, int maxw, const char *s) {
   g_clip_orig_text = NULL;
 }
 
-/* Sonar/Audit uyumlu bolum basligi: 3px sol cizgi + 9px baslik + sagda ipucu */
+/* Sonar/Audit uyumlu bolum basligi: 3px sol cizgi + 11px baslik + sagda 9px ipucu */
 void ui_section_header(int x, int y, int w, const char *title, Color bar_col,
                        const char *hint, Color hint_col) {
-  DrawRectangle(x, y + 1, 3, 9, bar_col);
+  DrawRectangle(x, y + 1, 3, 10, bar_col);
   DrawTextC(title, x + 9, y, 9, COLOR_TEXT);
   if (hint && hint[0]) {
     int hw = ui_text_w(hint, 7);
-    int max_x = x + 9 + ui_text_w(title, 9) + 8;
+    int max_x = x + 9 + ui_text_w(title, 9) + 10;
     int hx = x + w - hw;
     if (hx >= max_x) DrawTextC(hint, hx, y + 1, 7, hint_col);
   }
@@ -458,14 +475,15 @@ int ui_action_btn(Rectangle r, const char *label, Color accent, int enabled,
                                       : (Color){72, 66, 62, 110});
   Color tc = enabled ? (hov ? COLOR_TEXT : COLOR_TEXT_SEC)
                      : ui_alpha(COLOR_TEXT_DIM, 130);
-  int maxw = (int)r.width - 6;
+  int es = ui_eff_sz(font_sz);
+  int maxw = (int)r.width - 8;
   int tw = ui_text_w(label, font_sz);
-  int ty = (int)(r.y + (r.height - font_sz) * 0.5f);
+  int ty = (int)(r.y + (r.height - (float)es) * 0.5f);
   g_textsel_suppress++;
   if (maxw > 0 && tw > maxw) {
-    ui_clip_text((int)r.x + 3, ty, font_sz, tc, maxw, label);
+    ui_clip_text((int)r.x + 4, ty, font_sz, tc, maxw, label);
   } else {
-    DrawTextC(label, (int)(r.x + (r.width - tw) * 0.5f), ty, font_sz, tc);
+    DrawTextC(label, (int)(r.x + (r.width - (float)tw) * 0.5f), ty, font_sz, tc);
   }
   g_textsel_suppress--;
   return enabled && hov && IsMouseButtonPressed(MOUSE_BUTTON_LEFT);
@@ -483,14 +501,15 @@ int ui_toggle_chip(Rectangle r, const char *label, int active, Color col,
                                : ui_alpha(COLOR_TEXT_DIM, 120));
   DrawRectangleRounded(r, 0.28f, 5, bg);
   DrawRectangleRoundedLinesEx(r, 0.28f, 5, 1.0f, bd);
-  int maxw = (int)r.width - 6;
+  int es = ui_eff_sz(font_sz);
+  int maxw = (int)r.width - 8;
   int tw = ui_text_w(label, font_sz);
-  int ty = (int)(r.y + (r.height - font_sz) * 0.5f);
+  int ty = (int)(r.y + (r.height - (float)es) * 0.5f);
   g_textsel_suppress++;
   if (maxw > 0 && tw > maxw) {
-    ui_clip_text((int)r.x + 3, ty, font_sz, tx, maxw, label);
+    ui_clip_text((int)r.x + 4, ty, font_sz, tx, maxw, label);
   } else {
-    DrawTextC(label, (int)(r.x + (r.width - tw) * 0.5f), ty, font_sz, tx);
+    DrawTextC(label, (int)(r.x + (r.width - (float)tw) * 0.5f), ty, font_sz, tx);
   }
   g_textsel_suppress--;
   return enabled && hov && IsMouseButtonPressed(MOUSE_BUTTON_LEFT);
@@ -498,32 +517,29 @@ int ui_toggle_chip(Rectangle r, const char *label, int active, Color col,
 
 /* Kompakt Sonar rozeti: cizilen genisligi doner (yan yana dizilim icin) */
 int ui_pill_badge(int x, int y, const char *text, int size, Color c) {
-  int w = ui_text_w(text, size) + 10;
-  int h = size + 5;
+  int es = ui_eff_sz(size);
+  int w = ui_text_w(text, size) + 12;
+  int h = es + 5;
   DrawRectangleRounded((Rectangle){(float)x, (float)y, (float)w, (float)h},
                        0.5f, 4, ui_alpha(c, 30));
   DrawRectangleRoundedLinesEx(
       (Rectangle){(float)x, (float)y, (float)w, (float)h}, 0.5f, 4, 1.0f,
       ui_alpha(c, 130));
-  DrawTextC(text, x + 5, y + 2, size, c);
+  DrawTextC(text, x + 6, y + 2, size, c);
   return w;
 }
 
-/* Ortak alt-sekme cubugu — ust HUD paneliyle birebir ayni tasarim:
- * ust barin altindaki 1px ayirici cizgiden sonra koyu serit, ortalanmis
- * kutusuz sekmeler ve aktif sekmede yazinin altinda net renkli cizgi.
- * Doner: bu karede tiklanan sekme indeksi, tiklanmadiysa -1. */
+/* Ortak alt-sekme cubugu */
 int subtab_bar(int W, int x, int y, const char *const *labels,
                const Color *colors, int count, int active) {
   (void)colors;
   const int H = GUI_SUBBAR_H;
-  /* Ust barin 1px alt cizgisinin hemen altinda devam eden koyu serit + alt sinir */
   DrawRectangle(0, y, W, H, COLOR_HEADER_BG);
   DrawRectangle(0, y + H - 1, W, 1, ui_alpha(COLOR_BORDER, 140));
 
-  const int font_sz = 10;
+  const int font_sz = 11;
   const float sp = 1.0f;
-  const int gap = 24;
+  const int gap = 28;
   int total_w = 0;
   int tws[8];
   int n = count > 8 ? 8 : count;
@@ -744,9 +760,9 @@ static void ts_copy_to_clipboard(const char *text) {
   prev[j] = '\0';
 
   if (prev[0]) {
-    snprintf(g_copy_toast, sizeof(g_copy_toast), "Kopyalandı: %.100s", prev);
+    snprintf(g_copy_toast, sizeof(g_copy_toast), "Copied: %.100s", prev);
   } else {
-    snprintf(g_copy_toast, sizeof(g_copy_toast), "Panoya kopyalandı");
+    snprintf(g_copy_toast, sizeof(g_copy_toast), "Copied to clipboard");
   }
   g_copy_toast_ts = GetTime();
 }
@@ -825,9 +841,9 @@ static int ts_point_in_selection(Vector2 mp) {
 }
 
 static void ts_cmenu_layout(int W, int H, Vector2 anchor) {
-  const float mw = 186.0f;
-  const float hdr_h = g_cmenu.header[0] ? 20.0f : 0.0f;
-  const float row_h = 22.0f;
+  const float mw = 198.0f;
+  const float hdr_h = g_cmenu.header[0] ? 22.0f : 0.0f;
+  const float row_h = 24.0f;
   const float mh = 8.0f + hdr_h + (float)g_cmenu.item_count * row_h;
 
   float mx = anchor.x + 2.0f;
@@ -857,16 +873,16 @@ static void ts_open_cmenu_tb(int tb_idx, Vector2 mp, int W, int H) {
   g_cmenu.tb_buf = tb->text;
   g_cmenu.tb_size = tb->text_size;
   g_cmenu.tb_was_edit = tb->edit_mode;
-  snprintf(g_cmenu.header, sizeof(g_cmenu.header), "Metin Kutusu");
+  snprintf(g_cmenu.header, sizeof(g_cmenu.header), "Text Input");
 
   int has_txt = (tb->text && tb->text[0] != '\0');
   const char *clip = GetClipboardText();
   int has_clip = (clip && clip[0] != '\0');
 
-  ts_cmenu_add(CMACT_TB_COPY,  "Kopyala",  "Ctrl+C", has_txt);
-  ts_cmenu_add(CMACT_TB_PASTE, "Yapıştır", "Ctrl+V", has_clip);
-  ts_cmenu_add(CMACT_TB_CUT,   "Kes",      "Ctrl+X", has_txt);
-  ts_cmenu_add(CMACT_TB_CLEAR, "Temizle",  "",       has_txt);
+  ts_cmenu_add(CMACT_TB_COPY,  "Copy",  "Ctrl+C", has_txt);
+  ts_cmenu_add(CMACT_TB_PASTE, "Paste", "Ctrl+V", has_clip);
+  ts_cmenu_add(CMACT_TB_CUT,   "Cut",   "Ctrl+X", has_txt);
+  ts_cmenu_add(CMACT_TB_CLEAR, "Clear", "",       has_txt);
   ts_cmenu_layout(W, H, mp);
 }
 
@@ -877,8 +893,8 @@ static void ts_open_cmenu_sel(Vector2 mp, int W, int H) {
   g_cmenu.open = 1;
   g_cmenu.kind = CMENU_TEXT;
 
-  ts_cmenu_add(CMACT_COPY_SEL,  "Seçimi Kopyala", "Ctrl+C", 1);
-  ts_cmenu_add(CMACT_CLEAR_SEL, "Seçimi Temizle", "Esc",    1);
+  ts_cmenu_add(CMACT_COPY_SEL,  "Copy Selection",  "Ctrl+C", 1);
+  ts_cmenu_add(CMACT_CLEAR_SEL, "Clear Selection", "Esc",    1);
   ts_cmenu_layout(W, H, mp);
 }
 
@@ -1413,7 +1429,7 @@ void ui_textsel_end_frame(int W, int H) {
     if (g_cmenu.header[0]) {
       ui_clip_text((int)r.x + 9, (int)y + 4, 7, COLOR_TEXT_DIM,
                    (int)r.width - 18, g_cmenu.header);
-      y += 17.0f;
+      y += 19.0f;
       DrawRectangle((int)r.x + 6, (int)y, (int)r.width - 12, 1,
                     ui_alpha(COLOR_BORDER, 120));
       y += 3.0f;
@@ -1421,7 +1437,7 @@ void ui_textsel_end_frame(int W, int H) {
 
     for (int i = 0; i < g_cmenu.item_count; i++) {
       const CmenuItem *it = &g_cmenu.items[i];
-      Rectangle rr = {r.x + 4.0f, y, r.width - 8.0f, 20.0f};
+      Rectangle rr = {r.x + 4.0f, y, r.width - 8.0f, 22.0f};
       int hov = it->enabled && CheckCollisionPointRec(mp, rr);
       if (hov) {
         DrawRectangleRounded(rr, 0.22f, 4, ui_alpha(COLOR_ACCENT2, 48));
@@ -1429,14 +1445,14 @@ void ui_textsel_end_frame(int W, int H) {
       Color lc = it->enabled ? (hov ? COLOR_TEXT : COLOR_TEXT_SEC)
                              : ui_alpha(COLOR_TEXT_DIM, 110);
       int hint_w = (it->hint && it->hint[0]) ? ui_text_w(it->hint, 7) + 8 : 0;
-      ui_clip_text((int)rr.x + 6, (int)rr.y + 5, 8, lc,
+      ui_clip_text((int)rr.x + 6, (int)rr.y + 6, 8, lc,
                    (int)rr.width - 12 - hint_w, it->label);
       if (it->hint && it->hint[0]) {
         int hw = ui_text_w(it->hint, 7);
         DrawTextC(it->hint, (int)(rr.x + rr.width) - hw - 6, (int)rr.y + 6, 7,
                   it->enabled ? COLOR_TEXT_DIM : ui_alpha(COLOR_TEXT_DIM, 90));
       }
-      y += 22.0f;
+      y += 24.0f;
     }
   }
 
@@ -1449,11 +1465,11 @@ void ui_textsel_end_frame(int W, int H) {
     int a_bd = (int)(185.0f * alpha_f);
     int a_tx = (int)(255.0f * alpha_f);
 
-    int max_tw = 270;
+    int max_tw = 290;
     int tw = ui_text_w(g_copy_toast, 8);
     if (tw > max_tw) tw = max_tw;
     float bw = (float)(tw + 26);
-    float bh = 22.0f;
+    float bh = 24.0f;
     Rectangle tr = {(float)W - bw - 14.0f, (float)H - bh - 12.0f, bw, bh};
 
     DrawRectangleRounded(tr, 0.25f, 5, (Color){18, 22, 20, (unsigned char)a_bg});

@@ -171,13 +171,13 @@ static void at_fmt_hms(time_t ts, char *out, size_t sz) {
 
 static void at_fmt_ttl(int sec, char *out, size_t sz) {
     if (sec <= 0) {
-        snprintf(out, sz, "kalıcı");
+        snprintf(out, sz, "permanent");
         return;
     }
     int m = sec / 60;
     int s = sec % 60;
     if (m >= 60) {
-        snprintf(out, sz, "%ds %02dd", m / 60, m % 60);
+        snprintf(out, sz, "%dh %02dm", m / 60, m % 60);
     } else {
         snprintf(out, sz, "%02d:%02d", m, s);
     }
@@ -244,11 +244,11 @@ static Color at_node_accent(const AtlasNode *nd) {
 }
 
 static const char *at_node_display_name(const AtlasNode *nd) {
-    if (nd->kind == ATLAS_NODE_WAN) return "İNTERNET / WAN";
+    if (nd->kind == ATLAS_NODE_WAN) return "INTERNET / WAN";
     if (nd->kind == ATLAS_NODE_EXTERNAL) {
         if (nd->resolved_domain[0]) return nd->resolved_domain;
         if (nd->label[0]) return nd->label;
-        return nd->ip[0] ? nd->ip : "Dış Hedef";
+        return nd->ip[0] ? nd->ip : "External Host";
     }
     return nd->ip[0] ? nd->ip : nd->label;
 }
@@ -856,13 +856,13 @@ static void at_draw_projected_labels(const AtlasGraph *g, Camera3D cam,
 
         char tag[96];
         if (nd->kind == ATLAS_NODE_WAN) {
-            snprintf(tag, sizeof(tag), "İNTERNET / WAN");
+            snprintf(tag, sizeof(tag), "INTERNET / WAN");
         } else if (nd->kind == ATLAS_NODE_EXTERNAL) {
             snprintf(tag, sizeof(tag), "%.32s", nd->label[0] ? nd->label : nd->ip);
         } else if (nd->is_gateway) {
             snprintf(tag, sizeof(tag), "GW · %.40s", nd->ip);
         } else if (nd->is_local) {
-            snprintf(tag, sizeof(tag), "BU CİHAZ · %.40s", nd->ip);
+            snprintf(tag, sizeof(tag), "THIS HOST · %.40s", nd->ip);
         } else if (nd->kind == ATLAS_NODE_SERVER) {
             snprintf(tag, sizeof(tag), "SRV · %.40s", nd->ip);
         } else {
@@ -874,7 +874,7 @@ static void at_draw_projected_labels(const AtlasGraph *g, Camera3D cam,
         Color ec = COLOR_SOFT_ORANGE;
         if (nd->kind == ATLAS_NODE_EXTERNAL) {
             if (nd->is_blocked) {
-                snprintf(extra, sizeof(extra), "BLOK");
+                snprintf(extra, sizeof(extra), "BLOCK");
                 ec = COLOR_RED;
             } else if (nd->service_hint[0]) {
                 snprintf(extra, sizeof(extra), "%.12s", nd->service_hint);
@@ -882,7 +882,7 @@ static void at_draw_projected_labels(const AtlasGraph *g, Camera3D cam,
             }
         } else {
             if (nd->is_blocked) {
-                snprintf(extra, sizeof(extra), "KES");
+                snprintf(extra, sizeof(extra), "CUT");
                 ec = COLOR_RED;
             } else if (nd->alert_count > 0) {
                 snprintf(extra, sizeof(extra), "!%d", nd->alert_count);
@@ -904,7 +904,7 @@ static void at_draw_projected_labels(const AtlasGraph *g, Camera3D cam,
         int ew = extra[0] ? (ui_text_w(extra, 7) + 8) : 0;
 
         int pw = tw + 18 + ew;
-        int ph = 16;
+        int ph = 18;
         float bx = list[k].sx - (float)pw * 0.5f;
         float by = list[k].sy - (float)ph;
 
@@ -934,46 +934,43 @@ static void at_draw_hover_hud(Rectangle vp, const AtlasGraph *g, int hover_idx) 
     const AtlasNode *nd = &g->nodes[hover_idx];
     Color acc = at_node_accent(nd);
 
-    int cw = 248;
-    if ((int)vp.width < 290) cw = (int)vp.width - 20;
+    int cw = 272;
+    if ((int)vp.width < 310) cw = (int)vp.width - 20;
     int cx = (int)vp.x + 10;
     int cy = (int)vp.y + 10;
 
-    /* Durum rozetleri satirina ihtiyac var mi? */
     int has_badges = (nd->is_blocked || nd->is_mitm_target || nd->aegis_protected ||
                       nd->aegis_active_count > 0 || nd->alert_count > 0 ||
                       nd->open_ports > 0 || nd->is_rate_limited ||
                       nd->geo_state == 2 || nd->service_hint[0]);
-    int ch = has_badges ? 78 : 60;
+    int ch = has_badges ? 88 : 68;
 
     Rectangle card = {(float)cx, (float)cy, (float)cw, (float)ch};
     DrawRectangleRounded(card, 0.08f, 6, (Color){12, 13, 17, 234});
     DrawRectangleRoundedLinesEx(card, 0.08f, 6, 1.0f, ui_alpha(acc, 185));
 
-    /* Satir 1: Baslik + Risk / Durum rozeti */
-    char rbadge[20];
+    char rbadge[24];
     Color rcol = COLOR_GREEN;
     if (nd->kind == ATLAS_NODE_EXTERNAL) {
-        if (nd->is_blocked) { snprintf(rbadge, sizeof(rbadge), "BLOK"); rcol = COLOR_RED; }
-        else if (nd->org_name[0]) { snprintf(rbadge, sizeof(rbadge), "DIŞ"); rcol = COLOR_SOFT_ORANGE; }
-        else { snprintf(rbadge, sizeof(rbadge), "DIŞ IP"); rcol = COLOR_TEXT_DIM; }
+        if (nd->is_blocked) { snprintf(rbadge, sizeof(rbadge), "BLOCKED"); rcol = COLOR_RED; }
+        else if (nd->org_name[0]) { snprintf(rbadge, sizeof(rbadge), "EXT"); rcol = COLOR_SOFT_ORANGE; }
+        else { snprintf(rbadge, sizeof(rbadge), "EXT IP"); rcol = COLOR_TEXT_DIM; }
     } else if (nd->kind == ATLAS_NODE_WAN) {
-        snprintf(rbadge, sizeof(rbadge), "%d HEDEF", g->ext_count);
+        snprintf(rbadge, sizeof(rbadge), "%d EXT", g->ext_count);
         rcol = COLOR_GREEN;
     } else if (nd->risk_score > 0) {
-        snprintf(rbadge, sizeof(rbadge), "RİSK %d", nd->risk_score);
+        snprintf(rbadge, sizeof(rbadge), "RISK %d", nd->risk_score);
         rcol = nd->risk_score >= 65 ? COLOR_RED : (nd->risk_score >= 35 ? COLOR_ORANGE : COLOR_ACCENT2);
     } else {
-        snprintf(rbadge, sizeof(rbadge), "TEMİZ");
+        snprintf(rbadge, sizeof(rbadge), "CLEAN");
         rcol = COLOR_GREEN;
     }
     int rbw = ui_text_w(rbadge, 7) + 12;
 
-    DrawCircle(cx + 10, cy + 12, 3.2f, acc);
+    DrawCircle(cx + 10, cy + 13, 3.2f, acc);
     ui_clip_text(cx + 18, cy + 7, 9, COLOR_TEXT, cw - 26 - rbw, at_node_display_name(nd));
     DrawTextC(rbadge, cx + cw - rbw + 2, cy + 8, 7, rcol);
 
-    /* Satir 2: Alt kimlik (Org/IP veya Cihaz Tipi/Vendor) */
     char sub[128];
     if (nd->kind == ATLAS_NODE_EXTERNAL) {
         if (nd->org_name[0] && nd->ip[0])
@@ -983,7 +980,7 @@ static void at_draw_hover_hud(Rectangle vp, const AtlasGraph *g, int hover_idx) 
         else
             snprintf(sub, sizeof(sub), "%.48s", nd->ip[0] ? nd->ip : nd->device_type);
     } else if (nd->kind == ATLAS_NODE_WAN) {
-        snprintf(sub, sizeof(sub), "Dış ağ çıkışı · %lu Arbiter bloğu", g->arb_total_hits);
+        snprintf(sub, sizeof(sub), "External uplink · %lu Arbiter blocks", g->arb_total_hits);
     } else {
         const char *extra_id = nd->hostname[0] ? nd->hostname
                                : (nd->vendor[0] ? nd->vendor : nd->mac);
@@ -992,49 +989,47 @@ static void at_draw_hover_hud(Rectangle vp, const AtlasGraph *g, int hover_idx) 
         else
             snprintf(sub, sizeof(sub), "%.60s", nd->device_type);
     }
-    ui_clip_text(cx + 10, cy + 23, 7, COLOR_TEXT_SEC, cw - 20, sub);
+    ui_clip_text(cx + 10, cy + 26, 7, COLOR_TEXT_SEC, cw - 20, sub);
 
-    /* Satir 3: Canli RX/TX + baskin protokol */
     char rin[20], rout[20], rline[72];
     at_fmt_rate(nd->bps_in, rin, sizeof(rin));
     at_fmt_rate(nd->bps_out, rout, sizeof(rout));
     if (nd->kind == ATLAS_NODE_EXTERNAL || nd->kind == ATLAS_NODE_WAN) {
         char btot[20];
         at_fmt_bytes(nd->rx_bytes + nd->tx_bytes, btot, sizeof(btot));
-        snprintf(rline, sizeof(rline), "Hız: %s · Toplam: %s", rin, btot);
+        snprintf(rline, sizeof(rline), "Rate: %s · Total: %s", rin, btot);
     } else {
         snprintf(rline, sizeof(rline), "RX %s · TX %s", rin, rout);
     }
     int pw = nd->dominant_proto[0] ? (ui_text_w(nd->dominant_proto, 7) + 8) : 0;
-    ui_clip_text(cx + 10, cy + 39, 7, COLOR_TEXT_DIM, cw - 20 - pw, rline);
+    ui_clip_text(cx + 10, cy + 44, 7, COLOR_TEXT_DIM, cw - 20 - pw, rline);
     if (nd->dominant_proto[0]) {
-        DrawTextC(nd->dominant_proto, cx + cw - pw, cy + 39, 7, proto_color(nd->dominant_proto));
+        DrawTextC(nd->dominant_proto, cx + cw - pw, cy + 44, 7, proto_color(nd->dominant_proto));
     }
 
-    /* Satir 4: Kompakt durum rozetleri */
     if (has_badges) {
         int px = cx + 10;
-        int py = cy + 55;
+        int py = cy + 62;
         int lim = cx + cw - 8;
-        if (nd->is_blocked && px + 46 < lim)
-            px += ui_pill_badge(px, py, nd->kind == ATLAS_NODE_EXTERNAL ? "ARBITER BLOK" : "ARP KES", 7, COLOR_RED) + 4;
-        if (nd->aegis_active_count > 0 && px + 56 < lim)
-            px += ui_pill_badge(px, py, "AEGIS AKTİF", 7, COLOR_ORANGE) + 4;
-        else if (nd->aegis_protected && px + 52 < lim)
-            px += ui_pill_badge(px, py, "KORUMALI", 7, COLOR_GREEN) + 4;
-        if (nd->is_mitm_target && px + 36 < lim)
+        if (nd->is_blocked && px + 54 < lim)
+            px += ui_pill_badge(px, py, nd->kind == ATLAS_NODE_EXTERNAL ? "BLOCKED" : "ARP CUT", 7, COLOR_RED) + 4;
+        if (nd->aegis_active_count > 0 && px + 68 < lim)
+            px += ui_pill_badge(px, py, "AEGIS ACTIVE", 7, COLOR_ORANGE) + 4;
+        else if (nd->aegis_protected && px + 64 < lim)
+            px += ui_pill_badge(px, py, "PROTECTED", 7, COLOR_GREEN) + 4;
+        if (nd->is_mitm_target && px + 42 < lim)
             px += ui_pill_badge(px, py, "MITM", 7, COLOR_ACCENT2) + 4;
-        if (nd->alert_count > 0 && px + 46 < lim) {
+        if (nd->alert_count > 0 && px + 56 < lim) {
             char ab[20];
-            snprintf(ab, sizeof(ab), "!%d ALARM", nd->alert_count);
+            snprintf(ab, sizeof(ab), "!%d ALERTS", nd->alert_count);
             px += ui_pill_badge(px, py, ab, 7, COLOR_RED) + 4;
         }
-        if (nd->open_ports > 0 && px + 44 < lim) {
+        if (nd->open_ports > 0 && px + 52 < lim) {
             char pb[20];
-            snprintf(pb, sizeof(pb), "%d PORT", nd->open_ports);
+            snprintf(pb, sizeof(pb), "%d PORTS", nd->open_ports);
             px += ui_pill_badge(px, py, pb, 7, COLOR_SOFT_ORANGE) + 4;
         }
-        if (nd->service_hint[0] && px + 44 < lim)
+        if (nd->service_hint[0] && px + 48 < lim)
             px += ui_pill_badge(px, py, nd->service_hint, 7, COLOR_GREEN) + 4;
         if (nd->geo_state == 2 && nd->geo_country[0] && px + 54 < lim) {
             char gb[40];
@@ -1084,14 +1079,13 @@ static int at_ov_matches(const AtlasNode *nd) {
 static void at_draw_inspector_overview(int rx, int ry, int rw, int rh,
                                        const AtlasGraph *g) {
     int cx = rx + 10, cy = ry + 10, cw = rw - 20;
-    ui_section_header(cx, cy, cw, "ATLAS · AĞ ÖZETİ", COLOR_ACCENT,
-                      g->mitm_active ? "MITM AKTİF" : "PASİF",
+    ui_section_header(cx, cy, cw, "ATLAS · OVERVIEW", COLOR_ACCENT,
+                      g->mitm_active ? "MITM ACTIVE" : "PASSIVE",
                       g->mitm_active ? COLOR_ACCENT2 : COLOR_TEXT_DIM);
-    cy += 18;
+    cy += 20;
 
-    /* 2x2 kompakt metrik kartlari (draw_stat_card compact: min 52px yukseklik) */
     int kw = (cw - 8) / 2;
-    const int kh = 52;
+    const int kh = 56;
     char v1[24], v2[24], v3[24], v4[24];
     snprintf(v1, sizeof(v1), "%d", g->lan_count);
     snprintf(v2, sizeof(v2), "%d", g->threat_nodes);
@@ -1099,40 +1093,38 @@ static void at_draw_inspector_overview(int rx, int ry, int rw, int rh,
     at_fmt_rate(g->total_bps, v4, sizeof(v4));
 
     draw_stat_card((Rectangle){(float)cx, (float)cy, (float)kw, (float)kh},
-                   "LAN CİHAZ", v1, COLOR_TEXT, g_scan.network_range);
+                   "LAN HOSTS", v1, COLOR_TEXT, g_scan.network_range);
     draw_stat_card((Rectangle){(float)(cx + kw + 8), (float)cy, (float)kw, (float)kh},
-                   "TEHDİT", v2, g->threat_nodes > 0 ? COLOR_RED : COLOR_GREEN,
-                   g->threat_nodes > 0 ? "alarm / CVE" : "temiz");
+                   "THREATS", v2, g->threat_nodes > 0 ? COLOR_RED : COLOR_GREEN,
+                   g->threat_nodes > 0 ? "alerts / CVEs" : "clean");
     cy += kh + 8;
     draw_stat_card((Rectangle){(float)cx, (float)cy, (float)kw, (float)kh},
-                   "ENGELLİ", v3, g->blocked_nodes > 0 ? COLOR_RED : COLOR_TEXT_SEC,
+                   "BLOCKED", v3, g->blocked_nodes > 0 ? COLOR_RED : COLOR_TEXT_SEC,
                    "ARP / ARBITER");
     draw_stat_card((Rectangle){(float)(cx + kw + 8), (float)cy, (float)kw, (float)kh},
-                   "CANLI TRAFİK", v4, COLOR_ACCENT2,
-                   g_capture_all ? "tüm kapsam" : (g_capture_active_ip[0] ? g_capture_active_ip : "bekliyor"));
+                   "LIVE TRAFFIC", v4, COLOR_ACCENT2,
+                   g_capture_all ? "full scope" : (g_capture_active_ip[0] ? g_capture_active_ip : "idle"));
     cy += kh + 14;
 
-    /* Omurga karti */
-    ui_section_header(cx, cy, cw, "OMURGA", COLOR_ACCENT2, g_scan.local_iface, COLOR_TEXT_DIM);
-    cy += 16;
-    DrawRectangleRounded((Rectangle){(float)cx, (float)cy, (float)cw, 54},
+    ui_section_header(cx, cy, cw, "BACKBONE", COLOR_ACCENT2, g_scan.local_iface, COLOR_TEXT_DIM);
+    cy += 18;
+    DrawRectangleRounded((Rectangle){(float)cx, (float)cy, (float)cw, 60},
                          0.10f, 4, COLOR_SURFACE);
-    DrawRectangleRoundedLinesEx((Rectangle){(float)cx, (float)cy, (float)cw, 54},
+    DrawRectangleRoundedLinesEx((Rectangle){(float)cx, (float)cy, (float)cw, 60},
                                 0.10f, 4, 1.0f, ui_alpha(COLOR_BORDER, 130));
-    DrawTextC("Ağ Geçidi:", cx + 8, cy + 8, 8, COLOR_TEXT_DIM);
-    ui_clip_text(cx + 70, cy + 8, 8, COLOR_ACCENT2, cw - 78,
+    DrawTextC("Gateway:", cx + 8, cy + 8, 8, COLOR_TEXT_DIM);
+    ui_clip_text(cx + 76, cy + 8, 8, COLOR_ACCENT2, cw - 84,
                  g_scan.gateway_ip[0] ? g_scan.gateway_ip : "-");
-    DrawTextC("Bu Cihaz:", cx + 8, cy + 23, 8, COLOR_TEXT_DIM);
-    ui_clip_text(cx + 70, cy + 23, 8, COLOR_GREEN, cw - 78,
+    DrawTextC("This Host:", cx + 8, cy + 25, 8, COLOR_TEXT_DIM);
+    ui_clip_text(cx + 76, cy + 25, 8, COLOR_GREEN, cw - 84,
                  g_scan.local_ip[0] ? g_scan.local_ip : "-");
-    DrawTextC("İzleme:", cx + 8, cy + 38, 8, COLOR_TEXT_DIM);
+    DrawTextC("Scope:", cx + 8, cy + 42, 8, COLOR_TEXT_DIM);
     char mtxt[64];
-    snprintf(mtxt, sizeof(mtxt), "%d cihaz · %d akış · %d dış",
+    snprintf(mtxt, sizeof(mtxt), "%d watched · %d flows · %d ext",
              g_mon_count, g->active_flows, g->ext_count);
-    ui_clip_text(cx + 70, cy + 38, 8, COLOR_TEXT_SEC, cw - 78, mtxt);
-    cy += 64;
+    ui_clip_text(cx + 76, cy + 42, 8, COLOR_TEXT_SEC, cw - 84, mtxt);
+    cy += 70;
 
-    /* Filtrelenmis dugum indeksleri */
     int idxs[ATLAS_MAX_NODES];
     int match_n = 0;
     for (int i = 0; i < g->node_count; i++) {
@@ -1140,60 +1132,60 @@ static void at_draw_inspector_overview(int rx, int ry, int rw, int rh,
     }
 
     char dhdr[36];
-    snprintf(dhdr, sizeof(dhdr), "%d/%d · odakla", match_n, g->node_count);
-    ui_section_header(cx, cy, cw, "DÜĞÜMLER", COLOR_SOFT_ORANGE, dhdr, COLOR_TEXT_DIM);
-    cy += 16;
+    snprintf(dhdr, sizeof(dhdr), "%d/%d · click to focus", match_n, g->node_count);
+    ui_section_header(cx, cy, cw, "NODES", COLOR_SOFT_ORANGE, dhdr, COLOR_TEXT_DIM);
+    cy += 18;
 
-    /* Arama kutusu + temizle butonu */
     int has_q = (g_ov_search[0] != '\0');
-    int clr_w = has_q ? 20 : 0;
-    Rectangle sbox = {(float)cx, (float)cy, (float)(cw - (has_q ? clr_w + 4 : 0)), 20};
+    int clr_w = has_q ? 22 : 0;
+    Rectangle sbox = {(float)cx, (float)cy, (float)(cw - (has_q ? clr_w + 4 : 0)), 22};
     if (GuiTextBox(sbox, g_ov_search, (int)sizeof(g_ov_search), g_ov_search_edit)) {
         g_ov_search_edit = !g_ov_search_edit;
     }
     if (!g_ov_search_edit && !g_ov_search[0]) {
-        DrawTextC("Filtrele: IP, domain, şirket...", cx + 6, cy + 6, 7, COLOR_TEXT_DIM);
+        DrawTextC("Filter IP, domain, org...", cx + 6, cy + 6, 7, COLOR_TEXT_DIM);
     }
     if (has_q) {
-        if (ui_action_btn((Rectangle){(float)(cx + cw - clr_w), (float)cy, (float)clr_w, 20},
-                          "×", COLOR_TEXT_DIM, 1, 9)) {
+        if (ui_action_btn((Rectangle){(float)(cx + cw - clr_w), (float)cy, (float)clr_w, 22},
+                          "x", COLOR_TEXT_DIM, 1, 9)) {
             g_ov_search[0] = '\0';
             g_ov_scroll = 0.0f;
         }
     }
-    cy += 24;
+    cy += 27;
 
-    /* Kategori filtre cipleri (TUMU | TEHDIT | MITM | ENGELLI | DIS) */
-    static const char *cat_lbls[5] = { "TÜMÜ", "TEHDİT", "MITM", "ENGELLİ", "DIŞ" };
+    static const char *cat_lbls[5] = { "ALL", "THREAT", "MITM", "BLOCK", "EXT" };
     Color cat_cols[5] = { COLOR_TEXT_SEC, COLOR_RED, COLOR_ACCENT2, COLOR_ORANGE, COLOR_SOFT_ORANGE };
-    int gap = 3;
-    int chip_w = (cw - gap * 4) / 5;
-    for (int c = 0; c < 5; c++) {
-        int x0 = cx + c * (chip_w + gap);
-        int w0 = (c == 4) ? (cx + cw - x0) : chip_w;
-        if (ui_toggle_chip((Rectangle){(float)x0, (float)cy, (float)w0, 18},
-                           cat_lbls[c], g_ov_cat == c, cat_cols[c], 1, 7)) {
-            g_ov_cat = c;
-            g_ov_scroll = 0.0f;
-            if (c == 4 && !g_at_show_ext) g_at_show_ext = 1;
+    {
+        int fx = cx;
+        for (int c = 0; c < 5; c++) {
+            int w0 = ui_text_w(cat_lbls[c], 7) + 12;
+            if (fx + w0 > cx + cw) w0 = (cx + cw) - fx;
+            if (w0 < 24) break;
+            if (ui_toggle_chip((Rectangle){(float)fx, (float)cy, (float)w0, 20},
+                               cat_lbls[c], g_ov_cat == c, cat_cols[c], 1, 7)) {
+                g_ov_cat = c;
+                g_ov_scroll = 0.0f;
+                if (c == 4 && !g_at_show_ext) g_at_show_ext = 1;
+            }
+            fx += w0 + 4;
         }
     }
-    cy += 23;
+    cy += 26;
 
-    /* Kaydirilabilir dugum listesi */
     int list_h = (ry + rh - 10) - cy;
     if (list_h < 42) return;
     Rectangle lr = {(float)cx, (float)cy, (float)cw, (float)list_h};
     DrawRectangleRounded(lr, 0.04f, 5, COLOR_TERMINAL_BG);
     DrawRectangleRoundedLinesEx(lr, 0.04f, 5, 1.0f, ui_alpha(COLOR_BORDER, 130));
 
-    const int row_h = 25;
+    const int row_h = 28;
     float content_h = (float)(match_n * row_h + 6);
     float max_sc = content_h - (float)list_h;
     if (max_sc < 0.0f) max_sc = 0.0f;
     if (CheckCollisionPointRec(GetMousePosition(), lr)) {
         float w = GetMouseWheelMove();
-        if (w != 0.0f) g_ov_scroll -= w * 28.0f;
+        if (w != 0.0f) g_ov_scroll -= w * 30.0f;
     }
     if (g_ov_scroll < 0.0f) g_ov_scroll = 0.0f;
     if (g_ov_scroll > max_sc) g_ov_scroll = max_sc;
@@ -1201,7 +1193,7 @@ static void at_draw_inspector_overview(int rx, int ry, int rw, int rh,
     int sc_w = max_sc > 0.0f ? (cw - 8) : (cw - 2);
     BeginScissorModeScaled(cx + 1, cy + 1, sc_w, list_h - 2);
     if (match_n == 0) {
-        DrawTextC("Filtreye uyan düğüm yok.", cx + 10, cy + 12, 8, COLOR_TEXT_DIM);
+        DrawTextC("No nodes match the filter.", cx + 10, cy + 12, 8, COLOR_TEXT_DIM);
     }
     for (int k = 0; k < match_n; k++) {
         const AtlasNode *nd = &g->nodes[idxs[k]];
@@ -1218,7 +1210,7 @@ static void at_draw_inspector_overview(int rx, int ry, int rw, int rh,
         char rinfo[24];
         Color rc = COLOR_TEXT_DIM;
         if (nd->is_blocked) {
-            snprintf(rinfo, sizeof(rinfo), nd->kind == ATLAS_NODE_EXTERNAL ? "BLOK" : "KES");
+            snprintf(rinfo, sizeof(rinfo), nd->kind == ATLAS_NODE_EXTERNAL ? "BLOCK" : "CUT");
             rc = COLOR_RED;
         } else if (nd->risk_score > 0) {
             snprintf(rinfo, sizeof(rinfo), "R:%d", nd->risk_score);
@@ -1230,13 +1222,13 @@ static void at_draw_inspector_overview(int rx, int ry, int rw, int rh,
             rc = COLOR_GREEN;
         } else {
             snprintf(rinfo, sizeof(rinfo), "%s",
-                     nd->is_gateway ? "GW" : (nd->is_local ? "YEREL" : (nd->kind == ATLAS_NODE_SERVER ? "SRV" : "")));
+                     nd->is_gateway ? "GW" : (nd->is_local ? "LOCAL" : (nd->kind == ATLAS_NODE_SERVER ? "SRV" : "")));
         }
         int rw_txt = rinfo[0] ? (ui_text_w(rinfo, 7) + 8) : 0;
 
         char lbl[96];
         if (nd->kind == ATLAS_NODE_WAN) {
-            snprintf(lbl, sizeof(lbl), "İNTERNET / WAN");
+            snprintf(lbl, sizeof(lbl), "INTERNET / WAN");
         } else if (nd->kind == ATLAS_NODE_EXTERNAL) {
             snprintf(lbl, sizeof(lbl), "%.60s", nd->label[0] ? nd->label : nd->ip);
         } else if (nd->hostname[0]) {
@@ -1245,10 +1237,10 @@ static void at_draw_inspector_overview(int rx, int ry, int rw, int rh,
             snprintf(lbl, sizeof(lbl), "%.44s", nd->ip);
         }
 
-        ui_clip_text(cx + 20, y + 6, 8, hov ? COLOR_TEXT : COLOR_TEXT_SEC,
+        ui_clip_text(cx + 20, y + 7, 8, hov ? COLOR_TEXT : COLOR_TEXT_SEC,
                      sc_w - 28 - rw_txt, lbl);
         if (rinfo[0]) {
-            DrawTextC(rinfo, cx + sc_w - rw_txt + 2, y + 7, 7, rc);
+            DrawTextC(rinfo, cx + sc_w - rw_txt + 2, y + 8, 7, rc);
         }
 
         if (hov && IsMouseButtonPressed(MOUSE_BUTTON_LEFT)) {
@@ -1284,29 +1276,28 @@ static int at_draw_ext_inspector_body(int cx, int y, int cw, Rectangle clip_body
                                       const AtlasGraph *g, const AtlasNode *nd) {
     Color acc = at_node_accent(nd);
 
-    /* 1. Kimlik & Cozumleme Karti */
-    int id_h = 92;
+    int id_h = 104;
     DrawRectangleRounded((Rectangle){(float)cx, (float)y, (float)cw, (float)id_h},
                          0.06f, 5, COLOR_SURFACE);
     DrawRectangleRoundedLinesEx((Rectangle){(float)cx, (float)y, (float)cw, (float)id_h},
                                 0.06f, 5, 1.0f, ui_alpha(acc, 160));
-    DrawCircle(cx + 11, y + 13, 3.5f, acc);
+    DrawCircle(cx + 11, y + 14, 3.5f, acc);
     int b_off = 0;
     if (nd->is_blocked) {
-        int bw = ui_text_w("ENGELLİ", 7) + 12;
-        ui_pill_badge(cx + cw - bw - 6, y + 6, "ENGELLİ", 7, COLOR_RED);
+        int bw = ui_text_w("BLOCKED", 7) + 12;
+        ui_pill_badge(cx + cw - bw - 6, y + 6, "BLOCKED", 7, COLOR_RED);
         b_off = bw + 8;
     }
     ui_clip_text(cx + 20, y + 8, 10, COLOR_TEXT, cw - 28 - b_off,
                  nd->resolved_domain[0] ? nd->resolved_domain : (nd->label[0] ? nd->label : nd->ip));
 
-    at_kv_row(cx + 10, y + 26, cw - 20, 48, "IP:",
-              nd->ip[0] ? nd->ip : "Çözümlenmedi", COLOR_TEXT_SEC);
-    at_kv_row(cx + 10, y + 40, cw - 20, 48, "Şirket:",
-              nd->org_name[0] ? nd->org_name : "Bilinmiyor",
+    at_kv_row(cx + 10, y + 28, cw - 20, 56, "IP:",
+              nd->ip[0] ? nd->ip : "Unresolved", COLOR_TEXT_SEC);
+    at_kv_row(cx + 10, y + 45, cw - 20, 56, "Org:",
+              nd->org_name[0] ? nd->org_name : "Unknown",
               nd->org_name[0] ? COLOR_ACCENT2 : COLOR_TEXT_DIM);
-    at_kv_row(cx + 10, y + 54, cw - 20, 48, "rDNS:",
-              nd->ptr_host[0] ? nd->ptr_host : "PTR kaydı yok",
+    at_kv_row(cx + 10, y + 62, cw - 20, 56, "rDNS:",
+              nd->ptr_host[0] ? nd->ptr_host : "No PTR record",
               nd->ptr_host[0] ? COLOR_GREEN : COLOR_TEXT_DIM);
 
     char pstr[64] = "";
@@ -1315,21 +1306,20 @@ static int at_draw_ext_inspector_body(int cx, int y, int cw, Rectangle clip_body
         size_t len = strlen(pstr);
         snprintf(pstr + len, sizeof(pstr) - len, "%s%d", len ? ", " : "", nd->dst_ports[i]);
     }
-    at_kv_row(cx + 10, y + 68, cw - 20, 48, "Servis:",
+    at_kv_row(cx + 10, y + 79, cw - 20, 56, "Service:",
               pstr[0] ? pstr : "-", COLOR_SOFT_ORANGE);
-    y += id_h + 10;
+    y += id_h + 12;
 
-    /* 2. GeoIP / ASN Karti (istege bagli) */
-    const char *geo_hint = (nd->geo_state == 2) ? "HAZIR"
-                           : (nd->geo_state == 1 ? "SORGULANIYOR"
-                              : (nd->geo_state == -1 ? "HATA" : "İSTEĞE BAĞLI"));
+    const char *geo_hint = (nd->geo_state == 2) ? "READY"
+                           : (nd->geo_state == 1 ? "QUERYING"
+                              : (nd->geo_state == -1 ? "ERROR" : "ON DEMAND"));
     Color geo_hc = (nd->geo_state == 2) ? COLOR_GREEN
                    : (nd->geo_state == 1 ? COLOR_ACCENT2
                       : (nd->geo_state == -1 ? COLOR_RED : COLOR_TEXT_DIM));
     ui_section_header(cx, y, cw, "GEOIP / ASN", COLOR_ACCENT2, geo_hint, geo_hc);
-    y += 15;
+    y += 17;
 
-    int geo_h = (nd->geo_state == 2) ? 80 : 54;
+    int geo_h = (nd->geo_state == 2) ? 90 : 58;
     DrawRectangleRounded((Rectangle){(float)cx, (float)y, (float)cw, (float)geo_h},
                          0.06f, 5, COLOR_SURFACE);
     DrawRectangleRoundedLinesEx((Rectangle){(float)cx, (float)y, (float)cw, (float)geo_h},
@@ -1339,73 +1329,71 @@ static int at_draw_ext_inspector_body(int cx, int y, int cw, Rectangle clip_body
         snprintf(loc, sizeof(loc), "%.38s%s%.38s",
                  nd->geo_country[0] ? nd->geo_country : "-",
                  nd->geo_city[0] ? " · " : "", nd->geo_city);
-        at_kv_row(cx + 8, y + 8, cw - 16, 42, "Konum:", loc, COLOR_TEXT);
-        at_kv_row(cx + 8, y + 22, cw - 16, 42, "ISP:", nd->geo_isp, COLOR_TEXT_SEC);
-        at_kv_row(cx + 8, y + 36, cw - 16, 42, "ASN:", nd->geo_asn, COLOR_ACCENT2);
+        at_kv_row(cx + 8, y + 8, cw - 16, 48, "Loc:", loc, COLOR_TEXT);
+        at_kv_row(cx + 8, y + 25, cw - 16, 48, "ISP:", nd->geo_isp, COLOR_TEXT_SEC);
+        at_kv_row(cx + 8, y + 42, cw - 16, 48, "ASN:", nd->geo_asn, COLOR_ACCENT2);
     } else if (nd->geo_state == 1) {
-        DrawTextC("Harici GeoIP/ASN sorgulanıyor...", cx + 8, y + 9, 7, COLOR_ACCENT2);
+        DrawTextC("Querying external GeoIP/ASN...", cx + 8, y + 9, 7, COLOR_ACCENT2);
     } else if (nd->geo_state == -1) {
-        DrawTextC("Sorgu başarısız veya zaman aşımı.", cx + 8, y + 9, 7, COLOR_RED);
+        DrawTextC("Lookup failed or timed out.", cx + 8, y + 9, 7, COLOR_RED);
     } else {
-        DrawTextC("Harici ip-api.com sorgusu yalnız tıklayınca çalışır.", cx + 8, y + 9, 7, COLOR_TEXT_DIM);
+        DrawTextC("Runs external ip-api.com lookup on click.", cx + 8, y + 9, 7, COLOR_TEXT_DIM);
     }
     int can_geo = (at_is_ipv4_str(nd->ip) && nd->geo_state != 1);
-    const char *geo_btn = (nd->geo_state == 2) ? "GEOIP YENİLE"
-                          : (nd->geo_state == 1 ? "SORGULANIYOR..." : "GEOIP / ASN SORGULA");
+    const char *geo_btn = (nd->geo_state == 2) ? "REFRESH GEOIP"
+                          : (nd->geo_state == 1 ? "QUERYING..." : "LOOKUP GEOIP / ASN");
     int gbw = ui_text_w(geo_btn, 7) + 20;
     if (gbw > cw - 16) gbw = cw - 16;
-    if (at_btn_in_scroll((Rectangle){(float)(cx + 8), (float)(y + geo_h - 26), (float)gbw, 20},
+    if (at_btn_in_scroll((Rectangle){(float)(cx + 8), (float)(y + geo_h - 28), (float)gbw, 22},
                          clip_body, geo_btn, COLOR_ACCENT2, can_geo, 7)) {
         atlas_request_geoip(nd->ip);
     }
-    y += geo_h + 10;
+    y += geo_h + 12;
 
-    /* 3. Canli Trafik Karti */
-    ui_section_header(cx, y, cw, "CANLI TRAFİK", COLOR_SOFT_ORANGE,
+    ui_section_header(cx, y, cw, "LIVE TRAFFIC", COLOR_SOFT_ORANGE,
                       nd->dominant_proto[0] ? nd->dominant_proto : "-",
                       proto_color(nd->dominant_proto));
-    y += 15;
-    DrawRectangleRounded((Rectangle){(float)cx, (float)y, (float)cw, 46},
+    y += 17;
+    DrawRectangleRounded((Rectangle){(float)cx, (float)y, (float)cw, 50},
                          0.06f, 5, COLOR_SURFACE);
-    DrawRectangleRoundedLinesEx((Rectangle){(float)cx, (float)y, (float)cw, 46},
+    DrawRectangleRoundedLinesEx((Rectangle){(float)cx, (float)y, (float)cw, 50},
                                 0.06f, 5, 1.0f, ui_alpha(COLOR_BORDER, 130));
     char r_in[24], b_tot[24], t_last[16];
     at_fmt_rate(nd->bps_in, r_in, sizeof(r_in));
     at_fmt_bytes(nd->rx_bytes + nd->tx_bytes, b_tot, sizeof(b_tot));
     at_fmt_hms(nd->last_seen, t_last, sizeof(t_last));
-    DrawTextC("Hız:", cx + 8, y + 8, 7, COLOR_TEXT_DIM);
-    DrawTextC(r_in, cx + 32, y + 8, 8, COLOR_GREEN);
-    DrawTextC("Toplam:", cx + cw / 2, y + 8, 7, COLOR_TEXT_DIM);
-    DrawTextC(b_tot, cx + cw / 2 + 40, y + 8, 8, COLOR_TEXT);
+    DrawTextC("Rate:", cx + 8, y + 8, 7, COLOR_TEXT_DIM);
+    DrawTextC(r_in, cx + 44, y + 8, 8, COLOR_GREEN);
+    DrawTextC("Total:", cx + cw / 2, y + 8, 7, COLOR_TEXT_DIM);
+    DrawTextC(b_tot, cx + cw / 2 + 42, y + 8, 8, COLOR_TEXT);
     char pinfo[80];
-    snprintf(pinfo, sizeof(pinfo), "%llu pkt · %.1f pkt/s · Son: %s",
+    snprintf(pinfo, sizeof(pinfo), "%llu pkt · %.1f pkt/s · Last: %s",
              (unsigned long long)(nd->rx_pkts + nd->tx_pkts), nd->pps, t_last);
-    ui_clip_text(cx + 8, y + 26, 7, COLOR_TEXT_SEC, cw - 16, pinfo);
-    y += 56;
+    ui_clip_text(cx + 8, y + 29, 7, COLOR_TEXT_SEC, cw - 16, pinfo);
+    y += 60;
 
-    /* 4. Baglanan LAN Cihazlari (tikla -> 3D odakla) */
     char pcnt[24];
-    snprintf(pcnt, sizeof(pcnt), "%d cihaz", nd->ext_lan_peer_count);
-    ui_section_header(cx, y, cw, "BAĞLANAN LAN CİHAZLARI", COLOR_GREEN, pcnt, COLOR_TEXT_DIM);
-    y += 15;
-    int peers_h = (nd->ext_lan_peer_count > 0) ? (8 + nd->ext_lan_peer_count * 22) : 28;
+    snprintf(pcnt, sizeof(pcnt), "%d hosts", nd->ext_lan_peer_count);
+    ui_section_header(cx, y, cw, "CONNECTED LAN HOSTS", COLOR_GREEN, pcnt, COLOR_TEXT_DIM);
+    y += 17;
+    int peers_h = (nd->ext_lan_peer_count > 0) ? (8 + nd->ext_lan_peer_count * 24) : 32;
     DrawRectangleRounded((Rectangle){(float)cx, (float)y, (float)cw, (float)peers_h},
                          0.06f, 5, COLOR_SURFACE);
     DrawRectangleRoundedLinesEx((Rectangle){(float)cx, (float)y, (float)cw, (float)peers_h},
                                 0.06f, 5, 1.0f, ui_alpha(COLOR_BORDER, 130));
     if (nd->ext_lan_peer_count == 0) {
-        DrawTextC("Henüz kayıtlı LAN istemcisi yok.", cx + 8, y + 9, 7, COLOR_TEXT_DIM);
+        DrawTextC("No LAN clients recorded yet.", cx + 8, y + 10, 7, COLOR_TEXT_DIM);
     } else {
         for (int i = 0; i < nd->ext_lan_peer_count; i++) {
             const char *lip = nd->ext_lan_peers[i];
             const AtlasNode *lnd = at_find_by_ip(g, lip);
-            int ry0 = y + 4 + i * 22;
-            Rectangle pr = {(float)(cx + 4), (float)ry0, (float)(cw - 8), 20};
+            int ry0 = y + 4 + i * 24;
+            Rectangle pr = {(float)(cx + 4), (float)ry0, (float)(cw - 8), 22};
             int hov = CheckCollisionPointRec(GetMousePosition(), pr) &&
                       CheckCollisionPointRec(GetMousePosition(), clip_body);
             if (hov) DrawRectangleRounded(pr, 0.2f, 4, COLOR_PANEL_HOVER);
             Color dc = lnd ? at_node_accent(lnd) : COLOR_TEXT_DIM;
-            DrawCircle(cx + 12, ry0 + 10, 2.8f, dc);
+            DrawCircle(cx + 12, ry0 + 11, 2.8f, dc);
             char plbl[96];
             if (lnd && lnd->hostname[0])
                 snprintf(plbl, sizeof(plbl), "%.28s · %.36s", lip, lnd->hostname);
@@ -1414,23 +1402,22 @@ static int at_draw_ext_inspector_body(int cx, int y, int cw, Rectangle clip_body
             else
                 snprintf(plbl, sizeof(plbl), "%.40s", lip);
             ui_clip_text(cx + 20, ry0 + 6, 7, hov ? COLOR_TEXT : COLOR_TEXT_SEC, cw - 40, plbl);
-            if (lnd) DrawTextC("→", cx + cw - 18, ry0 + 6, 8, hov ? COLOR_ACCENT2 : COLOR_TEXT_DIM);
+            if (lnd) DrawTextC("->", cx + cw - 20, ry0 + 6, 7, hov ? COLOR_ACCENT2 : COLOR_TEXT_DIM);
             if (hov && lnd && IsMouseButtonPressed(MOUSE_BUTTON_LEFT)) {
                 at_select_and_focus(lnd);
             }
         }
     }
-    y += peers_h + 10;
+    y += peers_h + 12;
 
-    /* 5. Hizli Aksiyonlar (metne gore boyutlu, sola yasli) */
-    ui_section_header(cx, y, cw, "HIZLI AKSİYONLAR", COLOR_ACCENT, "", COLOR_TEXT_DIM);
-    y += 15;
+    ui_section_header(cx, y, cw, "QUICK ACTIONS", COLOR_ACCENT, "", COLOR_TEXT_DIM);
+    y += 17;
     const char *blk_target = nd->resolved_domain[0] ? nd->resolved_domain : nd->ip;
     int can_blk = (blk_target && blk_target[0] != '\0');
-    const char *blbl = nd->is_blocked ? "ARBITER ENGELİNİ AÇ" : "ARBITER ENGELLE (TÜM AĞ)";
+    const char *blbl = nd->is_blocked ? "UNBLOCK IN ARBITER" : "BLOCK IN ARBITER (ALL LAN)";
     int blw = ui_text_w(blbl, 7) + 20;
     if (blw > cw) blw = cw;
-    if (at_btn_in_scroll((Rectangle){(float)cx, (float)y, (float)blw, 22}, clip_body,
+    if (at_btn_in_scroll((Rectangle){(float)cx, (float)y, (float)blw, 24}, clip_body,
                          blbl, nd->is_blocked ? COLOR_GREEN : COLOR_RED, can_blk, 7)) {
         if (nd->is_blocked) {
             arbiter_unblock_observed("*", blk_target);
@@ -1443,7 +1430,7 @@ static int at_draw_ext_inspector_body(int cx, int y, int cw, Rectangle clip_body
                 if (idx2 >= 0) arbiter_remove_rule(idx2);
                 arbiter_fw_unblock_domain("*", nd->ip);
             }
-            mon_notice_set("ARBITER dış hedef engeli kaldırıldı.");
+            mon_notice_set("Removed ARBITER block for external host.");
         } else {
             arbiter_set_enabled(1);
             arbiter_add_rule("*", blk_target, ARB_MODE_BOTH);
@@ -1451,87 +1438,85 @@ static int at_draw_ext_inspector_body(int cx, int y, int cw, Rectangle clip_body
             if (nd->ip[0] && at_is_ipv4_str(nd->ip)) {
                 arbiter_fw_block_ip("*", nd->ip, "*", blk_target);
             }
-            mon_notice_set("ARBITER tüm ağ engeli uygulandı.");
+            mon_notice_set("Applied ARBITER LAN-wide block.");
         }
     }
-    y += 27;
+    y += 29;
 
-    int sf_w = ui_text_w("SIPHON FİLTRE", 7) + 18;
-    int fo_w = ui_text_w("3D ODAKLA", 7) + 18;
-    if (at_btn_in_scroll((Rectangle){(float)cx, (float)y, (float)sf_w, 22}, clip_body,
-                         "SIPHON FİLTRE", COLOR_SOFT_ORANGE, can_blk, 7)) {
+    int sf_w = ui_text_w("FILTER IN SIPHON", 7) + 18;
+    int fo_w = ui_text_w("FOCUS 3D", 7) + 18;
+    if (at_btn_in_scroll((Rectangle){(float)cx, (float)y, (float)sf_w, 24}, clip_body,
+                         "FILTER IN SIPHON", COLOR_SOFT_ORANGE, can_blk, 7)) {
         gui_siphon_filter_ip(nd->ip[0] ? nd->ip : blk_target);
     }
-    if (at_btn_in_scroll((Rectangle){(float)(cx + sf_w + 6), (float)y, (float)fo_w, 22}, clip_body,
-                         "3D ODAKLA", COLOR_TEXT_SEC, 1, 7)) {
+    if (at_btn_in_scroll((Rectangle){(float)(cx + sf_w + 6), (float)y, (float)fo_w, 24}, clip_body,
+                         "FOCUS 3D", COLOR_TEXT_SEC, 1, 7)) {
         at_focus_node(nd);
     }
-    y += 26;
+    y += 28;
     return y;
 }
 
 /* ===== View B: WAN Denetcisi (ATLAS_NODE_WAN) ===== */
 static int at_draw_wan_inspector_body(int cx, int y, int cw, Rectangle clip_body,
                                       const AtlasGraph *g, const AtlasNode *nd) {
-    /* 1. WAN Uplink Ozeti */
-    DrawRectangleRounded((Rectangle){(float)cx, (float)y, (float)cw, 66},
+    DrawRectangleRounded((Rectangle){(float)cx, (float)y, (float)cw, 74},
                          0.06f, 5, COLOR_SURFACE);
-    DrawRectangleRoundedLinesEx((Rectangle){(float)cx, (float)y, (float)cw, 66},
+    DrawRectangleRoundedLinesEx((Rectangle){(float)cx, (float)y, (float)cw, 74},
                                 0.06f, 5, 1.0f, ui_alpha(COLOR_GREEN, 160));
-    DrawCircle(cx + 11, y + 13, 3.5f, COLOR_GREEN);
-    DrawTextC("İNTERNET / WAN", cx + 20, y + 8, 10, COLOR_TEXT);
+    DrawCircle(cx + 11, y + 14, 3.5f, COLOR_GREEN);
+    DrawTextC("INTERNET / WAN", cx + 20, y + 8, 10, COLOR_TEXT);
     char rin[24], btot[24], arbs[32];
     at_fmt_rate(nd->bps_in, rin, sizeof(rin));
     at_fmt_bytes(nd->rx_bytes + nd->tx_bytes, btot, sizeof(btot));
-    snprintf(arbs, sizeof(arbs), "%lu engelleme", g->arb_total_hits);
-    at_kv_row(cx + 10, y + 26, cw - 20, 62, "Canlı Hız:", rin, COLOR_GREEN);
-    at_kv_row(cx + 10, y + 39, cw - 20, 62, "Toplam:", btot, COLOR_TEXT_SEC);
-    at_kv_row(cx + 10, y + 52, cw - 20, 62, "ARBITER:", arbs,
+    snprintf(arbs, sizeof(arbs), "%lu blocks", g->arb_total_hits);
+    at_kv_row(cx + 10, y + 27, cw - 20, 68, "Live Rate:", rin, COLOR_GREEN);
+    at_kv_row(cx + 10, y + 42, cw - 20, 68, "Total:", btot, COLOR_TEXT_SEC);
+    at_kv_row(cx + 10, y + 57, cw - 20, 68, "ARBITER:", arbs,
               g->arb_total_hits > 0 ? COLOR_ACCENT2 : COLOR_TEXT_DIM);
-    y += 76;
+    y += 84;
 
-    /* 2. Aktif Dis Hedefler */
     char ehdr[24];
-    snprintf(ehdr, sizeof(ehdr), "%d hedef", g->ext_count);
-    ui_section_header(cx, y, cw, "EN AKTİF DIŞ HEDEFLER", COLOR_SOFT_ORANGE, ehdr, COLOR_TEXT_DIM);
-    y += 15;
+    snprintf(ehdr, sizeof(ehdr), "%d targets", g->ext_count);
+    ui_section_header(cx, y, cw, "TOP EXTERNAL DESTINATIONS", COLOR_SOFT_ORANGE, ehdr, COLOR_TEXT_DIM);
+    y += 17;
     if (!g_at_show_ext) {
-        DrawRectangleRounded((Rectangle){(float)cx, (float)y, (float)cw, 50},
+        DrawRectangleRounded((Rectangle){(float)cx, (float)y, (float)cw, 54},
                              0.06f, 5, COLOR_SURFACE);
-        DrawRectangleRoundedLinesEx((Rectangle){(float)cx, (float)y, (float)cw, 50},
+        DrawRectangleRoundedLinesEx((Rectangle){(float)cx, (float)y, (float)cw, 54},
                                     0.06f, 5, 1.0f, ui_alpha(COLOR_BORDER, 130));
-        DrawTextC("Dış hedefler 3D haritada kapalı.", cx + 8, y + 8, 7, COLOR_TEXT_DIM);
-        int ew = ui_text_w("DIŞ HEDEFLERİ AÇ", 7) + 20;
+        DrawTextC("External hosts are hidden in 3D view.", cx + 8, y + 8, 7, COLOR_TEXT_DIM);
+        int ew = ui_text_w("SHOW EXTERNAL", 7) + 20;
         if (ew > cw - 16) ew = cw - 16;
-        if (at_btn_in_scroll((Rectangle){(float)(cx + 8), (float)(y + 24), (float)ew, 20},
-                             clip_body, "DIŞ HEDEFLERİ AÇ", COLOR_SOFT_ORANGE, 1, 7)) {
+        if (at_btn_in_scroll((Rectangle){(float)(cx + 8), (float)(y + 26), (float)ew, 22},
+                             clip_body, "SHOW EXTERNAL", COLOR_SOFT_ORANGE, 1, 7)) {
             g_at_show_ext = 1;
         }
-        y += 60;
+        y += 64;
     } else {
         int ext_idxs[ATLAS_MAX_EXT];
         int en = 0;
         for (int i = 0; i < g->node_count && en < ATLAS_MAX_EXT; i++) {
             if (g->nodes[i].kind == ATLAS_NODE_EXTERNAL) ext_idxs[en++] = i;
         }
-        int eh = (en > 0) ? (8 + en * 22) : 28;
+        int eh = (en > 0) ? (8 + en * 24) : 32;
         DrawRectangleRounded((Rectangle){(float)cx, (float)y, (float)cw, (float)eh},
                              0.06f, 5, COLOR_SURFACE);
         DrawRectangleRoundedLinesEx((Rectangle){(float)cx, (float)y, (float)cw, (float)eh},
                                     0.06f, 5, 1.0f, ui_alpha(COLOR_BORDER, 130));
         if (en == 0) {
-            DrawTextC("Henüz dış hedef trafiği yakalanmadı.", cx + 8, y + 9, 7, COLOR_TEXT_DIM);
+            DrawTextC("No external traffic captured yet.", cx + 8, y + 10, 7, COLOR_TEXT_DIM);
         } else {
             for (int k = 0; k < en; k++) {
                 const AtlasNode *enode = &g->nodes[ext_idxs[k]];
-                int ry0 = y + 4 + k * 22;
-                Rectangle pr = {(float)(cx + 4), (float)ry0, (float)(cw - 8), 20};
+                int ry0 = y + 4 + k * 24;
+                Rectangle pr = {(float)(cx + 4), (float)ry0, (float)(cw - 8), 22};
                 int hov = CheckCollisionPointRec(GetMousePosition(), pr) &&
                           CheckCollisionPointRec(GetMousePosition(), clip_body);
                 if (hov) DrawRectangleRounded(pr, 0.2f, 4, COLOR_PANEL_HOVER);
-                DrawCircle(cx + 12, ry0 + 10, 2.8f, at_node_accent(enode));
+                DrawCircle(cx + 12, ry0 + 11, 2.8f, at_node_accent(enode));
                 char rt[20];
-                if (enode->is_blocked) snprintf(rt, sizeof(rt), "BLOK");
+                if (enode->is_blocked) snprintf(rt, sizeof(rt), "BLOCK");
                 else if (enode->bps_in > 5.0f) at_fmt_rate(enode->bps_in, rt, sizeof(rt));
                 else at_fmt_bytes(enode->rx_bytes + enode->tx_bytes, rt, sizeof(rt));
                 int rtw = ui_text_w(rt, 7) + 8;
@@ -1544,19 +1529,17 @@ static int at_draw_wan_inspector_body(int cx, int y, int cw, Rectangle clip_body
                 }
             }
         }
-        y += eh + 10;
+        y += eh + 12;
     }
 
-    /* 3. En Cok Dis Trafigi Olan LAN Cihazlari (Top 5) */
-    ui_section_header(cx, y, cw, "EN AKTİF LAN ÇIKIŞLARI", COLOR_ACCENT2, "Top 5", COLOR_TEXT_DIM);
-    y += 15;
+    ui_section_header(cx, y, cw, "TOP LAN TALKERS", COLOR_ACCENT2, "Top 5", COLOR_TEXT_DIM);
+    y += 17;
     int top_lan[5];
     int tn = 0;
     for (int i = 0; i < g->node_count; i++) {
         const AtlasNode *c = &g->nodes[i];
         if (c->kind == ATLAS_NODE_WAN || c->kind == ATLAS_NODE_EXTERNAL || c->is_gateway) continue;
         if (c->rx_bytes + c->tx_bytes == 0 && c->bps_in + c->bps_out < 1.0f) continue;
-        /* Basit insertion sort (en fazla 5 eleman) */
         int pos = tn;
         double score = (double)(c->bps_in + c->bps_out) * 100.0 + (double)(c->rx_bytes + c->tx_bytes);
         while (pos > 0) {
@@ -1571,22 +1554,22 @@ static int at_draw_wan_inspector_body(int cx, int y, int cw, Rectangle clip_body
             if (tn < 5) tn++;
         }
     }
-    int lh = (tn > 0) ? (8 + tn * 22) : 28;
+    int lh = (tn > 0) ? (8 + tn * 24) : 32;
     DrawRectangleRounded((Rectangle){(float)cx, (float)y, (float)cw, (float)lh},
                          0.06f, 5, COLOR_SURFACE);
     DrawRectangleRoundedLinesEx((Rectangle){(float)cx, (float)y, (float)cw, (float)lh},
                                 0.06f, 5, 1.0f, ui_alpha(COLOR_BORDER, 130));
     if (tn == 0) {
-        DrawTextC("Henüz aktif LAN trafiği yok.", cx + 8, y + 9, 7, COLOR_TEXT_DIM);
+        DrawTextC("No active LAN traffic yet.", cx + 8, y + 10, 7, COLOR_TEXT_DIM);
     } else {
         for (int k = 0; k < tn; k++) {
             const AtlasNode *ln = &g->nodes[top_lan[k]];
-            int ry0 = y + 4 + k * 22;
-            Rectangle pr = {(float)(cx + 4), (float)ry0, (float)(cw - 8), 20};
+            int ry0 = y + 4 + k * 24;
+            Rectangle pr = {(float)(cx + 4), (float)ry0, (float)(cw - 8), 22};
             int hov = CheckCollisionPointRec(GetMousePosition(), pr) &&
                       CheckCollisionPointRec(GetMousePosition(), clip_body);
             if (hov) DrawRectangleRounded(pr, 0.2f, 4, COLOR_PANEL_HOVER);
-            DrawCircle(cx + 12, ry0 + 10, 2.8f, at_node_accent(ln));
+            DrawCircle(cx + 12, ry0 + 11, 2.8f, at_node_accent(ln));
             char rt[20];
             if (ln->bps_in + ln->bps_out > 5.0f) at_fmt_rate(ln->bps_in + ln->bps_out, rt, sizeof(rt));
             else at_fmt_bytes(ln->rx_bytes + ln->tx_bytes, rt, sizeof(rt));
@@ -1599,17 +1582,17 @@ static int at_draw_wan_inspector_body(int cx, int y, int cw, Rectangle clip_body
             }
         }
     }
-    y += lh + 10;
+    y += lh + 12;
 
     {
-        int fw = ui_text_w("3D DÜĞÜME ODAKLA", 7) + 20;
+        int fw = ui_text_w("FOCUS 3D NODE", 7) + 20;
         if (fw > cw) fw = cw;
-        if (at_btn_in_scroll((Rectangle){(float)cx, (float)y, (float)fw, 22}, clip_body,
-                             "3D DÜĞÜME ODAKLA", COLOR_TEXT_SEC, 1, 7)) {
+        if (at_btn_in_scroll((Rectangle){(float)cx, (float)y, (float)fw, 24}, clip_body,
+                             "FOCUS 3D NODE", COLOR_TEXT_SEC, 1, 7)) {
             at_focus_node(nd);
         }
     }
-    y += 26;
+    y += 28;
     return y;
 }
 
@@ -1627,87 +1610,83 @@ static int at_draw_lan_inspector_body(int cx, int y, int cw, Rectangle clip_body
                                       const AtlasGraph *g, int sel_idx, const AtlasNode *nd) {
     Color acc = at_node_accent(nd);
 
-    /* 1. Kimlik + Zaman Damgalari + Birlesik Risk Karti */
     int has_host = (nd->hostname[0] != '\0');
-    int id_h = has_host ? 92 : 80;
+    int id_h = has_host ? 108 : 92;
     DrawRectangleRounded((Rectangle){(float)cx, (float)y, (float)cw, (float)id_h},
                          0.06f, 5, COLOR_SURFACE);
     DrawRectangleRoundedLinesEx((Rectangle){(float)cx, (float)y, (float)cw, (float)id_h},
                                 0.06f, 5, 1.0f, ui_alpha(acc, 155));
-    DrawCircle(cx + 11, y + 13, 3.5f, acc);
+    DrawCircle(cx + 11, y + 14, 3.5f, acc);
     ui_clip_text(cx + 20, y + 8, 10, COLOR_TEXT, cw - 28, nd->ip);
-    ui_clip_text(cx + 10, y + 24, 8, COLOR_TEXT_SEC, cw - 20, nd->device_type);
+    ui_clip_text(cx + 10, y + 26, 8, COLOR_TEXT_SEC, cw - 20, nd->device_type);
 
-    int ty = y + 37;
+    int ty = y + 41;
     if (nd->mac[0]) {
         char mv[160];
         snprintf(mv, sizeof(mv), "%.24s%s%.96s", nd->mac,
                  nd->vendor[0] ? " · " : "", nd->vendor);
         ui_clip_text(cx + 10, ty, 7, COLOR_TEXT_DIM, cw - 20, mv);
-        ty += 12;
+        ty += 15;
     }
     if (has_host) {
         char hn[112];
-        snprintf(hn, sizeof(hn), "Ad: %.80s", nd->hostname);
+        snprintf(hn, sizeof(hn), "Host: %.80s", nd->hostname);
         ui_clip_text(cx + 10, ty, 7, COLOR_ACCENT2, cw - 20, hn);
-        ty += 12;
+        ty += 15;
     }
     char t1[16], t2[16], tline[64];
     at_fmt_hms(nd->discovered_at, t1, sizeof(t1));
     at_fmt_hms(nd->last_seen, t2, sizeof(t2));
-    snprintf(tline, sizeof(tline), "İlk: %s · Son: %s", t1, t2);
+    snprintf(tline, sizeof(tline), "First: %s · Last: %s", t1, t2);
     ui_clip_text(cx + 10, ty, 7, COLOR_TEXT_DIM, cw - 20, tline);
 
-    /* Birlesik Risk Skoru cubugu */
-    int ry_bar = y + id_h - 15;
+    int ry_bar = y + id_h - 17;
     Color rc = nd->risk_score >= 70 ? COLOR_RED
                : (nd->risk_score >= 35 ? COLOR_ORANGE : COLOR_GREEN);
     char rlbl[24];
-    snprintf(rlbl, sizeof(rlbl), "RİSK %d/100", nd->risk_score);
+    snprintf(rlbl, sizeof(rlbl), "RISK %d/100", nd->risk_score);
     DrawTextC(rlbl, cx + 10, ry_bar, 7, rc);
-    float bar_x = (float)(cx + 68);
-    float bar_w = (float)(cw - 78);
-    DrawRectangleRounded((Rectangle){bar_x, (float)(ry_bar + 2), bar_w, 5}, 0.5f, 4,
+    float bar_x = (float)(cx + 76);
+    float bar_w = (float)(cw - 86);
+    DrawRectangleRounded((Rectangle){bar_x, (float)(ry_bar + 3), bar_w, 5}, 0.5f, 4,
                          (Color){16, 16, 18, 220});
     if (nd->risk_score > 0) {
         float fw = bar_w * ((float)nd->risk_score / 100.0f);
         if (fw < 4.0f) fw = 4.0f;
-        DrawRectangleRounded((Rectangle){bar_x, (float)(ry_bar + 2), fw, 5}, 0.5f, 4, rc);
+        DrawRectangleRounded((Rectangle){bar_x, (float)(ry_bar + 3), fw, 5}, 0.5f, 4, rc);
     }
-    y += id_h + 10;
+    y += id_h + 12;
 
-    /* 2. Canli Trafik Karti */
-    ui_section_header(cx, y, cw, "CANLI TRAFİK", COLOR_ACCENT2,
+    ui_section_header(cx, y, cw, "LIVE TRAFFIC", COLOR_ACCENT2,
                       nd->dominant_proto[0] ? nd->dominant_proto : "-",
                       proto_color(nd->dominant_proto));
-    y += 15;
-    DrawRectangleRounded((Rectangle){(float)cx, (float)y, (float)cw, 44},
+    y += 17;
+    DrawRectangleRounded((Rectangle){(float)cx, (float)y, (float)cw, 48},
                          0.06f, 5, COLOR_SURFACE);
-    DrawRectangleRoundedLinesEx((Rectangle){(float)cx, (float)y, (float)cw, 44},
+    DrawRectangleRoundedLinesEx((Rectangle){(float)cx, (float)y, (float)cw, 48},
                                 0.06f, 5, 1.0f, ui_alpha(COLOR_BORDER, 130));
     char r_in[24], r_out[24], b_tot[24];
     at_fmt_rate(nd->bps_in, r_in, sizeof(r_in));
     at_fmt_rate(nd->bps_out, r_out, sizeof(r_out));
     at_fmt_bytes(nd->rx_bytes + nd->tx_bytes, b_tot, sizeof(b_tot));
-    DrawTextC("RX:", cx + 8, y + 7, 7, COLOR_TEXT_DIM);
-    DrawTextC(r_in, cx + 26, y + 7, 8, COLOR_GREEN);
-    DrawTextC("TX:", cx + cw / 2, y + 7, 7, COLOR_TEXT_DIM);
-    DrawTextC(r_out, cx + cw / 2 + 18, y + 7, 8, COLOR_SOFT_ORANGE);
+    DrawTextC("RX:", cx + 8, y + 8, 7, COLOR_TEXT_DIM);
+    DrawTextC(r_in, cx + 30, y + 8, 8, COLOR_GREEN);
+    DrawTextC("TX:", cx + cw / 2, y + 8, 7, COLOR_TEXT_DIM);
+    DrawTextC(r_out, cx + cw / 2 + 22, y + 8, 8, COLOR_SOFT_ORANGE);
     char pinfo[80];
-    snprintf(pinfo, sizeof(pinfo), "Toplam: %s · %.1f pkt/s · %d eş",
+    snprintf(pinfo, sizeof(pinfo), "Total: %s · %.1f pkt/s · %d peers",
              b_tot, nd->pps, nd->peer_count);
-    ui_clip_text(cx + 8, y + 25, 7, COLOR_TEXT_SEC, cw - 16, pinfo);
-    y += 54;
+    ui_clip_text(cx + 8, y + 28, 7, COLOR_TEXT_SEC, cw - 16, pinfo);
+    y += 58;
 
-    /* 3. AEGIS Otonom Savunma Karti */
-    const char *aeg_hint = nd->aegis_active_count > 0 ? "MÜDAHALE AKTİF"
-                           : (nd->aegis_protected ? "KORUMALI" : "İZLEMEDE");
+    const char *aeg_hint = nd->aegis_active_count > 0 ? "RESPONSE ACTIVE"
+                           : (nd->aegis_protected ? "PROTECTED" : "MONITORED");
     Color aeg_hc = nd->aegis_active_count > 0 ? COLOR_ORANGE
                    : (nd->aegis_protected ? COLOR_GREEN : COLOR_TEXT_DIM);
-    ui_section_header(cx, y, cw, "AEGIS · OTONOM SAVUNMA", COLOR_ACCENT, aeg_hint, aeg_hc);
-    y += 15;
+    ui_section_header(cx, y, cw, "AEGIS · DEFENSE", COLOR_ACCENT, aeg_hint, aeg_hc);
+    y += 17;
     int aeg_rows = 1 + (nd->aegis_active_count > 0 ? 1 : 0) + (nd->aegis_pending_count > 0 ? 1 : 0);
-    int aeg_h = 16 + aeg_rows * 15;
+    int aeg_h = 16 + aeg_rows * 17;
     DrawRectangleRounded((Rectangle){(float)cx, (float)y, (float)cw, (float)aeg_h},
                          0.06f, 5, COLOR_SURFACE);
     DrawRectangleRoundedLinesEx((Rectangle){(float)cx, (float)y, (float)cw, (float)aeg_h},
@@ -1716,39 +1695,38 @@ static int at_draw_lan_inspector_body(int cx, int y, int cw, Rectangle clip_body
     int ay = y + 8;
     if (nd->aegis_protected) {
         ui_clip_text(cx + 8, ay, 7, COLOR_GREEN, cw - 16,
-                     "Beyaz liste / sistem korumalı (otomatik blok muaf)");
+                     "Safelist / System protected (exempt from auto-block)");
     } else {
         char st[72];
-        snprintf(st, sizeof(st), "Durum: %s",
-                 nd->is_blocked ? "ARP KESİLİ"
-                 : (nd->is_mitm_target ? "MITM İZLENİYOR"
-                    : (nd->is_monitored ? "İZLEME LİSTESİNDE" : "NORMAL")));
+        snprintf(st, sizeof(st), "State: %s",
+                 nd->is_blocked ? "ARP CUT"
+                 : (nd->is_mitm_target ? "MITM MONITORED"
+                    : (nd->is_monitored ? "ON WATCHLIST" : "NORMAL")));
         ui_clip_text(cx + 8, ay, 7, acc, cw - 16, st);
     }
-    ay += 15;
+    ay += 17;
     if (nd->aegis_active_count > 0) {
         char ttl_s[20], aln[72];
         at_fmt_ttl(nd->aegis_ttl_rem_sec, ttl_s, sizeof(ttl_s));
-        snprintf(aln, sizeof(aln), "Aktif aksiyon: %d · Kalan TTL: %s",
+        snprintf(aln, sizeof(aln), "Active actions: %d · TTL left: %s",
                  nd->aegis_active_count, ttl_s);
         ui_clip_text(cx + 8, ay, 7, COLOR_ORANGE, cw - 16, aln);
-        ay += 15;
+        ay += 17;
     }
     if (nd->aegis_pending_count > 0) {
         char pln[64];
-        snprintf(pln, sizeof(pln), "Onay bekleyen müdahale: %d", nd->aegis_pending_count);
+        snprintf(pln, sizeof(pln), "Pending approvals: %d", nd->aegis_pending_count);
         ui_clip_text(cx + 8, ay, 7, COLOR_ACCENT2, cw - 16, pln);
     }
-    y += aeg_h + 10;
+    y += aeg_h + 12;
 
-    /* 4. WARDEN IDS Karti */
     ui_section_header(cx, y, cw, "WARDEN · IDS", COLOR_RED,
-                      nd->ids_status[0] ? nd->ids_status : "TEMİZ",
+                      nd->alert_count > 0 ? "ALERTS" : "CLEAN",
                       nd->alert_count > 0 ? COLOR_RED : COLOR_GREEN);
-    y += 15;
+    y += 17;
     char flg[96];
     at_fmt_ids_flags(nd->ids_flags, flg, sizeof(flg));
-    int w_h = 26 + (flg[0] ? 14 : 0) + (nd->top_alert_count > 0 ? (13 + nd->top_alert_count * 13) : 0);
+    int w_h = 30 + (flg[0] ? 16 : 0) + (nd->top_alert_count > 0 ? (16 + nd->top_alert_count * 16) : 0);
     DrawRectangleRounded((Rectangle){(float)cx, (float)y, (float)cw, (float)w_h},
                          0.06f, 5, COLOR_SURFACE);
     DrawRectangleRoundedLinesEx((Rectangle){(float)cx, (float)y, (float)cw, (float)w_h},
@@ -1756,35 +1734,33 @@ static int at_draw_lan_inspector_body(int cx, int y, int cw, Rectangle clip_body
                                 ui_alpha(nd->alert_count > 0 ? COLOR_RED : COLOR_BORDER, 140));
     int wy = y + 8;
     char wline[96];
-    snprintf(wline, sizeof(wline), "Saldırı: %u · Kurban: %u · %d alarm",
+    snprintf(wline, sizeof(wline), "Attack: %u · Victim: %u · %d alerts",
              nd->attack_score, nd->victim_score, nd->alert_count);
     ui_clip_text(cx + 8, wy, 7, nd->alert_count > 0 ? COLOR_TEXT : COLOR_TEXT_SEC, cw - 16, wline);
-    wy += 14;
+    wy += 16;
     if (flg[0]) {
         ui_clip_text(cx + 8, wy, 7, COLOR_ORANGE, cw - 16, flg);
-        wy += 14;
+        wy += 16;
     }
     if (nd->top_alert_count > 0) {
-        DrawTextC("SON İMZALAR:", cx + 8, wy, 7, COLOR_TEXT_DIM);
-        wy += 12;
+        DrawTextC("RECENT SIGNATURES:", cx + 8, wy, 7, COLOR_TEXT_DIM);
+        wy += 15;
         for (int a = 0; a < nd->top_alert_count; a++) {
             ui_clip_text(cx + 12, wy, 7, COLOR_RED, cw - 20, nd->top_alerts[a]);
-            wy += 13;
+            wy += 16;
         }
     }
-    y += w_h + 10;
+    y += w_h + 12;
 
-    /* 5. SONAR Port & OS Karti */
     char shint[28];
-    if (nd->sonar_scanning) snprintf(shint, sizeof(shint), "TARANIYOR");
+    if (nd->sonar_scanning) snprintf(shint, sizeof(shint), "SCANNING");
     else if (nd->vuln_count > 0) snprintf(shint, sizeof(shint), "%d CVE · %.1f", nd->vuln_count, nd->max_cvss);
-    else if (nd->open_ports > 0) snprintf(shint, sizeof(shint), "%d AÇIK PORT", nd->open_ports);
-    else snprintf(shint, sizeof(shint), "TARANMADI");
-    ui_section_header(cx, y, cw, "SONAR · SERVİS & CVE", COLOR_ACCENT2, shint,
+    else if (nd->open_ports > 0) snprintf(shint, sizeof(shint), "%d OPEN PORTS", nd->open_ports);
+    else snprintf(shint, sizeof(shint), "UNSCANNED");
+    ui_section_header(cx, y, cw, "SONAR · SERVICES & CVES", COLOR_ACCENT2, shint,
                       nd->vuln_count > 0 ? COLOR_ORANGE : (nd->open_ports > 0 ? COLOR_GREEN : COLOR_TEXT_DIM));
-    y += 15;
+    y += 17;
 
-    /* Port pill'leri kac satir kaplar? On-hesaplama */
     int port_lines = 0;
     if (nd->open_port_list_n > 0) {
         port_lines = 1;
@@ -1795,7 +1771,7 @@ static int at_draw_lan_inspector_body(int cx, int y, int cw, Rectangle clip_body
             px += pw + 4;
         }
     }
-    int s_h = 26 + (nd->os_guess[0] ? 14 : 0) + (port_lines > 0 ? (6 + port_lines * 18) : 0);
+    int s_h = 30 + (nd->os_guess[0] ? 16 : 0) + (port_lines > 0 ? (8 + port_lines * 20) : 0);
     DrawRectangleRounded((Rectangle){(float)cx, (float)y, (float)cw, (float)s_h},
                          0.06f, 5, COLOR_SURFACE);
     DrawRectangleRoundedLinesEx((Rectangle){(float)cx, (float)y, (float)cw, (float)s_h},
@@ -1803,17 +1779,17 @@ static int at_draw_lan_inspector_body(int cx, int y, int cw, Rectangle clip_body
     int sy = y + 8;
     char sline[96];
     if (nd->sonar_scanning)
-        snprintf(sline, sizeof(sline), "Aktif tarama sürüyor (%d açık port)", nd->open_ports);
+        snprintf(sline, sizeof(sline), "Active scan running (%d open ports)", nd->open_ports);
     else if (nd->open_ports > 0 || nd->vuln_count > 0)
-        snprintf(sline, sizeof(sline), "%d açık port · %d CVE (%d kritik)",
+        snprintf(sline, sizeof(sline), "%d open ports · %d CVEs (%d critical)",
                  nd->open_ports, nd->vuln_count, nd->crit_vulns);
     else
-        snprintf(sline, sizeof(sline), "Henüz SONAR taraması yapılmadı.");
+        snprintf(sline, sizeof(sline), "No SONAR scan recorded yet.");
     ui_clip_text(cx + 8, sy, 7, COLOR_TEXT_SEC, cw - 16, sline);
-    sy += 14;
+    sy += 16;
     if (nd->os_guess[0]) {
-        at_kv_row(cx + 8, sy, cw - 16, 26, "OS:", nd->os_guess, COLOR_TEXT);
-        sy += 14;
+        at_kv_row(cx + 8, sy, cw - 16, 30, "OS:", nd->os_guess, COLOR_TEXT);
+        sy += 16;
     }
     if (nd->open_port_list_n > 0) {
         sy += 3;
@@ -1822,22 +1798,21 @@ static int at_draw_lan_inspector_body(int cx, int y, int cw, Rectangle clip_body
             int pw = ui_text_w(nd->open_port_list[i], 7) + 12;
             if (px > cx + 8 && px + pw > cx + cw - 8) {
                 px = cx + 8;
-                sy += 18;
+                sy += 20;
             }
             px += ui_pill_badge(px, sy, nd->open_port_list[i], 7, COLOR_SOFT_ORANGE) + 4;
         }
     }
-    y += s_h + 10;
+    y += s_h + 12;
 
-    /* 6. ARBITER Politika & Son Domainler Karti */
     char ahint[28];
     if (nd->is_rate_limited) snprintf(ahint, sizeof(ahint), "%d/%d kbps", nd->rl_down_kbps, nd->rl_up_kbps);
-    else if (nd->arb_rule_count > 0) snprintf(ahint, sizeof(ahint), "%d KURAL", nd->arb_rule_count);
-    else snprintf(ahint, sizeof(ahint), "SERBEST");
-    ui_section_header(cx, y, cw, "ARBITER · POLİTİKA", COLOR_SOFT_ORANGE, ahint,
+    else if (nd->arb_rule_count > 0) snprintf(ahint, sizeof(ahint), "%d RULES", nd->arb_rule_count);
+    else snprintf(ahint, sizeof(ahint), "OPEN");
+    ui_section_header(cx, y, cw, "ARBITER · POLICY", COLOR_SOFT_ORANGE, ahint,
                       (nd->is_rate_limited || nd->arb_rule_count > 0) ? COLOR_ACCENT2 : COLOR_TEXT_DIM);
-    y += 15;
-    int arb_h = 26 + (nd->top_domain_count > 0 ? (13 + nd->top_domain_count * 13) : 0);
+    y += 17;
+    int arb_h = 30 + (nd->top_domain_count > 0 ? (16 + nd->top_domain_count * 16) : 0);
     DrawRectangleRounded((Rectangle){(float)cx, (float)y, (float)cw, (float)arb_h},
                          0.06f, 5, COLOR_SURFACE);
     DrawRectangleRoundedLinesEx((Rectangle){(float)cx, (float)y, (float)cw, (float)arb_h},
@@ -1845,22 +1820,22 @@ static int at_draw_lan_inspector_body(int cx, int y, int cw, Rectangle clip_body
     int by = y + 8;
     char aline[96];
     if (nd->is_rate_limited)
-        snprintf(aline, sizeof(aline), "%d kural · %lu blok · Hız: %d/%d kbps",
+        snprintf(aline, sizeof(aline), "%d rules · %lu blocks · Limit: %d/%d kbps",
                  nd->arb_rule_count, nd->arb_hits, nd->rl_down_kbps, nd->rl_up_kbps);
     else
-        snprintf(aline, sizeof(aline), "%d kural · %lu engelleme",
+        snprintf(aline, sizeof(aline), "%d rules · %lu blocks",
                  nd->arb_rule_count, nd->arb_hits);
     ui_clip_text(cx + 8, by, 7, COLOR_TEXT_SEC, cw - 16, aline);
-    by += 14;
+    by += 16;
     if (nd->top_domain_count > 0) {
-        DrawTextC("SON DOMAİNLER:", cx + 8, by, 7, COLOR_TEXT_DIM);
-        by += 12;
+        DrawTextC("RECENT DOMAINS:", cx + 8, by, 7, COLOR_TEXT_DIM);
+        by += 15;
         for (int d = 0; d < nd->top_domain_count; d++) {
             ui_clip_text(cx + 12, by, 7, COLOR_GREEN, cw - 20, nd->top_domains[d]);
-            by += 13;
+            by += 16;
         }
     }
-    y += arb_h + 10;
+    y += arb_h + 12;
 
     /* 7. Aktif Baglantilar (Peers - tiklanabilir) */
     AtPeerRow peers[8];
@@ -1907,25 +1882,25 @@ static int at_draw_lan_inspector_body(int cx, int y, int cw, Rectangle clip_body
     }
 
     char phdr[24];
-    snprintf(phdr, sizeof(phdr), "%d bağlantı", pn);
-    ui_section_header(cx, y, cw, "AKTİF BAĞLANTILAR", COLOR_GREEN, phdr, COLOR_TEXT_DIM);
-    y += 15;
-    int ph = (pn > 0) ? (8 + pn * 22) : 28;
+    snprintf(phdr, sizeof(phdr), "%d links", pn);
+    ui_section_header(cx, y, cw, "ACTIVE CONNECTIONS", COLOR_GREEN, phdr, COLOR_TEXT_DIM);
+    y += 17;
+    int ph = (pn > 0) ? (8 + pn * 24) : 32;
     DrawRectangleRounded((Rectangle){(float)cx, (float)y, (float)cw, (float)ph},
                          0.06f, 5, COLOR_SURFACE);
     DrawRectangleRoundedLinesEx((Rectangle){(float)cx, (float)y, (float)cw, (float)ph},
                                 0.06f, 5, 1.0f, ui_alpha(COLOR_BORDER, 130));
     if (pn == 0) {
-        DrawTextC("Aktif bağlantı kaydı yok.", cx + 8, y + 9, 7, COLOR_TEXT_DIM);
+        DrawTextC("No active connections recorded.", cx + 8, y + 10, 7, COLOR_TEXT_DIM);
     } else {
         for (int k = 0; k < pn; k++) {
             const AtlasNode *pnd = &g->nodes[peers[k].peer_idx];
-            int ry0 = y + 4 + k * 22;
-            Rectangle pr = {(float)(cx + 4), (float)ry0, (float)(cw - 8), 20};
+            int ry0 = y + 4 + k * 24;
+            Rectangle pr = {(float)(cx + 4), (float)ry0, (float)(cw - 8), 22};
             int hov = CheckCollisionPointRec(GetMousePosition(), pr) &&
                       CheckCollisionPointRec(GetMousePosition(), clip_body);
             if (hov) DrawRectangleRounded(pr, 0.2f, 4, COLOR_PANEL_HOVER);
-            DrawCircle(cx + 12, ry0 + 10, 2.8f, peers[k].is_attack ? COLOR_RED : at_node_accent(pnd));
+            DrawCircle(cx + 12, ry0 + 11, 2.8f, peers[k].is_attack ? COLOR_RED : at_node_accent(pnd));
 
             char rt[24];
             if (peers[k].bps > 5.0f) at_fmt_rate(peers[k].bps, rt, sizeof(rt));
@@ -1942,26 +1917,25 @@ static int at_draw_lan_inspector_body(int cx, int y, int cw, Rectangle clip_body
             }
         }
     }
-    y += ph + 10;
+    y += ph + 12;
 
-    /* 8. Hizli Aksiyonlar (metne gore boyutlu, dogal satir akisli) */
-    ui_section_header(cx, y, cw, "HIZLI AKSİYONLAR", COLOR_ACCENT, "", COLOR_TEXT_DIM);
-    y += 15;
-    const int bh = 22;
+    ui_section_header(cx, y, cw, "QUICK ACTIONS", COLOR_ACCENT, "", COLOR_TEXT_DIM);
+    y += 17;
+    const int bh = 24;
     struct {
         const char *lbl;
         Color       col;
         int         en;
         int         fsz;
     } acts[8] = {
-        { nd->is_monitored ? "LİSTEDEN ÇIKAR" : "+ İZLEME LİSTESİ", COLOR_ACCENT2, !nd->is_local, 7 },
-        { nd->is_blocked ? "ENGELİ AÇ" : "ARP KES", nd->is_blocked ? COLOR_GREEN : COLOR_RED, !nd->is_gateway && !nd->is_local, 8 },
-        { "SIPHON FİLTRE",  COLOR_SOFT_ORANGE, 1, 7 },
-        { "SONAR TARA",     COLOR_ACCENT2,     1, 7 },
-        { "ARBITER YÖNET",  COLOR_ACCENT,      !nd->is_gateway, 7 },
-        { "AEGIS'TE AÇ",    COLOR_ORANGE,      1, 7 },
-        { "DOSSIER 360°",   COLOR_GREEN,       1, 7 },
-        { "3D ODAKLA",      COLOR_TEXT_SEC,    1, 7 },
+        { nd->is_monitored ? "UNWATCH" : "+ WATCHLIST", COLOR_ACCENT2, !nd->is_local, 7 },
+        { nd->is_blocked ? "RESTORE ARP" : "ARP CUT", nd->is_blocked ? COLOR_GREEN : COLOR_RED, !nd->is_gateway && !nd->is_local, 8 },
+        { "SIPHON",        COLOR_SOFT_ORANGE, 1, 7 },
+        { "SONAR SCAN",    COLOR_ACCENT2,     1, 7 },
+        { "ARBITER",       COLOR_ACCENT,      !nd->is_gateway, 7 },
+        { "AEGIS",         COLOR_ORANGE,      1, 7 },
+        { "DOSSIER 360°",  COLOR_GREEN,       1, 7 },
+        { "FOCUS 3D",      COLOR_TEXT_SEC,    1, 7 },
     };
     int act_x = cx, act_y = y;
     for (int i = 0; i < 8; i++) {
@@ -1997,15 +1971,14 @@ static int at_draw_inspector_node(int rx, int ry, int rw, int rh,
     int cx = rx + 10, cy = ry + 10, cw = rw - 20;
     Color acc = at_node_accent(nd);
 
-    const char *hdr = (nd->kind == ATLAS_NODE_EXTERNAL) ? "DIŞ HEDEF DENETÇİSİ"
-                      : (nd->kind == ATLAS_NODE_WAN ? "WAN DENETÇİSİ" : "DÜĞÜM İNCELEYİCİ");
+    const char *hdr = (nd->kind == ATLAS_NODE_EXTERNAL) ? "EXTERNAL INSPECTOR"
+                      : (nd->kind == ATLAS_NODE_WAN ? "WAN INSPECTOR" : "HOST INSPECTOR");
 
-    /* Sabit ust baslik + kapatma butonu (×) */
-    int close_w = 22;
+    int close_w = 24;
     ui_section_header(cx, cy + 3, cw - close_w - 6, hdr, acc, "", COLOR_TEXT_DIM);
     if (ui_action_btn((Rectangle){(float)(cx + cw - close_w), (float)(cy - 2),
-                                  (float)close_w, 20},
-                      "×", COLOR_ACCENT, 1, 11)) {
+                                  (float)close_w, 22},
+                      "x", COLOR_ACCENT, 1, 11)) {
         g_sel_key[0] = '\0';
         g_insp_scroll = 0.0f;
         g_insp_content_h = 0.0f;
@@ -2075,28 +2048,30 @@ void draw_panel_atlas(int W, int H) {
     }
 
     const int pad = 10;
-    const int bar_h = 32;
+    const int bar_h = 34;
     int py = GUI_CONTENT_Y;
 
-    /* 2. Ust kompakt kontrol cubugu */
     Rectangle tbar = {(float)pad, (float)py, (float)(W - pad * 2), (float)bar_h};
     DrawRoundedPanel(tbar, COLOR_PANEL, COLOR_BORDER);
 
     int bx = pad + 8;
     int by = py + 6;
-    const int ch = 20;
+    const int ch = 22;
+    int w_c;
 
-    if (ui_toggle_chip((Rectangle){(float)bx, (float)by, 68, (float)ch},
-                       "3D SERBEST", !g_at_top_down, COLOR_ACCENT, 1, 7)) {
+    w_c = ui_text_w("3D FREE", 7) + 16;
+    if (ui_toggle_chip((Rectangle){(float)bx, (float)by, (float)w_c, (float)ch},
+                       "3D FREE", !g_at_top_down, COLOR_ACCENT, 1, 7)) {
         if (g_at_top_down) {
             g_at_top_down = 0;
             g_t_pitch = g_saved_3d_pitch;
             g_t_dist  = g_saved_3d_dist;
         }
     }
-    bx += 72;
-    if (ui_toggle_chip((Rectangle){(float)bx, (float)by, 66, (float)ch},
-                       "2D ÜSTTEN", g_at_top_down, COLOR_ACCENT, 1, 7)) {
+    bx += w_c + 4;
+    w_c = ui_text_w("2D TOP", 7) + 16;
+    if (ui_toggle_chip((Rectangle){(float)bx, (float)by, (float)w_c, (float)ch},
+                       "2D TOP", g_at_top_down, COLOR_ACCENT, 1, 7)) {
         if (!g_at_top_down) {
             g_saved_3d_pitch = g_t_pitch;
             g_saved_3d_dist  = g_t_dist;
@@ -2105,73 +2080,81 @@ void draw_panel_atlas(int W, int H) {
             g_t_dist  = 23.5f;
         }
     }
-    bx += 74;
+    bx += w_c + 8;
 
     DrawRectangle(bx, by + 2, 1, ch - 4, ui_alpha(COLOR_BORDER, 150));
     bx += 8;
 
-    if (ui_toggle_chip((Rectangle){(float)bx, (float)by, 58, (float)ch},
-                       "YÖRÜNGE", g_at_layout == ATLAS_LAYOUT_ORBIT, COLOR_ACCENT2, 1, 7))
+    w_c = ui_text_w("ORBIT", 7) + 16;
+    if (ui_toggle_chip((Rectangle){(float)bx, (float)by, (float)w_c, (float)ch},
+                       "ORBIT", g_at_layout == ATLAS_LAYOUT_ORBIT, COLOR_ACCENT2, 1, 7))
         g_at_layout = ATLAS_LAYOUT_ORBIT;
-    bx += 62;
-    if (ui_toggle_chip((Rectangle){(float)bx, (float)by, 54, (float)ch},
-                       "KATMAN", g_at_layout == ATLAS_LAYOUT_TIERS, COLOR_ACCENT2, 1, 7))
+    bx += w_c + 4;
+    w_c = ui_text_w("TIERS", 7) + 16;
+    if (ui_toggle_chip((Rectangle){(float)bx, (float)by, (float)w_c, (float)ch},
+                       "TIERS", g_at_layout == ATLAS_LAYOUT_TIERS, COLOR_ACCENT2, 1, 7))
         g_at_layout = ATLAS_LAYOUT_TIERS;
-    bx += 58;
-    if (ui_toggle_chip((Rectangle){(float)bx, (float)by, 54, (float)ch},
-                       "KUVVET", g_at_layout == ATLAS_LAYOUT_FORCE, COLOR_ACCENT2, 1, 7))
+    bx += w_c + 4;
+    w_c = ui_text_w("FORCE", 7) + 16;
+    if (ui_toggle_chip((Rectangle){(float)bx, (float)by, (float)w_c, (float)ch},
+                       "FORCE", g_at_layout == ATLAS_LAYOUT_FORCE, COLOR_ACCENT2, 1, 7))
         g_at_layout = ATLAS_LAYOUT_FORCE;
-    bx += 62;
+    bx += w_c + 8;
 
     DrawRectangle(bx, by + 2, 1, ch - 4, ui_alpha(COLOR_BORDER, 150));
     bx += 8;
 
-    if (ui_toggle_chip((Rectangle){(float)bx, (float)by, 78, (float)ch},
-                       "DIŞ HEDEFLER", g_at_show_ext, COLOR_SOFT_ORANGE, 1, 7))
+    w_c = ui_text_w("EXTERNAL", 7) + 16;
+    if (ui_toggle_chip((Rectangle){(float)bx, (float)by, (float)w_c, (float)ch},
+                       "EXTERNAL", g_at_show_ext, COLOR_SOFT_ORANGE, 1, 7))
         g_at_show_ext = !g_at_show_ext;
-    bx += 82;
+    bx += w_c + 4;
 
-    const char *lbl_txt = (g_at_show_labels == 1) ? "ETİKET: TÜMÜ"
-                          : (g_at_show_labels == 2 ? "ETİKET: ÖNEMLİ" : "ETİKET: YOK");
-    if (ui_toggle_chip((Rectangle){(float)bx, (float)by, 84, (float)ch},
+    const char *lbl_txt = (g_at_show_labels == 1) ? "LABELS: ALL"
+                          : (g_at_show_labels == 2 ? "LABELS: KEY" : "LABELS: OFF");
+    w_c = ui_text_w(lbl_txt, 7) + 16;
+    if (ui_toggle_chip((Rectangle){(float)bx, (float)by, (float)w_c, (float)ch},
                        lbl_txt, g_at_show_labels > 0, COLOR_GREEN, 1, 7))
         g_at_show_labels = (g_at_show_labels + 1) % 3;
-    bx += 88;
+    bx += w_c + 4;
 
-    if (ui_toggle_chip((Rectangle){(float)bx, (float)by, 52, (float)ch},
-                       "AKIŞ", g_at_show_flows, COLOR_GREEN, 1, 7))
+    w_c = ui_text_w("FLOWS", 7) + 16;
+    if (ui_toggle_chip((Rectangle){(float)bx, (float)by, (float)w_c, (float)ch},
+                       "FLOWS", g_at_show_flows, COLOR_GREEN, 1, 7))
         g_at_show_flows = !g_at_show_flows;
-    bx += 56;
+    bx += w_c + 4;
 
-    if (ui_toggle_chip((Rectangle){(float)bx, (float)by, 58, (float)ch},
-                       "OTO-DÖN", g_at_auto_orbit, COLOR_ACCENT2, !g_at_top_down, 7))
+    w_c = ui_text_w("AUTO-SPIN", 7) + 16;
+    if (ui_toggle_chip((Rectangle){(float)bx, (float)by, (float)w_c, (float)ch},
+                       "AUTO-SPIN", g_at_auto_orbit, COLOR_ACCENT2, !g_at_top_down, 7))
         g_at_auto_orbit = !g_at_auto_orbit;
-    bx += 62;
+    bx += w_c + 4;
 
-    if (ui_action_btn((Rectangle){(float)bx, (float)by, 62, (float)ch},
-                      "MERKEZLE", COLOR_TEXT_SEC, 1, 7)) {
+    w_c = ui_text_w("CENTER", 7) + 16;
+    if (ui_action_btn((Rectangle){(float)bx, (float)by, (float)w_c, (float)ch},
+                      "CENTER", COLOR_TEXT_SEC, 1, 7)) {
         at_reset_camera();
     }
+    bx += w_c;
 
     {
         char rsum[96];
         char rbps[24];
         at_fmt_rate(g_at_graph.total_bps, rbps, sizeof(rbps));
-        snprintf(rsum, sizeof(rsum), "%d cihaz · %d dış · %s",
+        snprintf(rsum, sizeof(rsum), "%d hosts · %d ext · %s",
                  g_at_graph.lan_count, g_at_graph.ext_count, rbps);
         int sw = ui_text_w(rsum, 8);
         int sx = W - pad - sw - 10;
-        if (sx > bx + 74) {
+        if (sx > bx + 16) {
             DrawTextC(rsum, sx, py + 12, 8, COLOR_TEXT_SEC);
         }
     }
 
-    /* 3. Ana bolunmus alan: Sol/Orta 3D Viewport + Sag 360 Denetci */
     int body_y = py + bar_h + 8;
     int body_h = H - body_y - pad;
     if (body_h < 120) body_h = 120;
 
-    int insp_w = (W < 980) ? 250 : 284;
+    int insp_w = (W < 980) ? 268 : 304;
     int vp_w = W - pad * 2 - insp_w - 8;
     if (vp_w < 320) vp_w = 320;
 
@@ -2355,22 +2338,22 @@ void draw_panel_atlas(int W, int H) {
     /* 7. Viewport ici sol-alt protokol lejanti + kullanim ipucu */
     {
         int lx = (int)vp.x + 10;
-        int ly = (int)(vp.y + vp.height) - 24;
-        DrawRectangleRounded((Rectangle){(float)lx - 4, (float)ly - 3, 300, 19},
+        int ly = (int)(vp.y + vp.height) - 26;
+        DrawRectangleRounded((Rectangle){(float)lx - 4, (float)ly - 3, 344, 21},
                              0.3f, 4, (Color){12, 13, 17, 195});
-        DrawRectangleRoundedLinesEx((Rectangle){(float)lx - 4, (float)ly - 3, 300, 19},
+        DrawRectangleRoundedLinesEx((Rectangle){(float)lx - 4, (float)ly - 3, 344, 21},
                                     0.3f, 4, 1.0f, ui_alpha(COLOR_BORDER, 110));
         draw_dot_label(lx + 2,   ly + 2, COLOR_SOFT_ORANGE, "TCP", 7, COLOR_TEXT_SEC);
-        draw_dot_label(lx + 44,  ly + 2, COLOR_ACCENT2,     "UDP/MITM", 7, COLOR_TEXT_SEC);
-        draw_dot_label(lx + 110, ly + 2, COLOR_GREEN,       "DNS/TLS/HTTP", 7, COLOR_TEXT_SEC);
-        draw_dot_label(lx + 194, ly + 2, COLOR_YELLOW,      "ARP", 7, COLOR_TEXT_SEC);
-        draw_dot_label(lx + 236, ly + 2, COLOR_RED,         "TEHDİT", 7, COLOR_TEXT_SEC);
+        draw_dot_label(lx + 50,  ly + 2, COLOR_ACCENT2,     "UDP/MITM", 7, COLOR_TEXT_SEC);
+        draw_dot_label(lx + 128, ly + 2, COLOR_GREEN,       "DNS/TLS/HTTP", 7, COLOR_TEXT_SEC);
+        draw_dot_label(lx + 228, ly + 2, COLOR_YELLOW,      "ARP", 7, COLOR_TEXT_SEC);
+        draw_dot_label(lx + 276, ly + 2, COLOR_RED,         "THREAT", 7, COLOR_TEXT_SEC);
 
         const char *hint = g_at_top_down
-            ? "Sol: Kaydır · Tekerlek: Yakınlaş · Tıkla: İncele · R: Merkezle"
-            : "Sol: Döndür · Sağ: Kaydır · Tekerlek: Yakınlaş · Tıkla: İncele · Çift Tık: Odakla";
+            ? "Left: Pan · Wheel: Zoom · Click: Inspect · R: Center"
+            : "Left: Orbit · Right: Pan · Wheel: Zoom · Click: Inspect · Dbl-Click: Focus";
         int hw = ui_text_w(hint, 7);
-        if (vp.width > 330 + hw) {
+        if (vp.width > 370 + hw) {
             DrawTextC(hint, (int)(vp.x + vp.width) - hw - 10, ly + 2, 7,
                       ui_alpha(COLOR_TEXT_DIM, 180));
         }

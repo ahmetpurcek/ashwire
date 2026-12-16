@@ -1150,12 +1150,12 @@ const char *portscan_service_name(int port) {
 }
 
 const char *portscan_guess_os(int ttl) {
-    if (ttl <= 0)                return "Bilinmiyor";
+    if (ttl <= 0)                return "Unknown";
     if (ttl <= 32)               return "OpenBSD/Solaris";
     if (ttl <= 64)               return "Linux/Unix";
     if (ttl <= 128)              return "Windows";
     if (ttl <= 255)              return "Network/Cisco";
-    return "Bilinmiyor";
+    return "Unknown";
 }
 
 int portscan_lookup_vulns_ex(const char *product, const char *service,
@@ -1206,7 +1206,7 @@ const char *portscan_type_name(PortScanType type) {
     case PS_SCAN_MAIMON:    return "TCP Maimon";
     case PS_SCAN_UDP:       return "UDP";
     case PS_SCAN_IP_PROTO:  return "IP Protocol";
-    default:                return "Bilinmiyor";
+    default:                return "Unknown";
     }
 }
 
@@ -1262,18 +1262,18 @@ void portscan_spec_list(PortSpec *spec, const int *ports, int count) {
 int portscan_parse_ports(const char *text, PortSpec *out,
                          char *err, size_t err_sz) {
     if (!text || !out) {
-        PS_ERR("Port listesi boş");
+        PS_ERR("Port list is empty");
         return 0;
     }
     while (*text && isspace((unsigned char)*text)) text++;
     if (!*text) {
-        PS_ERR("Port listesi boş");
+        PS_ERR("Port list is empty");
         return 0;
     }
 
     unsigned char *seen = (unsigned char *)calloc(65536, 1);
     if (!seen) {
-        PS_ERR("Bellek yetersiz");
+        PS_ERR("Out of memory");
         return 0;
     }
 
@@ -1289,12 +1289,12 @@ int portscan_parse_ports(const char *text, PortSpec *out,
         errno = 0;
         long a = strtol(p, &end, 10);
         if (end == p || errno == ERANGE) {
-            PS_ERR("Geçersiz değer: '%.24s'", p);
+            PS_ERR("Invalid value: '%.24s'", p);
             ok = 0;
             break;
         }
         if (a < 1 || a > 65535) {
-            PS_ERR("Port aralık dışı (1-65535): %ld", a);
+            PS_ERR("Port out of range (1-65535): %ld", a);
             ok = 0;
             break;
         }
@@ -1308,17 +1308,17 @@ int portscan_parse_ports(const char *text, PortSpec *out,
             errno = 0;
             b = strtol(p, &end, 10);
             if (end == p || errno == ERANGE) {
-                PS_ERR("Geçersiz aralık bitişi: '%.24s'", p);
+                PS_ERR("Invalid range end: '%.24s'", p);
                 ok = 0;
                 break;
             }
             if (b < 1 || b > 65535) {
-                PS_ERR("Port aralık dışı (1-65535): %ld", b);
+                PS_ERR("Port out of range (1-65535): %ld", b);
                 ok = 0;
                 break;
             }
             if (b < a) {
-                PS_ERR("Aralık ters: %ld-%ld", a, b);
+                PS_ERR("Reversed range: %ld-%ld", a, b);
                 ok = 0;
                 break;
             }
@@ -1330,7 +1330,7 @@ int portscan_parse_ports(const char *text, PortSpec *out,
                 seen[q] = 1;
                 count++;
                 if (count > PS_MAX_PORTS) {
-                    PS_ERR("En fazla %d port destekleniyor", PS_MAX_PORTS);
+                    PS_ERR("Maximum %d ports supported", PS_MAX_PORTS);
                     ok = 0;
                     break;
                 }
@@ -1338,17 +1338,17 @@ int portscan_parse_ports(const char *text, PortSpec *out,
         }
         if (!ok) break;
 
-        /* Virgül veya boşluk ayırıcı kabul edilir: "80 445 5984". */
+        /* Comma or space delimiter accepted: "80 445 5984". */
         while (*p == ' ' || *p == '\t') p++;
         if (*p && *p != ',' && !isdigit((unsigned char)*p)) {
-            PS_ERR("Beklenmeyen karakter: '%c'", *p);
+            PS_ERR("Unexpected character: '%c'", *p);
             ok = 0;
             break;
         }
     }
 
     if (ok && count == 0) {
-        PS_ERR("Port listesi boş");
+        PS_ERR("Port list is empty");
         ok = 0;
     }
 
@@ -1387,7 +1387,7 @@ static int _add_target_ip(char out[][MAX_IP_LEN], int max, int *n, uint32_t host
 int portscan_expand_targets(const char *text, char out[][MAX_IP_LEN], int max,
                             char *err, size_t err_sz) {
     if (!text || !out || max <= 0) {
-        PS_ERR("Hedef listesi boş");
+        PS_ERR("Target list is empty");
         return -1;
     }
     int n = 0;
@@ -1413,12 +1413,12 @@ int portscan_expand_targets(const char *text, char out[][MAX_IP_LEN], int max,
             *slash = '\0';
             int prefix = atoi(slash + 1);
             if (prefix < 0 || prefix > 32) {
-                PS_ERR("Geçersiz CIDR öneki: /%d", prefix);
+                PS_ERR("Invalid CIDR prefix: /%d", prefix);
                 return -1;
             }
             uint32_t base;
             if (!_parse_ipv4_host(tok, &base)) {
-                PS_ERR("Geçersiz IP: '%s'", tok);
+                PS_ERR("Invalid IP: '%s'", tok);
                 return -1;
             }
             uint32_t mask = (prefix == 0) ? 0u : (0xFFFFFFFFu << (32 - prefix));
@@ -1426,12 +1426,12 @@ int portscan_expand_targets(const char *text, char out[][MAX_IP_LEN], int max,
             uint32_t end   = start | ~mask;
             uint64_t total = (uint64_t)end - start + 1u;
             if (total > (uint64_t)max || (uint64_t)n + total > (uint64_t)max) {
-                PS_ERR("CIDR çok büyük (en fazla %d hedef)", max);
+                PS_ERR("CIDR too large (max %d targets)", max);
                 return -1;
             }
             for (uint32_t ip = start; ; ip++) {
                 if (!_add_target_ip(out, max, &n, ip)) {
-                    PS_ERR("Hedef sınırı aşıldı (en fazla %d)", max);
+                    PS_ERR("Target limit exceeded (max %d)", max);
                     return -1;
                 }
                 if (ip == end) break;
@@ -1440,21 +1440,21 @@ int portscan_expand_targets(const char *text, char out[][MAX_IP_LEN], int max,
             *dash = '\0';
             uint32_t a, b;
             if (!_parse_ipv4_host(tok, &a) || !_parse_ipv4_host(dash + 1, &b)) {
-                PS_ERR("Geçersiz IP aralığı: '%s-%s'", tok, dash + 1);
+                PS_ERR("Invalid IP range: '%s-%s'", tok, dash + 1);
                 return -1;
             }
             if (b < a) {
-                PS_ERR("IP aralığı ters");
+                PS_ERR("Reversed IP range");
                 return -1;
             }
             uint64_t total = (uint64_t)b - a + 1u;
             if (total > (uint64_t)max || (uint64_t)n + total > (uint64_t)max) {
-                PS_ERR("IP aralığı çok büyük (en fazla %d hedef)", max);
+                PS_ERR("IP range too large (max %d targets)", max);
                 return -1;
             }
             for (uint32_t ip = a; ; ip++) {
                 if (!_add_target_ip(out, max, &n, ip)) {
-                    PS_ERR("Hedef sınırı aşıldı (en fazla %d)", max);
+                    PS_ERR("Target limit exceeded (max %d)", max);
                     return -1;
                 }
                 if (ip == b) break;
@@ -1462,18 +1462,18 @@ int portscan_expand_targets(const char *text, char out[][MAX_IP_LEN], int max,
         } else {
             uint32_t base;
             if (!_parse_ipv4_host(tok, &base)) {
-                PS_ERR("Geçersiz IP: '%s'", tok);
+                PS_ERR("Invalid IP: '%s'", tok);
                 return -1;
             }
             if (!_add_target_ip(out, max, &n, base)) {
-                PS_ERR("Hedef sınırı aşıldı (en fazla %d)", max);
+                PS_ERR("Target limit exceeded (max %d)", max);
                 return -1;
             }
         }
     }
 
     if (n == 0) {
-        PS_ERR("Hedef listesi boş");
+        PS_ERR("Target list is empty");
         return -1;
     }
     return n;

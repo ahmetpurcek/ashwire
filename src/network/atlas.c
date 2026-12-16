@@ -1077,8 +1077,8 @@ void atlas_update(const ScanResults *scan,
         out->wan_idx = out->node_count++;
         snprintf(wan->key, sizeof(wan->key), "WAN");
         snprintf(wan->ip, sizeof(wan->ip), "0.0.0.0/0");
-        snprintf(wan->label, sizeof(wan->label), "İNTERNET / WAN");
-        snprintf(wan->device_type, sizeof(wan->device_type), "Dış Ağ / Uplink");
+        snprintf(wan->label, sizeof(wan->label), "INTERNET / WAN");
+        snprintf(wan->device_type, sizeof(wan->device_type), "External / Uplink");
         wan->kind = ATLAS_NODE_WAN;
         wan->radius = 1.05f;
         snprintf(wan->dominant_proto, sizeof(wan->dominant_proto), "TLS");
@@ -1101,7 +1101,7 @@ void atlas_update(const ScanResults *scan,
         snprintf(nd->vendor, sizeof(nd->vendor), "%s", d->vendor);
         snprintf(nd->hostname, sizeof(nd->hostname), "%s", d->hostname);
         snprintf(nd->device_type, sizeof(nd->device_type), "%s",
-                 d->type[0] ? d->type : "Ağ Cihazı");
+                 d->type[0] ? d->type : "Network Device");
         nd->discovered_at = d->discovered_at;
         nd->last_seen     = d->last_seen;
         nd->is_gateway    = d->is_gateway;
@@ -1288,7 +1288,7 @@ void atlas_update(const ScanResults *scan,
         snprintf(gw->ip, sizeof(gw->ip), "%s", scan->gateway_ip);
         snprintf(gw->mac, sizeof(gw->mac), "%s", scan->gateway_mac);
         snprintf(gw->label, sizeof(gw->label), "GATEWAY");
-        snprintf(gw->device_type, sizeof(gw->device_type), "Router / Ağ Geçidi");
+        snprintf(gw->device_type, sizeof(gw->device_type), "Router / Gateway");
         gw->is_gateway = 1;
         gw->aegis_protected = 1;
         gw->kind = ATLAS_NODE_GATEWAY;
@@ -1485,7 +1485,7 @@ void atlas_update(const ScanResults *scan,
             }
 
             snprintf(nd->device_type, sizeof(nd->device_type), "%.34s%s%.24s",
-                     lorg[0] ? lorg : "Dış Sunucu",
+                     lorg[0] ? lorg : "External Server",
                      lsvc[0] ? " · " : "", lsvc);
 
             nd->kind = ATLAS_NODE_EXTERNAL;

@@ -94,8 +94,8 @@ static double       g_arb_stats_ts = -10.0;
 #define DUI_EXP_MAX    64
 #define DUI_EXP_STEP   20
 #define DUI_EXP_INDENT 28
-#define DUI_EXP_LINE_H 15
-#define DUI_EXP_HEAD_H 14
+#define DUI_EXP_LINE_H 18
+#define DUI_EXP_HEAD_H 16
 #define DUI_EXP_PAD    6
 
 typedef struct {
@@ -307,7 +307,7 @@ static int dui_rule_ip_list_build(void) {
 static const char *dui_mode_label(int mode) {
   if (mode == ARB_MODE_SINKHOLE) return "DNS";
   if (mode == ARB_MODE_RST)      return "RST";
-  return "İKİSİ";
+  return "BOTH";
 }
 
 static Color dui_mode_color(int mode) {
@@ -375,11 +375,11 @@ static int dui_job_launch(DecUiOp *ops, int total, int op, int mode) {
     g_dec_job.ops = NULL;
     g_dec_job.active = 0;
     g_dec_job.total = 0;
-    dui_status_set("İşlem başlatılamadı.");
+    dui_status_set("Failed to start background task.");
     return -1;
   }
   g_dec_job.thread_live = 1;
-  dui_statusf("%s başladı (0/%d)...", op ? "Kaldırma" : "Ban", total);
+  dui_statusf("%s started (0/%d)...", op ? "Unblock" : "Block", total);
   return 0;
 }
 
@@ -404,12 +404,12 @@ static void dui_job_reap(void) {
   g_dec_job.ops = NULL;
 
   if (canceled) {
-    dui_statusf("İptal edildi (%d/%d).", processed, total);
+    dui_statusf("Cancelled (%d/%d).", processed, total);
   } else if (op == 0) {
-    dui_statusf("Ban tamam: %d eklendi, %d zaten vardı, %d hata.",
+    dui_statusf("Blocked: %d added, %d existed, %d failed.",
                 ok, skipped, failed);
   } else {
-    dui_statusf("Kaldırma tamam: %d kaldırıldı, %d bulunamadı, %d hata.",
+    dui_statusf("Removed: %d unblocked, %d not found, %d failed.",
                 ok, skipped, failed);
   }
 }
@@ -427,7 +427,7 @@ void dui_job_shutdown(void) {
 /* ---- Blocklist islemleri ---- */
 static int dui_do_ban(void) {
   if (g_dec_job.thread_live) {
-    dui_status_set("İşlem sürüyor, bitmesini bekleyin.");
+    dui_status_set("Operation in progress, please wait.");
     return -1;
   }
   char dom[ARB_DOMAIN_LEN];
@@ -435,22 +435,22 @@ static int dui_do_ban(void) {
   dui_trim(dom);
   dui_lower(dom);
   if (!dom[0]) {
-    dui_status_set("Önce site adını yazın.");
+    dui_status_set("Enter a domain or pattern first.");
     return -1;
   }
   int nip = dui_sel_count_cur();
   if (nip <= 0) {
-    dui_status_set("Soldaki listeden en az bir IP işaretleyin.");
+    dui_status_set("Select at least one host IP on the left.");
     return -1;
   }
   if (arbiter_rule_count() >= ARB_MAX_RULES) {
-    dui_statusf("Kural sınırı dolu (%d).", ARB_MAX_RULES);
+    dui_statusf("Rule limit reached (%d).", ARB_MAX_RULES);
     return -1;
   }
 
   DecUiOp *ops = (DecUiOp *)malloc((size_t)nip * sizeof(DecUiOp));
   if (!ops) {
-    dui_status_set("Bellek yetersiz.");
+    dui_status_set("Out of memory.");
     return -1;
   }
   int k = 0;
@@ -470,16 +470,16 @@ static int dui_do_ban(void) {
 
 static int dui_do_unban(void) {
   if (g_dec_job.thread_live) {
-    dui_status_set("İşlem sürüyor, bitmesini bekleyin.");
+    dui_status_set("Operation in progress, please wait.");
     return -1;
   }
   if (!g_dec_open_dom[0] || g_dec_unb_count <= 0) {
-    dui_status_set("Siteden kaldırılacak IP işaretleyin.");
+    dui_status_set("Check host IPs to unblock first.");
     return -1;
   }
   DecUiOp *ops = (DecUiOp *)malloc((size_t)g_dec_unb_count * sizeof(DecUiOp));
   if (!ops) {
-    dui_status_set("Bellek yetersiz.");
+    dui_status_set("Out of memory.");
     return -1;
   }
   for (int i = 0; i < g_dec_unb_count; i++) {
@@ -493,18 +493,18 @@ static int dui_do_unban(void) {
 
 static void dui_remove_one(const char *ip, const char *domain) {
   if (g_dec_job.thread_live) {
-    dui_status_set("İşlem sürüyor, bitmesini bekleyin.");
+    dui_status_set("Operation in progress, please wait.");
     return;
   }
   int idx = arbiter_find_rule(ip, domain);
   if (idx < 0) {
-    dui_status_set("Kural bulunamadı.");
+    dui_status_set("Rule not found.");
     return;
   }
   if (arbiter_remove_rule(idx) == 0)
-    dui_statusf("%s → %s kaldırıldı.", domain, ip);
+    dui_statusf("Removed %s -> %s.", domain, ip);
   else
-    dui_status_set("Kural kaldırılamadı.");
+    dui_status_set("Failed to remove rule.");
 }
 
 /* ---- Cizim kucuk yardimcilari ---- */
@@ -554,20 +554,20 @@ static int dui_rl_find(const char *ip, ArbiterRateLimitRule *out) {
 }
 
 static void dui_rl_fmt(char *out, size_t n, int kbps) {
-  if (kbps <= 0) snprintf(out, n, "Sınırsız");
-  else if (kbps >= 1000) snprintf(out, n, "%.1f Mbit", (double)kbps / 1000.0);
-  else snprintf(out, n, "%d kbit", kbps);
+  if (kbps <= 0) snprintf(out, n, "Unlimited");
+  else if (kbps >= 1000) snprintf(out, n, "%.1f Mbps", (double)kbps / 1000.0);
+  else snprintf(out, n, "%d kbps", kbps);
 }
 
 static const char *dui_rl_err_short(int code) {
   switch (code) {
-    case ARB_RL_ERR_TC:       return "tc yok";
-    case ARB_RL_ERR_IPTABLES: return "iptables yok";
-    case ARB_RL_ERR_IFACE:    return "arayüz yok";
-    case ARB_RL_ERR_IFB:      return "ifb yok";
-    case ARB_RL_ERR_ARGS:     return "geçersiz IP";
-    case ARB_RL_ERR_FULL:     return "tablo dolu";
-    default:                  return "hata";
+    case ARB_RL_ERR_TC:       return "no tc";
+    case ARB_RL_ERR_IPTABLES: return "no iptables";
+    case ARB_RL_ERR_IFACE:    return "no iface";
+    case ARB_RL_ERR_IFB:      return "no ifb";
+    case ARB_RL_ERR_ARGS:     return "bad IP";
+    case ARB_RL_ERR_FULL:     return "table full";
+    default:                  return "error";
   }
 }
 
@@ -593,7 +593,7 @@ static void dui_rl_apply_selected(void) {
   int dk = dui_rl_input_kbps(g_dec_rl_down);
   int uk = dui_rl_input_kbps(g_dec_rl_up);
   if (dk <= 0 && uk <= 0) {
-    dui_status_set("İndirme veya yükleme değeri girin (Mbit).");
+    dui_status_set("Enter a download or upload limit (Mbps).");
     return;
   }
   const char *ips[ARB_UI_SEL_MAX];
@@ -601,15 +601,15 @@ static void dui_rl_apply_selected(void) {
   for (int i = 0; i < g_mon_count && n < ARB_UI_SEL_MAX; i++)
     if (dui_sel_has(g_mon_ips[i])) ips[n++] = g_mon_ips[i];
   if (n == 0) {
-    dui_status_set("Önce soldaki listeden IP işaretleyin.");
+    dui_status_set("Select at least one host IP on the left.");
     return;
   }
   int rc = arbiter_ratelimit_apply_bulk(ips, n, dk, uk);
   if (rc == ARB_RL_OK)
-    dui_statusf("%d IP'ye uygulandı: İND %.1f / YÜK %.1f Mbit",
+    dui_statusf("Applied to %d hosts: DN %.1f / UP %.1f Mbps",
                 n, dk / 1000.0, uk / 1000.0);
   else
-    dui_statusf("Limit uygulanamadı: %s", arbiter_ratelimit_strerror(rc));
+    dui_statusf("Rate limit failed: %s", arbiter_ratelimit_strerror(rc));
 }
 
 static void dui_rl_remove_selected(void) {
@@ -622,11 +622,11 @@ static void dui_rl_remove_selected(void) {
     ips[n++] = g_mon_ips[i];
   }
   if (n == 0) {
-    dui_status_set("Seçili IP'lerde limit yok.");
+    dui_status_set("No active limits on selected hosts.");
     return;
   }
   arbiter_ratelimit_remove_bulk(ips, n);
-  dui_statusf("%d IP'den hız limiti kaldırıldı.", n);
+  dui_statusf("Removed rate limits from %d hosts.", n);
 }
 
 /* ---- Genisleme yardimcilari (Blocklist & History ayri) ---- */
@@ -772,10 +772,9 @@ static void dui_draw_left_backbone(int x, int y, int w, int h) {
   int mclick = IsMouseButtonPressed(MOUSE_BUTTON_LEFT);
   int en = arbiter_is_enabled();
 
-  /* Baslik + motor canli LED */
   DrawTextC("ARBITER", cx, cy, 12, COLOR_TEXT);
   {
-    const char *st = en ? "AÇIK" : "KAPALI";
+    const char *st = en ? "ACTIVE" : "STOPPED";
     Color sc = en ? COLOR_GREEN : COLOR_RED;
     int stw = ui_text_w(st, 7);
     int stx = x + w - 12 - stw;
@@ -784,30 +783,28 @@ static void dui_draw_left_backbone(int x, int y, int w, int h) {
   }
   cy += 22;
 
-  /* Global ac/kapa aksiyon butonu (metne gore boyutlu, sola yasli) */
   {
-    const char *mlbl = en ? "MOTORU KAPAT" : "MOTORU BAŞLAT";
+    const char *mlbl = en ? "STOP ENGINE" : "START ENGINE";
     int mw = ui_text_w(mlbl, 8) + 26;
     if (mw > cw) mw = cw;
-    if (ui_action_btn((Rectangle){(float)cx, (float)cy, (float)mw, 24.0f},
+    if (ui_action_btn((Rectangle){(float)cx, (float)cy, (float)mw, 25.0f},
                       mlbl, en ? COLOR_RED : COLOR_GREEN, 1, 8)) {
       arbiter_set_enabled(!en);
-      dui_status_set(en ? "Arbiter motoru kapatıldı." : "Arbiter motoru başlatıldı.");
+      dui_status_set(en ? "Arbiter engine stopped." : "Arbiter engine started.");
     }
   }
-  cy += 32;
+  cy += 34;
 
-  /* --- 1. Motor Durumu & Telemetri (arbiter_get_stats) --- */
   {
     char khint[32];
-    snprintf(khint, sizeof(khint), "%d kural", g_dec_snap_n);
-    ui_section_header(cx, cy, cw, "MOTOR TELEMETRİSİ", COLOR_ACCENT, khint,
+    snprintf(khint, sizeof(khint), "%d rules", g_dec_snap_n);
+    ui_section_header(cx, cy, cw, "ENGINE TELEMETRY", COLOR_ACCENT, khint,
                       g_dec_snap_n > 0 ? COLOR_ACCENT2 : COLOR_TEXT_DIM);
   }
-  cy += 14;
+  cy += 17;
 
   {
-    Rectangle mb = {(float)cx, (float)cy, (float)cw, 74.0f};
+    Rectangle mb = {(float)cx, (float)cy, (float)cw, 80.0f};
     DrawRectangleRounded(mb, 0.04f, 4, (Color){18, 18, 20, 255});
     DrawRectangleRoundedLinesEx(mb, 0.04f, 4, 1.0f, ui_alpha(COLOR_BORDER, 110));
 
@@ -815,17 +812,16 @@ static void dui_draw_left_backbone(int x, int y, int w, int h) {
     int c1x = cx + 8;
     int c2x = cx + 12 + colw;
 
-    /* Satir 1: RAW INJECT & IPTABLES durumu */
-    draw_led((float)(c1x + 3), (float)(cy + 10), 2.5f,
+    draw_led((float)(c1x + 3), (float)(cy + 11), 2.5f,
              g_arb_stats.raw_ready ? COLOR_GREEN : COLOR_RED, 0);
     DrawTextC("RAW INJECT", c1x + 10, cy + 6, 7,
               g_arb_stats.raw_ready ? COLOR_GREEN : COLOR_RED);
-    draw_led((float)(c2x + 3), (float)(cy + 10), 2.5f,
+    draw_led((float)(c2x + 3), (float)(cy + 11), 2.5f,
              g_arb_stats.fw_ready ? COLOR_GREEN : COLOR_RED, 0);
     DrawTextC("IPTABLES", c2x + 10, cy + 6, 7,
               g_arb_stats.fw_ready ? COLOR_GREEN : COLOR_RED);
 
-    DrawRectangle(cx + 6, cy + 19, cw - 12, 1, ui_alpha(COLOR_BORDER, 70));
+    DrawRectangle(cx + 6, cy + 21, cw - 12, 1, ui_alpha(COLOR_BORDER, 70));
 
     char v1[24], v2[24], v3[24], v4[24], v5[24], v6[24];
     snprintf(v1, sizeof(v1), "%lu", g_arb_stats.sinkholed);
@@ -841,10 +837,10 @@ static void dui_draw_left_backbone(int x, int y, int w, int h) {
     } srows[3] = {
       { "Sinkhole",  v1, COLOR_SOFT_ORANGE, "TCP RST",  v2, COLOR_ACCENT },
       { "QUIC ICMP", v3, COLOR_ACCENT2,     "IP DROP",  v4, COLOR_RED },
-      { "DNS DROP",  v5, COLOR_RED,         "Gözlem",   v6, COLOR_GREEN },
+      { "DNS DROP",  v5, COLOR_RED,         "Observed", v6, COLOR_GREEN },
     };
     for (int i = 0; i < 3; i++) {
-      int ry = cy + 24 + i * 16;
+      int ry = cy + 27 + i * 17;
       DrawTextC(srows[i].l1, c1x, ry + 1, 7, COLOR_TEXT_DIM);
       DrawTextC(srows[i].val1, c1x + colw - ui_text_w(srows[i].val1, 8) - 4,
                 ry, 8, srows[i].col1);
@@ -853,9 +849,8 @@ static void dui_draw_left_backbone(int x, int y, int w, int h) {
                 ry, 8, srows[i].col2);
     }
   }
-  cy += 84;
+  cy += 90;
 
-  /* --- 2. Ortak Hedef IP Listesi --- */
   int is_hist = (g_dec_subtab == 2);
   int nsel = dui_sel_count_cur();
   {
@@ -864,23 +859,22 @@ static void dui_draw_left_backbone(int x, int y, int w, int h) {
       if (g_dec_hist_sel > 0 && g_dec_hist_sel <= g_mon_count)
         snprintf(ihint, sizeof(ihint), "%.20s", g_mon_ips[g_dec_hist_sel - 1]);
       else
-        snprintf(ihint, sizeof(ihint), "Tümü (%d)", g_mon_count);
+        snprintf(ihint, sizeof(ihint), "All (%d)", g_mon_count);
     } else {
-      snprintf(ihint, sizeof(ihint), "%d / %d seçili", nsel, g_mon_count);
+      snprintf(ihint, sizeof(ihint), "%d / %d selected", nsel, g_mon_count);
     }
     ui_section_header(cx, cy, cw,
-                      is_hist ? "IP FİLTRESİ" : "HEDEF IP LİSTESİ",
+                      is_hist ? "HOST FILTER" : "TARGET HOSTS",
                       COLOR_ACCENT2, ihint,
                       (is_hist ? (g_dec_hist_sel > 0 ? COLOR_GREEN : COLOR_TEXT_DIM)
                                : (nsel > 0 ? COLOR_ACCENT2 : COLOR_TEXT_DIM)));
   }
-  cy += 14;
+  cy += 17;
 
-  /* Arama kutusu */
   {
     int has_f = (g_dec_ip_filter[0] != '\0');
-    Rectangle clr = {(float)(cx + cw - 20), (float)cy, 20.0f, 22.0f};
-    Rectangle sbox = {(float)cx, (float)cy, (float)(has_f ? cw - 24 : cw), 22.0f};
+    Rectangle clr = {(float)(cx + cw - 22), (float)cy, 22.0f, 23.0f};
+    Rectangle sbox = {(float)cx, (float)cy, (float)(has_f ? cw - 26 : cw), 23.0f};
     if (mclick) {
       if (CheckCollisionPointRec(GetMousePosition(), sbox)) {
         dui_unfocus_all();
@@ -894,41 +888,40 @@ static void dui_draw_left_backbone(int x, int y, int w, int h) {
     if (IsKeyPressed(KEY_ENTER) || IsKeyPressed(KEY_ESCAPE))
       g_dec_ip_filter_active = 0;
     if (!has_f && !g_dec_ip_filter_active)
-      DrawTextC("IP ara...", cx + 7, cy + 7, 7, ui_alpha(COLOR_TEXT_DIM, 160));
+      DrawTextC("Search IP...", cx + 7, cy + 7, 7, ui_alpha(COLOR_TEXT_DIM, 160));
     if (has_f && ui_action_btn(clr, "X", COLOR_RED, 1, 8)) {
       g_dec_ip_filter[0] = '\0';
       g_dec_ip_filter_active = 0;
       g_dec_scroll_ips = 0;
     }
   }
-  cy += 27;
+  cy += 28;
 
-  /* Toplu secim veya Tum IP'ler cipi (metne gore boyutlu, sola yasli) */
   if (is_hist) {
-    int aw = ui_text_w("TÜM İZLENEN IP'LER", 7) + 20;
+    int aw = ui_text_w("ALL MONITORED HOSTS", 7) + 20;
     if (aw > cw) aw = cw;
-    if (ui_toggle_chip((Rectangle){(float)cx, (float)cy, (float)aw, 19.0f},
-                       "TÜM İZLENEN IP'LER", g_dec_hist_sel == 0,
+    if (ui_toggle_chip((Rectangle){(float)cx, (float)cy, (float)aw, 21.0f},
+                       "ALL MONITORED HOSTS", g_dec_hist_sel == 0,
                        COLOR_GREEN, 1, 7)) {
       g_dec_hist_sel = 0;
       g_dec_hist_scroll = 0;
     }
   } else {
-    int w1 = ui_text_w("TÜMÜNÜ SEÇ", 7) + 18;
-    int w2 = ui_text_w("SEÇİMİ TEMİZLE", 7) + 18;
-    if (ui_action_btn((Rectangle){(float)cx, (float)cy, (float)w1, 19.0f},
-                      "TÜMÜNÜ SEÇ", COLOR_ACCENT2, g_mon_count > 0, 7)) {
+    int w1 = ui_text_w("SELECT ALL", 7) + 18;
+    int w2 = ui_text_w("CLEAR", 7) + 18;
+    if (ui_action_btn((Rectangle){(float)cx, (float)cy, (float)w1, 21.0f},
+                      "SELECT ALL", COLOR_ACCENT2, g_mon_count > 0, 7)) {
       g_dec_sel_count = 0;
       for (int i = 0; i < g_mon_count; i++) dui_sel_add(g_mon_ips[i]);
-      dui_statusf("%d IP seçildi.", dui_sel_count_cur());
+      dui_statusf("Selected %d hosts.", dui_sel_count_cur());
     }
-    if (ui_action_btn((Rectangle){(float)(cx + w1 + 6), (float)cy, (float)w2, 19.0f},
-                      "SEÇİMİ TEMİZLE", COLOR_TEXT_DIM, g_dec_sel_count > 0, 7)) {
+    if (ui_action_btn((Rectangle){(float)(cx + w1 + 6), (float)cy, (float)w2, 21.0f},
+                      "CLEAR", COLOR_TEXT_DIM, g_dec_sel_count > 0, 7)) {
       g_dec_sel_count = 0;
-      dui_status_set("Seçim temizlendi.");
+      dui_status_set("Selection cleared.");
     }
   }
-  cy += 24;
+  cy += 26;
 
   /* IP liste kutusu */
   int foot_h = 20;
@@ -960,12 +953,12 @@ static void dui_draw_left_backbone(int x, int y, int w, int h) {
                          list_h - 2);
   if (g_mon_count == 0) {
     ui_clip_text(cx + 8, cy + 10, 8, COLOR_TEXT_DIM, cw - 16,
-                 "İzleme listesi boş.");
-    ui_clip_text(cx + 8, cy + 24, 7, ui_alpha(COLOR_TEXT_DIM, 160), cw - 16,
-                 "Dashboard > TÜMÜNÜ EKLE ile doldurun.");
+                 "Watchlist is empty.");
+    ui_clip_text(cx + 8, cy + 26, 7, ui_alpha(COLOR_TEXT_DIM, 160), cw - 16,
+                 "Add hosts in Dashboard > Watchlist.");
   } else if (match_n == 0) {
     ui_clip_text(cx + 8, cy + 10, 8, COLOR_TEXT_DIM, cw - 16,
-                 "Aramayla eşleşen IP yok.");
+                 "No matching IPs.");
   }
 
   for (int vi = 0; vi < match_n; vi++) {
@@ -1016,7 +1009,7 @@ static void dui_draw_left_backbone(int x, int y, int w, int h) {
       char rlb[24];
       Color rlc;
       if (rl.error != 0) {
-        snprintf(rlb, sizeof(rlb), "HATA");
+        snprintf(rlb, sizeof(rlb), "ERR");
         rlc = COLOR_RED;
       } else {
         int limk = rl.down_kbps > 0 ? rl.down_kbps : rl.up_kbps;
@@ -1052,7 +1045,7 @@ static void dui_draw_left_backbone(int x, int y, int w, int h) {
   /* Alt durum mesaji */
   const char *fmsg = g_dec_status[0]
                          ? g_dec_status
-                         : "Kapsam: Dashboard İzleme Listesi";
+                         : "Scope: Dashboard Watchlist";
   Color fcol = (g_dec_status[0] && (GetTime() - g_dec_status_ts < 8.0))
                    ? COLOR_ACCENT2
                    : COLOR_TEXT_DIM;
@@ -1077,20 +1070,19 @@ static void dui_draw_blocklist_right(int x, int y, int w, int h) {
   {
     char hint[48];
     snprintf(hint, sizeof(hint),
-             nsel > 0 ? "%d seçili IP'ye uygulanır" : "soldan IP seçin", nsel);
-    ui_section_header(cx, y + 10, cw, "SİTE ENGELLEME", COLOR_ACCENT, hint,
+             nsel > 0 ? "Applies to %d selected hosts" : "select hosts on the left", nsel);
+    ui_section_header(cx, y + 10, cw, "BLOCK DOMAIN", COLOR_ACCENT, hint,
                       nsel > 0 ? COLOR_ACCENT2 : COLOR_TEXT_DIM);
   }
 
-  /* Satir 1: Site / Wildcard + BANLA */
-  int r1y = y + 28;
-  int ban_w = 104;
-  int lbl_w = 78;
+  int r1y = y + 30;
+  int ban_w = ui_text_w("BLOCK", 9) + 32;
+  int lbl_w = 104;
   int in_x  = cx + lbl_w;
   int in_w  = cw - lbl_w - ban_w - 8;
   if (in_w < 100) in_w = 100;
 
-  DrawTextC("Site / Kalıp:", cx, r1y + 7, 8, COLOR_TEXT_SEC);
+  DrawTextC("Domain / Rule:", cx, r1y + 7, 8, COLOR_TEXT_SEC);
   Rectangle in = {(float)in_x, (float)r1y, (float)in_w, 24.0f};
   if (mclick) {
     if (CheckCollisionPointRec(GetMousePosition(), in)) {
@@ -1104,31 +1096,30 @@ static void dui_draw_blocklist_right(int x, int y, int w, int h) {
                            g_dec_domain_active != 0);
   if (!g_dec_domain[0] && !g_dec_domain_active)
     ui_clip_text((int)in.x + 7, (int)in.y + 7, 8, ui_alpha(COLOR_TEXT_DIM, 155),
-                 in_w - 14, "ör. instagram.com, *.youtube.com, *tiktok*");
+                 in_w - 14, "e.g. instagram.com, *.youtube.com, *tiktok*");
 
   Rectangle bb = {(float)(in_x + in_w + 8), (float)r1y, (float)ban_w, 24.0f};
-  if (ui_action_btn(bb, "BANLA", COLOR_RED,
+  if (ui_action_btn(bb, "BLOCK", COLOR_RED,
                     !job_on && nsel > 0 && g_dec_domain[0] != '\0', 9))
     dui_do_ban();
   if (entered && g_dec_domain[0] && nsel > 0) dui_do_ban();
 
-  /* Satir 2: Mod cipleri (DNS / RST / IKISI) + Sinkhole IP */
   int r2y = r1y + 32;
-  DrawTextC("Mod:", cx, r2y + 6, 8, COLOR_TEXT_SEC);
+  DrawTextC("Mode:", cx, r2y + 6, 8, COLOR_TEXT_SEC);
   int modes[3]        = { ARB_MODE_SINKHOLE, ARB_MODE_RST, ARB_MODE_BOTH };
-  const char *mlab[3] = { "DNS", "RST", "İKİSİ" };
+  const char *mlab[3] = { "DNS", "RST", "BOTH" };
   int mx = cx + lbl_w;
   for (int m = 0; m < 3; m++) {
-    Rectangle r = {(float)(mx + m * 56), (float)r2y, 52.0f, 20.0f};
+    Rectangle r = {(float)(mx + m * 58), (float)r2y, 54.0f, 21.0f};
     if (ui_toggle_chip(r, mlab[m], g_dec_mode == modes[m], COLOR_ACCENT2, 1, 7))
       g_dec_mode = modes[m];
   }
 
-  int sx = mx + 3 * 56 + 16;
+  int sx = mx + 3 * 58 + 16;
   int slbl_w = ui_text_w("Sinkhole IP:", 8) + 8;
-  if (sx + slbl_w + 110 <= x + w - 12) {
+  if (sx + slbl_w + 114 <= x + w - 12) {
     DrawTextC("Sinkhole IP:", sx, r2y + 6, 8, COLOR_TEXT_SEC);
-    Rectangle sbox = {(float)(sx + slbl_w), (float)r2y, 110.0f, 20.0f};
+    Rectangle sbox = {(float)(sx + slbl_w), (float)r2y, 114.0f, 21.0f};
     if (mclick) {
       if (CheckCollisionPointRec(GetMousePosition(), sbox)) {
         dui_unfocus_all();
@@ -1142,7 +1133,6 @@ static void dui_draw_blocklist_right(int x, int y, int w, int h) {
       arbiter_set_sinkhole_ip(g_dec_sinkhole);
   }
 
-  /* Satir 3: Arka plan toplu islem cubugu */
   if (job_on) {
     int jy = r2y + 28;
     int processed = g_dec_job.processed;
@@ -1155,54 +1145,52 @@ static void dui_draw_blocklist_right(int x, int y, int w, int h) {
 
     char pb[280];
     snprintf(pb, sizeof(pb), "%d / %d  ·  %s", processed, total, cur);
-    int cbtn_w = 58;
+    int cbtn_w = ui_text_w("CANCEL", 7) + 16;
     ui_clip_text(cx, jy, 7, COLOR_TEXT_SEC, cw - cbtn_w - 10, pb);
     if (ui_action_btn((Rectangle){(float)(cx + cw - cbtn_w), (float)(jy - 2),
-                                  (float)cbtn_w, 17.0f},
-                      "İPTAL", COLOR_RED, 1, 7))
+                                  (float)cbtn_w, 19.0f},
+                      "CANCEL", COLOR_RED, 1, 7))
       g_dec_job.cancel = 1;
-    dui_progress_bar((Rectangle){(float)cx, (float)(jy + 14),
+    dui_progress_bar((Rectangle){(float)cx, (float)(jy + 15),
                                  (float)(cw - cbtn_w - 10), 4.0f},
                      pct, COLOR_RED);
   }
 
-  /* --- Alt Ana Panel: Aktif Kurallar (Siteler / IP'ler gecisli) --- */
   int ly = y + top_h + 10;
   int lh = h - top_h - 10;
   if (lh < 120) lh = 120;
   DrawRoundedPanel((Rectangle){(float)x, (float)ly, (float)w, (float)lh},
                    COLOR_SURFACE, ui_alpha(COLOR_BORDER, 130));
 
-  /* Baslik + SİTELER / IP'LER gecisi + TÜMÜNÜ TEMİZLE */
   {
-    int clr_w = ui_text_w("TÜMÜNÜ TEMİZLE", 7) + 16;
-    Rectangle clr_btn = {(float)(x + w - 12 - clr_w), (float)(ly + 7),
-                         (float)clr_w, 18.0f};
-    if (ui_action_btn(clr_btn, "TÜMÜNÜ TEMİZLE", COLOR_RED,
+    int clr_w = ui_text_w("CLEAR ALL", 7) + 18;
+    Rectangle clr_btn = {(float)(x + w - 12 - clr_w), (float)(ly + 6),
+                         (float)clr_w, 20.0f};
+    if (ui_action_btn(clr_btn, "CLEAR ALL", COLOR_RED,
                       !job_on && g_dec_snap_n > 0, 7)) {
       arbiter_clear_rules();
       g_blk_exp_n = 0;
       g_dec_open_dom[0] = '\0';
       g_dec_unb_count = 0;
-      dui_status_set("Tüm engelleme kuralları temizlendi.");
+      dui_status_set("Cleared all blocklist rules.");
     }
 
-    int iw = ui_text_w("IP'LER", 7) + 16;
-    int sw = ui_text_w("SİTELER", 7) + 16;
-    Rectangle ib = {clr_btn.x - 8.0f - (float)iw, (float)(ly + 7), (float)iw, 18.0f};
-    Rectangle sb = {ib.x - 4.0f - (float)sw, (float)(ly + 7), (float)sw, 18.0f};
-    if (ui_toggle_chip(sb, "SİTELER", g_dec_blk_view == 0, COLOR_ACCENT2, 1, 7)) {
+    int iw = ui_text_w("BY HOST", 7) + 16;
+    int sw = ui_text_w("BY DOMAIN", 7) + 16;
+    Rectangle ib = {clr_btn.x - 8.0f - (float)iw, (float)(ly + 6), (float)iw, 20.0f};
+    Rectangle sb = {ib.x - 4.0f - (float)sw, (float)(ly + 6), (float)sw, 20.0f};
+    if (ui_toggle_chip(sb, "BY DOMAIN", g_dec_blk_view == 0, COLOR_ACCENT2, 1, 7)) {
       g_dec_blk_view = 0;
       g_dec_scroll_doms = 0;
     }
-    if (ui_toggle_chip(ib, "IP'LER", g_dec_blk_view == 1, COLOR_ACCENT2, 1, 7)) {
+    if (ui_toggle_chip(ib, "BY HOST", g_dec_blk_view == 1, COLOR_ACCENT2, 1, 7)) {
       g_dec_blk_view = 1;
       g_dec_scroll_doms = 0;
     }
 
-    DrawRectangle(cx, ly + 11, 3, 9, COLOR_RED);
-    DrawTextC("AKTİF KURALLAR", cx + 9, ly + 10, 9, COLOR_TEXT);
-    int bx = cx + 9 + ui_text_w("AKTİF KURALLAR", 9) + 6;
+    DrawRectangle(cx, ly + 11, 3, 10, COLOR_RED);
+    DrawTextC("ACTIVE RULES", cx + 9, ly + 10, 9, COLOR_TEXT);
+    int bx = cx + 9 + ui_text_w("ACTIVE RULES", 9) + 6;
     char cnt[24];
     snprintf(cnt, sizeof(cnt), "%d", g_dec_snap_n);
     if (bx + ui_text_w(cnt, 7) + 14 < (int)sb.x)
@@ -1210,14 +1198,13 @@ static void dui_draw_blocklist_right(int x, int y, int w, int h) {
                     g_dec_snap_n > 0 ? COLOR_RED : COLOR_TEXT_DIM);
   }
 
-  DrawRectangle(x + 6, ly + 30, w - 12, 1, ui_alpha(COLOR_BORDER, 90));
+  DrawRectangle(x + 6, ly + 31, w - 12, 1, ui_alpha(COLOR_BORDER, 90));
 
-  /* Kural arama kutusu */
-  int sy = ly + 36;
+  int sy = ly + 37;
   {
     int has_f = (g_dec_dom_filter[0] != '\0');
-    Rectangle cl = {(float)(cx + cw - 20), (float)sy, 20.0f, 22.0f};
-    Rectangle sr = {(float)cx, (float)sy, (float)(has_f ? cw - 24 : cw), 22.0f};
+    Rectangle cl = {(float)(cx + cw - 22), (float)sy, 22.0f, 23.0f};
+    Rectangle sr = {(float)cx, (float)sy, (float)(has_f ? cw - 26 : cw), 23.0f};
     if (mclick) {
       if (CheckCollisionPointRec(GetMousePosition(), sr)) {
         dui_unfocus_all();
@@ -1231,8 +1218,8 @@ static void dui_draw_blocklist_right(int x, int y, int w, int h) {
     if (IsKeyPressed(KEY_ENTER) || IsKeyPressed(KEY_ESCAPE))
       g_dec_dom_filter_active = 0;
     if (!has_f && !g_dec_dom_filter_active)
-      DrawTextC(g_dec_blk_view == 0 ? "Engelli site ara..."
-                                    : "Engelli IP ara...",
+      DrawTextC(g_dec_blk_view == 0 ? "Search blocked domains..."
+                                    : "Search blocked IPs...",
                 cx + 7, sy + 7, 7, ui_alpha(COLOR_TEXT_DIM, 160));
     if (has_f && ui_action_btn(cl, "X", COLOR_RED, 1, 8)) {
       g_dec_dom_filter[0] = '\0';
@@ -1276,7 +1263,7 @@ static void dui_draw_blocklist_right(int x, int y, int w, int h) {
     int yy = list_top + 3 - (int)g_dec_scroll_doms;
     if (ndom == 0) {
       ui_clip_text(cx + 10, list_top + 12, 8, COLOR_TEXT_DIM, cw - 20,
-                   "Henüz kural yok. Soldan IP seçip yukarıdan site adı yazarak BANLA'ya basın.");
+                   "No rules yet. Select hosts on the left, enter a domain above, and click BLOCK.");
     }
 
     int row_w = cw - (max_sc > 0 ? 12 : 6);
@@ -1311,7 +1298,7 @@ static void dui_draw_blocklist_right(int x, int y, int w, int h) {
       rlim -= 6;
 
       if (hsum > 0) {
-        snprintf(b, sizeof(b), "%lu isabet", hsum);
+        snprintf(b, sizeof(b), "%lu hits", hsum);
         int hw = ui_text_w(b, 7) + 10;
         rlim -= hw;
         ui_pill_badge(rlim, yy + 7, b, 7, COLOR_ACCENT2);
@@ -1352,22 +1339,20 @@ static void dui_draw_blocklist_right(int x, int y, int w, int h) {
         int on = (strcmp(g_dec_open_dom, d) == 0) && dui_unb_has(r.ip);
         int hit_cb = dui_check(cb, on, COLOR_ACCENT2);
 
-        Rectangle kbtn = {sr2.x + sr2.width - 56, sr2.y + 3, 52.0f, 17.0f};
+        Rectangle kbtn = {sr2.x + sr2.width - 64, sr2.y + 3, 60.0f, 18.0f};
         int over_k = CheckCollisionPointRec(GetMousePosition(), kbtn);
-        if (ui_action_btn(kbtn, "KALDIR", COLOR_RED, !job_on, 7)) {
+        if (ui_action_btn(kbtn, "REMOVE", COLOR_RED, !job_on, 7)) {
           dui_remove_one(r.ip, r.domain);
           break;
         }
 
         int sub_lim = (int)kbtn.x - 6;
-        /* Mod rozeti (DNS / RST / IKISI) */
         const char *ml = dui_mode_label(r.mode);
         int mlw = ui_text_w(ml, 7) + 10;
         sub_lim -= mlw;
         ui_pill_badge(sub_lim, (int)sr2.y + 5, ml, 7, dui_mode_color(r.mode));
         sub_lim -= 6;
 
-        /* Isabet sayaci (hits) */
         snprintf(b, sizeof(b), "x%lu", r.hits);
         int htw = ui_text_w(b, 7) + 10;
         sub_lim -= htw;
@@ -1376,9 +1361,9 @@ static void dui_draw_blocklist_right(int x, int y, int w, int h) {
         sub_lim -= 8;
 
         if (dui_in_monitor(r.ip) && sub_lim - ((int)sr2.x + 28) > 130) {
-          int mw = ui_text_w("izleniyor", 7);
+          int mw = ui_text_w("watched", 7);
           sub_lim -= mw + 6;
-          DrawTextC("izleniyor", sub_lim, (int)sr2.y + 7, 7,
+          DrawTextC("watched", sub_lim, (int)sr2.y + 7, 7,
                     ui_alpha(COLOR_GREEN, 170));
         }
 
@@ -1398,14 +1383,14 @@ static void dui_draw_blocklist_right(int x, int y, int w, int h) {
       }
       if (has_joker) {
         ui_clip_text(cx + 22, yy + 5, 8, COLOR_TEXT_DIM, row_w - 28,
-                     "Tüm ağ (*) kuralı aktif.");
+                     "LAN-wide (*) rule active.");
         yy += 26;
       }
 
       int dom_active = (strcmp(g_dec_open_dom, d) == 0);
       int usel = dom_active ? g_dec_unb_count : 0;
       char ulbl[80];
-      snprintf(ulbl, sizeof(ulbl), "SEÇİLİ %d IP'NİN BANINI KALDIR", usel);
+      snprintf(ulbl, sizeof(ulbl), "UNBLOCK %d SELECTED HOSTS", usel);
       int uw = ui_text_w(ulbl, 7) + 24;
       if (uw > row_w - 20) uw = row_w - 20;
       if (ui_action_btn((Rectangle){(float)(cx + 16), (float)(yy + 3),
@@ -1446,7 +1431,7 @@ static void dui_draw_blocklist_right(int x, int y, int w, int h) {
     int yy = list_top + 3 - (int)g_dec_scroll_doms;
     if (nrip == 0) {
       ui_clip_text(cx + 10, list_top + 12, 8, COLOR_TEXT_DIM, cw - 20,
-                   "Herhangi bir IP üzerinde aktif kural yok.");
+                   "No active rules on any host.");
     }
 
     int row_w = cw - (max_sc > 0 ? 12 : 6);
@@ -1475,14 +1460,14 @@ static void dui_draw_blocklist_right(int x, int y, int w, int h) {
       int rlim = (int)(row.x + row.width) - 8;
 
       char b[48];
-      snprintf(b, sizeof(b), "%d site", scnt);
+      snprintf(b, sizeof(b), "%d domains", scnt);
       int sw = ui_text_w(b, 7) + 10;
       rlim -= sw;
       ui_pill_badge(rlim, yy + 7, b, 7, COLOR_RED);
       rlim -= 6;
 
       if (hsum > 0) {
-        snprintf(b, sizeof(b), "%lu isabet", hsum);
+        snprintf(b, sizeof(b), "%lu hits", hsum);
         int hw = ui_text_w(b, 7) + 10;
         rlim -= hw;
         ui_pill_badge(rlim, yy + 7, b, 7, COLOR_ACCENT2);
@@ -1504,8 +1489,8 @@ static void dui_draw_blocklist_right(int x, int y, int w, int h) {
         if (h2) DrawRectangleRounded(sr2, 0.14f, 4, (Color){255, 255, 255, 8});
         DrawRectangle((int)sr2.x, (int)sr2.y + 3, 2, 17, ui_alpha(COLOR_RED, 140));
 
-        Rectangle kbtn = {sr2.x + sr2.width - 56, sr2.y + 3, 52.0f, 17.0f};
-        if (ui_action_btn(kbtn, "KALDIR", COLOR_RED, !job_on, 7)) {
+        Rectangle kbtn = {sr2.x + sr2.width - 64, sr2.y + 3, 60.0f, 18.0f};
+        if (ui_action_btn(kbtn, "REMOVE", COLOR_RED, !job_on, 7)) {
           dui_remove_one(r.ip, r.domain);
           break;
         }
@@ -1549,21 +1534,19 @@ static void dui_draw_ratelimit_right(int x, int y, int w, int h) {
   int dk   = dui_rl_input_kbps(g_dec_rl_down);
   int uk   = dui_rl_input_kbps(g_dec_rl_up);
 
-  /* --- Ust Kart: Hiz Limiti Ayarlari & Hizli On-Ayarlar --- */
-  int top_h = 112;
+  int top_h = 118;
   DrawRoundedPanel((Rectangle){(float)x, (float)y, (float)w, (float)top_h},
                    COLOR_SURFACE, ui_alpha(COLOR_BORDER, 130));
 
   int cx = x + 12;
   int cw = w - 24;
-  snprintf(b, sizeof(b), "%d seçili IP · %d aktif limit", nsel, g_dec_rl_total);
-  ui_section_header(cx, y + 10, cw, "BANT GENİŞLİĞİ SINIRLAMA", COLOR_ACCENT2,
+  snprintf(b, sizeof(b), "%d selected · %d active limits", nsel, g_dec_rl_total);
+  ui_section_header(cx, y + 10, cw, "BANDWIDTH LIMITER", COLOR_ACCENT2,
                     b, nsel > 0 ? COLOR_ACCENT2 : COLOR_TEXT_DIM);
 
-  /* Satir 1: Indirme / Yukleme kutulari + UYGULA / KALDIR / TUMUNU SIFIRLA */
-  int r1y = y + 29;
-  DrawTextC("İndirme:", cx, r1y + 6, 8, COLOR_TEXT_SEC);
-  Rectangle din = {(float)(cx + 48), (float)r1y, 58.0f, 22.0f};
+  int r1y = y + 31;
+  DrawTextC("Down:", cx, r1y + 6, 8, COLOR_TEXT_SEC);
+  Rectangle din = {(float)(cx + 46), (float)r1y, 58.0f, 23.0f};
   if (mclick) {
     if (CheckCollisionPointRec(GetMousePosition(), din)) {
       dui_unfocus_all();
@@ -1574,11 +1557,11 @@ static void dui_draw_ratelimit_right(int x, int y, int w, int h) {
   }
   GuiTextBox(din, g_dec_rl_down, (int)sizeof(g_dec_rl_down),
              g_dec_rl_down_active != 0);
-  DrawTextC("Mbit", (int)(din.x + din.width) + 4, r1y + 7, 7, COLOR_TEXT_DIM);
+  DrawTextC("Mbps", (int)(din.x + din.width) + 4, r1y + 7, 7, COLOR_TEXT_DIM);
 
-  int ux = (int)(din.x + din.width) + 34;
-  DrawTextC("Yükleme:", ux, r1y + 6, 8, COLOR_TEXT_SEC);
-  Rectangle uin = {(float)(ux + 50), (float)r1y, 58.0f, 22.0f};
+  int ux = (int)(din.x + din.width) + 42;
+  DrawTextC("Up:", ux, r1y + 6, 8, COLOR_TEXT_SEC);
+  Rectangle uin = {(float)(ux + 28), (float)r1y, 58.0f, 23.0f};
   if (mclick) {
     if (CheckCollisionPointRec(GetMousePosition(), uin)) {
       dui_unfocus_all();
@@ -1589,34 +1572,33 @@ static void dui_draw_ratelimit_right(int x, int y, int w, int h) {
   }
   GuiTextBox(uin, g_dec_rl_up, (int)sizeof(g_dec_rl_up),
              g_dec_rl_up_active != 0);
-  DrawTextC("Mbit", (int)(uin.x + uin.width) + 4, r1y + 7, 7, COLOR_TEXT_DIM);
+  DrawTextC("Mbps", (int)(uin.x + uin.width) + 4, r1y + 7, 7, COLOR_TEXT_DIM);
 
-  int ax = (int)(uin.x + uin.width) + 36;
+  int ax = (int)(uin.x + uin.width) + 44;
   char ulbl[32], klbl[32];
-  snprintf(ulbl, sizeof(ulbl), "UYGULA (%d)", nsel);
-  snprintf(klbl, sizeof(klbl), "KALDIR (%d)", nlim);
+  snprintf(ulbl, sizeof(ulbl), "APPLY (%d)", nsel);
+  snprintf(klbl, sizeof(klbl), "REMOVE (%d)", nlim);
   int uw = ui_text_w(ulbl, 8) + 20;
   int kw = ui_text_w(klbl, 8) + 20;
-  int sw = ui_text_w("TÜMÜNÜ SIFIRLA", 7) + 16;
+  int sw = ui_text_w("RESET ALL", 7) + 18;
 
-  if (ui_action_btn((Rectangle){(float)ax, (float)r1y, (float)uw, 22.0f},
+  if (ui_action_btn((Rectangle){(float)ax, (float)r1y, (float)uw, 23.0f},
                     ulbl, COLOR_GREEN, nsel > 0 && (dk > 0 || uk > 0), 8))
     dui_rl_apply_selected();
-  if (ui_action_btn((Rectangle){(float)(ax + uw + 6), (float)r1y, (float)kw, 22.0f},
+  if (ui_action_btn((Rectangle){(float)(ax + uw + 6), (float)r1y, (float)kw, 23.0f},
                     klbl, COLOR_ACCENT2, nlim > 0, 8))
     dui_rl_remove_selected();
   if (ax + uw + 6 + kw + 8 + sw <= x + w - 12) {
     if (ui_action_btn((Rectangle){(float)(x + w - 12 - sw), (float)r1y,
-                                  (float)sw, 22.0f},
-                      "TÜMÜNÜ SIFIRLA", COLOR_RED, g_dec_rl_total > 0, 7)) {
+                                  (float)sw, 23.0f},
+                      "RESET ALL", COLOR_RED, g_dec_rl_total > 0, 7)) {
       arbiter_ratelimit_clear_all();
-      dui_status_set("Tüm bant genişliği limitleri kaldırıldı.");
+      dui_status_set("Cleared all bandwidth limits.");
     }
   }
 
-  /* Satir 2: Hizli on-ayar cipleri (IND / YUK acikca gosterilir) */
-  int r2y = r1y + 30;
-  const char *plbl = "Ön-ayar (İND/YÜK):";
+  int r2y = r1y + 32;
+  const char *plbl = "Presets (DN/UP):";
   DrawTextC(plbl, cx, r2y + 5, 7, COLOR_TEXT_DIM);
   static const struct { const char *lbl; const char *dn; const char *up; } presets[] = {
     { "1 / 0.5",   "1",   "0.5" },
@@ -1634,20 +1616,19 @@ static void dui_draw_ratelimit_right(int x, int y, int w, int h) {
     if (px + pw > plim) break;
     int act = (strcmp(g_dec_rl_down, presets[i].dn) == 0 &&
                strcmp(g_dec_rl_up, presets[i].up) == 0);
-    if (ui_toggle_chip((Rectangle){(float)px, (float)r2y, (float)pw, 18.0f},
+    if (ui_toggle_chip((Rectangle){(float)px, (float)r2y, (float)pw, 20.0f},
                        presets[i].lbl, act, COLOR_ACCENT2, 1, 7)) {
       snprintf(g_dec_rl_down, sizeof(g_dec_rl_down), "%s", presets[i].dn);
       snprintf(g_dec_rl_up, sizeof(g_dec_rl_up), "%s", presets[i].up);
     }
     px += pw + 4;
   }
-  if (px + ui_text_w("Mbit", 7) + 4 <= plim)
-    DrawTextC("Mbit", px + 2, r2y + 5, 7, COLOR_TEXT_DIM);
+  if (px + ui_text_w("Mbps", 7) + 4 <= plim)
+    DrawTextC("Mbps", px + 2, r2y + 5, 7, COLOR_TEXT_DIM);
 
-  ui_clip_text(cx, y + top_h - 17, 7, COLOR_TEXT_DIM, cw,
-               "İndirme: gateway → istemci (tc/HTB egress) · Yükleme: istemci → gateway (ifb0 ingress) · 0 = sınırsız");
+  ui_clip_text(cx, y + top_h - 18, 7, COLOR_TEXT_DIM, cw,
+               "Down: gateway -> host (tc/HTB egress) · Up: host -> gateway (ifb0 ingress) · 0 = unlimited");
 
-  /* --- Alt Ana Panel: Cihaz Limit Tablosu --- */
   int ly = y + top_h + 10;
   int lh = h - top_h - 10;
   if (lh < 120) lh = 120;
@@ -1655,35 +1636,34 @@ static void dui_draw_ratelimit_right(int x, int y, int w, int h) {
                    COLOR_SURFACE, ui_alpha(COLOR_BORDER, 130));
 
   {
-    DrawRectangle(cx, ly + 11, 3, 9, COLOR_GREEN);
-    DrawTextC("CİHAZ LİMİT TABLOSU", cx + 9, ly + 10, 9, COLOR_TEXT);
-    int bx = cx + 9 + ui_text_w("CİHAZ LİMİT TABLOSU", 9) + 6;
-    snprintf(b, sizeof(b), "%d aktif", g_dec_rl_total);
+    DrawRectangle(cx, ly + 11, 3, 10, COLOR_GREEN);
+    DrawTextC("HOST RATE LIMITS", cx + 9, ly + 10, 9, COLOR_TEXT);
+    int bx = cx + 9 + ui_text_w("HOST RATE LIMITS", 9) + 6;
+    snprintf(b, sizeof(b), "%d active", g_dec_rl_total);
     ui_pill_badge(bx, ly + 8, b, 7,
                   g_dec_rl_total > 0 ? COLOR_GREEN : COLOR_TEXT_DIM);
   }
-  DrawRectangle(x + 6, ly + 30, w - 12, 1, ui_alpha(COLOR_BORDER, 90));
+  DrawRectangle(x + 6, ly + 31, w - 12, 1, ui_alpha(COLOR_BORDER, 90));
 
-  /* Sutun basliklari */
-  int hy = ly + 35;
+  int hy = ly + 36;
   int c_ip  = cx + 6;
-  int c_dn  = cx + 150;
-  int c_up  = cx + 250;
-  int c_st  = cx + 350;
-  int c_act = x + w - 74;
+  int c_dn  = cx + 152;
+  int c_up  = cx + 258;
+  int c_st  = cx + 364;
+  int c_act = x + w - 78;
 
-  DrawTextC("HEDEF IP", c_ip, hy, 7, COLOR_TEXT_DIM);
-  DrawTextC("İNDİRME", c_dn, hy, 7, COLOR_ACCENT2);
-  DrawTextC("YÜKLEME", c_up, hy, 7, COLOR_SOFT_ORANGE);
-  if (c_st + 60 < c_act) DrawTextC("ÇEKİRDEK DURUMU", c_st, hy, 7, COLOR_TEXT_DIM);
-  DrawTextC("İŞLEM", c_act, hy, 7, COLOR_TEXT_DIM);
-  DrawRectangle(x + 6, hy + 11, w - 12, 1, ui_alpha(COLOR_BORDER, 60));
+  DrawTextC("TARGET IP", c_ip, hy, 7, COLOR_TEXT_DIM);
+  DrawTextC("DOWNLOAD", c_dn, hy, 7, COLOR_ACCENT2);
+  DrawTextC("UPLOAD", c_up, hy, 7, COLOR_SOFT_ORANGE);
+  if (c_st + 60 < c_act) DrawTextC("KERNEL STATUS", c_st, hy, 7, COLOR_TEXT_DIM);
+  DrawTextC("ACTION", c_act, hy, 7, COLOR_TEXT_DIM);
+  DrawRectangle(x + 6, hy + 13, w - 12, 1, ui_alpha(COLOR_BORDER, 60));
 
-  int list_top = hy + 15;
+  int list_top = hy + 17;
   int list_h   = (ly + lh - 8) - list_top;
   if (list_h < 32) list_h = 32;
 
-  int row_h = 28;
+  int row_h = 30;
   float content_h = (float)(g_mon_count * row_h + 4);
   float max_sc = content_h - (float)list_h;
   if (max_sc < 0) max_sc = 0;
@@ -1692,7 +1672,7 @@ static void dui_draw_ratelimit_right(int x, int y, int w, int h) {
 
   Rectangle area = {(float)x, (float)list_top, (float)w, (float)list_h};
   if (CheckCollisionPointRec(GetMousePosition(), area) && max_sc > 0) {
-    g_dec_rl_scroll -= GetMouseWheelMove() * 28.0f;
+    g_dec_rl_scroll -= GetMouseWheelMove() * 30.0f;
     if (g_dec_rl_scroll < 0) g_dec_rl_scroll = 0;
     if (g_dec_rl_scroll > max_sc) g_dec_rl_scroll = max_sc;
   }
@@ -1700,7 +1680,7 @@ static void dui_draw_ratelimit_right(int x, int y, int w, int h) {
   BeginScissorModeScaled(x + 4, list_top, max_sc > 0 ? (w - 12) : (w - 8), list_h);
   if (g_mon_count == 0) {
     ui_clip_text(cx + 6, list_top + 10, 8, COLOR_TEXT_DIM, cw - 12,
-                 "İzleme listesi boş — Dashboard'dan cihaz ekleyip soldan IP seçin.");
+                 "Watchlist is empty — add hosts in Dashboard and select IPs on the left.");
   }
 
   for (int i = 0; i < g_mon_count; i++) {
@@ -1739,26 +1719,26 @@ static void dui_draw_ratelimit_right(int x, int y, int w, int h) {
                    rl.up_kbps > 0 ? COLOR_SOFT_ORANGE : COLOR_TEXT_DIM,
                    (c_st > c_up ? c_st - c_up - 8 : 80), r2);
     } else {
-      DrawTextC("Sınırsız", c_dn, ry + 8, 8, COLOR_TEXT_DIM);
-      DrawTextC("Sınırsız", c_up, ry + 8, 8, COLOR_TEXT_DIM);
+      DrawTextC("Unlimited", c_dn, ry + 8, 8, COLOR_TEXT_DIM);
+      DrawTextC("Unlimited", c_up, ry + 8, 8, COLOR_TEXT_DIM);
     }
 
     if (c_st + 60 < c_act) {
       if (has && rl.error != 0)
         ui_pill_badge(c_st, ry + 7, dui_rl_err_short(rl.error), 7, COLOR_RED);
       else if (has && rl.applied)
-        ui_pill_badge(c_st, ry + 7, "AKTİF (tc/HTB)", 7, COLOR_GREEN);
+        ui_pill_badge(c_st, ry + 7, "ACTIVE (tc/HTB)", 7, COLOR_GREEN);
       else if (has_lim)
-        ui_pill_badge(c_st, ry + 7, "BEKLEMEDE", 7, COLOR_ACCENT2);
+        ui_pill_badge(c_st, ry + 7, "PENDING", 7, COLOR_ACCENT2);
       else
-        DrawTextC("Limit yok", c_st, ry + 8, 7, COLOR_TEXT_DIM);
+        DrawTextC("No limit", c_st, ry + 9, 7, COLOR_TEXT_DIM);
     }
 
-    Rectangle kbtn = {(float)c_act, (float)(ry + 4), 56.0f, 18.0f};
+    Rectangle kbtn = {(float)c_act, (float)(ry + 5), 62.0f, 19.0f};
     int over_k = CheckCollisionPointRec(GetMousePosition(), kbtn);
-    if (ui_action_btn(kbtn, "KALDIR", COLOR_RED, has_lim, 7)) {
+    if (ui_action_btn(kbtn, "REMOVE", COLOR_RED, has_lim, 7)) {
       arbiter_ratelimit_remove(ip);
-      dui_statusf("%s hız limiti kaldırıldı.", ip);
+      dui_statusf("Removed rate limit for %s.", ip);
     } else if (hov && !over_k && mclick) {
       if (sel) dui_sel_del(ip);
       else     dui_sel_add(ip);
@@ -1794,29 +1774,29 @@ static void dui_exp_draw(int x, int w, int row_y, const char *ip,
 
   int cx = x + 10 + DUI_EXP_INDENT;
   int hy = dy + DUI_EXP_PAD;
-  DrawTextC("ZAMAN", cx, hy, 7, COLOR_TEXT_DIM);
-  DrawTextC("HEDEF IP", cx + 74, hy, 7, COLOR_TEXT_DIM);
-  DrawTextC("YÖNTEM", cx + 210, hy, 7, COLOR_TEXT_DIM);
+  DrawTextC("TIME", cx, hy, 7, COLOR_TEXT_DIM);
+  DrawTextC("TARGET IP", cx + 82, hy, 7, COLOR_TEXT_DIM);
+  DrawTextC("METHOD", cx + 220, hy, 7, COLOR_TEXT_DIM);
 
   char tb[24];
   int ey = hy + DUI_EXP_HEAD_H;
   if (rows == 0)
-    DrawTextC("Kayıtlı olay yok.", cx, ey + 1, 8, COLOR_TEXT_DIM);
+    DrawTextC("No recorded events.", cx, ey + 1, 8, COLOR_TEXT_DIM);
 
   for (int k = 0; k < rows; k++) {
     int ly = ey + k * DUI_EXP_LINE_H + 2;
     dui_obs_time(tb, sizeof(tb), ev[k].ts);
     DrawTextC(tb, cx, ly, 8, COLOR_TEXT_SEC);
-    ui_clip_text(cx + 74, ly, 8, COLOR_TEXT, 128,
+    ui_clip_text(cx + 82, ly, 8, COLOR_TEXT, 130,
                  ev[k].resolved_ip[0] ? ev[k].resolved_ip : "-");
-    DrawTextC(dui_obs_method_label(ev[k].method), cx + 210, ly, 8,
+    DrawTextC(dui_obs_method_label(ev[k].method), cx + 220, ly, 8,
               dui_obs_method_color(ev[k].method));
   }
 
   int by = ey + rows * DUI_EXP_LINE_H;
   if (shown < stored) {
     char lb[48];
-    snprintf(lb, sizeof(lb), "Daha fazla yükle (%d)", stored - rows);
+    snprintf(lb, sizeof(lb), "Load more (%d)", stored - rows);
     ui_action_btn(dui_exp_more_rect(x, row_y, stored, shown), lb, COLOR_GREEN,
                   1, 7);
     by += 22;
@@ -1824,7 +1804,7 @@ static void dui_exp_draw(int x, int w, int row_y, const char *ip,
   if (hits > stored) {
     char nb[192];
     snprintf(nb, sizeof(nb),
-             "Sadece son %d kayıt saklanıyor, toplam %d eşleşme oldu.",
+             "Showing latest %d events out of %d total matches.",
              stored, hits);
     ui_clip_text(cx, by + 2, 7, COLOR_ACCENT2, (x + w - 16) - cx, nb);
   }
@@ -1887,32 +1867,31 @@ static void dui_draw_history_right(int x, int y, int w, int h) {
     content_h += (float)rh;
   }
 
-  /* Baslik + sayac + aktif IP rozeti + TEMIZLE */
   {
-    int clrw = ui_text_w("GEÇMİŞİ TEMİZLE", 7) + 16;
-    Rectangle cbtn = {(float)(x + w - 12 - clrw), (float)(y + 7),
-                      (float)clrw, 18.0f};
-    if (ui_action_btn(cbtn, "GEÇMİŞİ TEMİZLE", COLOR_RED, n > 0, 7)) {
+    int clrw = ui_text_w("CLEAR HISTORY", 7) + 18;
+    Rectangle cbtn = {(float)(x + w - 12 - clrw), (float)(y + 6),
+                      (float)clrw, 20.0f};
+    if (ui_action_btn(cbtn, "CLEAR HISTORY", COLOR_RED, n > 0, 7)) {
       arbiter_clear_observations();
       dui_exp_clear();
-      dui_status_set("Ziyaret gözlem geçmişi temizlendi.");
+      dui_status_set("Cleared domain observation history.");
     }
 
-    DrawRectangle(cx, y + 11, 3, 9, COLOR_GREEN);
-    DrawTextC("ZİYARET GÖZLEMLERİ", cx + 9, y + 10, 9, COLOR_TEXT);
-    int bx = cx + 9 + ui_text_w("ZİYARET GÖZLEMLERİ", 9) + 6;
+    DrawRectangle(cx, y + 11, 3, 10, COLOR_GREEN);
+    DrawTextC("DOMAIN OBSERVATIONS", cx + 9, y + 10, 9, COLOR_TEXT);
+    int bx = cx + 9 + ui_text_w("DOMAIN OBSERVATIONS", 9) + 6;
     char cnt[32];
-    snprintf(cnt, sizeof(cnt), "%d kayıt", vis);
+    snprintf(cnt, sizeof(cnt), "%d items", vis);
     if (bx + ui_text_w(cnt, 7) + 14 < (int)cbtn.x)
       bx += ui_pill_badge(bx, y + 8, cnt, 7,
                           vis > 0 ? COLOR_GREEN : COLOR_TEXT_DIM) + 6;
 
     if (g_dec_hist_sel > 0 && g_dec_hist_sel <= g_mon_count) {
       char ib[64];
-      snprintf(ib, sizeof(ib), "IP: %s  ×", g_mon_ips[g_dec_hist_sel - 1]);
+      snprintf(ib, sizeof(ib), "IP: %s  x", g_mon_ips[g_dec_hist_sel - 1]);
       int iw = ui_text_w(ib, 7) + 14;
       if (bx + iw < (int)cbtn.x - 6) {
-        if (ui_action_btn((Rectangle){(float)bx, (float)(y + 7), (float)iw, 18.0f},
+        if (ui_action_btn((Rectangle){(float)bx, (float)(y + 6), (float)iw, 20.0f},
                           ib, COLOR_ACCENT2, 1, 7)) {
           g_dec_hist_sel = 0;
           g_dec_hist_scroll = 0;
@@ -1920,22 +1899,21 @@ static void dui_draw_history_right(int x, int y, int w, int h) {
       }
     }
   }
-  DrawRectangle(x + 6, y + 30, w - 12, 1, ui_alpha(COLOR_BORDER, 90));
+  DrawRectangle(x + 6, y + 31, w - 12, 1, ui_alpha(COLOR_BORDER, 90));
 
-  /* Filtre cubugu: arama + yontem cipleri */
-  int fy = y + 36;
+  int fy = y + 37;
   {
     static const struct { const char *lbl; Color col; } mchips[5] = {
-      { "TÜMÜ",    COLOR_ACCENT2 },
+      { "ALL",     COLOR_ACCENT2 },
       { "DNS",     COLOR_SOFT_ORANGE },
       { "TLS SNI", COLOR_GREEN },
       { "QUIC",    COLOR_ACCENT2 },
-      { "ENGELLİ", COLOR_RED },
+      { "BLOCKED", COLOR_RED },
     };
     int qx = cx;
     for (int i = 0; i < 5; i++) {
-      int qw = ui_text_w(mchips[i].lbl, 7) + 14;
-      if (ui_toggle_chip((Rectangle){(float)qx, (float)(fy + 2), (float)qw, 18.0f},
+      int qw = ui_text_w(mchips[i].lbl, 7) + 16;
+      if (ui_toggle_chip((Rectangle){(float)qx, (float)(fy + 1), (float)qw, 20.0f},
                          mchips[i].lbl, g_dec_hist_method == i, mchips[i].col,
                          1, 7)) {
         g_dec_hist_method = i;
@@ -1946,7 +1924,7 @@ static void dui_draw_history_right(int x, int y, int w, int h) {
 
     int has_f = (g_dec_vis_filter[0] != '\0');
     int sx = qx + 8;
-    int sw = (cx + cw) - sx - (has_f ? 24 : 0);
+    int sw = (cx + cw) - sx - (has_f ? 26 : 0);
     if (sw > 100) {
       Rectangle sr = {(float)sx, (float)fy, (float)sw, 22.0f};
       if (mclick) {
@@ -1962,10 +1940,10 @@ static void dui_draw_history_right(int x, int y, int w, int h) {
       if (IsKeyPressed(KEY_ENTER) || IsKeyPressed(KEY_ESCAPE))
         g_dec_vis_filter_active = 0;
       if (!has_f && !g_dec_vis_filter_active)
-        DrawTextC("Site veya IP ara...", sx + 7, fy + 7, 7,
+        DrawTextC("Search domain or IP...", sx + 7, fy + 7, 7,
                   ui_alpha(COLOR_TEXT_DIM, 160));
-      if (has_f && ui_action_btn((Rectangle){(float)(cx + cw - 20), (float)fy,
-                                             20.0f, 22.0f},
+      if (has_f && ui_action_btn((Rectangle){(float)(cx + cw - 22), (float)fy,
+                                             22.0f, 22.0f},
                                  "X", COLOR_RED, 1, 8)) {
         g_dec_vis_filter[0] = '\0';
         g_dec_vis_filter_active = 0;
@@ -1974,24 +1952,23 @@ static void dui_draw_history_right(int x, int y, int w, int h) {
     }
   }
 
-  /* Sutun basliklari */
-  int hy = fy + 28;
+  int hy = fy + 29;
   int c_ip  = cx + 18;
-  int c_dom = cx + 132;
-  int c_btn = x + w - 102;
-  int c_cnt = c_btn - 52;
-  int c_mth = c_cnt - 62;
+  int c_dom = cx + 136;
+  int c_btn = x + w - 104;
+  int c_cnt = c_btn - 54;
+  int c_mth = c_cnt - 68;
   int dom_w = c_mth - c_dom - 8;
   if (dom_w < 60) dom_w = 60;
 
-  DrawTextC("CİHAZ IP", c_ip, hy, 7, COLOR_TEXT_DIM);
-  DrawTextC("ALAN ADI", c_dom, hy, 7, COLOR_ACCENT2);
-  DrawTextC("YÖNTEM", c_mth, hy, 7, COLOR_TEXT_DIM);
-  DrawTextC("SAYI", c_cnt, hy, 7, COLOR_TEXT_DIM);
-  DrawTextC("İŞLEM", c_btn, hy, 7, COLOR_TEXT_DIM);
-  DrawRectangle(x + 6, hy + 11, w - 12, 1, ui_alpha(COLOR_BORDER, 60));
+  DrawTextC("HOST IP", c_ip, hy, 7, COLOR_TEXT_DIM);
+  DrawTextC("DOMAIN", c_dom, hy, 7, COLOR_ACCENT2);
+  DrawTextC("METHOD", c_mth, hy, 7, COLOR_TEXT_DIM);
+  DrawTextC("HITS", c_cnt, hy, 7, COLOR_TEXT_DIM);
+  DrawTextC("ACTION", c_btn, hy, 7, COLOR_TEXT_DIM);
+  DrawRectangle(x + 6, hy + 13, w - 12, 1, ui_alpha(COLOR_BORDER, 60));
 
-  int list_top = hy + 14;
+  int list_top = hy + 16;
   int list_h   = (y + h - 8) - list_top;
   if (list_h < 40) list_h = 40;
   Rectangle area = {(float)x, (float)list_top, (float)w, (float)list_h};
@@ -2010,8 +1987,8 @@ static void dui_draw_history_right(int x, int y, int w, int h) {
   if (vis == 0) {
     ui_clip_text(cx + 4, list_top + 12, 8, COLOR_TEXT_DIM, cw - 8,
                  n == 0
-                     ? "Henüz gözlem yok — üst panelden AĞI İZLE ile trafiği başlatın."
-                     : "Seçili filtreyle eşleşen ziyaret yok.");
+                     ? "No domain observations yet — click START in the top bar to monitor."
+                     : "No observations match the current filter.");
   }
 
   /* Gecis 2: yerlesim + tiklama */
@@ -2092,17 +2069,17 @@ static void dui_draw_history_right(int x, int y, int w, int h) {
     snprintf(b, sizeof(b), "x%lu", obs[i].count);
     ui_clip_text(c_cnt, ry + 7, 8, COLOR_TEXT_SEC, 46, b);
 
-    Rectangle bb = {(float)c_btn, (float)(ry + 3), 82.0f, 17.0f};
+    Rectangle bb = {(float)c_btn, (float)(ry + 3), 86.0f, 18.0f};
     int blocked = obs[i].blocked;
-    if (ui_action_btn(bb, blocked ? "ENGELİ AÇ" : "BLOKLA",
+    if (ui_action_btn(bb, blocked ? "UNBLOCK" : "BLOCK",
                       blocked ? COLOR_ACCENT2 : COLOR_RED,
                       !g_dec_job.thread_live, 7)) {
       if (blocked) {
         arbiter_unblock_observed(obs[i].ip, obs[i].domain);
-        dui_statusf("%s → %s engeli açıldı.", obs[i].domain, obs[i].ip);
+        dui_statusf("Unblocked %s -> %s.", obs[i].domain, obs[i].ip);
       } else {
         arbiter_block_observed(obs[i].ip, obs[i].domain, g_dec_mode);
-        dui_statusf("%s → %s bloklandı.", obs[i].domain, obs[i].ip);
+        dui_statusf("Blocked %s -> %s.", obs[i].domain, obs[i].ip);
       }
     }
 

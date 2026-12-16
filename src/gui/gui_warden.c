@@ -52,10 +52,10 @@ static int w_alert_matches_search(const IdsGuiAlert *al) {
 
 static const char *w_status_short(int st) {
   switch (st) {
-    case IDS_ALERT_STATUS_REVIEWING: return "İNCELE";
-    case IDS_ALERT_STATUS_ACK:       return "ONAY";
+    case IDS_ALERT_STATUS_REVIEWING: return "REVIEW";
+    case IDS_ALERT_STATUS_ACK:       return "ACK";
     case IDS_ALERT_STATUS_FALSEPOS:  return "FP";
-    default:                         return "YENİ";
+    default:                         return "NEW";
   }
 }
 
@@ -76,17 +76,17 @@ static Color w_host_risk_color(uint32_t atk, uint32_t vic) {
 }
 
 static const char *w_host_status_tr(const IdsHostThreat *h) {
-  if (h->attack_score >= 60) return "KRİTİK";
-  if (h->attack_score >= 30) return "SALDIRGAN";
-  if (h->attack_score >= 10 || h->victim_score >= 30) return "ŞÜPHELİ";
-  return "TEMİZ";
+  if (h->attack_score >= 60) return "CRITICAL";
+  if (h->attack_score >= 30) return "ATTACKER";
+  if (h->attack_score >= 10 || h->victim_score >= 30) return "SUSPECT";
+  return "CLEAN";
 }
 
 static const char *w_killchain_tr(int kc) {
   switch (kc) {
-    case 1:  return "KEŞİF";
-    case 3:  return "C2 / ETKİ";
-    default: return "SIZMA";
+    case 1:  return "RECON";
+    case 3:  return "C2 / IMPACT";
+    default: return "INTRUSION";
   }
 }
 
@@ -163,7 +163,7 @@ static void w_draw_left(int x, int y, int w, int h) {
   {
     int monitoring = (g_capture_all || g_capture_active_ip[0]);
     int active = (g_ids.running && monitoring && g_mon_count > 0);
-    const char *st = active ? "AKTİF" : (g_ids.running ? "BEKLEMEDE" : "PASİF");
+    const char *st = active ? "ACTIVE" : (g_ids.running ? "STANDBY" : "OFFLINE");
     Color sc = active ? COLOR_GREEN
                       : (g_ids.running ? COLOR_ACCENT2 : COLOR_TEXT_DIM);
     int stw = ui_text_w(st, 7);
@@ -173,15 +173,14 @@ static void w_draw_left(int x, int y, int w, int h) {
   }
   cy += 22;
 
-  /* --- 1. Motor Ozeti --- */
   char scope_hint[48];
-  snprintf(scope_hint, sizeof(scope_hint), "%d IP kapsamda", g_mon_count);
-  ui_section_header(cx, cy, cw, "MOTOR ÖZETİ", COLOR_ACCENT, scope_hint,
+  snprintf(scope_hint, sizeof(scope_hint), "%d hosts in scope", g_mon_count);
+  ui_section_header(cx, cy, cw, "ENGINE SUMMARY", COLOR_ACCENT, scope_hint,
                     g_mon_count > 0 ? COLOR_GREEN : COLOR_TEXT_DIM);
-  cy += 14;
+  cy += 17;
 
   {
-    Rectangle mb = {(float)cx, (float)cy, (float)cw, 58.0f};
+    Rectangle mb = {(float)cx, (float)cy, (float)cw, 64.0f};
     DrawRectangleRounded(mb, 0.04f, 4, (Color){18, 18, 20, 255});
     DrawRectangleRoundedLinesEx(mb, 0.04f, 4, 1.0f, ui_alpha(COLOR_BORDER, 110));
 
@@ -200,13 +199,13 @@ static void w_draw_left(int x, int y, int w, int h) {
       const char *l1; const char *val1; Color col1;
       const char *l2; const char *val2; Color col2;
     } rows[3] = {
-      { "Kural",         v1, COLOR_TEXT,        "Paket",      v2, COLOR_TEXT },
-      { "Aktif Akış",    v3, COLOR_ACCENT2,     "Toplam",     v4, COLOR_ACCENT },
-      { "Bastırılan FP", v5, COLOR_GREEN,       "Korelasyon", v6, COLOR_SOFT_ORANGE },
+      { "Rules",        v1, COLOR_TEXT,        "Packets",    v2, COLOR_TEXT },
+      { "Active Flows", v3, COLOR_ACCENT2,     "Alerts",     v4, COLOR_ACCENT },
+      { "Suppressed",   v5, COLOR_GREEN,       "Incidents",  v6, COLOR_SOFT_ORANGE },
     };
 
     for (int i = 0; i < 3; i++) {
-      int ry = cy + 6 + i * 16;
+      int ry = cy + 7 + i * 18;
       DrawTextC(rows[i].l1, c1x, ry + 1, 7, COLOR_TEXT_DIM);
       int vw1 = ui_text_w(rows[i].val1, 8);
       DrawTextC(rows[i].val1, c1x + colw - vw1 - 4, ry, 8, rows[i].col1);
@@ -216,25 +215,23 @@ static void w_draw_left(int x, int y, int w, int h) {
       DrawTextC(rows[i].val2, c2x + colw - vw2 - 2, ry, 8, rows[i].col2);
     }
   }
-  cy += 68;
+  cy += 74;
 
-  /* --- 2. Filtre & Arama --- */
   {
     const char *fhint = (g_ids_sev_filter >= 0 || g_w_search[0] || g_w_hide_fp)
-                            ? "filtre aktif"
-                            : "tümü";
-    ui_section_header(cx, cy, cw, "FİLTRE", COLOR_ACCENT2, fhint,
+                            ? "filtered"
+                            : "all";
+    ui_section_header(cx, cy, cw, "FILTERS", COLOR_ACCENT2, fhint,
                       (g_ids_sev_filter >= 0 || g_w_search[0] || g_w_hide_fp)
                           ? COLOR_ACCENT2
                           : COLOR_TEXT_DIM);
   }
-  cy += 14;
+  cy += 17;
 
-  /* Arama kutusu */
   {
     int has_s = (g_w_search[0] != '\0');
-    Rectangle clr_r = {(float)(cx + cw - 20), (float)cy, 20.0f, 22.0f};
-    Rectangle sbox = {(float)cx, (float)cy, (float)(has_s ? cw - 24 : cw), 22.0f};
+    Rectangle clr_r = {(float)(cx + cw - 22), (float)cy, 22.0f, 23.0f};
+    Rectangle sbox = {(float)cx, (float)cy, (float)(has_s ? cw - 26 : cw), 23.0f};
     if (IsMouseButtonPressed(MOUSE_BUTTON_LEFT)) {
       if (CheckCollisionPointRec(GetMousePosition(), sbox))
         g_w_search_edit = 1;
@@ -245,7 +242,7 @@ static void w_draw_left(int x, int y, int w, int h) {
     if (IsKeyPressed(KEY_ENTER) || IsKeyPressed(KEY_ESCAPE))
       g_w_search_edit = 0;
     if (!has_s && !g_w_search_edit) {
-      DrawTextC("Ara: IP, imza, port, açıklama...", cx + 7, cy + 7, 7,
+      DrawTextC("Search IP, signature, port...", cx + 7, cy + 7, 7,
                 ui_alpha(COLOR_TEXT_DIM, 160));
     }
     if (has_s && ui_action_btn(clr_r, "X", COLOR_RED, 1, 8)) {
@@ -254,35 +251,35 @@ static void w_draw_left(int x, int y, int w, int h) {
       g_scroll_alerts = 0;
     }
   }
-  cy += 27;
+  cy += 28;
 
-  /* Onem derecesi cipleri (SONAR zamanlama/port cipleriyle birebir) */
   {
-    const char *flabels[] = { "TÜMÜ", "KRİTİK", "YÜKSEK", "ORTA", "DÜŞÜK" };
+    const char *flabels[] = { "ALL", "CRIT", "HIGH", "MED", "LOW" };
     int fvals[]           = { -1, 0, 1, 2, 3 };
     Color fcols[]         = { COLOR_ACCENT2, COLOR_RED, COLOR_ORANGE,
                               COLOR_YELLOW, COLOR_GREEN };
-    int cgap = 3;
-    int bw = (cw - cgap * 4) / 5;
+    int fx = cx;
     for (int i = 0; i < 5; i++) {
-      Rectangle r = {(float)(cx + i * (bw + cgap)), (float)cy, (float)bw, 18.0f};
+      int bw = ui_text_w(flabels[i], 7) + 14;
+      if (fx + bw > cx + cw) bw = (cx + cw) - fx;
+      if (bw < 24) break;
+      Rectangle r = {(float)fx, (float)cy, (float)bw, 20.0f};
       int sel = (g_ids_sev_filter == fvals[i]);
       if (ui_toggle_chip(r, flabels[i], sel, fcols[i], 1, 7)) {
         g_ids_sev_filter = (g_ids_sev_filter == fvals[i]) ? -1 : fvals[i];
         g_scroll_alerts = 0;
         ids_rebuild_alert_view();
       }
+      fx += bw + 4;
     }
   }
-  cy += 24;
+  cy += 26;
 
-  /* Yanlis pozitifleri gizle anahtari */
   g_w_hide_fp = w_switch(
       cx, (Rectangle){(float)(cx + cw - 30), (float)cy, 30.0f, 14.0f},
-      g_w_hide_fp, "Yanlış pozitifleri (FP) gizle");
+      g_w_hide_fp, "Hide false positives (FP)");
   cy += 24;
 
-  /* --- 3. Etkilesimli Tehdit Haritasi (Host Risk / Korelasyonlu Olaylar) --- */
   {
     int risky_n = 0;
     for (int i = 0; i < g_w_hosts.count; i++)
@@ -291,46 +288,45 @@ static void w_draw_left(int x, int y, int w, int h) {
         risky_n++;
     char mhint[48];
     if (g_w_map_mode == 0)
-      snprintf(mhint, sizeof(mhint), "%d host · %d riskli", g_w_hosts.count,
+      snprintf(mhint, sizeof(mhint), "%d hosts · %d risky", g_w_hosts.count,
                risky_n);
     else
-      snprintf(mhint, sizeof(mhint), "%d olay", g_w_inc_n);
-    ui_section_header(cx, cy, cw, "TEHDİT HARİTASI", COLOR_RED, mhint,
+      snprintf(mhint, sizeof(mhint), "%d incidents", g_w_inc_n);
+    ui_section_header(cx, cy, cw, "THREAT MAP", COLOR_RED, mhint,
                       risky_n > 0 ? COLOR_ORANGE : COLOR_TEXT_DIM);
   }
-  cy += 15;
+  cy += 17;
 
-  /* Harita modu secici (HOSTLAR / OLAYLAR) + sagda SIFIRLA */
   {
     char hlbl[32], olbl[32];
-    snprintf(hlbl, sizeof(hlbl), "HOSTLAR (%d)", g_w_hosts.count);
-    snprintf(olbl, sizeof(olbl), "OLAYLAR (%d)", g_w_inc_n);
-    int rw_btn = ui_text_w("SIFIRLA", 7) + 14;
+    snprintf(hlbl, sizeof(hlbl), "HOSTS (%d)", g_w_hosts.count);
+    snprintf(olbl, sizeof(olbl), "INCIDENTS (%d)", g_w_inc_n);
+    int rw_btn = ui_text_w("RESET", 7) + 14;
     int avail = cw - rw_btn - 8;
-    int hw = ui_text_w(hlbl, 7) + 16;
-    int ow = ui_text_w(olbl, 7) + 16;
+    int hw = ui_text_w(hlbl, 7) + 14;
+    int ow = ui_text_w(olbl, 7) + 14;
     if (hw + ow + 4 > avail) {
       hw = (avail - 4) / 2;
       ow = avail - 4 - hw;
     }
-    if (ui_toggle_chip((Rectangle){(float)cx, (float)cy, (float)hw, 18.0f},
+    if (ui_toggle_chip((Rectangle){(float)cx, (float)cy, (float)hw, 20.0f},
                        hlbl, g_w_map_mode == 0, COLOR_ACCENT2, 1, 7)) {
       g_w_map_mode = 0;
       g_scroll_map = 0;
     }
-    if (ui_toggle_chip((Rectangle){(float)(cx + hw + 4), (float)cy, (float)ow, 18.0f},
+    if (ui_toggle_chip((Rectangle){(float)(cx + hw + 4), (float)cy, (float)ow, 20.0f},
                        olbl, g_w_map_mode == 1, COLOR_ACCENT2, 1, 7)) {
       g_w_map_mode = 1;
       g_scroll_map = 0;
     }
-    Rectangle rst = {(float)(cx + cw - rw_btn), (float)cy, (float)rw_btn, 18.0f};
-    if (ui_action_btn(rst, "SIFIRLA", COLOR_RED, g_w_hosts.count > 0, 7)) {
+    Rectangle rst = {(float)(cx + cw - rw_btn), (float)cy, (float)rw_btn, 20.0f};
+    if (ui_action_btn(rst, "RESET", COLOR_RED, g_w_hosts.count > 0, 7)) {
       ids_clear_host_data();
       g_w_last_sync = -10.0;
       w_refresh_snapshots();
     }
   }
-  cy += 24;
+  cy += 26;
 
   /* Harita ic liste kutusu */
   int footer_h = 18;
@@ -358,14 +354,14 @@ static void w_draw_left(int x, int y, int w, int h) {
                          map_h - 2);
   if (count == 0) {
     if (g_w_map_mode == 0) {
-      DrawTextC("Henüz host trafiği gözlenmedi.", cx + 10, cy + 10, 8,
+      DrawTextC("No host traffic observed yet.", cx + 10, cy + 10, 8,
                 COLOR_TEXT_DIM);
-      DrawTextC("İzleme açıldığında risk haritası burada oluşur.", cx + 10,
-                cy + 24, 7, ui_alpha(COLOR_TEXT_DIM, 160));
+      DrawTextC("Start monitoring to populate the threat map.", cx + 10,
+                cy + 26, 7, ui_alpha(COLOR_TEXT_DIM, 160));
     } else {
-      DrawTextC("Korelasyonlu olay yok.", cx + 10, cy + 10, 8, COLOR_TEXT_DIM);
-      DrawTextC("Saldırgan → hedef çiftleri burada gruplanır.", cx + 10,
-                cy + 24, 7, ui_alpha(COLOR_TEXT_DIM, 160));
+      DrawTextC("No correlated incidents.", cx + 10, cy + 10, 8, COLOR_TEXT_DIM);
+      DrawTextC("Attacker -> target chains appear here.", cx + 10,
+                cy + 26, 7, ui_alpha(COLOR_TEXT_DIM, 160));
     }
   } else if (g_w_map_mode == 0) {
     /* Host Risk Haritasi */
@@ -401,7 +397,7 @@ static void w_draw_left(int x, int y, int w, int h) {
 
       /* Satir 2: gorsel saldiri/kurban risk cubugu + skor */
       char scbuf[32];
-      snprintf(scbuf, sizeof(scbuf), "S:%u  K:%u", ht->attack_score,
+      snprintf(scbuf, sizeof(scbuf), "A:%u  V:%u", ht->attack_score,
                ht->victim_score);
       int scw = ui_text_w(scbuf, 7);
       int bar_x = (int)row.x + 17;
@@ -425,7 +421,7 @@ static void w_draw_left(int x, int y, int w, int h) {
         w_draw_host_flags((int)row.x + 17, ry + 28, row_w - 22, ht->flags);
       } else {
         char info[96];
-        snprintf(info, sizeof(info), "%u hedef IP · %u port · %lu pkt",
+        snprintf(info, sizeof(info), "%u dst IPs · %u ports · %lu pkt",
                  ht->unique_target_ips, ht->unique_target_ports,
                  (unsigned long)(ht->total_sent + ht->total_recv));
         ui_clip_text((int)row.x + 17, ry + 30, 7, COLOR_TEXT_DIM, row_w - 24,
@@ -480,7 +476,7 @@ static void w_draw_left(int x, int y, int w, int h) {
 
       /* Satir 2: son imza + uyari sayisi */
       char cnt[24];
-      snprintf(cnt, sizeof(cnt), "%u uyarı", inc->alert_count);
+      snprintf(cnt, sizeof(cnt), "%u alerts", inc->alert_count);
       int cntw = ui_text_w(cnt, 7);
       ui_clip_text((int)row.x + 10, ry + 19, 7, COLOR_TEXT_SEC,
                    row_w - 22 - cntw, inc->last_sig);
@@ -502,8 +498,8 @@ static void w_draw_left(int x, int y, int w, int h) {
     draw_custom_scrollbar((float)(cx + cw - 5), (float)cy, 5.0f, (float)map_h,
                           content_h, &g_scroll_map);
 
-  ui_clip_text(cx, y + h - 14, 7, COLOR_TEXT_DIM, cw,
-               "Satıra tıkla: alarmları ilgili IP'ye filtrele");
+  ui_clip_text(cx, y + h - 15, 7, COLOR_TEXT_DIM, cw,
+               "Click a row to filter alerts by IP");
 }
 
 /* ===== Alt Sag Kart: Secili Alarm Detayi, Kanitlar & Triyaj ===== */
@@ -519,8 +515,8 @@ static void w_draw_detail(int x, int y, int w, int h, int raw_idx,
   int cw = w - 20;
 
   /* --- Satir 1: Baslik + imza + onem/risk/guven rozetleri + zaman + X --- */
-  DrawRectangle(cx, y + 10, 3, 9, sc);
-  DrawTextC("ALARM DETAYI", cx + 9, y + 9, 9, COLOR_TEXT);
+  DrawRectangle(cx, y + 10, 3, 10, sc);
+  DrawTextC("ALERT DETAILS", cx + 9, y + 9, 9, COLOR_TEXT);
 
   Rectangle xbtn = {(float)(x + w - 28), (float)(y + 6), 18.0f, 18.0f};
   if (ui_action_btn(xbtn, "X", COLOR_RED, 1, 8)) {
@@ -533,12 +529,12 @@ static void w_draw_detail(int x, int y, int w, int h, int raw_idx,
   int tsx = (int)xbtn.x - 10 - tsw;
   DrawTextC(al->timestamp, tsx, y + 9, 8, COLOR_TEXT_DIM);
 
-  int bx = cx + 9 + ui_text_w("ALARM DETAYI", 9) + 10;
+  int bx = cx + 9 + ui_text_w("ALERT DETAILS", 9) + 10;
   int lim = tsx - 10;
 
   char riskb[32], confb[32];
-  snprintf(riskb, sizeof(riskb), "Risk %%%.0f", al->score * 100.0);
-  snprintf(confb, sizeof(confb), "Güven %%%u", (unsigned)al->confidence);
+  snprintf(riskb, sizeof(riskb), "Risk %.0f%%", al->score * 100.0);
+  snprintf(confb, sizeof(confb), "Conf %u%%", (unsigned)al->confidence);
   Color confc = al->confidence >= 80 ? COLOR_GREEN
                                      : (al->confidence >= 50 ? COLOR_ACCENT2
                                                              : COLOR_TEXT_SEC);
@@ -568,42 +564,41 @@ static void w_draw_detail(int x, int y, int w, int h, int raw_idx,
   uint16_t v_port  = al->port_owner_attacker ? al->src_port : al->dst_port;
 
   char flow[160];
-  snprintf(flow, sizeof(flow), "%s:%u  →  %s:%u", a_ip, a_port, v_ip, v_port);
-  DrawTextC("AKIŞ", cx, y + 36, 7, COLOR_TEXT_DIM);
+  snprintf(flow, sizeof(flow), "%s:%u  ->  %s:%u", a_ip, a_port, v_ip, v_port);
+  DrawTextC("FLOW", cx, y + 36, 7, COLOR_TEXT_DIM);
   {
-    int flow_max = cw - 44;
-    if (al->fp_reason[0] && flow_max > 220) flow_max = (cw - 44) * 58 / 100;
-    ui_clip_text(cx + 44, y + 35, 9, COLOR_ACCENT2, flow_max, flow);
+    int flow_max = cw - 52;
+    if (al->fp_reason[0] && flow_max > 220) flow_max = (cw - 52) * 58 / 100;
+    ui_clip_text(cx + 52, y + 35, 9, COLOR_ACCENT2, flow_max, flow);
     if (al->fp_reason[0]) {
       int fw = ui_text_w(flow, 9);
       if (fw > flow_max) fw = flow_max;
-      int fx = cx + 44 + fw + 14;
+      int fx = cx + 52 + fw + 14;
       int fmax = (x + w - 10) - fx;
       if (fmax > 60) {
         char fpb[96];
-        snprintf(fpb, sizeof(fpb), "FP Notu: %s", al->fp_reason);
+        snprintf(fpb, sizeof(fpb), "FP Note: %s", al->fp_reason);
         ui_clip_text(fx, y + 36, 8, COLOR_SOFT_ORANGE, fmax, fpb);
       }
     }
   }
 
-  DrawTextC("DETAY", cx, y + 54, 7, COLOR_TEXT_DIM);
-  ui_clip_text(cx + 44, y + 53, 8, COLOR_TEXT_SEC, cw - 44,
+  DrawTextC("DETAIL", cx, y + 54, 7, COLOR_TEXT_DIM);
+  ui_clip_text(cx + 52, y + 53, 8, COLOR_TEXT_SEC, cw - 52,
                al->description[0] ? al->description : "-");
 
-  /* --- Satir 3: Kanit bitleri (IDS_EV_*) --- */
-  DrawTextC("KANIT", cx, y + 74, 7, COLOR_TEXT_DIM);
+  DrawTextC("PROOF", cx, y + 74, 7, COLOR_TEXT_DIM);
   {
     static const struct { uint8_t bit; const char *lbl; Color col; } evs[] = {
-      { IDS_EV_PAYLOAD_MATCH,  "PAYLOAD İMZASI", COLOR_RED },
-      { IDS_EV_KNOWN_BAD_PORT, "KÖTÜ PORT",      COLOR_RED },
-      { IDS_EV_EXTERNAL_SRC,   "DIŞ KAYNAK",     COLOR_RED },
-      { IDS_EV_MULTI_PORT,     "ÇOK PORT",       COLOR_ORANGE },
-      { IDS_EV_REPEATED,       "TEKRARLI",       COLOR_ORANGE },
-      { IDS_EV_HANDSHAKE_SEEN, "HANDSHAKE",      COLOR_SOFT_ORANGE },
-      { IDS_EV_THRESHOLD_MET,  "EŞİK AŞILDI",    COLOR_ACCENT2 },
+      { IDS_EV_PAYLOAD_MATCH,  "PAYLOAD MATCH", COLOR_RED },
+      { IDS_EV_KNOWN_BAD_PORT, "RISKY PORT",    COLOR_RED },
+      { IDS_EV_EXTERNAL_SRC,   "EXTERNAL SRC",  COLOR_RED },
+      { IDS_EV_MULTI_PORT,     "MULTI-PORT",    COLOR_ORANGE },
+      { IDS_EV_REPEATED,       "REPEATED",      COLOR_ORANGE },
+      { IDS_EV_HANDSHAKE_SEEN, "HANDSHAKE",     COLOR_SOFT_ORANGE },
+      { IDS_EV_THRESHOLD_MET,  "THRESHOLD",     COLOR_ACCENT2 },
     };
-    int ex = cx + 44;
+    int ex = cx + 52;
     int elim = x + w - 10;
     int drawn = 0;
     for (unsigned i = 0; i < sizeof(evs) / sizeof(evs[0]); i++) {
@@ -614,31 +609,30 @@ static void w_draw_detail(int x, int y, int w, int h, int raw_idx,
       drawn++;
     }
     if (!drawn) {
-      DrawTextC("Temel kural eşleşmesi", cx + 44, y + 74, 8, COLOR_TEXT_DIM);
+      DrawTextC("Signature match", cx + 52, y + 74, 8, COLOR_TEXT_DIM);
     }
   }
 
-  /* --- Satir 4: 1-Tik SOC Triyaj cubugu + Alarmi Sil --- */
   int div_y = y + h - 34;
   DrawRectangle(x + 6, div_y, w - 12, 1, ui_alpha(COLOR_BORDER, 80));
 
   int ty = div_y + 7;
-  DrawTextC("TRİYAJ", cx, ty + 6, 7, COLOR_TEXT_DIM);
+  DrawTextC("TRIAGE", cx, ty + 6, 7, COLOR_TEXT_DIM);
 
-  int del_w = ui_text_w("ALARMI SİL", 7) + 18;
+  int del_w = ui_text_w("DELETE ALERT", 7) + 18;
   Rectangle delb = {(float)(x + w - 10 - del_w), (float)ty, (float)del_w, 20.0f};
-  if (ui_action_btn(delb, "ALARMI SİL", COLOR_RED, 1, 7)) {
+  if (ui_action_btn(delb, "DELETE ALERT", COLOR_RED, 1, 7)) {
     *removed_raw_out = raw_idx;
   }
 
   int compact_tr = (w < 540);
   struct { int st; const char *lbl; Color col; } trs[4] = {
-    { IDS_ALERT_STATUS_NEW,       "YENİ",           COLOR_ACCENT2 },
-    { IDS_ALERT_STATUS_REVIEWING, "İNCELEMEDE",     COLOR_SOFT_ORANGE },
-    { IDS_ALERT_STATUS_ACK,       "ONAYLANDI",      COLOR_GREEN },
-    { IDS_ALERT_STATUS_FALSEPOS,  compact_tr ? "FP" : "YANLIŞ POZİTİF", COLOR_TEXT_DIM },
+    { IDS_ALERT_STATUS_NEW,       "NEW",            COLOR_ACCENT2 },
+    { IDS_ALERT_STATUS_REVIEWING, "REVIEWING",      COLOR_SOFT_ORANGE },
+    { IDS_ALERT_STATUS_ACK,       "CONFIRMED",      COLOR_GREEN },
+    { IDS_ALERT_STATUS_FALSEPOS,  compact_tr ? "FP" : "FALSE POSITIVE", COLOR_TEXT_DIM },
   };
-  int tx = cx + 44;
+  int tx = cx + 52;
   int tlim = (int)delb.x - 8;
   for (int i = 0; i < 4; i++) {
     int bw = ui_text_w(trs[i].lbl, 7) + 16;
@@ -685,14 +679,14 @@ void draw_panel_warden(int W, int H) {
   }
 
   /* 2a) Ust 4'lu kompakt onem karti (tiklaninca filtre ac/kapa) */
-  int top_h = 54;
+  int top_h = 56;
   int cgap = 8;
   int cw = (rw - cgap * 3) / 4;
   struct { const char *label; const char *sub; int val; Color col; } cats[4] = {
-    { "KRİTİK", "Anında müdahale",   cnt_kritik, COLOR_RED },
-    { "YÜKSEK", "Öncelikli inceleme", cnt_yuksek, COLOR_ORANGE },
-    { "ORTA",   "İzleme önerilir",    cnt_orta,   COLOR_YELLOW },
-    { "DÜŞÜK",  "Bilgilendirme",      cnt_dusuk,  COLOR_GREEN },
+    { "CRITICAL", "Immediate action",  cnt_kritik, COLOR_RED },
+    { "HIGH",     "Priority review",   cnt_yuksek, COLOR_ORANGE },
+    { "MEDIUM",   "Monitor closely",   cnt_orta,   COLOR_YELLOW },
+    { "LOW",      "Informational",     cnt_dusuk,  COLOR_GREEN },
   };
   for (int i = 0; i < 4; i++) {
     int cx = rx + i * (cw + cgap);
@@ -757,18 +751,18 @@ void draw_panel_warden(int W, int H) {
   /* Baslik + aktif filtre cipi + TEMIZLE */
   {
     int hx = rx + 10;
-    DrawRectangle(hx, py + 10, 3, 9, COLOR_RED);
-    DrawTextC("TEHDİT ALARMLARI", hx + 9, py + 9, 9, COLOR_TEXT);
-    int bx = hx + 9 + ui_text_w("TEHDİT ALARMLARI", 9) + 6;
+    DrawRectangle(hx, py + 10, 3, 10, COLOR_RED);
+    DrawTextC("THREAT ALERTS", hx + 9, py + 9, 9, COLOR_TEXT);
+    int bx = hx + 9 + ui_text_w("THREAT ALERTS", 9) + 6;
     char cnt[24];
     snprintf(cnt, sizeof(cnt), "%d", view_n);
     bx += ui_pill_badge(bx, py + 7, cnt, 7,
                         view_n > 0 ? COLOR_RED : COLOR_TEXT_DIM) + 8;
 
-    int clrw = ui_text_w("TEMİZLE", 7) + 18;
+    int clrw = ui_text_w("CLEAR", 7) + 18;
     Rectangle clr_btn = {(float)(rx + rw - 10 - clrw), (float)(py + 6),
-                         (float)clrw, 18.0f};
-    if (ui_action_btn(clr_btn, "TEMİZLE", COLOR_RED, g_ids_alert_count > 0, 7)) {
+                         (float)clrw, 20.0f};
+    if (ui_action_btn(clr_btn, "CLEAR", COLOR_RED, g_ids_alert_count > 0, 7)) {
       ids_clear_alerts();
       g_ids_alert_count =
           ids_get_alerts_snapshot(g_ids_alerts_snapshot, IDS_MAX_GUI_ALERTS);
@@ -779,13 +773,12 @@ void draw_panel_warden(int W, int H) {
       sel_valid = 0;
     }
 
-    /* Aktif arama filtresi rozeti (tikla = temizle) */
     if (g_w_search[0]) {
       char fb[80];
-      snprintf(fb, sizeof(fb), "FİLTRE: %s  ×", g_w_search);
+      snprintf(fb, sizeof(fb), "FILTER: %s  x", g_w_search);
       int fw = ui_text_w(fb, 7) + 14;
       if (bx + fw < (int)clr_btn.x - 8) {
-        Rectangle fr = {(float)bx, (float)(py + 6), (float)fw, 18.0f};
+        Rectangle fr = {(float)bx, (float)(py + 6), (float)fw, 20.0f};
         if (ui_action_btn(fr, fb, COLOR_ACCENT2, 1, 7)) {
           g_w_search[0] = '\0';
           g_scroll_alerts = 0;
@@ -794,17 +787,16 @@ void draw_panel_warden(int W, int H) {
     }
   }
 
-  DrawRectangle(rx + 6, py + 29, rw - 12, 1, ui_alpha(COLOR_BORDER, 90));
+  DrawRectangle(rx + 6, py + 30, rw - 12, 1, ui_alpha(COLOR_BORDER, 90));
 
-  /* Sutun basliklari (SONAR tablo duzeni — scroll icin sagda guvenli bosluk) */
   int show_conf = (rw >= 640);
   int c_sev  = rx + 10;
-  int c_time = rx + 68;
-  int c_sig  = rx + 124;
+  int c_time = rx + 80;
+  int c_sig  = rx + 142;
   int c_del  = rx + rw - 30;
-  int c_st   = c_del - 54;
-  int c_conf = show_conf ? (c_st - 46) : c_st;
-  int c_risk = c_conf - 44;
+  int c_st   = c_del - 62;
+  int c_conf = show_conf ? (c_st - 48) : c_st;
+  int c_risk = c_conf - 48;
   int mid_avail = c_risk - c_sig - 12;
   if (mid_avail < 40) mid_avail = 40;
   int sig_w  = (mid_avail * 44) / 100;
@@ -813,17 +805,17 @@ void draw_panel_warden(int W, int H) {
   int flow_w = c_risk - c_flow - 8;
   if (flow_w < 0) flow_w = 0;
 
-  int hy = py + 34;
-  DrawTextC("ÖNEM", c_sev, hy, 7, COLOR_TEXT_DIM);
-  DrawTextC("ZAMAN", c_time, hy, 7, COLOR_TEXT_DIM);
-  DrawTextC("İMZA / TEHDİT", c_sig, hy, 7, COLOR_ACCENT2);
-  if (flow_w > 30) DrawTextC("SALDIRGAN → HEDEF", c_flow, hy, 7, COLOR_TEXT_DIM);
-  DrawTextC("RİSK", c_risk, hy, 7, COLOR_TEXT_DIM);
-  if (show_conf) DrawTextC("GÜVEN", c_conf, hy, 7, COLOR_TEXT_DIM);
-  DrawTextC("DURUM", c_st, hy, 7, COLOR_TEXT_DIM);
-  DrawRectangle(rx + 6, hy + 12, rw - 12, 1, ui_alpha(COLOR_BORDER, 60));
+  int hy = py + 35;
+  DrawTextC("SEV", c_sev, hy, 7, COLOR_TEXT_DIM);
+  DrawTextC("TIME", c_time, hy, 7, COLOR_TEXT_DIM);
+  DrawTextC("SIGNATURE / THREAT", c_sig, hy, 7, COLOR_ACCENT2);
+  if (flow_w > 30) DrawTextC("ATTACKER -> TARGET", c_flow, hy, 7, COLOR_TEXT_DIM);
+  DrawTextC("RISK", c_risk, hy, 7, COLOR_TEXT_DIM);
+  if (show_conf) DrawTextC("CONF", c_conf, hy, 7, COLOR_TEXT_DIM);
+  DrawTextC("STATUS", c_st, hy, 7, COLOR_TEXT_DIM);
+  DrawRectangle(rx + 6, hy + 13, rw - 12, 1, ui_alpha(COLOR_BORDER, 60));
 
-  int top = hy + 15;
+  int top = hy + 16;
   int rows_h = tbl_h - (top - py) - 6;
   if (rows_h < 24) rows_h = 24;
 
@@ -836,23 +828,23 @@ void draw_panel_warden(int W, int H) {
     draw_shield_icon((float)midx, (float)(midy - 8), 26.0f,
                      ui_alpha(COLOR_GREEN, 24), COLOR_GREEN);
     const char *m1 = (g_ids_alert_count > 0 && (g_w_search[0] || g_ids_sev_filter >= 0 || g_w_hide_fp))
-                         ? "Filtreye uyan tehdit alarmı yok."
-                         : "Aktif tehdit alarmı yok.";
+                         ? "No threat alerts match the current filter."
+                         : "No active threat alerts.";
     int m1w = ui_text_w(m1, 10);
     int m1x = (m1w < max_ew) ? (midx - m1w / 2) : (rx + 12);
     ui_clip_text(m1x, midy + 18, 10, COLOR_GREEN, max_ew, m1);
     const char *m2;
     if (g_mon_count == 0)
-      m2 = "İzleme listesi boş — Dashboard'dan cihaz ekleyip AĞI İZLE'yi başlatın.";
+      m2 = "Watchlist is empty — add hosts in Dashboard and click START.";
     else if (!(g_capture_all || g_capture_active_ip[0]))
-      m2 = "IDS beklemede — üst paneldeki AĞI İZLE ile trafik analizini başlatın.";
+      m2 = "IDS standing by — click START in the top bar to analyze traffic.";
     else
-      m2 = "İzlenen cihazlarda şüpheli aktivite tespit edilmedi.";
+      m2 = "No suspicious activity detected on watched hosts.";
     int m2w = ui_text_w(m2, 8);
     int m2x = (m2w < max_ew) ? (midx - m2w / 2) : (rx + 12);
-    ui_clip_text(m2x, midy + 34, 8, COLOR_TEXT_DIM, max_ew, m2);
+    ui_clip_text(m2x, midy + 36, 8, COLOR_TEXT_DIM, max_ew, m2);
   } else {
-    int row_h = 24;
+    int row_h = 26;
     float content_h = (float)(view_n * row_h);
     float max_sc = content_h - (float)rows_h;
     if (max_sc < 0) max_sc = 0;
@@ -912,15 +904,13 @@ void draw_panel_warden(int W, int H) {
       snprintf(fbuf, sizeof(fbuf), "%s:%u → %s:%u", a_ip, a_port, v_ip, v_port);
       ui_clip_text(c_flow, iy + 8, 7, COLOR_TEXT_SEC, flow_w, fbuf);
 
-      /* Risk skoru */
       char rbuf[16];
-      snprintf(rbuf, sizeof(rbuf), "%%%.0f", al->score * 100.0);
+      snprintf(rbuf, sizeof(rbuf), "%.0f%%", al->score * 100.0);
       DrawTextC(rbuf, c_risk, iy + 8, 8, sc);
 
-      /* Guven */
       if (show_conf) {
         char cbuf[16];
-        snprintf(cbuf, sizeof(cbuf), "%%%u", (unsigned)al->confidence);
+        snprintf(cbuf, sizeof(cbuf), "%u%%", (unsigned)al->confidence);
         Color cc = al->confidence >= 80 ? COLOR_GREEN
                                         : (al->confidence >= 50 ? COLOR_ACCENT2
                                                                 : COLOR_TEXT_DIM);

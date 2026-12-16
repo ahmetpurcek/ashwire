@@ -16,8 +16,8 @@
 #include "gui_internal.h"
 
 /* ================= Durum ================= */
-#define PS_UI_ROW_H        20
-#define PS_UI_TARGET_H     42
+#define PS_UI_ROW_H        22
+#define PS_UI_TARGET_H     46
 
 static int  g_ps_init_done = 0;
 
@@ -151,7 +151,7 @@ static void ps_toggle_target(const char *ip) {
         }
     }
     if (g_ps_sel_n >= PS_MAX_TARGETS) {
-        ps_msg("Hedef sınırı aşıldı");
+        ps_msg("Target limit reached");
         return;
     }
     strncpy(g_ps_sel_ip[g_ps_sel_n], ip, MAX_IP_LEN - 1);
@@ -178,7 +178,7 @@ static int ps_chip(Rectangle r, const char *label, int active, Color col,
     DrawRectangleRounded(r, 0.28f, 6, bg);
     DrawRectangleRoundedLinesEx(r, 0.28f, 6, 1.0f, bd);
     DrawTextC(label, (int)(r.x + (r.width - ui_text_w(label, 8)) / 2),
-              (int)(r.y + (r.height - 8) / 2), 8, tx);
+              (int)(r.y + (r.height - 10) / 2), 8, tx);
     if (hov && IsMouseButtonPressed(MOUSE_BUTTON_LEFT)) return 1;
     return 0;
 }
@@ -187,7 +187,7 @@ static int ps_chip(Rectangle r, const char *label, int active, Color col,
 static int ps_switch(Rectangle r, int on, const char *label) {
     int hov = !g_ps_input_locked && CheckCollisionPointRec(GetMousePosition(), r);
     DrawTextC(label, (int)(r.x - ui_text_w(label, 8) - 8),
-              (int)(r.y + (r.height - 8) / 2), 8, COLOR_TEXT_SEC);
+              (int)(r.y + (r.height - 10) / 2), 8, COLOR_TEXT_SEC);
     DrawRectangleRounded(r, 0.5f, 8, on ? ui_alpha(COLOR_GREEN, 60)
                                         : (Color){255, 255, 255, 12});
     DrawRectangleRoundedLinesEx(r, 0.5f, 8, 1.0f,
@@ -264,7 +264,7 @@ static void ps_combo_overlay(void) {
 
     Rectangle r = g_ps_combo_rect;
     int n = g_ps_combo_n;
-    float row = 17.0f;
+    float row = 20.0f;
     float lh = row * n + 6.0f;
     float ly = r.y - lh - 3.0f;
     if (ly < 80.0f) ly = r.y + r.height + 3.0f;   /* yer yoksa aşağı aç */
@@ -326,7 +326,7 @@ static void ps_resolve_spec(void) {
         int a = atoi(g_ps_range_a);
         int b = atoi(g_ps_range_b);
         if (a < 1 || a > maxp || b < 1 || b > maxp || b < a) {
-            snprintf(err, sizeof(err), "Geçersiz aralık (1-%d)", maxp);
+            snprintf(err, sizeof(err), "Invalid range (1-%d)", maxp);
         } else {
             portscan_spec_range(&g_ps_spec, a, b);
             g_ps_spec_valid = 1;   /* backend 1-65535 aralığını destekler */
@@ -354,7 +354,7 @@ static void ps_resolve_spec(void) {
                     if (g_ps_list_spec.ports[i] > 255) bad++;
                 if (bad)
                     snprintf(g_ps_list_parse_err, sizeof(g_ps_list_parse_err),
-                             "%d değer 255 üstünde", bad);
+                             "%d value(s) above 255", bad);
                 else
                     g_ps_list_spec_valid = 1;
             } else {
@@ -379,7 +379,7 @@ static void ps_resolve_spec(void) {
 /* ================= Başlat ================= */
 static void ps_start(void) {
     if (portscan_is_running()) {
-        ps_msg("Tarama zaten çalışıyor");
+        ps_msg("Scan already running");
         return;
     }
 
@@ -392,7 +392,7 @@ static void ps_start(void) {
     list = calloc(PS_MAX_TARGETS, sizeof(char *));
     if (!targets || !list) {
         free(targets); free(list);
-        ps_msg("Bellek yetersiz");
+        ps_msg("Out of memory");
         return;
     }
 
@@ -417,7 +417,7 @@ static void ps_start(void) {
 
     if (n == 0) {
         free(targets); free(list);
-        ps_msg("Hedef seçilmedi (cihaz işaretleyin veya IP/CIDR yazın)");
+        ps_msg("No target selected (check a host or enter IP/CIDR)");
         return;
     }
 
@@ -425,7 +425,7 @@ static void ps_start(void) {
     ps_resolve_spec();
     if (!g_ps_spec_valid) {
         free(targets); free(list);
-        ps_msg(g_ps_list_err[0] ? g_ps_list_err : "Port seçimi geçersiz");
+        ps_msg(g_ps_list_err[0] ? g_ps_list_err : "Invalid port selection");
         return;
     }
 
@@ -460,12 +460,12 @@ static void ps_start(void) {
     for (int i = 0; i < n; i++) list[i] = targets[i];
 
     if (!portscan_start_multi(list, n, type, &g_ps_spec, (ScanConcurrencyMode)g_ps_mode)) {
-        ps_msg("Tarama başlatılamadı (hedef/port doğrulaması)");
+        ps_msg("Failed to start scan (check targets/ports)");
     } else {
         char m[160];
-        snprintf(m, sizeof(m), "%d hedef, %s, %s modunda başlatıldı",
+        snprintf(m, sizeof(m), "Started %d target(s), %s (%s)",
                  n, portscan_type_name(type),
-                 g_ps_mode == PS_MODE_PARALLEL ? "paralel" : "sıralı");
+                 g_ps_mode == PS_MODE_PARALLEL ? "parallel" : "sequential");
         ps_msg(m);
         g_ps_sel_target = 0;
         g_ps_view_gen = 0;
@@ -516,19 +516,23 @@ static void ps_draw_left(int x, int y, int w, int h) {
     /* --- Başlık --- */
     DrawTextC("SONAR", cx, cy, 12, COLOR_TEXT);
     int run = portscan_is_running();
-    draw_led((float)(x + w - 62), (float)(cy + 8), 3.0f,
-             run ? COLOR_GREEN : COLOR_TEXT_DIM, run);
-    DrawTextC(run ? "TARANIYOR" : "HAZIR", x + w - 54, cy + 4, 7,
-              run ? COLOR_GREEN : COLOR_TEXT_DIM);
+    {
+        const char *st = run ? "SCANNING" : "READY";
+        int stw = ui_text_w(st, 7);
+        int stx = x + w - 12 - stw;
+        draw_led((float)(stx - 8), (float)(cy + 8), 3.0f,
+                 run ? COLOR_GREEN : COLOR_TEXT_DIM, run);
+        DrawTextC(st, stx, cy + 4, 7, run ? COLOR_GREEN : COLOR_TEXT_DIM);
+    }
     cy += 22;
 
     /* --- 1. Hedefler --- */
     char hint[48];
-    snprintf(hint, sizeof(hint), "%d seçili", g_ps_sel_n);
-    ps_section(cx, cy, cw, "HEDEFLER", hint);
-    cy += 14;
+    snprintf(hint, sizeof(hint), "%d selected", g_ps_sel_n);
+    ps_section(cx, cy, cw, "TARGETS", hint);
+    cy += 15;
 
-    int list_h = 102;
+    int list_h = 104;
     Rectangle lb = {(float)cx, (float)cy, (float)cw, (float)list_h};
     DrawRectangleRounded(lb, 0.03f, 4, (Color){18, 18, 20, 255});
     DrawRectangleRoundedLinesEx(lb, 0.03f, 4, 1.0f, ui_alpha(COLOR_BORDER, 120));
@@ -549,7 +553,7 @@ static void ps_draw_left(int x, int y, int w, int h) {
 
     BeginScissorModeScaled(cx + 1, cy + 1, cw - 8, list_h - 2);
     if (dev_n == 0) {
-        DrawTextC("Keşfedilen cihaz yok — aşağıya IP/CIDR yazın",
+        DrawTextC("No discovered hosts — enter IP/CIDR below",
                   cx + 8, cy + 8, 8, COLOR_TEXT_DIM);
     }
     int first = (int)(g_ps_dev_scroll / PS_UI_ROW_H);
@@ -598,8 +602,8 @@ static void ps_draw_left(int x, int y, int w, int h) {
     Rectangle tb = {(float)cx, (float)cy, (float)cw, 22};
     ps_textbox(1, tb, g_ps_extra, (int)sizeof(g_ps_extra));
     if (!g_ps_extra[0] && g_ps_edit_field != 1)
-        DrawTextC("Ek hedef: 10.0.0.5, 10.0.0.0/24, 10.0.0.10-20",
-                  cx + 6, cy + 7, 7, ui_alpha(COLOR_TEXT_DIM, 150));
+        DrawTextC("Extra targets: 10.0.0.5, 10.0.0.0/24, 10.0.0.10-20",
+                  cx + 6, cy + 6, 7, ui_alpha(COLOR_TEXT_DIM, 150));
 
     if (strcmp(g_ps_extra_prev, g_ps_extra) != 0) {
         strncpy(g_ps_extra_prev, g_ps_extra, sizeof(g_ps_extra_prev) - 1);
@@ -618,7 +622,7 @@ static void ps_draw_left(int x, int y, int w, int h) {
     cy += 24;
     if (g_ps_extra[0] && g_ps_extra_n > 0) {
         char b[64];
-        snprintf(b, sizeof(b), "+%d hedef geçerli", g_ps_extra_n);
+        snprintf(b, sizeof(b), "+%d valid target(s)", g_ps_extra_n);
         DrawTextC(b, cx + 1, cy, 7, COLOR_GREEN);
     } else if (g_ps_extra[0]) {
         DrawTextC(g_ps_extra_err, cx + 1, cy, 7, COLOR_RED);
@@ -626,22 +630,22 @@ static void ps_draw_left(int x, int y, int w, int h) {
     cy += 14;
 
     /* --- 2. Tarama tipi --- */
-    ps_section(cx, cy, cw, "TARAMA TİPİ", "gerçek protokol");
-    cy += 14;
+    ps_section(cx, cy, cw, "SCAN TYPE", "probe mode");
+    cy += 15;
 
     static const char *const types[] = {
         "TCP Connect", "TCP SYN", "TCP SYN + Frag", "TCP FIN", "TCP NULL",
         "TCP XMAS", "TCP ACK", "TCP Window", "TCP Maimon", "UDP",
-        "IP Protokol (nmap -sO)"
+        "IP Protocol (nmap -sO)"
     };
     /* Secici satirin tamamini doldurmaz: metin + ok ikonu icin ~64px dolgu,
      * 200-250px araliginda sabit genislik, sola yasli. */
     int tidx = (g_ps_type_sel >= 0 && g_ps_type_sel < 11) ? g_ps_type_sel : 0;
     int tyw = ui_text_w(types[tidx], 9) + 64;
     if (tyw < 200) tyw = 200;
-    if (tyw > 250) tyw = 250;
+    if (tyw > 260) tyw = 260;
     if (tyw > cw) tyw = cw;
-    Rectangle tr = {(float)cx, (float)cy, (float)tyw, 22};
+    Rectangle tr = {(float)cx, (float)cy, (float)tyw, 23};
     ps_combo(tr, types, 11, &g_ps_type_sel);
     if (g_ps_combo_changed) {
         /* Seçim overlay'de yapıldı; SYN+Frag girdisi fragment bayrağını açar. */
@@ -649,34 +653,40 @@ static void ps_draw_left(int x, int y, int w, int h) {
         if (g_ps_type_sel == 2) g_ps_frag = 1;
         ps_resolve_spec();
     }
-    cy += 38;
+    cy += 34;
 
     /* --- 3. Portlar --- */
     char phint[48];
     if (g_ps_port_mode == PS_UI_LIST) {
-        if (g_ps_spec_valid) snprintf(phint, sizeof(phint), "%d port (özel)", g_ps_list_count);
-        else                 snprintf(phint, sizeof(phint), "özel");
+        if (g_ps_spec_valid) snprintf(phint, sizeof(phint), "%d ports (custom)", g_ps_list_count);
+        else                 snprintf(phint, sizeof(phint), "custom");
     } else if (g_ps_port_mode == PS_UI_TOP) {
-        snprintf(phint, sizeof(phint), ps_ports_are_protocols() ? "top protokol" : "top 100");
+        snprintf(phint, sizeof(phint), ps_ports_are_protocols() ? "top proto" : "top 100");
     } else {
-        snprintf(phint, sizeof(phint), "aralık");
+        snprintf(phint, sizeof(phint), "range");
     }
-    ps_section(cx, cy, cw, "PORTLAR", phint);
-    cy += 14;
+    ps_section(cx, cy, cw, "PORTS", phint);
+    cy += 15;
 
     int prot = ps_ports_are_protocols();
-    int bw = (cw - 3 * 4) / 4;
-    const char *p1 = prot ? "Top Prot." : "Top 100";
+    const char *p1 = prot ? "Top Proto" : "Top 100";
     const char *p2 = prot ? "1-255" : "1-1024";
-    const char *p4 = "Tümü";
+    const char *p3 = "CUSTOM";
+    const char *p4 = "ALL";
+    int w1 = ui_text_w(p1, 8) + 18;
+    int w2 = ui_text_w(p2, 8) + 18;
+    int w3 = ui_text_w(p3, 8) + 18;
+    int w4 = ui_text_w(p4, 8) + 18;
+    int px = cx;
 
-    if (ps_chip((Rectangle){(float)cx, (float)cy, (float)bw, 18}, p1,
+    if (ps_chip((Rectangle){(float)px, (float)cy, (float)w1, 20}, p1,
                 g_ps_port_mode == PS_UI_TOP, COLOR_ACCENT2, 1)) {
         g_ps_port_mode = PS_UI_TOP;
         if (g_ps_edit_field == 4) g_ps_edit_field = 0;
         ps_resolve_spec();
     }
-    if (ps_chip((Rectangle){(float)(cx + bw + 4), (float)cy, (float)bw, 18}, p2,
+    px += w1 + 5;
+    if (ps_chip((Rectangle){(float)px, (float)cy, (float)w2, 20}, p2,
                 g_ps_port_mode == PS_UI_RANGE && g_ps_preset == 1, COLOR_ACCENT2, 1)) {
         g_ps_port_mode = PS_UI_RANGE; g_ps_preset = 1;
         if (g_ps_edit_field == 4) g_ps_edit_field = 0;
@@ -684,17 +694,17 @@ static void ps_draw_left(int x, int y, int w, int h) {
         snprintf(g_ps_range_b, sizeof(g_ps_range_b), prot ? "255" : "1024");
         ps_resolve_spec();
     }
-    /* ÖZEL: diğer butonlar gibi yalnızca tıklanınca açılır. Port kutusu
-     * sadece bu moddayken görünür; tıklama kutuyu odaklar. */
-    if (ps_chip((Rectangle){(float)(cx + 2 * (bw + 4)), (float)cy, (float)bw, 18},
-                "ÖZEL", g_ps_port_mode == PS_UI_LIST, COLOR_ACCENT2, 1)) {
+    px += w2 + 5;
+    if (ps_chip((Rectangle){(float)px, (float)cy, (float)w3, 20}, p3,
+                g_ps_port_mode == PS_UI_LIST, COLOR_ACCENT2, 1)) {
         if (g_ps_port_mode != PS_UI_LIST) {
             g_ps_port_mode = PS_UI_LIST;
             g_ps_edit_field = 4;   /* kutu açılır ve odaklanır */
         }
         ps_resolve_spec();
     }
-    if (ps_chip((Rectangle){(float)(cx + 3 * (bw + 4)), (float)cy, (float)bw, 18}, p4,
+    px += w3 + 5;
+    if (ps_chip((Rectangle){(float)px, (float)cy, (float)w4, 20}, p4,
                 g_ps_port_mode == PS_UI_RANGE && g_ps_preset == 3, COLOR_ACCENT2, 1)) {
         g_ps_port_mode = PS_UI_RANGE; g_ps_preset = 3;
         if (g_ps_edit_field == 4) g_ps_edit_field = 0;
@@ -702,15 +712,15 @@ static void ps_draw_left(int x, int y, int w, int h) {
         snprintf(g_ps_range_b, sizeof(g_ps_range_b), prot ? "255" : "65535");
         ps_resolve_spec();
     }
-    cy += 22;
+    cy += 25;
 
     if (g_ps_port_mode == PS_UI_RANGE) {
         int iw = (cw - 34) / 2;
-        ps_textbox(2, (Rectangle){(float)cx, (float)cy, (float)iw, 20},
+        ps_textbox(2, (Rectangle){(float)cx, (float)cy, (float)iw, 21},
                    g_ps_range_a, (int)sizeof(g_ps_range_a));
         DrawTextC("-", cx + iw + 6, cy + 5, 9, COLOR_TEXT_DIM);
         ps_textbox(3, (Rectangle){(float)(cx + iw + 16), (float)cy,
-                                  (float)iw, 20},
+                                  (float)iw, 21},
                    g_ps_range_b, (int)sizeof(g_ps_range_b));
         /* aralık değişince spec'i tazele */
         int a = atoi(g_ps_range_a), b = atoi(g_ps_range_b);
@@ -722,56 +732,56 @@ static void ps_draw_left(int x, int y, int w, int h) {
         } else {
             g_ps_spec_valid = 0;
             snprintf(g_ps_list_err, sizeof(g_ps_list_err),
-                     "Geçersiz aralık (1-%d)", maxp);
+                     "Invalid range (1-%d)", maxp);
         }
-        cy += 22;
+        cy += 24;
     }
 
     /* ÖZEL port kutusu yalnızca bu moddayken görünür. */
     if (g_ps_port_mode == PS_UI_LIST) {
-        Rectangle orow = {(float)cx, (float)cy, (float)cw, 20};
+        Rectangle orow = {(float)cx, (float)cy, (float)cw, 21};
         ps_textbox(4, orow, g_ps_list, (int)sizeof(g_ps_list));
         DrawRectangleRoundedLinesEx(orow, 0.12f, 4, 1.4f,
                                     ui_alpha(COLOR_ACCENT2, 220));
         if (!g_ps_list[0] && g_ps_edit_field != 4)
-            DrawTextC("ör. 80   443   5984   (boşluk ya da virgül)",
-                      cx + 6, cy + 7, 7, ui_alpha(COLOR_TEXT_DIM, 160));
-        cy += 22;
+            DrawTextC("e.g. 80  443  5984  (space or comma)",
+                      cx + 6, cy + 6, 7, ui_alpha(COLOR_TEXT_DIM, 160));
+        cy += 24;
 
         ps_resolve_spec();
         if (g_ps_list_err[0]) {
             ps_text_clip(cx + 1, cy, 7, COLOR_RED, cw, g_ps_list_err);
         } else {
             char b[96];
-            snprintf(b, sizeof(b), "YALNIZ BU %d PORT TARANACAK", g_ps_list_count);
+            snprintf(b, sizeof(b), "ONLY THESE %d PORT(S) WILL BE SCANNED", g_ps_list_count);
             DrawTextC(b, cx + 1, cy, 7, COLOR_GREEN);
         }
     } else if (g_ps_port_mode == PS_UI_RANGE) {
         if (g_ps_list_err[0])
             ps_text_clip(cx + 1, cy, 7, COLOR_RED, cw, g_ps_list_err);
     } else if (prot) {
-        DrawTextC("IP proto: top 13 protokol", cx + 1, cy, 7, COLOR_TEXT_DIM);
+        DrawTextC("IP proto: top 13 protocols", cx + 1, cy, 7, COLOR_TEXT_DIM);
     }
-    cy += 12;
+    cy += 13;
 
     /* --- 4. Timing --- */
-    ps_section(cx, cy, cw, "ZAMANLAMA", portscan_timing_name(g_ps_timing));
-    cy += 14;
+    ps_section(cx, cy, cw, "TIMING", portscan_timing_name(g_ps_timing));
+    cy += 15;
 
-    int tw = (cw - 5 * 3) / 6;
+    int tw = 38;
     for (int i = 0; i < 6; i++) {
         char lbl[4] = { 'T', (char)('0' + i), 0, 0 };
-        if (ps_chip((Rectangle){(float)(cx + i * (tw + 3)), (float)cy,
-                                (float)tw, 18}, lbl, g_ps_timing == i,
+        if (ps_chip((Rectangle){(float)(cx + i * (tw + 4)), (float)cy,
+                                (float)tw, 20}, lbl, g_ps_timing == i,
                     COLOR_ACCENT2, 1))
             g_ps_timing = i;
     }
     cy += 30;
 
     int adv = ps_switch((Rectangle){(float)(cx + cw - 30), (float)cy, 30, 14},
-                        g_ps_adv_open, "Gelişmiş (rate/decoy/MAC/frag)");
+                        g_ps_adv_open, "Advanced (rate/decoy/MAC/frag)");
     if (adv != g_ps_adv_open) g_ps_adv_open = adv;
-    cy += 18;
+    cy += 19;
 
     if (g_ps_adv_open) {
         int colw = (cw - 10) / 2;
@@ -781,13 +791,13 @@ static void ps_draw_left(int x, int y, int w, int h) {
             int   sz;
             int   id;
         } fields[8] = {
-            { "min-rate pps", g_ps_min_rate, (int)sizeof(g_ps_min_rate), 10 },
-            { "max-rate pps", g_ps_max_rate, (int)sizeof(g_ps_max_rate), 11 },
-            { "jitter %",     g_ps_jitter,   (int)sizeof(g_ps_jitter),   12 },
-            { "retry",        g_ps_retrans,  (int)sizeof(g_ps_retrans),  13 },
-            { "TTL min",      g_ps_ttl_min,  (int)sizeof(g_ps_ttl_min),  14 },
-            { "TTL max",      g_ps_ttl_max,  (int)sizeof(g_ps_ttl_max),  15 },
-            { "decoy",        g_ps_decoys,   (int)sizeof(g_ps_decoys),   16 },
+            { "min-rate", g_ps_min_rate, (int)sizeof(g_ps_min_rate), 10 },
+            { "max-rate", g_ps_max_rate, (int)sizeof(g_ps_max_rate), 11 },
+            { "jitter %", g_ps_jitter,   (int)sizeof(g_ps_jitter),   12 },
+            { "retries",  g_ps_retrans,  (int)sizeof(g_ps_retrans),  13 },
+            { "TTL min",  g_ps_ttl_min,  (int)sizeof(g_ps_ttl_min),  14 },
+            { "TTL max",  g_ps_ttl_max,  (int)sizeof(g_ps_ttl_max),  15 },
+            { "decoys",   g_ps_decoys,   (int)sizeof(g_ps_decoys),   16 },
         };
         for (int i = 0; i < 7; i++) {
             int c = i % 2;
@@ -796,8 +806,8 @@ static void ps_draw_left(int x, int y, int w, int h) {
             int fy = cy + r * 22;
             DrawTextC(fields[i].lbl, fx, fy + 5, 7, COLOR_TEXT_DIM);
             ps_textbox(fields[i].id,
-                       (Rectangle){(float)(fx + 58), (float)fy,
-                                   (float)(colw - 58), 18},
+                       (Rectangle){(float)(fx + 62), (float)fy,
+                                   (float)(colw - 62), 19},
                        fields[i].buf, fields[i].sz);
         }
         int fy = cy + 4 * 22;
@@ -806,7 +816,7 @@ static void ps_draw_left(int x, int y, int w, int h) {
                                    g_ps_mac_spoof, "MAC spoof");
         g_ps_adaptive = ps_switch((Rectangle){(float)(cx + cw - 30),
                                               (float)(fy + 2), 30, 14},
-                                  g_ps_adaptive, "Adaptif RTT timeout");
+                                  g_ps_adaptive, "Adaptive RTT");
         fy += 20;
         int frag_eff = (g_ps_frag || g_ps_type_sel == 2);
         int frag_new = ps_switch((Rectangle){(float)(cx + colw - 30),
@@ -818,7 +828,7 @@ static void ps_draw_left(int x, int y, int w, int h) {
         }
         g_ps_version = ps_switch((Rectangle){(float)(cx + cw - 30),
                                              (float)(fy + 2), 30, 14},
-                                 g_ps_version, "Sürüm tespiti (nmap -sV)");
+                                 g_ps_version, "Version detect (-sV)");
         cy = fy + 20;
     }
 
@@ -828,32 +838,29 @@ static void ps_draw_left(int x, int y, int w, int h) {
     int mode_y = cy + 8;
     if (mode_y + 20 > div_y - 6) mode_y = div_y - 26;
 
-    /* Mod secicileri satiri ikiye bolmez: metin + 32px dolgu, sola yasli. */
-    int mpw = ui_text_w("PARALEL", 8) + 32;
-    int mqw = ui_text_w("SIRALI KUYRUK", 8) + 32;
-    if (mpw < 90) mpw = 90;
-    if (mqw < 104) mqw = 104;
+    /* Mod secicileri satiri ikiye bolmez: metin + 28px dolgu, sola yasli. */
+    int mpw = ui_text_w("PARALLEL", 8) + 28;
+    int mqw = ui_text_w("SEQUENTIAL", 8) + 28;
+    if (mpw < 86) mpw = 86;
+    if (mqw < 96) mqw = 96;
     if (ps_chip((Rectangle){(float)cx, (float)mode_y, (float)mpw, 20},
-                "PARALEL", g_ps_mode == PS_MODE_PARALLEL, COLOR_ACCENT2, 1))
+                "PARALLEL", g_ps_mode == PS_MODE_PARALLEL, COLOR_ACCENT2, 1))
         g_ps_mode = PS_MODE_PARALLEL;
     if (ps_chip((Rectangle){(float)(cx + mpw + 6), (float)mode_y, (float)mqw, 20},
-                "SIRALI KUYRUK", g_ps_mode == PS_MODE_SEQUENTIAL, COLOR_ACCENT2, 1))
+                "SEQUENTIAL", g_ps_mode == PS_MODE_SEQUENTIAL, COLOR_ACCENT2, 1))
         g_ps_mode = PS_MODE_SEQUENTIAL;
 
     DrawRectangle((float)cx, (float)div_y, (float)cw, 1,
                   ui_alpha(COLOR_BORDER, 90));
 
     run = portscan_is_running();
-    /* Iki dugme de metne gore boyutlanir ve sola yasli durur:
-     * TARAMAYI BASLAT = etiket + 56px, DURDUR = etiket + 40px.
-     * Satirin sagi bilincli olarak bos birakilir. */
-    const char *sl = run ? "TARAMA SÜRÜYOR..." : "TARAMAYI BAŞLAT";
-    int startw = ui_text_w(sl, 9) + 56;
-    if (startw < 170) startw = 170;
-    int stopw = ui_text_w("DURDUR", 8) + 40;
-    if (stopw < 100) stopw = 100;
+    const char *sl = run ? "SCANNING..." : "START SCAN";
+    int startw = ui_text_w(sl, 9) + 44;
+    if (startw < 140) startw = 140;
+    int stopw = ui_text_w("STOP", 8) + 34;
+    if (stopw < 84) stopw = 84;
     if (startw + stopw + 8 > cw) startw = cw - stopw - 8;
-    if (startw < 120) startw = 120;
+    if (startw < 110) startw = 110;
     Rectangle startb = {(float)cx, (float)by, (float)startw, 26};
     Rectangle stopb = {(float)(cx + startw + 8), (float)by, (float)stopw, 26};
     int sh = !g_ps_input_locked && CheckCollisionPointRec(GetMousePosition(), startb);
@@ -864,7 +871,7 @@ static void ps_draw_left(int x, int y, int w, int h) {
                                 run ? ui_alpha(COLOR_BORDER, 120)
                                     : ui_alpha(COLOR_ACCENT, 230));
     DrawTextC(sl, (int)(startb.x + (startb.width - ui_text_w(sl, 9)) / 2),
-              (int)(startb.y + 8), 9, run ? COLOR_TEXT_DIM : COLOR_TEXT);
+              (int)(startb.y + 7), 9, run ? COLOR_TEXT_DIM : COLOR_TEXT);
     if (!run && sh && IsMouseButtonPressed(MOUSE_BUTTON_LEFT)) ps_start();
 
     int sthov = !g_ps_input_locked && CheckCollisionPointRec(GetMousePosition(), stopb);
@@ -874,11 +881,11 @@ static void ps_draw_left(int x, int y, int w, int h) {
     DrawRectangleRoundedLinesEx(stopb, 0.28f, 6, 1.0f,
                                 run ? ui_alpha(COLOR_RED, 220)
                                     : ui_alpha(COLOR_BORDER, 100));
-    DrawTextC("DURDUR", (int)(stopb.x + (stopb.width - ui_text_w("DURDUR", 8)) / 2),
-              (int)(stopb.y + 9), 8, run ? COLOR_TEXT : COLOR_TEXT_DIM);
+    DrawTextC("STOP", (int)(stopb.x + (stopb.width - ui_text_w("STOP", 8)) / 2),
+              (int)(stopb.y + 8), 8, run ? COLOR_TEXT : COLOR_TEXT_DIM);
     if (run && sthov && IsMouseButtonPressed(MOUSE_BUTTON_LEFT)) {
         portscan_stop();
-        ps_msg("Durdurma isteği gönderildi");
+        ps_msg("Stop requested");
     }
 }
 
@@ -894,12 +901,12 @@ static Color ps_status_color(PortStatus s) {
     }
 }
 
-static const char *ps_cve_sev_tr(const char *sev) {
-    if (!sev) return "DÜŞÜK";
-    if (strcmp(sev, "CRITICAL") == 0) return "KRİTİK";
-    if (strcmp(sev, "HIGH") == 0)     return "YÜKSEK";
-    if (strcmp(sev, "MEDIUM") == 0)   return "ORTA";
-    return "DÜŞÜK";
+static const char *ps_cve_sev_lbl(const char *sev) {
+    if (!sev) return "LOW";
+    if (strcmp(sev, "CRITICAL") == 0) return "CRITICAL";
+    if (strcmp(sev, "HIGH") == 0)     return "HIGH";
+    if (strcmp(sev, "MEDIUM") == 0)   return "MEDIUM";
+    return "LOW";
 }
 
 static Color ps_cvss_color(float cvss) {
@@ -910,13 +917,13 @@ static Color ps_cvss_color(float cvss) {
 }
 
 static void ps_badge(int *bx, int y, const char *text, Color c) {
-    int w = ui_text_w(text, 7) + 10;
-    DrawRectangleRounded((Rectangle){(float)*bx, (float)y, (float)w, 12},
+    int w = ui_text_w(text, 7) + 12;
+    DrawRectangleRounded((Rectangle){(float)*bx, (float)y, (float)w, 15},
                          0.5f, 4, ui_alpha(c, 30));
     DrawRectangleRoundedLinesEx(
-        (Rectangle){(float)*bx, (float)y, (float)w, 12}, 0.5f, 4, 1.0f,
+        (Rectangle){(float)*bx, (float)y, (float)w, 15}, 0.5f, 4, 1.0f,
         ui_alpha(c, 130));
-    DrawTextC(text, *bx + 5, y + 3, 7, c);
+    DrawTextC(text, *bx + 6, y + 3, 7, c);
     *bx += w + 5;
 }
 
@@ -930,13 +937,13 @@ static void ps_reload_cve_db(void) {
     char msg[160];
     if (rc >= 0 && g_ps_cve_info.loaded) {
         snprintf(msg, sizeof(msg),
-                 "CVE DB yenilendi: %d kural (v%s) · %d eşleşme",
+                 "CVE DB reloaded: %d rules (v%s) · %d matches",
                  g_ps_cve_info.rule_count,
                  g_ps_cve_info.version[0] ? g_ps_cve_info.version : "-",
                  hits);
     } else {
         snprintf(msg, sizeof(msg),
-                 "CVE DB bulunamadı (assets/cve_db.tsv kontrol edin)");
+                 "CVE DB not found (check assets/cve_db.tsv)");
     }
     ps_msg(msg);
 }
@@ -949,43 +956,43 @@ static void ps_draw_target_list(int x, int y, int w, int h) {
 
     DrawRoundedPanel((Rectangle){(float)x, (float)y, (float)w, (float)h},
                      COLOR_SURFACE, ui_alpha(COLOR_BORDER, 120));
-    DrawTextC("SONUÇLAR", x + 10, y + 8, 9, COLOR_ACCENT);
+    DrawTextC("RESULTS", x + 10, y + 8, 9, COLOR_ACCENT);
 
     /* Sağ üst: CVE DB durumu + yenile düğmesi (yeniden derlemeden güncelleme) */
-    int rw = ui_text_w("CVE YENİLE", 8) + 16;
-    Rectangle rbtn = {(float)(x + w - rw - 8), (float)(y + 4), (float)rw, 16};
-    if (ps_chip(rbtn, "CVE YENİLE", 0, COLOR_ACCENT2, 1))
+    int rw = ui_text_w("RELOAD CVE", 8) + 16;
+    Rectangle rbtn = {(float)(x + w - rw - 8), (float)(y + 4), (float)rw, 18};
+    if (ps_chip(rbtn, "RELOAD CVE", 0, COLOR_ACCENT2, 1))
         ps_reload_cve_db();
 
     char dbtxt[96];
     if (g_ps_cve_info.loaded) {
         if (g_ps_cve_info.user_rule_count > 0)
-            snprintf(dbtxt, sizeof(dbtxt), "CVE DB: %d kural (+%d özel) · %s",
+            snprintf(dbtxt, sizeof(dbtxt), "CVE DB: %d rules (+%d custom) · %s",
                      g_ps_cve_info.rule_count, g_ps_cve_info.user_rule_count,
                      g_ps_cve_info.version);
         else
-            snprintf(dbtxt, sizeof(dbtxt), "CVE DB: %d kural · %s",
+            snprintf(dbtxt, sizeof(dbtxt), "CVE DB: %d rules · %s",
                      g_ps_cve_info.rule_count, g_ps_cve_info.version);
     } else {
-        snprintf(dbtxt, sizeof(dbtxt), "CVE DB: yüklenemedi");
+        snprintf(dbtxt, sizeof(dbtxt), "CVE DB: not loaded");
     }
     int dbw = ui_text_w(dbtxt, 7);
     int dbx = (int)rbtn.x - dbw - 10;
     if (dbx > x + 84)
-        DrawTextC(dbtxt, dbx, y + 9, 7,
+        DrawTextC(dbtxt, dbx, y + 8, 7,
                   g_ps_cve_info.loaded ? COLOR_TEXT_DIM : COLOR_AMBER);
 
     if (g_ps_sums_n == 0) {
-        DrawTextC("Henüz tarama yok", x + 82, y + 9, 7, COLOR_TEXT_DIM);
+        DrawTextC("No scans yet", x + 78, y + 8, 7, COLOR_TEXT_DIM);
         return;
     }
     char b[64];
-    snprintf(b, sizeof(b), "%d hedef", g_ps_sums_n);
-    DrawTextC(b, x + 78, y + 9, 7, COLOR_TEXT_DIM);
-    DrawRectangle(x + 6, y + 22, w - 12, 1, ui_alpha(COLOR_BORDER, 100));
+    snprintf(b, sizeof(b), "%d target(s)", g_ps_sums_n);
+    DrawTextC(b, x + 74, y + 8, 7, COLOR_TEXT_DIM);
+    DrawRectangle(x + 6, y + 25, w - 12, 1, ui_alpha(COLOR_BORDER, 100));
 
-    int top = y + 26;
-    int rows = h - 30;
+    int top = y + 29;
+    int rows = h - 33;
     float content = (float)g_ps_sums_n * PS_UI_TARGET_H;
     float max_sc = content - (float)rows;
     if (max_sc < 0) max_sc = 0;
@@ -1019,25 +1026,25 @@ static void ps_draw_target_list(int x, int y, int w, int h) {
         DrawTextC(g_ps_sums[i].target_ip, (int)row.x + 8, (int)row.y + 5, 9,
                   COLOR_TEXT);
         const char *st = g_ps_sums[i].versioning
-                             ? "sürüm tespiti"
+                             ? "versioning"
                              : (g_ps_sums[i].is_scanning
-                                    ? "taranıyor"
-                                    : (g_ps_sums[i].cancelled ? "iptal"
-                                                              : "tamamlandı"));
+                                    ? "scanning"
+                                    : (g_ps_sums[i].cancelled ? "cancelled"
+                                                              : "completed"));
         Color stc = (g_ps_sums[i].versioning || g_ps_sums[i].is_scanning)
                         ? COLOR_ACCENT2
                         : (g_ps_sums[i].cancelled ? COLOR_RED : COLOR_GREEN);
-        draw_led((float)(row.x + 10), (float)(row.y + 22), 2.5f, stc,
+        draw_led((float)(row.x + 10), (float)(row.y + 24), 2.5f, stc,
                  g_ps_sums[i].is_scanning);
-        DrawTextC(st, (int)row.x + 18, (int)row.y + 18, 7, stc);
+        DrawTextC(st, (int)row.x + 18, (int)row.y + 19, 7, stc);
 
         /* açık port vurgusu */
         char oc[32];
-        snprintf(oc, sizeof(oc), "%d açık", g_ps_sums[i].open_count);
-        DrawTextC(oc, (int)(row.x + 96), (int)row.y + 5, 8,
+        snprintf(oc, sizeof(oc), "%d open", g_ps_sums[i].open_count);
+        DrawTextC(oc, (int)(row.x + 114), (int)row.y + 5, 8,
                   g_ps_sums[i].open_count ? COLOR_GREEN : COLOR_TEXT_DIM);
 
-        int bx = (int)(row.x + 150);
+        int bx = (int)(row.x + 174);
         if (g_ps_sums[i].total_vulns_found > 0) {
             char vb[48];
             snprintf(vb, sizeof(vb), "%d CVE · CVSS %.1f",
@@ -1046,20 +1053,20 @@ static void ps_draw_target_list(int x, int y, int w, int h) {
                      ps_cvss_color(g_ps_sums[i].max_cvss));
             if (g_ps_sums[i].crit_vuln_count > 0) {
                 char cb[24];
-                snprintf(cb, sizeof(cb), "%d KRİTİK",
+                snprintf(cb, sizeof(cb), "%d CRIT",
                          g_ps_sums[i].crit_vuln_count);
                 ps_badge(&bx, (int)row.y + 4, cb, COLOR_RED);
             }
         }
         if (g_ps_sums[i].degraded_mask & PS_DEGRADE_CONNECT)
-            ps_badge(&bx, (int)row.y + 4, "CONNECT'E DÜŞTÜ", COLOR_RED);
+            ps_badge(&bx, (int)row.y + 4, "CONNECT FALLBACK", COLOR_RED);
         if (g_ps_sums[i].degraded_mask & PS_DEGRADE_MAC)
-            ps_badge(&bx, (int)row.y + 4, "MAC SPOOF YOK", COLOR_AMBER);
+            ps_badge(&bx, (int)row.y + 4, "NO MAC SPOOF", COLOR_AMBER);
         if (g_ps_sums[i].degraded_mask & PS_DEGRADE_RAW)
-            ps_badge(&bx, (int)row.y + 4, "RAW KISITLI", COLOR_AMBER);
+            ps_badge(&bx, (int)row.y + 4, "RAW LIMITED", COLOR_AMBER);
         if (g_ps_sums[i].results_overflow) {
             char ob[64];
-            snprintf(ob, sizeof(ob), "+%d gösterilmiyor",
+            snprintf(ob, sizeof(ob), "+%d truncated",
                      g_ps_sums[i].results_overflow);
             ps_badge(&bx, (int)row.y + 4, ob, COLOR_ORANGE);
         }
@@ -1071,7 +1078,7 @@ static void ps_draw_target_list(int x, int y, int w, int h) {
             frac = (float)g_ps_sums[i].total_scanned /
                    (float)g_ps_sums[i].total_target_ports;
         if (frac > 1.0f) frac = 1.0f;
-        Rectangle pbg = {row.x + 8, row.y + 30, pw, 3};
+        Rectangle pbg = {row.x + 8, row.y + 34, pw, 3};
         DrawRectangleRounded(pbg, 0.6f, 4, (Color){255, 255, 255, 14});
         if (frac > 0.0f)
             DrawRectangleRounded((Rectangle){pbg.x, pbg.y, pw * frac, 3},
@@ -1098,11 +1105,11 @@ static void ps_draw_detail(int x, int y, int w, int h) {
                      COLOR_SURFACE, ui_alpha(COLOR_BORDER, 120));
 
     if (g_ps_sums_n == 0) {
-        DrawTextC("Hedef seçin ve taramayı başlatın", x + 12, y + 12, 9,
+        DrawTextC("Select targets and start a scan", x + 12, y + 12, 9,
                   COLOR_TEXT_DIM);
-        DrawTextC("Keşfedilen cihazları işaretleyebilir veya serbest metinle",
-                  x + 12, y + 28, 7, ui_alpha(COLOR_TEXT_DIM, 160));
-        DrawTextC("IP / CIDR / aralık girebilirsiniz.", x + 12, y + 40, 7,
+        DrawTextC("Check discovered hosts on the left or enter custom",
+                  x + 12, y + 30, 7, ui_alpha(COLOR_TEXT_DIM, 160));
+        DrawTextC("IP / CIDR / range targets.", x + 12, y + 44, 7,
                   ui_alpha(COLOR_TEXT_DIM, 160));
         return;
     }
@@ -1116,10 +1123,10 @@ static void ps_draw_detail(int x, int y, int w, int h) {
 
     /* Sağ üst filtre düğmesi: Yalnız CVE'li portlar */
     char flbl[48];
-    snprintf(flbl, sizeof(flbl), "Yalnız CVE'li (%d)",
+    snprintf(flbl, sizeof(flbl), "CVE Only (%d)",
              g_ps_view.vuln_ports_count);
     int fw = ui_text_w(flbl, 8) + 16;
-    Rectangle fbtn = {(float)(x + w - fw - 10), (float)(y + 6), (float)fw, 16};
+    Rectangle fbtn = {(float)(x + w - fw - 10), (float)(y + 6), (float)fw, 18};
     if (ps_chip(fbtn, flbl, g_ps_cve_only,
                 g_ps_view.total_vulns_found > 0 ? COLOR_RED : COLOR_ACCENT2, 1)) {
         g_ps_cve_only = !g_ps_cve_only;
@@ -1133,67 +1140,67 @@ static void ps_draw_detail(int x, int y, int w, int h) {
 
     if (g_ps_view.total_vulns_found > 0) {
         char vsum[56];
-        snprintf(vsum, sizeof(vsum), "%d CVE · maks %.1f",
+        snprintf(vsum, sizeof(vsum), "%d CVE · max %.1f",
                  g_ps_view.total_vulns_found, g_ps_view.max_cvss);
         if (bx + ui_text_w(vsum, 7) + 12 <= bx_lim)
-            ps_badge(&bx, y + 8, vsum, ps_cvss_color(g_ps_view.max_cvss));
+            ps_badge(&bx, y + 7, vsum, ps_cvss_color(g_ps_view.max_cvss));
         if (g_ps_view.crit_vuln_count > 0) {
             char cb[24];
-            snprintf(cb, sizeof(cb), "%d KRİTİK", g_ps_view.crit_vuln_count);
+            snprintf(cb, sizeof(cb), "%d CRIT", g_ps_view.crit_vuln_count);
             if (bx + ui_text_w(cb, 7) + 12 <= bx_lim)
-                ps_badge(&bx, y + 8, cb, COLOR_RED);
+                ps_badge(&bx, y + 7, cb, COLOR_RED);
         }
         if (g_ps_view.high_vuln_count > 0) {
             char hb[24];
-            snprintf(hb, sizeof(hb), "%d YÜKSEK", g_ps_view.high_vuln_count);
+            snprintf(hb, sizeof(hb), "%d HIGH", g_ps_view.high_vuln_count);
             if (bx + ui_text_w(hb, 7) + 12 <= bx_lim)
-                ps_badge(&bx, y + 8, hb, COLOR_ORANGE);
+                ps_badge(&bx, y + 7, hb, COLOR_ORANGE);
         }
     }
     if ((s->degraded_mask & PS_DEGRADE_CONNECT) &&
-        bx + ui_text_w("RAW YOK: CONNECT İLE TARANDI", 7) + 12 <= bx_lim)
-        ps_badge(&bx, y + 8, "RAW YOK: CONNECT İLE TARANDI", COLOR_RED);
+        bx + ui_text_w("NO RAW: CONNECT FALLBACK", 7) + 12 <= bx_lim)
+        ps_badge(&bx, y + 7, "NO RAW: CONNECT FALLBACK", COLOR_RED);
     if ((s->degraded_mask & PS_DEGRADE_MAC) &&
-        bx + ui_text_w("MAC SPOOF UYGULANAMADI", 7) + 12 <= bx_lim)
-        ps_badge(&bx, y + 8, "MAC SPOOF UYGULANAMADI", COLOR_AMBER);
+        bx + ui_text_w("MAC SPOOF UNAVAILABLE", 7) + 12 <= bx_lim)
+        ps_badge(&bx, y + 7, "MAC SPOOF UNAVAILABLE", COLOR_AMBER);
     if ((s->degraded_mask & PS_DEGRADE_RAW) &&
-        bx + ui_text_w("RAW/ICMP KISITLI", 7) + 12 <= bx_lim)
-        ps_badge(&bx, y + 8, "RAW/ICMP KISITLI", COLOR_AMBER);
+        bx + ui_text_w("RAW/ICMP LIMITED", 7) + 12 <= bx_lim)
+        ps_badge(&bx, y + 7, "RAW/ICMP LIMITED", COLOR_AMBER);
     if (s->results_overflow) {
         char ob[96];
-        snprintf(ob, sizeof(ob), "%d port daha bulundu, gösterilmiyor",
+        snprintf(ob, sizeof(ob), "%d more ports hidden",
                  s->results_overflow);
         if (bx + ui_text_w(ob, 7) + 12 <= bx_lim)
-            ps_badge(&bx, y + 8, ob, COLOR_ORANGE);
+            ps_badge(&bx, y + 7, ob, COLOR_ORANGE);
     }
 
     /* istatistik satırı */
     char line[300];
     snprintf(line, sizeof(line),
-             "açık %d   kapalı %d   filtered %d   open|filtered %d   zafiyetli port %d (%d CVE)   taranan %d/%d   %.1fs   %.0f pps",
+             "open %d   closed %d   filtered %d   open|filtered %d   vuln ports %d (%d CVE)   scanned %d/%d   %.1fs   %.0f pps",
              s->open_count, s->closed_count, s->filtered_count,
              s->open_filtered_count, g_ps_view.vuln_ports_count,
              g_ps_view.total_vulns_found, s->total_scanned,
              s->total_target_ports, s->scan_time_sec, g_ps_view.actual_pps);
-    ps_text_clip(x + 10, y + 26, 7, COLOR_TEXT_SEC, w - 20, line);
+    ps_text_clip(x + 10, y + 27, 7, COLOR_TEXT_SEC, w - 20, line);
 
-    DrawRectangle(x + 6, y + 40, w - 12, 1, ui_alpha(COLOR_BORDER, 100));
+    DrawRectangle(x + 6, y + 42, w - 12, 1, ui_alpha(COLOR_BORDER, 100));
 
-    /* başlıklar: VERSİYON ve ayrı CVE / CVSS sütunu */
-    int hy = y + 46;
+    /* başlıklar: VERSION ve ayrı CVE / CVSS sütunu */
+    int hy = y + 48;
     int prot = (s->scan_type == PS_SCAN_IP_PROTO);
     DrawTextC(prot ? "PROTO" : "PORT", x + 12, hy, 7, COLOR_TEXT_DIM);
-    DrawTextC("SERVİS", x + 52, hy, 7, COLOR_TEXT_DIM);
-    DrawTextC("VERSİYON", x + 114, hy, 7, COLOR_ACCENT2);
-    DrawTextC("CVE / CVSS", x + 276, hy, 7, COLOR_RED);
-    DrawTextC("DURUM", x + 424, hy, 7, COLOR_TEXT_DIM);
-    DrawTextC("YÖNTEM", x + 492, hy, 7, COLOR_TEXT_DIM);
-    DrawTextC("RTT", x + 562, hy, 7, COLOR_TEXT_DIM);
-    DrawTextC("TTL", x + 600, hy, 7, COLOR_TEXT_DIM);
-    DrawTextC("BANNER / BİLGİ", x + 634, hy, 7, COLOR_TEXT_DIM);
-    DrawRectangle(x + 6, hy + 12, w - 12, 1, ui_alpha(COLOR_BORDER, 60));
+    DrawTextC("SERVICE", x + 56, hy, 7, COLOR_TEXT_DIM);
+    DrawTextC("VERSION", x + 122, hy, 7, COLOR_ACCENT2);
+    DrawTextC("CVE / CVSS", x + 282, hy, 7, COLOR_RED);
+    DrawTextC("STATE", x + 436, hy, 7, COLOR_TEXT_DIM);
+    DrawTextC("METHOD", x + 510, hy, 7, COLOR_TEXT_DIM);
+    DrawTextC("RTT", x + 584, hy, 7, COLOR_TEXT_DIM);
+    DrawTextC("TTL", x + 626, hy, 7, COLOR_TEXT_DIM);
+    DrawTextC("BANNER / INFO", x + 662, hy, 7, COLOR_TEXT_DIM);
+    DrawRectangle(x + 6, hy + 13, w - 12, 1, ui_alpha(COLOR_BORDER, 60));
 
-    int top = hy + 16;
+    int top = hy + 17;
 
     /* Görünür satır indekslerini hazırla (Yalnız CVE'li filtresi dahil) */
     int vis_idx[PS_MAX_RESULTS];
@@ -1205,18 +1212,18 @@ static void ps_draw_detail(int x, int y, int w, int h) {
 
     if (g_ps_view.ports_count == 0) {
         if (s->versioning)
-            DrawTextC("Sürüm tespiti ve CVE eşleştirmesi yapılıyor...",
+            DrawTextC("Probing service versions and matching CVEs...",
                       x + 12, top + 4, 8, COLOR_ACCENT2);
         else if (s->is_scanning)
-            DrawTextC("Taranıyor...", x + 12, top + 4, 8, COLOR_TEXT_DIM);
+            DrawTextC("Scanning...", x + 12, top + 4, 8, COLOR_TEXT_DIM);
         else
-            DrawTextC("İlgi çekici port bulunamadı (açık / open|filtered / unfiltered)",
+            DrawTextC("No interesting ports found (open / open|filtered / unfiltered)",
                       x + 12, top + 4, 8, COLOR_TEXT_DIM);
         return;
     }
 
     if (vis_n == 0) {
-        DrawTextC("Bu hedefte eşleşen offline CVE bulunan port yok (filtreyi kapatarak tüm portları görebilirsiniz).",
+        DrawTextC("No ports with offline CVE matches on this host (disable filter to show all).",
                   x + 12, top + 6, 8, COLOR_TEXT_DIM);
         return;
     }
@@ -1292,9 +1299,9 @@ static void ps_draw_detail(int x, int y, int w, int h) {
         snprintf(num, sizeof(num), "%d", p->port);
         DrawTextC(num, x + 12, ry + 5, 8, COLOR_TEXT);
 
-        ps_text_clip(x + 52, ry + 5, 8, COLOR_TEXT_SEC, 58, p->service);
+        ps_text_clip(x + 56, ry + 5, 8, COLOR_TEXT_SEC, 60, p->service);
 
-        /* VERSİYON: ürün + sürüm, güven oranına göre renkli */
+        /* VERSION: ürün + sürüm, güven oranına göre renkli */
         char ver[128];
         if (p->product[0] && p->version[0])
             snprintf(ver, sizeof(ver), "%s %s", p->product, p->version);
@@ -1309,22 +1316,22 @@ static void ps_draw_detail(int x, int y, int w, int h) {
         else if (p->version_confidence >= 70) vc = COLOR_TEXT_SEC;
         else if (p->version_confidence > 0)   vc = COLOR_AMBER;
         if (p->is_ssl)
-            DrawCircle(x + 108, ry + 9, 3, COLOR_SOFT_ORANGE);
-        ps_text_clip(x + 114, ry + 5, 7, vc, 156, ver);
+            DrawCircle(x + 115, ry + 10, 3, COLOR_SOFT_ORANGE);
+        ps_text_clip(x + 122, ry + 5, 7, vc, 154, ver);
 
         /* CVE / CVSS ayrı sütunu */
         if (p->vuln_count > 0) {
             Color vcve = cve_severity_color(p->vulns[0].severity);
             char score[12];
             snprintf(score, sizeof(score), "%.1f", p->vulns[0].cvss);
-            int sw = ui_text_w(score, 7) + 8;
-            DrawRectangleRounded((Rectangle){(float)(x + 276), (float)(ry + 3),
-                                             (float)sw, 13},
+            int sw = ui_text_w(score, 7) + 10;
+            DrawRectangleRounded((Rectangle){(float)(x + 282), (float)(ry + 3),
+                                             (float)sw, 15},
                                  0.4f, 4, ui_alpha(vcve, 38));
             DrawRectangleRoundedLinesEx(
-                (Rectangle){(float)(x + 276), (float)(ry + 3), (float)sw, 13},
+                (Rectangle){(float)(x + 282), (float)(ry + 3), (float)sw, 15},
                 0.4f, 4, 1.0f, ui_alpha(vcve, 170));
-            DrawTextC(score, x + 280, ry + 6, 7, vcve);
+            DrawTextC(score, x + 287, ry + 6, 7, vcve);
 
             char cid[48];
             if (p->vuln_count > 1)
@@ -1332,37 +1339,37 @@ static void ps_draw_detail(int x, int y, int w, int h) {
                          p->vulns[0].cve_id, p->vuln_count - 1);
             else
                 snprintf(cid, sizeof(cid), "%s", p->vulns[0].cve_id);
-            ps_text_clip(x + 276 + sw + 5, ry + 5, 7, vcve, 144 - sw - 6, cid);
+            ps_text_clip(x + 282 + sw + 5, ry + 5, 7, vcve, 148 - sw - 6, cid);
         } else if (p->version[0]) {
-            DrawTextC("temiz", x + 276, ry + 5, 7, ui_alpha(COLOR_GREEN, 160));
+            DrawTextC("clean", x + 282, ry + 5, 7, ui_alpha(COLOR_GREEN, 160));
         } else {
-            DrawTextC("-", x + 276, ry + 5, 7, COLOR_TEXT_DIM);
+            DrawTextC("-", x + 282, ry + 5, 7, COLOR_TEXT_DIM);
         }
 
         Color sc = ps_status_color(p->status);
-        DrawTextC(portscan_status_name(p->status), x + 424, ry + 5, 7, sc);
+        DrawTextC(portscan_status_name(p->status), x + 436, ry + 5, 7, sc);
 
         const char *mth = portscan_method_name(p->actual_method);
         Color mc = (p->actual_method == PS_METHOD_CONNECT &&
                     (s->degraded_mask & PS_DEGRADE_CONNECT))
                        ? COLOR_RED
                        : COLOR_TEXT_DIM;
-        DrawTextC(mth, x + 492, ry + 5, 7, mc);
+        DrawTextC(mth, x + 510, ry + 5, 7, mc);
 
         char rtt[24];
         if (p->rtt_ms > 0.0) snprintf(rtt, sizeof(rtt), "%.1f", p->rtt_ms);
         else                 snprintf(rtt, sizeof(rtt), "-");
-        DrawTextC(rtt, x + 562, ry + 5, 7, COLOR_TEXT_SEC);
+        DrawTextC(rtt, x + 584, ry + 5, 7, COLOR_TEXT_SEC);
 
         char ttl[12];
         if (p->ttl > 0) snprintf(ttl, sizeof(ttl), "%d", p->ttl);
         else            snprintf(ttl, sizeof(ttl), "-");
-        DrawTextC(ttl, x + 600, ry + 5, 7, COLOR_TEXT_SEC);
+        DrawTextC(ttl, x + 626, ry + 5, 7, COLOR_TEXT_SEC);
 
-        /* BANNER / BİLGİ: CVE tarafından ezilmez */
-        int bmaxw = w - 648;
+        /* BANNER / INFO: CVE tarafından ezilmez */
+        int bmaxw = w - 676;
         const char *txt = p->info[0] ? p->info : p->banner;
-        ps_text_clip(x + 634, ry + 5, 7,
+        ps_text_clip(x + 662, ry + 5, 7,
                      txt[0] ? COLOR_TEXT_SEC : COLOR_TEXT_DIM, bmaxw,
                      txt[0] ? txt : "-");
     }
@@ -1390,22 +1397,22 @@ static void ps_draw_detail(int x, int y, int w, int h) {
 
     int cbx = (int)card.x + 8 + ui_text_w(l1, 8) + 10;
     int cb_lim = (int)(card.x + card.width) - 8;
-    if (selp->is_ssl && cbx + ui_text_w("TLS", 7) + 10 <= cb_lim)
+    if (selp->is_ssl && cbx + ui_text_w("TLS", 7) + 12 <= cb_lim)
         ps_badge(&cbx, (int)card.y + 4, "TLS", COLOR_SOFT_ORANGE);
-    if (selp->is_auth_required && cbx + ui_text_w("AUTH", 7) + 10 <= cb_lim)
+    if (selp->is_auth_required && cbx + ui_text_w("AUTH", 7) + 12 <= cb_lim)
         ps_badge(&cbx, (int)card.y + 4, "AUTH", COLOR_AMBER);
     if (selp->version_confidence > 0) {
         char vb[32];
-        snprintf(vb, sizeof(vb), "güven %%%d", selp->version_confidence);
-        if (cbx + ui_text_w(vb, 7) + 10 <= cb_lim)
+        snprintf(vb, sizeof(vb), "conf %d%%", selp->version_confidence);
+        if (cbx + ui_text_w(vb, 7) + 12 <= cb_lim)
             ps_badge(&cbx, (int)card.y + 4, vb,
                      selp->version_confidence >= 90 ? COLOR_GREEN : COLOR_AMBER);
     }
     if (selp->vuln_count > 0) {
         char vc[48];
-        snprintf(vc, sizeof(vc), "%d CVE · maks CVSS %.1f",
+        snprintf(vc, sizeof(vc), "%d CVE · max CVSS %.1f",
                  selp->vuln_count, selp->vulns[0].cvss);
-        if (cbx + ui_text_w(vc, 7) + 10 <= cb_lim)
+        if (cbx + ui_text_w(vc, 7) + 12 <= cb_lim)
             ps_badge(&cbx, (int)card.y + 4, vc,
                      cve_severity_color(selp->vulns[0].severity));
     }
@@ -1424,18 +1431,18 @@ static void ps_draw_detail(int x, int y, int w, int h) {
     } else if (bn[0]) {
         snprintf(l2, sizeof(l2), "%.220s", bn);
     } else {
-        snprintf(l2, sizeof(l2), "sürüm bilgisi alınamadı");
+        snprintf(l2, sizeof(l2), "no version detected");
     }
-    ps_text_clip((int)card.x + 8, (int)card.y + 21, 7,
+    ps_text_clip((int)card.x + 8, (int)card.y + 23, 7,
                  (selp->product[0] || selp->version[0]) ? COLOR_TEXT_SEC
                                                         : COLOR_TEXT_DIM,
                  (int)card.width - 16, l2);
 
     if (selp->vuln_count <= 0) {
         const char *note = selp->version[0]
-            ? "Bilinen offline CVE eşleşmesi yok (doğrulanmış sürüm kontrol edildi)"
-            : "Sürüm tespit edilemediği için CVE eşleştirmesi yapılmadı";
-        ps_text_clip((int)card.x + 8, (int)card.y + 37, 7,
+            ? "No known offline CVE matches (verified version checked)"
+            : "CVE matching skipped (service version not identified)";
+        ps_text_clip((int)card.x + 8, (int)card.y + 39, 7,
                      selp->version[0] ? ui_alpha(COLOR_GREEN, 180)
                                       : COLOR_TEXT_DIM,
                      (int)card.width - 16, note);
@@ -1443,13 +1450,13 @@ static void ps_draw_detail(int x, int y, int w, int h) {
     }
 
     /* 3. bölüm: tüm eşleşen CVE'lerin kaydırılabilir listesi */
-    int ctop = (int)card.y + 36;
+    int ctop = (int)card.y + 38;
     DrawRectangle((int)card.x + 6, ctop - 3, (int)card.width - 12, 1,
                   ui_alpha(COLOR_BORDER, 70));
     int ch = (int)(card.y + card.height) - ctop - 4;
     if (ch < 24) return;
 
-    const int item_h = 34;
+    const int item_h = 38;
     float ccontent = (float)selp->vuln_count * item_h;
     float cmax = ccontent - (float)ch;
     if (cmax < 0) cmax = 0;
@@ -1478,7 +1485,7 @@ static void ps_draw_detail(int x, int y, int w, int h) {
         int ixlim = (int)(card.x + card.width) - 16;
 
         /* Şiddet rozeti + CVSS rozeti + CVE kimliği + aralık + açıklama */
-        ps_badge(&ix, iy + 3, ps_cve_sev_tr(vn->severity), sc);
+        ps_badge(&ix, iy + 3, ps_cve_sev_lbl(vn->severity), sc);
 
         char cvss_s[20];
         snprintf(cvss_s, sizeof(cvss_s), "CVSS %.1f", vn->cvss);
@@ -1502,9 +1509,9 @@ static void ps_draw_detail(int x, int y, int w, int h) {
 
         /* 2. satır: düzeltme önerisi */
         char rec[300];
-        snprintf(rec, sizeof(rec), "Öneri: %s",
+        snprintf(rec, sizeof(rec), "Fix: %s",
                  vn->recommendation[0] ? vn->recommendation : "-");
-        ps_text_clip((int)card.x + 12, iy + 19, 7, ui_alpha(COLOR_ACCENT2, 220),
+        ps_text_clip((int)card.x + 12, iy + 22, 7, ui_alpha(COLOR_ACCENT2, 220),
                      (int)card.width - 28, rec);
     }
     EndScissorMode();
@@ -1544,17 +1551,17 @@ void draw_panel_sonar(int W, int H) {
         int mw = ui_text_w(g_ps_msg, 8) + 20;
         int mx = 12 + left_w + gap;
         int my = H - 12 - 24;
-        Color mc = (strstr(g_ps_msg, "başlatıldı") || strstr(g_ps_msg, "Durdurma") ||
-                    strstr(g_ps_msg, "yenilendi"))
+        Color mc = (strstr(g_ps_msg, "Started") || strstr(g_ps_msg, "Stop") ||
+                    strstr(g_ps_msg, "reloaded"))
                        ? COLOR_GREEN : COLOR_ACCENT2;
-        if (strstr(g_ps_msg, "Geçersiz") || strstr(g_ps_msg, "seçilmedi") ||
-            strstr(g_ps_msg, "başlatılamadı") || strstr(g_ps_msg, "sınırı") ||
-            strstr(g_ps_msg, "bulunamadı"))
+        if (strstr(g_ps_msg, "Invalid") || strstr(g_ps_msg, "No target") ||
+            strstr(g_ps_msg, "Failed") || strstr(g_ps_msg, "limit") ||
+            strstr(g_ps_msg, "not found") || strstr(g_ps_msg, "Out of"))
             mc = COLOR_RED;
-        DrawRectangleRounded((Rectangle){(float)mx, (float)my, (float)mw, 20},
+        DrawRectangleRounded((Rectangle){(float)mx, (float)my, (float)mw, 22},
                              0.5f, 6, (Color){20, 20, 22, 240});
         DrawRectangleRoundedLinesEx((Rectangle){(float)mx, (float)my,
-                                               (float)mw, 20},
+                                               (float)mw, 22},
                                     0.5f, 6, 1.0f, ui_alpha(mc, 150));
         DrawTextC(g_ps_msg, mx + 10, my + 6, 8, mc);
     }

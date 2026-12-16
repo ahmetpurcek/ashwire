@@ -185,10 +185,10 @@ static void ag_load_defaults_locked(void) {
 
     AegisRule r;
 
-    /* 1. ARP Spoof / MITM Karantinasi */
+    /* 1. ARP Spoof / MITM Quarantine */
     memset(&r, 0, sizeof(r));
     r.id = g_ag_next_rule_id++;
-    snprintf(r.name, sizeof(r.name), "ARP Spoof / MITM Karantinası");
+    snprintf(r.name, sizeof(r.name), "ARP Spoof / MITM Quarantine");
     r.enabled = 1;
     r.trigger = AEGIS_TRG_IDS_ALERT;
     r.min_sev = 4;
@@ -199,15 +199,15 @@ static void ag_load_defaults_locked(void) {
     r.cooldown_sec = 90;
     g_ag_rules[g_ag_rule_n++] = r;
 
-    /* 2. Brute Force & Port Tarama Freni */
+    /* 2. Port Scan & Brute Force Brake */
     memset(&r, 0, sizeof(r));
     r.id = g_ag_next_rule_id++;
-    snprintf(r.name, sizeof(r.name), "Port Tarama & Brute Force Freni");
+    snprintf(r.name, sizeof(r.name), "Port Scan & Brute Force Brake");
     r.enabled = 1;
     r.trigger = AEGIS_TRG_IDS_ALERT;
     r.min_sev = 3;
     r.min_conf = 60;
-    snprintf(r.pattern, sizeof(r.pattern), "Port,Tarama,Brute,Flood,SYN");
+    snprintf(r.pattern, sizeof(r.pattern), "Port,Tarama,Scan,Brute,Flood,SYN");
     r.actions = AEGIS_ACT_RATE_LIMIT | AEGIS_ACT_WATCHLIST;
     r.rl_down_kbps = 1000;
     r.rl_up_kbps = 500;
@@ -215,10 +215,10 @@ static void ag_load_defaults_locked(void) {
     r.cooldown_sec = 120;
     g_ag_rules[g_ag_rule_n++] = r;
 
-    /* 3. Yeni / Bilinmeyen Cihaz Otonom Kesfi */
+    /* 3. Auto-Watch & Scan New Devices */
     memset(&r, 0, sizeof(r));
     r.id = g_ag_next_rule_id++;
-    snprintf(r.name, sizeof(r.name), "Yeni Cihaz İzleme + SONAR");
+    snprintf(r.name, sizeof(r.name), "New Device Watch + SONAR");
     r.enabled = 1;
     r.trigger = AEGIS_TRG_NEW_DEVICE;
     r.min_sev = 1;
@@ -228,10 +228,10 @@ static void ag_load_defaults_locked(void) {
     r.cooldown_sec = 300;
     g_ag_rules[g_ag_rule_n++] = r;
 
-    /* 4. Kritik CVE & Riskli Port Uyarisi */
+    /* 4. Critical CVE & Risky Port Alert */
     memset(&r, 0, sizeof(r));
     r.id = g_ag_next_rule_id++;
-    snprintf(r.name, sizeof(r.name), "Kritik CVE & Riskli Port");
+    snprintf(r.name, sizeof(r.name), "Critical CVE & Risky Port");
     r.enabled = 1;
     r.trigger = AEGIS_TRG_SONAR_CVE;
     r.threshold_val = 8.0f;
@@ -241,10 +241,10 @@ static void ag_load_defaults_locked(void) {
     r.cooldown_sec = 300;
     g_ag_rules[g_ag_rule_n++] = r;
 
-    /* 5. Supheli / Yasakli Domain Engeli */
+    /* 5. Suspicious / Miner Domain Blocker */
     memset(&r, 0, sizeof(r));
     r.id = g_ag_next_rule_id++;
-    snprintf(r.name, sizeof(r.name), "Şüpheli Domain / Madenci Engeli");
+    snprintf(r.name, sizeof(r.name), "Suspicious / Miner Domain Block");
     r.enabled = 1;
     r.trigger = AEGIS_TRG_DOMAIN;
     snprintf(r.pattern, sizeof(r.pattern), "*torproject*,*xmrig*,*coinhive*,*minexmr*,*pastebin*");
@@ -253,10 +253,10 @@ static void ag_load_defaults_locked(void) {
     r.cooldown_sec = 60;
     g_ag_rules[g_ag_rule_n++] = r;
 
-    /* 6. Bant Genisligi Somurusu Freni (varsayilan kapali, tek tik acilir) */
+    /* 6. Bandwidth Hog Rate Limiter */
     memset(&r, 0, sizeof(r));
     r.id = g_ag_next_rule_id++;
-    snprintf(r.name, sizeof(r.name), "Bant Genişliği Sömürüsü Freni");
+    snprintf(r.name, sizeof(r.name), "Bandwidth Spike Cap");
     r.enabled = 0;
     r.trigger = AEGIS_TRG_TRAFFIC_SPIKE;
     r.threshold_val = 4096.0f; /* 4 MB/s */
@@ -357,11 +357,11 @@ static void ag_execute_actions_unlocked(AegisEvent *ev) {
             if (g_ag_wl_set(ev->target_ip, 1) > 0) {
                 ev->watchlist_added = 1;
                 applied |= AEGIS_ACT_WATCHLIST;
-                ag_append_txt(out, sizeof(out), "İzleme");
+                ag_append_txt(out, sizeof(out), "Watchlist");
             }
         } else {
             applied |= AEGIS_ACT_WATCHLIST;
-            ag_append_txt(out, sizeof(out), "İzlemede");
+            ag_append_txt(out, sizeof(out), "Monitored");
         }
     }
 
@@ -370,10 +370,10 @@ static void ag_execute_actions_unlocked(AegisEvent *ev) {
         int rc = arp_block_set(ev->target_ip, ev->target_mac, 1);
         if (rc >= 0) {
             applied |= AEGIS_ACT_ARP_BLOCK;
-            ag_append_txt(out, sizeof(out), "ARP KES");
+            ag_append_txt(out, sizeof(out), "ARP Cut");
         } else {
             any_fail = 1;
-            ag_append_txt(out, sizeof(out), "ARP hata");
+            ag_append_txt(out, sizeof(out), "ARP error");
         }
     }
 
@@ -385,11 +385,11 @@ static void ag_execute_actions_unlocked(AegisEvent *ev) {
         if (rc == ARB_RL_OK) {
             applied |= AEGIS_ACT_RATE_LIMIT;
             char b[40];
-            snprintf(b, sizeof(b), "Hız %d/%dk", dn, up);
+            snprintf(b, sizeof(b), "Rate %d/%dk", dn, up);
             ag_append_txt(out, sizeof(out), b);
         } else {
             any_fail = 1;
-            ag_append_txt(out, sizeof(out), "Hız hata");
+            ag_append_txt(out, sizeof(out), "Rate error");
         }
     }
 
@@ -399,10 +399,10 @@ static void ag_execute_actions_unlocked(AegisEvent *ev) {
         int rc = arbiter_add_rule(ev->target_ip, ev->domain, ARB_MODE_BOTH);
         if (rc >= 0) {
             applied |= AEGIS_ACT_ARBITER_BLK;
-            ag_append_txt(out, sizeof(out), "ARBITER Blok");
+            ag_append_txt(out, sizeof(out), "ARBITER Block");
         } else {
             any_fail = 1;
-            ag_append_txt(out, sizeof(out), "ARBITER hata");
+            ag_append_txt(out, sizeof(out), "ARBITER error");
         }
     }
 
@@ -413,7 +413,7 @@ static void ag_execute_actions_unlocked(AegisEvent *ev) {
             applied |= AEGIS_ACT_SONAR_SCAN;
             ag_append_txt(out, sizeof(out), "SONAR Top100");
         } else {
-            ag_append_txt(out, sizeof(out), "SONAR meşgul");
+            ag_append_txt(out, sizeof(out), "SONAR busy");
         }
     }
 
@@ -436,21 +436,21 @@ static void ag_execute_actions_unlocked(AegisEvent *ev) {
                      tm_s.tm_hour, tm_s.tm_min, tm_s.tm_sec);
             if (full_monitor_pcap_record_start(ev->pcap_path) == 0) {
                 applied |= AEGIS_ACT_PCAP_REC;
-                ag_append_txt(out, sizeof(out), "PCAP Kayıt");
+                ag_append_txt(out, sizeof(out), "PCAP Record");
             } else {
                 ev->pcap_path[0] = '\0';
                 any_fail = 1;
-                ag_append_txt(out, sizeof(out), "PCAP hata");
+                ag_append_txt(out, sizeof(out), "PCAP error");
             }
         } else {
-            ag_append_txt(out, sizeof(out), "PCAP zaten açık");
+            ag_append_txt(out, sizeof(out), "PCAP active");
         }
     }
 
     /* 7. Sadece bildirim */
     if ((ev->actions & AEGIS_ACT_NOTIFY) && !applied) {
         applied |= AEGIS_ACT_NOTIFY;
-        ag_append_txt(out, sizeof(out), "Bildirildi");
+        ag_append_txt(out, sizeof(out), "Notified");
     }
 
     ev->applied_actions = applied;
@@ -460,34 +460,34 @@ static void ag_execute_actions_unlocked(AegisEvent *ev) {
         ev->status = AEGIS_EV_ACTIVE;
     }
     snprintf(ev->outcome, sizeof(ev->outcome), "%.127s",
-             out[0] ? out : "İşlendi");
+             out[0] ? out : "Applied");
 }
 
 static void ag_revert_actions_unlocked(const AegisEvent *ev, char *out_msg, size_t out_sz) {
     out_msg[0] = '\0';
     if (ev->applied_actions & AEGIS_ACT_ARP_BLOCK) {
         arp_block_set(ev->target_ip, ev->target_mac, 0);
-        ag_append_txt(out_msg, out_sz, "ARP açıldı");
+        ag_append_txt(out_msg, out_sz, "ARP restored");
     }
     if (ev->applied_actions & AEGIS_ACT_RATE_LIMIT) {
         arbiter_ratelimit_remove(ev->target_ip);
-        ag_append_txt(out_msg, out_sz, "Hız limiti kaldırıldı");
+        ag_append_txt(out_msg, out_sz, "Rate limit removed");
     }
     if ((ev->applied_actions & AEGIS_ACT_ARBITER_BLK) && ev->domain[0]) {
         arbiter_unblock_observed(ev->target_ip, ev->domain);
-        ag_append_txt(out_msg, out_sz, "ARBITER açıldı");
+        ag_append_txt(out_msg, out_sz, "ARBITER unblocked");
     }
     if ((ev->applied_actions & AEGIS_ACT_WATCHLIST) && ev->watchlist_added && g_ag_wl_set) {
         g_ag_wl_set(ev->target_ip, 0);
-        ag_append_txt(out_msg, out_sz, "İzlemeden çıkarıldı");
+        ag_append_txt(out_msg, out_sz, "Removed from watchlist");
     }
     if ((ev->applied_actions & AEGIS_ACT_PCAP_REC) && ev->pcap_path[0]) {
         if (full_monitor_pcap_record_is_active()) {
             full_monitor_pcap_record_stop();
-            ag_append_txt(out_msg, out_sz, "PCAP durduruldu");
+            ag_append_txt(out_msg, out_sz, "PCAP stopped");
         }
     }
-    if (!out_msg[0]) snprintf(out_msg, out_sz, "Geri alındı");
+    if (!out_msg[0]) snprintf(out_msg, out_sz, "Reverted");
 }
 
 /* ===== Yasam Dongusu ===== */
@@ -546,17 +546,19 @@ int aegis_save_config(void) {
     if (!fp) return -1;
 
     platform_mutex_lock(&g_ag_lock);
-    fprintf(fp, "# Ashwire AEGIS Configuration v1\n");
+    fprintf(fp, "# Ashwire AEGIS Configuration v2\n");
     fprintf(fp, "MODE|%d\n", (int)g_ag_mode);
     for (int i = 0; i < g_ag_rule_n; i++) {
         const AegisRule *r = &g_ag_rules[i];
-        char nm[64], pt[128];
+        char nm[64], pt[128], tip[MAX_IP_LEN], adom[MAX_DOMAIN_LEN];
         ag_sanitize_field(r->name, nm, sizeof(nm));
         ag_sanitize_field(r->pattern, pt, sizeof(pt));
-        fprintf(fp, "RULE|%d|%d|%d|%d|%d|%.2f|%u|%d|%d|%d|%d|%s|%s\n",
+        ag_sanitize_field(r->target_ip, tip, sizeof(tip));
+        ag_sanitize_field(r->action_domain, adom, sizeof(adom));
+        fprintf(fp, "RULE|%d|%d|%d|%d|%d|%.2f|%u|%d|%d|%d|%d|%s|%s|%s|%s\n",
                 r->id, r->enabled, (int)r->trigger, r->min_sev, r->min_conf,
                 r->threshold_val, r->actions, r->rl_down_kbps, r->rl_up_kbps,
-                r->ttl_sec, r->cooldown_sec, nm, pt);
+                r->ttl_sec, r->cooldown_sec, nm, pt, tip, adom);
     }
     for (int i = 0; i < g_ag_safe_n; i++) {
         char val[64], note[64];
@@ -595,11 +597,11 @@ int aegis_load_config(void) {
             int m = atoi(line + 5);
             if (m >= AEGIS_MODE_OFF && m <= AEGIS_MODE_AUTO) loaded_mode = m;
         } else if (strncmp(line, "RULE|", 5) == 0 && rn < AEGIS_MAX_RULES) {
-            /* 13 alan: id|en|trg|sev|conf|thr|act|dn|up|ttl|cd|name|pat */
+            /* 13-15 fields: id|en|trg|sev|conf|thr|act|dn|up|ttl|cd|name|pat[|target_ip|action_domain] */
             char *p = line + 5;
-            char *fields[14];
+            char *fields[16];
             int nf = 0;
-            while (nf < 13) {
+            while (nf < 15) {
                 fields[nf++] = p;
                 char *bar = strchr(p, '|');
                 if (!bar) break;
@@ -623,6 +625,8 @@ int aegis_load_config(void) {
                 r->cooldown_sec  = atoi(fields[10]);
                 snprintf(r->name, sizeof(r->name), "%.63s", fields[11]);
                 if (nf >= 13) snprintf(r->pattern, sizeof(r->pattern), "%.127s", fields[12]);
+                if (nf >= 14) snprintf(r->target_ip, sizeof(r->target_ip), "%.45s", fields[13]);
+                if (nf >= 15) snprintf(r->action_domain, sizeof(r->action_domain), "%.159s", fields[14]);
                 if (r->id <= 0) r->id = max_id + 1;
                 if (r->id > max_id) max_id = r->id;
                 rn++;
@@ -770,7 +774,7 @@ int aegis_safelist_add(const char *ip_or_mac, const char *note) {
     snprintf(g_ag_safe[g_ag_safe_n].value, sizeof(g_ag_safe[g_ag_safe_n].value),
              "%.63s", ip_or_mac);
     snprintf(g_ag_safe[g_ag_safe_n].note, sizeof(g_ag_safe[g_ag_safe_n].note),
-             "%.63s", (note && note[0]) ? note : "Güvenilir Cihaz");
+             "%.63s", (note && note[0]) ? note : "Trusted Device");
     g_ag_safe_n++;
     platform_mutex_unlock(&g_ag_lock);
     aegis_save_config();
@@ -884,12 +888,16 @@ static void ag_fire_candidate(const AegisRule *rule, const char *ip, const char 
     ev.rl_up_kbps   = rule->rl_up_kbps;
     snprintf(ev.target_ip, sizeof(ev.target_ip), "%.45s", ip);
     if (mac && mac[0]) snprintf(ev.target_mac, sizeof(ev.target_mac), "%.17s", mac);
-    if (domain && domain[0]) snprintf(ev.domain, sizeof(ev.domain), "%.159s", domain);
+    {
+        const char *eff_dom = rule->action_domain[0] ? rule->action_domain
+                            : ((domain && domain[0]) ? domain : "");
+        if (eff_dom[0]) snprintf(ev.domain, sizeof(ev.domain), "%.159s", eff_dom);
+    }
     snprintf(ev.detail, sizeof(ev.detail), "%.191s", detail ? detail : "");
 
     if (blocked_safe) {
         ev.status = AEGIS_EV_BLOCKED_SAFE;
-        snprintf(ev.outcome, sizeof(ev.outcome), "Beyaz liste / GW / yerel koruma engelledi");
+        snprintf(ev.outcome, sizeof(ev.outcome), "Protected by safelist / gateway / local guard");
         ag_push_event_locked(&ev);
         platform_mutex_unlock(&g_ag_lock);
         return;
@@ -897,7 +905,7 @@ static void ag_fire_candidate(const AegisRule *rule, const char *ip, const char 
 
     if (mode == AEGIS_MODE_DRYRUN) {
         ev.status = AEGIS_EV_SIMULATED;
-        snprintf(ev.outcome, sizeof(ev.outcome), "Gözlem modu (simüle edildi)");
+        snprintf(ev.outcome, sizeof(ev.outcome), "Simulation mode (no action taken)");
         ag_push_event_locked(&ev);
         platform_mutex_unlock(&g_ag_lock);
         return;
@@ -905,7 +913,7 @@ static void ag_fire_candidate(const AegisRule *rule, const char *ip, const char 
 
     if (mode == AEGIS_MODE_APPROVAL) {
         ev.status = AEGIS_EV_PENDING;
-        snprintf(ev.outcome, sizeof(ev.outcome), "Onay bekleniyor");
+        snprintf(ev.outcome, sizeof(ev.outcome), "Awaiting approval");
         ag_push_event_locked(&ev);
         platform_mutex_unlock(&g_ag_lock);
         return;
@@ -922,7 +930,13 @@ static void ag_fire_candidate(const AegisRule *rule, const char *ip, const char 
     platform_mutex_unlock(&g_ag_lock);
 }
 
-/* ===== Yardimci: scan icinden IP->MAC bul ===== */
+/* ===== Yardimci: hedef kapsam kontrolu + scan icinden IP->MAC bul ===== */
+static int ag_target_matches(const AegisRule *r, const char *ip) {
+    if (!r || !r->target_ip[0]) return 1;
+    if (!ip || !ip[0]) return 0;
+    return strcmp(r->target_ip, ip) == 0;
+}
+
 static void ag_find_mac(const ScanResults *scan, const char *ip, char *out, size_t sz) {
     out[0] = '\0';
     if (!scan || !ip || !ip[0]) return;
@@ -969,7 +983,7 @@ void aegis_tick(const ScanResults *scan) {
         for (int k = 0; k < g_ag_event_n; k++) {
             if (g_ag_events[k].id == expired_list[i].id) {
                 snprintf(g_ag_events[k].outcome, sizeof(g_ag_events[k].outcome),
-                         "Süre doldu: %.105s", msg);
+                         "Expired: %.105s", msg);
                 break;
             }
         }
@@ -1040,6 +1054,7 @@ void aegis_tick(const ScanResults *scan) {
 
             for (int r = 0; r < rn; r++) {
                 if (!rules[r].enabled || rules[r].trigger != AEGIS_TRG_IDS_ALERT) continue;
+                if (!ag_target_matches(&rules[r], offender)) continue;
                 if (sev < rules[r].min_sev) continue;
                 if ((int)al->confidence < rules[r].min_conf) continue;
                 if (rules[r].pattern[0]) {
@@ -1077,10 +1092,11 @@ void aegis_tick(const ScanResults *scan) {
             snprintf(hay, sizeof(hay), "%.63s %.63s %.63s", dev->vendor, dev->type, dev->hostname);
             for (int r = 0; r < rn; r++) {
                 if (!rules[r].enabled || rules[r].trigger != AEGIS_TRG_NEW_DEVICE) continue;
+                if (!ag_target_matches(&rules[r], dev->ip)) continue;
                 if (rules[r].pattern[0] && !ag_pattern_matches(rules[r].pattern, hay)) continue;
                 char det[192];
-                snprintf(det, sizeof(det), "Yeni MAC: %s (%s)",
-                         dev->mac, dev->vendor[0] ? dev->vendor : "Bilinmeyen üretici");
+                snprintf(det, sizeof(det), "New MAC: %s (%s)",
+                         dev->mac, dev->vendor[0] ? dev->vendor : "Unknown vendor");
                 ag_fire_candidate(&rules[r], dev->ip, dev->mac, "", det, gw_ip, local_ip, now_mono);
             }
         }
@@ -1096,10 +1112,11 @@ void aegis_tick(const ScanResults *scan) {
             ag_find_mac(scan, obs[o].ip, mac, sizeof(mac));
             for (int r = 0; r < rn; r++) {
                 if (!rules[r].enabled || rules[r].trigger != AEGIS_TRG_DOMAIN) continue;
+                if (!ag_target_matches(&rules[r], obs[o].ip)) continue;
                 if (!rules[r].pattern[0]) continue;
                 if (!ag_pattern_matches(rules[r].pattern, obs[o].domain)) continue;
                 char det[192];
-                snprintf(det, sizeof(det), "Domain eşleşti: %.120s (x%lu)",
+                snprintf(det, sizeof(det), "Domain matched: %.120s (x%lu)",
                          obs[o].domain, obs[o].count);
                 ag_fire_candidate(&rules[r], obs[o].ip, mac, obs[o].domain, det,
                                   gw_ip, local_ip, now_mono);
@@ -1118,6 +1135,7 @@ void aegis_tick(const ScanResults *scan) {
 
             for (int r = 0; r < rn; r++) {
                 if (!rules[r].enabled || rules[r].trigger != AEGIS_TRG_SONAR_CVE) continue;
+                if (!ag_target_matches(&rules[r], sums[s].target_ip)) continue;
                 int hit_cvss = (rules[r].threshold_val > 0.1f &&
                                 sums[s].max_cvss >= rules[r].threshold_val);
                 int hit_port = 0;
@@ -1140,10 +1158,10 @@ void aegis_tick(const ScanResults *scan) {
                 if (!hit_cvss && !hit_port) continue;
                 char det[192];
                 if (hit_cvss)
-                    snprintf(det, sizeof(det), "SONAR CVSS %.1f (%d CVE, %d açık port)",
+                    snprintf(det, sizeof(det), "SONAR CVSS %.1f (%d CVE, %d open ports)",
                              sums[s].max_cvss, sums[s].total_vulns_found, sums[s].open_count);
                 else
-                    snprintf(det, sizeof(det), "SONAR riskli açık port: %d (%d açık port)",
+                    snprintf(det, sizeof(det), "SONAR risky open port: %d (%d open ports)",
                              matched_port, sums[s].open_count);
                 ag_fire_candidate(&rules[r], sums[s].target_ip, mac, "", det,
                                   gw_ip, local_ip, now_mono);
@@ -1162,10 +1180,11 @@ void aegis_tick(const ScanResults *scan) {
             ag_find_mac(scan, rates[h].ip, mac, sizeof(mac));
             for (int r = 0; r < rn; r++) {
                 if (!rules[r].enabled || rules[r].trigger != AEGIS_TRG_TRAFFIC_SPIKE) continue;
+                if (!ag_target_matches(&rules[r], rates[h].ip)) continue;
                 float lim = rules[r].threshold_val > 10.0f ? rules[r].threshold_val : 2048.0f;
                 if (total_kbps < lim) continue;
                 char det[192];
-                snprintf(det, sizeof(det), "Trafik patlaması: %.0f KB/s (eşik %.0f KB/s, %.0f pkt/s)",
+                snprintf(det, sizeof(det), "Traffic spike: %.0f KB/s (threshold %.0f KB/s, %.0f pkt/s)",
                          total_kbps, lim, rates[h].pps);
                 ag_fire_candidate(&rules[r], rates[h].ip, mac, "", det,
                                   gw_ip, local_ip, now_mono);
@@ -1231,7 +1250,7 @@ int aegis_reject_event(int event_id) {
     for (int i = 0; i < g_ag_event_n; i++) {
         if (g_ag_events[i].id == event_id && g_ag_events[i].status == AEGIS_EV_PENDING) {
             g_ag_events[i].status = AEGIS_EV_REJECTED;
-            snprintf(g_ag_events[i].outcome, sizeof(g_ag_events[i].outcome), "Analist reddetti");
+            snprintf(g_ag_events[i].outcome, sizeof(g_ag_events[i].outcome), "Rejected by analyst");
             ok = 1;
             break;
         }
@@ -1257,7 +1276,7 @@ int aegis_reject_all_pending(void) {
     for (int i = 0; i < g_ag_event_n; i++) {
         if (g_ag_events[i].status == AEGIS_EV_PENDING) {
             g_ag_events[i].status = AEGIS_EV_REJECTED;
-            snprintf(g_ag_events[i].outcome, sizeof(g_ag_events[i].outcome), "Toplu reddedildi");
+            snprintf(g_ag_events[i].outcome, sizeof(g_ag_events[i].outcome), "Rejected in batch");
             done++;
         }
     }
@@ -1289,7 +1308,7 @@ int aegis_revert_event(int event_id) {
     for (int i = 0; i < g_ag_event_n; i++) {
         if (g_ag_events[i].id == event_id) {
             snprintf(g_ag_events[i].outcome, sizeof(g_ag_events[i].outcome),
-                     "Geri alındı: %.105s", msg);
+                     "Reverted: %.105s", msg);
             break;
         }
     }
@@ -1345,9 +1364,12 @@ int aegis_test_rule_dryrun(int rule_id, const char *sample_ip) {
     ev.rl_down_kbps = r.rl_down_kbps;
     ev.rl_up_kbps   = r.rl_up_kbps;
     snprintf(ev.target_ip, sizeof(ev.target_ip), "%.45s",
-             (sample_ip && sample_ip[0]) ? sample_ip : "192.168.0.99");
-    snprintf(ev.detail, sizeof(ev.detail), "Manuel kuru test (%s)", aegis_trigger_name(r.trigger));
-    snprintf(ev.outcome, sizeof(ev.outcome), "Simülasyon başarılı (ağa dokunulmadı)");
+             r.target_ip[0] ? r.target_ip
+                            : ((sample_ip && sample_ip[0]) ? sample_ip : "192.168.0.99"));
+    if (r.action_domain[0])
+        snprintf(ev.domain, sizeof(ev.domain), "%.159s", r.action_domain);
+    snprintf(ev.detail, sizeof(ev.detail), "Manual dry-run test (%s)", aegis_trigger_name(r.trigger));
+    snprintf(ev.outcome, sizeof(ev.outcome), "Simulation succeeded (no network action)");
     ag_push_event_locked(&ev);
     platform_mutex_unlock(&g_ag_lock);
     return 1;
@@ -1380,35 +1402,35 @@ void aegis_get_stats(AegisStats *out) {
 
 const char *aegis_mode_name(AegisMode m) {
     switch (m) {
-    case AEGIS_MODE_OFF:      return "KAPALI";
-    case AEGIS_MODE_DRYRUN:   return "GÖZLEM";
-    case AEGIS_MODE_APPROVAL: return "ONAY BEKLE";
-    case AEGIS_MODE_AUTO:     return "TAM OTONOM";
+    case AEGIS_MODE_OFF:      return "OFF";
+    case AEGIS_MODE_DRYRUN:   return "SIMULATE";
+    case AEGIS_MODE_APPROVAL: return "ASK ME";
+    case AEGIS_MODE_AUTO:     return "AUTO";
     default:                  return "-";
     }
 }
 
 const char *aegis_trigger_name(AegisTriggerKind t) {
     switch (t) {
-    case AEGIS_TRG_IDS_ALERT:     return "WARDEN Alarmı";
-    case AEGIS_TRG_NEW_DEVICE:    return "Yeni Cihaz (MAC)";
+    case AEGIS_TRG_IDS_ALERT:     return "IDS Alert";
+    case AEGIS_TRG_NEW_DEVICE:    return "New Device";
     case AEGIS_TRG_DOMAIN:        return "Domain / SNI";
-    case AEGIS_TRG_SONAR_CVE:     return "SONAR CVE / Port";
-    case AEGIS_TRG_TRAFFIC_SPIKE: return "Trafik Patlaması";
-    default:                      return "Bilinmeyen";
+    case AEGIS_TRG_SONAR_CVE:     return "CVE / Port";
+    case AEGIS_TRG_TRAFFIC_SPIKE: return "Traffic Spike";
+    default:                      return "Unknown";
     }
 }
 
 const char *aegis_status_name(AegisEventStatus s) {
     switch (s) {
-    case AEGIS_EV_PENDING:      return "ONAY BEKLİYOR";
-    case AEGIS_EV_SIMULATED:    return "SİMÜLE";
-    case AEGIS_EV_ACTIVE:       return "AKTİF";
-    case AEGIS_EV_REVERTED:     return "GERİ ALINDI";
-    case AEGIS_EV_EXPIRED:      return "SÜRE DOLDU";
-    case AEGIS_EV_REJECTED:     return "REDDEDİLDİ";
-    case AEGIS_EV_BLOCKED_SAFE: return "KORUNDU";
-    case AEGIS_EV_FAILED:       return "HATA";
+    case AEGIS_EV_PENDING:      return "PENDING";
+    case AEGIS_EV_SIMULATED:    return "SIMULATED";
+    case AEGIS_EV_ACTIVE:       return "ACTIVE";
+    case AEGIS_EV_REVERTED:     return "REVERTED";
+    case AEGIS_EV_EXPIRED:      return "EXPIRED";
+    case AEGIS_EV_REJECTED:     return "REJECTED";
+    case AEGIS_EV_BLOCKED_SAFE: return "PROTECTED";
+    case AEGIS_EV_FAILED:       return "FAILED";
     default:                    return "-";
     }
 }

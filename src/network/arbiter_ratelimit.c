@@ -672,14 +672,14 @@ void arbiter_ratelimit_remove_bulk(const char **ips, int count) {
 
 const char *arbiter_ratelimit_strerror(int code) {
     switch (code) {
-    case ARB_RL_OK:           return "tamam";
-    case ARB_RL_ERR_ARGS:     return "gecersiz IP veya deger";
-    case ARB_RL_ERR_TC:       return "tc bulunamadi / komut basarisiz";
-    case ARB_RL_ERR_IPTABLES: return "iptables kullanilamadi";
-    case ARB_RL_ERR_IFACE:    return "ag arayuzu bilinmiyor";
-    case ARB_RL_ERR_IFB:      return "ifb/ingress hatti kurulamadi";
-    case ARB_RL_ERR_FULL:     return "rate limit tablosu dolu";
-    case ARB_RL_ERR_NOTFOUND: return "kayit bulunamadi";
-    default:                  return "bilinmeyen hata";
+    case ARB_RL_OK:           return "ok";
+    case ARB_RL_ERR_ARGS:     return "invalid IP or rate value";
+    case ARB_RL_ERR_TC:       return "tc not found or command failed";
+    case ARB_RL_ERR_IPTABLES: return "iptables unavailable";
+    case ARB_RL_ERR_IFACE:    return "unknown network interface";
+    case ARB_RL_ERR_IFB:      return "ifb/ingress setup failed";
+    case ARB_RL_ERR_FULL:     return "rate limit table full";
+    case ARB_RL_ERR_NOTFOUND: return "entry not found";
+    default:                  return "unknown error";
     }
 }

@@ -177,9 +177,9 @@ static void nm_draw_inspector(int x, int y, int w, int h,
   for (int li = 0; li < sel_p->layer_count; li++)
     if (sel_p->layers[li].type == LAYER_UDP) is_udp_pkt = 1;
 
-  int fw = ui_text_w("AKIŞI TAKİP ET", 7) + 16;
+  int fw = ui_text_w("FOLLOW STREAM", 7) + 16;
   Rectangle fbtn = {xbtn.x - 6.0f - (float)fw, (float)(y + 6), (float)fw, 18.0f};
-  if (ui_action_btn(fbtn, "AKIŞI TAKİP ET", COLOR_ACCENT2, can_follow, 7)) {
+  if (ui_action_btn(fbtn, "FOLLOW STREAM", COLOR_ACCENT2, can_follow, 7)) {
     char expr[256];
     snprintf(expr, sizeof(expr),
              "ip.addr == %s and ip.addr == %s and %s.port == %s and %s.port == %s",
@@ -192,7 +192,7 @@ static void nm_draw_inspector(int x, int y, int w, int h,
   /* Sol ust: Paket basligi + protokol + boyut + Domain/SNI rozeti */
   int lim = (int)fbtn.x - 8;
   DrawRectangle(cx, y + 10, 3, 9, COLOR_ACCENT);
-  snprintf(buf, sizeof(buf), "PAKET #%d", sel_p->packet_number);
+  snprintf(buf, sizeof(buf), "PACKET #%d", sel_p->packet_number);
   DrawTextC(buf, cx + 9, y + 9, 9, COLOR_TEXT);
   int bx = cx + 9 + ui_text_w(buf, 9) + 8;
 
@@ -260,12 +260,12 @@ static void nm_draw_inspector(int x, int y, int w, int h,
     /* Toplam icerik yuksekligi */
     int content_h = 6;
     for (int i = 0; i < sel_p->layer_count; i++) {
-      content_h += 24;
+      content_h += 25;
       if (g_selected_layer == i) {
         int lines = 1;
         for (int k = 0; sel_p->layers[i].fields[k]; k++)
           if (sel_p->layers[i].fields[k] == '\n') lines++;
-        content_h += lines * 13 + 10;
+        content_h += lines * 15 + 10;
       }
     }
     float max_sc = (float)content_h - (float)body_h;
@@ -289,7 +289,7 @@ static void nm_draw_inspector(int x, int y, int w, int h,
       Color lc = nm_layer_color(l);
       int open = (g_selected_layer == i);
 
-      Rectangle lr = {(float)(cx + 4), (float)cy2, (float)row_w, 21.0f};
+      Rectangle lr = {(float)(cx + 4), (float)cy2, (float)row_w, 22.0f};
       int hov = CheckCollisionPointRec(GetMousePosition(), lr);
       DrawRectangleRounded(lr, 0.14f, 4,
                            open ? ui_alpha(lc, 28)
@@ -300,7 +300,7 @@ static void nm_draw_inspector(int x, int y, int w, int h,
                                        : ui_alpha(COLOR_BORDER, 90));
 
       /* [+]/[-] kutusu */
-      Rectangle tb = {lr.x + 4, lr.y + 3, 14, 15};
+      Rectangle tb = {lr.x + 4, lr.y + 3, 15, 16};
       DrawRectangleRounded(tb, 0.25f, 3, ui_alpha(lc, 40));
       DrawTextC(open ? "-" : "+", (int)tb.x + 4, (int)tb.y + 3, 9, lc);
 
@@ -310,26 +310,26 @@ static void nm_draw_inspector(int x, int y, int w, int h,
       if (l->length > 0) {
         snprintf(obuf, sizeof(obuf), "%dB", l->length);
         obw = ui_text_w(obuf, 7) + 8;
-        DrawTextC(obuf, (int)(lr.x + lr.width) - obw + 2, (int)lr.y + 7, 7,
+        DrawTextC(obuf, (int)(lr.x + lr.width) - obw + 2, (int)lr.y + 6, 7,
                   COLOR_TEXT_DIM);
       }
 
       char lhead[320];
       snprintf(lhead, sizeof(lhead), "%s: %s", l->name, l->summary);
-      int max_lh = row_w - 26 - obw;
-      ui_clip_text((int)lr.x + 23, (int)lr.y + 6, 8, open ? COLOR_TEXT : lc,
+      int max_lh = row_w - 28 - obw;
+      ui_clip_text((int)lr.x + 24, (int)lr.y + 6, 8, open ? COLOR_TEXT : lc,
                    max_lh, lhead);
 
       if (hov && IsMouseButtonPressed(MOUSE_BUTTON_LEFT)) {
         g_selected_layer = open ? -1 : i;
       }
-      cy2 += 24;
+      cy2 += 25;
 
       if (open) {
         int lines = 1;
         for (int k = 0; l->fields[k]; k++)
           if (l->fields[k] == '\n') lines++;
-        int fbox_h = lines * 13 + 6;
+        int fbox_h = lines * 15 + 6;
         Rectangle fb = {(float)(cx + 10), (float)cy2, (float)(row_w - 8),
                         (float)fbox_h};
         DrawRectangleRounded(fb, 0.06f, 4, (Color){14, 14, 16, 255});
@@ -343,7 +343,7 @@ static void nm_draw_inspector(int x, int y, int w, int h,
         while (line != NULL) {
           ui_clip_text((int)fb.x + 8, fy, 8, COLOR_TEXT_SEC, (int)fb.width - 12,
                        line);
-          fy += 13;
+          fy += 15;
           line = strtok(NULL, "\n");
         }
         cy2 += fbox_h + 4;
@@ -372,7 +372,7 @@ static void nm_draw_inspector(int x, int y, int w, int h,
       int hx = right_x + 8 + ui_text_w("HEX / ASCII", 7) + 10;
       ui_clip_text(hx, body_y + 5, 7, hl_col, (right_x + right_w - 8) - hx, buf);
     } else {
-      snprintf(buf, sizeof(buf), "0x0000-0x%04X · katmana tıkla: byte vurgula",
+      snprintf(buf, sizeof(buf), "0x0000-0x%04X · click a layer to highlight bytes",
                sel_p->raw_len > 0 ? (unsigned)(sel_p->raw_len - 1) : 0u);
       int hx = right_x + 8 + ui_text_w("HEX / ASCII", 7) + 10;
       ui_clip_text(hx, body_y + 5, 7, COLOR_TEXT_DIM,
@@ -384,7 +384,7 @@ static void nm_draw_inspector(int x, int y, int w, int h,
     int hview_y = body_y + htop_h + 2;
     int hview_h = body_h - htop_h - 4;
     int nrows = (sel_p->raw_len + 15) / 16;
-    int hrow_h = 13;
+    int hrow_h = 15;
     float hcontent = (float)(nrows * hrow_h + 6);
     float hmax = hcontent - (float)hview_h;
     if (hmax < 0) hmax = 0;
@@ -399,10 +399,10 @@ static void nm_draw_inspector(int x, int y, int w, int h,
 
     /* Sabit hizali sutun koordinatlari (orantili fontta bile tam hiza) */
     int avail_w = right_w - (hmax > 0 ? 16 : 10);
-    int show_ascii = (avail_w >= 372);
-    int cell_w = (avail_w >= 384) ? 14 : 13;
+    int show_ascii = (avail_w >= 412);
+    int cell_w = (avail_w >= 430) ? 16 : 15;
     int off_x  = right_x + 8;
-    int hex_x  = off_x + 34;
+    int hex_x  = off_x + 38;
     int asc_x  = hex_x + 16 * cell_w + 14;
 
     BeginScissorModeScaled(right_x + 2, hview_y,
@@ -428,9 +428,9 @@ static void nm_draw_inspector(int x, int y, int w, int h,
         DrawTextC(hb, bx, ry + 2, 8, in_hl ? hl_col : COLOR_TEXT_SEC);
 
         if (show_ascii) {
-          int ax = asc_x + c2 * 6;
+          int ax = asc_x + c2 * 7;
           if (in_hl) {
-            DrawRectangle(ax, ry + 1, 6, hrow_h - 1, ui_alpha(hl_col, 44));
+            DrawRectangle(ax, ry + 1, 7, hrow_h - 1, ui_alpha(hl_col, 44));
           }
           unsigned char ch = sel_p->raw_data[bi];
           char ab[2] = { (char)((ch >= 32 && ch <= 126) ? ch : '.'), '\0' };
@@ -541,7 +541,7 @@ void draw_panel_siphon(int W, int H) {
     DrawTextC("SIPHON", lx, cy, 12, COLOR_TEXT);
     {
       int mode = full_monitor_get_mode();
-      const char *mstr = (mode == 2) ? "PCAP" : (mode == 1) ? "PROCFS" : "KAPALI";
+      const char *mstr = (mode == 2) ? "PCAP" : (mode == 1) ? "PROCFS" : "OFF";
       Color mc = (mode == 2) ? COLOR_GREEN
                              : (mode == 1 ? COLOR_ACCENT2 : COLOR_TEXT_DIM);
       int mw = ui_text_w(mstr, 7);
@@ -557,19 +557,19 @@ void draw_panel_siphon(int W, int H) {
       if (g_nm_target[0])
         snprintf(hhint, sizeof(hhint), "%s", g_nm_target);
       else
-        snprintf(hhint, sizeof(hhint), "%d izlenen", g_mon_count);
-      ui_section_header(lx, cy, lw, "HEDEF IP", COLOR_ACCENT, hhint,
+        snprintf(hhint, sizeof(hhint), "%d watched", g_mon_count);
+      ui_section_header(lx, cy, lw, "TARGET HOST", COLOR_ACCENT, hhint,
                         g_nm_target[0] ? COLOR_ACCENT2 : COLOR_TEXT_DIM);
     }
-    cy += 14;
+    cy += 15;
 
-    int ip_list_h = 96;
+    int ip_list_h = 98;
     Rectangle ip_area = {(float)lx, (float)cy, (float)lw, (float)ip_list_h};
     DrawRectangleRounded(ip_area, 0.03f, 4, (Color){18, 18, 20, 255});
     DrawRectangleRoundedLinesEx(ip_area, 0.03f, 4, 1.0f,
                                 ui_alpha(COLOR_BORDER, 115));
 
-    int item_h = 20;
+    int item_h = 22;
     float ip_content = (float)(g_mon_count * item_h + 4);
     float ip_max_scroll = ip_content - (float)ip_list_h;
     if (ip_max_scroll < 0) ip_max_scroll = 0;
@@ -586,7 +586,7 @@ void draw_panel_siphon(int W, int H) {
                            ip_list_h - 2);
     if (g_mon_count == 0) {
       ui_clip_text(lx + 8, cy + 10, 8, COLOR_TEXT_DIM, lw - 16,
-                   "İzleme listesi boş — Dashboard'dan ekleyin.");
+                   "Watchlist empty — add hosts in Dashboard.");
     }
     for (int i = 0; i < g_mon_count; i++) {
       int iy = cy + 2 + i * item_h - (int)g_scroll_nm_devices;
@@ -629,20 +629,20 @@ void draw_panel_siphon(int W, int H) {
     /* --- 2. Akis Kontrolu & MITM Sagligi --- */
     {
       const char *ahint = (g_capture_all || g_capture_active_ip[0])
-                              ? (g_nm_flow_paused ? "duraklatıldı" : "canlı")
-                              : "pasif";
+                              ? (g_nm_flow_paused ? "paused" : "live")
+                              : "idle";
       Color ahc = (g_capture_all || g_capture_active_ip[0])
                       ? (g_nm_flow_paused ? COLOR_ACCENT2 : COLOR_GREEN)
                       : COLOR_TEXT_DIM;
-      ui_section_header(lx, cy, lw, "AKIŞ KONTROLÜ", COLOR_GREEN, ahint, ahc);
+      ui_section_header(lx, cy, lw, "STREAM CONTROL", COLOR_GREEN, ahint, ahc);
     }
-    cy += 15;
+    cy += 16;
 
     {
       int monitoring = (g_capture_all || g_capture_active_ip[0]);
-      const char *flbl = g_nm_flow_paused ? "DEVAM ET" : "AKIŞI DURAKLAT";
+      const char *flbl = g_nm_flow_paused ? "RESUME" : "PAUSE";
       int w1 = ui_text_w(flbl, 8) + 20;
-      int w2 = ui_text_w("BUFFER TEMİZLE", 8) + 20;
+      int w2 = ui_text_w("CLEAR BUFFER", 8) + 20;
       if (ui_action_btn((Rectangle){(float)lx, (float)cy, (float)w1, 22.0f},
                         flbl, g_nm_flow_paused ? COLOR_GREEN : COLOR_ACCENT2,
                         monitoring, 8)) {
@@ -650,7 +650,7 @@ void draw_panel_siphon(int W, int H) {
         g_nm_flow_dirty = 1;
       }
       if (ui_action_btn((Rectangle){(float)(lx + w1 + 6), (float)cy, (float)w2, 22.0f},
-                        "BUFFER TEMİZLE", COLOR_RED, c0 > 0 || nm_dpc > 0, 8)) {
+                        "CLEAR BUFFER", COLOR_RED, c0 > 0 || nm_dpc > 0, 8)) {
         full_monitor_clear();
         g_scroll_nm_flows = 0;
         g_nm_auto_scroll = 1;
@@ -669,7 +669,7 @@ void draw_panel_siphon(int W, int H) {
       int prev = g_nm_hide_own_arp;
       g_nm_hide_own_arp = nm_switch(
           lx, (Rectangle){(float)(lx + lw - 30), (float)cy, 30.0f, 14.0f},
-          g_nm_hide_own_arp, "Kendi ARP trafiğini gizle");
+          g_nm_hide_own_arp, "Hide local ARP traffic");
       if (g_nm_hide_own_arp != prev) g_nm_flow_dirty = 1;
     }
     cy += 20;
@@ -683,7 +683,7 @@ void draw_panel_siphon(int W, int H) {
       int fwd6     = arp_spoof_ipv6_forward_status();
       int wlan     = (g_scan.local_iface[0] == 'w' && g_scan.local_iface[1] == 'l');
 
-      int box_h = 40 + (!spoof_on ? 12 : 0) + (wlan ? 12 : 0);
+      int box_h = 44 + (!spoof_on ? 14 : 0) + (wlan ? 14 : 0);
       Rectangle mb = {(float)lx, (float)cy, (float)lw, (float)box_h};
       DrawRectangleRounded(mb, 0.04f, 4, (Color){18, 18, 20, 255});
       DrawRectangleRoundedLinesEx(mb, 0.04f, 4, 1.0f,
@@ -691,36 +691,36 @@ void draw_panel_siphon(int W, int H) {
                                            : ui_alpha(COLOR_RED, 120));
 
       int my = cy + 6;
-      draw_led((float)(lx + 9), (float)(my + 4), 2.5f,
+      draw_led((float)(lx + 9), (float)(my + 5), 2.5f,
                spoof_on ? COLOR_GREEN : COLOR_RED, spoof_on);
-      DrawTextC(spoof_on ? "ARP SPOOF: AKTİF" : "ARP SPOOF: KAPALI",
+      DrawTextC(spoof_on ? "ARP SPOOF: ACTIVE" : "ARP SPOOF: OFF",
                 lx + 17, my, 8, spoof_on ? COLOR_GREEN : COLOR_RED);
       snprintf(buf, sizeof(buf), "v4:%s v6:%s",
                fwd4 == 1 ? "ON" : (fwd4 == 0 ? "OFF" : "?"),
                fwd6 == 1 ? "ON" : (fwd6 == 0 ? "OFF" : "?"));
       DrawTextC(buf, lx + lw - ui_text_w(buf, 7) - 6, my + 1, 7,
                 fwd4 == 1 ? COLOR_TEXT_SEC : COLOR_ACCENT2);
-      my += 14;
+      my += 15;
 
       if (mitm)
-        snprintf(buf, sizeof(buf), "TAM MITM: hedef ↔ %d cihaz", pcount);
+        snprintf(buf, sizeof(buf), "FULL MITM: target <-> %d hosts", pcount);
       else if (g_capture_all)
-        snprintf(buf, sizeof(buf), "%d cihaz gateway üzerinden izleniyor",
+        snprintf(buf, sizeof(buf), "%d hosts monitored via gateway",
                  arp_spoof_get_target_count());
       else
-        snprintf(buf, sizeof(buf), "Hedef pasif yakalama");
+        snprintf(buf, sizeof(buf), "Passive target capture");
       ui_clip_text(lx + 8, my, 7, mitm ? COLOR_SOFT_ORANGE : COLOR_TEXT_SEC,
                    lw - 16, buf);
-      my += 12;
+      my += 14;
 
       if (!spoof_on) {
         ui_clip_text(lx + 8, my, 7, COLOR_RED, lw - 16,
-                     "Root / cap_net_raw gerekli.");
-        my += 12;
+                     "Requires root / cap_net_raw.");
+        my += 14;
       }
       if (wlan) {
         ui_clip_text(lx + 8, my, 7, COLOR_ACCENT2, lw - 16,
-                     "Wi-Fi uyarısı: Ethernet / SPAN önerilir.");
+                     "Wi-Fi note: Ethernet / SPAN recommended.");
       }
       cy += box_h + 10;
     } else {
@@ -735,17 +735,17 @@ void draw_panel_siphon(int W, int H) {
         snprintf(rhint, sizeof(rhint), "%.1f KB",
                  full_monitor_pcap_record_bytes() / 1024.0);
       else
-        snprintf(rhint, sizeof(rhint), "hazır");
-      ui_section_header(lx, cy, lw, "PCAP KAYDI", COLOR_ACCENT2, rhint,
+        snprintf(rhint, sizeof(rhint), "ready");
+      ui_section_header(lx, cy, lw, "PCAP RECORDING", COLOR_ACCENT2, rhint,
                         rec ? COLOR_GREEN : COLOR_TEXT_DIM);
     }
-    cy += 14;
+    cy += 15;
 
     {
       int rec = full_monitor_pcap_record_is_active();
-      int ts_w = ui_text_w("ZAMAN", 7) + 12;
-      Rectangle pbox = {(float)lx, (float)cy, (float)(lw - ts_w - 4), 20.0f};
-      Rectangle tbtn = {pbox.x + pbox.width + 4.0f, (float)cy, (float)ts_w, 20.0f};
+      int ts_w = ui_text_w("STAMP", 7) + 14;
+      Rectangle pbox = {(float)lx, (float)cy, (float)(lw - ts_w - 4), 21.0f};
+      Rectangle tbtn = {pbox.x + pbox.width + 4.0f, (float)cy, (float)ts_w, 21.0f};
       if (IsMouseButtonPressed(MOUSE_BUTTON_LEFT)) {
         if (!rec && CheckCollisionPointRec(GetMousePosition(), pbox)) {
           g_pcap_path_edit = 1;
@@ -769,7 +769,7 @@ void draw_panel_siphon(int W, int H) {
         if (IsKeyPressed(KEY_ENTER) || IsKeyPressed(KEY_ESCAPE))
           g_pcap_path_edit = 0;
       }
-      if (ui_action_btn(tbtn, "ZAMAN", COLOR_ACCENT2, !rec, 7)) {
+      if (ui_action_btn(tbtn, "STAMP", COLOR_ACCENT2, !rec, 7)) {
         time_t now = time(NULL);
         struct tm tmv;
         localtime_r(&now, &tmv);
@@ -778,18 +778,21 @@ void draw_panel_siphon(int W, int H) {
                  tmv.tm_year + 1900, tmv.tm_mon + 1, tmv.tm_mday,
                  tmv.tm_hour, tmv.tm_min, tmv.tm_sec);
       }
-      cy += 24;
+      cy += 26;
 
       int can_rec = (g_capture_all || g_capture_active_ip[0] != '\0');
-      Rectangle rbtn = {(float)lx, (float)cy, (float)lw, 22.0f};
+      const char *rlbl = rec ? "STOP RECORDING" : "RECORD PCAP";
+      int rbw = ui_text_w(rlbl, 8) + (rec ? 36 : 24);
+      if (rbw > lw) rbw = lw;
+      Rectangle rbtn = {(float)lx, (float)cy, (float)rbw, 22.0f};
       if (rec) {
-        if (ui_action_btn(rbtn, "KAYDI DURDUR", COLOR_RED, 1, 8)) {
+        if (ui_action_btn(rbtn, rlbl, COLOR_RED, 1, 8)) {
           full_monitor_pcap_record_stop();
           g_pcap_rec_fail = 0;
         }
-        draw_led(rbtn.x + 12.0f, rbtn.y + 11.0f, 3.0f, COLOR_RED, 1);
+        draw_led(rbtn.x + 10.0f, rbtn.y + 11.0f, 3.0f, COLOR_RED, 1);
       } else {
-        if (ui_action_btn(rbtn, "PCAP KAYDET", COLOR_GREEN, can_rec, 8)) {
+        if (ui_action_btn(rbtn, rlbl, COLOR_GREEN, can_rec, 8)) {
           const char *path = g_pcap_path[0] ? g_pcap_path : "/tmp/ashwire.pcap";
           g_pcap_rec_fail = (full_monitor_pcap_record_start(path) != 0);
         }
@@ -797,24 +800,24 @@ void draw_panel_siphon(int W, int H) {
       cy += 26;
       if (g_pcap_rec_fail) {
         ui_clip_text(lx, cy, 7, COLOR_RED, lw,
-                     "Kayıt başlatılamadı (izleme aktif ve yol yazılabilir olmalı).");
-        cy += 12;
+                     "Cannot start recording (capture active & path writable).");
+        cy += 14;
       }
     }
     cy += 6;
 
     /* --- 4. Protokol Dagilimi (FullStats — yeni Wireshark ozeti) --- */
     {
-      int footer_need = 54;
+      int footer_need = 56;
       int rem = (py + panel_h - footer_need) - cy;
-      if (rem >= 76) {
+      if (rem >= 80) {
         char thint[32];
-        snprintf(thint, sizeof(thint), "%d toplam", g_nm_stats.total);
-        ui_section_header(lx, cy, lw, "PROTOKOL DAĞILIMI", COLOR_SOFT_ORANGE,
+        snprintf(thint, sizeof(thint), "%d total", g_nm_stats.total);
+        ui_section_header(lx, cy, lw, "PROTOCOL MIX", COLOR_SOFT_ORANGE,
                           thint, COLOR_TEXT_DIM);
-        cy += 14;
+        cy += 15;
 
-        Rectangle sb = {(float)lx, (float)cy, (float)lw, 68.0f};
+        Rectangle sb = {(float)lx, (float)cy, (float)lw, 74.0f};
         DrawRectangleRounded(sb, 0.04f, 4, (Color){18, 18, 20, 255});
         DrawRectangleRoundedLinesEx(sb, 0.04f, 4, 1.0f,
                                     ui_alpha(COLOR_BORDER, 110));
@@ -832,29 +835,29 @@ void draw_panel_siphon(int W, int H) {
           { "ICMP", g_nm_stats.icmp, COLOR_RED,         "DHCP", g_nm_stats.dhcp + g_nm_stats.mdns, COLOR_TEXT_SEC },
         };
         for (int i = 0; i < 4; i++) {
-          int ry = cy + 6 + i * 15;
+          int ry = cy + 7 + i * 16;
           char nb[16];
-          DrawCircle(c1x + 3, ry + 4, 2.3f, pstats[i].c1);
+          DrawCircle(c1x + 3, ry + 5, 2.3f, pstats[i].c1);
           DrawTextC(pstats[i].n1, c1x + 10, ry, 7, COLOR_TEXT_SEC);
           snprintf(nb, sizeof(nb), "%d", pstats[i].v1);
           DrawTextC(nb, c1x + colw - ui_text_w(nb, 7) - 4, ry, 7,
                     pstats[i].v1 > 0 ? pstats[i].c1 : COLOR_TEXT_DIM);
 
-          DrawCircle(c2x + 3, ry + 4, 2.3f, pstats[i].c2);
+          DrawCircle(c2x + 3, ry + 5, 2.3f, pstats[i].c2);
           DrawTextC(pstats[i].n2, c2x + 10, ry, 7, COLOR_TEXT_SEC);
           snprintf(nb, sizeof(nb), "%d", pstats[i].v2);
           DrawTextC(nb, c2x + colw - ui_text_w(nb, 7) - 2, ry, 7,
                     pstats[i].v2 > 0 ? pstats[i].c2 : COLOR_TEXT_DIM);
         }
-        cy += 76;
+        cy += 82;
       }
     }
 
     /* --- Alt: Aktivite Dilimleri (son 12) + Kendi MAC --- */
     {
-      int ly = py + panel_h - 46;
+      int ly = py + panel_h - 48;
       DrawRectangle(lx, ly, lw, 1, ui_alpha(COLOR_BORDER, 90));
-      DrawTextC("AKTİVİTE (son 12)", lx, ly + 7, 7, COLOR_TEXT_DIM);
+      DrawTextC("ACTIVITY (last 12)", lx, ly + 7, 7, COLOR_TEXT_DIM);
       if (have_own_mac) {
         DrawTextC(own_mac_buf, lx + lw - ui_text_w(own_mac_buf, 7), ly + 7, 7,
                   COLOR_TEXT_DIM);
@@ -883,7 +886,7 @@ void draw_panel_siphon(int W, int H) {
           pr = pr ? pr + 1 : "";
           sc = (idx < nslots) ? proto_color(pr) : (Color){54, 52, 50, 255};
         }
-        DrawCircle(sx, ly + 23, 3.0f, sc);
+        DrawCircle(sx, ly + 24, 3.0f, sc);
       }
       if (nt > 0 && atoks[0]) {
         char ipx[128];
@@ -891,11 +894,11 @@ void draw_panel_siphon(int W, int H) {
         if (plen >= sizeof(ipx)) plen = sizeof(ipx) - 1;
         memcpy(ipx, atoks[0], plen);
         ipx[plen] = '\0';
-        snprintf(buf, sizeof(buf), "son: %s (aktif %d)", ipx, nslots);
-        ui_clip_text(lx, ly + 32, 7, COLOR_TEXT_DIM, lw, buf);
+        snprintf(buf, sizeof(buf), "last: %s (%d active)", ipx, nslots);
+        ui_clip_text(lx, ly + 33, 7, COLOR_TEXT_DIM, lw, buf);
       } else {
-        ui_clip_text(lx, ly + 32, 7, COLOR_TEXT_DIM, lw,
-                     "Aktif trafik bekleniyor...");
+        ui_clip_text(lx, ly + 33, 7, COLOR_TEXT_DIM, lw,
+                     "Waiting for live traffic...");
       }
     }
   }
@@ -956,8 +959,8 @@ void draw_panel_siphon(int W, int H) {
 
   /* Baslik + paket sayaci + zaman formati cipleri */
   {
-    /* Sag: Zaman formati secici (SAAT / GORELI / DELTA) */
-    const char *tmodes[3] = { "SAAT", "GÖRELİ", "DELTA" };
+    /* Sag: Zaman formati secici (TIME / REL / DELTA) */
+    const char *tmodes[3] = { "TIME", "REL", "DELTA" };
     int tws[3];
     int total_tw = 0;
     for (int i = 0; i < 3; i++) {
@@ -976,23 +979,23 @@ void draw_panel_siphon(int W, int H) {
     int hx = rx + 10;
     DrawRectangle(hx, py + 10, 3, 9, COLOR_ACCENT);
     if (g_nm_target[0])
-      snprintf(buf, sizeof(buf), "TRAFİK  ·  %s", g_nm_target);
+      snprintf(buf, sizeof(buf), "TRAFFIC  ·  %s", g_nm_target);
     else
-      snprintf(buf, sizeof(buf), "PAKET LİSTESİ");
+      snprintf(buf, sizeof(buf), "PACKET STREAM");
     DrawTextC(buf, hx + 9, py + 9, 9, COLOR_TEXT);
     int bx = hx + 9 + ui_text_w(buf, 9) + 8;
 
     char pcnt[48];
-    snprintf(pcnt, sizeof(pcnt), "%d paket", nm_dpc);
+    snprintf(pcnt, sizeof(pcnt), "%d pkts", nm_dpc);
     if (bx + ui_text_w(pcnt, 7) + 12 <= tlim)
       bx += ui_pill_badge(bx, py + 7, pcnt, 7,
                           nm_dpc > 0 ? COLOR_GREEN : COLOR_TEXT_DIM) + 5;
 
-    if (g_nm_flow_paused && bx + ui_text_w("DURAKLATILDI", 7) + 12 <= tlim)
-      bx += ui_pill_badge(bx, py + 7, "DURAKLATILDI", 7, COLOR_ACCENT2) + 5;
+    if (g_nm_flow_paused && bx + ui_text_w("PAUSED", 7) + 12 <= tlim)
+      bx += ui_pill_badge(bx, py + 7, "PAUSED", 7, COLOR_ACCENT2) + 5;
     else if (show_packets && !capture_for_this && c0 > 0 &&
-             bx + ui_text_w("TAMAMLANDI", 7) + 12 <= tlim)
-      bx += ui_pill_badge(bx, py + 7, "DURDURULDU", 7, COLOR_ACCENT2) + 5;
+             bx + ui_text_w("STOPPED", 7) + 12 <= tlim)
+      bx += ui_pill_badge(bx, py + 7, "STOPPED", 7, COLOR_ACCENT2) + 5;
 
     if (capture_for_this && full_monitor_mirror_suspected()) {
       char mbuf[64];
@@ -1011,10 +1014,10 @@ void draw_panel_siphon(int W, int H) {
   int fv = (g_pkt_filter[0] == '\0') || filter_engine_expr_valid(g_pkt_filter);
   int has_flt = (g_pkt_filter[0] != '\0');
   {
-    DrawTextC("Filtre:", rx + 10, fb_y + 6, 9, COLOR_TEXT_SEC);
-    int fx = rx + 48;
+    DrawTextC("Filter:", rx + 10, fb_y + 6, 9, COLOR_TEXT_SEC);
+    int fx = rx + 50;
     int clr_w = has_flt ? 22 : 0;
-    int bad_w = (!fv) ? (ui_text_w("GEÇERSİZ", 7) + 16) : 0;
+    int bad_w = (!fv) ? (ui_text_w("INVALID", 7) + 16) : 0;
     int fbw = (rx + result_w - 10) - fx - clr_w - bad_w - (has_flt ? 4 : 0) - (bad_w ? 4 : 0);
     if (fbw < 80) fbw = 80;
 
@@ -1036,7 +1039,7 @@ void draw_panel_siphon(int W, int H) {
     /* Wireshark gecerlilik cercevesi: gecerli=yesil, gecersiz=kirmizi */
     if (!fv) {
       DrawRectangleLinesEx(fbb, 1.3f, COLOR_RED);
-      ui_pill_badge(fx + fbw + 4, fb_y + 5, "GEÇERSİZ", 7, COLOR_RED);
+      ui_pill_badge(fx + fbw + 4, fb_y + 5, "INVALID", 7, COLOR_RED);
     } else if (has_flt) {
       DrawRectangleLinesEx(fbb, 1.2f, ui_alpha(COLOR_GREEN, 190));
     }
@@ -1044,7 +1047,7 @@ void draw_panel_siphon(int W, int H) {
     if (!has_flt && !g_pkt_filter_active) {
       ui_clip_text(fx + 7, fb_y + 7, 7, ui_alpha(COLOR_TEXT_DIM, 155),
                    fbw - 14,
-                   "ör. !arp and tcp.port == 443 · domain contains google · frame.len > 100 · tcp.flags.syn");
+                   "e.g. !arp and tcp.port == 443 · domain contains google · frame.len > 100 · tcp.flags.syn");
     }
 
     /* Yalnizca filtreyi temizle (buffer korunur!) */
@@ -1070,7 +1073,7 @@ void draw_panel_siphon(int W, int H) {
   int chip_y = fb_y + 27;
   {
     static const struct { const char *lbl; const char *expr; Color col; } qf[] = {
-      { "TÜMÜ", "",     COLOR_ACCENT2 },
+      { "ALL",  "",     COLOR_ACCENT2 },
       { "TCP",  "tcp",  COLOR_SOFT_ORANGE },
       { "UDP",  "udp",  COLOR_ACCENT2 },
       { "DNS",  "dns",  COLOR_GREEN },
@@ -1087,7 +1090,7 @@ void draw_panel_siphon(int W, int H) {
       int qw = ui_text_w(qf[i].lbl, 7) + 14;
       if (qx + qw > qlim) break;
       int act = (strcasecmp(g_pkt_filter, qf[i].expr) == 0);
-      if (ui_toggle_chip((Rectangle){(float)qx, (float)chip_y, (float)qw, 17.0f},
+      if (ui_toggle_chip((Rectangle){(float)qx, (float)chip_y, (float)qw, 18.0f},
                          qf[i].lbl, act, qf[i].col, 1, 7)) {
         nm_set_filter(act && i > 0 ? "" : qf[i].expr);
       }
@@ -1096,38 +1099,38 @@ void draw_panel_siphon(int W, int H) {
   }
 
   /* --- Tablo Sutun Basliklari --- */
-  int tbl_y = chip_y + 23;
+  int tbl_y = chip_y + 24;
   int c_no   = rx + 10;
-  int c_time = rx + 54;
-  int c_src  = rx + 114;
-  int c_dst  = rx + 216;
-  int c_pro  = rx + 318;
-  int c_len  = rx + 372;
-  int c_info = rx + 412;
+  int c_time = rx + 56;
+  int c_src  = rx + 122;
+  int c_dst  = rx + 234;
+  int c_pro  = rx + 346;
+  int c_len  = rx + 404;
+  int c_info = rx + 448;
 
   DrawTextC("NO", c_no, tbl_y, 7, COLOR_TEXT_DIM);
-  DrawTextC(g_nm_time_mode == 0 ? "ZAMAN"
-                                : (g_nm_time_mode == 1 ? "GÖRELİ" : "DELTA"),
+  DrawTextC(g_nm_time_mode == 0 ? "TIME"
+                                : (g_nm_time_mode == 1 ? "REL" : "DELTA"),
             c_time, tbl_y, 7, COLOR_TEXT_DIM);
-  DrawTextC("KAYNAK", c_src, tbl_y, 7, COLOR_TEXT_DIM);
-  DrawTextC("HEDEF", c_dst, tbl_y, 7, COLOR_TEXT_DIM);
+  DrawTextC("SOURCE", c_src, tbl_y, 7, COLOR_TEXT_DIM);
+  DrawTextC("DESTINATION", c_dst, tbl_y, 7, COLOR_TEXT_DIM);
   DrawTextC("PROTO", c_pro, tbl_y, 7, COLOR_ACCENT2);
   DrawTextC("LEN", c_len, tbl_y, 7, COLOR_TEXT_DIM);
-  DrawTextC("BİLGİ", c_info, tbl_y, 7, COLOR_TEXT_DIM);
-  DrawRectangle(rx + 6, tbl_y + 11, result_w - 12, 1, ui_alpha(COLOR_BORDER, 70));
-  tbl_y += 14;
+  DrawTextC("INFO", c_info, tbl_y, 7, COLOR_TEXT_DIM);
+  DrawRectangle(rx + 6, tbl_y + 12, result_w - 12, 1, ui_alpha(COLOR_BORDER, 70));
+  tbl_y += 15;
 
   /* --- Paket Listesi (SCROLLBAR VE AUTO-SCROLL MANTIGI BIREBIR KORUNUR) --- */
   if (nm_dpc == 0) {
     const char *msg;
     if (!g_nm_target[0])
-      msg = "Soldan bir hedef IP seçin.";
+      msg = "Select a target host on the left.";
     else if (!capture_for_this)
-      msg = "İzleme başlatılmadı — üst panelden AĞI İZLE ile başlatın.";
+      msg = "Monitoring is idle — click START in the top bar.";
     else if (g_pkt_filter[0])
-      msg = "Filtreye uyan paket yok.";
+      msg = "No packets match the current display filter.";
     else
-      msg = "Henüz paket yakalanmadı.";
+      msg = "No packets captured yet.";
     int max_ew = result_w - 24;
     int mw = ui_text_w(msg, 10);
     int mx = (mw < max_ew) ? (rx + result_w / 2 - mw / 2) : (rx + 12);
@@ -1135,8 +1138,8 @@ void draw_panel_siphon(int W, int H) {
                  COLOR_TEXT_DIM, max_ew, msg);
   } else {
     int lh = list_panel_h - (tbl_y - py) - 4;
-    if (lh < 18) lh = 18;
-    float ms = nm_dpc * 18 - lh;
+    if (lh < 20) lh = 20;
+    float ms = nm_dpc * 20 - lh;
     if (ms < 0)
       ms = 0;
     if (g_scroll_nm_flows > ms)
@@ -1166,17 +1169,17 @@ void draw_panel_siphon(int W, int H) {
     double t0 = nm_disp_get(0)->timestamp;
     BeginScissorModeScaled(rx + 2, tbl_y, result_w - 14, lh);
     for (int i = 0; i < nm_dpc; i++) {
-      int iy = tbl_y + i * 18 - (int)g_scroll_nm_flows;
-      if (iy + 18 < tbl_y || iy > tbl_y + lh)
+      int iy = tbl_y + i * 20 - (int)g_scroll_nm_flows;
+      if (iy + 20 < tbl_y || iy > tbl_y + lh)
         continue;
       PacketRecord *p = nm_disp_get(i);
       int is_sel = (p->packet_number == g_selected_packet_num);
 
-      Rectangle pr = {(float)(rx + 4), (float)iy, (float)(result_w - 18), 17.0f};
+      Rectangle pr = {(float)(rx + 4), (float)iy, (float)(result_w - 18), 19.0f};
       int hover = CheckCollisionPointRec(GetMousePosition(), pr);
       if (is_sel) {
         DrawRectangleRec(pr, ui_alpha(COLOR_ACCENT, 30));
-        DrawRectangle((int)pr.x, iy + 1, 2, 15, COLOR_ACCENT);
+        DrawRectangle((int)pr.x, iy + 1, 2, 17, COLOR_ACCENT);
       } else if (hover) {
         DrawRectangleRec(pr, (Color){255, 255, 255, 10});
       } else {
@@ -1187,7 +1190,7 @@ void draw_panel_siphon(int W, int H) {
       Color pc = proto_color(p->protocol);
       char sbuf[32];
       snprintf(sbuf, sizeof(sbuf), "%d", p->packet_number);
-      ui_clip_text(c_no, iy + 4, 8, COLOR_TEXT_DIM, 40, sbuf);
+      ui_clip_text(c_no, iy + 4, 8, COLOR_TEXT_DIM, 42, sbuf);
 
       if (g_nm_time_mode == 0) {
         time_t ts = (time_t)p->timestamp;
@@ -1207,16 +1210,16 @@ void draw_panel_siphon(int W, int H) {
         if (dt < 1.0) snprintf(sbuf, sizeof(sbuf), "+%.0fms", dt * 1000.0);
         else          snprintf(sbuf, sizeof(sbuf), "+%.2fs", dt);
       }
-      ui_clip_text(c_time, iy + 4, 8, COLOR_TEXT_SEC, 56, sbuf);
+      ui_clip_text(c_time, iy + 4, 8, COLOR_TEXT_SEC, 62, sbuf);
 
-      ui_clip_text(c_src, iy + 4, 8, COLOR_TEXT, 98,
+      ui_clip_text(c_src, iy + 4, 8, COLOR_TEXT, 108,
                    p->src_ip[0] ? p->src_ip : p->src_mac);
-      ui_clip_text(c_dst, iy + 4, 8, COLOR_TEXT, 98,
+      ui_clip_text(c_dst, iy + 4, 8, COLOR_TEXT, 108,
                    p->dst_ip[0] ? p->dst_ip : p->dst_mac);
-      ui_clip_text(c_pro, iy + 4, 8, pc, 50, p->protocol);
+      ui_clip_text(c_pro, iy + 4, 8, pc, 54, p->protocol);
 
       snprintf(sbuf, sizeof(sbuf), "%d", p->length);
-      ui_clip_text(c_len, iy + 4, 8, COLOR_TEXT_SEC, 36, sbuf);
+      ui_clip_text(c_len, iy + 4, 8, COLOR_TEXT_SEC, 40, sbuf);
 
       char infoshort[160];
       strncpy(infoshort, p->info, sizeof(infoshort) - 1);
@@ -1241,7 +1244,7 @@ void draw_panel_siphon(int W, int H) {
     }
     EndScissorMode();
     draw_custom_scrollbar((float)(rx + result_w - 10), (float)tbl_y, 10.0f,
-                          (float)lh, (float)(nm_dpc * 18), &g_scroll_nm_flows);
+                          (float)lh, (float)(nm_dpc * 20), &g_scroll_nm_flows);
   }
 
   /* --- Alt Bolme: Wireshark PDU + Vurgulu Hex/ASCII Inspector --- */

@@ -245,11 +245,11 @@ void dossier_default_export_opts(DossierExportOpts *opts) {
     memset(opts, 0, sizeof(*opts));
     opts->format = DOSSIER_FMT_HTML;
     opts->scope  = DOSSIER_SCOPE_NETWORK;
-    snprintf(opts->title, sizeof(opts->title), "Ashwire Ağ Güvenlik Denetim Raporu");
+    snprintf(opts->title, sizeof(opts->title), "Ashwire Network Security Audit Report");
     const char *u = getenv("SUDO_USER");
     if (!u || !u[0]) u = getenv("USER");
     snprintf(opts->analyst, sizeof(opts->analyst), "%.60s",
-             (u && u[0]) ? u : "Güvenlik Analisti");
+             (u && u[0]) ? u : "Security Analyst");
     dossier_default_report_dir(opts->output_dir, sizeof(opts->output_dir));
     opts->inc_inventory       = 1;
     opts->inc_warden          = 1;
@@ -264,11 +264,11 @@ void dossier_default_export_opts(DossierExportOpts *opts) {
 /* ===== Yardimci Isimlendiriciler & Zaman Cozumleme ===== */
 const char *dossier_risk_label(DossierRiskGrade g) {
     switch (g) {
-    case DOSSIER_RISK_CRITICAL: return "KRİTİK";
-    case DOSSIER_RISK_HIGH:     return "YÜKSEK";
-    case DOSSIER_RISK_MEDIUM:   return "ORTA";
-    case DOSSIER_RISK_LOW:      return "DÜŞÜK";
-    default:                    return "TEMİZ";
+    case DOSSIER_RISK_CRITICAL: return "CRITICAL";
+    case DOSSIER_RISK_HIGH:     return "HIGH";
+    case DOSSIER_RISK_MEDIUM:   return "MEDIUM";
+    case DOSSIER_RISK_LOW:      return "LOW";
+    default:                    return "CLEAN";
     }
 }
 
@@ -278,22 +278,22 @@ const char *dossier_source_label(DossierSourceKind s) {
     case DOSSIER_SRC_SONAR:   return "SONAR";
     case DOSSIER_SRC_ARBITER: return "ARBITER";
     case DOSSIER_SRC_AEGIS:   return "AEGIS";
-    default:                  return "ENVANTER";
+    default:                  return "INVENTORY";
     }
 }
 
 const char *dossier_sev_label(int sev) {
-    if (sev >= 4) return "KRİTİK";
-    if (sev == 3) return "YÜKSEK";
-    if (sev == 2) return "ORTA";
-    if (sev == 1) return "DÜŞÜK";
-    return "BİLGİ";
+    if (sev >= 4) return "CRITICAL";
+    if (sev == 3) return "HIGH";
+    if (sev == 2) return "MEDIUM";
+    if (sev == 1) return "LOW";
+    return "INFO";
 }
 
 const char *dossier_killchain_label(int kc) {
-    if (kc >= 3) return "C2 / Etki";
-    if (kc == 2) return "Sızma / Erişim";
-    return "Keşif";
+    if (kc >= 3) return "C2 / Impact";
+    if (kc == 2) return "Intrusion / Access";
+    return "Recon";
 }
 
 static int dos_sev_rank(const char *s) {
@@ -361,15 +361,15 @@ static void dos_fmt_ids_flags(uint32_t f, char *out, size_t sz) {
     out[0] = '\0';
     if (!f) return;
     static const struct { uint32_t bit; const char *name; } map[] = {
-        { IDS_F_SCAN,       "Port Taraması" },
-        { IDS_F_SWEEP,      "Ağ Taraması" },
+        { IDS_F_SCAN,       "Port Scan" },
+        { IDS_F_SWEEP,      "Network Sweep" },
         { IDS_F_BRUTEFORCE, "Brute Force" },
         { IDS_F_FLOOD,      "Flood / DoS" },
         { IDS_F_MALWARE,    "Malware / Exploit" },
         { IDS_F_ARPSPOOF,   "ARP Spoof" },
-        { IDS_F_DNS,        "DNS Anomali" },
-        { IDS_F_TUNNEL,     "DNS Tünel / C2" },
-        { IDS_F_CRED,       "Düz Metin Parola" },
+        { IDS_F_DNS,        "DNS Anomaly" },
+        { IDS_F_TUNNEL,     "DNS Tunnel / C2" },
+        { IDS_F_CRED,       "Cleartext Credentials" },
         { IDS_F_DHCP,       "Rogue DHCP" },
     };
     size_t pos = 0;
@@ -392,34 +392,34 @@ static void dos_append_reason(char *buf, size_t sz, const char *part) {
 static int dos_is_risky_port(int port, const char **why_out, const char **fix_out) {
     switch (port) {
     case 23:
-        if (why_out) *why_out = "Telnet (23) şifresiz uzaktan erişim açık";
-        if (fix_out) *fix_out = "Telnet servisini kapatın ve yalnızca anahtar tabanlı SSH (22) kullanın.";
+        if (why_out) *why_out = "Telnet (23) unencrypted remote access exposed";
+        if (fix_out) *fix_out = "Disable Telnet and enforce key-based SSH (22) only.";
         return 3;
     case 21:
-        if (why_out) *why_out = "FTP (21) düz metin kimlik bilgisi riski";
-        if (fix_out) *fix_out = "Düz FTP yerine SFTP/FTPS kullanın veya gereksizse servisi devre dışı bırakın.";
+        if (why_out) *why_out = "FTP (21) cleartext credential exposure risk";
+        if (fix_out) *fix_out = "Replace plain FTP with SFTP/FTPS or disable the service if unused.";
         return 2;
     case 445:
-        if (why_out) *why_out = "SMB (445) yanal hareket / fidye yazılım yüzeyi";
-        if (fix_out) *fix_out = "SMBv1'i kapatın, SMB imzalamayı zorunlu kılın ve 445 erişimini güvenilir VLAN ile sınırlayın.";
+        if (why_out) *why_out = "SMB (445) lateral movement / ransomware surface";
+        if (fix_out) *fix_out = "Disable SMBv1, enforce SMB signing, and restrict port 445 to trusted VLANs.";
         return 3;
     case 3389:
-        if (why_out) *why_out = "RDP (3389) kaba kuvvet ve zafiyet hedefi";
-        if (fix_out) *fix_out = "NLA (Network Level Auth) açın, RDP'yi VPN arkasına alın ve hesap kilitleme politikası uygulayın.";
+        if (why_out) *why_out = "RDP (3389) brute-force and exploit target";
+        if (fix_out) *fix_out = "Enable NLA, place RDP behind a VPN, and enforce account lockout policies.";
         return 3;
     case 5900:
-        if (why_out) *why_out = "VNC (5900) zayıf kimlik doğrulama riski";
-        if (fix_out) *fix_out = "VNC'yi yalnızca SSH tüneli üzerinden erişilebilir yapın ve güçlü parola zorunlu kılın.";
+        if (why_out) *why_out = "VNC (5900) weak authentication exposure";
+        if (fix_out) *fix_out = "Restrict VNC to SSH tunnels only and require strong authentication.";
         return 2;
     case 6379:
-        if (why_out) *why_out = "Redis (6379) ağa açık bellek içi veritabanı";
-        if (fix_out) *fix_out = "Redis'i 127.0.0.1'e bağlayın, ACL/requirepass ve protected-mode etkinleştirin.";
+        if (why_out) *why_out = "Redis (6379) in-memory database exposed to LAN";
+        if (fix_out) *fix_out = "Bind Redis to 127.0.0.1 and enable ACL/requirepass with protected-mode.";
         return 3;
     case 3306:
     case 5432:
     case 27017:
-        if (why_out) *why_out = "Veritabanı portu doğrudan LAN'a açık";
-        if (fix_out) *fix_out = "Veritabanı dinleyicisini yalnızca uygulama sunucusu IP'siyle güvenlik duvarından kısıtlayın.";
+        if (why_out) *why_out = "Database port directly reachable on LAN";
+        if (fix_out) *fix_out = "Firewall the database listener to allow only authorized application server IPs.";
         return 2;
     default:
         return 0;
@@ -444,8 +444,8 @@ static DossierHost *dos_find_or_add_host(DossierSnapshot *out, const char *ip) {
     DossierHost *h = &out->hosts[out->host_count++];
     memset(h, 0, sizeof(*h));
     snprintf(h->ip, sizeof(h->ip), "%.45s", ip);
-    snprintf(h->device_type, sizeof(h->device_type), "Ağ Cihazı");
-    snprintf(h->ids_status, sizeof(h->ids_status), "TEMİZ");
+    snprintf(h->device_type, sizeof(h->device_type), "Network Device");
+    snprintf(h->ids_status, sizeof(h->ids_status), "CLEAN");
     return h;
 }
 
@@ -477,7 +477,7 @@ static void dos_push_rec(DossierSnapshot *out, int prio, const char *cat,
     }
     DossierRec *r = &out->recs[out->rec_count++];
     r->priority = prio;
-    snprintf(r->category, sizeof(r->category), "%.23s", cat ? cat : "GENEL");
+    snprintf(r->category, sizeof(r->category), "%.23s", cat ? cat : "GENERAL");
     snprintf(r->host_ip, sizeof(r->host_ip), "%.45s", (host_ip && host_ip[0]) ? host_ip : "*");
     snprintf(r->title, sizeof(r->title), "%.95s", title);
     snprintf(r->action, sizeof(r->action), "%.255s", action ? action : "");
@@ -573,10 +573,10 @@ void dossier_build_snapshot(const ScanResults *scan,
                 char det[160];
                 snprintf(det, sizeof(det), "%.20s · %.48s · %.48s",
                          d->mac[0] ? d->mac : "-",
-                         d->vendor[0] ? d->vendor : "Üretici bilinmiyor",
+                         d->vendor[0] ? d->vendor : "Unknown vendor",
                          h->device_type);
                 dos_push_timeline(out, d->discovered_at, DOSSIER_SRC_INVENTORY, 0,
-                                  d->ip, "Cihaz ağda keşfedildi", det);
+                                  d->ip, "Host discovered on LAN", det);
             }
         }
     }
@@ -627,7 +627,7 @@ void dossier_build_snapshot(const ScanResults *scan,
         if (!is_fp) {
             out->total_alerts++;
             char det[192];
-            snprintf(det, sizeof(det), "%.40s -> %.40s:%u (Güven %%%u) · %.72s",
+            snprintf(det, sizeof(det), "%.40s -> %.40s:%u (Conf %u%%) · %.72s",
                      a->src_ip, a->dst_ip, (unsigned)a->dst_port,
                      (unsigned)a->confidence, a->description);
             dos_push_timeline(out, ets, DOSSIER_SRC_WARDEN, sr,
@@ -681,12 +681,12 @@ void dossier_build_snapshot(const ScanResults *scan,
         const IdsIncident *inc = &ids_incs[i];
         int sr = dos_sev_rank(inc->worst_severity);
         char det[192];
-        snprintf(det, sizeof(det), "%.40s -> %.40s · %u uyarı · Aşama: %s · %.48s",
+        snprintf(det, sizeof(det), "%.40s -> %.40s · %u alerts · Stage: %s · %.48s",
                  inc->attacker_ip, inc->victim_ip, inc->alert_count,
                  dossier_killchain_label(inc->killchain), inc->last_sig);
         dos_push_timeline(out, inc->last_seen > 0 ? inc->last_seen : now,
                           DOSSIER_SRC_WARDEN, sr, inc->attacker_ip,
-                          "Korelasyonlu Saldırı Olayı", det);
+                          "Correlated Attack Incident", det);
 
         for (int k = 0; k < out->host_count; k++) {
             DossierHost *h = &out->hosts[k];
@@ -744,10 +744,10 @@ void dossier_build_snapshot(const ScanResults *scan,
             if (evs[0].ts > 0) dts = evs[0].ts;
             if (o->blocked) {
                 char det[192];
-                snprintf(det, sizeof(det), "Alan adı: %.80s -> %.40s (x%lu)",
+                snprintf(det, sizeof(det), "Domain: %.80s -> %.40s (x%lu)",
                          o->domain, evs[0].resolved_ip[0] ? evs[0].resolved_ip : "-", o->count);
                 dos_push_timeline(out, dts, DOSSIER_SRC_ARBITER, 2, o->ip,
-                                  "ARBITER Erişim Engellendi", det);
+                                  "ARBITER Access Blocked", det);
             }
         }
 
@@ -977,18 +977,18 @@ void dossier_build_snapshot(const ScanResults *scan,
         if (h->risk_total > 100) h->risk_total = 100;
         h->risk_grade = dos_score_to_grade(h->risk_total);
 
-        /* Okunakli risk gerekcesi */
+        /* Human-readable risk summary */
         h->risk_reasons[0] = '\0';
         char rtmp[64];
         if (h->vuln_crit > 0) {
-            snprintf(rtmp, sizeof(rtmp), "%d kritik CVE", h->vuln_crit);
+            snprintf(rtmp, sizeof(rtmp), "%d critical CVE", h->vuln_crit);
             dos_append_reason(h->risk_reasons, sizeof(h->risk_reasons), rtmp);
         } else if (h->vuln_high > 0) {
-            snprintf(rtmp, sizeof(rtmp), "%d yüksek CVE", h->vuln_high);
+            snprintf(rtmp, sizeof(rtmp), "%d high CVE", h->vuln_high);
             dos_append_reason(h->risk_reasons, sizeof(h->risk_reasons), rtmp);
         }
         if (h->alert_crit + h->alert_high > 0) {
-            snprintf(rtmp, sizeof(rtmp), "%d kritik/yüksek IDS alarmı", h->alert_crit + h->alert_high);
+            snprintf(rtmp, sizeof(rtmp), "%d critical/high IDS alerts", h->alert_crit + h->alert_high);
             dos_append_reason(h->risk_reasons, sizeof(h->risk_reasons), rtmp);
         }
         if (h->ids_flags) {
@@ -997,41 +997,41 @@ void dossier_build_snapshot(const ScanResults *scan,
             dos_append_reason(h->risk_reasons, sizeof(h->risk_reasons), fbuf);
         }
         if (h->is_arp_blocked)
-            dos_append_reason(h->risk_reasons, sizeof(h->risk_reasons), "ARP KES aktif");
+            dos_append_reason(h->risk_reasons, sizeof(h->risk_reasons), "ARP Cut active");
         if (h->aegis_active_count > 0)
-            dos_append_reason(h->risk_reasons, sizeof(h->risk_reasons), "AEGIS müdahalesi aktif");
+            dos_append_reason(h->risk_reasons, sizeof(h->risk_reasons), "AEGIS response active");
         if (!h->risk_reasons[0]) {
             if (h->open_ports_total > 0) {
-                snprintf(h->risk_reasons, sizeof(h->risk_reasons), "%d açık port (kritik bulgu yok)", h->open_ports_total);
+                snprintf(h->risk_reasons, sizeof(h->risk_reasons), "%d open ports (no critical findings)", h->open_ports_total);
             } else {
-                snprintf(h->risk_reasons, sizeof(h->risk_reasons), "Belirgin tehdit bulgusu yok");
+                snprintf(h->risk_reasons, sizeof(h->risk_reasons), "No notable threat findings");
             }
         }
 
-        /* WARDEN bayraklarina gore otomatik sikilastirma onerileri */
+        /* WARDEN automated hardening recommendations */
         if (h->ids_flags & IDS_F_ARPSPOOF) {
-            dos_push_rec(out, 4, "WARDEN", h->ip, "ARP Spoofing / MITM şüphesi",
-                         "Switch üzerinde Dynamic ARP Inspection (DAI) açın, cihazı inceleyene kadar AEGIS/ARP KES ile izole edin.");
+            dos_push_rec(out, 4, "WARDEN", h->ip, "ARP Spoofing / MITM suspected",
+                         "Enable Dynamic ARP Inspection (DAI) on the switch and isolate the host with AEGIS/ARP Cut until investigated.");
         }
         if (h->ids_flags & IDS_F_CRED) {
-            dos_push_rec(out, 4, "WARDEN", h->ip, "Düz metin kimlik bilgisi sızıntısı",
-                         "HTTP/FTP/Telnet/IMAP düz metin oturumlarını kapatıp TLS/HTTPS zorunlu kılın ve sızan parolaları değiştirin.");
+            dos_push_rec(out, 4, "WARDEN", h->ip, "Cleartext credential exposure",
+                         "Disable unencrypted HTTP/FTP/Telnet/IMAP sessions, enforce TLS/HTTPS, and rotate exposed passwords.");
         }
         if (h->ids_flags & IDS_F_DHCP) {
-            dos_push_rec(out, 4, "WARDEN", h->ip, "Yetkisiz (Rogue) DHCP sunucu tespiti",
-                         "Switch portlarında DHCP Snooping etkinleştirin ve yalnızca yetkili DHCP portunu trusted işaretleyin.");
+            dos_push_rec(out, 4, "WARDEN", h->ip, "Rogue DHCP server detected",
+                         "Enable DHCP Snooping on switch ports and mark only the authorized DHCP uplink as trusted.");
         }
         if (h->ids_flags & (IDS_F_TUNNEL | IDS_F_MALWARE)) {
-            dos_push_rec(out, 4, "WARDEN", h->ip, "DNS Tünel / C2 veya zararlı trafik bulgusu",
-                         "Cihazı karantinaya alın, adli PCAP kaydı başlatın ve dış DNS çıkışlarını yalnızca kurumsal çözümleyiciye sınırlayın.");
+            dos_push_rec(out, 4, "WARDEN", h->ip, "DNS Tunnel / C2 or malicious traffic detected",
+                         "Quarantine the host, start a forensic PCAP capture, and restrict outbound DNS to internal resolvers.");
         }
         if (h->ids_flags & IDS_F_BRUTEFORCE) {
-            dos_push_rec(out, 3, "WARDEN", h->ip, "Kaba kuvvet (Brute Force) denemesi",
-                         "Fail2ban / hesap kilitleme eşiği uygulayın, SSH için parola girişini kapatıp anahtar kimlik doğrulamaya geçin.");
+            dos_push_rec(out, 3, "WARDEN", h->ip, "Brute-force authentication attempts",
+                         "Enforce fail2ban / lockout thresholds and switch SSH to key-based authentication.");
         }
         if (h->ids_flags & (IDS_F_SCAN | IDS_F_SWEEP)) {
-            dos_push_rec(out, 2, "WARDEN", h->ip, "Ağ/Port keşif taraması tespit edildi",
-                         "Tarama yetkili pentest değilse cihazı izleme listesine alın ve gereksiz dahili VLAN erişimlerini daraltın.");
+            dos_push_rec(out, 2, "WARDEN", h->ip, "Network/port reconnaissance detected",
+                         "If not an authorized assessment, add the host to Watchlist and tighten internal VLAN ACLs.");
         }
 
         /* Ag ozet dagilimi */
@@ -1046,23 +1046,23 @@ void dossier_build_snapshot(const ScanResults *scan,
         }
     }
 
-    /* Ag geneli oneriler */
+    /* Network-wide recommendations */
     if (unscanned_count > 0) {
         char rt[96], ra[256];
-        snprintf(rt, sizeof(rt), "%d cihazda SONAR port/CVE taraması eksik", unscanned_count);
+        snprintf(rt, sizeof(rt), "%d hosts missing SONAR port/CVE scan", unscanned_count);
         snprintf(ra, sizeof(ra),
-                 "Eksik görünürlüğü kapatmak için SONAR sekmesinden Top 100 + servis/sürüm taraması çalıştırın.");
-        dos_push_rec(out, 1, "ENVANTER", "*", rt, ra);
+                 "Run a SONAR Top 100 + service/version scan to close visibility gaps across the LAN.");
+        dos_push_rec(out, 1, "INVENTORY", "*", rt, ra);
     }
     if (out->total_aegis_pending > 0) {
         char rt[96];
-        snprintf(rt, sizeof(rt), "%d AEGIS otonom müdahale onay bekliyor", out->total_aegis_pending);
+        snprintf(rt, sizeof(rt), "%d AEGIS actions awaiting approval", out->total_aegis_pending);
         dos_push_rec(out, 3, "AEGIS", "*", rt,
-                     "AEGIS > ONAY & GEÇMİŞ sekmesinde bekleyen müdahale önerilerini inceleyip onaylayın veya reddedin.");
+                     "Review and approve or reject pending actions in AEGIS > ACTIVITY.");
     }
     if (out->aegis_mode == AEGIS_MODE_OFF && (out->cnt_critical > 0 || out->cnt_high > 0)) {
-        dos_push_rec(out, 2, "AEGIS", "*", "Yüksek riskli bulgular varken AEGIS kapalı",
-                     "En azından AEGIS'i ONAY BEKLE veya GÖZLEM moduna alarak kritik alarmlarda hızlı tepki hazırlayın.");
+        dos_push_rec(out, 2, "AEGIS", "*", "AEGIS is OFF while high-risk findings exist",
+                     "Switch AEGIS to ASK ME or SIMULATE mode to prepare automated containment for critical alerts.");
     }
 
     /* Ag durusu puani ve harf notu */
@@ -1159,10 +1159,10 @@ static void dos_auto_exec_summary(const DossierSnapshot *snap,
                                   char *out, size_t sz) {
     if (single) {
         snprintf(out, sz,
-                 "%.45s (%.32s%s%.32s) cihazı için oluşturulan 360° güvenlik değerlendirmesinde birleşik risk skoru "
-                 "%d/100 (%s) olarak hesaplanmıştır. Cihazda %d açık port, %d CVE (%d kritik), "
-                 "%d WARDEN IDS alarmı, %d ARBITER domain gözlemi (%d engelli) ve %d AEGIS olayı kaydedilmiştir. "
-                 "Temel risk etkeni: %.120s.",
+                 "360° security assessment for %.45s (%.32s%s%.32s) calculated a composite risk score of "
+                 "%d/100 (%s). Recorded %d open ports, %d CVEs (%d critical), "
+                 "%d WARDEN IDS alerts, %d ARBITER domain observations (%d blocked), and %d AEGIS events. "
+                 "Primary risk driver: %.120s.",
                  single->ip, single->device_type,
                  single->vendor[0] ? " / " : "", single->vendor,
                  single->risk_total, dossier_risk_label(single->risk_grade),
@@ -1171,13 +1171,14 @@ static void dos_auto_exec_summary(const DossierSnapshot *snap,
                  single->aegis_event_count, single->risk_reasons);
     } else {
         snprintf(out, sz,
-                 "%.31s ağı (%.24s) üzerinde toplam %d cihaz analiz edilmiştir. Genel ağ güvenlik duruş notu '%s' "
-                 "(ortalama risk %d/100, en yüksek %d/100) olup %d kritik ve %d yüksek riskli cihaz saptanmıştır. "
-                 "Tüm motorlar toplamda %d açık port, %d CVE (%d kritik), %d WARDEN alarmı, %d korelasyonlu olay, "
-                 "%lu ARBITER engelleme ve %d aktif AEGIS müdahalesi raporlamıştır.",
-                 snap->network_range[0] ? snap->network_range : "Yerel LAN",
+                 "Assessed %d hosts on %.31s (%.24s). Overall network security posture grade is '%s' "
+                 "(average risk %d/100, peak %d/100) with %d critical and %d high-risk hosts identified. "
+                 "Engines reported %d open ports, %d CVEs (%d critical), %d WARDEN alerts, %d correlated incidents, "
+                 "%lu ARBITER blocks, and %d active AEGIS responses.",
+                 snap->host_count,
+                 snap->network_range[0] ? snap->network_range : "Local LAN",
                  snap->local_iface[0] ? snap->local_iface : "-",
-                 snap->host_count, snap->posture_letter,
+                 snap->posture_letter,
                  snap->risk_avg, snap->risk_max, snap->cnt_critical, snap->cnt_high,
                  snap->total_open_ports, snap->total_vulns, snap->total_crit_vulns,
                  snap->total_alerts, snap->total_incidents, snap->total_arb_hits,
@@ -1202,9 +1203,9 @@ static int dos_export_html(FILE *fp, const DossierSnapshot *snap,
                             : (gauge_val >= 60 ? "#ff842c"
                                : (gauge_val >= 35 ? "#fab024" : "#26d67e"));
 
-    fputs("<!DOCTYPE html>\n<html lang=\"tr\">\n<head>\n<meta charset=\"utf-8\">\n"
+    fputs("<!DOCTYPE html>\n<html lang=\"en\">\n<head>\n<meta charset=\"utf-8\">\n"
           "<meta name=\"viewport\" content=\"width=device-width,initial-scale=1\">\n<title>", fp);
-    dos_fputs_html(fp, opts->title[0] ? opts->title : "Ashwire DOSSIER Raporu");
+    dos_fputs_html(fp, opts->title[0] ? opts->title : "Ashwire DOSSIER Report");
     fputs("</title>\n<style>\n"
           ":root{--bg:#121216;--panel:#1c1c21;--surf:#24242a;--bd:#3c3836;--txt:#ece8e2;"
           "--sec:#bcb6ae;--dim:#8a847e;--red:#f0343a;--amb:#fab024;--grn:#26d67e;--org:#ff842c;}\n"
@@ -1256,28 +1257,28 @@ static int dos_export_html(FILE *fp, const DossierSnapshot *snap,
           ".actions,.filter-bar{display:none!important}.sec,.hdr,.host-card{box-shadow:none}}\n"
           "</style>\n</head>\n<body>\n<div class=\"wrap\">\n", fp);
 
-    /* Baslik + SVG Risk Gostergesi */
-    fputs("<div class=\"hdr\"><div><div class=\"brand\">ASHWIRE · DOSSIER 360° RAPORU</div><h1>", fp);
-    dos_fputs_html(fp, opts->title[0] ? opts->title : "Ashwire Güvenlik Raporu");
-    fputs("</h1><div class=\"meta\"><span><b>Tarih:</b> ", fp);
+    /* Header + SVG Risk Gauge */
+    fputs("<div class=\"hdr\"><div><div class=\"brand\">ASHWIRE · DOSSIER 360° REPORT</div><h1>", fp);
+    dos_fputs_html(fp, opts->title[0] ? opts->title : "Ashwire Security Report");
+    fputs("</h1><div class=\"meta\"><span><b>Date:</b> ", fp);
     dos_fputs_html(fp, gen_dt);
-    fputs("</span><span><b>Analist:</b> ", fp);
+    fputs("</span><span><b>Analyst:</b> ", fp);
     dos_fputs_html(fp, opts->analyst[0] ? opts->analyst : "-");
-    fputs("</span><span><b>Ağ:</b> ", fp);
+    fputs("</span><span><b>Network:</b> ", fp);
     dos_fputs_html(fp, snap->network_range[0] ? snap->network_range : "-");
     fputs(" (", fp);
     dos_fputs_html(fp, snap->local_iface[0] ? snap->local_iface : "-");
-    fputs(")</span><span><b>Kapsam:</b> ", fp);
+    fputs(")</span><span><b>Scope:</b> ", fp);
     if (single) {
-        fputs("Tekil Cihaz (", fp);
+        fputs("Single Host (", fp);
         dos_fputs_html(fp, single->ip);
         fputs(")", fp);
     } else {
-        fputs("Tüm Yerel Ağ", fp);
+        fputs("Full Local Network", fp);
     }
     fputs("</span></div><div class=\"actions\">"
-          "<button class=\"btn pri\" onclick=\"window.print()\">PDF / Yazdır</button>"
-          "<button class=\"btn\" onclick=\"document.body.classList.toggle('light')\">Koyu / Açık Tema</button>"
+          "<button class=\"btn pri\" onclick=\"window.print()\">Print / Save PDF</button>"
+          "<button class=\"btn\" onclick=\"document.body.classList.toggle('light')\">Dark / Light Theme</button>"
           "</div></div>\n", fp);
 
     fprintf(fp,
@@ -1288,30 +1289,30 @@ static int dos_export_html(FILE *fp, const DossierSnapshot *snap,
             "stroke-linecap=\"round\" stroke-dasharray=\"%.2f\" stroke-dashoffset=\"%.2f\" "
             "transform=\"rotate(-90 52 52)\"/>"
             "<text x=\"52\" y=\"50\" text-anchor=\"middle\" fill=\"currentColor\" font-size=\"22\" font-weight=\"700\">%d</text>"
-            "<text x=\"52\" y=\"67\" text-anchor=\"middle\" fill=\"#8a847e\" font-size=\"10\">/ 100 RİSK</text>"
+            "<text x=\"52\" y=\"67\" text-anchor=\"middle\" fill=\"#8a847e\" font-size=\"10\">/ 100 RISK</text>"
             "</svg><div><div style=\"font-size:11px;color:var(--dim);text-transform:uppercase\">%s</div>"
             "<div style=\"font-size:26px;font-weight:800;color:%s\">%s</div>"
             "<div style=\"font-size:12px;color:var(--sec)\">%s</div></div></div></div>\n",
             gauge_col, circ, dash, gauge_val,
-            single ? "CİHAZ SEVİYESİ" : "AĞ DURUŞ NOTU",
+            single ? "HOST RISK LEVEL" : "NETWORK POSTURE",
             gauge_col,
             single ? dossier_risk_label(single->risk_grade) : snap->posture_letter,
-            single ? single->device_type : (snap->mitm_active ? "Aktif MITM İzleme" : "Pasif Analiz"));
+            single ? single->device_type : (snap->mitm_active ? "Active MITM Monitoring" : "Passive Analysis"));
 
-    /* Yonetici Ozeti */
-    fputs("<div class=\"sec\"><h2>Yönetici Özeti</h2><p style=\"margin:0;color:var(--sec)\">", fp);
+    /* Executive Summary */
+    fputs("<div class=\"sec\"><h2>Executive Summary</h2><p style=\"margin:0;color:var(--sec)\">", fp);
     dos_fputs_html(fp, exec_txt);
     fputs("</p></div>\n", fp);
 
-    /* KPI Kartlari */
+    /* KPI Cards */
     if (!single) {
         fprintf(fp,
                 "<div class=\"kpi-grid\">"
-                "<div class=\"kpi\"><div class=\"k\">Toplam Cihaz</div><div class=\"v\">%d</div><div class=\"s\">%d izleme listesinde</div></div>"
-                "<div class=\"kpi\"><div class=\"k\">Kritik / Yüksek</div><div class=\"v\" style=\"color:%s\">%d / %d</div><div class=\"s\">Ort. Risk: %d/100</div></div>"
-                "<div class=\"kpi\"><div class=\"k\">WARDEN Alarmlar</div><div class=\"v\" style=\"color:%s\">%d</div><div class=\"s\">%d korelasyonlu olay</div></div>"
-                "<div class=\"kpi\"><div class=\"k\">SONAR Port / CVE</div><div class=\"v\" style=\"color:%s\">%d / %d</div><div class=\"s\">%d kritik CVE</div></div>"
-                "<div class=\"kpi\"><div class=\"k\">ARBITER / AEGIS</div><div class=\"v\" style=\"color:#fab024\">%lu / %d</div><div class=\"s\">blok / aktif müdahale</div></div>"
+                "<div class=\"kpi\"><div class=\"k\">Total Hosts</div><div class=\"v\">%d</div><div class=\"s\">%d on watchlist</div></div>"
+                "<div class=\"kpi\"><div class=\"k\">Critical / High</div><div class=\"v\" style=\"color:%s\">%d / %d</div><div class=\"s\">Avg Risk: %d/100</div></div>"
+                "<div class=\"kpi\"><div class=\"k\">WARDEN Alerts</div><div class=\"v\" style=\"color:%s\">%d</div><div class=\"s\">%d correlated incidents</div></div>"
+                "<div class=\"kpi\"><div class=\"k\">SONAR Ports / CVEs</div><div class=\"v\" style=\"color:%s\">%d / %d</div><div class=\"s\">%d critical CVEs</div></div>"
+                "<div class=\"kpi\"><div class=\"k\">ARBITER / AEGIS</div><div class=\"v\" style=\"color:#fab024\">%lu / %d</div><div class=\"s\">blocks / active responses</div></div>"
                 "</div>\n",
                 snap->host_count, snap->mon_count,
                 (snap->cnt_critical > 0) ? "#f54844" : "#26d67e",
@@ -1322,9 +1323,9 @@ static int dos_export_html(FILE *fp, const DossierSnapshot *snap,
                 snap->total_open_ports, snap->total_vulns, snap->total_crit_vulns,
                 snap->total_arb_hits, snap->total_aegis_active);
 
-        /* SVG Risk Dagilimi Cubugu */
+        /* SVG Risk Distribution Bar */
         int tot_h = snap->host_count > 0 ? snap->host_count : 1;
-        fputs("<div class=\"sec\"><h2>Ağ Risk Dağılımı</h2>"
+        fputs("<div class=\"sec\"><h2>Network Risk Distribution</h2>"
               "<svg width=\"100%\" height=\"26\" viewBox=\"0 0 600 26\" preserveAspectRatio=\"none\" style=\"border-radius:6px;overflow:hidden\">\n", fp);
         double x = 0.0;
         const int cnts[5] = { snap->cnt_critical, snap->cnt_high, snap->cnt_medium, snap->cnt_low, snap->cnt_clean };
@@ -1337,26 +1338,26 @@ static int dos_export_html(FILE *fp, const DossierSnapshot *snap,
             }
         }
         fprintf(fp, "</svg><div class=\"meta\" style=\"margin-top:8px\">"
-                    "<span class=\"pill crit\">KRİTİK: %d</span>"
-                    "<span class=\"pill high\">YÜKSEK: %d</span>"
-                    "<span class=\"pill med\">ORTA: %d</span>"
-                    "<span class=\"pill low\">DÜŞÜK: %d</span>"
-                    "<span class=\"pill clean\">TEMİZ: %d</span></div></div>\n",
+                    "<span class=\"pill crit\">CRITICAL: %d</span>"
+                    "<span class=\"pill high\">HIGH: %d</span>"
+                    "<span class=\"pill med\">MEDIUM: %d</span>"
+                    "<span class=\"pill low\">LOW: %d</span>"
+                    "<span class=\"pill clean\">CLEAN: %d</span></div></div>\n",
                 snap->cnt_critical, snap->cnt_high, snap->cnt_medium, snap->cnt_low, snap->cnt_clean);
     }
 
-    /* Envanter Ozeti Tablosu (Tum ag kapsaminda) */
+    /* Network Inventory Table */
     if (!single && opts->inc_inventory) {
-        fputs("<div class=\"sec\"><h2>Ağ Envanteri & Risk Sıralaması</h2>"
+        fputs("<div class=\"sec\"><h2>Network Inventory &amp; Risk Ranking</h2>"
               "<div class=\"filter-bar\">"
-              "<input id=\"invQ\" placeholder=\"IP, MAC, üretici, hostname ara...\" oninput=\"fltInv()\">"
+              "<input id=\"invQ\" placeholder=\"Search IP, MAC, vendor, hostname...\" oninput=\"fltInv()\">"
               "<select id=\"invG\" onchange=\"fltInv()\">"
-              "<option value=\"\">Tüm Risk Seviyeleri</option>"
-              "<option value=\"crit\">Kritik</option><option value=\"high\">Yüksek</option>"
-              "<option value=\"med\">Orta</option><option value=\"low\">Düşük</option>"
-              "<option value=\"clean\">Temiz</option></select></div>"
-              "<table id=\"invTbl\"><thead><tr><th>Cihaz / IP</th><th>MAC & Üretici</th><th>Tip / OS</th>"
-              "<th>Risk</th><th>Port / CVE</th><th>IDS</th><th>Durum</th></tr></thead><tbody>\n", fp);
+              "<option value=\"\">All Risk Levels</option>"
+              "<option value=\"crit\">Critical</option><option value=\"high\">High</option>"
+              "<option value=\"med\">Medium</option><option value=\"low\">Low</option>"
+              "<option value=\"clean\">Clean</option></select></div>"
+              "<table id=\"invTbl\"><thead><tr><th>Host / IP</th><th>MAC &amp; Vendor</th><th>Type / OS</th>"
+              "<th>Risk</th><th>Ports / CVEs</th><th>IDS</th><th>Status</th></tr></thead><tbody>\n", fp);
         for (int i = 0; i < snap->host_count; i++) {
             const DossierHost *h = &snap->hosts[i];
             fprintf(fp, "<tr data-g=\"%s\"><td><b class=\"mono\">", dos_grade_css(h->risk_grade));
@@ -1384,23 +1385,22 @@ static int dos_export_html(FILE *fp, const DossierSnapshot *snap,
                 fputs("</span>", fp);
             }
             fprintf(fp, "</td><td><span class=\"pill %s\">%d · %s</span></td>"
-                        "<td>%d port · %d CVE</td><td>%d alarm</td><td>%s%s%s%s</td></tr>\n",
+                        "<td>%d ports · %d CVEs</td><td>%d alerts</td><td>%s%s%s%s</td></tr>\n",
                     dos_grade_css(h->risk_grade), h->risk_total, dossier_risk_label(h->risk_grade),
                     h->open_ports_total, h->vuln_total, h->alert_total,
                     h->is_gateway ? "GW " : "",
-                    h->is_local ? "YEREL " : "",
-                    h->is_arp_blocked ? "ARP-KES " : "",
-                    h->aegis_active_count > 0 ? "AEGIS " : (h->is_monitored ? "İZLEME" : "PASİF"));
+                    h->is_local ? "LOCAL " : "",
+                    h->is_arp_blocked ? "ARP-CUT " : "",
+                    h->aegis_active_count > 0 ? "AEGIS " : (h->is_monitored ? "WATCHED" : "PASSIVE"));
         }
         fputs("</tbody></table></div>\n", fp);
     }
 
-    /* Detayli 360 Cihaz Profilleri */
-    fputs("<div class=\"sec\"><h2>Cihaz 360° Güvenlik Profilleri</h2>\n", fp);
+    /* Detailed 360 Host Profiles */
+    fputs("<div class=\"sec\"><h2>Host 360° Security Profiles</h2>\n", fp);
     for (int i = 0; i < snap->host_count; i++) {
         const DossierHost *h = &snap->hosts[i];
         if (single && h != single) continue;
-        /* Tum ag raporunda temiz & hic bulgusu olmayan cihazlari cok sisirmeden goster */
         fputs("<div class=\"host-card\"><div class=\"host-top\"><div>"
               "<span class=\"mono\" style=\"font-size:16px;font-weight:700\">", fp);
         dos_fputs_html(fp, h->ip);
@@ -1410,10 +1410,10 @@ static int dos_export_html(FILE *fp, const DossierSnapshot *snap,
             dos_fputs_html(fp, h->hostname);
             fputs(")</span> ", fp);
         }
-        if (h->is_gateway) fputs("<span class=\"pill med\">AĞ GEÇİDİ</span> ", fp);
-        if (h->is_local)   fputs("<span class=\"pill low\">BU CİHAZ</span> ", fp);
-        if (h->is_arp_blocked) fputs("<span class=\"pill crit\">ARP KES</span> ", fp);
-        if (h->aegis_protected) fputs("<span class=\"pill low\">AEGIS KORUMALI</span> ", fp);
+        if (h->is_gateway) fputs("<span class=\"pill med\">GATEWAY</span> ", fp);
+        if (h->is_local)   fputs("<span class=\"pill low\">THIS HOST</span> ", fp);
+        if (h->is_arp_blocked) fputs("<span class=\"pill crit\">ARP CUT</span> ", fp);
+        if (h->aegis_protected) fputs("<span class=\"pill low\">AEGIS PROTECTED</span> ", fp);
         if (opts->inc_notes && h->analyst_tag[0]) {
             fputs("<span class=\"pill med\">", fp);
             dos_fputs_html(fp, h->analyst_tag);
@@ -1424,21 +1424,21 @@ static int dos_export_html(FILE *fp, const DossierSnapshot *snap,
         if (h->mac[0]) { fputs(" · ", fp); dos_fputs_html(fp, h->mac); }
         if (h->vendor[0]) { fputs(" · ", fp); dos_fputs_html(fp, h->vendor); }
         if (h->os_guess[0]) { fputs(" · OS: ", fp); dos_fputs_html(fp, h->os_guess); }
-        fprintf(fp, "</div></div><div><span class=\"pill %s\" style=\"font-size:13px\">RİSK %d/100 · %s</span></div></div>\n",
+        fprintf(fp, "</div></div><div><span class=\"pill %s\" style=\"font-size:13px\">RISK %d/100 · %s</span></div></div>\n",
                 dos_grade_css(h->risk_grade), h->risk_total, dossier_risk_label(h->risk_grade));
 
-        /* 4-bilesenli risk kirilimi */
+        /* 4-component risk breakdown */
         fprintf(fp,
                 "<div class=\"rbreak\">"
                 "<div class=\"rb-item\"><div style=\"display:flex;justify-content:space-between;font-size:12px\"><b>WARDEN IDS</b><span>%d / 40</span></div>"
                 "<div class=\"bar-bg\" style=\"margin-top:5px\"><div class=\"bar-fg\" style=\"width:%d%%;background:#f54844\"></div></div></div>"
-                "<div class=\"rb-item\"><div style=\"display:flex;justify-content:space-between;font-size:12px\"><b>SONAR Port & CVE</b><span>%d / 35</span></div>"
+                "<div class=\"rb-item\"><div style=\"display:flex;justify-content:space-between;font-size:12px\"><b>SONAR Ports &amp; CVEs</b><span>%d / 35</span></div>"
                 "<div class=\"bar-bg\" style=\"margin-top:5px\"><div class=\"bar-fg\" style=\"width:%d%%;background:#ff842c\"></div></div></div>"
-                "<div class=\"rb-item\"><div style=\"display:flex;justify-content:space-between;font-size:12px\"><b>ARBITER Politika</b><span>%d / 15</span></div>"
+                "<div class=\"rb-item\"><div style=\"display:flex;justify-content:space-between;font-size:12px\"><b>ARBITER Policy</b><span>%d / 15</span></div>"
                 "<div class=\"bar-bg\" style=\"margin-top:5px\"><div class=\"bar-fg\" style=\"width:%d%%;background:#fab024\"></div></div></div>"
-                "<div class=\"rb-item\"><div style=\"display:flex;justify-content:space-between;font-size:12px\"><b>AEGIS & Durum</b><span>%d / 10</span></div>"
+                "<div class=\"rb-item\"><div style=\"display:flex;justify-content:space-between;font-size:12px\"><b>AEGIS &amp; Status</b><span>%d / 10</span></div>"
                 "<div class=\"bar-bg\" style=\"margin-top:5px\"><div class=\"bar-fg\" style=\"width:%d%%;background:#26d67e\"></div></div></div>"
-                "</div><div style=\"font-size:12px;color:var(--sec);margin-bottom:6px\"><b>Risk Özeti:</b> ",
+                "</div><div style=\"font-size:12px;color:var(--sec);margin-bottom:6px\"><b>Risk Summary:</b> ",
                 h->risk_warden, (h->risk_warden * 100) / 40,
                 h->risk_sonar,  (h->risk_sonar  * 100) / 35,
                 h->risk_arbiter,(h->risk_arbiter* 100) / 15,
@@ -1447,16 +1447,16 @@ static int dos_export_html(FILE *fp, const DossierSnapshot *snap,
         fputs("</div>\n", fp);
 
         if (opts->inc_notes && h->analyst_note[0]) {
-            fputs("<div class=\"note-box\"><b>Analist Notu:</b> ", fp);
+            fputs("<div class=\"note-box\"><b>Analyst Note:</b> ", fp);
             dos_fputs_html(fp, h->analyst_note);
             fputs("</div>\n", fp);
         }
 
-        /* SONAR Port & CVE */
+        /* SONAR Ports & CVEs */
         if (opts->inc_sonar && (h->port_count > 0 || h->cve_count > 0)) {
-            fputs("<h3>SONAR · Açık Portlar & Zafiyetler</h3>", fp);
+            fputs("<h3>SONAR · Open Ports &amp; Vulnerabilities</h3>", fp);
             if (h->port_count > 0) {
-                fputs("<table><thead><tr><th>Port</th><th>Servis</th><th>Ürün / Sürüm</th><th>Detay</th></tr></thead><tbody>", fp);
+                fputs("<table><thead><tr><th>Port</th><th>Service</th><th>Product / Version</th><th>Details</th></tr></thead><tbody>", fp);
                 for (int p = 0; p < h->port_count; p++) {
                     const DossierPort *dp = &h->ports[p];
                     fprintf(fp, "<tr><td class=\"mono\"><b>%d</b>%s</td><td>", dp->port, dp->is_ssl ? " (TLS)" : "");
@@ -1471,14 +1471,14 @@ static int dos_export_html(FILE *fp, const DossierSnapshot *snap,
                 fputs("</tbody></table>\n", fp);
             }
             if (h->cve_count > 0) {
-                fputs("<table style=\"margin-top:8px\"><thead><tr><th>CVE</th><th>CVSS</th><th>Port</th><th>Açıklama & Çözüm</th></tr></thead><tbody>", fp);
+                fputs("<table style=\"margin-top:8px\"><thead><tr><th>CVE</th><th>CVSS</th><th>Port</th><th>Description &amp; Remediation</th></tr></thead><tbody>", fp);
                 for (int c = 0; c < h->cve_count; c++) {
                     const DossierCve *dc = &h->cves[c];
                     fprintf(fp, "<tr><td class=\"mono\"><b>%s</b></td><td><span class=\"pill %s\">%.1f</span></td><td class=\"mono\">%d</td><td>",
                             dc->cve_id, dos_sev_css(dos_sev_rank(dc->severity)), dc->cvss, dc->port);
                     dos_fputs_html(fp, dc->description);
                     if (dc->recommendation[0]) {
-                        fputs("<br><span style=\"color:var(--grn)\"><b>Öneri:</b> ", fp);
+                        fputs("<br><span style=\"color:var(--grn)\"><b>Remediation:</b> ", fp);
                         dos_fputs_html(fp, dc->recommendation);
                         fputs("</span>", fp);
                     }
@@ -1488,17 +1488,17 @@ static int dos_export_html(FILE *fp, const DossierSnapshot *snap,
             }
         }
 
-        /* WARDEN Alarmlar & Incidents */
+        /* WARDEN Alerts & Incidents */
         if (opts->inc_warden && (h->alert_count > 0 || h->incident_count > 0)) {
-            fputs("<h3>WARDEN · IDS Alarmları & Korelasyon</h3>", fp);
+            fputs("<h3>WARDEN · IDS Alerts &amp; Correlation</h3>", fp);
             if (h->alert_count > 0) {
-                fputs("<table><thead><tr><th>Zaman</th><th>Önem</th><th>İmza</th><th>Karşı IP</th><th>Güven</th><th>Açıklama</th></tr></thead><tbody>", fp);
+                fputs("<table><thead><tr><th>Time</th><th>Severity</th><th>Signature</th><th>Peer IP</th><th>Conf</th><th>Description</th></tr></thead><tbody>", fp);
                 for (int a = 0; a < h->alert_count; a++) {
                     const DossierAlert *da = &h->alerts[a];
                     fprintf(fp, "<tr><td class=\"mono\">%s</td><td><span class=\"pill %s\">%s</span></td><td><b>",
-                            da->timestamp[0] ? da->timestamp : "-", dos_sev_css(da->sev_rank), da->severity);
+                            da->timestamp[0] ? da->timestamp : "-", dos_sev_css(da->sev_rank), dossier_sev_label(da->sev_rank));
                     dos_fputs_html(fp, da->sig_name);
-                    fprintf(fp, "</b></td><td class=\"mono\">%s %s</td><td>%%%u</td><td>",
+                    fprintf(fp, "</b></td><td class=\"mono\">%s %s</td><td>%u%%</td><td>",
                             da->is_attacker ? "→" : "←", da->other_ip, (unsigned)da->confidence);
                     dos_fputs_html(fp, da->description);
                     fputs("</td></tr>\n", fp);
@@ -1507,29 +1507,29 @@ static int dos_export_html(FILE *fp, const DossierSnapshot *snap,
             }
         }
 
-        /* ARBITER Domainler */
+        /* ARBITER Domains */
         if (opts->inc_arbiter && (h->domain_count > 0 || h->is_rate_limited || h->arb_rule_count > 0)) {
-            fprintf(fp, "<h3>ARBITER · Domain Gözlemleri (%d) & Politikalar (%d kural · %lu blok%s)</h3>",
+            fprintf(fp, "<h3>ARBITER · Domain Observations (%d) &amp; Policies (%d rules · %lu blocks%s)</h3>",
                     h->domain_total, h->arb_rule_count, h->arb_hits,
-                    h->is_rate_limited ? " · Hız Limiti Aktif" : "");
+                    h->is_rate_limited ? " · Rate Limit Active" : "");
             if (h->domain_count > 0) {
-                fputs("<table><thead><tr><th>Alan Adı</th><th>Erişim</th><th>Durum</th></tr></thead><tbody>", fp);
+                fputs("<table><thead><tr><th>Domain</th><th>Hits</th><th>Status</th></tr></thead><tbody>", fp);
                 for (int d = 0; d < h->domain_count; d++) {
                     fputs("<tr><td class=\"mono\">", fp);
                     dos_fputs_html(fp, h->domains[d].domain);
                     fprintf(fp, "</td><td>%lu</td><td><span class=\"pill %s\">%s</span></td></tr>\n",
                             h->domains[d].count,
                             h->domains[d].blocked ? "crit" : "clean",
-                            h->domains[d].blocked ? "ENGELLİ" : "İZİN");
+                            h->domains[d].blocked ? "BLOCKED" : "ALLOWED");
                 }
                 fputs("</tbody></table>\n", fp);
             }
         }
 
-        /* AEGIS Otonom Mudahale */
+        /* AEGIS Autonomous Responses */
         if (opts->inc_aegis && h->aegis_event_count > 0) {
-            fputs("<h3>AEGIS · Otonom Müdahale Geçmişi</h3>"
-                  "<table><thead><tr><th>Zaman</th><th>Kural</th><th>Durum</th><th>Detay</th></tr></thead><tbody>", fp);
+            fputs("<h3>AEGIS · Autonomous Response History</h3>"
+                  "<table><thead><tr><th>Time</th><th>Rule</th><th>Status</th><th>Detail</th></tr></thead><tbody>", fp);
             for (int e = 0; e < h->aegis_event_count; e++) {
                 char et[16];
                 dos_fmt_hms(h->aegis_events[e].created_ts, et, sizeof(et));
@@ -1548,11 +1548,11 @@ static int dos_export_html(FILE *fp, const DossierSnapshot *snap,
     }
     fputs("</div>\n", fp);
 
-    /* Otomatik Sikilastirma & Duzeltme Onerileri */
+    /* Automated Hardening & Remediation Recommendations */
     if (opts->inc_recommendations) {
-        fputs("<div class=\"sec\"><h2>Öncelikli Sıkılaştırma & Düzeltme Önerileri</h2>", fp);
+        fputs("<div class=\"sec\"><h2>Prioritized Hardening &amp; Remediation Actions</h2>", fp);
         int shown = 0;
-        fputs("<table><thead><tr><th>Öncelik</th><th>Kaynak</th><th>Hedef</th><th>Bulgu & Önerilen Aksiyon</th></tr></thead><tbody>\n", fp);
+        fputs("<table><thead><tr><th>Priority</th><th>Source</th><th>Target</th><th>Finding &amp; Recommended Action</th></tr></thead><tbody>\n", fp);
         for (int i = 0; i < snap->rec_count; i++) {
             const DossierRec *r = &snap->recs[i];
             if (single && strcmp(r->host_ip, single->ip) != 0 && strcmp(r->host_ip, "*") != 0) continue;
@@ -1565,22 +1565,22 @@ static int dos_export_html(FILE *fp, const DossierSnapshot *snap,
             fputs("</span></td></tr>\n", fp);
         }
         if (shown == 0) {
-            fputs("<tr><td colspan=\"4\" style=\"color:var(--grn)\">Kritik veya acil sıkılaştırma gerektiren bulgu saptanmadı.</td></tr>\n", fp);
+            fputs("<tr><td colspan=\"4\" style=\"color:var(--grn)\">No critical or urgent hardening actions required.</td></tr>\n", fp);
         }
         fputs("</tbody></table></div>\n", fp);
     }
 
-    /* Birlesik Kronolojik Zaman Cizelgesi */
+    /* Unified Chronological Timeline */
     if (opts->inc_timeline) {
-        fputs("<div class=\"sec\"><h2>Birleşik Olay Zaman Çizelgesi</h2>"
+        fputs("<div class=\"sec\"><h2>Unified Event Timeline</h2>"
               "<div class=\"filter-bar\">"
-              "<input id=\"tlQ\" placeholder=\"Zaman çizelgesinde ara...\" oninput=\"fltTl()\">"
+              "<input id=\"tlQ\" placeholder=\"Search timeline...\" oninput=\"fltTl()\">"
               "<select id=\"tlS\" onchange=\"fltTl()\">"
-              "<option value=\"\">Tüm Kaynaklar</option>"
+              "<option value=\"\">All Sources</option>"
               "<option value=\"WARDEN\">WARDEN</option><option value=\"SONAR\">SONAR</option>"
               "<option value=\"ARBITER\">ARBITER</option><option value=\"AEGIS\">AEGIS</option>"
-              "<option value=\"ENVANTER\">ENVANTER</option></select></div>"
-              "<table id=\"tlTbl\"><thead><tr><th>Zaman</th><th>Kaynak</th><th>Önem</th><th>Cihaz</th><th>Olay</th><th>Detay</th></tr></thead><tbody>\n", fp);
+              "<option value=\"INVENTORY\">INVENTORY</option></select></div>"
+              "<table id=\"tlTbl\"><thead><tr><th>Time</th><th>Source</th><th>Severity</th><th>Host</th><th>Event</th><th>Detail</th></tr></thead><tbody>\n", fp);
         int shown = 0;
         for (int i = 0; i < snap->timeline_count; i++) {
             const DossierTimelineEvent *ev = &snap->timeline[i];
@@ -1597,12 +1597,12 @@ static int dos_export_html(FILE *fp, const DossierSnapshot *snap,
             fputs("</td></tr>\n", fp);
         }
         if (shown == 0) {
-            fputs("<tr><td colspan=\"6\" style=\"color:var(--dim)\">Kayıtlı zaman çizelgesi olayı bulunmuyor.</td></tr>\n", fp);
+            fputs("<tr><td colspan=\"6\" style=\"color:var(--dim)\">No recorded timeline events.</td></tr>\n", fp);
         }
         fputs("</tbody></table></div>\n", fp);
     }
 
-    fputs("<div class=\"footer\">Ashwire DOSSIER 360° Denetim Motoru tarafından yerel olarak üretildi · ", fp);
+    fputs("<div class=\"footer\">Generated locally by Ashwire DOSSIER 360° Audit Engine · ", fp);
     dos_fputs_html(fp, gen_dt);
     fputs("</div></div>\n<script>\n"
           "function fltInv(){var q=(document.getElementById('invQ').value||'').toLowerCase();"
@@ -1623,38 +1623,38 @@ static int dos_export_md(FILE *fp, const DossierSnapshot *snap,
     const char *exec_txt = opts->exec_summary[0] ? opts->exec_summary : auto_sum;
     if (!opts->exec_summary[0]) dos_auto_exec_summary(snap, single, auto_sum, sizeof(auto_sum));
 
-    fprintf(fp, "# %s\n\n", opts->title[0] ? opts->title : "Ashwire DOSSIER Raporu");
-    fprintf(fp, "- **Üretim Tarihi:** %s\n", gen_dt);
-    fprintf(fp, "- **Analist:** %s\n", opts->analyst[0] ? opts->analyst : "-");
-    fprintf(fp, "- **Ağ / Arayüz:** `%s` (`%s`)\n",
+    fprintf(fp, "# %s\n\n", opts->title[0] ? opts->title : "Ashwire DOSSIER Report");
+    fprintf(fp, "- **Generated:** %s\n", gen_dt);
+    fprintf(fp, "- **Analyst:** %s\n", opts->analyst[0] ? opts->analyst : "-");
+    fprintf(fp, "- **Network / Interface:** `%s` (`%s`)\n",
             snap->network_range[0] ? snap->network_range : "-",
             snap->local_iface[0] ? snap->local_iface : "-");
     if (single) {
-        fprintf(fp, "- **Kapsam:** Tekil Cihaz (`%s` · Risk `%d/100` — **%s**)\n\n",
+        fprintf(fp, "- **Scope:** Single Host (`%s` · Risk `%d/100` — **%s**)\n\n",
                 single->ip, single->risk_total, dossier_risk_label(single->risk_grade));
     } else {
-        fprintf(fp, "- **Kapsam:** Tüm Ağ (%d cihaz · Duruş Notu **%s** · Ort. Risk `%d/100` · Maks `%d/100`)\n\n",
+        fprintf(fp, "- **Scope:** Full Network (%d hosts · Posture **%s** · Avg Risk `%d/100` · Peak `%d/100`)\n\n",
                 snap->host_count, snap->posture_letter, snap->risk_avg, snap->risk_max);
     }
 
-    fprintf(fp, "## Yönetici Özeti\n\n%s\n\n", exec_txt);
+    fprintf(fp, "## Executive Summary\n\n%s\n\n", exec_txt);
 
     if (!single) {
-        fprintf(fp, "| Metrik | Değer |\n|---|---|\n");
-        fprintf(fp, "| Toplam Cihaz / İzleme | %d / %d |\n", snap->host_count, snap->mon_count);
-        fprintf(fp, "| Risk Dağılımı | Kritik: %d · Yüksek: %d · Orta: %d · Düşük: %d · Temiz: %d |\n",
+        fprintf(fp, "| Metric | Value |\n|---|---|\n");
+        fprintf(fp, "| Total Hosts / Watchlist | %d / %d |\n", snap->host_count, snap->mon_count);
+        fprintf(fp, "| Risk Distribution | Critical: %d · High: %d · Medium: %d · Low: %d · Clean: %d |\n",
                 snap->cnt_critical, snap->cnt_high, snap->cnt_medium, snap->cnt_low, snap->cnt_clean);
-        fprintf(fp, "| WARDEN Alarmlar / Olaylar | %d / %d |\n", snap->total_alerts, snap->total_incidents);
-        fprintf(fp, "| SONAR Açık Port / CVE | %d / %d (%d kritik) |\n",
+        fprintf(fp, "| WARDEN Alerts / Incidents | %d / %d |\n", snap->total_alerts, snap->total_incidents);
+        fprintf(fp, "| SONAR Open Ports / CVEs | %d / %d (%d critical) |\n",
                 snap->total_open_ports, snap->total_vulns, snap->total_crit_vulns);
-        fprintf(fp, "| ARBITER Kural / Engel | %d / %lu |\n", snap->total_arb_rules, snap->total_arb_hits);
-        fprintf(fp, "| AEGIS Mod / Aktif Müdahale | %s / %d |\n\n",
+        fprintf(fp, "| ARBITER Rules / Blocks | %d / %lu |\n", snap->total_arb_rules, snap->total_arb_hits);
+        fprintf(fp, "| AEGIS Mode / Active Responses | %s / %d |\n\n",
                 aegis_mode_name(snap->aegis_mode), snap->total_aegis_active);
     }
 
     if (!single && opts->inc_inventory) {
-        fprintf(fp, "## Ağ Envanteri\n\n"
-                    "| IP | MAC | Üretici / Tip | Risk | Port/CVE | IDS | Durum |\n"
+        fprintf(fp, "## Network Inventory\n\n"
+                    "| IP | MAC | Vendor / Type | Risk | Ports/CVEs | IDS | Status |\n"
                     "|---|---|---|---|---|---|---|\n");
         for (int i = 0; i < snap->host_count; i++) {
             const DossierHost *h = &snap->hosts[i];
@@ -1663,31 +1663,31 @@ static int dos_export_md(FILE *fp, const DossierSnapshot *snap,
             fprintf(fp, " | **%d** (%s) | %d / %d | %d | %s |\n",
                     h->risk_total, dossier_risk_label(h->risk_grade),
                     h->open_ports_total, h->vuln_total, h->alert_total,
-                    h->is_arp_blocked ? "ARP KES" : (h->is_monitored ? "İZLEME" : "PASİF"));
+                    h->is_arp_blocked ? "ARP CUT" : (h->is_monitored ? "WATCHED" : "PASSIVE"));
         }
         fputc('\n', fp);
     }
 
-    fprintf(fp, "## Cihaz 360° Profilleri\n\n");
+    fprintf(fp, "## Host 360° Profiles\n\n");
     for (int i = 0; i < snap->host_count; i++) {
         const DossierHost *h = &snap->hosts[i];
         if (single && h != single) continue;
         fprintf(fp, "### `%s` — %s (Risk: %d/100 · %s)\n\n",
                 h->ip, h->device_type, h->risk_total, dossier_risk_label(h->risk_grade));
-        fprintf(fp, "- **Kimlik:** MAC `%s` · Üretici: %s · Hostname: %s · OS: %s\n",
+        fprintf(fp, "- **Identity:** MAC `%s` · Vendor: %s · Hostname: %s · OS: %s\n",
                 h->mac[0] ? h->mac : "-", h->vendor[0] ? h->vendor : "-",
                 h->hostname[0] ? h->hostname : "-", h->os_guess[0] ? h->os_guess : "-");
-        fprintf(fp, "- **Risk Kırılımı:** WARDEN `%d/40` · SONAR `%d/35` · ARBITER `%d/15` · AEGIS `%d/10` (%s)\n",
+        fprintf(fp, "- **Risk Breakdown:** WARDEN `%d/40` · SONAR `%d/35` · ARBITER `%d/15` · AEGIS `%d/10` (%s)\n",
                 h->risk_warden, h->risk_sonar, h->risk_arbiter, h->risk_aegis, h->risk_reasons);
         if (opts->inc_notes && (h->analyst_tag[0] || h->analyst_note[0])) {
-            fprintf(fp, "- **Analist Etiket / Not:** `%s` — %s\n",
+            fprintf(fp, "- **Analyst Tag / Note:** `%s` — %s\n",
                     h->analyst_tag[0] ? h->analyst_tag : "-",
                     h->analyst_note[0] ? h->analyst_note : "-");
         }
         fputc('\n', fp);
 
         if (opts->inc_sonar && h->port_count > 0) {
-            fprintf(fp, "#### Açık Portlar & Servisler\n| Port | Servis | Ürün / Sürüm | Bilgi |\n|---|---|---|---|\n");
+            fprintf(fp, "#### Open Ports & Services\n| Port | Service | Product / Version | Details |\n|---|---|---|---|\n");
             for (int p = 0; p < h->port_count; p++) {
                 fprintf(fp, "| `%d` | ", h->ports[p].port);
                 dos_fputs_md(fp, h->ports[p].service);
@@ -1701,7 +1701,7 @@ static int dos_export_md(FILE *fp, const DossierSnapshot *snap,
             fputc('\n', fp);
         }
         if (opts->inc_sonar && h->cve_count > 0) {
-            fprintf(fp, "#### Eşleşen CVE Bulguları\n| CVE | CVSS | Port | Açıklama | Öneri |\n|---|---|---|---|---|\n");
+            fprintf(fp, "#### Matched CVEs\n| CVE | CVSS | Port | Description | Remediation |\n|---|---|---|---|---|\n");
             for (int c = 0; c < h->cve_count; c++) {
                 fprintf(fp, "| `%s` | %.1f | %d | ", h->cves[c].cve_id, h->cves[c].cvss, h->cves[c].port);
                 dos_fputs_md(fp, h->cves[c].description);
@@ -1712,25 +1712,25 @@ static int dos_export_md(FILE *fp, const DossierSnapshot *snap,
             fputc('\n', fp);
         }
         if (opts->inc_warden && h->alert_count > 0) {
-            fprintf(fp, "#### WARDEN IDS Alarmları\n| Zaman | Önem | İmza | Karşı IP | Güven |\n|---|---|---|---|---|\n");
+            fprintf(fp, "#### WARDEN IDS Alerts\n| Time | Severity | Signature | Peer IP | Confidence |\n|---|---|---|---|---|\n");
             for (int a = 0; a < h->alert_count; a++) {
-                fprintf(fp, "| %s | %s | ", h->alerts[a].timestamp, h->alerts[a].severity);
+                fprintf(fp, "| %s | %s | ", h->alerts[a].timestamp, dossier_sev_label(h->alerts[a].sev_rank));
                 dos_fputs_md(fp, h->alerts[a].sig_name);
-                fprintf(fp, " | `%s` | %%%u |\n", h->alerts[a].other_ip, (unsigned)h->alerts[a].confidence);
+                fprintf(fp, " | `%s` | %u%% |\n", h->alerts[a].other_ip, (unsigned)h->alerts[a].confidence);
             }
             fputc('\n', fp);
         }
         if (opts->inc_arbiter && h->domain_count > 0) {
-            fprintf(fp, "#### ARBITER Gözlemlenen Alan Adları\n| Domain | Erişim | Durum |\n|---|---|---|\n");
+            fprintf(fp, "#### ARBITER Observed Domains\n| Domain | Hits | Status |\n|---|---|---|\n");
             for (int d = 0; d < h->domain_count; d++) {
                 fputs("| `", fp);
                 dos_fputs_md(fp, h->domains[d].domain);
-                fprintf(fp, "` | %lu | %s |\n", h->domains[d].count, h->domains[d].blocked ? "ENGELLİ" : "İZİN");
+                fprintf(fp, "` | %lu | %s |\n", h->domains[d].count, h->domains[d].blocked ? "BLOCKED" : "ALLOWED");
             }
             fputc('\n', fp);
         }
         if (opts->inc_aegis && h->aegis_event_count > 0) {
-            fprintf(fp, "#### AEGIS Otonom Müdahaleler\n| Zaman | Kural | Durum | Detay |\n|---|---|---|---|\n");
+            fprintf(fp, "#### AEGIS Autonomous Responses\n| Time | Rule | Status | Detail |\n|---|---|---|---|\n");
             for (int e = 0; e < h->aegis_event_count; e++) {
                 char et[16];
                 dos_fmt_hms(h->aegis_events[e].created_ts, et, sizeof(et));
@@ -1745,7 +1745,7 @@ static int dos_export_md(FILE *fp, const DossierSnapshot *snap,
     }
 
     if (opts->inc_recommendations) {
-        fprintf(fp, "## Öncelikli Sıkılaştırma & Düzeltme Önerileri\n\n");
+        fprintf(fp, "## Prioritized Hardening & Remediation Actions\n\n");
         int n = 0;
         for (int i = 0; i < snap->rec_count; i++) {
             const DossierRec *r = &snap->recs[i];
@@ -1754,13 +1754,13 @@ static int dos_export_md(FILE *fp, const DossierSnapshot *snap,
             fprintf(fp, "%d. **[%s · %s · `%s`]** **%s** — %s\n",
                     n, dossier_sev_label(r->priority), r->category, r->host_ip, r->title, r->action);
         }
-        if (n == 0) fprintf(fp, "_Acil düzeltme gerektiren kritik bulgu saptanmadı._\n");
+        if (n == 0) fprintf(fp, "_No critical or urgent hardening actions required._\n");
         fputc('\n', fp);
     }
 
     if (opts->inc_timeline) {
-        fprintf(fp, "## Birleşik Olay Zaman Çizelgesi\n\n"
-                    "| Zaman | Kaynak | Önem | Cihaz | Olay | Detay |\n"
+        fprintf(fp, "## Unified Event Timeline\n\n"
+                    "| Time | Source | Severity | Host | Event | Detail |\n"
                     "|---|---|---|---|---|---|\n");
         for (int i = 0; i < snap->timeline_count; i++) {
             const DossierTimelineEvent *ev = &snap->timeline[i];
@@ -1866,7 +1866,7 @@ static int dos_export_json(FILE *fp, const DossierSnapshot *snap,
             for (int a = 0; a < h->alert_count; a++) {
                 if (a > 0) fputs(", ", fp);
                 fputs("{\"timestamp\": ", fp); dos_fputs_json(fp, h->alerts[a].timestamp);
-                fputs(", \"severity\": ", fp); dos_fputs_json(fp, h->alerts[a].severity);
+                fputs(", \"severity\": ", fp); dos_fputs_json(fp, dossier_sev_label(h->alerts[a].sev_rank));
                 fputs(", \"signature\": ", fp); dos_fputs_json(fp, h->alerts[a].sig_name);
                 fprintf(fp, ", \"confidence\": %u}", (unsigned)h->alerts[a].confidence);
             }
@@ -1937,7 +1937,7 @@ int dossier_export_report(const DossierSnapshot *snap,
     if (out_path && out_path_sz) out_path[0] = '\0';
     if (err_out && err_sz) err_out[0] = '\0';
     if (!snap || !opts) {
-        if (err_out) snprintf(err_out, err_sz, "Geçersiz rapor parametreleri.");
+        if (err_out) snprintf(err_out, err_sz, "Invalid report parameters.");
         return -1;
     }
 
@@ -1950,7 +1950,7 @@ int dossier_export_report(const DossierSnapshot *snap,
             }
         }
         if (!single) {
-            if (err_out) snprintf(err_out, err_sz, "Seçili cihaz anlık görüntüde bulunamadı.");
+            if (err_out) snprintf(err_out, err_sz, "Selected host not found in snapshot.");
             return -1;
         }
     }
@@ -1969,7 +1969,7 @@ int dossier_export_report(const DossierSnapshot *snap,
     }
 
     if (dos_mkdir_p(dir) != 0) {
-        if (err_out) snprintf(err_out, err_sz, "Kayıt klasörü oluşturulamadı: %.120s", dir);
+        if (err_out) snprintf(err_out, err_sz, "Failed to create output directory: %.120s", dir);
         return -1;
     }
 
@@ -1991,9 +1991,9 @@ int dossier_export_report(const DossierSnapshot *snap,
             sip[j++] = (isalnum((unsigned char)c)) ? c : '_';
         }
         sip[j] = '\0';
-        snprintf(fname, sizeof(fname), "ashwire_cihaz_%.40s_%s.%s", sip, ts, ext);
+        snprintf(fname, sizeof(fname), "ashwire_host_%.40s_%s.%s", sip, ts, ext);
     } else {
-        snprintf(fname, sizeof(fname), "ashwire_ag_raporu_%s.%s", ts, ext);
+        snprintf(fname, sizeof(fname), "ashwire_network_report_%s.%s", ts, ext);
     }
 
     char full[400];
@@ -2003,7 +2003,7 @@ int dossier_export_report(const DossierSnapshot *snap,
 
     FILE *fp = fopen(full, "w");
     if (!fp) {
-        if (err_out) snprintf(err_out, err_sz, "Dosya yazılamadı: %s", strerror(errno));
+        if (err_out) snprintf(err_out, err_sz, "Failed to write file: %s", strerror(errno));
         return -1;
     }
 
