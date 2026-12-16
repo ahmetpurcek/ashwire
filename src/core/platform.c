@@ -1,18 +1,29 @@
 /*
  * platform.c — Platform Soyutlama Katmanı Uygulaması (Linux)
+ *
+ * Kabuk (popen/system) KULLANILMAZ. Ağ bilgileri /proc, /sys ve
+ * getifaddrs() üzerinden doğrudan okunur; böylece komut enjeksiyonu
+ * yüzeyi oluşmaz ve harici araçlara bağımlılık kalmaz.
  */
 #include "platform.h"
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
+#include <strings.h>
+#include <ctype.h>
+#include <errno.h>
 #include <sys/socket.h>
 #include <sys/ioctl.h>
+#include <sys/stat.h>
 #include <netinet/in.h>
 #include <arpa/inet.h>
 #include <net/if.h>
+#include <net/if_arp.h>
 #include <netdb.h>
+#include <ifaddrs.h>
+#include <netpacket/packet.h>
 #include <pthread.h>
 #include <unistd.h>
-#include <errno.h>
 
 /* ========== Başlatma / Temizlik ========== */
 int platform_init(void) {
@@ -22,174 +33,439 @@ int platform_init(void) {
 void platform_cleanup(void) {
 }
 
-/* ========== Ağ Bilgisi ========== */
-int platform_get_default_interface(char *iface, int len) {
-    FILE *fp = popen("ip route show default 2>/dev/null", "r");
-    if (!fp) { strncpy(iface, "eth0", len); return -1; }
-    
+/* ========== İç Yardımcılar ========== */
+
+/* Küçük bir metin dosyasını güvenle okur (yol kullanıcı girdisi içermez). */
+static int read_text_file(const char *path, char *buf, size_t len) {
+    if (!path || !buf || len == 0) return -1;
+    buf[0] = '\0';
+    FILE *f = fopen(path, "r");
+    if (!f) return -1;
+    if (!fgets(buf, (int)len, f)) {
+        fclose(f);
+        return -1;
+    }
+    fclose(f);
+    char *nl = strpbrk(buf, "\r\n");
+    if (nl) *nl = '\0';
+    return 0;
+}
+
+/* /proc/net/route hex alanı ("0100A8C0") -> "192.168.0.1".
+ * Cekirdek adresi little-endian u32 olarak yazdigi icin ciftler tersten
+ * okunur; bu donusum endian bagimsizdir. */
+static int proc_route_hex_to_ip(const char *hex, char *out, size_t out_len) {
+    if (!hex || !out || out_len == 0) return -1;
+    unsigned int x0 = 0, x1 = 0, x2 = 0, x3 = 0;
+    if (strlen(hex) < 8) return -1;
+    if (sscanf(hex, "%2x%2x%2x%2x", &x0, &x1, &x2, &x3) != 4) return -1;
+    snprintf(out, out_len, "%u.%u.%u.%u", x3 & 0xFF, x2 & 0xFF,
+             x1 & 0xFF, x0 & 0xFF);
+    return 0;
+}
+
+/* /proc/net/route'tan en dusuk metric'li default route'u bulur. */
+static int parse_default_route(char *iface_out, size_t iface_len,
+                               char *gw_out, size_t gw_len) {
+    FILE *fp = fopen("/proc/net/route", "r");
+    if (!fp) return -1;
+
     char line[512];
-    if (fgets(line, sizeof(line), fp)) {
-        /* "default via X.X.X.X dev ethX ..." */
-        char *dev = strstr(line, "dev ");
-        if (dev) {
-            dev += 4;
-            char *end = strchr(dev, ' ');
-            if (end) *end = '\0';
-            char *nl = strchr(dev, '\n');
-            if (nl) *nl = '\0';
-            strncpy(iface, dev, len);
-            iface[len - 1] = '\0';
-            pclose(fp);
-            return 0;
+    if (!fgets(line, sizeof(line), fp)) {   /* baslik */
+        fclose(fp);
+        return -1;
+    }
+
+    char best[64] = {0};
+    char best_gw_hex[24] = {0};
+    unsigned long best_metric = ~0UL;
+
+    while (fgets(line, sizeof(line), fp)) {
+        char name[64] = {0}, gwhex[24] = {0};
+        unsigned int dest = 0, flags = 0;
+        unsigned long metric = 0;
+        int refcnt = 0, use = 0;
+        /* Iface Destination Gateway Flags RefCnt Use Metric Mask MTU Window IRTT */
+        if (sscanf(line, "%63s %x %23s %x %d %d %lu",
+                   name, &dest, gwhex, &flags, &refcnt, &use, &metric) < 7)
+            continue;
+        if (dest != 0 || !(flags & 0x1)) continue;   /* RTF_UP */
+        if (metric < best_metric) {
+            best_metric = metric;
+            snprintf(best, sizeof(best), "%s", name);
+            snprintf(best_gw_hex, sizeof(best_gw_hex), "%s", gwhex);
         }
     }
-    pclose(fp);
-    strncpy(iface, "eth0", len);
+    fclose(fp);
+    if (!best[0]) return -1;
+
+    if (iface_out && iface_len) {
+        strncpy(iface_out, best, iface_len - 1);
+        iface_out[iface_len - 1] = '\0';
+    }
+    if (gw_out && gw_len) {
+        if (proc_route_hex_to_ip(best_gw_hex, gw_out, gw_len) != 0)
+            gw_out[0] = '\0';
+    }
+    return 0;
+}
+
+/* Netmask (network byte order) -> prefix uzunlugu (0..32) */
+static int prefix_from_mask(const struct in_addr *mask) {
+    if (!mask) return 24;
+    uint32_t m = ntohl(mask->s_addr);
+    int p = 0;
+    while (p < 32 && (m & 0x80000000u)) {
+        p++;
+        m <<= 1;
+    }
+    return p;
+}
+
+/* Cekirdek ARP komsu tablosundan SIOCGARP ioctl ile MAC okur.
+ * /proc/net/arp dosyasina erisim yoktur; aga paket gonderilmez. */
+int platform_get_mac_for_ip(const char *ip, const char *want_iface,
+                            char *mac_out, int mac_len) {
+    if (!ip || !ip[0] || !mac_out || mac_len <= 0) return -1;
+    mac_out[0] = '\0';
+
+    int fd = socket(AF_INET, SOCK_DGRAM, 0);
+    if (fd < 0) return -1;
+
+    struct arpreq req;
+    memset(&req, 0, sizeof(req));
+    struct sockaddr_in *sin = (struct sockaddr_in *)&req.arp_pa;
+    sin->sin_family = AF_INET;
+    if (inet_pton(AF_INET, ip, &sin->sin_addr) != 1) {
+        close(fd);
+        return -1;
+    }
+    if (want_iface && want_iface[0])
+        snprintf(req.arp_dev, sizeof(req.arp_dev), "%.*s", IFNAMSIZ - 1, want_iface);
+
+    if (ioctl(fd, SIOCGARP, &req) < 0) {
+        close(fd);
+        return -1;
+    }
+    close(fd);
+    if (!(req.arp_flags & ATF_COM)) return -1;
+    const unsigned char *m = (const unsigned char *)req.arp_ha.sa_data;
+    int all_zero = 1;
+    for (int i = 0; i < 6; i++) if (m[i]) { all_zero = 0; break; }
+    if (all_zero) return -1;
+    snprintf(mac_out, (size_t)mac_len, "%02X:%02X:%02X:%02X:%02X:%02X",
+             m[0], m[1], m[2], m[3], m[4], m[5]);
+    return 0;
+}
+
+/* ========== Ağ Bilgisi ========== */
+int platform_get_default_interface(char *iface, int len) {
+    if (!iface || len <= 0) return -1;
+    char name[IFNAMSIZ] = {0};
+    if (parse_default_route(name, sizeof(name), NULL, 0) == 0 && name[0]) {
+        snprintf(iface, (size_t)len, "%s", name);
+        return 0;
+    }
+    snprintf(iface, (size_t)len, "eth0");
     return -1;
 }
 
+int platform_iface_is_valid(const char *iface) {
+    if (!iface || !iface[0]) return 0;
+    size_t len = strlen(iface);
+    if (len >= IFNAMSIZ) return 0;
+    if (iface[0] == '-' || iface[0] == '.') return 0;   /* argv secenek enjeksiyonu */
+    for (size_t i = 0; i < len; i++) {
+        unsigned char c = (unsigned char)iface[i];
+        if (!(isalnum(c) || c == '.' || c == '_' || c == '-'))
+            return 0;
+    }
+    return if_nametoindex(iface) != 0 ? 1 : 0;
+}
+
+static int iface_list_find(PlatformIface *arr, int n, const char *name) {
+    for (int i = 0; i < n; i++)
+        if (strcmp(arr[i].name, name) == 0) return i;
+    return -1;
+}
+
+static void iface_fill_sysfs(PlatformIface *p) {
+    char path[300];
+    char buf[64];
+
+    snprintf(path, sizeof(path), "/sys/class/net/%s/operstate", p->name);
+    if (read_text_file(path, buf, sizeof(buf)) == 0) {
+        snprintf(p->operstate, sizeof(p->operstate), "%.15s", buf);
+    } else {
+        snprintf(p->operstate, sizeof(p->operstate), "%s",
+                 p->is_up ? "up" : "down");
+    }
+
+    snprintf(path, sizeof(path), "/sys/class/net/%s/speed", p->name);
+    if (read_text_file(path, buf, sizeof(buf)) == 0) {
+        long v = strtol(buf, NULL, 10);
+        if (v > 0 && v <= 1000000) p->speed_mbps = (unsigned int)v;
+    }
+
+    snprintf(path, sizeof(path), "/sys/class/net/%s/mtu", p->name);
+    if (read_text_file(path, buf, sizeof(buf)) == 0) {
+        long v = strtol(buf, NULL, 10);
+        if (v > 0 && v <= 1000000) p->mtu = (unsigned int)v;
+    }
+
+    snprintf(path, sizeof(path), "/sys/class/net/%s/wireless", p->name);
+    if (access(path, F_OK) == 0) p->is_wireless = 1;
+    else {
+        snprintf(path, sizeof(path), "/sys/class/net/%s/phy80211", p->name);
+        if (access(path, F_OK) == 0) p->is_wireless = 1;
+    }
+
+    if (p->is_loopback) {
+        snprintf(p->kind, sizeof(p->kind), "loopback");
+    } else if (p->is_wireless) {
+        snprintf(p->kind, sizeof(p->kind), "wireless");
+    } else if (strncmp(p->name, "docker", 6) == 0 ||
+               strncmp(p->name, "br-", 3) == 0 ||
+               strncmp(p->name, "veth", 4) == 0 ||
+               strncmp(p->name, "virbr", 5) == 0 ||
+               strncmp(p->name, "vnet", 4) == 0 ||
+               strncmp(p->name, "tun", 3) == 0 ||
+               strncmp(p->name, "tap", 3) == 0 ||
+               strncmp(p->name, "wg", 2) == 0 ||
+               strncmp(p->name, "zt", 2) == 0 ||
+               (p->flags & IFF_NOARP)) {
+        snprintf(p->kind, sizeof(p->kind), "virtual");
+    } else {
+        snprintf(p->kind, sizeof(p->kind), "wired");
+    }
+}
+
+static int iface_list_cmp(const void *a, const void *b) {
+    const PlatformIface *x = (const PlatformIface *)a;
+    const PlatformIface *y = (const PlatformIface *)b;
+
+    int sx = (x->is_default ? 100 : 0) + (x->is_up ? 30 : 0) +
+             (x->has_ipv4 ? 20 : 0) + (x->is_loopback ? -10 : 0);
+    int sy = (y->is_default ? 100 : 0) + (y->is_up ? 30 : 0) +
+             (y->has_ipv4 ? 20 : 0) + (y->is_loopback ? -10 : 0);
+    if (sx != sy) return sy - sx;
+    return strcmp(x->name, y->name);
+}
+
+int platform_list_interfaces(PlatformIface *out, int max) {
+    if (!out || max <= 0) return 0;
+    memset(out, 0, sizeof(PlatformIface) * (size_t)max);
+
+    struct ifaddrs *ifap = NULL;
+    if (getifaddrs(&ifap) != 0 || !ifap) return 0;
+
+    int n = 0;
+    /* 1) AF_PACKET: isim, MAC, bayraklar */
+    for (struct ifaddrs *ifa = ifap; ifa; ifa = ifa->ifa_next) {
+        if (!ifa->ifa_name || !ifa->ifa_addr) continue;
+        if (ifa->ifa_addr->sa_family != AF_PACKET) continue;
+        int idx = iface_list_find(out, n, ifa->ifa_name);
+        if (idx < 0) {
+            if (n >= max) continue;
+            idx = n++;
+            snprintf(out[idx].name, sizeof(out[idx].name), "%s", ifa->ifa_name);
+        }
+        PlatformIface *p = &out[idx];
+        p->flags = ifa->ifa_flags;
+        p->is_up = (ifa->ifa_flags & IFF_UP) ? 1 : 0;
+        p->is_running = (ifa->ifa_flags & IFF_RUNNING) ? 1 : 0;
+        p->is_loopback = (ifa->ifa_flags & IFF_LOOPBACK) ? 1 : 0;
+
+        struct sockaddr_ll *sll = (struct sockaddr_ll *)ifa->ifa_addr;
+        if (sll->sll_halen >= 6) {
+            const unsigned char *m = sll->sll_addr;
+            int all_zero = 1;
+            for (int k = 0; k < 6; k++) if (m[k]) { all_zero = 0; break; }
+            if (!all_zero) {
+                snprintf(p->mac, sizeof(p->mac),
+                         "%02X:%02X:%02X:%02X:%02X:%02X",
+                         m[0], m[1], m[2], m[3], m[4], m[5]);
+            }
+        }
+    }
+
+    /* 2) AF_INET: birincil IPv4 + netmask + CIDR + ag adresi */
+    for (struct ifaddrs *ifa = ifap; ifa; ifa = ifa->ifa_next) {
+        if (!ifa->ifa_name || !ifa->ifa_addr) continue;
+        if (ifa->ifa_addr->sa_family != AF_INET) continue;
+        int idx = iface_list_find(out, n, ifa->ifa_name);
+        if (idx < 0) {
+            if (n >= max) continue;
+            idx = n++;
+            snprintf(out[idx].name, sizeof(out[idx].name), "%s", ifa->ifa_name);
+            out[idx].flags = ifa->ifa_flags;
+            out[idx].is_up = (ifa->ifa_flags & IFF_UP) ? 1 : 0;
+            out[idx].is_running = (ifa->ifa_flags & IFF_RUNNING) ? 1 : 0;
+            out[idx].is_loopback = (ifa->ifa_flags & IFF_LOOPBACK) ? 1 : 0;
+        }
+        PlatformIface *p = &out[idx];
+        if (p->has_ipv4) continue;   /* ilk IPv4 birincil kabul edilir */
+
+        struct sockaddr_in *sin = (struct sockaddr_in *)ifa->ifa_addr;
+        struct sockaddr_in *nm = (struct sockaddr_in *)ifa->ifa_netmask;
+        char ip[INET_ADDRSTRLEN] = {0}, mask[INET_ADDRSTRLEN] = {0};
+        inet_ntop(AF_INET, &sin->sin_addr, ip, sizeof(ip));
+        int prefix = 24;
+        uint32_t mask_host = 0xFFFFFF00u;
+        if (nm) {
+            inet_ntop(AF_INET, &nm->sin_addr, mask, sizeof(mask));
+            prefix = prefix_from_mask(&nm->sin_addr);
+            mask_host = ntohl(nm->sin_addr.s_addr);
+        } else {
+            snprintf(mask, sizeof(mask), "255.255.255.0");
+        }
+        uint32_t addr_host = ntohl(sin->sin_addr.s_addr);
+        uint32_t net_host = addr_host & mask_host;
+
+        snprintf(p->ip, sizeof(p->ip), "%s", ip);
+        snprintf(p->netmask, sizeof(p->netmask), "%s", mask);
+        snprintf(p->cidr, sizeof(p->cidr), "%s/%d", ip, prefix);
+        snprintf(p->network, sizeof(p->network), "%u.%u.%u.%u/%d",
+                 (net_host >> 24) & 0xFF, (net_host >> 16) & 0xFF,
+                 (net_host >> 8) & 0xFF, net_host & 0xFF, prefix);
+        p->has_ipv4 = 1;
+    }
+    freeifaddrs(ifap);
+
+    char def_iface[IFNAMSIZ] = {0};
+    if (parse_default_route(def_iface, sizeof(def_iface), NULL, 0) != 0)
+        def_iface[0] = '\0';
+
+    for (int i = 0; i < n; i++) {
+        PlatformIface *p = &out[i];
+        if (def_iface[0] && strcmp(p->name, def_iface) == 0) p->is_default = 1;
+        iface_fill_sysfs(p);
+    }
+
+    qsort(out, (size_t)n, sizeof(PlatformIface), iface_list_cmp);
+    return n;
+}
+
 int platform_get_local_ip(const char *iface, char *ip, int len) {
+    if (!iface || !ip || len <= 0) return -1;
     int fd = socket(AF_INET, SOCK_DGRAM, 0);
     if (fd < 0) return -1;
-    
+
     struct ifreq ifr;
     memset(&ifr, 0, sizeof(ifr));
     strncpy(ifr.ifr_name, iface, IFNAMSIZ - 1);
-    
+
     if (ioctl(fd, SIOCGIFADDR, &ifr) < 0) {
         close(fd);
-        /* Fallback: UDP trick */
+        /* Fallback: UDP trick (paket gonderilmez, sadece route secimi) */
         struct sockaddr_in addr;
         memset(&addr, 0, sizeof(addr));
         addr.sin_family = AF_INET;
         addr.sin_port = htons(80);
         inet_pton(AF_INET, "8.8.8.8", &addr.sin_addr);
-        
+
         int s = socket(AF_INET, SOCK_DGRAM, 0);
         if (s < 0) return -1;
         connect(s, (struct sockaddr *)&addr, sizeof(addr));
-        
+
         struct sockaddr_in local;
         socklen_t local_len = sizeof(local);
         getsockname(s, (struct sockaddr *)&local, &local_len);
-        inet_ntop(AF_INET, &local.sin_addr, ip, len);
+        inet_ntop(AF_INET, &local.sin_addr, ip, (socklen_t)len);
         close(s);
         return 0;
     }
-    
+
     struct sockaddr_in *sa = (struct sockaddr_in *)&ifr.ifr_addr;
-    inet_ntop(AF_INET, &sa->sin_addr, ip, len);
+    inet_ntop(AF_INET, &sa->sin_addr, ip, (socklen_t)len);
     close(fd);
     return 0;
 }
 
 int platform_get_local_mac(const char *iface, char *mac, int len) {
+    if (!iface || !mac || len <= 0) return -1;
     int fd = socket(AF_INET, SOCK_DGRAM, 0);
     if (fd < 0) return -1;
-    
+
     struct ifreq ifr;
     memset(&ifr, 0, sizeof(ifr));
     strncpy(ifr.ifr_name, iface, IFNAMSIZ - 1);
-    
+
     if (ioctl(fd, SIOCGIFHWADDR, &ifr) < 0) {
         close(fd);
-        strncpy(mac, "00:00:00:00:00:00", len);
+        snprintf(mac, (size_t)len, "00:00:00:00:00:00");
         return -1;
     }
-    
+
     unsigned char *m = (unsigned char *)ifr.ifr_hwaddr.sa_data;
-    snprintf(mac, len, "%02X:%02X:%02X:%02X:%02X:%02X",
+    snprintf(mac, (size_t)len, "%02X:%02X:%02X:%02X:%02X:%02X",
              m[0], m[1], m[2], m[3], m[4], m[5]);
     close(fd);
     return 0;
 }
 
 int platform_get_gateway(char *ip, int len, char *mac, int mac_len) {
-    /* /proc/net/route'dan gateway IP'yi bul */
-    FILE *fp = fopen("/proc/net/route", "r");
-    if (!fp) return -1;
-    
-    char line[512];
-    fgets(line, sizeof(line), fp); /* başlık satırını atla */
-    
-    while (fgets(line, sizeof(line), fp)) {
-        char iface[32];
-        unsigned int dest, gw;
-        if (sscanf(line, "%s %x %x", iface, &dest, &gw) == 3) {
-            if (dest == 0) { /* default route */
-                struct in_addr addr;
-                addr.s_addr = gw;
-                strncpy(ip, inet_ntoa(addr), len);
-                ip[len - 1] = '\0';
-                fclose(fp);
-                
-                /* Gateway MAC'ini ARP tablosundan bul */
-                if (mac && mac_len > 0) {
-                    char cmd[128];
-                    snprintf(cmd, sizeof(cmd), "arp -n %s 2>/dev/null | tail -1", ip);
-                    FILE *arp_fp = popen(cmd, "r");
-                    if (arp_fp) {
-                        char arp_line[256];
-                        while (fgets(arp_line, sizeof(arp_line), arp_fp)) {
-                            char arp_ip[64], arp_mac[32];
-                            if (sscanf(arp_line, "%s %*s %s", arp_ip, arp_mac) >= 2) {
-                                if (strcmp(arp_ip, ip) == 0 && strlen(arp_mac) >= 11) {
-                                    strncpy(mac, arp_mac, mac_len);
-                                    mac[mac_len - 1] = '\0';
-                                    break;
-                                }
-                            }
-                        }
-                        pclose(arp_fp);
-                    }
-                }
-                return 0;
-            }
-        }
+    if (!ip || len <= 0) return -1;
+    char def_iface[IFNAMSIZ] = {0};
+    char gw[INET_ADDRSTRLEN] = {0};
+
+    if (parse_default_route(def_iface, sizeof(def_iface),
+                            gw, sizeof(gw)) != 0 || !gw[0])
+        return -1;
+
+    snprintf(ip, (size_t)len, "%s", gw);
+    if (mac && mac_len > 0) {
+        mac[0] = '\0';
+        /* Cekirdek komsu tablosundan SIOCGARP ile gateway MAC'i */
+        platform_get_mac_for_ip(gw, def_iface, mac, mac_len);
     }
-    fclose(fp);
-    return -1;
+    return 0;
 }
 
-int platform_get_network_range(const char *iface, const char *local_ip, char *range, int len) {
-    char cmd[128];
-    snprintf(cmd, sizeof(cmd), "ip -o addr show %s 2>/dev/null", iface);
-    FILE *fp = popen(cmd, "r");
-    if (!fp) goto fallback;
-    
-    char line[512];
-    while (fgets(line, sizeof(line), fp)) {
-        if (strstr(line, "inet ") && strstr(line, local_ip)) {
-            char *inet_start = strstr(line, "inet ") + 5;
-            char *space = strchr(inet_start, ' ');
-            if (space) *space = '\0';
-            /* inet_start = "192.168.1.100/24" */
-            char *slash = strchr(inet_start, '/');
-            if (slash) {
-                int cidr = atoi(slash + 1);
-                unsigned int ip_int = 0;
-                int parts[4];
-                if (sscanf(inet_start, "%d.%d.%d.%d", &parts[0], &parts[1], &parts[2], &parts[3]) == 4) {
-                    ip_int = (parts[0] << 24) | (parts[1] << 16) | (parts[2] << 8) | parts[3];
-                    unsigned int mask = (0xFFFFFFFF << (32 - cidr)) & 0xFFFFFFFF;
-                    unsigned int net = ip_int & mask;
-                    snprintf(range, len, "%d.%d.%d.%d/%d",
-                             (net >> 24) & 0xFF, (net >> 16) & 0xFF,
-                             (net >> 8) & 0xFF, net & 0xFF, cidr);
-                    pclose(fp);
-                    return 0;
-                }
+int platform_get_network_range(const char *iface, const char *local_ip,
+                               char *range, int len) {
+    if (!range || len <= 0) return -1;
+    struct ifaddrs *ifap = NULL;
+    if (getifaddrs(&ifap) == 0 && ifap) {
+        struct ifaddrs *pick = NULL;
+        /* 1) iface + local_ip tam eslesmesi, 2) iface'in ilk IPv4'u */
+        for (struct ifaddrs *ifa = ifap; ifa; ifa = ifa->ifa_next) {
+            if (!ifa->ifa_addr || ifa->ifa_addr->sa_family != AF_INET) continue;
+            if (!ifa->ifa_name) continue;
+            if (iface && iface[0] && strcmp(ifa->ifa_name, iface) != 0) continue;
+            struct sockaddr_in *sin = (struct sockaddr_in *)ifa->ifa_addr;
+            char ip[INET_ADDRSTRLEN] = {0};
+            inet_ntop(AF_INET, &sin->sin_addr, ip, sizeof(ip));
+            if (local_ip && local_ip[0] && strcmp(ip, local_ip) == 0) {
+                pick = ifa;
+                break;
             }
+            if (!pick) pick = ifa;
         }
+        if (pick) {
+            struct sockaddr_in *sin = (struct sockaddr_in *)pick->ifa_addr;
+            struct sockaddr_in *nm = (struct sockaddr_in *)pick->ifa_netmask;
+            uint32_t mask_host = nm ? ntohl(nm->sin_addr.s_addr) : 0xFFFFFF00u;
+            int prefix = nm ? prefix_from_mask(&nm->sin_addr) : 24;
+            if (prefix <= 0 || prefix > 32) {
+                mask_host = 0xFFFFFF00u;
+                prefix = 24;
+            }
+            uint32_t net_host = ntohl(sin->sin_addr.s_addr) & mask_host;
+            snprintf(range, (size_t)len, "%u.%u.%u.%u/%d",
+                     (net_host >> 24) & 0xFF, (net_host >> 16) & 0xFF,
+                     (net_host >> 8) & 0xFF, net_host & 0xFF, prefix);
+            freeifaddrs(ifap);
+            return 0;
+        }
+        freeifaddrs(ifap);
     }
-    pclose(fp);
-    
-fallback:
-    /* /24 varsay */
+
+    /* Fallback: /24 varsay */
     {
-        int a, b, c, d;
-        if (sscanf(local_ip, "%d.%d.%d.%d", &a, &b, &c, &d) == 4) {
-            snprintf(range, len, "%d.%d.%d.0/24", a, b, c);
+        int a = 0, b = 0, c = 0, d = 0;
+        if (local_ip && sscanf(local_ip, "%d.%d.%d.%d", &a, &b, &c, &d) == 4) {
+            snprintf(range, (size_t)len, "%d.%d.%d.0/24", a, b, c);
             return 0;
         }
     }
@@ -197,16 +473,19 @@ fallback:
 }
 
 int platform_get_hostname(const char *ip, char *hostname, int len) {
+    if (!ip || !hostname || len <= 0) return -1;
+    hostname[0] = '\0';
     struct sockaddr_in sa;
+    memset(&sa, 0, sizeof(sa));
     sa.sin_family = AF_INET;
-    inet_pton(AF_INET, ip, &sa.sin_addr);
-    
+    if (inet_pton(AF_INET, ip, &sa.sin_addr) != 1) return -1;
+
     char host[NI_MAXHOST];
-    if (getnameinfo((struct sockaddr *)&sa, sizeof(sa), host, sizeof(host), NULL, 0, 0) == 0) {
+    if (getnameinfo((struct sockaddr *)&sa, sizeof(sa), host, sizeof(host),
+                    NULL, 0, 0) == 0) {
         /* IP'nin kendisini hostname olarak döndürmeyi engelle */
         if (strcmp(host, ip) != 0) {
-            strncpy(hostname, host, len);
-            hostname[len - 1] = '\0';
+            snprintf(hostname, (size_t)len, "%s", host);
             return 0;
         }
     }
@@ -247,27 +526,6 @@ void platform_mutex_destroy(platform_mutex_t *mutex) {
 /* ========== Ortak Fonksiyonlar ========== */
 void platform_sleep_ms(unsigned int ms) {
     usleep(ms * 1000);
-}
-
-int platform_run_command(const char *cmd, char *output, int output_len) {
-    if (output && output_len > 0) output[0] = '\0';
-    
-    FILE *fp = popen(cmd, "r");
-    if (!fp) return -1;
-    
-    int total = 0;
-    char buf[512];
-    while (fgets(buf, sizeof(buf), fp)) {
-        int line_len = strlen(buf);
-        if (output && total + line_len < output_len - 1) {
-            memcpy(output + total, buf, line_len);
-            total += line_len;
-            output[total] = '\0';
-        }
-    }
-    
-    int ret = pclose(fp);
-    return ret;
 }
 
 const char *platform_path_separator(void) {

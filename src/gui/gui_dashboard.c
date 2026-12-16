@@ -862,7 +862,7 @@ void capture_start_all(void) {
   full_monitor_start(g_scan.local_iface[0] ? g_scan.local_iface : NULL);
   arp_spoof_sync_partners(NULL, 0, NULL, NULL, NULL);
   arp_spoof_set_full_mitm(0);
-  if (g_scan.gateway_ip[0] && g_scan.local_iface[0]) {
+  if (full_monitor_get_capture_mode() != CAPTURE_MODE_PASSIVE && g_scan.gateway_ip[0] && g_scan.local_iface[0]) {
     arp_spoof_start_all(g_scan.gateway_ip, g_scan.local_iface);
   }
 }

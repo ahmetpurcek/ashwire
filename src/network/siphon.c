@@ -7,6 +7,7 @@
 #include "siphon.h"
 #include "demo.h"
 #include "arp_scanner.h"
+#include "passive_discovery.h"
 #include "warden.h"
 #include "arbiter.h"
 #include "atlas.h"
@@ -17,6 +18,8 @@
 #include <strings.h>
 #include <time.h>
 #include <stdarg.h>
+#include <signal.h>
+#include <stdint.h>
 
 #include <pcap.h>
 #include <netinet/ip.h>
@@ -38,6 +41,11 @@ static platform_mutex_t global_lock;
 
 /* Yakalama modu (GUI Tehdit Haritası göstergesi): 0=kapalı, 1=procfs, 2=pcap */
 static int g_capture_mode = 0;
+
+/* ---- Sprint 1: izleme modu (varsayilan PASSIVE) + canli NIC gecisi ---- */
+static CaptureMode g_capture_mode_pref = CAPTURE_MODE_PASSIVE;
+static char g_desired_iface[MAX_IFACE_LEN] = {0};
+static volatile sig_atomic_t g_monitor_thread_alive = 0;
 
 /* ---- CIRCULAR PACKET BUFFER (tüm paketler sırayla) ---- */
 #define PACKET_BUFFER_SIZE 50000
@@ -155,7 +163,40 @@ static void add_layer(PacketRecord *pkt, PduLayerType type, const char *name,
     }
 }
 
-/* ---------- ETHERNET ---------- */
+/* ---------- ETHERNET / VLAN ---------- */
+static int is_vlan_tpid(int t) {
+    return t == 0x8100 || t == 0x88a8 || t == 0x9100;
+}
+
+/* 802.1Q / 802.1ad / QinQ etiketlerini soyar; metadata PacketRecord'a yazar. */
+static void dissect_vlan_chain(PacketRecord *pkt, const u_char *data, int caplen,
+                               int start_off, int *eth_type_io, int *off_io,
+                               char *fields, size_t fields_len) {
+    int eth_type = *eth_type_io;
+    int off = start_off;
+    pkt->vlan_count = 0;
+    if (fields && fields_len) fields[0] = '\0';
+    size_t used = 0;
+    while (is_vlan_tpid(eth_type) && caplen >= off + 4 && pkt->vlan_count < 3) {
+        int tci = (data[off] << 8) | data[off + 1];
+        int vid = tci & 0x0FFF;
+        int idx = pkt->vlan_count++;
+        pkt->vlan_tpid[idx] = (unsigned short)eth_type;
+        pkt->vlan_tci[idx] = (unsigned short)tci;
+        pkt->vlan_id[idx] = (unsigned short)vid;
+        if (fields && used + 1 < fields_len) {
+            int n = snprintf(fields + used, fields_len - used,
+                             "VLAN: ID %d (TPID 0x%04x, PCP %d, DEI %d)\n",
+                             vid, eth_type, (tci >> 13) & 7, (tci >> 12) & 1);
+            if (n > 0) used += (size_t)n;
+        }
+        eth_type = (data[off + 2] << 8) | data[off + 3];
+        off += 4;
+    }
+    *eth_type_io = eth_type;
+    *off_io = off;
+}
+
 static void dissect_ethernet(PacketRecord *pkt, const u_char *data, int caplen) {
     if (caplen < 14) return;
 
@@ -166,18 +207,15 @@ static void dissect_ethernet(PacketRecord *pkt, const u_char *data, int caplen) 
 
     int eth_type = (data[12] << 8) | data[13];
     int off = 14;
-
-    /* VLAN tag (802.1Q, 802.1ad) atla */
-    while ((eth_type == 0x8100 || eth_type == 0x88a8) && caplen >= off + 4) {
-        eth_type = (data[off + 2] << 8) | data[off + 3];
-        off += 4;
-    }
+    char vlan_fields[256];
+    dissect_vlan_chain(pkt, data, caplen, off, &eth_type, &off,
+                       vlan_fields, sizeof(vlan_fields));
 
     char summary[128];
     snprintf(summary, sizeof(summary), "Src: %s → Dst: %s", pkt->src_mac, pkt->dst_mac);
     add_layer(pkt, LAYER_ETHERNET, "Ethernet II", summary, 0, off,
-              "Destination: %s\nSource: %s\nType: 0x%04x",
-              pkt->dst_mac, pkt->src_mac, eth_type);
+              "Destination: %s\nSource: %s\nType: 0x%04x\n%s",
+              pkt->dst_mac, pkt->src_mac, eth_type, vlan_fields);
 
     /* Sonraki katmana geç */
     switch (eth_type) {
@@ -220,13 +258,18 @@ static void dissect_linux_sll(PacketRecord *pkt, const u_char *data, int caplen)
         strncpy(pkt->src_mac, "(us)", sizeof(pkt->src_mac) - 1);
     }
 
-    char summary[128];
-    snprintf(summary, sizeof(summary), "Linux SLL type=%d ethertype=0x%04x", pkt_type, eth_type);
-    add_layer(pkt, LAYER_ETHERNET, "Linux Cooked Capture", summary, 0, 16,
-              "Packet Type: %d\nAddress Length: %d\nEtherType: 0x%04x",
-              pkt_type, addr_len, eth_type);
-
     int off = 16;
+    char vlan_fields[256];
+    dissect_vlan_chain(pkt, data, caplen, off, &eth_type, &off,
+                       vlan_fields, sizeof(vlan_fields));
+
+    char summary[128];
+    snprintf(summary, sizeof(summary), "Linux SLL type=%d ethertype=0x%04x%s",
+             pkt_type, eth_type, pkt->vlan_count ? " (VLAN)" : "");
+    add_layer(pkt, LAYER_ETHERNET, "Linux Cooked Capture", summary, 0, off,
+              "Packet Type: %d\nAddress Length: %d\nEtherType: 0x%04x\n%s",
+              pkt_type, addr_len, eth_type, vlan_fields);
+
     switch (eth_type) {
         case 0x0800: dissect_ipv4(pkt, data + off, caplen - off, off); break;
         case 0x0806: dissect_arp(pkt, data + off, caplen - off, off); break;
@@ -1496,6 +1539,7 @@ int full_monitor_dissect_frame(int datalink_type, const unsigned char *data,
 
 void full_monitor_init(void) {
     if (initialized) return;
+    passive_discovery_init();
     arbiter_init();
     platform_mutex_init(&global_lock);
     memset(packet_buffer, 0, sizeof(packet_buffer));
@@ -1513,7 +1557,10 @@ void full_monitor_init(void) {
 void full_monitor_cleanup(void) {
     if (!initialized) return;
     running = 0;
-    platform_sleep_ms(200);
+    if (pcap_handle) pcap_breakloop(pcap_handle);
+    for (int i = 0; i < 30 && g_monitor_thread_alive; i++)
+        platform_sleep_ms(10);
+    platform_sleep_ms(50);
     arbiter_cleanup();
     full_monitor_pcap_record_stop();
     if (g_dump_lock_init) {
@@ -1533,6 +1580,11 @@ static void handle_packet(const struct pcap_pkthdr *header, const u_char *packet
     pkt.timestamp = (double)header->ts.tv_sec + (header->ts.tv_usec / 1000000.0);
     pkt.length = header->len;
     pkt.packet_number = total_captured + 1;  /* yaklaşık, lock öncesi */
+
+    /* Pasif coklu protokol kesfi: ham kare (VLAN dahil) passive_discovery'e */
+    passive_discovery_observe_frame(
+        g_datalink_type == DLT_LINUX_SLL ? PD_DLT_LINUX_SLL : PD_DLT_EN10MB,
+        packet, (int)header->caplen, pkt.timestamp);
 
     /* Raw data copy */
     int raw_len = ((int)header->caplen < MAX_RAW_SIZE) ? (int)header->caplen : MAX_RAW_SIZE;
@@ -1862,6 +1914,8 @@ static void *monitor_thread(void *arg) {
     char *iface = (char *)arg;
     char errbuf[PCAP_ERRBUF_SIZE];
     pcap_t *handle = NULL;
+    g_monitor_thread_alive = 1;
+    g_capture_opened_iface[0] = '\0';
 
     if (!iface || !iface[0]) {
         /* Phase 0: Default route'un oldugu arayuzu oncelikle dene.
@@ -1987,6 +2041,12 @@ static void *monitor_thread(void *arg) {
         g_capture_mode = 2;   /* pcap: tüm ağ trafiği görülebilir (root gerekli) */
         if (!g_capture_opened_iface[0] && iface && iface[0])
             strncpy(g_capture_opened_iface, iface, sizeof(g_capture_opened_iface) - 1);
+        if (!g_capture_opened_iface[0]) {
+            char autoif[MAX_IFACE_LEN] = {0};
+            platform_get_default_interface(autoif, sizeof(autoif));
+            if (autoif[0])
+                strncpy(g_capture_opened_iface, autoif, sizeof(g_capture_opened_iface) - 1);
+        }
         mirror_init_own_mac(g_capture_opened_iface);
         /* DUZELTME (KRITIK): hem GELEN hem GIDEN kareleri yakala.
          * ONCEKI HATA: PCAP_D_IN nedeniyle kendi TX karelerimiz hic
@@ -2016,23 +2076,51 @@ static void *monitor_thread(void *arg) {
     }
 
     free(iface);
+    g_monitor_thread_alive = 0;
     return NULL;
 }
 
+static int monitor_iface_name_ok(const char *iface) {
+    if (!iface || !iface[0]) return 1;          /* NULL = otomatik secim */
+    if (strcmp(iface, "any") == 0) return 1;   /* tum arayuzler (SLL) */
+    return platform_iface_is_valid(iface) ? 1 : 0;
+}
+
+static int monitor_launch_locked_thread(const char *iface) {
+    char *copy = (iface && iface[0]) ? strdup(iface) : NULL;
+    if (iface && iface[0] && !copy) return -1;
+    platform_thread_t t;
+    if (platform_thread_create(&t, monitor_thread, copy) != 0) {
+        free(copy);
+        return -1;
+    }
+    platform_thread_detach(t);
+    return 0;
+}
+
 void full_monitor_start(const char *iface) {
+    if (iface) {
+        if (!monitor_iface_name_ok(iface)) {
+            fprintf(stderr, "[FULL_MONITOR] Gecersiz arayuz: %s\n", iface ? iface : "");
+            return;
+        }
+        strncpy(g_desired_iface, iface, sizeof(g_desired_iface) - 1);
+        g_desired_iface[sizeof(g_desired_iface) - 1] = '\0';
+    }
     if (demo_is_active()) {
         running = 1;
         g_capture_mode = 2;
-        if (iface && iface[0])
-            strncpy(g_capture_opened_iface, iface, sizeof(g_capture_opened_iface) - 1);
+        const char *use = g_desired_iface[0] ? g_desired_iface : iface;
+        if (use && use[0])
+            strncpy(g_capture_opened_iface, use, sizeof(g_capture_opened_iface) - 1);
         return;
     }
     if (running) return;
     running = 1;
-    char *copy = iface ? strdup(iface) : NULL;
-    platform_thread_t t;
-    platform_thread_create(&t, monitor_thread, copy);
-    platform_thread_detach(t);
+    if (monitor_launch_locked_thread(g_desired_iface[0] ? g_desired_iface : NULL) != 0) {
+        running = 0;
+        fprintf(stderr, "[FULL_MONITOR] Yakalama thread'i baslatilamadi\n");
+    }
 }
 
 void full_monitor_stop(void) {
@@ -2043,9 +2131,82 @@ void full_monitor_stop(void) {
     }
     running = 0;
     if (pcap_handle) pcap_breakloop(pcap_handle);
-    platform_sleep_ms(150);  /* thread'in kapanması için kısa bekle */
+    for (int i = 0; i < 50 && g_monitor_thread_alive; i++)
+        platform_sleep_ms(10);  /* thread'in kapanmasi icin kisa bekle */
     full_monitor_pcap_record_stop();
     g_capture_mode = 0;
+}
+
+/* ---- Sprint 1: izleme modu + canli NIC gecisi ---- */
+void full_monitor_set_capture_mode(CaptureMode mode) {
+    if (mode != CAPTURE_MODE_PASSIVE && mode != CAPTURE_MODE_ACTIVE_GW_MITM &&
+        mode != CAPTURE_MODE_ACTIVE_FULL_MITM)
+        return;
+    if (g_capture_mode_pref == mode) return;
+    g_capture_mode_pref = mode;
+    fprintf(stderr, "[FULL_MONITOR] Izleme modu: %s\n", capture_mode_name(mode));
+    if (mode == CAPTURE_MODE_PASSIVE && !demo_is_active() && arp_spoof_is_running()) {
+        fprintf(stderr, "[FULL_MONITOR] Pasif moda gecis: ARP/NDP zehirleme durduruluyor\n");
+        arp_spoof_stop();
+    }
+}
+
+CaptureMode full_monitor_get_capture_mode(void) {
+    return g_capture_mode_pref;
+}
+
+const char *capture_mode_name(CaptureMode mode) {
+    switch (mode) {
+        case CAPTURE_MODE_PASSIVE: return "PASSIVE (SPAN dinleme, sifir ARP/NDP)";
+        case CAPTURE_MODE_ACTIVE_GW_MITM: return "ACTIVE_GW_MITM";
+        case CAPTURE_MODE_ACTIVE_FULL_MITM: return "ACTIVE_FULL_MITM";
+        default: return "UNKNOWN";
+    }
+}
+
+int full_monitor_set_interface(const char *iface) {
+    if (!monitor_iface_name_ok(iface)) {
+        fprintf(stderr, "[FULL_MONITOR] Gecersiz arayuz: %s\n", iface ? iface : "");
+        return -1;
+    }
+    if (!iface) iface = "";
+    strncpy(g_desired_iface, iface, sizeof(g_desired_iface) - 1);
+    g_desired_iface[sizeof(g_desired_iface) - 1] = '\0';
+    if (demo_is_active()) {
+        strncpy(g_capture_opened_iface, iface[0] ? iface : "any", sizeof(g_capture_opened_iface) - 1);
+        g_capture_opened_iface[sizeof(g_capture_opened_iface) - 1] = '\0';
+        return 0;
+    }
+    if (!running) return 0;
+
+    /* Canli gecis: eski yakalama thread'ini durdur, yenisini yeni NIC ile ac */
+    running = 0;
+    if (pcap_handle) pcap_breakloop(pcap_handle);
+    for (int i = 0; i < 150 && g_monitor_thread_alive; i++)
+        platform_sleep_ms(10);
+    if (g_monitor_thread_alive) {
+        fprintf(stderr, "[FULL_MONITOR] Canli NIC gecisi basarisiz: eski thread kapanmadi\n");
+        running = 1;
+        return -1;
+    }
+    g_capture_mode = 0;
+    g_capture_opened_iface[0] = '\0';
+    running = 1;
+    if (monitor_launch_locked_thread(iface[0] ? iface : NULL) != 0) {
+        running = 0;
+        fprintf(stderr, "[FULL_MONITOR] Canli NIC gecisi baslatilamadi: %s\n", iface);
+        return -1;
+    }
+    fprintf(stderr, "[FULL_MONITOR] Canli NIC gecisi: %s\n", iface[0] ? iface : "(otomatik)");
+    return 0;
+}
+
+const char *full_monitor_opened_interface(void) {
+    return g_capture_opened_iface[0] ? g_capture_opened_iface : "(yok)";
+}
+
+const char *full_monitor_desired_interface(void) {
+    return g_desired_iface[0] ? g_desired_iface : "(otomatik)";
 }
 
 /* Aktif yakalama modu: 0=kapalı, 1=procfs fallback, 2=pcap */
@@ -2290,7 +2451,7 @@ static void pcap_dump_record(const struct pcap_pkthdr *header, const u_char *pac
 
 
 /* ARP spoof state */
-static int g_arp_spoof_running = 0;
+static volatile sig_atomic_t g_arp_spoof_running = 0;
 static platform_thread_t g_arp_thread;
 static unsigned char g_gateway_mac[6];
 static unsigned char g_target_mac[6];
@@ -2301,6 +2462,19 @@ static char g_spoof_gateway_ip[MAX_IP_LEN] = {0};
 static char g_spoof_iface[MAX_IFACE_LEN] = {0};
 static volatile int g_arp_raw_fd = -1;
 static int g_ip_forward_original = -1;
+static int g_ipv6_forward_original = -1;
+static int g_ip_forward_saved = 0;
+static int g_ipv6_forward_saved = 0;
+
+/* ---- Sprint 1: DAI / Client Isolation + restorasyon jurnali ---- */
+static volatile sig_atomic_t g_spoof_thread_alive = 0;
+static volatile sig_atomic_t g_dai_warning = 0;
+static volatile sig_atomic_t g_spoof_forward_seen = 0;
+static volatile sig_atomic_t g_spoof_eval_done = 0;
+static volatile sig_atomic_t g_in_signal_restore = 0;
+static volatile sig_atomic_t g_spoof_guards_installed = 0;
+static volatile sig_atomic_t g_spoof_atexit_installed = 0;
+static int64_t g_spoof_start_ms = 0;
 
 /* ---- ARP spoof watchdog: trafik gorulmeyen hedefleri yeniden zehirle ---- */
 static double g_target_last_seen = 0.0;
@@ -2339,6 +2513,30 @@ static int  g_spoof_lock_init = 0;
 static SpoofTarget g_spoof_partners[MAX_SPOOF_PARTNERS];
 static int  g_spoof_partner_count = 0;
 static int  g_full_mitm_mode = 0;
+
+/* ---- Sprint 1: on-hazirlanmis ARP restorasyon jurnali ----
+ * Sinyal geldiginde (SIGTERM vb.) async-signal-safe sekilde sendto ile
+ * 5 burst gercek MAC eslemesi gonderilir; hedef/gateway ARP tablolari
+ * 2 saniyeden kisa surede orijinal haline doner. */
+#define SPOOF_RESTORE_BURSTS 5
+#define SPOOF_RESTORE_MAX_FRAMES ((MAX_SPOOF_TARGETS + MAX_SPOOF_PARTNERS + 4) * 2)
+typedef struct {
+    unsigned char frame[42];
+    unsigned char dst_mac[6];
+} SpoofRestoreFrame;
+static SpoofRestoreFrame g_restore_journal[2][SPOOF_RESTORE_MAX_FRAMES];
+static volatile sig_atomic_t g_restore_active = -1;
+static volatile sig_atomic_t g_restore_count[2] = {0, 0};
+static volatile sig_atomic_t g_restore_fd = -1;
+static volatile sig_atomic_t g_restore_ifindex = 0;
+static volatile sig_atomic_t g_restore_sent_total = 0;
+
+struct SpoofGuardSig {
+    int signo;
+    struct sigaction old;
+};
+static struct SpoofGuardSig g_spoof_guard_sigs[5];
+static int g_spoof_guard_sig_n = 0;
 
 /* --- Yardımcı: Kendi MAC adresimizi al --- */
 static int spoof_get_own_mac(const char *iface, unsigned char *mac) {
@@ -2424,7 +2622,7 @@ static int arp_resolve_mac(const char *ip, unsigned char *mac_out, const char *i
     }
 
     /* Yanıt bekle (timeout 3 sn) */
-    struct timeval tv = {3, 0};
+    struct timeval tv = {1, 0};
     setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv));
 
     unsigned char resp[128];
@@ -2488,6 +2686,186 @@ static void send_arp_reply(int raw_fd, const char *iface,
     addr.sll_halen    = 6;
 
     sendto(raw_fd, buf, 42, 0, (struct sockaddr *)&addr, sizeof(addr));
+}
+
+/* ---- Sprint 1: ARP restore jurnali + sinyal/atexit korumasi ---- */
+static int64_t spoof_now_ms(void) {
+    struct timespec ts;
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    return (int64_t)ts.tv_sec * 1000LL + ts.tv_nsec / 1000000LL;
+}
+
+static void spoof_build_arp_reply(unsigned char frame[42],
+                                  const unsigned char src_mac[6], const char *src_ip,
+                                  const unsigned char dst_mac[6], const char *dst_ip) {
+    memset(frame, 0, 42);
+    memcpy(frame, dst_mac, 6);
+    memcpy(frame + 6, src_mac, 6);
+    frame[12] = 0x08; frame[13] = 0x06;       /* EtherType ARP */
+    frame[14] = 0x00; frame[15] = 0x01;       /* Ethernet */
+    frame[16] = 0x08; frame[17] = 0x00;       /* IPv4 */
+    frame[18] = 0x06; frame[19] = 0x04;       /* hlen/plen */
+    frame[20] = 0x00; frame[21] = 0x02;       /* ARP Reply */
+    memcpy(frame + 22, src_mac, 6);
+    struct in_addr sin;
+    if (inet_pton(AF_INET, src_ip, &sin) == 1) memcpy(frame + 28, &sin, 4);
+    memcpy(frame + 32, dst_mac, 6);
+    if (inet_pton(AF_INET, dst_ip, &sin) == 1) memcpy(frame + 38, &sin, 4);
+}
+
+static void spoof_journal_add(int slot, int *count,
+                              const unsigned char src_mac[6], const char *src_ip,
+                              const unsigned char dst_mac[6], const char *dst_ip) {
+    if (*count >= SPOOF_RESTORE_MAX_FRAMES) return;
+    SpoofRestoreFrame *f = &g_restore_journal[slot][*count];
+    spoof_build_arp_reply(f->frame, src_mac, src_ip, dst_mac, dst_ip);
+    memcpy(f->dst_mac, dst_mac, 6);
+    (*count)++;
+}
+
+/* Cagiran g_spoof_lock'u tutar. Cift tampon: sinyal keserse eski gecerli
+ * jurnal okunmaya devam eder, yeni jurnal bitince aktif isaretci atlanir. */
+static void spoof_journal_rebuild_locked(void) {
+    if (!g_spoof_lock_init) return;
+    int next = (g_restore_active == 0) ? 1 : 0;
+    int count = 0;
+    if (g_gateway_mac_valid && g_spoof_gateway_ip[0]) {
+        if (g_spoof_target_ip[0]) {
+            if (g_target_mac_valid) {
+                /* Hedefe: gateway IP = gercek gateway MAC */
+                spoof_journal_add(next, &count, g_gateway_mac, g_spoof_gateway_ip,
+                                  g_target_mac, g_spoof_target_ip);
+                /* Gateway'e: hedef IP = gercek hedef MAC */
+                spoof_journal_add(next, &count, g_target_mac, g_spoof_target_ip,
+                                  g_gateway_mac, g_spoof_gateway_ip);
+            }
+            if (g_full_mitm_mode && g_target_mac_valid) {
+                for (int i = 0; i < g_spoof_partner_count; i++) {
+                    SpoofTarget *pt = &g_spoof_partners[i];
+                    if (!pt->mac_valid || !pt->ip[0]) continue;
+                    spoof_journal_add(next, &count, pt->mac, pt->ip,
+                                      g_target_mac, g_spoof_target_ip);
+                    spoof_journal_add(next, &count, g_target_mac, g_spoof_target_ip,
+                                      pt->mac, pt->ip);
+                }
+            }
+        } else {
+            for (int i = 0; i < g_spoof_target_count; i++) {
+                SpoofTarget *t = &g_spoof_targets[i];
+                if (!t->mac_valid || !t->ip[0]) continue;
+                spoof_journal_add(next, &count, g_gateway_mac, g_spoof_gateway_ip,
+                                  t->mac, t->ip);
+                spoof_journal_add(next, &count, t->mac, t->ip,
+                                  g_gateway_mac, g_spoof_gateway_ip);
+            }
+        }
+    }
+    g_restore_count[next] = count;
+    g_restore_fd = g_arp_raw_fd;
+    g_restore_ifindex = g_spoof_iface[0] ? (sig_atomic_t)if_nametoindex(g_spoof_iface) : 0;
+    __sync_synchronize();
+    g_restore_active = (count > 0) ? (sig_atomic_t)next : -1;
+}
+
+/* Async-signal-safe restorasyon: jurnaldeki gercek MAC eslemelerini 5 burst
+ * halinde gonderir, ip_forward degerlerini orijinaline dondurur. */
+static void spoof_signal_restore(void) {
+    int idx = (int)g_restore_active;
+    if (idx >= 0 && idx <= 1) {
+        int fd = (int)g_restore_fd;
+        int ifindex = (int)g_restore_ifindex;
+        int count = (int)g_restore_count[idx];
+        if (fd >= 0 && ifindex > 0 && count > 0) {
+            struct sockaddr_ll addr;
+            memset(&addr, 0, sizeof(addr));
+            addr.sll_family = AF_PACKET;
+            addr.sll_protocol = htons(ETH_P_ARP);
+            addr.sll_ifindex = ifindex;
+            addr.sll_halen = 6;
+            struct timespec ts = {0, 5000000L};  /* 5 ms */
+            for (int rep = 0; rep < SPOOF_RESTORE_BURSTS; rep++) {
+                for (int i = 0; i < count; i++) {
+                    SpoofRestoreFrame *f = &g_restore_journal[idx][i];
+                    memcpy(addr.sll_addr, f->dst_mac, 6);
+                    sendto(fd, f->frame, 42, 0, (struct sockaddr *)&addr, sizeof(addr));
+                }
+                if (rep < SPOOF_RESTORE_BURSTS - 1) nanosleep(&ts, NULL);
+            }
+            g_restore_sent_total += count * SPOOF_RESTORE_BURSTS;
+        }
+        g_restore_active = -1;
+    }
+    if (g_ip_forward_saved) {
+        int fd = open("/proc/sys/net/ipv4/ip_forward", O_WRONLY);
+        if (fd >= 0) {
+            char c = (g_ip_forward_original > 0) ? '1' : '0';
+            ssize_t wr = write(fd, &c, 1); (void)wr;
+            close(fd);
+        }
+    }
+    if (g_ipv6_forward_saved) {
+        int fd = open("/proc/sys/net/ipv6/conf/all/forwarding", O_WRONLY);
+        if (fd >= 0) {
+            char c = (g_ipv6_forward_original > 0) ? '1' : '0';
+            ssize_t wr = write(fd, &c, 1); (void)wr;
+            close(fd);
+        }
+    }
+}
+
+static void spoof_signal_handler(int sig) {
+    if (g_in_signal_restore) {
+        if (sig == SIGSEGV || sig == SIGABRT || sig == SIGBUS || sig == SIGILL)
+            _exit(128 + sig);
+        return;
+    }
+    g_in_signal_restore = 1;
+    if (g_arp_spoof_running) spoof_signal_restore();
+    g_in_signal_restore = 0;
+
+    struct sigaction *old = NULL;
+    for (int i = 0; i < g_spoof_guard_sig_n; i++) {
+        if (g_spoof_guard_sigs[i].signo == sig) { old = &g_spoof_guard_sigs[i].old; break; }
+    }
+    if (old && old->sa_handler != SIG_DFL && old->sa_handler != SIG_IGN) {
+        if (old->sa_flags & SA_SIGINFO) old->sa_sigaction(sig, NULL, NULL);
+        else old->sa_handler(sig);
+        return;
+    }
+    signal(sig, SIG_DFL);
+    raise(sig);
+}
+
+static void spoof_atexit_handler(void) {
+    if (g_arp_spoof_running) {
+        g_in_signal_restore = 1;
+        spoof_signal_restore();
+        g_in_signal_restore = 0;
+    }
+}
+
+static void spoof_guards_install(void) {
+    if (!g_spoof_atexit_installed) {
+        atexit(spoof_atexit_handler);
+        g_spoof_atexit_installed = 1;
+    }
+    if (g_spoof_guards_installed) return;
+    int sigs[5] = { SIGINT, SIGTERM, SIGSEGV, SIGABRT, SIGHUP };
+    struct sigaction sa;
+    memset(&sa, 0, sizeof(sa));
+    sa.sa_handler = spoof_signal_handler;
+    sigemptyset(&sa.sa_mask);
+    sa.sa_flags = 0;
+    g_spoof_guard_sig_n = 0;
+    for (int i = 0; i < 5; i++) {
+        struct sigaction old;
+        if (sigaction(sigs[i], &sa, &old) == 0) {
+            g_spoof_guard_sigs[g_spoof_guard_sig_n].signo = sigs[i];
+            g_spoof_guard_sigs[g_spoof_guard_sig_n].old = old;
+            g_spoof_guard_sig_n++;
+        }
+    }
+    g_spoof_guards_installed = 1;
 }
 
 /* MAC string ("aa:bb:cc:dd:ee:ff") -> 6 byte */
@@ -2587,12 +2965,26 @@ static void arp_spoof_watchdog(int raw_fd, int single_mode) {
         fprintf(stderr, "[ARP_SPOOF] Watchdog: sessiz kanallar yeniden zehirlendi\n");
 }
 
+static int spoof_ip_is_unicast_v4(const char *ip) {
+    unsigned int a = 0, b = 0, c = 0, d = 0;
+    if (!ip || sscanf(ip, "%u.%u.%u.%u", &a, &b, &c, &d) != 4) return 0;
+    if (a == 0 || a >= 224 || a == 127) return 0;
+    return 1;
+}
+
 /* handle_packet'ten cagrilir: hedef trafigini not et (running degilse aninda don) */
 static void arp_spoof_note_seen(PacketRecord *pkt) {
     if (!g_arp_spoof_running) return;   /* spoof kapaliysa hicbir kilide dokunma */
     if (!pkt || !pkt->src_ip[0]) return;
     double now = pkt->timestamp > 0 ? pkt->timestamp : (double)time(NULL);
     platform_mutex_lock(&g_spoof_lock);
+    /* DAI / Client Isolation sezgisi: zehirleme sonrasi hedefe giden/donen
+     * tekil (unicast) trafik goruluyorsa yonlendirme calisiyor demektir. */
+    if ((g_spoof_target_ip[0] || g_spoof_target_count > 0) &&
+        (spoof_is_target_ip(pkt->src_ip) || spoof_is_target_ip(pkt->dst_ip)) &&
+        spoof_ip_is_unicast_v4(pkt->src_ip) && spoof_ip_is_unicast_v4(pkt->dst_ip)) {
+        g_spoof_forward_seen = 1;
+    }
     if (spoof_is_target_ip(pkt->src_ip)) {
         if (g_spoof_target_ip[0]) {
             g_target_last_seen = now;
@@ -2623,14 +3015,18 @@ double arp_spoof_target_last_seen(const char *ip) {
 /* --- ARP Spoof döngüsü (ayrı thread) --- */
 static void *arp_spoof_loop(void *arg) {
     (void)arg;
+    g_spoof_thread_alive = 1;
 
     int raw_fd = socket(AF_PACKET, SOCK_RAW, htons(ETH_P_ARP));
     if (raw_fd < 0) {
         fprintf(stderr, "[ARP_SPOOF] Raw socket acilamadi\n");
         g_arp_spoof_running = 0;
+        g_spoof_thread_alive = 0;
         return NULL;
     }
     g_arp_raw_fd = raw_fd;
+    g_restore_fd = raw_fd;
+    g_restore_ifindex = g_spoof_iface[0] ? (sig_atomic_t)if_nametoindex(g_spoof_iface) : 0;
 
     /* Gateway MAC'ini çöz */
     fprintf(stderr, "[ARP_SPOOF] Gateway MAC cozuluyor: %s\n", g_spoof_gateway_ip);
@@ -2638,7 +3034,10 @@ static void *arp_spoof_loop(void *arg) {
         fprintf(stderr, "[ARP_SPOOF] Gateway MAC bulunamadi: %s\n", g_spoof_gateway_ip);
         close(raw_fd);
         g_arp_raw_fd = -1;
+        g_restore_fd = -1;
+        g_restore_ifindex = 0;
         g_arp_spoof_running = 0;
+        g_spoof_thread_alive = 0;
         return NULL;
     }
     fprintf(stderr, "[ARP_SPOOF] Gateway MAC: %02x:%02x:%02x:%02x:%02x:%02x\n",
@@ -2690,9 +3089,15 @@ static void *arp_spoof_loop(void *arg) {
 
     /* Watchdog zamanlari: baslangicta herkes "yeni goruldu" sayilir */
     g_target_last_seen = (double)time(NULL);
+    g_dai_warning = 0;
+    g_spoof_forward_seen = 0;
+    g_spoof_eval_done = 0;
+    g_spoof_start_ms = spoof_now_ms();
+    g_restore_sent_total = 0;
     platform_mutex_lock(&g_spoof_lock);
     for (int i = 0; i < g_spoof_target_count; i++)
         g_spoof_targets[i].last_seen = g_target_last_seen;
+    spoof_journal_rebuild_locked();
     platform_mutex_unlock(&g_spoof_lock);
 
     while (g_arp_spoof_running) {
@@ -2738,12 +3143,23 @@ static void *arp_spoof_loop(void *arg) {
                                g_gateway_mac, g_spoof_gateway_ip);
             }
         }
+        spoof_journal_rebuild_locked();
         platform_mutex_unlock(&g_spoof_lock);
 
         /* Watchdog: sessiz hedefleri yeniden zehirle + NDP (IPv6) zehirle */
         arp_spoof_watchdog(raw_fd, single_mode);
         if (g_ndp_running && g_gateway_v6_valid && g_ndp_raw_fd >= 0)
             ndp_poison_cycle(g_ndp_raw_fd, g_spoof_iface);
+
+        /* DAI / Client Isolation: 5 sn icinde yonlendirilen tekil trafik yoksa uyar */
+        if (!g_spoof_eval_done && g_spoof_start_ms > 0 &&
+            (spoof_now_ms() - g_spoof_start_ms) >= 5000) {
+            g_spoof_eval_done = 1;
+            if (!g_spoof_forward_seen) {
+                g_dai_warning = 1;
+                fprintf(stderr, "[ARP_SPOOF] UYARI: %s\n", arp_spoof_dai_warning_text());
+            }
+        }
 
         /* 1 saniyede bir tekrarla (ARP cache yenileme) */
         for (int i = 0; i < 10 && g_arp_spoof_running; i++)
@@ -2764,7 +3180,7 @@ static void *arp_spoof_loop(void *arg) {
                 send_arp_reply(raw_fd, g_spoof_iface,
                                g_target_mac, g_spoof_target_ip,
                                g_gateway_mac, g_spoof_gateway_ip);
-                if (r < 3) platform_sleep_ms(200);
+                if (r < 3) platform_sleep_ms(10);
             }
             /* TAM MITM: partnerlerin ARP cache'lerini geri yukle —
              * hedefe partnerlerin gercek MAC'ini, partnerlere hedefin
@@ -2781,7 +3197,7 @@ static void *arp_spoof_loop(void *arg) {
                                        g_target_mac, g_spoof_target_ip,
                                        pt->mac, pt->ip);
                     }
-                    platform_sleep_ms(50);
+                    platform_sleep_ms(5);
                 }
             }
         }
@@ -2797,7 +3213,7 @@ static void *arp_spoof_loop(void *arg) {
                                t->mac, t->ip,
                                g_gateway_mac, g_spoof_gateway_ip);
             }
-            platform_sleep_ms(50);
+            platform_sleep_ms(5);
         }
     }
     platform_mutex_unlock(&g_spoof_lock);
@@ -2811,28 +3227,44 @@ static void *arp_spoof_loop(void *arg) {
 
     close(raw_fd);
     g_arp_raw_fd = -1;
+    g_restore_fd = -1;
+    g_restore_ifindex = 0;
+    g_restore_active = -1;
     g_gateway_mac_valid = 0;
     g_gateway_v6_valid = 0;
     g_gateway_v6_mac_valid = 0;
     g_target_last_seen = 0.0;
+    g_spoof_start_ms = 0;
+    g_spoof_thread_alive = 0;
     fprintf(stderr, "[ARP_SPOOF] Durduruldu, ARP cache temizlendi.\n");
     return NULL;
 }
 
-/* --- IP Forwarding aç/kapa (/proc/sys/net/ipv4/ip_forward) --- */
+/* --- IP Forwarding ac/kapa (orijinal deger yedeklenir, tekrar cagri guvenli) --- */
+static int proc_sys_read_int(const char *path) {
+    FILE *f = fopen(path, "r");
+    if (!f) return -1;
+    int v = -1;
+    if (fscanf(f, "%d", &v) != 1) v = -1;
+    fclose(f);
+    return v;
+}
+
+static int proc_sys_write_int(const char *path, int val) {
+    FILE *f = fopen(path, "w");
+    if (!f) return -1;
+    int rc = (fprintf(f, "%d", val) > 0) ? 0 : -1;
+    fclose(f);
+    return rc;
+}
+
 void enable_ip_forward(void) {
-    /* Eski değeri sakla */
-    FILE *f = fopen("/proc/sys/net/ipv4/ip_forward", "r");
-    if (f) {
-        if (fscanf(f, "%d", &g_ip_forward_original) != 1)
-            g_ip_forward_original = 0;
-        fclose(f);
+    if (!g_ip_forward_saved) {
+        int orig = proc_sys_read_int("/proc/sys/net/ipv4/ip_forward");
+        g_ip_forward_original = (orig >= 0) ? orig : 0;
+        g_ip_forward_saved = 1;
     }
-    /* Aç */
-    f = fopen("/proc/sys/net/ipv4/ip_forward", "w");
-    if (f) {
-        fprintf(f, "1");
-        fclose(f);
+    if (proc_sys_write_int("/proc/sys/net/ipv4/ip_forward", 1) == 0) {
         fprintf(stderr, "[ARP_SPOOF] IP forwarding acildi (onceki: %d)\n", g_ip_forward_original);
     } else {
         fprintf(stderr, "[ARP_SPOOF] IP forwarding acilamadi (root gerekli)\n");
@@ -2840,14 +3272,11 @@ void enable_ip_forward(void) {
 }
 
 void disable_ip_forward(void) {
-    /* Eski değere geri dön */
+    if (!g_ip_forward_saved) return;
     int val = (g_ip_forward_original > 0) ? 1 : 0;
-    FILE *f = fopen("/proc/sys/net/ipv4/ip_forward", "w");
-    if (f) {
-        fprintf(f, "%d", val);
-        fclose(f);
+    if (proc_sys_write_int("/proc/sys/net/ipv4/ip_forward", val) == 0)
         fprintf(stderr, "[ARP_SPOOF] IP forwarding eski degerine donduruldu: %d\n", val);
-    }
+    g_ip_forward_saved = 0;
 }
 
 /* ==================================================================
@@ -3040,25 +3469,25 @@ static void ndp_poison_cycle(int raw_fd, const char *iface) {
     platform_mutex_unlock(&g_spoof_lock);
 }
 
-/* --- IPv6 forwarding ac/kapa (/proc/sys/net/ipv6/conf/all/forwarding) --- */
+/* --- IPv6 forwarding ac/kapa (orijinal deger saklanir) --- */
 void enable_ipv6_forward(void) {
-    FILE *f = fopen("/proc/sys/net/ipv6/conf/all/forwarding", "w");
-    if (f) {
-        fprintf(f, "1");
-        fclose(f);
-        fprintf(stderr, "[NDP] IPv6 forwarding acildi\n");
-    } else {
-        fprintf(stderr, "[NDP] IPv6 forwarding acilamadi (root gerekli)\n");
+    if (!g_ipv6_forward_saved) {
+        int orig = proc_sys_read_int("/proc/sys/net/ipv6/conf/all/forwarding");
+        g_ipv6_forward_original = (orig >= 0) ? orig : 0;
+        g_ipv6_forward_saved = 1;
     }
+    if (proc_sys_write_int("/proc/sys/net/ipv6/conf/all/forwarding", 1) == 0)
+        fprintf(stderr, "[NDP] IPv6 forwarding acildi (onceki: %d)\n", g_ipv6_forward_original);
+    else
+        fprintf(stderr, "[NDP] IPv6 forwarding acilamadi (root gerekli)\n");
 }
 
 void disable_ipv6_forward(void) {
-    FILE *f = fopen("/proc/sys/net/ipv6/conf/all/forwarding", "w");
-    if (f) {
-        fprintf(f, "0");
-        fclose(f);
-        fprintf(stderr, "[NDP] IPv6 forwarding kapatildi\n");
-    }
+    if (!g_ipv6_forward_saved) return;
+    int val = (g_ipv6_forward_original > 0) ? 1 : 0;
+    if (proc_sys_write_int("/proc/sys/net/ipv6/conf/all/forwarding", val) == 0)
+        fprintf(stderr, "[NDP] IPv6 forwarding eski degerine donduruldu: %d\n", val);
+    g_ipv6_forward_saved = 0;
 }
 
 /* --- Public API --- */
@@ -3080,8 +3509,18 @@ void arp_spoof_start(const char *target_ip, const char *gateway_ip, const char *
     }
     if (g_arp_spoof_running) return;
     if (!target_ip || !gateway_ip || !iface) return;
+    if (full_monitor_get_capture_mode() == CAPTURE_MODE_PASSIVE) {
+        fprintf(stderr, "[ARP_SPOOF] Pasif mod etkin: ARP/NDP zehirleme reddedildi (once aktif mod secin)\n");
+        return;
+    }
 
     spoof_lock_ensure_init();
+    spoof_guards_install();
+    g_dai_warning = 0;
+    g_spoof_forward_seen = 0;
+    g_spoof_eval_done = 0;
+    g_spoof_start_ms = 0;
+    g_restore_sent_total = 0;
 
     strncpy(g_spoof_target_ip, target_ip, sizeof(g_spoof_target_ip) - 1);
     strncpy(g_spoof_gateway_ip, gateway_ip, sizeof(g_spoof_gateway_ip) - 1);
@@ -3109,8 +3548,18 @@ void arp_spoof_start_all(const char *gateway_ip, const char *iface) {
     }
     if (g_arp_spoof_running) return;
     if (!gateway_ip || !iface) return;
+    if (full_monitor_get_capture_mode() == CAPTURE_MODE_PASSIVE) {
+        fprintf(stderr, "[ARP_SPOOF] Pasif mod etkin: ARP/NDP zehirleme reddedildi (once aktif mod secin)\n");
+        return;
+    }
 
     spoof_lock_ensure_init();
+    spoof_guards_install();
+    g_dai_warning = 0;
+    g_spoof_forward_seen = 0;
+    g_spoof_eval_done = 0;
+    g_spoof_start_ms = 0;
+    g_restore_sent_total = 0;
 
     strncpy(g_spoof_gateway_ip, gateway_ip, sizeof(g_spoof_gateway_ip) - 1);
     strncpy(g_spoof_iface, iface, sizeof(g_spoof_iface) - 1);
@@ -3162,6 +3611,7 @@ void arp_spoof_sync_targets(const Device *devices, int count,
             t->mac_valid = 0;
         }
     }
+    spoof_journal_rebuild_locked();
     platform_mutex_unlock(&g_spoof_lock);
 }
 
@@ -3179,6 +3629,7 @@ void arp_spoof_sync_partners(const Device *devices, int count,
     g_spoof_partner_count = 0;
     memset(g_spoof_partners, 0, sizeof(g_spoof_partners));
     if (!devices || count <= 0) {
+        spoof_journal_rebuild_locked();
         platform_mutex_unlock(&g_spoof_lock);
         return;
     }
@@ -3193,12 +3644,16 @@ void arp_spoof_sync_partners(const Device *devices, int count,
         t->mac_valid = (spoof_parse_mac(d->mac, t->mac) == 0);
         g_spoof_partner_count++;
     }
+    spoof_journal_rebuild_locked();
     platform_mutex_unlock(&g_spoof_lock);
 }
 
 /* TAM MITM modunu ac/kapa (tek hedef izlerken hedef <-> tum partnerler) */
 void arp_spoof_set_full_mitm(int enabled) {
+    if (g_spoof_lock_init) platform_mutex_lock(&g_spoof_lock);
     g_full_mitm_mode = enabled ? 1 : 0;
+    if (g_spoof_lock_init) spoof_journal_rebuild_locked();
+    if (g_spoof_lock_init) platform_mutex_unlock(&g_spoof_lock);
     if (g_full_mitm_mode) {
         fprintf(stderr, "[ARP_SPOOF] TAM MITM: hedef <-> %d partner zehirlenecek\n",
                 g_spoof_partner_count);
@@ -3211,6 +3666,20 @@ int arp_spoof_get_full_mitm(void) {
 
 int arp_spoof_get_partner_count(void) {
     return g_spoof_partner_count;
+}
+
+int arp_spoof_dai_warning(void) {
+    return g_dai_warning ? 1 : 0;
+}
+
+const char *arp_spoof_dai_warning_text(void) {
+    return "DAI / Client Isolation suphesi: 5 sn icinde yonlendirilen tekil trafik "
+           "gorulmedi; switch sahte ARP/NDP paketlerini dusuruyor olabilir. "
+           "Pasif/SPAN moduna gecin.";
+}
+
+int arp_spoof_sent_restore_count(void) {
+    return (int)g_restore_sent_total;
 }
 
 /* IPv4/IPv6 forwarding durumu (diagnostik): 1=acik, 0=kapali, -1=okunamadi */
@@ -3245,11 +3714,19 @@ void arp_spoof_stop(void) {
         g_spoof_target_count = 0;
         g_spoof_partner_count = 0;
         g_full_mitm_mode = 0;
+        g_dai_warning = 0;
+        g_spoof_start_ms = 0;
         return;
     }
 
-    /* Thread'in temizlik yapması için bekle */
-    platform_sleep_ms(1500);
+    /* Once jurnaldeki gercek MAC'leri 5 burst gonder (hizli restorasyon) */
+    g_in_signal_restore = 1;
+    spoof_signal_restore();
+    g_in_signal_restore = 0;
+
+    /* Thread'in temizlik ve son restorasyonu tamamlamasi icin bekle */
+    for (int i = 0; i < 200 && g_spoof_thread_alive; i++)
+        platform_sleep_ms(10);
 
     /* IP forwarding'i eski haline getir (IPv6 dahil) */
     disable_ip_forward();
@@ -3264,6 +3741,8 @@ void arp_spoof_stop(void) {
     g_gateway_mac_valid = 0;
     g_gateway_v6_valid = 0;
     g_gateway_v6_mac_valid = 0;
+    g_dai_warning = 0;
+    g_spoof_start_ms = 0;
     fprintf(stderr, "[ARP_SPOOF] Tamamen durduruldu.\n");
 }
 
@@ -3299,6 +3778,7 @@ void full_monitor_demo_inject_frame(const unsigned char *data, int caplen, doubl
     PacketRecord pkt;
     if (!full_monitor_dissect_frame(DLT_EN10MB, data, caplen, &pkt)) return;
     pkt.timestamp = ts;
+    passive_discovery_observe_frame(PD_DLT_EN10MB, data, caplen, ts);
 
     platform_mutex_lock(&global_lock);
     pkt.packet_number = total_captured + 1;

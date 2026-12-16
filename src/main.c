@@ -13,6 +13,7 @@
 #include "demo.h"
 #include "arp_scanner.h"
 #include "siphon.h"
+#include "passive_discovery.h"
 #include "warden.h"
 #include "arp_block.h"
 #include "sonar.h"
@@ -53,8 +54,15 @@ static void usage(const char *argv0) {
         "  --gateway-mac <mac>   Ag gecidi MAC (varsayilan: otomatik)\n"
         "  --duration <sn>       Calisma suresi (0 = sonsuz, Ctrl+C ile dur)\n"
         "  --out <dosya>         Uyarilari JSONL olarak bu dosyaya da yaz\n"
-        "  --quiet               Uyari basliklarini stdout'a yazma (sadece sayac)\n\n",
-        argv0, argv0, argv0);
+        "  --quiet               Uyari basliklarini stdout'a yazma (sadece sayac)\n"
+        "  --capture-mode <m>    passive (varsayilan) | active-gw-mitm | active-full-mitm\n"
+        "\n"
+        "Kesif / teshis komutlari (GUI acmaz):\n"
+        "  %s --list-ifaces [--json]\n"
+        "  %s --passive [--iface <ad>] [--duration <sn>] [--json]\n"
+        "  %s --discover [--iface <ad>] [--cidr <CIDR|IP>] [--pps <N>] [--passive <sn>] [--json]\n"
+        "  %s --active-mitm --target <ip> --gateway <ip> --iface <ad> [--duration <sn>]\n\n",
+        argv0, argv0, argv0, argv0, argv0, argv0, argv0);
 }
 
 /* CIDR'i IDS_SCOPE_MAX sinirina kadar genisletip diziye doldurur. */
@@ -119,11 +127,13 @@ static int headless_run(int argc, char *argv[]) {
     const char *gateway_ip = NULL;
     const char *gateway_mac = NULL;
     const char *out_path = NULL;
+    const char *capture_mode_arg = NULL;
     int duration = 0;
     int quiet = 0;
 
     for (int i = 2; i < argc; i++) {
         if (!strcmp(argv[i], "--headless")) continue;
+        else if (!strcmp(argv[i], "--capture-mode") && i + 1 < argc) capture_mode_arg = argv[++i];
         else if (!strcmp(argv[i], "--iface") && i + 1 < argc) iface = argv[++i];
         else if (!strcmp(argv[i], "--scope") && i + 1 < argc) scope_arg = argv[++i];
         else if (!strcmp(argv[i], "--scope-cidr") && i + 1 < argc) cidr_arg = argv[++i];
@@ -203,6 +213,20 @@ static int headless_run(int argc, char *argv[]) {
 
     signal(SIGINT, headless_on_sigint);
     signal(SIGTERM, headless_on_sigint);
+
+    if (capture_mode_arg) {
+        if (!strcmp(capture_mode_arg, "passive"))
+            full_monitor_set_capture_mode(CAPTURE_MODE_PASSIVE);
+        else if (!strcmp(capture_mode_arg, "active-gw-mitm"))
+            full_monitor_set_capture_mode(CAPTURE_MODE_ACTIVE_GW_MITM);
+        else if (!strcmp(capture_mode_arg, "active-full-mitm"))
+            full_monitor_set_capture_mode(CAPTURE_MODE_ACTIVE_FULL_MITM);
+        else {
+            fprintf(stderr, "Gecersiz --capture-mode: %s\n", capture_mode_arg);
+            return 2;
+        }
+    }
+    printf("[HEADLESS] Izleme modu: %s\n", capture_mode_name(full_monitor_get_capture_mode()));
 
     full_monitor_start(iface);
     platform_sleep_ms(500);
@@ -299,6 +323,11 @@ static int headless_run(int argc, char *argv[]) {
     return 0;
 }
 
+static int cmd_list_ifaces(int argc, char *argv[]);
+static int cmd_passive(int argc, char *argv[]);
+static int cmd_discover(int argc, char *argv[]);
+static int cmd_active_mitm(int argc, char *argv[]);
+
 int main(int argc, char *argv[]) {
     if (argc > 1 && (!strcmp(argv[1], "--help") || !strcmp(argv[1], "-h"))) {
         usage(argv[0]);
@@ -306,6 +335,14 @@ int main(int argc, char *argv[]) {
     }
     if (argc > 1 && !strcmp(argv[1], "--headless"))
         return headless_run(argc, argv);
+    if (argc > 1 && (!strcmp(argv[1], "--list-ifaces") || !strcmp(argv[1], "--ifaces")))
+        return cmd_list_ifaces(argc, argv);
+    if (argc > 1 && !strcmp(argv[1], "--passive"))
+        return cmd_passive(argc, argv);
+    if (argc > 1 && !strcmp(argv[1], "--discover"))
+        return cmd_discover(argc, argv);
+    if (argc > 1 && !strcmp(argv[1], "--active-mitm"))
+        return cmd_active_mitm(argc, argv);
 
     int demo_mode = 0;
     for (int i = 1; i < argc; i++) {
@@ -373,5 +410,264 @@ int main(int argc, char *argv[]) {
     platform_cleanup();
 
     printf("Ashwire kapatildi.\n");
+    return 0;
+}
+
+/* ==================== CLI KESIF / TESHIS KOMUTLARI ==================== */
+
+static void cli_sleep_interruptible(int seconds) {
+    time_t start = time(NULL);
+    while (!g_headless_stop) {
+        if (seconds > 0 && (time(NULL) - start) >= seconds) break;
+        platform_sleep_ms(100);
+    }
+}
+
+static int cmd_list_ifaces(int argc, char *argv[]) {
+    int json = 0;
+    for (int i = 2; i < argc; i++)
+        if (!strcmp(argv[i], "--json")) json = 1;
+    if (platform_init() != 0) {
+        fprintf(stderr, "Platform baslatilamadi!\n");
+        return 1;
+    }
+    PlatformIface list[64];
+    int n = platform_list_interfaces(list, 64);
+    char defif[MAX_IFACE_LEN] = {0};
+    platform_get_default_interface(defif, sizeof(defif));
+    if (json) {
+        printf("{\"default_iface\":\"%s\",\"interfaces\":[", defif);
+        for (int i = 0; i < n; i++) {
+            printf("%s{\"name\":\"%s\",\"mac\":\"%s\",\"ip\":\"%s\","
+                   "\"cidr\":\"%s\",\"kind\":\"%s\",\"operstate\":\"%s\","
+                   "\"is_up\":%d,\"is_default\":%d,\"has_ipv4\":%d}",
+                   i ? "," : "", list[i].name, list[i].mac, list[i].ip,
+                   list[i].cidr, list[i].kind, list[i].operstate,
+                   list[i].is_up, list[i].is_default, list[i].has_ipv4);
+        }
+        printf("]}\n");
+    } else {
+        printf("Arayuzler (%d) | varsayilan: %s\n", n, defif[0] ? defif : "-");
+        for (int i = 0; i < n; i++) {
+            printf("%c %-12s %-8s %-10s %-22s %s\n",
+                   list[i].is_default ? '*' : ' ',
+                   list[i].name, list[i].kind, list[i].operstate,
+                   list[i].has_ipv4 ? list[i].cidr : "(IPv4 yok)",
+                   list[i].mac[0] ? list[i].mac : "-");
+        }
+    }
+    platform_cleanup();
+    return 0;
+}
+
+static int cmd_passive(int argc, char *argv[]) {
+    const char *iface = NULL;
+    int duration = 10, json = 0;
+    for (int i = 2; i < argc; i++) {
+        if (!strcmp(argv[i], "--passive")) continue;
+        else if (!strcmp(argv[i], "--iface") && i + 1 < argc) iface = argv[++i];
+        else if (!strcmp(argv[i], "--duration") && i + 1 < argc) duration = atoi(argv[++i]);
+        else if (!strcmp(argv[i], "--json")) json = 1;
+    }
+    if (duration <= 0) duration = 10;
+    if (platform_init() != 0) return 1;
+    signal(SIGINT, headless_on_sigint);
+    signal(SIGTERM, headless_on_sigint);
+    full_monitor_init();
+    full_monitor_set_capture_mode(CAPTURE_MODE_PASSIVE);
+    full_monitor_start(iface);
+    platform_sleep_ms(500);
+    if (!json)
+        printf("[PASSIVE] mod=PASSIVE iface=%s pcap=%s sure=%ds (sifir ARP/NDP)\n",
+               full_monitor_opened_interface(),
+               full_monitor_get_mode() == 2 ? "acik" : "kapali/fallback", duration);
+    cli_sleep_interruptible(duration);
+
+    PassiveHost *hosts = calloc(PASSIVE_MAX_HOSTS, sizeof(PassiveHost));
+    int n = hosts ? passive_discovery_snapshot(hosts, PASSIVE_MAX_HOSTS) : 0;
+    if (json) {
+        char esc[1024];
+        printf("{\"mode\":\"passive\",\"iface\":\"%s\",\"host_count\":%d,\"hosts\":[",
+               full_monitor_opened_interface(), n);
+        for (int i = 0; i < n; i++) {
+            PassiveHost *h = &hosts[i];
+            char src[128];
+            passive_discovery_sources_string(h->sources, src, sizeof(src));
+            printf("%s{\"ip\":\"%s\",\"ipv6\":\"%s\",\"mac\":\"%s\",",
+                   i ? "," : "", h->ip, h->ipv6, h->mac);
+            json_escape(h->hostname, esc, sizeof(esc)); printf("\"hostname\":\"%s\",", esc);
+            json_escape(h->vendor_class, esc, sizeof(esc)); printf("\"vendor_class\":\"%s\",", esc);
+            json_escape(h->os_hint, esc, sizeof(esc)); printf("\"os_hint\":\"%s\",", esc);
+            json_escape(h->model, esc, sizeof(esc)); printf("\"model\":\"%s\",", esc);
+            json_escape(h->services, esc, sizeof(esc)); printf("\"services\":\"%s\",", esc);
+            json_escape(h->switch_name, esc, sizeof(esc)); printf("\"switch_name\":\"%s\",", esc);
+            json_escape(h->mgmt_ip, esc, sizeof(esc)); printf("\"mgmt_ip\":\"%s\",", esc);
+            printf("\"dhcp_opt55_len\":%d,\"os_confidence\":%d,\"sources\":\"%s\"}",
+                   h->dhcp_opt55_len, h->os_confidence, src);
+        }
+        printf("]}\n");
+    } else {
+        printf("[PASSIVE] Kesfedilen host: %d\n", n);
+        for (int i = 0; i < n; i++) {
+            PassiveHost *h = &hosts[i];
+            char src[128];
+            passive_discovery_sources_string(h->sources, src, sizeof(src));
+            printf("  %-15s %-17s %-24s %-12s model=%-20s src=%s\n",
+                   h->ip[0] ? h->ip : (h->mgmt_ip[0] ? h->mgmt_ip : h->ipv6),
+                   h->mac[0] ? h->mac : "-",
+                   h->hostname[0] ? h->hostname : "-",
+                   h->os_hint[0] ? h->os_hint : "-",
+                   h->model[0] ? h->model : "-", src);
+        }
+    }
+    free(hosts);
+    full_monitor_stop();
+    full_monitor_cleanup();
+    platform_cleanup();
+    return 0;
+}
+
+static int cmd_discover(int argc, char *argv[]) {
+    const char *iface = NULL, *cidr = NULL;
+    int pps = 1000, passive_secs = 0, json = 0;
+    for (int i = 2; i < argc; i++) {
+        if (!strcmp(argv[i], "--discover")) continue;
+        else if (!strcmp(argv[i], "--iface") && i + 1 < argc) iface = argv[++i];
+        else if ((!strcmp(argv[i], "--cidr") || !strcmp(argv[i], "--target")) && i + 1 < argc) cidr = argv[++i];
+        else if (!strcmp(argv[i], "--pps") && i + 1 < argc) pps = atoi(argv[++i]);
+        else if (!strcmp(argv[i], "--passive") && i + 1 < argc) passive_secs = atoi(argv[++i]);
+        else if (!strcmp(argv[i], "--json")) json = 1;
+    }
+    if (platform_init() != 0) return 1;
+    signal(SIGINT, headless_on_sigint);
+    signal(SIGTERM, headless_on_sigint);
+    scanner_init();
+    full_monitor_init();
+    if (passive_secs > 0) {
+        full_monitor_set_capture_mode(CAPTURE_MODE_PASSIVE);
+        full_monitor_start(iface);
+        platform_sleep_ms(300);
+        if (!json) printf("[DISCOVER] Pasif dinleme: %d sn\n", passive_secs);
+        cli_sleep_interruptible(passive_secs);
+    }
+    scanner_set_interface(iface ? iface : "");
+    scanner_set_cidr(cidr ? cidr : "");
+    scanner_set_pps(pps);
+    if (!json) {
+        printf("[DISCOVER] Raw ARP taramasi: iface=%s cidr=%s pps=%d\n",
+               iface ? iface : "(otomatik)", cidr ? cidr : "(arayuz subneti)", pps);
+        fflush(stdout);
+    }
+    int rc = scanner_full_scan();
+    if (rc < 0) {
+        fprintf(stderr, "[DISCOVER] Tarama baslatilamadi (arayuz/CIDR/raw socket)\n");
+        if (passive_secs > 0) full_monitor_stop();
+        scanner_cleanup(); full_monitor_cleanup(); platform_cleanup();
+        return 1;
+    }
+    int sent = 0, replies = 0, passive_hosts = 0, elapsed_ms = 0;
+    scanner_get_last_scan_stats(&sent, &replies, &passive_hosts, &elapsed_ms);
+    ScanResults *res = calloc(1, sizeof(ScanResults));
+    if (!res) return 1;
+    scanner_get_results(res);
+    if (json) {
+        char esc[1024];
+        printf("{\"mode\":\"discover\",\"iface\":\"%s\",\"local_ip\":\"%s\","
+               "\"gateway_ip\":\"%s\",\"network_range\":\"%s\","
+               "\"arp_sent\":%d,\"arp_replies\":%d,\"passive_hosts\":%d,"
+               "\"elapsed_ms\":%d,\"device_count\":%d,\"devices\":[",
+               res->local_iface, res->local_ip, res->gateway_ip, res->network_range,
+               sent, replies, passive_hosts, elapsed_ms, res->device_count);
+        for (int i = 0; i < res->device_count; i++) {
+            Device *d = &res->devices[i];
+            printf("%s{\"ip\":\"%s\",\"mac\":\"%s\",", i ? "," : "", d->ip, d->mac);
+            json_escape(d->hostname, esc, sizeof(esc)); printf("\"hostname\":\"%s\",", esc);
+            json_escape(d->vendor, esc, sizeof(esc)); printf("\"vendor\":\"%s\",", esc);
+            json_escape(d->type, esc, sizeof(esc)); printf("\"type\":\"%s\",", esc);
+            printf("\"is_gateway\":%d,\"is_local\":%d,\"risk\":%d}",
+                   d->is_gateway, d->is_local, (int)d->risk);
+        }
+        printf("]}\n");
+    } else {
+        printf("[DISCOVER] Tamamlandi: %d cihaz | ARP sent=%d reply=%d | pasif=%d | %d ms | iface=%s\n",
+               res->device_count, sent, replies, passive_hosts, elapsed_ms, res->local_iface);
+        for (int i = 0; i < res->device_count; i++) {
+            Device *d = &res->devices[i];
+            printf("  %-15s %-17s %-12s %-24s %s%s\n",
+                   d->ip, d->mac[0] ? d->mac : "-",
+                   d->type[0] ? d->type : "-",
+                   d->hostname[0] ? d->hostname : "-",
+                   d->vendor[0] ? d->vendor : "-",
+                   d->is_gateway ? " [GW]" : (d->is_local ? " [LOCAL]" : ""));
+        }
+    }
+    free(res);
+    if (passive_secs > 0) full_monitor_stop();
+    scanner_cleanup();
+    full_monitor_cleanup();
+    platform_cleanup();
+    return 0;
+}
+
+static int cmd_active_mitm(int argc, char *argv[]) {
+    const char *target = NULL, *gateway = NULL, *iface = NULL;
+    int duration = 0;
+    for (int i = 2; i < argc; i++) {
+        if (!strcmp(argv[i], "--active-mitm")) continue;
+        else if (!strcmp(argv[i], "--target") && i + 1 < argc) target = argv[++i];
+        else if (!strcmp(argv[i], "--gateway") && i + 1 < argc) gateway = argv[++i];
+        else if (!strcmp(argv[i], "--iface") && i + 1 < argc) iface = argv[++i];
+        else if (!strcmp(argv[i], "--duration") && i + 1 < argc) duration = atoi(argv[++i]);
+    }
+    if (!target || !target[0]) {
+        fprintf(stderr, "--active-mitm icin --target <ip> zorunlu\n");
+        return 2;
+    }
+    if (platform_init() != 0) return 1;
+    char ifacebuf[MAX_IFACE_LEN] = {0};
+    if (!iface || !iface[0]) {
+        if (platform_get_default_interface(ifacebuf, sizeof(ifacebuf)) != 0) {
+            fprintf(stderr, "Arayuz bulunamadi; --iface verin\n");
+            platform_cleanup();
+            return 2;
+        }
+        iface = ifacebuf;
+    }
+    char gwb[MAX_IP_LEN] = {0}, gmb[MAX_MAC_LEN] = {0};
+    if (!gateway || !gateway[0]) {
+        if (platform_get_gateway(gwb, sizeof(gwb), gmb, sizeof(gmb)) != 0) {
+            fprintf(stderr, "Gateway bulunamadi; --gateway verin\n");
+            platform_cleanup();
+            return 2;
+        }
+        gateway = gwb;
+    }
+    signal(SIGINT, headless_on_sigint);
+    signal(SIGTERM, headless_on_sigint);
+    full_monitor_init();
+    full_monitor_set_capture_mode(CAPTURE_MODE_ACTIVE_GW_MITM);
+    full_monitor_start(iface);
+    platform_sleep_ms(300);
+    printf("[MITM] mod=%s hedef=%s gateway=%s iface=%s sure=%s\n",
+           capture_mode_name(full_monitor_get_capture_mode()), target, gateway, iface,
+           duration > 0 ? "sinirli" : "Ctrl+C/kill -TERM'e kadar");
+    fflush(stdout);
+    arp_spoof_start(target, gateway, iface);
+    platform_sleep_ms(200);
+    if (!arp_spoof_is_running()) {
+        fprintf(stderr, "[MITM] ARP spoof baslatilamadi\n");
+        full_monitor_stop();
+        full_monitor_cleanup();
+        platform_cleanup();
+        return 1;
+    }
+    cli_sleep_interruptible(duration);
+    if (arp_spoof_dai_warning())
+        printf("[MITM] %s\n", arp_spoof_dai_warning_text());
+    arp_spoof_stop();
+    printf("[MITM] Restore burst paket sayisi: %d\n", arp_spoof_sent_restore_count());
+    full_monitor_stop();
+    full_monitor_cleanup();
+    platform_cleanup();
     return 0;
 }

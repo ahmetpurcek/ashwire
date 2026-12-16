@@ -80,7 +80,20 @@ typedef struct {
     /* ---- Ham DNS mesajı: başlık + soru bölümü (sinkhole yanıtı üretimi) ---- */
     unsigned char dns_msg[DNS_MSG_MAX];
     int           dns_msg_len;
+
+    /* ---- 802.1Q / 802.1ad (QinQ) VLAN metadata (Sprint 1) ---- */
+    int           vlan_count;          /* 0..3 etiket (dis -> ic) */
+    unsigned short vlan_tpid[3];       /* 0x8100 / 0x88A8 / 0x9100 */
+    unsigned short vlan_tci[3];        /* tam TCI (PCP+DEI+VID) */
+    unsigned short vlan_id[3];         /* 12-bit VLAN ID */
 } PacketRecord;
+
+/* ===== İzleme Modları (Sprint 1) ===== */
+typedef enum {
+    CAPTURE_MODE_PASSIVE = 0,          /* Varsayılan: yalnız libpcap dinleme, sıfır ARP/NDP */
+    CAPTURE_MODE_ACTIVE_GW_MITM = 1,   /* Watchlist <-> gateway ARP/NDP konumlandırma */
+    CAPTURE_MODE_ACTIVE_FULL_MITM = 2  /* Tek hedef <-> tüm LAN (east-west) */
+} CaptureMode;
 
 typedef struct {
     int total;
@@ -99,6 +112,16 @@ void full_monitor_init(void);
 void full_monitor_cleanup(void);
 void full_monitor_start(const char *iface);
 void full_monitor_stop(void);
+
+/* ---- Sprint 1: izleme modu + canlı NIC geçişi ---- */
+void        full_monitor_set_capture_mode(CaptureMode mode);
+CaptureMode full_monitor_get_capture_mode(void);
+const char *capture_mode_name(CaptureMode mode);
+/* Arayuz adini dogrular ve kaydeder; yakalama calisiyorsa canli gecis yapar.
+ * "any" tum arayuzleri dinler. Donus 0 = kabul, -1 = gecersiz/gecis basarisiz. */
+int         full_monitor_set_interface(const char *iface);
+const char *full_monitor_opened_interface(void);
+const char *full_monitor_desired_interface(void);
 int  full_monitor_get_mode(void);  /* 0=kapalı, 1=procfs fallback, 2=pcap */
 void full_monitor_clear(void);
 int  full_monitor_get_packets(PacketRecord *out, int max_count, int offset);
@@ -141,6 +164,12 @@ int  arp_spoof_get_full_mitm(void);
 int  arp_spoof_get_partner_count(void);
 int  arp_spoof_ip_forward_status(void);
 int  arp_spoof_ipv6_forward_status(void);
+
+/* DAI / Client Isolation suphesi: zehirleme sonrasi 5 sn icinde
+ * yonlendirilen tekil trafik gorulmediyse 1 olur. */
+int  arp_spoof_dai_warning(void);
+const char *arp_spoof_dai_warning_text(void);
+int  arp_spoof_sent_restore_count(void);
 
 /* IPv6 (NDP) spoof desteği */
 void enable_ipv6_forward(void);

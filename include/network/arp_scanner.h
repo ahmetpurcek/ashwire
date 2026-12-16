@@ -9,7 +9,7 @@
 #include "utils.h"
 
 /* ========== Sabitler ========== */
-#define MAX_DEVICES     256
+#define MAX_DEVICES     4096
 #define MAX_VENDOR_DB   50000
 #define SCAN_INTERVAL   15       /* saniye */
 #define DEVICE_TIMEOUT  120      /* saniye — bu süre sonra kaybolur */
@@ -77,6 +77,17 @@ void scanner_cleanup(void);
 
 /* Tam ağ taraması (senkron) */
 int  scanner_full_scan(void);
+
+/* ---- Kesif yapilandirmasi (Sprint 1: NIC secici + CIDR + hiz limiti) ---- */
+void scanner_set_interface(const char *iface);   /* "" = otomatik */
+int  scanner_get_interface(char *out, int len);
+void scanner_set_cidr(const char *cidr);         /* "" = arayuz subneti; "x.x.x.x" = tek hedef */
+void scanner_get_cidr(char *out, int len);
+void scanner_set_pps(int pps);                   /* saniyede ARP istegi (200-1000 onerilir) */
+int  scanner_get_pps(void);
+/* Son taramanin sayaclari: sent, replies, passive_hosts, elapsed_ms */
+void scanner_get_last_scan_stats(int *sent, int *replies, int *passive_hosts,
+                                 int *elapsed_ms);
 
 /* Tarama sonuçlarını al (thread-safe) */
 void scanner_get_results(ScanResults *out);

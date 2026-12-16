@@ -39,6 +39,7 @@ set(SOURCES
     # network
     src/network/arp_scanner.c
     src/network/arp_block.c
+    src/network/passive_discovery.c
     src/network/siphon.c
     src/network/filter_engine.c
     src/network/quic_sni.c

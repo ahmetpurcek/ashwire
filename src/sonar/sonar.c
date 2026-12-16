@@ -1904,21 +1904,10 @@ static int _parse_mac(const char *s, uint8_t mac[6]) {
 }
 
 static int _mac_for_ip(const char *ip, uint8_t mac[6]) {
-    FILE *f = fopen("/proc/net/arp", "r");
-    if (!f) return 0;
-    char line[256];
-    int ok = 0;
-    if (!fgets(line, sizeof(line), f)) { fclose(f); return 0; }
-    while (fgets(line, sizeof(line), f)) {
-        char sip[64], hw[64], mask[64], dev[64];
-        unsigned int hwtype = 0, flags = 0;
-        if (sscanf(line, "%63s %x %x %63s %63s %63s",
-                   sip, &hwtype, &flags, hw, mask, dev) == 6) {
-            if (strcmp(sip, ip) == 0 && _parse_mac(hw, mac)) { ok = 1; break; }
-        }
-    }
-    fclose(f);
-    return ok;
+    char macstr[32] = {0};
+    if (platform_get_mac_for_ip(ip, NULL, macstr, sizeof(macstr)) != 0)
+        return 0;
+    return _parse_mac(macstr, mac);
 }
 
 static int _default_gateway_ip(char *out, size_t out_sz) {

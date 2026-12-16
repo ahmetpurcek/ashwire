@@ -309,7 +309,7 @@ static const DemoDevSpec k_demo_devs[] = {
 #define DEMO_DEV_COUNT ((int)(sizeof(k_demo_devs) / sizeof(k_demo_devs[0])))
 
 static void demo_seed_scanner(void) {
-    ScanResults sr;
+    static ScanResults sr;   /* MAX_DEVICES=4096: 2.2MB stack yerine BSS */
     memset(&sr, 0, sizeof(sr));
     time_t now = time(NULL);
 

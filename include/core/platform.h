@@ -39,6 +39,27 @@ typedef struct {
     char iface[MAX_IFACE_LEN];
 } NetworkInfo;
 
+/* Arayuz listesi (getifaddrs + /sys) — CLI ve yakalama motoru ortak kullanir */
+typedef struct {
+    char name[MAX_IFACE_LEN];
+    char mac[MAX_MAC_LEN];          /* bos olabilir (tun vb.) */
+    char ip[MAX_IP_LEN];            /* birincil IPv4, yoksa bos */
+    char netmask[MAX_IP_LEN];
+    char cidr[MAX_IP_LEN + 8];      /* 192.168.0.19/24 */
+    char network[MAX_IP_LEN + 8];   /* 192.168.0.0/24 */
+    char kind[16];                  /* wired / wireless / loopback / virtual */
+    char operstate[16];             /* up / down / unknown / dormant ... */
+    unsigned int speed_mbps;        /* 0 = bilinmiyor */
+    unsigned int mtu;
+    unsigned int flags;
+    int is_up;
+    int is_running;
+    int is_loopback;
+    int is_wireless;
+    int is_default;
+    int has_ipv4;
+} PlatformIface;
+
 /* ========== Platform Fonksiyonları ========== */
 /* Başlatma ve temizlik */
 int  platform_init(void);
@@ -46,9 +67,16 @@ void platform_cleanup(void);
 
 /* Ağ bilgisi */
 int  platform_get_default_interface(char *iface, int len);
+/* Arayuz adi guvenli mi: [A-Za-z0-9._-], '-' ile baslamaz, if_nametoindex>0 */
+int  platform_iface_is_valid(const char *iface);
+/* Tum arayuzleri ozellikleriyle listeler; siralanmis kayit sayisini dondurur */
+int  platform_list_interfaces(PlatformIface *out, int max);
 int  platform_get_local_ip(const char *iface, char *ip, int len);
 int  platform_get_local_mac(const char *iface, char *mac, int len);
 int  platform_get_gateway(char *ip, int len, char *mac, int mac_len);
+/* Cekirdek komsu tablosundan (SIOCGARP, /proc YOK, paket gondermez) MAC bulur.
+ * Donus 0 = bulundu, -1 = yok. */
+int  platform_get_mac_for_ip(const char *ip, const char *iface, char *mac, int mac_len);
 int  platform_get_network_range(const char *iface, const char *local_ip, char *range, int len);
 int  platform_get_hostname(const char *ip, char *hostname, int len);
 
@@ -65,9 +93,6 @@ void platform_mutex_destroy(platform_mutex_t *mutex);
 
 /* Zamanlama */
 void platform_sleep_ms(unsigned int ms);
-
-/* Komut çalıştırma */
-int  platform_run_command(const char *cmd, char *output, int output_len);
 
 /* Dosya yolu */
 const char *platform_path_separator(void);
