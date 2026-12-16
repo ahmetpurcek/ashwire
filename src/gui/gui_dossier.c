@@ -272,17 +272,18 @@ static void dos_draw_subtab_profile(int px, int py, int pw, int ph, const Dossie
     }
     ly += 24;
 
-    /* Siralama cipleri */
+    /* Siralama cipleri (metne gore boyutlu, sola yasli) */
     static const char *slbls[4] = { "RİSK", "IP", "ALARM", "PORT" };
-    int sg = 3, sw = (lw - sg * 3) / 4;
+    int sx = lx;
     for (int s = 0; s < 4; s++) {
-        int sx = lx + s * (sw + sg);
-        int sw0 = (s == 3) ? (lx + lw - sx) : sw;
+        int sw0 = ui_text_w(slbls[s], 7) + 16;
+        if (sx + sw0 > lx + lw) sw0 = (lx + lw) - sx;
         if (ui_toggle_chip((Rectangle){(float)sx, (float)ly, (float)sw0, 18},
                            slbls[s], g_dos_sort == s, COLOR_ACCENT2, 1, 7)) {
             g_dos_sort = s;
             g_dos_list_scroll = 0.0f;
         }
+        sx += sw0 + 4;
     }
     ly += 23;
 
@@ -962,19 +963,24 @@ static void dos_draw_subtab_studio(int px, int py, int pw, int ph, const Dossier
     ui_section_header(lx, ly, lw, "RAPOR YAPILANDIRMA", COLOR_GREEN, "HTML · MD · JSON", COLOR_TEXT_DIM);
     ly += 18;
 
-    /* Kapsam secimi */
+    /* Kapsam secimi (metne gore boyutlu, sola yasli) */
     int hw = (lw - 6) / 2;
-    if (ui_toggle_chip((Rectangle){(float)lx, (float)ly, (float)hw, 22},
-                       "TÜM AĞ DENETİM RAPORU",
-                       g_exp_opts.scope == DOSSIER_SCOPE_NETWORK, COLOR_ACCENT, 1, 7)) {
-        g_exp_opts.scope = DOSSIER_SCOPE_NETWORK;
-    }
-    char hbtn[48];
-    snprintf(hbtn, sizeof(hbtn), "TEKLİ CİHAZ: %.22s", g_dos_sel_ip[0] ? g_dos_sel_ip : "-");
-    if (ui_toggle_chip((Rectangle){(float)(lx + hw + 6), (float)ly, (float)hw, 22},
-                       hbtn, g_exp_opts.scope == DOSSIER_SCOPE_HOST,
-                       COLOR_ACCENT2, g_dos_sel_ip[0] != '\0', 7)) {
-        g_exp_opts.scope = DOSSIER_SCOPE_HOST;
+    {
+        const char *sc1 = "TÜM AĞ DENETİM RAPORU";
+        int sc1w = ui_text_w(sc1, 7) + 22;
+        if (ui_toggle_chip((Rectangle){(float)lx, (float)ly, (float)sc1w, 22},
+                           sc1, g_exp_opts.scope == DOSSIER_SCOPE_NETWORK, COLOR_ACCENT, 1, 7)) {
+            g_exp_opts.scope = DOSSIER_SCOPE_NETWORK;
+        }
+        char hbtn[48];
+        snprintf(hbtn, sizeof(hbtn), "TEKLİ CİHAZ: %.22s", g_dos_sel_ip[0] ? g_dos_sel_ip : "-");
+        int sc2w = ui_text_w(hbtn, 7) + 22;
+        if (lx + sc1w + 6 + sc2w > lx + lw) sc2w = (lx + lw) - (lx + sc1w + 6);
+        if (ui_toggle_chip((Rectangle){(float)(lx + sc1w + 6), (float)ly, (float)sc2w, 22},
+                           hbtn, g_exp_opts.scope == DOSSIER_SCOPE_HOST,
+                           COLOR_ACCENT2, g_dos_sel_ip[0] != '\0', 7)) {
+            g_exp_opts.scope = DOSSIER_SCOPE_HOST;
+        }
     }
     ly += 30;
 
@@ -1006,7 +1012,7 @@ static void dos_draw_subtab_studio(int px, int py, int pw, int ph, const Dossier
         DrawTextC("Örn: 2026 Q4 iç ağ güvenlik denetimi kapsamında üretilmiştir...", lx + 6, ly + 8, 7, COLOR_TEXT_DIM);
     ly += 32;
 
-    /* Bolum secim cipleri (2x4) */
+    /* Bolum secim cipleri (metne gore boyutlu, dogal satir akisli) */
     ui_section_header(lx, ly, lw, "RAPORA DAHİL EDİLECEK BÖLÜMLER", COLOR_ACCENT2, "", COLOR_TEXT_DIM);
     ly += 16;
     struct { const char *lbl; int *ptr; Color col; } secs[8] = {
@@ -1019,46 +1025,65 @@ static void dos_draw_subtab_studio(int px, int py, int pw, int ph, const Dossier
         { "ÖNERİLER",      &g_exp_opts.inc_recommendations, COLOR_GREEN },
         { "ANALİST NOTU",  &g_exp_opts.inc_notes,           COLOR_GREEN },
     };
-    int cw4 = (lw - 12) / 4;
-    for (int i = 0; i < 8; i++) {
-        int r = i / 4, c = i % 4;
-        int sx = lx + c * (cw4 + 4);
-        int sw0 = (c == 3) ? (lx + lw - sx) : cw4;
-        int sy0 = ly + r * 24;
-        if (ui_toggle_chip((Rectangle){(float)sx, (float)sy0, (float)sw0, 20},
-                           secs[i].lbl, *secs[i].ptr, secs[i].col, 1, 7)) {
-            *secs[i].ptr = !(*secs[i].ptr);
+    {
+        int fx = lx, fy = ly;
+        for (int i = 0; i < 8; i++) {
+            int sw0 = ui_text_w(secs[i].lbl, 7) + 18;
+            if (fx > lx && fx + sw0 > lx + lw) {
+                fx = lx;
+                fy += 24;
+            }
+            if (ui_toggle_chip((Rectangle){(float)fx, (float)fy, (float)sw0, 20},
+                               secs[i].lbl, *secs[i].ptr, secs[i].col, 1, 7)) {
+                *secs[i].ptr = !(*secs[i].ptr);
+            }
+            fx += sw0 + 5;
         }
+        ly = fy + 28;
     }
-    ly += 56;
 
-    /* Disa Aktarma Butonlari */
+    /* Disa Aktarma Butonlari (metne gore boyutlu, sola yasli — satira gerilmez) */
     ui_section_header(lx, ly, lw, "TEK TIK DIŞA AKTARMA", COLOR_ACCENT, "", COLOR_TEXT_DIM);
     ly += 16;
-    int bw3 = (lw - 10) / 3;
     int can_exp = (g_exp_opts.scope == DOSSIER_SCOPE_NETWORK) || (g_dos_sel_ip[0] != '\0');
-    if (ui_action_btn((Rectangle){(float)lx, (float)ly, (float)bw3, 28},
-                      "HTML RAPOR (.html)", COLOR_ACCENT, can_exp, 8)) {
-        dos_do_export(DOSSIER_FMT_HTML, g_exp_opts.scope, g_dos_sel_ip);
-    }
-    if (ui_action_btn((Rectangle){(float)(lx + bw3 + 5), (float)ly, (float)bw3, 28},
-                      "MARKDOWN (.md)", COLOR_ACCENT2, can_exp, 8)) {
-        dos_do_export(DOSSIER_FMT_MARKDOWN, g_exp_opts.scope, g_dos_sel_ip);
-    }
-    if (ui_action_btn((Rectangle){(float)(lx + (bw3 + 5) * 2), (float)ly, (float)(lx + lw - (lx + (bw3 + 5) * 2)), 28},
-                      "JSON (.json)", COLOR_GREEN, can_exp, 8)) {
-        dos_do_export(DOSSIER_FMT_JSON, g_exp_opts.scope, g_dos_sel_ip);
-    }
-    ly += 34;
+    {
+        int ex = lx, ey = ly;
+        const char *l1 = "HTML RAPOR";
+        const char *l2 = "MARKDOWN (.md)";
+        const char *l3 = "JSON (.json)";
+        const char *l4 = "TÜMÜNÜ ÜRET (3 FORMAT)";
+        int w1 = ui_text_w(l1, 8) + 24;
+        int w2 = ui_text_w(l2, 8) + 24;
+        int w3 = ui_text_w(l3, 8) + 24;
+        int w4 = ui_text_w(l4, 8) + 24;
 
-    if (ui_action_btn((Rectangle){(float)lx, (float)ly, (float)lw, 26},
-                      "TÜM FORMATLARI BİRDEN ÜRET (HTML + MARKDOWN + JSON)", COLOR_SOFT_ORANGE, can_exp, 8)) {
-        dos_do_export(DOSSIER_FMT_MARKDOWN, g_exp_opts.scope, g_dos_sel_ip);
-        dos_do_export(DOSSIER_FMT_JSON, g_exp_opts.scope, g_dos_sel_ip);
-        dos_do_export(DOSSIER_FMT_HTML, g_exp_opts.scope, g_dos_sel_ip);
-        dos_ui_msg(0, "3 format birden üretildi (HTML + MD + JSON).");
+        if (ui_action_btn((Rectangle){(float)ex, (float)ey, (float)w1, 26},
+                          l1, COLOR_ACCENT, can_exp, 8)) {
+            dos_do_export(DOSSIER_FMT_HTML, g_exp_opts.scope, g_dos_sel_ip);
+        }
+        ex += w1 + 6;
+        if (ex + w2 > lx + lw) { ex = lx; ey += 31; }
+        if (ui_action_btn((Rectangle){(float)ex, (float)ey, (float)w2, 26},
+                          l2, COLOR_ACCENT2, can_exp, 8)) {
+            dos_do_export(DOSSIER_FMT_MARKDOWN, g_exp_opts.scope, g_dos_sel_ip);
+        }
+        ex += w2 + 6;
+        if (ex + w3 > lx + lw) { ex = lx; ey += 31; }
+        if (ui_action_btn((Rectangle){(float)ex, (float)ey, (float)w3, 26},
+                          l3, COLOR_GREEN, can_exp, 8)) {
+            dos_do_export(DOSSIER_FMT_JSON, g_exp_opts.scope, g_dos_sel_ip);
+        }
+        ex += w3 + 6;
+        if (ex + w4 > lx + lw) { ex = lx; ey += 31; }
+        if (ui_action_btn((Rectangle){(float)ex, (float)ey, (float)w4, 26},
+                          l4, COLOR_SOFT_ORANGE, can_exp, 8)) {
+            dos_do_export(DOSSIER_FMT_MARKDOWN, g_exp_opts.scope, g_dos_sel_ip);
+            dos_do_export(DOSSIER_FMT_JSON, g_exp_opts.scope, g_dos_sel_ip);
+            dos_do_export(DOSSIER_FMT_HTML, g_exp_opts.scope, g_dos_sel_ip);
+            dos_ui_msg(0, "3 format birden üretildi (HTML + MD + JSON).");
+        }
+        ly = ey + 34;
     }
-    ly += 36;
 
     /* Son Olusturulan Rapor Karti */
     if (g_last_exp_path[0] && ly + 64 <= py + ph - 8) {
@@ -1068,17 +1093,18 @@ static void dos_draw_subtab_studio(int px, int py, int pw, int ph, const Dossier
         DrawTextC("SON OLUŞTURULAN RAPOR", lx + 10, ly + 7, 7, COLOR_GREEN);
         ui_clip_text(lx + 10, ly + 20, 7, COLOR_TEXT, lw - 20, g_last_exp_path);
 
-        int b2w = (lw - 26) / 2;
         const char *open_target = g_last_html_path[0] ? g_last_html_path : g_last_exp_path;
-        if (ui_action_btn((Rectangle){(float)(lx + 10), (float)(ly + 36), (float)b2w, 21},
+        int ow1 = ui_text_w("TARAYICIDA AÇ", 7) + 22;
+        int ow2 = ui_text_w("YOLU KOPYALA", 7) + 22;
+        if (ui_action_btn((Rectangle){(float)(lx + 10), (float)(ly + 36), (float)ow1, 21},
                           "TARAYICIDA AÇ", COLOR_ACCENT2, open_target[0] != '\0', 7)) {
             if (dossier_open_in_browser(open_target) == 0)
                 dos_ui_msg(0, "Rapor tarayıcıda açılıyor...");
             else
                 dos_ui_msg(1, "Tarayıcı başlatılamadı (xdg-open).");
         }
-        if (ui_action_btn((Rectangle){(float)(lx + 16 + b2w), (float)(ly + 36), (float)b2w, 21},
-                          "DOSYA YOLUNU KOPYALA", COLOR_TEXT_SEC, 1, 7)) {
+        if (ui_action_btn((Rectangle){(float)(lx + 16 + ow1), (float)(ly + 36), (float)ow2, 21},
+                          "YOLU KOPYALA", COLOR_TEXT_SEC, 1, 7)) {
             SetClipboardText(g_last_exp_path);
             dos_ui_msg(0, "Rapor dosya yolu panoya kopyalandı.");
         }

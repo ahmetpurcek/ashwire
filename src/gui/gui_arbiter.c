@@ -784,12 +784,16 @@ static void dui_draw_left_backbone(int x, int y, int w, int h) {
   }
   cy += 22;
 
-  /* Global ac/kapa aksiyon butonu */
-  if (ui_action_btn((Rectangle){(float)cx, (float)cy, (float)cw, 24.0f},
-                    en ? "MOTORU KAPAT" : "MOTORU BAŞLAT",
-                    en ? COLOR_RED : COLOR_GREEN, 1, 8)) {
-    arbiter_set_enabled(!en);
-    dui_status_set(en ? "Arbiter motoru kapatıldı." : "Arbiter motoru başlatıldı.");
+  /* Global ac/kapa aksiyon butonu (metne gore boyutlu, sola yasli) */
+  {
+    const char *mlbl = en ? "MOTORU KAPAT" : "MOTORU BAŞLAT";
+    int mw = ui_text_w(mlbl, 8) + 26;
+    if (mw > cw) mw = cw;
+    if (ui_action_btn((Rectangle){(float)cx, (float)cy, (float)mw, 24.0f},
+                      mlbl, en ? COLOR_RED : COLOR_GREEN, 1, 8)) {
+      arbiter_set_enabled(!en);
+      dui_status_set(en ? "Arbiter motoru kapatıldı." : "Arbiter motoru başlatıldı.");
+    }
   }
   cy += 32;
 
@@ -899,23 +903,26 @@ static void dui_draw_left_backbone(int x, int y, int w, int h) {
   }
   cy += 27;
 
-  /* Toplu secim veya Tum IP'ler cipi */
+  /* Toplu secim veya Tum IP'ler cipi (metne gore boyutlu, sola yasli) */
   if (is_hist) {
-    if (ui_toggle_chip((Rectangle){(float)cx, (float)cy, (float)cw, 19.0f},
+    int aw = ui_text_w("TÜM İZLENEN IP'LER", 7) + 20;
+    if (aw > cw) aw = cw;
+    if (ui_toggle_chip((Rectangle){(float)cx, (float)cy, (float)aw, 19.0f},
                        "TÜM İZLENEN IP'LER", g_dec_hist_sel == 0,
                        COLOR_GREEN, 1, 7)) {
       g_dec_hist_sel = 0;
       g_dec_hist_scroll = 0;
     }
   } else {
-    int bw = (cw - 6) / 2;
-    if (ui_action_btn((Rectangle){(float)cx, (float)cy, (float)bw, 19.0f},
+    int w1 = ui_text_w("TÜMÜNÜ SEÇ", 7) + 18;
+    int w2 = ui_text_w("SEÇİMİ TEMİZLE", 7) + 18;
+    if (ui_action_btn((Rectangle){(float)cx, (float)cy, (float)w1, 19.0f},
                       "TÜMÜNÜ SEÇ", COLOR_ACCENT2, g_mon_count > 0, 7)) {
       g_dec_sel_count = 0;
       for (int i = 0; i < g_mon_count; i++) dui_sel_add(g_mon_ips[i]);
       dui_statusf("%d IP seçildi.", dui_sel_count_cur());
     }
-    if (ui_action_btn((Rectangle){(float)(cx + bw + 6), (float)cy, (float)bw, 19.0f},
+    if (ui_action_btn((Rectangle){(float)(cx + w1 + 6), (float)cy, (float)w2, 19.0f},
                       "SEÇİMİ TEMİZLE", COLOR_TEXT_DIM, g_dec_sel_count > 0, 7)) {
       g_dec_sel_count = 0;
       dui_status_set("Seçim temizlendi.");

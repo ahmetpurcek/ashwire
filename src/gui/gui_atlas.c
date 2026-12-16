@@ -1352,7 +1352,9 @@ static int at_draw_ext_inspector_body(int cx, int y, int cw, Rectangle clip_body
     int can_geo = (at_is_ipv4_str(nd->ip) && nd->geo_state != 1);
     const char *geo_btn = (nd->geo_state == 2) ? "GEOIP YENİLE"
                           : (nd->geo_state == 1 ? "SORGULANIYOR..." : "GEOIP / ASN SORGULA");
-    if (at_btn_in_scroll((Rectangle){(float)(cx + 8), (float)(y + geo_h - 26), (float)(cw - 16), 20},
+    int gbw = ui_text_w(geo_btn, 7) + 20;
+    if (gbw > cw - 16) gbw = cw - 16;
+    if (at_btn_in_scroll((Rectangle){(float)(cx + 8), (float)(y + geo_h - 26), (float)gbw, 20},
                          clip_body, geo_btn, COLOR_ACCENT2, can_geo, 7)) {
         atlas_request_geoip(nd->ip);
     }
@@ -1420,14 +1422,16 @@ static int at_draw_ext_inspector_body(int cx, int y, int cw, Rectangle clip_body
     }
     y += peers_h + 10;
 
-    /* 5. Hizli Aksiyonlar */
+    /* 5. Hizli Aksiyonlar (metne gore boyutlu, sola yasli) */
     ui_section_header(cx, y, cw, "HIZLI AKSİYONLAR", COLOR_ACCENT, "", COLOR_TEXT_DIM);
     y += 15;
     const char *blk_target = nd->resolved_domain[0] ? nd->resolved_domain : nd->ip;
     int can_blk = (blk_target && blk_target[0] != '\0');
-    if (at_btn_in_scroll((Rectangle){(float)cx, (float)y, (float)cw, 23}, clip_body,
-                         nd->is_blocked ? "ARBITER ENGELİNİ AÇ" : "ARBITER ENGELLE (TÜM AĞ)",
-                         nd->is_blocked ? COLOR_GREEN : COLOR_RED, can_blk, 7)) {
+    const char *blbl = nd->is_blocked ? "ARBITER ENGELİNİ AÇ" : "ARBITER ENGELLE (TÜM AĞ)";
+    int blw = ui_text_w(blbl, 7) + 20;
+    if (blw > cw) blw = cw;
+    if (at_btn_in_scroll((Rectangle){(float)cx, (float)y, (float)blw, 22}, clip_body,
+                         blbl, nd->is_blocked ? COLOR_GREEN : COLOR_RED, can_blk, 7)) {
         if (nd->is_blocked) {
             arbiter_unblock_observed("*", blk_target);
             int idx = arbiter_find_rule("*", blk_target);
@@ -1450,14 +1454,15 @@ static int at_draw_ext_inspector_body(int cx, int y, int cw, Rectangle clip_body
             mon_notice_set("ARBITER tüm ağ engeli uygulandı.");
         }
     }
-    y += 28;
+    y += 27;
 
-    int bw = (cw - 6) / 2;
-    if (at_btn_in_scroll((Rectangle){(float)cx, (float)y, (float)bw, 22}, clip_body,
+    int sf_w = ui_text_w("SIPHON FİLTRE", 7) + 18;
+    int fo_w = ui_text_w("3D ODAKLA", 7) + 18;
+    if (at_btn_in_scroll((Rectangle){(float)cx, (float)y, (float)sf_w, 22}, clip_body,
                          "SIPHON FİLTRE", COLOR_SOFT_ORANGE, can_blk, 7)) {
         gui_siphon_filter_ip(nd->ip[0] ? nd->ip : blk_target);
     }
-    if (at_btn_in_scroll((Rectangle){(float)(cx + bw + 6), (float)y, (float)bw, 22}, clip_body,
+    if (at_btn_in_scroll((Rectangle){(float)(cx + sf_w + 6), (float)y, (float)fo_w, 22}, clip_body,
                          "3D ODAKLA", COLOR_TEXT_SEC, 1, 7)) {
         at_focus_node(nd);
     }
@@ -1496,7 +1501,9 @@ static int at_draw_wan_inspector_body(int cx, int y, int cw, Rectangle clip_body
         DrawRectangleRoundedLinesEx((Rectangle){(float)cx, (float)y, (float)cw, 50},
                                     0.06f, 5, 1.0f, ui_alpha(COLOR_BORDER, 130));
         DrawTextC("Dış hedefler 3D haritada kapalı.", cx + 8, y + 8, 7, COLOR_TEXT_DIM);
-        if (at_btn_in_scroll((Rectangle){(float)(cx + 8), (float)(y + 24), (float)(cw - 16), 20},
+        int ew = ui_text_w("DIŞ HEDEFLERİ AÇ", 7) + 20;
+        if (ew > cw - 16) ew = cw - 16;
+        if (at_btn_in_scroll((Rectangle){(float)(cx + 8), (float)(y + 24), (float)ew, 20},
                              clip_body, "DIŞ HEDEFLERİ AÇ", COLOR_SOFT_ORANGE, 1, 7)) {
             g_at_show_ext = 1;
         }
@@ -1594,9 +1601,13 @@ static int at_draw_wan_inspector_body(int cx, int y, int cw, Rectangle clip_body
     }
     y += lh + 10;
 
-    if (at_btn_in_scroll((Rectangle){(float)cx, (float)y, (float)cw, 22}, clip_body,
-                         "3D DÜĞÜME ODAKLA", COLOR_TEXT_SEC, 1, 7)) {
-        at_focus_node(nd);
+    {
+        int fw = ui_text_w("3D DÜĞÜME ODAKLA", 7) + 20;
+        if (fw > cw) fw = cw;
+        if (at_btn_in_scroll((Rectangle){(float)cx, (float)y, (float)fw, 22}, clip_body,
+                             "3D DÜĞÜME ODAKLA", COLOR_TEXT_SEC, 1, 7)) {
+            at_focus_node(nd);
+        }
     }
     y += 26;
     return y;
@@ -1933,55 +1944,49 @@ static int at_draw_lan_inspector_body(int cx, int y, int cw, Rectangle clip_body
     }
     y += ph + 10;
 
-    /* 8. Hizli Aksiyonlar */
+    /* 8. Hizli Aksiyonlar (metne gore boyutlu, dogal satir akisli) */
     ui_section_header(cx, y, cw, "HIZLI AKSİYONLAR", COLOR_ACCENT, "", COLOR_TEXT_DIM);
     y += 15;
-    int bw = (cw - 6) / 2;
     const int bh = 22;
-
-    if (at_btn_in_scroll((Rectangle){(float)cx, (float)y, (float)bw, (float)bh}, clip_body,
-                         nd->is_monitored ? "LİSTEDEN ÇIKAR" : "+ İZLEME LİSTESİ",
-                         COLOR_ACCENT2, !nd->is_local, 7)) {
-        mon_list_toggle(nd->ip);
+    struct {
+        const char *lbl;
+        Color       col;
+        int         en;
+        int         fsz;
+    } acts[8] = {
+        { nd->is_monitored ? "LİSTEDEN ÇIKAR" : "+ İZLEME LİSTESİ", COLOR_ACCENT2, !nd->is_local, 7 },
+        { nd->is_blocked ? "ENGELİ AÇ" : "ARP KES", nd->is_blocked ? COLOR_GREEN : COLOR_RED, !nd->is_gateway && !nd->is_local, 8 },
+        { "SIPHON FİLTRE",  COLOR_SOFT_ORANGE, 1, 7 },
+        { "SONAR TARA",     COLOR_ACCENT2,     1, 7 },
+        { "ARBITER YÖNET",  COLOR_ACCENT,      !nd->is_gateway, 7 },
+        { "AEGIS'TE AÇ",    COLOR_ORANGE,      1, 7 },
+        { "DOSSIER 360°",   COLOR_GREEN,       1, 7 },
+        { "3D ODAKLA",      COLOR_TEXT_SEC,    1, 7 },
+    };
+    int act_x = cx, act_y = y;
+    for (int i = 0; i < 8; i++) {
+        int aw = ui_text_w(acts[i].lbl, acts[i].fsz) + 18;
+        if (aw > cw) aw = cw;
+        if (act_x > cx && act_x + aw > cx + cw) {
+            act_x = cx;
+            act_y += bh + 5;
+        }
+        if (at_btn_in_scroll((Rectangle){(float)act_x, (float)act_y, (float)aw, (float)bh}, clip_body,
+                             acts[i].lbl, acts[i].col, acts[i].en, acts[i].fsz)) {
+            switch (i) {
+            case 0: mon_list_toggle(nd->ip); break;
+            case 1: arp_block_set(nd->ip, nd->mac, nd->is_blocked ? 0 : 1); blocklist_refresh(); break;
+            case 2: gui_siphon_filter_ip(nd->ip); break;
+            case 3: gui_sonar_focus_ip(nd->ip); break;
+            case 4: gui_arbiter_focus_ip(nd->ip); break;
+            case 5: g_active_tab = TAB_AEGIS; break;
+            case 6: gui_dossier_focus_ip(nd->ip); break;
+            case 7: at_focus_node(nd); break;
+            }
+        }
+        act_x += aw + 5;
     }
-    if (at_btn_in_scroll((Rectangle){(float)(cx + bw + 6), (float)y, (float)bw, (float)bh}, clip_body,
-                         nd->is_blocked ? "ENGELİ AÇ" : "ARP KES",
-                         nd->is_blocked ? COLOR_GREEN : COLOR_RED,
-                         !nd->is_gateway && !nd->is_local, 8)) {
-        arp_block_set(nd->ip, nd->mac, nd->is_blocked ? 0 : 1);
-        blocklist_refresh();
-    }
-    y += bh + 5;
-
-    if (at_btn_in_scroll((Rectangle){(float)cx, (float)y, (float)bw, (float)bh}, clip_body,
-                         "SIPHON FİLTRE", COLOR_SOFT_ORANGE, 1, 7)) {
-        gui_siphon_filter_ip(nd->ip);
-    }
-    if (at_btn_in_scroll((Rectangle){(float)(cx + bw + 6), (float)y, (float)bw, (float)bh}, clip_body,
-                         "SONAR TARA", COLOR_ACCENT2, 1, 7)) {
-        gui_sonar_focus_ip(nd->ip);
-    }
-    y += bh + 5;
-
-    if (at_btn_in_scroll((Rectangle){(float)cx, (float)y, (float)bw, (float)bh}, clip_body,
-                         "ARBITER YÖNET", COLOR_ACCENT, !nd->is_gateway, 7)) {
-        gui_arbiter_focus_ip(nd->ip);
-    }
-    if (at_btn_in_scroll((Rectangle){(float)(cx + bw + 6), (float)y, (float)bw, (float)bh}, clip_body,
-                         "AEGIS'TE AÇ", COLOR_ORANGE, 1, 7)) {
-        g_active_tab = TAB_AEGIS;
-    }
-    y += bh + 5;
-
-    if (at_btn_in_scroll((Rectangle){(float)cx, (float)y, (float)bw, (float)bh}, clip_body,
-                         "DOSSIER 360°", COLOR_GREEN, 1, 7)) {
-        gui_dossier_focus_ip(nd->ip);
-    }
-    if (at_btn_in_scroll((Rectangle){(float)(cx + bw + 6), (float)y, (float)bw, (float)bh}, clip_body,
-                         "3D ODAKLA", COLOR_TEXT_SEC, 1, 7)) {
-        at_focus_node(nd);
-    }
-    y += bh + 6;
+    y = act_y + bh + 6;
     return y;
 }
 

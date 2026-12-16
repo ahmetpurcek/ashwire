@@ -640,15 +640,16 @@ void draw_panel_siphon(int W, int H) {
 
     {
       int monitoring = (g_capture_all || g_capture_active_ip[0]);
-      int bw = (lw - 6) / 2;
       const char *flbl = g_nm_flow_paused ? "DEVAM ET" : "AKIŞI DURAKLAT";
-      if (ui_action_btn((Rectangle){(float)lx, (float)cy, (float)bw, 22.0f},
+      int w1 = ui_text_w(flbl, 8) + 20;
+      int w2 = ui_text_w("BUFFER TEMİZLE", 8) + 20;
+      if (ui_action_btn((Rectangle){(float)lx, (float)cy, (float)w1, 22.0f},
                         flbl, g_nm_flow_paused ? COLOR_GREEN : COLOR_ACCENT2,
                         monitoring, 8)) {
         g_nm_flow_paused = !g_nm_flow_paused;
         g_nm_flow_dirty = 1;
       }
-      if (ui_action_btn((Rectangle){(float)(lx + bw + 6), (float)cy, (float)bw, 22.0f},
+      if (ui_action_btn((Rectangle){(float)(lx + w1 + 6), (float)cy, (float)w2, 22.0f},
                         "BUFFER TEMİZLE", COLOR_RED, c0 > 0 || nm_dpc > 0, 8)) {
         full_monitor_clear();
         g_scroll_nm_flows = 0;

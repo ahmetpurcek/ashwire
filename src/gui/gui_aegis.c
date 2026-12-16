@@ -174,31 +174,32 @@ static void ag_draw_left_backbone(int x, int y, int w, int h,
                       aegis_mode_name(st->mode), mc);
     cy += 18;
 
-    /* 4 Calisma Modu Secici (2x2 ferah cip) */
-    int bw = (cw - 6) / 2;
-    const int bh = 22;
-    if (ui_toggle_chip((Rectangle){(float)cx, (float)cy, (float)bw, (float)bh},
-                       "KAPALI", st->mode == AEGIS_MODE_OFF, COLOR_TEXT_DIM, 1, 8)) {
-        aegis_set_mode(AEGIS_MODE_OFF);
-        ag_ui_msg("AEGIS durduruldu.");
+    /* 4 Calisma Modu Secici (metne gore boyutlu, dogal satir akisli) */
+    const int bh = 21;
+    {
+        struct { AegisMode m; const char *lbl; Color col; int fsz; const char *msg; } modes[4] = {
+            { AEGIS_MODE_OFF,      "KAPALI",           COLOR_TEXT_DIM,    7, "AEGIS durduruldu." },
+            { AEGIS_MODE_DRYRUN,   "GÖZLEM (DRY-RUN)", COLOR_SOFT_ORANGE, 7, "Gözlem modu: kurallar simüle edilir, ağa dokunulmaz." },
+            { AEGIS_MODE_APPROVAL, "ONAY BEKLE",       COLOR_ACCENT2,     7, "Yarı-otonom mod: eşleşen aksiyonlar onay kuyruğuna düşer." },
+            { AEGIS_MODE_AUTO,     "TAM OTONOM",       COLOR_GREEN,       7, "Tam otonom aktif! Beyaz liste ve TTL korumaları devrede." },
+        };
+        int mx = cx, my = cy;
+        for (int i = 0; i < 4; i++) {
+            int mw = ui_text_w(modes[i].lbl, modes[i].fsz) + 18;
+            if (mw > cw) mw = cw;
+            if (mx > cx && mx + mw > cx + cw) {
+                mx = cx;
+                my += bh + 5;
+            }
+            if (ui_toggle_chip((Rectangle){(float)mx, (float)my, (float)mw, (float)bh},
+                               modes[i].lbl, st->mode == modes[i].m, modes[i].col, 1, modes[i].fsz)) {
+                aegis_set_mode(modes[i].m);
+                ag_ui_msg("%s", modes[i].msg);
+            }
+            mx += mw + 5;
+        }
+        cy = my + bh + 8;
     }
-    if (ui_toggle_chip((Rectangle){(float)(cx + bw + 6), (float)cy, (float)bw, (float)bh},
-                       "GÖZLEM (DRY-RUN)", st->mode == AEGIS_MODE_DRYRUN, COLOR_SOFT_ORANGE, 1, 7)) {
-        aegis_set_mode(AEGIS_MODE_DRYRUN);
-        ag_ui_msg("Gözlem modu: kurallar simüle edilir, ağa dokunulmaz.");
-    }
-    cy += bh + 5;
-    if (ui_toggle_chip((Rectangle){(float)cx, (float)cy, (float)bw, (float)bh},
-                       "ONAY BEKLE", st->mode == AEGIS_MODE_APPROVAL, COLOR_ACCENT2, 1, 8)) {
-        aegis_set_mode(AEGIS_MODE_APPROVAL);
-        ag_ui_msg("Yarı-otonom mod: eşleşen aksiyonlar onay kuyruğuna düşer.");
-    }
-    if (ui_toggle_chip((Rectangle){(float)(cx + bw + 6), (float)cy, (float)bw, (float)bh},
-                       "TAM OTONOM", st->mode == AEGIS_MODE_AUTO, COLOR_GREEN, 1, 8)) {
-        aegis_set_mode(AEGIS_MODE_AUTO);
-        ag_ui_msg("Tam otonom aktif! Beyaz liste ve TTL korumaları devrede.");
-    }
-    cy += bh + 8;
 
     /* Aktif mod aciklama kutusu */
     const char *mdesc =
@@ -218,6 +219,7 @@ static void ag_draw_left_backbone(int x, int y, int w, int h,
     cy += 32;
 
     /* 2x2 Canli Metrik Kartlari (52px ferah yukseklik) */
+    int bw = (cw - 6) / 2;
     const int kh = 52;
     char v1[24], v2[24], v3[24], v4[24], s1[32], s4[32];
     snprintf(v1, sizeof(v1), "%d / %d", st->enabled_rules, st->rule_count);
@@ -242,33 +244,42 @@ static void ag_draw_left_backbone(int x, int y, int w, int h,
                    "TOPLAM TETİK", v4, COLOR_SOFT_ORANGE, s4);
     cy += kh + 12;
 
-    /* Acil Durum Freni & Baseline Kontrolleri */
+    /* Acil Durum Freni & Baseline Kontrolleri (metne gore boyutlu, sola yasli) */
     ui_section_header(cx, cy, cw, "EMNİYET & KONTROL", COLOR_ACCENT2, "", COLOR_TEXT_DIM);
     cy += 16;
 
-    if (ui_action_btn((Rectangle){(float)cx, (float)cy, (float)cw, 24},
-                      "TÜM MÜDAHALELERİ GERİ AL (ACİL FREN)",
-                      COLOR_RED, st->active_count > 0, 8)) {
-        int n = aegis_revert_all_active();
-        blocklist_refresh();
-        ag_ui_msg("Acil fren: %d aktif AEGIS müdahalesi geri alındı.", n);
-    }
-    cy += 30;
+    {
+        const char *em_lbl = "ACİL FREN: TÜMÜNÜ GERİ AL";
+        int em_w = ui_text_w(em_lbl, 8) + 22;
+        if (em_w > cw) em_w = cw;
+        if (ui_action_btn((Rectangle){(float)cx, (float)cy, (float)em_w, 23},
+                          em_lbl, COLOR_RED, st->active_count > 0, 8)) {
+            int n = aegis_revert_all_active();
+            blocklist_refresh();
+            ag_ui_msg("Acil fren: %d aktif AEGIS müdahalesi geri alındı.", n);
+        }
+        cy += 29;
 
-    char base_lbl[36];
-    snprintf(base_lbl, sizeof(base_lbl), "BASELINE (%d MAC)", st->baseline_count);
-    if (ui_action_btn((Rectangle){(float)cx, (float)cy, (float)bw, 22},
-                      base_lbl, COLOR_ACCENT2, g_scan.device_count > 0, 7)) {
-        aegis_refresh_baseline(&g_scan);
-        ag_ui_msg("Mevcut %d cihaz baseline olarak kaydedildi.", g_scan.device_count);
+        char base_lbl[36];
+        snprintf(base_lbl, sizeof(base_lbl), "BASELINE (%d MAC)", st->baseline_count);
+        int b1w = ui_text_w(base_lbl, 7) + 18;
+        int b2w = ui_text_w("VARSAYILAN KURALLAR", 7) + 18;
+        int bx = cx, by0 = cy;
+        if (ui_action_btn((Rectangle){(float)bx, (float)by0, (float)b1w, 21},
+                          base_lbl, COLOR_ACCENT2, g_scan.device_count > 0, 7)) {
+            aegis_refresh_baseline(&g_scan);
+            ag_ui_msg("Mevcut %d cihaz baseline olarak kaydedildi.", g_scan.device_count);
+        }
+        bx += b1w + 6;
+        if (bx + b2w > cx + cw) { bx = cx; by0 += 26; }
+        if (ui_action_btn((Rectangle){(float)bx, (float)by0, (float)b2w, 21},
+                          "VARSAYILAN KURALLAR", COLOR_TEXT_SEC, 1, 7)) {
+            aegis_reset_default_rules();
+            g_ed_open = 0;
+            ag_ui_msg("6 hazır playbook kuralı geri yüklendi.");
+        }
+        cy = by0 + 27;
     }
-    if (ui_action_btn((Rectangle){(float)(cx + bw + 6), (float)cy, (float)bw, 22},
-                      "VARSAYILAN KURALLAR", COLOR_TEXT_SEC, 1, 7)) {
-        aegis_reset_default_rules();
-        g_ed_open = 0;
-        ag_ui_msg("6 hazır playbook kuralı geri yüklendi.");
-    }
-    cy += 28;
 
     /* Durum bildirimi (varsa) */
     if (g_ag_notice[0] && (GetTime() - g_ag_notice_ts) < 5.0) {
@@ -334,16 +345,15 @@ static int ag_draw_rule_editor(int x, int y, int w) {
         g_ed_edit_box = (g_ed_edit_box == 1) ? 0 : 1;
     cy += 26;
 
-    /* Satir 2: Tetikleyici Turu (5 cip) */
+    /* Satir 2: Tetikleyici Turu (5 cip, metne gore boyutlu, sola yasli) */
     DrawTextC("EĞER:", cx, cy + 5, 8, COLOR_ACCENT2);
     static const char *const t_lbls[AEGIS_TRG_COUNT] = {
         "WARDEN", "YENİ MAC", "DOMAİN", "SONAR CVE", "TRAFİK"
     };
     int tx = cx + 48;
-    int tw_each = (cw - 48 - 4 * 4) / 5;
-    if (tw_each < 54) tw_each = 54;
     for (int i = 0; i < AEGIS_TRG_COUNT; i++) {
-        if (ui_toggle_chip((Rectangle){(float)tx, (float)cy, (float)tw_each, 19},
+        int tw_i = ui_text_w(t_lbls[i], 7) + 18;
+        if (ui_toggle_chip((Rectangle){(float)tx, (float)cy, (float)tw_i, 19},
                            t_lbls[i], g_ed_rule.trigger == (AegisTriggerKind)i,
                            COLOR_ACCENT2, 1, 7)) {
             g_ed_rule.trigger = (AegisTriggerKind)i;
@@ -352,7 +362,7 @@ static int ag_draw_rule_editor(int x, int y, int w) {
             if (i == AEGIS_TRG_SONAR_CVE && g_ed_rule.threshold_val > 10.0f)
                 g_ed_rule.threshold_val = 8.0f;
         }
-        tx += tw_each + 4;
+        tx += tw_i + 5;
     }
     cy += 25;
 
@@ -448,15 +458,14 @@ static int ag_draw_rule_editor(int x, int y, int w) {
         { AEGIS_ACT_NOTIFY,      "UYAR",       COLOR_TEXT_SEC },
     };
     int ax = cx + 48;
-    int aw = (cw - 48 - 6 * 4) / 7;
-    if (aw < 50) aw = 50;
     for (int i = 0; i < 7; i++) {
         int on = (g_ed_rule.actions & acts[i].bit) != 0;
-        if (ui_toggle_chip((Rectangle){(float)ax, (float)cy, (float)aw, 19},
+        int aw_i = ui_text_w(acts[i].lbl, 7) + 16;
+        if (ui_toggle_chip((Rectangle){(float)ax, (float)cy, (float)aw_i, 19},
                            acts[i].lbl, on, acts[i].col, 1, 7)) {
             g_ed_rule.actions ^= acts[i].bit;
         }
-        ax += aw + 4;
+        ax += aw_i + 4;
     }
     cy += 26;
 
