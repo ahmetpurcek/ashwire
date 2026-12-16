@@ -225,6 +225,9 @@ static int headless_run(int argc, char *argv[]) {
             fprintf(stderr, "Gecersiz --capture-mode: %s\n", capture_mode_arg);
             return 2;
         }
+    } else {
+        /* Headless IDS varsayilan olarak pasif kalir; aktif MITM icin --capture-mode kullanilir */
+        full_monitor_set_capture_mode(CAPTURE_MODE_PASSIVE);
     }
     printf("[HEADLESS] Izleme modu: %s\n", capture_mode_name(full_monitor_get_capture_mode()));
 
@@ -371,6 +374,8 @@ int main(int argc, char *argv[]) {
     /* Modüller başlat */
     scanner_init();
     full_monitor_init();
+    /* GUI varsayilani aktif ARP MITM'dir; kullanici ust bardan tek tikla PASSIVE (SPAN) moduna gecebilir */
+    full_monitor_set_capture_mode(CAPTURE_MODE_ACTIVE_GW_MITM);
     ids_init();
     arp_block_init();
     portscan_init();

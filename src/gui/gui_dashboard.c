@@ -67,13 +67,15 @@ void draw_header(int W) {
   if (cw > cw_fixed) cw_fixed = cw;
 
   int monitoring = (g_capture_all || g_capture_active_ip[0]);
+  int is_passive = (full_monitor_get_capture_mode() == CAPTURE_MODE_PASSIVE);
   Color stc = (g_ids.running && monitoring) ? COLOR_GREEN : COLOR_TEXT_DIM;
   const char *stt = (g_ids.running && monitoring) ? "MONITORING" : "IDLE";
   Rectangle mon_btn = {(float)(W - cw_fixed - 32 - 84), 10.0f, 84.0f, 22.0f};
+  Rectangle mode_btn = {mon_btn.x - 72.0f, 10.0f, 66.0f, 22.0f};
   int stw = ui_text_w(stt, 8);
   int stw_max = ui_text_w("MONITORING", 8);
-  int stx = (int)mon_btn.x - 10 - stw;
-  int fixed_right_bound = (int)mon_btn.x - 10 - stw_max - 22;
+  int stx = (int)mode_btn.x - 10 - stw;
+  int fixed_right_bound = (int)mode_btn.x - 10 - stw_max - 22;
 
   /* Orta: Pencerenin sabit merkezine kilitli ust sekmeler (durum degisse de oynamaz) */
   const char *labels[] = {"DASHBOARD", "ATLAS", "WARDEN", "SIPHON",
@@ -157,6 +159,36 @@ void draw_header(int W) {
     DrawTextC(stt, stx, (H - 8) / 2, 8, stc);
   }
 
+  /* Izleme modu secici (SPOOF = varsayilan aktif ARP spoof / PASSIVE = SPAN pasif) */
+  {
+    int pmhov = CheckCollisionPointRec(GetMousePosition(), mode_btn);
+    Color mcol = is_passive ? COLOR_TEXT_SEC : COLOR_AMBER;
+    DrawRectangleRounded(mode_btn, 0.28f, 6, ui_alpha(mcol, pmhov ? 55 : 26));
+    DrawRectangleRoundedLinesEx(mode_btn, 0.28f, 6, 1.0f,
+                                ui_alpha(mcol, pmhov ? 210 : 120));
+    const char *plbl = is_passive ? "PASSIVE" : "SPOOF";
+    int plw = ui_text_w_sp(plbl, 8, 0.5f);
+    DrawTextBold(plbl, (int)(mode_btn.x + (mode_btn.width - plw) / 2),
+                 (int)(mode_btn.y + 6), 8, 0.5f, mcol);
+    if (pmhov && IsMouseButtonPressed(MOUSE_BUTTON_LEFT)) {
+      if (is_passive) {
+        full_monitor_set_capture_mode(CAPTURE_MODE_ACTIVE_GW_MITM);
+        mon_notice_set("Capture mode: SPOOF (ARP spoof enabled)");
+      } else {
+        full_monitor_set_capture_mode(CAPTURE_MODE_PASSIVE);
+        mon_notice_set("Capture mode: PASSIVE (SPAN/promiscuous, no ARP spoof)");
+      }
+      if (g_capture_all) {
+        capture_start_all();
+      } else if (g_capture_active_ip[0]) {
+        char tip[MAX_IP_LEN];
+        strncpy(tip, g_capture_active_ip, sizeof(tip) - 1);
+        tip[sizeof(tip) - 1] = '\0';
+        capture_start_for(tip);
+      }
+    }
+  }
+
   /* AGI IZLE / DURDUR butonu: yumusak koyu zemin + parlak renkli metin ve cerceve */
   {
     int mhov = CheckCollisionPointRec(GetMousePosition(), mon_btn);
@@ -179,18 +211,22 @@ void draw_header(int W) {
   DrawTextC(clock, W - cw_fixed - 14 + (cw_fixed - cw) / 2, (H - 11) / 2, 11,
             COLOR_TEXT_SEC);
   draw_led((float)(W - cw_fixed - 23), (float)(H / 2), 2.6f, COLOR_GREEN, 0);
+}
 
-  /* Bos liste uyarisi: header altinda okunur koyu rozet olarak saga yasli */
-  if (g_mon_notice[0] && (GetTime() - g_mon_notice_ts) < 4.0) {
-    int nw = ui_text_w(g_mon_notice, 9);
-    int bw = nw + 16;
-    int nx = W - 14 - bw;
-    if (nx < 12) nx = 12;
-    Rectangle nb = {(float)nx, (float)(H + 2), (float)bw, 18.0f};
-    DrawRectangleRounded(nb, 0.35f, 4, ui_alpha(COLOR_HEADER_BG, 235));
-    DrawRectangleRoundedLinesEx(nb, 0.35f, 4, 1.0f, ui_alpha(COLOR_AMBER, 190));
-    DrawTextC(g_mon_notice, nx + 8, H + 6, 9, COLOR_AMBER);
-  }
+/* Ust uyari rozeti: panellerden SONRA cizilir ki THIS HOST / GATEWAY altinda kalmasin */
+void draw_header_notice(int W) {
+  if (!g_mon_notice[0] || (GetTime() - g_mon_notice_ts) >= 4.0) return;
+  const int H = GUI_HEADER_H;
+  int nw = ui_text_w(g_mon_notice, 9);
+  int bw = nw + 20;
+  int nx = W - 14 - bw;
+  if (nx < 12) nx = 12;
+  Rectangle sh = {(float)(nx + 2), (float)(H + 8), (float)bw, 22.0f};
+  Rectangle nb = {(float)nx, (float)(H + 6), (float)bw, 22.0f};
+  DrawRectangleRounded(sh, 0.30f, 4, (Color){0, 0, 0, 140});
+  DrawRectangleRounded(nb, 0.30f, 4, (Color){16, 16, 20, 248});
+  DrawRectangleRoundedLinesEx(nb, 0.30f, 4, 1.0f, ui_alpha(COLOR_AMBER, 210));
+  DrawTextC(g_mon_notice, nx + 10, H + 11, 9, COLOR_AMBER);
 }
 
 /* ========== Stat Card (Sonar/Audit kompakt telemetri karti) ========== */
@@ -862,7 +898,9 @@ void capture_start_all(void) {
   full_monitor_start(g_scan.local_iface[0] ? g_scan.local_iface : NULL);
   arp_spoof_sync_partners(NULL, 0, NULL, NULL, NULL);
   arp_spoof_set_full_mitm(0);
-  if (full_monitor_get_capture_mode() != CAPTURE_MODE_PASSIVE && g_scan.gateway_ip[0] && g_scan.local_iface[0]) {
+  if (full_monitor_get_capture_mode() != CAPTURE_MODE_PASSIVE &&
+      g_scan.gateway_ip[0] && g_scan.local_iface[0]) {
+    full_monitor_set_capture_mode(CAPTURE_MODE_ACTIVE_GW_MITM);
     arp_spoof_start_all(g_scan.gateway_ip, g_scan.local_iface);
   }
 }
@@ -883,12 +921,14 @@ void capture_start_for(const char *ip) {
   strncpy(g_capture_iface, g_scan.local_iface, MAX_IFACE_LEN - 1);
   full_monitor_start(g_scan.local_iface[0] ? g_scan.local_iface : NULL);
 
-  /* Yerel cihaz degilse ARP spoof baslat.
+  /* Yerel cihaz degilse ve pasif mod secilmediyse ARP spoof baslat.
    * TAM MITM: hedefin LAN'daki diger TUM cihazlarla olan trafigi de
    * bizden gecsin (hedef <-> partner 2 yonlu zehirleme). Boylece hedef
    * TV'ye, laptop'a vs. ne gonderiyorsa paketleri gorunur olur. */
   int is_local = (strcmp(ip, g_scan.local_ip) == 0);
-  if (!is_local && g_scan.gateway_ip[0] && g_scan.local_iface[0]) {
+  if (!is_local && full_monitor_get_capture_mode() != CAPTURE_MODE_PASSIVE &&
+      g_scan.gateway_ip[0] && g_scan.local_iface[0]) {
+    full_monitor_set_capture_mode(CAPTURE_MODE_ACTIVE_FULL_MITM);
     arp_spoof_sync_partners(g_scan.devices, g_scan.device_count,
                             ip, g_scan.local_ip, g_scan.gateway_ip);
     arp_spoof_set_full_mitm(1);

@@ -714,8 +714,13 @@ void draw_panel_siphon(int W, int H) {
       my += 14;
 
       if (!spoof_on) {
-        ui_clip_text(lx + 8, my, 7, COLOR_RED, lw - 16,
-                     "Requires root / cap_net_raw.");
+        if (full_monitor_get_capture_mode() == CAPTURE_MODE_PASSIVE) {
+          ui_clip_text(lx + 8, my, 7, COLOR_TEXT_SEC, lw - 16,
+                       "Passive SPAN mode (ARP spoof disabled).");
+        } else {
+          ui_clip_text(lx + 8, my, 7, COLOR_RED, lw - 16,
+                       "Requires root / cap_net_raw.");
+        }
         my += 14;
       }
       if (wlan) {

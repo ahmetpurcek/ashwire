@@ -112,6 +112,7 @@ int ui_pill_badge(int x, int y, const char *text, int size, Color c);
 int subtab_bar(int W, int x, int y, const char *const *labels,
                const Color *colors, int count, int active);
 void draw_header(int W);
+void draw_header_notice(int W);
 void draw_stat_card(Rectangle r, const char *label, const char *value, Color valColor, const char *sub);
 void blocklist_refresh(void);
 void draw_panel_dashboard(int W, int H);

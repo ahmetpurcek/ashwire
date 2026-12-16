@@ -278,6 +278,9 @@ void gui_draw(void) {
     break;
   }
 
+  /* Ust uyari rozeti: tum panellerin USTUNDE cizilir */
+  draw_header_notice(V_WIDTH);
+
   /* Metin secimi vurgusu, sag-tik menusu ve kopyalama bildirimi (en ustte) */
   ui_textsel_end_frame(V_WIDTH, V_HEIGHT);
 

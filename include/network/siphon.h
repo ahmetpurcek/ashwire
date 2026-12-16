@@ -90,8 +90,8 @@ typedef struct {
 
 /* ===== İzleme Modları (Sprint 1) ===== */
 typedef enum {
-    CAPTURE_MODE_PASSIVE = 0,          /* Varsayılan: yalnız libpcap dinleme, sıfır ARP/NDP */
-    CAPTURE_MODE_ACTIVE_GW_MITM = 1,   /* Watchlist <-> gateway ARP/NDP konumlandırma */
+    CAPTURE_MODE_PASSIVE = 0,          /* Opsiyonel: yalnız libpcap/SPAN dinleme, sıfır ARP/NDP */
+    CAPTURE_MODE_ACTIVE_GW_MITM = 1,   /* Varsayılan: Watchlist <-> gateway ARP/NDP konumlandırma */
     CAPTURE_MODE_ACTIVE_FULL_MITM = 2  /* Tek hedef <-> tüm LAN (east-west) */
 } CaptureMode;
 
