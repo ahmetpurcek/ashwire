@@ -118,6 +118,36 @@ static void json_escape(const char *in, char *out, int outlen) {
     out[j] = '\0';
 }
 
+/* Sprint 2: headless akis durumu + canli uyari callback'i */
+static FILE *g_hl_outf = NULL;
+static int g_hl_quiet = 0;
+static unsigned long long g_hl_emitted = 0;
+
+static void headless_alert_cb(const IdsGuiAlert *a, uint64_t seq, void *user) {
+    (void)user;
+    if (!a) return;
+    g_hl_emitted++;
+    if (!g_hl_quiet) {
+        printf("[ALERT] #%llu %s | %s | %s -> %s:%u | skor=%.2f knf=%u | %s\n",
+               (unsigned long long)seq, a->timestamp, a->sig_name, a->src_ip,
+               a->dst_ip, a->dst_port, a->score, a->confidence, a->description);
+        fflush(stdout);
+    }
+    if (g_hl_outf) {
+        char en[256], ed[256];
+        json_escape(a->sig_name, en, sizeof(en));
+        json_escape(a->description, ed, sizeof(ed));
+        fprintf(g_hl_outf,
+                "{\"seq\":%llu,\"ts\":\"%s\",\"sig\":\"%s\",\"src\":\"%s\","
+                "\"dst\":\"%s\",\"dport\":%u,\"score\":%.2f,\"sev\":\"%s\","
+                "\"conf\":%u,\"ev\":%u,\"desc\":\"%s\"}\n",
+                (unsigned long long)seq, a->timestamp, en, a->src_ip, a->dst_ip,
+                a->dst_port, a->score, a->severity, a->confidence,
+                a->evidence_bits, ed);
+        fflush(g_hl_outf);
+    }
+}
+
 static int headless_run(int argc, char *argv[]) {
     const char *iface = NULL;
     const char *scope_arg = NULL;
@@ -168,6 +198,7 @@ static int headless_run(int argc, char *argv[]) {
     /* Moduller */
     full_monitor_init();
     ids_init();
+    ids_register_alert_cb(headless_alert_cb, NULL);
 
     /* Izleme kapsami: --scope (liste) oncelikli, yoksa --scope-cidr. */
     static const char *ips[IDS_SCOPE_MAX];
@@ -231,6 +262,15 @@ static int headless_run(int argc, char *argv[]) {
     }
     printf("[HEADLESS] Izleme modu: %s\n", capture_mode_name(full_monitor_get_capture_mode()));
 
+    /* Sprint 2: JSONL cikisini yakalamadan ONCE ac ki ilk uyarlar bile kaybolmasin. */
+    g_hl_quiet = quiet;
+    g_hl_outf = NULL;
+    if (out_path) {
+        g_hl_outf = fopen(out_path, "w");
+        if (!g_hl_outf)
+            fprintf(stderr, "[HEADLESS] --out dosyasi acilamadi: %s\n", out_path);
+    }
+
     full_monitor_start(iface);
     platform_sleep_ms(500);
 
@@ -253,57 +293,15 @@ static int headless_run(int argc, char *argv[]) {
            mode == 2 ? "pcap (canli)" : (mode == 1 ? "procfs fallback" : "kapali"));
     fflush(stdout);
 
-    FILE *outf = NULL;
-    if (out_path) {
-        outf = fopen(out_path, "w");
-        if (!outf) fprintf(stderr, "[HEADLESS] --out dosyasi acilamadi: %s\n", out_path);
-    }
-
-    /* Daha once gorulen uyarilari izlemek icin: alert sayaci + imza */
-    static char seen[IDS_MAX_GUI_ALERTS][160];
-    int seen_n = 0;
-
     time_t start = time(NULL);
     printf("[HEADLESS] Calisiyor... (Ctrl+C ile dur)\n");
     fflush(stdout);
 
+    /* Sprint 2: uyarilar callback ile aninda akar; 256 snapshot siniri ve
+     * 500 ms polling kaynakli uyari kaybi/gecikmesi yok. Dongu yalnizca
+     * sure dolumunu / SIGINT'i bekler. */
     while (!g_headless_stop) {
-        platform_sleep_ms(500);
-        IdsGuiAlert snap[IDS_MAX_GUI_ALERTS];
-        int n = ids_get_alerts_snapshot(snap, IDS_MAX_GUI_ALERTS);
-        for (int i = 0; i < n && seen_n < IDS_MAX_GUI_ALERTS; i++) {
-            char id[160];
-            snprintf(id, sizeof(id), "%s|%s|%s|%s",
-                     snap[i].timestamp, snap[i].sig_name,
-                     snap[i].src_ip, snap[i].dst_ip);
-            int dup = 0;
-            for (int k = 0; k < seen_n; k++)
-                if (!strcmp(seen[k], id)) { dup = 1; break; }
-            if (dup) continue;
-            snprintf(seen[seen_n], sizeof(seen[seen_n]), "%s", id);
-            seen_n++;
-
-            if (!quiet) {
-                printf("[ALERT] %s | %s | %s -> %s:%u | skor=%.2f knf=%u | %s\n",
-                       snap[i].timestamp, snap[i].sig_name, snap[i].src_ip,
-                       snap[i].dst_ip, snap[i].dst_port, snap[i].score,
-                       snap[i].confidence, snap[i].description);
-                fflush(stdout);
-            }
-            if (outf) {
-                char en[256], ed[256];
-                json_escape(snap[i].sig_name, en, sizeof(en));
-                json_escape(snap[i].description, ed, sizeof(ed));
-                fprintf(outf,
-                        "{\"ts\":\"%s\",\"sig\":\"%s\",\"src\":\"%s\","
-                        "\"dst\":\"%s\",\"dport\":%u,\"score\":%.2f,"
-                        "\"sev\":\"%s\",\"conf\":%u,\"ev\":%u,\"desc\":\"%s\"}\n",
-                        snap[i].timestamp, en, snap[i].src_ip, snap[i].dst_ip,
-                        snap[i].dst_port, snap[i].score, snap[i].severity,
-                        snap[i].confidence, snap[i].evidence_bits, ed);
-                fflush(outf);
-            }
-        }
+        platform_sleep_ms(100);
         if (duration > 0 && (time(NULL) - start) >= duration) break;
     }
 
@@ -315,10 +313,10 @@ static int headless_run(int argc, char *argv[]) {
     printf("[HEADLESS] bastirilan FP: %llu\n",
            (unsigned long long)g_ids.suppressed_fps);
     printf("[HEADLESS] aktif tracker: %d\n", g_ids.active_trackers);
-    printf("[HEADLESS] gorulen benzersiz uyari: %d\n", seen_n);
+    printf("[HEADLESS] akisla yazilan uyari: %llu\n", g_hl_emitted);
     fflush(stdout);
 
-    if (outf) fclose(outf);
+    if (g_hl_outf) { fclose(g_hl_outf); g_hl_outf = NULL; }
     full_monitor_stop();
     full_monitor_cleanup();
     ids_cleanup();

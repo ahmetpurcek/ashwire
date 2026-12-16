@@ -139,6 +139,16 @@ extern IdsAgent g_ids;
 void ids_init(void);
 void ids_cleanup(void);
 
+/* Sprint 2: canli uyari akisi (headless streaming / SIEM). Callback
+ * ids_raise_alert_ev() tarafindan kilit BIRAKILDIKTAN sonra cagrilir;
+ * seq monoton artan (1,2,3...) uyari numarasidir. NULL = kapatir. */
+typedef void (*ids_alert_cb_t)(const IdsGuiAlert *alert, uint64_t seq,
+                               void *user);
+void     ids_register_alert_cb(ids_alert_cb_t cb, void *user);
+uint64_t ids_alert_seq(void);
+/* Harici kural + IOC dosyalarini yeniden yukler; guncel kural sayisini doner */
+int      ids_rules_reload(void);
+
 /* Yakalanan her paket için çağrılır (full_monitor callback'inden) */
 void ids_process_packet(const PacketRecord *pkt);
 
@@ -165,7 +175,7 @@ void ids_set_network_range(const char *cidr);
 /* ========== İzleme kapsamı API ==========
  * GUI'deki izleme listesinin motor kopyası. Boş = hiçbir paket işlenmez;
  * dolu = yalnız listedeki IP'lere ait paketler işlenir. */
-#define IDS_SCOPE_MAX 128
+#define IDS_SCOPE_MAX 1024
 void ids_scope_set(const char *ips[], int n);
 void ids_scope_clear(void);
 

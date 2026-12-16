@@ -44,6 +44,7 @@ set(SOURCES
     src/network/filter_engine.c
     src/network/quic_sni.c
     src/network/warden.c
+    src/network/warden_sig.c
     src/network/raw_inject.c
     src/network/arbiter.c
     src/network/arbiter_ratelimit.c

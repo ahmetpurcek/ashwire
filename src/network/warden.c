@@ -6,6 +6,8 @@
  */
 
 #include "warden.h"
+#include "warden_sig.h"
+#include <arpa/inet.h>
 #include <stdio.h>
 #include <string.h>
 #include <stdlib.h>
@@ -293,6 +295,10 @@ static int ids_is_self_originated(const IdsPktInfo *pi) {
 /* Alert ring buffer (kronolojik, en yeni sonda) */
 static IdsGuiAlert g_alert_buf[IDS_MAX_ALERTS];
 static int g_alert_count = 0;
+/* Sprint 2: canli uyari akisi + monoton uyari numarasi */
+static ids_alert_cb_t g_alert_cb = NULL;
+static void *g_alert_cb_user = NULL;
+static uint64_t g_alert_seq = 0;
 
 /* ==================================================================
  *   TRACKER — eşik analizi için akış sayaçları
@@ -782,8 +788,16 @@ static int ids_raise_alert_ev(const char *sig, const char *sev, double score,
         ids_incident_update(att, vic, sig, out_sev, score);
     }
 
+    /* Sprint 2: uyariyi kilit altinda kopyala, kilidi birak, callback'i
+     * kilit DISINDA cagir. seq yalnizca gercekten uretilen uyarilarda artar. */
+    IdsGuiAlert out_copy = *a;
+    uint64_t my_seq = ++g_alert_seq;
+    ids_alert_cb_t cb = g_alert_cb;
+    void *cb_user = g_alert_cb_user;
+    int ret = g_alert_count - 1;
     platform_mutex_unlock(&g_ids_lock);
-    return g_alert_count - 1;
+    if (cb) cb(&out_copy, my_seq, cb_user);
+    return ret;
 }
 
 /* Eski API: kanıt biti vermeden çağıran tüm mevcut kurallar için uyumluluk
@@ -1011,8 +1025,22 @@ typedef struct {
     int      active;
 } IdsHost;
 
-static IdsHost g_hosts[IDS_MAX_HOSTS];
+/* Sprint 2: dahili host kapasitesi heap'te buyutuldu (GUI snapshot
+ * struct'i IDS_MAX_HOSTS=128 ile sabit kaldi; API uyumlulugu korunur). */
+#define IDS_HOST_CAP_INTERNAL 1024
+static IdsHost *g_hosts = NULL;
+static int g_host_cap = 0;
 static int g_host_count = 0;
+
+static int ids_hosts_ensure(void) {
+    if (g_hosts && g_host_cap > 0) return 0;
+    IdsHost *p = (IdsHost *)calloc((size_t)IDS_HOST_CAP_INTERNAL, sizeof(IdsHost));
+    if (!p) return -1;
+    g_hosts = p;
+    g_host_cap = IDS_HOST_CAP_INTERNAL;
+    g_host_count = 0;
+    return 0;
+}
 
 /* ---- SOC v3: DGA yanlis pozitif filtreleri ----
  * Normal gezinme trafigi (CDN alt alanlari, PTR, mDNS, yerel adlar)
@@ -1249,7 +1277,8 @@ static IdsFlow *ids_flow_get(uint32_t src, uint32_t dst, uint16_t sp,
 /* Host bul / yoksa pasif veya en eski slotu geri dönüştür */
 static IdsHost *ids_host_get_or_create(uint32_t ip) {
     if (!ip) return NULL;
-    for (int i = 0; i < IDS_MAX_HOSTS; i++) {
+    if (ids_hosts_ensure() != 0) return NULL;
+    for (int i = 0; i < g_host_cap; i++) {
         IdsHost *h = &g_hosts[i];
         if (h->active && h->ip == ip) {
             h->last_seen = time(NULL);
@@ -1257,15 +1286,15 @@ static IdsHost *ids_host_get_or_create(uint32_t ip) {
         }
     }
     IdsHost *victim = NULL;
-    if (g_host_count < IDS_MAX_HOSTS) {
+    if (g_host_count < g_host_cap) {
         victim = &g_hosts[g_host_count++];
     } else {
-        for (int i = 0; i < IDS_MAX_HOSTS; i++) {
+        for (int i = 0; i < g_host_cap; i++) {
             if (!g_hosts[i].active) { victim = &g_hosts[i]; break; }
         }
         if (!victim) {
             victim = &g_hosts[0];
-            for (int i = 1; i < IDS_MAX_HOSTS; i++)
+            for (int i = 1; i < g_host_cap; i++)
                 if (g_hosts[i].last_seen < victim->last_seen)
                     victim = &g_hosts[i];
         }
@@ -1489,12 +1518,13 @@ static void ids_flow_analysis(void) {
         if (g_flows[i].active && now - g_flows[i].last_seen > IDS_FLOW_TIMEOUT)
             g_flows[i].active = 0;
     }
-    for (int i = 0; i < IDS_MAX_HOSTS; i++) {
-        if (g_hosts[i].active && now - g_hosts[i].last_seen > IDS_HOST_TIMEOUT)
+    for (int i = 0; i < g_host_cap; i++) {
+        if (g_hosts && g_hosts[i].active && now - g_hosts[i].last_seen > IDS_HOST_TIMEOUT)
             g_hosts[i].active = 0;
     }
 
-    for (int hi = 0; hi < IDS_MAX_HOSTS; hi++) {
+    for (int hi = 0; hi < g_host_cap; hi++) {
+        if (!g_hosts) break;
         IdsHost *h = &g_hosts[hi];
         if (!h->active || !h->ip) continue;
 
@@ -1667,8 +1697,8 @@ static void ids_flow_analysis(void) {
     int ac = 0, hc = 0;
     for (int i = 0; i < IDS_MAX_FLOWS; i++)
         if (g_flows[i].active) ac++;
-    for (int i = 0; i < IDS_MAX_HOSTS; i++)
-        if (g_hosts[i].active && g_hosts[i].ip) hc++;
+    for (int i = 0; i < g_host_cap; i++)
+        if (g_hosts && g_hosts[i].active && g_hosts[i].ip) hc++;
     g_ids.active_flows = (uint32_t)ac;
     g_ids.host_count = (uint32_t)hc;
 }
@@ -1691,7 +1721,8 @@ int ids_get_host_threat_snapshot(IdsHostThreatSnapshot *out) {
     out->window_start = time(NULL);
 
     int n = 0;
-    for (int i = 0; i < IDS_MAX_HOSTS && n < IDS_MAX_HOSTS; i++) {
+    for (int i = 0; i < g_host_cap && n < IDS_MAX_HOSTS; i++) {
+        if (!g_hosts) break;
         IdsHost *h = &g_hosts[i];
         if (!h->active || !h->ip) continue;
 
@@ -1786,7 +1817,8 @@ void ids_clear_host_data(void) {
     platform_mutex_lock(&g_ids_lock);
     memset(g_flows, 0, sizeof(g_flows));
     g_flow_count = 0;
-    memset(g_hosts, 0, sizeof(g_hosts));
+    if (ids_hosts_ensure() == 0)
+        memset(g_hosts, 0, sizeof(IdsHost) * (size_t)g_host_cap);
     g_host_count = 0;
     memset(g_name_pending, 0, sizeof(g_name_pending));
     g_name_pending_count = 0;
@@ -2023,7 +2055,7 @@ static void ids_learn_binding(const IdsPktInfo *pi) {
  *   PAYLOAD IMZA MOTORU — L7 iceriginde saldiri deseni arama
  * ================================================================== */
 
-#define IDS_PAYLOAD_SCAN 96  /* imza aramasinda incelenen on yuk (byte) */
+#define IDS_PAYLOAD_SCAN 16384 /* Sprint 2: tam payload (TLS haric, 16 KB) */
 
 typedef struct {
     const char *needle;
@@ -2157,10 +2189,75 @@ static void ids_excerpt(const uint8_t *p, int n, char *out, int outlen) {
     out[k] = '\0';
 }
 
+/* Sprint 2: Aho-Corasick tabanli imza taramasi (yerlesik + harici).
+ * p: taranacak tampon (ham veya normalize), scan: uzunluk. */
+static void ids_payload_sig_scan(const IdsPktInfo *pi, const uint8_t *p,
+                                 int scan, int is_request, int normalized) {
+    WardensigMatch ms[WARDENSIG_MAX_MATCHES];
+    int nm = wardensig_ac_scan_ci(p, scan, ms, WARDENSIG_MAX_MATCHES);
+    if (nm <= 0) return;
+    char k2[96], desc[192], ex[64];
+    for (int m = 0; m < nm; m++) {
+        int tag = ms[m].tag;
+        const char *sig, *sev;
+        double score;
+        int request_only;
+        if (tag >= 0) {
+            if (tag >= IDS_SIG_COUNT) continue;
+            const IdsSig *sg = &g_sigs[tag];
+            sig = sg->sig; sev = sg->sev; score = sg->score;
+            request_only = sg->request_only;
+            if (request_only && !is_request) continue;
+            if (!ids_sig_left_boundary_ok(p, ms[m].pos, sg->needle)) continue;
+            snprintf(k2, sizeof(k2), "G|%d|%u", tag, pi->src_ip);
+        } else {
+            if (wardensig_ext_rule_by_tag(tag, &sig, &sev, &score,
+                                          &request_only) != 0) continue;
+            if (request_only && !is_request) continue;
+            snprintf(k2, sizeof(k2), "X|%d|%u", tag, pi->src_ip);
+        }
+        IdsTracker *tr = ids_tracker_get(k2);
+        if (!tr) continue;
+        ids_tracker_bump(tr, 0);
+        if (!ids_tracker_can_alert(tr)) continue;
+        int exlen = scan - ms[m].pos;
+        if (exlen > 48) exlen = 48;
+        if (exlen < 1) exlen = 1;
+        ids_excerpt(p + ms[m].pos, exlen, ex, sizeof(ex));
+        if (normalized)
+            snprintf(desc, sizeof(desc),
+                     "L7 yuku (normalize) imza: %s | ilk veri: %s",
+                     sig ? sig : "?", ex);
+        else
+            snprintf(desc, sizeof(desc),
+                     "L7 yukunde imza: %s | ilk veri: %s",
+                     sig ? sig : "?", ex);
+        ids_raise_alert(sig ? sig : "Harici Imza", sev ? sev : "ORTA",
+                        score, pi, desc);
+    }
+}
+
+static void ids_ext_rebuild_ac(void) {
+    wardensig_ac_reset();
+    for (int i = 0; i < IDS_SIG_COUNT; i++)
+        wardensig_ac_add(g_sigs[i].needle, i);
+    wardensig_ac_add_ext_rules();
+    wardensig_ac_build();
+}
+
+static void ids_ext_engine_init(void) {
+    wardensig_rules_reload();
+    ids_ext_rebuild_ac();
+    wardensig_ioc_reload();
+    wardensig_beacon_reset();
+    wardensig_responder_reset();
+    g_ids.rule_count = 22 + wardensig_ext_rule_count();
+}
+
 static void ids_check_payload(const IdsPktInfo *pi) {
     const uint8_t *p = pi->payload;
     int n = pi->payload_len;
-    int scan, is_request, i;
+    int scan, is_request;
     char k2[96];
     char desc[160];
     char ex[64];
@@ -2182,23 +2279,22 @@ static void ids_check_payload(const IdsPktInfo *pi) {
      * ve sled aramasi anlamsizdir; rastgele baytlar yanlis eslesme yapar. */
     if (ids_payload_likely_encrypted(p, n)) return;
 
-    for (i = 0; i < IDS_SIG_COUNT; i++) {
-        const IdsSig *sg = &g_sigs[i];
-        if (sg->request_only && !is_request) continue;
-        int mpos = ids_mem_ci_find_pos(p, scan, sg->needle);
-        if (mpos < 0) continue;
-        if (!ids_sig_left_boundary_ok(p, mpos, sg->needle)) continue;
+    /* Sprint 2: tam payload, Aho-Corasick coklu desen (yerlesik + harici) */
+    ids_payload_sig_scan(pi, p, scan, is_request, 0);
 
-        snprintf(k2, sizeof(k2), "G|%d|%u", i, pi->src_ip);
-        tr = ids_tracker_get(k2);
-        if (!tr) continue;
-        ids_tracker_bump(tr, 0);
-        if (!ids_tracker_can_alert(tr)) continue;
-
-        ids_excerpt(p, scan < 48 ? scan : 48, ex, sizeof(ex));
-        snprintf(desc, sizeof(desc), "L7 yukunde imza: %s | ilk veri: %s",
-                 sg->sig, ex);
-        ids_raise_alert(sg->sig, sg->sev, sg->score, pi, desc);
+    /* HTTP normalizasyonu: URL-decode + path sikistirma + kucuk harf.
+     * Orijinal tampon ile eslesmeyen gizlenmis payload'lari yakalar. */
+    if (scan > 0) {
+        int ncap = scan * 4 + 32;
+        if (ncap > 49152) ncap = 49152;
+        char *nbuf = (char *)malloc((size_t)ncap);
+        if (nbuf) {
+            int nl = wardensig_normalize_http(p, scan, nbuf, ncap);
+            if (nl > 0)
+                ids_payload_sig_scan(pi, (const uint8_t *)nbuf, nl,
+                                     is_request, 1);
+            free(nbuf);
+        }
     }
 
     /* Shellcode sled'leri: NOP (0x90) / INT3 (0xCC) serileri.
@@ -2240,6 +2336,121 @@ static void ids_check_payload(const IdsPktInfo *pi) {
                 ids_raise_alert("Shellcode (INT3-sled)", "KRITIK", SCORE_KRITIK,
                                 pi, desc);
             }
+        }
+    }
+}
+
+/* ==================================================================
+ *   SPRINT 2: IOC / JA3-JA4 / Beaconing / Responder / SMB motoru
+ *   Payload imza taramasindan bagimsiz calisir (TLS portlari dahil).
+ * ================================================================== */
+static void ids_ext_check(const IdsPktInfo *pi, const PacketRecord *pkt) {
+    if (!pi) return;
+    double ts = pkt ? pkt->timestamp : 0;
+    if (ts <= 0) ts = (double)time(NULL);
+    char hit[128], desc[256];
+
+    /* --- IOC: IP --- */
+    if (pi->is_ipv4) {
+        /* warden IP'leri kanonik host-order; IOC katmani network-order bekler */
+        if (pi->src_ip && wardensig_ioc_check_ip(htonl(pi->src_ip), hit, sizeof(hit))) {
+            snprintf(desc, sizeof(desc), "IOC Eslesmesi (IP): %s", hit);
+            ids_raise_alert("IOC Eslesmesi (IP)", "KRITIK", SCORE_KRITIK, pi, desc);
+        }
+        if (pi->dst_ip && wardensig_ioc_check_ip(htonl(pi->dst_ip), hit, sizeof(hit))) {
+            snprintf(desc, sizeof(desc), "IOC Eslesmesi (IP): %s", hit);
+            ids_raise_alert("IOC Eslesmesi (IP)", "KRITIK", SCORE_KRITIK, pi, desc);
+        }
+    }
+
+    /* --- TLS ClientHello: JA3 / JA4 / SNI --- */
+    char sni[128] = {0};
+    if (pi->is_tcp && pi->payload && pi->payload_len >= 6 &&
+        pi->payload[0] == 0x16 && pi->payload[1] == 0x03 &&
+        pi->payload[5] == 0x01) {
+        char ja3[64] = {0}, ja4[64] = {0};
+        if (wardensig_tls_clienthello(pi->payload, pi->payload_len,
+                                      ja3, sizeof(ja3), ja4, sizeof(ja4),
+                                      sni, sizeof(sni)) > 0) {
+            const char *badname = NULL;
+            if (ja3[0] && wardensig_ja3_known_bad(ja3, &badname)) {
+                snprintf(desc, sizeof(desc), "JA3=%s (%s) JA4=%s", ja3,
+                         badname ? badname : "bilinen kotu", ja4);
+                ids_raise_alert("Zararli TLS Parmak Izi (JA3)", "KRITIK",
+                                SCORE_KRITIK, pi, desc);
+            }
+            if (ja3[0] && wardensig_ioc_check_ja3(ja3, hit, sizeof(hit))) {
+                snprintf(desc, sizeof(desc), "IOC Eslesmesi (JA3): %s | %s",
+                         hit, ja3);
+                ids_raise_alert("IOC Eslesmesi (JA3)", "KRITIK",
+                                SCORE_KRITIK, pi, desc);
+            }
+            if (sni[0] && wardensig_ioc_check_domain(sni, hit, sizeof(hit))) {
+                snprintf(desc, sizeof(desc), "IOC Eslesmesi (Domain): %s | %s",
+                         hit, sni);
+                ids_raise_alert("IOC Eslesmesi (Domain)", "KRITIK",
+                                SCORE_KRITIK, pi, desc);
+            }
+            if (wardensig_beacon_observe(pi->src_ip, pi->dst_ip, pi->dst_port,
+                                         ts, desc, sizeof(desc))) {
+                ids_raise_alert("C2 Beaconing (Periyodik Baglanti)",
+                                "YUKSEK", SCORE_YUKSEK, pi, desc);
+            }
+        }
+    }
+
+    /* --- IOC: DNS / HTTP domain --- */
+    if (pi->dns_qname[0] &&
+        wardensig_ioc_check_domain(pi->dns_qname, hit, sizeof(hit))) {
+        snprintf(desc, sizeof(desc), "IOC Eslesmesi (Domain): %s | %s",
+                 hit, pi->dns_qname);
+        ids_raise_alert("IOC Eslesmesi (Domain)", "KRITIK", SCORE_KRITIK, pi, desc);
+    }
+    if (pkt && pkt->app_domain[0] &&
+        wardensig_ioc_check_domain(pkt->app_domain, hit, sizeof(hit))) {
+        snprintf(desc, sizeof(desc), "IOC Eslesmesi (Domain): %s | %s",
+                 hit, pkt->app_domain);
+        ids_raise_alert("IOC Eslesmesi (Domain)", "KRITIK", SCORE_KRITIK, pi, desc);
+    }
+
+    /* --- Beaconing: saf TCP SYN (veri yok) --- */
+    if (pi->is_tcp && pi->payload_len == 0 &&
+        (pi->tcp_flags & 0x02) && !(pi->tcp_flags & 0x10)) {
+        if (wardensig_beacon_observe(pi->src_ip, pi->dst_ip, pi->dst_port,
+                                     ts, desc, sizeof(desc))) {
+            ids_raise_alert("C2 Beaconing (Periyodik Baglanti)", "YUKSEK",
+                            SCORE_YUKSEK, pi, desc);
+        }
+    }
+
+    /* --- Responder: LLMNR (5355) / NBT-NS (137) / mDNS (5353) --- */
+    if (pi->is_udp && pi->payload && pi->payload_len >= 12 &&
+        (pi->payload[2] & 0x80)) {
+        int kind = -1;
+        if (pi->src_port == 5355) kind = 0;
+        else if (pi->src_port == 137) kind = 1;
+        else if (pi->src_port == 5353) kind = 2;
+        if (kind >= 0 &&
+            wardensig_responder_response(pi->src_ip, kind, ts, desc, sizeof(desc))) {
+            if (kind == 0)
+                ids_raise_alert("LLMNR Zehirlenmesi (Responder)", "KRITIK",
+                                SCORE_KRITIK, pi, desc);
+            else if (kind == 1)
+                ids_raise_alert("NBT-NS Zehirlenmesi (Responder)", "KRITIK",
+                                SCORE_KRITIK, pi, desc);
+            else
+                ids_raise_alert("mDNS Zehirlenmesi (Responder)", "YUKSEK",
+                                SCORE_YUKSEK, pi, desc);
+        }
+    }
+
+    /* --- SMB lateral hareket: admin share --- */
+    if (pi->is_tcp && pi->payload && pi->payload_len > 0 &&
+        (pi->dst_port == 445 || pi->dst_port == 139 || pi->src_port == 445)) {
+        if (wardensig_smb_admin_share(pi->payload, pi->payload_len,
+                                      desc, sizeof(desc))) {
+            ids_raise_alert("SMB Lateral Hareketi (Admin Share)", "YUKSEK",
+                            SCORE_YUKSEK, pi, desc);
         }
     }
 }
@@ -3856,6 +4067,7 @@ void ids_init(void) {
     memset(&g_ids, 0, sizeof(g_ids));
     memset(g_alert_buf, 0, sizeof(g_alert_buf));
     g_alert_count = 0;
+    g_alert_seq = 0;
     memset(g_trackers, 0, sizeof(g_trackers));
     g_tracker_count = 0;
     memset(g_dedup, 0, sizeof(g_dedup));
@@ -3878,7 +4090,8 @@ void ids_init(void) {
     /* LAN katmanı */
     memset(g_flows, 0, sizeof(g_flows));
     g_flow_count = 0;
-    memset(g_hosts, 0, sizeof(g_hosts));
+    if (ids_hosts_ensure() == 0)
+        memset(g_hosts, 0, sizeof(IdsHost) * (size_t)g_host_cap);
     g_host_count = 0;
     memset(g_name_pending, 0, sizeof(g_name_pending));
     g_name_pending_count = 0;
@@ -3898,6 +4111,7 @@ void ids_init(void) {
     g_scope_count = 0;
     memset(g_scope_ips, 0, sizeof(g_scope_ips));
     g_ids_initialized = 1;
+    ids_ext_engine_init();
 }
 
 void ids_cleanup(void) {
@@ -3915,8 +4129,39 @@ void ids_cleanup(void) {
             g_trackers[i].long_bits = NULL;
         }
     }
+    free(g_hosts);
+    g_hosts = NULL;
+    g_host_cap = 0;
+    g_host_count = 0;
     platform_mutex_destroy(&g_ids_lock);
     g_ids_initialized = 0;
+}
+
+void ids_register_alert_cb(ids_alert_cb_t cb, void *user) {
+    if (g_ids_initialized) platform_mutex_lock(&g_ids_lock);
+    g_alert_cb = cb;
+    g_alert_cb_user = user;
+    if (g_ids_initialized) platform_mutex_unlock(&g_ids_lock);
+}
+
+uint64_t ids_alert_seq(void) {
+    if (!g_ids_initialized) return 0;
+    platform_mutex_lock(&g_ids_lock);
+    uint64_t v = g_alert_seq;
+    platform_mutex_unlock(&g_ids_lock);
+    return v;
+}
+
+int ids_rules_reload(void) {
+    if (!g_ids_initialized) return 0;
+    platform_mutex_lock(&g_ids_lock);
+    wardensig_rules_reload();
+    ids_ext_rebuild_ac();
+    wardensig_ioc_reload();
+    g_ids.rule_count = 22 + wardensig_ext_rule_count();
+    int rc = g_ids.rule_count;
+    platform_mutex_unlock(&g_ids_lock);
+    return rc;
 }
 
 /* Lokal kaynakli (self) SYN taramasi: kendi makinemizden disariya port
@@ -4007,6 +4252,7 @@ void ids_process_packet(const PacketRecord *pkt) {
     g_ids.total_pkts_processed++;
     ids_learn_binding(&pi);
     ids_check_rules(&pi);
+    ids_ext_check(&pi, pkt);
     g_ids.active_trackers = g_tracker_count;
 }
 
@@ -4219,7 +4465,7 @@ void ids_demo_seed_host(const char *ip, const char *hostname,
     uint32_t raw = ids_demo_parse_ip(ip);
     if (!raw) return;
     platform_mutex_lock(&g_ids_lock);
-    if (g_host_count < IDS_MAX_HOSTS) {
+    if (ids_hosts_ensure() == 0 && g_host_count < g_host_cap) {
         IdsHost *h = &g_hosts[g_host_count++];
         memset(h, 0, sizeof(*h));
         h->ip = raw;
