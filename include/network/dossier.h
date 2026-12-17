@@ -23,7 +23,7 @@
 #include <stdint.h>
 #include <time.h>
 
-#define DOSSIER_MAX_HOSTS        128
+#define DOSSIER_MAX_HOSTS        512
 #define DOSSIER_HOST_PORTS       24
 #define DOSSIER_HOST_CVES        16
 #define DOSSIER_HOST_ALERTS      24

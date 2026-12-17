@@ -22,8 +22,9 @@ typedef struct {
 } DecUiOp;
 
 typedef struct {
-  pthread_mutex_t lock;
-  pthread_t th;
+  platform_mutex_t lock;
+  int lock_init;
+  platform_thread_t th;
   int thread_live;
   volatile int active;
   volatile int cancel;
@@ -332,9 +333,9 @@ static void *dui_job_worker(void *arg) {
   for (int i = 0; i < j->total; i++) {
     if (j->cancel) break;
     DecUiOp *o = &j->ops[i];
-    pthread_mutex_lock(&j->lock);
+    platform_mutex_lock(&j->lock);
     snprintf(j->current, sizeof(j->current), "%s → %s", o->domain, o->ip);
-    pthread_mutex_unlock(&j->lock);
+    platform_mutex_unlock(&j->lock);
 
     if (j->op == 0) {
       int existed = (arbiter_find_rule(o->ip, o->domain) >= 0);
@@ -358,14 +359,18 @@ static void *dui_job_worker(void *arg) {
     }
     __sync_add_and_fetch(&j->processed, 1);
   }
-  pthread_mutex_lock(&j->lock);
+  platform_mutex_lock(&j->lock);
   j->done = 1;
   j->active = 0;
-  pthread_mutex_unlock(&j->lock);
+  platform_mutex_unlock(&j->lock);
   return NULL;
 }
 
 static int dui_job_launch(DecUiOp *ops, int total, int op, int mode) {
+  if (!g_dec_job.lock_init) {
+    platform_mutex_init(&g_dec_job.lock);
+    g_dec_job.lock_init = 1;
+  }
   g_dec_job.ops = ops;
   g_dec_job.total = total;
   g_dec_job.op = op;
@@ -380,7 +385,7 @@ static int dui_job_launch(DecUiOp *ops, int total, int op, int mode) {
   g_dec_job.started = GetTime();
   g_dec_job.current[0] = '\0';
 
-  if (pthread_create(&g_dec_job.th, NULL, dui_job_worker, &g_dec_job) != 0) {
+  if (platform_thread_create(&g_dec_job.th, dui_job_worker, &g_dec_job) != 0) {
     free(ops);
     g_dec_job.ops = NULL;
     g_dec_job.active = 0;
@@ -395,10 +400,10 @@ static int dui_job_launch(DecUiOp *ops, int total, int op, int mode) {
 
 static void dui_job_reap(void) {
   if (!g_dec_job.thread_live || !g_dec_job.done) return;
-  pthread_join(g_dec_job.th, NULL);
+  platform_thread_join(g_dec_job.th);
 
   int op, ok, skipped, failed, processed, total, canceled;
-  pthread_mutex_lock(&g_dec_job.lock);
+  platform_mutex_lock(&g_dec_job.lock);
   op        = g_dec_job.op;
   ok        = g_dec_job.ok;
   skipped   = g_dec_job.skipped;
@@ -406,7 +411,7 @@ static void dui_job_reap(void) {
   processed = g_dec_job.processed;
   total     = g_dec_job.total;
   canceled  = g_dec_job.cancel;
-  pthread_mutex_unlock(&g_dec_job.lock);
+  platform_mutex_unlock(&g_dec_job.lock);
 
   g_dec_job.thread_live = 0;
   g_dec_job.active = 0;
@@ -427,7 +432,7 @@ static void dui_job_reap(void) {
 void dui_job_shutdown(void) {
   if (!g_dec_job.thread_live) return;
   g_dec_job.cancel = 1;
-  pthread_join(g_dec_job.th, NULL);
+  platform_thread_join(g_dec_job.th);
   g_dec_job.thread_live = 0;
   g_dec_job.active = 0;
   free(g_dec_job.ops);
@@ -1152,9 +1157,9 @@ static void dui_draw_blocklist_right(int x, int y, int w, int h) {
     int total     = g_dec_job.total;
     float pct     = total > 0 ? (float)processed / (float)total : 0.0f;
     char cur[sizeof(g_dec_job.current)];
-    pthread_mutex_lock(&g_dec_job.lock);
+    platform_mutex_lock(&g_dec_job.lock);
     snprintf(cur, sizeof(cur), "%s", g_dec_job.current);
-    pthread_mutex_unlock(&g_dec_job.lock);
+    platform_mutex_unlock(&g_dec_job.lock);
 
     char pb[280];
     snprintf(pb, sizeof(pb), "%d / %d  ·  %s", processed, total, cur);

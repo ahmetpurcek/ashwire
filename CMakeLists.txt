@@ -279,4 +279,78 @@ if(ASHWIRE_BUILD_FUZZERS)
     endif()
 endif()
 
+# --- Automated Unit Test Suite (ctest) ---
+include(CTest)
+if(BUILD_TESTING)
+    set(ASHWIRE_BACKEND_LIB_SOURCES
+        src/core/platform.c
+        src/core/utils.c
+        src/core/i18n.c
+        src/core/oui_db.c
+        src/core/storage.c
+        src/core/license.c
+        src/core/demo.c
+        src/network/arp_scanner.c
+        src/network/arp_block.c
+        src/network/passive_discovery.c
+        src/network/siphon.c
+        src/network/siphon_replay.c
+        src/network/tcp_stream.c
+        src/network/flight_rec.c
+        src/network/filter_engine.c
+        src/network/quic_sni.c
+        src/network/warden.c
+        src/network/warden_sig.c
+        src/network/raw_inject.c
+        src/network/arbiter.c
+        src/network/arbiter_ratelimit.c
+        src/network/arbiter_backend.c
+        src/network/atlas.c
+        src/network/atlas_mmdb.c
+        src/network/aegis.c
+        src/network/dossier.c
+        src/network/notifier.c
+        src/network/ai_analyst.c
+        src/network/probe_client.c
+        src/sonar/sonar.c
+        src/sonar/service_probe.c
+        src/sonar/cve_db.c
+        src/sonar/cve_nvd.c
+        src/sonar/cve_update.c
+        src/sonar/audit_probe.c
+    )
+    add_library(ashwire_backend STATIC ${ASHWIRE_BACKEND_LIB_SOURCES})
+    target_include_directories(ashwire_backend PUBLIC
+        ${CMAKE_CURRENT_SOURCE_DIR}/include
+        ${CMAKE_CURRENT_SOURCE_DIR}/include/core
+        ${CMAKE_CURRENT_SOURCE_DIR}/include/network
+        ${CMAKE_CURRENT_SOURCE_DIR}/include/sonar
+        ${CMAKE_CURRENT_SOURCE_DIR}/lib
+    )
+    target_compile_definitions(ashwire_backend PUBLIC _GNU_SOURCE)
+    target_link_libraries(ashwire_backend PUBLIC PkgConfig::PCAP Threads::Threads m ${CMAKE_DL_LIBS})
+    if(OpenSSL_FOUND)
+        target_compile_definitions(ashwire_backend PUBLIC HAVE_OPENSSL)
+        target_link_libraries(ashwire_backend PUBLIC OpenSSL::Crypto)
+        if(TARGET OpenSSL::SSL)
+            target_link_libraries(ashwire_backend PUBLIC OpenSSL::SSL)
+        endif()
+    endif()
+
+    set(ASHWIRE_TESTS
+        test_filter_engine
+        test_cve_db
+        test_warden
+        test_arbiter
+        test_storage
+        test_dossier
+        test_core_p2
+    )
+    foreach(t ${ASHWIRE_TESTS})
+        add_executable(${t} tests/${t}.c)
+        target_link_libraries(${t} PRIVATE ashwire_backend)
+        add_test(NAME ${t} COMMAND ${t} WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR})
+    endforeach()
+endif()
+
 message(STATUS "Platform: ${CMAKE_SYSTEM_NAME} | Compiler: ${CMAKE_C_COMPILER}")

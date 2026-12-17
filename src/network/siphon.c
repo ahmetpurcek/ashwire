@@ -3932,17 +3932,6 @@ static int ndp_resolve_gateway_v6(char *gw6, int gw6_len) {
     return -1;
 }
 
-/* Solicited-node multicast adresi: ff02::1:ffXX:XXXX (opsiyonel yardimci) */
-static void ndp_solicited_mcast(const unsigned char mac[6], unsigned char out[16]) {
-    memset(out, 0, 16);
-    out[0] = 0xff; out[1] = 0x02;
-    out[11] = 0x01;
-    out[12] = 0xff;
-    out[13] = mac[3];
-    out[14] = mac[4];
-    out[15] = mac[5];
-}
-
 /* ICMPv6 checksum (RFC 4443 pseudo-header ile) */
 static unsigned short icmp6_checksum(const unsigned char *src, const unsigned char *dst,
                                      const unsigned char *payload, int payload_len) {
