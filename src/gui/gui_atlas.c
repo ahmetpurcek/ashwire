@@ -272,13 +272,13 @@ static void at_gpu_init(void) {
     }
 
     g_gpu.m_box       = LoadModelFromMesh(GenMeshCube(1.0f, 1.0f, 1.0f));
-    g_gpu.m_cyl       = LoadModelFromMesh(GenMeshCylinder(0.5f, 1.0f, 24));
-    g_gpu.m_cyl8      = LoadModelFromMesh(GenMeshCylinder(0.5f, 1.0f, 8));
-    g_gpu.m_sphere    = LoadModelFromMesh(GenMeshSphere(0.5f, 18, 24));
-    g_gpu.m_sphere_lo = LoadModelFromMesh(GenMeshSphere(0.5f, 8, 12));
-    g_gpu.m_hemi      = LoadModelFromMesh(GenMeshHemiSphere(0.5f, 12, 20));
-    g_gpu.m_torus     = LoadModelFromMesh(GenMeshTorus(0.055f, 2.0f, 10, 44));
-    g_gpu.m_cone      = LoadModelFromMesh(GenMeshCone(0.5f, 1.0f, 6));
+    g_gpu.m_cyl       = LoadModelFromMesh(GenMeshCylinder(0.5f, 1.0f, 36));
+    g_gpu.m_cyl8      = LoadModelFromMesh(GenMeshCylinder(0.5f, 1.0f, 12));
+    g_gpu.m_sphere    = LoadModelFromMesh(GenMeshSphere(0.5f, 24, 32));
+    g_gpu.m_sphere_lo = LoadModelFromMesh(GenMeshSphere(0.5f, 12, 16));
+    g_gpu.m_hemi      = LoadModelFromMesh(GenMeshHemiSphere(0.5f, 16, 28));
+    g_gpu.m_torus     = LoadModelFromMesh(GenMeshTorus(0.055f, 2.0f, 16, 64));
+    g_gpu.m_cone      = LoadModelFromMesh(GenMeshCone(0.5f, 1.0f, 10));
 
     at_apply_shader(&g_gpu.m_box);
     at_apply_shader(&g_gpu.m_cyl);
@@ -2311,9 +2311,13 @@ void draw_panel_atlas(int W, int H) {
         }
     }
 
-    /* 5. 3D Sahneyi RenderTexture'a ciz */
-    int rt_pw = (int)(vp.width * g_ui_scale);
-    int rt_ph = (int)(vp.height * g_ui_scale);
+    /* 5. 3D Sahneyi 2x SSAA (4x supersampled anti-aliasing) RenderTexture'a ciz */
+    float fw = vp.width * g_ui_scale * 2.0f;
+    float fh = vp.height * g_ui_scale * 2.0f;
+    if (fw > 3840.0f) { float k = 3840.0f / fw; fw *= k; fh *= k; }
+    if (fh > 2160.0f) { float k = 2160.0f / fh; fw *= k; fh *= k; }
+    int rt_pw = (int)(fw + 0.5f);
+    int rt_ph = (int)(fh + 0.5f);
     at_ensure_rt(rt_pw, rt_ph);
 
     if (g_gpu.rt.id > 0) {

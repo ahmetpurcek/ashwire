@@ -54,6 +54,9 @@ extern char g_capture_iface[MAX_IFACE_LEN];
 extern Font g_custom_font;
 extern Font g_font_sm;
 extern Font g_font_md;
+extern Font g_bold_font_sm;
+extern Font g_bold_font_md;
+extern Font g_bold_font_lg;
 extern Font g_mono_font_sm;
 extern Font g_mono_font_md;
 extern int g_ids_alert_count;
@@ -74,6 +77,7 @@ extern float g_scroll_device_detail;
 extern char g_selected_device_ip[MAX_IP_LEN];
 extern int g_selected_packet_num;
 extern float g_ui_scale;
+extern float g_phys_scale;
 
 /* ===== Moduller arasi fonksiyonlar ===== */
 void mon_notice_set(const char *msg);

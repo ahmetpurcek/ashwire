@@ -12,9 +12,13 @@
 Font g_custom_font = {0};
 Font g_font_sm = {0};
 Font g_font_md = {0};
+Font g_bold_font_sm = {0};
+Font g_bold_font_md = {0};
+Font g_bold_font_lg = {0};
 Font g_mono_font_sm = {0};
 Font g_mono_font_md = {0};
 float g_ui_scale = 1.0f;
+float g_phys_scale = 1.0f;
 
 /* ===== Global metin secimi, pano & sag-tik menusu durumu ===== */
 #define UI_TSPAN_MAX      2048
@@ -170,19 +174,34 @@ static inline int ui_eff_sz(int size) {
   return size;
 }
 
+static inline float ui_snap_px(float v) {
+  float sc = g_phys_scale > 0.5f ? g_phys_scale : g_ui_scale;
+  return roundf(v * sc) / sc;
+}
+
 Font ui_pick_font(int eff_sz) {
-  float px = (float)eff_sz * g_ui_scale;
-  if (px <= 22.0f && g_font_sm.texture.id > 0) return g_font_sm;
-  if (px <= 36.0f && g_font_md.texture.id > 0) return g_font_md;
+  float px = (float)eff_sz * (g_phys_scale > 0.5f ? g_phys_scale : g_ui_scale);
+  if (px <= 28.0f && g_font_sm.texture.id > 0) return g_font_sm;
+  if (px <= 44.0f && g_font_md.texture.id > 0) return g_font_md;
   if (g_custom_font.texture.id > 0) return g_custom_font;
   if (g_font_md.texture.id > 0) return g_font_md;
   if (g_font_sm.texture.id > 0) return g_font_sm;
   return GetFontDefault();
 }
 
+static Font ui_pick_bold(int eff_sz) {
+  float px = (float)eff_sz * (g_phys_scale > 0.5f ? g_phys_scale : g_ui_scale);
+  if (px <= 28.0f && g_bold_font_sm.texture.id > 0) return g_bold_font_sm;
+  if (px <= 44.0f && g_bold_font_md.texture.id > 0) return g_bold_font_md;
+  if (g_bold_font_lg.texture.id > 0) return g_bold_font_lg;
+  if (g_bold_font_md.texture.id > 0) return g_bold_font_md;
+  if (g_bold_font_sm.texture.id > 0) return g_bold_font_sm;
+  return (Font){0};
+}
+
 static Font ui_pick_mono(int eff_sz) {
-  float px = (float)eff_sz * g_ui_scale;
-  if (px <= 22.0f && g_mono_font_sm.texture.id > 0) return g_mono_font_sm;
+  float px = (float)eff_sz * (g_phys_scale > 0.5f ? g_phys_scale : g_ui_scale);
+  if (px <= 28.0f && g_mono_font_sm.texture.id > 0) return g_mono_font_sm;
   if (g_mono_font_md.texture.id > 0) return g_mono_font_md;
   if (g_mono_font_sm.texture.id > 0) return g_mono_font_sm;
   return ui_pick_font(eff_sz);
@@ -193,7 +212,8 @@ void DrawTextC(const char *text, int x, int y, int size, Color color) {
   int es = ui_eff_sz(size);
   Font f = ui_pick_font(es);
   if (f.texture.id > 0 && f.texture.id != GetFontDefault().texture.id) {
-    DrawTextEx(f, text, (Vector2){(float)x, (float)y}, (float)es, 1.0f, color);
+    DrawTextEx(f, text, (Vector2){ui_snap_px((float)x), ui_snap_px((float)y)},
+               (float)es, 1.0f, color);
   } else {
     DrawText(text, x, y, es, color);
   }
@@ -204,13 +224,20 @@ void DrawTextBold(const char *text, int x, int y, int size, float spacing,
                   Color color) {
   if (!text) return;
   int es = ui_eff_sz(size);
-  Font f = ui_pick_font(es);
-  if (f.texture.id > 0 && f.texture.id != GetFontDefault().texture.id) {
-    DrawTextEx(f, text, (Vector2){(float)x, (float)y}, (float)es, spacing, color);
-    DrawTextEx(f, text, (Vector2){(float)x + 0.65f, (float)y}, (float)es, spacing, color);
+  Font bf = ui_pick_bold(es);
+  if (bf.texture.id > 0) {
+    DrawTextEx(bf, text, (Vector2){ui_snap_px((float)x), ui_snap_px((float)y)},
+               (float)es, spacing, color);
   } else {
-    DrawText(text, x, y, es, color);
-    DrawText(text, x + 1, y, es, color);
+    Font f = ui_pick_font(es);
+    if (f.texture.id > 0 && f.texture.id != GetFontDefault().texture.id) {
+      float sx = ui_snap_px((float)x), sy = ui_snap_px((float)y);
+      DrawTextEx(f, text, (Vector2){sx, sy}, (float)es, spacing, color);
+      DrawTextEx(f, text, (Vector2){sx + 0.5f, sy}, (float)es, spacing, color);
+    } else {
+      DrawText(text, x, y, es, color);
+      DrawText(text, x + 1, y, es, color);
+    }
   }
   ts_record_span(text, x, y, es, spacing);
 }
@@ -220,7 +247,8 @@ void DrawTextMono(const char *text, int x, int y, int size, Color color) {
   int es = ui_eff_sz(size);
   Font f = ui_pick_mono(es);
   if (f.texture.id > 0 && f.texture.id != GetFontDefault().texture.id) {
-    DrawTextEx(f, text, (Vector2){(float)x, (float)y}, (float)es, 0.5f, color);
+    DrawTextEx(f, text, (Vector2){ui_snap_px((float)x), ui_snap_px((float)y)},
+               (float)es, 0.5f, color);
   } else {
     DrawText(text, x, y, es, color);
   }
@@ -282,8 +310,8 @@ void DrawRoundedPanel(Rectangle r, Color bg, Color border) {
   if (!g_textsel_suppress && g_panel_count < UI_PANEL_MAX) {
     g_panels[g_panel_count++] = r;
   }
-  DrawRectangleRounded(r, 0.035f, 8, bg);
-  DrawRectangleRoundedLinesEx(r, 0.035f, 8, 1.0f, border);
+  DrawRectangleRounded(r, 0.035f, 12, bg);
+  DrawRectangleRoundedLinesEx(r, 0.035f, 12, 1.0f, border);
 }
 
 /* Renk alpha'sini degistir */
@@ -572,10 +600,10 @@ int ui_action_btn(Rectangle r, const char *label, Color accent, int enabled,
                   int font_sz) {
   ui_textsel_register_btn(r);
   int hov = !ui_input_locked() && enabled && CheckCollisionPointRec(GetMousePosition(), r);
-  DrawRectangleRounded(r, 0.28f, 5,
+  DrawRectangleRounded(r, 0.28f, 8,
                        enabled ? ui_alpha(accent, hov ? 66 : 28)
                                : (Color){22, 22, 24, 180});
-  DrawRectangleRoundedLinesEx(r, 0.28f, 5, 1.0f,
+  DrawRectangleRoundedLinesEx(r, 0.28f, 8, 1.0f,
                               enabled ? ui_alpha(accent, hov ? 225 : 155)
                                       : (Color){72, 66, 62, 110});
   Color tc = enabled ? (hov ? COLOR_TEXT : COLOR_TEXT_SEC)
@@ -605,8 +633,8 @@ int ui_toggle_chip(Rectangle r, const char *label, int active, Color col,
   Color tx = active ? col
                     : (enabled ? (hov ? COLOR_TEXT : COLOR_TEXT_SEC)
                                : ui_alpha(COLOR_TEXT_DIM, 120));
-  DrawRectangleRounded(r, 0.28f, 5, bg);
-  DrawRectangleRoundedLinesEx(r, 0.28f, 5, 1.0f, bd);
+  DrawRectangleRounded(r, 0.28f, 8, bg);
+  DrawRectangleRoundedLinesEx(r, 0.28f, 8, 1.0f, bd);
   int es = ui_eff_sz(font_sz);
   int maxw = (int)r.width - 8;
   int tw = ui_text_w(label, font_sz);

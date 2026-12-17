@@ -33,8 +33,8 @@ void gui_set_screenshot_dir(const char *dir) {
 static Font load_font_tier(const char *path, int px, const int *cps, int n) {
   Font f = LoadFontEx(path, px, (int *)cps, n);
   if (f.texture.id > 0) {
-    GenTextureMipmaps(&f.texture);
-    SetTextureFilter(f.texture, TEXTURE_FILTER_TRILINEAR);
+    /* Bilinear without trilinear mip-blending keeps small & medium UI text razor sharp */
+    SetTextureFilter(f.texture, TEXTURE_FILTER_BILINEAR);
   }
   return f;
 }
@@ -68,7 +68,7 @@ void gui_init(int width, int height) {
   (void)width;
   (void)height;
 
-  /* Pencere: boyutlandirilabilir + MSAA */
+  /* Pencere: boyutlandirilabilir + 4x MSAA */
   if (g_screenshot_dir[0]) {
     SetConfigFlags(FLAG_MSAA_4X_HINT | FLAG_WINDOW_UNDECORATED);
     InitWindow(width > 0 ? width : 1920, height > 0 ? height : 1080, "Ashwire");
@@ -157,12 +157,24 @@ void gui_init(int width, int height) {
     }
 
     if (ui_path[0] && FileExists(ui_path)) {
-      g_font_sm     = load_font_tier(ui_path, 20, cps, n);
-      g_font_md     = load_font_tier(ui_path, 32, cps, n);
-      g_custom_font = load_font_tier(ui_path, 56, cps, n);
-      TraceLog(LOG_INFO, "FONT: %s loaded (3 tiers: 20/32/56px, %d glyphs)", ui_path, n);
+      g_font_sm     = load_font_tier(ui_path, 28, cps, n);
+      g_font_md     = load_font_tier(ui_path, 44, cps, n);
+      g_custom_font = load_font_tier(ui_path, 72, cps, n);
+      TraceLog(LOG_INFO, "FONT: %s loaded (3 HD tiers: 28/44/72px, %d glyphs)", ui_path, n);
     } else {
       TraceLog(LOG_WARNING, "FONT: UI font not found, falling back to default font");
+    }
+
+    char bold_path[512] = "";
+    if (ash_resolve_asset("fonts/DejaVuSans-Bold.ttf", bold_path, sizeof(bold_path)) != 0) {
+      if (FileExists("/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf"))
+        snprintf(bold_path, sizeof(bold_path), "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf");
+    }
+    if (bold_path[0] && FileExists(bold_path)) {
+      g_bold_font_sm = load_font_tier(bold_path, 28, cps, n);
+      g_bold_font_md = load_font_tier(bold_path, 44, cps, n);
+      g_bold_font_lg = load_font_tier(bold_path, 72, cps, n);
+      TraceLog(LOG_INFO, "FONT: %s loaded (3 bold HD tiers: 28/44/72px)", bold_path);
     }
 
     char mono_path[512] = "";
@@ -172,12 +184,14 @@ void gui_init(int width, int height) {
                  "/usr/share/fonts/truetype/jetbrains-mono/JetBrainsMono-Regular.ttf");
     }
     if (mono_path[0] && FileExists(mono_path)) {
-      g_mono_font_sm = load_font_tier(mono_path, 20, cps, n);
-      g_mono_font_md = load_font_tier(mono_path, 32, cps, n);
-      TraceLog(LOG_INFO, "FONT: %s loaded (mono tiers: 20/32px, %d glyphs)", mono_path, n);
+      g_mono_font_sm = load_font_tier(mono_path, 28, cps, n);
+      g_mono_font_md = load_font_tier(mono_path, 44, cps, n);
+      TraceLog(LOG_INFO, "FONT: %s loaded (mono HD tiers: 28/44px, %d glyphs)", mono_path, n);
     }
   }
-  if (g_font_sm.texture.id > 0) {
+  if (g_font_md.texture.id > 0) {
+    GuiSetFont(g_font_md);
+  } else if (g_font_sm.texture.id > 0) {
     GuiSetFont(g_font_sm);
   } else if (g_custom_font.texture.id > 0) {
     GuiSetFont(g_custom_font);
@@ -196,6 +210,9 @@ void gui_cleanup(void) {
   if (g_font_sm.texture.id > 0) UnloadFont(g_font_sm);
   if (g_font_md.texture.id > 0) UnloadFont(g_font_md);
   if (g_custom_font.texture.id > 0) UnloadFont(g_custom_font);
+  if (g_bold_font_sm.texture.id > 0) UnloadFont(g_bold_font_sm);
+  if (g_bold_font_md.texture.id > 0) UnloadFont(g_bold_font_md);
+  if (g_bold_font_lg.texture.id > 0) UnloadFont(g_bold_font_lg);
   if (g_mono_font_sm.texture.id > 0) UnloadFont(g_mono_font_sm);
   if (g_mono_font_md.texture.id > 0) UnloadFont(g_mono_font_md);
   CloseWindow();
@@ -210,14 +227,13 @@ float gui_scale(void) { return g_ui_scale; }
 void gui_draw(void) {
   int monitor = GetCurrentMonitor();
   int m_height = g_screenshot_dir[0] ? GetScreenHeight() : GetMonitorHeight(monitor);
-  if (m_height <= 0)
-    m_height = GetScreenHeight();
+  if (m_height <= 0) m_height = GetScreenHeight();
 
-  /* Monitor cozunurlugune gore olcek (720p -> 1.0, 1080p -> 1.5, 2K -> 2.0,
-   * 4K -> 3.0). Text'lerin kucuk kalmamasi icin native DPI tarzi olcek. */
+  /* Monitor cozunurlugune gore olcek (720p -> 1.0, 1080p -> 1.5, 2K -> 2.0, 4K -> 3.0) */
   g_ui_scale = (float)m_height / 720.0f;
   if (g_ui_scale < 0.8f)
     g_ui_scale = 0.8f;
+  g_phys_scale = g_ui_scale;
 
   int W = GetScreenWidth();
   int H = GetScreenHeight();
