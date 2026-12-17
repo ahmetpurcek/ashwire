@@ -7,6 +7,7 @@
  * (PTR) ve istege bagli asenkron GeoIP/ASN sorgusu saglar.
  */
 #include "atlas.h"
+#include "i18n.h"
 #include "demo.h"
 #include "warden.h"
 #include "sonar.h"
@@ -1007,12 +1008,7 @@ static int at_add_edge(AtlasGraph *g, int src, int dst, int is_struct) {
 }
 
 static int at_sev_rank(const char *sev) {
-    if (!sev) return 0;
-    if (strcmp(sev, "KRITIK") == 0) return 4;
-    if (strcmp(sev, "YUKSEK") == 0) return 3;
-    if (strcmp(sev, "ORTA") == 0)   return 2;
-    if (strcmp(sev, "DUSUK") == 0)  return 1;
-    return 0;
+    return (int)ash_sev_parse(sev);
 }
 
 static int at_ext_cmp_desc(const void *pa, const void *pb) {

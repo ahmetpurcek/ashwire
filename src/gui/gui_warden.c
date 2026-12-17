@@ -713,9 +713,10 @@ void draw_panel_warden(int W, int H) {
     IdsGuiAlert *va = &g_ids_alerts_snapshot[i];
     if (!mon_list_has(va->src_ip) && !mon_list_has(va->dst_ip)) continue;
     if (g_w_hide_fp && va->status == IDS_ALERT_STATUS_FALSEPOS) continue;
-    if (strcmp(va->severity, "KRITIK") == 0) cnt_kritik++;
-    else if (strcmp(va->severity, "YUKSEK") == 0) cnt_yuksek++;
-    else if (strcmp(va->severity, "ORTA") == 0) cnt_orta++;
+    AshSeverity sv = ash_sev_parse(va->severity);
+    if (sv == ASH_SEV_CRITICAL) cnt_kritik++;
+    else if (sv == ASH_SEV_HIGH) cnt_yuksek++;
+    else if (sv == ASH_SEV_MEDIUM) cnt_orta++;
     else cnt_dusuk++;
   }
 
@@ -724,10 +725,10 @@ void draw_panel_warden(int W, int H) {
   int cgap = 8;
   int cw = (rw - cgap * 3) / 4;
   struct { const char *label; const char *sub; int val; Color col; } cats[4] = {
-    { "CRITICAL", "Immediate action",  cnt_kritik, COLOR_RED },
-    { "HIGH",     "Priority review",   cnt_yuksek, COLOR_ORANGE },
-    { "MEDIUM",   "Monitor closely",   cnt_orta,   COLOR_YELLOW },
-    { "LOW",      "Informational",     cnt_dusuk,  COLOR_GREEN },
+    { tr("CRITICAL", "KRITIK"), tr("Immediate action", "Acil mudahale"), cnt_kritik, COLOR_RED },
+    { tr("HIGH",     "YUKSEK"), tr("Priority review",  "Oncelikli inceleme"), cnt_yuksek, COLOR_ORANGE },
+    { tr("MEDIUM",   "ORTA"),   tr("Monitor closely",  "Yakin izleme"),  cnt_orta,   COLOR_YELLOW },
+    { tr("LOW",      "DUSUK"),  tr("Informational",    "Bilgilendirme"), cnt_dusuk,  COLOR_GREEN },
   };
   for (int i = 0; i < 4; i++) {
     int cx = rx + i * (cw + cgap);

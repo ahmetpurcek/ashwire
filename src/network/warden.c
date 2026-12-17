@@ -6,6 +6,7 @@
  */
 
 #include "warden.h"
+#include "i18n.h"
 #include "warden_sig.h"
 #include <arpa/inet.h>
 #include <stdio.h>
@@ -718,17 +719,18 @@ static uint8_t ids_calc_confidence(uint8_t ev, const char *sev) {
     if (c > 100) c = 100;
     /* KRITIK şiddeti en az 50 güven ister: ciddi uyarı asla "emin değilim"
      * etiketiyle sulandırılmasın. */
-    if (sev && strcmp(sev, "KRITIK") == 0 && c < 50) c = 50;
+    if (ash_sev_parse(sev) == ASH_SEV_CRITICAL && c < 50) c = 50;
     return c;
 }
 
 /* Şiddeti bir kademe düşür (düşük güven uyarısı için) */
 static const char *ids_sev_downgrade(const char *sev) {
-    if (!sev) return sev;
-    if (strcmp(sev, "KRITIK") == 0) return "YUKSEK";
-    if (strcmp(sev, "YUKSEK") == 0) return "ORTA";
-    if (strcmp(sev, "ORTA") == 0)   return "DUSUK";
-    return sev;
+    switch (ash_sev_parse(sev)) {
+    case ASH_SEV_CRITICAL: return "HIGH";
+    case ASH_SEV_HIGH:     return "MEDIUM";
+    case ASH_SEV_MEDIUM:   return "LOW";
+    default:               return sev ? ash_sev_canonical(ash_sev_parse(sev)) : "LOW";
+    }
 }
 
 /* Uyarı üretim çekirdeği. ev_bits==0 veren çağrılar (eski API türevleri)
@@ -758,11 +760,11 @@ static int ids_raise_alert_ev(const char *sig, const char *sev, double score,
     uint8_t conf = (ev_bits == 0) ? 100 : ids_calc_confidence(ev_bits, sev);
     char fp_reason[64];
     fp_reason[0] = '\0';
-    const char *out_sev = sev;
+    const char *out_sev = ash_sev_canonical(ash_sev_parse(sev));
     if (ev_bits != 0 && conf < 40) {
-        out_sev = ids_sev_downgrade(sev);
+        out_sev = ids_sev_downgrade(out_sev);
         snprintf(fp_reason, sizeof(fp_reason),
-                 "yetersiz kanit (guven %u/100)", (unsigned)conf);
+                 "low evidence (confidence %u/100)", (unsigned)conf);
     }
 
     IdsGuiAlert *a;
@@ -979,11 +981,12 @@ static void ids_raise_or_update_long(const char *sig, const char *sev,
 
 /* Uyarı önem derecesi -> host skor katkısı */
 static uint32_t ids_sev_points(const char *sev) {
-    if (!sev) return 2;
-    if (strcmp(sev, "KRITIK") == 0) return 40;
-    if (strcmp(sev, "YUKSEK") == 0) return 20;
-    if (strcmp(sev, "ORTA") == 0)   return 8;
-    return 2;
+    switch (ash_sev_parse(sev)) {
+    case ASH_SEV_CRITICAL: return 40;
+    case ASH_SEV_HIGH:     return 20;
+    case ASH_SEV_MEDIUM:   return 8;
+    default:               return 2;
+    }
 }
 
 /* İmza adı -> host tehdit bayrağı (IDS_F_*) */

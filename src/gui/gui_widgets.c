@@ -10,6 +10,10 @@
 
 /* ===== Modul durumu ===== */
 Font g_custom_font = {0};
+Font g_font_sm = {0};
+Font g_font_md = {0};
+Font g_mono_font_sm = {0};
+Font g_mono_font_md = {0};
 float g_ui_scale = 1.0f;
 
 /* ===== Global metin secimi, pano & sag-tik menusu durumu ===== */
@@ -166,12 +170,30 @@ static inline int ui_eff_sz(int size) {
   return size;
 }
 
+Font ui_pick_font(int eff_sz) {
+  float px = (float)eff_sz * g_ui_scale;
+  if (px <= 22.0f && g_font_sm.texture.id > 0) return g_font_sm;
+  if (px <= 36.0f && g_font_md.texture.id > 0) return g_font_md;
+  if (g_custom_font.texture.id > 0) return g_custom_font;
+  if (g_font_md.texture.id > 0) return g_font_md;
+  if (g_font_sm.texture.id > 0) return g_font_sm;
+  return GetFontDefault();
+}
+
+static Font ui_pick_mono(int eff_sz) {
+  float px = (float)eff_sz * g_ui_scale;
+  if (px <= 22.0f && g_mono_font_sm.texture.id > 0) return g_mono_font_sm;
+  if (g_mono_font_md.texture.id > 0) return g_mono_font_md;
+  if (g_mono_font_sm.texture.id > 0) return g_mono_font_sm;
+  return ui_pick_font(eff_sz);
+}
+
 void DrawTextC(const char *text, int x, int y, int size, Color color) {
   if (!text) return;
   int es = ui_eff_sz(size);
-  if (g_custom_font.texture.id > 0) {
-    DrawTextEx(g_custom_font, text, (Vector2){(float)x, (float)y}, (float)es,
-               1.0f, color);
+  Font f = ui_pick_font(es);
+  if (f.texture.id > 0 && f.texture.id != GetFontDefault().texture.id) {
+    DrawTextEx(f, text, (Vector2){(float)x, (float)y}, (float)es, 1.0f, color);
   } else {
     DrawText(text, x, y, es, color);
   }
@@ -182,11 +204,10 @@ void DrawTextBold(const char *text, int x, int y, int size, float spacing,
                   Color color) {
   if (!text) return;
   int es = ui_eff_sz(size);
-  if (g_custom_font.texture.id > 0) {
-    DrawTextEx(g_custom_font, text, (Vector2){(float)x, (float)y}, (float)es,
-               spacing, color);
-    DrawTextEx(g_custom_font, text, (Vector2){(float)x + 0.65f, (float)y},
-               (float)es, spacing, color);
+  Font f = ui_pick_font(es);
+  if (f.texture.id > 0 && f.texture.id != GetFontDefault().texture.id) {
+    DrawTextEx(f, text, (Vector2){(float)x, (float)y}, (float)es, spacing, color);
+    DrawTextEx(f, text, (Vector2){(float)x + 0.65f, (float)y}, (float)es, spacing, color);
   } else {
     DrawText(text, x, y, es, color);
     DrawText(text, x + 1, y, es, color);
@@ -194,22 +215,67 @@ void DrawTextBold(const char *text, int x, int y, int size, float spacing,
   ts_record_span(text, x, y, es, spacing);
 }
 
-int ui_text_w(const char *text, int size) {
+void DrawTextMono(const char *text, int x, int y, int size, Color color) {
+  if (!text) return;
   int es = ui_eff_sz(size);
-  if (g_custom_font.texture.id > 0) {
-    Vector2 m = MeasureTextEx(g_custom_font, text, (float)es, 1.0f);
+  Font f = ui_pick_mono(es);
+  if (f.texture.id > 0 && f.texture.id != GetFontDefault().texture.id) {
+    DrawTextEx(f, text, (Vector2){(float)x, (float)y}, (float)es, 0.5f, color);
+  } else {
+    DrawText(text, x, y, es, color);
+  }
+  ts_record_span(text, x, y, es, 0.5f);
+}
+
+int ui_text_w(const char *text, int size) {
+  if (!text) return 0;
+  int es = ui_eff_sz(size);
+  Font f = ui_pick_font(es);
+  if (f.texture.id > 0 && f.texture.id != GetFontDefault().texture.id) {
+    Vector2 m = MeasureTextEx(f, text, (float)es, 1.0f);
     return (int)m.x;
   }
   return MeasureText(text, es);
 }
 
 int ui_text_w_sp(const char *text, int size, float spacing) {
+  if (!text) return 0;
   int es = ui_eff_sz(size);
-  if (g_custom_font.texture.id > 0) {
-    Vector2 m = MeasureTextEx(g_custom_font, text, (float)es, spacing);
+  Font f = ui_pick_font(es);
+  if (f.texture.id > 0 && f.texture.id != GetFontDefault().texture.id) {
+    Vector2 m = MeasureTextEx(f, text, (float)es, spacing);
     return (int)m.x;
   }
   return MeasureText(text, es);
+}
+
+int ui_mono_w(const char *text, int size) {
+  if (!text) return 0;
+  int es = ui_eff_sz(size);
+  Font f = ui_pick_mono(es);
+  if (f.texture.id > 0 && f.texture.id != GetFontDefault().texture.id) {
+    Vector2 m = MeasureTextEx(f, text, (float)es, 0.5f);
+    return (int)m.x;
+  }
+  return MeasureText(text, es);
+}
+
+void ui_draw_chevron_down(float cx, float cy, float size, Color color) {
+  float hw = size * 0.52f;
+  float hh = size * 0.34f;
+  DrawTriangle((Vector2){cx - hw, cy - hh},
+               (Vector2){cx, cy + hh},
+               (Vector2){cx + hw, cy - hh}, color);
+}
+
+void ui_draw_arrow_right(float x, float y, float len, Color color) {
+  float head = len * 0.35f;
+  if (head < 3.0f) head = 3.0f;
+  if (head > 5.0f) head = 5.0f;
+  DrawLineEx((Vector2){x, y}, (Vector2){x + len - head * 0.6f, y}, 1.3f, color);
+  DrawTriangle((Vector2){x + len - head, y - head * 0.65f},
+               (Vector2){x + len - head, y + head * 0.65f},
+               (Vector2){x + len, y}, color);
 }
 
 void DrawRoundedPanel(Rectangle r, Color bg, Color border) {
@@ -336,22 +402,22 @@ void draw_dot_label(int x, int y, Color dot, const char *label,
   DrawTextC(label, x + 12, y, size, text);
 }
 
-/* IDS backend severity token -> English display label */
+/* IDS backend severity token -> localized display label (EN/TR) */
 const char *sev_tr(const char *sev) {
-  if (!sev) return "";
-  if (strcmp(sev, "KRITIK") == 0 || strcmp(sev, "CRITICAL") == 0) return "CRITICAL";
-  if (strcmp(sev, "YUKSEK") == 0 || strcmp(sev, "HIGH") == 0)     return "HIGH";
-  if (strcmp(sev, "ORTA") == 0   || strcmp(sev, "MEDIUM") == 0)   return "MEDIUM";
-  if (strcmp(sev, "DUSUK") == 0  || strcmp(sev, "LOW") == 0)      return "LOW";
-  return sev;
+  if (!sev || !sev[0]) return "";
+  AshSeverity s = ash_sev_parse(sev);
+  if (s == ASH_SEV_INFO) return sev;
+  return ash_sev_label(s);
 }
 
 /* Severity -> color (IDS alerts) */
 Color severity_color(const char *sev) {
-  if (sev && (strcmp(sev, "KRITIK") == 0 || strcmp(sev, "CRITICAL") == 0)) return COLOR_RED;
-  if (sev && (strcmp(sev, "YUKSEK") == 0 || strcmp(sev, "HIGH") == 0))     return COLOR_ORANGE;
-  if (sev && (strcmp(sev, "ORTA") == 0   || strcmp(sev, "MEDIUM") == 0))   return COLOR_YELLOW;
-  return COLOR_GREEN;
+  switch (ash_sev_parse(sev)) {
+  case ASH_SEV_CRITICAL: return COLOR_RED;
+  case ASH_SEV_HIGH:     return COLOR_ORANGE;
+  case ASH_SEV_MEDIUM:   return COLOR_YELLOW;
+  default:               return COLOR_GREEN;
+  }
 }
 
 /* CVE onem derecesi -> renk (port tarayici) */
@@ -572,8 +638,9 @@ int subtab_bar(int W, int x, int y, const char *const *labels,
     int hov = CheckCollisionPointRec(GetMousePosition(), hit);
     Color tc = (i == active || hov) ? COLOR_TEXT : COLOR_TEXT_DIM;
 
-    if (g_custom_font.texture.id > 0) {
-      DrawTextEx(g_custom_font, labels[i], (Vector2){(float)tx, (float)ty},
+    Font sf = ui_pick_font(font_sz);
+    if (sf.texture.id > 0 && sf.texture.id != GetFontDefault().texture.id) {
+      DrawTextEx(sf, labels[i], (Vector2){(float)tx, (float)ty},
                  (float)font_sz, sp, tc);
     } else {
       DrawText(labels[i], tx, ty, font_sz, tc);
@@ -618,8 +685,9 @@ static float ts_measure_prefix(const char *s, int byte_len, int size,
   if (byte_len >= (int)sizeof(tmp)) byte_len = (int)sizeof(tmp) - 1;
   memcpy(tmp, s, (size_t)byte_len);
   tmp[byte_len] = '\0';
-  if (g_custom_font.texture.id > 0) {
-    return MeasureTextEx(g_custom_font, tmp, (float)size, spacing).x;
+  Font f = ui_pick_font(size);
+  if (f.texture.id > 0 && f.texture.id != GetFontDefault().texture.id) {
+    return MeasureTextEx(f, tmp, (float)size, spacing).x;
   }
   return (float)MeasureText(tmp, size);
 }
@@ -643,8 +711,9 @@ static void ts_record_span(const char *text, int x, int y, int size,
   size_t len = strlen(text);
   if (len == 0) return;
 
-  float tw = (g_custom_font.texture.id > 0)
-                 ? MeasureTextEx(g_custom_font, text, (float)size, spacing).x
+  Font f = ui_pick_font(size);
+  float tw = (f.texture.id > 0 && f.texture.id != GetFontDefault().texture.id)
+                 ? MeasureTextEx(f, text, (float)size, spacing).x
                  : (float)MeasureText(text, size);
   if (tw <= 0.5f) return;
 

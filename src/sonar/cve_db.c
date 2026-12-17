@@ -11,6 +11,7 @@
  */
 #include "cve_db.h"
 #include "cve_nvd.h"
+#include "i18n.h"
 #include "platform.h"
 
 #include <ctype.h>
@@ -496,6 +497,8 @@ static int find_main_db_path(char *out, size_t n) {
             return 1;
         }
     }
+    if (ash_resolve_asset("cve_db.tsv", out, n) == 0)
+        return 1;
     return 0;
 }
 

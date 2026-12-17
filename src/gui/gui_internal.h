@@ -9,6 +9,7 @@
 #define GUI_INTERNAL_H
 
 #include "gui.h"
+#include "i18n.h"
 #include "arp_scanner.h"
 #include "filter_engine.h"
 #include "siphon.h"
@@ -50,6 +51,10 @@ extern char g_capture_active_ip[MAX_IP_LEN];
 extern int g_capture_all;
 extern char g_capture_iface[MAX_IFACE_LEN];
 extern Font g_custom_font;
+extern Font g_font_sm;
+extern Font g_font_md;
+extern Font g_mono_font_sm;
+extern Font g_mono_font_md;
 extern int g_ids_alert_count;
 extern int g_ids_alert_map[IDS_MAX_GUI_ALERTS];
 extern int g_ids_alert_view_count;
@@ -88,8 +93,13 @@ void ui_textsel_pop_suppress(void);
 void ui_textsel_register_btn(Rectangle r);
 void DrawTextC(const char *text, int x, int y, int size, Color color);
 void DrawTextBold(const char *text, int x, int y, int size, float spacing, Color color);
+void DrawTextMono(const char *text, int x, int y, int size, Color color);
 int ui_text_w(const char *text, int size);
 int ui_text_w_sp(const char *text, int size, float spacing);
+int ui_mono_w(const char *text, int size);
+Font ui_pick_font(int eff_sz);
+void ui_draw_chevron_down(float cx, float cy, float size, Color color);
+void ui_draw_arrow_right(float x, float y, float len, Color color);
 void DrawRoundedPanel(Rectangle r, Color bg, Color border);
 Color ui_alpha(Color c, int a);
 Color ui_mix(Color a, Color b, float t);

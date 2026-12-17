@@ -680,7 +680,7 @@ static void nm_draw_inspector(int x, int y, int w, int h,
 
       char offb[12];
       snprintf(offb, sizeof(offb), "%04X", (unsigned)r & 0xFFFFu);
-      DrawTextC(offb, off_x, ry + 2, 8, COLOR_TEXT_DIM);
+      DrawTextMono(offb, off_x, ry + 2, 8, COLOR_TEXT_DIM);
 
       for (int c2 = 0; c2 < 16 && r + c2 < sel_p->raw_len; c2++) {
         int bi = r + c2;
@@ -692,7 +692,7 @@ static void nm_draw_inspector(int x, int y, int w, int h,
         }
         char hb[4];
         snprintf(hb, sizeof(hb), "%02X", sel_p->raw_data[bi]);
-        DrawTextC(hb, bx, ry + 2, 8, in_hl ? hl_col : COLOR_TEXT_SEC);
+        DrawTextMono(hb, bx, ry + 2, 8, in_hl ? hl_col : COLOR_TEXT_SEC);
 
         if (show_ascii) {
           int ax = asc_x + c2 * 7;

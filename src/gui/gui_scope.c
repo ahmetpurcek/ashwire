@@ -72,11 +72,12 @@ int mon_list_remove_at(int idx) {
 }
 
 static int severity_rank(const char *sev) {
-  if (!sev) return 3;
-  if (strcmp(sev, "KRITIK") == 0) return 0;
-  if (strcmp(sev, "YUKSEK") == 0) return 1;
-  if (strcmp(sev, "ORTA") == 0) return 2;
-  return 3;
+  switch (ash_sev_parse(sev)) {
+  case ASH_SEV_CRITICAL: return 0;
+  case ASH_SEV_HIGH:     return 1;
+  case ASH_SEV_MEDIUM:   return 2;
+  default:               return 3;
+  }
 }
 
 void ids_rebuild_alert_view(void) {

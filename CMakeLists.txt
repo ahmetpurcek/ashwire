@@ -50,6 +50,7 @@ set(SOURCES
     # core
     src/core/platform.c
     src/core/utils.c
+    src/core/i18n.c
     src/core/demo.c
 
     # network
@@ -192,6 +193,7 @@ set(ASHWIRE_PROBE_SOURCES
     src/probe/ashwire_probe.c
     src/core/platform.c
     src/core/utils.c
+    src/core/i18n.c
     src/core/demo.c
     src/network/arp_scanner.c
     src/network/arp_block.c

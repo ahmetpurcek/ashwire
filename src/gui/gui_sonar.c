@@ -313,9 +313,8 @@ static int ps_combo(Rectangle r, const char *const *items, int n, int *sel) {
     ui_textsel_push_suppress();
     DrawTextC(items[*sel], (int)(r.x + 8), (int)(r.y + (r.height - 9) / 2),
               9, COLOR_TEXT);
-    DrawTextC("\xE2\x96\xBC", (int)(r.x + r.width - 14),
-              (int)(r.y + (r.height - 9) / 2), 8, COLOR_TEXT_DIM);
     ui_textsel_pop_suppress();
+    ui_draw_chevron_down(r.x + r.width - 11.0f, r.y + r.height * 0.5f, 8.0f, COLOR_TEXT_DIM);
 
     if (hov && IsMouseButtonPressed(MOUSE_BUTTON_LEFT)) {
         g_ps_combo_open = 1;

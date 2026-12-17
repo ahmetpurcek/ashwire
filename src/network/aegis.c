@@ -6,6 +6,7 @@
  * sureli (TTL) ve kalici (disk) kurallarla mudahale eder.
  */
 #include "aegis.h"
+#include "i18n.h"
 #include "demo.h"
 #include "warden.h"
 #include "sonar.h"
@@ -75,12 +76,7 @@ static double ag_now_mono(void) {
 }
 
 static int ag_sev_rank(const char *sev) {
-    if (!sev) return 0;
-    if (strcmp(sev, "KRITIK") == 0) return 4;
-    if (strcmp(sev, "YUKSEK") == 0) return 3;
-    if (strcmp(sev, "ORTA") == 0)   return 2;
-    if (strcmp(sev, "DUSUK") == 0)  return 1;
-    return 0;
+    return (int)ash_sev_parse(sev);
 }
 
 static int ag_ci_contains(const char *hay, const char *needle) {

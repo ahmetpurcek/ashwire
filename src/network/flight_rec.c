@@ -11,6 +11,7 @@
  *    ile bildirir.
  */
 #include "flight_rec.h"
+#include "i18n.h"
 #include <pcap.h>
 #include <arpa/inet.h>
 #include <stdio.h>
@@ -521,8 +522,8 @@ void flight_rec_push(const unsigned char *frame, int caplen, int orig_len,
 void flight_rec_on_alert(const IdsGuiAlert *a, uint64_t seq, void *user) {
     (void)user;
     if (!g_fr_inited || !a) return;
-    if (strcmp(a->severity, "KRITIK") != 0 &&
-        strcmp(a->severity, "YUKSEK") != 0)
+    AshSeverity sv = ash_sev_parse(a->severity);
+    if (sv != ASH_SEV_CRITICAL && sv != ASH_SEV_HIGH)
         return;
     if (!a->src_ip[0] || !a->dst_ip[0]) return;
 

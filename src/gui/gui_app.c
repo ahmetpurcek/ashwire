@@ -11,6 +11,34 @@
 /* ===== Modul durumu ===== */
 GuiTab g_active_tab = TAB_DASHBOARD;
 static double g_aegis_last_tick = -10.0;
+static double g_last_input_ts = 0.0;
+static Vector2 g_prev_mouse = {-1.0f, -1.0f};
+static int g_cur_target_fps = 60;
+
+static Font load_font_tier(const char *path, int px, const int *cps, int n) {
+  Font f = LoadFontEx(path, px, (int *)cps, n);
+  if (f.texture.id > 0) {
+    GenTextureMipmaps(&f.texture);
+    SetTextureFilter(f.texture, TEXTURE_FILTER_TRILINEAR);
+  }
+  return f;
+}
+
+static int build_unicode_codepoints(int *cps, int max_n) {
+  int n = 0;
+  for (int cp = 0x20; cp < 0x7F && n < max_n; cp++)   cps[n++] = cp; /* ASCII */
+  for (int cp = 0xA0; cp < 0x0180 && n < max_n; cp++) cps[n++] = cp; /* Latin-1 + Ext-A (TR) */
+  static const int extras[] = {
+      0x2013, 0x2014, 0x2018, 0x2019, 0x201C, 0x201D, 0x2022, 0x2026,
+      0x2190, 0x2191, 0x2192, 0x2193, 0x2194,
+      0x221E, 0x2248, 0x2260, 0x2264, 0x2265,
+      0x25B2, 0x25B4, 0x25B6, 0x25B8, 0x25BC, 0x25BE, 0x25C0,
+      0x2713, 0x2715
+  };
+  for (unsigned k = 0; k < sizeof(extras) / sizeof(extras[0]) && n < max_n; k++)
+    cps[n++] = extras[k];
+  return n;
+}
 
 static int aegis_wl_set_cb(const char *ip, int add) {
   if (!ip || !ip[0]) return 0;
@@ -29,17 +57,21 @@ void gui_init(int width, int height) {
   SetConfigFlags(FLAG_WINDOW_RESIZABLE | FLAG_MSAA_4X_HINT);
   InitWindow(1280, 720, "Ashwire");
 
-  /* Masaustu / gorev cubugu pencere ikonu (brand/png/icon varsa yuklenir) */
+  /* Masaustu / gorev cubugu pencere ikonu (FHS + proje yolu) */
   {
     const char *app_dir = GetApplicationDirectory();
+    char fhs_icon[512] = "";
+    ash_resolve_asset("icons/ashwire-icon-dark-256px.png", fhs_icon, sizeof(fhs_icon));
     const char *icands[] = {
+      fhs_icon[0] ? fhs_icon : "",
       TextFormat("%s../brand/png/icon/ashwire-icon-dark-256px.png", app_dir),
       TextFormat("%sbrand/png/icon/ashwire-icon-dark-256px.png", app_dir),
       "brand/png/icon/ashwire-icon-dark-256px.png",
       "../brand/png/icon/ashwire-icon-dark-256px.png",
+      "/usr/share/icons/hicolor/256x256/apps/ashwire.png",
     };
     for (int i = 0; i < (int)(sizeof(icands) / sizeof(icands[0])); i++) {
-      if (FileExists(icands[i])) {
+      if (icands[i][0] && FileExists(icands[i])) {
         Image icon = LoadImage(icands[i]);
         if (icon.data) {
           SetWindowIcon(icon);
@@ -55,7 +87,9 @@ void gui_init(int width, int height) {
   MaximizeWindow();
   SetWindowMinSize(800, 600);
 
-  SetTargetFPS(30);
+  SetTargetFPS(60);
+  g_cur_target_fps = 60;
+  g_last_input_ts = GetTime();
 
   /* raygui style — koyu gri / siyah tema */
   GuiSetStyle(DEFAULT, TEXT_SIZE, 12);
@@ -86,51 +120,44 @@ void gui_init(int width, int height) {
               ColorToInt(ui_alpha(COLOR_ACCENT, 220)));
   GuiSetStyle(TEXTBOX, BORDER_WIDTH, 1);
 
-  /* TTF Font yukle ve yapilandir.
-   * Yol calisma dizinine degil, calistirilabilir dosyanin konumuna gore
-   * cozulur: boylece uygulama herhangi bir dizinden baslatilsa da
-   * (ornek: proje kokunden ./build/ashwire) ayni gorunumu verir. */
+  /* Cok kademeli keskin TTF Font yukleme (DejaVuSans + JetBrainsMono, tam Unicode).
+   * 64px tek atlas downscale bulanikligini ve eksik glif '?' hatalarini tamamen giderir. */
   {
-    const char *app_dir = GetApplicationDirectory();
-    const char *candidates[] = {
-      TextFormat("%s../assets/fonts/Roboto-Regular.ttf", app_dir),
-      TextFormat("%sassets/fonts/Roboto-Regular.ttf", app_dir),
-      "assets/fonts/Roboto-Regular.ttf",    /* CWD = proje koku */
-      "../assets/fonts/Roboto-Regular.ttf", /* CWD = build/ (eski davranis) */
-    };
-    const char *font_path = 0;
-    for (int i = 0; i < (int)(sizeof(candidates) / sizeof(candidates[0]));
-         i++) {
-      if (FileExists(candidates[i])) {
-        font_path = candidates[i];
-        break;
-      }
+    int cps[512];
+    int n = build_unicode_codepoints(cps, 512);
+
+    char ui_path[512] = "";
+    if (ash_resolve_asset("fonts/DejaVuSans.ttf", ui_path, sizeof(ui_path)) != 0) {
+      if (FileExists("/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf"))
+        snprintf(ui_path, sizeof(ui_path), "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf");
+      else
+        ash_resolve_asset("fonts/Roboto-Regular.ttf", ui_path, sizeof(ui_path));
     }
-    if (font_path) {
-      /* Türkçe glifler (ıİşŞğĞçÇöÖüÜ) ASCII'de yok; LoadFontEx'e codepoints
-       * verilmezse yalnızca ASCII (ilk 250 glif) yüklenir ve Türkçe harfler
-       * '?' olarak çizilir. Latin-1 Supplement + Latin Extended-A'yı (0xA0..
-       * 0x017F) ve arayüzde kullanılan ek işaretleri açıkça istiyoruz. */
-      int cps[0x0180 - 0x20 + 16];
-      int n = 0;
-      for (int cp = 0x20; cp < 0x7F; cp++)   cps[n++] = cp; /* ASCII */
-      for (int cp = 0xA0; cp < 0x0180; cp++) cps[n++] = cp; /* Latin-1 + Ext-A */
-      {
-        static const int extras[] = {0x2013, 0x2014, 0x2018, 0x2019,
-                                     0x201C, 0x201D, 0x2022, 0x2026,
-                                     0x2190, 0x2192, 0x25B8};
-        for (unsigned k = 0; k < sizeof(extras) / sizeof(extras[0]); k++)
-          cps[n++] = extras[k];
-      }
-      g_custom_font = LoadFontEx(font_path, 64, cps, n);
-      TraceLog(LOG_INFO, "FONT: %s yüklendi (%d glif)", font_path, n);
+
+    if (ui_path[0] && FileExists(ui_path)) {
+      g_font_sm     = load_font_tier(ui_path, 20, cps, n);
+      g_font_md     = load_font_tier(ui_path, 32, cps, n);
+      g_custom_font = load_font_tier(ui_path, 56, cps, n);
+      TraceLog(LOG_INFO, "FONT: %s loaded (3 tiers: 20/32/56px, %d glyphs)", ui_path, n);
     } else {
-      TraceLog(LOG_WARNING,
-               "FONT: Roboto-Regular.ttf bulunamadı, varsayılan fonta düşülüyor");
+      TraceLog(LOG_WARNING, "FONT: UI font not found, falling back to default font");
+    }
+
+    char mono_path[512] = "";
+    if (ash_resolve_asset("fonts/JetBrainsMono-Regular.ttf", mono_path, sizeof(mono_path)) != 0) {
+      if (FileExists("/usr/share/fonts/truetype/jetbrains-mono/JetBrainsMono-Regular.ttf"))
+        snprintf(mono_path, sizeof(mono_path),
+                 "/usr/share/fonts/truetype/jetbrains-mono/JetBrainsMono-Regular.ttf");
+    }
+    if (mono_path[0] && FileExists(mono_path)) {
+      g_mono_font_sm = load_font_tier(mono_path, 20, cps, n);
+      g_mono_font_md = load_font_tier(mono_path, 32, cps, n);
+      TraceLog(LOG_INFO, "FONT: %s loaded (mono tiers: 20/32px, %d glyphs)", mono_path, n);
     }
   }
-  if (g_custom_font.texture.id > 0) {
-    SetTextureFilter(g_custom_font.texture, TEXTURE_FILTER_BILINEAR);
+  if (g_font_sm.texture.id > 0) {
+    GuiSetFont(g_font_sm);
+  } else if (g_custom_font.texture.id > 0) {
     GuiSetFont(g_custom_font);
   }
 
@@ -143,8 +170,11 @@ void gui_cleanup(void) {
   gui_dossier_cleanup();
   gui_sonar_cleanup();
   dui_job_shutdown();
-  if (g_custom_font.texture.id > 0)
-    UnloadFont(g_custom_font);
+  if (g_font_sm.texture.id > 0) UnloadFont(g_font_sm);
+  if (g_font_md.texture.id > 0) UnloadFont(g_font_md);
+  if (g_custom_font.texture.id > 0) UnloadFont(g_custom_font);
+  if (g_mono_font_sm.texture.id > 0) UnloadFont(g_mono_font_sm);
+  if (g_mono_font_md.texture.id > 0) UnloadFont(g_mono_font_md);
   CloseWindow();
 }
 
@@ -177,8 +207,34 @@ void gui_draw(void) {
   SetMouseScale(1.0f / g_ui_scale, 1.0f / g_ui_scale);
   SetMouseOffset(0, 0);
 
-  /* Periyodik veri yenileme (her 2 saniye) */
+  /* Periyodik veri yenileme (her 2 saniye) + uyarlamali 60 FPS enerji tasarrufu */
   double now = GetTime();
+  {
+    Vector2 mp_raw = GetMousePosition();
+    int active_evt =
+        (fabsf(mp_raw.x - g_prev_mouse.x) > 0.5f ||
+         fabsf(mp_raw.y - g_prev_mouse.y) > 0.5f ||
+         IsMouseButtonDown(MOUSE_BUTTON_LEFT) ||
+         IsMouseButtonDown(MOUSE_BUTTON_RIGHT) ||
+         fabsf(GetMouseWheelMove()) > 0.01f ||
+         GetKeyPressed() != 0);
+    g_prev_mouse = mp_raw;
+    if (active_evt) g_last_input_ts = now;
+
+    int want_fps = 60;
+    if (!IsWindowFocused()) {
+      want_fps = 12;
+    } else if (g_active_tab == TAB_ATLAS || (now - g_last_input_ts) < 5.0 ||
+               portscan_is_running()) {
+      want_fps = 60;
+    } else {
+      want_fps = 24;
+    }
+    if (want_fps != g_cur_target_fps) {
+      SetTargetFPS(want_fps);
+      g_cur_target_fps = want_fps;
+    }
+  }
   if (demo_is_active() && (g_capture_all || g_capture_active_ip[0])) {
     demo_tick(now);
   }

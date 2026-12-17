@@ -10,6 +10,7 @@
  */
 #include "platform.h"
 #include "utils.h"
+#include "i18n.h"
 #include "demo.h"
 #include "arp_scanner.h"
 #include "siphon.h"
@@ -46,36 +47,39 @@ static void headless_on_sigint(int sig) {
 
 static void usage(const char *argv0) {
     printf(
-        "Kullanim:\n"
-        "  %s                            (GUI modu)\n"
-        "  %s --demo                     (Vitrin/Demo GUI modu — root gerektirmez, aga dokunmaz)\n"
-        "  %s --headless [SECENEKLER]    (GUI'siz IDS modu)\n"
+        "Usage:\n"
+        "  %s                            (GUI mode)\n"
+        "  %s --demo                     (Showcase/Demo GUI mode — no root required, zero network I/O)\n"
+        "  %s --headless [OPTIONS]       (Headless IDS mode)\n"
         "\n"
-        "Headless secenekleri:\n"
-        "  --iface <ad>          Yakalama arayuzu (varsayilan: otomatik)\n"
-        "  --scope <ip,ip,...>   Izleme listesi (virgulle ayrilmis IP'ler)\n"
-        "  --scope-cidr <CIDR>   Izleme listesini CIDR'den uret (orn. 192.168.0.0/24)\n"
-        "  --local-ip <ip>       Bu makinenin IP'si (self-traffic filtresi)\n"
-        "  --local-mac <mac>     Bu makinenin MAC'i (ARP spoof tespiti)\n"
-        "  --gateway-ip <ip>     Ag gecidi IP (varsayilan: otomatik)\n"
-        "  --gateway-mac <mac>   Ag gecidi MAC (varsayilan: otomatik)\n"
-        "  --duration <sn>       Calisma suresi (0 = sonsuz, Ctrl+C ile dur)\n"
-        "  --out <dosya>         Uyarilari JSONL olarak bu dosyaya da yaz\n"
-        "  --quiet               Uyari basliklarini stdout'a yazma (sadece sayac)\n"
-        "  --capture-mode <m>    passive (varsayilan) | active-gw-mitm | active-full-mitm\n"
+        "Global options:\n"
+        "  --lang <en|tr>        Set UI/CLI language (default: en)\n"
         "\n"
-        "Kesif / teshis komutlari (GUI acmaz):\n"
+        "Headless options:\n"
+        "  --iface <name>        Capture interface (default: auto)\n"
+        "  --scope <ip,ip,...>   Monitored watchlist (comma-separated IPs)\n"
+        "  --scope-cidr <CIDR>   Generate watchlist from CIDR (e.g. 192.168.0.0/24)\n"
+        "  --local-ip <ip>       Local host IP (self-traffic filter)\n"
+        "  --local-mac <mac>     Local host MAC (ARP spoof detection)\n"
+        "  --gateway-ip <ip>     Gateway IP (default: auto)\n"
+        "  --gateway-mac <mac>   Gateway MAC (default: auto)\n"
+        "  --duration <sec>      Run duration in seconds (0 = infinite, Ctrl+C to stop)\n"
+        "  --out <file>          Append JSONL alerts to file\n"
+        "  --quiet               Suppress stdout alert lines (summary only)\n"
+        "  --capture-mode <m>    passive (default) | active-gw-mitm | active-full-mitm\n"
+        "\n"
+        "Discovery / forensics / scan commands (no GUI):\n"
         "  %s --list-ifaces [--json]\n"
-        "  %s --passive [--iface <ad>] [--duration <sn>] [--json]\n"
-        "  %s --discover [--iface <ad>] [--cidr <CIDR|IP>] [--pps <N>] [--passive <sn>] [--json]\n"
-        "  %s --active-mitm --target <ip> --gateway <ip> --iface <ad> [--duration <sn>]\n"
-        "  %s --pcap <dosya.pcap|.pcapng> [--out <rapor.html|.json|.md>] [--limit <N>] [--json]\n"
-        "        (offline replay: SIPHON + WARDEN + ATLAS + DOSSIER; aga dokunmaz)\n"
-        "  %s --follow <dosya.pcap> --flow <ip>:<port>-<ip>:<port> [--hex] [--max <bayt>] [--no-color]\n"
-        "  %s --scan <hedef|CIDR,...> [--ports <spec>] [--type <connect|syn|fin|null|xmas|ack|window|maimon|udp|ip>]\n"
-        "        [--audit] [--json] [--wait <sn>]\n"
-        "        (SONAR taramasi; --audit acik yapilandirma probelerini acar, varsayilan kapali)\n"
-        "  %s --update-db [--nvd <URL|dosya|none>] [--kev <URL|dosya|none>] [--epss <URL|dosya>]\n"
+        "  %s --passive [--iface <name>] [--duration <sec>] [--json]\n"
+        "  %s --discover [--iface <name>] [--cidr <CIDR|IP>] [--pps <N>] [--passive <sec>] [--json]\n"
+        "  %s --active-mitm --target <ip> --gateway <ip> --iface <name> [--duration <sec>]\n"
+        "  %s --pcap <file.pcap|.pcapng> [--out <report.html|.json|.md>] [--limit <N>] [--json]\n"
+        "        (offline replay: SIPHON + WARDEN + ATLAS + DOSSIER; zero network I/O)\n"
+        "  %s --follow <file.pcap> --flow <ip>:<port>-<ip>:<port> [--hex] [--max <bytes>] [--no-color]\n"
+        "  %s --scan <target|CIDR,...> [--ports <spec>] [--type <connect|syn|fin|null|xmas|ack|window|maimon|udp|ip>]\n"
+        "        [--audit] [--json] [--wait <sec>]\n"
+        "        (SONAR scan; --audit enables read-only misconfig probes, off by default)\n"
+        "  %s --update-db [--nvd <URL|file|none>] [--kev <URL|file|none>] [--epss <URL|file>]\n"
         "        [--out <cve_nvd.tsv>] [--max-pages <N>]\n\n",
         argv0, argv0, argv0, argv0, argv0, argv0, argv0, argv0, argv0, argv0, argv0);
 }
@@ -364,6 +368,19 @@ static int cmd_scan(int argc, char *argv[]);
 static int cmd_update_db(int argc, char *argv[]);
 
 int main(int argc, char *argv[]) {
+    int demo_mode = 0;
+    const char *lang_arg = NULL;
+    for (int i = 1; i < argc; i++) {
+        if (!strcmp(argv[i], "--demo")) demo_mode = 1;
+        else if (!strcmp(argv[i], "--lang") && i + 1 < argc) lang_arg = argv[++i];
+    }
+    if (demo_mode) demo_set_active(1);
+    i18n_init();
+    if (lang_arg) {
+        if (strcasecmp(lang_arg, "tr") == 0) i18n_set_lang(ASH_LANG_TR);
+        else if (strcasecmp(lang_arg, "en") == 0) i18n_set_lang(ASH_LANG_EN);
+    }
+
     if (argc > 1 && (!strcmp(argv[1], "--help") || !strcmp(argv[1], "-h"))) {
         usage(argv[0]);
         return 0;
@@ -387,27 +404,19 @@ int main(int argc, char *argv[]) {
     if (argc > 1 && !strcmp(argv[1], "--update-db"))
         return cmd_update_db(argc, argv);
 
-    int demo_mode = 0;
-    for (int i = 1; i < argc; i++) {
-        if (!strcmp(argv[i], "--demo")) demo_mode = 1;
-    }
-    if (demo_mode) demo_set_active(1);
-
     printf("=== ASHWIRE%s ===\n", demo_mode ? " [DEMO]" : "");
     printf("Platform: %s\n", PLATFORM_NAME);
 
-    /* Paket yakalama (pcap), ARP spoof ve NDP zehirleme root gerektirir */
+    /* Packet capture & ARP/firewall require root or CAP_NET_RAW/CAP_NET_ADMIN */
     if (!demo_mode && geteuid() != 0) {
         fprintf(stderr,
-                "UYARI: Root olarak calismiyorsunuz!\n"
-                "Paket yakalama, ARP spoof ve NDP islemleri root yetkisi "
-                "ister.\n"
-                "Tum ozellikler icin: sudo ./build/ashwire\n");
+                "[ASHWIRE] Note: running without UID 0. Raw capture/spoof requires "
+                "CAP_NET_RAW/CAP_NET_ADMIN capabilities or pkexec/root.\n");
     }
 
-    /* Platform başlat */
+    /* Platform init */
     if (platform_init() != 0) {
-        fprintf(stderr, "Platform baslatilamadi!\n");
+        fprintf(stderr, "[ASHWIRE] Platform initialization failed!\n");
         return 1;
     }
 

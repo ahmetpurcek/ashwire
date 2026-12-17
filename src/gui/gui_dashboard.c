@@ -139,13 +139,15 @@ void draw_header(int W) {
   int monitoring = (g_capture_all || g_capture_active_ip[0]);
   int is_passive = (full_monitor_get_capture_mode() == CAPTURE_MODE_PASSIVE);
   Color stc = (g_ids.running && monitoring) ? COLOR_GREEN : COLOR_TEXT_DIM;
-  const char *stt = (g_ids.running && monitoring) ? "MONITORING" : "IDLE";
-  Rectangle mon_btn = {(float)(W - cw_fixed - 32 - 84), 10.0f, 84.0f, 22.0f};
+  const char *stt = (g_ids.running && monitoring) ? tr("MONITORING", "IZLENIYOR")
+                                                  : tr("IDLE", "BOSTA");
+  Rectangle mon_btn  = {(float)(W - cw_fixed - 32 - 84), 10.0f, 84.0f, 22.0f};
   Rectangle mode_btn = {mon_btn.x - 72.0f, 10.0f, 66.0f, 22.0f};
+  Rectangle lang_btn = {mode_btn.x - 36.0f, 10.0f, 30.0f, 22.0f};
   int stw = ui_text_w(stt, 8);
   int stw_max = ui_text_w("MONITORING", 8);
-  int stx = (int)mode_btn.x - 10 - stw;
-  int fixed_right_bound = (int)mode_btn.x - 10 - stw_max - 22;
+  int stx = (int)lang_btn.x - 10 - stw;
+  int fixed_right_bound = (int)lang_btn.x - 10 - stw_max - 22;
 
   /* Orta: Pencerenin sabit merkezine kilitli ust sekmeler (durum degisse de oynamaz) */
   const char *labels[] = {"DASHBOARD", "ATLAS", "WARDEN", "SIPHON",
@@ -185,9 +187,10 @@ void draw_header(int W) {
     ui_textsel_register_btn(hit);
     int hover = CheckCollisionPointRec(GetMousePosition(), hit);
 
+    Font tf = ui_pick_font(font_sz);
     if (i == (int)g_active_tab) {
-      if (g_custom_font.texture.id > 0) {
-        DrawTextEx(g_custom_font, labels[i], (Vector2){(float)tx, (float)ty},
+      if (tf.texture.id > 0 && tf.texture.id != GetFontDefault().texture.id) {
+        DrawTextEx(tf, labels[i], (Vector2){(float)tx, (float)ty},
                    (float)font_sz, tab_sp, COLOR_TEXT);
       } else {
         DrawText(labels[i], tx, ty, font_sz, COLOR_TEXT);
@@ -196,8 +199,8 @@ void draw_header(int W) {
       DrawRectangle(tx, ty + font_sz + 3, tw, 2, COLOR_ACCENT);
     } else {
       Color tc = hover ? COLOR_TEXT : COLOR_TEXT_DIM;
-      if (g_custom_font.texture.id > 0) {
-        DrawTextEx(g_custom_font, labels[i], (Vector2){(float)tx, (float)ty},
+      if (tf.texture.id > 0 && tf.texture.id != GetFontDefault().texture.id) {
+        DrawTextEx(tf, labels[i], (Vector2){(float)tx, (float)ty},
                    (float)font_sz, tab_sp, tc);
       } else {
         DrawText(labels[i], tx, ty, font_sz, tc);
@@ -230,15 +233,35 @@ void draw_header(int W) {
     DrawTextC(stt, stx, (H - 8) / 2, 8, stc);
   }
 
+  /* Dil secici (EN / TR) */
+  {
+    int lhov = !ui_input_locked() && CheckCollisionPointRec(GetMousePosition(), lang_btn);
+    ui_textsel_register_btn(lang_btn);
+    DrawRectangleRounded(lang_btn, 0.28f, 5,
+                         lhov ? ui_alpha(COLOR_ACCENT2, 48) : COLOR_SURFACE2);
+    DrawRectangleRoundedLinesEx(lang_btn, 0.28f, 5, 1.0f,
+                                ui_alpha(COLOR_BORDER, lhov ? 220 : 140));
+    const char *lc = i18n_lang_code();
+    int lcw = ui_text_w(lc, 7);
+    ui_textsel_push_suppress();
+    DrawTextC(lc, (int)(lang_btn.x + (lang_btn.width - lcw) * 0.5f),
+              (int)(lang_btn.y + 6), 7, lhov ? COLOR_TEXT : COLOR_TEXT_SEC);
+    ui_textsel_pop_suppress();
+    if (lhov && IsMouseButtonPressed(MOUSE_BUTTON_LEFT)) {
+      i18n_set_lang(i18n_get_lang() == ASH_LANG_EN ? ASH_LANG_TR : ASH_LANG_EN);
+      mon_notice_set(tr("Language switched to English", "Dil Turkce olarak ayarlandi"));
+    }
+  }
+
   /* Izleme modu secici (SPOOF = varsayilan aktif ARP spoof / PASSIVE = SPAN pasif) */
   {
-    int pmhov = CheckCollisionPointRec(GetMousePosition(), mode_btn);
+    int pmhov = !ui_input_locked() && CheckCollisionPointRec(GetMousePosition(), mode_btn);
     ui_textsel_register_btn(mode_btn);
     Color mcol = is_passive ? COLOR_TEXT_SEC : COLOR_AMBER;
     DrawRectangleRounded(mode_btn, 0.28f, 6, ui_alpha(mcol, pmhov ? 55 : 26));
     DrawRectangleRoundedLinesEx(mode_btn, 0.28f, 6, 1.0f,
                                 ui_alpha(mcol, pmhov ? 210 : 120));
-    const char *plbl = is_passive ? "PASSIVE" : "SPOOF";
+    const char *plbl = is_passive ? tr("PASSIVE", "PASIF") : "SPOOF";
     int plw = ui_text_w_sp(plbl, 8, 0.5f);
     ui_textsel_push_suppress();
     DrawTextBold(plbl, (int)(mode_btn.x + (mode_btn.width - plw) / 2),
@@ -247,10 +270,12 @@ void draw_header(int W) {
     if (pmhov && IsMouseButtonPressed(MOUSE_BUTTON_LEFT)) {
       if (is_passive) {
         full_monitor_set_capture_mode(CAPTURE_MODE_ACTIVE_GW_MITM);
-        mon_notice_set("Capture mode: SPOOF (ARP spoof enabled)");
+        mon_notice_set(tr("Capture mode: SPOOF (ARP spoof enabled)",
+                          "Yakalama modu: SPOOF (aktif ARP spoof)"));
       } else {
         full_monitor_set_capture_mode(CAPTURE_MODE_PASSIVE);
-        mon_notice_set("Capture mode: PASSIVE (SPAN/promiscuous, no ARP spoof)");
+        mon_notice_set(tr("Capture mode: PASSIVE (SPAN/promiscuous, no ARP spoof)",
+                          "Yakalama modu: PASIF (SPAN/promiscuous, ARP spoof yok)"));
       }
       if (g_capture_all) {
         capture_start_all();
@@ -265,13 +290,13 @@ void draw_header(int W) {
 
   /* AGI IZLE / DURDUR butonu: yumusak koyu zemin + parlak renkli metin ve cerceve */
   {
-    int mhov = CheckCollisionPointRec(GetMousePosition(), mon_btn);
+    int mhov = !ui_input_locked() && CheckCollisionPointRec(GetMousePosition(), mon_btn);
     ui_textsel_register_btn(mon_btn);
     Color bcol = monitoring ? COLOR_RED : COLOR_GREEN;
     DrawRectangleRounded(mon_btn, 0.28f, 6, ui_alpha(bcol, mhov ? 68 : 38));
     DrawRectangleRoundedLinesEx(mon_btn, 0.28f, 6, 1.0f,
                                 ui_alpha(bcol, mhov ? 220 : 125));
-    const char *mlbl = monitoring ? "STOP" : "START";
+    const char *mlbl = monitoring ? tr("STOP", "DURDUR") : tr("START", "BASLAT");
     int mlw = ui_text_w_sp(mlbl, 9, 0.7f);
     ui_textsel_push_suppress();
     DrawTextBold(mlbl, (int)(mon_btn.x + (mon_btn.width - mlw) / 2),
