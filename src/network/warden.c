@@ -60,12 +60,12 @@ typedef struct {
 static int ids_dns_name(const uint8_t *d, int dlen, int off, char *out, int outlen);
 static void ids_decode_nbns(const uint8_t *in, int inlen, char *out, int outlen);
 
-static void ids_parse_pkt(const PacketRecord *pkt, IdsPktInfo *pi) {
+static void ids_parse_pkt(const PacketRecord *pkt, const uint8_t *r, int len,
+                          IdsPktInfo *pi) {
+    (void)pkt;
     memset(pi, 0, sizeof(*pi));
 
-    const uint8_t *r = pkt->raw_data;
-    int len = pkt->raw_len;
-    if (len < 14) return;
+    if (!r || len < 14) return;
 
     /* Ethernet */
     memcpy(pi->dst_mac, r, 6);
@@ -77,34 +77,48 @@ static void ids_parse_pkt(const PacketRecord *pkt, IdsPktInfo *pi) {
     pi->is_broadcast = all_ff;
     pi->is_multicast = (r[0] & 1) && !all_ff;
 
+    /* Sprint 2.1: 802.1Q / 802.1ad (QinQ) etiketlerini atla. SPAN/mirror
+     * trafiginde VLAN etiketli karelerde ethertype 0x8100/0x88A8 olur;
+     * eski kod bu kareleri "IPv4 degil" diye tamamen atliyordu. En fazla
+     * 3 etiket (dis -> ic) cozulur; L3 bu ofsetten baslar. */
+    int l3off = 14;
+    for (int v = 0; v < 3 &&
+         (etype == 0x8100 || etype == 0x88A8 || etype == 0x9100); v++) {
+        if (l3off + 4 > len) return;
+        etype = (uint16_t)((r[l3off + 2] << 8) | r[l3off + 3]);
+        l3off += 4;
+    }
+
     if (etype == 0x0806) {
         /* ARP */
         pi->is_arp = 1;
-        if (len < 42) return;
-        pi->arp_opcode = (r[20] << 8) | r[21];
-        memcpy(pi->arp_sender_mac, r + 22, 6);
-        pi->arp_sender_ip = (uint32_t)r[28] << 24 | (uint32_t)r[29] << 16 |
-                            (uint32_t)r[30] << 8 | r[31];
-        pi->arp_target_ip = (uint32_t)r[38] << 24 | (uint32_t)r[39] << 16 |
-                            (uint32_t)r[40] << 8 | r[41];
+        if (l3off + 28 > len) return;
+        const uint8_t *a = r + l3off;
+        pi->arp_opcode = (a[6] << 8) | a[7];
+        memcpy(pi->arp_sender_mac, a + 8, 6);
+        pi->arp_sender_ip = (uint32_t)a[14] << 24 | (uint32_t)a[15] << 16 |
+                            (uint32_t)a[16] << 8 | a[17];
+        pi->arp_target_ip = (uint32_t)a[24] << 24 | (uint32_t)a[25] << 16 |
+                            (uint32_t)a[26] << 8 | a[27];
         return;
     }
 
     if (etype != 0x0800) return; /* IPv6 ve diğerleri şimdilik atlanır */
     pi->is_ipv4 = 1;
-    if (len < 34) return;
+    if (l3off + 20 > len) return;
 
-    int ihl = (r[14] & 0x0F) * 4;
-    if (ihl < 20 || 14 + ihl + 4 > len) return;
+    const uint8_t *ip = r + l3off;
+    int ihl = (ip[0] & 0x0F) * 4;
+    if (ihl < 20 || l3off + ihl + 4 > len) return;
 
-    pi->src_ip = (uint32_t)r[26] << 24 | (uint32_t)r[27] << 16 |
-                 (uint32_t)r[28] << 8 | r[29];
-    pi->dst_ip = (uint32_t)r[30] << 24 | (uint32_t)r[31] << 16 |
-                 (uint32_t)r[32] << 8 | r[33];
+    pi->src_ip = (uint32_t)ip[12] << 24 | (uint32_t)ip[13] << 16 |
+                 (uint32_t)ip[14] << 8 | ip[15];
+    pi->dst_ip = (uint32_t)ip[16] << 24 | (uint32_t)ip[17] << 16 |
+                 (uint32_t)ip[18] << 8 | ip[19];
 
-    uint8_t proto = r[23];
-    const uint8_t *l4 = r + 14 + ihl;
-    int l4len = len - (14 + ihl);
+    uint8_t proto = ip[9];
+    const uint8_t *l4 = ip + ihl;
+    int l4len = len - (l3off + ihl);
 
     if (proto == 6 && l4len >= 20) {
         pi->is_tcp = 1;
@@ -2246,12 +2260,18 @@ static void ids_ext_rebuild_ac(void) {
 }
 
 static void ids_ext_engine_init(void) {
+    int extn;
+    wardensig_lock();              /* Sprint 2.1: reload vs canli tarama kilidi */
     wardensig_rules_reload();
     ids_ext_rebuild_ac();
     wardensig_ioc_reload();
     wardensig_beacon_reset();
     wardensig_responder_reset();
-    g_ids.rule_count = 22 + wardensig_ext_rule_count();
+    wardensig_exfil_reset();
+    wardensig_kerberos_reset();
+    extn = wardensig_ext_rule_count();
+    wardensig_unlock();
+    g_ids.rule_count = 22 + extn;
 }
 
 static void ids_check_payload(const IdsPktInfo *pi) {
@@ -2451,6 +2471,45 @@ static void ids_ext_check(const IdsPktInfo *pi, const PacketRecord *pkt) {
                                       desc, sizeof(desc))) {
             ids_raise_alert("SMB Lateral Hareketi (Admin Share)", "YUKSEK",
                             SCORE_YUKSEK, pi, desc);
+        }
+    }
+
+    /* --- TLS sunucu sertifikasi anomalisi (TLS <= 1.2 Certificate) --- */
+    if (pi->is_tcp && pi->payload && pi->payload_len >= 9 &&
+        pi->payload[0] == 0x16 && pi->payload[5] == 0x0B &&
+        pi->src_port < 1024 && !wardensig_ip_is_private(pi->src_ip)) {
+        char cdesc[256];
+        int cmask = wardensig_tls_cert_anomaly(pi->payload, pi->payload_len,
+                                               cdesc, sizeof(cdesc));
+        if (cmask) {
+            const char *csev = (cmask & 1) ? "YUKSEK" : "ORTA";
+            double cscore = (cmask & 1) ? SCORE_YUKSEK : SCORE_ORTA;
+            ids_raise_alert("TLS Sertifika Anomalisi", csev, cscore, pi, cdesc);
+        }
+    }
+
+    /* --- Veri Sizdirma (Data Exfiltration) --- */
+    if (pi->is_ipv4 && pi->payload_len > 0) {
+        if (wardensig_exfil_observe(pi->src_ip, pi->dst_ip, pi->payload_len,
+                                    ts, desc, sizeof(desc))) {
+            ids_raise_alert("Veri Sizdirma (Data Exfiltration)", "YUKSEK",
+                            SCORE_YUKSEK, pi, desc);
+        }
+    }
+
+    /* --- Kerberos: Kerberoasting / AS-REP roasting --- */
+    if ((pi->is_tcp || pi->is_udp) && pi->payload && pi->payload_len >= 8 &&
+        (pi->src_port == 88 || pi->dst_port == 88)) {
+        int kk = 0;
+        if (wardensig_kerberos_observe(pi->src_ip, pi->dst_ip, pi->payload,
+                                       pi->payload_len, ts, &kk,
+                                       desc, sizeof(desc))) {
+            if (kk == 1)
+                ids_raise_alert("Kerberoasting (TGS-REQ RC4)", "YUKSEK",
+                                SCORE_YUKSEK, pi, desc);
+            else
+                ids_raise_alert("AS-REP Roasting", "YUKSEK",
+                                SCORE_YUKSEK, pi, desc);
         }
     }
 }
@@ -4133,6 +4192,15 @@ void ids_cleanup(void) {
     g_hosts = NULL;
     g_host_cap = 0;
     g_host_count = 0;
+    /* Sprint 2.1: AC dugum/desen bellegini serbest birak (reload sonrasi
+     * sizinti ve sonraki ids_init icin temiz durum). */
+    wardensig_lock();
+    wardensig_ac_reset();
+    wardensig_beacon_reset();
+    wardensig_responder_reset();
+    wardensig_exfil_reset();
+    wardensig_kerberos_reset();
+    wardensig_unlock();
     platform_mutex_destroy(&g_ids_lock);
     g_ids_initialized = 0;
 }
@@ -4155,10 +4223,12 @@ uint64_t ids_alert_seq(void) {
 int ids_rules_reload(void) {
     if (!g_ids_initialized) return 0;
     platform_mutex_lock(&g_ids_lock);
+    wardensig_lock();              /* Sprint 2.1: reload vs canli tarama kilidi */
     wardensig_rules_reload();
     ids_ext_rebuild_ac();
     wardensig_ioc_reload();
     g_ids.rule_count = 22 + wardensig_ext_rule_count();
+    wardensig_unlock();
     int rc = g_ids.rule_count;
     platform_mutex_unlock(&g_ids_lock);
     return rc;
@@ -4215,11 +4285,14 @@ static void ids_check_local_scan(const IdsPktInfo *pi) {
     }
 }
 
-void ids_process_packet(const PacketRecord *pkt) {
-    if (!g_ids.running || !pkt) return;
+/* Sprint 2.1: tam kare (caplen) ile besleme — pkt->raw_data 512 B'ye
+ * kirpildigi icin buyuk HTTP POST ve uzun TLS ClientHello (JA3/JA4)
+ * kaciyordu. siphon.c pcap_cb tam caplen'i buraya verir. */
+void ids_process_packet_raw(const PacketRecord *pkt, const uint8_t *raw, int raw_len) {
+    if (!g_ids.running || !pkt || !raw || raw_len < 14) return;
 
     IdsPktInfo pi;
-    ids_parse_pkt(pkt, &pi);
+    ids_parse_pkt(pkt, raw, raw_len, &pi);
     if (!pi.is_ipv4 && !pi.is_arp) return;
 
     /* IZLEME KAPSAMI: bos liste = izleme kapali (hicbir paket islenmez);
@@ -4254,6 +4327,11 @@ void ids_process_packet(const PacketRecord *pkt) {
     ids_check_rules(&pi);
     ids_ext_check(&pi, pkt);
     g_ids.active_trackers = g_tracker_count;
+}
+
+void ids_process_packet(const PacketRecord *pkt) {
+    if (!pkt) return;
+    ids_process_packet_raw(pkt, pkt->raw_data, pkt->raw_len);
 }
 
 int ids_get_alerts_snapshot(IdsGuiAlert *out, int max_count) {

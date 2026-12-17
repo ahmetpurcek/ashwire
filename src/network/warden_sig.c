@@ -11,6 +11,7 @@
  * Tamamen eklemelidir: mevcut warden kurallari/API'leri degismez.
  */
 #include "warden_sig.h"
+#include "platform.h"
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -22,6 +23,29 @@
 #include <math.h>
 #include <dirent.h>
 #include <arpa/inet.h>
+#include <time.h>
+
+/* ==================================================================
+ *  KILIT (Sprint 2.1): ids_rules_reload() vs canli AC taramasi yarisi.
+ *  Yeniden kurulum (ac_reset/add/build, rules/ioc reload) cagiran tarafta
+ *  wardensig_lock() ... wardensig_unlock() ile sarilir; AC taramasi ve IOC
+ *  kontrolleri kilidi kendileri alir. Ic ice cagri yoktur.
+ * ================================================================== */
+
+static platform_mutex_t g_ws_mutex;
+static int g_ws_mutex_ready = 0;
+
+void wardensig_lock(void) {
+    if (!g_ws_mutex_ready) {
+        platform_mutex_init(&g_ws_mutex);
+        g_ws_mutex_ready = 1;
+    }
+    platform_mutex_lock(&g_ws_mutex);
+}
+
+void wardensig_unlock(void) {
+    if (g_ws_mutex_ready) platform_mutex_unlock(&g_ws_mutex);
+}
 
 /* ==================================================================
  *  Kucuk yardimcilar
@@ -357,10 +381,11 @@ int wardensig_ac_build(void) {
 
 int wardensig_ac_scan_ci(const uint8_t *p, int n, WardensigMatch *out, int max_out) {
     if (!p || n <= 0 || !out || max_out <= 0) return 0;
+    wardensig_lock();                  /* reload/ac yeniden kurulumuna karsi */
     if (!g_ac_built && g_pat_count > 0) wardensig_ac_build();
-    if (!g_ac_built || !g_nodes) return 0;
+    if (!g_ac_built || !g_nodes) { wardensig_unlock(); return 0; }
     uint8_t *low = (uint8_t *)malloc((size_t)n);
-    if (!low) return 0;
+    if (!low) { wardensig_unlock(); return 0; }
     for (int i = 0; i < n; i++) low[i] = (uint8_t)tolower((unsigned char)p[i]);
     int state = 0, cnt = 0;
     for (int i = 0; i < n && cnt < max_out; i++) {
@@ -391,6 +416,7 @@ int wardensig_ac_scan_ci(const uint8_t *p, int n, WardensigMatch *out, int max_o
         }
     }
     free(low);
+    wardensig_unlock();
     return cnt;
 }
 
@@ -676,16 +702,18 @@ int wardensig_ioc_count(void) {
 
 int wardensig_ioc_check_ip(uint32_t ip_be, char *hit, size_t hitlen) {
     if (!ip_be) return 0;
-    for (int i = 0; i < g_ioc_ip_n; i++) {
+    int found = 0;
+    wardensig_lock();
+    for (int i = 0; i < g_ioc_ip_n && !found; i++) {
         if (g_ioc_ips[i] == ip_be) {
             if (hit && hitlen) {
                 struct in_addr a; a.s_addr = ip_be;
                 inet_ntop(AF_INET, &a, hit, (socklen_t)hitlen);
             }
-            return 1;
+            found = 1;
         }
     }
-    for (int i = 0; i < g_ioc_cidr_n; i++) {
+    for (int i = 0; i < g_ioc_cidr_n && !found; i++) {
         if ((ip_be & g_ioc_cidrs[i].mask) == g_ioc_cidrs[i].net) {
             if (hit && hitlen) {
                 struct in_addr a; a.s_addr = g_ioc_cidrs[i].net;
@@ -693,10 +721,11 @@ int wardensig_ioc_check_ip(uint32_t ip_be, char *hit, size_t hitlen) {
                 inet_ntop(AF_INET, &a, s, sizeof(s));
                 snprintf(hit, hitlen, "%s/%d", s, g_ioc_cidrs[i].bits);
             }
-            return 1;
+            found = 1;
         }
     }
-    return 0;
+    wardensig_unlock();
+    return found;
 }
 
 int wardensig_ioc_check_domain(const char *domain, char *hit, size_t hitlen) {
@@ -705,28 +734,34 @@ int wardensig_ioc_check_domain(const char *domain, char *hit, size_t hitlen) {
     ws_lower_copy(d, sizeof(d), domain);
     size_t n = strlen(d);
     while (n > 0 && d[n - 1] == '.') d[--n] = 0;
-    for (int i = 0; i < g_ioc_dom_n; i++) {
+    int found = 0;
+    wardensig_lock();
+    for (int i = 0; i < g_ioc_dom_n && !found; i++) {
         const char *x = g_ioc_domains[i];
         size_t xl = strlen(x);
         if (xl == 0 || xl > n) continue;
         if (strcmp(d, x) == 0 ||
             (n > xl && d[n - xl - 1] == '.' && strcmp(d + n - xl, x) == 0)) {
             if (hit && hitlen) snprintf(hit, hitlen, "%s", x);
-            return 1;
+            found = 1;
         }
     }
-    return 0;
+    wardensig_unlock();
+    return found;
 }
 
 int wardensig_ioc_check_ja3(const char *ja3, char *hit, size_t hitlen) {
     if (!ja3 || !ja3[0]) return 0;
-    for (int i = 0; i < g_ioc_ja3_n; i++) {
+    int found = 0;
+    wardensig_lock();
+    for (int i = 0; i < g_ioc_ja3_n && !found; i++) {
         if (strcasecmp(g_ioc_ja3[i], ja3) == 0) {
             if (hit && hitlen) snprintf(hit, hitlen, "%s", g_ioc_ja3[i]);
-            return 1;
+            found = 1;
         }
     }
-    return 0;
+    wardensig_unlock();
+    return found;
 }
 
 /* ==================================================================
@@ -1215,4 +1250,455 @@ int wardensig_smb_admin_share(const uint8_t *p, int len, char *desc, size_t desc
         snprintf(desc, desclen,
                  "SMB yonetici paylasimina erisim: %s (PsExec / Pass-the-Hash olabilir)", hit);
     return 1;
+}
+
+
+/* ==================================================================
+ *  AG SINIFI + TLS SERTIFIKA ANOMALISI (TLS <= 1.2 Certificate)
+ *  TLS 1.3'te Certificate sifreli oldugundan bu dedektor yalnizca acik
+ *  (TLS 1.0-1.2) sunucu sertifikalarini gorebilir; gorduklerinde
+ *  expire / self-signed / IP-CN / kisa omur / rastgele CN anomalilerini
+ *  isaretler.
+ * ================================================================== */
+
+int wardensig_ip_is_private(uint32_t ip) {
+    if (!ip) return 1;
+    uint8_t a = (uint8_t)(ip >> 24), b = (uint8_t)(ip >> 16);
+    if (a == 0 || a == 10 || a == 127) return 1;
+    if (a == 172 && b >= 16 && b <= 31) return 1;
+    if (a == 192 && b == 168) return 1;
+    if (a == 169 && b == 254) return 1;
+    if (a == 100 && b >= 64 && b <= 127) return 1;
+    if (a >= 224) return 1;   /* multicast / reserved */
+    return 0;
+}
+
+static int ws_der_at(const uint8_t *p, int len, int off,
+                     int *tag, int *voff, int *vlen, int *next) {
+    if (!p || off < 0 || off + 2 > len) return -1;
+    int t = p[off];
+    int i = off + 1;
+    int l = p[i++];
+    if (l & 0x80) {
+        int nb = l & 0x7F;
+        if (nb == 0 || nb > 4 || i + nb > len) return -1;
+        l = 0;
+        for (int k = 0; k < nb; k++) l = (l << 8) | p[i++];
+    }
+    if (l < 0 || i + l > len) return -1;
+    if (tag) *tag = t;
+    if (voff) *voff = i;
+    if (vlen) *vlen = l;
+    if (next) *next = i + l;
+    return 0;
+}
+
+static int64_t ws_days_from_civil(int y, int m, int d) {
+    y -= m <= 2;
+    int era = (y >= 0 ? y : y - 399) / 400;
+    unsigned yoe = (unsigned)(y - era * 400);
+    unsigned doy = (unsigned)((153 * (m + (m > 2 ? -3 : 9)) + 2) / 5 + d - 1);
+    unsigned doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    return (int64_t)era * 146097 + (int64_t)doe - 719468;
+}
+
+static int64_t ws_asn1_time(const uint8_t *s, int len) {
+    char buf[24];
+    int n = len < 20 ? len : 20;
+    memcpy(buf, s, (size_t)n);
+    buf[n] = 0;
+    int y = 0, mo = 0, d = 0, h = 0, mi = 0, se = 0;
+    if (len >= 15) {
+        if (sscanf(buf, "%4d%2d%2d%2d%2d%2d", &y, &mo, &d, &h, &mi, &se) != 6)
+            return 0;
+    } else if (len >= 13) {
+        if (sscanf(buf, "%2d%2d%2d%2d%2d%2d", &y, &mo, &d, &h, &mi, &se) != 6)
+            return 0;
+        y += (y >= 50) ? 1900 : 2000;
+    } else return 0;
+    if (mo < 1 || mo > 12 || d < 1 || d > 31) return 0;
+    return ws_days_from_civil(y, mo, d) * 86400 +
+           (int64_t)h * 3600 + (int64_t)mi * 60 + se;
+}
+
+static int ws_name_cn(const uint8_t *p, int len, char *out, size_t outlen) {
+    if (out && outlen) out[0] = 0;
+    for (int i = 0; i + 7 <= len; i++) {
+        if (p[i] == 0x06 && p[i + 1] == 0x03 && p[i + 2] == 0x55 &&
+            p[i + 3] == 0x04 && p[i + 4] == 0x03) {
+            int tag, voff, vlen, next;
+            if (ws_der_at(p, len, i + 5, &tag, &voff, &vlen, &next) == 0 &&
+                (tag == 0x0C || tag == 0x13 || tag == 0x14 ||
+                 tag == 0x16 || tag == 0x1E)) {
+                int c = vlen;
+                if (c > (int)outlen - 1) c = (int)outlen - 1;
+                if (c < 0) c = 0;
+                if (out && c) memcpy(out, p + voff, (size_t)c);
+                if (out) out[c] = 0;
+                return 1;
+            }
+        }
+    }
+    return 0;
+}
+
+static void ws_cert_san(const uint8_t *p, int len, char *first_dns,
+                        size_t dnslen, int *has_ip) {
+    if (first_dns && dnslen) first_dns[0] = 0;
+    if (has_ip) *has_ip = 0;
+    for (int i = 0; i + 5 < len; i++) {
+        if (p[i] == 0x06 && p[i + 1] == 0x03 && p[i + 2] == 0x55 &&
+            p[i + 3] == 0x1D && p[i + 4] == 0x11) {
+            int tag, voff, vlen, next;
+            int off = i + 5;
+            if (ws_der_at(p, len, off, &tag, &voff, &vlen, &next) != 0) return;
+            if (tag == 0x01) {   /* critical BOOLEAN */
+                off = next;
+                if (ws_der_at(p, len, off, &tag, &voff, &vlen, &next) != 0)
+                    return;
+            }
+            if (tag != 0x04) return;
+            const uint8_t *g = p + voff;
+            int gl = vlen, go = 0;
+            while (go + 2 <= gl) {
+                int gt, gv, gvl, gnext;
+                if (ws_der_at(g, gl, go, &gt, &gv, &gvl, &gnext) != 0) break;
+                if (gt == 0x82 && gvl > 0) {
+                    if (first_dns && !first_dns[0]) {
+                        int c = gvl;
+                        if (c > (int)dnslen - 1) c = (int)dnslen - 1;
+                        memcpy(first_dns, g + gv, (size_t)c);
+                        first_dns[c] = 0;
+                    }
+                } else if (gt == 0x87) {
+                    if (has_ip) *has_ip = 1;
+                }
+                go = gnext;
+            }
+            return;
+        }
+    }
+}
+
+static void ws_why_add(char *buf, size_t cap, size_t *used, const char *fmt, ...) {
+    if (!buf || cap == 0 || !used) return;
+    if (*used > 0) ws_sb_add(buf, cap, used, ", ");
+    if (*used >= cap - 1) return;
+    va_list ap;
+    va_start(ap, fmt);
+    int n = vsnprintf(buf + *used, cap - *used, fmt, ap);
+    va_end(ap);
+    if (n > 0) {
+        *used += (size_t)n;
+        if (*used > cap - 1) *used = cap - 1;
+    }
+}
+
+int wardensig_tls_cert_anomaly(const uint8_t *payload, int len,
+                               char *desc, size_t desclen) {
+    if (desc && desclen) desc[0] = 0;
+    if (!payload || len < 9) return 0;
+    if (payload[0] != 0x16 || payload[5] != 0x0B) return 0;  /* Certificate */
+    int body = 9;
+    if (body + 6 > len) return 0;
+    int certlen = (payload[body + 3] << 16) | (payload[body + 4] << 8) |
+                  payload[body + 5];
+    if (certlen <= 0) return 0;
+    const uint8_t *der = payload + body + 6;
+    if (body + 6 + certlen > len) certlen = len - (body + 6);
+    if (certlen < 20) return 0;
+
+    int tag, voff, vlen, next;
+    if (ws_der_at(der, certlen, 0, &tag, &voff, &vlen, &next) != 0 ||
+        tag != 0x30) return 0;
+    int ttag, tvoff, tvlen, tnext;
+    if (ws_der_at(der, certlen, voff, &ttag, &tvoff, &tvlen, &tnext) != 0 ||
+        ttag != 0x30) return 0;
+
+    int off = tvoff, end = tvoff + tvlen;
+    int ct, cv, cl, cn;
+    if (ws_der_at(der, end, off, &ct, &cv, &cl, &cn) != 0) return 0;
+    if (ct == 0xA0) {   /* [0] version */
+        off = cn;
+        if (ws_der_at(der, end, off, &ct, &cv, &cl, &cn) != 0) return 0;
+    }
+    if (ct != 0x02) return 0;   /* serialNumber */
+    off = cn;
+    if (ws_der_at(der, end, off, &ct, &cv, &cl, &cn) != 0 || ct != 0x30)
+        return 0;               /* signature AlgorithmIdentifier */
+    off = cn;
+    if (ws_der_at(der, end, off, &ct, &cv, &cl, &cn) != 0 || ct != 0x30)
+        return 0;               /* issuer */
+    const uint8_t *issuer = der + cv;
+    int issuer_len = cl;
+    off = cn;
+    if (ws_der_at(der, end, off, &ct, &cv, &cl, &cn) != 0 || ct != 0x30)
+        return 0;               /* validity */
+    const uint8_t *validity = der + cv;
+    int validity_len = cl;
+    off = cn;
+    if (ws_der_at(der, end, off, &ct, &cv, &cl, &cn) != 0 || ct != 0x30)
+        return 0;               /* subject */
+    const uint8_t *subject = der + cv;
+    int subject_len = cl;
+
+    int64_t nb = 0, na = 0;
+    int t2, v2, l2, n2 = 0;
+    if (ws_der_at(validity, validity_len, 0, &t2, &v2, &l2, &n2) == 0 &&
+        (t2 == 0x17 || t2 == 0x18))
+        nb = ws_asn1_time(validity + v2, l2);
+    if (n2 > 0 &&
+        ws_der_at(validity, validity_len, n2, &t2, &v2, &l2, &n2) == 0 &&
+        (t2 == 0x17 || t2 == 0x18))
+        na = ws_asn1_time(validity + v2, l2);
+
+    char cname[128] = {0}, san_dns[128] = {0};
+    int san_ip = 0;
+    int has_cn = ws_name_cn(subject, subject_len, cname, sizeof(cname));
+    ws_cert_san(der, certlen, san_dns, sizeof(san_dns), &san_ip);
+    (void)san_ip;
+
+    int64_t now = (int64_t)time(NULL);
+    int mask = 0;
+    char why[192];
+    size_t wu = 0;
+    why[0] = 0;
+    int self_signed = (issuer && subject && issuer_len == subject_len &&
+                       memcmp(issuer, subject, (size_t)issuer_len) == 0);
+
+    if (na > 0 && na < now) {
+        mask |= 1;
+        ws_why_add(why, sizeof(why), &wu, "suresi dolmus");
+    } else if (na > 0 && nb > 0 && na > nb && na - nb < 30LL * 86400) {
+        mask |= 8;
+        ws_why_add(why, sizeof(why), &wu, "kisa omurlu (%d gun)",
+                  (int)((na - nb) / 86400));
+    }
+    if (nb > 0 && nb > now - 86400) {
+        mask |= 16;
+        ws_why_add(why, sizeof(why), &wu, "cok yeni sertifika");
+    }
+    if (self_signed) {
+        mask |= 2;
+        ws_why_add(why, sizeof(why), &wu, "self-signed");
+    }
+    if (has_cn && cname[0]) {
+        struct in_addr a;
+        if (inet_pton(AF_INET, cname, &a) == 1) {
+            mask |= 4;
+            ws_why_add(why, sizeof(why), &wu, "IP-tabanli CN");
+        } else if (!strchr(cname, '.') && !strchr(cname, ' ') &&
+                   strlen(cname) >= 8) {
+            int vowels = 0, digits = 0;
+            size_t cl2 = strlen(cname);
+            for (size_t k = 0; k < cl2; k++) {
+                char c2 = (char)tolower((unsigned char)cname[k]);
+                if (c2 == 'a' || c2 == 'e' || c2 == 'i' ||
+                    c2 == 'o' || c2 == 'u') vowels++;
+                else if (c2 >= '0' && c2 <= '9') digits++;
+            }
+            if (vowels == 0 || (cl2 >= 10 && digits * 2 >= (int)cl2)) {
+                mask |= 32;
+                ws_why_add(why, sizeof(why), &wu, "rastgele/anlamsiz CN");
+            }
+        }
+    } else if (!san_dns[0]) {
+        mask |= 32;
+        ws_why_add(why, sizeof(why), &wu, "CN ve SAN bos");
+    }
+    if (!mask) return 0;
+    if (desc && desclen) {
+        snprintf(desc, desclen, "TLS sertifika anomalisi: %s | CN=%s%s",
+                 why, has_cn ? cname : "-",
+                 san_dns[0] ? "" : " (SAN yok)");
+    }
+    return mask;
+}
+
+/* ==================================================================
+ *  VERI SIZDIRMA (DATA EXFILTRATION)
+ *  Ayni (ic kaynak -> dis hedef) cifti icin 60 sn'lik pencerede giden
+ *  hacim ve giden/gelen orani izlenir. Esik: >=2 MB giden VE oran >=4
+ *  (ya da tek basina >=8 MB giden). Iki yonlu paketler ayni kayda
+ *  islenir; gelen bayt baseline olarak kullanilir.
+ * ================================================================== */
+
+#define WS_EXF_MAX        128
+#define WS_EXF_WINDOW     60.0
+#define WS_EXF_BYTES_MIN  (2 * 1024 * 1024)
+#define WS_EXF_BYTES_HARD (8 * 1024 * 1024)
+#define WS_EXF_RATIO      4
+#define WS_EXF_COOLDOWN   120.0
+
+typedef struct {
+    uint32_t src, dst;
+    double   first, last, last_alert;
+    uint64_t out_bytes, in_bytes;
+    int      used;
+} WsExf;
+
+static WsExf g_exf[WS_EXF_MAX];
+
+void wardensig_exfil_reset(void) {
+    memset(g_exf, 0, sizeof(g_exf));
+}
+
+int wardensig_exfil_observe(uint32_t src_ip, uint32_t dst_ip, int payload_len,
+                            double ts, char *desc, size_t desclen) {
+    if (!src_ip || !dst_ip || payload_len <= 0 || ts <= 0.0) return 0;
+    int src_priv = wardensig_ip_is_private(src_ip);
+    int dst_priv = wardensig_ip_is_private(dst_ip);
+    uint32_t key_src, key_dst;
+    int outbound;
+    if (src_priv && !dst_priv) {
+        key_src = src_ip; key_dst = dst_ip; outbound = 1;
+    } else if (!src_priv && dst_priv) {
+        key_src = dst_ip; key_dst = src_ip; outbound = 0;
+    } else {
+        return 0;   /* ic-ic veya dis-dis: kapsam disi */
+    }
+
+    int slot = -1, empty = -1, oldest = -1;
+    for (int i = 0; i < WS_EXF_MAX; i++) {
+        WsExf *e = &g_exf[i];
+        if (e->used && e->src == key_src && e->dst == key_dst) { slot = i; break; }
+        if (!e->used && empty < 0) empty = i;
+        if (e->used && (oldest < 0 || e->last < g_exf[oldest].last)) oldest = i;
+    }
+    if (slot < 0) slot = (empty >= 0) ? empty : oldest;
+    if (slot < 0) return 0;
+    WsExf *e = &g_exf[slot];
+    if (!e->used || e->src != key_src || e->dst != key_dst ||
+        ts - e->first > WS_EXF_WINDOW || ts < e->first) {
+        double keep_alert = (e->used && e->src == key_src && e->dst == key_dst)
+                            ? e->last_alert : 0;
+        memset(e, 0, sizeof(*e));
+        e->used = 1;
+        e->src = key_src;
+        e->dst = key_dst;
+        e->first = ts;
+        e->last_alert = (keep_alert > ts) ? keep_alert : 0;
+    }
+    e->last = ts;
+    if (outbound) e->out_bytes += (uint64_t)payload_len;
+    else e->in_bytes += (uint64_t)payload_len;
+
+    int hit = e->out_bytes >= WS_EXF_BYTES_HARD ||
+              (e->out_bytes >= WS_EXF_BYTES_MIN &&
+               e->out_bytes >= (uint64_t)WS_EXF_RATIO * (e->in_bytes + 1));
+    if (!hit) return 0;
+    if (e->last_alert > 0 && ts - e->last_alert < WS_EXF_COOLDOWN) return 0;
+    e->last_alert = ts;
+    if (desc && desclen)
+        snprintf(desc, desclen,
+                 "Anormal disa veri akisi: %.1f MB giden / %.1f MB gelen "
+                 "(%.0f sn pencere)",
+                 (double)e->out_bytes / (1024.0 * 1024.0),
+                 (double)e->in_bytes / (1024.0 * 1024.0),
+                 ts - e->first);
+    return 1;
+}
+
+/* ==================================================================
+ *  KERBEROS: AS-REP ROASTING / KERBEROASTING
+ *  - TGS-REQ (APPLICATION 12 = 0x6C) icinde RC4-HMAC etype 23 (0x17)
+ *    patlamasi: Kerberoasting (ayni istemciden 10 sn'de >=5 istek).
+ *  - AS-REP (APPLICATION 11 = 0x6B) icinde etype 23 patlamasi: AS-REP
+ *    roasting (ayni istemciye 10 sn'de >=3 yanit).
+ * ================================================================== */
+
+#define WS_KRB_MAX        64
+#define WS_KRB_WINDOW     10.0
+#define WS_KRB_TGS_THR    5
+#define WS_KRB_ASREP_THR  3
+#define WS_KRB_COOLDOWN   120.0
+
+typedef struct {
+    uint32_t client;
+    double   first, last;
+    int      tgs23, asrep23;
+    double   last_alert_tgs, last_alert_asrep;
+    int      used;
+} WsKrb;
+
+static WsKrb g_krb[WS_KRB_MAX];
+
+void wardensig_kerberos_reset(void) {
+    memset(g_krb, 0, sizeof(g_krb));
+}
+
+static int ws_krb_has_etype23(const uint8_t *p, int len) {
+    /* KDC-REQ-BODY/KDC-REP icindeki etype INTEGER degerleri 02 01 17
+     * (RC4-HMAC = 23) olarak kodlanir; bounded tarama patlama tespiti icin
+     * yeterli gostergedir. */
+    for (int i = 0; i + 2 < len; i++) {
+        if (p[i] == 0x02 && p[i + 1] == 0x01 && p[i + 2] == 0x17) return 1;
+    }
+    return 0;
+}
+
+int wardensig_kerberos_observe(uint32_t src_ip, uint32_t dst_ip,
+                               const uint8_t *payload, int len, double ts,
+                               int *kind, char *desc, size_t desclen) {
+    if (!payload || len < 8 || ts <= 0.0) return 0;
+    uint8_t atag = payload[0];
+    int is_tgs = (atag == 0x6C);      /* TGS-REQ (APPLICATION 12) */
+    int is_asrep = (atag == 0x6B);    /* AS-REP (APPLICATION 11) */
+    if (!is_tgs && !is_asrep) return 0;
+    if (!ws_krb_has_etype23(payload, len)) return 0;
+    uint32_t client = is_tgs ? src_ip : dst_ip;
+    if (!client) return 0;
+
+    int slot = -1, empty = -1, oldest = -1;
+    for (int i = 0; i < WS_KRB_MAX; i++) {
+        WsKrb *k = &g_krb[i];
+        if (k->used && k->client == client) { slot = i; break; }
+        if (!k->used && empty < 0) empty = i;
+        if (k->used && (oldest < 0 || k->last < g_krb[oldest].last)) oldest = i;
+    }
+    if (slot < 0) slot = (empty >= 0) ? empty : oldest;
+    if (slot < 0) return 0;
+    WsKrb *k = &g_krb[slot];
+    if (!k->used || k->client != client || ts - k->first > WS_KRB_WINDOW ||
+        ts < k->first) {
+        double lat = (k->used && k->client == client) ? k->last_alert_tgs : 0;
+        double laa = (k->used && k->client == client) ? k->last_alert_asrep : 0;
+        memset(k, 0, sizeof(*k));
+        k->used = 1;
+        k->client = client;
+        k->first = ts;
+        k->last_alert_tgs = (lat > ts) ? lat : 0;
+        k->last_alert_asrep = (laa > ts) ? laa : 0;
+    }
+    k->last = ts;
+    if (is_tgs) {
+        k->tgs23++;
+        if (k->tgs23 == WS_KRB_TGS_THR &&
+            (k->last_alert_tgs <= 0 ||
+             ts - k->last_alert_tgs >= WS_KRB_COOLDOWN)) {
+            k->last_alert_tgs = ts;
+            if (kind) *kind = 1;
+            if (desc && desclen)
+                snprintf(desc, desclen,
+                         "TGS-REQ RC4-HMAC (etype 23) patlamasi: %d istek / "
+                         "%.0f sn - Kerberoasting olabilir",
+                         k->tgs23, ts - k->first);
+            return 1;
+        }
+    } else {
+        k->asrep23++;
+        if (k->asrep23 == WS_KRB_ASREP_THR &&
+            (k->last_alert_asrep <= 0 ||
+             ts - k->last_alert_asrep >= WS_KRB_COOLDOWN)) {
+            k->last_alert_asrep = ts;
+            if (kind) *kind = 2;
+            if (desc && desclen)
+                snprintf(desc, desclen,
+                         "AS-REP etype 23 patlamasi: %d yanit / %.0f sn - "
+                         "AS-REP roasting olabilir",
+                         k->asrep23, ts - k->first);
+            return 1;
+        }
+    }
+    return 0;
 }

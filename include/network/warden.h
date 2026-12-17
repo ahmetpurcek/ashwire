@@ -149,8 +149,15 @@ uint64_t ids_alert_seq(void);
 /* Harici kural + IOC dosyalarini yeniden yukler; guncel kural sayisini doner */
 int      ids_rules_reload(void);
 
-/* Yakalanan her paket için çağrılır (full_monitor callback'inden) */
+/* Yakalanan her paket için çağrılır (full_monitor callback'inden).
+ * pkt->raw_data/raw_len (MAX_RAW_SIZE=512) sinirli oldugu icin
+ * siphon.c pcap_cb bunun yerine tam kare ile ids_process_packet_raw
+ * cagirir; bu fonksiyon geriye uyumlu sarmalayicidir. */
 void ids_process_packet(const PacketRecord *pkt);
+
+/* Sprint 2.1: tam kare (caplen) ile besleme — 512 B kirpmasi yok.
+ * raw: Ethernet cercevesi (VLAN etiketli olabilir), raw_len: caplen. */
+void ids_process_packet_raw(const PacketRecord *pkt, const uint8_t *raw, int raw_len);
 
 /* GUI snapshot: son IDS_MAX_GUI_ALERTS uyarıyı düz diziye kopyalar */
 int  ids_get_alerts_snapshot(IdsGuiAlert *out, int max_count);

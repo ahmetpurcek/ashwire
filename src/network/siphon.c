@@ -1613,7 +1613,9 @@ static void handle_packet(const struct pcap_pkthdr *header, const u_char *packet
                         pkt.src_ip[0] &&
                         strcmp(pkt.src_ip, g_own_ip_monitor) == 0;
     if (g_datalink_type == DLT_EN10MB && (!own_src || own_local_out)) {
-        ids_process_packet(&pkt);
+        /* Sprint 2.1: tam kare (caplen) — pkt.raw_data 512 B'ye kirpiliyordu,
+         * buyuk HTTP POST / uzun TLS ClientHello WARDEN'a eksik gidiyordu. */
+        ids_process_packet_raw(&pkt, packet, (int)header->caplen);
         atlas_ingest_packet(&pkt);
     }
 
