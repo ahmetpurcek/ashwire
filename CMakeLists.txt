@@ -45,6 +45,7 @@ set(SOURCES
     src/gui/gui_arbiter.c
     src/gui/gui_aegis.c
     src/gui/gui_dossier.c
+    src/gui/gui_settings.c
     src/gui/gui_widgets.c
 
     # core
@@ -75,6 +76,7 @@ set(SOURCES
     src/network/atlas_mmdb.c
     src/network/aegis.c
     src/network/dossier.c
+    src/network/notifier.c
 
     # sonar
     src/sonar/sonar.c
@@ -218,6 +220,7 @@ set(ASHWIRE_PROBE_SOURCES
     src/network/atlas_mmdb.c
     src/network/aegis.c
     src/network/dossier.c
+    src/network/notifier.c
     src/sonar/sonar.c
     src/sonar/service_probe.c
     src/sonar/cve_db.c

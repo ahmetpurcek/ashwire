@@ -8,6 +8,7 @@
 #include "warden.h"
 #include "i18n.h"
 #include "storage.h"
+#include "notifier.h"
 #include "warden_sig.h"
 #include <arpa/inet.h>
 #include <stdio.h>
@@ -836,6 +837,8 @@ static int ids_raise_alert_ev(const char *sig, const char *sev, double score,
                            out_copy.status, out_copy.note, "",
                            out_copy.description);
     }
+    notifier_emit(NOTIF_EVT_ALERT, out_copy.severity, out_copy.sig_name,
+                  out_copy.src_ip, out_copy.dst_ip, out_copy.description);
     if (cb) cb(&out_copy, my_seq, cb_user);
     for (int li = 0; li < ln; li++)
         if (lcbs[li]) lcbs[li](&out_copy, my_seq, lusers[li]);

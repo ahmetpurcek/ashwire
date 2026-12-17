@@ -10,6 +10,7 @@
 #include "passive_discovery.h"
 #include "oui_db.h"
 #include "storage.h"
+#include "notifier.h"
 #include "demo.h"
 #include <stdio.h>
 #include <stdlib.h>
@@ -997,8 +998,15 @@ int scanner_full_scan(void) {
             time_t fs = storage_get_device_first_seen(d->mac);
             if (fs > 0 && (d->discovered_at == 0 || fs < d->discovered_at))
                 d->discovered_at = fs;
-            storage_upsert_device(d->mac, d->ip, d->hostname, d->vendor,
-                                  "", d->type, d->last_seen);
+            int is_new_mac = storage_upsert_device(d->mac, d->ip, d->hostname,
+                                                   d->vendor, "", d->type, d->last_seen);
+            if (is_new_mac == 1 && g_results.scan_count > 1) {
+                char ndet[192];
+                snprintf(ndet, sizeof(ndet), "New MAC %s (%s) joined on %s",
+                         d->mac, d->vendor[0] ? d->vendor : "Unknown", d->ip);
+                notifier_emit(NOTIF_EVT_NEW_MAC, "MEDIUM", "New Unknown Device on LAN",
+                              d->ip, g_results.gateway_ip, ndet);
+            }
         }
     }
     int total_now = g_results.device_count;

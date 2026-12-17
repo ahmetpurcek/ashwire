@@ -23,6 +23,7 @@
 #include "atlas.h"
 #include "aegis.h"
 #include "dossier.h"
+#include "notifier.h"
 #include "gui.h"
 #include "siphon_replay.h"
 #include "tcp_stream.h"
@@ -441,6 +442,7 @@ int main(int argc, char *argv[]) {
         atlas_set_geoip_online(0);
     aegis_init();
     dossier_init();
+    notifier_init();
 
     if (!demo_mode && storage_is_ready() &&
         ash_settings_get_int("arbiter_restore_on_start", 0) != 0) {
@@ -471,6 +473,7 @@ int main(int argc, char *argv[]) {
     /* Temizlik */
     gui_cleanup();
     arp_spoof_stop();
+    notifier_cleanup();
     dossier_cleanup();
     aegis_cleanup();
     arp_block_cleanup();

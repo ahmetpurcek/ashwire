@@ -302,6 +302,9 @@ void gui_draw(void) {
   /* Metin secimi & sag-tik kopyalama menusu — kare basi hazirlik */
   ui_textsel_begin_frame(V_WIDTH, V_HEIGHT);
 
+  int set_modal = gui_settings_is_open();
+  if (set_modal) ui_set_input_locked(1);
+
   /* Butun cizimler logical boyutlarda yapilir (birlesik HUD + sekmeler) */
   draw_header(V_WIDTH);
 
@@ -332,6 +335,11 @@ void gui_draw(void) {
     break;
   default:
     break;
+  }
+
+  if (set_modal) {
+    ui_set_input_locked(0);
+    gui_settings_draw_modal(V_WIDTH, V_HEIGHT);
   }
 
   /* Ust uyari rozeti: tum panellerin USTUNDE cizilir */

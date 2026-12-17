@@ -144,10 +144,11 @@ void draw_header(int W) {
   Rectangle mon_btn  = {(float)(W - cw_fixed - 32 - 84), 10.0f, 84.0f, 22.0f};
   Rectangle mode_btn = {mon_btn.x - 72.0f, 10.0f, 66.0f, 22.0f};
   Rectangle lang_btn = {mode_btn.x - 36.0f, 10.0f, 30.0f, 22.0f};
+  Rectangle cfg_btn  = {lang_btn.x - 40.0f, 10.0f, 34.0f, 22.0f};
   int stw = ui_text_w(stt, 8);
   int stw_max = ui_text_w("MONITORING", 8);
-  int stx = (int)lang_btn.x - 10 - stw;
-  int fixed_right_bound = (int)lang_btn.x - 10 - stw_max - 22;
+  int stx = (int)cfg_btn.x - 10 - stw;
+  int fixed_right_bound = (int)cfg_btn.x - 10 - stw_max - 22;
 
   /* Orta: Pencerenin sabit merkezine kilitli ust sekmeler (durum degisse de oynamaz) */
   const char *labels[] = {"DASHBOARD", "ATLAS", "WARDEN", "SIPHON",
@@ -231,6 +232,24 @@ void draw_header(int W) {
   if (stx - 16 > tabs_end) {
     draw_led((float)(stx - 10), (float)(H / 2), 2.8f, stc, monitoring);
     DrawTextC(stt, stx, (H - 8) / 2, 8, stc);
+  }
+
+  /* Ayarlar & Entegrasyonlar (CFG) butonu */
+  {
+    int chov = !ui_input_locked() && CheckCollisionPointRec(GetMousePosition(), cfg_btn);
+    ui_textsel_register_btn(cfg_btn);
+    DrawRectangleRounded(cfg_btn, 0.28f, 5,
+                         chov ? ui_alpha(COLOR_ACCENT2, 48) : COLOR_SURFACE2);
+    DrawRectangleRoundedLinesEx(cfg_btn, 0.28f, 5, 1.0f,
+                                ui_alpha(COLOR_BORDER, chov ? 220 : 140));
+    int cgw = ui_text_w("CFG", 7);
+    ui_textsel_push_suppress();
+    DrawTextC("CFG", (int)(cfg_btn.x + (cfg_btn.width - cgw) * 0.5f),
+              (int)(cfg_btn.y + 6), 7, chov ? COLOR_TEXT : COLOR_TEXT_SEC);
+    ui_textsel_pop_suppress();
+    if (chov && IsMouseButtonPressed(MOUSE_BUTTON_LEFT)) {
+      gui_settings_open(0);
+    }
   }
 
   /* Dil secici (EN / TR) */

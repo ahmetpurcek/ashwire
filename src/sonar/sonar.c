@@ -23,6 +23,7 @@
 #include "cve_db.h"
 #include "audit_probe.h"
 #include "storage.h"
+#include "notifier.h"
 #include "utils.h"
 #include <stdio.h>
 #include <stdlib.h>
@@ -3592,6 +3593,7 @@ static void _run_target(PsTargetRecord *r, const SessionData *sd,
     /* Snapshot open ports for SQLite3 scan history & diff */
     char sip[MAX_IP_LEN] = "", sos[64] = "";
     int svulns = d->total_vulns_found;
+    int scrit = d->crit_vuln_count;
     int scancelled = d->cancelled;
     StoragePortEntry *sp_arr = NULL;
     int sp_n = 0;
@@ -3628,6 +3630,13 @@ static void _run_target(PsTargetRecord *r, const SessionData *sd,
                     sip, diff.new_open_ports, diff.new_cves);
         }
         free(sp_arr);
+        if (scrit > 0) {
+            char cdet[160];
+            snprintf(cdet, sizeof(cdet), "SONAR found %d CRITICAL CVEs (%d total) on %s",
+                     scrit, svulns, sip);
+            notifier_emit(NOTIF_EVT_CRIT_CVE, "CRITICAL",
+                          "Critical CVE Discovered", sip, "", cdet);
+        }
     }
 }
 
