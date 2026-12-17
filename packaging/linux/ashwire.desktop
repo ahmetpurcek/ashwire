@@ -1,0 +1,21 @@
+[Desktop Entry]
+Version=1.0
+Type=Application
+Name=Ashwire
+GenericName=Network Security & SOC Console
+Comment=Native C11 Local Network Security, IDS, Port Scanner, Traffic Policy & 360 Dossier Console
+Exec=/usr/bin/ashwire
+Icon=ashwire
+Terminal=false
+Categories=Network;Security;System;X-Kali-Sniffing;X-Kali-InfoGathering;
+Keywords=network;security;ids;pcap;arp;scanner;soc;warden;siphon;sonar;arbiter;
+StartupNotify=true
+Actions=RootMode;DemoMode;
+
+[Desktop Action RootMode]
+Name=Launch with Full Firewall Privileges (Polkit)
+Exec=pkexec /usr/bin/ashwire
+
+[Desktop Action DemoMode]
+Name=Launch Showcase Demo Mode (Offline)
+Exec=/usr/bin/ashwire --demo

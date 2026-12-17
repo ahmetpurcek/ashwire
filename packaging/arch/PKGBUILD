@@ -1,0 +1,37 @@
+# Maintainer: Ashwire Team <security@ashwire.io>
+pkgname=ashwire
+pkgver=1.0.0
+pkgrel=1
+pkgdesc="Native C11 Local Network Security, IDS, Port Scanner, Policy & 360 Dossier Console"
+arch=('x86_64' 'aarch64')
+url="https://github.com/ashwire/ashwire"
+license=('MIT')
+groups=('blackarch' 'blackarch-networking' 'blackarch-sniffer' 'blackarch-scanner' 'blackarch-defensive')
+depends=('libpcap' 'openssl' 'sqlite' 'iproute2' 'polkit' 'libx11' 'libgl')
+optdepends=(
+  'nftables: native nftables policy & DoH/DoT blocking layer'
+  'iptables-nft: ARBITER kernel DROP chain'
+  'weasyprint: high-fidelity PDF report export from DOSSIER'
+)
+makedepends=('cmake' 'gcc' 'pkgconf' 'git')
+source=("$pkgname-$pkgver.tar.gz::$url/archive/refs/tags/v$pkgver.tar.gz")
+sha256sums=('SKIP')
+
+build() {
+  cd "$srcdir/$pkgname-$pkgver"
+  cmake -B build \
+    -DCMAKE_BUILD_TYPE=Release \
+    -DCMAKE_INSTALL_PREFIX=/usr \
+    -DBUILD_TESTING=ON
+  cmake --build build -j"$(nproc)"
+}
+
+check() {
+  cd "$srcdir/$pkgname-$pkgver"
+  ctest --test-dir build --output-on-failure
+}
+
+package() {
+  cd "$srcdir/$pkgname-$pkgver"
+  DESTDIR="$pkgdir" cmake --install build
+}

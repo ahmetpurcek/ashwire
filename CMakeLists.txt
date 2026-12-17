@@ -1,5 +1,7 @@
 cmake_minimum_required(VERSION 3.16)
-project(Ashwire C)
+project(Ashwire VERSION 1.0.0 LANGUAGES C)
+
+set(ASHWIRE_DATA_DIR "${CMAKE_INSTALL_PREFIX}/share/ashwire")
 
 set(CMAKE_C_STANDARD 11)
 set(CMAKE_C_STANDARD_REQUIRED ON)
@@ -105,7 +107,7 @@ target_include_directories(ashwire PRIVATE
 )
 
 # GNU extensions (raw sockets, getifaddrs, localtime_r, etc.)
-target_compile_definitions(ashwire PRIVATE _GNU_SOURCE)
+target_compile_definitions(ashwire PRIVATE _GNU_SOURCE ASHWIRE_DATA_DIR="${ASHWIRE_DATA_DIR}")
 
 # Compiler warnings
 target_compile_options(ashwire PRIVATE
@@ -243,7 +245,7 @@ target_include_directories(ashwire-probe PRIVATE
     ${CMAKE_CURRENT_SOURCE_DIR}/include/sonar
     ${CMAKE_CURRENT_SOURCE_DIR}/lib
 )
-target_compile_definitions(ashwire-probe PRIVATE _GNU_SOURCE)
+target_compile_definitions(ashwire-probe PRIVATE _GNU_SOURCE ASHWIRE_DATA_DIR="${ASHWIRE_DATA_DIR}")
 target_compile_options(ashwire-probe PRIVATE
     -Wall -Wextra -Wno-unused-parameter -Wno-missing-field-initializers
 )
@@ -352,5 +354,61 @@ if(BUILD_TESTING)
         add_test(NAME ${t} COMMAND ${t} WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR})
     endforeach()
 endif()
+
+# --- FHS Installation Rules & Debian (.deb) CPack Packaging ---
+include(GNUInstallDirs)
+
+install(TARGETS ashwire ashwire-probe
+    RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR}
+)
+install(FILES
+    assets/cve_db.tsv
+    assets/cve_nvd_sample.tsv
+    assets/oui.tsv
+    DESTINATION ${CMAKE_INSTALL_DATADIR}/ashwire
+)
+install(FILES
+    assets/fonts/DejaVuSans.ttf
+    assets/fonts/JetBrainsMono-Regular.ttf
+    assets/fonts/Roboto-Regular.ttf
+    DESTINATION ${CMAKE_INSTALL_DATADIR}/ashwire/fonts
+)
+install(FILES brand/png/icon/ashwire-icon-dark-64px.png
+    DESTINATION ${CMAKE_INSTALL_DATADIR}/icons/hicolor/64x64/apps
+    RENAME ashwire.png
+)
+install(FILES brand/png/icon/ashwire-icon-dark-128px.png
+    DESTINATION ${CMAKE_INSTALL_DATADIR}/icons/hicolor/128x128/apps
+    RENAME ashwire.png
+)
+install(FILES brand/png/icon/ashwire-icon-dark-256px.png
+    DESTINATION ${CMAKE_INSTALL_DATADIR}/icons/hicolor/256x256/apps
+    RENAME ashwire.png
+)
+install(FILES packaging/linux/ashwire.desktop
+    DESTINATION ${CMAKE_INSTALL_DATADIR}/applications
+)
+install(FILES packaging/linux/org.ashwire.policy
+    DESTINATION ${CMAKE_INSTALL_DATADIR}/polkit-1/actions
+)
+install(FILES packaging/linux/ashwire-probe.service
+    DESTINATION lib/systemd/system
+)
+
+set(CPACK_GENERATOR "DEB")
+set(CPACK_PACKAGE_NAME "ashwire")
+set(CPACK_PACKAGE_VERSION "${PROJECT_VERSION}")
+set(CPACK_PACKAGE_CONTACT "Ashwire Team <security@ashwire.io>")
+set(CPACK_PACKAGE_DESCRIPTION_SUMMARY "Native C11 Local Network Security, IDS, Port Scanner & SOC Console")
+set(CPACK_PACKAGE_DESCRIPTION "Ashwire unifies live ARP/passive discovery, WARDEN IDS, SIPHON packet forensics, SONAR port/CVE scanner, ARBITER traffic policy, AEGIS SOAR, ATLAS 3D/2D topology, and DOSSIER 360 reporting in a single native C11 binary.")
+set(CPACK_DEBIAN_PACKAGE_SECTION "net")
+set(CPACK_DEBIAN_PACKAGE_PRIORITY "optional")
+set(CPACK_DEBIAN_FILE_NAME DEB-DEFAULT)
+set(CPACK_DEBIAN_PACKAGE_DEPENDS "libpcap0.8 | libpcap0.8t64, libssl3 | libssl3t64, libsqlite3-0, iproute2, policykit-1 | polkitd, iptables | nftables, libcap2-bin")
+set(CPACK_DEBIAN_PACKAGE_RECOMMENDS "weasyprint, nftables")
+set(CPACK_DEBIAN_PACKAGE_CONTROL_EXTRA
+    "${CMAKE_CURRENT_SOURCE_DIR}/packaging/debian/postinst;${CMAKE_CURRENT_SOURCE_DIR}/packaging/debian/prerm"
+)
+include(CPack)
 
 message(STATUS "Platform: ${CMAKE_SYSTEM_NAME} | Compiler: ${CMAKE_C_COMPILER}")
