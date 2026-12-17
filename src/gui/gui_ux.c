@@ -93,7 +93,7 @@ static void draw_host_cmenu(int W, int H) {
   int has_mac = (g_hcm.mac[0] != '\0');
   int watched = mon_list_has(g_hcm.ip);
 
-  struct { const char *lbl; int id; } items[7];
+  struct { const char *lbl; int id; } items[8];
   int n = 0;
   items[n++] = (typeof(items[0])){ "Copy IP Address",      1 };
   if (has_mac)
@@ -103,6 +103,7 @@ static void draw_host_cmenu(int W, int H) {
   items[n++] = (typeof(items[0])){ "Open 360° DOSSIER",    5 };
   items[n++] = (typeof(items[0])){ "Policy in ARBITER",    6 };
   items[n++] = (typeof(items[0])){ watched ? "Remove from Watchlist" : "Add to Watchlist", 7 };
+  items[n++] = (typeof(items[0])){ "Analyze with AI (Opt-in)", 8 };
 
   float mw = 196.0f;
   float mh = 26.0f + (float)n * 24.0f + 6.0f;
@@ -145,6 +146,14 @@ static void draw_host_cmenu(int W, int H) {
       case 5: gui_dossier_focus_ip(g_hcm.ip); break;
       case 6: gui_arbiter_focus_ip(g_hcm.ip); break;
       case 7: mon_list_toggle(g_hcm.ip); break;
+      case 8: {
+        char ctx[512];
+        snprintf(ctx, sizeof(ctx), "Host IP: %s | MAC: %s | Monitored: %s | Network: %s",
+                 g_hcm.ip, g_hcm.mac[0] ? g_hcm.mac : "unknown",
+                 watched ? "yes" : "no", g_scan.network_range);
+        gui_ai_open_analysis(g_hcm.ip, ctx);
+        break;
+      }
       }
       g_hcm.open = 0;
     }

@@ -161,8 +161,9 @@ void gui_init(int width, int height) {
     GuiSetFont(g_custom_font);
   }
 
-  /* AEGIS izleme listesi kancalari */
+  /* AEGIS izleme listesi kancalari + P2 moduller */
   aegis_set_watchlist_hooks(mon_list_has, aegis_wl_set_cb);
+  gui_p2_init();
 }
 
 void gui_cleanup(void) {
@@ -305,7 +306,8 @@ void gui_draw(void) {
 
   int set_modal = gui_settings_is_open();
   int ux_modal  = gui_ux_modal_open();
-  if (set_modal || ux_modal) ui_set_input_locked(1);
+  int ai_modal  = gui_ai_modal_is_open();
+  if (set_modal || ux_modal || ai_modal) ui_set_input_locked(1);
 
   /* Butun cizimler logical boyutlarda yapilir (birlesik HUD + sekmeler) */
   draw_header(V_WIDTH);
@@ -339,8 +341,9 @@ void gui_draw(void) {
     break;
   }
 
-  if (set_modal || ux_modal) ui_set_input_locked(0);
+  if (set_modal || ux_modal || ai_modal) ui_set_input_locked(0);
   if (set_modal) gui_settings_draw_modal(V_WIDTH, V_HEIGHT);
+  if (ai_modal) gui_ai_draw_modal(V_WIDTH, V_HEIGHT);
   gui_ux_draw_overlays(V_WIDTH, V_HEIGHT);
 
   /* Ust uyari rozeti: tum panellerin USTUNDE cizilir */

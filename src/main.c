@@ -13,6 +13,7 @@
 #include "i18n.h"
 #include "oui_db.h"
 #include "storage.h"
+#include "license.h"
 #include "demo.h"
 #include "arp_scanner.h"
 #include "siphon.h"
@@ -24,6 +25,8 @@
 #include "aegis.h"
 #include "dossier.h"
 #include "notifier.h"
+#include "ai_analyst.h"
+#include "probe_client.h"
 #include "gui.h"
 #include "siphon_replay.h"
 #include "tcp_stream.h"
@@ -443,6 +446,9 @@ int main(int argc, char *argv[]) {
     aegis_init();
     dossier_init();
     notifier_init();
+    license_init();
+    ai_analyst_init();
+    probe_client_init();
 
     if (!demo_mode && storage_is_ready() &&
         ash_settings_get_int("arbiter_restore_on_start", 0) != 0) {
@@ -473,6 +479,7 @@ int main(int argc, char *argv[]) {
     /* Temizlik */
     gui_cleanup();
     arp_spoof_stop();
+    probe_client_cleanup();
     notifier_cleanup();
     dossier_cleanup();
     aegis_cleanup();

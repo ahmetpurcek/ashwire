@@ -47,6 +47,7 @@ set(SOURCES
     src/gui/gui_dossier.c
     src/gui/gui_settings.c
     src/gui/gui_ux.c
+    src/gui/gui_p2.c
     src/gui/gui_widgets.c
 
     # core
@@ -55,6 +56,7 @@ set(SOURCES
     src/core/i18n.c
     src/core/oui_db.c
     src/core/storage.c
+    src/core/license.c
     src/core/demo.c
 
     # network
@@ -78,6 +80,8 @@ set(SOURCES
     src/network/aegis.c
     src/network/dossier.c
     src/network/notifier.c
+    src/network/ai_analyst.c
+    src/network/probe_client.c
 
     # sonar
     src/sonar/sonar.c
@@ -222,6 +226,8 @@ set(ASHWIRE_PROBE_SOURCES
     src/network/aegis.c
     src/network/dossier.c
     src/network/notifier.c
+    src/network/ai_analyst.c
+    src/network/probe_client.c
     src/sonar/sonar.c
     src/sonar/service_probe.c
     src/sonar/cve_db.c
