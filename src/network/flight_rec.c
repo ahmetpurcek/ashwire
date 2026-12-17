@@ -99,6 +99,13 @@ static uint32_t fr_ip4_host(const char *s) {
 static void fr_evict_one_locked(void) {
     if (!g_fr_buf || g_fr_tail >= g_fr_head) return;
     size_t pos = (size_t)(g_fr_tail % g_fr_cap);
+    /* Ring sonunda baslik sigmayacak kadar bosluk kaldiysa baslik okumak
+     * heap sinirini asar; bu konumu gecersiz sayip ring'i bosalt. */
+    if (g_fr_cap - pos < sizeof(FRRec)) {
+        g_fr_tail = g_fr_head;
+        g_fr_frames = 0;
+        return;
+    }
     FRRec rec;
     memcpy(&rec, g_fr_buf + pos, sizeof(rec));
     uint64_t sz;
@@ -124,6 +131,7 @@ static void fr_evict_one_locked(void) {
 static void fr_trim_age_locked(double now_ts) {
     for (int guard = 0; guard < 4096 && g_fr_tail < g_fr_head; guard++) {
         size_t pos = (size_t)(g_fr_tail % g_fr_cap);
+        if (g_fr_cap - pos < sizeof(FRRec)) break;  /* baslik okunamaz: dur */
         FRRec rec;
         memcpy(&rec, g_fr_buf + pos, sizeof(rec));
         if (rec.magic == FR_MAGIC_PAD) {
@@ -149,21 +157,37 @@ static void fr_write_locked(const unsigned char *frame, const FRRec *rec,
         }
         size_t pos = (size_t)(g_fr_head % g_fr_cap);
         size_t room = g_fr_cap - pos;
-        if (room < need) {
-            /* Kayit siniri asmasin: padding kaydi yaz, basa don */
+
+        /* Invaryant: bosluk (0, FR_HDR) araliginda kalmaz. Bozulmus ring
+         * gorulurse guvenli tarafta kalip ring'i bosalt. */
+        if (room < FR_HDR) {
+            g_fr_head = 0;
+            g_fr_tail = 0;
+            g_fr_frames = 0;
+            continue;
+        }
+
+        /* Kayit sigmiyorsa ya da yazilinca kuyrukta baslik sigmayacak
+         * kadar bosluk kalacaksa (0 < after < FR_HDR) bu turda kayit
+         * yazmak yerine tum boslugu PAD kaydiyla doldurup basa don.
+         * Boylece kalan bosluk asla (0 < rem < FR_HDR) olmaz. */
+        size_t after = (room >= need) ? (room - need) : 0;
+        int need_pad = (room < need) || (after > 0 && after < FR_HDR);
+        if (need_pad) {
             while (g_fr_tail < g_fr_head &&
                    (g_fr_cap - (g_fr_head - g_fr_tail)) < room)
                 fr_evict_one_locked();
-            if (g_fr_head == g_fr_tail) continue;
+            if (g_fr_head == g_fr_tail) continue;  /* ring bos -> 0'dan basla */
             FRRec pr;
             memset(&pr, 0, sizeof(pr));
             pr.magic = FR_MAGIC_PAD;
             pr.caplen = (uint32_t)room;
-            if (room >= sizeof(FRRec))
-                memcpy(g_fr_buf + pos, &pr, sizeof(pr));
-            g_fr_head += room;
+            memcpy(g_fr_buf + pos, &pr, sizeof(pr));
+            g_fr_head += room;   /* tam sinirda wrap: head % cap == 0 */
             continue;
         }
+
+        /* Burada room >= need ve (after == 0 || after >= FR_HDR). */
         while (g_fr_tail < g_fr_head &&
                (g_fr_cap - (g_fr_head - g_fr_tail)) < need)
             fr_evict_one_locked();
@@ -361,6 +385,15 @@ static void fr_process_due(int force) {
     }
 }
 
+/* fr_process_due tek seferde en fazla 8 bekleyen kaydi isler; tumu
+ * bitene kadar donguyle cagrilir. */
+static void fr_flush_all_pending(void) {
+    for (int guard = 0; guard < FR_MAX_PENDING + 1; guard++) {
+        if (flight_rec_pending_count() == 0) break;
+        fr_process_due(1);
+    }
+}
+
 static void *fr_thread_main(void *arg) {
     (void)arg;
     while (!g_fr_stop) {
@@ -401,7 +434,7 @@ void flight_rec_cleanup(void) {
         platform_thread_join(g_fr_thread);
         g_fr_thread_started = 0;
     }
-    fr_process_due(1);   /* bekleyen tum kanitlari simdi muhurle */
+    fr_flush_all_pending();   /* bekleyen tum kanitlari simdi muhurle */
 
     platform_mutex_lock(&g_fr_lock);
     for (int i = 0; i < FR_MAX_PENDING; i++) {
@@ -450,7 +483,7 @@ int flight_rec_pending_count(void) {
 
 int flight_rec_flush_pending(void) {
     if (!g_fr_inited) return -1;
-    fr_process_due(1);
+    fr_flush_all_pending();
     return 0;
 }
 
@@ -539,6 +572,8 @@ void flight_rec_on_alert(const IdsGuiAlert *a, uint64_t seq, void *user) {
     uint64_t pos = g_fr_tail;
     while (pos < g_fr_head) {
         size_t off = (size_t)(pos % g_fr_cap);
+        /* Ring sonunda FR_HDR'dan az bosluk varsa baslik okunamaz. */
+        if (g_fr_cap - off < (size_t)FR_HDR) break;
         FRRec rec;
         memcpy(&rec, g_fr_buf + off, sizeof(rec));
         if (rec.magic == FR_MAGIC_PAD) {
@@ -550,6 +585,8 @@ void flight_rec_on_alert(const IdsGuiAlert *a, uint64_t seq, void *user) {
         if (rec.magic != FR_MAGIC) break;
         uint64_t sz = (uint64_t)FR_HDR + rec.caplen;
         if (pos + sz > g_fr_head) break;
+        /* Kayit govdesi buffer sonunu asmamali (bozuk ring'e karsi). */
+        if ((uint64_t)off + sz > (uint64_t)g_fr_cap) break;
         if (rec.ts >= t_start && rec.ts <= now &&
             fr_frame_matches(g_fr_buf + off + FR_HDR, (int)rec.caplen,
                              rec.dlt, ipa, ipb)) {
