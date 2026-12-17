@@ -22,6 +22,7 @@
 #include "service_probe.h"
 #include "cve_db.h"
 #include "audit_probe.h"
+#include "storage.h"
 #include "utils.h"
 #include <stdio.h>
 #include <stdlib.h>
@@ -3587,7 +3588,47 @@ static void _run_target(PsTargetRecord *r, const SessionData *sd,
                         atomic_load(&g_session_cancel)) ? 1 : 0;
     _recalc_vuln_stats_locked(d);
     d->generation++;
+
+    /* Snapshot open ports for SQLite3 scan history & diff */
+    char sip[MAX_IP_LEN] = "", sos[64] = "";
+    int svulns = d->total_vulns_found;
+    int scancelled = d->cancelled;
+    StoragePortEntry *sp_arr = NULL;
+    int sp_n = 0;
+    if (storage_is_ready() && !scancelled && d->ports_count > 0) {
+        snprintf(sip, sizeof(sip), "%s", d->target_ip);
+        snprintf(sos, sizeof(sos), "%s", d->os_guess);
+        int cap = d->ports_count < 256 ? d->ports_count : 256;
+        sp_arr = (StoragePortEntry *)calloc((size_t)cap, sizeof(StoragePortEntry));
+        if (sp_arr) {
+            for (int i = 0; i < d->ports_count && sp_n < cap; i++) {
+                if (d->ports[i].status != PORT_OPEN &&
+                    d->ports[i].status != PORT_OPEN_FILTERED) continue;
+                sp_arr[sp_n].port = d->ports[i].port;
+                snprintf(sp_arr[sp_n].proto, sizeof(sp_arr[sp_n].proto), "%s",
+                         d->scan_type == PS_SCAN_UDP ? "udp" : "tcp");
+                snprintf(sp_arr[sp_n].service, sizeof(sp_arr[sp_n].service), "%s",
+                         d->ports[i].service);
+                snprintf(sp_arr[sp_n].product, sizeof(sp_arr[sp_n].product), "%s",
+                         d->ports[i].product);
+                snprintf(sp_arr[sp_n].version, sizeof(sp_arr[sp_n].version), "%s",
+                         d->ports[i].version);
+                sp_arr[sp_n].cve_count = d->ports[i].vuln_count;
+                sp_n++;
+            }
+        }
+    }
     platform_mutex_unlock(&r->lock);
+
+    if (sp_arr) {
+        StorageSonarDiff diff;
+        if (storage_save_sonar_scan(sip, sos, sp_arr, sp_n, svulns, &diff) == 0 &&
+            diff.prev_scan_exists && (diff.new_open_ports > 0 || diff.new_cves > 0)) {
+            fprintf(stderr, "[SONAR] Diff for %s: +%d new open ports, %+d CVEs vs previous scan\n",
+                    sip, diff.new_open_ports, diff.new_cves);
+        }
+        free(sp_arr);
+    }
 }
 
 /* ---------- Oturum yöneticisi ---------- */

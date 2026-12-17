@@ -8,6 +8,8 @@
  */
 #include "arp_scanner.h"
 #include "passive_discovery.h"
+#include "oui_db.h"
+#include "storage.h"
 #include "demo.h"
 #include <stdio.h>
 #include <stdlib.h>
@@ -213,11 +215,22 @@ static const OuiEntry k_oui[] = {
     {"00:16:3E", "Xen Virtual", "Sanal Makine"},
 };
 
-static void oui_lookup(const char *mac, char *vendor, size_t vendor_len,
-                       char *hint, size_t hint_len) {
+static void scanner_oui_lookup(const char *mac, char *vendor, size_t vendor_len,
+                               char *hint, size_t hint_len) {
     if (vendor && vendor_len) vendor[0] = '\0';
     if (hint && hint_len) hint[0] = '\0';
     if (!mac || strlen(mac) < 8) return;
+
+    /* 1) Full 39k+ offline IEEE OUI database (O(log N) binary search) */
+    char vbuf[MAX_VENDOR_LEN] = "";
+    if (oui_lookup(mac, vbuf, sizeof(vbuf)) == 0 && vbuf[0]) {
+        if (vendor && vendor_len) snprintf(vendor, vendor_len, "%s", vbuf);
+        const char *gh = oui_guess_device_type(vbuf);
+        if (hint && hint_len && gh) snprintf(hint, hint_len, "%s", gh);
+        return;
+    }
+
+    /* 2) Fallback small built-in table */
     const size_t n = sizeof(k_oui) / sizeof(k_oui[0]);
     for (size_t i = 0; i < n; i++) {
         if (strncasecmp(mac, k_oui[i].prefix, 8) == 0) {
@@ -232,9 +245,9 @@ static void oui_lookup(const char *mac, char *vendor, size_t vendor_len,
     if (sscanf(mac, "%x", &b0) == 1) {
         if (b0 & 0x02) {
             if (vendor && vendor_len)
-                snprintf(vendor, vendor_len, "Rastgele MAC (LAA)");
+                snprintf(vendor, vendor_len, "Private / Randomized MAC");
         } else if (vendor && vendor_len) {
-            snprintf(vendor, vendor_len, "Bilinmiyor");
+            snprintf(vendor, vendor_len, "Unknown");
         }
     }
 }
@@ -342,7 +355,7 @@ static void type_from_vendor(Device *d) {
         strcmp(v, "Rastgele MAC (LAA)") == 0)
         return;
     char hint[32] = {0};
-    oui_lookup(d->mac, NULL, 0, hint, sizeof(hint));
+    scanner_oui_lookup(d->mac, NULL, 0, hint, sizeof(hint));
     const char *t = type_from_os_hint(hint);
     if (t) { set_type(d, t); return; }
     if (strcasestr(v, "apple")) set_type(d, "Apple/iOS");
@@ -365,7 +378,7 @@ void scanner_classify_device(Device *d, const char *gateway_ip, const char *loca
         d->is_local = 0;
         d->risk = RISK_NONE;
         set_type(d, "Router/Gateway");
-        if (!d->vendor[0]) oui_lookup(d->mac, d->vendor, sizeof(d->vendor), NULL, 0);
+        if (!d->vendor[0]) scanner_oui_lookup(d->mac, d->vendor, sizeof(d->vendor), NULL, 0);
         return;
     }
     if (local_ip && local_ip[0] && strcmp(d->ip, local_ip) == 0) {
@@ -373,12 +386,12 @@ void scanner_classify_device(Device *d, const char *gateway_ip, const char *loca
         d->is_gateway = 0;
         d->risk = RISK_NONE;
         if (!type_is_informative(d->type)) set_type(d, "Bilgisayar");
-        if (!d->vendor[0]) oui_lookup(d->mac, d->vendor, sizeof(d->vendor), NULL, 0);
+        if (!d->vendor[0]) scanner_oui_lookup(d->mac, d->vendor, sizeof(d->vendor), NULL, 0);
         return;
     }
     if (!d->vendor[0] || strcmp(d->vendor, "Bilinmiyor") == 0) {
         char hint[32] = {0};
-        oui_lookup(d->mac, d->vendor, sizeof(d->vendor), hint, sizeof(hint));
+        scanner_oui_lookup(d->mac, d->vendor, sizeof(d->vendor), hint, sizeof(hint));
         const char *t = type_from_os_hint(hint);
         if (t && !type_is_informative(d->type)) set_type(d, t);
     }
@@ -843,7 +856,7 @@ int scanner_full_scan(void) {
             Device *d = &new_devs[new_count++];
             set_str(d->ip, sizeof(d->ip), ip);
             set_str(d->mac, sizeof(d->mac), mac);
-            oui_lookup(mac, d->vendor, sizeof(d->vendor), NULL, 0);
+            scanner_oui_lookup(mac, d->vendor, sizeof(d->vendor), NULL, 0);
             d->discovered_at = now;
             d->last_seen = now;
         }
@@ -906,7 +919,7 @@ int scanner_full_scan(void) {
         Device *d = &new_devs[new_count++];
         set_str(d->ip, sizeof(d->ip), local_ip);
         set_str(d->mac, sizeof(d->mac), local_mac);
-        oui_lookup(local_mac, d->vendor, sizeof(d->vendor), NULL, 0);
+        scanner_oui_lookup(local_mac, d->vendor, sizeof(d->vendor), NULL, 0);
         d->discovered_at = now;
         d->last_seen = now;
     }
@@ -979,6 +992,14 @@ int scanner_full_scan(void) {
             g_results.unknown++;
         if (d->risk == RISK_HIGH || d->risk == RISK_CRITICAL) g_results.high_risk++;
         if (d->risk == RISK_MEDIUM) g_results.medium_risk++;
+        /* Persist discovered host to SQLite3 & restore original first_seen */
+        if (storage_is_ready() && d->mac[0]) {
+            time_t fs = storage_get_device_first_seen(d->mac);
+            if (fs > 0 && (d->discovered_at == 0 || fs < d->discovered_at))
+                d->discovered_at = fs;
+            storage_upsert_device(d->mac, d->ip, d->hostname, d->vendor,
+                                  "", d->type, d->last_seen);
+        }
     }
     int total_now = g_results.device_count;
     platform_mutex_unlock(&g_results_lock);

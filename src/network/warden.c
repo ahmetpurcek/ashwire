@@ -7,6 +7,7 @@
 
 #include "warden.h"
 #include "i18n.h"
+#include "storage.h"
 #include "warden_sig.h"
 #include <arpa/inet.h>
 #include <stdio.h>
@@ -827,6 +828,14 @@ static int ids_raise_alert_ev(const char *sig, const char *sev, double score,
     }
     int ret = g_alert_count - 1;
     platform_mutex_unlock(&g_ids_lock);
+    if (storage_is_ready()) {
+        storage_save_alert(time(NULL), out_copy.sig_name, out_copy.src_ip,
+                           out_copy.dst_ip, (int)out_copy.src_port,
+                           (int)out_copy.dst_port, out_copy.severity,
+                           out_copy.score, (int)out_copy.confidence,
+                           out_copy.status, out_copy.note, "",
+                           out_copy.description);
+    }
     if (cb) cb(&out_copy, my_seq, cb_user);
     for (int li = 0; li < ln; li++)
         if (lcbs[li]) lcbs[li](&out_copy, my_seq, lusers[li]);
@@ -4503,7 +4512,10 @@ int ids_set_alert_status(int index, int status) {
         return 0;
     platform_mutex_lock(&g_ids_lock);
     g_alert_buf[index].status = status;
+    IdsGuiAlert cp = g_alert_buf[index];
     platform_mutex_unlock(&g_ids_lock);
+    if (storage_is_ready())
+        storage_update_alert_triage(cp.sig_name, cp.src_ip, cp.status, cp.note);
     return 1;
 }
 
@@ -4514,7 +4526,10 @@ int ids_set_alert_note(int index, const char *note) {
     platform_mutex_lock(&g_ids_lock);
     strncpy(g_alert_buf[index].note, note,
             sizeof(g_alert_buf[index].note) - 1);
+    IdsGuiAlert cp = g_alert_buf[index];
     platform_mutex_unlock(&g_ids_lock);
+    if (storage_is_ready())
+        storage_update_alert_triage(cp.sig_name, cp.src_ip, cp.status, cp.note);
     return 1;
 }
 

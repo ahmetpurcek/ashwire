@@ -51,6 +51,8 @@ set(SOURCES
     src/core/platform.c
     src/core/utils.c
     src/core/i18n.c
+    src/core/oui_db.c
+    src/core/storage.c
     src/core/demo.c
 
     # network
@@ -154,7 +156,7 @@ endif()
 
 # 4) Threads (pthread) & math (libm)
 find_package(Threads REQUIRED)
-target_link_libraries(ashwire PRIVATE Threads::Threads m)
+target_link_libraries(ashwire PRIVATE Threads::Threads m ${CMAKE_DL_LIBS})
 
 # --- Runtime tools (informational only; do not block build) ---
 find_program(IPTABLES_BIN iptables)
@@ -194,6 +196,8 @@ set(ASHWIRE_PROBE_SOURCES
     src/core/platform.c
     src/core/utils.c
     src/core/i18n.c
+    src/core/oui_db.c
+    src/core/storage.c
     src/core/demo.c
     src/network/arp_scanner.c
     src/network/arp_block.c
@@ -233,7 +237,7 @@ target_compile_definitions(ashwire-probe PRIVATE _GNU_SOURCE)
 target_compile_options(ashwire-probe PRIVATE
     -Wall -Wextra -Wno-unused-parameter -Wno-missing-field-initializers
 )
-target_link_libraries(ashwire-probe PRIVATE PkgConfig::PCAP Threads::Threads m)
+target_link_libraries(ashwire-probe PRIVATE PkgConfig::PCAP Threads::Threads m ${CMAKE_DL_LIBS})
 if(OpenSSL_FOUND)
     target_compile_definitions(ashwire-probe PRIVATE HAVE_OPENSSL)
     target_link_libraries(ashwire-probe PRIVATE OpenSSL::Crypto)

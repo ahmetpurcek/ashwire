@@ -9,6 +9,7 @@
  *    Markdown (.md) ve yapisal JSON (.json) tek tik rapor uretimi.
  */
 #include "dossier.h"
+#include "storage.h"
 #include "demo.h"
 #include "arp_block.h"
 #include "atlas.h"
@@ -1084,6 +1085,18 @@ void dossier_build_snapshot(const ScanResults *scan,
         qsort(out->timeline, (size_t)out->timeline_count, sizeof(DossierTimelineEvent), dos_cmp_timeline_desc);
     if (out->rec_count > 1)
         qsort(out->recs, (size_t)out->rec_count, sizeof(DossierRec), dos_cmp_rec_desc);
+
+    /* Persist hourly network risk snapshot for DOSSIER trend chart */
+    if (!demo_is_active() && storage_is_ready() && out->host_count > 0) {
+        static time_t last_snap_ts = 0;
+        time_t now_ts = time(NULL);
+        if (last_snap_ts == 0 || (now_ts - last_snap_ts) >= 3600) {
+            last_snap_ts = now_ts;
+            storage_record_risk_snapshot(out->posture_letter, (float)out->risk_avg,
+                                         out->total_crit_vulns, out->total_alerts,
+                                         out->host_count);
+        }
+    }
 
     free(ids_hosts);
     free(ids_alerts);

@@ -13,6 +13,7 @@
 #include "arbiter.h"
 #include "arbiter_internal.h"
 #include "arbiter_backend.h"
+#include "storage.h"
 #include "raw_inject.h"
 #include "demo.h"
 
@@ -356,6 +357,7 @@ int arbiter_add_rule(const char *ip, const char *domain, int mode) {
     platform_mutex_lock(&dc_lock);
     dc_refresh_obs_blocked();
     platform_mutex_unlock(&dc_lock);
+    if (storage_is_ready()) storage_save_arbiter_rule(ip, ndom, mode);
     return idx;
 }
 
@@ -371,6 +373,7 @@ int arbiter_remove_rule(int index) {
     platform_mutex_unlock(&dc_lock);
     /* Bu kuralin kurdugu cekirdek DROP kurallarini kaldir */
     arbiter_fw_unblock_domain(rip, rdom);
+    if (storage_is_ready()) storage_delete_arbiter_rule(rip, rdom);
     /* Kural silindigi icin eslesen gozlemlerin blocked bayragini temizle */
     platform_mutex_lock(&dc_lock);
     dc_refresh_obs_blocked();

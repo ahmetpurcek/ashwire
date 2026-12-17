@@ -11,6 +11,8 @@
 #include "platform.h"
 #include "utils.h"
 #include "i18n.h"
+#include "oui_db.h"
+#include "storage.h"
 #include "demo.h"
 #include "arp_scanner.h"
 #include "siphon.h"
@@ -420,6 +422,12 @@ int main(int argc, char *argv[]) {
         return 1;
     }
 
+    /* Core persistence & offline OUI database */
+    oui_db_init();
+    if (storage_init() == 0 && !demo_mode) {
+        storage_apply_retention(ash_settings_get_int("retention_days", 90));
+    }
+
     /* Modüller başlat */
     scanner_init();
     full_monitor_init();
@@ -429,8 +437,18 @@ int main(int argc, char *argv[]) {
     arp_block_init();
     portscan_init();
     atlas_init();
+    if (!demo_mode && ash_settings_get_int("geoip_online", 0) == 0)
+        atlas_set_geoip_online(0);
     aegis_init();
     dossier_init();
+
+    if (!demo_mode && storage_is_ready() &&
+        ash_settings_get_int("arbiter_restore_on_start", 0) != 0) {
+        StorageArbiterRule saved[64];
+        int sn = storage_load_arbiter_rules(saved, 64);
+        for (int i = 0; i < sn; i++)
+            arbiter_add_rule(saved[i].ip, saved[i].domain, saved[i].mode);
+    }
 
     if (demo_mode) {
         demo_init_all();
@@ -461,6 +479,8 @@ int main(int argc, char *argv[]) {
     full_monitor_cleanup();
     ids_cleanup();
     scanner_cleanup();
+    storage_cleanup();
+    oui_db_cleanup();
     platform_cleanup();
 
     printf("Ashwire kapatildi.\n");

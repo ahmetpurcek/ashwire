@@ -1,0 +1,115 @@
+/*
+ * storage.h — SQLite3 Persistent Session & History Store (WAL mode)
+ *
+ * Stores devices, IP history, WARDEN alerts/triage, SONAR scan history/diff,
+ * ARBITER rules/rate limits, and DOSSIER risk snapshots in
+ * ~/.local/share/ashwire/ashwire.db (or :memory: in --demo mode).
+ */
+#ifndef ASHWIRE_STORAGE_H
+#define ASHWIRE_STORAGE_H
+
+#include "platform.h"
+#include <stddef.h>
+#include <stdint.h>
+#include <time.h>
+
+typedef struct {
+    int      ready;
+    int      in_memory;
+    char     db_path[512];
+    int      device_count;
+    int      alert_count;
+    int      scan_count;
+    int      rule_count;
+    int      snapshot_count;
+    uint64_t db_bytes;
+} StorageStats;
+
+typedef struct {
+    time_t ts;
+    char   grade[4];
+    float  avg_score;
+    int    crit_cves;
+    int    active_alerts;
+    int    host_count;
+} StorageRiskPoint;
+
+typedef struct {
+    char ip[MAX_IP_LEN];
+    char domain[160];
+    int  mode;
+} StorageArbiterRule;
+
+typedef struct {
+    char     ip[MAX_IP_LEN];
+    uint32_t down_kbps;
+    uint32_t up_kbps;
+} StorageRateLimit;
+
+typedef struct {
+    int  port;
+    char proto[16];
+    char service[32];
+    char product[64];
+    char version[48];
+    int  cve_count;
+} StoragePortEntry;
+
+typedef struct {
+    int  prev_scan_exists;
+    int  new_open_ports;
+    int  closed_ports;
+    int  new_cves;
+    int  new_ports_list[32];
+    int  new_ports_n;
+} StorageSonarDiff;
+
+/* Lifecycle */
+int  storage_init(void);
+int  storage_init_path(const char *custom_path); /* for unit tests */
+void storage_cleanup(void);
+int  storage_is_ready(void);
+void storage_get_stats(StorageStats *out);
+
+/* Devices & IP history: returns 1 if brand-new MAC, 0 if updated, -1 on err */
+int    storage_upsert_device(const char *mac, const char *ip, const char *hostname,
+                             const char *vendor, const char *os_guess,
+                             const char *device_type, time_t seen_at);
+time_t storage_get_device_first_seen(const char *mac);
+int    storage_set_device_meta(const char *mac, int is_trusted,
+                               const char *custom_label, const char *notes);
+
+/* WARDEN alerts & triage */
+int  storage_save_alert(time_t ts, const char *sig_name, const char *src_ip,
+                        const char *dst_ip, int src_port, int dst_port,
+                        const char *severity, double score, int confidence,
+                        int status, const char *analyst_note,
+                        const char *evidence_pcap, const char *description);
+int  storage_update_alert_triage(const char *sig_name, const char *src_ip,
+                                 int status, const char *analyst_note);
+
+/* SONAR scans, ports & diff */
+int  storage_save_sonar_scan(const char *target_ip, const char *os_guess,
+                             const StoragePortEntry *ports, int port_count,
+                             int total_vulns, StorageSonarDiff *diff_out);
+
+/* ARBITER rules & rate limits */
+int  storage_save_arbiter_rule(const char *ip, const char *domain, int mode);
+int  storage_delete_arbiter_rule(const char *ip, const char *domain);
+int  storage_load_arbiter_rules(StorageArbiterRule *out, int max);
+
+int  storage_save_ratelimit(const char *ip, uint32_t down_kbps, uint32_t up_kbps);
+int  storage_delete_ratelimit(const char *ip);
+int  storage_load_ratelimits(StorageRateLimit *out, int max);
+
+/* DOSSIER risk trend snapshots */
+int  storage_record_risk_snapshot(const char *grade, float avg_score,
+                                  int crit_cves, int active_alerts,
+                                  int host_count);
+int  storage_load_risk_snapshots(StorageRiskPoint *out, int max);
+
+/* Maintenance: retention & backup */
+int  storage_apply_retention(int keep_days);
+int  storage_backup_to(const char *dest_path);
+
+#endif /* ASHWIRE_STORAGE_H */
