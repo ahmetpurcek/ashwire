@@ -4,7 +4,7 @@
  "http://www.freedesktop.org/standards/PolicyKit/1/policyconfig.dtd">
 <policyconfig>
   <vendor>Ashwire</vendor>
-  <vendor_url>https://github.com/ashwire/ashwire</vendor_url>
+  <vendor_url>https://github.com/ahmetpurcek/ashwire</vendor_url>
   <action id="org.ashwire.pkexec">
     <description>Run Ashwire Network Security Console with elevated privileges</description>
     <message>Authentication is required to run Ashwire with full firewall and packet capture privileges</message>
