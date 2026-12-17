@@ -46,6 +46,7 @@ set(SOURCES
     src/gui/gui_aegis.c
     src/gui/gui_dossier.c
     src/gui/gui_settings.c
+    src/gui/gui_ux.c
     src/gui/gui_widgets.c
 
     # core

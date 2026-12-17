@@ -376,6 +376,9 @@ static void dos_draw_subtab_profile(int px, int py, int pw, int ph, const Dossie
             DrawTextC(ind, (int)(rr.x + rr.width) - iw, (int)rr.y + 24, 7, ic);
         }
 
+        if (hov && !ui_input_locked() && IsMouseButtonPressed(MOUSE_BUTTON_RIGHT)) {
+            ui_host_cmenu_open(h->ip, h->mac, GetMousePosition());
+        }
         if (hov && IsMouseButtonPressed(MOUSE_BUTTON_LEFT)) {
             snprintf(g_dos_sel_ip, sizeof(g_dos_sel_ip), "%s", h->ip);
             g_dos_prof_scroll = 0.0f;
@@ -991,7 +994,7 @@ static void dos_draw_subtab_studio(int px, int py, int pw, int ph, const Dossier
 
     int has_last = (g_last_exp_path[0] != '\0');
     int last_h   = has_last ? 32 : 0;
-    int drawer_h = g_exp_advanced ? (104 + sec_rows * 26) : 0;
+    int drawer_h = g_exp_advanced ? (150 + sec_rows * 26) : 0;
     int top_h    = 48 + last_h + drawer_h;
 
     /* ---- TOP PANEL: Compact Export Strip + Collapsible Options Drawer ---- */
@@ -1042,19 +1045,22 @@ static void dos_draw_subtab_studio(int px, int py, int pw, int ph, const Dossier
         DrawTextC("EXPORT:", bx, ty + 7, 7, COLOR_TEXT_DIM);
         bx += ui_text_w("EXPORT:", 7) + 8;
 
-        struct { const char *lbl; Color col; int kind; } fbtns[4] = {
-            { "HTML",       COLOR_ACCENT,      0 },
-            { "MARKDOWN",   COLOR_ACCENT2,     1 },
-            { "JSON",       COLOR_GREEN,       2 },
-            { "EXPORT ALL", COLOR_SOFT_ORANGE, 3 },
+        struct { const char *lbl; Color col; int kind; } fbtns[5] = {
+            { "HTML", COLOR_ACCENT,      0 },
+            { "PDF",  COLOR_RED,         4 },
+            { "MD",   COLOR_ACCENT2,     1 },
+            { "JSON", COLOR_GREEN,       2 },
+            { "ALL",  COLOR_SOFT_ORANGE, 3 },
         };
-        for (int i = 0; i < 4; i++) {
-            int fw = ui_text_w(fbtns[i].lbl, 7) + 20;
+        for (int i = 0; i < 5; i++) {
+            int fw = ui_text_w(fbtns[i].lbl, 7) + 18;
             if (bx + fw > bar_lim) break;
             if (ui_action_btn((Rectangle){(float)bx, (float)ty, (float)fw, 26},
                               fbtns[i].lbl, fbtns[i].col, can_exp, 7)) {
                 if (fbtns[i].kind == 0)
                     dos_do_export(DOSSIER_FMT_HTML, g_exp_opts.scope, g_dos_sel_ip);
+                else if (fbtns[i].kind == 4)
+                    dos_do_export(DOSSIER_FMT_PDF, g_exp_opts.scope, g_dos_sel_ip);
                 else if (fbtns[i].kind == 1)
                     dos_do_export(DOSSIER_FMT_MARKDOWN, g_exp_opts.scope, g_dos_sel_ip);
                 else if (fbtns[i].kind == 2)
@@ -1063,10 +1069,11 @@ static void dos_draw_subtab_studio(int px, int py, int pw, int ph, const Dossier
                     dos_do_export(DOSSIER_FMT_MARKDOWN, g_exp_opts.scope, g_dos_sel_ip);
                     dos_do_export(DOSSIER_FMT_JSON, g_exp_opts.scope, g_dos_sel_ip);
                     dos_do_export(DOSSIER_FMT_HTML, g_exp_opts.scope, g_dos_sel_ip);
-                    dos_ui_msg(0, "Exported all 3 formats (HTML + MD + JSON).");
+                    dos_do_export(DOSSIER_FMT_PDF, g_exp_opts.scope, g_dos_sel_ip);
+                    dos_ui_msg(0, "Exported all 4 formats (HTML + PDF + MD + JSON).");
                 }
             }
-            bx += fw + 6;
+            bx += fw + 5;
         }
         ty += 34;
     }
@@ -1130,6 +1137,35 @@ static void dos_draw_subtab_studio(int px, int py, int pw, int ph, const Dossier
         Rectangle r_dir = {(float)x3, (float)ty, (float)c3w, 23};
         if (GuiTextBox(r_dir, g_exp_opts.output_dir, (int)sizeof(g_exp_opts.output_dir), g_exp_edit_box == 4))
             g_exp_edit_box = (g_exp_edit_box == 4) ? 0 : 4;
+        ty += 31;
+
+        /* Row A2: White-Label Branding (Company | Client | Classification + Compliance) */
+        DrawTextC("WHITE-LABEL COMPANY", x1, ty, 7, COLOR_TEXT_DIM);
+        DrawTextC("CLIENT / ORG",        x2, ty, 7, COLOR_TEXT_DIM);
+        DrawTextC("CLASSIFICATION & COMPLIANCE", x3, ty, 7, COLOR_TEXT_DIM);
+        ty += 14;
+        Rectangle r_cmp = {(float)x1, (float)ty, (float)c1w, 23};
+        if (GuiTextBox(r_cmp, g_exp_opts.company, (int)sizeof(g_exp_opts.company), g_exp_edit_box == 5))
+            g_exp_edit_box = (g_exp_edit_box == 5) ? 0 : 5;
+        Rectangle r_cli = {(float)x2, (float)ty, (float)c2w, 23};
+        if (GuiTextBox(r_cli, g_exp_opts.client, (int)sizeof(g_exp_opts.client), g_exp_edit_box == 6))
+            g_exp_edit_box = (g_exp_edit_box == 6) ? 0 : 6;
+        {
+            static const char *const clss[3] = { "CONFIDENTIAL", "INTERNAL", "PUBLIC" };
+            int clx = x3;
+            for (int ci = 0; ci < 3; ci++) {
+                int clw = ui_text_w(clss[ci], 7) + 12;
+                if (clx + clw > x3 + c3w - 78) break;
+                int act = (strcmp(g_exp_opts.classification, clss[ci]) == 0);
+                if (ui_toggle_chip((Rectangle){(float)clx, (float)ty, (float)clw, 22},
+                                   clss[ci], act, ci == 0 ? COLOR_RED : COLOR_ACCENT2, 1, 7))
+                    snprintf(g_exp_opts.classification, sizeof(g_exp_opts.classification), "%s", clss[ci]);
+                clx += clw + 4;
+            }
+            if (ui_toggle_chip((Rectangle){(float)clx, (float)ty, 74.0f, 22},
+                               "CIS/ISO/KVKK", g_exp_opts.inc_compliance, COLOR_GREEN, 1, 7))
+                g_exp_opts.inc_compliance = !g_exp_opts.inc_compliance;
+        }
         ty += 31;
 
         /* Row B: Full-width Executive Summary */

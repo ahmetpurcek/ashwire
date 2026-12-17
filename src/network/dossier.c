@@ -10,6 +10,7 @@
  */
 #include "dossier.h"
 #include "storage.h"
+#include "i18n.h"
 #include "demo.h"
 #include "arp_block.h"
 #include "atlas.h"
@@ -260,6 +261,10 @@ void dossier_default_export_opts(DossierExportOpts *opts) {
     opts->inc_timeline        = 1;
     opts->inc_recommendations = 1;
     opts->inc_notes           = 1;
+    opts->inc_compliance      = 1;
+    snprintf(opts->classification, sizeof(opts->classification), "CONFIDENTIAL");
+    ash_settings_get("whitelabel_company", opts->company, sizeof(opts->company));
+    ash_settings_get("whitelabel_client", opts->client, sizeof(opts->client));
 }
 
 /* ===== Yardimci Isimlendiriciler & Zaman Cozumleme ===== */
@@ -1273,10 +1278,28 @@ static int dos_export_html(FILE *fp, const DossierSnapshot *snap,
           ".actions,.filter-bar{display:none!important}.sec,.hdr,.host-card{box-shadow:none}}\n"
           "</style>\n</head>\n<body>\n<div class=\"wrap\">\n", fp);
 
-    /* Header + SVG Risk Gauge */
-    fputs("<div class=\"hdr\"><div><div class=\"brand\">ASHWIRE · DOSSIER 360° REPORT</div><h1>", fp);
+    /* Header + SVG Risk Gauge (with White-Label Branding & Classification) */
+    fputs("<div class=\"hdr\"><div><div class=\"brand\">", fp);
+    if (opts->company[0]) {
+        dos_fputs_html(fp, opts->company);
+        fputs(" · SECURITY AUDIT", fp);
+    } else {
+        fputs("ASHWIRE · DOSSIER 360° REPORT", fp);
+    }
+    if (opts->classification[0]) {
+        fputs(" &nbsp;<span class=\"pill crit\">", fp);
+        dos_fputs_html(fp, opts->classification);
+        fputs("</span>", fp);
+    }
+    fputs("</div><h1>", fp);
     dos_fputs_html(fp, opts->title[0] ? opts->title : "Ashwire Security Report");
-    fputs("</h1><div class=\"meta\"><span><b>Date:</b> ", fp);
+    fputs("</h1><div class=\"meta\">", fp);
+    if (opts->client[0]) {
+        fputs("<span><b>Client:</b> ", fp);
+        dos_fputs_html(fp, opts->client);
+        fputs("</span>", fp);
+    }
+    fputs("<span><b>Date:</b> ", fp);
     dos_fputs_html(fp, gen_dt);
     fputs("</span><span><b>Analyst:</b> ", fp);
     dos_fputs_html(fp, opts->analyst[0] ? opts->analyst : "-");
@@ -1318,7 +1341,71 @@ static int dos_export_html(FILE *fp, const DossierSnapshot *snap,
     /* Executive Summary */
     fputs("<div class=\"sec\"><h2>Executive Summary</h2><p style=\"margin:0;color:var(--sec)\">", fp);
     dos_fputs_html(fp, exec_txt);
-    fputs("</p></div>\n", fp);
+    fputs("</p>", fp);
+
+    /* Inline SVG Risk Trend Chart from SQLite3 risk_snapshots */
+    if (!single) {
+        StorageRiskPoint pts[30];
+        int pn = storage_load_risk_snapshots(pts, 30);
+        if (pn >= 2) {
+            fputs("<h3 style=\"margin-top:16px\">Historical Risk Score Trend</h3>"
+                  "<svg width=\"100%\" height=\"110\" viewBox=\"0 0 600 110\" style=\"background:var(--surf);border:1px solid var(--bd);border-radius:6px\">"
+                  "<line x1=\"32\" y1=\"20\" x2=\"586\" y2=\"20\" stroke=\"#2b2d34\" stroke-dasharray=\"3,3\"/>"
+                  "<line x1=\"32\" y1=\"55\" x2=\"586\" y2=\"55\" stroke=\"#2b2d34\" stroke-dasharray=\"3,3\"/>"
+                  "<line x1=\"32\" y1=\"90\" x2=\"586\" y2=\"90\" stroke=\"#2b2d34\"/>"
+                  "<text x=\"6\" y=\"24\" fill=\"#8a847e\" font-size=\"9\">100</text>"
+                  "<text x=\"10\" y=\"59\" fill=\"#8a847e\" font-size=\"9\">50</text>"
+                  "<text x=\"16\" y=\"94\" fill=\"#8a847e\" font-size=\"9\">0</text>"
+                  "<polyline fill=\"none\" stroke=\"#fab024\" stroke-width=\"2.2\" points=\"", fp);
+            for (int i = 0; i < pn; i++) {
+                float x = 36.0f + (546.0f * (float)i) / (float)(pn - 1);
+                float sc = pts[i].avg_score;
+                if (sc < 0.0f) sc = 0.0f;
+                if (sc > 100.0f) sc = 100.0f;
+                float y = 90.0f - (sc * 0.70f);
+                fprintf(fp, "%.1f,%.1f ", x, y);
+            }
+            fputs("\"/>", fp);
+            for (int i = 0; i < pn; i++) {
+                float x = 36.0f + (546.0f * (float)i) / (float)(pn - 1);
+                float sc = pts[i].avg_score;
+                if (sc < 0.0f) sc = 0.0f;
+                if (sc > 100.0f) sc = 100.0f;
+                float y = 90.0f - (sc * 0.70f);
+                fprintf(fp, "<circle cx=\"%.1f\" cy=\"%.1f\" r=\"3.2\" fill=\"#f54844\"/>", x, y);
+            }
+            fputs("</svg>", fp);
+        }
+    }
+
+    /* Compliance Mapping Matrix (CIS v8, ISO 27001:2022, NIS2, KVKK) + Hardening Snippets */
+    if (opts->inc_compliance) {
+        int cve_fail   = (snap->total_crit_vulns > 0);
+        int ids_fail   = (snap->total_alerts > 0);
+        int port_warn  = (snap->total_open_ports > 0);
+        int aegis_ok   = (snap->aegis_mode != AEGIS_MODE_OFF);
+        fputs("<h3 style=\"margin-top:16px\">Compliance Control Mapping (CIS v8 · ISO 27001 · NIS2 · KVKK)</h3>"
+              "<table><thead><tr><th>Domain</th><th>CIS v8</th><th>ISO 27001:2022</th><th>NIS2 / KVKK</th><th>Status</th><th>Copy-Paste Remediation</th></tr></thead><tbody>", fp);
+        fprintf(fp,
+            "<tr><td>Vulnerability Mgmt</td><td>CIS 7.1, 7.4</td><td>A.8.8</td><td>Art. 21(2)(e) / Tech-03</td>"
+            "<td><span class=\"pill %s\">%s</span></td>"
+            "<td class=\"mono\">sudo apt update &amp;&amp; sudo apt full-upgrade -y</td></tr>"
+            "<tr><td>Network Monitoring &amp; IDS</td><td>CIS 13.3, 13.6</td><td>A.8.16</td><td>Art. 21(2)(b) / Tech-07</td>"
+            "<td><span class=\"pill %s\">%s</span></td>"
+            "<td class=\"mono\">sudo ashwire --headless --iface eth0 --out /var/log/ashwire.jsonl</td></tr>"
+            "<tr><td>Port &amp; Service Hardening</td><td>CIS 4.8</td><td>A.8.20</td><td>Art. 21(2)(a) / Tech-02</td>"
+            "<td><span class=\"pill %s\">%s</span></td>"
+            "<td class=\"mono\">sudo ufw default deny incoming &amp;&amp; sudo ufw enable</td></tr>"
+            "<tr><td>Incident Containment</td><td>CIS 17.4</td><td>A.5.25</td><td>Art. 23 / Breach-72h</td>"
+            "<td><span class=\"pill %s\">%s</span></td>"
+            "<td class=\"mono\">Enable AEGIS ASK_ME or FULL_AUTO + Telegram/Syslog webhook</td></tr>",
+            cve_fail ? "crit" : "low", cve_fail ? "ACTION REQUIRED" : "PASS",
+            ids_fail ? "high" : "low", ids_fail ? "ALERTS ACTIVE" : "MONITORED",
+            port_warn ? "med" : "low", port_warn ? "REVIEW PORTS" : "PASS",
+            aegis_ok ? "low" : "med", aegis_ok ? "ACTIVE" : "RECOMMENDED");
+        fputs("</tbody></table>", fp);
+    }
+    fputs("</div>\n", fp);
 
     /* KPI Cards */
     if (!single) {
@@ -1945,6 +2032,86 @@ static int dos_export_json(FILE *fp, const DossierSnapshot *snap,
     return 0;
 }
 
+static int dos_exec_pdf_tool(char *const argv[]) {
+    pid_t pid = fork();
+    if (pid < 0) return -1;
+    if (pid == 0) {
+        int dn = open("/dev/null", O_RDWR);
+        if (dn >= 0) {
+            dup2(dn, STDIN_FILENO);
+            dup2(dn, STDOUT_FILENO);
+            dup2(dn, STDERR_FILENO);
+            if (dn > 2) close(dn);
+        }
+        execvp(argv[0], argv);
+        _exit(127);
+    }
+    int st = 0;
+    while (waitpid(pid, &st, 0) < 0) {
+        if (errno != EINTR) return -1;
+    }
+    return (WIFEXITED(st) && WEXITSTATUS(st) == 0) ? 0 : -1;
+}
+
+static void pdf_esc_text(const char *in, char *out, size_t sz) {
+    size_t j = 0;
+    for (size_t i = 0; in && in[i] && j + 2 < sz; i++) {
+        unsigned char c = (unsigned char)in[i];
+        if (c == '(' || c == ')' || c == '\\') { out[j++] = '\\'; out[j++] = (char)c; }
+        else if (c >= 32 && c < 127) { out[j++] = (char)c; }
+        else if (c >= 128) { out[j++] = ' '; }
+    }
+    out[j] = '\0';
+}
+
+/* Built-in native PDF 1.4 fallback when weasyprint/chromium/wkhtmltopdf are unavailable */
+static int dos_write_native_pdf(const char *pdf_path, const DossierSnapshot *snap,
+                                const DossierExportOpts *opts, const DossierHost *single) {
+    FILE *f = fopen(pdf_path, "wb");
+    if (!f) return -1;
+    char stream[8192];
+    size_t sp = 0;
+    char t1[160], t2[160], t3[160];
+    pdf_esc_text(opts->title[0] ? opts->title : "Ashwire Security Report", t1, sizeof(t1));
+    pdf_esc_text(opts->company[0] ? opts->company : "Ashwire SOC", t2, sizeof(t2));
+    pdf_esc_text(opts->classification[0] ? opts->classification : "CONFIDENTIAL", t3, sizeof(t3));
+
+    sp += (size_t)snprintf(stream + sp, sizeof(stream) - sp,
+        "BT /F1 16 Tf 48 760 Td (%s) Tj /F1 10 Tf 0 -20 Td (%s | %s) Tj "
+        "0 -22 Td (Network: %s | Grade: %s | Hosts: %d | Alerts: %d | CVEs: %d [%d crit]) Tj ",
+        t1, t2, t3,
+        snap->network_range[0] ? snap->network_range : "LAN",
+        snap->posture_letter, snap->host_count, snap->total_alerts,
+        snap->total_vulns, snap->total_crit_vulns);
+
+    int maxh = single ? 1 : (snap->host_count < 24 ? snap->host_count : 24);
+    for (int i = 0; i < maxh && sp + 200 < sizeof(stream); i++) {
+        const DossierHost *h = single ? single : &snap->hosts[i];
+        char line[192], esc[256];
+        snprintf(line, sizeof(line), "%.45s  (%.48s)  Risk:%d/100  Ports:%d  CVEs:%d  Alerts:%d",
+                 h->ip, h->hostname[0] ? h->hostname : h->device_type,
+                 h->risk_total, h->open_ports_total, h->vuln_total, h->alert_total);
+        pdf_esc_text(line, esc, sizeof(esc));
+        sp += (size_t)snprintf(stream + sp, sizeof(stream) - sp, "0 -15 Td (%s) Tj ", esc);
+    }
+    sp += (size_t)snprintf(stream + sp, sizeof(stream) - sp, "ET\n");
+
+    long off[6];
+    fputs("%PDF-1.4\n", f);
+    off[1] = ftell(f); fputs("1 0 obj << /Type /Catalog /Pages 2 0 R >> endobj\n", f);
+    off[2] = ftell(f); fputs("2 0 obj << /Type /Pages /Kids [3 0 R] /Count 1 >> endobj\n", f);
+    off[3] = ftell(f); fputs("3 0 obj << /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F1 4 0 R >> >> /Contents 5 0 R >> endobj\n", f);
+    off[4] = ftell(f); fputs("4 0 obj << /Type /Font /Subtype /Type1 /BaseFont /Helvetica >> endobj\n", f);
+    off[5] = ftell(f);
+    fprintf(f, "5 0 obj << /Length %zu >> stream\n%sendstream\nendobj\n", sp, stream);
+    long xref = ftell(f);
+    fputs("xref\n0 6\n0000000000 65535 f \n", f);
+    for (int i = 1; i <= 5; i++) fprintf(f, "%010ld 00000 n \n", off[i]);
+    fprintf(f, "trailer << /Size 6 /Root 1 0 R >>\nstartxref\n%ld\n%%%%EOF\n", xref);
+    fclose(f);
+    return 0;
+}
+
 /* ===== Genel Disa Aktarma Giris Noktasi ===== */
 int dossier_export_report(const DossierSnapshot *snap,
                           const DossierExportOpts *opts,
@@ -1996,7 +2163,8 @@ int dossier_export_report(const DossierSnapshot *snap,
     strftime(ts, sizeof(ts), "%Y%m%d_%H%M%S", &tmv);
 
     const char *ext = (opts->format == DOSSIER_FMT_HTML) ? "html"
-                      : (opts->format == DOSSIER_FMT_MARKDOWN ? "md" : "json");
+                      : (opts->format == DOSSIER_FMT_MARKDOWN ? "md"
+                      : (opts->format == DOSSIER_FMT_PDF ? "pdf" : "json"));
 
     char fname[128];
     if (single) {
@@ -2016,6 +2184,43 @@ int dossier_export_report(const DossierSnapshot *snap,
     size_t dlen = strlen(dir);
     while (dlen > 1 && dir[dlen - 1] == '/') dir[--dlen] = '\0';
     snprintf(full, sizeof(full), "%.255s/%.127s", dir, fname);
+
+    if (opts->format == DOSSIER_FMT_PDF) {
+        char tmp_html[420];
+        snprintf(tmp_html, sizeof(tmp_html), "%s.tmp.html", full);
+        FILE *hfp = fopen(tmp_html, "w");
+        if (!hfp) {
+            if (err_out) snprintf(err_out, err_sz, "Failed to write temp HTML: %s", strerror(errno));
+            return -1;
+        }
+        dos_export_html(hfp, snap, opts, single);
+        fclose(hfp);
+
+        int pdf_ok = -1;
+        if (access("/usr/bin/weasyprint", X_OK) == 0) {
+            char *av[] = {"/usr/bin/weasyprint", tmp_html, full, NULL};
+            pdf_ok = dos_exec_pdf_tool(av);
+        }
+        if (pdf_ok != 0 && access("/usr/bin/wkhtmltopdf", X_OK) == 0) {
+            char *av[] = {"/usr/bin/wkhtmltopdf", "--quiet", tmp_html, full, NULL};
+            pdf_ok = dos_exec_pdf_tool(av);
+        }
+        if (pdf_ok != 0 && access("/usr/bin/chromium", X_OK) == 0) {
+            char pdf_arg[460], url_arg[460];
+            snprintf(pdf_arg, sizeof(pdf_arg), "--print-to-pdf=%s", full);
+            snprintf(url_arg, sizeof(url_arg), "file://%s", tmp_html);
+            char *av[] = {"/usr/bin/chromium", "--headless", "--disable-gpu",
+                          "--no-sandbox", pdf_arg, url_arg, NULL};
+            pdf_ok = dos_exec_pdf_tool(av);
+        }
+        unlink(tmp_html);
+        if (pdf_ok != 0) {
+            pdf_ok = dos_write_native_pdf(full, snap, opts, single);
+        }
+        dos_fix_owner(full);
+        if (out_path && out_path_sz) snprintf(out_path, out_path_sz, "%s", full);
+        return pdf_ok;
+    }
 
     FILE *fp = fopen(full, "w");
     if (!fp) {

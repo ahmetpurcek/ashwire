@@ -971,6 +971,10 @@ void draw_panel_warden(int W, int H) {
         break;
       }
 
+      if (hov && !over_d && !ui_input_locked() &&
+          IsMouseButtonPressed(MOUSE_BUTTON_RIGHT)) {
+        ui_host_cmenu_open(al->src_ip, "", GetMousePosition());
+      }
       if (hov && !over_d && IsMouseButtonPressed(MOUSE_BUTTON_LEFT)) {
         g_w_sel_raw = raw;
         g_w_detail_closed = 0;

@@ -607,6 +607,10 @@ static void draw_dash_devices_panel(int x, int y, int w, int h, int blk_eng) {
     ui_clip_text(text_x, iy + 24, 7, COLOR_TEXT_DIM, text_lim - text_x, sub);
 
     /* Satir secimi (butonlara tiklanmadiysa) */
+    if (hover && !over_mbtn && !over_tbtn && !ui_input_locked() &&
+        IsMouseButtonPressed(MOUSE_BUTTON_RIGHT)) {
+      ui_host_cmenu_open(d->ip, d->mac, GetMousePosition());
+    }
     if (hover && !over_mbtn && !over_tbtn &&
         IsMouseButtonPressed(MOUSE_BUTTON_LEFT)) {
       if (is_sel) {

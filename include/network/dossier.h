@@ -56,7 +56,8 @@ typedef enum {
 typedef enum {
     DOSSIER_FMT_HTML     = 0,
     DOSSIER_FMT_MARKDOWN = 1,
-    DOSSIER_FMT_JSON     = 2
+    DOSSIER_FMT_JSON     = 2,
+    DOSSIER_FMT_PDF      = 3
 } DossierExportFormat;
 
 typedef enum {
@@ -314,6 +315,12 @@ typedef struct {
     int  inc_timeline;
     int  inc_recommendations;
     int  inc_notes;
+    /* Report 2: White-Label & Compliance */
+    int  inc_compliance;
+    char company[64];
+    char client[64];
+    char classification[24];        /* CONFIDENTIAL / INTERNAL / RESTRICTED / PUBLIC */
+    char logo_path[256];
 } DossierExportOpts;
 
 /* ===== Yasam Dongusu & Kalici Analist Notlari ===== */
