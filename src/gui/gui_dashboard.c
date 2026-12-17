@@ -148,9 +148,9 @@ void draw_header(int W) {
   int stw = ui_text_w(stt, 8);
   int stw_max = ui_text_w("MONITORING", 8);
   int stx = (int)cfg_btn.x - 10 - stw;
-  int fixed_right_bound = (int)cfg_btn.x - 10 - stw_max - 22;
+  int fixed_right_bound = (int)cfg_btn.x - 10 - stw_max - 36;
 
-  /* Orta: Pencerenin sabit merkezine kilitli ust sekmeler (durum degisse de oynamaz) */
+  /* Orta: Sol logo ve sag durum kumesi arasinda dengeli ortalanmis ust sekmeler */
   const char *labels[] = {"DASHBOARD", "ATLAS", "WARDEN", "SIPHON",
                             "SONAR", "ARBITER", "AEGIS", "DOSSIER"};
   AegisStats aegis_hdr;
@@ -172,7 +172,7 @@ void draw_header(int W) {
   if (tab_gap < 14) tab_gap = 14;
   int total_tabs_w = sum_tw + tab_gap * ((int)TAB_COUNT - 1);
 
-  int tx = (W - total_tabs_w) / 2;
+  int tx = left_end + (fixed_right_bound - left_end - total_tabs_w) / 2;
   if (tx + total_tabs_w > fixed_right_bound)
     tx = fixed_right_bound - total_tabs_w;
   if (tx < left_end)

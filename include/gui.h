@@ -73,6 +73,7 @@ void gui_cleanup(void);
 void gui_draw(void);
 int  gui_should_close(void);
 void gui_select_device(const char *ip);
+void gui_set_screenshot_dir(const char *dir);
 
 #endif /* GUI_H */
 

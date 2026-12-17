@@ -739,7 +739,7 @@ int cve_db_match(const char *product, const char *service,
                 out[i].match_confidence = 45;
             if (!strstr(out[i].description, "backport")) {
                 char tmp[256];
-                snprintf(tmp, sizeof(tmp), "Olası (backport): %s",
+                snprintf(tmp, sizeof(tmp), "Likely backport: %s",
                          out[i].description);
                 copy_str(out[i].description, sizeof(out[i].description), tmp);
             }
@@ -748,7 +748,7 @@ int cve_db_match(const char *product, const char *service,
                 if (cur + 1 < sizeof(out[i].recommendation))
                     snprintf(out[i].recommendation + cur,
                              sizeof(out[i].recommendation) - cur,
-                             " Dağıtım backport yaması doğrulanmalı.");
+                             " Verify distro backport patch.");
             }
         }
     }

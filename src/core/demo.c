@@ -348,11 +348,11 @@ static void demo_seed_scanner(void) {
     sr.total = sr.device_count;
     scanner_demo_set_results(&sr);
 
-    scanner_log("Arayuz: eth0 | IP: 10.42.0.5 | Ag: 10.42.0.0/24");
+    scanner_log("Interface: eth0 | IP: 10.42.0.5 | Subnet: 10.42.0.0/24");
     scanner_log("Gateway: 10.42.0.1 (D4:CA:6D:10:42:01)");
-    scanner_log("ARP kesfi tamamlandi: %d aktif cihaz siniflandirildi", DEMO_DEV_COUNT);
-    scanner_log("UYARI: Yeni bilinmeyen MAC tespit edildi -> 10.42.0.199 (02:DE:AD:99:19:90)");
-    scanner_log("WARDEN IDS + ARBITER + AEGIS SOAR senkronize edildi");
+    scanner_log("ARP discovery complete: %d active hosts classified", DEMO_DEV_COUNT);
+    scanner_log("WARNING: Unknown MAC detected -> 10.42.0.199 (02:DE:AD:99:19:90)");
+    scanner_log("WARDEN IDS + ARBITER + AEGIS SOAR synchronized");
 }
 
 /* ==================================================================
@@ -614,7 +614,7 @@ static void demo_seed_sonar(void) {
                       "Grafana Telemetry Dashboard", "HTTP/1.1 302 Found",
                       1.92, 64, 0, 92, "Linux");
         demo_add_port(p, &n, 6379, PORT_OPEN, "redis", "Redis", "6.2.5",
-                      "NOAUTH devre disi — dahili onbellek", "+PONG",
+                      "NOAUTH disabled — internal cache", "+PONG",
                       0.74, 64, 0, 98, "Linux");
         demo_add_port(p, &n, 5432, PORT_FILTERED, "postgresql", "PostgreSQL", "",
                       "Firewall (iptables DROP)", "", 0.0, 64, 0, 0, "Linux");
@@ -784,22 +784,22 @@ static void demo_seed_aegis(void) {
     evs[0].expires_ts = now + 280;
     evs[0].status = AEGIS_EV_ACTIVE;
     evs[0].rule_id = 1;
-    strncpy(evs[0].rule_name, "ARP Spoof / MITM Karantinası", sizeof(evs[0].rule_name) - 1);
+    strncpy(evs[0].rule_name, "ARP Spoof / MITM Quarantine", sizeof(evs[0].rule_name) - 1);
     evs[0].trigger = AEGIS_TRG_IDS_ALERT;
     evs[0].actions = AEGIS_ACT_ARP_BLOCK | AEGIS_ACT_PCAP_REC;
     evs[0].applied_actions = AEGIS_ACT_ARP_BLOCK;
     strncpy(evs[0].target_ip,  "10.42.0.199",       sizeof(evs[0].target_ip) - 1);
     strncpy(evs[0].target_mac, "02:DE:AD:99:19:90", sizeof(evs[0].target_mac) - 1);
     strncpy(evs[0].pcap_path,  "/tmp/aegis_10_42_0_199_demo.pcap", sizeof(evs[0].pcap_path) - 1);
-    strncpy(evs[0].detail,     "ARP Spoof / MITM Saldirisi (KRITIK, %98 guven)", sizeof(evs[0].detail) - 1);
-    strncpy(evs[0].outcome,    "ARP KES + Adli PCAP kaydi baslatildi", sizeof(evs[0].outcome) - 1);
+    strncpy(evs[0].detail,     "ARP Spoof / MITM Attack (CRITICAL, 98% conf)", sizeof(evs[0].detail) - 1);
+    strncpy(evs[0].outcome,    "ARP CUT + forensic PCAP recording started", sizeof(evs[0].outcome) - 1);
 
     /* 2. Aktif Hiz Limiti + Watchlist (canli TTL geri sayimi: 3 dk 50 sn) */
     evs[1].created_ts = now - 70;
     evs[1].expires_ts = now + 230;
     evs[1].status = AEGIS_EV_ACTIVE;
     evs[1].rule_id = 2;
-    strncpy(evs[1].rule_name, "Port Tarama & Brute Force Freni", sizeof(evs[1].rule_name) - 1);
+    strncpy(evs[1].rule_name, "Port Scan & Brute Force Brake", sizeof(evs[1].rule_name) - 1);
     evs[1].trigger = AEGIS_TRG_IDS_ALERT;
     evs[1].actions = AEGIS_ACT_RATE_LIMIT | AEGIS_ACT_WATCHLIST;
     evs[1].applied_actions = AEGIS_ACT_RATE_LIMIT;
@@ -807,74 +807,74 @@ static void demo_seed_aegis(void) {
     evs[1].rl_up_kbps = 256;
     strncpy(evs[1].target_ip,  "10.42.0.199",       sizeof(evs[1].target_ip) - 1);
     strncpy(evs[1].target_mac, "02:DE:AD:99:19:90", sizeof(evs[1].target_mac) - 1);
-    strncpy(evs[1].detail,     "SSH Brute Force + SYN Port Tarama (96 port)", sizeof(evs[1].detail) - 1);
-    strncpy(evs[1].outcome,    "Hız Limiti (512/256 kbit) + İzleme Listesi", sizeof(evs[1].outcome) - 1);
+    strncpy(evs[1].detail,     "SSH Brute Force + SYN Port Scan (96 ports)", sizeof(evs[1].detail) - 1);
+    strncpy(evs[1].outcome,    "Rate Limit (512/256 kbit) + Watchlist", sizeof(evs[1].outcome) - 1);
 
-    /* 3. Onay Kuyrugu #1 (kullanici videoda tek tikla ONAYLA diyebilir!) */
+    /* 3. Onay Kuyrugu #1 */
     evs[2].created_ts = now - 45;
     evs[2].expires_ts = 0;
     evs[2].status = AEGIS_EV_PENDING;
     evs[2].rule_id = 5;
-    strncpy(evs[2].rule_name, "Şüpheli Domain / Madenci Engeli", sizeof(evs[2].rule_name) - 1);
+    strncpy(evs[2].rule_name, "Suspicious / Miner Domain Block", sizeof(evs[2].rule_name) - 1);
     evs[2].trigger = AEGIS_TRG_DOMAIN;
     evs[2].actions = AEGIS_ACT_ARBITER_BLK;
     strncpy(evs[2].target_ip,  "10.42.0.22",        sizeof(evs[2].target_ip) - 1);
     strncpy(evs[2].target_mac, "C0:56:E3:10:42:22", sizeof(evs[2].target_mac) - 1);
     strncpy(evs[2].domain,     "telemetry.c2-relay.net", sizeof(evs[2].domain) - 1);
-    strncpy(evs[2].detail,     "IoT kamera periyodik C2 DNS sorgusu tespit edildi", sizeof(evs[2].detail) - 1);
-    strncpy(evs[2].outcome,    "Analist onayı bekleniyor (ARBITER DNS+RST)", sizeof(evs[2].outcome) - 1);
+    strncpy(evs[2].detail,     "IoT camera periodic C2 DNS beacon detected", sizeof(evs[2].detail) - 1);
+    strncpy(evs[2].outcome,    "Awaiting analyst approval (ARBITER DNS+RST)", sizeof(evs[2].outcome) - 1);
 
     /* 4. Onay Kuyrugu #2 */
     evs[3].created_ts = now - 95;
     evs[3].expires_ts = 0;
     evs[3].status = AEGIS_EV_PENDING;
     evs[3].rule_id = 2;
-    strncpy(evs[3].rule_name, "Port Tarama & Brute Force Freni", sizeof(evs[3].rule_name) - 1);
+    strncpy(evs[3].rule_name, "Port Scan & Brute Force Brake", sizeof(evs[3].rule_name) - 1);
     evs[3].trigger = AEGIS_TRG_IDS_ALERT;
     evs[3].actions = AEGIS_ACT_RATE_LIMIT | AEGIS_ACT_WATCHLIST;
     evs[3].rl_down_kbps = 1000;
     evs[3].rl_up_kbps = 500;
     strncpy(evs[3].target_ip,  "10.42.0.22",        sizeof(evs[3].target_ip) - 1);
     strncpy(evs[3].target_mac, "C0:56:E3:10:42:22", sizeof(evs[3].target_mac) - 1);
-    strncpy(evs[3].detail,     "Yavaş (Stealth) Port Taraması -> 10.42.0.15", sizeof(evs[3].detail) - 1);
-    strncpy(evs[3].outcome,    "Analist onayı bekleniyor (1000/500 kbit)", sizeof(evs[3].outcome) - 1);
+    strncpy(evs[3].detail,     "Slow (Stealth) Port Scan -> 10.42.0.15", sizeof(evs[3].detail) - 1);
+    strncpy(evs[3].outcome,    "Awaiting analyst approval (1000/500 kbit)", sizeof(evs[3].outcome) - 1);
 
     /* 5. Beyaz Liste Korumasi (Safelist engelledi) */
     evs[4].created_ts = now - 160;
     evs[4].status = AEGIS_EV_BLOCKED_SAFE;
     evs[4].rule_id = 4;
-    strncpy(evs[4].rule_name, "Kritik CVE & Riskli Port", sizeof(evs[4].rule_name) - 1);
+    strncpy(evs[4].rule_name, "Critical CVE & Risky Port", sizeof(evs[4].rule_name) - 1);
     evs[4].trigger = AEGIS_TRG_SONAR_CVE;
     evs[4].actions = AEGIS_ACT_WATCHLIST | AEGIS_ACT_NOTIFY;
     strncpy(evs[4].target_ip,  "10.42.0.15",        sizeof(evs[4].target_ip) - 1);
     strncpy(evs[4].target_mac, "00:11:32:10:42:15", sizeof(evs[4].target_mac) - 1);
     strncpy(evs[4].detail,     "Samba 4.13.5 (CVE-2021-44142, CVSS 9.9)", sizeof(evs[4].detail) - 1);
-    strncpy(evs[4].outcome,    "Beyaz Liste koruması: karantina engellendi", sizeof(evs[4].outcome) - 1);
+    strncpy(evs[4].outcome,    "Safelist protection: quarantine prevented", sizeof(evs[4].outcome) - 1);
 
     /* 6. Simule Edilmis Olay */
     evs[5].created_ts = now - 240;
     evs[5].status = AEGIS_EV_SIMULATED;
     evs[5].rule_id = 4;
-    strncpy(evs[5].rule_name, "Kritik CVE & Riskli Port", sizeof(evs[5].rule_name) - 1);
+    strncpy(evs[5].rule_name, "Critical CVE & Risky Port", sizeof(evs[5].rule_name) - 1);
     evs[5].trigger = AEGIS_TRG_SONAR_CVE;
     evs[5].actions = AEGIS_ACT_WATCHLIST | AEGIS_ACT_NOTIFY;
     strncpy(evs[5].target_ip,  "10.42.0.10",        sizeof(evs[5].target_ip) - 1);
     strncpy(evs[5].target_mac, "00:1B:21:10:42:10", sizeof(evs[5].target_mac) - 1);
     strncpy(evs[5].detail,     "Apache 2.4.49 + OpenSSH 8.9p1 (CVSS 9.8)", sizeof(evs[5].detail) - 1);
-    strncpy(evs[5].outcome,    "Dry-Run simülasyonu: izleme + bildirim", sizeof(evs[5].outcome) - 1);
+    strncpy(evs[5].outcome,    "Dry-Run simulation: watchlist + alert", sizeof(evs[5].outcome) - 1);
 
     /* 7. Geri Alinmis Olay */
     evs[6].created_ts = now - 420;
     evs[6].status = AEGIS_EV_REVERTED;
     evs[6].rule_id = 3;
-    strncpy(evs[6].rule_name, "Yeni Cihaz İzleme + SONAR", sizeof(evs[6].rule_name) - 1);
+    strncpy(evs[6].rule_name, "New Device Watch + SONAR", sizeof(evs[6].rule_name) - 1);
     evs[6].trigger = AEGIS_TRG_NEW_DEVICE;
     evs[6].actions = AEGIS_ACT_WATCHLIST | AEGIS_ACT_SONAR_SCAN;
     evs[6].applied_actions = AEGIS_ACT_WATCHLIST;
     strncpy(evs[6].target_ip,  "10.42.0.88",        sizeof(evs[6].target_ip) - 1);
     strncpy(evs[6].target_mac, "64:CC:2E:10:42:88", sizeof(evs[6].target_mac) - 1);
-    strncpy(evs[6].detail,     "Baseline sonrası yeni MAC: guest-android", sizeof(evs[6].detail) - 1);
-    strncpy(evs[6].outcome,    "Geri alındı: Misafir cihaz doğrulandı", sizeof(evs[6].outcome) - 1);
+    strncpy(evs[6].detail,     "New MAC after baseline: guest-android", sizeof(evs[6].detail) - 1);
+    strncpy(evs[6].outcome,    "Reverted: guest device verified", sizeof(evs[6].outcome) - 1);
 
     /* Olaylar eskiden yeniye dizilir -> AEGIS en yeniyi (AKTIF/ONAY) en ustte gosterir */
     AegisEvent ordered[7];
@@ -890,16 +890,16 @@ static void demo_seed_aegis(void) {
  * ================================================================== */
 
 static void demo_seed_dossier_notes(void) {
-    dossier_set_note("02:DE:AD:99:19:90", "KARANTINA / SALDIRGAN",
-                     "Izinsiz cihaz tespit edildi; ARP spoof, SYN tarama ve C2 DNS tunelleme aktif. AEGIS tarafindan izole edildi.");
-    dossier_set_note("00:1B:21:10:42:10", "KRITIK URETIM SUNUCUSU",
-                     "Apache 2.4.49 ve OpenSSH 8.9p1 acil yama bekliyor. WAF kurallari devreye alindi.");
-    dossier_set_note("00:11:32:10:42:15", "YEDEKLEME KASASI",
-                     "Samba 4.13.5 CVE-2021-44142 icin DSM guncellemesi hafta sonu bakim penceresinde uygulanacak.");
-    dossier_set_note("C0:56:E3:10:42:22", "IZOLE IOT",
-                     "Lobi IP kamerasi dis C2 sorgusu urettigi icin IoT VLAN erisim listesi daraltildi.");
-    dossier_set_note("0C:C4:7A:10:42:35", "CI/CD ALTYAPISI",
-                     "Docker 2375 portu yalnizca TLS + dahili alt ag ile sinirlandirilacak.");
+    dossier_set_note("02:DE:AD:99:19:90", "QUARANTINE / ROGUE",
+                     "Unauthorized host detected; active ARP spoof, SYN scan, and C2 DNS tunneling. Isolated by AEGIS.");
+    dossier_set_note("00:1B:21:10:42:10", "CRITICAL PROD SERVER",
+                     "Apache 2.4.49 and OpenSSH 8.9p1 pending emergency patch. WAF mitigation active.");
+    dossier_set_note("00:11:32:10:42:15", "BACKUP VAULT",
+                     "DSM update for Samba 4.13.5 CVE-2021-44142 scheduled for weekend maintenance window.");
+    dossier_set_note("C0:56:E3:10:42:22", "ISOLATED IOT",
+                     "Lobby IP camera triggered external C2 DNS queries; IoT VLAN egress ACL restricted.");
+    dossier_set_note("0C:C4:7A:10:42:35", "CI/CD INFRA",
+                     "Restrict Docker TCP 2375 to TLS + internal build subnet only.");
 }
 
 /* ==================================================================

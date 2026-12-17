@@ -14,6 +14,21 @@ static double g_aegis_last_tick = -10.0;
 static double g_last_input_ts = 0.0;
 static Vector2 g_prev_mouse = {-1.0f, -1.0f};
 static int g_cur_target_fps = 60;
+static char g_screenshot_dir[512] = "";
+static int g_screenshot_tab = 0;
+static int g_screenshot_wait = 0;
+static int g_screenshot_done = 0;
+
+void gui_set_screenshot_dir(const char *dir) {
+  if (dir && dir[0]) {
+    snprintf(g_screenshot_dir, sizeof(g_screenshot_dir), "%s", dir);
+    g_screenshot_tab = 0;
+    g_screenshot_wait = 0;
+    g_screenshot_done = 0;
+  } else {
+    g_screenshot_dir[0] = '\0';
+  }
+}
 
 static Font load_font_tier(const char *path, int px, const int *cps, int n) {
   Font f = LoadFontEx(path, px, (int *)cps, n);
@@ -54,8 +69,13 @@ void gui_init(int width, int height) {
   (void)height;
 
   /* Pencere: boyutlandirilabilir + MSAA */
-  SetConfigFlags(FLAG_WINDOW_RESIZABLE | FLAG_MSAA_4X_HINT);
-  InitWindow(1280, 720, "Ashwire");
+  if (g_screenshot_dir[0]) {
+    SetConfigFlags(FLAG_MSAA_4X_HINT | FLAG_WINDOW_UNDECORATED);
+    InitWindow(width > 0 ? width : 1920, height > 0 ? height : 1080, "Ashwire");
+  } else {
+    SetConfigFlags(FLAG_WINDOW_RESIZABLE | FLAG_MSAA_4X_HINT);
+    InitWindow(1280, 720, "Ashwire");
+  }
 
   /* Masaustu / gorev cubugu pencere ikonu (FHS + proje yolu) */
   {
@@ -84,8 +104,10 @@ void gui_init(int width, int height) {
 
   /* FLAG_WINDOW_MAXIMIZED bayragi raylib'de güvenilir çalışmıyor;
    * MaximizeWindow() ile açıkça maximize ediyoruz. */
-  MaximizeWindow();
-  SetWindowMinSize(800, 600);
+  if (!g_screenshot_dir[0]) {
+    MaximizeWindow();
+    SetWindowMinSize(800, 600);
+  }
 
   SetTargetFPS(60);
   g_cur_target_fps = 60;
@@ -179,7 +201,7 @@ void gui_cleanup(void) {
   CloseWindow();
 }
 
-int gui_should_close(void) { return WindowShouldClose(); }
+int gui_should_close(void) { return g_screenshot_done || WindowShouldClose(); }
 
 Font  gui_font(void)  { return g_custom_font; }
 
@@ -187,7 +209,7 @@ float gui_scale(void) { return g_ui_scale; }
 
 void gui_draw(void) {
   int monitor = GetCurrentMonitor();
-  int m_height = GetMonitorHeight(monitor);
+  int m_height = g_screenshot_dir[0] ? GetScreenHeight() : GetMonitorHeight(monitor);
   if (m_height <= 0)
     m_height = GetScreenHeight();
 
@@ -354,6 +376,31 @@ void gui_draw(void) {
 
   EndMode2D();
   EndDrawing();
+
+  /* Otomatik ekran goruntusu yakalama modu (--screenshots <dir>) */
+  if (g_screenshot_dir[0] && !g_screenshot_done) {
+    static const char *tab_names[TAB_COUNT] = {
+      "dashboard", "atlas", "warden", "siphon",
+      "sonar", "arbiter", "aegis", "dossier"
+    };
+    if (g_screenshot_wait == 0) {
+      g_active_tab = (GuiTab)g_screenshot_tab;
+    }
+    g_screenshot_wait++;
+    if (g_screenshot_wait >= 18) {
+      char outpath[640];
+      snprintf(outpath, sizeof(outpath), "%s/%s.png",
+               g_screenshot_dir, tab_names[g_screenshot_tab]);
+      TakeScreenshot(outpath);
+      g_screenshot_tab++;
+      g_screenshot_wait = 0;
+      if (g_screenshot_tab >= TAB_COUNT) {
+        g_screenshot_done = 1;
+      } else {
+        g_active_tab = (GuiTab)g_screenshot_tab;
+      }
+    }
+  }
 
   /* Input state reset (sistem diger elemanlari etkilemesin diye) */
   SetMouseScale(1, 1);

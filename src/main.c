@@ -376,9 +376,11 @@ static int cmd_update_db(int argc, char *argv[]);
 int main(int argc, char *argv[]) {
     int demo_mode = 0;
     const char *lang_arg = NULL;
+    const char *screenshots_dir = NULL;
     for (int i = 1; i < argc; i++) {
         if (!strcmp(argv[i], "--demo")) demo_mode = 1;
         else if (!strcmp(argv[i], "--lang") && i + 1 < argc) lang_arg = argv[++i];
+        else if (!strcmp(argv[i], "--screenshots") && i + 1 < argc) screenshots_dir = argv[++i];
     }
     if (demo_mode) demo_set_active(1);
     i18n_init();
@@ -466,7 +468,12 @@ int main(int argc, char *argv[]) {
     }
 
     /* GUI başlat */
-    gui_init(1280, 720);
+    if (screenshots_dir && screenshots_dir[0]) {
+        gui_set_screenshot_dir(screenshots_dir);
+        gui_init(1920, 1080);
+    } else {
+        gui_init(1280, 720);
+    }
     if (demo_mode) {
         demo_setup_gui();
     }
