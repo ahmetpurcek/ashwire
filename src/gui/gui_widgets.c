@@ -272,9 +272,20 @@ int ui_text_w_sp(const char *text, int size, float spacing) {
   Font f = ui_pick_font(es);
   if (f.texture.id > 0 && f.texture.id != GetFontDefault().texture.id) {
     Vector2 m = MeasureTextEx(f, text, (float)es, spacing);
-    return (int)m.x;
+    return (int)roundf(m.x);
   }
   return MeasureText(text, es);
+}
+
+int ui_bold_w_sp(const char *text, int size, float spacing) {
+  if (!text) return 0;
+  int es = ui_eff_sz(size);
+  Font bf = ui_pick_bold(es);
+  if (bf.texture.id > 0) {
+    Vector2 m = MeasureTextEx(bf, text, (float)es, spacing);
+    return (int)roundf(m.x);
+  }
+  return ui_text_w_sp(text, size, spacing);
 }
 
 int ui_mono_w(const char *text, int size) {

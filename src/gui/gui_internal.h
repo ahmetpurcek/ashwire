@@ -101,6 +101,7 @@ void DrawTextBold(const char *text, int x, int y, int size, float spacing, Color
 void DrawTextMono(const char *text, int x, int y, int size, Color color);
 int ui_text_w(const char *text, int size);
 int ui_text_w_sp(const char *text, int size, float spacing);
+int ui_bold_w_sp(const char *text, int size, float spacing);
 int ui_mono_w(const char *text, int size);
 Font ui_pick_font(int eff_sz);
 void ui_draw_chevron_down(float cx, float cy, float size, Color color);

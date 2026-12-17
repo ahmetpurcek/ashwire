@@ -131,37 +131,50 @@ void draw_header(int W) {
   /* Sol: Kor Dugum AW vektor logosu + kalin ASHWIRE basligi + dikey ayrac */
   draw_ashwire_logo(14.0f, 10.0f, 28.0f, 21.0f);
   DrawTextBold("ASHWIRE", 48, 14, 14, 1.6f, COLOR_TEXT);
-  int div_x = 48 + ui_text_w_sp("ASHWIRE", 14, 1.6f) + 14;
+  int div_x = 48 + ui_bold_w_sp("ASHWIRE", 14, 1.6f) + 12;
   DrawRectangle(div_x, 11, 1, H - 22, ui_alpha(COLOR_BORDER, 130));
-  int left_end = div_x + 16;
+  int left_end = div_x + 14;
 
-  /* Sag durum kumesi: saat ve durum etiketi icin sabit rezerve alan kullan */
+  /* Sag kume (soldan saga): [Izleme Bilgileri] | [AI] | [SETTINGS] | [Saat] */
   char clock[16];
   time_now_hms(clock, sizeof(clock));
-  int cw = ui_text_w(clock, 11);
-  int cw_fixed = ui_text_w("88:88:88", 11);
+  int cw = ui_text_w(clock, 10);
+  int cw_fixed = ui_text_w("88:88:88", 10);
   if (cw > cw_fixed) cw_fixed = cw;
+
+  int clock_x     = W - cw_fixed - 12 + (cw_fixed - cw) / 2;
+  int clock_led_x = W - cw_fixed - 21;
+  int div3_x      = clock_led_x - 10;
+
+  int set_w       = ui_text_w("SETTINGS", 7) + 14;
+  Rectangle set_btn  = {(float)(div3_x - 8 - set_w), 10.0f, (float)set_w, 22.0f};
+  int div2_x      = (int)set_btn.x - 8;
+
+  int ai_w        = 28;
+  Rectangle ai_btn   = {(float)(div2_x - 8 - ai_w), 10.0f, (float)ai_w, 22.0f};
+  int div1_x      = (int)ai_btn.x - 8;
+
+  int mon_w       = 68;
+  int mode_w      = 62;
+  Rectangle mon_btn  = {(float)(div1_x - 8 - mon_w), 10.0f, (float)mon_w, 22.0f};
+  Rectangle mode_btn = {mon_btn.x - 6.0f - (float)mode_w, 10.0f, (float)mode_w, 22.0f};
 
   int monitoring = (g_capture_all || g_capture_active_ip[0]);
   int is_passive = (full_monitor_get_capture_mode() == CAPTURE_MODE_PASSIVE);
   Color stc = (g_ids.running && monitoring) ? COLOR_GREEN : COLOR_TEXT_DIM;
   const char *stt = (g_ids.running && monitoring) ? "MONITORING" : "IDLE";
-  Rectangle mon_btn  = {(float)(W - cw_fixed - 32 - 84), 10.0f, 84.0f, 22.0f};
-  Rectangle mode_btn = {mon_btn.x - 72.0f, 10.0f, 66.0f, 22.0f};
-  Rectangle cfg_btn  = {mode_btn.x - 40.0f, 10.0f, 34.0f, 22.0f};
-  Rectangle ai_btn   = {cfg_btn.x - 34.0f, 10.0f, 28.0f, 22.0f};
-  int stw = ui_text_w(stt, 8);
-  int stw_max = ui_text_w("MONITORING", 8);
-  int stx = (int)ai_btn.x - 10 - stw;
-  int fixed_right_bound = (int)ai_btn.x - 10 - stw_max - 26;
+  int stw = ui_text_w(stt, 7);
+  int stw_max = ui_text_w("MONITORING", 7);
+  int stx = (int)mode_btn.x - 8 - stw;
+  int fixed_right_bound = (int)mode_btn.x - 8 - stw_max - 20;
 
   /* Sola hizali Docked ana sekmeler (her cozunurlukte sifir kayma) */
   const char *labels[] = {"DASHBOARD", "ATLAS", "WARDEN", "SIPHON",
                             "SONAR", "ARBITER", "AEGIS", "DOSSIER"};
   AegisStats aegis_hdr;
   aegis_get_stats(&aegis_hdr);
-  int font_sz = (W < 1040) ? 10 : 11;
-  float tab_sp = 0.8f;
+  int font_sz = (W < 1180) ? 10 : 11;
+  float tab_sp = 0.7f;
   int tws[TAB_COUNT];
   int sum_tw = 0;
   for (int i = 0; i < (int)TAB_COUNT; i++) {
@@ -169,12 +182,12 @@ void draw_header(int W) {
     sum_tw += tws[i];
   }
   int avail_w = fixed_right_bound - left_end - 8;
-  int tab_gap = 20;
+  int tab_gap = 18;
   if ((int)TAB_COUNT > 1) {
     int max_gap = (avail_w - sum_tw) / ((int)TAB_COUNT - 1);
     if (max_gap < tab_gap) tab_gap = max_gap;
   }
-  if (tab_gap < 10) tab_gap = 10;
+  if (tab_gap < 9) tab_gap = 9;
 
   int tx = left_end;
 
@@ -208,15 +221,15 @@ void draw_header(int W) {
       }
     }
 
-      if (i == (int)TAB_AEGIS) {
-        if (aegis_hdr.pending_count > 0) {
-          draw_led((float)(tx + tw + 5), (float)(ty + 2), 2.5f, COLOR_ACCENT2, 1);
-        } else if (aegis_hdr.active_count > 0) {
-          draw_led((float)(tx + tw + 5), (float)(ty + 2), 2.3f, COLOR_GREEN, 0);
-        }
+    if (i == (int)TAB_AEGIS) {
+      if (aegis_hdr.pending_count > 0) {
+        draw_led((float)(tx + tw + 5), (float)(ty + 2), 2.5f, COLOR_ACCENT2, 1);
+      } else if (aegis_hdr.active_count > 0) {
+        draw_led((float)(tx + tw + 5), (float)(ty + 2), 2.3f, COLOR_GREEN, 0);
       }
+    }
 
-      if (hover && IsMouseButtonPressed(MOUSE_BUTTON_LEFT)) {
+    if (hover && IsMouseButtonPressed(MOUSE_BUTTON_LEFT)) {
       g_active_tab = i;
       if (i == TAB_DASHBOARD) {
         g_selected_device_ip[0] = '\0';
@@ -228,68 +241,26 @@ void draw_header(int W) {
   }
   int tabs_end = tx - tab_gap;
 
-  /* Sag durum gostergeleri */
-  if (stx - 16 > tabs_end) {
-    draw_led((float)(stx - 10), (float)(H / 2), 2.8f, stc, monitoring);
-    DrawTextC(stt, stx, (H - 8) / 2, 8, stc);
+  /* 1) Izleme bilgileri: Durum + SPOOF/PASSIVE + START/STOP */
+  if (stx - 14 > tabs_end) {
+    draw_led((float)(stx - 9), (float)(H / 2), 2.6f, stc, monitoring);
+    DrawTextC(stt, stx, (H - 9) / 2, 7, stc);
   }
 
-  /* AI Security Analyst quick button */
-  {
-    int ahov = !ui_input_locked() && CheckCollisionPointRec(GetMousePosition(), ai_btn);
-    AiConfig aic;
-    ai_analyst_get_config(&aic);
-    int ai_on = aic.enabled;
-    Color acol = ai_on ? COLOR_GREEN : COLOR_ACCENT2;
-    ui_textsel_register_btn(ai_btn);
-    DrawRectangleRounded(ai_btn, 0.28f, 5,
-                         ahov ? ui_alpha(acol, 52)
-                              : (ai_on ? ui_alpha(COLOR_GREEN, 26) : COLOR_SURFACE2));
-    DrawRectangleRoundedLinesEx(ai_btn, 0.28f, 5, 1.0f,
-                                ui_alpha(ai_on ? COLOR_GREEN : (ahov ? COLOR_ACCENT2 : COLOR_BORDER),
-                                         ahov ? 220 : 150));
-    int aiw = ui_text_w("AI", 7);
-    ui_textsel_push_suppress();
-    DrawTextC("AI", (int)(ai_btn.x + (ai_btn.width - aiw) * 0.5f),
-              (int)(ai_btn.y + 6), 7,
-              ahov ? COLOR_TEXT : (ai_on ? COLOR_GREEN : COLOR_ACCENT2));
-    ui_textsel_pop_suppress();
-    if (ahov && IsMouseButtonPressed(MOUSE_BUTTON_LEFT)) {
-      gui_ai_open_network_overview();
-    }
-  }
-
-  /* Settings & Integrations (CFG) button */
-  {
-    int chov = !ui_input_locked() && CheckCollisionPointRec(GetMousePosition(), cfg_btn);
-    ui_textsel_register_btn(cfg_btn);
-    DrawRectangleRounded(cfg_btn, 0.28f, 5,
-                         chov ? ui_alpha(COLOR_ACCENT2, 48) : COLOR_SURFACE2);
-    DrawRectangleRoundedLinesEx(cfg_btn, 0.28f, 5, 1.0f,
-                                ui_alpha(COLOR_BORDER, chov ? 220 : 140));
-    int cgw = ui_text_w("CFG", 7);
-    ui_textsel_push_suppress();
-    DrawTextC("CFG", (int)(cfg_btn.x + (cfg_btn.width - cgw) * 0.5f),
-              (int)(cfg_btn.y + 6), 7, chov ? COLOR_TEXT : COLOR_TEXT_SEC);
-    ui_textsel_pop_suppress();
-    if (chov && IsMouseButtonPressed(MOUSE_BUTTON_LEFT)) {
-      gui_settings_open(0);
-    }
-  }
-
-  /* Capture mode toggle (SPOOF = active ARP spoof / PASSIVE = SPAN) */
+  /* Capture mode toggle (SPOOF / PASSIVE) — tam yatay + dikey ortali */
   {
     int pmhov = !ui_input_locked() && CheckCollisionPointRec(GetMousePosition(), mode_btn);
     ui_textsel_register_btn(mode_btn);
     Color mcol = is_passive ? COLOR_TEXT_SEC : COLOR_AMBER;
-    DrawRectangleRounded(mode_btn, 0.28f, 6, ui_alpha(mcol, pmhov ? 55 : 26));
-    DrawRectangleRoundedLinesEx(mode_btn, 0.28f, 6, 1.0f,
+    DrawRectangleRounded(mode_btn, 0.28f, 8, ui_alpha(mcol, pmhov ? 55 : 26));
+    DrawRectangleRoundedLinesEx(mode_btn, 0.28f, 8, 1.0f,
                                 ui_alpha(mcol, pmhov ? 210 : 120));
     const char *plbl = is_passive ? "PASSIVE" : "SPOOF";
-    int plw = ui_text_w_sp(plbl, 8, 0.5f);
+    int plw = ui_bold_w_sp(plbl, 8, 0.5f);
+    int px = (int)roundf(mode_btn.x + (mode_btn.width - (float)plw) * 0.5f);
+    int py = (int)roundf(mode_btn.y + (mode_btn.height - 10.0f) * 0.5f);
     ui_textsel_push_suppress();
-    DrawTextBold(plbl, (int)(mode_btn.x + (mode_btn.width - plw) / 2),
-                 (int)(mode_btn.y + 6), 8, 0.5f, mcol);
+    DrawTextBold(plbl, px, py, 8, 0.5f, mcol);
     ui_textsel_pop_suppress();
     if (pmhov && IsMouseButtonPressed(MOUSE_BUTTON_LEFT)) {
       if (is_passive) {
@@ -310,19 +281,20 @@ void draw_header(int W) {
     }
   }
 
-  /* AGI IZLE / DURDUR butonu: yumusak koyu zemin + parlak renkli metin ve cerceve */
+  /* START / STOP butonu — tam yatay + dikey ortali */
   {
     int mhov = !ui_input_locked() && CheckCollisionPointRec(GetMousePosition(), mon_btn);
     ui_textsel_register_btn(mon_btn);
     Color bcol = monitoring ? COLOR_RED : COLOR_GREEN;
-    DrawRectangleRounded(mon_btn, 0.28f, 6, ui_alpha(bcol, mhov ? 68 : 38));
-    DrawRectangleRoundedLinesEx(mon_btn, 0.28f, 6, 1.0f,
+    DrawRectangleRounded(mon_btn, 0.28f, 8, ui_alpha(bcol, mhov ? 68 : 38));
+    DrawRectangleRoundedLinesEx(mon_btn, 0.28f, 8, 1.0f,
                                 ui_alpha(bcol, mhov ? 220 : 125));
     const char *mlbl = monitoring ? "STOP" : "START";
-    int mlw = ui_text_w_sp(mlbl, 9, 0.7f);
+    int mlw = ui_bold_w_sp(mlbl, 9, 0.6f);
+    int mx = (int)roundf(mon_btn.x + (mon_btn.width - (float)mlw) * 0.5f);
+    int my = (int)roundf(mon_btn.y + (mon_btn.height - 11.0f) * 0.5f);
     ui_textsel_push_suppress();
-    DrawTextBold(mlbl, (int)(mon_btn.x + (mon_btn.width - mlw) / 2),
-                 (int)(mon_btn.y + 5), 9, 0.7f, bcol);
+    DrawTextBold(mlbl, mx, my, 9, 0.6f, bcol);
     ui_textsel_pop_suppress();
     if (mhov && IsMouseButtonPressed(MOUSE_BUTTON_LEFT)) {
       if (monitoring)
@@ -332,9 +304,63 @@ void draw_header(int W) {
     }
   }
 
-  DrawTextC(clock, W - cw_fixed - 14 + (cw_fixed - cw) / 2, (H - 11) / 2, 11,
-            COLOR_TEXT_SEC);
-  draw_led((float)(W - cw_fixed - 23), (float)(H / 2), 2.6f, COLOR_GREEN, 0);
+  /* Ayrac 1: Izleme | AI */
+  DrawRectangle(div1_x, 12, 1, H - 24, ui_alpha(COLOR_BORDER, 130));
+
+  /* 2) AI Security Analyst butonu */
+  {
+    int ahov = !ui_input_locked() && CheckCollisionPointRec(GetMousePosition(), ai_btn);
+    AiConfig aic;
+    ai_analyst_get_config(&aic);
+    int ai_on = aic.enabled;
+    Color acol = ai_on ? COLOR_GREEN : COLOR_ACCENT2;
+    ui_textsel_register_btn(ai_btn);
+    DrawRectangleRounded(ai_btn, 0.28f, 8,
+                         ahov ? ui_alpha(acol, 52)
+                              : (ai_on ? ui_alpha(COLOR_GREEN, 26) : COLOR_SURFACE2));
+    DrawRectangleRoundedLinesEx(ai_btn, 0.28f, 8, 1.0f,
+                                ui_alpha(ai_on ? COLOR_GREEN : (ahov ? COLOR_ACCENT2 : COLOR_BORDER),
+                                         ahov ? 220 : 150));
+    int tw = ui_text_w("AI", 7);
+    int ax = (int)roundf(ai_btn.x + (ai_btn.width - (float)tw) * 0.5f);
+    int ay = (int)roundf(ai_btn.y + (ai_btn.height - 9.0f) * 0.5f);
+    ui_textsel_push_suppress();
+    DrawTextC("AI", ax, ay, 7,
+              ahov ? COLOR_TEXT : (ai_on ? COLOR_GREEN : COLOR_ACCENT2));
+    ui_textsel_pop_suppress();
+    if (ahov && IsMouseButtonPressed(MOUSE_BUTTON_LEFT)) {
+      gui_ai_open_network_overview();
+    }
+  }
+
+  /* Ayrac 2: AI | SETTINGS */
+  DrawRectangle(div2_x, 12, 1, H - 24, ui_alpha(COLOR_BORDER, 130));
+
+  /* 3) SETTINGS butonu */
+  {
+    int chov = !ui_input_locked() && CheckCollisionPointRec(GetMousePosition(), set_btn);
+    ui_textsel_register_btn(set_btn);
+    DrawRectangleRounded(set_btn, 0.28f, 8,
+                         chov ? ui_alpha(COLOR_ACCENT2, 48) : COLOR_SURFACE2);
+    DrawRectangleRoundedLinesEx(set_btn, 0.28f, 8, 1.0f,
+                                ui_alpha(COLOR_BORDER, chov ? 220 : 140));
+    int sw = ui_text_w("SETTINGS", 7);
+    int sx = (int)roundf(set_btn.x + (set_btn.width - (float)sw) * 0.5f);
+    int sy = (int)roundf(set_btn.y + (set_btn.height - 9.0f) * 0.5f);
+    ui_textsel_push_suppress();
+    DrawTextC("SETTINGS", sx, sy, 7, chov ? COLOR_TEXT : COLOR_TEXT_SEC);
+    ui_textsel_pop_suppress();
+    if (chov && IsMouseButtonPressed(MOUSE_BUTTON_LEFT)) {
+      gui_settings_open(0);
+    }
+  }
+
+  /* Ayrac 3: SETTINGS | Saat */
+  DrawRectangle(div3_x, 12, 1, H - 24, ui_alpha(COLOR_BORDER, 130));
+
+  /* 4) Saat */
+  draw_led((float)clock_led_x, (float)(H / 2), 2.5f, COLOR_GREEN, 0);
+  DrawTextC(clock, clock_x, (H - 11) / 2, 10, COLOR_TEXT_SEC);
 }
 
 /* Ust uyari rozeti: panellerden SONRA cizilir (4 sn sonra kendiliginden kaybolur) */
