@@ -256,11 +256,11 @@ void draw_header(int W) {
     DrawRectangleRoundedLinesEx(mode_btn, 0.28f, 8, 1.0f,
                                 ui_alpha(mcol, pmhov ? 210 : 120));
     const char *plbl = is_passive ? "PASSIVE" : "SPOOF";
-    int plw = ui_bold_w_sp(plbl, 8, 0.5f);
+    int plw = ui_text_w(plbl, 7);
     int px = (int)roundf(mode_btn.x + (mode_btn.width - (float)plw) * 0.5f);
-    int py = (int)roundf(mode_btn.y + (mode_btn.height - 10.0f) * 0.5f);
+    int py = (int)roundf(mode_btn.y + (mode_btn.height - 9.0f) * 0.5f);
     ui_textsel_push_suppress();
-    DrawTextBold(plbl, px, py, 8, 0.5f, mcol);
+    DrawTextC(plbl, px, py, 7, mcol);
     ui_textsel_pop_suppress();
     if (pmhov && IsMouseButtonPressed(MOUSE_BUTTON_LEFT)) {
       if (is_passive) {
@@ -290,11 +290,11 @@ void draw_header(int W) {
     DrawRectangleRoundedLinesEx(mon_btn, 0.28f, 8, 1.0f,
                                 ui_alpha(bcol, mhov ? 220 : 125));
     const char *mlbl = monitoring ? "STOP" : "START";
-    int mlw = ui_bold_w_sp(mlbl, 9, 0.6f);
+    int mlw = ui_text_w(mlbl, 8);
     int mx = (int)roundf(mon_btn.x + (mon_btn.width - (float)mlw) * 0.5f);
-    int my = (int)roundf(mon_btn.y + (mon_btn.height - 11.0f) * 0.5f);
+    int my = (int)roundf(mon_btn.y + (mon_btn.height - 10.0f) * 0.5f);
     ui_textsel_push_suppress();
-    DrawTextBold(mlbl, mx, my, 9, 0.6f, bcol);
+    DrawTextC(mlbl, mx, my, 8, bcol);
     ui_textsel_pop_suppress();
     if (mhov && IsMouseButtonPressed(MOUSE_BUTTON_LEFT)) {
       if (monitoring)
