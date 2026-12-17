@@ -313,6 +313,13 @@ static int g_alert_count = 0;
 static ids_alert_cb_t g_alert_cb = NULL;
 static void *g_alert_cb_user = NULL;
 static uint64_t g_alert_seq = 0;
+/* Sprint 3: ek uyari dinleyicileri (flight recorder / kanit PCAP).
+ * Mevcut tekli ids_register_alert_cb() API'si aynen korunur; bu dizi
+ * yanina eklenen listener'lari tutar, kilit DISINDA cagrilir. */
+#define IDS_MAX_ALERT_LISTENERS 4
+static ids_alert_cb_t g_alert_listeners[IDS_MAX_ALERT_LISTENERS];
+static void *g_alert_listener_users[IDS_MAX_ALERT_LISTENERS];
+static int g_alert_listener_count = 0;
 
 /* ==================================================================
  *   TRACKER — eşik analizi için akış sayaçları
@@ -808,9 +815,19 @@ static int ids_raise_alert_ev(const char *sig, const char *sev, double score,
     uint64_t my_seq = ++g_alert_seq;
     ids_alert_cb_t cb = g_alert_cb;
     void *cb_user = g_alert_cb_user;
+    ids_alert_cb_t lcbs[IDS_MAX_ALERT_LISTENERS];
+    void *lusers[IDS_MAX_ALERT_LISTENERS];
+    int ln = g_alert_listener_count;
+    if (ln > IDS_MAX_ALERT_LISTENERS) ln = IDS_MAX_ALERT_LISTENERS;
+    for (int li = 0; li < ln; li++) {
+        lcbs[li] = g_alert_listeners[li];
+        lusers[li] = g_alert_listener_users[li];
+    }
     int ret = g_alert_count - 1;
     platform_mutex_unlock(&g_ids_lock);
     if (cb) cb(&out_copy, my_seq, cb_user);
+    for (int li = 0; li < ln; li++)
+        if (lcbs[li]) lcbs[li](&out_copy, my_seq, lusers[li]);
     return ret;
 }
 
@@ -4067,6 +4084,7 @@ static void ids_check_rules(const IdsPktInfo *pi) {
 #define IDS_SCOPE_IP_STR 16
 static char g_scope_ips[IDS_SCOPE_MAX][IDS_SCOPE_IP_STR];
 static int  g_scope_count = 0;
+static int  g_scope_allow_all = 0;   /* Sprint 3: replay icin kapsam muafiyeti */
 
 static int ids_scope_has(uint32_t ip) {
     char s[IDS_SCOPE_IP_STR];
@@ -4079,7 +4097,9 @@ static int ids_scope_has(uint32_t ip) {
 static int ids_scope_allows(const IdsPktInfo *pi) {
     int ok = 0;
     platform_mutex_lock(&g_ids_lock);
-    if (g_scope_count > 0) {
+    if (g_scope_allow_all) {
+        ok = 1;
+    } else if (g_scope_count > 0) {
         if (ids_scope_has(pi->src_ip) || ids_scope_has(pi->dst_ip)) ok = 1;
         else if (pi->is_arp &&
                  (ids_scope_has(pi->arp_sender_ip) ||
@@ -4113,6 +4133,13 @@ void ids_scope_clear(void) {
     platform_mutex_lock(&g_ids_lock);
     g_scope_count = 0;
     memset(g_scope_ips, 0, sizeof(g_scope_ips));
+    g_scope_allow_all = 0;
+    platform_mutex_unlock(&g_ids_lock);
+}
+
+void ids_scope_set_allow_all(int enable) {
+    platform_mutex_lock(&g_ids_lock);
+    g_scope_allow_all = enable ? 1 : 0;
     platform_mutex_unlock(&g_ids_lock);
 }
 
@@ -4168,6 +4195,7 @@ void ids_init(void) {
     /* Izleme kapsami varsayilan: BOS = hicbir sey izlenmez. GUI listesi
      * bos oldugu surece IDS pasif kalir. */
     g_scope_count = 0;
+    g_scope_allow_all = 0;
     memset(g_scope_ips, 0, sizeof(g_scope_ips));
     g_ids_initialized = 1;
     ids_ext_engine_init();
@@ -4210,6 +4238,20 @@ void ids_register_alert_cb(ids_alert_cb_t cb, void *user) {
     g_alert_cb = cb;
     g_alert_cb_user = user;
     if (g_ids_initialized) platform_mutex_unlock(&g_ids_lock);
+}
+
+int ids_add_alert_listener(ids_alert_cb_t cb, void *user) {
+    if (!cb) return -1;
+    if (g_ids_initialized) platform_mutex_lock(&g_ids_lock);
+    int rc = -1;
+    if (g_alert_listener_count < IDS_MAX_ALERT_LISTENERS) {
+        g_alert_listeners[g_alert_listener_count] = cb;
+        g_alert_listener_users[g_alert_listener_count] = user;
+        g_alert_listener_count++;
+        rc = 0;
+    }
+    if (g_ids_initialized) platform_mutex_unlock(&g_ids_lock);
+    return rc;
 }
 
 uint64_t ids_alert_seq(void) {

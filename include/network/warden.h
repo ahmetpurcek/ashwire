@@ -145,6 +145,9 @@ void ids_cleanup(void);
 typedef void (*ids_alert_cb_t)(const IdsGuiAlert *alert, uint64_t seq,
                                void *user);
 void     ids_register_alert_cb(ids_alert_cb_t cb, void *user);
+/* Sprint 3: ek uyari dinleyicisi (fligt recorder / kanit PCAP). Mevcut
+ * tekli callback'i ezmez; en fazla 4 ek listener. 0 = eklendi, -1 = dolu. */
+int      ids_add_alert_listener(ids_alert_cb_t cb, void *user);
 uint64_t ids_alert_seq(void);
 /* Harici kural + IOC dosyalarini yeniden yukler; guncel kural sayisini doner */
 int      ids_rules_reload(void);
@@ -185,6 +188,9 @@ void ids_set_network_range(const char *cidr);
 #define IDS_SCOPE_MAX 1024
 void ids_scope_set(const char *ips[], int n);
 void ids_scope_clear(void);
+/* Sprint 3: kapsam listesinden bagimsiz TUM IPv4/ARP paketlerini isle
+ * (offline PCAP replay icin). 1 = acik, 0 = normal liste kurali. */
+void ids_scope_set_allow_all(int enable);
 
 /* ===== Uzun ufuk (yavaş tarama) kalibrasyon kancası ======
  * Yalnızca testlerin boşluk-sıfırlama ve min gözlem süresini gerçek zamanda
