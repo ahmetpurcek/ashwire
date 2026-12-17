@@ -196,6 +196,8 @@ void atlas_cleanup(void);
 void atlas_reset_traffic(void);
 /* Sprint 3: offline replay icin rDNS/GeoIP ag sorgularini kapatir */
 void atlas_set_offline_mode(int enable);
+/* Sprint 5: 0 = yalniz cevrimdisi MMDB; 1 = mmdb yoksa/cozulmezse HTTP */
+void atlas_set_geoip_online(int enable);
 
 /* ===== Canli paket & pasif DNS kancalari (siphon thread'inden, thread-safe) ===== */
 void atlas_ingest_packet(const PacketRecord *pkt);

@@ -370,8 +370,14 @@ Color proto_color(const char *proto) {
     return COLOR_GREEN;
   if (strcmp(proto, "ARP") == 0) return COLOR_YELLOW;
   if (strcmp(proto, "ICMP") == 0) return COLOR_RED;
+  if (strcmp(proto, "SMB2") == 0 || strcmp(proto, "KERBEROS") == 0) return COLOR_ORANGE;
+  if (strcmp(proto, "MQTT") == 0 || strcmp(proto, "MODBUS") == 0) return COLOR_YELLOW;
   return COLOR_TEXT_SEC;
 }
+
+static int g_ui_input_locked = 0;
+void ui_set_input_locked(int locked) { g_ui_input_locked = locked ? 1 : 0; }
+int  ui_input_locked(void) { return g_ui_input_locked; }
 
 void draw_custom_scrollbar(float x, float y, float w, float view_h,
                                   float content_h, float *scroll) {
@@ -383,7 +389,7 @@ void draw_custom_scrollbar(float x, float y, float w, float view_h,
     thumb = 20;
 
   Rectangle track = {x, y, w, view_h};
-  if (CheckCollisionPointRec(GetMousePosition(), track)) {
+  if (!g_ui_input_locked && CheckCollisionPointRec(GetMousePosition(), track)) {
     if (IsMouseButtonDown(MOUSE_BUTTON_LEFT)) {
       g_scrollbar_dragging = 1;
       g_tsel_down = 0;
@@ -486,13 +492,13 @@ int ui_action_btn(Rectangle r, const char *label, Color accent, int enabled,
     DrawTextC(label, (int)(r.x + (r.width - (float)tw) * 0.5f), ty, font_sz, tc);
   }
   g_textsel_suppress--;
-  return enabled && hov && IsMouseButtonPressed(MOUSE_BUTTON_LEFT);
+  return !g_ui_input_locked && enabled && hov && IsMouseButtonPressed(MOUSE_BUTTON_LEFT);
 }
 
 /* Sonar/Audit uyumlu ac/kapa secim cipi (aktifken renkli, pasifken notr) */
 int ui_toggle_chip(Rectangle r, const char *label, int active, Color col,
                    int enabled, int font_sz) {
-  int hov = enabled && CheckCollisionPointRec(GetMousePosition(), r);
+  int hov = !g_ui_input_locked && enabled && CheckCollisionPointRec(GetMousePosition(), r);
   Color bg = active ? ui_alpha(col, hov ? 78 : 56)
                     : (hov ? COLOR_PANEL_HOVER : COLOR_SURFACE2);
   Color bd = active ? ui_alpha(col, 220) : ui_alpha(COLOR_BORDER, 150);
@@ -512,7 +518,7 @@ int ui_toggle_chip(Rectangle r, const char *label, int active, Color col,
     DrawTextC(label, (int)(r.x + (r.width - (float)tw) * 0.5f), ty, font_sz, tx);
   }
   g_textsel_suppress--;
-  return enabled && hov && IsMouseButtonPressed(MOUSE_BUTTON_LEFT);
+  return !g_ui_input_locked && enabled && hov && IsMouseButtonPressed(MOUSE_BUTTON_LEFT);
 }
 
 /* Kompakt Sonar rozeti: cizilen genisligi doner (yan yana dizilim icin) */

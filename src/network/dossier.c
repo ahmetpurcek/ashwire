@@ -898,6 +898,9 @@ void dossier_build_snapshot(const ScanResults *scan,
                     snprintf(dc->description, sizeof(dc->description), "%.191s", vn->description);
                     snprintf(dc->recommendation, sizeof(dc->recommendation), "%.191s", vn->recommendation);
                     snprintf(dc->affected_range, sizeof(dc->affected_range), "%.47s", vn->affected_range);
+                    dc->kev = vn->kev;
+                    dc->epss = vn->epss;
+                    dc->match_confidence = vn->match_confidence;
 
                     int vsr = dos_sev_rank(vn->severity);
                     if (vsr >= 3) {

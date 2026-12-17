@@ -8,6 +8,8 @@
  *          secili alarm icin kanit/guven/triyaj detay karti.
  */
 #include "gui_internal.h"
+#include "warden_sig.h"
+#include "flight_rec.h"
 
 /* ===== Modul durumu ===== */
 static float g_scroll_alerts = 0.0f;
@@ -188,7 +190,9 @@ static void w_draw_left(int x, int y, int w, int h) {
     int c1x = cx + 8;
     int c2x = cx + 12 + colw;
     char v1[32], v2[32], v3[32], v4[32], v5[32], v6[32];
-    snprintf(v1, sizeof(v1), "%d", g_ids.rule_count);
+    int ioc_n = wardensig_ioc_count();
+    if (ioc_n > 0) snprintf(v1, sizeof(v1), "%d · %d IOC", g_ids.rule_count, ioc_n);
+    else           snprintf(v1, sizeof(v1), "%d", g_ids.rule_count);
     snprintf(v2, sizeof(v2), "%lu", (unsigned long)g_ids.total_pkts_processed);
     snprintf(v3, sizeof(v3), "%d", g_ids.active_trackers);
     snprintf(v4, sizeof(v4), "%lu", (unsigned long)g_ids.total_alerts);
@@ -215,7 +219,33 @@ static void w_draw_left(int x, int y, int w, int h) {
       DrawTextC(rows[i].val2, c2x + colw - vw2 - 2, ry, 8, rows[i].col2);
     }
   }
-  cy += 74;
+  cy += 70;
+
+  /* Sprint 2+3: Harici kural/IOC yenileme + Flight Recorder kanit kisayolu */
+  {
+    int ev_n = flight_rec_evidence_count();
+    char evlbl[28];
+    snprintf(evlbl, sizeof(evlbl), ev_n > 0 ? "EVIDENCE (%d)" : "EVIDENCE", ev_n);
+    int rbw = ui_text_w("RELOAD RULES/IOC", 7) + 16;
+    int ebw = ui_text_w(evlbl, 7) + 14;
+    if (rbw + ebw + 6 > cw) {
+      rbw = (cw - 6) * 58 / 100;
+      ebw = cw - 6 - rbw;
+    }
+    if (ui_action_btn((Rectangle){(float)cx, (float)cy, (float)rbw, 20.0f},
+                      "RELOAD RULES/IOC", COLOR_ACCENT2, 1, 7)) {
+      int rc = ids_rules_reload();
+      char msg[96];
+      snprintf(msg, sizeof(msg), "WARDEN reloaded: %d rules · %d IOCs",
+               rc, wardensig_ioc_count());
+      mon_notice_set(msg);
+    }
+    if (ui_action_btn((Rectangle){(float)(cx + rbw + 6), (float)cy, (float)ebw, 20.0f},
+                      evlbl, ev_n > 0 ? COLOR_SOFT_ORANGE : COLOR_TEXT_SEC, 1, 7)) {
+      gui_siphon_open_pcap(NULL);
+    }
+  }
+  cy += 26;
 
   {
     const char *fhint = (g_ids_sev_filter >= 0 || g_w_search[0] || g_w_hide_fp)
@@ -625,7 +655,14 @@ static void w_draw_detail(int x, int y, int w, int h, int raw_idx,
     *removed_raw_out = raw_idx;
   }
 
-  int compact_tr = (w < 540);
+  int ev_w = ui_text_w("EVIDENCE", 7) + 14;
+  Rectangle evb = {delb.x - 6.0f - (float)ev_w, (float)ty, (float)ev_w, 20.0f};
+  int have_ev = (flight_rec_evidence_count() > 0 || flight_rec_last_evidence_path()[0] != '\0');
+  if (ui_action_btn(evb, "EVIDENCE", have_ev ? COLOR_SOFT_ORANGE : COLOR_TEXT_SEC, 1, 7)) {
+    gui_siphon_open_pcap(NULL);
+  }
+
+  int compact_tr = (w < 620);
   struct { int st; const char *lbl; Color col; } trs[4] = {
     { IDS_ALERT_STATUS_NEW,       "NEW",            COLOR_ACCENT2 },
     { IDS_ALERT_STATUS_REVIEWING, "REVIEWING",      COLOR_SOFT_ORANGE },
@@ -633,7 +670,7 @@ static void w_draw_detail(int x, int y, int w, int h, int raw_idx,
     { IDS_ALERT_STATUS_FALSEPOS,  compact_tr ? "FP" : "FALSE POSITIVE", COLOR_TEXT_DIM },
   };
   int tx = cx + 52;
-  int tlim = (int)delb.x - 8;
+  int tlim = (int)evb.x - 8;
   for (int i = 0; i < 4; i++) {
     int bw = ui_text_w(trs[i].lbl, 7) + 16;
     if (tx + bw > tlim) break;

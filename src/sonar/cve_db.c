@@ -562,6 +562,7 @@ int cve_db_reload(void) {
     platform_mutex_lock(&g_db_lock);
     int rc = db_reload_locked();
     platform_mutex_unlock(&g_db_lock);
+    cve_nvd_reload();
     return rc;
 }
 

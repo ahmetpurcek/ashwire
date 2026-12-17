@@ -2135,7 +2135,24 @@ void draw_panel_atlas(int W, int H) {
                       "CENTER", COLOR_TEXT_SEC, 1, 7)) {
         at_reset_camera();
     }
-    bx += w_c;
+    bx += w_c + 8;
+
+    /* Sprint 5: Offline MMDB / Online GeoIP kontrolu */
+    static int s_at_geo_online = 1;
+    const char *glbl = s_at_geo_online ? "GEOIP: AUTO" : "GEOIP: OFFLINE";
+    w_c = ui_text_w(glbl, 7) + 16;
+    if (bx + w_c < W - pad - 140) {
+        if (ui_toggle_chip((Rectangle){(float)bx, (float)by, (float)w_c, (float)ch},
+                           glbl, !s_at_geo_online,
+                           s_at_geo_online ? COLOR_TEXT_SEC : COLOR_GREEN, 1, 7)) {
+            s_at_geo_online = !s_at_geo_online;
+            atlas_set_geoip_online(s_at_geo_online);
+            mon_notice_set(s_at_geo_online
+                               ? "ATLAS GeoIP: Offline MMDB + HTTP fallback"
+                               : "ATLAS GeoIP: Offline MMDB only (zero external requests)");
+        }
+        bx += w_c;
+    }
 
     {
         char rsum[96];

@@ -13,6 +13,22 @@ option(ASHWIRE_FETCH_RAYLIB
     "Download and build raylib 6.2 automatically if system raylib >= 6.0 is not found"
     ON)
 
+option(ASHWIRE_BUILD_FUZZERS
+    "Build optional libFuzzer targets (requires Clang; disabled by default)"
+    OFF)
+
+function(ashwire_harden target)
+    if(CMAKE_C_COMPILER_ID MATCHES "GNU|Clang")
+        target_compile_options(${target} PRIVATE
+            -fstack-protector-strong
+            -D_FORTIFY_SOURCE=2
+        )
+        target_link_options(${target} PRIVATE
+            -Wl,-z,relro,-z,now
+        )
+    endif()
+endfunction()
+
 # Source files
 set(SOURCES
     # entry point
@@ -51,7 +67,9 @@ set(SOURCES
     src/network/raw_inject.c
     src/network/arbiter.c
     src/network/arbiter_ratelimit.c
+    src/network/arbiter_backend.c
     src/network/atlas.c
+    src/network/atlas_mmdb.c
     src/network/aegis.c
     src/network/dossier.c
 
@@ -157,6 +175,92 @@ if(TC_BIN)
     message(STATUS "tc found: ${TC_BIN} (ARBITER HTB rate limiter)")
 else()
     message(STATUS "tc not found: install iproute2 to enable ARBITER rate limiting")
+endif()
+
+find_program(NFT_BIN nft)
+if(NFT_BIN)
+    message(STATUS "nft found: ${NFT_BIN} (ARBITER native nftables additive layer)")
+else()
+    message(STATUS "nft not found: ARBITER uses iptables ASHWIRE_SB layer")
+endif()
+
+# Hardening flags for the main monolithic binary (GUI/CLI behavior unchanged)
+ashwire_harden(ashwire)
+
+# --- Sprint 5: separate 7/24 headless sensor daemon (does not replace ashwire) ---
+set(ASHWIRE_PROBE_SOURCES
+    src/probe/ashwire_probe.c
+    src/core/platform.c
+    src/core/utils.c
+    src/core/demo.c
+    src/network/arp_scanner.c
+    src/network/arp_block.c
+    src/network/passive_discovery.c
+    src/network/siphon.c
+    src/network/siphon_replay.c
+    src/network/tcp_stream.c
+    src/network/flight_rec.c
+    src/network/filter_engine.c
+    src/network/quic_sni.c
+    src/network/warden.c
+    src/network/warden_sig.c
+    src/network/raw_inject.c
+    src/network/arbiter.c
+    src/network/arbiter_ratelimit.c
+    src/network/arbiter_backend.c
+    src/network/atlas.c
+    src/network/atlas_mmdb.c
+    src/network/aegis.c
+    src/network/dossier.c
+    src/sonar/sonar.c
+    src/sonar/service_probe.c
+    src/sonar/cve_db.c
+    src/sonar/cve_nvd.c
+    src/sonar/cve_update.c
+    src/sonar/audit_probe.c
+)
+add_executable(ashwire-probe ${ASHWIRE_PROBE_SOURCES})
+target_include_directories(ashwire-probe PRIVATE
+    ${CMAKE_CURRENT_SOURCE_DIR}/include
+    ${CMAKE_CURRENT_SOURCE_DIR}/include/core
+    ${CMAKE_CURRENT_SOURCE_DIR}/include/network
+    ${CMAKE_CURRENT_SOURCE_DIR}/include/sonar
+    ${CMAKE_CURRENT_SOURCE_DIR}/lib
+)
+target_compile_definitions(ashwire-probe PRIVATE _GNU_SOURCE)
+target_compile_options(ashwire-probe PRIVATE
+    -Wall -Wextra -Wno-unused-parameter -Wno-missing-field-initializers
+)
+target_link_libraries(ashwire-probe PRIVATE PkgConfig::PCAP Threads::Threads m)
+if(OpenSSL_FOUND)
+    target_compile_definitions(ashwire-probe PRIVATE HAVE_OPENSSL)
+    target_link_libraries(ashwire-probe PRIVATE OpenSSL::Crypto)
+    if(TARGET OpenSSL::SSL)
+        target_link_libraries(ashwire-probe PRIVATE OpenSSL::SSL)
+    endif()
+endif()
+ashwire_harden(ashwire-probe)
+
+if(ASHWIRE_BUILD_FUZZERS)
+    if(CMAKE_C_COMPILER_ID MATCHES "Clang")
+        add_executable(ashwire-fuzz-cve
+            fuzz/fuzz_cve_db.c
+            src/sonar/cve_db.c
+            src/sonar/cve_nvd.c
+            src/core/platform.c
+        )
+        target_include_directories(ashwire-fuzz-cve PRIVATE
+            ${CMAKE_CURRENT_SOURCE_DIR}/include
+            ${CMAKE_CURRENT_SOURCE_DIR}/include/core
+            ${CMAKE_CURRENT_SOURCE_DIR}/include/sonar
+        )
+        target_compile_definitions(ashwire-fuzz-cve PRIVATE _GNU_SOURCE)
+        target_compile_options(ashwire-fuzz-cve PRIVATE -g -O1 -fsanitize=fuzzer,address)
+        target_link_options(ashwire-fuzz-cve PRIVATE -fsanitize=fuzzer,address)
+        target_link_libraries(ashwire-fuzz-cve PRIVATE Threads::Threads m)
+    else()
+        message(WARNING "ASHWIRE_BUILD_FUZZERS=ON requires Clang; fuzz target skipped")
+    endif()
 endif()
 
 message(STATUS "Platform: ${CMAKE_SYSTEM_NAME} | Compiler: ${CMAKE_C_COMPILER}")

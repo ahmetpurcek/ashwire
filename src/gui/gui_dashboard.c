@@ -6,6 +6,8 @@
  * include'lar ve paylasim icin extern/prototip bildirimleri duzenlendi.
  */
 #include "gui_internal.h"
+#include "passive_discovery.h"
+#include <stdlib.h>
 
 /* ===== Modul durumu ===== */
 ScanResults g_scan;
@@ -25,6 +27,72 @@ static char  g_dash_filter[64] = {0};    /* sol cihaz listesi arama filtresi */
 static int   g_dash_filter_edit = 0;
 static int   g_dash_qs_dismissed = 0;    /* dismissible 4-step Quick-Start strip */
 
+/* --- NIC / CIDR / PPS Ayar Modali & Pasif Kesif Modali (Sprint 1 GUI) --- */
+static int           g_dash_cfg_open = 0;
+static int           g_dash_cfg_just_opened = 0;
+static PlatformIface g_dash_ifaces[32];
+static int           g_dash_iface_n = 0;
+static float         g_dash_iface_scroll = 0;
+static char          g_dash_cidr_in[48] = {0};
+static char          g_dash_pps_in[16] = "400";
+static int           g_dash_cidr_edit = 0;
+static int           g_dash_pps_edit = 0;
+
+static int           g_dash_passive_open = 0;
+static int           g_dash_passive_just_opened = 0;
+static int           g_dash_dai_notified = 0;
+static PassiveHost  *g_dash_ph_cache = NULL;
+static int           g_dash_ph_n = 0;
+static double        g_dash_ph_ts = -10.0;
+
+static void *dash_rescan_thread(void *arg) {
+  (void)arg;
+  scanner_full_scan();
+  return NULL;
+}
+
+static void dash_trigger_rescan(void) {
+  platform_thread_t t;
+  if (platform_thread_create(&t, dash_rescan_thread, NULL) == 0)
+    platform_thread_detach(t);
+}
+
+static void dash_refresh_passive_cache(void) {
+  double now = GetTime();
+  if (now - g_dash_ph_ts < 1.5) return;
+  g_dash_ph_ts = now;
+  if (!g_dash_ph_cache)
+    g_dash_ph_cache = (PassiveHost *)calloc(256, sizeof(PassiveHost));
+  if (!g_dash_ph_cache) return;
+  g_dash_ph_n = passive_discovery_snapshot(g_dash_ph_cache, 256);
+}
+
+static const PassiveHost *dash_find_passive_host(const char *ip, const char *mac) {
+  dash_refresh_passive_cache();
+  if (!g_dash_ph_cache || g_dash_ph_n <= 0) return NULL;
+  for (int i = 0; i < g_dash_ph_n; i++) {
+    if (ip && ip[0] && g_dash_ph_cache[i].ip[0] &&
+        strcmp(g_dash_ph_cache[i].ip, ip) == 0)
+      return &g_dash_ph_cache[i];
+    if (mac && mac[0] && g_dash_ph_cache[i].mac[0] &&
+        strcasecmp(g_dash_ph_cache[i].mac, mac) == 0)
+      return &g_dash_ph_cache[i];
+  }
+  return NULL;
+}
+
+static void dash_open_netcfg(void) {
+  g_dash_iface_n = platform_list_interfaces(g_dash_ifaces, 32);
+  g_dash_iface_scroll = 0;
+  scanner_get_cidr(g_dash_cidr_in, (int)sizeof(g_dash_cidr_in));
+  snprintf(g_dash_pps_in, sizeof(g_dash_pps_in), "%d", scanner_get_pps());
+  g_dash_cidr_edit = 0;
+  g_dash_pps_edit = 0;
+  g_dash_passive_open = 0;
+  g_dash_cfg_open = 1;
+  g_dash_cfg_just_opened = 1;
+}
+
 /* ===== Dosya ici prototipler ===== */
 static const char *mon_list_mac_of(const char *ip);
 static int  dash_ci_contains(const char *hay, const char *needle);
@@ -34,6 +102,8 @@ static void draw_mon_list_panel(int rx, int ry, int rw, int rh);
 static void draw_blocked_list_panel(int x, int y, int w, int h, int blk_eng);
 static void draw_right_panel_logs(int rx, int ry, int rw, int rh);
 static void draw_right_panel_device(int rx, int ry, int rw, int rh);
+static void dash_draw_netcfg_modal(int W, int H);
+static void dash_draw_passive_modal(int W, int H);
 
 /* ========== Birlesik HUD Header (ASHWIRE + Sekmeler + Durum) ========== */
 void draw_header(int W) {
@@ -213,20 +283,33 @@ void draw_header(int W) {
   draw_led((float)(W - cw_fixed - 23), (float)(H / 2), 2.6f, COLOR_GREEN, 0);
 }
 
-/* Ust uyari rozeti: panellerden SONRA cizilir ki THIS HOST / GATEWAY altinda kalmasin */
+/* Ust uyari rozeti: panellerden SONRA cizilir (4 sn sonra kendiliginden kaybolur) */
 void draw_header_notice(int W) {
+  /* DAI uyarisi oturum basina yalniz 1 kez kisa 4 sn bildirim olarak gosterilir;
+   * ekrani kalici olarak kapatmaz. */
+  if (arp_spoof_is_running() && arp_spoof_dai_warning()) {
+    if (!g_dash_dai_notified) {
+      g_dash_dai_notified = 1;
+      mon_notice_set("No forwarded traffic in 5s — target idle or switch DAI active");
+    }
+  } else {
+    g_dash_dai_notified = 0;
+  }
+
   if (!g_mon_notice[0] || (GetTime() - g_mon_notice_ts) >= 4.0) return;
   const int H = GUI_HEADER_H;
+  int ny = H + 6;
   int nw = ui_text_w(g_mon_notice, 9);
   int bw = nw + 20;
+  if (bw > W - 28) bw = W - 28;
   int nx = W - 14 - bw;
   if (nx < 12) nx = 12;
-  Rectangle sh = {(float)(nx + 2), (float)(H + 8), (float)bw, 22.0f};
-  Rectangle nb = {(float)nx, (float)(H + 6), (float)bw, 22.0f};
+  Rectangle sh = {(float)(nx + 2), (float)(ny + 2), (float)bw, 22.0f};
+  Rectangle nb = {(float)nx, (float)ny, (float)bw, 22.0f};
   DrawRectangleRounded(sh, 0.30f, 4, (Color){0, 0, 0, 140});
   DrawRectangleRounded(nb, 0.30f, 4, (Color){16, 16, 20, 248});
   DrawRectangleRoundedLinesEx(nb, 0.30f, 4, 1.0f, ui_alpha(COLOR_AMBER, 210));
-  DrawTextC(g_mon_notice, nx + 10, H + 11, 9, COLOR_AMBER);
+  ui_clip_text(nx + 10, ny + 5, 9, COLOR_AMBER, bw - 20, g_mon_notice);
 }
 
 /* ========== Stat Card (Sonar/Audit kompakt telemetri karti) ========== */
@@ -799,6 +882,8 @@ void draw_panel_dashboard(int W, int H) {
   if (total_h < 200) total_h = 200;
 
   int blk_eng = arp_block_engine_ok();
+  int modal_open = (g_dash_cfg_open || g_dash_passive_open);
+  if (modal_open) ui_set_input_locked(1);
 
   int left_w = (W < 1020) ? 330 : 396;
   draw_dash_devices_panel(pad, y0, left_w, total_h, blk_eng);
@@ -831,9 +916,20 @@ void draw_panel_dashboard(int W, int H) {
   snprintf(sub, sizeof(sub), "%s",
            g_scan.local_iface[0] ? g_scan.local_iface : "no interface");
   int c3x = rx + (cw + card_gap) * 2;
+  int c3w = rx + rw - c3x;
   draw_stat_card(
-      (Rectangle){(float)c3x, (float)y0, (float)(rx + rw - c3x), (float)top_h},
+      (Rectangle){(float)c3x, (float)y0, (float)c3w, (float)top_h},
       "THIS HOST", buf, COLOR_GREEN, sub);
+  {
+    int cfgw = ui_text_w("NIC/CFG", 7) + 12;
+    if (cfgw < 50) cfgw = 50;
+    Rectangle cfgb = {(float)(c3x + c3w - cfgw - 6), (float)(y0 + 5),
+                      (float)cfgw, 17.0f};
+    if (!g_dash_cfg_open && !g_dash_passive_open &&
+        ui_action_btn(cfgb, "NIC/CFG", COLOR_ACCENT2, 1, 7)) {
+      dash_open_netcfg();
+    }
+  }
 
   /* 2b) Orta satir: yan yana Izleme Listesi ve Engellenen Cihazlar */
   int mid_y = y0 + top_h + gap;
@@ -863,6 +959,11 @@ void draw_panel_dashboard(int W, int H) {
   } else {
     draw_right_panel_logs(rx, bot_y, rw, bot_h);
   }
+
+  /* Ortalanmis modallar: tum panellerin ustunde cizilir (sifir tasma, arka tiklama kilitli) */
+  if (modal_open) ui_set_input_locked(0);
+  if (g_dash_cfg_open)     dash_draw_netcfg_modal(W, H);
+  if (g_dash_passive_open) dash_draw_passive_modal(W, H);
 }
 
 /* --- Trafik yakalama yardimcilari (per-device capture) --- */
@@ -1089,16 +1190,21 @@ static void draw_right_panel_device(int rx, int ry, int rw, int rh) {
   int lbl_w   = 82;
   int gy      = ry + 36;
 
+  const PassiveHost *ph = dash_find_passive_host(dev->ip, dev->mac);
+  const char *hn = dev->hostname[0] ? dev->hostname
+                                    : (ph && ph->hostname[0] ? ph->hostname : "-");
+  const char *vnd = dev->vendor[0] ? dev->vendor
+                                   : (ph && ph->os_hint[0] ? ph->os_hint : "-");
+
   struct {
     const char *l1; const char *v1; Color c1;
     const char *l2; const char *v2; Color c2;
   } grid[3] = {
     { "IP ADDRESS",  dev->ip[0] ? dev->ip : "-", COLOR_TEXT,
-      "HOSTNAME",    dev->hostname[0] ? dev->hostname : "-",
-      dev->hostname[0] ? COLOR_TEXT : COLOR_TEXT_DIM },
+      "HOSTNAME",    hn, (hn[0] && hn[0] != '-') ? COLOR_TEXT : COLOR_TEXT_DIM },
     { "MAC ADDRESS", dev->mac[0] ? dev->mac : "-", COLOR_TEXT_SEC,
-      "VENDOR",      dev->vendor[0] ? dev->vendor : "-",
-      dev->vendor[0] ? COLOR_SOFT_ORANGE : COLOR_TEXT_DIM },
+      dev->vendor[0] ? "VENDOR" : "OS / HINT", vnd,
+      (vnd[0] && vnd[0] != '-') ? COLOR_SOFT_ORANGE : COLOR_TEXT_DIM },
     { "LAST SEEN",   last_seen, COLOR_GREEN,
       "SCOPE",       mon_in ? "On Watchlist" : "Not watched",
       mon_in ? COLOR_GREEN : COLOR_TEXT_DIM },
@@ -1141,6 +1247,19 @@ static void draw_right_panel_device(int rx, int ry, int rw, int rh) {
     gui_dossier_focus_ip(dev->ip);
   }
 
+  int next_x = (int)(dbtn.x + dbtn.width) + 8;
+  int pw = ui_text_w("PASSIVE INFO", 8) + 18;
+  if (next_x + pw <= rx + rw - 10) {
+    Rectangle pbtn = {(float)next_x, (float)ay, (float)pw, 22.0f};
+    if (ui_action_btn(pbtn, "PASSIVE INFO", ph ? COLOR_GREEN : COLOR_TEXT_SEC,
+                      1, 8)) {
+      g_dash_cfg_open = 0;
+      g_dash_passive_open = 1;
+      g_dash_passive_just_opened = 1;
+    }
+    next_x += pw + 10;
+  }
+
   const char *hint;
   if (is_gw || is_local)
     hint = "Gateway and local host cannot be blocked.";
@@ -1149,11 +1268,270 @@ static void draw_right_panel_device(int rx, int ry, int rw, int rh) {
   else if (blk_act)
     hint = "Host isolated via ARP black-hole.";
   else if (mon_in)
-    hint = "Packet capture, ARP MITM, and IDS active.";
+    hint = "Packet capture, ARP SPOOF, and IDS active.";
   else
     hint = "Choose an action to watch or isolate this host.";
 
-  int hx = (int)(dbtn.x + dbtn.width) + 12;
-  int hmax = (rx + rw - 10) - hx;
-  if (hmax > 80) ui_clip_text(hx, ay + 7, 7, COLOR_TEXT_DIM, hmax, hint);
+  int hmax = (rx + rw - 10) - next_x;
+  if (hmax > 80) ui_clip_text(next_x, ay + 7, 7, COLOR_TEXT_DIM, hmax, hint);
+}
+
+/* ========== Modal: NIC / CIDR / PPS Yapilandirmasi ========== */
+static void dash_draw_netcfg_modal(int W, int H) {
+  DrawRectangle(0, 0, W, H, (Color){0, 0, 0, 155});
+
+  int mw = 560;
+  if (mw > W - 40) mw = W - 40;
+  int mh = 390;
+  if (mh > H - 70) mh = H - 70;
+  int mx = (W - mw) / 2;
+  int my = (H - mh) / 2;
+  Rectangle mr = {(float)mx, (float)my, (float)mw, (float)mh};
+
+  DrawRectangleRounded((Rectangle){mr.x + 3, mr.y + 4, mr.width, mr.height},
+                       0.04f, 6, (Color){0, 0, 0, 130});
+  DrawRoundedPanel(mr, COLOR_PANEL, ui_alpha(COLOR_ACCENT2, 180));
+
+  int cx = mx + 14;
+  int cw = mw - 28;
+  int cy = my + 12;
+
+  DrawRectangle(cx, cy + 2, 3, 12, COLOR_ACCENT2);
+  DrawTextC("INTERFACE & DISCOVERY SETTINGS", cx + 10, cy, 10, COLOR_TEXT);
+  Rectangle xbtn = {(float)(mx + mw - 30), (float)(my + 8), 20.0f, 20.0f};
+  if (ui_action_btn(xbtn, "X", COLOR_RED, 1, 8) || IsKeyPressed(KEY_ESCAPE)) {
+    g_dash_cfg_open = 0;
+    return;
+  }
+  cy += 24;
+  DrawRectangle(mx + 6, cy, mw - 12, 1, ui_alpha(COLOR_BORDER, 90));
+  cy += 8;
+
+  /* Arayuz listesi */
+  char cur_if[MAX_IFACE_LEN] = {0};
+  scanner_get_interface(cur_if, (int)sizeof(cur_if));
+  const char *opened = full_monitor_opened_interface();
+  char ihint[80];
+  snprintf(ihint, sizeof(ihint), "active: %s",
+           cur_if[0] ? cur_if : (opened && opened[0] ? opened : "auto"));
+  ui_section_header(cx, cy, cw, "NETWORK INTERFACES", COLOR_GREEN, ihint, COLOR_GREEN);
+  cy += 18;
+
+  int list_h = mh - 188;
+  if (list_h < 88) list_h = 88;
+  Rectangle lr = {(float)cx, (float)cy, (float)cw, (float)list_h};
+  DrawRectangleRounded(lr, 0.03f, 4, (Color){16, 16, 18, 255});
+  DrawRectangleRoundedLinesEx(lr, 0.03f, 4, 1.0f, ui_alpha(COLOR_BORDER, 110));
+
+  int row_h = 24;
+  float content_h = (float)(g_dash_iface_n * row_h + 6);
+  float max_sc = content_h - (float)list_h;
+  if (max_sc < 0) max_sc = 0;
+  if (g_dash_iface_scroll > max_sc) g_dash_iface_scroll = max_sc;
+  if (CheckCollisionPointRec(GetMousePosition(), lr) && max_sc > 0) {
+    g_dash_iface_scroll -= GetMouseWheelMove() * 28.0f;
+    if (g_dash_iface_scroll < 0) g_dash_iface_scroll = 0;
+    if (g_dash_iface_scroll > max_sc) g_dash_iface_scroll = max_sc;
+  }
+
+  BeginScissorModeScaled((int)lr.x + 2, (int)lr.y + 2, (int)lr.width - 10, (int)lr.height - 4);
+  for (int i = 0; i < g_dash_iface_n; i++) {
+    int ry = (int)lr.y + 4 + i * row_h - (int)g_dash_iface_scroll;
+    if (ry + row_h < (int)lr.y || ry > (int)(lr.y + lr.height)) continue;
+    const PlatformIface *fi = &g_dash_ifaces[i];
+    int sel = (cur_if[0] && strcmp(cur_if, fi->name) == 0) ||
+              (!cur_if[0] && g_scan.local_iface[0] && strcmp(g_scan.local_iface, fi->name) == 0);
+    Rectangle rr = {(float)(cx + 4), (float)ry, (float)(cw - 14), (float)(row_h - 2)};
+    int hov = CheckCollisionPointRec(GetMousePosition(), rr);
+    if (sel) {
+      DrawRectangleRec(rr, ui_alpha(COLOR_GREEN, 28));
+      DrawRectangle((int)rr.x, ry + 1, 2, row_h - 4, COLOR_GREEN);
+    } else if (hov) {
+      DrawRectangleRec(rr, (Color){255, 255, 255, 10});
+    }
+    draw_led(rr.x + 10.0f, (float)(ry + 11), 2.5f, fi->is_up ? COLOR_GREEN : COLOR_TEXT_DIM, 0);
+    ui_clip_text((int)rr.x + 18, ry + 6, 8, sel ? COLOR_TEXT : COLOR_TEXT_SEC, 96, fi->name);
+    ui_clip_text((int)rr.x + 118, ry + 6, 8, fi->has_ipv4 ? COLOR_ACCENT2 : COLOR_TEXT_DIM,
+                 124, fi->ip[0] ? fi->ip : "-");
+    ui_clip_text((int)rr.x + 246, ry + 6, 7, COLOR_TEXT_DIM, 130, fi->mac[0] ? fi->mac : "-");
+    const char *knd = fi->is_wireless ? "WIFI" : (fi->is_loopback ? "LO" : (fi->kind[0] ? fi->kind : "ETH"));
+    ui_clip_text((int)rr.x + 382, ry + 6, 7, fi->is_default ? COLOR_GREEN : COLOR_TEXT_DIM,
+                 (int)rr.width - 388, fi->is_default ? "DEFAULT" : knd);
+
+    if (hov && IsMouseButtonPressed(MOUSE_BUTTON_LEFT)) {
+      scanner_set_interface(fi->name);
+      full_monitor_set_interface(fi->name);
+      strncpy(g_capture_iface, fi->name, sizeof(g_capture_iface) - 1);
+      g_capture_iface[sizeof(g_capture_iface) - 1] = '\0';
+      char msg[96];
+      snprintf(msg, sizeof(msg), "Interface switched to %.31s", fi->name);
+      mon_notice_set(msg);
+      dash_trigger_rescan();
+    }
+  }
+  EndScissorMode();
+  if (max_sc > 0)
+    draw_custom_scrollbar(lr.x + lr.width - 6, lr.y + 2, 5.0f, lr.height - 4,
+                          content_h, &g_dash_iface_scroll);
+
+  cy += list_h + 12;
+
+  /* CIDR & PPS ayarlari (2 temiz sutun) */
+  int colw = (cw - 12) / 2;
+  DrawTextC("CUSTOM CIDR (empty = auto subnet)", cx, cy, 7, COLOR_TEXT_DIM);
+  DrawTextC("ARP SCAN RATE (PPS, 100-2000)", cx + colw + 12, cy, 7, COLOR_TEXT_DIM);
+  cy += 14;
+
+  Rectangle cidr_box = {(float)cx, (float)cy, (float)colw, 24.0f};
+  Rectangle pps_box  = {(float)(cx + colw + 12), (float)cy, (float)colw, 24.0f};
+  if (IsMouseButtonPressed(MOUSE_BUTTON_LEFT)) {
+    g_dash_cidr_edit = CheckCollisionPointRec(GetMousePosition(), cidr_box);
+    g_dash_pps_edit  = CheckCollisionPointRec(GetMousePosition(), pps_box);
+  }
+  GuiTextBox(cidr_box, g_dash_cidr_in, (int)sizeof(g_dash_cidr_in), g_dash_cidr_edit != 0);
+  if (!g_dash_cidr_in[0] && !g_dash_cidr_edit)
+    ui_clip_text((int)cidr_box.x + 7, (int)cidr_box.y + 7, 7, ui_alpha(COLOR_TEXT_DIM, 150),
+                 colw - 14, "e.g. 192.168.1.0/24 or 10.0.0.0/22");
+  GuiTextBox(pps_box, g_dash_pps_in, (int)sizeof(g_dash_pps_in), g_dash_pps_edit != 0);
+  cy += 34;
+
+  /* Alt istatistik satiri */
+  int s_sent = 0, s_rep = 0, s_pas = 0, s_ms = 0;
+  scanner_get_last_scan_stats(&s_sent, &s_rep, &s_pas, &s_ms);
+  char sline[128];
+  snprintf(sline, sizeof(sline), "Last ARP sweep: %d sent · %d replies · %d passive · %d ms",
+           s_sent, s_rep, s_pas, s_ms);
+  ui_clip_text(cx, cy, 7, COLOR_TEXT_DIM, cw, sline);
+
+  /* Alt butonlar */
+  int by = my + mh - 34;
+  int bw1 = ui_text_w("APPLY & RESCAN", 8) + 22;
+  int bw2 = ui_text_w("RESET AUTO", 8) + 20;
+  int bw3 = ui_text_w("CLOSE", 8) + 20;
+  if (ui_action_btn((Rectangle){(float)cx, (float)by, (float)bw1, 24.0f},
+                    "APPLY & RESCAN", COLOR_GREEN, 1, 8)) {
+    scanner_set_cidr(g_dash_cidr_in);
+    int pps = atoi(g_dash_pps_in);
+    if (pps >= 50 && pps <= 5000) scanner_set_pps(pps);
+    dash_trigger_rescan();
+    mon_notice_set("Discovery config applied — rescanning LAN");
+    g_dash_cfg_open = 0;
+  }
+  if (ui_action_btn((Rectangle){(float)(cx + bw1 + 8), (float)by, (float)bw2, 24.0f},
+                    "RESET AUTO", COLOR_ACCENT2, 1, 8)) {
+    scanner_set_interface("");
+    scanner_set_cidr("");
+    scanner_set_pps(400);
+    g_dash_cidr_in[0] = '\0';
+    snprintf(g_dash_pps_in, sizeof(g_dash_pps_in), "400");
+    dash_trigger_rescan();
+    mon_notice_set("Interface & CIDR reset to auto");
+  }
+  if (ui_action_btn((Rectangle){(float)(mx + mw - 14 - bw3), (float)by, (float)bw3, 24.0f},
+                    "CLOSE", COLOR_TEXT_SEC, 1, 8)) {
+    g_dash_cfg_open = 0;
+  }
+
+  /* Modal disina tiklaninca kapat (acildigi ayni karede kapanmasin!) */
+  if (g_dash_cfg_just_opened) {
+    g_dash_cfg_just_opened = 0;
+  } else if (IsMouseButtonPressed(MOUSE_BUTTON_LEFT) &&
+             !CheckCollisionPointRec(GetMousePosition(), mr)) {
+    g_dash_cfg_open = 0;
+  }
+}
+
+/* ========== Modal: Secili Cihaz Pasif Kesif Parmak Izi ========== */
+static void dash_draw_passive_modal(int W, int H) {
+  DrawRectangle(0, 0, W, H, (Color){0, 0, 0, 155});
+
+  int mw = 520;
+  if (mw > W - 40) mw = W - 40;
+  int mh = 310;
+  if (mh > H - 70) mh = H - 70;
+  int mx = (W - mw) / 2;
+  int my = (H - mh) / 2;
+  Rectangle mr = {(float)mx, (float)my, (float)mw, (float)mh};
+
+  DrawRectangleRounded((Rectangle){mr.x + 3, mr.y + 4, mr.width, mr.height},
+                       0.04f, 6, (Color){0, 0, 0, 130});
+  DrawRoundedPanel(mr, COLOR_PANEL, ui_alpha(COLOR_GREEN, 170));
+
+  int cx = mx + 14;
+  int cw = mw - 28;
+  int cy = my + 12;
+
+  DrawRectangle(cx, cy + 2, 3, 12, COLOR_GREEN);
+  char hdr[96];
+  snprintf(hdr, sizeof(hdr), "PASSIVE DISCOVERY · %s", g_selected_device_ip);
+  ui_clip_text(cx + 10, cy, 10, COLOR_TEXT, cw - 34, hdr);
+  Rectangle xbtn = {(float)(mx + mw - 30), (float)(my + 8), 20.0f, 20.0f};
+  if (ui_action_btn(xbtn, "X", COLOR_RED, 1, 8) || IsKeyPressed(KEY_ESCAPE)) {
+    g_dash_passive_open = 0;
+    return;
+  }
+  cy += 24;
+  DrawRectangle(mx + 6, cy, mw - 12, 1, ui_alpha(COLOR_BORDER, 90));
+  cy += 10;
+
+  const Device *dev = NULL;
+  for (int i = 0; i < g_scan.device_count; i++) {
+    if (strcmp(g_scan.devices[i].ip, g_selected_device_ip) == 0) {
+      dev = &g_scan.devices[i];
+      break;
+    }
+  }
+  const PassiveHost *ph = dev ? dash_find_passive_host(dev->ip, dev->mac) : NULL;
+
+  if (!ph) {
+    ui_clip_text(cx, cy + 12, 9, COLOR_TEXT_DIM, cw,
+                 "No passive DHCP / mDNS / SSDP / LLDP / NDP fingerprint observed yet.");
+    ui_clip_text(cx, cy + 32, 8, COLOR_TEXT_DIM, cw,
+                 "Start monitoring to passively collect host metadata with zero packets sent.");
+  } else {
+    char srcs[96] = "-";
+    passive_discovery_sources_string(ph->sources, srcs, (int)sizeof(srcs));
+    char osbuf[64];
+    if (ph->os_hint[0])
+      snprintf(osbuf, sizeof(osbuf), "%s (%d%% confidence)", ph->os_hint, ph->os_confidence);
+    else
+      snprintf(osbuf, sizeof(osbuf), "-");
+    char swbuf[128];
+    if (ph->switch_name[0] || ph->switch_port[0])
+      snprintf(swbuf, sizeof(swbuf), "%s%s%s",
+               ph->switch_name[0] ? ph->switch_name : "-",
+               ph->switch_port[0] ? " · Port " : "", ph->switch_port);
+    else
+      snprintf(swbuf, sizeof(swbuf), "-");
+
+    struct { const char *k; const char *v; Color c; } rows[8] = {
+      { "SOURCES",      srcs[0] ? srcs : "-", COLOR_GREEN },
+      { "OS / TYPE",    osbuf, COLOR_ACCENT2 },
+      { "HOSTNAME",     ph->hostname[0] ? ph->hostname : "-", COLOR_TEXT },
+      { "IPv6",         ph->ipv6[0] ? ph->ipv6 : "-", COLOR_TEXT_SEC },
+      { "MODEL / DESC", ph->model[0] ? ph->model : "-", COLOR_TEXT_SEC },
+      { "DHCP VENDOR",  ph->vendor_class[0] ? ph->vendor_class : "-", COLOR_SOFT_ORANGE },
+      { "SERVICES",     ph->services[0] ? ph->services : "-", COLOR_TEXT_SEC },
+      { "SWITCH / PORT",swbuf, COLOR_ACCENT2 },
+    };
+    int lbl_w = 112;
+    for (int i = 0; i < 8; i++) {
+      int ry = cy + i * 24;
+      if (ry + 20 > my + mh - 40) break;
+      DrawTextC(rows[i].k, cx, ry + 2, 7, COLOR_TEXT_DIM);
+      ui_clip_text(cx + lbl_w, ry + 1, 8, rows[i].c, cw - lbl_w, rows[i].v);
+    }
+  }
+
+  int bw = ui_text_w("CLOSE", 8) + 22;
+  if (ui_action_btn((Rectangle){(float)(mx + mw - 14 - bw), (float)(my + mh - 34),
+                                (float)bw, 24.0f}, "CLOSE", COLOR_TEXT_SEC, 1, 8))
+    g_dash_passive_open = 0;
+
+  if (g_dash_passive_just_opened) {
+    g_dash_passive_just_opened = 0;
+  } else if (IsMouseButtonPressed(MOUSE_BUTTON_LEFT) &&
+             !CheckCollisionPointRec(GetMousePosition(), mr)) {
+    g_dash_passive_open = 0;
+  }
 }

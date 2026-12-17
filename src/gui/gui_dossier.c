@@ -631,10 +631,24 @@ static void dos_draw_subtab_profile(int px, int py, int pw, int ph, const Dossie
                 Color cc = cve_severity_color(dc->severity);
                 char cv[16];
                 snprintf(cv, sizeof(cv), "%.1f", dc->cvss);
-                int cw0 = ui_pill_badge(rx + 10, sy, cv, 7, cc);
-                char ct[96];
+                int cx0 = rx + 10;
+                int clim = rx + cw - 12;
+                cx0 += ui_pill_badge(cx0, sy, cv, 7, cc) + 4;
+                if (dc->kev && cx0 + ui_text_w("KEV", 7) + 12 < clim)
+                    cx0 += ui_pill_badge(cx0, sy, "KEV", 7, COLOR_RED) + 4;
+                if (dc->epss > 0.001f) {
+                    char eb[20];
+                    snprintf(eb, sizeof(eb), "EPSS %.0f%%", dc->epss * 100.0f);
+                    if (cx0 + ui_text_w(eb, 7) + 12 < clim)
+                        cx0 += ui_pill_badge(cx0, sy, eb, 7, COLOR_ORANGE) + 4;
+                }
+                if (dc->match_confidence > 0 && dc->match_confidence < 70 &&
+                    cx0 + ui_text_w("BACKPORT?", 7) + 12 < clim)
+                    cx0 += ui_pill_badge(cx0, sy, "BACKPORT?", 7, COLOR_AMBER) + 4;
+                char ct[128];
                 snprintf(ct, sizeof(ct), "%s (Port %d) · %.60s", dc->cve_id, dc->port, dc->description);
-                ui_clip_text(rx + 16 + cw0, sy + 2, 7, COLOR_TEXT, cw - cw0 - 28, ct);
+                if (clim - cx0 > 40)
+                    ui_clip_text(cx0 + 2, sy + 2, 7, COLOR_TEXT, clim - cx0 - 2, ct);
                 if (dc->recommendation[0]) {
                     char rec[210];
                     snprintf(rec, sizeof(rec), "Fix: %.190s", dc->recommendation);

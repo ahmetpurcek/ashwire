@@ -12,6 +12,7 @@
  */
 #include "arbiter.h"
 #include "arbiter_internal.h"
+#include "arbiter_backend.h"
 #include "raw_inject.h"
 #include "demo.h"
 
@@ -181,6 +182,11 @@ int dc_get_iface(char *out, size_t outsz) {
 void arbiter_set_iface(const char *iface) {
     if (!dc_inited) arbiter_init();
     if (!iface || !iface[0] || strcmp(iface, "any") == 0) return;
+    /* Siki arayuz adi allowlist'i (argv enjeksiyonu/gecersiz ad yok). */
+    if (!platform_iface_is_valid(iface)) {
+        fprintf(stderr, "[ARBITER] Gecersiz arayuz adi reddedildi\n");
+        return;
+    }
     platform_mutex_lock(&dc_lock);
     if (strcmp(dc_iface, iface) != 0) {
         if (dc_ri.ok) { raw_inject_close(&dc_ri); }
@@ -201,6 +207,7 @@ void arbiter_set_own_mac(const unsigned char mac[6]) {
 
 void arbiter_set_own_ip(const char *ip) {
     if (!dc_inited) arbiter_init();
+    if (ip && ip[0] && !arbiter_validate_ipv4(ip)) return;
     platform_mutex_lock(&dc_lock);
     if (ip) { strncpy(dc_own_ip, ip, sizeof(dc_own_ip) - 1); dc_own_ip[sizeof(dc_own_ip) - 1] = '\0'; }
     else dc_own_ip[0] = '\0';
@@ -915,12 +922,13 @@ const char *dc_ipt_path(void) {
 /* Harici komutu calistir (fork+exec; kabuk yok -> injection yok).
  * Tum alt sistemler (iptables, tc, ip, modprobe) bu tek yolu kullanir. */
 int dc_exec(char *const argv[]) {
+    if (!arbiter_validate_argv((const char *const *)argv)) return -1;
     pid_t pid = fork();
     if (pid < 0) return -1;
     if (pid == 0) {
         int dn = open("/dev/null", O_RDWR);
         if (dn >= 0) { dup2(dn, 1); dup2(dn, 2); if (dn > 2) close(dn); }
-        execv(argv[0], argv);
+        execvp(argv[0], argv);
         _exit(127);
     }
     int st = 0;
@@ -934,6 +942,7 @@ int dc_exec(char *const argv[]) {
  * gibi kisa durum sorgularinda kullanilir; paket yolunda cagrilmaz. */
 int dc_exec_out(char *const argv[], char *out, size_t outsz) {
     if (out && outsz) out[0] = '\0';
+    if (!arbiter_validate_argv((const char *const *)argv)) return -1;
     int pfd[2];
     if (pipe(pfd) != 0) return -1;
 
@@ -945,7 +954,7 @@ int dc_exec_out(char *const argv[], char *out, size_t outsz) {
         int dn = open("/dev/null", O_WRONLY);
         if (dn >= 0) { dup2(dn, 2); if (dn > 2) close(dn); }
         close(pfd[1]);
-        execv(argv[0], argv);
+        execvp(argv[0], argv);
         _exit(127);
     }
 
@@ -1005,6 +1014,13 @@ int arbiter_fw_init(void) {
     dc_stats.fw_ready = 1;
     platform_mutex_unlock(&dc_fw_lock);
     fprintf(stderr, "[ARBITER] Cekirdek katman hazir (%s, zincir %s)\n", bin, ARB_FW_CHAIN);
+
+    /* Sprint 5: nftables ek katmani + opsiyonel router backend (eklemeli). */
+    const char *doh_env = getenv("ASHWIRE_BLOCK_DOH");
+    if (doh_env && atoi(doh_env) != 0) arbiter_doh_block_set(1);
+    arbiter_backend_configure_env();
+    if (arbiter_nft_available()) arbiter_nft_init();
+    if (arbiter_doh_block_get() && arbiter_nft_available()) arbiter_doh_block_apply(1);
     return 0;
 }
 
@@ -1032,6 +1048,8 @@ void arbiter_fw_cleanup(void) {
     dc_fw_ready = 0;
     dc_stats.fw_ready = 0;
     platform_mutex_unlock(&dc_fw_lock);
+    arbiter_nft_cleanup();
+    arbiter_backend_cleanup();
 }
 
 /* dc_fw_lock tutulurken cagrilir */
@@ -1060,6 +1078,8 @@ static void dc_fw_store(const char *victim, const char *arg, int kind,
 int arbiter_fw_block_ip(const char *victim, const char *ip,
                            const char *owner_ip, const char *owner_domain) {
     if (!victim || !victim[0] || !ip || !ip[0]) return -1;
+    if (!arbiter_validate_ipv4(ip)) return -1;
+    if (strcmp(victim, "*") != 0 && !arbiter_validate_ipv4(victim)) return -1;
     if (!dc_inited) arbiter_init();
     const char *bin = dc_ipt_path();
 
@@ -1075,16 +1095,29 @@ int arbiter_fw_block_ip(const char *victim, const char *ip,
         return 0;
     }
 
-    char *a[] = {(char*)bin, "-A", ARB_FW_CHAIN, "-s", (char*)victim, "-d", (char*)ip,
-                 "-j", "DROP", NULL};
-    if (dc_exec(a) != 0) { platform_mutex_unlock(&dc_fw_lock); return -1; }
+    int ipt_ok = -1;
+    if (strcmp(victim, "*") != 0) {
+        char *a[] = {(char*)bin, "-A", ARB_FW_CHAIN, "-s", (char*)victim, "-d", (char*)ip,
+                     "-j", "DROP", NULL};
+        if (dc_exec(a) == 0) {
+            char *b[] = {(char*)bin, "-A", ARB_FW_CHAIN, "-s", (char*)ip, "-d", (char*)victim,
+                         "-j", "DROP", NULL};
+            if (dc_exec(b) == 0) {
+                ipt_ok = 0;
+            } else {
+                char *roll[] = {(char*)bin, "-D", ARB_FW_CHAIN, "-s", (char*)victim, "-d", (char*)ip,
+                                "-j", "DROP", NULL};
+                dc_exec(roll);
+            }
+        }
+    }
 
-    char *b[] = {(char*)bin, "-A", ARB_FW_CHAIN, "-s", (char*)ip, "-d", (char*)victim,
-                 "-j", "DROP", NULL};
-    if (dc_exec(b) != 0) {
-        char *roll[] = {(char*)bin, "-D", ARB_FW_CHAIN, "-s", (char*)victim, "-d", (char*)ip,
-                        "-j", "DROP", NULL};
-        dc_exec(roll);
+    /* Ekleme: native nftables ve yapilandirilmissa router API ayrica denenir;
+     * yerel iptables basarisiz olsa bile bunlardan biri basariliysa kural yazilir. */
+    int nft_ok = arbiter_nft_available() ? arbiter_nft_block_ip(victim, ip) : -1;
+    int rem_ok = arbiter_backend_active() ?
+                 arbiter_backend_block_ip(victim, ip, owner_domain) : -1;
+    if (ipt_ok != 0 && nft_ok != 0 && rem_ok != 0) {
         platform_mutex_unlock(&dc_fw_lock);
         return -1;
     }
@@ -1140,6 +1173,8 @@ static int dc_dns_hexpattern(const char *domain, char *out, size_t outsz) {
 int arbiter_fw_block_dns(const char *victim, const char *domain,
                             const char *owner_ip, const char *owner_domain) {
     if (!victim || !victim[0] || !domain || !domain[0]) return -1;
+    if (!arbiter_validate_ipv4(victim)) return -1;
+    if (!arbiter_validate_domain(domain)) return -1;
     if (strcmp(domain, "*") == 0) return -1;   /* joker: string eslesmesi yok */
     if (strcmp(victim, "*") == 0) return -1;   /* kaynak-bazli kural gerekir */
     if (!dc_inited) arbiter_init();
@@ -1190,6 +1225,8 @@ static void dc_fw_del_at(int i) {
     const char *bin = dc_ipt_path();
     DecFwEnt *e = &dc_fw[i];
     if (e->kind == ARB_FW_KIND_IP) {
+        if (arbiter_nft_available()) arbiter_nft_unblock_ip(e->victim, e->arg);
+        if (arbiter_backend_active()) arbiter_backend_unblock_ip(e->victim, e->arg);
         char *a[] = {(char*)bin, "-D", ARB_FW_CHAIN, "-s", e->victim, "-d", e->arg,
                      "-j", "DROP", NULL};
         dc_exec(a);
@@ -1230,6 +1267,7 @@ void arbiter_fw_clear(void) {
     platform_mutex_lock(&dc_fw_lock);
     for (int i = dc_fw_count - 1; i >= 0; i--) dc_fw_del_at(i);
     platform_mutex_unlock(&dc_fw_lock);
+    arbiter_nft_clear();
 }
 
 /* Kural olusturulur olusturulmaz cekirdek kurallarini KUR (onleyici):

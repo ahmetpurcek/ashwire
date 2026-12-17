@@ -14,6 +14,7 @@
 #include "arbiter_ratelimit.h"
 #include "arp_block.h"
 #include "aegis.h"
+#include "atlas_mmdb.h"
 
 #include <arpa/inet.h>
 #include <ctype.h>
@@ -131,6 +132,9 @@ typedef struct {
 static platform_mutex_t g_at_lock;
 static int              g_at_inited = 0;
 static int              g_at_offline = 0;   /* Sprint 3: offline replay */
+static AtlasMmdb       *g_at_mmdb = NULL;   /* Sprint 5: cevrimdisi MMDB */
+static int              g_at_mmdb_tried = 0;
+static int              g_at_geoip_online = 1;   /* varsayilan: mevcut HTTP yolu acik */
 
 static AtHostTraffic g_at_hosts[AT_HOST_CAP];
 static int           g_at_host_n = 0;
@@ -536,6 +540,53 @@ static int at_fetch_geoip_http(const char *ip, AtGeoEntry *out) {
     return ok;
 }
 
+/* Sprint 5: cevrimdisi MMDB dosyasini bir kez yukler. Dosya yoksa mevcut
+ * ip-api.com HTTP yolu (g_at_geoip_online) aynen kullanilir. */
+static void at_mmdb_load_once(void) {
+    if (g_at_mmdb_tried) return;
+    g_at_mmdb_tried = 1;
+    const char *envp = getenv("ASHWIRE_GEOIP_MMDB");
+    const char *cands[] = {
+        "/usr/share/GeoIP/GeoLite2-City.mmdb",
+        "/usr/share/GeoIP/GeoLite2-Country.mmdb",
+        "/usr/local/share/GeoIP/GeoLite2-City.mmdb",
+        "/usr/local/share/GeoIP/GeoLite2-Country.mmdb",
+        "/var/lib/GeoIP/GeoLite2-City.mmdb",
+        "/var/lib/GeoIP/GeoLite2-Country.mmdb",
+        "/usr/share/ettercap/GeoLite2-Country.mmdb",
+        NULL
+    };
+    if (envp && envp[0]) {
+        g_at_mmdb = atlas_mmdb_open(envp);
+        if (g_at_mmdb) {
+            fprintf(stderr, "[ATLAS] Cevrimdisi MMDB yuklendi: %s\n", envp);
+            return;
+        }
+    }
+    for (int i = 0; cands[i]; i++) {
+        g_at_mmdb = atlas_mmdb_open(cands[i]);
+        if (g_at_mmdb) {
+            fprintf(stderr, "[ATLAS] Cevrimdisi MMDB yuklendi: %s\n", cands[i]);
+            return;
+        }
+    }
+}
+
+static int at_fetch_geoip_offline(const char *ip, AtGeoEntry *out) {
+    if (!g_at_mmdb || !out || !ip) return -1;
+    char country[40] = "", city[40] = "", isp[64] = "", asn[64] = "";
+    if (atlas_mmdb_lookup(g_at_mmdb, ip, country, sizeof(country),
+                          city, sizeof(city), isp, sizeof(isp),
+                          asn, sizeof(asn)) != 0)
+        return -1;
+    snprintf(out->country, sizeof(out->country), "%.39s", country);
+    snprintf(out->city, sizeof(out->city), "%.39s", city);
+    snprintf(out->isp, sizeof(out->isp), "%.63s", isp);
+    snprintf(out->asn, sizeof(out->asn), "%.63s", asn);
+    if (isp[0]) snprintf(out->org, sizeof(out->org), "%.47s", isp);
+    return 0;
+}
+
 static void *at_enrich_worker(void *arg) {
     (void)arg;
     while (!g_enrich_stop) {
@@ -556,7 +607,11 @@ static void *at_enrich_worker(void *arg) {
             AtGeoEntry res;
             memset(&res, 0, sizeof(res));
             snprintf(res.ip, sizeof(res.ip), "%s", geo_ip);
-            int rc = at_fetch_geoip_http(geo_ip, &res);
+            /* Sprint 5: once cevrimdisi MMDB; yoksa/cozulmezse ve online aciksa
+             * mevcut ip-api.com HTTP yolu aynen calisir. */
+            int rc = at_fetch_geoip_offline(geo_ip, &res);
+            if (rc != 0 && g_at_geoip_online && !g_at_offline)
+                rc = at_fetch_geoip_http(geo_ip, &res);
             res.state = (rc == 0) ? 2 : -1;
 
             platform_mutex_lock(&g_at_lock);
@@ -705,6 +760,7 @@ static void at_queue_pulse_locked(const char *src_k, const char *dst_k,
 /* ===== Public API: yasam dongusu ===== */
 void atlas_init(void) {
     if (g_at_inited) return;
+    at_mmdb_load_once();
     platform_mutex_init(&g_at_lock);
     g_at_inited = 1;
     g_at_last_rate_ts = at_now_sec();
@@ -725,6 +781,8 @@ void atlas_cleanup(void) {
         g_enrich_started = 0;
     }
     platform_mutex_destroy(&g_at_lock);
+    if (g_at_mmdb) { atlas_mmdb_close(g_at_mmdb); g_at_mmdb = NULL; }
+    g_at_mmdb_tried = 0;
     g_at_inited = 0;
 }
 
@@ -760,8 +818,15 @@ void atlas_set_offline_mode(int enable) {
     g_at_offline = enable ? 1 : 0;
 }
 
+/* Sprint 5 kancasi: 0 = yalniz cevrimdisi MMDB; 1 = mmdb yoksa/cozulmezse
+ * mevcut ip-api.com yolu. Varsayilan 1'dir (geriye uyumlu). */
+void atlas_set_geoip_online(int enable) {
+    g_at_geoip_online = enable ? 1 : 0;
+}
+
 void atlas_request_geoip(const char *ip) {
-    if (g_at_offline) return;
+    if (g_at_offline && !g_at_mmdb) return;
+    if (!g_at_geoip_online && !g_at_mmdb) return;
     if (!g_at_inited || !ip || !ip[0]) return;
     if (at_is_private_ipv4(ip) || at_is_multicast_or_bcast(ip)) return;
 

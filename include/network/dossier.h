@@ -83,6 +83,9 @@ typedef struct {
     char  description[192];
     char  recommendation[192];
     char  affected_range[48];
+    int   kev;
+    float epss;
+    int   match_confidence;
 } DossierCve;
 
 typedef struct {

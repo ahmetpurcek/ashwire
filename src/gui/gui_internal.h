@@ -106,6 +106,8 @@ void ui_section_header(int x, int y, int w, const char *title, Color bar_col,
                        const char *hint, Color hint_col);
 int ui_action_btn(Rectangle r, const char *label, Color accent, int enabled,
                   int font_sz);
+void ui_set_input_locked(int locked);
+int  ui_input_locked(void);
 int ui_toggle_chip(Rectangle r, const char *label, int active, Color col,
                    int enabled, int font_sz);
 int ui_pill_badge(int x, int y, const char *text, int size, Color c);
@@ -120,6 +122,7 @@ void draw_panel_atlas(int W, int H);
 void gui_atlas_cleanup(void);
 void gui_siphon_filter_ip(const char *ip);
 void gui_siphon_select_target(const char *ip);
+void gui_siphon_open_pcap(const char *path);
 void gui_sonar_focus_ip(const char *ip);
 void gui_arbiter_focus_ip(const char *ip);
 void capture_stop_all(void);

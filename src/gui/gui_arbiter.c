@@ -12,6 +12,7 @@
  *            - HISTORY      : Yontem filtreli canli gozlemler + olay gecmisi
  */
 #include "gui_internal.h"
+#include "arbiter_backend.h"
 
 #define ARB_UI_SEL_MAX 128
 
@@ -40,7 +41,15 @@ typedef struct {
 } DecUiJob;
 
 /* ===== Modul durumu ===== */
-static int   g_dec_subtab    = 0; /* 0=blocklist 1=ratelimit 2=history */
+static int   g_dec_subtab    = 0; /* 0=blocklist 1=ratelimit 2=history 3=gateway/doh */
+static int   g_dec_gw_type   = ARB_BACKEND_AUTO;
+static char  g_dec_gw_ep[256]   = "";
+static char  g_dec_gw_user[96]  = "";
+static char  g_dec_gw_pass[128] = "";
+static char  g_dec_gw_tok[256]  = "";
+static int   g_dec_gw_tls_ver   = 1;
+static int   g_dec_gw_edit      = 0; /* 1=ep 2=user 3=pass 4=tok */
+static float g_dec_gw_scroll    = 0.0f;
 static int   g_dec_blk_view  = 0; /* 0=Siteler, 1=IP'ler */
 static char  g_dec_domain[ARB_DOMAIN_LEN] = {0};
 static int   g_dec_domain_active = 0;
@@ -121,6 +130,7 @@ static void dui_unfocus_all(void) {
   g_dec_vis_filter_active = 0;
   g_dec_rl_down_active    = 0;
   g_dec_rl_up_active      = 0;
+  g_dec_gw_edit           = 0;
 }
 
 static void dui_status_set(const char *msg) {
@@ -816,10 +826,12 @@ static void dui_draw_left_backbone(int x, int y, int w, int h) {
              g_arb_stats.raw_ready ? COLOR_GREEN : COLOR_RED, 0);
     DrawTextC("RAW INJECT", c1x + 10, cy + 6, 7,
               g_arb_stats.raw_ready ? COLOR_GREEN : COLOR_RED);
+    int nft_ok = arbiter_nft_available();
+    int fw_any = (g_arb_stats.fw_ready || nft_ok);
     draw_led((float)(c2x + 3), (float)(cy + 11), 2.5f,
-             g_arb_stats.fw_ready ? COLOR_GREEN : COLOR_RED, 0);
-    DrawTextC("IPTABLES", c2x + 10, cy + 6, 7,
-              g_arb_stats.fw_ready ? COLOR_GREEN : COLOR_RED);
+             fw_any ? COLOR_GREEN : COLOR_RED, 0);
+    DrawTextC(nft_ok ? (g_arb_stats.fw_ready ? "IPT + NFT" : "NFTABLES") : "IPTABLES",
+              c2x + 10, cy + 6, 7, fw_any ? COLOR_GREEN : COLOR_RED);
 
     DrawRectangle(cx + 6, cy + 21, cw - 12, 1, ui_alpha(COLOR_BORDER, 70));
 
@@ -2093,6 +2105,196 @@ static void dui_draw_history_right(int x, int y, int w, int h) {
 }
 
 /* ==================================================================
+ *  ALT SEKME 3: GATEWAY & DoH (nftables + DoH/DoT + Router API)
+ * ================================================================== */
+static void dui_draw_gateway_right(int x, int y, int w, int h) {
+  int mclick = IsMouseButtonPressed(MOUSE_BUTTON_LEFT);
+  DrawRoundedPanel((Rectangle){(float)x, (float)y, (float)w, (float)h},
+                   COLOR_SURFACE, ui_alpha(COLOR_BORDER, 130));
+
+  int cx = x + 14;
+  int cw = w - 34;
+  if (cw < 240) cw = 240;
+
+  float content_h = 420.0f;
+  float max_sc = content_h - (float)(h - 12);
+  if (max_sc < 0.0f) max_sc = 0.0f;
+  if (g_dec_gw_scroll > max_sc) g_dec_gw_scroll = max_sc;
+  if (g_dec_gw_scroll < 0.0f) g_dec_gw_scroll = 0.0f;
+  Rectangle area = {(float)x, (float)y, (float)w, (float)h};
+  if (CheckCollisionPointRec(GetMousePosition(), area) && max_sc > 0.0f) {
+    g_dec_gw_scroll -= GetMouseWheelMove() * 32.0f;
+    if (g_dec_gw_scroll < 0.0f) g_dec_gw_scroll = 0.0f;
+    if (g_dec_gw_scroll > max_sc) g_dec_gw_scroll = max_sc;
+  }
+
+  BeginScissorModeScaled(x + 2, y + 2, w - 12, h - 4);
+  int cy = y + 12 - (int)g_dec_gw_scroll;
+
+  /* 1) Kernel & DoH/DoT Katmani */
+  int nft_ok = arbiter_nft_available();
+  int doh_on = arbiter_doh_block_get();
+  int rem_on = arbiter_backend_active();
+  const char *rname = arbiter_backend_type_name(arbiter_backend_active_type());
+
+  ui_section_header(cx, cy, cw, "KERNEL & ENCRYPTED DNS (DoH / DoT)", COLOR_ACCENT,
+                    nft_ok ? "nftables ready" : "iptables only",
+                    nft_ok ? COLOR_GREEN : COLOR_ACCENT2);
+  cy += 20;
+
+  int px = cx;
+  int plim = cx + cw;
+  if (px + 100 < plim)
+    px += ui_pill_badge(px, cy, g_arb_stats.fw_ready ? "IPTABLES: ON" : "IPTABLES: OFF",
+                        7, g_arb_stats.fw_ready ? COLOR_GREEN : COLOR_RED) + 6;
+  if (px + 100 < plim)
+    px += ui_pill_badge(px, cy, nft_ok ? "NFTABLES: READY" : "NFTABLES: N/A",
+                        7, nft_ok ? COLOR_GREEN : COLOR_TEXT_DIM) + 6;
+  {
+    char rb[64];
+    snprintf(rb, sizeof(rb), "BACKEND: %s", rem_on ? rname : "LOCAL");
+    if (px + ui_text_w(rb, 7) + 14 < plim)
+      ui_pill_badge(px, cy, rb, 7, rem_on ? COLOR_ACCENT2 : COLOR_TEXT_SEC);
+  }
+  cy += 26;
+
+  /* DoH/DoT Engelleme Butonu */
+  {
+    const char *dlbl = doh_on ? "DoH / DoT BLOCK: ON" : "DoH / DoT BLOCK: OFF";
+    int dw = ui_text_w(dlbl, 8) + 24;
+    Rectangle dbtn = {(float)cx, (float)cy, (float)dw, 24.0f};
+    if (ui_toggle_chip(dbtn, dlbl, doh_on, doh_on ? COLOR_RED : COLOR_ACCENT2, 1, 8)) {
+      int next = !doh_on;
+      arbiter_doh_block_set(next);
+      int rc = arbiter_doh_block_apply(next);
+      if (next)
+        dui_status_set(rc == 0 ? "DoH/DoT blocking enabled via nftables."
+                               : "DoH/DoT flag enabled (requires root + nftables to enforce).");
+      else
+        dui_status_set("DoH/DoT blocking disabled.");
+    }
+    int hx = cx + dw + 12;
+    if (cx + cw - hx > 80)
+      ui_clip_text(hx, cy + 7, 7, COLOR_TEXT_DIM, cx + cw - hx,
+                   "Drops known DoH resolvers & TCP/853 DoT so browsers fall back to local DNS.");
+  }
+  cy += 38;
+
+  DrawRectangle(cx, cy, cw, 1, ui_alpha(COLOR_BORDER, 90));
+  cy += 14;
+
+  /* 2) Router / Firewall API Backend */
+  ui_section_header(cx, cy, cw, "ROUTER / FIREWALL API BACKEND", COLOR_ACCENT2,
+                    rem_on ? rname : "not configured",
+                    rem_on ? COLOR_GREEN : COLOR_TEXT_DIM);
+  cy += 20;
+
+  static const struct { ArbiterBackendType t; const char *lbl; } btypes[] = {
+    { ARB_BACKEND_AUTO,     "AUTO" },
+    { ARB_BACKEND_IPTABLES, "IPTABLES" },
+    { ARB_BACKEND_NFTABLES, "NFTABLES" },
+    { ARB_BACKEND_MIKROTIK, "MIKROTIK" },
+    { ARB_BACKEND_OPNSENSE, "OPNSENSE" },
+    { ARB_BACKEND_PFSENSE,  "PFSENSE" },
+    { ARB_BACKEND_OPENWRT,  "OPENWRT" },
+    { ARB_BACKEND_UNIFI,    "UNIFI" },
+  };
+  int bx = cx;
+  for (unsigned i = 0; i < sizeof(btypes) / sizeof(btypes[0]); i++) {
+    int bw = ui_text_w(btypes[i].lbl, 7) + 16;
+    if (bx + bw > cx + cw) {
+      bx = cx;
+      cy += 24;
+    }
+    if (ui_toggle_chip((Rectangle){(float)bx, (float)cy, (float)bw, 20.0f},
+                       btypes[i].lbl, g_dec_gw_type == (int)btypes[i].t,
+                       COLOR_ACCENT2, 1, 7)) {
+      g_dec_gw_type = (int)btypes[i].t;
+    }
+    bx += bw + 6;
+  }
+  cy += 32;
+
+  /* Form alanlari (2 sutunlu temiz grid, sifir tasma) */
+  int colw = (cw - 14) / 2;
+  int c1 = cx, c2 = cx + colw + 14;
+
+  DrawTextC("ENDPOINT URL (e.g. https://192.168.88.1)", c1, cy, 7, COLOR_TEXT_DIM);
+  DrawTextC("API TOKEN / BEARER (optional)", c2, cy, 7, COLOR_TEXT_DIM);
+  cy += 14;
+  Rectangle r_ep  = {(float)c1, (float)cy, (float)colw, 24.0f};
+  Rectangle r_tok = {(float)c2, (float)cy, (float)colw, 24.0f};
+  if (mclick) {
+    if (CheckCollisionPointRec(GetMousePosition(), r_ep))       { dui_unfocus_all(); g_dec_gw_edit = 1; }
+    else if (CheckCollisionPointRec(GetMousePosition(), r_tok)) { dui_unfocus_all(); g_dec_gw_edit = 4; }
+  }
+  GuiTextBox(r_ep,  g_dec_gw_ep,  (int)sizeof(g_dec_gw_ep),  g_dec_gw_edit == 1);
+  GuiTextBox(r_tok, g_dec_gw_tok, (int)sizeof(g_dec_gw_tok), g_dec_gw_edit == 4);
+  if (!g_dec_gw_ep[0] && g_dec_gw_edit != 1)
+    ui_clip_text(c1 + 7, cy + 7, 7, ui_alpha(COLOR_TEXT_DIM, 150), colw - 14, "https://router-ip");
+  if (!g_dec_gw_tok[0] && g_dec_gw_edit != 4)
+    ui_clip_text(c2 + 7, cy + 7, 7, ui_alpha(COLOR_TEXT_DIM, 150), colw - 14, "API key or token");
+  cy += 34;
+
+  DrawTextC("USERNAME", c1, cy, 7, COLOR_TEXT_DIM);
+  DrawTextC("PASSWORD / SECRET", c2, cy, 7, COLOR_TEXT_DIM);
+  cy += 14;
+  Rectangle r_usr = {(float)c1, (float)cy, (float)colw, 24.0f};
+  Rectangle r_pwd = {(float)c2, (float)cy, (float)colw, 24.0f};
+  if (mclick) {
+    if (CheckCollisionPointRec(GetMousePosition(), r_usr))      { dui_unfocus_all(); g_dec_gw_edit = 2; }
+    else if (CheckCollisionPointRec(GetMousePosition(), r_pwd)) { dui_unfocus_all(); g_dec_gw_edit = 3; }
+  }
+  GuiTextBox(r_usr, g_dec_gw_user, (int)sizeof(g_dec_gw_user), g_dec_gw_edit == 2);
+  GuiTextBox(r_pwd, g_dec_gw_pass, (int)sizeof(g_dec_gw_pass), g_dec_gw_edit == 3);
+  if (IsKeyPressed(KEY_ENTER) || IsKeyPressed(KEY_ESCAPE)) g_dec_gw_edit = 0;
+  cy += 34;
+
+  /* Verify TLS + Apply / Disable butonlari */
+  int tlw = ui_text_w("VERIFY TLS", 7) + 18;
+  if (ui_toggle_chip((Rectangle){(float)cx, (float)cy, (float)tlw, 24.0f},
+                     "VERIFY TLS", g_dec_gw_tls_ver, COLOR_GREEN, 1, 7))
+    g_dec_gw_tls_ver = !g_dec_gw_tls_ver;
+
+  int apw = ui_text_w("APPLY BACKEND", 8) + 22;
+  if (ui_action_btn((Rectangle){(float)(cx + tlw + 10), (float)cy, (float)apw, 24.0f},
+                    "APPLY BACKEND", COLOR_GREEN, 1, 8)) {
+    ArbiterBackendConfig cfg;
+    memset(&cfg, 0, sizeof(cfg));
+    cfg.type = (ArbiterBackendType)g_dec_gw_type;
+    snprintf(cfg.endpoint, sizeof(cfg.endpoint), "%s", g_dec_gw_ep);
+    snprintf(cfg.username, sizeof(cfg.username), "%s", g_dec_gw_user);
+    snprintf(cfg.password, sizeof(cfg.password), "%s", g_dec_gw_pass);
+    snprintf(cfg.token, sizeof(cfg.token), "%s", g_dec_gw_tok);
+    cfg.tls_verify = g_dec_gw_tls_ver;
+    cfg.timeout_ms = 2500;
+    int rc = arbiter_backend_configure(&cfg);
+    if (rc == 0)
+      dui_statusf("Backend configured: %s", arbiter_backend_type_name(cfg.type));
+    else
+      dui_status_set("Backend config failed (check endpoint URL & credentials).");
+  }
+
+  int dsw = ui_text_w("DISABLE REMOTE", 8) + 20;
+  if (cx + tlw + 10 + apw + 8 + dsw <= cx + cw) {
+    if (ui_action_btn((Rectangle){(float)(cx + tlw + 10 + apw + 8), (float)cy, (float)dsw, 24.0f},
+                      "DISABLE REMOTE", COLOR_RED, rem_on, 8)) {
+      arbiter_backend_cleanup();
+      g_dec_gw_type = ARB_BACKEND_AUTO;
+      dui_status_set("Remote router backend disabled (local enforcement active).");
+    }
+  }
+  cy += 36;
+  ui_clip_text(cx, cy, 7, COLOR_TEXT_DIM, cw,
+               "Note: Local iptables/nftables enforcement stays active as fallback alongside any remote router API.");
+
+  EndScissorMode();
+  if (max_sc > 0.0f)
+    draw_custom_scrollbar((float)(x + w - 7), (float)(y + 4), 5.0f,
+                          (float)(h - 8), content_h, &g_dec_gw_scroll);
+}
+
+/* ==================================================================
  *  ANA ARBITER PANELI
  * ================================================================== */
 void draw_panel_arbiter(int W, int H) {
@@ -2107,11 +2309,11 @@ void draw_panel_arbiter(int W, int H) {
     arbiter_get_stats(&g_arb_stats);
   }
 
-  /* Yalin ust alt-sekme cubugu (SENTINEL ile birebir ayni) */
+  /* Yalin ust alt-sekme cubugu (4 sekme: BLOCKLIST · RATE LIMITER · HISTORY · GATEWAY & DoH) */
   int y0 = GUI_HEADER_H;
-  const char *labels[3] = { "BLOCKLIST", "RATE LIMITER", "HISTORY" };
-  Color cols[3]         = { COLOR_RED, COLOR_ACCENT2, COLOR_GREEN };
-  int hit = subtab_bar(W, 18, y0, labels, cols, 3, g_dec_subtab);
+  const char *labels[4] = { "BLOCKLIST", "RATE LIMITER", "HISTORY", "GATEWAY & DoH" };
+  Color cols[4]         = { COLOR_RED, COLOR_ACCENT2, COLOR_GREEN, COLOR_SOFT_ORANGE };
+  int hit = subtab_bar(W, 18, y0, labels, cols, 4, g_dec_subtab);
   if (hit >= 0) {
     g_dec_subtab = hit;
     dui_unfocus_all();
@@ -2134,5 +2336,6 @@ void draw_panel_arbiter(int W, int H) {
 
   if (g_dec_subtab == 0)      dui_draw_blocklist_right(rx, py, rw, ph);
   else if (g_dec_subtab == 1) dui_draw_ratelimit_right(rx, py, rw, ph);
-  else                        dui_draw_history_right(rx, py, rw, ph);
+  else if (g_dec_subtab == 2) dui_draw_history_right(rx, py, rw, ph);
+  else                        dui_draw_gateway_right(rx, py, rw, ph);
 }

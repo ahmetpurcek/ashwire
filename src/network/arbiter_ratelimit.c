@@ -41,6 +41,7 @@
 #include "arbiter.h"
 #include "arbiter_ratelimit.h"
 #include "arbiter_internal.h"
+#include "arbiter_backend.h"
 #include "demo.h"
 
 #include <stdio.h>
@@ -184,6 +185,10 @@ static int dc_tc_cmd(const char *tc, const char *obj, const char *op,
 static int dc_ipt_mark(const char *bin, int add, const char *chain,
                        const char *dir_flag, const char *iface,
                        const char *ip_flag, const char *ip, unsigned mark) {
+    /* Siki allowlist: iface ve hedef IP kernel komutuna girmeden dogrulanir. */
+    if (!arbiter_validate_ipv4(ip) || !iface || !iface[0] ||
+        strchr(iface, ' ') || strlen(iface) >= 32)
+        return -1;
     char ms[16];
     snprintf(ms, sizeof(ms), "0x%08x", mark);
     char *a[] = {
@@ -342,6 +347,8 @@ static void dc_rl_teardown(void) {
 
 static int dc_rl_kernel_apply(const char *tc, const char *ipt,
                               const char *iface, ArbiterRateLimitRule *r) {
+    if (!r || !arbiter_validate_ipv4(r->target_ip)) return ARB_RL_ERR_ARGS;
+    if (!iface || !arbiter_validate_iface(iface)) return ARB_RL_ERR_IFACE;
     if (demo_is_active()) {
         r->down_eff_kbps = r->down_kbps;
         r->up_eff_kbps = r->up_kbps;
