@@ -59,6 +59,9 @@ set(SOURCES
     src/sonar/sonar.c
     src/sonar/service_probe.c
     src/sonar/cve_db.c
+    src/sonar/cve_nvd.c
+    src/sonar/cve_update.c
+    src/sonar/audit_probe.c
 )
 
 add_executable(ashwire ${SOURCES})
@@ -122,6 +125,9 @@ find_package(OpenSSL)
 if(OpenSSL_FOUND)
     target_compile_definitions(ashwire PRIVATE HAVE_OPENSSL)
     target_link_libraries(ashwire PRIVATE OpenSSL::Crypto)
+    if(TARGET OpenSSL::SSL)
+        target_link_libraries(ashwire PRIVATE OpenSSL::SSL)
+    endif()
     message(STATUS "OpenSSL found: QUIC Initial SNI extraction enabled")
 else()
     message(STATUS "OpenSSL not found: continuing without QUIC Initial SNI extraction")

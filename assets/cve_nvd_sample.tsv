@@ -1,0 +1,13 @@
+# ashwire-nvd v1
+# version: sample-2026-12-17
+# Ornek NVD/KEV ek katmani (kucuk ornek veri). Tam veri: ashwire --update-db
+# product_aliases	service_hints	version_range	cve_id	cvss	severity	kev	epss	description	recommendation
+apache log4j|log4j|log4j-core	*	>=2.0.0,<2.15.0	CVE-2021-44228	10.0	CRITICAL	1	0.97	Apache Log4j2 JNDI arama ile uzaktan kod calistirma (Log4Shell).	Log4j 2.15.0+ surumune yukseltin; JndiLookup sinifini kaldirin.
+apache httpd|httpd|apache	http|https|http-alt|*	=2.4.49	CVE-2021-41773	7.5	HIGH	1	0.94	Apache HTTP Server 2.4.49 yol gecisi ve dosya ifsasi.	Apache HTTP Server 2.4.51+ surumune yukseltin.
+spring framework|spring	*	>=5.2.0,<5.2.20 || >=5.3.0,<5.3.18	CVE-2022-22965	9.8	CRITICAL	1	0.97	Spring Framework veri baglama ile uzaktan kod calistirma (Spring4Shell).	Spring Framework 5.3.18+ ve 5.2.20+ surumune yukseltin.
+confluence|atlassian confluence	*	*	CVE-2022-26134	9.8	CRITICAL	1	0.97	Atlassian Confluence OGNL enjeksiyonu ile kimlik dogrulamasiz uzaktan kod calistirma.	Confluence 7.18.1+ surumune yukseltin.
+fortios|fortigate|fortinet fortios	*	*	CVE-2018-13379	9.8	CRITICAL	1	0.97	FortiOS SSL VPN yol gecisi ile kimlik bilgisi dosyasi okuma.	FortiOS 6.0.5 / 5.6.8+ surumune yukseltin.
+microsoft exchange|exchange server	*	*	CVE-2021-34473	9.8	CRITICAL	1	0.96	Microsoft Exchange Server ProxyLogon SSRF ve uzaktan kod calistirma zinciri.	Exchange Server guvenlik guncellemelerini uygulayin.
+moveit transfer|moveit	*	*	CVE-2023-34362	9.8	CRITICAL	1	0.94	MOVEit Transfer SQL injection ile veri sizintisi.	MOVEit Transfer yamasini uygulayin ve webshell kontrolu yapin.
+openssh|openbsd openssh	ssh|ssh-alt	<4.4p1 || >=8.5p1,<9.8p1	CVE-2024-6387	8.1	HIGH	0	0.45	OpenSSH regreSSHion: sinyal isleyicisinde yaris kosulu ile RCE.	OpenSSH 9.8p1+ surumune yukseltin.
+openssh|openbsd openssh	ssh|ssh-alt	>=9.5p1,<9.9p2	CVE-2025-26465	6.8	MEDIUM	0	0.10	OpenSSH VerifyHostKeyDNS MitM zafiyeti (ornek NVD kaydi).	OpenSSH 9.9p2+ surumune yukseltin.

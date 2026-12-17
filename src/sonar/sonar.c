@@ -21,6 +21,7 @@
 #include "demo.h"
 #include "service_probe.h"
 #include "cve_db.h"
+#include "audit_probe.h"
 #include "utils.h"
 #include <stdio.h>
 #include <stdlib.h>
@@ -1027,6 +1028,9 @@ static int               g_session_thread_valid = 0;
 
 static PsRateLimiter     g_pacer;
 
+/* Sprint 4: opsiyonel aktif yapilandirma denetimi (varsayilan KAPALI) */
+static _Atomic int       g_active_audit = 0;
+
 /* ---------- Zaman / PRNG / matematik ---------- */
 static double _get_time_ms(void) {
     struct timespec ts;
@@ -1158,6 +1162,223 @@ const char *portscan_guess_os(int ttl) {
     return "Unknown";
 }
 
+/*
+ * Sprint 4: TCP/IP yigin parmak izi. SYN-ACK / connect yanitindan gelen
+ * TTL, pencere, MSS, window scale, secenek sirasi (M/S/T/W) ve DF bayragini
+ * nmap/p0f benzeri agirlikli bir tabloyla degerlendirir. Donus 0-100 guven;
+ * 0 = yeterli veri yok. os_out'a aile adi yazilir.
+ */
+static void _fp_add(int *score, int pts) {
+    if (pts > 0) *score += pts;
+}
+
+static int _fp_window_hit(int window, const int *table, int n) {
+    for (int i = 0; i < n; i++) {
+        if (table[i] > 0 && window == table[i]) return 1;
+    }
+    return 0;
+}
+
+int portscan_os_fingerprint(int ttl, int window, int mss, int wscale,
+                            const char *opt_order, int df,
+                            char *os_out, size_t os_out_sz) {
+    if (!os_out || os_out_sz == 0) return 0;
+    os_out[0] = '\0';
+    if (ttl <= 0 && window <= 0 && mss <= 0) return 0;
+
+    const char *opt = opt_order ? opt_order : "";
+    int have_stack = (window > 0 || mss > 0 || wscale > 0 || opt[0] || df);
+
+    /* Aile puanlari: Linux, Windows, BSD/macOS, Cisco/Network */
+    int linux_s = 0, win_s = 0, bsd_s = 0, cisco_s = 0;
+
+    /* 1) TTL (baslangic TTL'i, yolda dusmus olabilir) */
+    if (ttl > 0) {
+        if (ttl <= 32) {
+            _fp_add(&bsd_s, 10);
+        } else if (ttl <= 64) {
+            _fp_add(&linux_s, 40);
+            _fp_add(&bsd_s, 34);
+        } else if (ttl <= 128) {
+            _fp_add(&win_s, 45);
+            _fp_add(&linux_s, 12);
+        } else {
+            _fp_add(&cisco_s, 45);
+            _fp_add(&bsd_s, 8);
+        }
+    }
+
+    /* 2) SYN-ACK pencere boyutu */
+    static const int win_common[] = { 64240, 65535 };
+    static const int linux_wins[] = { 29200, 5840, 14600, 28960, 32120,
+                                      57920, 64860, 65160, 65495, 64240 };
+    static const int bsd_wins[]   = { 65535, 16384, 32768, 49152 };
+    static const int cisco_wins[] = { 4128, 4096, 8192 };
+    if (window > 0) {
+        if (_fp_window_hit(window, linux_wins, (int)(sizeof(linux_wins)/sizeof(int))))
+            _fp_add(&linux_s, 22);
+        if (window == 64240 || window == 65535)
+            _fp_add(&win_s, 18);
+        if (_fp_window_hit(window, win_common, 2))
+            _fp_add(&bsd_s, 10);
+        if (_fp_window_hit(window, bsd_wins, (int)(sizeof(bsd_wins)/sizeof(int))))
+            _fp_add(&bsd_s, 18);
+        if (_fp_window_hit(window, cisco_wins, (int)(sizeof(cisco_wins)/sizeof(int))))
+            _fp_add(&cisco_s, 24);
+        if (window == 8192)
+            _fp_add(&win_s, 14);
+        if (window == 16384)
+            _fp_add(&win_s, 6);
+    }
+
+    /* 3) MSS */
+    if (mss > 0) {
+        if (mss == 1460) {
+            _fp_add(&linux_s, 10);
+            _fp_add(&win_s, 8);
+            _fp_add(&bsd_s, 8);
+        } else if (mss == 1440 || mss == 1452) {
+            _fp_add(&linux_s, 12);
+        } else if (mss == 536 || mss == 1300) {
+            _fp_add(&cisco_s, 14);
+            _fp_add(&bsd_s, 4);
+        } else if (mss >= 1200 && mss <= 1460) {
+            _fp_add(&bsd_s, 5);
+        }
+    }
+
+    /* 4) Window scale */
+    if (wscale > 0) {
+        if (wscale == 7) {
+            _fp_add(&linux_s, 18);
+            _fp_add(&win_s, 8);
+        } else if (wscale == 6) {
+            _fp_add(&linux_s, 12);
+            _fp_add(&bsd_s, 14);
+        } else if (wscale == 8) {
+            _fp_add(&win_s, 16);
+            _fp_add(&linux_s, 8);
+        } else if (wscale == 2) {
+            _fp_add(&win_s, 8);
+            _fp_add(&bsd_s, 6);
+        } else if (wscale == 1 || wscale == 3) {
+            _fp_add(&bsd_s, 8);
+            _fp_add(&cisco_s, 4);
+        } else if (wscale > 8) {
+            _fp_add(&bsd_s, 6);
+        }
+    }
+    if (have_stack && wscale == 0 && strchr(opt, 'W') == NULL)
+        _fp_add(&cisco_s, 10);
+
+    /* 5) Secenek sirasi (M=MSS, S=SACK, T=Timestamp, W=WScale) */
+    if (opt[0]) {
+        if (strcmp(opt, "MSTW") == 0) {
+            _fp_add(&linux_s, 32);
+            _fp_add(&bsd_s, 16);
+            _fp_add(&win_s, 8);
+        } else if (strcmp(opt, "MWST") == 0) {
+            _fp_add(&win_s, 30);
+            _fp_add(&linux_s, 8);
+            _fp_add(&bsd_s, 12);
+        } else if (strcmp(opt, "MWS") == 0) {
+            _fp_add(&win_s, 26);
+        } else if (strcmp(opt, "MWT") == 0 || strcmp(opt, "MST") == 0) {
+            _fp_add(&bsd_s, 24);
+        } else if (strcmp(opt, "M") == 0 || strcmp(opt, "MS") == 0) {
+            _fp_add(&cisco_s, 26);
+        }
+        if (strchr(opt, 'T')) {
+            _fp_add(&linux_s, 4);
+            _fp_add(&win_s, 4);
+        }
+        if (strchr(opt, 'S')) _fp_add(&bsd_s, 3);
+    } else if (have_stack) {
+        /* Secenek yok: tipik ag cihazi */
+        _fp_add(&cisco_s, 28);
+    }
+
+    /* 6) DF bayragi */
+    if (have_stack) {
+        if (df) {
+            _fp_add(&linux_s, 8);
+            _fp_add(&win_s, 8);
+            _fp_add(&bsd_s, 8);
+        } else {
+            _fp_add(&cisco_s, 10);
+        }
+    }
+
+    int scores[4] = { linux_s, win_s, bsd_s, cisco_s };
+    static const char *const names[4] = {
+        "Linux/Unix", "Windows", "BSD/macOS", "Network/Cisco"
+    };
+    int best_idx = 0;
+    for (int i = 1; i < 4; i++)
+        if (scores[i] > scores[best_idx]) best_idx = i;
+    int best = scores[best_idx];
+    if (best <= 0) return 0;
+    const char *name = names[best_idx];
+
+    int second = 0;
+    for (int i = 0; i < 4; i++)
+        if (i != best_idx && scores[i] > second) second = scores[i];
+
+    int conf = best;
+    if (!have_stack) conf = 35;
+    else if (conf < 25) conf = 25;
+    if (conf > 95) conf = 95;
+    if (have_stack && best - second < 12) conf -= 12;
+    if (conf < 0) conf = 0;
+
+    snprintf(os_out, os_out_sz, "%s", name);
+    return conf;
+}
+
+/* Banner/ipucu tabanli OS ailesi (ornek: Server: Apache/... (Ubuntu)) */
+static const char *_os_family_from_hint(const char *hint) {
+    if (!hint || !hint[0]) return NULL;
+    static const char *const linux_kw[] = {
+        "ubuntu", "debian", "linux", "kali", "fedora", "centos",
+        "red hat", "redhat", "alpine", "arch", "suse", "rocky"
+    };
+    for (int i = 0; i < (int)(sizeof(linux_kw) / sizeof(linux_kw[0])); i++)
+        if (strcasestr(hint, linux_kw[i])) return "Linux/Unix";
+    if (strcasestr(hint, "windows") || strcasestr(hint, "win32"))
+        return "Windows";
+    static const char *const bsd_kw[] = {
+        "bsd", "macos", "mac os", "darwin", "freebsd", "openbsd"
+    };
+    for (int i = 0; i < (int)(sizeof(bsd_kw) / sizeof(bsd_kw[0])); i++)
+        if (strcasestr(hint, bsd_kw[i])) return "BSD/macOS";
+    if (strcasestr(hint, "cisco") || strcasestr(hint, "ios"))
+        return "Network/Cisco";
+    return NULL;
+}
+
+static void _apply_os_hint(PortScanResults *d, const char *hint) {
+    const char *fam = _os_family_from_hint(hint);
+    if (!fam) return;
+    int same = 0;
+    if (strstr(d->os_guess, fam)) same = 1;
+    if (strcmp(fam, "Linux/Unix") == 0 && strstr(d->os_guess, "Linux")) same = 1;
+    if (strcmp(fam, "Windows") == 0 && strstr(d->os_guess, "Windows")) same = 1;
+    if (strcmp(fam, "BSD/macOS") == 0 && strstr(d->os_guess, "BSD")) same = 1;
+    if (strcmp(fam, "Network/Cisco") == 0 &&
+        (strstr(d->os_guess, "Cisco") || strstr(d->os_guess, "Network"))) same = 1;
+    if (d->os_guess[0] == '\0' || strcmp(d->os_guess, "Unknown") == 0) {
+        snprintf(d->os_guess, sizeof(d->os_guess), "%s", fam);
+        if (d->os_confidence < 70) d->os_confidence = 70;
+    } else if (same) {
+        int nc = d->os_confidence + 12;
+        if (nc > 95) nc = 95;
+        d->os_confidence = nc;
+    } else if (d->os_confidence < 70) {
+        snprintf(d->os_guess, sizeof(d->os_guess), "%s", fam);
+        d->os_confidence = 70;
+    }
+}
+
 int portscan_lookup_vulns_ex(const char *product, const char *service,
                              const char *version, const char *extra_info,
                              VulnerabilityNote *out, int max_vulns) {
@@ -1167,6 +1388,23 @@ int portscan_lookup_vulns_ex(const char *product, const char *service,
 int portscan_lookup_vulns(const char *service, const char *version,
                           VulnerabilityNote *out, int max_vulns) {
     return cve_db_match(service, service, version, NULL, out, max_vulns);
+}
+
+/* ========== Sprint 4: aktif denetim ozeti (opsiyonel, varsayilan kapali) ========== */
+void portscan_set_active_audit(int enabled) {
+    atomic_store(&g_active_audit, enabled ? 1 : 0);
+}
+
+int portscan_get_active_audit(void) {
+    return atomic_load(&g_active_audit) ? 1 : 0;
+}
+
+int portscan_audit_count(void) {
+    return audit_store_count();
+}
+
+int portscan_get_audit_reports(PortAuditReport *out, int max) {
+    return audit_store_get(out, max);
 }
 
 static void _recalc_vuln_stats_locked(PortScanResults *d) {
@@ -1613,6 +1851,19 @@ static void _record_probe(PsWorker *w, int port, const PortResult *pr, int statu
     if (pr->ttl > 0 && d->os_guess[0] == '\0') {
         strncpy(d->os_guess, portscan_guess_os(pr->ttl), sizeof(d->os_guess) - 1);
         d->os_confidence = 60;
+    }
+    /* Sprint 4: tam TCP/IP yigin parmak izi TTL-tahminini gunceller. */
+    if (pr->ttl > 0 && (pr->tcp_window > 0 || pr->tcp_mss > 0 ||
+                        pr->tcp_wscale > 0 || pr->tcp_opt_order[0] || pr->ip_df)) {
+        char fp_os[48] = {0};
+        int fp_conf = portscan_os_fingerprint(pr->ttl, pr->tcp_window,
+                                              pr->tcp_mss, pr->tcp_wscale,
+                                              pr->tcp_opt_order, pr->ip_df,
+                                              fp_os, sizeof(fp_os));
+        if (fp_conf > d->os_confidence) {
+            snprintf(d->os_guess, sizeof(d->os_guess), "%s", fp_os);
+            d->os_confidence = fp_conf;
+        }
     }
     if (w->degraded)
         d->degraded_mask |= w->degraded;
@@ -2097,7 +2348,13 @@ static int _send_packet(PsWorker *w, unsigned char *pkt, int len,
 /* TCP yanıtı: kind 1=SYN/ACK, 2=RST, 3=diğer */
 static int _wait_tcp_reply(PsWorker *w, uint32_t target_ip, int tport, int sport,
                            double t0, int timeout_ms,
-                           int *kind, int *rst_window, int *ttl, double *rtt) {
+                           int *kind, int *rst_window, int *ttl, double *rtt,
+                           int *out_mss, int *out_wscale, int *out_df,
+                           char *out_opt, size_t out_opt_sz) {
+    if (out_mss) *out_mss = 0;
+    if (out_wscale) *out_wscale = 0;
+    if (out_df) *out_df = 0;
+    if (out_opt && out_opt_sz > 0) out_opt[0] = '\0';
     double end = t0 + (double)timeout_ms;
     for (;;) {
         if (_cancelled(w)) return -1;
@@ -2137,6 +2394,39 @@ static int _wait_tcp_reply(PsWorker *w, uint32_t target_ip, int tport, int sport
         if (tcp->syn && tcp->ack)      *kind = 1;
         else if (tcp->rst)             *kind = 2;
         else                           *kind = 3;
+
+        /* Sprint 4: IP DF + TCP secenekleri (MSS/WScale/SACK/TS sirasi) */
+        if (out_df)
+            *out_df = (ntohs(ip->frag_off) & 0x4000) ? 1 : 0;
+        int thlen = tcp->doff * 4;
+        if (thlen > 20 && ihl + thlen <= n && out_opt && out_opt_sz > 1) {
+            const unsigned char *o = buf + ihl + 20;
+            int olen = thlen - 20;
+            int oi = 0, mss = 0, ws = 0;
+            for (int i = 0; i < olen; ) {
+                int k = o[i];
+                if (k == 0) break;
+                if (k == 1) { i++; continue; }
+                if (i + 1 >= olen) break;
+                int ol = o[i + 1];
+                if (ol < 2 || i + ol > olen) break;
+                if (k == 2 && ol >= 4) {
+                    mss = (o[i + 2] << 8) | o[i + 3];
+                    if (oi < 15) out_opt[oi++] = 'M';
+                } else if (k == 3 && ol >= 3) {
+                    ws = o[i + 2];
+                    if (oi < 15) out_opt[oi++] = 'W';
+                } else if (k == 4) {
+                    if (oi < 15) out_opt[oi++] = 'S';
+                } else if (k == 8 && ol >= 10) {
+                    if (oi < 15) out_opt[oi++] = 'T';
+                }
+                i += ol;
+            }
+            out_opt[oi] = '\0';
+            if (out_mss) *out_mss = mss;
+            if (out_wscale) *out_wscale = ws;
+        }
         return 1;
     }
 }
@@ -2279,6 +2569,24 @@ static int _poll_writable(int fd, int timeout_ms, PsWorker *w) {
 }
 
 /* ---------- TCP connect probe ---------- */
+static void _grab_tcp_stack_info(int s, PortResult *pr) {
+#ifdef TCP_INFO
+    struct tcp_info ti;
+    socklen_t tl = sizeof(ti);
+    memset(&ti, 0, sizeof(ti));
+    if (getsockopt(s, IPPROTO_TCP, TCP_INFO, &ti, &tl) == 0) {
+        if (ti.tcpi_snd_mss > 0) pr->tcp_mss = (int)ti.tcpi_snd_mss;
+        pr->tcp_wscale = (int)ti.tcpi_snd_wscale;
+    }
+#endif
+#ifdef IP_MTU_DISCOVER
+    int md = 0;
+    socklen_t ml = sizeof(md);
+    if (getsockopt(s, IPPROTO_IP, IP_MTU_DISCOVER, &md, &ml) == 0)
+        pr->ip_df = (md != IP_PMTUDISC_DONT) ? 1 : 0;
+#endif
+}
+
 static int _probe_connect(PsWorker *w, int port, PortResult *pr) {
     int retries = w->tm.max_retransmits;
     pr->actual_method = PS_METHOD_CONNECT;
@@ -2333,6 +2641,7 @@ static int _probe_connect(PsWorker *w, int port, PortResult *pr) {
         _note_rtt(w->rec, pr->rtt_ms);
 
         if (fl >= 0) fcntl(s, F_SETFL, fl);
+        _grab_tcp_stack_info(s, pr);
         _grab_banner(s, pr);
         close(s);
         return PORT_OPEN;
@@ -2478,13 +2787,21 @@ static int _probe_tcp_mode(PsWorker *w, int port, PsTcpMode mode, PortResult *pr
 
         int kind = 0, win = 0, rttl = 0;
         double rtt = 0.0;
+        int omss = 0, ows = 0, odf = 0;
+        char oopt[16] = {0};
         int wr = _wait_tcp_reply(w, w->rec->ip_addr, port, real_sport,
-                                 t0, _timeout_ms(w), &kind, &win, &rttl, &rtt);
+                                 t0, _timeout_ms(w), &kind, &win, &rttl, &rtt,
+                                 &omss, &ows, &odf, oopt, sizeof(oopt));
         if (wr < 0) return -1;
         if (wr == 0) { pr->retransmits = attempt; continue; }
 
         pr->rtt_ms = rtt;
         pr->ttl = rttl;
+        pr->tcp_window = win;
+        pr->tcp_mss = omss;
+        pr->tcp_wscale = ows;
+        pr->ip_df = odf;
+        strncpy(pr->tcp_opt_order, oopt, sizeof(pr->tcp_opt_order) - 1);
         pr->retransmits = attempt;
         pr->actual_method = use_l2 ? PS_METHOD_RAW_L2 : PS_METHOD_RAW_IP;
         _note_rtt(w->rec, rtt);
@@ -3018,6 +3335,7 @@ static void *_version_worker(void *arg) {
             p->vuln_count = portscan_lookup_vulns_ex(p->product, p->service,
                                                      p->version, p->info,
                                                      p->vulns, PS_MAX_PORT_VULNS);
+            if (sp.os_hint[0]) _apply_os_hint(d, sp.os_hint);
             if (sp.version[0]) d->version_detected++;
             _recalc_vuln_stats_locked(d);
             d->generation++;
@@ -3089,6 +3407,55 @@ static void _run_version_phase(PsTargetRecord *r, int timeout_ms, int nthreads) 
     _recalc_vuln_stats_locked(d);
     d->generation++;
     platform_mutex_unlock(&r->lock);
+}
+
+/* Sprint 4: acik portlarda opsiyonel aktif yapilandirma denetimi. */
+typedef struct {
+    int  port;
+    char service[32];
+    int  is_ssl;
+} PsAuditJob;
+
+static void _run_audit_phase(PsTargetRecord *r, int timeout_ms) {
+    char ip[MAX_IP_LEN];
+    strncpy(ip, r->target_ip, sizeof(ip) - 1);
+    ip[sizeof(ip) - 1] = '\0';
+
+    int n = 0;
+    PsAuditJob *jobs = NULL;
+    platform_mutex_lock(&r->lock);
+    PortScanResults *d = &r->data;
+    if (d->ports_count > 0) {
+        jobs = (PsAuditJob *)calloc((size_t)d->ports_count, sizeof(*jobs));
+        if (jobs) {
+            for (int i = 0; i < d->ports_count; i++) {
+                if (d->ports[i].status != PORT_OPEN) continue;
+                jobs[n].port = d->ports[i].port;
+                if (strcmp(d->ports[i].service, "unknown") != 0)
+                    snprintf(jobs[n].service, sizeof(jobs[n].service), "%s",
+                             d->ports[i].service);
+                jobs[n].is_ssl = d->ports[i].is_ssl;
+                n++;
+            }
+        }
+    }
+    platform_mutex_unlock(&r->lock);
+    if (!jobs || n <= 0) { free(jobs); return; }
+
+    for (int i = 0; i < n; i++) {
+        if (atomic_load(&r->cancel) || atomic_load(&g_session_cancel)) break;
+        PortAuditReport rep;
+        int nf = audit_probe_port(ip, jobs[i].port, jobs[i].service,
+                                  jobs[i].is_ssl, timeout_ms, &rep);
+        if (nf > 0) {
+            audit_store_add(&rep);
+            platform_mutex_lock(&r->lock);
+            r->data.audit_findings += nf;
+            r->data.generation++;
+            platform_mutex_unlock(&r->lock);
+        }
+    }
+    free(jobs);
 }
 
 static void _run_target(PsTargetRecord *r, const SessionData *sd,
@@ -3195,6 +3562,14 @@ static void _run_target(PsTargetRecord *r, const SessionData *sd,
         if (vtmo < 400) vtmo = 400;
         if (vtmo > 4000) vtmo = 4000;
         _run_version_phase(r, vtmo, vthreads);
+    }
+
+    /* Sprint 4: opsiyonel aktif yapilandirma denetimi (varsayilan kapali). */
+    if (atomic_load(&g_active_audit)) {
+        int atmo = (int)(800.0 * tm->timeout_mult);
+        if (atmo < 400) atmo = 400;
+        if (atmo > 1500) atmo = 1500;
+        _run_audit_phase(r, atmo);
     }
 
     long long sent = atomic_load(&r->packets_sent);
@@ -3408,6 +3783,7 @@ void portscan_init(void) {
     platform_mutex_init(&g_cfg_lock);
     platform_mutex_init(&g_targets_lock);
     cve_db_init();
+    audit_store_clear();
     g_stealth = (StealthConfig)STEALTH_CONFIG_DEFAULT;
     g_targets = NULL;
     g_target_count = 0;
@@ -3557,6 +3933,7 @@ int portscan_start_multi(const char **targets, int target_count,
     }
 
     _free_targets_locked();
+    audit_store_clear();
 
     PsTargetRecord *tail = NULL;
     for (int i = 0; i < target_count; i++) {

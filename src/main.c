@@ -24,9 +24,11 @@
 #include "siphon_replay.h"
 #include "tcp_stream.h"
 #include "flight_rec.h"
+#include "cve_update.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <strings.h>
 #include <unistd.h>
 #include <signal.h>
 #include <time.h>
@@ -69,8 +71,13 @@ static void usage(const char *argv0) {
         "  %s --active-mitm --target <ip> --gateway <ip> --iface <ad> [--duration <sn>]\n"
         "  %s --pcap <dosya.pcap|.pcapng> [--out <rapor.html|.json|.md>] [--limit <N>] [--json]\n"
         "        (offline replay: SIPHON + WARDEN + ATLAS + DOSSIER; aga dokunmaz)\n"
-        "  %s --follow <dosya.pcap> --flow <ip>:<port>-<ip>:<port> [--hex] [--max <bayt>] [--no-color]\n\n",
-        argv0, argv0, argv0, argv0, argv0, argv0, argv0, argv0, argv0);
+        "  %s --follow <dosya.pcap> --flow <ip>:<port>-<ip>:<port> [--hex] [--max <bayt>] [--no-color]\n"
+        "  %s --scan <hedef|CIDR,...> [--ports <spec>] [--type <connect|syn|fin|null|xmas|ack|window|maimon|udp|ip>]\n"
+        "        [--audit] [--json] [--wait <sn>]\n"
+        "        (SONAR taramasi; --audit acik yapilandirma probelerini acar, varsayilan kapali)\n"
+        "  %s --update-db [--nvd <URL|dosya|none>] [--kev <URL|dosya|none>] [--epss <URL|dosya>]\n"
+        "        [--out <cve_nvd.tsv>] [--max-pages <N>]\n\n",
+        argv0, argv0, argv0, argv0, argv0, argv0, argv0, argv0, argv0, argv0, argv0);
 }
 
 /* CIDR'i IDS_SCOPE_MAX sinirina kadar genisletip diziye doldurur. */
@@ -353,6 +360,8 @@ static int cmd_discover(int argc, char *argv[]);
 static int cmd_active_mitm(int argc, char *argv[]);
 static int cmd_pcap(int argc, char *argv[]);
 static int cmd_follow(int argc, char *argv[]);
+static int cmd_scan(int argc, char *argv[]);
+static int cmd_update_db(int argc, char *argv[]);
 
 int main(int argc, char *argv[]) {
     if (argc > 1 && (!strcmp(argv[1], "--help") || !strcmp(argv[1], "-h"))) {
@@ -373,6 +382,10 @@ int main(int argc, char *argv[]) {
         return cmd_pcap(argc, argv);
     if (argc > 1 && !strcmp(argv[1], "--follow"))
         return cmd_follow(argc, argv);
+    if (argc > 1 && !strcmp(argv[1], "--scan"))
+        return cmd_scan(argc, argv);
+    if (argc > 1 && !strcmp(argv[1], "--update-db"))
+        return cmd_update_db(argc, argv);
 
     int demo_mode = 0;
     for (int i = 1; i < argc; i++) {
@@ -900,6 +913,382 @@ static int cmd_follow(int argc, char *argv[]) {
     int color = (!no_color && isatty(STDOUT_FILENO));
     tcp_stream_print(&sp, hex_mode, stdout, color);
     tcp_stream_free(&sp);
+    platform_cleanup();
+    return 0;
+}
+
+
+/* ==================== Sprint 4: SONAR CLI / DB guncelleme ==================== */
+
+static int scan_type_from_name(const char *name, PortScanType *out) {
+    static const struct { const char *name; PortScanType type; } tbl[] = {
+        { "connect", PS_SCAN_CONNECT }, { "syn", PS_SCAN_SYN },
+        { "fin", PS_SCAN_FIN },         { "null", PS_SCAN_NULL },
+        { "xmas", PS_SCAN_XMAS },       { "ack", PS_SCAN_ACK },
+        { "window", PS_SCAN_WINDOW },   { "maimon", PS_SCAN_MAIMON },
+        { "udp", PS_SCAN_UDP },         { "ip", PS_SCAN_IP_PROTO },
+        { "ip-proto", PS_SCAN_IP_PROTO }
+    };
+    for (int i = 0; i < (int)(sizeof(tbl) / sizeof(tbl[0])); i++) {
+        if (!strcasecmp(name, tbl[i].name)) {
+            *out = tbl[i].type;
+            return 1;
+        }
+    }
+    return 0;
+}
+
+static void cli_json_string(const char *s) {
+    char esc[768];
+    json_escape(s ? s : "", esc, sizeof(esc));
+    printf("\"%s\"", esc);
+}
+
+static void scan_print_results(int json_out, int audit, int ntargets,
+                               PortScanType type) {
+    PortScanTargetSummary sums[PS_MAX_TARGETS];
+    int ns = portscan_get_all_results(sums, PS_MAX_TARGETS);
+    if (ns < 0) ns = 0;
+
+    PortAuditReport areps[128];
+    int na = portscan_get_audit_reports(areps, 128);
+    if (na < 0) na = 0;
+
+    if (json_out) {
+        printf("{\"type\":");
+        cli_json_string(portscan_type_name(type));
+        printf(",\"audit\":%s,\"target_count\":%d,\"results\":[",
+               audit ? "true" : "false", ntargets);
+        int first = 1;
+        for (int ti = 0; ti < ns; ti++) {
+            PortScanResults res;
+            memset(&res, 0, sizeof(res));
+            if (!portscan_get_results(sums[ti].target_ip, &res)) continue;
+            if (!first) printf(",");
+            first = 0;
+            printf("{\"target_ip\":");
+            cli_json_string(res.target_ip[0] ? res.target_ip : sums[ti].target_ip);
+            printf(",\"os_guess\":");
+            cli_json_string(res.os_guess);
+            printf(",\"os_confidence\":%d,\"scan_time_sec\":%.3f,"
+                   "\"open_count\":%d,\"audit_findings\":%d,\"ports\":[",
+                   res.os_confidence, res.scan_time_sec, res.open_count,
+                   res.audit_findings);
+            int firstp = 1;
+            for (int j = 0; j < res.ports_count; j++) {
+                const PortResult *p = &res.ports[j];
+                if (!firstp) printf(",");
+                firstp = 0;
+                printf("{\"port\":%d,\"status\":", p->port);
+                cli_json_string(portscan_status_name(p->status));
+                printf(",\"service\":");
+                cli_json_string(p->service);
+                printf(",\"product\":");
+                cli_json_string(p->product);
+                printf(",\"version\":");
+                cli_json_string(p->version);
+                printf(",\"info\":");
+                cli_json_string(p->info);
+                printf(",\"os_hint\":");
+                cli_json_string(p->os_hint);
+                printf(",\"is_ssl\":%d,\"ttl\":%d,\"tcp_window\":%d,"
+                       "\"tcp_mss\":%d,\"tcp_wscale\":%d,\"ip_df\":%d,"
+                       "\"tcp_opt_order\":",
+                       p->is_ssl, p->ttl, p->tcp_window, p->tcp_mss,
+                       p->tcp_wscale, p->ip_df);
+                cli_json_string(p->tcp_opt_order);
+                printf(",\"version_confidence\":%d,\"vulns\":[",
+                       p->version_confidence);
+                int firstv = 1;
+                int vmax = p->vuln_count;
+                if (vmax > PS_MAX_PORT_VULNS) vmax = PS_MAX_PORT_VULNS;
+                for (int k = 0; k < vmax; k++) {
+                    const VulnerabilityNote *v = &p->vulns[k];
+                    if (!firstv) printf(",");
+                    firstv = 0;
+                    printf("{\"cve\":");
+                    cli_json_string(v->cve_id);
+                    printf(",\"severity\":");
+                    cli_json_string(v->severity);
+                    printf(",\"cvss\":%.1f,\"kev\":%d,\"epss\":%.4f,"
+                           "\"match_confidence\":%d,\"affected_range\":",
+                           v->cvss, v->kev, v->epss, v->match_confidence);
+                    cli_json_string(v->affected_range);
+                    printf(",\"description\":");
+                    cli_json_string(v->description);
+                    printf(",\"recommendation\":");
+                    cli_json_string(v->recommendation);
+                    printf("}");
+                }
+                printf("]}");
+            }
+            printf("]}");
+            portscan_free_results(&res);
+        }
+        printf("],\"audit_reports\":[");
+        int firsta = 1;
+        for (int ai = 0; ai < na; ai++) {
+            if (!firsta) printf(",");
+            firsta = 0;
+            PortAuditReport *ar = &areps[ai];
+            printf("{\"target_ip\":");
+            cli_json_string(ar->target_ip);
+            printf(",\"port\":%d,\"findings\":[", ar->port);
+            int fmax = ar->finding_count;
+            if (fmax > PS_MAX_AUDIT_FINDINGS) fmax = PS_MAX_AUDIT_FINDINGS;
+            for (int fi = 0; fi < fmax; fi++) {
+                const AuditFinding *f = &ar->findings[fi];
+                if (fi) printf(",");
+                printf("{\"id\":");
+                cli_json_string(f->id);
+                printf(",\"severity\":");
+                cli_json_string(f->severity);
+                printf(",\"title\":");
+                cli_json_string(f->title);
+                printf(",\"evidence\":");
+                cli_json_string(f->evidence);
+                printf(",\"recommendation\":");
+                cli_json_string(f->recommendation);
+                printf("}");
+            }
+            printf("]}");
+        }
+        printf("]}\n");
+        return;
+    }
+
+    printf("[SCAN] tip=%s hedef=%d audit=%s\n", portscan_type_name(type),
+           ntargets, audit ? "acik" : "kapali");
+    for (int ti = 0; ti < ns; ti++) {
+        PortScanResults res;
+        memset(&res, 0, sizeof(res));
+        if (!portscan_get_results(sums[ti].target_ip, &res)) continue;
+        printf("[TARGET] %s os=%s (%d%%) acik=%d sure=%.2fs audit_bulgu=%d\n",
+               res.target_ip[0] ? res.target_ip : sums[ti].target_ip,
+               res.os_guess[0] ? res.os_guess : "Unknown", res.os_confidence,
+               res.open_count, res.scan_time_sec, res.audit_findings);
+        for (int j = 0; j < res.ports_count; j++) {
+            const PortResult *p = &res.ports[j];
+            printf("[PORT] %d/tcp %s servis=%s urun=%s surum=%s ttl=%d "
+                   "win=%d mss=%d ws=%d df=%d opt=%s\n",
+                   p->port, portscan_status_name(p->status),
+                   p->service[0] ? p->service : "-",
+                   p->product[0] ? p->product : "-",
+                   p->version[0] ? p->version : "-",
+                   p->ttl, p->tcp_window, p->tcp_mss, p->tcp_wscale,
+                   p->ip_df, p->tcp_opt_order[0] ? p->tcp_opt_order : "-");
+            int vmax = p->vuln_count;
+            if (vmax > PS_MAX_PORT_VULNS) vmax = PS_MAX_PORT_VULNS;
+            for (int k = 0; k < vmax; k++) {
+                const VulnerabilityNote *v = &p->vulns[k];
+                printf("[VULN] %s %s cvss=%.1f kev=%d epss=%.3f guven=%d | %s\n",
+                       v->cve_id, v->severity, v->cvss, v->kev, v->epss,
+                       v->match_confidence, v->description);
+            }
+        }
+        portscan_free_results(&res);
+    }
+    if (na > 0) {
+        for (int ai = 0; ai < na; ai++) {
+            PortAuditReport *ar = &areps[ai];
+            printf("[AUDIT] %s:%d bulgu=%d\n", ar->target_ip, ar->port,
+                   ar->finding_count);
+            int fmax = ar->finding_count;
+            if (fmax > PS_MAX_AUDIT_FINDINGS) fmax = PS_MAX_AUDIT_FINDINGS;
+            for (int fi = 0; fi < fmax; fi++) {
+                const AuditFinding *f = &ar->findings[fi];
+                printf("  - [%s] %s (%s) | kanit: %s | oneri: %s\n",
+                       f->severity, f->title, f->id, f->evidence,
+                       f->recommendation);
+            }
+        }
+    }
+}
+
+static int cmd_scan(int argc, char *argv[]) {
+    const char *target = NULL;
+    const char *ports_arg = NULL;
+    const char *type_arg = NULL;
+    int audit = 0, json_out = 0;
+    int wait_sec = 120;
+
+    for (int i = 1; i < argc; i++) {
+        if (!strcmp(argv[i], "--scan")) {
+            if (i + 1 < argc && argv[i + 1][0] != '-') target = argv[++i];
+        } else if (!strcmp(argv[i], "--ports") && i + 1 < argc) {
+            ports_arg = argv[++i];
+        } else if (!strcmp(argv[i], "--type") && i + 1 < argc) {
+            type_arg = argv[++i];
+        } else if (!strcmp(argv[i], "--target") && i + 1 < argc) {
+            target = argv[++i];
+        } else if (!strcmp(argv[i], "--audit")) {
+            audit = 1;
+        } else if (!strcmp(argv[i], "--json")) {
+            json_out = 1;
+        } else if (!strcmp(argv[i], "--wait") && i + 1 < argc) {
+            wait_sec = atoi(argv[++i]);
+        } else if (!strcmp(argv[i], "--help") || !strcmp(argv[i], "-h")) {
+            printf("Kullanim: ashwire --scan <hedef|CIDR,...> [--ports <spec>] "
+                   "[--type <connect|syn|fin|null|xmas|ack|window|maimon|udp|ip>] "
+                   "[--audit] [--json] [--wait <sn>]\n");
+            return 0;
+        } else if (argv[i][0] != '-' && !target) {
+            target = argv[i];
+        } else {
+            fprintf(stderr, "Bilinmeyen secenek: %s\n", argv[i]);
+            return 2;
+        }
+    }
+    if (!target) {
+        fprintf(stderr, "Kullanim: ashwire --scan <hedef|CIDR,...> [--ports <spec>] "
+                        "[--type <tip>] [--audit] [--json] [--wait <sn>]\n");
+        return 2;
+    }
+
+    PortScanType type = PS_SCAN_CONNECT;
+    if (type_arg && !scan_type_from_name(type_arg, &type)) {
+        fprintf(stderr, "Gecersiz --type: %s\n", type_arg);
+        return 2;
+    }
+
+    PortSpec spec;
+    if (ports_arg) {
+        char perr[160] = "";
+        if (!portscan_parse_ports(ports_arg, &spec, perr, sizeof(perr))) {
+            fprintf(stderr, "Gecersiz --ports: %s\n",
+                    perr[0] ? perr : ports_arg);
+            return 2;
+        }
+    } else {
+        portscan_spec_top(&spec, 0);
+    }
+
+    static char ips[PS_MAX_TARGETS][MAX_IP_LEN];
+    char terr[200] = "";
+    int ntargets = portscan_expand_targets(target, ips, PS_MAX_TARGETS,
+                                           terr, sizeof(terr));
+    if (ntargets <= 0) {
+        fprintf(stderr, "Gecersiz hedef: %s\n", terr[0] ? terr : target);
+        return 2;
+    }
+
+    if (platform_init() != 0) {
+        fprintf(stderr, "Platform baslatilamadi!\n");
+        return 1;
+    }
+    portscan_init();
+    portscan_set_active_audit(audit ? 1 : 0);
+
+    static const char *tptrs[PS_MAX_TARGETS];
+    for (int i = 0; i < ntargets; i++) tptrs[i] = ips[i];
+
+    if (!portscan_start_multi(tptrs, ntargets, type, &spec,
+                              PS_MODE_PARALLEL)) {
+        fprintf(stderr, "[SCAN] tarama baslatilamadi (hedef/port/tip kontrol edin)\n");
+        portscan_cleanup();
+        platform_cleanup();
+        return 1;
+    }
+
+    g_headless_stop = 0;
+    signal(SIGINT, headless_on_sigint);
+    signal(SIGTERM, headless_on_sigint);
+    if (wait_sec <= 0) wait_sec = 120;
+    time_t deadline = time(NULL) + wait_sec;
+    int timed_out = 0;
+    while (portscan_is_running()) {
+        if (g_headless_stop) {
+            portscan_stop();
+            break;
+        }
+        if (time(NULL) >= deadline) {
+            timed_out = 1;
+            portscan_stop();
+            break;
+        }
+        platform_sleep_ms(100);
+    }
+    for (int i = 0; i < 100 && portscan_is_running(); i++)
+        platform_sleep_ms(50);
+
+    if (timed_out)
+        fprintf(stderr, "[SCAN] sure asimi (%ds): tarama durduruldu\n", wait_sec);
+
+    scan_print_results(json_out, audit, ntargets, type);
+
+    portscan_set_active_audit(0);
+    portscan_cleanup();
+    platform_cleanup();
+    return timed_out ? 1 : 0;
+}
+
+static int cmd_update_db(int argc, char *argv[]) {
+    const char *nvd = CVE_NVD_DEFAULT_URL;
+    const char *kev = CVE_KEV_DEFAULT_URL;
+    const char *epss = NULL;
+    const char *out = NULL;
+    int max_pages = 0;
+
+    for (int i = 1; i < argc; i++) {
+        if (!strcmp(argv[i], "--update-db")) continue;
+        else if (!strcmp(argv[i], "--nvd") && i + 1 < argc) {
+            nvd = argv[++i];
+            if (!nvd[0] || !strcasecmp(nvd, "none") || !strcasecmp(nvd, "off"))
+                nvd = NULL;
+        } else if (!strcmp(argv[i], "--kev") && i + 1 < argc) {
+            kev = argv[++i];
+            if (!kev[0] || !strcasecmp(kev, "none") || !strcasecmp(kev, "off"))
+                kev = NULL;
+        } else if (!strcmp(argv[i], "--epss") && i + 1 < argc) {
+            epss = argv[++i];
+            if (!epss[0] || !strcasecmp(epss, "none") || !strcasecmp(epss, "off"))
+                epss = NULL;
+        } else if (!strcmp(argv[i], "--out") && i + 1 < argc) {
+            out = argv[++i];
+        } else if (!strcmp(argv[i], "--max-pages") && i + 1 < argc) {
+            max_pages = atoi(argv[++i]);
+        } else if (!strcmp(argv[i], "--help") || !strcmp(argv[i], "-h")) {
+            printf("Kullanim: ashwire --update-db [--nvd <URL|dosya|none>] "
+                   "[--kev <URL|dosya|none>] [--epss <URL|dosya>] "
+                   "[--out <cve_nvd.tsv>] [--max-pages <N>]\n");
+            return 0;
+        } else {
+            fprintf(stderr, "Bilinmeyen secenek: %s\n", argv[i]);
+            return 2;
+        }
+    }
+
+    char outbuf[512];
+    if (!out) {
+        const char *xdg = getenv("XDG_CONFIG_HOME");
+        const char *home = getenv("HOME");
+        if (xdg && xdg[0])
+            snprintf(outbuf, sizeof(outbuf), "%s/ashwire/cve_nvd.tsv", xdg);
+        else if (home && home[0])
+            snprintf(outbuf, sizeof(outbuf), "%s/.config/ashwire/cve_nvd.tsv", home);
+        else
+            snprintf(outbuf, sizeof(outbuf), "cve_nvd.tsv");
+        out = outbuf;
+    }
+
+    if (platform_init() != 0) {
+        fprintf(stderr, "Platform baslatilamadi!\n");
+        return 1;
+    }
+    CveUpdateStats st;
+    char err[256] = "";
+    int rc = cve_update_run(nvd, kev, epss, out, max_pages, 0, &st,
+                            err, sizeof(err));
+    if (rc != 0) {
+        fprintf(stderr, "[UPDATE-DB] hata: %s\n",
+                err[0] ? err : "bilinmeyen hata");
+        platform_cleanup();
+        return 1;
+    }
+    printf("[UPDATE-DB] kural=%d kev=%d nvd_cve=%d kev_kayit=%d epss=%d "
+           "sayfa=%d -> %s\n",
+           st.rules, st.kev_rules, st.nvd_cves, st.kev_entries,
+           st.epss_entries, st.pages, out);
     platform_cleanup();
     return 0;
 }

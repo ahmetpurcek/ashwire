@@ -10,6 +10,7 @@
  *   - ',' (AND) ve '||' (OR) destekli sürüm aralığı değerlendirici
  */
 #include "cve_db.h"
+#include "cve_nvd.h"
 #include "platform.h"
 
 #include <ctype.h>
@@ -541,10 +542,13 @@ int cve_db_init(void) {
     platform_mutex_lock(&g_db_lock);
     int rc = db_reload_locked();
     platform_mutex_unlock(&g_db_lock);
+    /* Sprint 4: NVD/KEV ek katmani (taban katman korunur) */
+    cve_nvd_init();
     return rc;
 }
 
 void cve_db_cleanup(void) {
+    cve_nvd_cleanup();
     if (!g_db_lock_ready) return;
     platform_mutex_lock(&g_db_lock);
     db_clear_locked();
@@ -625,6 +629,7 @@ static void collect_matches_locked(const char *prod_raw, const char *svc_raw,
         copy_str(note.recommendation, sizeof(note.recommendation), r->recommendation);
         copy_str(note.affected_range, sizeof(note.affected_range), r->version_range);
         note.cvss = r->cvss;
+        note.match_confidence = 100;   /* Sprint 4: kesin surum eslesmesi */
 
         /* CVSS azalan sırayla yerleştir (max_out dolduysa daha düşük puanlıyı değiştir) */
         if (*found < max_out) {
@@ -680,6 +685,29 @@ static void scan_extra_tokens_locked(const char *extra, const char *svc_raw,
     }
 }
 
+/* Sprint 4: dagitim paketi (backport) gostergesi olan surum dizgileri. */
+static int contains_ci_local(const char *hay, const char *needle) {
+    if (!hay || !needle || !needle[0]) return 0;
+    size_t nl = strlen(needle);
+    for (const char *p = hay; *p; p++) {
+        if (strncasecmp(p, needle, nl) == 0) return 1;
+    }
+    return 0;
+}
+
+static int looks_like_distro_version(const char *version, const char *extra) {
+    static const char *const markers[] = {
+        "ubuntu", "debian", "+deb", "~deb", "deb1", "deb2", "el7", "el8",
+        "el9", "rhel", "centos", "suse", "alpine", "bpo"
+    };
+    for (int i = 0; i < (int)(sizeof(markers) / sizeof(markers[0])); i++) {
+        if (contains_ci_local(version, markers[i]) ||
+            contains_ci_local(extra, markers[i]))
+            return 1;
+    }
+    return 0;
+}
+
 int cve_db_match(const char *product, const char *service,
                  const char *version, const char *extra_info,
                  VulnerabilityNote *out, int max_out) {
@@ -694,5 +722,31 @@ int cve_db_match(const char *product, const char *service,
             scan_extra_tokens_locked(extra_info, service, out, &found, max_out);
     }
     platform_mutex_unlock(&g_db_lock);
+
+    /* Sprint 4: NVD/KEV ek katmani — mevcut sonuclari korur, zenginlestirir
+     * ve yeni CVE'leri CVSS sirasina gore ekler. */
+    cve_nvd_match(product, service, version, extra_info, out, &found, max_out);
+
+    /* Dagitim surumu (orn. 3.0.13-0ubuntu0.22.04) gorulduyse kesin surum
+     * iddiasi yerine "olasi backport" dusuk/orta guven derecelendirmesi. */
+    if (found > 0 && looks_like_distro_version(version, extra_info)) {
+        for (int i = 0; i < found; i++) {
+            if (out[i].match_confidence == 0 || out[i].match_confidence > 45)
+                out[i].match_confidence = 45;
+            if (!strstr(out[i].description, "backport")) {
+                char tmp[256];
+                snprintf(tmp, sizeof(tmp), "Olası (backport): %s",
+                         out[i].description);
+                copy_str(out[i].description, sizeof(out[i].description), tmp);
+            }
+            if (!strstr(out[i].recommendation, "backport")) {
+                size_t cur = strlen(out[i].recommendation);
+                if (cur + 1 < sizeof(out[i].recommendation))
+                    snprintf(out[i].recommendation + cur,
+                             sizeof(out[i].recommendation) - cur,
+                             " Dağıtım backport yaması doğrulanmalı.");
+            }
+        }
+    }
     return found;
 }

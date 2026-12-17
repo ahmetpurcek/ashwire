@@ -21,6 +21,7 @@
 #define PS_TIMEOUT_BASE      3000      /* taban timeout (ms), template çarpanı uygulanır */
 #define PS_MAX_BANNER         512
 #define PS_MAX_PORT_VULNS      16      /* port başına azami eşleşen CVE */
+#define PS_MAX_AUDIT_FINDINGS   8      /* port başına azami aktif denetim bulgusu */
 #define PS_THREAD_BUDGET       32      /* tüm hedefler toplamında azami worker thread */
 #define PS_TOP_PORTS_COUNT    100
 #define PS_TIMING_LEVELS        6      /* T0..T5 */
@@ -116,7 +117,27 @@ typedef struct {
     char  recommendation[256];   /* düzeltme / yükseltme önerisi */
     char  affected_range[64];    /* eşleşen sürüm aralığı (şeffaflık) */
     float cvss;                  /* CVSS v3.1 taban puanı (0.0-10.0) */
+    /* Sprint 4: NVD/KEV ek katmani alanlari (geriye uyumlu, sonda) */
+    int   kev;                   /* 1 = CISA KEV listesinde (aktif somuru) */
+    float epss;                  /* EPSS skoru (0.0-1.0) */
+    int   match_confidence;      /* 0-100: 100 kesin surum, 45 = olasi backport */
 } VulnerabilityNote;
+
+/* ========== Aktif Yapilandirma Denetimi (Sprint 4, opsiyonel) ========== */
+typedef struct {
+    char id[24];                 /* orn: smb_signing, redis_noauth, tls_cert_expired */
+    char severity[10];           /* CRITICAL / HIGH / MEDIUM / LOW / INFO */
+    char title[80];
+    char evidence[140];
+    char recommendation[140];
+} AuditFinding;
+
+typedef struct {
+    char         target_ip[MAX_IP_LEN];
+    int          port;
+    int          finding_count;
+    AuditFinding  findings[PS_MAX_AUDIT_FINDINGS];
+} PortAuditReport;
 
 /* ========== Servis Bilgisi ========== */
 typedef struct {
@@ -137,6 +158,12 @@ typedef struct {
     int         vuln_count;
     PsScanMethod actual_method;    /* bu port için fiilen kullanılan yöntem */
     int         retransmits;       /* yanıt alınana kadar yapılan tekrar sayısı */
+    /* Sprint 4: TCP/IP yigin parmak izi (SYN-ACK'ten) */
+    int         tcp_window;        /* SYN-ACK pencere boyutu */
+    int         tcp_mss;           /* MSS secenegi */
+    int         tcp_wscale;        /* window scale secenegi */
+    int         ip_df;             /* IP DF bayragi */
+    char        tcp_opt_order[16]; /* M=MSS S=SACK T=Timestamp W=WScale sira */
 } PortResult;
 
 /* ========== Tarama Sonuçları (kopyalanabilir anlık görüntü) ========== */
@@ -182,6 +209,7 @@ typedef struct {
     int             low_vuln_count;
     float           max_cvss;
     uint64_t        generation;           /* her veri değişiminde artar */
+    int             audit_findings;       /* Sprint 4: aktif denetim bulgu sayisi */
 } PortScanResults;
 
 /* ========== Hedef Özeti (çoklu hedef listesi için) ========== */
@@ -309,5 +337,22 @@ void        portscan_timing_preview(int level, StealthConfig *out);
 
 /* Demo modu: tamamlanmis tarama hedefini dogrudan ekle */
 void        portscan_demo_add_target(const PortScanResults *res);
+
+/* ========== Sprint 4: OS parmak izi + opsiyonel aktif denetim ========== */
+/*
+ * SYN-ACK / connect yanitindan OS ailesi tahmini.
+ * Donus: 0-100 guven; 0 = yeterli veri yok. os_out'a aile adi yazilir.
+ */
+int         portscan_os_fingerprint(int ttl, int window, int mss, int wscale,
+                                    const char *opt_order, int df,
+                                    char *os_out, size_t os_out_sz);
+
+/* Aktif misconfiguration probelari (SMB signing, Redis NOAUTH, anon FTP,
+ * Docker 2375, TLS audit, web hijyeni, SNMP public...). Varsayilan KAPALIDIR;
+ * acildiginda kisa timeout'lu calisir ve varsayilan taramayi yavaslatmaz. */
+void        portscan_set_active_audit(int enabled);
+int         portscan_get_active_audit(void);
+int         portscan_audit_count(void);
+int         portscan_get_audit_reports(PortAuditReport *out, int max);
 
 #endif /* SONAR_H */
