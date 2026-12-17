@@ -488,6 +488,7 @@ static void dos_draw_subtab_profile(int px, int py, int pw, int ph, const Dossie
     int bw_sp = ui_text_w("SIPHON", 7) + 16;
     int bw_ar = ui_text_w("ARBITER", 7) + 16;
     int bw_ag = ui_text_w("AEGIS", 7) + 16;
+    int bw_ai = ui_text_w("AI BRIEF", 7) + 16;
     if (dos_btn_in_clip((Rectangle){(float)ax, (float)ay, (float)bw_sn, 23}, clip, "SONAR SCAN", COLOR_ACCENT2, 1, 7))
         gui_sonar_focus_ip(sel->ip);
     ax += bw_sn + 5;
@@ -500,6 +501,23 @@ static void dos_draw_subtab_profile(int px, int py, int pw, int ph, const Dossie
     if (dos_btn_in_clip((Rectangle){(float)ax, (float)ay, (float)bw_ag, 23}, clip, "AEGIS", COLOR_ORANGE, 1, 7))
         g_active_tab = TAB_AEGIS;
     ax += bw_ag + 5;
+    if (dos_btn_in_clip((Rectangle){(float)ax, (float)ay, (float)bw_ai, 23}, clip, "AI BRIEF", COLOR_GREEN, 1, 7)) {
+        char ctx[1024];
+        snprintf(ctx, sizeof(ctx),
+                 "Provide a concise risk brief and step-by-step hardening plan for this host.\n"
+                 "Host: %s | MAC: %s | Vendor: %s | Hostname: %s | OS: %s\n"
+                 "Risk Score: %d/100 (WARDEN %d/40, SONAR %d/35, ARBITER %d/15, AEGIS %d/10)\n"
+                 "Open Ports: %d | CVEs: %d (Crit %d, High %d) | IDS Alerts: %d\n"
+                 "Key Risk Factors: %s",
+                 sel->ip, sel->mac, sel->vendor, sel->hostname,
+                 sel->os_guess[0] ? sel->os_guess : "Unknown",
+                 sel->risk_total, sel->risk_warden, sel->risk_sonar,
+                 sel->risk_arbiter, sel->risk_aegis,
+                 sel->open_ports_total, sel->vuln_total, sel->vuln_crit, sel->vuln_high,
+                 sel->alert_total, sel->risk_reasons);
+        gui_ai_open_analysis(sel->ip, ctx);
+    }
+    ax += bw_ai + 5;
 
     int ex = rx + cw - 10;
     int ej_w = ui_text_w("JSON", 7) + 16;
@@ -1340,7 +1358,7 @@ void draw_panel_dossier(int W, int H) {
 
     static const char *st_labels[3] = { "DEVICES", "TIMELINE", "EXPORT" };
     Color st_cols[3] = { COLOR_ACCENT, COLOR_ACCENT2, COLOR_GREEN };
-    int hit = subtab_bar(W, 12, sub_y, st_labels, st_cols, 3, g_dos_subtab);
+    int hit = subtab_bar(W, 16, sub_y, st_labels, st_cols, 3, g_dos_subtab);
     if (hit >= 0) {
         if (hit != g_dos_subtab) {
             g_dos_subtab = hit;

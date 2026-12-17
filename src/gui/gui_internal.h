@@ -22,6 +22,7 @@
 #include "atlas.h"
 #include "aegis.h"
 #include "dossier.h"
+#include "ai_analyst.h"
 #include "utils.h"
 #include "raygui.h"
 #include <math.h>
@@ -159,6 +160,7 @@ void gui_ux_handle_shortcuts(void);
 void gui_ux_draw_overlays(int W, int H);
 void gui_p2_init(void);
 void gui_ai_open_analysis(const char *ip, const char *context_text);
+void gui_ai_open_network_overview(void);
 int  gui_ai_modal_is_open(void);
 void gui_ai_draw_modal(int W, int H);
 int  gui_dashboard_modal_open(void);

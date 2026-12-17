@@ -2319,7 +2319,7 @@ void draw_panel_arbiter(int W, int H) {
   int y0 = GUI_HEADER_H;
   const char *labels[4] = { "BLOCKLIST", "RATE LIMITER", "HISTORY", "GATEWAY & DoH" };
   Color cols[4]         = { COLOR_RED, COLOR_ACCENT2, COLOR_GREEN, COLOR_SOFT_ORANGE };
-  int hit = subtab_bar(W, 18, y0, labels, cols, 4, g_dec_subtab);
+  int hit = subtab_bar(W, 16, y0, labels, cols, 4, g_dec_subtab);
   if (hit >= 0) {
     g_dec_subtab = hit;
     dui_unfocus_all();

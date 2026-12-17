@@ -1327,8 +1327,9 @@ void draw_panel_siphon(int W, int H) {
     DrawTextC("Filter:", rx + 10, fb_y + 6, 9, COLOR_TEXT_SEC);
     int fx = rx + 50;
     int clr_w = has_flt ? 22 : 0;
+    int ai_fw = ui_text_w("AI FILTER", 7) + 14;
     int bad_w = (!fv) ? (ui_text_w("INVALID", 7) + 16) : 0;
-    int fbw = (rx + result_w - 10) - fx - clr_w - bad_w - (has_flt ? 4 : 0) - (bad_w ? 4 : 0);
+    int fbw = (rx + result_w - 10) - fx - ai_fw - 6 - clr_w - bad_w - (has_flt ? 4 : 0) - (bad_w ? 4 : 0);
     if (fbw < 80) fbw = 80;
 
     Rectangle fbb = {(float)fx, (float)fb_y, (float)fbw, 22.0f};
@@ -1357,15 +1358,40 @@ void draw_panel_siphon(int W, int H) {
     if (!has_flt && !g_pkt_filter_active) {
       ui_clip_text(fx + 7, fb_y + 7, 7, ui_alpha(COLOR_TEXT_DIM, 155),
                    fbw - 14,
-                   "e.g. !arp and tcp.port == 443 · domain contains google · frame.len > 100 · tcp.flags.syn");
+                   "e.g. !arp and tcp.port == 443 · or type plain English & click AI FILTER");
     }
 
-    /* Yalnizca filtreyi temizle (buffer korunur!) */
+    /* AI FILTER: converts plain English query into SIPHON display filter (works offline) */
+    int right_edge = rx + result_w - 10;
     if (has_flt) {
-      Rectangle fcbtn = {(float)(rx + result_w - 10 - 22), (float)fb_y,
-                         22.0f, 22.0f};
+      Rectangle fcbtn = {(float)(right_edge - 22), (float)fb_y, 22.0f, 22.0f};
       if (ui_action_btn(fcbtn, "X", COLOR_RED, 1, 8)) {
         nm_set_filter("");
+      }
+      right_edge -= 26;
+    }
+    Rectangle afbtn = {(float)(right_edge - ai_fw), (float)fb_y, (float)ai_fw, 22.0f};
+    if (ui_action_btn(afbtn, "AI FILTER", COLOR_ACCENT2, 1, 7)) {
+      if (has_flt) {
+        char built[256] = "";
+        if (ai_analyst_nl_to_filter(g_pkt_filter, built, sizeof(built)) == 0 && built[0]) {
+          nm_set_filter(built);
+          char nmsg[300];
+          snprintf(nmsg, sizeof(nmsg), "AI Filter: %.240s", built);
+          mon_notice_set(nmsg);
+        } else {
+          mon_notice_set("AI Filter: try e.g. 'show dns and tcp resets for 10.42.0.199'");
+        }
+      } else {
+        if (g_nm_target[0] && strcmp(g_nm_target, "*") != 0) {
+          char smart[160];
+          snprintf(smart, sizeof(smart), "ip.addr == %s and !arp", g_nm_target);
+          nm_set_filter(smart);
+          mon_notice_set("AI Filter: non-ARP traffic for selected host (type English query for custom filters)");
+        } else {
+          nm_set_filter("dns or http or tls or tcp.flags.rst");
+          mon_notice_set("AI Filter: applied high-signal protocol preset (or type English & click AI FILTER)");
+        }
       }
     }
 

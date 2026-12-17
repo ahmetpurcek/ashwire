@@ -27,8 +27,10 @@ static int      g_aim_open = 0;
 static int      g_aim_just_opened = 0;
 static volatile int g_aim_busy = 0;
 static char     g_aim_ip[MAX_IP_LEN] = "";
-static char     g_aim_ctx[1600] = "";
-static char     g_aim_result[3072] = "";
+static char     g_aim_ctx[2048] = "";
+static char     g_aim_prompt[256] = "";
+static int      g_aim_prompt_edit = 0;
+static char     g_aim_result[4096] = "";
 
 static int p2_tb(int id, Rectangle r, char *buf, int sz, int *edit_id) {
   if (IsMouseButtonPressed(MOUSE_BUTTON_LEFT)) {
@@ -221,24 +223,34 @@ static void draw_tab_license(int cx, int cy, int cw, int ch, int *edit_id) {
 
 static void *ai_modal_worker(void *arg) {
   (void)arg;
-  ai_analyst_analyze(g_aim_ctx, g_aim_result, sizeof(g_aim_result));
+  char full_prompt[2400];
+  if (g_aim_prompt[0]) {
+    snprintf(full_prompt, sizeof(full_prompt),
+             "Analyst Question: %s\n\nTelemetry Context:\n%s",
+             g_aim_prompt, g_aim_ctx);
+  } else {
+    snprintf(full_prompt, sizeof(full_prompt), "%s", g_aim_ctx);
+  }
+  ai_analyst_analyze(full_prompt, g_aim_result, sizeof(g_aim_result));
   g_aim_busy = 0;
   return NULL;
 }
 
-void gui_ai_open_analysis(const char *ip, const char *context_text) {
+static void ai_launch_worker(void) {
   AiConfig c;
   ai_analyst_get_config(&c);
   if (!c.enabled) {
-    gui_settings_open(2);
+    snprintf(g_aim_result, sizeof(g_aim_result),
+             "AI Analyst is currently OFF (opt-in, zero telemetry by default).\n\n"
+             "Captured Telemetry Context:\n%s\n\n"
+             "Tip: Click 'AI SETTINGS' below to enable Local Ollama (100%% offline)\n"
+             "or connect an OpenAI-compatible BYOK API key for live AI triage,\n"
+             "attack explanation, and remediation playbooks.",
+             g_aim_ctx[0] ? g_aim_ctx : "No specific target context selected.");
     return;
   }
-  snprintf(g_aim_ip, sizeof(g_aim_ip), "%s", ip ? ip : "");
-  snprintf(g_aim_ctx, sizeof(g_aim_ctx), "%s", context_text ? context_text : "");
   snprintf(g_aim_result, sizeof(g_aim_result), "Analyzing telemetry via %s (%s)...",
            c.provider == AI_PROVIDER_OLLAMA ? "Local Ollama" : "OpenAI BYOK", c.model);
-  g_aim_open = 1;
-  g_aim_just_opened = 1;
   if (!g_aim_busy) {
     g_aim_busy = 1;
     platform_thread_t th;
@@ -249,32 +261,100 @@ void gui_ai_open_analysis(const char *ip, const char *context_text) {
   }
 }
 
+void gui_ai_open_analysis(const char *ip, const char *context_text) {
+  snprintf(g_aim_ip, sizeof(g_aim_ip), "%s", ip ? ip : "");
+  snprintf(g_aim_ctx, sizeof(g_aim_ctx), "%s", context_text ? context_text : "");
+  g_aim_prompt[0] = '\0';
+  g_aim_prompt_edit = 0;
+  g_aim_open = 1;
+  g_aim_just_opened = 1;
+  ai_launch_worker();
+}
+
+void gui_ai_open_network_overview(void) {
+  int crit = 0, high = 0;
+  for (int i = 0; i < g_ids_alert_count; i++) {
+    AshSeverity sv = ash_sev_parse(g_ids_alerts_snapshot[i].severity);
+    if (sv == ASH_SEV_CRITICAL) crit++;
+    else if (sv == ASH_SEV_HIGH) high++;
+  }
+  AegisStats ast;
+  aegis_get_stats(&ast);
+  char ctx[1024];
+  snprintf(ctx, sizeof(ctx),
+           "Provide an executive LAN security triage & prioritized remediation plan.\n"
+           "Subnet: %s | Interface: %s | Gateway: %s\n"
+           "Discovered Hosts: %d | Watchlisted: %d | Active Capture: %s\n"
+           "WARDEN Alerts: %d total (%d CRITICAL, %d HIGH)\n"
+           "AEGIS SOAR: %u active interventions, %u pending approvals.",
+           g_scan.network_range[0] ? g_scan.network_range : "unknown",
+           g_scan.local_iface[0] ? g_scan.local_iface : "auto",
+           g_scan.gateway_ip[0] ? g_scan.gateway_ip : "unknown",
+           g_scan.device_count, g_mon_count,
+           (g_capture_all || g_capture_active_ip[0]) ? "ACTIVE" : "IDLE",
+           g_ids_alert_count, crit, high,
+           ast.active_count, ast.pending_count);
+  gui_ai_open_analysis("", ctx);
+}
+
 int gui_ai_modal_is_open(void) { return g_aim_open; }
 
 void gui_ai_draw_modal(int W, int H) {
   if (!g_aim_open) return;
   DrawRectangle(0, 0, W, H, (Color){0, 0, 0, 165});
-  int mw = W - 180;
-  if (mw > 680) mw = 680;
-  if (mw < 480) mw = 480;
-  int mh = H - 140;
-  if (mh > 460) mh = 460;
-  if (mh < 320) mh = 320;
+  int mw = W - 160;
+  if (mw > 720) mw = 720;
+  if (mw < 500) mw = 500;
+  int mh = H - 120;
+  if (mh > 500) mh = 500;
+  if (mh < 360) mh = 360;
   int mx = (W - mw) / 2, my = (H - mh) / 2;
   Rectangle mr = {(float)mx, (float)my, (float)mw, (float)mh};
   DrawRoundedPanel(mr, (Color){20, 20, 23, 255}, ui_alpha(COLOR_ACCENT2, 185));
 
-  char hdr[96];
-  snprintf(hdr, sizeof(hdr), "AI SECURITY ANALYST — %s", g_aim_ip[0] ? g_aim_ip : "HOST");
+  AiConfig cfg;
+  ai_analyst_get_config(&cfg);
+  char hdr[112];
+  snprintf(hdr, sizeof(hdr), "AI SECURITY ANALYST — %s",
+           g_aim_ip[0] ? g_aim_ip : "NETWORK OVERVIEW");
   DrawRectangle(mx + 12, my + 12, 3, 12, COLOR_ACCENT2);
   DrawTextBold(hdr, mx + 22, my + 11, 10, 0.8f, COLOR_TEXT);
+
+  const char *st_lbl = cfg.enabled
+      ? (cfg.provider == AI_PROVIDER_OLLAMA ? "OLLAMA READY" : "BYOK READY")
+      : "OFFLINE / DISABLED";
+  int st_w = ui_text_w(st_lbl, 7) + 14;
+  ui_pill_badge(mx + mw - 38 - st_w, my + 9, st_lbl, 7,
+                cfg.enabled ? COLOR_GREEN : COLOR_TEXT_DIM);
+
   if (ui_action_btn((Rectangle){(float)(mx + mw - 30), (float)(my + 8), 22.0f, 20.0f},
                     "X", COLOR_RED, 1, 8) || IsKeyPressed(KEY_ESCAPE)) {
     g_aim_open = 0;
+    g_aim_prompt_edit = 0;
     return;
   }
 
-  Rectangle box = {(float)(mx + 14), (float)(my + 38), (float)(mw - 28), (float)(mh - 82)};
+  /* Optional follow-up question input bar */
+  int py = my + 36;
+  int run_w = 88;
+  Rectangle pbox = {(float)(mx + 14), (float)py, (float)(mw - 28 - run_w - 6), 23.0f};
+  if (IsMouseButtonPressed(MOUSE_BUTTON_LEFT)) {
+    g_aim_prompt_edit = CheckCollisionPointRec(GetMousePosition(), pbox) ? 1 : 0;
+  }
+  ui_textbox(pbox, g_aim_prompt, (int)sizeof(g_aim_prompt), g_aim_prompt_edit != 0);
+  if (!g_aim_prompt[0] && !g_aim_prompt_edit) {
+    ui_clip_text((int)pbox.x + 8, py + 7, 7, ui_alpha(COLOR_TEXT_DIM, 160),
+                 (int)pbox.width - 16,
+                 "Ask a follow-up question (e.g. 'How do I patch this host?') and click RUN AI...");
+  }
+  int run_click = ui_action_btn((Rectangle){pbox.x + pbox.width + 6.0f, (float)py, (float)run_w, 23.0f},
+                                g_aim_busy ? "RUNNING..." : "RUN AI", COLOR_ACCENT2, !g_aim_busy, 7);
+  if (run_click || (g_aim_prompt_edit && IsKeyPressed(KEY_ENTER) && !g_aim_busy)) {
+    g_aim_prompt_edit = 0;
+    ai_launch_worker();
+  }
+
+  Rectangle box = {(float)(mx + 14), (float)(py + 30), (float)(mw - 28), (float)(mh - 112)};
   DrawRectangleRounded(box, 0.04f, 4, COLOR_TERMINAL_BG);
   DrawRectangleRoundedLinesEx(box, 0.04f, 4, 1.0f, ui_alpha(COLOR_BORDER, 120));
 
@@ -283,9 +363,9 @@ void gui_ai_draw_modal(int W, int H) {
   int maxy = (int)(box.y + box.height) - 16;
   const char *p = g_aim_result;
   while (*p && y < maxy) {
-    char line[110];
+    char line[116];
     int j = 0;
-    while (*p && *p != '\n' && j < 96) line[j++] = *p++;
+    while (*p && *p != '\n' && j < 100) line[j++] = *p++;
     if (*p == '\n') p++;
     line[j] = '\0';
     ui_clip_text((int)box.x + 10, y, 8, COLOR_TEXT_SEC, (int)box.width - 20, line);
@@ -293,22 +373,41 @@ void gui_ai_draw_modal(int W, int H) {
   }
 
   int fy = my + mh - 34;
-  if (ui_action_btn((Rectangle){(float)(mx + 14), (float)fy, 168.0f, 24.0f},
-                    "SAVE TO DOSSIER NOTE", COLOR_GREEN, !g_aim_busy && g_aim_ip[0], 7)) {
+  int bx = mx + 14;
+  if (ui_action_btn((Rectangle){(float)bx, (float)fy, 152.0f, 24.0f},
+                    "SAVE TO DOSSIER", COLOR_GREEN, !g_aim_busy && g_aim_ip[0], 7)) {
     char short_note[240];
     snprintf(short_note, sizeof(short_note), "%.235s", g_aim_result);
     for (char *q = short_note; *q; q++) if (*q == '\n' || *q == '\r') *q = ' ';
     dossier_set_note(g_aim_ip, "AI-Reviewed", short_note);
     mon_notice_set("AI summary saved to DOSSIER analyst note");
   }
-  if (ui_action_btn((Rectangle){(float)(mx + mw - 86), (float)fy, 72.0f, 24.0f},
-                    "CLOSE", COLOR_TEXT_SEC, 1, 8))
+  bx += 158;
+  if (ui_action_btn((Rectangle){(float)bx, (float)fy, 64.0f, 24.0f},
+                    "COPY", COLOR_TEXT_SEC, !g_aim_busy && g_aim_result[0], 7)) {
+    SetClipboardText(g_aim_result);
+    mon_notice_set("AI analysis copied to clipboard");
+  }
+  bx += 70;
+  if (ui_action_btn((Rectangle){(float)bx, (float)fy, 102.0f, 24.0f},
+                    "AI SETTINGS", COLOR_ACCENT2, 1, 7)) {
     g_aim_open = 0;
+    g_aim_prompt_edit = 0;
+    gui_settings_open(2);
+    return;
+  }
+  if (ui_action_btn((Rectangle){(float)(mx + mw - 86), (float)fy, 72.0f, 24.0f},
+                    "CLOSE", COLOR_TEXT_SEC, 1, 8)) {
+    g_aim_open = 0;
+    g_aim_prompt_edit = 0;
+  }
 
   if (g_aim_just_opened) g_aim_just_opened = 0;
   else if (IsMouseButtonPressed(MOUSE_BUTTON_LEFT) &&
-           !CheckCollisionPointRec(GetMousePosition(), mr))
+           !CheckCollisionPointRec(GetMousePosition(), mr)) {
     g_aim_open = 0;
+    g_aim_prompt_edit = 0;
+  }
 }
 
 void gui_p2_init(void) {

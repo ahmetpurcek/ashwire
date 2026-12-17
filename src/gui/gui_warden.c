@@ -666,7 +666,23 @@ static void w_draw_detail(int x, int y, int w, int h, int raw_idx,
     gui_siphon_open_pcap(NULL);
   }
 
-  int compact_tr = (w < 620);
+  int ai_w = ui_text_w("AI EXPLAIN", 7) + 14;
+  Rectangle aib = {evb.x - 6.0f - (float)ai_w, (float)ty, (float)ai_w, 20.0f};
+  if (ui_action_btn(aib, "AI EXPLAIN", COLOR_ACCENT2, 1, 7)) {
+    char ctx[768];
+    snprintf(ctx, sizeof(ctx),
+             "Explain this WARDEN IDS alert, assess true/false positive likelihood, and suggest containment.\n"
+             "Signature: %s | Severity: %s | Risk: %.0f%% | Confidence: %d%%\n"
+             "Flow: %s:%d -> %s:%d | Time: %s\n"
+             "Detail: %s",
+             al->sig_name, ash_sev_label_str(al->severity),
+             al->score * 100.0, al->confidence,
+             al->src_ip, al->src_port, al->dst_ip, al->dst_port,
+             al->timestamp, al->description);
+    gui_ai_open_analysis(al->src_ip, ctx);
+  }
+
+  int compact_tr = (w < 680);
   struct { int st; const char *lbl; Color col; } trs[4] = {
     { IDS_ALERT_STATUS_NEW,       "NEW",            COLOR_ACCENT2 },
     { IDS_ALERT_STATUS_REVIEWING, "REVIEWING",      COLOR_SOFT_ORANGE },
@@ -674,7 +690,7 @@ static void w_draw_detail(int x, int y, int w, int h, int raw_idx,
     { IDS_ALERT_STATUS_FALSEPOS,  compact_tr ? "FP" : "FALSE POSITIVE", COLOR_TEXT_DIM },
   };
   int tx = cx + 52;
-  int tlim = (int)evb.x - 8;
+  int tlim = (int)aib.x - 8;
   for (int i = 0; i < 4; i++) {
     int bw = ui_text_w(trs[i].lbl, 7) + 16;
     if (tx + bw > tlim) break;

@@ -128,10 +128,12 @@ void draw_header(int W) {
                   1, ui_alpha(COLOR_ACCENT, 110), ui_alpha(COLOR_ACCENT, 0));
   }
 
-  /* Sol: Kor Dugum AW vektor logosu + kalin ASHWIRE basligi (kompakt) */
+  /* Sol: Kor Dugum AW vektor logosu + kalin ASHWIRE basligi + dikey ayrac */
   draw_ashwire_logo(14.0f, 10.0f, 28.0f, 21.0f);
   DrawTextBold("ASHWIRE", 48, 14, 14, 1.6f, COLOR_TEXT);
-  int left_end = 48 + ui_text_w_sp("ASHWIRE", 14, 1.6f) + 22;
+  int div_x = 48 + ui_text_w_sp("ASHWIRE", 14, 1.6f) + 14;
+  DrawRectangle(div_x, 11, 1, H - 22, ui_alpha(COLOR_BORDER, 130));
+  int left_end = div_x + 16;
 
   /* Sag durum kumesi: saat ve durum etiketi icin sabit rezerve alan kullan */
   char clock[16];
@@ -147,38 +149,34 @@ void draw_header(int W) {
   Rectangle mon_btn  = {(float)(W - cw_fixed - 32 - 84), 10.0f, 84.0f, 22.0f};
   Rectangle mode_btn = {mon_btn.x - 72.0f, 10.0f, 66.0f, 22.0f};
   Rectangle cfg_btn  = {mode_btn.x - 40.0f, 10.0f, 34.0f, 22.0f};
+  Rectangle ai_btn   = {cfg_btn.x - 34.0f, 10.0f, 28.0f, 22.0f};
   int stw = ui_text_w(stt, 8);
   int stw_max = ui_text_w("MONITORING", 8);
-  int stx = (int)cfg_btn.x - 10 - stw;
-  int fixed_right_bound = (int)cfg_btn.x - 10 - stw_max - 36;
+  int stx = (int)ai_btn.x - 10 - stw;
+  int fixed_right_bound = (int)ai_btn.x - 10 - stw_max - 26;
 
-  /* Orta: Sol logo ve sag durum kumesi arasinda dengeli ortalanmis ust sekmeler */
+  /* Sola hizali Docked ana sekmeler (her cozunurlukte sifir kayma) */
   const char *labels[] = {"DASHBOARD", "ATLAS", "WARDEN", "SIPHON",
                             "SONAR", "ARBITER", "AEGIS", "DOSSIER"};
   AegisStats aegis_hdr;
   aegis_get_stats(&aegis_hdr);
-  int font_sz = (W < 980) ? 10 : 11;
-  float tab_sp = 0.9f;
+  int font_sz = (W < 1040) ? 10 : 11;
+  float tab_sp = 0.8f;
   int tws[TAB_COUNT];
   int sum_tw = 0;
   for (int i = 0; i < (int)TAB_COUNT; i++) {
     tws[i] = ui_text_w_sp(labels[i], font_sz, tab_sp);
     sum_tw += tws[i];
   }
-  int avail_w = fixed_right_bound - left_end - 16;
-  int tab_gap = 24;
+  int avail_w = fixed_right_bound - left_end - 8;
+  int tab_gap = 20;
   if ((int)TAB_COUNT > 1) {
     int max_gap = (avail_w - sum_tw) / ((int)TAB_COUNT - 1);
     if (max_gap < tab_gap) tab_gap = max_gap;
   }
-  if (tab_gap < 14) tab_gap = 14;
-  int total_tabs_w = sum_tw + tab_gap * ((int)TAB_COUNT - 1);
+  if (tab_gap < 10) tab_gap = 10;
 
-  int tx = left_end + (fixed_right_bound - left_end - total_tabs_w) / 2;
-  if (tx + total_tabs_w > fixed_right_bound)
-    tx = fixed_right_bound - total_tabs_w;
-  if (tx < left_end)
-    tx = left_end;
+  int tx = left_end;
 
   int hpad = tab_gap / 2 - 1;
   if (hpad > 7) hpad = 7;
@@ -234,6 +232,31 @@ void draw_header(int W) {
   if (stx - 16 > tabs_end) {
     draw_led((float)(stx - 10), (float)(H / 2), 2.8f, stc, monitoring);
     DrawTextC(stt, stx, (H - 8) / 2, 8, stc);
+  }
+
+  /* AI Security Analyst quick button */
+  {
+    int ahov = !ui_input_locked() && CheckCollisionPointRec(GetMousePosition(), ai_btn);
+    AiConfig aic;
+    ai_analyst_get_config(&aic);
+    int ai_on = aic.enabled;
+    Color acol = ai_on ? COLOR_GREEN : COLOR_ACCENT2;
+    ui_textsel_register_btn(ai_btn);
+    DrawRectangleRounded(ai_btn, 0.28f, 5,
+                         ahov ? ui_alpha(acol, 52)
+                              : (ai_on ? ui_alpha(COLOR_GREEN, 26) : COLOR_SURFACE2));
+    DrawRectangleRoundedLinesEx(ai_btn, 0.28f, 5, 1.0f,
+                                ui_alpha(ai_on ? COLOR_GREEN : (ahov ? COLOR_ACCENT2 : COLOR_BORDER),
+                                         ahov ? 220 : 150));
+    int aiw = ui_text_w("AI", 7);
+    ui_textsel_push_suppress();
+    DrawTextC("AI", (int)(ai_btn.x + (ai_btn.width - aiw) * 0.5f),
+              (int)(ai_btn.y + 6), 7,
+              ahov ? COLOR_TEXT : (ai_on ? COLOR_GREEN : COLOR_ACCENT2));
+    ui_textsel_pop_suppress();
+    if (ahov && IsMouseButtonPressed(MOUSE_BUTTON_LEFT)) {
+      gui_ai_open_network_overview();
+    }
   }
 
   /* Settings & Integrations (CFG) button */

@@ -646,17 +646,13 @@ int subtab_bar(int W, int x, int y, const char *const *labels,
   const int font_sz = 11;
   const float sp = 1.0f;
   const int gap = 28;
-  int total_w = 0;
   int tws[8];
   int n = count > 8 ? 8 : count;
   for (int i = 0; i < n; i++) {
     tws[i] = ui_text_w_sp(labels[i], font_sz, sp);
-    total_w += tws[i];
-    if (i + 1 < n) total_w += gap;
   }
 
-  int tx = (W - total_w) / 2;
-  if (tx < x) tx = x;
+  int tx = x;
   int ty = y + (H - font_sz) / 2;
 
   for (int i = 0; i < n; i++) {

@@ -1587,7 +1587,7 @@ void draw_panel_aegis(int W, int H) {
 
     const char *sub_labels[3] = { "RULES", tab1_lbl, "SAFELIST" };
     const Color sub_cols[3]   = { COLOR_ACCENT, COLOR_ACCENT2, COLOR_GREEN };
-    int clicked = subtab_bar(W, 12, GUI_HEADER_H, sub_labels, sub_cols, 3, g_ag_subtab);
+    int clicked = subtab_bar(W, 16, GUI_HEADER_H, sub_labels, sub_cols, 3, g_ag_subtab);
     if (clicked >= 0) g_ag_subtab = clicked;
 
     const int pad = 10;
