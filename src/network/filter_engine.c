@@ -194,6 +194,10 @@ static const char *fx_layer_tok(int idx, PduLayerType t) {
         case LAYER_RDP:      return (idx == 0) ? "rdp" : NULL;
         case LAYER_VNC:      return (idx == 0) ? "vnc" : NULL;
         case LAYER_DATA:     return (idx == 0) ? "data" : NULL;
+        case LAYER_SMB2:     return (idx == 0) ? "smb2" : (idx == 1) ? "smb" : NULL;
+        case LAYER_KERBEROS: return (idx == 0) ? "kerberos" : (idx == 1) ? "krb5" : NULL;
+        case LAYER_MQTT:     return (idx == 0) ? "mqtt" : NULL;
+        case LAYER_MODBUS:   return (idx == 0) ? "modbus" : NULL;
         default:             return (idx == 0) ? "unknown" : NULL;
     }
 }

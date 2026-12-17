@@ -41,6 +41,9 @@ set(SOURCES
     src/network/arp_block.c
     src/network/passive_discovery.c
     src/network/siphon.c
+    src/network/siphon_replay.c
+    src/network/tcp_stream.c
+    src/network/flight_rec.c
     src/network/filter_engine.c
     src/network/quic_sni.c
     src/network/warden.c

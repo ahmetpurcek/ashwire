@@ -21,12 +21,17 @@
 #include "aegis.h"
 #include "dossier.h"
 #include "gui.h"
+#include "siphon_replay.h"
+#include "tcp_stream.h"
+#include "flight_rec.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <unistd.h>
 #include <signal.h>
 #include <time.h>
+#include <ctype.h>
+#include <sys/stat.h>
 
 /* ==================== HEADLESS MODU ==================== */
 
@@ -61,8 +66,11 @@ static void usage(const char *argv0) {
         "  %s --list-ifaces [--json]\n"
         "  %s --passive [--iface <ad>] [--duration <sn>] [--json]\n"
         "  %s --discover [--iface <ad>] [--cidr <CIDR|IP>] [--pps <N>] [--passive <sn>] [--json]\n"
-        "  %s --active-mitm --target <ip> --gateway <ip> --iface <ad> [--duration <sn>]\n\n",
-        argv0, argv0, argv0, argv0, argv0, argv0, argv0);
+        "  %s --active-mitm --target <ip> --gateway <ip> --iface <ad> [--duration <sn>]\n"
+        "  %s --pcap <dosya.pcap|.pcapng> [--out <rapor.html|.json|.md>] [--limit <N>] [--json]\n"
+        "        (offline replay: SIPHON + WARDEN + ATLAS + DOSSIER; aga dokunmaz)\n"
+        "  %s --follow <dosya.pcap> --flow <ip>:<port>-<ip>:<port> [--hex] [--max <bayt>] [--no-color]\n\n",
+        argv0, argv0, argv0, argv0, argv0, argv0, argv0, argv0, argv0);
 }
 
 /* CIDR'i IDS_SCOPE_MAX sinirina kadar genisletip diziye doldurur. */
@@ -144,6 +152,20 @@ static void headless_alert_cb(const IdsGuiAlert *a, uint64_t seq, void *user) {
                 (unsigned long long)seq, a->timestamp, en, a->src_ip, a->dst_ip,
                 a->dst_port, a->score, a->severity, a->confidence,
                 a->evidence_bits, ed);
+        fflush(g_hl_outf);
+    }
+}
+
+/* Sprint 3: flight recorder kanit PCAP bildirimi (headless JSONL) */
+static void headless_evidence_cb(uint64_t seq, const char *path, void *user) {
+    (void)user;
+    fprintf(stderr, "[EVIDENCE] #%llu -> %s\n", (unsigned long long)seq,
+            path ? path : "?");
+    if (g_hl_outf && path) {
+        char ep[520];
+        json_escape(path, ep, sizeof(ep));
+        fprintf(g_hl_outf, "{\"evidence\":1,\"seq\":%llu,\"path\":\"%s\"}\n",
+                (unsigned long long)seq, ep);
         fflush(g_hl_outf);
     }
 }
@@ -272,6 +294,7 @@ static int headless_run(int argc, char *argv[]) {
     }
 
     full_monitor_start(iface);
+    flight_rec_set_evidence_cb(headless_evidence_cb, NULL);
     platform_sleep_ms(500);
 
     /* MAC baglamini yakalama basladiktan SONRA tekrar ayarla: kendi NIC
@@ -328,6 +351,8 @@ static int cmd_list_ifaces(int argc, char *argv[]);
 static int cmd_passive(int argc, char *argv[]);
 static int cmd_discover(int argc, char *argv[]);
 static int cmd_active_mitm(int argc, char *argv[]);
+static int cmd_pcap(int argc, char *argv[]);
+static int cmd_follow(int argc, char *argv[]);
 
 int main(int argc, char *argv[]) {
     if (argc > 1 && (!strcmp(argv[1], "--help") || !strcmp(argv[1], "-h"))) {
@@ -344,6 +369,10 @@ int main(int argc, char *argv[]) {
         return cmd_discover(argc, argv);
     if (argc > 1 && !strcmp(argv[1], "--active-mitm"))
         return cmd_active_mitm(argc, argv);
+    if (argc > 1 && !strcmp(argv[1], "--pcap"))
+        return cmd_pcap(argc, argv);
+    if (argc > 1 && !strcmp(argv[1], "--follow"))
+        return cmd_follow(argc, argv);
 
     int demo_mode = 0;
     for (int i = 1; i < argc; i++) {
@@ -671,6 +700,206 @@ static int cmd_active_mitm(int argc, char *argv[]) {
     printf("[MITM] Restore burst paket sayisi: %d\n", arp_spoof_sent_restore_count());
     full_monitor_stop();
     full_monitor_cleanup();
+    platform_cleanup();
+    return 0;
+}
+
+
+/* ==================== SPRINT 3: OFFLINE PCAP REPLAY / FOLLOW ==================== */
+
+static const char *path_ext_lower(const char *path, char *buf, size_t bufsz) {
+    const char *dot = strrchr(path, '.');
+    if (!dot) { buf[0] = '\0'; return buf; }
+    size_t i = 0;
+    for (; dot[i] && i + 1 < bufsz; i++)
+        buf[i] = (char)tolower((unsigned char)dot[i]);
+    buf[i] = '\0';
+    return buf;
+}
+
+static int cmd_pcap(int argc, char *argv[]) {
+    const char *path = NULL;
+    const char *out = NULL;
+    int limit = 0, json_out = 0, quiet = 0;
+    for (int i = 1; i < argc; i++) {
+        if (!strcmp(argv[i], "--pcap") && i + 1 < argc) path = argv[++i];
+        else if (!strcmp(argv[i], "--out") && i + 1 < argc) out = argv[++i];
+        else if (!strcmp(argv[i], "--limit") && i + 1 < argc) limit = atoi(argv[++i]);
+        else if (!strcmp(argv[i], "--json")) json_out = 1;
+        else if (!strcmp(argv[i], "--quiet")) quiet = 1;
+        else if (!strcmp(argv[i], "--help") || !strcmp(argv[i], "-h")) {
+            printf("Kullanim: ashwire --pcap <dosya.pcap|.pcapng> [--out <rapor.html|.json|.md>] [--limit N] [--json] [--quiet]\n");
+            return 0;
+        } else {
+            fprintf(stderr, "Bilinmeyen secenek: %s\n", argv[i]);
+            return 2;
+        }
+    }
+    if (!path) {
+        fprintf(stderr, "Kullanim: ashwire --pcap <dosya.pcap|.pcapng> [--out <rapor>] [--limit N]\n");
+        return 2;
+    }
+
+    if (platform_init() != 0) {
+        fprintf(stderr, "Platform baslatilamadi!\n");
+        return 1;
+    }
+    full_monitor_init();
+    ids_init();
+    atlas_init();
+    atlas_set_offline_mode(1);   /* replay sirasinda rDNS/GeoIP ag sorgusu yok */
+    dossier_init();
+
+    if (!quiet) printf("[REPLAY] SIPHON + WARDEN + ATLAS boru hatti: %s\n", path);
+
+    SiphonReplayStats st;
+    int rc = siphon_replay_file(path, limit, 1, &st);
+    if (rc != 0) {
+        fprintf(stderr, "[REPLAY] Hata: %s\n", st.err[0] ? st.err : "bilinmeyen hata");
+        dossier_cleanup();
+        atlas_cleanup();
+        ids_cleanup();
+        full_monitor_cleanup();
+        platform_cleanup();
+        return 1;
+    }
+
+    double span = (st.last_ts > st.first_ts) ? (st.last_ts - st.first_ts) : 0.0;
+    if (json_out) {
+        printf("{\"packets\":%llu,\"bytes\":%llu,\"span_sec\":%.6f,\"alerts\":%llu,"
+               "\"alert_seq\":%llu,\"hosts\":%d,\"flows\":%d,\"datalink\":%d}\n",
+               (unsigned long long)st.packets, (unsigned long long)st.bytes, span,
+               (unsigned long long)st.alerts, (unsigned long long)st.alert_seq,
+               st.hosts, st.active_flows, st.datalink);
+    } else if (!quiet) {
+        printf("[REPLAY] paket=%llu bayt=%llu sure=%.3fs uyari=%llu host=%d akis=%d\n",
+               (unsigned long long)st.packets, (unsigned long long)st.bytes, span,
+               (unsigned long long)st.alerts, st.hosts, st.active_flows);
+    }
+
+    if (out && out[0]) {
+        DossierSnapshot *snap = dossier_alloc_snapshot();
+        if (snap) {
+            dossier_build_snapshot(NULL, NULL, 0, 0, NULL, snap);
+
+            DossierExportOpts opts;
+            dossier_default_export_opts(&opts);
+            char ext[16];
+            path_ext_lower(out, ext, sizeof(ext));
+            if (strcmp(ext, ".json") == 0) opts.format = DOSSIER_FMT_JSON;
+            else if (strcmp(ext, ".md") == 0 || strcmp(ext, ".markdown") == 0)
+                opts.format = DOSSIER_FMT_MARKDOWN;
+            else opts.format = DOSSIER_FMT_HTML;
+
+            /* --out bir dizin mi yoksa dosya yolu mu? */
+            int is_dir = (out[strlen(out) - 1] == '/');
+            struct stat stt;
+            if (!is_dir && stat(out, &stt) == 0 && S_ISDIR(stt.st_mode)) is_dir = 1;
+
+            char final_path[512];
+            snprintf(final_path, sizeof(final_path), "%s", out);
+            if (is_dir) {
+                snprintf(opts.output_dir, sizeof(opts.output_dir), "%s", out);
+            } else {
+                const char *slash = strrchr(out, '/');
+                if (slash) {
+                    size_t dlen = (size_t)(slash - out);
+                    if (dlen == 0) dlen = 1;   /* "/" */
+                    if (dlen >= sizeof(opts.output_dir)) dlen = sizeof(opts.output_dir) - 1;
+                    memcpy(opts.output_dir, out, dlen);
+                    opts.output_dir[dlen] = '\0';
+                } else {
+                    snprintf(opts.output_dir, sizeof(opts.output_dir), ".");
+                }
+            }
+            if (opts.title[0] == '\0')
+                snprintf(opts.title, sizeof(opts.title), "Ashwire PCAP Replay Raporu");
+            opts.scope = DOSSIER_SCOPE_NETWORK;
+
+            char produced[512] = "", eerr[256] = "";
+            int erc = dossier_export_report(snap, &opts, produced, sizeof(produced),
+                                            eerr, sizeof(eerr));
+            if (erc == 0) {
+                if (!is_dir && strcmp(produced, final_path) != 0) {
+                    remove(final_path);
+                    if (rename(produced, final_path) != 0)
+                        snprintf(final_path, sizeof(final_path), "%s", produced);
+                }
+                if (!quiet || is_dir) printf("[REPLAY] DOSSIER raporu: %s\n", final_path);
+            } else {
+                fprintf(stderr, "[REPLAY] DOSSIER raporu olusturulamadi: %s\n", eerr);
+            }
+            dossier_free_snapshot(snap);
+        }
+    }
+
+    dossier_cleanup();
+    atlas_cleanup();
+    ids_cleanup();
+    full_monitor_cleanup();
+    platform_cleanup();
+    return 0;
+}
+
+static int cmd_follow(int argc, char *argv[]) {
+    const char *path = NULL, *flow = NULL;
+    int hex_mode = 0, no_color = 0;
+    size_t max_bytes = TCP_STREAM_MAX_BYTES_DEFAULT;
+    for (int i = 1; i < argc; i++) {
+        if (!strcmp(argv[i], "--follow") && i + 1 < argc) path = argv[++i];
+        else if (!strcmp(argv[i], "--flow") && i + 1 < argc) flow = argv[++i];
+        else if (!strcmp(argv[i], "--hex")) hex_mode = 1;
+        else if (!strcmp(argv[i], "--no-color")) no_color = 1;
+        else if (!strcmp(argv[i], "--max") && i + 1 < argc) {
+            long v = atol(argv[++i]);
+            if (v > 0) max_bytes = (size_t)v;
+        } else if (!strcmp(argv[i], "--help") || !strcmp(argv[i], "-h")) {
+            printf("Kullanim: ashwire --follow <dosya.pcap> --flow <ip>:<port>-<ip>:<port> [--hex] [--max <bayt>] [--no-color]\n");
+            return 0;
+        } else {
+            fprintf(stderr, "Bilinmeyen secenek: %s\n", argv[i]);
+            return 2;
+        }
+    }
+    if (!path || !flow) {
+        fprintf(stderr, "Kullanim: ashwire --follow <dosya.pcap> --flow <ip>:<port>-<ip>:<port> [--hex]\n");
+        return 2;
+    }
+    char a_buf[64], b_buf[64];
+    const char *dash = strchr(flow, '-');
+    if (!dash || dash == flow || !dash[1] ||
+        (size_t)(dash - flow) >= sizeof(a_buf) || strlen(dash + 1) >= sizeof(b_buf)) {
+        fprintf(stderr, "Gecersiz --flow bicimi (orn. 10.0.0.5:1234-10.0.0.1:80)\n");
+        return 2;
+    }
+    memcpy(a_buf, flow, (size_t)(dash - flow));
+    a_buf[dash - flow] = '\0';
+    snprintf(b_buf, sizeof(b_buf), "%s", dash + 1);
+
+    char ip_a[46], ip_b[46];
+    int port_a = 0, port_b = 0;
+    if (sscanf(a_buf, "%45[^:]:%d", ip_a, &port_a) != 2 ||
+        sscanf(b_buf, "%45[^:]:%d", ip_b, &port_b) != 2) {
+        fprintf(stderr, "Gecersiz --flow adresi: %s\n", flow);
+        return 2;
+    }
+
+    if (platform_init() != 0) {
+        fprintf(stderr, "Platform baslatilamadi!\n");
+        return 1;
+    }
+    TcpStreamPair sp;
+    char err[200] = "";
+    int rc = tcp_stream_follow_pcap(path, ip_a, port_a, ip_b, port_b,
+                                    max_bytes, &sp, err, sizeof(err));
+    if (rc != 0) {
+        fprintf(stderr, "[FOLLOW] %s\n", err[0] ? err : "hata");
+        platform_cleanup();
+        return 1;
+    }
+    int color = (!no_color && isatty(STDOUT_FILENO));
+    tcp_stream_print(&sp, hex_mode, stdout, color);
+    tcp_stream_free(&sp);
     platform_cleanup();
     return 0;
 }

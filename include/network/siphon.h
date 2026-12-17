@@ -37,7 +37,10 @@ typedef enum {
     LAYER_STUN, LAYER_MYSQL, LAYER_POSTGRES, LAYER_REDIS,
     LAYER_MONGODB, LAYER_SSH, LAYER_FTP, LAYER_SMTP,
     LAYER_POP3, LAYER_IMAP, LAYER_RDP, LAYER_VNC,
-    LAYER_DATA, LAYER_UNKNOWN
+    LAYER_DATA,
+    /* Sprint 3: yeni uygulama katmani dissector'lari */
+    LAYER_SMB2, LAYER_KERBEROS, LAYER_MQTT, LAYER_MODBUS,
+    LAYER_UNKNOWN
 } PduLayerType;
 
 typedef struct {
@@ -178,6 +181,11 @@ void disable_ipv6_forward(void);
 /* ===== Tek kare dissect (yalıtılmış birim testi için) ===== */
 int  full_monitor_dissect_frame(int datalink_type, const unsigned char *data,
                                 int caplen, PacketRecord *out);
+/* Sprint 3: offline PCAP replay icin dissect + ring buffer + pasif kesif +
+ * istatistik; aktif mudahale (arbiter/spoof) YAPMAZ. */
+int  full_monitor_feed_frame(int datalink_type, const unsigned char *data,
+                             int caplen, int orig_len, double ts,
+                             PacketRecord *out);
 
 /* ===== PCAP disk kaydı ===== */
 int  full_monitor_pcap_record_start(const char *path);

@@ -130,6 +130,7 @@ typedef struct {
 
 static platform_mutex_t g_at_lock;
 static int              g_at_inited = 0;
+static int              g_at_offline = 0;   /* Sprint 3: offline replay */
 
 static AtHostTraffic g_at_hosts[AT_HOST_CAP];
 static int           g_at_host_n = 0;
@@ -444,6 +445,7 @@ static const char *at_dns_map_get_locked(const char *ip) {
 
 /* ===== Arka Plan rDNS (PTR) + Istege Bagli GeoIP/ASN Iscisi ===== */
 static void at_queue_rdns_locked(const char *ip) {
+    if (g_at_offline) return;
     if (!ip || !ip[0] || at_is_private_ipv4(ip) || at_is_multicast_or_bcast(ip)) return;
     for (int i = 0; i < g_at_rdns_n; i++) {
         if (strcmp(g_at_rdns[i].ip, ip) == 0) return; /* zaten sorgulandi veya sirada */
@@ -754,7 +756,12 @@ void atlas_note_dns_answer(const char *domain, const char *ipv4) {
     platform_mutex_unlock(&g_at_lock);
 }
 
+void atlas_set_offline_mode(int enable) {
+    g_at_offline = enable ? 1 : 0;
+}
+
 void atlas_request_geoip(const char *ip) {
+    if (g_at_offline) return;
     if (!g_at_inited || !ip || !ip[0]) return;
     if (at_is_private_ipv4(ip) || at_is_multicast_or_bcast(ip)) return;
 

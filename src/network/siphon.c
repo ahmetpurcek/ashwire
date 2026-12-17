@@ -12,6 +12,7 @@
 #include "arbiter.h"
 #include "atlas.h"
 #include "quic_sni.h"
+#include "flight_rec.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -141,6 +142,11 @@ static void dissect_rdp(PacketRecord *pkt, const u_char *data, int len, int base
 static void dissect_vnc(PacketRecord *pkt, const u_char *data, int len, int base_off);
 static void dissect_stun(PacketRecord *pkt, const u_char *data, int len, int base_off);
 static void dissect_raw_text(PacketRecord *pkt, const u_char *data, int len, int base_off, int sport, int dport);
+/* Sprint 3 dissector'lari */
+static void dissect_smb2(PacketRecord *pkt, const u_char *data, int len, int base_off);
+static void dissect_kerberos(PacketRecord *pkt, const u_char *data, int len, int base_off);
+static void dissect_mqtt(PacketRecord *pkt, const u_char *data, int len, int base_off);
+static void dissect_modbus(PacketRecord *pkt, const u_char *data, int len, int base_off);
 static int parse_dns_name(char *out, int out_len, const u_char *data, int off, int max_off);
 
 static void add_layer(PacketRecord *pkt, PduLayerType type, const char *name,
@@ -643,10 +649,19 @@ static void dissect_tcp(PacketRecord *pkt, const u_char *data, int len, int base
     if (payload_len > 0) {
         if (sport == 80 || dport == 80 || sport == 8080 || dport == 8080 || sport == 8000 || dport == 8000)
             dissect_http(pkt, app, payload_len, app_off);
-        else if (sport == 443 || dport == 443 || sport == 8443 || dport == 8443)
+        else if (sport == 443 || dport == 443 || sport == 8443 || dport == 8443 ||
+                 sport == 8883 || dport == 8883)
             dissect_tls(pkt, app, payload_len, app_off);
         else if (sport == 22 || dport == 22)
             dissect_ssh(pkt, app, payload_len, app_off);
+        else if (sport == 445 || dport == 445)
+            dissect_smb2(pkt, app, payload_len, app_off);
+        else if (sport == 88 || dport == 88)
+            dissect_kerberos(pkt, app, payload_len, app_off);
+        else if (sport == 1883 || dport == 1883)
+            dissect_mqtt(pkt, app, payload_len, app_off);
+        else if (sport == 502 || dport == 502)
+            dissect_modbus(pkt, app, payload_len, app_off);
         else if (sport == 21 || dport == 21)
             dissect_ftp(pkt, app, payload_len, app_off);
         else if (sport == 25 || dport == 25 || sport == 587 || dport == 587)
@@ -701,6 +716,8 @@ static void dissect_udp(PacketRecord *pkt, const u_char *data, int len, int base
     if (payload_len > 0) {
         if (sport == 53 || dport == 53)
             dissect_dns(pkt, app, payload_len, app_off);
+        else if (sport == 88 || dport == 88)
+            dissect_kerberos(pkt, app, payload_len, app_off);
         else if (sport == 443 || dport == 443)
             dissect_quic(pkt, app, payload_len, app_off);
         else if (sport == 67 || dport == 67 || sport == 68 || dport == 68)
@@ -968,25 +985,33 @@ static void dissect_mdns(PacketRecord *pkt, const u_char *data, int len, int bas
     // int tx_id = (data[0] << 8) | data[1];  // 0 for mDNS
     int flags = (data[2] << 8) | data[3];
     int is_resp = (flags & 0x8000) ? 1 : 0;
+    int ancount = (data[6] << 8) | data[7];
 
     char qname[256] = "?";
     parse_dns_name(qname, sizeof(qname), data, 12, len);
 
     strncpy(pkt->protocol, "mDNS", sizeof(pkt->protocol) - 1);
-    snprintf(pkt->info, sizeof(pkt->info), "%s %s", is_resp ? "Response" : "Query", qname);
-    add_layer(pkt, LAYER_MDNS, "Multicast DNS", pkt->info, base_off, len, "Name: %s", qname);
+    snprintf(pkt->info, sizeof(pkt->info), "%s %s answers=%d",
+             is_resp ? "Response" : "Query", qname, ancount);
+    add_layer(pkt, LAYER_MDNS, "Multicast DNS", pkt->info, base_off, len,
+              "Name: %s\nResponse: %d\nAnswers: %d", qname, is_resp, ancount);
     __sync_fetch_and_add(&stats.mdns, 1);
 }
 
 /* ---------- LLMNR ---------- */
 static void dissect_llmnr(PacketRecord *pkt, const u_char *data, int len, int base_off) {
     if (len < 12) return;
+    int flags = (data[2] << 8) | data[3];
+    int is_resp = (flags & 0x8000) ? 1 : 0;
+    int ancount = (data[6] << 8) | data[7];
     char qname[256] = "?";
     parse_dns_name(qname, sizeof(qname), data, 12, len);
 
     strncpy(pkt->protocol, "LLMNR", sizeof(pkt->protocol) - 1);
-    snprintf(pkt->info, sizeof(pkt->info), "Query %s", qname);
-    add_layer(pkt, LAYER_LLMNR, "Link-Local Multicast Name Resolution", pkt->info, base_off, len, "Name: %s", qname);
+    snprintf(pkt->info, sizeof(pkt->info), "%s %s answers=%d",
+             is_resp ? "Response" : "Query", qname, ancount);
+    add_layer(pkt, LAYER_LLMNR, "Link-Local Multicast Name Resolution", pkt->info, base_off, len,
+              "Name: %s\nResponse: %d\nAnswers: %d", qname, is_resp, ancount);
 }
 
 /* ---------- NetBIOS ---------- */
@@ -994,14 +1019,33 @@ static void dissect_netbios(PacketRecord *pkt, const u_char *data, int len, int 
     if (len < 4) return;
     int type = data[0];
     int opcode = (data[1] >> 3) & 0x0F;
-    // int nm_flags = data[1] & 7;
 
     const char *type_str = (type == 0) ? "Query" :
                            (type == 0x20) ? "Session" : "Other";
 
+    /* NBNS (UDP/137) soru adi: 32 bayt half-ASCII (A-P) -> 15 karakter */
+    char nbname[20] = "";
+    if (len >= 12 + 34 && data[12] == 32) {
+        int j = 0;
+        for (int i = 0; i < 32 && j < 15; i += 2) {
+            int hi = data[13 + i] - 'A';
+            int lo = data[14 + i] - 'A';
+            if (hi < 0 || hi > 15 || lo < 0 || lo > 15) { j = 0; break; }
+            char c = (char)((hi << 4) | lo);
+            if (c == ' ' || c == '\0') break;
+            nbname[j++] = c;
+        }
+        nbname[j] = '\0';
+    }
+
     strncpy(pkt->protocol, "NetBIOS", sizeof(pkt->protocol) - 1);
-    snprintf(pkt->info, sizeof(pkt->info), "%s op=%d", type_str, opcode);
-    add_layer(pkt, LAYER_NETBIOS, "NetBIOS", pkt->info, base_off, len, "Type: %d (%s)\nOpcode: %d", type, type_str, opcode);
+    if (nbname[0])
+        snprintf(pkt->info, sizeof(pkt->info), "%s name=%s op=%d", type_str, nbname, opcode);
+    else
+        snprintf(pkt->info, sizeof(pkt->info), "%s op=%d", type_str, opcode);
+    add_layer(pkt, LAYER_NETBIOS, "NetBIOS", pkt->info, base_off, len,
+              "Type: %d (%s)\nOpcode: %d\nName: %s", type, type_str, opcode,
+              nbname[0] ? nbname : "-");
 }
 
 /* ---------- SSDP ---------- */
@@ -1036,12 +1080,54 @@ static void dissect_ntp(PacketRecord *pkt, const u_char *data, int len, int base
 /* ---------- SNMP ---------- */
 static void dissect_snmp(PacketRecord *pkt, const u_char *data, int len, int base_off) {
     if (len < 6) return;
-    /* SNMP version ve community basitçe */
-    int ver = data[0];
+    int ver = -1;
+    char community[64] = "";
+    int pdu = -1;
+    if (data[0] == 0x30) {
+        int p = 1;
+        int l = data[p++];
+        if (l & 0x80) {
+            int nb = l & 0x7F;
+            if (nb < 1 || nb > 4 || p + nb > len) nb = 0;
+            p += nb;
+        }
+        if (p + 2 <= len && data[p] == 0x02) {
+            int vl = data[p + 1];
+            if (vl > 0 && vl <= 4 && p + 2 + vl <= len) {
+                ver = 0;
+                for (int i = 0; i < vl; i++) ver = (ver << 8) | data[p + 2 + i];
+                p += 2 + vl;
+            }
+        }
+        if (p + 2 <= len && data[p] == 0x04) {
+            int cl = data[p + 1];
+            if (cl > 0 && p + 2 + cl <= len) {
+                int take = cl < 63 ? cl : 63;
+                memcpy(community, data + p + 2, (size_t)take);
+                community[take] = '\0';
+                p += 2 + cl;
+            }
+        }
+        if (p < len) pdu = data[p];
+    }
+    const char *ver_s = (ver == 0) ? "v1" : (ver == 1) ? "v2c" : (ver == 3) ? "v3" : "?";
+    const char *pdu_s = (pdu == 0xA0) ? "GetRequest" :
+                        (pdu == 0xA1) ? "GetNextRequest" :
+                        (pdu == 0xA2) ? "GetResponse" :
+                        (pdu == 0xA3) ? "SetRequest" :
+                        (pdu == 0xA4) ? "Trap" :
+                        (pdu == 0xA5) ? "GetBulk" :
+                        (pdu == 0xA6) ? "InformRequest" :
+                        (pdu == 0xA7) ? "TrapV2" :
+                        (pdu == 0xA8) ? "Report" : "?";
     strncpy(pkt->protocol, "SNMP", sizeof(pkt->protocol) - 1);
-    snprintf(pkt->info, sizeof(pkt->info), "v%d Len=%d", ver, len);
+    if (community[0])
+        snprintf(pkt->info, sizeof(pkt->info), "SNMP%s %s community=%s", ver_s, pdu_s, community);
+    else
+        snprintf(pkt->info, sizeof(pkt->info), "SNMP%s %s Len=%d", ver_s, pdu_s, len);
     add_layer(pkt, LAYER_SNMP, "Simple Network Management Protocol", pkt->info, base_off, len,
-              "Version: %d", ver);
+              "Version: %s\nCommunity: %s\nPDU: %s", ver_s,
+              community[0] ? community : "-", pdu_s);
 }
 
 /* ---------- SYSLOG ---------- */
@@ -1182,10 +1268,50 @@ static void dissect_ssh(PacketRecord *pkt, const u_char *data, int len, int base
     strncpy(pkt->protocol, "SSH", sizeof(pkt->protocol) - 1);
     if (strstr(line, "SSH-")) {
         snprintf(pkt->info, sizeof(pkt->info), "%s", line);
-    } else {
-        snprintf(pkt->info, sizeof(pkt->info), "Encrypted packet (%d bytes)", len);
+        add_layer(pkt, LAYER_SSH, "Secure Shell", pkt->info, base_off, len, "Banner: %s", line);
+        return;
     }
-    add_layer(pkt, LAYER_SSH, "Secure Shell", pkt->info, base_off, len, "%s", line);
+    /* Binary SSH paketi: packet_length(4) padding_length(1) msg_type(1) */
+    if (len >= 22 && data[5] == 20) {   /* SSH_MSG_KEXINIT */
+        int p = 22;   /* msg_type(1) + 16 bayt cookie */
+        char kex[64] = "", hkey[64] = "", enc[64] = "";
+        for (int list = 0; list < 3; list++) {
+            if (p + 4 > len) break;
+            int ll = (data[p] << 24) | (data[p + 1] << 16) |
+                     (data[p + 2] << 8) | data[p + 3];
+            p += 4;
+            if (ll < 0 || p + ll > len) break;
+            int take = ll < 63 ? ll : 63;
+            char tmp[64];
+            memcpy(tmp, data + p, (size_t)take);
+            tmp[take] = '\0';
+            char *comma = strchr(tmp, ',');
+            if (comma) *comma = '\0';
+            if (list == 0) snprintf(kex, sizeof(kex), "%s", tmp);
+            else if (list == 1) snprintf(hkey, sizeof(hkey), "%s", tmp);
+            else snprintf(enc, sizeof(enc), "%s", tmp);
+            p += ll;
+        }
+        snprintf(pkt->info, sizeof(pkt->info), "KEXINIT kex=%s hostkey=%s enc=%s",
+                 kex, hkey, enc);
+        add_layer(pkt, LAYER_SSH, "Secure Shell", pkt->info, base_off, len,
+                  "Message: SSH_MSG_KEXINIT (20)\nKEX: %s\nHost Key: %s\nCipher: %s",
+                  kex, hkey, enc);
+        return;
+    }
+    if (len >= 6) {
+        int mtype = data[5];
+        const char *mn = (mtype == 21) ? "NEWKEYS" : (mtype == 1) ? "DISCONNECT" : NULL;
+        if (mn) {
+            snprintf(pkt->info, sizeof(pkt->info), "SSH %s (%d bytes)", mn, len);
+            add_layer(pkt, LAYER_SSH, "Secure Shell", pkt->info, base_off, len,
+                      "Message: %s (%d)", mn, mtype);
+            return;
+        }
+    }
+    snprintf(pkt->info, sizeof(pkt->info), "Encrypted packet (%d bytes)", len);
+    add_layer(pkt, LAYER_SSH, "Secure Shell", pkt->info, base_off, len,
+              "Encrypted SSH (%d bytes)", len);
 }
 
 /* ---------- FTP ---------- */
@@ -1283,6 +1409,274 @@ static void dissect_stun(PacketRecord *pkt, const u_char *data, int len, int bas
 }
 
 /* ---------- Raw Text / Unknown ---------- */
+
+/* ==================================================================
+ *   Sprint 3: SMB2/SMB3, Kerberos, MQTT, Modbus TCP dissector'lari
+ * ================================================================== */
+
+static const char *smb2_cmd_name(int cmd) {
+    switch (cmd) {
+        case 0x0000: return "NEGOTIATE";
+        case 0x0001: return "SESSION_SETUP";
+        case 0x0002: return "LOGOFF";
+        case 0x0003: return "TREE_CONNECT";
+        case 0x0004: return "TREE_DISCONNECT";
+        case 0x0005: return "CREATE";
+        case 0x0006: return "CLOSE";
+        case 0x0007: return "FLUSH";
+        case 0x0008: return "READ";
+        case 0x0009: return "WRITE";
+        case 0x000A: return "LOCK";
+        case 0x000B: return "IOCTL";
+        case 0x000C: return "CANCEL";
+        case 0x000D: return "ECHO";
+        case 0x000E: return "QUERY_DIRECTORY";
+        case 0x000F: return "CHANGE_NOTIFY";
+        case 0x0010: return "QUERY_INFO";
+        case 0x0011: return "SET_INFO";
+        default:     return "UNKNOWN";
+    }
+}
+
+static void smb_utf16le_to_ascii(const u_char *src, int srclen, char *out, int outsz) {
+    int j = 0;
+    for (int i = 0; i + 1 < srclen && j < outsz - 1; i += 2) {
+        unsigned char lo = src[i], hi = src[i + 1];
+        if (lo == 0 && hi == 0) break;
+        if (hi == 0 && lo >= 32 && lo < 127) out[j++] = (char)lo;
+        else if (hi == 0) out[j++] = '.';
+        else out[j++] = '?';
+    }
+    out[j] = '\0';
+}
+
+/* ---------- SMB2 / SMB3 (TCP/445) ---------- */
+static void dissect_smb2(PacketRecord *pkt, const u_char *data, int len, int base_off) {
+    if (len < 8) return;
+    /* NetBIOS Session Service basligi: 0x00 + 3 bayt uzunluk */
+    int off = (data[0] == 0x00 && len >= 68) ? 4 : 0;
+    if (off + 64 > len) return;
+    const u_char *s = data + off;
+    if (s[0] == 0xFF && s[1] == 'S' && s[2] == 'M' && s[3] == 'B') {
+        strncpy(pkt->protocol, "SMB1", sizeof(pkt->protocol) - 1);
+        snprintf(pkt->info, sizeof(pkt->info), "SMB1 (eski surum) Len=%d", len);
+        add_layer(pkt, LAYER_SMB2, "SMB (SMB1)", pkt->info, base_off, len,
+                  "Legacy SMB1 (0xFF SMB)");
+        return;
+    }
+    if (!(s[0] == 0xFE && s[1] == 'S' && s[2] == 'M' && s[3] == 'B')) return;
+
+    /* SMB2 alanlari little-endian */
+    int status = (int)((uint32_t)s[8] | ((uint32_t)s[9] << 8) |
+                       ((uint32_t)s[10] << 16) | ((uint32_t)s[11] << 24));
+    int cmd = s[12] | (s[13] << 8);
+    int flags = (int)((uint32_t)s[16] | ((uint32_t)s[17] << 8) |
+                      ((uint32_t)s[18] << 16) | ((uint32_t)s[19] << 24));
+    unsigned long long msgid = 0;
+    for (int i = 7; i >= 0; i--) msgid = (msgid << 8) | s[24 + i];
+    int is_resp = (flags & 0x00000001) != 0;
+    const char *cn = smb2_cmd_name(cmd);
+    char extra[200] = "";
+
+    if (cmd == 0x0003 && !is_resp && off + 64 + 8 <= len) {
+        /* TREE_CONNECT: PathOffset(2) @+4, PathLength(2) @+6 (SMB2 basina gore) */
+        int poff = s[64 + 4] | (s[64 + 5] << 8);
+        int plen = s[64 + 6] | (s[64 + 7] << 8);
+        if (poff > 0 && plen > 0 && plen < 512 && off + poff + plen <= len) {
+            char path[128];
+            smb_utf16le_to_ascii(data + off + poff, plen, path, sizeof(path));
+            snprintf(extra, sizeof(extra), " path=%s", path);
+        }
+    } else if (cmd == 0x0005 && !is_resp && off + 64 + 48 <= len) {
+        /* CREATE: NameOffset(2) @+44, NameLength(2) @+46 */
+        int noff = s[64 + 44] | (s[64 + 45] << 8);
+        int nlen = s[64 + 46] | (s[64 + 47] << 8);
+        if (noff > 0 && nlen > 0 && nlen < 512 && off + noff + nlen <= len) {
+            char name[128];
+            smb_utf16le_to_ascii(data + off + noff, nlen, name, sizeof(name));
+            snprintf(extra, sizeof(extra), " file=%s", name);
+        }
+    } else if (cmd == 0x0000) {
+        if (!is_resp && off + 64 + 38 <= len) {
+            int dc = s[64 + 2] | (s[64 + 3] << 8);
+            int dialect = (dc > 0) ? (s[64 + 36] | (s[64 + 37] << 8)) : 0;
+            if (dialect) snprintf(extra, sizeof(extra), " dialects=%d first=0x%04x", dc, dialect);
+        } else if (is_resp && off + 64 + 6 <= len) {
+            int dialect = s[64 + 4] | (s[64 + 5] << 8);
+            snprintf(extra, sizeof(extra), " dialect=0x%04x", dialect);
+        }
+    } else if (cmd == 0x0001) {
+        for (int i = off + 64; i + 8 <= len; i++) {
+            if (memcmp(data + i, "NTLMSSP\0", 8) == 0) {
+                snprintf(extra, sizeof(extra), " NTLMSSP");
+                break;
+            }
+        }
+    }
+
+    strncpy(pkt->protocol, "SMB2", sizeof(pkt->protocol) - 1);
+    snprintf(pkt->info, sizeof(pkt->info), "SMB2 %s %s%s Len=%d", cn,
+             is_resp ? "Response" : "Request", extra, len);
+    add_layer(pkt, LAYER_SMB2, "SMB2/SMB3", pkt->info, base_off, len,
+              "Command: 0x%04x (%s)\nResponse: %d\nStatus: 0x%08x\nMessageId: %llu%s",
+              cmd, cn, is_resp, status, msgid, extra);
+}
+
+/* ---------- Kerberos (TCP/UDP 88) ---------- */
+static void dissect_kerberos(PacketRecord *pkt, const u_char *data, int len, int base_off) {
+    if (len < 2) return;
+    int off = 0;
+    /* TCP: 4 bayt uzunluk oneki (DER 0x6X ile basliyorsa) */
+    if (len >= 5 && data[0] == 0x00 && data[4] >= 0x60 && data[4] <= 0x7F) off = 4;
+    if (off >= len) return;
+    unsigned char tag = data[off];
+    const char *name = NULL;
+    switch (tag) {
+        case 0x6A: name = "AS-REQ"; break;
+        case 0x6B: name = "AS-REP"; break;
+        case 0x6C: name = "TGS-REQ"; break;
+        case 0x6D: name = "TGS-REP"; break;
+        case 0x6E: name = "AP-REQ"; break;
+        case 0x6F: name = "AP-REP"; break;
+        case 0x7E: name = "KRB-ERROR"; break;
+        default: name = NULL; break;
+    }
+    if (!name) return;
+
+    /* Basit etype taramasi: INTEGER 23 = RC4-HMAC, 17/18 = AES */
+    int rc4 = 0, aes = 0;
+    for (int i = off + 2; i + 2 < len; i++) {
+        if (data[i] == 0x02 && data[i + 1] == 0x01) {
+            if (data[i + 2] == 0x17) rc4 = 1;
+            else if (data[i + 2] == 0x11 || data[i + 2] == 0x12) aes = 1;
+        }
+    }
+    strncpy(pkt->protocol, "Kerberos", sizeof(pkt->protocol) - 1);
+    snprintf(pkt->info, sizeof(pkt->info), "%s%s%s Len=%d", name,
+             rc4 ? " [etype 23 RC4-HMAC]" : "", aes ? " [AES]" : "", len);
+    add_layer(pkt, LAYER_KERBEROS, "Kerberos", pkt->info, base_off, len,
+              "Message: %s (tag 0x%02x)\nEncryption: %s\nLength: %d",
+              name, tag,
+              rc4 ? "etype 23 (RC4-HMAC)" : (aes ? "AES" : "okunamadi/bilinmiyor"),
+              len);
+}
+
+/* ---------- MQTT (TCP/1883) ---------- */
+static void dissect_mqtt(PacketRecord *pkt, const u_char *data, int len, int base_off) {
+    if (len < 2) return;
+    int type = (data[0] >> 4) & 0x0F;
+    int flags = data[0] & 0x0F;
+    const char *tn = "UNKNOWN";
+    switch (type) {
+        case 1: tn = "CONNECT"; break;
+        case 2: tn = "CONNACK"; break;
+        case 3: tn = "PUBLISH"; break;
+        case 4: tn = "PUBACK"; break;
+        case 5: tn = "PUBREC"; break;
+        case 6: tn = "PUBREL"; break;
+        case 7: tn = "PUBCOMP"; break;
+        case 8: tn = "SUBSCRIBE"; break;
+        case 9: tn = "SUBACK"; break;
+        case 10: tn = "UNSUBSCRIBE"; break;
+        case 11: tn = "UNSUBACK"; break;
+        case 12: tn = "PINGREQ"; break;
+        case 13: tn = "PINGRESP"; break;
+        case 14: tn = "DISCONNECT"; break;
+        default: break;
+    }
+    int pos = 1, mult = 1, rlen = 0;
+    while (pos < len && pos <= 4) {
+        unsigned char b = data[pos++];
+        rlen += (b & 0x7F) * mult;
+        if (!(b & 0x80)) break;
+        mult *= 128;
+    }
+    char extra[180] = "";
+    if (type == 3 && pos + 2 <= len) {
+        int tlen = (data[pos] << 8) | data[pos + 1];
+        if (tlen > 0 && tlen < 128 && pos + 2 + tlen <= len) {
+            char topic[128];
+            memcpy(topic, data + pos + 2, (size_t)tlen);
+            topic[tlen] = '\0';
+            snprintf(extra, sizeof(extra), " topic=%s qos=%d", topic, (flags >> 1) & 3);
+        }
+    } else if (type == 1 && pos + 2 <= len) {
+        int plen = (data[pos] << 8) | data[pos + 1];
+        if (plen >= 4 && pos + 2 + plen <= len &&
+            memcmp(data + pos + 2, "MQTT", 4) == 0) {
+            int lvl = data[pos + 6];
+            int p = pos + 2 + plen + 4;   /* client id uzunlugu */
+            if (p + 2 <= len) {
+                int clen = (data[p] << 8) | data[p + 1];
+                if (clen > 0 && clen < 128 && p + 2 + clen <= len) {
+                    char cid[128];
+                    memcpy(cid, data + p + 2, (size_t)clen);
+                    cid[clen] = '\0';
+                    snprintf(extra, sizeof(extra), " v%d clientid=%s", lvl, cid);
+                }
+            }
+        }
+    } else if (type == 8 && pos + 4 <= len) {
+        int tlen = (data[pos + 2] << 8) | data[pos + 3];
+        if (tlen > 0 && tlen < 128 && pos + 4 + tlen <= len) {
+            char topic[128];
+            memcpy(topic, data + pos + 4, (size_t)tlen);
+            topic[tlen] = '\0';
+            snprintf(extra, sizeof(extra), " filter=%s", topic);
+        }
+    }
+    strncpy(pkt->protocol, "MQTT", sizeof(pkt->protocol) - 1);
+    snprintf(pkt->info, sizeof(pkt->info), "%s%s RemLen=%d", tn, extra, rlen);
+    add_layer(pkt, LAYER_MQTT, "MQTT", pkt->info, base_off, len,
+              "Type: %d (%s)\nFlags: 0x%x\nRemaining Length: %d%s",
+              type, tn, flags, rlen, extra);
+}
+
+/* ---------- Modbus TCP (TCP/502) ---------- */
+static void dissect_modbus(PacketRecord *pkt, const u_char *data, int len, int base_off) {
+    if (len < 8) return;
+    int tid = (data[0] << 8) | data[1];
+    int pid = (data[2] << 8) | data[3];
+    int mlen = (data[4] << 8) | data[5];
+    int unit = data[6];
+    int fc = data[7];
+    if (pid != 0) return;
+
+    const char *fn = "Unknown";
+    switch (fc) {
+        case 1: fn = "Read Coils"; break;
+        case 2: fn = "Read Discrete Inputs"; break;
+        case 3: fn = "Read Holding Registers"; break;
+        case 4: fn = "Read Input Registers"; break;
+        case 5: fn = "Write Single Coil"; break;
+        case 6: fn = "Write Single Register"; break;
+        case 7: fn = "Read Exception Status"; break;
+        case 15: fn = "Write Multiple Coils"; break;
+        case 16: fn = "Write Multiple Registers"; break;
+        case 17: fn = "Report Server ID"; break;
+        case 20: fn = "Read File Record"; break;
+        case 21: fn = "Write File Record"; break;
+        case 22: fn = "Mask Write Register"; break;
+        case 23: fn = "Read/Write Multiple Registers"; break;
+        case 43: fn = "Read Device Identification"; break;
+        default: break;
+    }
+    char extra[96] = "";
+    if ((fc == 3 || fc == 4 || fc == 6 || fc == 16 || fc == 23) && len >= 12) {
+        int addr = (data[8] << 8) | data[9];
+        int qty = (data[10] << 8) | data[11];
+        if (fc == 6) snprintf(extra, sizeof(extra), " reg=%d val=%d", addr, qty);
+        else snprintf(extra, sizeof(extra), " start=%d qty=%d", addr, qty);
+    }
+    strncpy(pkt->protocol, "Modbus", sizeof(pkt->protocol) - 1);
+    snprintf(pkt->info, sizeof(pkt->info), "Modbus/TCP FC=%d (%s) unit=%d%s",
+             fc, fn, unit, extra);
+    add_layer(pkt, LAYER_MODBUS, "Modbus TCP", pkt->info, base_off, len,
+              "Transaction ID: %d\nProtocol ID: %d\nLength: %d\nUnit ID: %d\n"
+              "Function: %d (%s)%s",
+              tid, pid, mlen, unit, fc, fn, extra);
+}
+
 static void dissect_raw_text(PacketRecord *pkt, const u_char *data, int len, int base_off, int sport, int dport) {
     /* Sadece yazdırılabilir karakter içeriyorsa text olarak göster */
     int printable = 0;
@@ -1319,6 +1713,8 @@ const char *svc_name(int port) {
         case 123: return "NTP"; case 137: return "NetBIOS-NS"; case 138: return "NetBIOS-DGM";
         case 143: return "IMAP"; case 161: return "SNMP"; case 162: return "SNMP-Trap";
         case 389: return "LDAP"; case 443: return "HTTPS"; case 445: return "SMB";
+        case 88: return "Kerberos"; case 502: return "Modbus";
+        case 1883: return "MQTT"; case 8883: return "MQTT-TLS";
         case 514: return "Syslog"; case 587: return "SMTP-Submit"; case 636: return "LDAPS";
         case 993: return "IMAPS"; case 995: return "POP3S"; case 1433: return "MSSQL";
         case 1521: return "Oracle"; case 1900: return "SSDP"; case 2049: return "NFS";
@@ -1533,6 +1929,46 @@ int full_monitor_dissect_frame(int datalink_type, const unsigned char *data,
     return 1;
 }
 
+/* Sprint 3: offline PCAP replay icin tek kare isleyici.
+ * Dissect + ring buffer + pasif kesif + istatistik; aktif mudahale YOK. */
+int full_monitor_feed_frame(int datalink_type, const unsigned char *data,
+                            int caplen, int orig_len, double ts,
+                            PacketRecord *out) {
+    if (!initialized || !data || caplen <= 0) return 0;
+    PacketRecord pkt;
+    memset(&pkt, 0, sizeof(pkt));
+    pkt.timestamp = ts;
+    pkt.length = orig_len > 0 ? orig_len : caplen;
+    int raw_len = (caplen < MAX_RAW_SIZE) ? caplen : MAX_RAW_SIZE;
+    memcpy(pkt.raw_data, data, (size_t)raw_len);
+    pkt.raw_len = raw_len;
+
+    passive_discovery_observe_frame(
+        datalink_type == DLT_LINUX_SLL ? PD_DLT_LINUX_SLL : PD_DLT_EN10MB,
+        data, caplen, ts);
+
+    if (datalink_type == DLT_LINUX_SLL)
+        dissect_linux_sll(&pkt, data, caplen);
+    else
+        dissect_ethernet(&pkt, data, caplen);
+    if (pkt.protocol[0] == '\0') {
+        strncpy(pkt.protocol, "ETH", sizeof(pkt.protocol) - 1);
+        strncpy(pkt.info, "Ethernet frame", sizeof(pkt.info) - 1);
+    }
+
+    platform_mutex_lock(&global_lock);
+    pkt.packet_number = total_captured + 1;
+    packet_buffer[write_idx] = pkt;
+    write_idx = (write_idx + 1) % PACKET_BUFFER_SIZE;
+    total_captured++;
+    if (packet_count < PACKET_BUFFER_SIZE) packet_count++;
+    stats.total = total_captured;
+    platform_mutex_unlock(&global_lock);
+
+    if (out) *out = pkt;
+    return 1;
+}
+
 /* ==================================================================
  *   CORE API
  * ================================================================== */
@@ -1561,6 +1997,7 @@ void full_monitor_cleanup(void) {
     for (int i = 0; i < 30 && g_monitor_thread_alive; i++)
         platform_sleep_ms(10);
     platform_sleep_ms(50);
+    flight_rec_cleanup();
     arbiter_cleanup();
     full_monitor_pcap_record_stop();
     if (g_dump_lock_init) {
@@ -1626,6 +2063,9 @@ static void handle_packet(const struct pcap_pkthdr *header, const u_char *packet
         mirror_note_frame(&pkt);
         act_note(&pkt);
         arp_spoof_note_seen(&pkt);   /* iceride calisma durumu kontrol edilir */
+        /* Sprint 3: rolling flight recorder ring'ine ham kare */
+        flight_rec_push(packet, (int)header->caplen, (int)header->len,
+                        pkt.timestamp, g_datalink_type);
         pcap_dump_record(header, packet);
         /* Arbiter: kurban (bize ait olmayan) trafigini gozle ve kural
          * varsa DNS sinkhole / TCP RST ile uygula. */
@@ -2119,6 +2559,7 @@ void full_monitor_start(const char *iface) {
     }
     if (running) return;
     running = 1;
+    flight_rec_init();
     if (monitor_launch_locked_thread(g_desired_iface[0] ? g_desired_iface : NULL) != 0) {
         running = 0;
         fprintf(stderr, "[FULL_MONITOR] Yakalama thread'i baslatilamadi\n");
@@ -2136,6 +2577,7 @@ void full_monitor_stop(void) {
     for (int i = 0; i < 50 && g_monitor_thread_alive; i++)
         platform_sleep_ms(10);  /* thread'in kapanmasi icin kisa bekle */
     full_monitor_pcap_record_stop();
+    flight_rec_cleanup();
     g_capture_mode = 0;
 }
 

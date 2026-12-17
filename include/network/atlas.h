@@ -194,6 +194,8 @@ typedef struct {
 void atlas_init(void);
 void atlas_cleanup(void);
 void atlas_reset_traffic(void);
+/* Sprint 3: offline replay icin rDNS/GeoIP ag sorgularini kapatir */
+void atlas_set_offline_mode(int enable);
 
 /* ===== Canli paket & pasif DNS kancalari (siphon thread'inden, thread-safe) ===== */
 void atlas_ingest_packet(const PacketRecord *pkt);
