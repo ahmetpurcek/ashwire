@@ -34,6 +34,9 @@
 #include <fcntl.h>
 #include <net/if.h>
 #include <sys/stat.h>
+#include <sys/wait.h>
+#include <errno.h>
+#include <unistd.h>
 
 
 static int initialized = 0;
@@ -3491,21 +3494,26 @@ static void *arp_spoof_loop(void *arg) {
     /* Arbiter: kurban->sunucu yonu RST icin gateway MAC'i kaydet */
     arbiter_set_gateway_mac(g_gateway_mac);
 
-    /* IPv6 (NDP) hedefi: gateway link-local adresini coz, raw soket ac */
-    if (ndp_resolve_gateway_v6(g_gateway_v6, sizeof(g_gateway_v6)) == 0) {
-        g_gateway_v6_valid = 1;
-        memcpy(g_gateway_v6_mac, g_gateway_mac, 6);
-        g_gateway_v6_mac_valid = 1;
-        int ndp_fd = socket(AF_PACKET, SOCK_RAW, htons(ETH_P_IPV6));
-        if (ndp_fd >= 0) {
-            g_ndp_raw_fd = ndp_fd;
-            g_ndp_running = 1;
-            fprintf(stderr, "[NDP] IPv6 zehirleme soketi acildi, GW6: %s\n", g_gateway_v6);
+    /* IPv6 (NDP) zehirleme varsayilan olarak kapali: SLAAC accept_ra ve
+     * gizlilik IPv6 adresleriyle modern cihazlarin internetini kesebilir.
+     * Isteyen ASHWIRE_ENABLE_NDP_SPOOF=1 ile acabilir. */
+    const char *ndp_env = getenv("ASHWIRE_ENABLE_NDP_SPOOF");
+    if (ndp_env && strcmp(ndp_env, "1") == 0) {
+        if (ndp_resolve_gateway_v6(g_gateway_v6, sizeof(g_gateway_v6)) == 0) {
+            g_gateway_v6_valid = 1;
+            memcpy(g_gateway_v6_mac, g_gateway_mac, 6);
+            g_gateway_v6_mac_valid = 1;
+            int ndp_fd = socket(AF_PACKET, SOCK_RAW, htons(ETH_P_IPV6));
+            if (ndp_fd >= 0) {
+                g_ndp_raw_fd = ndp_fd;
+                g_ndp_running = 1;
+                fprintf(stderr, "[NDP] IPv6 zehirleme soketi acildi, GW6: %s\n", g_gateway_v6);
+            } else {
+                fprintf(stderr, "[NDP] IPv6 raw soket acilamadi (root gerekli)\n");
+            }
         } else {
-            fprintf(stderr, "[NDP] IPv6 raw soket acilamadi (root gerekli)\n");
+            fprintf(stderr, "[NDP] Gateway IPv6 cozulemedi, IPv6 zehirleme devre disi\n");
         }
-    } else {
-        fprintf(stderr, "[NDP] Gateway IPv6 cozulemedi, IPv6 zehirleme devre disi\n");
     }
 
     /* Tek hedefli moddaysa hedef MAC'i onceden coz */
@@ -3702,6 +3710,80 @@ static int proc_sys_write_int(const char *path, int val) {
     return rc;
 }
 
+static int  g_sysctl_saved = 0;
+static int  g_orig_redir_all = -1;
+static int  g_orig_redir_def = -1;
+static int  g_orig_redir_if  = -1;
+static int  g_orig_rp_if     = -1;
+static char g_sysctl_iface[MAX_IFACE_LEN] = {0};
+static int  g_ipt_fwd_added = 0;
+static char g_ipt_fwd_iface[MAX_IFACE_LEN] = {0};
+
+static int spoof_exec_quiet(const char *bin, char *const argv[]) {
+    if (!bin || !argv) return -1;
+    pid_t pid = fork();
+    if (pid < 0) return -1;
+    if (pid == 0) {
+        int devnull = open("/dev/null", O_RDWR);
+        if (devnull >= 0) {
+            dup2(devnull, STDIN_FILENO);
+            dup2(devnull, STDOUT_FILENO);
+            dup2(devnull, STDERR_FILENO);
+            if (devnull > 2) close(devnull);
+        }
+        execvp(bin, argv);
+        _exit(127);
+    }
+    int status = 0;
+    while (waitpid(pid, &status, 0) < 0) {
+        if (errno != EINTR) return -1;
+    }
+    return (WIFEXITED(status) && WEXITSTATUS(status) == 0) ? 0 : -1;
+}
+
+static const char *spoof_find_iptables(void) {
+    if (access("/usr/sbin/iptables", X_OK) == 0) return "/usr/sbin/iptables";
+    if (access("/sbin/iptables", X_OK) == 0) return "/sbin/iptables";
+    return "iptables";
+}
+
+/* Docker/UFW/firewalld FORWARD DROP politikasini asmak icin yalnizca
+ * izlenen arayuzde (in=out=iface) gecici FORWARD ACCEPT kurali ekler/kaldirir.
+ * ARBITER ASHWIRE_SB zinciri 1. sirada ise onun altina (2. sira) eklenir,
+ * boylece engelleme kurallari her zaman oncelikli kalir. */
+static void spoof_ipt_forward_allow(const char *iface, int enable) {
+    const char *ipt = spoof_find_iptables();
+    if (enable) {
+        if (g_ipt_fwd_added) return;
+        if (!iface || !iface[0] || !platform_iface_is_valid(iface)) return;
+        char *chk[] = { (char *)ipt, "-C", "FORWARD", "-i", (char *)iface,
+                        "-o", (char *)iface, "-j", "ACCEPT", NULL };
+        if (spoof_exec_quiet(ipt, chk) == 0) return;
+
+        /* ASHWIRE_SB zinciri FORWARD 1. sirada bagliysa pos 2'ye koy */
+        char *chk_sb[] = { (char *)ipt, "-C", "FORWARD", "-j", "ASHWIRE_SB", NULL };
+        const char *pos = (spoof_exec_quiet(ipt, chk_sb) == 0) ? "2" : "1";
+        char *add[] = { (char *)ipt, "-I", "FORWARD", (char *)pos,
+                        "-i", (char *)iface, "-o", (char *)iface,
+                        "-j", "ACCEPT", NULL };
+        if (spoof_exec_quiet(ipt, add) == 0) {
+            g_ipt_fwd_added = 1;
+            snprintf(g_ipt_fwd_iface, sizeof(g_ipt_fwd_iface), "%s", iface);
+            fprintf(stderr, "[ARP_SPOOF] iptables FORWARD ACCEPT eklendi (iface=%s, pos=%s)\n",
+                    iface, pos);
+        }
+    } else {
+        if (!g_ipt_fwd_added || !g_ipt_fwd_iface[0]) return;
+        char *del[] = { (char *)ipt, "-D", "FORWARD", "-i", g_ipt_fwd_iface,
+                        "-o", g_ipt_fwd_iface, "-j", "ACCEPT", NULL };
+        spoof_exec_quiet(ipt, del);
+        fprintf(stderr, "[ARP_SPOOF] iptables FORWARD ACCEPT kaldirildi (iface=%s)\n",
+                g_ipt_fwd_iface);
+        g_ipt_fwd_added = 0;
+        g_ipt_fwd_iface[0] = '\0';
+    }
+}
+
 void enable_ip_forward(void) {
     if (!g_ip_forward_saved) {
         int orig = proc_sys_read_int("/proc/sys/net/ipv4/ip_forward");
@@ -3713,9 +3795,58 @@ void enable_ip_forward(void) {
     } else {
         fprintf(stderr, "[ARP_SPOOF] IP forwarding acilamadi (root gerekli)\n");
     }
+
+    /* Ayni arayuzden yonlendirmede ICMP Redirect ve strict rp_filter paket
+     * dusurmesini onle; durduruldugunda orijinal degerlere geri dondurulur. */
+    if (!g_sysctl_saved) {
+        g_orig_redir_all = proc_sys_read_int("/proc/sys/net/ipv4/conf/all/send_redirects");
+        g_orig_redir_def = proc_sys_read_int("/proc/sys/net/ipv4/conf/default/send_redirects");
+        g_orig_redir_if = -1;
+        g_orig_rp_if = -1;
+        g_sysctl_iface[0] = '\0';
+        if (g_spoof_iface[0] && platform_iface_is_valid(g_spoof_iface)) {
+            char p[128];
+            snprintf(g_sysctl_iface, sizeof(g_sysctl_iface), "%s", g_spoof_iface);
+            snprintf(p, sizeof(p), "/proc/sys/net/ipv4/conf/%s/send_redirects", g_sysctl_iface);
+            g_orig_redir_if = proc_sys_read_int(p);
+            snprintf(p, sizeof(p), "/proc/sys/net/ipv4/conf/%s/rp_filter", g_sysctl_iface);
+            g_orig_rp_if = proc_sys_read_int(p);
+        }
+        g_sysctl_saved = 1;
+    }
+    proc_sys_write_int("/proc/sys/net/ipv4/conf/all/send_redirects", 0);
+    proc_sys_write_int("/proc/sys/net/ipv4/conf/default/send_redirects", 0);
+    if (g_sysctl_iface[0]) {
+        char p[128];
+        snprintf(p, sizeof(p), "/proc/sys/net/ipv4/conf/%s/send_redirects", g_sysctl_iface);
+        proc_sys_write_int(p, 0);
+        snprintf(p, sizeof(p), "/proc/sys/net/ipv4/conf/%s/rp_filter", g_sysctl_iface);
+        proc_sys_write_int(p, 0);
+    }
+    spoof_ipt_forward_allow(g_spoof_iface, 1);
 }
 
 void disable_ip_forward(void) {
+    spoof_ipt_forward_allow(NULL, 0);
+    if (g_sysctl_saved) {
+        if (g_orig_redir_all >= 0)
+            proc_sys_write_int("/proc/sys/net/ipv4/conf/all/send_redirects", g_orig_redir_all);
+        if (g_orig_redir_def >= 0)
+            proc_sys_write_int("/proc/sys/net/ipv4/conf/default/send_redirects", g_orig_redir_def);
+        if (g_sysctl_iface[0]) {
+            char p[128];
+            if (g_orig_redir_if >= 0) {
+                snprintf(p, sizeof(p), "/proc/sys/net/ipv4/conf/%s/send_redirects", g_sysctl_iface);
+                proc_sys_write_int(p, g_orig_redir_if);
+            }
+            if (g_orig_rp_if >= 0) {
+                snprintf(p, sizeof(p), "/proc/sys/net/ipv4/conf/%s/rp_filter", g_sysctl_iface);
+                proc_sys_write_int(p, g_orig_rp_if);
+            }
+        }
+        g_sysctl_saved = 0;
+        g_sysctl_iface[0] = '\0';
+    }
     if (!g_ip_forward_saved) return;
     int val = (g_ip_forward_original > 0) ? 1 : 0;
     if (proc_sys_write_int("/proc/sys/net/ipv4/ip_forward", val) == 0)
@@ -3860,7 +3991,7 @@ static void ndp_send_na(int raw_fd, const char *iface,
     f[59] = (unsigned char)((flags >> 16) & 0xFF);
     f[60] = (unsigned char)((flags >> 8) & 0xFF);
     f[61] = (unsigned char)(flags & 0xFF);
-    inet_pton(AF_INET6, tgt_v6, f + 62);     /* hedef adres */
+    inet_pton(AF_INET6, src_v6, f + 62);     /* hedef adres (RFC 4861: zehirlenen adres) */
     f[78] = 2;                               /* Target Link-Layer (TLL) secenegi */
     f[79] = 1;                               /* uzunluk: 8 bayt */
     memcpy(f + 80, src_mac, 6);
@@ -3973,7 +4104,11 @@ void arp_spoof_start(const char *target_ip, const char *gateway_ip, const char *
 
     /* IP forwarding aç (yoksa MITM paketleri düşer) */
     enable_ip_forward();
-    enable_ipv6_forward();
+    {
+        const char *ndp_env = getenv("ASHWIRE_ENABLE_NDP_SPOOF");
+        if (ndp_env && strcmp(ndp_env, "1") == 0)
+            enable_ipv6_forward();
+    }
 
     g_arp_spoof_running = 1;
     platform_thread_create(&g_arp_thread, arp_spoof_loop, NULL);
@@ -4011,7 +4146,11 @@ void arp_spoof_start_all(const char *gateway_ip, const char *iface) {
     g_spoof_target_count = 0;
 
     enable_ip_forward();
-    enable_ipv6_forward();
+    {
+        const char *ndp_env = getenv("ASHWIRE_ENABLE_NDP_SPOOF");
+        if (ndp_env && strcmp(ndp_env, "1") == 0)
+            enable_ipv6_forward();
+    }
 
     g_arp_spoof_running = 1;
     platform_thread_create(&g_arp_thread, arp_spoof_loop, NULL);
@@ -4022,41 +4161,91 @@ void arp_spoof_start_all(const char *gateway_ip, const char *iface) {
 /* Tarayici sonuclarindan hedef listesini guncelle (GUI her ~2 sn cagirir) */
 void arp_spoof_sync_targets(const Device *devices, int count,
                             const char *gateway_ip, const char *local_ip) {
-    if (!devices || count <= 0) return;
-
+    spoof_lock_ensure_init();
     platform_mutex_lock(&g_spoof_lock);
-    /* Eski last_seen degerlerini sakla (yeniden senkronizasyonda korunur) */
-    char   old_ips[MAX_SPOOF_TARGETS][MAX_IP_LEN];
-    double old_seen[MAX_SPOOF_TARGETS];
-    for (int i = 0; i < MAX_SPOOF_TARGETS; i++) {
-        strncpy(old_ips[i], g_spoof_targets[i].ip, MAX_IP_LEN - 1);
-        old_seen[i] = g_spoof_targets[i].last_seen;
-    }
+
+    /* Eski hedefleri (MAC dahil) sakla — cikarilanlarin ARP'si aninda duzeltilir */
+    SpoofTarget old_targets[MAX_SPOOF_TARGETS];
+    int old_count = g_spoof_target_count;
+    if (old_count > MAX_SPOOF_TARGETS) old_count = MAX_SPOOF_TARGETS;
+    for (int i = 0; i < old_count; i++)
+        old_targets[i] = g_spoof_targets[i];
+
     g_spoof_target_count = 0;
-    for (int i = 0; i < count && g_spoof_target_count < MAX_SPOOF_TARGETS; i++) {
-        const Device *d = &devices[i];
-        if (!d->ip[0] || !d->mac[0]) continue;
-        if (gateway_ip && strcmp(d->ip, gateway_ip) == 0) continue;
-        if (local_ip && strcmp(d->ip, local_ip) == 0) continue;
-        SpoofTarget *t = &g_spoof_targets[g_spoof_target_count];
-        strncpy(t->ip, d->ip, sizeof(t->ip) - 1);
-        /* Ayni hedef onceki listede varsa last_seen degerini tasi */
-        t->last_seen = 0.0;
-        for (int k = 0; k < MAX_SPOOF_TARGETS; k++) {
-            if (old_seen[k] > 0 && strcmp(old_ips[k], d->ip) == 0) {
-                t->last_seen = old_seen[k];
+    if (devices && count > 0) {
+        for (int i = 0; i < count && g_spoof_target_count < MAX_SPOOF_TARGETS; i++) {
+            const Device *d = &devices[i];
+            if (!d->ip[0] || !d->mac[0]) continue;
+            if (gateway_ip && strcmp(d->ip, gateway_ip) == 0) continue;
+            if (local_ip && strcmp(d->ip, local_ip) == 0) continue;
+            SpoofTarget *t = &g_spoof_targets[g_spoof_target_count];
+            memset(t, 0, sizeof(*t));
+            snprintf(t->ip, sizeof(t->ip), "%s", d->ip);
+            /* Ayni hedef onceki listede varsa last_seen degerini tasi */
+            t->last_seen = 0.0;
+            for (int k = 0; k < old_count; k++) {
+                if (old_targets[k].last_seen > 0 &&
+                    strcmp(old_targets[k].ip, d->ip) == 0) {
+                    t->last_seen = old_targets[k].last_seen;
+                    break;
+                }
+            }
+            if (spoof_parse_mac(d->mac, t->mac) == 0) {
+                t->mac_valid = 1;
+                g_spoof_target_count++;
+            } else {
+                t->mac_valid = 0;
+            }
+        }
+    }
+
+    /* Listeden cikarilan hedefleri topla */
+    SpoofTarget removed[MAX_SPOOF_TARGETS];
+    int rem_count = 0;
+    for (int k = 0; k < old_count; k++) {
+        if (!old_targets[k].mac_valid || !old_targets[k].ip[0]) continue;
+        int still_in = 0;
+        for (int j = 0; j < g_spoof_target_count; j++) {
+            if (strcmp(old_targets[k].ip, g_spoof_targets[j].ip) == 0) {
+                still_in = 1;
                 break;
             }
         }
-        if (spoof_parse_mac(d->mac, t->mac) == 0) {
-            t->mac_valid = 1;
-            g_spoof_target_count++;
-        } else {
-            t->mac_valid = 0;
-        }
+        if (!still_in && rem_count < MAX_SPOOF_TARGETS)
+            removed[rem_count++] = old_targets[k];
     }
+
+    int can_restore = (g_arp_spoof_running && !g_spoof_target_ip[0] &&
+                       g_arp_raw_fd >= 0 && g_gateway_mac_valid &&
+                       g_spoof_gateway_ip[0] && g_spoof_iface[0]);
+    int restore_fd = g_arp_raw_fd;
+    unsigned char gw_mac[6];
+    char gw_ip[MAX_IP_LEN];
+    char iface[MAX_IFACE_LEN];
+    if (can_restore) {
+        memcpy(gw_mac, g_gateway_mac, 6);
+        snprintf(gw_ip, sizeof(gw_ip), "%s", g_spoof_gateway_ip);
+        snprintf(iface, sizeof(iface), "%s", g_spoof_iface);
+    }
+
     spoof_journal_rebuild_locked();
     platform_mutex_unlock(&g_spoof_lock);
+
+    if (can_restore && rem_count > 0) {
+        for (int i = 0; i < rem_count; i++) {
+            for (int r = 0; r < 3; r++) {
+                send_arp_reply(restore_fd, iface,
+                               gw_mac, gw_ip,
+                               removed[i].mac, removed[i].ip);
+                send_arp_reply(restore_fd, iface,
+                               removed[i].mac, removed[i].ip,
+                               gw_mac, gw_ip);
+                if (r < 2) platform_sleep_ms(5);
+            }
+            fprintf(stderr, "[ARP_SPOOF] Listeden cikarilan hedefin ARP tablosu onarildi: %s\n",
+                    removed[i].ip);
+        }
+    }
 }
 
 int arp_spoof_get_target_count(void) {

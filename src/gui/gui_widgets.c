@@ -18,6 +18,7 @@ float g_ui_scale = 1.0f;
 #define UI_TBOX_MAX       48
 #define UI_SCISSOR_MAX    64
 #define UI_PANEL_MAX      64
+#define UI_BTN_MAX        512
 #define UI_TSEL_BUF_MAX   8192
 
 typedef struct {
@@ -92,6 +93,8 @@ static int       g_scissor_seq = 0;
 static Rectangle g_scissors[UI_SCISSOR_MAX];
 static Rectangle g_panels[UI_PANEL_MAX];
 static int       g_panel_count = 0;
+static Rectangle g_btn_rects[UI_BTN_MAX];
+static int       g_btn_rect_count = 0;
 
 static int         g_textsel_suppress = 0;
 static const char *g_clip_orig_text = NULL;
@@ -472,7 +475,8 @@ void ui_section_header(int x, int y, int w, const char *title, Color bar_col,
 /* Sonar/Audit uyumlu aksiyon butonu (dusuk dolgulu, keskin kenarlikli) */
 int ui_action_btn(Rectangle r, const char *label, Color accent, int enabled,
                   int font_sz) {
-  int hov = enabled && CheckCollisionPointRec(GetMousePosition(), r);
+  ui_textsel_register_btn(r);
+  int hov = !g_ui_input_locked && enabled && CheckCollisionPointRec(GetMousePosition(), r);
   DrawRectangleRounded(r, 0.28f, 5,
                        enabled ? ui_alpha(accent, hov ? 66 : 28)
                                : (Color){22, 22, 24, 180});
@@ -498,6 +502,7 @@ int ui_action_btn(Rectangle r, const char *label, Color accent, int enabled,
 /* Sonar/Audit uyumlu ac/kapa secim cipi (aktifken renkli, pasifken notr) */
 int ui_toggle_chip(Rectangle r, const char *label, int active, Color col,
                    int enabled, int font_sz) {
+  ui_textsel_register_btn(r);
   int hov = !g_ui_input_locked && enabled && CheckCollisionPointRec(GetMousePosition(), r);
   Color bg = active ? ui_alpha(col, hov ? 78 : 56)
                     : (hov ? COLOR_PANEL_HOVER : COLOR_SURFACE2);
@@ -563,6 +568,7 @@ int subtab_bar(int W, int x, int y, const char *const *labels,
     int tw = tws[i];
     Rectangle hit = {(float)(tx - 8), (float)(y + 2), (float)(tw + 16),
                      (float)(H - 4)};
+    ui_textsel_register_btn(hit);
     int hov = CheckCollisionPointRec(GetMousePosition(), hit);
     Color tc = (i == active || hov) ? COLOR_TEXT : COLOR_TEXT_DIM;
 
@@ -1019,6 +1025,28 @@ void ui_textsel_cancel_drag(void) {
   g_tsel_dragging = 0;
 }
 
+void ui_textsel_push_suppress(void) {
+  g_textsel_suppress++;
+}
+
+void ui_textsel_pop_suppress(void) {
+  if (g_textsel_suppress > 0) g_textsel_suppress--;
+}
+
+void ui_textsel_register_btn(Rectangle r) {
+  if (g_btn_rect_count >= UI_BTN_MAX) return;
+  Rectangle vis = g_scissor_active ? ts_rect_intersect(r, g_scissor_rect) : r;
+  if (vis.width <= 1.0f || vis.height <= 1.0f) return;
+  g_btn_rects[g_btn_rect_count++] = vis;
+}
+
+static int ts_point_in_btn(Vector2 mp) {
+  for (int i = g_btn_rect_count - 1; i >= 0; i--) {
+    if (CheckCollisionPointRec(mp, g_btn_rects[i])) return 1;
+  }
+  return 0;
+}
+
 void ui_textsel_begin_frame(int W, int H) {
   (void)W;
   (void)H;
@@ -1037,6 +1065,7 @@ void ui_textsel_begin_frame(int W, int H) {
   g_tspan_count = 0;
   g_tbox_count = 0;
   g_panel_count = 0;
+  g_btn_rect_count = 0;
   g_any_tb_editing = 0;
   g_scrollbar_dragging = 0;
   g_scissor_active = 0;
@@ -1148,11 +1177,13 @@ void ui_textsel_end_frame(int W, int H) {
     if (IsMouseButtonPressed(MOUSE_BUTTON_RIGHT)) {
       g_tsel_down = 0;
       g_tsel_dragging = 0;
-      int tb_i = ts_find_textbox(mp);
-      if (tb_i >= 0) {
-        ts_open_cmenu_tb(tb_i, mp, W, H);
-      } else if (g_tsel_active && g_tsel_buf[0] && ts_point_in_selection(mp)) {
-        ts_open_cmenu_sel(mp, W, H);
+      if (!ts_point_in_btn(mp)) {
+        int tb_i = ts_find_textbox(mp);
+        if (tb_i >= 0) {
+          ts_open_cmenu_tb(tb_i, mp, W, H);
+        } else if (g_tsel_active && g_tsel_buf[0] && ts_point_in_selection(mp)) {
+          ts_open_cmenu_sel(mp, W, H);
+        }
       }
     }
 
@@ -1181,6 +1212,12 @@ void ui_textsel_end_frame(int W, int H) {
               g_tboxes[tb_i].text[0]) {
             g_tb_all_sel = g_tboxes[tb_i].text;
           }
+        } else if (ts_point_in_btn(mp)) {
+          g_mouse_on_tb_down = 0;
+          g_tsel_down = 0;
+          g_tsel_dragging = 0;
+          g_tsel_active = 0;
+          g_tsel_buf[0] = '\0';
         } else {
           g_mouse_on_tb_down = 0;
           g_tsel_down = 1;
@@ -1487,11 +1524,12 @@ void ui_textsel_end_frame(int W, int H) {
   }
   g_textsel_suppress--;
 
-  /* 5. Fare imleci: metin kutusu veya secilebilir metin uzerinde I-beam */
+  /* 5. Fare imleci: metin kutusu veya secilebilir metin uzerinde I-beam (butonlarda degil) */
   int want_cursor = MOUSE_CURSOR_DEFAULT;
   if (!g_cmenu.open) {
-    if (g_tsel_dragging || ts_find_textbox(mp) >= 0 ||
-        ts_find_top_span(mp) >= 0) {
+    if (g_tsel_dragging ||
+        (!ts_point_in_btn(mp) &&
+         (ts_find_textbox(mp) >= 0 || ts_find_top_span(mp) >= 0))) {
       want_cursor = MOUSE_CURSOR_IBEAM;
     }
   }

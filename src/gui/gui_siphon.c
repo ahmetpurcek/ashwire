@@ -344,11 +344,15 @@ void gui_siphon_select_target(const char *ip) {
 }
 
 static int nm_switch(int label_x, Rectangle r, int on, const char *label) {
+  ui_textsel_register_btn(r);
   int hov = CheckCollisionPointRec(GetMousePosition(), r);
   int lmax = (int)r.x - label_x - 8;
-  if (lmax > 10)
+  if (lmax > 10) {
+    ui_textsel_push_suppress();
     ui_clip_text(label_x, (int)(r.y + (r.height - 8) * 0.5f), 8,
                  COLOR_TEXT_SEC, lmax, label);
+    ui_textsel_pop_suppress();
+  }
   DrawRectangleRounded(r, 0.5f, 8,
                        on ? ui_alpha(COLOR_GREEN, 58)
                           : (Color){255, 255, 255, 12});
@@ -561,8 +565,11 @@ static void nm_draw_inspector(int x, int y, int w, int h,
 
       /* [+]/[-] kutusu */
       Rectangle tb = {lr.x + 4, lr.y + 3, 15, 16};
+      ui_textsel_register_btn(tb);
       DrawRectangleRounded(tb, 0.25f, 3, ui_alpha(lc, 40));
+      ui_textsel_push_suppress();
       DrawTextC(open ? "-" : "+", (int)tb.x + 4, (int)tb.y + 3, 9, lc);
+      ui_textsel_pop_suppress();
 
       /* Sagda byte araligi etiketi */
       char obuf[32];

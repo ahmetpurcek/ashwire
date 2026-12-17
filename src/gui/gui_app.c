@@ -217,7 +217,7 @@ void gui_draw(void) {
     if (g_capture_all) {
       /* Izleme listesi kapsami: yalnizca listedeki cihazlar spoof edilir.
        * Bos listede izleme zaten baslatilamaz (capture_start_all kapisi). */
-      Device mondevs[MAX_DEVICES];
+      static Device mondevs[MAX_DEVICES];
       int mcnt = 0;
       for (int mi = 0; mi < g_scan.device_count && mcnt < MAX_DEVICES; mi++)
         if (mon_list_has(g_scan.devices[mi].ip))

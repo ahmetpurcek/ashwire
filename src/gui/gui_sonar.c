@@ -233,6 +233,7 @@ void gui_sonar_focus_ip(const char *ip) {
 /* Küçük buton; tıklanırsa 1 */
 static int ps_chip(Rectangle r, const char *label, int active, Color col,
                    int enabled) {
+    ui_textsel_register_btn(r);
     int hov = enabled && !g_ps_input_locked &&
               CheckCollisionPointRec(GetMousePosition(), r);
     Color bg = active ? ui_alpha(col, 70) : (hov ? COLOR_PANEL_HOVER : COLOR_SURFACE2);
@@ -240,17 +241,22 @@ static int ps_chip(Rectangle r, const char *label, int active, Color col,
     Color tx = active ? col : (enabled ? COLOR_TEXT_SEC : ui_alpha(COLOR_TEXT_DIM, 120));
     DrawRectangleRounded(r, 0.28f, 6, bg);
     DrawRectangleRoundedLinesEx(r, 0.28f, 6, 1.0f, bd);
+    ui_textsel_push_suppress();
     DrawTextC(label, (int)(r.x + (r.width - ui_text_w(label, 8)) / 2),
               (int)(r.y + (r.height - 10) / 2), 8, tx);
+    ui_textsel_pop_suppress();
     if (hov && IsMouseButtonPressed(MOUSE_BUTTON_LEFT)) return 1;
     return 0;
 }
 
 /* Aç/kapa anahtarı */
 static int ps_switch(Rectangle r, int on, const char *label) {
+    ui_textsel_register_btn(r);
     int hov = !g_ps_input_locked && CheckCollisionPointRec(GetMousePosition(), r);
+    ui_textsel_push_suppress();
     DrawTextC(label, (int)(r.x - ui_text_w(label, 8) - 8),
               (int)(r.y + (r.height - 10) / 2), 8, COLOR_TEXT_SEC);
+    ui_textsel_pop_suppress();
     DrawRectangleRounded(r, 0.5f, 8, on ? ui_alpha(COLOR_GREEN, 60)
                                         : (Color){255, 255, 255, 12});
     DrawRectangleRoundedLinesEx(r, 0.5f, 8, 1.0f,
@@ -296,6 +302,7 @@ static int ps_textbox(int id, Rectangle r, char *buf, int sz) {
  * böylece alttaki seçeneklerle karışmaz ve onların tıklamalarını yutmaz.
  */
 static int ps_combo(Rectangle r, const char *const *items, int n, int *sel) {
+    ui_textsel_register_btn(r);
     int hov = !g_ps_combo_open && CheckCollisionPointRec(GetMousePosition(), r);
 
     DrawRectangleRounded(r, 0.15f, 4,
@@ -303,10 +310,12 @@ static int ps_combo(Rectangle r, const char *const *items, int n, int *sel) {
     DrawRectangleRoundedLinesEx(r, 0.15f, 4, 1.0f,
                                 g_ps_combo_open ? ui_alpha(COLOR_ACCENT, 200)
                                                 : ui_alpha(COLOR_BORDER, 160));
+    ui_textsel_push_suppress();
     DrawTextC(items[*sel], (int)(r.x + 8), (int)(r.y + (r.height - 9) / 2),
               9, COLOR_TEXT);
     DrawTextC("\xE2\x96\xBC", (int)(r.x + r.width - 14),
               (int)(r.y + (r.height - 9) / 2), 8, COLOR_TEXT_DIM);
+    ui_textsel_pop_suppress();
 
     if (hov && IsMouseButtonPressed(MOUSE_BUTTON_LEFT)) {
         g_ps_combo_open = 1;
@@ -333,6 +342,7 @@ static void ps_combo_overlay(void) {
     if (ly < 80.0f) ly = r.y + r.height + 3.0f;   /* yer yoksa aşağı aç */
 
     Rectangle area = {r.x, ly, r.width, lh};
+    ui_textsel_register_btn(area);
     Vector2 m = GetMousePosition();
     int pressed = IsMouseButtonPressed(MOUSE_BUTTON_LEFT);
     int handled = 0;
@@ -357,8 +367,10 @@ static void ps_combo_overlay(void) {
             DrawRectangleRounded(ir, 0.25f, 4,
                                  i == *g_ps_combo_sel ? ui_alpha(COLOR_ACCENT, 55)
                                                       : (Color){255, 255, 255, 14});
+        ui_textsel_push_suppress();
         DrawTextC(g_ps_combo_items[i], (int)(ir.x + 8), (int)(ir.y + 4), 8,
                   i == *g_ps_combo_sel ? COLOR_TEXT : COLOR_TEXT_SEC);
+        ui_textsel_pop_suppress();
         if (ih && pressed) {
             *g_ps_combo_sel = i;
             g_ps_combo_changed = 1;
@@ -930,6 +942,8 @@ static void ps_draw_left(int x, int y, int w, int h) {
     if (startw < 110) startw = 110;
     Rectangle startb = {(float)cx, (float)by, (float)startw, 26};
     Rectangle stopb = {(float)(cx + startw + 8), (float)by, (float)stopw, 26};
+    ui_textsel_register_btn(startb);
+    ui_textsel_register_btn(stopb);
     int sh = !g_ps_input_locked && CheckCollisionPointRec(GetMousePosition(), startb);
     DrawRectangleRounded(startb, 0.28f, 6,
                          run ? (Color){255, 255, 255, 10}
@@ -937,8 +951,10 @@ static void ps_draw_left(int x, int y, int w, int h) {
     DrawRectangleRoundedLinesEx(startb, 0.28f, 6, 1.0f,
                                 run ? ui_alpha(COLOR_BORDER, 120)
                                     : ui_alpha(COLOR_ACCENT, 230));
+    ui_textsel_push_suppress();
     DrawTextC(sl, (int)(startb.x + (startb.width - ui_text_w(sl, 9)) / 2),
               (int)(startb.y + 7), 9, run ? COLOR_TEXT_DIM : COLOR_TEXT);
+    ui_textsel_pop_suppress();
     if (!run && sh && IsMouseButtonPressed(MOUSE_BUTTON_LEFT)) ps_start();
 
     int sthov = !g_ps_input_locked && CheckCollisionPointRec(GetMousePosition(), stopb);
@@ -948,8 +964,10 @@ static void ps_draw_left(int x, int y, int w, int h) {
     DrawRectangleRoundedLinesEx(stopb, 0.28f, 6, 1.0f,
                                 run ? ui_alpha(COLOR_RED, 220)
                                     : ui_alpha(COLOR_BORDER, 100));
+    ui_textsel_push_suppress();
     DrawTextC("STOP", (int)(stopb.x + (stopb.width - ui_text_w("STOP", 8)) / 2),
               (int)(stopb.y + 8), 8, run ? COLOR_TEXT : COLOR_TEXT_DIM);
+    ui_textsel_pop_suppress();
     if (run && sthov && IsMouseButtonPressed(MOUSE_BUTTON_LEFT)) {
         portscan_stop();
         ps_msg("Stop requested");

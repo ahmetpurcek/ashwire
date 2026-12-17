@@ -102,11 +102,15 @@ static Color w_killchain_color(int kc) {
 
 /* Kompakt ac/kapa anahtari (sola yasli etiket + sagda anahtar) */
 static int w_switch(int label_x, Rectangle r, int on, const char *label) {
+  ui_textsel_register_btn(r);
   int hov = CheckCollisionPointRec(GetMousePosition(), r);
   int lmax = (int)r.x - label_x - 8;
-  if (lmax > 10)
+  if (lmax > 10) {
+    ui_textsel_push_suppress();
     ui_clip_text(label_x, (int)(r.y + (r.height - 8) * 0.5f), 8,
                  COLOR_TEXT_SEC, lmax, label);
+    ui_textsel_pop_suppress();
+  }
   DrawRectangleRounded(r, 0.5f, 8,
                        on ? ui_alpha(COLOR_GREEN, 58)
                           : (Color){255, 255, 255, 12});

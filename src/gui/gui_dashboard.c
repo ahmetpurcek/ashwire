@@ -182,6 +182,7 @@ void draw_header(int W) {
   for (int i = 0; i < (int)TAB_COUNT; i++) {
     int tw = tws[i];
     Rectangle hit = {(float)(tx - hpad), 5.0f, (float)(tw + hpad * 2), (float)(H - 10)};
+    ui_textsel_register_btn(hit);
     int hover = CheckCollisionPointRec(GetMousePosition(), hit);
 
     if (i == (int)g_active_tab) {
@@ -232,14 +233,17 @@ void draw_header(int W) {
   /* Izleme modu secici (SPOOF = varsayilan aktif ARP spoof / PASSIVE = SPAN pasif) */
   {
     int pmhov = CheckCollisionPointRec(GetMousePosition(), mode_btn);
+    ui_textsel_register_btn(mode_btn);
     Color mcol = is_passive ? COLOR_TEXT_SEC : COLOR_AMBER;
     DrawRectangleRounded(mode_btn, 0.28f, 6, ui_alpha(mcol, pmhov ? 55 : 26));
     DrawRectangleRoundedLinesEx(mode_btn, 0.28f, 6, 1.0f,
                                 ui_alpha(mcol, pmhov ? 210 : 120));
     const char *plbl = is_passive ? "PASSIVE" : "SPOOF";
     int plw = ui_text_w_sp(plbl, 8, 0.5f);
+    ui_textsel_push_suppress();
     DrawTextBold(plbl, (int)(mode_btn.x + (mode_btn.width - plw) / 2),
                  (int)(mode_btn.y + 6), 8, 0.5f, mcol);
+    ui_textsel_pop_suppress();
     if (pmhov && IsMouseButtonPressed(MOUSE_BUTTON_LEFT)) {
       if (is_passive) {
         full_monitor_set_capture_mode(CAPTURE_MODE_ACTIVE_GW_MITM);
@@ -262,14 +266,17 @@ void draw_header(int W) {
   /* AGI IZLE / DURDUR butonu: yumusak koyu zemin + parlak renkli metin ve cerceve */
   {
     int mhov = CheckCollisionPointRec(GetMousePosition(), mon_btn);
+    ui_textsel_register_btn(mon_btn);
     Color bcol = monitoring ? COLOR_RED : COLOR_GREEN;
     DrawRectangleRounded(mon_btn, 0.28f, 6, ui_alpha(bcol, mhov ? 68 : 38));
     DrawRectangleRoundedLinesEx(mon_btn, 0.28f, 6, 1.0f,
                                 ui_alpha(bcol, mhov ? 220 : 125));
     const char *mlbl = monitoring ? "STOP" : "START";
     int mlw = ui_text_w_sp(mlbl, 9, 0.7f);
+    ui_textsel_push_suppress();
     DrawTextBold(mlbl, (int)(mon_btn.x + (mon_btn.width - mlw) / 2),
                  (int)(mon_btn.y + 5), 9, 0.7f, bcol);
+    ui_textsel_pop_suppress();
     if (mhov && IsMouseButtonPressed(MOUSE_BUTTON_LEFT)) {
       if (monitoring)
         capture_stop_all();

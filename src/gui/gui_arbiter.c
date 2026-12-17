@@ -519,6 +519,7 @@ static void dui_remove_one(const char *ip, const char *domain) {
 
 /* ---- Cizim kucuk yardimcilari ---- */
 static int dui_check(Rectangle r, int on, Color col) {
+  ui_textsel_register_btn(r);
   int hov = CheckCollisionPointRec(GetMousePosition(), r);
   DrawRectangleRounded(r, 0.25f, 3,
                        on ? ui_alpha(col, 68) : (Color){255, 255, 255, 10});
