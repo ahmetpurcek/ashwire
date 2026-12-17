@@ -1,18 +1,87 @@
-# Build output
+# ===== Build & CMake / CTest / CPack =====
 build/
-
-# CMake cache files
+build-*/
+cmake-build-*/
+out/
+dist/
+Testing/
 CMakeCache.txt
 CMakeFiles/
 cmake_install.cmake
+CTestTestfile.cmake
+CPackConfig.cmake
+CPackSourceConfig.cmake
+compile_commands.json
 Makefile
 *.cmake
 
-# Compiled objects & binaries
+# ===== Compiled objects, binaries & crash dumps =====
 *.o
+*.obj
 *.a
 *.so
+*.so.*
 *.out
+core
+core.*
+/ashwire
+/ashwire-probe
 
+# ===== Packaging artifacts (Debian .deb & Arch/BlackArch makepkg) =====
+*.deb
+*.ddeb
+*.changes
+*.buildinfo
+*.dsc
+*.pkg.tar.*
+*.sha256
+packaging/arch/pkg/
+packaging/arch/src/
+packaging/arch/*.tar.*
+
+# ===== Fuzzing outputs (keep fuzz/*.c sources tracked) =====
+fuzz/corpus/
+fuzz/crash-*
+fuzz/leak-*
+fuzz/timeout-*
+fuzz/oom-*
+fuzz/fuzz_*
+!fuzz/*.c
+
+# ===== Runtime data, SQLite WAL, PCAPs, logs & local secrets =====
+*.db
+*.db-wal
+*.db-shm
+*.sqlite
+*.sqlite3
+*.pcap
+*.pcapng
+*.jsonl
+*.log
+*.mmdb
+*.key
+*.pem
+*.lic
+/cve_nvd.tsv
+ashwire_report*.html
+ashwire_report*.pdf
+ashwire_report*.json
+ashwire_report*.md
+ai.conf
+notifier.conf
+settings.conf
+aegis.conf
+dossier_notes.conf
+
+# ===== Local tooling, brand sources, IDE & OS =====
 graphify-out/
 brand/
+.cache/
+.clangd/
+.vscode/
+.idea/
+*.swp
+*.swo
+*~
+.DS_Store
+Thumbs.db
