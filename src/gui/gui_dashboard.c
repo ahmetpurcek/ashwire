@@ -105,6 +105,10 @@ static void draw_right_panel_device(int rx, int ry, int rw, int rh);
 static void dash_draw_netcfg_modal(int W, int H);
 static void dash_draw_passive_modal(int W, int H);
 
+int gui_dashboard_modal_open(void) {
+  return (g_dash_cfg_open || g_dash_passive_open);
+}
+
 /* ========== Birlesik HUD Header (ASHWIRE + Sekmeler + Durum) ========== */
 void draw_header(int W) {
   const int H = GUI_HEADER_H;

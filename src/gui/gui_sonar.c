@@ -1653,6 +1653,10 @@ static void ps_draw_detail(int x, int y, int w, int h) {
 }
 
 /* ================= Ana giriş ================= */
+int gui_sonar_modal_open(void) {
+    return (g_ps_combo_open || g_ps_audit_modal);
+}
+
 void draw_panel_sonar(int W, int H) {
     if (!g_ps_init_done) {
         g_ps_init_done = 1;
@@ -1667,6 +1671,8 @@ void draw_panel_sonar(int W, int H) {
 
     /* Açılır liste veya audit modali açıkken alttaki kontroller etkileşimsiz kalır. */
     g_ps_input_locked = g_ps_combo_open || g_ps_audit_modal;
+    int sonar_lock = g_ps_input_locked;
+    if (sonar_lock) ui_set_input_locked(1);
 
     if (g_ps_upd_done) {
         g_ps_upd_done = 0;
@@ -1682,8 +1688,12 @@ void draw_panel_sonar(int W, int H) {
     int dy = y + 178 + gap;
     ps_draw_detail(12 + left_w + gap, dy, W - left_w - gap - 24, h - 178 - gap);
 
+    if (sonar_lock) ui_set_input_locked(0);
+
     /* En üst katman: opak açılır liste + Audit Findings modali. */
+    if (g_ps_audit_modal) ui_set_input_locked(1);
     ps_combo_overlay();
+    if (g_ps_audit_modal) ui_set_input_locked(0);
     if (g_ps_audit_modal) ps_draw_audit_modal(W, H);
 
     /* Durum mesajı (6 sn) */

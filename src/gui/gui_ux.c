@@ -80,6 +80,7 @@ void gui_ux_handle_shortcuts(void) {
 
   /* Space on SIPHON (when no modal open): pause/resume live packet stream */
   if (!g_help_open && !g_onb_open && !gui_settings_is_open() &&
+      !gui_ai_modal_is_open() && !gui_siphon_modal_open() &&
       g_active_tab == TAB_SIPHON && IsKeyPressed(KEY_SPACE)) {
     g_nm_flow_paused = !g_nm_flow_paused;
     mon_notice_set(g_nm_flow_paused ? "SIPHON stream paused (Space)"

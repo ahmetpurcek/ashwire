@@ -2179,8 +2179,9 @@ void draw_panel_atlas(int W, int H) {
     Rectangle insp = {(float)(pad + vp_w + 8), (float)body_y, (float)insp_w, (float)body_h};
 
     /* 4. 3D Kamera & Fare etkilesimi */
+    if (ui_input_locked()) g_vp_drag_mode = 0;
     Vector2 mp = GetMousePosition();
-    int in_vp = CheckCollisionPointRec(mp, vp);
+    int in_vp = !ui_input_locked() && CheckCollisionPointRec(mp, vp);
 
     if (in_vp && !g_ov_search_edit) {
         if (IsKeyPressed(KEY_R)) at_reset_camera();

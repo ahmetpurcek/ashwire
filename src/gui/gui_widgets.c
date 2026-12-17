@@ -444,9 +444,38 @@ Color proto_color(const char *proto) {
   return COLOR_TEXT_SEC;
 }
 
-static int g_ui_input_locked = 0;
-void ui_set_input_locked(int locked) { g_ui_input_locked = locked ? 1 : 0; }
-int  ui_input_locked(void) { return g_ui_input_locked; }
+static int g_ui_lock_depth = 0;
+
+static void ui_sync_lock_state(void) {
+  int blocked = (g_ui_lock_depth > 0 || g_cmenu_mouse_blocked);
+  if (blocked) {
+    SetMouseOffset(-100000, -100000);
+    GuiLock();
+  } else {
+    SetMouseOffset(0, 0);
+    GuiUnlock();
+  }
+}
+
+void ui_set_input_locked(int locked) {
+  if (locked) {
+    if (g_ui_lock_depth == 0) {
+      g_textsel_suppress++;
+    }
+    g_ui_lock_depth++;
+    ui_sync_lock_state();
+  } else {
+    if (g_ui_lock_depth > 0) {
+      g_ui_lock_depth--;
+      if (g_ui_lock_depth == 0 && g_textsel_suppress > 0) {
+        g_textsel_suppress--;
+      }
+    }
+    ui_sync_lock_state();
+  }
+}
+
+int ui_input_locked(void) { return (g_ui_lock_depth > 0 || g_cmenu_mouse_blocked); }
 
 void draw_custom_scrollbar(float x, float y, float w, float view_h,
                                   float content_h, float *scroll) {
@@ -458,7 +487,7 @@ void draw_custom_scrollbar(float x, float y, float w, float view_h,
     thumb = 20;
 
   Rectangle track = {x, y, w, view_h};
-  if (!g_ui_input_locked && CheckCollisionPointRec(GetMousePosition(), track)) {
+  if (!ui_input_locked() && CheckCollisionPointRec(GetMousePosition(), track)) {
     if (IsMouseButtonDown(MOUSE_BUTTON_LEFT)) {
       g_scrollbar_dragging = 1;
       g_tsel_down = 0;
@@ -542,7 +571,7 @@ void ui_section_header(int x, int y, int w, const char *title, Color bar_col,
 int ui_action_btn(Rectangle r, const char *label, Color accent, int enabled,
                   int font_sz) {
   ui_textsel_register_btn(r);
-  int hov = !g_ui_input_locked && enabled && CheckCollisionPointRec(GetMousePosition(), r);
+  int hov = !ui_input_locked() && enabled && CheckCollisionPointRec(GetMousePosition(), r);
   DrawRectangleRounded(r, 0.28f, 5,
                        enabled ? ui_alpha(accent, hov ? 66 : 28)
                                : (Color){22, 22, 24, 180});
@@ -562,14 +591,14 @@ int ui_action_btn(Rectangle r, const char *label, Color accent, int enabled,
     DrawTextC(label, (int)(r.x + (r.width - (float)tw) * 0.5f), ty, font_sz, tc);
   }
   g_textsel_suppress--;
-  return !g_ui_input_locked && enabled && hov && IsMouseButtonPressed(MOUSE_BUTTON_LEFT);
+  return !ui_input_locked() && enabled && hov && IsMouseButtonPressed(MOUSE_BUTTON_LEFT);
 }
 
 /* Sonar/Audit uyumlu ac/kapa secim cipi (aktifken renkli, pasifken notr) */
 int ui_toggle_chip(Rectangle r, const char *label, int active, Color col,
                    int enabled, int font_sz) {
   ui_textsel_register_btn(r);
-  int hov = !g_ui_input_locked && enabled && CheckCollisionPointRec(GetMousePosition(), r);
+  int hov = !ui_input_locked() && enabled && CheckCollisionPointRec(GetMousePosition(), r);
   Color bg = active ? ui_alpha(col, hov ? 78 : 56)
                     : (hov ? COLOR_PANEL_HOVER : COLOR_SURFACE2);
   Color bd = active ? ui_alpha(col, 220) : ui_alpha(COLOR_BORDER, 150);
@@ -589,7 +618,7 @@ int ui_toggle_chip(Rectangle r, const char *label, int active, Color col,
     DrawTextC(label, (int)(r.x + (r.width - (float)tw) * 0.5f), ty, font_sz, tx);
   }
   g_textsel_suppress--;
-  return !g_ui_input_locked && enabled && hov && IsMouseButtonPressed(MOUSE_BUTTON_LEFT);
+  return !ui_input_locked() && enabled && hov && IsMouseButtonPressed(MOUSE_BUTTON_LEFT);
 }
 
 /* Kompakt Sonar rozeti: cizilen genisligi doner (yan yana dizilim icin) */
@@ -1021,6 +1050,9 @@ static void ts_cmenu_exec(CmenuAct act) {
 
 /* Gelismis GuiTextBox sarmalayicisi: Ctrl+A/C/X/V + sag-tik kaydi + secim vurgusu */
 int ui_textbox(Rectangle bounds, char *text, int textSize, bool editMode) {
+  if (ui_input_locked()) {
+    return GuiTextBox(bounds, text, textSize, false);
+  }
   if (g_tbox_count < UI_TBOX_MAX) {
     UiTextBoxRec *rec = &g_tboxes[g_tbox_count++];
     rec->bounds = bounds;
@@ -1103,6 +1135,7 @@ void ui_textsel_pop_suppress(void) {
 }
 
 void ui_textsel_register_btn(Rectangle r) {
+  if (ui_input_locked()) return;
   if (g_btn_rect_count >= UI_BTN_MAX) return;
   Rectangle vis = g_scissor_active ? ts_rect_intersect(r, g_scissor_rect) : r;
   if (vis.width <= 1.0f || vis.height <= 1.0f) return;
@@ -1141,6 +1174,9 @@ void ui_textsel_begin_frame(int W, int H) {
   g_scissor_id = 0;
   g_scissor_seq = 0;
   g_cmenu_mouse_blocked = 0;
+  g_ui_lock_depth = 0;
+  g_textsel_suppress = 0;
+  ui_sync_lock_state();
 
   /* Acik baglam menusu: alttaki buton/satirlarin tiklanmasini engelle */
   if (g_cmenu.open) {
@@ -1159,15 +1195,15 @@ void ui_textsel_begin_frame(int W, int H) {
         }
       }
       g_cmenu.open = 0;
-      SetMouseOffset(-100000, -100000);
       g_cmenu_mouse_blocked = 1;
+      ui_sync_lock_state();
     } else if (IsMouseButtonPressed(MOUSE_BUTTON_RIGHT)) {
       /* Yeni sag tik pozisyonunda tekrar acilabilsin */
       g_cmenu.open = 0;
     } else {
       /* Menu acikken alttaki ogelerde hover vurgusu olusmasin */
-      SetMouseOffset(-100000, -100000);
       g_cmenu_mouse_blocked = 1;
+      ui_sync_lock_state();
     }
   }
 }
@@ -1228,13 +1264,14 @@ static void ts_point_to_row_x(const TsRow *rows, int nr, Vector2 p,
 }
 
 void ui_textsel_end_frame(int W, int H) {
-  if (g_cmenu_mouse_blocked) {
-    SetMouseOffset(0, 0);
-  }
+  int was_cmenu_blocked = g_cmenu_mouse_blocked;
+  g_cmenu_mouse_blocked = 0;
+  g_ui_lock_depth = 0;
+  ui_sync_lock_state();
   Vector2 mp = g_real_mouse;
 
   /* 1. Girdi islemleri (baglam menusu az once tiklandiysa pas gec) */
-  if (!g_cmenu_mouse_blocked) {
+  if (!was_cmenu_blocked) {
     if (fabsf(GetMouseWheelMove()) > 0.01f || g_scrollbar_dragging) {
       g_tsel_active = 0;
       g_tsel_down = 0;

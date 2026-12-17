@@ -198,6 +198,10 @@ static void nm_open_tcp_stream(const PacketRecord *sel_p);
 static void nm_draw_pcap_modal(int W, int H);
 static void nm_draw_stream_modal(int W, int H);
 
+int gui_siphon_modal_open(void) {
+  return (g_pcap_modal_open || g_stream_modal_open);
+}
+
 static PacketRecord nm_all_packets[NM_DISPLAY_MAX];
 static PacketRecord nm_dev_packets[NM_DISPLAY_MAX];
 static PacketRecord nm_delta_buf[NM_DELTA_MAX];

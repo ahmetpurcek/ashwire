@@ -329,10 +329,18 @@ void gui_draw(void) {
   int set_modal = gui_settings_is_open();
   int ux_modal  = gui_ux_modal_open();
   int ai_modal  = gui_ai_modal_is_open();
-  if (set_modal || ux_modal || ai_modal) ui_set_input_locked(1);
+  int global_modal = (set_modal || ux_modal || ai_modal);
+  int tab_modal = ((g_active_tab == TAB_DASHBOARD && gui_dashboard_modal_open()) ||
+                   (g_active_tab == TAB_SIPHON && gui_siphon_modal_open()) ||
+                   (g_active_tab == TAB_SONAR && gui_sonar_modal_open()));
 
-  /* Butun cizimler logical boyutlarda yapilir (birlesik HUD + sekmeler) */
+  /* Ust baslik: herhangi bir global veya sekme modali acikken kilitlenir */
+  if (global_modal || tab_modal) ui_set_input_locked(1);
   draw_header(V_WIDTH);
+  if (global_modal || tab_modal) ui_set_input_locked(0);
+
+  /* Sekme icerigi: global modal acikken tamamen kilitlenir (sekme modallari kendi govdesini kilitler) */
+  if (global_modal) ui_set_input_locked(1);
 
   switch (g_active_tab) {
   case TAB_DASHBOARD:
@@ -363,9 +371,19 @@ void gui_draw(void) {
     break;
   }
 
-  if (set_modal || ux_modal || ai_modal) ui_set_input_locked(0);
-  if (set_modal) gui_settings_draw_modal(V_WIDTH, V_HEIGHT);
-  if (ai_modal) gui_ai_draw_modal(V_WIDTH, V_HEIGHT);
+  if (global_modal) ui_set_input_locked(0);
+
+  /* Global modallar katman sirasina gore cizilir; ustte baska modal varsa alttaki kilitlenir */
+  if (set_modal) {
+    if (ai_modal || ux_modal) ui_set_input_locked(1);
+    gui_settings_draw_modal(V_WIDTH, V_HEIGHT);
+    if (ai_modal || ux_modal) ui_set_input_locked(0);
+  }
+  if (ai_modal) {
+    if (ux_modal) ui_set_input_locked(1);
+    gui_ai_draw_modal(V_WIDTH, V_HEIGHT);
+    if (ux_modal) ui_set_input_locked(0);
+  }
   gui_ux_draw_overlays(V_WIDTH, V_HEIGHT);
 
   /* Ust uyari rozeti: tum panellerin USTUNDE cizilir */
