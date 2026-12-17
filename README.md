@@ -14,7 +14,6 @@
   <img src="https://img.shields.io/badge/UI-Raylib%206%20%2B%20raygui-F4A261?style=flat-square" alt="Raylib" />
   <img src="https://img.shields.io/badge/Capture-libpcap%20%2B%20OpenSSL-2A9D8F?style=flat-square" alt="libpcap" />
   <img src="https://img.shields.io/badge/Storage-SQLite3%20WAL-3B82F6?style=flat-square" alt="SQLite3" />
-  <img src="https://img.shields.io/badge/i18n-EN%20%7C%20TR-10B981?style=flat-square" alt="EN | TR" />
 </p>
 
 <p align="center">
@@ -43,8 +42,6 @@ ARP + Passive Discovery ──► Watchlist (Scope) ──► SIPHON (L2–L7 Di
                                                                     │
                                                             SQLite3 WAL History + 24/7 ashwire-probe
 ```
-
-> **Bilingual UI (`EN` / `TR`):** Ashwire ships in **English by default** with a live one-click `EN`/`TR` switcher in the top bar and Settings (`--lang en|tr`).
 
 ---
 
@@ -91,7 +88,7 @@ ARP + Passive Discovery ──► Watchlist (Scope) ──► SIPHON (L2–L7 Di
 
 ## Screenshots
 
-*All screenshots below were captured directly from `./build/ashwire --demo --lang en` at 1920×1080 (4× MSAA) using synthetic lab data.*
+*All screenshots below were captured directly from `./build/ashwire --demo` at 1920×1080 (4× MSAA) using synthetic lab data.*
 
 <table>
   <tr>
@@ -225,9 +222,6 @@ pkexec /usr/bin/ashwire
 
 # Showcase demo mode (no privileges, zero network I/O, in-memory DB)
 ashwire --demo
-
-# Start directly in Turkish UI (or toggle EN/TR live in the top header)
-ashwire --lang tr
 ```
 
 > **Without capabilities or Polkit (limited mode):** The GUI still opens cleanly, falls back to `procfs` for local visibility, supports offline `.pcap` replay, and allows `TCP Connect` scans in SONAR, while raw-socket and kernel enforcement features stay safely disabled.
@@ -304,7 +298,7 @@ ashwire --list-ifaces --json
 ashwire --update-db
 
 # Automated 1920x1080 screenshot capture of all 8 GUI tabs (used for docs/CI)
-./build/ashwire --demo --lang en --screenshots docs/screenshots
+./build/ashwire --demo --screenshots docs/screenshots
 ```
 
 Run `ashwire --help` for the full option reference.
@@ -329,7 +323,7 @@ Connect from the Ashwire desktop GUI via **`CFG` -> `REMOTE PROBE`** using eithe
 
 ## Running the Unit Test Suite (`ctest`)
 
-Ashwire ships with a native CTest suite covering the SIPHON display filter engine, CVE/NVD/KEV matcher, WARDEN IDS detection & FP suppression, ARBITER rule matching, SQLite3 WAL storage & scan diffing, DOSSIER risk/compliance/PDF generation, OUI lookup, i18n, AI filter builder, and Ed25519 license verification:
+Ashwire ships with a native CTest suite covering the SIPHON display filter engine, CVE/NVD/KEV matcher, WARDEN IDS detection & FP suppression, ARBITER rule matching, SQLite3 WAL storage & scan diffing, DOSSIER risk/compliance/PDF generation, OUI lookup, AI filter builder, and Ed25519 license verification:
 
 ```bash
 ctest --test-dir build --output-on-failure

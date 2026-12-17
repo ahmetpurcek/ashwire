@@ -10,7 +10,7 @@
  */
 #include "dossier.h"
 #include "storage.h"
-#include "i18n.h"
+#include "app_config.h"
 #include "demo.h"
 #include "arp_block.h"
 #include "atlas.h"
@@ -303,12 +303,10 @@ const char *dossier_killchain_label(int kc) {
 }
 
 static int dos_sev_rank(const char *s) {
-    if (!s || !s[0]) return 1;
-    if (strcasecmp(s, "KRITIK") == 0 || strcasecmp(s, "KRİTİK") == 0 ||
-        strcasecmp(s, "CRITICAL") == 0) return 4;
-    if (strcasecmp(s, "YUKSEK") == 0 || strcasecmp(s, "YÜKSEK") == 0 ||
-        strcasecmp(s, "HIGH") == 0) return 3;
-    if (strcasecmp(s, "ORTA") == 0 || strcasecmp(s, "MEDIUM") == 0) return 2;
+    AshSeverity sv = ash_sev_parse(s);
+    if (sv == ASH_SEV_CRITICAL) return 4;
+    if (sv == ASH_SEV_HIGH)     return 3;
+    if (sv == ASH_SEV_MEDIUM)   return 2;
     return 1;
 }
 

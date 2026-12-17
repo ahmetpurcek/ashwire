@@ -73,8 +73,7 @@ void gui_ux_handle_shortcuts(void) {
   /* Ctrl+E : jump directly to DOSSIER Report Studio */
   if (ctrl && IsKeyPressed(KEY_E)) {
     g_active_tab = TAB_DOSSIER;
-    mon_notice_set(tr("Switched to DOSSIER Report Studio (Ctrl+E)",
-                      "DOSSIER Rapor Studyosu acildi (Ctrl+E)"));
+    mon_notice_set("Switched to DOSSIER Report Studio (Ctrl+E)");
     return;
   }
 
@@ -177,7 +176,7 @@ static void draw_help_modal(int W, int H) {
   Rectangle mr = {(float)mx, (float)my, (float)mw, (float)mh};
   DrawRoundedPanel(mr, (Color){20, 20, 23, 255}, ui_alpha(COLOR_ACCENT2, 185));
   DrawRectangle(mx + 12, my + 12, 3, 12, COLOR_ACCENT2);
-  DrawTextBold(tr("KEYBOARD SHORTCUTS (F1)", "KLAVYE KISAYOLLARI (F1)"),
+  DrawTextBold("KEYBOARD SHORTCUTS (F1)",
                mx + 22, my + 11, 10, 0.8f, COLOR_TEXT);
   if (ui_action_btn((Rectangle){(float)(mx + mw - 30), (float)(my + 8), 22.0f, 20.0f},
                     "X", COLOR_RED, 1, 8) || IsKeyPressed(KEY_ESCAPE)) {
@@ -233,7 +232,7 @@ static void draw_onboarding_modal(int W, int H) {
   DrawRoundedPanel(mr, (Color){20, 20, 23, 255}, ui_alpha(COLOR_ACCENT, 190));
 
   draw_ashwire_logo((float)(mx + 16), (float)(my + 12), 28.0f, 21.0f);
-  DrawTextBold(tr("WELCOME TO ASHWIRE — QUICK SETUP", "ASHWIRE HOS GELDINIZ — HIZLI KURULUM"),
+  DrawTextBold("WELCOME TO ASHWIRE — QUICK SETUP",
                mx + 52, my + 15, 10, 0.8f, COLOR_TEXT);
 
   /* Step pills */
@@ -250,7 +249,7 @@ static void draw_onboarding_modal(int W, int H) {
 
   int cx = mx + 18, cy = sy + 40, cw = mw - 36;
   if (g_onb_step == 0) {
-    DrawTextC(tr("Select the network interface to monitor:", "Izlenecek ag arayuzunu secin:"),
+    DrawTextC("Select the network interface to monitor:",
               cx, cy, 8, COLOR_TEXT_SEC);
     cy += 22;
     int shown = g_onb_iface_n < 6 ? g_onb_iface_n : 6;
@@ -273,7 +272,7 @@ static void draw_onboarding_modal(int W, int H) {
     }
   } else if (g_onb_step == 1) {
     int is_p = (full_monitor_get_capture_mode() == CAPTURE_MODE_PASSIVE);
-    DrawTextC(tr("Choose your default capture mode:", "Varsayilan yakalama modunu secin:"),
+    DrawTextC("Choose your default capture mode:",
               cx, cy, 8, COLOR_TEXT_SEC);
     cy += 26;
     if (ui_toggle_chip((Rectangle){(float)cx, (float)cy, (float)cw, 36.0f},

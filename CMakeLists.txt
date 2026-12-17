@@ -55,7 +55,7 @@ set(SOURCES
     # core
     src/core/platform.c
     src/core/utils.c
-    src/core/i18n.c
+    src/core/app_config.c
     src/core/oui_db.c
     src/core/storage.c
     src/core/license.c
@@ -204,7 +204,7 @@ set(ASHWIRE_PROBE_SOURCES
     src/probe/ashwire_probe.c
     src/core/platform.c
     src/core/utils.c
-    src/core/i18n.c
+    src/core/app_config.c
     src/core/oui_db.c
     src/core/storage.c
     src/core/demo.c
@@ -287,7 +287,7 @@ if(BUILD_TESTING)
     set(ASHWIRE_BACKEND_LIB_SOURCES
         src/core/platform.c
         src/core/utils.c
-        src/core/i18n.c
+        src/core/app_config.c
         src/core/oui_db.c
         src/core/storage.c
         src/core/license.c

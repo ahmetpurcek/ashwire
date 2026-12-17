@@ -797,7 +797,7 @@ int storage_apply_retention(int keep_days) {
     platform_mutex_lock(&g_st_lock);
     sqlite3_stmt *st = NULL;
     if (g_db && p_prepare(g_db,
-            "DELETE FROM warden_alerts WHERE ts < ? AND severity IN ('LOW','MEDIUM','DUSUK','ORTA')",
+            "DELETE FROM warden_alerts WHERE ts < ? AND severity IN ('LOW','MEDIUM')",
             -1, &st, NULL) == SQLITE_OK) {
         p_bind_int64(st, 1, (long long)cutoff);
         p_step(st);

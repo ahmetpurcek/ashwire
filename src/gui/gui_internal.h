@@ -9,7 +9,7 @@
 #define GUI_INTERNAL_H
 
 #include "gui.h"
-#include "i18n.h"
+#include "app_config.h"
 #include "arp_scanner.h"
 #include "filter_engine.h"
 #include "siphon.h"

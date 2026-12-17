@@ -11,7 +11,7 @@
  *    ile bildirir.
  */
 #include "flight_rec.h"
-#include "i18n.h"
+#include "app_config.h"
 #include <pcap.h>
 #include <arpa/inet.h>
 #include <stdio.h>

@@ -87,27 +87,14 @@ static void draw_tab_general(int cx, int cy, int cw, int ch) {
   (void)ch;
   int y = cy;
 
-  /* 1. Language & Core Preferences */
-  ui_section_header(cx, y, cw, tr("PREFERENCES", "TERCIHLER"), COLOR_ACCENT,
+  /* 1. Core Preferences */
+  ui_section_header(cx, y, cw, "PREFERENCES", COLOR_ACCENT,
                     "~/.config/ashwire/settings.conf", COLOR_TEXT_DIM);
-  y += 20;
+  y += 22;
 
-  DrawTextC(tr("Interface Language:", "Arayuz Dili:"), cx, y + 4, 8, COLOR_TEXT_SEC);
   int lx = cx + 150;
-  if (ui_toggle_chip((Rectangle){(float)lx, (float)y, 76.0f, 22.0f},
-                     "ENGLISH", i18n_get_lang() == ASH_LANG_EN, COLOR_ACCENT2, 1, 7)) {
-    i18n_set_lang(ASH_LANG_EN);
-    set_toast("Language set to English");
-  }
-  if (ui_toggle_chip((Rectangle){(float)(lx + 82), (float)y, 76.0f, 22.0f},
-                     "TURKCE", i18n_get_lang() == ASH_LANG_TR, COLOR_ACCENT2, 1, 7)) {
-    i18n_set_lang(ASH_LANG_TR);
-    set_toast("Dil Turkce olarak ayarlandi");
-  }
-  y += 30;
-
   int geo_on = ash_settings_get_int("geoip_online", 0);
-  DrawTextC(tr("ATLAS GeoIP Lookup:", "ATLAS GeoIP Sorgusu:"), cx, y + 4, 8, COLOR_TEXT_SEC);
+  DrawTextC("ATLAS GeoIP Lookup:", cx, y + 4, 8, COLOR_TEXT_SEC);
   if (ui_toggle_chip((Rectangle){(float)lx, (float)y, 110.0f, 22.0f},
                      "OFFLINE MMDB", !geo_on, COLOR_GREEN, 1, 7)) {
     atlas_set_geoip_online(0);
@@ -126,7 +113,7 @@ static void draw_tab_general(int cx, int cy, int cw, int ch) {
   y += 30;
 
   int arb_auto = ash_settings_get_int("arbiter_restore_on_start", 0);
-  DrawTextC(tr("ARBITER Rules on Boot:", "Acilista ARBITER Kurallari:"), cx, y + 4, 8, COLOR_TEXT_SEC);
+  DrawTextC("ARBITER Rules on Boot:", cx, y + 4, 8, COLOR_TEXT_SEC);
   if (ui_toggle_chip((Rectangle){(float)lx, (float)y, 130.0f, 22.0f},
                      arb_auto ? "AUTO-RESTORE ON" : "MANUAL ONLY",
                      arb_auto, COLOR_GREEN, 1, 7)) {
@@ -143,7 +130,7 @@ static void draw_tab_general(int cx, int cy, int cw, int ch) {
   snprintf(dbs, sizeof(dbs), "%s · %.1f KB",
            st.ready ? (st.in_memory ? "DEMO (:memory:)" : "WAL Active") : "Offline",
            (double)st.db_bytes / 1024.0);
-  ui_section_header(cx, y, cw, tr("SQLITE3 PERSISTENCE", "SQLITE3 KALICILIK"),
+  ui_section_header(cx, y, cw, "SQLITE3 PERSISTENCE",
                     COLOR_GREEN, dbs, st.ready ? COLOR_GREEN : COLOR_RED);
   y += 20;
 
@@ -162,7 +149,7 @@ static void draw_tab_general(int cx, int cy, int cw, int ch) {
   y += 86;
 
   /* Backup & Prune controls */
-  DrawTextC(tr("Backup Path:", "Yedek Yolu:"), cx, y + 5, 8, COLOR_TEXT_SEC);
+  DrawTextC("Backup Path:", cx, y + 5, 8, COLOR_TEXT_SEC);
   int bbtn_w = 104, pbtn_w = 106;
   int tb_w = cw - 92 - bbtn_w - pbtn_w - 16;
   if (tb_w < 140) tb_w = 140;
@@ -197,7 +184,7 @@ static void draw_tab_notifications(int cx, int cy, int cw, int ch) {
   snprintf(stbuf, sizeof(stbuf), "OK:%llu  Fail:%llu  Suppressed:%llu",
            (unsigned long long)ns.sent_ok, (unsigned long long)ns.sent_fail,
            (unsigned long long)ns.suppressed);
-  ui_section_header(cx, y, cw, tr("NOTIFICATIONS & SIEM HUB", "BILDIRIM & SIEM MERKEZI"),
+  ui_section_header(cx, y, cw, "NOTIFICATIONS & SIEM HUB",
                     COLOR_ACCENT2, stbuf, COLOR_TEXT_DIM);
   y += 20;
 
@@ -347,7 +334,7 @@ void gui_settings_draw_modal(int W, int H) {
 
   DrawRoundedPanel(mr, (Color){20, 20, 23, 255}, ui_alpha(COLOR_ACCENT2, 185));
   DrawRectangle(mx + 12, my + 12, 3, 12, COLOR_ACCENT2);
-  DrawTextBold(tr("SETTINGS & INTEGRATIONS", "AYARLAR & ENTEGRASYONLAR"),
+  DrawTextBold("SETTINGS & INTEGRATIONS",
                mx + 22, my + 11, 10, 0.8f, COLOR_TEXT);
 
   Rectangle xbtn = {(float)(mx + mw - 30), (float)(my + 8), 22.0f, 20.0f};
@@ -397,7 +384,7 @@ void gui_settings_draw_modal(int W, int H) {
     ui_clip_text(cx, fy + 6, 8, COLOR_GREEN, cw - 90, g_set_msg);
   }
   if (ui_action_btn((Rectangle){(float)(mx + mw - 86), (float)fy, 72.0f, 24.0f},
-                    tr("CLOSE", "KAPAT"), COLOR_TEXT_SEC, 1, 8)) {
+                    "CLOSE", COLOR_TEXT_SEC, 1, 8)) {
     g_set_open = 0;
   }
 

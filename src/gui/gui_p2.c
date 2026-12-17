@@ -45,8 +45,7 @@ static void draw_tab_ai(int cx, int cy, int cw, int ch, int *edit_id) {
   if (!g_ai_ui_loaded) { ai_analyst_get_config(&g_ai_ui); g_ai_ui_loaded = 1; }
   int y = cy;
 
-  ui_section_header(cx, y, cw, tr("AI SECURITY ANALYST (OPT-IN / ZERO TELEMETRY)",
-                                  "AI GUVENLIK ANALISTI (OPSIYONEL)"),
+  ui_section_header(cx, y, cw, "AI SECURITY ANALYST (OPT-IN / ZERO TELEMETRY)",
                     COLOR_ACCENT2, g_ai_ui.enabled ? "ACTIVE" : "OFF (default)",
                     g_ai_ui.enabled ? COLOR_GREEN : COLOR_TEXT_DIM);
   y += 22;

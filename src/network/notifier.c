@@ -3,7 +3,7 @@
  */
 #include "notifier.h"
 #include "demo.h"
-#include "i18n.h"
+#include "app_config.h"
 #include "platform.h"
 
 #include <arpa/inet.h>

@@ -143,12 +143,10 @@ void draw_header(int W) {
   int monitoring = (g_capture_all || g_capture_active_ip[0]);
   int is_passive = (full_monitor_get_capture_mode() == CAPTURE_MODE_PASSIVE);
   Color stc = (g_ids.running && monitoring) ? COLOR_GREEN : COLOR_TEXT_DIM;
-  const char *stt = (g_ids.running && monitoring) ? tr("MONITORING", "IZLENIYOR")
-                                                  : tr("IDLE", "BOSTA");
+  const char *stt = (g_ids.running && monitoring) ? "MONITORING" : "IDLE";
   Rectangle mon_btn  = {(float)(W - cw_fixed - 32 - 84), 10.0f, 84.0f, 22.0f};
   Rectangle mode_btn = {mon_btn.x - 72.0f, 10.0f, 66.0f, 22.0f};
-  Rectangle lang_btn = {mode_btn.x - 36.0f, 10.0f, 30.0f, 22.0f};
-  Rectangle cfg_btn  = {lang_btn.x - 40.0f, 10.0f, 34.0f, 22.0f};
+  Rectangle cfg_btn  = {mode_btn.x - 40.0f, 10.0f, 34.0f, 22.0f};
   int stw = ui_text_w(stt, 8);
   int stw_max = ui_text_w("MONITORING", 8);
   int stx = (int)cfg_btn.x - 10 - stw;
@@ -238,7 +236,7 @@ void draw_header(int W) {
     DrawTextC(stt, stx, (H - 8) / 2, 8, stc);
   }
 
-  /* Ayarlar & Entegrasyonlar (CFG) butonu */
+  /* Settings & Integrations (CFG) button */
   {
     int chov = !ui_input_locked() && CheckCollisionPointRec(GetMousePosition(), cfg_btn);
     ui_textsel_register_btn(cfg_btn);
@@ -256,27 +254,7 @@ void draw_header(int W) {
     }
   }
 
-  /* Dil secici (EN / TR) */
-  {
-    int lhov = !ui_input_locked() && CheckCollisionPointRec(GetMousePosition(), lang_btn);
-    ui_textsel_register_btn(lang_btn);
-    DrawRectangleRounded(lang_btn, 0.28f, 5,
-                         lhov ? ui_alpha(COLOR_ACCENT2, 48) : COLOR_SURFACE2);
-    DrawRectangleRoundedLinesEx(lang_btn, 0.28f, 5, 1.0f,
-                                ui_alpha(COLOR_BORDER, lhov ? 220 : 140));
-    const char *lc = i18n_lang_code();
-    int lcw = ui_text_w(lc, 7);
-    ui_textsel_push_suppress();
-    DrawTextC(lc, (int)(lang_btn.x + (lang_btn.width - lcw) * 0.5f),
-              (int)(lang_btn.y + 6), 7, lhov ? COLOR_TEXT : COLOR_TEXT_SEC);
-    ui_textsel_pop_suppress();
-    if (lhov && IsMouseButtonPressed(MOUSE_BUTTON_LEFT)) {
-      i18n_set_lang(i18n_get_lang() == ASH_LANG_EN ? ASH_LANG_TR : ASH_LANG_EN);
-      mon_notice_set(tr("Language switched to English", "Dil Turkce olarak ayarlandi"));
-    }
-  }
-
-  /* Izleme modu secici (SPOOF = varsayilan aktif ARP spoof / PASSIVE = SPAN pasif) */
+  /* Capture mode toggle (SPOOF = active ARP spoof / PASSIVE = SPAN) */
   {
     int pmhov = !ui_input_locked() && CheckCollisionPointRec(GetMousePosition(), mode_btn);
     ui_textsel_register_btn(mode_btn);
@@ -284,7 +262,7 @@ void draw_header(int W) {
     DrawRectangleRounded(mode_btn, 0.28f, 6, ui_alpha(mcol, pmhov ? 55 : 26));
     DrawRectangleRoundedLinesEx(mode_btn, 0.28f, 6, 1.0f,
                                 ui_alpha(mcol, pmhov ? 210 : 120));
-    const char *plbl = is_passive ? tr("PASSIVE", "PASIF") : "SPOOF";
+    const char *plbl = is_passive ? "PASSIVE" : "SPOOF";
     int plw = ui_text_w_sp(plbl, 8, 0.5f);
     ui_textsel_push_suppress();
     DrawTextBold(plbl, (int)(mode_btn.x + (mode_btn.width - plw) / 2),
@@ -293,12 +271,10 @@ void draw_header(int W) {
     if (pmhov && IsMouseButtonPressed(MOUSE_BUTTON_LEFT)) {
       if (is_passive) {
         full_monitor_set_capture_mode(CAPTURE_MODE_ACTIVE_GW_MITM);
-        mon_notice_set(tr("Capture mode: SPOOF (ARP spoof enabled)",
-                          "Yakalama modu: SPOOF (aktif ARP spoof)"));
+        mon_notice_set("Capture mode: SPOOF (ARP spoof enabled)");
       } else {
         full_monitor_set_capture_mode(CAPTURE_MODE_PASSIVE);
-        mon_notice_set(tr("Capture mode: PASSIVE (SPAN/promiscuous, no ARP spoof)",
-                          "Yakalama modu: PASIF (SPAN/promiscuous, ARP spoof yok)"));
+        mon_notice_set("Capture mode: PASSIVE (SPAN/promiscuous, no ARP spoof)");
       }
       if (g_capture_all) {
         capture_start_all();
@@ -319,7 +295,7 @@ void draw_header(int W) {
     DrawRectangleRounded(mon_btn, 0.28f, 6, ui_alpha(bcol, mhov ? 68 : 38));
     DrawRectangleRoundedLinesEx(mon_btn, 0.28f, 6, 1.0f,
                                 ui_alpha(bcol, mhov ? 220 : 125));
-    const char *mlbl = monitoring ? tr("STOP", "DURDUR") : tr("START", "BASLAT");
+    const char *mlbl = monitoring ? "STOP" : "START";
     int mlw = ui_text_w_sp(mlbl, 9, 0.7f);
     ui_textsel_push_suppress();
     DrawTextBold(mlbl, (int)(mon_btn.x + (mon_btn.width - mlw) / 2),

@@ -1,5 +1,5 @@
 #include "warden.h"
-#include "i18n.h"
+#include "app_config.h"
 #include "platform.h"
 #include <arpa/inet.h>
 #include <assert.h>
@@ -30,7 +30,7 @@ static int build_tcp_ipv4_frame(unsigned char *buf, const char *sip, const char 
 
 int main(void) {
     platform_init();
-    i18n_init();
+    ash_config_init();
     ids_init();
     ids_set_network_range("10.42.0.0/24");
 

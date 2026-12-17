@@ -11,7 +11,7 @@
  */
 #include "cve_db.h"
 #include "cve_nvd.h"
-#include "i18n.h"
+#include "app_config.h"
 #include "platform.h"
 
 #include <ctype.h>

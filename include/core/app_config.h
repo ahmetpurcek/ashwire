@@ -1,19 +1,13 @@
 /*
- * i18n.h — Internationalization (EN/TR), Canonical Severity Enum & User Settings
+ * app_config.h — Canonical Severity Enum, User Settings & FHS Asset Paths
  *
- * Default language is English (ASH_LANG_EN). Users can switch EN <-> TR at
- * runtime from the top bar or Settings; preferences are persisted in
- * ~/.config/ashwire/settings.conf (disabled in --demo mode).
+ * Preferences are persisted in ~/.config/ashwire/settings.conf
+ * (skipped in --demo mode).
  */
-#ifndef ASHWIRE_I18N_H
-#define ASHWIRE_I18N_H
+#ifndef ASHWIRE_APP_CONFIG_H
+#define ASHWIRE_APP_CONFIG_H
 
 #include <stddef.h>
-
-typedef enum {
-    ASH_LANG_EN = 0,
-    ASH_LANG_TR = 1
-} AshLang;
 
 typedef enum {
     ASH_SEV_INFO     = 0,
@@ -23,16 +17,10 @@ typedef enum {
     ASH_SEV_CRITICAL = 4
 } AshSeverity;
 
-/* Lifecycle & language switching */
-void        i18n_init(void);
-AshLang     i18n_get_lang(void);
-void        i18n_set_lang(AshLang lang);
-const char *i18n_lang_code(void);
+/* Initialize user settings store */
+void        ash_config_init(void);
 
-/* Inline bilingual helper: returns en when EN, tr_s when TR */
-const char *tr(const char *en, const char *tr_s);
-
-/* Canonical severity helpers (accepts both EN and legacy TR tokens) */
+/* Canonical English severity helpers */
 AshSeverity ash_sev_parse(const char *sev);
 const char *ash_sev_canonical(AshSeverity sev);
 const char *ash_sev_label(AshSeverity sev);
@@ -51,4 +39,4 @@ int  ash_settings_set_int(const char *key, int val);
  * 4) ASHWIRE_DATA_DIR/<rel>  (/usr/share/ashwire/<rel>) */
 int  ash_resolve_asset(const char *rel_path, char *out, size_t out_sz);
 
-#endif /* ASHWIRE_I18N_H */
+#endif /* ASHWIRE_APP_CONFIG_H */

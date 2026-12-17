@@ -6,7 +6,7 @@
  * sureli (TTL) ve kalici (disk) kurallarla mudahale eder.
  */
 #include "aegis.h"
-#include "i18n.h"
+#include "app_config.h"
 #include "demo.h"
 #include "warden.h"
 #include "sonar.h"

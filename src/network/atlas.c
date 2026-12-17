@@ -7,7 +7,7 @@
  * (PTR) ve istege bagli asenkron GeoIP/ASN sorgusu saglar.
  */
 #include "atlas.h"
-#include "i18n.h"
+#include "app_config.h"
 #include "demo.h"
 #include "warden.h"
 #include "sonar.h"

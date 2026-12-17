@@ -10,7 +10,7 @@
  */
 #include "platform.h"
 #include "utils.h"
-#include "i18n.h"
+#include "app_config.h"
 #include "oui_db.h"
 #include "storage.h"
 #include "license.h"
@@ -57,9 +57,6 @@ static void usage(const char *argv0) {
         "  %s                            (GUI mode)\n"
         "  %s --demo                     (Showcase/Demo GUI mode — no root required, zero network I/O)\n"
         "  %s --headless [OPTIONS]       (Headless IDS mode)\n"
-        "\n"
-        "Global options:\n"
-        "  --lang <en|tr>        Set UI/CLI language (default: en)\n"
         "\n"
         "Headless options:\n"
         "  --iface <name>        Capture interface (default: auto)\n"
@@ -375,19 +372,13 @@ static int cmd_update_db(int argc, char *argv[]);
 
 int main(int argc, char *argv[]) {
     int demo_mode = 0;
-    const char *lang_arg = NULL;
     const char *screenshots_dir = NULL;
     for (int i = 1; i < argc; i++) {
         if (!strcmp(argv[i], "--demo")) demo_mode = 1;
-        else if (!strcmp(argv[i], "--lang") && i + 1 < argc) lang_arg = argv[++i];
         else if (!strcmp(argv[i], "--screenshots") && i + 1 < argc) screenshots_dir = argv[++i];
     }
     if (demo_mode) demo_set_active(1);
-    i18n_init();
-    if (lang_arg) {
-        if (strcasecmp(lang_arg, "tr") == 0) i18n_set_lang(ASH_LANG_TR);
-        else if (strcasecmp(lang_arg, "en") == 0) i18n_set_lang(ASH_LANG_EN);
-    }
+    ash_config_init();
 
     if (argc > 1 && (!strcmp(argv[1], "--help") || !strcmp(argv[1], "-h"))) {
         usage(argv[0]);

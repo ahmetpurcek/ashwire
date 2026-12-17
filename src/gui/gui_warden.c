@@ -725,10 +725,10 @@ void draw_panel_warden(int W, int H) {
   int cgap = 8;
   int cw = (rw - cgap * 3) / 4;
   struct { const char *label; const char *sub; int val; Color col; } cats[4] = {
-    { tr("CRITICAL", "KRITIK"), tr("Immediate action", "Acil mudahale"), cnt_kritik, COLOR_RED },
-    { tr("HIGH",     "YUKSEK"), tr("Priority review",  "Oncelikli inceleme"), cnt_yuksek, COLOR_ORANGE },
-    { tr("MEDIUM",   "ORTA"),   tr("Monitor closely",  "Yakin izleme"),  cnt_orta,   COLOR_YELLOW },
-    { tr("LOW",      "DUSUK"),  tr("Informational",    "Bilgilendirme"), cnt_dusuk,  COLOR_GREEN },
+    { "CRITICAL", "Immediate action", cnt_kritik, COLOR_RED },
+    { "HIGH",     "Priority review",  cnt_yuksek, COLOR_ORANGE },
+    { "MEDIUM",   "Monitor closely",  cnt_orta,   COLOR_YELLOW },
+    { "LOW",      "Informational",    cnt_dusuk,  COLOR_GREEN },
   };
   for (int i = 0; i < 4; i++) {
     int cx = rx + i * (cw + cgap);

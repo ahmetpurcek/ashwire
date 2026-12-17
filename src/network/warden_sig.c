@@ -456,13 +456,13 @@ static void ws_rule_severity(WsExtRule *r, const char *v) {
     for (; v[i] && i + 1 < sizeof(low); i++) low[i] = (char)tolower((unsigned char)v[i]);
     low[i] = 0;
     if (strstr(low, "crit") || strstr(low, "kritik")) {
-        snprintf(r->sev, sizeof(r->sev), "KRITIK"); r->score = 95;
+        snprintf(r->sev, sizeof(r->sev), "CRITICAL"); r->score = 95;
     } else if (strstr(low, "high") || strstr(low, "yuksek")) {
-        snprintf(r->sev, sizeof(r->sev), "YUKSEK"); r->score = 85;
+        snprintf(r->sev, sizeof(r->sev), "HIGH"); r->score = 85;
     } else if (strstr(low, "low") || strstr(low, "dusuk")) {
-        snprintf(r->sev, sizeof(r->sev), "DUSUK"); r->score = 40;
+        snprintf(r->sev, sizeof(r->sev), "LOW"); r->score = 40;
     } else {
-        snprintf(r->sev, sizeof(r->sev), "ORTA"); r->score = 60;
+        snprintf(r->sev, sizeof(r->sev), "MEDIUM"); r->score = 60;
     }
 }
 
@@ -475,7 +475,7 @@ static void ws_parse_rule_line(char *line) {
 
     WsExtRule r;
     memset(&r, 0, sizeof(r));
-    snprintf(r.sev, sizeof(r.sev), "ORTA");
+    snprintf(r.sev, sizeof(r.sev), "MEDIUM");
     r.score = 60;
 
     char *p = lp + 1;
@@ -491,7 +491,7 @@ static void ws_parse_rule_line(char *line) {
             ws_rule_severity(&r, tok + 9);
         } else if (!strncmp(tok, "classtype:", 10)) {
             if (!strncmp(tok + 10, "trojan", 6) || !strncmp(tok + 10, "exploit", 7))
-                if (r.score < 85) { snprintf(r.sev, sizeof(r.sev), "YUKSEK"); r.score = 85; }
+                if (r.score < 85) { snprintf(r.sev, sizeof(r.sev), "HIGH"); r.score = 85; }
         } else if (!strncmp(tok, "threshold:type", 14)) {
             if (strstr(tok, "limit")) r.request_only = 1;
         }

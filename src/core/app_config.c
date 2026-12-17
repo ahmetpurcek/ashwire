@@ -1,7 +1,7 @@
 /*
- * i18n.c — Internationalization (EN/TR), Severity Enum, Settings & Asset Paths
+ * app_config.c — Canonical Severity Enum, User Settings & FHS Asset Paths
  */
-#include "i18n.h"
+#include "app_config.h"
 #include "demo.h"
 #include "platform.h"
 
@@ -24,8 +24,7 @@ typedef struct {
     char val[384];
 } AshSetting;
 
-static AshLang           g_lang = ASH_LANG_EN;
-static int               g_i18n_inited = 0;
+static int               g_cfg_inited = 0;
 static platform_mutex_t  g_set_lock;
 static int               g_set_lock_init = 0;
 static AshSetting        g_settings[ASH_SET_MAX];
@@ -71,6 +70,7 @@ static void settings_load_locked(void) {
         *eq = '\0';
         const char *k = line;
         const char *v = eq + 1;
+        if (strcmp(k, "lang") == 0) continue;
         if (g_setting_count < ASH_SET_MAX) {
             snprintf(g_settings[g_setting_count].key,
                      sizeof(g_settings[g_setting_count].key), "%s", k);
@@ -103,62 +103,22 @@ static int settings_save_locked(void) {
     return 0;
 }
 
-void i18n_init(void) {
+void ash_config_init(void) {
     set_lock_init();
     platform_mutex_lock(&g_set_lock);
-    if (!g_i18n_inited) {
-        g_i18n_inited = 1;
+    if (!g_cfg_inited) {
+        g_cfg_inited = 1;
         if (!demo_is_active()) settings_load_locked();
-        const char *env_lang = getenv("ASHWIRE_LANG");
-        if (env_lang && strcasecmp(env_lang, "tr") == 0) {
-            g_lang = ASH_LANG_TR;
-        } else if (env_lang && strcasecmp(env_lang, "en") == 0) {
-            g_lang = ASH_LANG_EN;
-        } else {
-            for (int i = 0; i < g_setting_count; i++) {
-                if (strcmp(g_settings[i].key, "lang") == 0) {
-                    g_lang = (strcasecmp(g_settings[i].val, "tr") == 0)
-                                 ? ASH_LANG_TR
-                                 : ASH_LANG_EN;
-                    break;
-                }
-            }
-        }
     }
     platform_mutex_unlock(&g_set_lock);
 }
 
-AshLang i18n_get_lang(void) {
-    return g_lang;
-}
-
-void i18n_set_lang(AshLang lang) {
-    g_lang = (lang == ASH_LANG_TR) ? ASH_LANG_TR : ASH_LANG_EN;
-    ash_settings_set("lang", g_lang == ASH_LANG_TR ? "tr" : "en");
-}
-
-const char *i18n_lang_code(void) {
-    return (g_lang == ASH_LANG_TR) ? "TR" : "EN";
-}
-
-const char *tr(const char *en, const char *tr_s) {
-    if (g_lang == ASH_LANG_TR && tr_s && tr_s[0]) return tr_s;
-    return en ? en : "";
-}
-
 AshSeverity ash_sev_parse(const char *sev) {
     if (!sev || !sev[0]) return ASH_SEV_INFO;
-    if (strcasecmp(sev, "CRITICAL") == 0 || strcasecmp(sev, "KRITIK") == 0 ||
-        strcmp(sev, "KR\xC4\xB0T\xC4\xB0K") == 0)
-        return ASH_SEV_CRITICAL;
-    if (strcasecmp(sev, "HIGH") == 0 || strcasecmp(sev, "YUKSEK") == 0 ||
-        strcmp(sev, "Y\xC3\x9CKSEK") == 0)
-        return ASH_SEV_HIGH;
-    if (strcasecmp(sev, "MEDIUM") == 0 || strcasecmp(sev, "ORTA") == 0)
-        return ASH_SEV_MEDIUM;
-    if (strcasecmp(sev, "LOW") == 0 || strcasecmp(sev, "DUSUK") == 0 ||
-        strcmp(sev, "D\xC3\x9C\xC5\x9E\xC3\x9CK") == 0)
-        return ASH_SEV_LOW;
+    if (strcasecmp(sev, "CRITICAL") == 0) return ASH_SEV_CRITICAL;
+    if (strcasecmp(sev, "HIGH") == 0)     return ASH_SEV_HIGH;
+    if (strcasecmp(sev, "MEDIUM") == 0)   return ASH_SEV_MEDIUM;
+    if (strcasecmp(sev, "LOW") == 0)      return ASH_SEV_LOW;
     return ASH_SEV_INFO;
 }
 
@@ -173,26 +133,17 @@ const char *ash_sev_canonical(AshSeverity sev) {
 }
 
 const char *ash_sev_label(AshSeverity sev) {
-    if (g_lang == ASH_LANG_TR) {
-        switch (sev) {
-        case ASH_SEV_CRITICAL: return "KR\xC4\xB0T\xC4\xB0K";
-        case ASH_SEV_HIGH:     return "Y\xC3\x9CKSEK";
-        case ASH_SEV_MEDIUM:   return "ORTA";
-        case ASH_SEV_LOW:      return "D\xC3\x9C\xC5\x9E\xC3\x9CK";
-        default:               return "B\xC4\xB0LG\xC4\xB0";
-        }
-    }
     return ash_sev_canonical(sev);
 }
 
 const char *ash_sev_label_str(const char *sev) {
-    return ash_sev_label(ash_sev_parse(sev));
+    return ash_sev_canonical(ash_sev_parse(sev));
 }
 
 int ash_settings_get(const char *key, char *out, size_t out_sz) {
     if (!key || !out || out_sz == 0) return -1;
     out[0] = '\0';
-    if (!g_i18n_inited) i18n_init();
+    if (!g_cfg_inited) ash_config_init();
     platform_mutex_lock(&g_set_lock);
     for (int i = 0; i < g_setting_count; i++) {
         if (strcmp(g_settings[i].key, key) == 0) {
@@ -213,8 +164,7 @@ int ash_settings_get_int(const char *key, int default_val) {
 
 int ash_settings_set(const char *key, const char *val) {
     if (!key || !key[0] || !val) return -1;
-    if (!g_i18n_inited) i18n_init();
-    /* Sanitize newlines to keep conf line-oriented */
+    if (!g_cfg_inited) ash_config_init();
     char clean[384];
     size_t j = 0;
     for (size_t i = 0; val[i] && j + 1 < sizeof(clean); i++) {
@@ -274,7 +224,7 @@ int ash_resolve_asset(const char *rel_path, char *out, size_t out_sz) {
     snprintf(out, out_sz, "%s", rel_path);
     if (file_readable(out)) return 0;
 
-    /* 3) Executable directory: <exe_dir>/assets/<rel> and <exe_dir>/../assets/<rel> */
+    /* 3) Executable directory: <exe_dir>/assets/<rel>, ../assets/<rel>, ../share/ashwire/<rel> */
     char exe[512];
     ssize_t n = readlink("/proc/self/exe", exe, sizeof(exe) - 1);
     if (n > 0) {

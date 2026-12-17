@@ -6,7 +6,7 @@
  */
 
 #include "warden.h"
-#include "i18n.h"
+#include "app_config.h"
 #include "storage.h"
 #include "notifier.h"
 #include "warden_sig.h"
@@ -1710,11 +1710,11 @@ static void ids_flow_analysis(void) {
             pi.src_ip = h->ip;
             pi.is_udp = 1;
             char dgadesc[128];
-            const char *dga_sev = "KRITIK";
+            const char *dga_sev = "CRITICAL";
             uint8_t dga_ev = IDS_EV_REPEATED | IDS_EV_PAYLOAD_MATCH;
             if (!(h->dns_qcount >= DGA_MIN_QCOUNT &&
                   h->dns_dcount >= DGA_MIN_DCOUNT)) {
-                dga_sev = "YUKSEK";   /* hafif esik: guven dusuk */
+                dga_sev = "HIGH";   /* hafif esik: guven dusuk */
                 dga_ev = IDS_EV_REPEATED;
             }
             snprintf(dgadesc, sizeof(dgadesc),
@@ -1731,7 +1731,7 @@ static void ids_flow_analysis(void) {
             memset(&pi, 0, sizeof(pi));
             pi.src_ip = h->ip;
             pi.is_udp = 1;
-            ids_raise_alert("DNS Tuneli (C2)", "KRITIK", SCORE_KRITIK, &pi,
+            ids_raise_alert("DNS Tuneli (C2)", "CRITICAL", SCORE_KRITIK, &pi,
                             "Alfa-sayisal uzun label (olasi DNS tunelleme)");
         }
 
@@ -1837,7 +1837,7 @@ int ids_get_host_threat_snapshot(IdsHostThreatSnapshot *out) {
         }
 
         if (h->attack_score >= 80)
-            strncpy(t->status, "KRITIK SALDIRGAN", sizeof(t->status) - 1);
+            strncpy(t->status, "CRITICAL ATTACKER", sizeof(t->status) - 1);
         else if (h->attack_score >= 40)
             strncpy(t->status, "SALDIRGAN", sizeof(t->status) - 1);
         else if (h->attack_score >= 15)
@@ -2077,7 +2077,7 @@ static void ids_learn_binding(const IdsPktInfo *pi) {
                 }
                 ids_raise_alert_ev(
                     "IP-MAC Eslesme Degisikligi",
-                    fast ? "KRITIK" : "YUKSEK",
+                    fast ? "CRITICAL" : "HIGH",
                     fast ? SCORE_KRITIK : SCORE_YUKSEK, pi, desc,
                     fast ? (IDS_EV_REPEATED | IDS_EV_THRESHOLD_MET)
                          : IDS_EV_THRESHOLD_MET);
@@ -2113,31 +2113,31 @@ typedef struct {
 
 static const IdsSig g_sigs[] = {
     /* Web / SQLi / XSS — istek yonu */
-    { "sqlmap",        "SQLMap (SQLi taramasi)",       "YUKSEK", SCORE_YUKSEK, 1 },
-    { "UNION SELECT",  "SQL Injection (UNION SELECT)", "YUKSEK", SCORE_YUKSEK, 1 },
-    { "OR 1=1",        "SQL Injection (OR 1=1)",       "YUKSEK", SCORE_YUKSEK, 1 },
-    { "<script",       "XSS (script etiketi)",         "YUKSEK", SCORE_YUKSEK, 1 },
-    { "onerror=",      "XSS (onerror)",                "ORTA",   SCORE_ORTA,   1 },
-    { "javascript:",   "XSS (javascript)",             "ORTA",   SCORE_ORTA,   1 },
+    { "sqlmap",        "SQLMap (SQLi taramasi)",       "HIGH", SCORE_YUKSEK, 1 },
+    { "UNION SELECT",  "SQL Injection (UNION SELECT)", "HIGH", SCORE_YUKSEK, 1 },
+    { "OR 1=1",        "SQL Injection (OR 1=1)",       "HIGH", SCORE_YUKSEK, 1 },
+    { "<script",       "XSS (script etiketi)",         "HIGH", SCORE_YUKSEK, 1 },
+    { "onerror=",      "XSS (onerror)",                "MEDIUM",   SCORE_ORTA,   1 },
+    { "javascript:",   "XSS (javascript)",             "MEDIUM",   SCORE_ORTA,   1 },
     /* Dosya erisimi / komut calistirma */
-    { "/etc/passwd",   "Dosya Erisim (/etc/passwd)",   "YUKSEK", SCORE_YUKSEK, 1 },
-    { "/etc/shadow",   "Dosya Erisim (/etc/shadow)",   "KRITIK", SCORE_KRITIK, 1 },
-    { "cmd.exe",       "Windows Komut (cmd.exe)",      "KRITIK", SCORE_KRITIK, 1 },
-    { "/bin/sh",       "Shell Erisim (/bin/sh)",       "KRITIK", SCORE_KRITIK, 1 },
-    { "whoami",        "Komut Calistirma (whoami)",    "YUKSEK", SCORE_YUKSEK, 1 },
-    { "<?php",         "PHP Kodu Enjeksiyonu",         "YUKSEK", SCORE_YUKSEK, 1 },
-    { "eval(",         "Kod Enjeksiyonu (eval)",       "YUKSEK", SCORE_YUKSEK, 1 },
+    { "/etc/passwd",   "Dosya Erisim (/etc/passwd)",   "HIGH", SCORE_YUKSEK, 1 },
+    { "/etc/shadow",   "Dosya Erisim (/etc/shadow)",   "CRITICAL", SCORE_KRITIK, 1 },
+    { "cmd.exe",       "Windows Komut (cmd.exe)",      "CRITICAL", SCORE_KRITIK, 1 },
+    { "/bin/sh",       "Shell Erisim (/bin/sh)",       "CRITICAL", SCORE_KRITIK, 1 },
+    { "whoami",        "Komut Calistirma (whoami)",    "HIGH", SCORE_YUKSEK, 1 },
+    { "<?php",         "PHP Kodu Enjeksiyonu",         "HIGH", SCORE_YUKSEK, 1 },
+    { "eval(",         "Kod Enjeksiyonu (eval)",       "HIGH", SCORE_YUKSEK, 1 },
     /* Powershell / yuk indirme: yalniz istek yonu ve dusuk guven. Bu
      * sozcukler servis yanitlarinda, apt/wget, CI/CD ve betik trafiginde
      * yaygin gecer; base64 imzasi kaldirildi (en gurultulu FP kaynagi). */
-    { "powershell",    "PowerShell Komutu",            "ORTA",   SCORE_ORTA,   1 },
-    { "-enc",          "PowerShell EncodedCommand",    "YUKSEK", SCORE_YUKSEK, 1 },
-    { "IEX(",          "PowerShell IEX",               "KRITIK", SCORE_KRITIK, 1 },
-    { "wget ",         "Yuk Indirme (wget)",           "DUSUK",  SCORE_DUSUK,  1 },
-    { "curl ",         "Yuk Indirme (curl)",           "DUSUK",  SCORE_DUSUK,  1 },
+    { "powershell",    "PowerShell Komutu",            "MEDIUM",   SCORE_ORTA,   1 },
+    { "-enc",          "PowerShell EncodedCommand",    "HIGH", SCORE_YUKSEK, 1 },
+    { "IEX(",          "PowerShell IEX",               "CRITICAL", SCORE_KRITIK, 1 },
+    { "wget ",         "Yuk Indirme (wget)",           "LOW",  SCORE_DUSUK,  1 },
+    { "curl ",         "Yuk Indirme (curl)",           "LOW",  SCORE_DUSUK,  1 },
     /* Log4Shell (JNDI) */
-    { "jndi:",         "Log4Shell (JNDI)",             "KRITIK", SCORE_KRITIK, 0 },
-    { "${jndi:",       "Log4Shell (JNDI ekspr.)",      "KRITIK", SCORE_KRITIK, 0 },
+    { "jndi:",         "Log4Shell (JNDI)",             "CRITICAL", SCORE_KRITIK, 0 },
+    { "${jndi:",       "Log4Shell (JNDI ekspr.)",      "CRITICAL", SCORE_KRITIK, 0 },
 };
 #define IDS_SIG_COUNT (int)(sizeof(g_sigs) / sizeof(g_sigs[0]))
 
@@ -2278,7 +2278,7 @@ static void ids_payload_sig_scan(const IdsPktInfo *pi, const uint8_t *p,
             snprintf(desc, sizeof(desc),
                      "L7 yukunde imza: %s | ilk veri: %s",
                      sig ? sig : "?", ex);
-        ids_raise_alert(sig ? sig : "Harici Imza", sev ? sev : "ORTA",
+        ids_raise_alert(sig ? sig : "Harici Imza", sev ? sev : "MEDIUM",
                         score, pi, desc);
     }
 }
@@ -2371,7 +2371,7 @@ static void ids_check_payload(const IdsPktInfo *pi) {
                 ids_excerpt(p, scan < 48 ? scan : 48, ex, sizeof(ex));
                 snprintf(desc, sizeof(desc),
                          ">=%d ardIsIk NOP (0x90) | ilk veri: %s", sl_edge, ex);
-                ids_raise_alert("Shellcode (NOP-sled)", "KRITIK", SCORE_KRITIK,
+                ids_raise_alert("Shellcode (NOP-sled)", "CRITICAL", SCORE_KRITIK,
                                 pi, desc);
             }
         }
@@ -2385,7 +2385,7 @@ static void ids_check_payload(const IdsPktInfo *pi) {
                 ids_excerpt(p, scan < 48 ? scan : 48, ex, sizeof(ex));
                 snprintf(desc, sizeof(desc),
                          ">=%d ardIsIk INT3 (0xCC) | ilk veri: %s", sl_edge, ex);
-                ids_raise_alert("Shellcode (INT3-sled)", "KRITIK", SCORE_KRITIK,
+                ids_raise_alert("Shellcode (INT3-sled)", "CRITICAL", SCORE_KRITIK,
                                 pi, desc);
             }
         }
@@ -2407,11 +2407,11 @@ static void ids_ext_check(const IdsPktInfo *pi, const PacketRecord *pkt) {
         /* warden IP'leri kanonik host-order; IOC katmani network-order bekler */
         if (pi->src_ip && wardensig_ioc_check_ip(htonl(pi->src_ip), hit, sizeof(hit))) {
             snprintf(desc, sizeof(desc), "IOC Eslesmesi (IP): %s", hit);
-            ids_raise_alert("IOC Eslesmesi (IP)", "KRITIK", SCORE_KRITIK, pi, desc);
+            ids_raise_alert("IOC Eslesmesi (IP)", "CRITICAL", SCORE_KRITIK, pi, desc);
         }
         if (pi->dst_ip && wardensig_ioc_check_ip(htonl(pi->dst_ip), hit, sizeof(hit))) {
             snprintf(desc, sizeof(desc), "IOC Eslesmesi (IP): %s", hit);
-            ids_raise_alert("IOC Eslesmesi (IP)", "KRITIK", SCORE_KRITIK, pi, desc);
+            ids_raise_alert("IOC Eslesmesi (IP)", "CRITICAL", SCORE_KRITIK, pi, desc);
         }
     }
 
@@ -2428,25 +2428,25 @@ static void ids_ext_check(const IdsPktInfo *pi, const PacketRecord *pkt) {
             if (ja3[0] && wardensig_ja3_known_bad(ja3, &badname)) {
                 snprintf(desc, sizeof(desc), "JA3=%s (%s) JA4=%s", ja3,
                          badname ? badname : "bilinen kotu", ja4);
-                ids_raise_alert("Zararli TLS Parmak Izi (JA3)", "KRITIK",
+                ids_raise_alert("Zararli TLS Parmak Izi (JA3)", "CRITICAL",
                                 SCORE_KRITIK, pi, desc);
             }
             if (ja3[0] && wardensig_ioc_check_ja3(ja3, hit, sizeof(hit))) {
                 snprintf(desc, sizeof(desc), "IOC Eslesmesi (JA3): %s | %s",
                          hit, ja3);
-                ids_raise_alert("IOC Eslesmesi (JA3)", "KRITIK",
+                ids_raise_alert("IOC Eslesmesi (JA3)", "CRITICAL",
                                 SCORE_KRITIK, pi, desc);
             }
             if (sni[0] && wardensig_ioc_check_domain(sni, hit, sizeof(hit))) {
                 snprintf(desc, sizeof(desc), "IOC Eslesmesi (Domain): %s | %s",
                          hit, sni);
-                ids_raise_alert("IOC Eslesmesi (Domain)", "KRITIK",
+                ids_raise_alert("IOC Eslesmesi (Domain)", "CRITICAL",
                                 SCORE_KRITIK, pi, desc);
             }
             if (wardensig_beacon_observe(pi->src_ip, pi->dst_ip, pi->dst_port,
                                          ts, desc, sizeof(desc))) {
                 ids_raise_alert("C2 Beaconing (Periyodik Baglanti)",
-                                "YUKSEK", SCORE_YUKSEK, pi, desc);
+                                "HIGH", SCORE_YUKSEK, pi, desc);
             }
         }
     }
@@ -2456,13 +2456,13 @@ static void ids_ext_check(const IdsPktInfo *pi, const PacketRecord *pkt) {
         wardensig_ioc_check_domain(pi->dns_qname, hit, sizeof(hit))) {
         snprintf(desc, sizeof(desc), "IOC Eslesmesi (Domain): %s | %s",
                  hit, pi->dns_qname);
-        ids_raise_alert("IOC Eslesmesi (Domain)", "KRITIK", SCORE_KRITIK, pi, desc);
+        ids_raise_alert("IOC Eslesmesi (Domain)", "CRITICAL", SCORE_KRITIK, pi, desc);
     }
     if (pkt && pkt->app_domain[0] &&
         wardensig_ioc_check_domain(pkt->app_domain, hit, sizeof(hit))) {
         snprintf(desc, sizeof(desc), "IOC Eslesmesi (Domain): %s | %s",
                  hit, pkt->app_domain);
-        ids_raise_alert("IOC Eslesmesi (Domain)", "KRITIK", SCORE_KRITIK, pi, desc);
+        ids_raise_alert("IOC Eslesmesi (Domain)", "CRITICAL", SCORE_KRITIK, pi, desc);
     }
 
     /* --- Beaconing: saf TCP SYN (veri yok) --- */
@@ -2470,7 +2470,7 @@ static void ids_ext_check(const IdsPktInfo *pi, const PacketRecord *pkt) {
         (pi->tcp_flags & 0x02) && !(pi->tcp_flags & 0x10)) {
         if (wardensig_beacon_observe(pi->src_ip, pi->dst_ip, pi->dst_port,
                                      ts, desc, sizeof(desc))) {
-            ids_raise_alert("C2 Beaconing (Periyodik Baglanti)", "YUKSEK",
+            ids_raise_alert("C2 Beaconing (Periyodik Baglanti)", "HIGH",
                             SCORE_YUKSEK, pi, desc);
         }
     }
@@ -2485,13 +2485,13 @@ static void ids_ext_check(const IdsPktInfo *pi, const PacketRecord *pkt) {
         if (kind >= 0 &&
             wardensig_responder_response(pi->src_ip, kind, ts, desc, sizeof(desc))) {
             if (kind == 0)
-                ids_raise_alert("LLMNR Zehirlenmesi (Responder)", "KRITIK",
+                ids_raise_alert("LLMNR Zehirlenmesi (Responder)", "CRITICAL",
                                 SCORE_KRITIK, pi, desc);
             else if (kind == 1)
-                ids_raise_alert("NBT-NS Zehirlenmesi (Responder)", "KRITIK",
+                ids_raise_alert("NBT-NS Zehirlenmesi (Responder)", "CRITICAL",
                                 SCORE_KRITIK, pi, desc);
             else
-                ids_raise_alert("mDNS Zehirlenmesi (Responder)", "YUKSEK",
+                ids_raise_alert("mDNS Zehirlenmesi (Responder)", "HIGH",
                                 SCORE_YUKSEK, pi, desc);
         }
     }
@@ -2501,7 +2501,7 @@ static void ids_ext_check(const IdsPktInfo *pi, const PacketRecord *pkt) {
         (pi->dst_port == 445 || pi->dst_port == 139 || pi->src_port == 445)) {
         if (wardensig_smb_admin_share(pi->payload, pi->payload_len,
                                       desc, sizeof(desc))) {
-            ids_raise_alert("SMB Lateral Hareketi (Admin Share)", "YUKSEK",
+            ids_raise_alert("SMB Lateral Hareketi (Admin Share)", "HIGH",
                             SCORE_YUKSEK, pi, desc);
         }
     }
@@ -2514,7 +2514,7 @@ static void ids_ext_check(const IdsPktInfo *pi, const PacketRecord *pkt) {
         int cmask = wardensig_tls_cert_anomaly(pi->payload, pi->payload_len,
                                                cdesc, sizeof(cdesc));
         if (cmask) {
-            const char *csev = (cmask & 1) ? "YUKSEK" : "ORTA";
+            const char *csev = (cmask & 1) ? "HIGH" : "MEDIUM";
             double cscore = (cmask & 1) ? SCORE_YUKSEK : SCORE_ORTA;
             ids_raise_alert("TLS Sertifika Anomalisi", csev, cscore, pi, cdesc);
         }
@@ -2524,7 +2524,7 @@ static void ids_ext_check(const IdsPktInfo *pi, const PacketRecord *pkt) {
     if (pi->is_ipv4 && pi->payload_len > 0) {
         if (wardensig_exfil_observe(pi->src_ip, pi->dst_ip, pi->payload_len,
                                     ts, desc, sizeof(desc))) {
-            ids_raise_alert("Veri Sizdirma (Data Exfiltration)", "YUKSEK",
+            ids_raise_alert("Veri Sizdirma (Data Exfiltration)", "HIGH",
                             SCORE_YUKSEK, pi, desc);
         }
     }
@@ -2537,10 +2537,10 @@ static void ids_ext_check(const IdsPktInfo *pi, const PacketRecord *pkt) {
                                        pi->payload_len, ts, &kk,
                                        desc, sizeof(desc))) {
             if (kk == 1)
-                ids_raise_alert("Kerberoasting (TGS-REQ RC4)", "YUKSEK",
+                ids_raise_alert("Kerberoasting (TGS-REQ RC4)", "HIGH",
                                 SCORE_YUKSEK, pi, desc);
             else
-                ids_raise_alert("AS-REP Roasting", "YUKSEK",
+                ids_raise_alert("AS-REP Roasting", "HIGH",
                                 SCORE_YUKSEK, pi, desc);
         }
     }
@@ -2764,19 +2764,19 @@ static void ids_malport_feed(const IdsPktInfo *pi) {
     double score;
     uint8_t ev = IDS_EV_THRESHOLD_MET | IDS_EV_KNOWN_BAD_PORT;
     if (m->level == 2) {
-        sev = "KRITIK"; score = SCORE_KRITIK;
+        sev = "CRITICAL"; score = SCORE_KRITIK;
         /* Dinleyici çok sayıda akışa hizmet veriyorsa gerçek bir yerel
          * servistir: KRITIK -> YUKSEK (FP önleme) */
         if (ids_flow_count_as_dst(listener) >= 3) {
-            sev = "YUKSEK"; score = SCORE_YUKSEK;
+            sev = "HIGH"; score = SCORE_YUKSEK;
         }
     } else if (m->level == 1) {
         /* İç-iç (local-local) şüpheli port kullanımı FP riski yüksek */
         if (ids_ip_in_scope(listener) && ids_ip_in_scope(client)) return;
-        sev = "YUKSEK"; score = SCORE_YUKSEK;
+        sev = "HIGH"; score = SCORE_YUKSEK;
     } else {
         if (ids_ip_in_scope(client)) return;        /* güvenlik kopyası */
-        sev = "ORTA"; score = SCORE_ORTA;
+        sev = "MEDIUM"; score = SCORE_ORTA;
         ev = IDS_EV_THRESHOLD_MET;                  /* KNOWN_BAD_PORT yok */
     }
     if (m->connection_count >= 2) ev |= IDS_EV_REPEATED;
@@ -2985,7 +2985,7 @@ static void cw_raise(const char *sig, const char *proto, const IdsPktInfo *pi,
     if (!t) return;
     ids_tracker_bump(t, 0);
     if (!ids_tracker_can_alert(t)) return;
-    ids_raise_alert_ev(sig, "YUKSEK", SCORE_YUKSEK, pi, desc,
+    ids_raise_alert_ev(sig, "HIGH", SCORE_YUKSEK, pi, desc,
                        IDS_EV_PAYLOAD_MATCH | IDS_EV_THRESHOLD_MET);
 }
 
@@ -3462,7 +3462,7 @@ static void ids_check_dhcp(const IdsPktInfo *pi) {
                 snprintf(key, sizeof(key), "DHCP|MAC|%u", sid);
                 t = ids_tracker_get(key);
                 ids_raise_or_update("DHCP Sunucu MAC Degisimi (Evil Twin)",
-                                    "KRITIK", SCORE_KRITIK, pi, desc,
+                                    "CRITICAL", SCORE_KRITIK, pi, desc,
                                     IDS_EV_THRESHOLD_MET | IDS_EV_REPEATED, t);
                 s->mac_alert = now;
             }
@@ -3491,7 +3491,7 @@ static void ids_check_dhcp(const IdsPktInfo *pi) {
                      "- rogue DHCP / sahte DHCP sunucusu", active, a_s, b_s);
             snprintf(key, sizeof(key), "DHCP|ROGUE");
             t = ids_tracker_get(key);
-            ids_raise_or_update("Sahte DHCP Sunucusu (Rogue DHCP)", "KRITIK",
+            ids_raise_or_update("Sahte DHCP Sunucusu (Rogue DHCP)", "CRITICAL",
                                 SCORE_KRITIK, pi, desc,
                                 IDS_EV_THRESHOLD_MET | IDS_EV_REPEATED, t);
         }
@@ -3513,7 +3513,7 @@ static void ids_check_dhcp(const IdsPktInfo *pi) {
                      "- evil twin/yanlis yapilandirma", sid_s, rtr_s, gw_s);
         snprintf(key, sizeof(key), "DHCP|GW|%u", sid);
         t = ids_tracker_get(key);
-        ids_raise_or_update("DHCP Sahte Ag Gecidi (Evil Twin)", "KRITIK",
+        ids_raise_or_update("DHCP Sahte Ag Gecidi (Evil Twin)", "CRITICAL",
                             SCORE_KRITIK, pi, desc,
                             IDS_EV_PAYLOAD_MATCH | IDS_EV_THRESHOLD_MET, t);
     }
@@ -3537,7 +3537,7 @@ static void ids_check_dhcp(const IdsPktInfo *pi) {
             snprintf(key, sizeof(key), "DHCP|ID|%u", sid);
             t = ids_tracker_get(key);
             ids_raise_or_update("DHCP Ag Gecidi Kimligi Uyusmuyor (Evil Twin)",
-                                mac_mis ? "KRITIK" : "ORTA",
+                                mac_mis ? "CRITICAL" : "MEDIUM",
                                 mac_mis ? SCORE_KRITIK : SCORE_ORTA,
                                 pi, desc,
                                 IDS_EV_PAYLOAD_MATCH | IDS_EV_THRESHOLD_MET, t);
@@ -3572,7 +3572,7 @@ static void ids_check_rules(const IdsPktInfo *pi) {
                      pi->arp_sender_mac[0], pi->arp_sender_mac[1],
                      pi->arp_sender_mac[2], pi->arp_sender_mac[3],
                      pi->arp_sender_mac[4], pi->arp_sender_mac[5]);
-            ids_raise_alert("ARP Zehirlenmesi (MITM)", "KRITIK",
+            ids_raise_alert("ARP Zehirlenmesi (MITM)", "CRITICAL",
                             SCORE_KRITIK, pi, desc);
         }
     }
@@ -3594,7 +3594,7 @@ static void ids_check_rules(const IdsPktInfo *pi) {
                      pi->arp_sender_mac[0], pi->arp_sender_mac[1],
                      pi->arp_sender_mac[2], pi->arp_sender_mac[3],
                      pi->arp_sender_mac[4], pi->arp_sender_mac[5], att_ip);
-            ids_raise_alert("ARP IP Cakismasi (Spoof)", "KRITIK",
+            ids_raise_alert("ARP IP Cakismasi (Spoof)", "CRITICAL",
                             SCORE_KRITIK, pi, desc);
         }
     }
@@ -3621,7 +3621,7 @@ static void ids_check_rules(const IdsPktInfo *pi) {
                          "%s -> %u farkli IP'ye ARP istegi (%u paket) - ag kesfi",
                          m, t->unique_len, t->count);
                 /* Tarama surerken sayilar buyur: metin guncel kalir. */
-                ids_raise_or_update("ARP Taramasi (Ag Kesfi)", "ORTA",
+                ids_raise_or_update("ARP Taramasi (Ag Kesfi)", "MEDIUM",
                                     SCORE_ORTA, pi, desc, 0, t);
             }
             /* Yavas ARP sweep: 10 sn'de 8 farkli hedef
@@ -3640,7 +3640,7 @@ static void ids_check_rules(const IdsPktInfo *pi) {
                          lm, ids_tracker_long_unique(t), t->long_count,
                          (int)(t->long_last - t->long_start));
                 ids_raise_or_update_long("Yavas ARP Taramasi (Ag Kesfi)",
-                                         "ORTA", SCORE_ORTA, pi, ldesc, 0, t);
+                                         "MEDIUM", SCORE_ORTA, pi, ldesc, 0, t);
             }
         }
     }
@@ -3682,7 +3682,7 @@ static void ids_check_rules(const IdsPktInfo *pi) {
                     snprintf(desc, sizeof(desc),
                              "%s -> %d farkli porta SYN taramasi (%u paket)",
                              s, ids_tracker_unique(t), t->count);
-                    ids_raise_or_update("Port Taramasi (SYN)", "YUKSEK",
+                    ids_raise_or_update("Port Taramasi (SYN)", "HIGH",
                                         SCORE_YUKSEK, pi, desc, 0, t);
                 }
                 /* Yavas SYN taramasi: kisa pencere 10 sn'de
@@ -3698,7 +3698,7 @@ static void ids_check_rules(const IdsPktInfo *pi) {
                              ls, ids_tracker_long_unique(t), t->long_count,
                              (int)(t->long_last - t->long_start));
                     ids_raise_or_update_long("Yavas Port Taramasi (SYN)",
-                                             "YUKSEK", SCORE_YUKSEK, pi,
+                                             "HIGH", SCORE_YUKSEK, pi,
                                              ldesc, 0, t);
                 }
             }
@@ -3717,7 +3717,7 @@ static void ids_check_rules(const IdsPktInfo *pi) {
                     snprintf(desc, sizeof(desc),
                              "%s:%u hedefine %u farkli kaynaktan %u SYN (flood)",
                              d, pi->dst_port, t->unique_len, t->count);
-                    ids_raise_or_update("SYN Flood (DDoS)", "KRITIK",
+                    ids_raise_or_update("SYN Flood (DDoS)", "CRITICAL",
                                         SCORE_KRITIK, pi, desc,
                                         IDS_EV_THRESHOLD_MET |
                                         IDS_EV_REPEATED, t);
@@ -3753,8 +3753,8 @@ static void ids_check_rules(const IdsPktInfo *pi) {
                         (int)ids_tracker_unique(t) >= uni_thr) {
                         char desc[192];
                         char s[46], d[46];
-                        const char *bf_sev = is_web ? "ORTA"
-                                           : (is_auth ? "KRITIK" : "YUKSEK");
+                        const char *bf_sev = is_web ? "MEDIUM"
+                                           : (is_auth ? "CRITICAL" : "HIGH");
                         double bf_score = is_web ? SCORE_ORTA
                                          : (is_auth ? SCORE_KRITIK
                                                     : SCORE_YUKSEK);
@@ -3822,7 +3822,7 @@ static void ids_check_rules(const IdsPktInfo *pi) {
                              "%d ozel / %d genel hedef, %u paket)",
                              s, t->unique_len, pi->dst_port, priv, pub,
                              t->count);
-                    ids_raise_or_update("Yatay Tarama (Ayni Port)", "YUKSEK",
+                    ids_raise_or_update("Yatay Tarama (Ayni Port)", "HIGH",
                                         SCORE_YUKSEK, pi, desc,
                                         IDS_EV_THRESHOLD_MET |
                                         IDS_EV_MULTI_PORT, t);
@@ -3841,7 +3841,7 @@ static void ids_check_rules(const IdsPktInfo *pi) {
                              t->long_count,
                              (int)(t->long_last - t->long_start));
                     ids_raise_or_update_long("Yavas Yatay Tarama (Ayni Port)",
-                                             "YUKSEK", SCORE_YUKSEK, pi,
+                                             "HIGH", SCORE_YUKSEK, pi,
                                              ldesc,
                                              IDS_EV_THRESHOLD_MET |
                                              IDS_EV_MULTI_PORT, t);
@@ -3864,7 +3864,7 @@ static void ids_check_rules(const IdsPktInfo *pi) {
                     snprintf(desc, sizeof(desc),
                              "%s -> %u farkli porta FIN-only stealth tarama (%u paket)",
                              s, ids_tracker_unique(t), t->count);
-                    ids_raise_or_update("Port Taramasi (FIN)", "YUKSEK",
+                    ids_raise_or_update("Port Taramasi (FIN)", "HIGH",
                                         SCORE_YUKSEK, pi, desc, 0, t);
                 }
                 /* Yavas FIN-only ("stealth") taramasi:
@@ -3880,7 +3880,7 @@ static void ids_check_rules(const IdsPktInfo *pi) {
                              ls, ids_tracker_long_unique(t), t->long_count,
                              (int)(t->long_last - t->long_start));
                     ids_raise_or_update_long("Yavas Port Taramasi (FIN)",
-                                             "YUKSEK", SCORE_YUKSEK, pi,
+                                             "HIGH", SCORE_YUKSEK, pi,
                                              ldesc, 0, t);
                 }
             }
@@ -3898,7 +3898,7 @@ static void ids_check_rules(const IdsPktInfo *pi) {
                     snprintf(desc, sizeof(desc),
                              "%s -> %u farkli porta flagsiz (NULL) stealth tarama (%u paket)",
                              s, ids_tracker_unique(t), t->count);
-                    ids_raise_or_update("Port Taramasi (NULL)", "YUKSEK",
+                    ids_raise_or_update("Port Taramasi (NULL)", "HIGH",
                                         SCORE_YUKSEK, pi, desc, 0, t);
                 }
                 /* Yavas flagsiz (NULL) tarama. */
@@ -3912,7 +3912,7 @@ static void ids_check_rules(const IdsPktInfo *pi) {
                              ls, ids_tracker_long_unique(t), t->long_count,
                              (int)(t->long_last - t->long_start));
                     ids_raise_or_update_long("Yavas Port Taramasi (NULL)",
-                                             "YUKSEK", SCORE_YUKSEK, pi,
+                                             "HIGH", SCORE_YUKSEK, pi,
                                              ldesc, 0, t);
                 }
             }
@@ -3930,7 +3930,7 @@ static void ids_check_rules(const IdsPktInfo *pi) {
                     snprintf(desc, sizeof(desc),
                              "%s -> %u farkli porta FIN+PSH+URG (Xmas) stealth tarama (%u paket)",
                              s, ids_tracker_unique(t), t->count);
-                    ids_raise_or_update("Port Taramasi (Xmas)", "YUKSEK",
+                    ids_raise_or_update("Port Taramasi (Xmas)", "HIGH",
                                         SCORE_YUKSEK, pi, desc, 0, t);
                 }
                 /* Yavas Xmas tarama. */
@@ -3944,7 +3944,7 @@ static void ids_check_rules(const IdsPktInfo *pi) {
                              ls, ids_tracker_long_unique(t), t->long_count,
                              (int)(t->long_last - t->long_start));
                     ids_raise_or_update_long("Yavas Port Taramasi (Xmas)",
-                                             "YUKSEK", SCORE_YUKSEK, pi,
+                                             "HIGH", SCORE_YUKSEK, pi,
                                              ldesc, 0, t);
                 }
             }
@@ -3969,7 +3969,7 @@ static void ids_check_rules(const IdsPktInfo *pi) {
                     snprintf(desc, sizeof(desc),
                              "%s tarafindan %u farkli hedef/porta %s bayrakli %u paket",
                              s, t->unique_len, bogus, t->count);
-                    ids_raise_alert(sig, "ORTA", SCORE_ORTA, pi, desc);
+                    ids_raise_alert(sig, "MEDIUM", SCORE_ORTA, pi, desc);
                 }
             }
         }
@@ -3989,12 +3989,12 @@ static void ids_check_rules(const IdsPktInfo *pi) {
                 if (t->count >= 15 && ids_tracker_unique(t) >= 8 &&
                     ids_tracker_can_alert(t)) {
                     t->long_short_hit = 1;   /* [18] kisa pencere yakaladi */
-                    ids_raise_alert("UDP Port Taramasi", "ORTA", SCORE_ORTA, pi,
+                    ids_raise_alert("UDP Port Taramasi", "MEDIUM", SCORE_ORTA, pi,
                                     "Tek kaynaktan cok sayida farkli UDP portuna paket");
                 }
                 if (t->count >= 200 && ids_tracker_unique(t) >= 10 &&
                     ids_tracker_can_alert(t))
-                    ids_raise_alert("UDP Flood", "ORTA", SCORE_ORTA, pi,
+                    ids_raise_alert("UDP Flood", "MEDIUM", SCORE_ORTA, pi,
                                     "Tek kaynaktan asiri UDP trafigi");
                 /* Yavas UDP taramasi (nmap -sU -T1 gibi):
                  * 10 sn'de 15 paket/8 port esigi dolmaz, tarama gorunmezdi. */
@@ -4007,7 +4007,7 @@ static void ids_check_rules(const IdsPktInfo *pi) {
                              "(%u paket, %d sn) - hiz sinirlamali",
                              ls, ids_tracker_long_unique(t), t->long_count,
                              (int)(t->long_last - t->long_start));
-                    ids_raise_or_update_long("Yavas UDP Port Taramasi", "ORTA",
+                    ids_raise_or_update_long("Yavas UDP Port Taramasi", "MEDIUM",
                                              SCORE_ORTA, pi, ldesc, 0, t);
                 }
             }
@@ -4025,7 +4025,7 @@ static void ids_check_rules(const IdsPktInfo *pi) {
             if (t) {
                 ids_tracker_bump(t, 0);
                 if (t->count >= 150 && ids_tracker_can_alert(t))
-                    ids_raise_alert_ev("DNS Anomali", "DUSUK", SCORE_DUSUK, pi,
+                    ids_raise_alert_ev("DNS Anomali", "LOW", SCORE_DUSUK, pi,
                                        "Tek kaynaktan asiri DNS sorgusu (tunneling/flood?)",
                                        IDS_EV_REPEATED);
             }
@@ -4045,7 +4045,7 @@ static void ids_check_rules(const IdsPktInfo *pi) {
                 ids_tracker_long_bump(t, pi->dst_ip);     /* [18] uzun ufuk */
                 if (t->unique_len >= 20 && ids_tracker_can_alert(t)) {
                     t->long_short_hit = 1;   /* [18] kisa pencere yakaladi */
-                    ids_raise_alert("Ping Sweep", "ORTA", SCORE_ORTA, pi,
+                    ids_raise_alert("Ping Sweep", "MEDIUM", SCORE_ORTA, pi,
                                     "Tek kaynaktan cok sayida farkli yerel hedefe ICMP (ag kesfi)");
                 }
                 /* Yavas ping sweep: hedefler arasinda
@@ -4059,7 +4059,7 @@ static void ids_check_rules(const IdsPktInfo *pi) {
                              "(ping sweep) (%u paket, %d sn) - hiz sinirlamali",
                              ls, ids_tracker_long_unique(t), t->long_count,
                              (int)(t->long_last - t->long_start));
-                    ids_raise_or_update_long("Yavas Ping Sweep", "ORTA",
+                    ids_raise_or_update_long("Yavas Ping Sweep", "MEDIUM",
                                              SCORE_ORTA, pi, ldesc, 0, t);
                 }
             }
@@ -4069,7 +4069,7 @@ static void ids_check_rules(const IdsPktInfo *pi) {
         if (t) {
             ids_tracker_bump(t, 0);
             if (t->count >= 300 && ids_tracker_can_alert(t))
-                ids_raise_alert("ICMP Flood", "ORTA", SCORE_ORTA, pi,
+                ids_raise_alert("ICMP Flood", "MEDIUM", SCORE_ORTA, pi,
                                 "Tek kaynaktan asiri ICMP trafigi");
         }
     }
@@ -4082,7 +4082,7 @@ static void ids_check_rules(const IdsPktInfo *pi) {
             /* 150 -> 500: ARP/NetBIOS/mDNS gibi normal
              * keşif protokolleri surekli broadcast uretir. */
             if (t->count >= 500 && ids_tracker_can_alert(t))
-                ids_raise_alert("Broadcast Storm", "ORTA", SCORE_ORTA, pi,
+                ids_raise_alert("Broadcast Storm", "MEDIUM", SCORE_ORTA, pi,
                                 "Asiri broadcast/multicast trafigi (ag yavaslamasi)");
         }
     }
@@ -4319,7 +4319,7 @@ static void ids_check_local_scan(const IdsPktInfo *pi) {
                      "%s -> %u farkli porta disari SYN taramasi (%u paket)",
                      s, ids_tracker_unique(t), t->count);
             /* Tarama surerken sayilar buyur; uyari METNI guncel kalir. */
-            ids_raise_or_update("Yerel Kaynakli Port Taramasi", "YUKSEK",
+            ids_raise_or_update("Yerel Kaynakli Port Taramasi", "HIGH",
                                 SCORE_YUKSEK, pi, desc, 0, t);
         }
         /* --- UZUN UFUK: yavas (hiz sinirlamali) tarama ---
@@ -4337,7 +4337,7 @@ static void ids_check_local_scan(const IdsPktInfo *pi) {
                      ls, ids_tracker_long_unique(t), t->long_count,
                      (int)(t->long_last - t->long_start));
             ids_raise_or_update_long("Yavas Port Taramasi (Yerel Kaynakli)",
-                                     "YUKSEK", SCORE_YUKSEK, pi, ldesc, 0, t);
+                                     "HIGH", SCORE_YUKSEK, pi, ldesc, 0, t);
         }
     }
 }

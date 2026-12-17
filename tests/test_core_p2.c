@@ -1,5 +1,5 @@
 #include "oui_db.h"
-#include "i18n.h"
+#include "app_config.h"
 #include "ai_analyst.h"
 #include "license.h"
 #include "platform.h"
@@ -28,7 +28,7 @@ static void b64_enc(const unsigned char *in, size_t len, char *out) {
 
 int main(void) {
     platform_init();
-    i18n_init();
+    ash_config_init();
 
     /* 1) Offline OUI DB test */
     assert(oui_db_init() > 30000);
@@ -38,15 +38,12 @@ int main(void) {
     assert(oui_lookup("02:DE:AD:99:19:90", vendor, sizeof(vendor)) == 0);
     assert(strstr(vendor, "Private") != NULL);
 
-    /* 2) i18n EN / TR + severity parsing */
-    assert(ash_sev_parse("KRITIK") == ASH_SEV_CRITICAL);
+    /* 2) Canonical severity parsing */
     assert(ash_sev_parse("CRITICAL") == ASH_SEV_CRITICAL);
-    assert(ash_sev_parse("YUKSEK") == ASH_SEV_HIGH);
-    i18n_set_lang(ASH_LANG_EN);
-    assert(strcmp(tr("Start", "Baslat"), "Start") == 0);
-    i18n_set_lang(ASH_LANG_TR);
-    assert(strcmp(tr("Start", "Baslat"), "Baslat") == 0);
-    i18n_set_lang(ASH_LANG_EN);
+    assert(ash_sev_parse("HIGH") == ASH_SEV_HIGH);
+    assert(ash_sev_parse("MEDIUM") == ASH_SEV_MEDIUM);
+    assert(ash_sev_parse("LOW") == ASH_SEV_LOW);
+    assert(strcmp(ash_sev_canonical(ASH_SEV_CRITICAL), "CRITICAL") == 0);
 
     /* 3) Offline NL -> SIPHON filter test */
     char flt[256];
@@ -92,6 +89,6 @@ int main(void) {
 
     oui_db_cleanup();
     platform_cleanup();
-    printf("[PASS] test_core_p2 (OUI + i18n + NL filter + Ed25519 license)\n");
+    printf("[PASS] test_core_p2 (OUI + config/severity + NL filter + Ed25519 license)\n");
     return 0;
 }

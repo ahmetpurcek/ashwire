@@ -2,7 +2,7 @@
  * oui_db.c — Offline IEEE OUI Database (O(log N) binary search over 39k+ prefixes)
  */
 #include "oui_db.h"
-#include "i18n.h"
+#include "app_config.h"
 #include "platform.h"
 
 #include <ctype.h>
