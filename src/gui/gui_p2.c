@@ -8,11 +8,14 @@
 #include "license.h"
 
 /* ===== Settings Tab 2: AI ANALYST ===== */
-static AiConfig g_ai_ui;
-static int      g_ai_ui_loaded = 0;
-static char     g_nl_query[192] = "";
-static char     g_nl_out[192] = "";
-static char     g_ai_status[160] = "";
+static AiConfig     g_ai_ui;
+static int          g_ai_ui_loaded = 0;
+static char         g_nl_query[192] = "";
+static char         g_nl_out[192] = "";
+static char         g_ai_status[256] = "";
+static int          g_ai_status_err = 0;
+static volatile int g_ai_test_busy = 0;
+static AiConfig     g_ai_test_cfg;
 
 /* ===== Settings Tab 3: REMOTE PROBE ===== */
 static int      g_pr_tcp = 0;
@@ -23,23 +26,63 @@ static char     g_lic_input[512] = "";
 static char     g_lic_msg[160] = "";
 
 /* ===== Standalone AI Host Analysis Modal ===== */
-static int      g_aim_open = 0;
-static int      g_aim_just_opened = 0;
+static int          g_aim_open = 0;
+static int          g_aim_just_opened = 0;
 static volatile int g_aim_busy = 0;
-static char     g_aim_ip[MAX_IP_LEN] = "";
-static char     g_aim_ctx[2048] = "";
-static char     g_aim_prompt[256] = "";
-static int      g_aim_prompt_edit = 0;
-static char     g_aim_result[4096] = "";
+static char         g_aim_ip[MAX_IP_LEN] = "";
+static char         g_aim_ctx[2048] = "";
+static char         g_aim_prompt[256] = "";
+static int          g_aim_prompt_edit = 0;
+static char         g_aim_result[4096] = "";
+static float        g_aim_scroll = 0.0f;
+
+static void *ai_test_worker(void *arg) {
+  (void)arg;
+  char msg[256] = "";
+  int rc = ai_analyst_test(&g_ai_test_cfg, msg, sizeof(msg));
+  g_ai_status_err = (rc != 0);
+  snprintf(g_ai_status, sizeof(g_ai_status), "%s", msg);
+  g_ai_test_busy = 0;
+  return NULL;
+}
 
 static int p2_tb(int id, Rectangle r, char *buf, int sz, int *edit_id) {
+  int clicked_inside = 0;
   if (IsMouseButtonPressed(MOUSE_BUTTON_LEFT)) {
-    if (CheckCollisionPointRec(GetMousePosition(), r)) *edit_id = id;
-    else if (*edit_id == id) *edit_id = 0;
+    if (CheckCollisionPointRec(GetMousePosition(), r)) {
+      *edit_id = id;
+      clicked_inside = 1;
+    } else if (*edit_id == id) {
+      *edit_id = 0;
+    }
   }
   int ret = ui_textbox(r, buf, sz, *edit_id == id);
-  if (ret) *edit_id = (*edit_id == id) ? 0 : id;
+  if (ret && !clicked_inside && *edit_id == id) *edit_id = 0;
   return ret;
+}
+
+static int ai_preset_active(const char *substr, AiProvider prov) {
+  if (g_ai_ui.provider != prov) return 0;
+  if (!substr || !substr[0]) return 1;
+  return strstr(g_ai_ui.endpoint, substr) != NULL;
+}
+
+static void ai_apply_preset(AiProvider prov, const char *ep, const char *model,
+                            const char *label, int *edit_id) {
+  *edit_id = 0;
+  g_ai_ui.provider = prov;
+  g_ai_ui.enabled = 1;
+  snprintf(g_ai_ui.endpoint, sizeof(g_ai_ui.endpoint), "%s", ep);
+  snprintf(g_ai_ui.model, sizeof(g_ai_ui.model), "%s", model);
+  ai_analyst_set_config(&g_ai_ui);
+  g_ai_status_err = 0;
+  if (prov == AI_PROVIDER_OLLAMA) {
+    snprintf(g_ai_status, sizeof(g_ai_status),
+             "Switched to %s — click TEST CONNECTION to verify local Ollama.", label);
+  } else {
+    snprintf(g_ai_status, sizeof(g_ai_status),
+             "Switched to %s — paste your API key, then click SAVE / TEST.", label);
+  }
 }
 
 static void draw_tab_ai(int cx, int cy, int cw, int ch, int *edit_id) {
@@ -52,47 +95,123 @@ static void draw_tab_ai(int cx, int cy, int cw, int ch, int *edit_id) {
                     g_ai_ui.enabled ? COLOR_GREEN : COLOR_TEXT_DIM);
   y += 22;
 
-  if (ui_toggle_chip((Rectangle){(float)cx, (float)y, 118.0f, 22.0f},
-                     g_ai_ui.enabled ? "AI ENABLED" : "AI DISABLED",
-                     g_ai_ui.enabled, COLOR_GREEN, 1, 7))
+  /* Row 1: Master enable + Provider presets (auto-applies & saves immediately) */
+  int px = cx;
+  if (ui_toggle_chip((Rectangle){(float)px, (float)y, 76.0f, 22.0f},
+                     g_ai_ui.enabled ? "AI: ON" : "AI: OFF",
+                     g_ai_ui.enabled, COLOR_GREEN, 1, 7)) {
     g_ai_ui.enabled = !g_ai_ui.enabled;
-  if (ui_toggle_chip((Rectangle){(float)(cx + 126), (float)y, 126.0f, 22.0f},
-                     "LOCAL OLLAMA", g_ai_ui.provider == AI_PROVIDER_OLLAMA, COLOR_ACCENT2, 1, 7)) {
-    g_ai_ui.provider = AI_PROVIDER_OLLAMA;
-    snprintf(g_ai_ui.endpoint, sizeof(g_ai_ui.endpoint), "http://localhost:11434/api/generate");
-    snprintf(g_ai_ui.model, sizeof(g_ai_ui.model), "llama3.2");
+    ai_analyst_set_config(&g_ai_ui);
+    g_ai_status_err = 0;
+    snprintf(g_ai_status, sizeof(g_ai_status),
+             g_ai_ui.enabled ? "AI Analyst enabled." : "AI Analyst disabled.");
   }
-  if (ui_toggle_chip((Rectangle){(float)(cx + 258), (float)y, 146.0f, 22.0f},
-                     "OPENAI-COMPAT BYOK", g_ai_ui.provider == AI_PROVIDER_OPENAI, COLOR_AMBER, 1, 7)) {
-    g_ai_ui.provider = AI_PROVIDER_OPENAI;
-    snprintf(g_ai_ui.endpoint, sizeof(g_ai_ui.endpoint), "https://api.openai.com/v1/chat/completions");
-    snprintf(g_ai_ui.model, sizeof(g_ai_ui.model), "gpt-4o-mini");
+  px += 82;
+
+  if (ui_toggle_chip((Rectangle){(float)px, (float)y, 70.0f, 22.0f},
+                     "OLLAMA", ai_preset_active(NULL, AI_PROVIDER_OLLAMA), COLOR_ACCENT2, 1, 7)) {
+    ai_apply_preset(AI_PROVIDER_OLLAMA, "http://localhost:11434/api/generate",
+                    "llama3.2", "Local Ollama", edit_id);
   }
-  y += 32;
+  px += 75;
+
+  if (ui_toggle_chip((Rectangle){(float)px, (float)y, 90.0f, 22.0f},
+                     "OPENAI GPT", ai_preset_active("openai.com", AI_PROVIDER_OPENAI), COLOR_GREEN, 1, 7)) {
+    ai_apply_preset(AI_PROVIDER_OPENAI, "https://api.openai.com/v1/chat/completions",
+                    "gpt-4o-mini", "OpenAI GPT", edit_id);
+  }
+  px += 95;
+
+  if (ui_toggle_chip((Rectangle){(float)px, (float)y, 68.0f, 22.0f},
+                     "GEMINI", ai_preset_active("googleapis.com", AI_PROVIDER_OPENAI), COLOR_AMBER, 1, 7)) {
+    ai_apply_preset(AI_PROVIDER_OPENAI, "https://generativelanguage.googleapis.com/v1beta/openai/chat/completions",
+                    "gemini-2.5-flash", "Google Gemini", edit_id);
+  }
+  px += 73;
+
+  if (ui_toggle_chip((Rectangle){(float)px, (float)y, 68.0f, 22.0f},
+                     "CLAUDE", ai_preset_active(NULL, AI_PROVIDER_ANTHROPIC), COLOR_SOFT_ORANGE, 1, 7)) {
+    ai_apply_preset(AI_PROVIDER_ANTHROPIC, "https://api.anthropic.com/v1/messages",
+                    "claude-sonnet-4-20250514", "Anthropic Claude", edit_id);
+  }
+  px += 73;
+
+  int is_other_oai = (g_ai_ui.provider == AI_PROVIDER_OPENAI &&
+                      !strstr(g_ai_ui.endpoint, "openai.com") &&
+                      !strstr(g_ai_ui.endpoint, "googleapis.com"));
+  if (ui_toggle_chip((Rectangle){(float)px, (float)y, 96.0f, 22.0f},
+                     "GROQ / CUSTOM", is_other_oai, COLOR_TEXT_SEC, 1, 7)) {
+    ai_apply_preset(AI_PROVIDER_OPENAI, "https://api.groq.com/openai/v1/chat/completions",
+                    "llama-3.3-70b-versatile", "Groq / Custom OpenAI-Compat", edit_id);
+  }
+  y += 30;
 
   DrawTextC("Endpoint URL:", cx, y + 5, 8, COLOR_TEXT_SEC);
-  p2_tb(301, (Rectangle){(float)(cx + 104), (float)y, (float)(cw - 104), 22.0f},
+  p2_tb(301, (Rectangle){(float)(cx + 100), (float)y, (float)(cw - 100), 22.0f},
         g_ai_ui.endpoint, (int)sizeof(g_ai_ui.endpoint), edit_id);
   y += 28;
 
   DrawTextC("Model Name:", cx, y + 5, 8, COLOR_TEXT_SEC);
-  p2_tb(302, (Rectangle){(float)(cx + 104), (float)y, 210.0f, 22.0f},
+  p2_tb(302, (Rectangle){(float)(cx + 100), (float)y, 190.0f, 22.0f},
         g_ai_ui.model, (int)sizeof(g_ai_ui.model), edit_id);
-  DrawTextC("API Key:", cx + 324, y + 5, 8, COLOR_TEXT_SEC);
-  p2_tb(303, (Rectangle){(float)(cx + 382), (float)y, (float)(cw - 382), 22.0f},
-        g_ai_ui.api_key, (int)sizeof(g_ai_ui.api_key), edit_id);
-  if (!g_ai_ui.api_key[0] && *edit_id != 303)
-    DrawTextC("(optional for local Ollama)", cx + 388, y + 6, 7, COLOR_TEXT_DIM);
-  y += 32;
 
-  if (ui_action_btn((Rectangle){(float)cx, (float)y, 120.0f, 24.0f},
-                    "SAVE AI CONFIG", COLOR_GREEN, 1, 8)) {
+  DrawTextC("API Key:", cx + 298, y + 5, 8, COLOR_TEXT_SEC);
+  int kb_x = cx + 354;
+  int paste_w = 50, clr_w = 34;
+  int kb_w = (cx + cw) - kb_x - paste_w - clr_w - 8;
+  if (kb_w < 100) kb_w = 100;
+  p2_tb(303, (Rectangle){(float)kb_x, (float)y, (float)kb_w, 22.0f},
+        g_ai_ui.api_key, (int)sizeof(g_ai_ui.api_key), edit_id);
+  if (!g_ai_ui.api_key[0] && *edit_id != 303) {
+    ui_clip_text(kb_x + 6, y + 6, 7, COLOR_TEXT_DIM, kb_w - 10,
+                 g_ai_ui.provider == AI_PROVIDER_OLLAMA
+                     ? "(optional for local Ollama)"
+                     : "sk-... / AIza... / sk-ant-...");
+  }
+  if (ui_action_btn((Rectangle){(float)(kb_x + kb_w + 4), (float)y, (float)paste_w, 22.0f},
+                    "PASTE", COLOR_ACCENT2, 1, 7)) {
+    const char *clip = GetClipboardText();
+    if (clip && clip[0]) {
+      snprintf(g_ai_ui.api_key, sizeof(g_ai_ui.api_key), "%s", clip);
+      ai_analyst_set_config(&g_ai_ui);
+      g_ai_status_err = 0;
+      snprintf(g_ai_status, sizeof(g_ai_status), "API key pasted & saved.");
+    }
+  }
+  if (ui_action_btn((Rectangle){(float)(kb_x + kb_w + paste_w + 8), (float)y, (float)clr_w, 22.0f},
+                    "CLR", COLOR_RED, g_ai_ui.api_key[0] != '\0', 7)) {
+    g_ai_ui.api_key[0] = '\0';
     ai_analyst_set_config(&g_ai_ui);
-    snprintf(g_ai_status, sizeof(g_ai_status), "AI Analyst configuration saved.");
+    g_ai_status_err = 0;
+    snprintf(g_ai_status, sizeof(g_ai_status), "API key cleared.");
+  }
+  y += 30;
+
+  if (ui_action_btn((Rectangle){(float)cx, (float)y, 114.0f, 24.0f},
+                    "SAVE CONFIG", COLOR_GREEN, 1, 7)) {
+    ai_analyst_set_config(&g_ai_ui);
+    g_ai_status_err = 0;
+    snprintf(g_ai_status, sizeof(g_ai_status), "Saved: %s (%s)",
+             g_ai_ui.model[0] ? g_ai_ui.model : "default", g_ai_ui.endpoint);
+  }
+  if (ui_action_btn((Rectangle){(float)(cx + 120), (float)y, 132.0f, 24.0f},
+                    g_ai_test_busy ? "TESTING..." : "TEST CONNECTION",
+                    COLOR_ACCENT2, !g_ai_test_busy, 7)) {
+    ai_analyst_set_config(&g_ai_ui);
+    g_ai_test_cfg = g_ai_ui;
+    g_ai_test_busy = 1;
+    g_ai_status_err = 0;
+    snprintf(g_ai_status, sizeof(g_ai_status), "Testing %s...", g_ai_ui.endpoint);
+    platform_thread_t th;
+    if (platform_thread_create(&th, ai_test_worker, NULL) == 0)
+      platform_thread_detach(th);
+    else
+      g_ai_test_busy = 0;
   }
   if (g_ai_status[0])
-    ui_clip_text(cx + 132, y + 6, 8, COLOR_GREEN, cw - 136, g_ai_status);
-  y += 38;
+    ui_clip_text(cx + 260, y + 6, 7, g_ai_status_err ? COLOR_RED : COLOR_GREEN,
+                 cw - 264, g_ai_status);
+  y += 36;
 
   /* Natural Language -> SIPHON Display Filter generator */
   ui_section_header(cx, y, cw, "NATURAL LANGUAGE -> SIPHON DISPLAY FILTER",
@@ -249,8 +368,13 @@ static void ai_launch_worker(void) {
              g_aim_ctx[0] ? g_aim_ctx : "No specific target context selected.");
     return;
   }
+  const char *prov_name = (c.provider == AI_PROVIDER_OLLAMA) ? "Local Ollama"
+                        : (c.provider == AI_PROVIDER_ANTHROPIC) ? "Anthropic Claude"
+                        : (strstr(c.endpoint, "googleapis.com") ? "Google Gemini"
+                        : (strstr(c.endpoint, "openai.com") ? "OpenAI GPT" : "OpenAI-Compat"));
   snprintf(g_aim_result, sizeof(g_aim_result), "Analyzing telemetry via %s (%s)...",
-           c.provider == AI_PROVIDER_OLLAMA ? "Local Ollama" : "OpenAI BYOK", c.model);
+           prov_name, c.model[0] ? c.model : "default");
+  g_aim_scroll = 0.0f;
   if (!g_aim_busy) {
     g_aim_busy = 1;
     platform_thread_t th;
@@ -320,9 +444,16 @@ void gui_ai_draw_modal(int W, int H) {
   DrawRectangle(mx + 12, my + 12, 3, 12, COLOR_ACCENT2);
   DrawTextBold(hdr, mx + 22, my + 11, 10, 0.8f, COLOR_TEXT);
 
-  const char *st_lbl = cfg.enabled
-      ? (cfg.provider == AI_PROVIDER_OLLAMA ? "OLLAMA READY" : "BYOK READY")
-      : "OFFLINE / DISABLED";
+  char st_lbl[72];
+  if (!cfg.enabled) {
+    snprintf(st_lbl, sizeof(st_lbl), "OFFLINE / DISABLED");
+  } else {
+    const char *pn = (cfg.provider == AI_PROVIDER_OLLAMA) ? "OLLAMA"
+                   : (cfg.provider == AI_PROVIDER_ANTHROPIC) ? "CLAUDE"
+                   : (strstr(cfg.endpoint, "googleapis.com") ? "GEMINI"
+                   : (strstr(cfg.endpoint, "openai.com") ? "OPENAI" : "CUSTOM"));
+    snprintf(st_lbl, sizeof(st_lbl), "%s · %.28s", pn, cfg.model[0] ? cfg.model : "model");
+  }
   int st_w = ui_text_w(st_lbl, 7) + 14;
   ui_pill_badge(mx + mw - 38 - st_w, my + 9, st_lbl, 7,
                 cfg.enabled ? COLOR_GREEN : COLOR_TEXT_DIM);
@@ -358,18 +489,61 @@ void gui_ai_draw_modal(int W, int H) {
   DrawRectangleRounded(box, 0.04f, 4, COLOR_TERMINAL_BG);
   DrawRectangleRoundedLinesEx(box, 0.04f, 4, 1.0f, ui_alpha(COLOR_BORDER, 120));
 
-  /* Simple wrapped line rendering */
-  int y = (int)box.y + 8;
-  int maxy = (int)(box.y + box.height) - 16;
+  /* Word-wrapped & scrollable output rendering */
+  if (CheckCollisionPointRec(GetMousePosition(), box)) {
+    g_aim_scroll -= GetMouseWheelMove() * 28.0f;
+  }
+  static char wlines[160][120];
+  int nlines = 0;
+  int max_px = (int)box.width - 28;
   const char *p = g_aim_result;
-  while (*p && y < maxy) {
-    char line[116];
-    int j = 0;
-    while (*p && *p != '\n' && j < 100) line[j++] = *p++;
+  while (*p && nlines < 160) {
+    if (*p == '\n') {
+      wlines[nlines++][0] = '\0';
+      p++;
+      continue;
+    }
+    char line[120];
+    int j = 0, last_sp = -1;
+    const char *start = p;
+    while (*p && *p != '\n' && j < 114) {
+      if (*p == ' ') last_sp = j;
+      line[j++] = *p++;
+      line[j] = '\0';
+      if (ui_text_w(line, 8) > max_px && j > 8) {
+        if (last_sp > 4) {
+          j = last_sp;
+          p = start + last_sp + 1;
+        } else {
+          j--;
+          p--;
+        }
+        line[j] = '\0';
+        break;
+      }
+    }
     if (*p == '\n') p++;
-    line[j] = '\0';
-    ui_clip_text((int)box.x + 10, y, 8, COLOR_TEXT_SEC, (int)box.width - 20, line);
-    y += 16;
+    snprintf(wlines[nlines++], sizeof(wlines[0]), "%s", line);
+  }
+  float content_h = (float)(nlines * 16 + 16);
+  float view_h = box.height;
+  float max_sc = content_h > view_h ? (content_h - view_h) : 0.0f;
+  if (g_aim_scroll < 0.0f) g_aim_scroll = 0.0f;
+  if (g_aim_scroll > max_sc) g_aim_scroll = max_sc;
+
+  BeginScissorModeScaled((int)box.x + 2, (int)box.y + 2, (int)box.width - 10, (int)box.height - 4);
+  int y0 = (int)(box.y + 8 - g_aim_scroll);
+  for (int i = 0; i < nlines; i++) {
+    int ly = y0 + i * 16;
+    if (ly + 16 < (int)box.y || ly > (int)(box.y + box.height)) continue;
+    Color lc = (wlines[i][0] == '1' || wlines[i][0] == '2' || wlines[i][0] == '3' ||
+                wlines[i][0] == '#') ? COLOR_ACCENT2 : COLOR_TEXT_SEC;
+    DrawTextC(wlines[i], (int)box.x + 10, ly, 8, lc);
+  }
+  EndScissorMode();
+  if (max_sc > 0.0f) {
+    draw_custom_scrollbar(box.x + box.width - 7, box.y + 4, 4,
+                          box.height - 8, content_h, &g_aim_scroll);
   }
 
   int fy = my + mh - 34;
