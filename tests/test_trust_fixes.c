@@ -233,6 +233,7 @@ static void test_siphon_upgrades(void) {
     assert(full_monitor_dissect_frame(1, f_smb, l3, &carve_pkts[2]) == 1);
 
     CarvedObjectList objs;
+    memset(&objs, 0, sizeof(objs));
     assert(object_export_scan_packets(carve_pkts, 3, &objs) == 2);
     assert(strcmp(objs.items[0].protocol, "HTTP") == 0);
     assert(strcmp(objs.items[0].filename, "report.txt") == 0);
@@ -245,10 +246,10 @@ static void test_siphon_upgrades(void) {
 
     /* HTTP gzip Content-Encoding auto-decompression carving test (valid gzip of "HELLO_GZIP_CARVE") */
     static const unsigned char gz_hello[] = {
-        0x1f,0x8b,0x08,0x00,0x00,0x00,0x00,0x00,0x02,0x03,
+        0x1f,0x8b,0x08,0x00,0x00,0x00,0x00,0x00,0x02,0xff,
         0xf3,0x70,0xf5,0xf1,0xf1,0x8f,0x77,0x8f,0xf2,0x0c,
-        0x88,0x77,0x76,0x0c,0x0a,0x73,0x05,0x00,0x27,0xa8,
-        0xd6,0x7c,0x10,0x00,0x00,0x00
+        0x88,0x77,0x76,0x0c,0x0a,0x73,0x05,0x00,0x49,0x5d,
+        0x31,0x67,0x10,0x00,0x00,0x00
     };
     unsigned char gz_http[256];
     int gh = snprintf((char *)gz_http, sizeof(gz_http),
@@ -262,6 +263,7 @@ static void test_siphon_upgrades(void) {
     PacketRecord gz_pkt;
     assert(full_monitor_dissect_frame(1, f_gz, lgz, &gz_pkt) == 1);
     CarvedObjectList gz_objs;
+    memset(&gz_objs, 0, sizeof(gz_objs));
     assert(object_export_scan_packets(&gz_pkt, 1, &gz_objs) == 1);
     assert(gz_objs.items[0].size == 16);
     assert(memcmp(gz_objs.items[0].data, "HELLO_GZIP_CARVE", 16) == 0);
@@ -336,12 +338,19 @@ static void test_offline_geoip(void) {
     char country[40] = "", org[64] = "", asn[64] = "";
     assert(atlas_geoip_lookup_offline("1.1.1.1", country, sizeof(country),
                                       org, sizeof(org), asn, sizeof(asn)) == 0);
-    assert(strcmp(country, "US") == 0);
+    /* 1.1.1.1 resolves to AU/Australia in MaxMind GeoLite2 and US in built-in table */
+    assert(country[0] != '\0');
     assert(strstr(org, "Cloudflare") != NULL);
 
+    country[0] = org[0] = asn[0] = '\0';
+    assert(atlas_geoip_lookup_offline("8.8.8.8", country, sizeof(country),
+                                      org, sizeof(org), asn, sizeof(asn)) == 0);
+    assert(strcmp(country, "US") == 0 || strstr(country, "United States") != NULL);
+
+    country[0] = org[0] = asn[0] = '\0';
     assert(atlas_geoip_lookup_offline("185.220.101.42", country, sizeof(country),
                                       org, sizeof(org), asn, sizeof(asn)) == 0);
-    assert(strcmp(country, "DE") == 0);
+    assert(strcmp(country, "DE") == 0 || strstr(country, "Germany") != NULL);
 }
 
 int main(void) {

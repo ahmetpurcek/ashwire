@@ -33,23 +33,24 @@ int main(void) {
     ash_config_init();
     ids_init();
     ids_set_network_range("10.42.0.0/24");
+    const char *scope_ips[3] = { "10.42.0.10", "10.42.0.199", "10.42.0.200" };
+    ids_scope_set(scope_ips, 3);
 
     /* Feed synthetic HTTP SQLi payload into WARDEN */
     PacketRecord pkt;
     memset(&pkt, 0, sizeof(pkt));
-    snprintf(pkt.src_ip, sizeof(pkt.src_ip), "10.42.0.199");
-    snprintf(pkt.dst_ip, sizeof(pkt.dst_ip), "10.42.0.10");
     unsigned char frame[512];
     int len = build_tcp_ipv4_frame(frame, "10.42.0.199", "10.42.0.10",
                                    49152, 80, 0x18,
                                    "GET /login?u=admin' UNION SELECT 1,2,3-- HTTP/1.1\r\nHost: web\r\n\r\n");
+    assert(full_monitor_dissect_frame(1, frame, len, &pkt) == 1);
     ids_process_packet_raw(&pkt, frame, len);
 
     /* Feed synthetic rapid SYN port scan (35 distinct ports) */
-    snprintf(pkt.src_ip, sizeof(pkt.src_ip), "10.42.0.200");
     for (int p = 1000; p < 1035; p++) {
         int slen = build_tcp_ipv4_frame(frame, "10.42.0.200", "10.42.0.10",
                                         50000 + p, (uint16_t)p, 0x02, NULL);
+        assert(full_monitor_dissect_frame(p, frame, slen, &pkt) == 1);
         ids_process_packet_raw(&pkt, frame, slen);
     }
 
