@@ -81,13 +81,12 @@ void gui_init(int width, int height) {
   {
     const char *app_dir = GetApplicationDirectory();
     char fhs_icon[512] = "";
-    ash_resolve_asset("icons/ashwire-icon-dark-256px.png", fhs_icon, sizeof(fhs_icon));
+    ash_resolve_asset("icons/ashwire-256.png", fhs_icon, sizeof(fhs_icon));
     const char *icands[] = {
       fhs_icon[0] ? fhs_icon : "",
-      TextFormat("%s../brand/png/icon/ashwire-icon-dark-256px.png", app_dir),
-      TextFormat("%sbrand/png/icon/ashwire-icon-dark-256px.png", app_dir),
-      "brand/png/icon/ashwire-icon-dark-256px.png",
-      "../brand/png/icon/ashwire-icon-dark-256px.png",
+      TextFormat("%s../assets/icons/ashwire-256.png", app_dir),
+      TextFormat("%sassets/icons/ashwire-256.png", app_dir),
+      "assets/icons/ashwire-256.png",
       "/usr/share/icons/hicolor/256x256/apps/ashwire.png",
     };
     for (int i = 0; i < (int)(sizeof(icands) / sizeof(icands[0])); i++) {

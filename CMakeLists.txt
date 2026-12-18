@@ -369,19 +369,20 @@ install(FILES
 )
 install(FILES
     assets/fonts/DejaVuSans.ttf
+    assets/fonts/DejaVuSans-Bold.ttf
     assets/fonts/JetBrainsMono-Regular.ttf
     assets/fonts/Roboto-Regular.ttf
     DESTINATION ${CMAKE_INSTALL_DATADIR}/ashwire/fonts
 )
-install(FILES brand/png/icon/ashwire-icon-dark-64px.png
+install(FILES assets/icons/ashwire-64.png
     DESTINATION ${CMAKE_INSTALL_DATADIR}/icons/hicolor/64x64/apps
     RENAME ashwire.png
 )
-install(FILES brand/png/icon/ashwire-icon-dark-128px.png
+install(FILES assets/icons/ashwire-128.png
     DESTINATION ${CMAKE_INSTALL_DATADIR}/icons/hicolor/128x128/apps
     RENAME ashwire.png
 )
-install(FILES brand/png/icon/ashwire-icon-dark-256px.png
+install(FILES assets/icons/ashwire-256.png
     DESTINATION ${CMAKE_INSTALL_DATADIR}/icons/hicolor/256x256/apps
     RENAME ashwire.png
 )
