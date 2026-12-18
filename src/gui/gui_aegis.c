@@ -319,11 +319,10 @@ static void ag_draw_left_backbone(int x, int y, int w, int h,
         : (st->mode == AEGIS_MODE_DRYRUN) ? "Dry-run: simulates actions safely in Activity."
         : (st->mode == AEGIS_MODE_APPROVAL) ? "Semi-auto: waits for 1-click approval."
                                           : "Autonomous: applies & reverts actions automatically.";
-    DrawRectangleRounded((Rectangle){(float)cx, (float)cy, (float)cw, 26},
-                         0.18f, 4, ui_alpha(mc, 22));
-    DrawRectangleRoundedLinesEx((Rectangle){(float)cx, (float)cy, (float)cw, 26},
-                                0.18f, 4, 1.0f, ui_alpha(mc, 110));
-    draw_led((float)(cx + 10), (float)(cy + 13), 2.8f, mc, st->mode != AEGIS_MODE_OFF);
+    Rectangle mbox = {(float)cx, (float)cy, (float)cw, 26};
+    DrawRectangleRounded(mbox, ui_roundness(mbox, 4.0f), 4, COLOR_SURFACE);
+    DrawRectangleRoundedLinesEx(mbox, ui_roundness(mbox, 4.0f), 4, 1.0f, ui_alpha(COLOR_BORDER, 90));
+    DrawCircle(cx + 10, cy + 13, 2.6f, mc);
     ui_clip_text(cx + 20, cy + 8, 7, COLOR_TEXT_SEC, cw - 26, mdesc);
     cy += 34;
 
@@ -989,11 +988,10 @@ static void ag_draw_full_rule_builder(int rx, int ry, int rw, int rh) {
     ag_fmt_rule_sentence(&g_ed_rule, g_ed_target_specific, g_ed_dom_specific,
                          sum1, sizeof(sum1), sum2, sizeof(sum2));
     Rectangle sum_box = {(float)cx, (float)fy, (float)cw, 46.0f};
-    DrawRectangleRounded(sum_box, 0.08f, 5, (Color){18, 22, 26, 255});
-    DrawRectangleRoundedLinesEx(sum_box, 0.08f, 5, 1.0f, ui_alpha(COLOR_ACCENT2, 135));
-    DrawRectangle(cx + 1, fy + 6, 3, 34, COLOR_ACCENT2);
-    ui_clip_text(cx + 12, fy + 7, 7, COLOR_TEXT, cw - 20, sum1);
-    ui_clip_text(cx + 12, fy + 25, 7, COLOR_GREEN, cw - 20, sum2);
+    DrawRectangleRounded(sum_box, ui_roundness(sum_box, 4.0f), 5, COLOR_TERMINAL_BG);
+    DrawRectangleRoundedLinesEx(sum_box, ui_roundness(sum_box, 4.0f), 5, 1.0f, ui_alpha(COLOR_BORDER, 100));
+    ui_clip_text(cx + 10, fy + 7, 7, COLOR_TEXT, cw - 18, sum1);
+    ui_clip_text(cx + 10, fy + 25, 7, COLOR_GREEN, cw - 18, sum2);
     fy += 54;
 
     /* Validation */
@@ -1059,14 +1057,14 @@ static void ag_draw_subtab_rules(int rx, int ry, int rw, int rh) {
     int save_w = ui_text_w("SAVE", 7) + 20;
     ui_section_header(cx, cy + 4, cw - new_w - save_w - 14, hdr, COLOR_ACCENT2, "", COLOR_TEXT_DIM);
 
-    if (ui_action_btn((Rectangle){(float)(cx + cw - new_w - save_w - 6), (float)cy,
-                                  (float)save_w, 23},
-                      "SAVE", COLOR_GREEN, 1, 7)) {
+    if (ui_btn_neutral((Rectangle){(float)(cx + cw - new_w - save_w - 6), (float)cy,
+                                   (float)save_w, 23},
+                       "SAVE", 1, 7)) {
         if (aegis_save_config() == 0) ag_ui_msg("Playbook rules saved to disk.");
         else ag_ui_msg("Failed to save rules.");
     }
-    if (ui_action_btn((Rectangle){(float)(cx + cw - new_w), (float)cy, (float)new_w, 23},
-                      "+ NEW RULE", COLOR_ACCENT2, 1, 7)) {
+    if (ui_btn_primary((Rectangle){(float)(cx + cw - new_w), (float)cy, (float)new_w, 23},
+                       "+ NEW RULE", 1, 7)) {
         ag_ed_start_new();
     }
     cy += 30;
@@ -1075,8 +1073,8 @@ static void ag_draw_subtab_rules(int rx, int ry, int rw, int rh) {
     if (list_h < 60) return;
 
     Rectangle lr = {(float)cx, (float)cy, (float)cw, (float)list_h};
-    DrawRectangleRounded(lr, 0.02f, 5, COLOR_TERMINAL_BG);
-    DrawRectangleRoundedLinesEx(lr, 0.02f, 5, 1.0f, ui_alpha(COLOR_BORDER, 120));
+    DrawRectangleRounded(lr, ui_roundness(lr, 4.0f), 5, COLOR_TERMINAL_BG);
+    DrawRectangleRoundedLinesEx(lr, ui_roundness(lr, 4.0f), 5, 1.0f, ui_alpha(COLOR_BORDER, 85));
 
     const int card_h = 88;
     const int gap = 6;
@@ -1098,33 +1096,32 @@ static void ag_draw_subtab_rules(int rx, int ry, int rw, int rh) {
         if (y0 + card_h < cy || y0 > cy + list_h) continue;
 
         Rectangle cr = {(float)(cx + 6), (float)y0, (float)(sc_w - 12), (float)card_h};
-        Color bd = r->enabled ? ui_alpha(COLOR_BORDER, 180) : ui_alpha(COLOR_BORDER, 85);
-        DrawRectangleRounded(cr, 0.06f, 5, r->enabled ? COLOR_SURFACE : (Color){16, 16, 18, 220});
-        DrawRectangleRoundedLinesEx(cr, 0.06f, 5, 1.0f, bd);
-        DrawRectangle((int)cr.x + 1, (int)cr.y + 8, 3, card_h - 16,
-                      r->enabled ? COLOR_ACCENT2 : COLOR_TEXT_DIM);
+        float crn = ui_roundness(cr, 4.0f);
+        Color bd = r->enabled ? ui_alpha(COLOR_BORDER, 100) : ui_alpha(COLOR_BORDER, 55);
+        DrawRectangleRounded(cr, crn, 5, r->enabled ? COLOR_SURFACE : (Color){18, 18, 21, 220});
+        DrawRectangleRoundedLinesEx(cr, crn, 5, 1.0f, bd);
 
         /* Top row: Rule name + target pill + action buttons */
         int bx = (int)(cr.x + cr.width) - 8;
         int del_w = ui_text_w("DEL", 7) + 14;
         int edt_w = ui_text_w("EDIT", 7) + 16;
         int tst_w = ui_text_w("TEST", 7) + 16;
-        int tog_w = ui_text_w("OFF", 7) + 18;
+        int tog_w = ui_text_w("OFF", 7) + 24;
 
         bx -= del_w;
-        if (ui_action_btn((Rectangle){(float)bx, (float)(y0 + 7), (float)del_w, 21},
-                          "DEL", COLOR_RED, 1, 7)) {
+        if (ui_btn_ghost((Rectangle){(float)bx, (float)(y0 + 7), (float)del_w, 21},
+                         "DEL", 1, 1, 7)) {
             aegis_delete_rule(r->id);
             ag_ui_msg("Rule deleted.");
         }
         bx -= (edt_w + 4);
-        if (ui_action_btn((Rectangle){(float)bx, (float)(y0 + 7), (float)edt_w, 21},
-                          "EDIT", COLOR_TEXT_SEC, 1, 7)) {
+        if (ui_btn_neutral((Rectangle){(float)bx, (float)(y0 + 7), (float)edt_w, 21},
+                           "EDIT", 1, 7)) {
             ag_ed_open_existing(r);
         }
         bx -= (tst_w + 4);
-        if (ui_action_btn((Rectangle){(float)bx, (float)(y0 + 7), (float)tst_w, 21},
-                          "TEST", COLOR_SOFT_ORANGE, 1, 7)) {
+        if (ui_btn_neutral((Rectangle){(float)bx, (float)(y0 + 7), (float)tst_w, 21},
+                           "TEST", 1, 7)) {
             const char *sip = r->target_ip[0]
                                   ? r->target_ip
                                   : ((g_scan.device_count > 0 && !g_scan.devices[0].is_gateway)
@@ -1133,8 +1130,8 @@ static void ag_draw_subtab_rules(int rx, int ry, int rw, int rh) {
             ag_ui_msg("Dry-run test logged (%s) -> check Activity.", r->name);
         }
         bx -= (tog_w + 4);
-        if (ui_toggle_chip((Rectangle){(float)bx, (float)(y0 + 7), (float)tog_w, 21},
-                           r->enabled ? "ON" : "OFF", r->enabled, COLOR_GREEN, 1, 7)) {
+        if (ui_toggle_dot((Rectangle){(float)bx, (float)(y0 + 7), (float)tog_w, 21},
+                          r->enabled ? "ON" : "OFF", r->enabled, COLOR_GREEN, 1, 7)) {
             aegis_toggle_rule(r->id);
         }
 
@@ -1223,8 +1220,8 @@ static void ag_draw_subtab_history(int rx, int ry, int rw, int rh,
         int box_h = pn * p_row + 10;
         if (box_h > 186) box_h = 186;
         Rectangle pr = {(float)cx, (float)cy, (float)cw, (float)box_h};
-        DrawRectangleRounded(pr, 0.03f, 5, (Color){26, 22, 16, 235});
-        DrawRectangleRoundedLinesEx(pr, 0.03f, 5, 1.0f, ui_alpha(COLOR_ACCENT2, 170));
+        DrawRectangleRounded(pr, ui_roundness(pr, 4.0f), 5, COLOR_TERMINAL_BG);
+        DrawRectangleRoundedLinesEx(pr, ui_roundness(pr, 4.0f), 5, 1.0f, ui_alpha(COLOR_BORDER, 100));
 
         float pc_h = (float)(pn * p_row + 8);
         float pmax = pc_h - (float)box_h;
@@ -1244,8 +1241,8 @@ static void ag_draw_subtab_history(int rx, int ry, int rw, int rh,
             if (y0 + p_row < cy || y0 > cy + box_h) continue;
 
             Rectangle cr = {(float)(cx + 6), (float)y0, (float)(psw - 12), (float)(p_row - 6)};
-            DrawRectangleRounded(cr, 0.08f, 4, COLOR_SURFACE);
-            DrawRectangleRoundedLinesEx(cr, 0.08f, 4, 1.0f, ui_alpha(COLOR_ACCENT2, 130));
+            DrawRectangleRounded(cr, ui_roundness(cr, 4.0f), 4, COLOR_SURFACE);
+            DrawRectangleRoundedLinesEx(cr, ui_roundness(cr, 4.0f), 4, 1.0f, ui_alpha(COLOR_BORDER, 95));
 
             int ok_w = ui_text_w("APPROVE", 7) + 18;
             int no_w = ui_text_w("REJECT", 7) + 18;

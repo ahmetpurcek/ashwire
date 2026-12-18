@@ -230,23 +230,12 @@ void gui_sonar_focus_ip(const char *ip) {
     g_active_tab = TAB_SONAR;
 }
 
-/* Küçük buton; tıklanırsa 1 */
+/* Küçük buton; tıklanırsa 1 — tek ana vurgu (Ember Kirmizi) + notr yuzey */
 static int ps_chip(Rectangle r, const char *label, int active, Color col,
                    int enabled) {
-    ui_textsel_register_btn(r);
-    int hov = enabled && !g_ps_input_locked &&
-              CheckCollisionPointRec(GetMousePosition(), r);
-    Color bg = active ? ui_alpha(col, 70) : (hov ? COLOR_PANEL_HOVER : COLOR_SURFACE2);
-    Color bd = active ? ui_alpha(col, 220) : ui_alpha(COLOR_BORDER, 150);
-    Color tx = active ? col : (enabled ? COLOR_TEXT_SEC : ui_alpha(COLOR_TEXT_DIM, 120));
-    DrawRectangleRounded(r, 0.28f, 6, bg);
-    DrawRectangleRoundedLinesEx(r, 0.28f, 6, 1.0f, bd);
-    ui_textsel_push_suppress();
-    DrawTextC(label, (int)(r.x + (r.width - ui_text_w(label, 8)) / 2),
-              (int)(r.y + (r.height - 10) / 2), 8, tx);
-    ui_textsel_pop_suppress();
-    if (hov && IsMouseButtonPressed(MOUSE_BUTTON_LEFT)) return 1;
-    return 0;
+    (void)col;
+    if (g_ps_input_locked) enabled = 0;
+    return ui_toggle_chip(r, label, active, COLOR_ACCENT, enabled, 8);
 }
 
 /* Aç/kapa anahtarı */
@@ -257,11 +246,9 @@ static int ps_switch(Rectangle r, int on, const char *label) {
     DrawTextC(label, (int)(r.x - ui_text_w(label, 8) - 8),
               (int)(r.y + (r.height - 10) / 2), 8, COLOR_TEXT_SEC);
     ui_textsel_pop_suppress();
-    DrawRectangleRounded(r, 0.5f, 8, on ? ui_alpha(COLOR_GREEN, 60)
-                                        : (Color){255, 255, 255, 12});
-    DrawRectangleRoundedLinesEx(r, 0.5f, 8, 1.0f,
-                                on ? ui_alpha(COLOR_GREEN, 200)
-                                   : ui_alpha(COLOR_BORDER, 160));
+    DrawRectangleRounded(r, 1.0f, 8, on ? ui_alpha(COLOR_GREEN, 56) : COLOR_SURFACE2);
+    DrawRectangleRoundedLinesEx(r, 1.0f, 8, 1.0f,
+                                on ? ui_alpha(COLOR_GREEN, 120) : ui_alpha(COLOR_BORDER, 100));
     float kx = on ? r.x + r.width - r.height + 2 : r.x + 2;
     DrawCircle((int)(kx + (r.height - 4) / 2), (int)(r.y + r.height / 2),
                r.height / 2 - 3, on ? COLOR_GREEN : COLOR_TEXT_DIM);
@@ -269,10 +256,9 @@ static int ps_switch(Rectangle r, int on, const char *label) {
     return on;
 }
 
-/* Bölüm başlığı */
+/* Bölüm başlığı — temiz sade tipografi */
 static void ps_section(int x, int y, int w, const char *title, const char *hint) {
-    DrawRectangle(x, y + 2, 3, 9, COLOR_ACCENT);
-    DrawTextC(title, x + 9, y, 9, COLOR_TEXT);
+    DrawTextC(title, x, y, 9, COLOR_TEXT);
     if (hint && hint[0])
         DrawTextC(hint, x + w - ui_text_w(hint, 7), y + 2, 7, COLOR_TEXT_DIM);
 }
@@ -305,11 +291,11 @@ static int ps_combo(Rectangle r, const char *const *items, int n, int *sel) {
     ui_textsel_register_btn(r);
     int hov = !g_ps_combo_open && CheckCollisionPointRec(GetMousePosition(), r);
 
-    DrawRectangleRounded(r, 0.15f, 4,
+    DrawRectangleRounded(r, ui_roundness(r, 4.0f), 4,
                          hov || g_ps_combo_open ? COLOR_PANEL_HOVER : COLOR_SURFACE2);
-    DrawRectangleRoundedLinesEx(r, 0.15f, 4, 1.0f,
-                                g_ps_combo_open ? ui_alpha(COLOR_ACCENT, 200)
-                                                : ui_alpha(COLOR_BORDER, 160));
+    DrawRectangleRoundedLinesEx(r, ui_roundness(r, 4.0f), 4, 1.0f,
+                                g_ps_combo_open ? ui_alpha(COLOR_ACCENT, 180)
+                                                : ui_alpha(COLOR_BORDER, 95));
     ui_textsel_push_suppress();
     DrawTextC(items[*sel], (int)(r.x + 8), (int)(r.y + (r.height - 9) / 2),
               9, COLOR_TEXT);
@@ -354,10 +340,9 @@ static void ps_combo_overlay(void) {
     /* gölge + tamamen opak gövde (alpha 255): alttaki widget'lar görünmez */
     DrawRectangleRounded((Rectangle){area.x + 2, area.y + 4,
                                      area.width, area.height},
-                         0.06f, 6, (Color){0, 0, 0, 110});
-    DrawRectangleRounded(area, 0.06f, 6, (Color){24, 24, 27, 255});
-    DrawRectangleRoundedLinesEx(area, 0.06f, 6, 1.0f,
-                                ui_alpha(COLOR_ACCENT, 190));
+                         ui_roundness(area, 4.0f), 6, (Color){0, 0, 0, 120});
+    DrawRectangleRounded(area, ui_roundness(area, 4.0f), 6, COLOR_PANEL);
+    DrawRectangleRoundedLinesEx(area, ui_roundness(area, 4.0f), 6, 1.0f, COLOR_BORDER);
 
     for (int i = 0; i < n; i++) {
         Rectangle ir = {r.x + 3, ly + 3 + i * row, r.width - 6, row};
@@ -936,38 +921,15 @@ static void ps_draw_left(int x, int y, int w, int h) {
 
     run = portscan_is_running();
     const char *sl = run ? "SCANNING..." : "START SCAN";
-    int stopw = 84;
+    int stopw = 80;
     int startw = cw - stopw - 8;
     if (startw < 110) startw = 110;
     Rectangle startb = {(float)cx, (float)by, (float)startw, 26};
     Rectangle stopb = {(float)(cx + startw + 8), (float)by, (float)stopw, 26};
-    ui_textsel_register_btn(startb);
-    ui_textsel_register_btn(stopb);
-    int sh = !g_ps_input_locked && CheckCollisionPointRec(GetMousePosition(), startb);
-    DrawRectangleRounded(startb, 0.28f, 6,
-                         run ? (Color){255, 255, 255, 10}
-                             : ui_alpha(COLOR_ACCENT, sh ? 90 : 60));
-    DrawRectangleRoundedLinesEx(startb, 0.28f, 6, 1.0f,
-                                run ? ui_alpha(COLOR_BORDER, 120)
-                                    : ui_alpha(COLOR_ACCENT, 230));
-    ui_textsel_push_suppress();
-    DrawTextC(sl, (int)(startb.x + (startb.width - ui_text_w(sl, 9)) / 2),
-              (int)(startb.y + 7), 9, run ? COLOR_TEXT_DIM : COLOR_TEXT);
-    ui_textsel_pop_suppress();
-    if (!run && sh && IsMouseButtonPressed(MOUSE_BUTTON_LEFT)) ps_start();
-
-    int sthov = !g_ps_input_locked && CheckCollisionPointRec(GetMousePosition(), stopb);
-    DrawRectangleRounded(stopb, 0.28f, 6,
-                         run ? ui_alpha(COLOR_RED, sthov ? 90 : 55)
-                             : (Color){255, 255, 255, 8});
-    DrawRectangleRoundedLinesEx(stopb, 0.28f, 6, 1.0f,
-                                run ? ui_alpha(COLOR_RED, 220)
-                                    : ui_alpha(COLOR_BORDER, 100));
-    ui_textsel_push_suppress();
-    DrawTextC("STOP", (int)(stopb.x + (stopb.width - ui_text_w("STOP", 8)) / 2),
-              (int)(stopb.y + 8), 8, run ? COLOR_TEXT : COLOR_TEXT_DIM);
-    ui_textsel_pop_suppress();
-    if (run && sthov && IsMouseButtonPressed(MOUSE_BUTTON_LEFT)) {
+    if (ui_btn_primary(startb, sl, !run && !g_ps_input_locked, 9)) {
+        ps_start();
+    }
+    if (ui_btn_danger(stopb, "STOP", run && !g_ps_input_locked, 8)) {
         portscan_stop();
         ps_msg("Stop requested");
     }
@@ -1001,13 +963,7 @@ static Color ps_cvss_color(float cvss) {
 }
 
 static void ps_badge(int *bx, int y, const char *text, Color c) {
-    int w = ui_text_w(text, 7) + 12;
-    DrawRectangleRounded((Rectangle){(float)*bx, (float)y, (float)w, 15},
-                         0.5f, 4, ui_alpha(c, 30));
-    DrawRectangleRoundedLinesEx(
-        (Rectangle){(float)*bx, (float)y, (float)w, 15}, 0.5f, 4, 1.0f,
-        ui_alpha(c, 130));
-    DrawTextC(text, *bx + 6, y + 3, 7, c);
+    int w = ui_pill_badge(*bx, y, text, 7, c);
     *bx += w + 5;
 }
 
@@ -1052,7 +1008,7 @@ static void ps_draw_target_list(int x, int y, int w, int h) {
     }
 
     const char *ulbl = g_ps_upd_busy ? "UPDATING..." : "UPDATE NVD/KEV";
-    int uw = ui_text_w(ulbl, 7) + 14;
+    int uw = ui_text_w(ulbl, 8) + 16;
     Rectangle ubtn = {rbtn.x - 6.0f - (float)uw, (float)(y + 4), (float)uw, 18};
     if (ps_chip(ubtn, ulbl, g_ps_upd_busy, COLOR_GREEN, !g_ps_upd_busy))
         ps_start_nvd_update();
@@ -1113,13 +1069,13 @@ static void ps_draw_target_list(int x, int y, int w, int h) {
                          PS_UI_TARGET_H - 4};
         int sel = (i == g_ps_sel_target);
         int hov = CheckCollisionPointRec(GetMousePosition(), row);
-        DrawRectangleRounded(row, 0.12f, 5,
-                             sel ? ui_alpha(COLOR_ACCENT, 30)
-                                 : (hov ? (Color){255, 255, 255, 10}
-                                        : (Color){255, 255, 255, 4}));
+        DrawRectangleRounded(row, ui_roundness(row, 4.0f), 4,
+                             sel ? ui_alpha(COLOR_ACCENT, 26)
+                                 : (hov ? (Color){255, 255, 255, 9}
+                                        : (Color){255, 255, 255, 3}));
         if (sel)
-            DrawRectangleRoundedLinesEx(row, 0.12f, 5, 1.0f,
-                                        ui_alpha(COLOR_ACCENT, 110));
+            DrawRectangle((int)row.x + 1, (int)row.y + 6, 2, (int)row.height - 12,
+                          COLOR_ACCENT);
 
         DrawTextC(g_ps_sums[i].target_ip, (int)row.x + 8, (int)row.y + 5, 9,
                   COLOR_TEXT);
@@ -1439,19 +1395,12 @@ static void ps_draw_detail(int x, int y, int w, int h) {
             DrawCircle(x + 115, ry + 10, 3, COLOR_SOFT_ORANGE);
         ps_text_clip(x + 122, ry + 5, 7, vc, 154, ver);
 
-        /* CVE / CVSS ayrı sütunu */
+        /* CVE / CVSS ayrı sütunu — cercevesiz yumusak skor etiketi */
         if (p->vuln_count > 0) {
             Color vcve = cve_severity_color(p->vulns[0].severity);
             char score[12];
             snprintf(score, sizeof(score), "%.1f", p->vulns[0].cvss);
-            int sw = ui_text_w(score, 7) + 10;
-            DrawRectangleRounded((Rectangle){(float)(x + 282), (float)(ry + 3),
-                                             (float)sw, 15},
-                                 0.4f, 4, ui_alpha(vcve, 38));
-            DrawRectangleRoundedLinesEx(
-                (Rectangle){(float)(x + 282), (float)(ry + 3), (float)sw, 15},
-                0.4f, 4, 1.0f, ui_alpha(vcve, 170));
-            DrawTextC(score, x + 287, ry + 6, 7, vcve);
+            int sw = ui_pill_badge(x + 282, ry + 3, score, 7, vcve);
 
             char cid[48];
             if (p->vuln_count > 1)
@@ -1502,11 +1451,9 @@ static void ps_draw_detail(int x, int y, int w, int h) {
     selp = &g_ps_view.ports[g_ps_sel_port];
     Rectangle card = {(float)(x + 8), (float)(y + h - card_h),
                       (float)(w - 16), (float)(card_h - 6)};
-    Color card_bd = (selp->vuln_count > 0)
-                        ? ui_alpha(cve_severity_color(selp->vulns[0].severity), 140)
-                        : ui_alpha(COLOR_ACCENT, 90);
-    DrawRectangleRounded(card, 0.05f, 6, (Color){255, 255, 255, 5});
-    DrawRectangleRoundedLinesEx(card, 0.05f, 6, 1.0f, card_bd);
+    DrawRectangleRounded(card, ui_roundness(card, 4.0f), 6, COLOR_TERMINAL_BG);
+    DrawRectangleRoundedLinesEx(card, ui_roundness(card, 4.0f), 6, 1.0f,
+                                ui_alpha(COLOR_BORDER, 90));
 
     char l1[192];
     snprintf(l1, sizeof(l1), "%d/%s  ·  %.20s  ·  %.20s", selp->port,
@@ -1732,17 +1679,16 @@ static void ps_draw_audit_modal(int W, int H) {
     Rectangle mr = {(float)mx, (float)my, (float)mw, (float)mh};
 
     DrawRectangleRounded((Rectangle){mr.x + 3, mr.y + 4, mr.width, mr.height},
-                         0.03f, 6, (Color){0, 0, 0, 140});
-    DrawRoundedPanel(mr, COLOR_PANEL, ui_alpha(COLOR_ORANGE, 180));
+                         ui_roundness(mr, 5.0f), 6, (Color){0, 0, 0, 140});
+    DrawRoundedPanel(mr, COLOR_PANEL, COLOR_BORDER);
 
     int cx = mx + 14;
     int cw = mw - 28;
     int cy = my + 12;
 
-    DrawRectangle(cx, cy + 2, 3, 12, COLOR_ORANGE);
-    DrawTextC("SONAR ACTIVE AUDIT FINDINGS", cx + 10, cy, 10, COLOR_TEXT);
+    DrawTextC("SONAR ACTIVE AUDIT FINDINGS", cx, cy, 10, COLOR_TEXT);
     Rectangle xbtn = {(float)(mx + mw - 30), (float)(my + 8), 20.0f, 20.0f};
-    if (ui_action_btn(xbtn, "X", COLOR_RED, 1, 8) || IsKeyPressed(KEY_ESCAPE)) {
+    if (ui_btn_ghost(xbtn, "x", 1, 1, 8) || IsKeyPressed(KEY_ESCAPE)) {
         g_ps_audit_modal = 0;
         return;
     }

@@ -296,8 +296,8 @@ static void draw_tab_notifications(int cx, int cy, int cw, int ch) {
   y += 32;
 
   /* Save & Send Test */
-  if (ui_action_btn((Rectangle){(float)cx, (float)y, 122.0f, 24.0f},
-                    "SAVE CONFIG", COLOR_GREEN, 1, 8)) {
+  if (ui_btn_primary((Rectangle){(float)cx, (float)y, 122.0f, 24.0f},
+                     "SAVE CONFIG", 1, 8)) {
     g_ncfg.syslog_port = atoi(g_ncfg_port_str);
     g_ncfg.rate_limit_per_min = atoi(g_ncfg_rate_str);
     notifier_set_config(&g_ncfg);
@@ -332,13 +332,12 @@ void gui_settings_draw_modal(int W, int H) {
   int my = (H - mh) / 2;
   Rectangle mr = {(float)mx, (float)my, (float)mw, (float)mh};
 
-  DrawRoundedPanel(mr, (Color){20, 20, 23, 255}, ui_alpha(COLOR_ACCENT2, 185));
-  DrawRectangle(mx + 12, my + 12, 3, 12, COLOR_ACCENT2);
+  DrawRoundedPanel(mr, COLOR_PANEL, COLOR_BORDER);
   DrawTextBold("SETTINGS & INTEGRATIONS",
-               mx + 22, my + 11, 10, 0.8f, COLOR_TEXT);
+               mx + 14, my + 11, 10, 0.7f, COLOR_TEXT);
 
   Rectangle xbtn = {(float)(mx + mw - 30), (float)(my + 8), 22.0f, 20.0f};
-  if (ui_action_btn(xbtn, "X", COLOR_RED, 1, 8) || IsKeyPressed(KEY_ESCAPE)) {
+  if (ui_btn_ghost(xbtn, "x", 1, 1, 8) || IsKeyPressed(KEY_ESCAPE)) {
     g_set_open = 0;
     return;
   }

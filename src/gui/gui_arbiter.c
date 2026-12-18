@@ -1117,8 +1117,8 @@ static void dui_draw_blocklist_right(int x, int y, int w, int h) {
                  in_w - 14, "e.g. instagram.com, *.youtube.com, *tiktok*");
 
   Rectangle bb = {(float)(in_x + in_w + 8), (float)r1y, (float)ban_w, 24.0f};
-  if (ui_action_btn(bb, "BLOCK", COLOR_RED,
-                    !job_on && nsel > 0 && g_dec_domain[0] != '\0', 9))
+  if (ui_btn_primary(bb, "BLOCK",
+                     !job_on && nsel > 0 && g_dec_domain[0] != '\0', 9))
     dui_do_ban();
   if (entered && g_dec_domain[0] && nsel > 0) dui_do_ban();
 
@@ -1206,9 +1206,8 @@ static void dui_draw_blocklist_right(int x, int y, int w, int h) {
       g_dec_scroll_doms = 0;
     }
 
-    DrawRectangle(cx, ly + 11, 3, 10, COLOR_RED);
-    DrawTextC("ACTIVE RULES", cx + 9, ly + 10, 9, COLOR_TEXT);
-    int bx = cx + 9 + ui_text_w("ACTIVE RULES", 9) + 6;
+    DrawTextC("ACTIVE RULES", cx, ly + 10, 9, COLOR_TEXT);
+    int bx = cx + ui_text_w("ACTIVE RULES", 9) + 7;
     char cnt[24];
     snprintf(cnt, sizeof(cnt), "%d", g_dec_snap_n);
     if (bx + ui_text_w(cnt, 7) + 14 < (int)sb.x)

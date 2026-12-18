@@ -357,12 +357,10 @@ static int nm_switch(int label_x, Rectangle r, int on, const char *label) {
                  COLOR_TEXT_SEC, lmax, label);
     ui_textsel_pop_suppress();
   }
-  DrawRectangleRounded(r, 0.5f, 8,
-                       on ? ui_alpha(COLOR_GREEN, 58)
-                          : (Color){255, 255, 255, 12});
-  DrawRectangleRoundedLinesEx(r, 0.5f, 8, 1.0f,
-                              on ? ui_alpha(COLOR_GREEN, 200)
-                                 : ui_alpha(COLOR_BORDER, 150));
+  DrawRectangleRounded(r, 1.0f, 8, on ? ui_alpha(COLOR_GREEN, 56) : COLOR_SURFACE2);
+  DrawRectangleRoundedLinesEx(r, 1.0f, 8, 1.0f,
+                              on ? ui_alpha(COLOR_GREEN, 110)
+                                 : ui_alpha(COLOR_BORDER, 95));
   float kx = on ? r.x + r.width - r.height + 2.0f : r.x + 2.0f;
   DrawCircle((int)(kx + (r.height - 4.0f) * 0.5f),
              (int)(r.y + r.height * 0.5f), r.height * 0.5f - 3.0f,
@@ -408,14 +406,14 @@ static const char *nm_domain_kind_lbl(unsigned char kind) {
 static void nm_draw_inspector(int x, int y, int w, int h,
                               const PacketRecord *sel_p) {
   DrawRoundedPanel((Rectangle){(float)x, (float)y, (float)w, (float)h},
-                   COLOR_SURFACE, ui_alpha(COLOR_ACCENT, 115));
+                   COLOR_SURFACE, ui_alpha(COLOR_BORDER, 105));
 
   int cx = x + 10;
   char buf[256];
 
   /* Sag ust: X kapat + Akisi Takip Et (Follow Stream) */
   Rectangle xbtn = {(float)(x + w - 28), (float)(y + 6), 18.0f, 18.0f};
-  if (ui_action_btn(xbtn, "X", COLOR_RED, 1, 8)) {
+  if (ui_btn_ghost(xbtn, "x", 1, 1, 8)) {
     g_selected_packet_num = -1;
     g_selected_layer = -1;
     g_scroll_pdu_detail = 0;
@@ -452,10 +450,9 @@ static void nm_draw_inspector(int x, int y, int w, int h,
   }
 
   /* Sol ust: Paket basligi + protokol + VLAN + boyut + Domain/SNI rozeti */
-  DrawRectangle(cx, y + 10, 3, 9, COLOR_ACCENT);
   snprintf(buf, sizeof(buf), "PACKET #%d", sel_p->packet_number);
-  DrawTextC(buf, cx + 9, y + 9, 9, COLOR_TEXT);
-  int bx = cx + 9 + ui_text_w(buf, 9) + 8;
+  DrawTextC(buf, cx, y + 9, 9, COLOR_TEXT);
+  int bx = cx + ui_text_w(buf, 9) + 8;
 
   if (bx + ui_text_w(sel_p->protocol, 7) + 12 <= lim)
     bx += ui_pill_badge(bx, y + 7, sel_p->protocol, 7,
@@ -522,8 +519,8 @@ static void nm_draw_inspector(int x, int y, int w, int h,
   /* ---- Sol: PDU Katman Agaci ---- */
   {
     Rectangle pa = {(float)cx, (float)body_y, (float)left_w, (float)body_h};
-    DrawRectangleRounded(pa, 0.025f, 4, (Color){18, 18, 20, 255});
-    DrawRectangleRoundedLinesEx(pa, 0.025f, 4, 1.0f, ui_alpha(COLOR_BORDER, 100));
+    DrawRectangleRounded(pa, ui_roundness(pa, 4.0f), 4, COLOR_TERMINAL_BG);
+    DrawRectangleRoundedLinesEx(pa, ui_roundness(pa, 4.0f), 4, 1.0f, ui_alpha(COLOR_BORDER, 80));
 
     /* Toplam icerik yuksekligi */
     int content_h = 6;
@@ -559,18 +556,19 @@ static void nm_draw_inspector(int x, int y, int w, int h,
 
       Rectangle lr = {(float)(cx + 4), (float)cy2, (float)row_w, 22.0f};
       int hov = CheckCollisionPointRec(GetMousePosition(), lr);
-      DrawRectangleRounded(lr, 0.14f, 4,
-                           open ? ui_alpha(lc, 28)
-                                : (hov ? (Color){255, 255, 255, 10}
+      float lrn = ui_roundness(lr, 4.0f);
+      DrawRectangleRounded(lr, lrn, 4,
+                           open ? ui_alpha(lc, 24)
+                                : (hov ? (Color){255, 255, 255, 9}
                                        : COLOR_SURFACE));
-      DrawRectangleRoundedLinesEx(lr, 0.14f, 4, 1.0f,
-                                  open ? ui_alpha(lc, 150)
-                                       : ui_alpha(COLOR_BORDER, 90));
+      if (open) {
+        DrawRectangle((int)lr.x, (int)lr.y + 3, 2, (int)lr.height - 6, lc);
+      }
 
-      /* [+]/[-] kutusu */
-      Rectangle tb = {lr.x + 4, lr.y + 3, 15, 16};
+      /* [+]/[-] dugmesi — cercevesiz yumusak ton */
+      Rectangle tb = {lr.x + 5, lr.y + 3, 15, 16};
       ui_textsel_register_btn(tb);
-      DrawRectangleRounded(tb, 0.25f, 3, ui_alpha(lc, 40));
+      DrawRectangleRounded(tb, ui_roundness(tb, 3.0f), 3, ui_alpha(lc, 30));
       ui_textsel_push_suppress();
       DrawTextC(open ? "-" : "+", (int)tb.x + 4, (int)tb.y + 3, 9, lc);
       ui_textsel_pop_suppress();
@@ -631,8 +629,8 @@ static void nm_draw_inspector(int x, int y, int w, int h,
   /* ---- Sag: Hex & ASCII Dump (Katman Byte Vurgulu) ---- */
   {
     Rectangle ha = {(float)right_x, (float)body_y, (float)right_w, (float)body_h};
-    DrawRectangleRounded(ha, 0.025f, 4, COLOR_TERMINAL_BG);
-    DrawRectangleRoundedLinesEx(ha, 0.025f, 4, 1.0f, ui_alpha(COLOR_BORDER, 100));
+    DrawRectangleRounded(ha, ui_roundness(ha, 4.0f), 4, COLOR_TERMINAL_BG);
+    DrawRectangleRoundedLinesEx(ha, ui_roundness(ha, 4.0f), 4, 1.0f, ui_alpha(COLOR_BORDER, 80));
 
     /* Ust bilgi seridi */
     int htop_h = 18;
@@ -668,13 +666,13 @@ static void nm_draw_inspector(int x, int y, int w, int h,
       if (g_scroll_hex_dump > hmax) g_scroll_hex_dump = hmax;
     }
 
-    /* Sabit hizali sutun koordinatlari (orantili fontta bile tam hiza) */
-    int avail_w = right_w - (hmax > 0 ? 16 : 10);
-    int show_ascii = (avail_w >= 412);
-    int cell_w = (avail_w >= 430) ? 16 : 15;
+    /* Sabit hizali sutun koordinatlari (sag kenarda ASCII tasmamasi icin kontrollu) */
+    int avail_w = right_w - (hmax > 0 ? 18 : 12);
+    int show_ascii = (avail_w >= 400);
+    int cell_w = (avail_w >= 460) ? 16 : 14;
     int off_x  = right_x + 8;
-    int hex_x  = off_x + 38;
-    int asc_x  = hex_x + 16 * cell_w + 14;
+    int hex_x  = off_x + 36;
+    int asc_x  = hex_x + 16 * cell_w + 12;
 
     BeginScissorModeScaled(right_x + 2, hview_y,
                            hmax > 0 ? (right_w - 9) : (right_w - 4), hview_h);
@@ -836,11 +834,11 @@ void draw_panel_siphon(int W, int H) {
     }
     cy += 15;
 
-    int ip_list_h = 98;
+    int ip_list_h = 92;
     Rectangle ip_area = {(float)lx, (float)cy, (float)lw, (float)ip_list_h};
-    DrawRectangleRounded(ip_area, 0.03f, 4, (Color){18, 18, 20, 255});
-    DrawRectangleRoundedLinesEx(ip_area, 0.03f, 4, 1.0f,
-                                ui_alpha(COLOR_BORDER, 115));
+    DrawRectangleRounded(ip_area, ui_roundness(ip_area, 4.0f), 4, COLOR_TERMINAL_BG);
+    DrawRectangleRoundedLinesEx(ip_area, ui_roundness(ip_area, 4.0f), 4, 1.0f,
+                                ui_alpha(COLOR_BORDER, 85));
 
     int item_h = 22;
     float ip_content = (float)(g_mon_count * item_h + 4);
@@ -870,13 +868,11 @@ void draw_panel_siphon(int W, int H) {
       int sel = (strcmp(g_nm_target, g_mon_ips[i]) == 0);
       int hov = CheckCollisionPointRec(GetMousePosition(), db);
       if (sel) {
-        DrawRectangleRounded(db, 0.16f, 4, ui_alpha(COLOR_ACCENT, 28));
-        DrawRectangleRoundedLinesEx(db, 0.16f, 4, 1.0f,
-                                    ui_alpha(COLOR_ACCENT, 120));
+        DrawRectangleRounded(db, ui_roundness(db, 3.0f), 4, ui_alpha(COLOR_ACCENT, 26));
         DrawRectangle((int)db.x + 1, (int)db.y + 3, 2, (int)db.height - 6,
                       COLOR_ACCENT);
       } else if (hov) {
-        DrawRectangleRounded(db, 0.16f, 4, (Color){255, 255, 255, 10});
+        DrawRectangleRounded(db, ui_roundness(db, 3.0f), 4, (Color){255, 255, 255, 9});
       }
       DrawCircle((int)db.x + 9, (int)db.y + 9, 2.2f,
                  sel ? COLOR_ACCENT : COLOR_GREEN);
@@ -958,10 +954,9 @@ void draw_panel_siphon(int W, int H) {
 
       int box_h = 44 + (!spoof_on ? 14 : 0) + (wlan ? 14 : 0);
       Rectangle mb = {(float)lx, (float)cy, (float)lw, (float)box_h};
-      DrawRectangleRounded(mb, 0.04f, 4, (Color){18, 18, 20, 255});
-      DrawRectangleRoundedLinesEx(mb, 0.04f, 4, 1.0f,
-                                  spoof_on ? ui_alpha(COLOR_GREEN, 100)
-                                           : ui_alpha(COLOR_RED, 120));
+      DrawRectangleRounded(mb, ui_roundness(mb, 4.0f), 4, COLOR_TERMINAL_BG);
+      DrawRectangleRoundedLinesEx(mb, ui_roundness(mb, 4.0f), 4, 1.0f,
+                                  ui_alpha(COLOR_BORDER, 90));
 
       int my = cy + 6;
       draw_led((float)(lx + 9), (float)(my + 5), 2.5f,
@@ -1285,15 +1280,14 @@ void draw_panel_siphon(int W, int H) {
     }
 
     int hx = rx + 10;
-    DrawRectangle(hx, py + 10, 3, 9, COLOR_ACCENT);
     if (strcmp(g_nm_target, "*") == 0)
       snprintf(buf, sizeof(buf), "TRAFFIC  ·  PCAP REPLAY");
     else if (g_nm_target[0])
       snprintf(buf, sizeof(buf), "TRAFFIC  ·  %s", g_nm_target);
     else
       snprintf(buf, sizeof(buf), "PACKET STREAM");
-    DrawTextC(buf, hx + 9, py + 9, 9, COLOR_TEXT);
-    int bx = hx + 9 + ui_text_w(buf, 9) + 8;
+    DrawTextC(buf, hx, py + 9, 9, COLOR_TEXT);
+    int bx = hx + ui_text_w(buf, 9) + 8;
 
     char pcnt[48];
     snprintf(pcnt, sizeof(pcnt), "%d pkts", nm_dpc);
@@ -1614,17 +1608,16 @@ static void nm_draw_pcap_modal(int W, int H) {
   Rectangle mr = {(float)mx, (float)my, (float)mw, (float)mh};
 
   DrawRectangleRounded((Rectangle){mr.x + 3, mr.y + 4, mr.width, mr.height},
-                       0.04f, 6, (Color){0, 0, 0, 130});
-  DrawRoundedPanel(mr, COLOR_PANEL, ui_alpha(COLOR_GREEN, 175));
+                       ui_roundness(mr, 5.0f), 6, (Color){0, 0, 0, 130});
+  DrawRoundedPanel(mr, COLOR_PANEL, COLOR_BORDER);
 
   int cx = mx + 14;
   int cw = mw - 28;
   int cy = my + 12;
 
-  DrawRectangle(cx, cy + 2, 3, 12, COLOR_GREEN);
-  DrawTextC("OPEN PCAP / PCAPNG & FLIGHT RECORDER EVIDENCE", cx + 10, cy, 10, COLOR_TEXT);
+  DrawTextC("OPEN PCAP / PCAPNG & FLIGHT RECORDER EVIDENCE", cx, cy, 10, COLOR_TEXT);
   Rectangle xbtn = {(float)(mx + mw - 30), (float)(my + 8), 20.0f, 20.0f};
-  if (ui_action_btn(xbtn, "X", COLOR_RED, 1, 8) || IsKeyPressed(KEY_ESCAPE)) {
+  if (ui_btn_ghost(xbtn, "x", 1, 1, 8) || IsKeyPressed(KEY_ESCAPE)) {
     g_pcap_modal_open = 0;
     g_pcap_open_edit = 0;
     return;
@@ -1765,18 +1758,17 @@ static void nm_draw_stream_modal(int W, int H) {
   Rectangle mr = {(float)mx, (float)my, (float)mw, (float)mh};
 
   DrawRectangleRounded((Rectangle){mr.x + 3, mr.y + 4, mr.width, mr.height},
-                       0.03f, 6, (Color){0, 0, 0, 140});
-  DrawRoundedPanel(mr, COLOR_PANEL, ui_alpha(COLOR_ACCENT2, 180));
+                       ui_roundness(mr, 5.0f), 6, (Color){0, 0, 0, 140});
+  DrawRoundedPanel(mr, COLOR_PANEL, COLOR_BORDER);
 
   int cx = mx + 14;
   int cw = mw - 28;
   int cy = my + 12;
 
-  DrawRectangle(cx, cy + 2, 3, 12, COLOR_ACCENT2);
-  ui_clip_text(cx + 10, cy, 10, COLOR_TEXT, cw - 150, g_stream_title);
+  ui_clip_text(cx, cy, 10, COLOR_TEXT, cw - 150, g_stream_title);
 
   Rectangle xbtn = {(float)(mx + mw - 30), (float)(my + 8), 20.0f, 20.0f};
-  if (ui_action_btn(xbtn, "X", COLOR_RED, 1, 8) || IsKeyPressed(KEY_ESCAPE)) {
+  if (ui_btn_ghost(xbtn, "x", 1, 1, 8) || IsKeyPressed(KEY_ESCAPE)) {
     g_stream_modal_open = 0;
     return;
   }

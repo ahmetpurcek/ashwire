@@ -111,12 +111,10 @@ static int w_switch(int label_x, Rectangle r, int on, const char *label) {
                  COLOR_TEXT_SEC, lmax, label);
     ui_textsel_pop_suppress();
   }
-  DrawRectangleRounded(r, 0.5f, 8,
-                       on ? ui_alpha(COLOR_GREEN, 58)
-                          : (Color){255, 255, 255, 12});
-  DrawRectangleRoundedLinesEx(r, 0.5f, 8, 1.0f,
-                              on ? ui_alpha(COLOR_GREEN, 200)
-                                 : ui_alpha(COLOR_BORDER, 150));
+  DrawRectangleRounded(r, 1.0f, 8, on ? ui_alpha(COLOR_GREEN, 56) : COLOR_SURFACE2);
+  DrawRectangleRoundedLinesEx(r, 1.0f, 8, 1.0f,
+                              on ? ui_alpha(COLOR_GREEN, 110)
+                                 : ui_alpha(COLOR_BORDER, 95));
   float kx = on ? r.x + r.width - r.height + 2.0f : r.x + 2.0f;
   DrawCircle((int)(kx + (r.height - 4.0f) * 0.5f),
              (int)(r.y + r.height * 0.5f), r.height * 0.5f - 3.0f,
@@ -367,8 +365,8 @@ static void w_draw_left(int x, int y, int w, int h) {
   int map_h = (y + h - footer_h) - cy;
   if (map_h < 60) map_h = 60;
   Rectangle mb = {(float)cx, (float)cy, (float)cw, (float)map_h};
-  DrawRectangleRounded(mb, 0.025f, 4, (Color){18, 18, 20, 255});
-  DrawRectangleRoundedLinesEx(mb, 0.025f, 4, 1.0f, ui_alpha(COLOR_BORDER, 120));
+  DrawRectangleRounded(mb, ui_roundness(mb, 4.0f), 4, COLOR_TERMINAL_BG);
+  DrawRectangleRoundedLinesEx(mb, ui_roundness(mb, 4.0f), 4, 1.0f, ui_alpha(COLOR_BORDER, 85));
 
   int item_h = 48;
   int count  = (g_w_map_mode == 0) ? g_w_hosts.count : g_w_inc_n;
@@ -412,13 +410,12 @@ static void w_draw_left(int x, int y, int w, int h) {
       Color rc = w_host_risk_color(ht->attack_score, ht->victim_score);
 
       if (filtered) {
-        DrawRectangleRounded(row, 0.14f, 4, ui_alpha(COLOR_ACCENT2, 26));
-        DrawRectangleRoundedLinesEx(row, 0.14f, 4, 1.0f,
-                                    ui_alpha(COLOR_ACCENT2, 130));
+        DrawRectangleRounded(row, ui_roundness(row, 4.0f), 4, ui_alpha(COLOR_ACCENT, 26));
+        DrawRectangle((int)row.x + 1, ry + 5, 2, item_h - 13, COLOR_ACCENT);
       } else if (hov) {
-        DrawRectangleRounded(row, 0.14f, 4, (Color){255, 255, 255, 10});
+        DrawRectangleRounded(row, ui_roundness(row, 4.0f), 4, (Color){255, 255, 255, 9});
       } else if (i & 1) {
-        DrawRectangleRounded(row, 0.14f, 4, (Color){255, 255, 255, 3});
+        DrawRectangleRounded(row, ui_roundness(row, 4.0f), 4, (Color){255, 255, 255, 3});
       }
 
       /* Satir 1: risk LED + IP + durum rozeti */
@@ -487,13 +484,12 @@ static void w_draw_left(int x, int y, int w, int h) {
       Color sc = severity_color(inc->worst_severity);
 
       if (filtered) {
-        DrawRectangleRounded(row, 0.14f, 4, ui_alpha(COLOR_ACCENT2, 26));
-        DrawRectangleRoundedLinesEx(row, 0.14f, 4, 1.0f,
-                                    ui_alpha(COLOR_ACCENT2, 130));
+        DrawRectangleRounded(row, ui_roundness(row, 4.0f), 4, ui_alpha(COLOR_ACCENT, 26));
+        DrawRectangle((int)row.x + 1, ry + 5, 2, item_h - 13, COLOR_ACCENT);
       } else if (hov) {
-        DrawRectangleRounded(row, 0.14f, 4, (Color){255, 255, 255, 10});
+        DrawRectangleRounded(row, ui_roundness(row, 4.0f), 4, (Color){255, 255, 255, 9});
       } else if (i & 1) {
-        DrawRectangleRounded(row, 0.14f, 4, (Color){255, 255, 255, 3});
+        DrawRectangleRounded(row, ui_roundness(row, 4.0f), 4, (Color){255, 255, 255, 3});
       }
 
       DrawRectangle((int)row.x + 1, ry + 5, 2, item_h - 13, sc);
@@ -543,17 +539,16 @@ static void w_draw_detail(int x, int y, int w, int h, int raw_idx,
   Color sc = severity_color(al->severity);
 
   DrawRoundedPanel((Rectangle){(float)x, (float)y, (float)w, (float)h},
-                   COLOR_SURFACE, ui_alpha(sc, 120));
+                   COLOR_SURFACE, ui_alpha(COLOR_BORDER, 105));
 
   int cx = x + 10;
   int cw = w - 20;
 
   /* --- Satir 1: Baslik + imza + onem/risk/guven rozetleri + zaman + X --- */
-  DrawRectangle(cx, y + 10, 3, 10, sc);
-  DrawTextC("ALERT DETAILS", cx + 9, y + 9, 9, COLOR_TEXT);
+  DrawTextC("ALERT DETAILS", cx, y + 9, 9, COLOR_TEXT);
 
   Rectangle xbtn = {(float)(x + w - 28), (float)(y + 6), 18.0f, 18.0f};
-  if (ui_action_btn(xbtn, "X", COLOR_RED, 1, 8)) {
+  if (ui_btn_ghost(xbtn, "x", 1, 1, 8)) {
     g_w_detail_closed = 1;
     g_w_sel_raw = -1;
     return;
@@ -563,7 +558,7 @@ static void w_draw_detail(int x, int y, int w, int h, int raw_idx,
   int tsx = (int)xbtn.x - 10 - tsw;
   DrawTextC(al->timestamp, tsx, y + 9, 8, COLOR_TEXT_DIM);
 
-  int bx = cx + 9 + ui_text_w("ALERT DETAILS", 9) + 10;
+  int bx = cx + ui_text_w("ALERT DETAILS", 9) + 10;
   int lim = tsx - 10;
 
   char riskb[32], confb[32];
@@ -757,11 +752,11 @@ void draw_panel_warden(int W, int H) {
     int active = (g_ids_sev_filter == i);
     int hov = CheckCollisionPointRec(GetMousePosition(), cr);
     if (active) {
-      DrawRectangleRoundedLinesEx(cr, 0.035f, 8, 1.4f,
-                                  ui_alpha(cats[i].col, 210));
+      DrawRectangleRoundedLinesEx(cr, ui_roundness(cr, 4.0f), 6, 1.2f,
+                                  ui_alpha(COLOR_ACCENT, 185));
     } else if (hov) {
-      DrawRectangleRoundedLinesEx(cr, 0.035f, 8, 1.0f,
-                                  ui_alpha(cats[i].col, 130));
+      DrawRectangleRoundedLinesEx(cr, ui_roundness(cr, 4.0f), 6, 1.0f,
+                                  ui_alpha(COLOR_BORDER, 210));
     }
     if (hov && IsMouseButtonPressed(MOUSE_BUTTON_LEFT)) {
       g_ids_sev_filter = active ? -1 : i;
@@ -804,14 +799,13 @@ void draw_panel_warden(int W, int H) {
 
   /* 2b) Tehdit Alarmlari Tablosu */
   DrawRoundedPanel((Rectangle){(float)rx, (float)py, (float)rw, (float)tbl_h},
-                   COLOR_SURFACE, ui_alpha(COLOR_BORDER, 130));
+                   COLOR_SURFACE, ui_alpha(COLOR_BORDER, 95));
 
   /* Baslik + aktif filtre cipi + TEMIZLE */
   {
     int hx = rx + 10;
-    DrawRectangle(hx, py + 10, 3, 10, COLOR_RED);
-    DrawTextC("THREAT ALERTS", hx + 9, py + 9, 9, COLOR_TEXT);
-    int bx = hx + 9 + ui_text_w("THREAT ALERTS", 9) + 6;
+    DrawTextC("THREAT ALERTS", hx, py + 9, 9, COLOR_TEXT);
+    int bx = hx + ui_text_w("THREAT ALERTS", 9) + 7;
     char cnt[24];
     snprintf(cnt, sizeof(cnt), "%d", view_n);
     bx += ui_pill_badge(bx, py + 7, cnt, 7,
@@ -980,9 +974,9 @@ void draw_panel_warden(int W, int H) {
                     w_status_color(al->status));
 
       /* Satir silme (X) */
-      Rectangle db = {(float)c_del, (float)(iy + 4), 16.0f, 16.0f};
+      Rectangle db = {(float)c_del, (float)(iy + 4), 18.0f, 18.0f};
       int over_d = CheckCollisionPointRec(GetMousePosition(), db);
-      if (ui_action_btn(db, "X", COLOR_RED, 1, 7)) {
+      if (ui_btn_ghost(db, "x", 1, 1, 8)) {
         removed_raw = raw;
         break;
       }

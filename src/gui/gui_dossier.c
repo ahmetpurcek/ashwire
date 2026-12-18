@@ -306,10 +306,10 @@ static void dos_draw_subtab_profile(int px, int py, int pw, int ph, const Dossie
     int lh = (py + ph - 10) - ly;
     if (lh < 40) lh = 40;
     Rectangle lr = {(float)lx, (float)ly, (float)lw, (float)lh};
-    DrawRectangleRounded(lr, 0.03f, 5, COLOR_TERMINAL_BG);
-    DrawRectangleRoundedLinesEx(lr, 0.03f, 5, 1.0f, ui_alpha(COLOR_BORDER, 125));
+    DrawRectangleRounded(lr, ui_roundness(lr, 4.0f), 5, COLOR_TERMINAL_BG);
+    DrawRectangleRoundedLinesEx(lr, ui_roundness(lr, 4.0f), 5, 1.0f, ui_alpha(COLOR_BORDER, 85));
 
-    const int row_h = 46;
+    const int row_h = 44;
     float content_h = (float)(match_n * row_h + 6);
     float max_sc = content_h - (float)lh;
     if (max_sc < 0.0f) max_sc = 0.0f;
@@ -336,26 +336,27 @@ static void dos_draw_subtab_profile(int px, int py, int pw, int ph, const Dossie
                   CheckCollisionPointRec(GetMousePosition(), lr);
         Color gc = dos_grade_color(h->risk_grade);
 
+        float rrn = ui_roundness(rr, 4.0f);
         if (is_sel) {
-            DrawRectangleRounded(rr, 0.14f, 4, COLOR_SELECTED);
-            DrawRectangleRoundedLinesEx(rr, 0.14f, 4, 1.0f, ui_alpha(COLOR_ACCENT, 190));
+            DrawRectangleRounded(rr, rrn, 4, COLOR_SELECTED);
+            DrawRectangle((int)rr.x + 1, (int)rr.y + 6, 2, (int)rr.height - 12, COLOR_SELECTED_BAR);
         } else if (hov) {
-            DrawRectangleRounded(rr, 0.14f, 4, COLOR_PANEL_HOVER);
-        } else {
-            DrawRectangleRounded(rr, 0.14f, 4, ui_alpha(COLOR_SURFACE, 150));
+            DrawRectangleRounded(rr, rrn, 4, (Color){255, 255, 255, 9});
+        } else if (k & 1) {
+            DrawRectangleRounded(rr, rrn, 4, (Color){255, 255, 255, 3});
         }
-        DrawRectangle((int)rr.x + 1, (int)rr.y + 4, 3, (int)rr.height - 8, gc);
 
         char rb[20];
         snprintf(rb, sizeof(rb), "%d", h->risk_total);
-        int rbw = ui_text_w(rb, 7) + 14;
+        int rbw = ui_text_w(rb, 7) + 12;
         char hdr[64];
         if (h->is_gateway)      snprintf(hdr, sizeof(hdr), "GW · %.40s", h->ip);
         else if (h->is_local)   snprintf(hdr, sizeof(hdr), "LOCAL · %.36s", h->ip);
         else                    snprintf(hdr, sizeof(hdr), "%.45s", h->ip);
 
-        ui_clip_text((int)rr.x + 10, (int)rr.y + 5, 8, is_sel ? COLOR_TEXT : COLOR_TEXT_SEC,
-                     (int)rr.width - 18 - rbw, hdr);
+        DrawCircle((int)rr.x + 9, (int)rr.y + 11, 2.5f, gc);
+        ui_clip_text((int)rr.x + 17, (int)rr.y + 5, 8, is_sel ? COLOR_TEXT : COLOR_TEXT_SEC,
+                     (int)rr.width - 25 - rbw, hdr);
         ui_pill_badge((int)(rr.x + rr.width) - rbw - 4, (int)rr.y + 4, rb, 7, gc);
 
         char ind[48] = "";
@@ -368,8 +369,8 @@ static void dos_draw_subtab_profile(int px, int py, int pw, int ph, const Dossie
 
         const char *sub = h->hostname[0] ? h->hostname
                           : (h->vendor[0] ? h->vendor : h->device_type);
-        ui_clip_text((int)rr.x + 10, (int)rr.y + 24, 7, COLOR_TEXT_DIM,
-                     (int)rr.width - 18 - iw, sub);
+        ui_clip_text((int)rr.x + 17, (int)rr.y + 23, 7, COLOR_TEXT_DIM,
+                     (int)rr.width - 25 - iw, sub);
         if (ind[0]) {
             Color ic = h->is_arp_blocked ? COLOR_RED
                        : (h->vuln_crit > 0 || h->alert_crit > 0 ? COLOR_RED : COLOR_SOFT_ORANGE);
@@ -427,15 +428,14 @@ static void dos_draw_subtab_profile(int px, int py, int pw, int ph, const Dossie
 
     /* 1. HERO IDENTITY & 1-CLICK EXPORT CARD */
     int hero_h = 114;
-    DrawRectangleRounded((Rectangle){(float)rx, (float)y, (float)cw, (float)hero_h},
-                         0.04f, 6, COLOR_SURFACE);
-    DrawRectangleRoundedLinesEx((Rectangle){(float)rx, (float)y, (float)cw, (float)hero_h},
-                                0.04f, 6, 1.0f, ui_alpha(gc, 165));
+    Rectangle heror = {(float)rx, (float)y, (float)cw, (float)hero_h};
+    DrawRectangleRounded(heror, ui_roundness(heror, 4.0f), 6, COLOR_SURFACE);
+    DrawRectangleRoundedLinesEx(heror, ui_roundness(heror, 4.0f), 6, 1.0f, ui_alpha(COLOR_BORDER, 95));
 
     int rbox_w = 108;
     Rectangle rbox = {(float)(rx + cw - rbox_w - 10), (float)(y + 10), (float)rbox_w, 60};
-    DrawRectangleRounded(rbox, 0.14f, 5, COLOR_TERMINAL_BG);
-    DrawRectangleRoundedLinesEx(rbox, 0.14f, 5, 1.0f, ui_alpha(gc, 190));
+    DrawRectangleRounded(rbox, ui_roundness(rbox, 4.0f), 5, ui_alpha(gc, 20));
+    DrawRectangleRoundedLinesEx(rbox, ui_roundness(rbox, 4.0f), 5, 1.0f, ui_alpha(COLOR_BORDER, 85));
     char rnum[16];
     snprintf(rnum, sizeof(rnum), "%d", sel->risk_total);
     int rnw = ui_text_w(rnum, 20);
@@ -489,19 +489,19 @@ static void dos_draw_subtab_profile(int px, int py, int pw, int ph, const Dossie
     int bw_ar = ui_text_w("ARBITER", 7) + 16;
     int bw_ag = ui_text_w("AEGIS", 7) + 16;
     int bw_ai = ui_text_w("AI BRIEF", 7) + 16;
-    if (dos_btn_in_clip((Rectangle){(float)ax, (float)ay, (float)bw_sn, 23}, clip, "SONAR SCAN", COLOR_ACCENT2, 1, 7))
+    if (dos_btn_in_clip((Rectangle){(float)ax, (float)ay, (float)bw_sn, 23}, clip, "SONAR SCAN", COLOR_TEXT_SEC, 1, 7))
         gui_sonar_focus_ip(sel->ip);
     ax += bw_sn + 5;
-    if (dos_btn_in_clip((Rectangle){(float)ax, (float)ay, (float)bw_sp, 23}, clip, "SIPHON", COLOR_SOFT_ORANGE, 1, 7))
+    if (dos_btn_in_clip((Rectangle){(float)ax, (float)ay, (float)bw_sp, 23}, clip, "SIPHON", COLOR_TEXT_SEC, 1, 7))
         gui_siphon_filter_ip(sel->ip);
     ax += bw_sp + 5;
-    if (dos_btn_in_clip((Rectangle){(float)ax, (float)ay, (float)bw_ar, 23}, clip, "ARBITER", COLOR_ACCENT, !sel->is_gateway, 7))
+    if (dos_btn_in_clip((Rectangle){(float)ax, (float)ay, (float)bw_ar, 23}, clip, "ARBITER", COLOR_TEXT_SEC, !sel->is_gateway, 7))
         gui_arbiter_focus_ip(sel->ip);
     ax += bw_ar + 5;
-    if (dos_btn_in_clip((Rectangle){(float)ax, (float)ay, (float)bw_ag, 23}, clip, "AEGIS", COLOR_ORANGE, 1, 7))
+    if (dos_btn_in_clip((Rectangle){(float)ax, (float)ay, (float)bw_ag, 23}, clip, "AEGIS", COLOR_TEXT_SEC, 1, 7))
         g_active_tab = TAB_AEGIS;
     ax += bw_ag + 5;
-    if (dos_btn_in_clip((Rectangle){(float)ax, (float)ay, (float)bw_ai, 23}, clip, "AI BRIEF", COLOR_GREEN, 1, 7)) {
+    if (dos_btn_in_clip((Rectangle){(float)ax, (float)ay, (float)bw_ai, 23}, clip, "AI BRIEF", COLOR_TEXT_SEC, 1, 7)) {
         char ctx[1024];
         snprintf(ctx, sizeof(ctx),
                  "Provide a concise risk brief and step-by-step hardening plan for this host.\n"
@@ -524,13 +524,13 @@ static void dos_draw_subtab_profile(int px, int py, int pw, int ph, const Dossie
     int em_w = ui_text_w("MD", 7) + 16;
     int eh_w = ui_text_w("HTML", 7) + 16;
     ex -= ej_w;
-    if (dos_btn_in_clip((Rectangle){(float)ex, (float)ay, (float)ej_w, 23}, clip, "JSON", COLOR_GREEN, 1, 7))
+    if (dos_btn_in_clip((Rectangle){(float)ex, (float)ay, (float)ej_w, 23}, clip, "JSON", COLOR_TEXT_SEC, 1, 7))
         dos_do_export(DOSSIER_FMT_JSON, DOSSIER_SCOPE_HOST, sel->ip);
     ex -= (em_w + 4);
-    if (dos_btn_in_clip((Rectangle){(float)ex, (float)ay, (float)em_w, 23}, clip, "MD", COLOR_ACCENT2, 1, 7))
+    if (dos_btn_in_clip((Rectangle){(float)ex, (float)ay, (float)em_w, 23}, clip, "MD", COLOR_TEXT_SEC, 1, 7))
         dos_do_export(DOSSIER_FMT_MARKDOWN, DOSSIER_SCOPE_HOST, sel->ip);
     ex -= (eh_w + 4);
-    if (dos_btn_in_clip((Rectangle){(float)ex, (float)ay, (float)eh_w, 23}, clip, "HTML", COLOR_ACCENT, 1, 7))
+    if (dos_btn_in_clip((Rectangle){(float)ex, (float)ay, (float)eh_w, 23}, clip, "HTML", COLOR_TEXT_SEC, 1, 7))
         dos_do_export(DOSSIER_FMT_HTML, DOSSIER_SCOPE_HOST, sel->ip);
     int lbl_ew = ui_text_w("Export Host:", 7);
     if (ex - ax > lbl_ew + 12)
@@ -666,8 +666,8 @@ static void dos_draw_subtab_profile(int px, int py, int pw, int ph, const Dossie
                 if (dc->match_confidence > 0 && dc->match_confidence < 70 &&
                     cx0 + ui_text_w("BACKPORT?", 7) + 12 < clim)
                     cx0 += ui_pill_badge(cx0, sy, "BACKPORT?", 7, COLOR_AMBER) + 4;
-                char ct[128];
-                snprintf(ct, sizeof(ct), "%s (Port %d) · %.60s", dc->cve_id, dc->port, dc->description);
+                char ct[256];
+                snprintf(ct, sizeof(ct), "%s (Port %d) · %.190s", dc->cve_id, dc->port, dc->description);
                 if (clim - cx0 > 40)
                     ui_clip_text(cx0 + 2, sy + 2, 7, COLOR_TEXT, clim - cx0 - 2, ct);
                 if (dc->recommendation[0]) {

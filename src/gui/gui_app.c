@@ -112,33 +112,29 @@ void gui_init(int width, int height) {
   g_cur_target_fps = 60;
   g_last_input_ts = GetTime();
 
-  /* raygui style — koyu gri / siyah tema */
+  /* raygui style — sade koyu notr tema */
   GuiSetStyle(DEFAULT, TEXT_SIZE, 12);
   GuiSetStyle(DEFAULT, BACKGROUND_COLOR, ColorToInt(COLOR_PANEL));
   GuiSetStyle(BUTTON, BASE_COLOR_NORMAL, ColorToInt(COLOR_SURFACE2));
-  GuiSetStyle(BUTTON, BASE_COLOR_FOCUSED,
-              ColorToInt(ui_mix(COLOR_SURFACE2, COLOR_ACCENT, 0.16f)));
-  GuiSetStyle(BUTTON, BASE_COLOR_PRESSED,
-              ColorToInt(ui_mix(COLOR_SURFACE2, COLOR_BG, 0.5f)));
-  GuiSetStyle(BUTTON, TEXT_COLOR_NORMAL, ColorToInt(COLOR_TEXT));
-  GuiSetStyle(BUTTON, TEXT_COLOR_FOCUSED, ColorToInt(COLOR_ACCENT));
-  GuiSetStyle(BUTTON, TEXT_COLOR_PRESSED, ColorToInt(COLOR_ACCENT2));
-  GuiSetStyle(BUTTON, BORDER_COLOR_NORMAL, ColorToInt(COLOR_BORDER));
-  GuiSetStyle(BUTTON, BORDER_COLOR_FOCUSED,
-              ColorToInt(ui_alpha(COLOR_ACCENT, 220)));
+  GuiSetStyle(BUTTON, BASE_COLOR_FOCUSED, ColorToInt(COLOR_PANEL_HOVER));
+  GuiSetStyle(BUTTON, BASE_COLOR_PRESSED, ColorToInt(COLOR_SURFACE));
+  GuiSetStyle(BUTTON, TEXT_COLOR_NORMAL, ColorToInt(COLOR_TEXT_SEC));
+  GuiSetStyle(BUTTON, TEXT_COLOR_FOCUSED, ColorToInt(COLOR_TEXT));
+  GuiSetStyle(BUTTON, TEXT_COLOR_PRESSED, ColorToInt(COLOR_TEXT));
+  GuiSetStyle(BUTTON, BORDER_COLOR_NORMAL, ColorToInt(ui_alpha(COLOR_BORDER, 90)));
+  GuiSetStyle(BUTTON, BORDER_COLOR_FOCUSED, ColorToInt(COLOR_BORDER));
   GuiSetStyle(BUTTON, BORDER_WIDTH, 1);
 
-  /* Filtre kutusu (GuiTextBox) koyu temaya uysun */
-  GuiSetStyle(TEXTBOX, BASE_COLOR_NORMAL, ColorToInt(COLOR_SURFACE2));
-  GuiSetStyle(TEXTBOX, BASE_COLOR_FOCUSED,
-              ColorToInt(ui_mix(COLOR_SURFACE2, COLOR_ACCENT, 0.22f)));
-  GuiSetStyle(TEXTBOX, BASE_COLOR_PRESSED,
-              ColorToInt(ui_mix(COLOR_SURFACE2, COLOR_ACCENT, 0.22f)));
+  /* Filtre kutusu (GuiTextBox) koyu temaya uysun — odaklaninca okunakli metin */
+  GuiSetStyle(TEXTBOX, BASE_COLOR_NORMAL, ColorToInt(COLOR_SURFACE));
+  GuiSetStyle(TEXTBOX, BASE_COLOR_FOCUSED, ColorToInt(COLOR_SURFACE));
+  GuiSetStyle(TEXTBOX, BASE_COLOR_PRESSED, ColorToInt(COLOR_SURFACE));
   GuiSetStyle(TEXTBOX, TEXT_COLOR_NORMAL, ColorToInt(COLOR_TEXT));
-  GuiSetStyle(TEXTBOX, TEXT_COLOR_FOCUSED, ColorToInt(COLOR_ACCENT));
-  GuiSetStyle(TEXTBOX, BORDER_COLOR_NORMAL, ColorToInt(COLOR_BORDER));
-  GuiSetStyle(TEXTBOX, BORDER_COLOR_FOCUSED,
-              ColorToInt(ui_alpha(COLOR_ACCENT, 220)));
+  GuiSetStyle(TEXTBOX, TEXT_COLOR_FOCUSED, ColorToInt(COLOR_TEXT));
+  GuiSetStyle(TEXTBOX, TEXT_COLOR_PRESSED, ColorToInt(COLOR_TEXT));
+  GuiSetStyle(TEXTBOX, BORDER_COLOR_NORMAL, ColorToInt(ui_alpha(COLOR_BORDER, 130)));
+  GuiSetStyle(TEXTBOX, BORDER_COLOR_FOCUSED, ColorToInt(ui_alpha(COLOR_BORDER, 210)));
+  GuiSetStyle(TEXTBOX, BORDER_COLOR_PRESSED, ColorToInt(ui_alpha(COLOR_ACCENT, 195)));
   GuiSetStyle(TEXTBOX, BORDER_WIDTH, 1);
 
   /* Cok kademeli keskin TTF Font yukleme (DejaVuSans + JetBrainsMono, tam Unicode).

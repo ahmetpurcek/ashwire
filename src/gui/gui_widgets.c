@@ -317,12 +317,24 @@ void ui_draw_arrow_right(float x, float y, float len, Color color) {
                (Vector2){x + len, y}, color);
 }
 
+float ui_roundness(Rectangle r, float radius_px) {
+  float m = r.width < r.height ? r.width : r.height;
+  if (m <= 1.0f) return 0.0f;
+  float rn = (radius_px * 2.0f) / m;
+  if (rn > 1.0f) rn = 1.0f;
+  if (rn < 0.0f) rn = 0.0f;
+  return rn;
+}
+
 void DrawRoundedPanel(Rectangle r, Color bg, Color border) {
   if (!g_textsel_suppress && g_panel_count < UI_PANEL_MAX) {
     g_panels[g_panel_count++] = r;
   }
-  DrawRectangleRounded(r, 0.035f, 12, bg);
-  DrawRectangleRoundedLinesEx(r, 0.035f, 12, 1.0f, border);
+  float rn = ui_roundness(r, 4.0f);
+  DrawRectangleRounded(r, rn, 6, bg);
+  if (border.a > 0) {
+    DrawRectangleRoundedLinesEx(r, rn, 6, 1.0f, border);
+  }
 }
 
 /* Renk alpha'sini degistir */
@@ -548,23 +560,21 @@ void draw_custom_scrollbar(float x, float y, float w, float view_h,
                        COLOR_SCROLLBAR);
 }
 
-/* Panel basligi: vurgu cizgisi + baslik (tutarlı gorunum) */
+/* Panel basligi: temiz sade tipografi (renkli dikey serit yok) */
 void draw_panel_title(int x, int y, const char *title, int size,
                              Color color) {
-  DrawRectangle(x, y + 2, 3, size - 1, color);
-  DrawTextC(title, x + 10, y, size, color);
+  (void)color;
+  DrawTextC(title, x, y, size, COLOR_TEXT);
 }
 
-/* Saydam dolgulu rozet (yazi genisligine gore) */
+/* Cercevesiz yumusak dolgulu rozet (Soft tint — kenarlik yok) */
 void draw_badge(int x, int y, const char *text, int size, Color color) {
   int es = ui_eff_sz(size);
-  int w = ui_text_w(text, size) + 12;
-  DrawRectangleRounded((Rectangle){(float)x, (float)y, (float)w, (float)(es + 6)},
-                       0.5f, 4, ui_alpha(color, 26));
-  DrawRectangleRoundedLinesEx(
-      (Rectangle){(float)x, (float)y, (float)w, (float)(es + 6)}, 0.5f, 4,
-      1.0f, ui_alpha(color, 70));
-  DrawTextC(text, x + 6, y + 3, size, color);
+  int w = ui_text_w(text, size) + 10;
+  int h = es + 5;
+  Rectangle br = {(float)x, (float)y, (float)w, (float)h};
+  DrawRectangleRounded(br, ui_roundness(br, 3.0f), 4, ui_alpha(color, 28));
+  DrawTextC(text, x + 5, y + (h - es) / 2, size, color);
 }
 
 /* UTF-8 guvenli piksel genisligine gore kirpma ("..." ile) */
@@ -593,84 +603,196 @@ void ui_clip_text(int x, int y, int size, Color col, int maxw, const char *s) {
   g_clip_orig_text = NULL;
 }
 
-/* Sonar/Audit uyumlu bolum basligi: 3px sol cizgi + 11px baslik + sagda 9px ipucu */
+/* Sade bolum basligi: temiz tipografi + sagda sessiz ipucu (renkli dikey bar yok) */
 void ui_section_header(int x, int y, int w, const char *title, Color bar_col,
                        const char *hint, Color hint_col) {
-  DrawRectangle(x, y + 1, 3, 10, bar_col);
-  DrawTextC(title, x + 9, y, 9, COLOR_TEXT);
+  (void)bar_col;
+  DrawTextC(title, x, y, 9, COLOR_TEXT);
   if (hint && hint[0]) {
     int hw = ui_text_w(hint, 7);
-    int max_x = x + 9 + ui_text_w(title, 9) + 10;
+    int max_x = x + ui_text_w(title, 9) + 10;
     int hx = x + w - hw;
-    if (hx >= max_x) DrawTextC(hint, hx, y + 1, 7, hint_col);
+    if (hx >= max_x) {
+      DrawTextC(hint, hx, y + 1, 7, hint_col);
+    } else if (x + w - max_x > 24) {
+      ui_clip_text(max_x, y + 1, 7, hint_col, (x + w) - max_x, hint);
+    }
   }
 }
 
-/* Sonar/Audit uyumlu aksiyon butonu (dusuk dolgulu, keskin kenarlikli) */
-int ui_action_btn(Rectangle r, const char *label, Color accent, int enabled,
-                  int font_sz) {
-  ui_textsel_register_btn(r);
-  int hov = !ui_input_locked() && enabled && CheckCollisionPointRec(GetMousePosition(), r);
-  DrawRectangleRounded(r, 0.28f, 8,
-                       enabled ? ui_alpha(accent, hov ? 66 : 28)
-                               : (Color){22, 22, 24, 180});
-  DrawRectangleRoundedLinesEx(r, 0.28f, 8, 1.0f,
-                              enabled ? ui_alpha(accent, hov ? 225 : 155)
-                                      : (Color){72, 66, 62, 110});
-  Color tc = enabled ? (hov ? COLOR_TEXT : COLOR_TEXT_SEC)
-                     : ui_alpha(COLOR_TEXT_DIM, 130);
+static void ui_draw_btn_label(Rectangle r, const char *label, int font_sz, Color tc) {
   int es = ui_eff_sz(font_sz);
   int maxw = (int)r.width - 8;
   int tw = ui_text_w(label, font_sz);
-  int ty = (int)(r.y + (r.height - (float)es) * 0.5f);
+  int ty = (int)roundf(r.y + (r.height - (float)es) * 0.5f);
   g_textsel_suppress++;
   if (maxw > 0 && tw > maxw) {
     ui_clip_text((int)r.x + 4, ty, font_sz, tc, maxw, label);
   } else {
-    DrawTextC(label, (int)(r.x + (r.width - (float)tw) * 0.5f), ty, font_sz, tc);
+    DrawTextC(label, (int)roundf(r.x + (r.width - (float)tw) * 0.5f), ty, font_sz, tc);
   }
   g_textsel_suppress--;
-  return !ui_input_locked() && enabled && hov && IsMouseButtonPressed(MOUSE_BUTTON_LEFT);
 }
 
-/* Sonar/Audit uyumlu ac/kapa secim cipi (aktifken renkli, pasifken notr) */
-int ui_toggle_chip(Rectangle r, const char *label, int active, Color col,
-                   int enabled, int font_sz) {
+/* Birincil CTA butonu — logo amberinden sakin sicak bronz dolgu (siritmaz, goz yormaz) */
+int ui_btn_primary(Rectangle r, const char *label, int enabled, int font_sz) {
   ui_textsel_register_btn(r);
   int hov = !ui_input_locked() && enabled && CheckCollisionPointRec(GetMousePosition(), r);
-  Color bg = active ? ui_alpha(col, hov ? 78 : 56)
-                    : (hov ? COLOR_PANEL_HOVER : COLOR_SURFACE2);
-  Color bd = active ? ui_alpha(col, 220) : ui_alpha(COLOR_BORDER, 150);
-  Color tx = active ? col
-                    : (enabled ? (hov ? COLOR_TEXT : COLOR_TEXT_SEC)
-                               : ui_alpha(COLOR_TEXT_DIM, 120));
-  DrawRectangleRounded(r, 0.28f, 8, bg);
-  DrawRectangleRoundedLinesEx(r, 0.28f, 8, 1.0f, bd);
+  float rn = ui_roundness(r, 4.0f);
+  Color bg = enabled ? (hov ? COLOR_CTA_HOVER : COLOR_CTA)
+                     : (Color){34, 34, 38, 220};
+  Color tc = enabled ? (hov ? COLOR_TEXT : COLOR_CTA_TEXT)
+                     : ui_alpha(COLOR_TEXT_DIM, 130);
+  DrawRectangleRounded(r, rn, 6, bg);
+  if (enabled) {
+    DrawRectangleRoundedLinesEx(r, rn, 6, 1.0f,
+                                hov ? ui_alpha(COLOR_ACCENT2, 175) : COLOR_CTA_BORDER);
+  }
+  ui_draw_btn_label(r, label, font_sz, tc);
+  return !ui_input_locked() && enabled && hov && IsMouseButtonPressed(MOUSE_BUTTON_LEFT);
+}
+
+/* Duz notr yuzey butonu (varsayilan Burp-tarzi buton, renkli cerceve yok) */
+int ui_btn_neutral(Rectangle r, const char *label, int enabled, int font_sz) {
+  ui_textsel_register_btn(r);
+  int hov = !ui_input_locked() && enabled && CheckCollisionPointRec(GetMousePosition(), r);
+  float rn = ui_roundness(r, 4.0f);
+  Color bg = enabled ? (hov ? COLOR_PANEL_HOVER : COLOR_SURFACE2)
+                     : (Color){28, 28, 32, 180};
+  Color bd = enabled ? ui_alpha(COLOR_BORDER, hov ? 165 : 85)
+                     : ui_alpha(COLOR_BORDER, 45);
+  Color tc = enabled ? (hov ? COLOR_TEXT : COLOR_TEXT_SEC)
+                     : ui_alpha(COLOR_TEXT_DIM, 115);
+  DrawRectangleRounded(r, rn, 6, bg);
+  DrawRectangleRoundedLinesEx(r, rn, 6, 1.0f, bd);
+  ui_draw_btn_label(r, label, font_sz, tc);
+  return !ui_input_locked() && enabled && hov && IsMouseButtonPressed(MOUSE_BUTTON_LEFT);
+}
+
+/* Sakin yikici buton: normalde notr gri, hover'da yumusak kirmizi */
+int ui_btn_danger(Rectangle r, const char *label, int enabled, int font_sz) {
+  ui_textsel_register_btn(r);
+  int hov = !ui_input_locked() && enabled && CheckCollisionPointRec(GetMousePosition(), r);
+  float rn = ui_roundness(r, 4.0f);
+  Color bg = enabled ? (hov ? ui_alpha(COLOR_RED, 44) : COLOR_SURFACE2)
+                     : (Color){28, 28, 32, 180};
+  Color bd = enabled ? (hov ? ui_alpha(COLOR_RED, 130) : ui_alpha(COLOR_BORDER, 80))
+                     : ui_alpha(COLOR_BORDER, 40);
+  Color tc = enabled ? (hov ? COLOR_RED : COLOR_TEXT_SEC)
+                     : ui_alpha(COLOR_TEXT_DIM, 110);
+  DrawRectangleRounded(r, rn, 6, bg);
+  DrawRectangleRoundedLinesEx(r, rn, 6, 1.0f, bd);
+  ui_draw_btn_label(r, label, font_sz, tc);
+  return !ui_input_locked() && enabled && hov && IsMouseButtonPressed(MOUSE_BUTTON_LEFT);
+}
+
+/* Cercevesiz hayalet buton (tablo satiri / kompakt araclar icin) */
+int ui_btn_ghost(Rectangle r, const char *label, int danger, int enabled, int font_sz) {
+  ui_textsel_register_btn(r);
+  int hov = !ui_input_locked() && enabled && CheckCollisionPointRec(GetMousePosition(), r);
+  float rn = ui_roundness(r, 4.0f);
+  if (enabled && hov) {
+    DrawRectangleRounded(r, rn, 6,
+                         danger ? ui_alpha(COLOR_RED, 38) : COLOR_PANEL_HOVER);
+  }
+  Color tc = enabled ? (hov ? (danger ? COLOR_RED : COLOR_TEXT) : COLOR_TEXT_DIM)
+                     : ui_alpha(COLOR_TEXT_DIM, 95);
+  ui_draw_btn_label(r, label, font_sz, tc);
+  return !ui_input_locked() && enabled && hov && IsMouseButtonPressed(MOUSE_BUTTON_LEFT);
+}
+
+/* Durum noktali duz ac/kapa butonu (WATCH, ON, SPOOF vb. — renkli cerceve yok) */
+int ui_toggle_dot(Rectangle r, const char *label, int active, Color dot_col,
+                  int enabled, int font_sz) {
+  ui_textsel_register_btn(r);
+  int hov = !ui_input_locked() && enabled && CheckCollisionPointRec(GetMousePosition(), r);
+  float rn = ui_roundness(r, 4.0f);
+  Color bg = !enabled ? (Color){28, 28, 32, 180}
+           : active   ? (hov ? COLOR_PANEL_HOVER : COLOR_SURFACE2)
+                      : (hov ? COLOR_SURFACE2 : COLOR_SURFACE);
+  Color bd = !enabled ? ui_alpha(COLOR_BORDER, 40)
+                      : ui_alpha(COLOR_BORDER, hov ? 160 : (active ? 105 : 70));
+  Color tc = !enabled ? ui_alpha(COLOR_TEXT_DIM, 110)
+           : active   ? COLOR_TEXT
+                      : (hov ? COLOR_TEXT : COLOR_TEXT_DIM);
+  DrawRectangleRounded(r, rn, 6, bg);
+  DrawRectangleRoundedLinesEx(r, rn, 6, 1.0f, bd);
+
   int es = ui_eff_sz(font_sz);
-  int maxw = (int)r.width - 8;
   int tw = ui_text_w(label, font_sz);
-  int ty = (int)(r.y + (r.height - (float)es) * 0.5f);
+  int dot_w = active ? 9 : 0;
+  int total_w = dot_w + tw;
+  int maxw = (int)r.width - 8;
+  int ty = (int)roundf(r.y + (r.height - (float)es) * 0.5f);
+
   g_textsel_suppress++;
-  if (maxw > 0 && tw > maxw) {
-    ui_clip_text((int)r.x + 4, ty, font_sz, tx, maxw, label);
+  if (total_w <= maxw) {
+    int sx = (int)roundf(r.x + (r.width - (float)total_w) * 0.5f);
+    if (active) {
+      DrawCircle(sx + 2, (int)roundf(r.y + r.height * 0.5f), 2.6f, dot_col);
+      sx += dot_w;
+    }
+    DrawTextC(label, sx, ty, font_sz, tc);
   } else {
-    DrawTextC(label, (int)(r.x + (r.width - (float)tw) * 0.5f), ty, font_sz, tx);
+    int sx = (int)r.x + 4;
+    if (active && maxw > 14) {
+      DrawCircle(sx + 2, (int)roundf(r.y + r.height * 0.5f), 2.4f, dot_col);
+      sx += dot_w;
+      maxw -= dot_w;
+    }
+    ui_clip_text(sx, ty, font_sz, tc, maxw, label);
   }
   g_textsel_suppress--;
   return !ui_input_locked() && enabled && hov && IsMouseButtonPressed(MOUSE_BUTTON_LEFT);
 }
 
-/* Kompakt Sonar rozeti: cizilen genisligi doner (yan yana dizilim icin) */
+/* Birlesik aksiyon butonu:
+ * - COLOR_ACCENT -> birincil kirmizi CTA
+ * - COLOR_RED    -> sakin yikici (normalde notr, hover'da kirmizi)
+ * - Diger tum renkler -> sade duz notr yuzey butonu (renkli cerceve kalabaligi yok) */
+int ui_action_btn(Rectangle r, const char *label, Color accent, int enabled,
+                  int font_sz) {
+  if (accent.r == COLOR_ACCENT.r && accent.g == COLOR_ACCENT.g &&
+      accent.b == COLOR_ACCENT.b) {
+    return ui_btn_primary(r, label, enabled, font_sz);
+  }
+  if (accent.r == COLOR_RED.r && accent.g == COLOR_RED.g &&
+      accent.b == COLOR_RED.b) {
+    return ui_btn_danger(r, label, enabled, font_sz);
+  }
+  return ui_btn_neutral(r, label, enabled, font_sz);
+}
+
+/* Sade secim cipi: pasifken notr, aktifken sakin sicak amber dolgu */
+int ui_toggle_chip(Rectangle r, const char *label, int active, Color col,
+                   int enabled, int font_sz) {
+  (void)col;
+  ui_textsel_register_btn(r);
+  int hov = !ui_input_locked() && enabled && CheckCollisionPointRec(GetMousePosition(), r);
+  float rn = ui_roundness(r, 4.0f);
+  Color bg = !enabled ? (Color){28, 28, 32, 180}
+           : active   ? (hov ? (Color){68, 56, 38, 255} : (Color){54, 45, 32, 255})
+                      : (hov ? COLOR_PANEL_HOVER : COLOR_SURFACE2);
+  Color bd = !enabled ? ui_alpha(COLOR_BORDER, 40)
+           : active   ? ui_alpha(COLOR_ACCENT2, hov ? 145 : 105)
+                      : ui_alpha(COLOR_BORDER, hov ? 140 : 75);
+  Color tx = !enabled ? ui_alpha(COLOR_TEXT_DIM, 110)
+           : active   ? (hov ? COLOR_TEXT : COLOR_CTA_TEXT)
+                      : (hov ? COLOR_TEXT : COLOR_TEXT_SEC);
+  DrawRectangleRounded(r, rn, 6, bg);
+  DrawRectangleRoundedLinesEx(r, rn, 6, 1.0f, bd);
+  ui_draw_btn_label(r, label, font_sz, tx);
+  return !ui_input_locked() && enabled && hov && IsMouseButtonPressed(MOUSE_BUTTON_LEFT);
+}
+
+/* Cercevesiz yumusak rozet (Soft tint — genislik doner, kenarlik yok) */
 int ui_pill_badge(int x, int y, const char *text, int size, Color c) {
   int es = ui_eff_sz(size);
-  int w = ui_text_w(text, size) + 12;
+  int w = ui_text_w(text, size) + 10;
   int h = es + 5;
-  DrawRectangleRounded((Rectangle){(float)x, (float)y, (float)w, (float)h},
-                       0.5f, 4, ui_alpha(c, 30));
-  DrawRectangleRoundedLinesEx(
-      (Rectangle){(float)x, (float)y, (float)w, (float)h}, 0.5f, 4, 1.0f,
-      ui_alpha(c, 130));
-  DrawTextC(text, x + 6, y + 2, size, c);
+  Rectangle br = {(float)x, (float)y, (float)w, (float)h};
+  DrawRectangleRounded(br, ui_roundness(br, 3.0f), 4, ui_alpha(c, 28));
+  DrawTextC(text, x + 5, y + (h - es) / 2, size, c);
   return w;
 }
 
@@ -680,11 +802,11 @@ int subtab_bar(int W, int x, int y, const char *const *labels,
   (void)colors;
   const int H = GUI_SUBBAR_H;
   DrawRectangle(0, y, W, H, COLOR_HEADER_BG);
-  DrawRectangle(0, y + H - 1, W, 1, ui_alpha(COLOR_BORDER, 140));
+  DrawRectangle(0, y + H - 1, W, 1, ui_alpha(COLOR_BORDER, 130));
 
   const int font_sz = 11;
-  const float sp = 1.0f;
-  const int gap = 28;
+  const float sp = 0.8f;
+  const int gap = 26;
   int tws[8];
   int n = count > 8 ? 8 : count;
   for (int i = 0; i < n; i++) {
@@ -711,7 +833,7 @@ int subtab_bar(int W, int x, int y, const char *const *labels,
     }
 
     if (i == active) {
-      DrawRectangle(tx, ty + font_sz + 3, tw, 2, COLOR_ACCENT);
+      DrawRectangle(tx, y + H - 2, tw, 2, COLOR_ACCENT);
     }
 
     if (hov && IsMouseButtonPressed(MOUSE_BUTTON_LEFT)) return i;
@@ -1605,9 +1727,9 @@ void ui_textsel_end_frame(int W, int H) {
   if (g_cmenu.open) {
     Rectangle r = g_cmenu.rect;
     DrawRectangleRounded((Rectangle){r.x + 2.0f, r.y + 3.0f, r.width, r.height},
-                         0.12f, 6, (Color){0, 0, 0, 125});
-    DrawRectangleRounded(r, 0.12f, 6, (Color){20, 20, 23, 250});
-    DrawRectangleRoundedLinesEx(r, 0.12f, 6, 1.0f, ui_alpha(COLOR_BORDER, 225));
+                         ui_roundness(r, 5.0f), 6, (Color){0, 0, 0, 130});
+    DrawRectangleRounded(r, ui_roundness(r, 5.0f), 6, COLOR_PANEL);
+    DrawRectangleRoundedLinesEx(r, ui_roundness(r, 5.0f), 6, 1.0f, COLOR_BORDER);
 
     float y = r.y + 4.0f;
     if (g_cmenu.header[0]) {
@@ -1624,7 +1746,7 @@ void ui_textsel_end_frame(int W, int H) {
       Rectangle rr = {r.x + 4.0f, y, r.width - 8.0f, 22.0f};
       int hov = it->enabled && CheckCollisionPointRec(mp, rr);
       if (hov) {
-        DrawRectangleRounded(rr, 0.22f, 4, ui_alpha(COLOR_ACCENT2, 48));
+        DrawRectangleRounded(rr, ui_roundness(rr, 3.0f), 4, COLOR_PANEL_HOVER);
       }
       Color lc = it->enabled ? (hov ? COLOR_TEXT : COLOR_TEXT_SEC)
                              : ui_alpha(COLOR_TEXT_DIM, 110);
@@ -1656,8 +1778,8 @@ void ui_textsel_end_frame(int W, int H) {
     float bh = 24.0f;
     Rectangle tr = {(float)W - bw - 14.0f, (float)H - bh - 12.0f, bw, bh};
 
-    DrawRectangleRounded(tr, 0.25f, 5, (Color){18, 22, 20, (unsigned char)a_bg});
-    DrawRectangleRoundedLinesEx(tr, 0.25f, 5, 1.0f, ui_alpha(COLOR_GREEN, a_bd));
+    DrawRectangleRounded(tr, ui_roundness(tr, 4.0f), 5, ui_alpha(COLOR_PANEL, a_bg));
+    DrawRectangleRoundedLinesEx(tr, ui_roundness(tr, 4.0f), 5, 1.0f, ui_alpha(COLOR_BORDER, a_bd));
     DrawCircle((int)tr.x + 10, (int)(tr.y + bh * 0.5f), 3.0f,
                ui_alpha(COLOR_GREEN, a_tx));
     ui_clip_text((int)tr.x + 18, (int)tr.y + 7, 8, ui_alpha(COLOR_TEXT, a_tx),

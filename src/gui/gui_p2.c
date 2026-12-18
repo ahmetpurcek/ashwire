@@ -187,8 +187,8 @@ static void draw_tab_ai(int cx, int cy, int cw, int ch, int *edit_id) {
   }
   y += 30;
 
-  if (ui_action_btn((Rectangle){(float)cx, (float)y, 114.0f, 24.0f},
-                    "SAVE CONFIG", COLOR_GREEN, 1, 7)) {
+  if (ui_btn_primary((Rectangle){(float)cx, (float)y, 114.0f, 24.0f},
+                     "SAVE CONFIG", 1, 7)) {
     ai_analyst_set_config(&g_ai_ui);
     g_ai_status_err = 0;
     snprintf(g_ai_status, sizeof(g_ai_status), "Saved: %s (%s)",
@@ -327,8 +327,8 @@ static void draw_tab_license(int cx, int cy, int cw, int ch, int *edit_id) {
         g_lic_input, (int)sizeof(g_lic_input), edit_id);
   y += 32;
 
-  if (ui_action_btn((Rectangle){(float)cx, (float)y, 126.0f, 24.0f},
-                    "ACTIVATE KEY", COLOR_GREEN, g_lic_input[0] != '\0', 8)) {
+  if (ui_btn_primary((Rectangle){(float)cx, (float)y, 126.0f, 24.0f},
+                     "ACTIVATE KEY", g_lic_input[0] != '\0', 8)) {
     license_activate(g_lic_input, g_lic_msg, sizeof(g_lic_msg));
   }
   if (ui_action_btn((Rectangle){(float)(cx + 134), (float)y, 126.0f, 24.0f},
@@ -434,15 +434,14 @@ void gui_ai_draw_modal(int W, int H) {
   if (mh < 360) mh = 360;
   int mx = (W - mw) / 2, my = (H - mh) / 2;
   Rectangle mr = {(float)mx, (float)my, (float)mw, (float)mh};
-  DrawRoundedPanel(mr, (Color){20, 20, 23, 255}, ui_alpha(COLOR_ACCENT2, 185));
+  DrawRoundedPanel(mr, COLOR_PANEL, COLOR_BORDER);
 
   AiConfig cfg;
   ai_analyst_get_config(&cfg);
   char hdr[112];
   snprintf(hdr, sizeof(hdr), "AI SECURITY ANALYST — %s",
            g_aim_ip[0] ? g_aim_ip : "NETWORK OVERVIEW");
-  DrawRectangle(mx + 12, my + 12, 3, 12, COLOR_ACCENT2);
-  DrawTextBold(hdr, mx + 22, my + 11, 10, 0.8f, COLOR_TEXT);
+  DrawTextBold(hdr, mx + 14, my + 11, 10, 0.7f, COLOR_TEXT);
 
   char st_lbl[72];
   if (!cfg.enabled) {
@@ -458,8 +457,8 @@ void gui_ai_draw_modal(int W, int H) {
   ui_pill_badge(mx + mw - 38 - st_w, my + 9, st_lbl, 7,
                 cfg.enabled ? COLOR_GREEN : COLOR_TEXT_DIM);
 
-  if (ui_action_btn((Rectangle){(float)(mx + mw - 30), (float)(my + 8), 22.0f, 20.0f},
-                    "X", COLOR_RED, 1, 8) || IsKeyPressed(KEY_ESCAPE)) {
+  if (ui_btn_ghost((Rectangle){(float)(mx + mw - 30), (float)(my + 8), 22.0f, 20.0f},
+                   "x", 1, 1, 8) || IsKeyPressed(KEY_ESCAPE)) {
     g_aim_open = 0;
     g_aim_prompt_edit = 0;
     return;
@@ -478,8 +477,8 @@ void gui_ai_draw_modal(int W, int H) {
                  (int)pbox.width - 16,
                  "Ask a follow-up question (e.g. 'How do I patch this host?') and click RUN AI...");
   }
-  int run_click = ui_action_btn((Rectangle){pbox.x + pbox.width + 6.0f, (float)py, (float)run_w, 23.0f},
-                                g_aim_busy ? "RUNNING..." : "RUN AI", COLOR_ACCENT2, !g_aim_busy, 7);
+  int run_click = ui_btn_primary((Rectangle){pbox.x + pbox.width + 6.0f, (float)py, (float)run_w, 23.0f},
+                                 g_aim_busy ? "RUNNING..." : "RUN AI", !g_aim_busy, 7);
   if (run_click || (g_aim_prompt_edit && IsKeyPressed(KEY_ENTER) && !g_aim_busy)) {
     g_aim_prompt_edit = 0;
     ai_launch_worker();

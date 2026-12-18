@@ -2104,29 +2104,29 @@ void draw_panel_atlas(int W, int H) {
     DrawRectangle(bx, by + 2, 1, ch - 4, ui_alpha(COLOR_BORDER, 150));
     bx += 8;
 
-    w_c = ui_text_w("EXTERNAL", 7) + 16;
-    if (ui_toggle_chip((Rectangle){(float)bx, (float)by, (float)w_c, (float)ch},
-                       "EXTERNAL", g_at_show_ext, COLOR_SOFT_ORANGE, 1, 7))
+    w_c = ui_text_w("EXTERNAL", 7) + (g_at_show_ext ? 24 : 16);
+    if (ui_toggle_dot((Rectangle){(float)bx, (float)by, (float)w_c, (float)ch},
+                      "EXTERNAL", g_at_show_ext, COLOR_SOFT_ORANGE, 1, 7))
         g_at_show_ext = !g_at_show_ext;
     bx += w_c + 4;
 
     const char *lbl_txt = (g_at_show_labels == 1) ? "LABELS: ALL"
                           : (g_at_show_labels == 2 ? "LABELS: KEY" : "LABELS: OFF");
-    w_c = ui_text_w(lbl_txt, 7) + 16;
-    if (ui_toggle_chip((Rectangle){(float)bx, (float)by, (float)w_c, (float)ch},
-                       lbl_txt, g_at_show_labels > 0, COLOR_GREEN, 1, 7))
+    w_c = ui_text_w(lbl_txt, 7) + (g_at_show_labels > 0 ? 24 : 16);
+    if (ui_toggle_dot((Rectangle){(float)bx, (float)by, (float)w_c, (float)ch},
+                      lbl_txt, g_at_show_labels > 0, COLOR_GREEN, 1, 7))
         g_at_show_labels = (g_at_show_labels + 1) % 3;
     bx += w_c + 4;
 
-    w_c = ui_text_w("FLOWS", 7) + 16;
-    if (ui_toggle_chip((Rectangle){(float)bx, (float)by, (float)w_c, (float)ch},
-                       "FLOWS", g_at_show_flows, COLOR_GREEN, 1, 7))
+    w_c = ui_text_w("FLOWS", 7) + (g_at_show_flows ? 24 : 16);
+    if (ui_toggle_dot((Rectangle){(float)bx, (float)by, (float)w_c, (float)ch},
+                      "FLOWS", g_at_show_flows, COLOR_GREEN, 1, 7))
         g_at_show_flows = !g_at_show_flows;
     bx += w_c + 4;
 
-    w_c = ui_text_w("AUTO-SPIN", 7) + 16;
-    if (ui_toggle_chip((Rectangle){(float)bx, (float)by, (float)w_c, (float)ch},
-                       "AUTO-SPIN", g_at_auto_orbit, COLOR_ACCENT2, !g_at_top_down, 7))
+    w_c = ui_text_w("AUTO-SPIN", 7) + (g_at_auto_orbit ? 24 : 16);
+    if (ui_toggle_dot((Rectangle){(float)bx, (float)by, (float)w_c, (float)ch},
+                      "AUTO-SPIN", g_at_auto_orbit, COLOR_ACCENT2, !g_at_top_down, 7))
         g_at_auto_orbit = !g_at_auto_orbit;
     bx += w_c + 4;
 
@@ -2357,14 +2357,13 @@ void draw_panel_atlas(int W, int H) {
     at_draw_projected_labels(&g_at_graph, cam, vp, sel_idx);
     at_draw_hover_hud(vp, &g_at_graph, g_hover_idx);
 
-    /* 7. Viewport ici sol-alt protokol lejanti + kullanim ipucu */
+    /* 7. Viewport ici sol-alt protokol lejanti + sag-alt okunakli ipucu seridi */
     {
         int lx = (int)vp.x + 10;
         int ly = (int)(vp.y + vp.height) - 26;
-        DrawRectangleRounded((Rectangle){(float)lx - 4, (float)ly - 3, 344, 21},
-                             0.3f, 4, (Color){12, 13, 17, 195});
-        DrawRectangleRoundedLinesEx((Rectangle){(float)lx - 4, (float)ly - 3, 344, 21},
-                                    0.3f, 4, 1.0f, ui_alpha(COLOR_BORDER, 110));
+        Rectangle leg_r = {(float)lx - 4, (float)ly - 3, 344, 21};
+        DrawRectangleRounded(leg_r, ui_roundness(leg_r, 4.0f), 4, (Color){14, 14, 18, 215});
+        DrawRectangleRoundedLinesEx(leg_r, ui_roundness(leg_r, 4.0f), 4, 1.0f, ui_alpha(COLOR_BORDER, 95));
         draw_dot_label(lx + 2,   ly + 2, COLOR_SOFT_ORANGE, "TCP", 7, COLOR_TEXT_SEC);
         draw_dot_label(lx + 50,  ly + 2, COLOR_ACCENT2,     "UDP/MITM", 7, COLOR_TEXT_SEC);
         draw_dot_label(lx + 128, ly + 2, COLOR_GREEN,       "DNS/TLS/HTTP", 7, COLOR_TEXT_SEC);
@@ -2375,9 +2374,13 @@ void draw_panel_atlas(int W, int H) {
             ? "Left: Pan · Wheel: Zoom · Click: Inspect · R: Center"
             : "Left: Orbit · Right: Pan · Wheel: Zoom · Click: Inspect · Dbl-Click: Focus";
         int hw = ui_text_w(hint, 7);
-        if (vp.width > 370 + hw) {
-            DrawTextC(hint, (int)(vp.x + vp.width) - hw - 10, ly + 2, 7,
-                      ui_alpha(COLOR_TEXT_DIM, 180));
+        int hpad_w = hw + 14;
+        if (vp.width > 372 + hpad_w) {
+            int hx = (int)(vp.x + vp.width) - hpad_w - 6;
+            Rectangle hr = {(float)hx, (float)ly - 3, (float)hpad_w, 21};
+            DrawRectangleRounded(hr, ui_roundness(hr, 4.0f), 4, (Color){14, 14, 18, 215});
+            DrawRectangleRoundedLinesEx(hr, ui_roundness(hr, 4.0f), 4, 1.0f, ui_alpha(COLOR_BORDER, 95));
+            DrawTextC(hint, hx + 7, ly + 2, 7, COLOR_TEXT_SEC);
         }
     }
 

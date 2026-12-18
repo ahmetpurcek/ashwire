@@ -119,12 +119,12 @@ static void draw_host_cmenu(int W, int H) {
   ui_textsel_register_btn(r);
   ui_textsel_push_suppress();
   DrawRectangleRounded((Rectangle){r.x + 2, r.y + 3, r.width, r.height},
-                       0.10f, 6, (Color){0, 0, 0, 140});
-  DrawRectangleRounded(r, 0.10f, 6, (Color){20, 20, 24, 252});
-  DrawRectangleRoundedLinesEx(r, 0.10f, 6, 1.0f, ui_alpha(COLOR_ACCENT2, 190));
+                       ui_roundness(r, 5.0f), 6, (Color){0, 0, 0, 140});
+  DrawRectangleRounded(r, ui_roundness(r, 5.0f), 6, COLOR_PANEL);
+  DrawRectangleRoundedLinesEx(r, ui_roundness(r, 5.0f), 6, 1.0f, COLOR_BORDER);
 
-  ui_clip_text((int)r.x + 10, (int)r.y + 6, 7, COLOR_ACCENT2, (int)r.width - 20, g_hcm.ip);
-  DrawRectangle((int)r.x + 6, (int)r.y + 21, (int)r.width - 12, 1, ui_alpha(COLOR_BORDER, 110));
+  ui_clip_text((int)r.x + 10, (int)r.y + 6, 7, COLOR_TEXT_DIM, (int)r.width - 20, g_hcm.ip);
+  DrawRectangle((int)r.x + 6, (int)r.y + 21, (int)r.width - 12, 1, ui_alpha(COLOR_BORDER, 95));
 
   Vector2 mp = GetMousePosition();
   int click = IsMouseButtonPressed(MOUSE_BUTTON_LEFT);
@@ -134,7 +134,7 @@ static void draw_host_cmenu(int W, int H) {
   for (int i = 0; i < n; i++) {
     Rectangle rr = {r.x + 4.0f, y, r.width - 8.0f, 22.0f};
     int hov = CheckCollisionPointRec(mp, rr);
-    if (hov) DrawRectangleRounded(rr, 0.2f, 4, ui_alpha(COLOR_ACCENT2, 52));
+    if (hov) DrawRectangleRounded(rr, ui_roundness(rr, 3.0f), 4, COLOR_PANEL_HOVER);
     ui_clip_text((int)rr.x + 8, (int)rr.y + 6, 8, hov ? COLOR_TEXT : COLOR_TEXT_SEC,
                  (int)rr.width - 14, items[i].lbl);
     if (hov && click) {
@@ -174,12 +174,11 @@ static void draw_help_modal(int W, int H) {
   int mw = 460, mh = 320;
   int mx = (W - mw) / 2, my = (H - mh) / 2;
   Rectangle mr = {(float)mx, (float)my, (float)mw, (float)mh};
-  DrawRoundedPanel(mr, (Color){20, 20, 23, 255}, ui_alpha(COLOR_ACCENT2, 185));
-  DrawRectangle(mx + 12, my + 12, 3, 12, COLOR_ACCENT2);
+  DrawRoundedPanel(mr, COLOR_PANEL, COLOR_BORDER);
   DrawTextBold("KEYBOARD SHORTCUTS (F1)",
-               mx + 22, my + 11, 10, 0.8f, COLOR_TEXT);
-  if (ui_action_btn((Rectangle){(float)(mx + mw - 30), (float)(my + 8), 22.0f, 20.0f},
-                    "X", COLOR_RED, 1, 8) || IsKeyPressed(KEY_ESCAPE)) {
+               mx + 14, my + 11, 10, 0.7f, COLOR_TEXT);
+  if (ui_btn_ghost((Rectangle){(float)(mx + mw - 30), (float)(my + 8), 22.0f, 20.0f},
+                   "x", 1, 1, 8) || IsKeyPressed(KEY_ESCAPE)) {
     g_help_open = 0;
     return;
   }
@@ -229,7 +228,7 @@ static void draw_onboarding_modal(int W, int H) {
   int mw = 540, mh = 340;
   int mx = (W - mw) / 2, my = (H - mh) / 2;
   Rectangle mr = {(float)mx, (float)my, (float)mw, (float)mh};
-  DrawRoundedPanel(mr, (Color){20, 20, 23, 255}, ui_alpha(COLOR_ACCENT, 190));
+  DrawRoundedPanel(mr, COLOR_PANEL, COLOR_BORDER);
 
   draw_ashwire_logo((float)(mx + 16), (float)(my + 12), 28.0f, 21.0f);
   DrawTextBold("WELCOME TO ASHWIRE — QUICK SETUP",
@@ -296,7 +295,7 @@ static void draw_onboarding_modal(int W, int H) {
     DrawTextC("• Right-click any host row for quick actions (SIPHON, SONAR, DOSSIER, ARBITER).",
               cx, cy, 8, COLOR_TEXT_SEC);
     cy += 20;
-    DrawTextC("• Press F1 anytime for keyboard shortcuts, or click CFG for Notifications/AI/DB.",
+    DrawTextC("• Press F1 anytime for keyboard shortcuts, or click SETTINGS for Notifications/AI/DB.",
               cx, cy, 8, COLOR_TEXT_SEC);
   }
 
@@ -308,12 +307,12 @@ static void draw_onboarding_modal(int W, int H) {
     g_onb_open = 0;
   }
   if (g_onb_step < 2) {
-    if (ui_action_btn((Rectangle){(float)(mx + mw - 104), (float)fy, 88.0f, 24.0f},
-                      "NEXT ->", COLOR_ACCENT, 1, 8))
+    if (ui_btn_primary((Rectangle){(float)(mx + mw - 104), (float)fy, 88.0f, 24.0f},
+                       "NEXT ->", 1, 8))
       g_onb_step++;
   } else {
-    if (ui_action_btn((Rectangle){(float)(mx + mw - 134), (float)fy, 118.0f, 24.0f},
-                      "FINISH & SCAN", COLOR_GREEN, 1, 8)) {
+    if (ui_btn_primary((Rectangle){(float)(mx + mw - 134), (float)fy, 118.0f, 24.0f},
+                       "FINISH & SCAN", 1, 8)) {
       ash_settings_set_int("onboarding_done", 1);
       g_onb_open = 0;
     }

@@ -65,7 +65,7 @@ ARP + Passive Discovery ──► Watchlist (Scope) ──► SIPHON (L2–L7 Di
 
 | Tab | What it does |
 |---|---|
-| **DASHBOARD** *(Discovery & Scope)* | Multi-interface NIC/CIDR/PPS selector, active raw ARP sweep + passive L2/L3 discovery (`mDNS`, `SSDP`, `DHCP`, `LLDP`, `CDP`, `NBNS`), 39,627-entry offline IEEE OUI vendor database with randomized MAC detection, Watchlist scope control, Active **`SPOOF`** / Passive **`SPAN`** mode toggle, and 1-click ARP black-hole isolation (`CUT` / `RESTORE`). |
+| **DASHBOARD** *(Discovery & Scope)* | Multi-interface NIC/CIDR/PPS selector, active raw ARP sweep + passive L2/L3 discovery (`mDNS`, `SSDP`, `DHCP`, `LLDP`, `CDP`, `NBNS`), 39,627-entry offline IEEE OUI vendor database with randomized MAC detection, Watchlist scope control, Active **`SPOOF`** / **`PASSIVE`** (SPAN) mode toggle, and 1-click ARP black-hole isolation (`CUT` / `RESTORE`). |
 | **ATLAS** *(3D & 2D Network Topology)* | Interactive 3D & 2D Top-Down graph (`ORBIT`, `TIERS`, `FORCE`) showing LAN hosts, animated live packet pulses, threat edges, and external WAN destinations enriched via offline MaxMind GeoLite2 `.mmdb` (plus opt-in online GeoIP/ASN). |
 | **WARDEN** *(Intrusion Detection)* | Signature + behavioral IDS engine with **JA3/JA3S** TLS fingerprinting, periodic **C2 beaconing** detection, custom **IOC/Rule hot-reload** (`RELOAD RULES/IOC`), false-positive suppression, interactive Threat Map (`HOSTS` / `INCIDENTS`), kill-chain correlation, Evidence drawer, SOC triage (`NEW` / `REVIEWING` / `CONFIRMED` / `FALSE POSITIVE`), and `--headless` JSONL streaming. |
 | **SIPHON** *(Packet Forensics)* | Wireshark-style 3-pane capture analyzer with crisp **JetBrainsMono** Hex/ASCII dump, synchronized byte-range PDU tree, deep dissectors (`Ethernet`, `ARP`, `IPv4/IPv6`, `TCP/UDP/ICMP`, `DNS`, `HTTP`, `TLS SNI/JA3`, `QUIC Initial SNI`, `SMB2`, `Kerberos`, `MQTT`, `Modbus`), Wireshark-like display filters, **Follow TCP Stream**, **Flight Recorder** ring-buffer, `.pcap` recording, and **Offline `.pcap`/`.pcapng` Replay** (`OPEN PCAP`). |
@@ -79,10 +79,10 @@ ARP + Passive Discovery ──► Watchlist (Scope) ──► SIPHON (L2–L7 Di
 ## Platform & Enterprise Capabilities
 
 - **SQLite3 WAL Persistence:** Automatically stores device inventory, IP history, WARDEN alerts, SONAR scan diffs, ARBITER policies, and posture risk snapshots in `~/.local/share/ashwire/ashwire.db` (configurable retention + 1-click `VACUUM INTO` backup; zero disk writes in `--demo`).
-- **Notifications & SIEM Hub (`CFG` -> `NOTIFICATIONS`):** Native OpenSSL TLS + POSIX async delivery (zero `libcurl`) to **Telegram**, **Slack**, **Discord**, **Generic JSON Webhooks** (with HMAC-SHA256 signing & custom headers), **SMTP**, **Syslog RFC 5424 + CEF (UDP/TCP)**, and rolling 10 MB JSONL logs — with per-minute anti-spam throttling and 1-click test alerts.
+- **Notifications & SIEM Hub (`SETTINGS` -> `NOTIFICATIONS`):** Native OpenSSL TLS + POSIX async delivery (zero `libcurl`) to **Telegram**, **Slack**, **Discord**, **Generic JSON Webhooks** (with HMAC-SHA256 signing & custom headers), **SMTP**, **Syslog RFC 5424 + CEF (UDP/TCP)**, and rolling 10 MB JSONL logs — with per-minute anti-spam throttling and 1-click test alerts.
 - **Power-User UX:** Global keyboard shortcuts (`Alt+1..8` tabs, `Ctrl+,` Settings, `Ctrl+E` Quick Export, `Space` pause SIPHON, `F1` Shortcuts overlay, `Esc` close modals), unified right-click host context menu across panels, crisp multi-tier Unicode typography (`DejaVuSans` + `JetBrainsMono`), and adaptive 60/24/12 FPS power saving.
-- **Opt-In Local AI Security Analyst (`CFG` -> `AI ANALYST`):** Strictly disabled by default; connects locally to **Ollama** or any OpenAI-compatible BYOK endpoint over TLS to explain alerts/hosts and generate SIPHON display filters (also includes an offline deterministic NL->filter builder).
-- **24/7 Sensor & Offline Licensing (`CFG` -> `REMOTE PROBE` / `LICENSE`):** Connects to local or remote `ashwire-probe` systemd daemons over Unix socket / TCP and supports offline **Ed25519** signed license verification.
+- **Opt-In Local AI Security Analyst (`SETTINGS` -> `AI ANALYST`):** Strictly disabled by default; connects locally to **Ollama** or any OpenAI-compatible BYOK endpoint over TLS to explain alerts/hosts and generate SIPHON display filters (also includes an offline deterministic NL->filter builder).
+- **24/7 Sensor & Offline Licensing (`SETTINGS` -> `REMOTE PROBE` / `LICENSE`):** Connects to local or remote `ashwire-probe` systemd daemons over Unix socket / TCP and supports offline **Ed25519** signed license verification.
 
 ---
 
@@ -231,7 +231,7 @@ ashwire --demo
 1. **Discover hosts (`DASHBOARD`):** Ashwire runs raw ARP + passive discovery on your selected interface (`NIC/CFG` to pick interface, custom CIDR, or PPS rate).
 2. **Define your scope (`WATCHLIST`):** Click `ADD ALL` or toggle individual hosts (`WATCH`). Capture and WARDEN IDS operate strictly on watchlisted targets.
 3. **Start live monitoring:**
-   - Choose **`SPOOF`** (active gateway-level ARP capture, default) or **`SPAN`** (passive / mirror port mode) in the top header, then click **`MONITOR`** (or **`STOP`** to restore ARP tables cleanly).
+   - Choose **`SPOOF`** (active gateway-level ARP capture, default) or **`PASSIVE`** (SPAN / mirror port mode) in the top header, then click **`START`** (or **`STOP`** to restore ARP tables cleanly).
    - Click **`CUT`** / **`RESTORE`** on any host row for instant ARP black-hole isolation.
 4. **Visualize & dissect (`ATLAS` & `SIPHON`):**
    - Switch to **`ATLAS`** to inspect the 3D/2D topology, toggle `EXTERNAL` WAN nodes, and inspect offline MMDB GeoIP/ASN data.
@@ -241,8 +241,8 @@ ashwire --demo
 7. **Enforce & automate (`ARBITER` & `AEGIS`):**
    - In **`ARBITER`**, block domains/IPs (`BLOCKLIST`), set bandwidth caps (`RATE LIMITER`), review visited domains (`HISTORY`), or enable DoH/DoT & Router API rules (`GATEWAY & DoH`).
    - In **`AEGIS`**, start in `SIMULATE` or `ASK ME`, protect critical assets in `SAFELIST`, and approve/revert playbook actions — or hit **`REVERT ALL ACTIVE`** at any time.
-8. **Configure & export (`CFG` & `DOSSIER`):**
-   - Open **`CFG`** (`Ctrl+,`) to configure SQLite retention/backup, Telegram/Slack/Discord/Syslog/Webhook alerts, optional local Ollama/BYOK AI Analyst, Remote Probe, and License.
+8. **Configure & export (`SETTINGS` & `DOSSIER`):**
+   - Open **`SETTINGS`** (`Ctrl+,`) to configure SQLite retention/backup, Telegram/Slack/Discord/Syslog/Webhook alerts, optional local Ollama/BYOK AI Analyst, Remote Probe, and License.
    - Open **`DOSSIER`** to review 360° risk breakdowns, compliance mapping (CIS/ISO/NIS2/KVKK), SVG risk trends, and export **White-Label PDF, HTML, Markdown, or JSON** reports.
 
 ### Troubleshooting
@@ -317,7 +317,7 @@ sudo ashwire-probe --iface eth0 --scope-cidr 192.168.1.0/24 --socket /run/ashwir
 sudo systemctl enable --now ashwire-probe
 ```
 
-Connect from the Ashwire desktop GUI via **`CFG` -> `REMOTE PROBE`** using either the local Unix socket or a remote TCP endpoint.
+Connect from the Ashwire desktop GUI via **`SETTINGS` -> `REMOTE PROBE`** using either the local Unix socket or a remote TCP endpoint.
 
 ---
 
@@ -334,7 +334,7 @@ ctest --test-dir build --output-on-failure
 ## Limits & Operational Notes
 
 - **Privileges:** Live `libpcap` capture, ARP positioning/black-hole, ARBITER injection/`iptables`/`nftables`/`tc`, and raw SONAR scan modes (`SYN`, `FIN`, `NULL`, `XMAS`, `ACK`, `Window`, `Maimon`, `UDP`, `-sO`) require Linux capabilities (`cap_net_raw,cap_net_admin=eip`) or `pkexec`/root.
-- **In-path requirement for ARBITER:** Ashwire is not an inline router. To enforce DNS/RST/ICMP rules on another host's traffic, enable `MONITOR` (`SPOOF` mode) first so traffic traverses your host; kernel `iptables`/`nftables` rules also apply locally.
+- **In-path requirement for ARBITER:** Ashwire is not an inline router. To enforce DNS/RST/ICMP rules on another host's traffic, click **`START`** (`SPOOF` mode) first so traffic traverses your host; kernel `iptables`/`nftables` rules also apply locally.
 - **ARP black-hole vs. SPOOF:** `CUT` / `RESTORE` isolates a host without forwarding traffic; removing the block sends corrective ARP replies to restore connectivity cleanly.
 - **Mandatory watchlist scope:** Both GUI and headless IDS require a non-empty watchlist to process packets.
 - **Data & config paths:** Settings, rules, custom IOCs, and analyst notes live in `~/.config/ashwire/`; the SQLite3 WAL database lives in `~/.local/share/ashwire/ashwire.db` (both skipped in `--demo`).

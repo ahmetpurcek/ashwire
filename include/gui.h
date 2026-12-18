@@ -12,43 +12,47 @@
 #include "raylib.h"
 
 /* ============================================================
- * Ashwire Paleti
- * Agirlik: koyu gri > siyah > kirmizi > koyu sari
- * Kucuk durum isaretlerinde (acik/kapali, onem) ek renkler kalir.
+ * Ashwire Paleti — Sade, Burp-tarzi koyu notr yuzeyler + tek ana vurgu
+ * Yuzey hiyerarsisi: derin komur -> panel -> notr kontrol
+ * Tek ana vurgu: Ember Kirmizi (#F0343A)
+ * Semantik tonlar (amber/yesil/turuncu) yalnizca veri ve kucuk durum gostergelerinde.
  * ============================================================ */
 
-/* Zeminler — cogunluk koyu gri, derin alanlar siyah */
-#define COLOR_BG            (Color){ 46,  46,  50, 255 }  /* koyu gri */
-#define COLOR_PANEL         (Color){ 34,  34,  38, 255 }  /* koyu gri panel */
-#define COLOR_PANEL_HOVER   (Color){ 62,  58,  56, 255 }
-#define COLOR_SURFACE       (Color){ 24,  24,  26, 255 }  /* siyaha yakin */
-#define COLOR_SURFACE2      (Color){ 54,  52,  50, 255 }
-#define COLOR_BORDER        (Color){ 82,  76,  72, 210 }
-#define COLOR_HEADER_BG     (Color){ 10,  10,  12, 255 }  /* siyah */
-#define COLOR_TERMINAL_BG   (Color){  6,   6,   8, 255 }  /* siyah */
+/* Zeminler — goz yormayan notr koyu komur katmanlari */
+#define COLOR_BG            (Color){ 24,  24,  27, 255 }  /* ana pencere zemini (#18181B) */
+#define COLOR_PANEL         (Color){ 32,  32,  36, 255 }  /* ana paneller (#202024) */
+#define COLOR_PANEL_HOVER   (Color){ 52,  52,  58, 255 }  /* sakin notr hover (#34343A) */
+#define COLOR_SURFACE       (Color){ 22,  22,  25, 255 }  /* ic yuzey / liste zemini (#161619) */
+#define COLOR_SURFACE2      (Color){ 42,  42,  47, 255 }  /* notr buton / input (#2A2A2F) */
+#define COLOR_BORDER        (Color){ 58,  58,  65, 255 }  /* ince 1px notr ayirici (#3A3A41) */
+#define COLOR_HEADER_BG     (Color){ 16,  16,  19, 255 }  /* ust krom (#101013) */
+#define COLOR_TERMINAL_BG   (Color){ 13,  13,  16, 255 }  /* log / hex zemini (#0D0D10) */
 
-/* Aksanlar — canli/doygun tonlar (koyu zemin uzerinde parlak okunur) */
-#define COLOR_ACCENT        (Color){ 240,  52,  58, 255 }  /* canli kirmizi */
-#define COLOR_ACCENT2       (Color){ 250, 176,  36, 255 }  /* canli amber */
-#define COLOR_GREEN         (Color){  38, 214, 126, 255 }  /* canli yesil */
-#define COLOR_AMBER         (Color){ 250, 170,  34, 255 }
-#define COLOR_RED           (Color){ 245,  72,  68, 255 }
+/* Tek ana marka aksani + yumusatilmis semantik veri renkleri */
+#define COLOR_ACCENT        (Color){ 240,  52,  58, 255 }  /* Ember Crimson (#F0343A) */
+#define COLOR_ACCENT2       (Color){ 232, 168,  56, 255 }  /* Ember Amber (veri/uyari) */
+#define COLOR_GREEN         (Color){  56, 198, 126, 255 }  /* Signal Green (durum/veri) */
+#define COLOR_AMBER         (Color){ 232, 166,  54, 255 }
+#define COLOR_RED           (Color){ 232,  76,  76, 255 }
 
+/* Onem derecesi (cercevesiz yumusak rozetler ve veri metni icin) */
+#define COLOR_ORANGE        (Color){ 234, 134,  62, 255 }
+#define COLOR_SOFT_ORANGE   (Color){ 224, 148,  88, 255 }
+#define COLOR_YELLOW        (Color){ 228, 194,  74, 255 }
 
-/* Onem derecesi (kucuk rozetler, ayirt edilebilir):
- * KRITIK=kirmizi, YUKSEK=turuncu, ORTA=koyu sari, DUSUK=yesil. */
-#define COLOR_ORANGE        (Color){ 255, 132,  44, 255 }
-#define COLOR_SOFT_ORANGE   (Color){ 248, 150,  74, 255 }  /* yumusak turuncu (TLS, ikincil vurgu) */
-#define COLOR_YELLOW        (Color){ 252, 216,  58, 255 }
-
-/* Metin */
-#define COLOR_TEXT          (Color){ 236, 232, 226, 255 }
-#define COLOR_TEXT_SEC      (Color){ 188, 182, 174, 255 }
-#define COLOR_TEXT_DIM      (Color){ 138, 132, 126, 255 }
+/* Metin — temiz notr kontrast */
+#define COLOR_TEXT          (Color){ 234, 234, 238, 255 }
+#define COLOR_TEXT_SEC      (Color){ 170, 172, 180, 255 }
+#define COLOR_TEXT_DIM      (Color){ 116, 118, 126, 255 }
 
 /* Etkilesim */
-#define COLOR_SELECTED      (Color){ 240,  52,  58,  60 }
-#define COLOR_SCROLLBAR     (Color){ 122,  78,  72, 190 }
+#define COLOR_SELECTED      (Color){ 148, 168, 204,  34 }  /* sakin serin-gri secim (CUT kirmizisiyla karismaz) */
+#define COLOR_SELECTED_BAR  (Color){ 164, 184, 218, 225 }  /* secili satir sol cizgisi */
+#define COLOR_CTA           (Color){  70,  55,  33, 255 }  /* logo amberinden sakin sicak bronz CTA */
+#define COLOR_CTA_HOVER     (Color){  88,  69,  41, 255 }
+#define COLOR_CTA_BORDER    (Color){ 176, 132,  58, 145 }
+#define COLOR_CTA_TEXT      (Color){ 242, 212, 148, 255 }
+#define COLOR_SCROLLBAR     (Color){  82,  82,  92, 175 }
 
 /* ========== Tabs ========== */
 typedef enum {

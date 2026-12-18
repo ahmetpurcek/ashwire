@@ -113,26 +113,13 @@ int gui_dashboard_modal_open(void) {
 void draw_header(int W) {
   const int H = GUI_HEADER_H;
   DrawRectangle(0, 0, W, H, COLOR_HEADER_BG);
-  DrawRectangle(0, H - 1, W, 1, ui_alpha(COLOR_BORDER, 150));
-
-  /* Ustte 2px kor-amber neon gradient */
-  DrawRectangleGradientH(0, 0, W, 2, COLOR_ACCENT, COLOR_ACCENT2);
-
-  /* Tarama isigi: her ~8 sn'de saga dogru akan vurgu (HUD efekti) */
-  {
-    float now = (float)fmod(GetTime(), 8.0f);
-    float bx = (now / 8.0f) * (W + 260) - 130;
-    DrawRectangleGradientH((int)bx, 2, 130, 1,
-                  ui_alpha(COLOR_ACCENT, 0), ui_alpha(COLOR_ACCENT, 110));
-    DrawRectangleGradientH((int)bx + 130, 2, 130,
-                  1, ui_alpha(COLOR_ACCENT, 110), ui_alpha(COLOR_ACCENT, 0));
-  }
+  DrawRectangle(0, H - 1, W, 1, ui_alpha(COLOR_BORDER, 140));
 
   /* Sol: Kor Dugum AW vektor logosu + kalin ASHWIRE basligi + dikey ayrac */
   draw_ashwire_logo(14.0f, 10.0f, 28.0f, 21.0f);
-  DrawTextBold("ASHWIRE", 48, 14, 14, 1.6f, COLOR_TEXT);
-  int div_x = 48 + ui_bold_w_sp("ASHWIRE", 14, 1.6f) + 12;
-  DrawRectangle(div_x, 11, 1, H - 22, ui_alpha(COLOR_BORDER, 130));
+  DrawTextBold("ASHWIRE", 48, 14, 14, 1.4f, COLOR_TEXT);
+  int div_x = 48 + ui_bold_w_sp("ASHWIRE", 14, 1.4f) + 12;
+  DrawRectangle(div_x, 12, 1, H - 24, ui_alpha(COLOR_BORDER, 95));
   int left_end = div_x + 14;
 
   /* Sag kume (soldan saga): [Izleme Bilgileri] | [AI] | [SETTINGS] | [Saat] */
@@ -146,16 +133,16 @@ void draw_header(int W) {
   int clock_led_x = W - cw_fixed - 21;
   int div3_x      = clock_led_x - 10;
 
-  int set_w       = ui_text_w("SETTINGS", 7) + 14;
+  int set_w       = ui_text_w("SETTINGS", 7) + 16;
   Rectangle set_btn  = {(float)(div3_x - 8 - set_w), 10.0f, (float)set_w, 22.0f};
   int div2_x      = (int)set_btn.x - 8;
 
-  int ai_w        = 28;
+  int ai_w        = 34;
   Rectangle ai_btn   = {(float)(div2_x - 8 - ai_w), 10.0f, (float)ai_w, 22.0f};
   int div1_x      = (int)ai_btn.x - 8;
 
-  int mon_w       = 68;
-  int mode_w      = 62;
+  int mon_w       = 64;
+  int mode_w      = 68;
   Rectangle mon_btn  = {(float)(div1_x - 8 - mon_w), 10.0f, (float)mon_w, 22.0f};
   Rectangle mode_btn = {mon_btn.x - 6.0f - (float)mode_w, 10.0f, (float)mode_w, 22.0f};
 
@@ -165,68 +152,62 @@ void draw_header(int W) {
   const char *stt = (g_ids.running && monitoring) ? "MONITORING" : "IDLE";
   int stw = ui_text_w(stt, 7);
   int stw_max = ui_text_w("MONITORING", 7);
-  int stx = (int)mode_btn.x - 8 - stw;
-  int fixed_right_bound = (int)mode_btn.x - 8 - stw_max - 20;
+  int stx = (int)mode_btn.x - 10 - stw;
+  int fixed_right_bound = (int)mode_btn.x - 10 - stw_max - 20;
 
-  /* Sola hizali Docked ana sekmeler (her cozunurlukte sifir kayma) */
+  /* Sola hizali ana sekmeler (sifir kayma, temiz Burp-tarzi alt cizgi) */
   const char *labels[] = {"DASHBOARD", "ATLAS", "WARDEN", "SIPHON",
                             "SONAR", "ARBITER", "AEGIS", "DOSSIER"};
   AegisStats aegis_hdr;
   aegis_get_stats(&aegis_hdr);
+  int aegis_dot = (aegis_hdr.pending_count > 0 || aegis_hdr.active_count > 0);
   int font_sz = (W < 1180) ? 10 : 11;
-  float tab_sp = 0.7f;
+  float tab_sp = 0.6f;
   int tws[TAB_COUNT];
   int sum_tw = 0;
   for (int i = 0; i < (int)TAB_COUNT; i++) {
     tws[i] = ui_text_w_sp(labels[i], font_sz, tab_sp);
     sum_tw += tws[i];
   }
+  if (aegis_dot) sum_tw += 12; /* AEGIS nokta boslugu (DOSSIER ile cakismasin) */
+
   int avail_w = fixed_right_bound - left_end - 8;
   int tab_gap = 18;
   if ((int)TAB_COUNT > 1) {
     int max_gap = (avail_w - sum_tw) / ((int)TAB_COUNT - 1);
     if (max_gap < tab_gap) tab_gap = max_gap;
   }
-  if (tab_gap < 9) tab_gap = 9;
+  if (tab_gap < 10) tab_gap = 10;
 
   int tx = left_end;
-
   int hpad = tab_gap / 2 - 1;
   if (hpad > 7) hpad = 7;
   if (hpad < 3) hpad = 3;
   int ty = (H - font_sz) / 2;
+
   for (int i = 0; i < (int)TAB_COUNT; i++) {
     int tw = tws[i];
-    Rectangle hit = {(float)(tx - hpad), 5.0f, (float)(tw + hpad * 2), (float)(H - 10)};
+    int extra = (i == (int)TAB_AEGIS && aegis_dot) ? 12 : 0;
+    Rectangle hit = {(float)(tx - hpad), 4.0f, (float)(tw + extra + hpad * 2), (float)(H - 8)};
     ui_textsel_register_btn(hit);
     int hover = CheckCollisionPointRec(GetMousePosition(), hit);
 
     Font tf = ui_pick_font(font_sz);
-    if (i == (int)g_active_tab) {
-      if (tf.texture.id > 0 && tf.texture.id != GetFontDefault().texture.id) {
-        DrawTextEx(tf, labels[i], (Vector2){(float)tx, (float)ty},
-                   (float)font_sz, tab_sp, COLOR_TEXT);
-      } else {
-        DrawText(labels[i], tx, ty, font_sz, COLOR_TEXT);
-      }
-      /* Aktif sekme: yazinin hemen altinda net kirmizi cizgi (kutu yok) */
-      DrawRectangle(tx, ty + font_sz + 3, tw, 2, COLOR_ACCENT);
+    Color tc = (i == (int)g_active_tab || hover) ? COLOR_TEXT : COLOR_TEXT_DIM;
+    if (tf.texture.id > 0 && tf.texture.id != GetFontDefault().texture.id) {
+      DrawTextEx(tf, labels[i], (Vector2){(float)tx, (float)ty},
+                 (float)font_sz, tab_sp, tc);
     } else {
-      Color tc = hover ? COLOR_TEXT : COLOR_TEXT_DIM;
-      if (tf.texture.id > 0 && tf.texture.id != GetFontDefault().texture.id) {
-        DrawTextEx(tf, labels[i], (Vector2){(float)tx, (float)ty},
-                   (float)font_sz, tab_sp, tc);
-      } else {
-        DrawText(labels[i], tx, ty, font_sz, tc);
-      }
+      DrawText(labels[i], tx, ty, font_sz, tc);
     }
 
-    if (i == (int)TAB_AEGIS) {
-      if (aegis_hdr.pending_count > 0) {
-        draw_led((float)(tx + tw + 5), (float)(ty + 2), 2.5f, COLOR_ACCENT2, 1);
-      } else if (aegis_hdr.active_count > 0) {
-        draw_led((float)(tx + tw + 5), (float)(ty + 2), 2.3f, COLOR_GREEN, 0);
-      }
+    if (i == (int)g_active_tab) {
+      DrawRectangle(tx, H - 2, tw, 2, COLOR_ACCENT);
+    }
+
+    if (i == (int)TAB_AEGIS && aegis_dot) {
+      Color dc = (aegis_hdr.pending_count > 0) ? COLOR_ACCENT2 : COLOR_GREEN;
+      DrawCircle(tx + tw + 7, ty + font_sz / 2, 2.4f, dc);
     }
 
     if (hover && IsMouseButtonPressed(MOUSE_BUTTON_LEFT)) {
@@ -237,136 +218,91 @@ void draw_header(int W) {
         g_selected_packet_num = -1;
       }
     }
-    tx += tw + tab_gap;
+    tx += tw + extra + tab_gap;
   }
   int tabs_end = tx - tab_gap;
 
-  /* 1) Izleme bilgileri: Durum + SPOOF/PASSIVE + START/STOP */
+  /* 1) Izleme bilgileri: sessiz durum noktasi + SPOOF/PASSIVE + START/STOP */
   if (stx - 14 > tabs_end) {
-    draw_led((float)(stx - 9), (float)(H / 2), 2.6f, stc, monitoring);
-    DrawTextC(stt, stx, (H - 9) / 2, 7, stc);
+    DrawCircle(stx - 8, H / 2, 2.6f, stc);
+    DrawTextC(stt, stx, (H - 9) / 2, 7, (g_ids.running && monitoring) ? COLOR_TEXT_SEC : COLOR_TEXT_DIM);
   }
 
-  /* Capture mode toggle (SPOOF / PASSIVE) — tam yatay + dikey ortali */
-  {
-    int pmhov = !ui_input_locked() && CheckCollisionPointRec(GetMousePosition(), mode_btn);
-    ui_textsel_register_btn(mode_btn);
-    Color mcol = is_passive ? COLOR_TEXT_SEC : COLOR_AMBER;
-    DrawRectangleRounded(mode_btn, 0.28f, 8, ui_alpha(mcol, pmhov ? 55 : 26));
-    DrawRectangleRoundedLinesEx(mode_btn, 0.28f, 8, 1.0f,
-                                ui_alpha(mcol, pmhov ? 210 : 120));
-    const char *plbl = is_passive ? "PASSIVE" : "SPOOF";
-    int plw = ui_text_w(plbl, 7);
-    int px = (int)roundf(mode_btn.x + (mode_btn.width - (float)plw) * 0.5f);
-    int py = (int)roundf(mode_btn.y + (mode_btn.height - 9.0f) * 0.5f);
-    ui_textsel_push_suppress();
-    DrawTextC(plbl, px, py, 7, mcol);
-    ui_textsel_pop_suppress();
-    if (pmhov && IsMouseButtonPressed(MOUSE_BUTTON_LEFT)) {
-      if (is_passive) {
-        full_monitor_set_capture_mode(CAPTURE_MODE_ACTIVE_GW_MITM);
-        mon_notice_set("Capture mode: SPOOF (ARP spoof enabled)");
-      } else {
-        full_monitor_set_capture_mode(CAPTURE_MODE_PASSIVE);
-        mon_notice_set("Capture mode: PASSIVE (SPAN/promiscuous, no ARP spoof)");
-      }
-      if (g_capture_all) {
-        capture_start_all();
-      } else if (g_capture_active_ip[0]) {
-        char tip[MAX_IP_LEN];
-        strncpy(tip, g_capture_active_ip, sizeof(tip) - 1);
-        tip[sizeof(tip) - 1] = '\0';
-        capture_start_for(tip);
-      }
+  /* Capture mode toggle (SPOOF / PASSIVE) — duz notr yuzey + kucuk amber nokta */
+  if (ui_toggle_dot(mode_btn, is_passive ? "PASSIVE" : "SPOOF",
+                    !is_passive, COLOR_AMBER, 1, 7)) {
+    if (is_passive) {
+      full_monitor_set_capture_mode(CAPTURE_MODE_ACTIVE_GW_MITM);
+      mon_notice_set("Capture mode: SPOOF (ARP spoof enabled)");
+    } else {
+      full_monitor_set_capture_mode(CAPTURE_MODE_PASSIVE);
+      mon_notice_set("Capture mode: PASSIVE (SPAN/promiscuous, no ARP spoof)");
+    }
+    if (g_capture_all) {
+      capture_start_all();
+    } else if (g_capture_active_ip[0]) {
+      char tip[MAX_IP_LEN];
+      strncpy(tip, g_capture_active_ip, sizeof(tip) - 1);
+      tip[sizeof(tip) - 1] = '\0';
+      capture_start_for(tip);
     }
   }
 
-  /* START / STOP butonu — tam yatay + dikey ortali */
+  /* START / STOP butonu — sakin sicak amber CTA (START) / yumusak notr-kirmizi (STOP) */
   {
     int mhov = !ui_input_locked() && CheckCollisionPointRec(GetMousePosition(), mon_btn);
     ui_textsel_register_btn(mon_btn);
-    Color bcol = monitoring ? COLOR_RED : COLOR_GREEN;
-    DrawRectangleRounded(mon_btn, 0.28f, 8, ui_alpha(bcol, mhov ? 68 : 38));
-    DrawRectangleRoundedLinesEx(mon_btn, 0.28f, 8, 1.0f,
-                                ui_alpha(bcol, mhov ? 220 : 125));
+    float rn = ui_roundness(mon_btn, 4.0f);
+    if (monitoring) {
+      DrawRectangleRounded(mon_btn, rn, 6, mhov ? (Color){72, 38, 40, 255} : (Color){54, 34, 36, 255});
+      DrawRectangleRoundedLinesEx(mon_btn, rn, 6, 1.0f, ui_alpha(COLOR_RED, mhov ? 130 : 75));
+    } else {
+      DrawRectangleRounded(mon_btn, rn, 6, mhov ? COLOR_CTA_HOVER : COLOR_CTA);
+      DrawRectangleRoundedLinesEx(mon_btn, rn, 6, 1.0f, mhov ? ui_alpha(COLOR_ACCENT2, 175) : COLOR_CTA_BORDER);
+    }
     const char *mlbl = monitoring ? "STOP" : "START";
     int mlw = ui_text_w(mlbl, 8);
     int mx = (int)roundf(mon_btn.x + (mon_btn.width - (float)mlw) * 0.5f);
     int my = (int)roundf(mon_btn.y + (mon_btn.height - 10.0f) * 0.5f);
     ui_textsel_push_suppress();
-    DrawTextC(mlbl, mx, my, 8, bcol);
+    DrawTextC(mlbl, mx, my, 8, monitoring ? (mhov ? COLOR_TEXT : (Color){226, 148, 148, 255}) : (mhov ? COLOR_TEXT : COLOR_CTA_TEXT));
     ui_textsel_pop_suppress();
     if (mhov && IsMouseButtonPressed(MOUSE_BUTTON_LEFT)) {
-      if (monitoring)
-        capture_stop_all();
-      else
-        capture_start_all();
+      if (monitoring) capture_stop_all();
+      else capture_start_all();
     }
   }
 
   /* Ayrac 1: Izleme | AI */
-  DrawRectangle(div1_x, 12, 1, H - 24, ui_alpha(COLOR_BORDER, 130));
+  DrawRectangle(div1_x, 13, 1, H - 26, ui_alpha(COLOR_BORDER, 90));
 
-  /* 2) AI Security Analyst butonu */
+  /* 2) AI Security Analyst — duz notr buton (aktifse kucuk yesil nokta) */
   {
-    int ahov = !ui_input_locked() && CheckCollisionPointRec(GetMousePosition(), ai_btn);
     AiConfig aic;
     ai_analyst_get_config(&aic);
-    int ai_on = aic.enabled;
-    Color acol = ai_on ? COLOR_GREEN : COLOR_ACCENT2;
-    ui_textsel_register_btn(ai_btn);
-    DrawRectangleRounded(ai_btn, 0.28f, 8,
-                         ahov ? ui_alpha(acol, 52)
-                              : (ai_on ? ui_alpha(COLOR_GREEN, 26) : COLOR_SURFACE2));
-    DrawRectangleRoundedLinesEx(ai_btn, 0.28f, 8, 1.0f,
-                                ui_alpha(ai_on ? COLOR_GREEN : (ahov ? COLOR_ACCENT2 : COLOR_BORDER),
-                                         ahov ? 220 : 150));
-    int tw = ui_text_w("AI", 7);
-    int ax = (int)roundf(ai_btn.x + (ai_btn.width - (float)tw) * 0.5f);
-    int ay = (int)roundf(ai_btn.y + (ai_btn.height - 9.0f) * 0.5f);
-    ui_textsel_push_suppress();
-    DrawTextC("AI", ax, ay, 7,
-              ahov ? COLOR_TEXT : (ai_on ? COLOR_GREEN : COLOR_ACCENT2));
-    ui_textsel_pop_suppress();
-    if (ahov && IsMouseButtonPressed(MOUSE_BUTTON_LEFT)) {
+    if (ui_toggle_dot(ai_btn, "AI", aic.enabled, COLOR_GREEN, 1, 7)) {
       gui_ai_open_network_overview();
     }
   }
 
   /* Ayrac 2: AI | SETTINGS */
-  DrawRectangle(div2_x, 12, 1, H - 24, ui_alpha(COLOR_BORDER, 130));
+  DrawRectangle(div2_x, 13, 1, H - 26, ui_alpha(COLOR_BORDER, 90));
 
-  /* 3) SETTINGS butonu */
-  {
-    int chov = !ui_input_locked() && CheckCollisionPointRec(GetMousePosition(), set_btn);
-    ui_textsel_register_btn(set_btn);
-    DrawRectangleRounded(set_btn, 0.28f, 8,
-                         chov ? ui_alpha(COLOR_ACCENT2, 48) : COLOR_SURFACE2);
-    DrawRectangleRoundedLinesEx(set_btn, 0.28f, 8, 1.0f,
-                                ui_alpha(COLOR_BORDER, chov ? 220 : 140));
-    int sw = ui_text_w("SETTINGS", 7);
-    int sx = (int)roundf(set_btn.x + (set_btn.width - (float)sw) * 0.5f);
-    int sy = (int)roundf(set_btn.y + (set_btn.height - 9.0f) * 0.5f);
-    ui_textsel_push_suppress();
-    DrawTextC("SETTINGS", sx, sy, 7, chov ? COLOR_TEXT : COLOR_TEXT_SEC);
-    ui_textsel_pop_suppress();
-    if (chov && IsMouseButtonPressed(MOUSE_BUTTON_LEFT)) {
-      gui_settings_open(0);
-    }
+  /* 3) SETTINGS — duz notr buton */
+  if (ui_btn_neutral(set_btn, "SETTINGS", 1, 7)) {
+    gui_settings_open(0);
   }
 
   /* Ayrac 3: SETTINGS | Saat */
-  DrawRectangle(div3_x, 12, 1, H - 24, ui_alpha(COLOR_BORDER, 130));
+  DrawRectangle(div3_x, 13, 1, H - 26, ui_alpha(COLOR_BORDER, 90));
 
   /* 4) Saat */
-  draw_led((float)clock_led_x, (float)(H / 2), 2.5f, COLOR_GREEN, 0);
+  DrawCircle(clock_led_x, H / 2, 2.3f, COLOR_GREEN);
   DrawTextC(clock, clock_x, (H - 11) / 2, 10, COLOR_TEXT_SEC);
 }
 
 /* Ust uyari rozeti: panellerden SONRA cizilir (4 sn sonra kendiliginden kaybolur) */
 void draw_header_notice(int W) {
-  /* DAI uyarisi oturum basina yalniz 1 kez kisa 4 sn bildirim olarak gosterilir;
-   * ekrani kalici olarak kapatmaz. */
   if (arp_spoof_is_running() && arp_spoof_dai_warning()) {
     if (!g_dash_dai_notified) {
       g_dash_dai_notified = 1;
@@ -379,43 +315,40 @@ void draw_header_notice(int W) {
   if (!g_mon_notice[0] || (GetTime() - g_mon_notice_ts) >= 4.0) return;
   const int H = GUI_HEADER_H;
   int ny = H + 6;
-  int nw = ui_text_w(g_mon_notice, 9);
-  int bw = nw + 20;
+  int nw = ui_text_w(g_mon_notice, 8);
+  int bw = nw + 28;
   if (bw > W - 28) bw = W - 28;
   int nx = W - 14 - bw;
   if (nx < 12) nx = 12;
-  Rectangle sh = {(float)(nx + 2), (float)(ny + 2), (float)bw, 22.0f};
-  Rectangle nb = {(float)nx, (float)ny, (float)bw, 22.0f};
-  DrawRectangleRounded(sh, 0.30f, 4, (Color){0, 0, 0, 140});
-  DrawRectangleRounded(nb, 0.30f, 4, (Color){16, 16, 20, 248});
-  DrawRectangleRoundedLinesEx(nb, 0.30f, 4, 1.0f, ui_alpha(COLOR_AMBER, 210));
-  ui_clip_text(nx + 10, ny + 5, 9, COLOR_AMBER, bw - 20, g_mon_notice);
+  Rectangle sh = {(float)(nx + 2), (float)(ny + 2), (float)bw, 24.0f};
+  Rectangle nb = {(float)nx, (float)ny, (float)bw, 24.0f};
+  float rn = ui_roundness(nb, 4.0f);
+  DrawRectangleRounded(sh, rn, 4, (Color){0, 0, 0, 120});
+  DrawRectangleRounded(nb, rn, 4, COLOR_PANEL);
+  DrawRectangleRoundedLinesEx(nb, rn, 4, 1.0f, COLOR_BORDER);
+  DrawCircle(nx + 10, ny + 12, 2.6f, COLOR_AMBER);
+  ui_clip_text(nx + 18, ny + 7, 8, COLOR_TEXT, bw - 26, g_mon_notice);
 }
 
-/* ========== Stat Card (Sonar/Audit kompakt telemetri karti) ========== */
+/* ========== Stat Card (sade notr telemetri karti — kalin sol cizgi yok) ========== */
 void draw_stat_card(Rectangle r, const char *label, const char *value,
                     Color valColor, const char *sub) {
-  DrawRoundedPanel(r, COLOR_SURFACE, ui_alpha(COLOR_BORDER, 130));
-
-  /* Sol ince vurgu cizgisi */
-  DrawRectangle((int)r.x + 1, (int)r.y + 7, 2, (int)r.height - 14,
-                ui_alpha(valColor, 145));
+  DrawRoundedPanel(r, COLOR_SURFACE, ui_alpha(COLOR_BORDER, 95));
 
   int compact = (r.height <= 58.0f);
   int val_sz  = compact ? 14 : 18;
-  int lbl_y   = (int)r.y + 6;
-  int val_y   = (int)r.y + (compact ? 19 : 22);
-  int sub_y   = (int)r.y + (compact ? 38 : 45);
+  int lbl_y   = (int)r.y + 7;
+  int val_y   = (int)r.y + (compact ? 20 : 23);
+  int sub_y   = (int)r.y + (compact ? 39 : 46);
 
-  /* Top mini label + status dot (7 -> 9pt effective) */
-  DrawCircle((int)r.x + 13, lbl_y + 4, 2.5f, valColor);
-  ui_clip_text((int)r.x + 21, lbl_y, 7, COLOR_TEXT_DIM, (int)r.width - 28,
+  DrawCircle((int)r.x + 12, lbl_y + 4, 2.5f, valColor);
+  ui_clip_text((int)r.x + 20, lbl_y, 7, COLOR_TEXT_DIM, (int)r.width - 26,
                label ? label : "");
 
-  ui_clip_text((int)r.x + 12, val_y, val_sz, valColor, (int)r.width - 20,
+  ui_clip_text((int)r.x + 11, val_y, val_sz, valColor, (int)r.width - 20,
                value ? value : "-");
   if (sub && sub[0]) {
-    ui_clip_text((int)r.x + 12, sub_y, 7, COLOR_TEXT_SEC, (int)r.width - 20,
+    ui_clip_text((int)r.x + 11, sub_y, 7, COLOR_TEXT_DIM, (int)r.width - 20,
                  sub);
   }
 }
@@ -519,10 +452,10 @@ static void draw_dash_devices_panel(int x, int y, int w, int h, int blk_eng) {
   int list_h = (y + h - footer_h) - cy;
   if (list_h < 40) list_h = 40;
   Rectangle lb = {(float)cx, (float)cy, (float)cw, (float)list_h};
-  DrawRectangleRounded(lb, 0.025f, 4, (Color){18, 18, 20, 255});
-  DrawRectangleRoundedLinesEx(lb, 0.025f, 4, 1.0f, ui_alpha(COLOR_BORDER, 120));
+  DrawRectangleRounded(lb, ui_roundness(lb, 4.0f), 6, COLOR_TERMINAL_BG);
+  DrawRectangleRoundedLinesEx(lb, ui_roundness(lb, 4.0f), 6, 1.0f, ui_alpha(COLOR_BORDER, 90));
 
-  int item_h = 44;
+  int item_h = 40;
   float content_h = (float)match_n * item_h + 4.0f;
   float max_scroll = content_h - (float)list_h;
   if (max_scroll < 0) max_scroll = 0;
@@ -546,13 +479,13 @@ static void draw_dash_devices_panel(int x, int y, int w, int h, int blk_eng) {
   }
 
   for (int vi = 0; vi < match_n; vi++) {
-    int iy = cy + 3 + vi * item_h - (int)g_scroll_devices;
+    int iy = cy + 2 + vi * item_h - (int)g_scroll_devices;
     if (iy + item_h < cy || iy > cy + list_h) continue;
 
     Device *d = &g_scan.devices[match_idx[vi]];
     int row_w = cw - (max_scroll > 0 ? 12 : 6);
     Rectangle item_r = {(float)(cx + 3), (float)iy, (float)row_w,
-                        (float)(item_h - 3)};
+                        (float)(item_h - 2)};
     int is_sel   = (strcmp(d->ip, g_selected_device_ip) == 0);
     int is_gw    = (strcmp(d->ip, g_scan.gateway_ip) == 0);
     int is_local = (strcmp(d->ip, g_scan.local_ip) == 0);
@@ -560,37 +493,37 @@ static void draw_dash_devices_panel(int x, int y, int w, int h, int blk_eng) {
     int mon_act  = mon_list_has(d->ip);
     int hover    = CheckCollisionPointRec(GetMousePosition(), item_r);
 
-    /* Satir zemini (SONAR satir hiyerarsisi) */
+    float irn = ui_roundness(item_r, 4.0f);
     if (is_sel) {
-      DrawRectangleRounded(item_r, 0.14f, 5, ui_alpha(COLOR_ACCENT, 28));
-      DrawRectangleRoundedLinesEx(item_r, 0.14f, 5, 1.0f,
-                                  ui_alpha(COLOR_ACCENT, 120));
-      DrawRectangle((int)item_r.x + 1, (int)item_r.y + 5, 2,
-                    (int)item_r.height - 10, COLOR_ACCENT);
+      DrawRectangleRounded(item_r, irn, 4, COLOR_SELECTED);
+      DrawRectangle((int)item_r.x + 1, (int)item_r.y + 6, 2,
+                    (int)item_r.height - 12, COLOR_SELECTED_BAR);
+      if (is_blk) {
+        DrawRectangleRoundedLinesEx(item_r, irn, 4, 1.0f, ui_alpha(COLOR_SELECTED_BAR, 110));
+      }
     } else if (is_blk) {
-      DrawRectangleRounded(item_r, 0.14f, 5,
-                           ui_alpha(COLOR_RED, hover ? 28 : 16));
-      DrawRectangle((int)item_r.x + 1, (int)item_r.y + 5, 2,
-                    (int)item_r.height - 10, COLOR_RED);
+      DrawRectangleRounded(item_r, irn, 4,
+                           ui_alpha(COLOR_RED, hover ? 26 : 15));
+      DrawRectangle((int)item_r.x + 1, (int)item_r.y + 6, 2,
+                    (int)item_r.height - 12, COLOR_RED);
     } else if (hover) {
-      DrawRectangleRounded(item_r, 0.14f, 5, (Color){255, 255, 255, 10});
+      DrawRectangleRounded(item_r, irn, 4, (Color){255, 255, 255, 9});
     } else if (vi & 1) {
-      DrawRectangleRounded(item_r, 0.14f, 5, (Color){255, 255, 255, 3});
+      DrawRectangleRounded(item_r, irn, 4, (Color){255, 255, 255, 3});
     }
 
-    Rectangle tbtn = {item_r.x + item_r.width - 44, (float)(iy + 9), 40, 22};
-    Rectangle mbtn = {tbtn.x - 58, (float)(iy + 9), 54, 22};
+    Rectangle tbtn = {item_r.x + item_r.width - 42, (float)(iy + 8), 38, 22};
+    Rectangle mbtn = {tbtn.x - 62, (float)(iy + 8), 58, 22};
     int over_mbtn = CheckCollisionPointRec(GetMousePosition(), mbtn);
     int over_tbtn = CheckCollisionPointRec(GetMousePosition(), tbtn);
 
-    if (ui_toggle_chip(mbtn, "WATCH", mon_act, COLOR_GREEN, 1, 7)) {
+    if (ui_toggle_dot(mbtn, "WATCH", mon_act, COLOR_GREEN, 1, 7)) {
       mon_list_toggle(d->ip);
       continue;
     }
 
     int can_toggle = blk_eng && !is_gw && !is_local;
-    Color bcol = is_blk ? COLOR_ACCENT2 : COLOR_RED;
-    if (ui_action_btn(tbtn, is_blk ? "FIX" : "CUT", bcol, can_toggle, 7)) {
+    if (ui_btn_ghost(tbtn, is_blk ? "FIX" : "CUT", !is_blk, can_toggle, 7)) {
       arp_block_set(d->ip, d->mac, is_blk ? 0 : 1);
       arp_block_get_snapshot(&g_arp_block);
       continue;
@@ -599,7 +532,7 @@ static void draw_dash_devices_panel(int x, int y, int w, int h, int blk_eng) {
     Color dotc = is_blk ? COLOR_RED
                         : (mon_act ? COLOR_GREEN
                                    : (is_gw ? COLOR_ACCENT2 : COLOR_TEXT_DIM));
-    DrawCircle((int)item_r.x + 10, iy + 12, 2.5f, dotc);
+    DrawCircle((int)item_r.x + 10, iy + 11, 2.5f, dotc);
 
     int text_x = (int)item_r.x + 19;
     int text_lim = (int)mbtn.x - 6;
@@ -609,14 +542,14 @@ static void draw_dash_devices_panel(int x, int y, int w, int h, int blk_eng) {
                                            : (is_local ? "LOCAL" : NULL));
     Color pill_col = is_blk ? COLOR_RED
                             : (is_gw ? COLOR_ACCENT2 : COLOR_GREEN);
-    int pill_need = pill_txt ? (ui_text_w(pill_txt, 7) + 16) : 0;
+    int pill_need = pill_txt ? (ui_text_w(pill_txt, 7) + 14) : 0;
 
     int ip_max_w = text_lim - text_x - pill_need;
     if (ip_max_w < 68) {
       pill_txt = NULL;
       ip_max_w = text_lim - text_x;
     }
-    ui_clip_text(text_x, iy + 6, 9, is_blk ? COLOR_RED : COLOR_TEXT, ip_max_w,
+    ui_clip_text(text_x, iy + 5, 9, is_blk ? COLOR_RED : COLOR_TEXT, ip_max_w,
                  d->ip);
 
     if (pill_txt) {
@@ -624,7 +557,7 @@ static void draw_dash_devices_panel(int x, int y, int w, int h, int blk_eng) {
       if (ipw > ip_max_w) ipw = ip_max_w;
       int px = text_x + ipw + 6;
       if (px + ui_text_w(pill_txt, 7) + 10 <= text_lim)
-        ui_pill_badge(px, iy + 4, pill_txt, 7, pill_col);
+        ui_pill_badge(px, iy + 3, pill_txt, 7, pill_col);
     }
 
     char sub[160];
@@ -633,7 +566,7 @@ static void draw_dash_devices_panel(int x, int y, int w, int h, int blk_eng) {
       snprintf(sub, sizeof(sub), "%s  ·  %s", d->mac, extra);
     else
       snprintf(sub, sizeof(sub), "%s", d->mac[0] ? d->mac : "--:--:--:--:--:--");
-    ui_clip_text(text_x, iy + 24, 7, COLOR_TEXT_DIM, text_lim - text_x, sub);
+    ui_clip_text(text_x, iy + 22, 7, COLOR_TEXT_DIM, text_lim - text_x, sub);
 
     /* Satir secimi (butonlara tiklanmadiysa) */
     if (hover && !over_mbtn && !over_tbtn && !ui_input_locked() &&
@@ -668,13 +601,12 @@ static void draw_dash_devices_panel(int x, int y, int w, int h, int blk_eng) {
 
 static void draw_mon_list_panel(int rx, int ry, int rw, int rh) {
   DrawRoundedPanel((Rectangle){(float)rx, (float)ry, (float)rw, (float)rh},
-                   COLOR_SURFACE, ui_alpha(COLOR_BORDER, 130));
+                   COLOR_SURFACE, ui_alpha(COLOR_BORDER, 95));
 
   int cx = rx + 10;
   int cw = rw - 20;
 
-  DrawRectangle(cx, ry + 10, 3, 10, COLOR_GREEN);
-  DrawTextC("WATCHLIST", cx + 9, ry + 9, 9, COLOR_TEXT);
+  DrawTextC("WATCHLIST", cx, ry + 9, 9, COLOR_TEXT);
 
   const char *add_lbl = (rw < 260) ? "ALL" : "ADD ALL";
   int clear_w = ui_text_w("CLEAR", 7) + 16;
@@ -686,29 +618,28 @@ static void draw_mon_list_panel(int rx, int ry, int rw, int rh) {
   {
     char cnt[24];
     snprintf(cnt, sizeof(cnt), "%d", g_mon_count);
-    int bx = cx + 9 + ui_text_w("WATCHLIST", 9) + 6;
+    int bx = cx + ui_text_w("WATCHLIST", 9) + 7;
     if (bx + ui_text_w(cnt, 7) + 14 < (int)mab.x) {
       ui_pill_badge(bx, ry + 7, cnt, 7,
                     g_mon_count > 0 ? COLOR_GREEN : COLOR_TEXT_DIM);
     }
   }
 
-  if (ui_action_btn(mab, add_lbl, COLOR_ACCENT2,
-                    g_scan.device_count > 0, 7)) {
+  if (ui_btn_neutral(mab, add_lbl, g_scan.device_count > 0, 7)) {
     for (int i = 0; i < g_scan.device_count; i++) {
       const char *dip = g_scan.devices[i].ip;
       if (!dip[0] || mon_list_has(dip)) continue;
       if (mon_list_toggle(dip) < 0) break;
     }
   }
-  if (ui_action_btn(mcb, "CLEAR", COLOR_RED, g_mon_count > 0, 7)) {
+  if (ui_btn_danger(mcb, "CLEAR", g_mon_count > 0, 7)) {
     g_mon_count = 0;
     g_scroll_mon_list = 0;
     mon_list_sync_scope();
     if (g_capture_all || g_capture_active_ip[0]) capture_stop_all();
   }
 
-  DrawRectangle(rx + 6, ry + 30, rw - 12, 1, ui_alpha(COLOR_BORDER, 90));
+  DrawRectangle(rx + 8, ry + 30, rw - 16, 1, ui_alpha(COLOR_BORDER, 75));
 
   int list_top = ry + 35;
   int list_h   = rh - 54;
@@ -746,13 +677,13 @@ static void draw_mon_list_panel(int rx, int ry, int rw, int rh) {
       int sel = (strcmp(g_mon_ips[i], g_selected_device_ip) == 0);
 
       if (sel) {
-        DrawRectangleRounded(row, 0.16f, 4, ui_alpha(COLOR_ACCENT, 26));
-        DrawRectangleRoundedLinesEx(row, 0.16f, 4, 1.0f,
-                                    ui_alpha(COLOR_ACCENT, 110));
+        DrawRectangleRounded(row, ui_roundness(row, 3.0f), 4, COLOR_SELECTED);
+        DrawRectangle((int)row.x + 1, (int)row.y + 4, 2,
+                      (int)row.height - 8, COLOR_SELECTED_BAR);
       } else if (hov) {
-        DrawRectangleRounded(row, 0.16f, 4, (Color){255, 255, 255, 10});
+        DrawRectangleRounded(row, ui_roundness(row, 3.0f), 4, (Color){255, 255, 255, 9});
       } else if (i & 1) {
-        DrawRectangleRounded(row, 0.16f, 4, (Color){255, 255, 255, 3});
+        DrawRectangleRounded(row, ui_roundness(row, 3.0f), 4, (Color){255, 255, 255, 3});
       }
 
       DrawCircle((int)row.x + 8, iy + 11, 2.5f, COLOR_GREEN);
@@ -771,7 +702,7 @@ static void draw_mon_list_panel(int rx, int ry, int rw, int rh) {
           ui_clip_text(mac_x, iy + 7, 7, COLOR_TEXT_DIM, mac_max, mm);
       }
 
-      if (ui_action_btn(xb, "X", COLOR_RED, 1, 7)) {
+      if (ui_btn_ghost(xb, "x", 1, 1, 8)) {
         mon_list_remove_at(i);
         break;
       }
@@ -797,10 +728,8 @@ static void draw_mon_list_panel(int rx, int ry, int rw, int rh) {
 
 static void draw_blocked_list_panel(int x, int y, int w, int h, int blk_eng) {
   int blk_n = g_arp_block.count;
-  Color bdr = blk_n > 0 ? ui_alpha(COLOR_RED, 130)
-                        : ui_alpha(COLOR_BORDER, 130);
   DrawRoundedPanel((Rectangle){(float)x, (float)y, (float)w, (float)h},
-                   COLOR_SURFACE, bdr);
+                   COLOR_SURFACE, ui_alpha(COLOR_BORDER, 95));
 
   int cx = x + 10;
   int cw = w - 20;
@@ -812,23 +741,22 @@ static void draw_blocked_list_panel(int x, int y, int w, int h, int blk_eng) {
     int mw = ui_text_w(mst, 7);
     int mx = x + w - 10 - mw;
     mot_left = mx - 14;
-    draw_led((float)(mx - 7), (float)(y + 13), 2.5f, msc, 0);
-    DrawTextC(mst, mx, y + 10, 7, msc);
+    DrawCircle(mx - 7, y + 13, 2.5f, msc);
+    DrawTextC(mst, mx, y + 10, 7, COLOR_TEXT_DIM);
   }
 
-  DrawRectangle(cx, y + 10, 3, 10, COLOR_RED);
-  int title_max = mot_left - (cx + 9) - 4;
-  ui_clip_text(cx + 9, y + 9, 9, blk_n > 0 ? COLOR_RED : COLOR_TEXT,
+  int title_max = mot_left - cx - 4;
+  ui_clip_text(cx, y + 9, 9, COLOR_TEXT,
                title_max > 40 ? title_max : 40, "ARP BLOCKLIST");
   if (blk_n > 0) {
     char cnt[24];
     snprintf(cnt, sizeof(cnt), "%d", blk_n);
-    int bx = cx + 9 + ui_text_w("ARP BLOCKLIST", 9) + 6;
+    int bx = cx + ui_text_w("ARP BLOCKLIST", 9) + 7;
     if (bx + ui_text_w(cnt, 7) + 12 < mot_left)
       ui_pill_badge(bx, y + 7, cnt, 7, COLOR_RED);
   }
 
-  DrawRectangle(x + 6, y + 30, w - 12, 1, ui_alpha(COLOR_BORDER, 90));
+  DrawRectangle(x + 8, y + 30, w - 16, 1, ui_alpha(COLOR_BORDER, 75));
 
   int blist_top = y + 35;
   int blist_h   = h - 54;
@@ -907,20 +835,19 @@ void draw_panel_dashboard(int W, int H) {
   int pad     = 12;
   int gap     = 10;
 
-  /* Dismissible compact 4-step Quick-Start strip */
+  /* Dismissible compact 4-step Quick-Start strip — sade yatay adim cubugu */
   if (!g_dash_qs_dismissed) {
     int qs_h = 30;
     Rectangle qr = {(float)pad, (float)y0, (float)(W - pad * 2), (float)qs_h};
-    DrawRoundedPanel(qr, COLOR_SURFACE, ui_alpha(COLOR_BORDER, 130));
-    DrawRectangle(pad + 1, y0 + 5, 2, qs_h - 10, COLOR_ACCENT2);
+    DrawRoundedPanel(qr, COLOR_SURFACE, ui_alpha(COLOR_BORDER, 95));
 
     int s1_ok = (g_scan.device_count > 0);
     int s2_ok = (g_mon_count > 0);
     int s3_ok = (g_capture_all || g_capture_active_ip[0] != '\0');
 
     int qx = pad + 12;
-    DrawTextC("WORKFLOW:", qx, y0 + 10, 7, COLOR_TEXT_DIM);
-    qx += ui_text_w("WORKFLOW:", 7) + 10;
+    DrawTextC("WORKFLOW", qx, y0 + 10, 7, COLOR_TEXT_DIM);
+    qx += ui_text_w("WORKFLOW", 7) + 12;
 
     struct { const char *lbl; int done; int action; } steps[4] = {
       { "1. Scan LAN",          s1_ok, 0 },
@@ -930,12 +857,11 @@ void draw_panel_dashboard(int W, int H) {
     };
     int xlim = W - pad - 30;
     for (int i = 0; i < 4; i++) {
-      int sw = ui_text_w(steps[i].lbl, 7) + 20;
+      int sw = ui_text_w(steps[i].lbl, 7) + (steps[i].done ? 24 : 18);
       if (qx + sw > xlim) break;
-      Color sc = steps[i].done ? COLOR_GREEN : (i == 3 ? COLOR_ACCENT2 : COLOR_TEXT_SEC);
       Rectangle sr = {(float)qx, (float)(y0 + 5), (float)sw, 20.0f};
       int en = (i == 0) ? 0 : ((i == 1) ? (s1_ok && !s2_ok) : ((i == 2) ? (s2_ok && !s3_ok) : 1));
-      if (ui_toggle_chip(sr, steps[i].lbl, steps[i].done, sc, en || steps[i].done, 7)) {
+      if (ui_toggle_dot(sr, steps[i].lbl, steps[i].done, COLOR_GREEN, en || steps[i].done, 7)) {
         if (i == 1 && s1_ok && !s2_ok) {
           for (int k = 0; k < g_scan.device_count; k++) {
             const char *dip = g_scan.devices[k].ip;
@@ -950,13 +876,13 @@ void draw_panel_dashboard(int W, int H) {
       }
       qx += sw + 6;
       if (i < 3 && qx + 14 < xlim) {
-        DrawTextC("->", qx, y0 + 10, 7, COLOR_TEXT_DIM);
-        qx += 16;
+        DrawTextC("→", qx + 2, y0 + 9, 8, COLOR_TEXT_DIM);
+        qx += 14;
       }
     }
 
-    if (ui_action_btn((Rectangle){(float)(W - pad - 24), (float)(y0 + 5), 18.0f, 20.0f},
-                      "x", COLOR_TEXT_DIM, 1, 8)) {
+    if (ui_btn_ghost((Rectangle){(float)(W - pad - 24), (float)(y0 + 5), 18.0f, 20.0f},
+                     "x", 0, 1, 8)) {
       g_dash_qs_dismissed = 1;
     }
     y0 += qs_h + 8;
@@ -1127,7 +1053,7 @@ void capture_start_for(const char *ip) {
 /* Alt sag panel: Tarama kayitlari (SENTINEL AUDIT CANLI LOG ile birebir dil) */
 static void draw_right_panel_logs(int rx, int ry, int rw, int rh) {
   DrawRoundedPanel((Rectangle){(float)rx, (float)ry, (float)rw, (float)rh},
-                   COLOR_SURFACE, ui_alpha(COLOR_BORDER, 130));
+                   COLOR_SURFACE, ui_alpha(COLOR_BORDER, 95));
 
   char sc[32];
   snprintf(sc, sizeof(sc), "Scan #%d", g_scan.scan_count);
@@ -1135,9 +1061,8 @@ static void draw_right_panel_logs(int rx, int ry, int rw, int rh) {
   DrawTextC(sc, sc_x, ry + 10, 7, COLOR_TEXT_DIM);
 
   int cx = rx + 10;
-  DrawRectangle(cx, ry + 10, 3, 10, COLOR_ACCENT2);
-  DrawTextC("SCAN LOGS", cx + 9, ry + 9, 9, COLOR_TEXT);
-  int sub_x = cx + 9 + ui_text_w("SCAN LOGS", 9) + 12;
+  DrawTextC("SCAN LOGS", cx, ry + 9, 9, COLOR_TEXT);
+  int sub_x = cx + ui_text_w("SCAN LOGS", 9) + 12;
   int sub_max = sc_x - 10 - sub_x;
   if (sub_max > 40)
     ui_clip_text(sub_x, ry + 10, 7, COLOR_TEXT_DIM, sub_max,
@@ -1147,8 +1072,8 @@ static void draw_right_panel_logs(int rx, int ry, int rw, int rh) {
                   (float)(rh - 35)};
   if (lr.height < 24.0f) return;
 
-  DrawRectangleRounded(lr, 0.025f, 4, COLOR_TERMINAL_BG);
-  DrawRectangleRoundedLinesEx(lr, 0.025f, 4, 1.0f, ui_alpha(COLOR_BORDER, 90));
+  DrawRectangleRounded(lr, ui_roundness(lr, 4.0f), 4, COLOR_TERMINAL_BG);
+  DrawRectangleRoundedLinesEx(lr, ui_roundness(lr, 4.0f), 4, 1.0f, ui_alpha(COLOR_BORDER, 75));
 
   int line_h = 16;
   int total = g_scanlog.count;
@@ -1204,20 +1129,19 @@ static void draw_right_panel_logs(int rx, int ry, int rw, int rh) {
 /* Alt sag ust kart: Secili cihaz detayi (kompakt 2-sutunlu taktik kart) */
 static void draw_right_panel_device(int rx, int ry, int rw, int rh) {
   DrawRoundedPanel((Rectangle){(float)rx, (float)ry, (float)rw, (float)rh},
-                   COLOR_SURFACE, ui_alpha(COLOR_ACCENT, 115));
+                   COLOR_SURFACE, ui_alpha(COLOR_BORDER, 115));
 
   int cx = rx + 10;
   int cw = rw - 20;
 
   Rectangle xbtn = {(float)(rx + rw - 28), (float)(ry + 6), 18.0f, 18.0f};
-  if (ui_action_btn(xbtn, "X", COLOR_RED, 1, 8)) {
+  if (ui_btn_ghost(xbtn, "x", 1, 1, 8)) {
     g_selected_device_ip[0] = '\0';
     return;
   }
 
-  DrawRectangle(cx, ry + 10, 3, 10, COLOR_ACCENT);
-  DrawTextC("HOST DETAILS", cx + 9, ry + 9, 9, COLOR_TEXT);
-  int bx = cx + 9 + ui_text_w("HOST DETAILS", 9) + 10;
+  DrawTextC("HOST DETAILS", cx, ry + 9, 9, COLOR_TEXT);
+  int bx = cx + ui_text_w("HOST DETAILS", 9) + 10;
   int ip_lim = (int)xbtn.x - 10 - bx;
   if (ip_lim > 40) {
     ui_clip_text(bx, ry + 8, 10, COLOR_ACCENT2, ip_lim, g_selected_device_ip);
@@ -1373,17 +1297,16 @@ static void dash_draw_netcfg_modal(int W, int H) {
   Rectangle mr = {(float)mx, (float)my, (float)mw, (float)mh};
 
   DrawRectangleRounded((Rectangle){mr.x + 3, mr.y + 4, mr.width, mr.height},
-                       0.04f, 6, (Color){0, 0, 0, 130});
-  DrawRoundedPanel(mr, COLOR_PANEL, ui_alpha(COLOR_ACCENT2, 180));
+                       ui_roundness(mr, 5.0f), 6, (Color){0, 0, 0, 130});
+  DrawRoundedPanel(mr, COLOR_PANEL, COLOR_BORDER);
 
   int cx = mx + 14;
   int cw = mw - 28;
   int cy = my + 12;
 
-  DrawRectangle(cx, cy + 2, 3, 12, COLOR_ACCENT2);
-  DrawTextC("INTERFACE & DISCOVERY SETTINGS", cx + 10, cy, 10, COLOR_TEXT);
+  DrawTextC("INTERFACE & DISCOVERY SETTINGS", cx, cy, 10, COLOR_TEXT);
   Rectangle xbtn = {(float)(mx + mw - 30), (float)(my + 8), 20.0f, 20.0f};
-  if (ui_action_btn(xbtn, "X", COLOR_RED, 1, 8) || IsKeyPressed(KEY_ESCAPE)) {
+  if (ui_btn_ghost(xbtn, "x", 1, 1, 8) || IsKeyPressed(KEY_ESCAPE)) {
     g_dash_cfg_open = 0;
     return;
   }
@@ -1492,8 +1415,8 @@ static void dash_draw_netcfg_modal(int W, int H) {
   int bw1 = ui_text_w("APPLY & RESCAN", 8) + 22;
   int bw2 = ui_text_w("RESET AUTO", 8) + 20;
   int bw3 = ui_text_w("CLOSE", 8) + 20;
-  if (ui_action_btn((Rectangle){(float)cx, (float)by, (float)bw1, 24.0f},
-                    "APPLY & RESCAN", COLOR_GREEN, 1, 8)) {
+  if (ui_btn_primary((Rectangle){(float)cx, (float)by, (float)bw1, 24.0f},
+                     "APPLY & RESCAN", 1, 8)) {
     scanner_set_cidr(g_dash_cidr_in);
     int pps = atoi(g_dash_pps_in);
     if (pps >= 50 && pps <= 5000) scanner_set_pps(pps);
@@ -1538,19 +1461,18 @@ static void dash_draw_passive_modal(int W, int H) {
   Rectangle mr = {(float)mx, (float)my, (float)mw, (float)mh};
 
   DrawRectangleRounded((Rectangle){mr.x + 3, mr.y + 4, mr.width, mr.height},
-                       0.04f, 6, (Color){0, 0, 0, 130});
-  DrawRoundedPanel(mr, COLOR_PANEL, ui_alpha(COLOR_GREEN, 170));
+                       ui_roundness(mr, 5.0f), 6, (Color){0, 0, 0, 130});
+  DrawRoundedPanel(mr, COLOR_PANEL, COLOR_BORDER);
 
   int cx = mx + 14;
   int cw = mw - 28;
   int cy = my + 12;
 
-  DrawRectangle(cx, cy + 2, 3, 12, COLOR_GREEN);
   char hdr[96];
   snprintf(hdr, sizeof(hdr), "PASSIVE DISCOVERY · %s", g_selected_device_ip);
-  ui_clip_text(cx + 10, cy, 10, COLOR_TEXT, cw - 34, hdr);
+  ui_clip_text(cx, cy, 10, COLOR_TEXT, cw - 34, hdr);
   Rectangle xbtn = {(float)(mx + mw - 30), (float)(my + 8), 20.0f, 20.0f};
-  if (ui_action_btn(xbtn, "X", COLOR_RED, 1, 8) || IsKeyPressed(KEY_ESCAPE)) {
+  if (ui_btn_ghost(xbtn, "x", 1, 1, 8) || IsKeyPressed(KEY_ESCAPE)) {
     g_dash_passive_open = 0;
     return;
   }
