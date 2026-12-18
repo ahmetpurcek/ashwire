@@ -221,7 +221,7 @@ static int read_local_file(const char *path, char **out, size_t *out_len,
                            char *err, size_t errsz) {
     FILE *fp = fopen(path, "rb");
     if (!fp) {
-        snprintf(err, errsz, "dosya acilamadi: %s (%s)", path, strerror(errno));
+        snprintf(err, errsz, "cannot open file: %s (%s)", path, strerror(errno));
         return -1;
     }
     if (fseek(fp, 0, SEEK_END) != 0) { fclose(fp); return -1; }
@@ -229,7 +229,7 @@ static int read_local_file(const char *path, char **out, size_t *out_len,
     if (sz < 0) { fclose(fp); return -1; }
     rewind(fp);
     char *buf = (char *)malloc((size_t)sz + 1);
-    if (!buf) { fclose(fp); snprintf(err, errsz, "bellek yetersiz"); return -1; }
+    if (!buf) { fclose(fp); snprintf(err, errsz, "out of memory"); return -1; }
     size_t got = fread(buf, 1, (size_t)sz, fp);
     fclose(fp);
     buf[got] = '\0';
@@ -318,19 +318,19 @@ static const char *strip_file_scheme(const char *src) {
 static int http_fetch_depth(const char *url, int depth, char **out,
                             size_t *out_len, char *err, size_t errsz) {
     if (depth > 3) {
-        snprintf(err, errsz, "cok fazla HTTP yonlendirmesi");
+        snprintf(err, errsz, "too many HTTP redirects");
         return -1;
     }
     int is_https = 0, port = 0;
     char host[200], path[1024];
     if (!parse_url(url, &is_https, host, sizeof(host), &port, path, sizeof(path))) {
-        snprintf(err, errsz, "gecersiz URL: %s", url);
+        snprintf(err, errsz, "invalid URL: %s", url);
         return -1;
     }
 
     int fd = tcp_connect_host(host, port, 8000);
     if (fd < 0) {
-        snprintf(err, errsz, "baglanti kurulamadi: %s:%d", host, port);
+        snprintf(err, errsz, "connection failed: %s:%d", host, port);
         return -1;
     }
 
@@ -342,11 +342,11 @@ static int http_fetch_depth(const char *url, int depth, char **out,
     SSL *ssl = NULL;
     if (is_https) {
         ctx = SSL_CTX_new(TLS_client_method());
-        if (!ctx) { close(fd); snprintf(err, errsz, "SSL_CTX olusturulamadi"); return -1; }
+        if (!ctx) { close(fd); snprintf(err, errsz, "failed to create SSL_CTX"); return -1; }
         SSL_CTX_set_default_verify_paths(ctx);
         SSL_CTX_set_verify(ctx, SSL_VERIFY_PEER, NULL);
         ssl = SSL_new(ctx);
-        if (!ssl) { SSL_CTX_free(ctx); close(fd); snprintf(err, errsz, "SSL olusturulamadi"); return -1; }
+        if (!ssl) { SSL_CTX_free(ctx); close(fd); snprintf(err, errsz, "failed to create SSL"); return -1; }
         SSL_set_fd(ssl, fd);
         SSL_set_tlsext_host_name(ssl, host);
         if (SSL_connect(ssl) != 1) {
@@ -354,13 +354,13 @@ static int http_fetch_depth(const char *url, int depth, char **out,
             char eb[128] = {0};
             if (e) ERR_error_string_n(e, eb, sizeof(eb));
             SSL_free(ssl); SSL_CTX_free(ctx); close(fd);
-            snprintf(err, errsz, "TLS baglantisi basarisiz: %s", eb[0] ? eb : host);
+            snprintf(err, errsz, "TLS handshake failed: %s", eb[0] ? eb : host);
             return -1;
         }
         long vr = SSL_get_verify_result(ssl);
         if (vr != X509_V_OK) {
             SSL_free(ssl); SSL_CTX_free(ctx); close(fd);
-            snprintf(err, errsz, "TLS sertifika dogrulamasi basarisiz (%s)",
+            snprintf(err, errsz, "TLS certificate verification failed (%s)",
                      X509_verify_cert_error_string(vr));
             return -1;
         }
@@ -369,21 +369,27 @@ static int http_fetch_depth(const char *url, int depth, char **out,
 #else
     if (is_https) {
         close(fd);
-        snprintf(err, errsz, "HTTPS icin OpenSSL destegi derlemede yok");
+        snprintf(err, errsz, "OpenSSL not compiled for HTTPS");
         return -1;
     }
 #endif
 
-    char req[1400];
+    char api_hdr[192] = "";
+    if (strcasecmp(host, "services.nvd.nist.gov") == 0) {
+        const char *key = getenv("NVD_API_KEY");
+        if (key && key[0] && strlen(key) < 160)
+            snprintf(api_hdr, sizeof(api_hdr), "apiKey: %s\r\n", key);
+    }
+    char req[1600];
     snprintf(req, sizeof(req),
              "GET %s HTTP/1.1\r\nHost: %s\r\nUser-Agent: ashwire-updater/1.0\r\n"
-             "Accept: */*\r\nConnection: close\r\n\r\n", path, host);
+             "%sAccept: */*\r\nConnection: close\r\n\r\n", path, host, api_hdr);
     if (conn_write_all(&c, req, strlen(req)) != 0) {
 #ifdef HAVE_OPENSSL
         if (ssl) { SSL_free(ssl); SSL_CTX_free(ctx); }
 #endif
         close(fd);
-        snprintf(err, errsz, "HTTP istegi gonderilemedi");
+        snprintf(err, errsz, "failed to send HTTP request");
         return -1;
     }
 
@@ -395,7 +401,7 @@ static int http_fetch_depth(const char *url, int depth, char **out,
         if (n <= 0) break;
         if (gb_append(&rb, chunk, (size_t)n) != 0) {
             free(rb.p);
-            snprintf(err, errsz, "yanit cok buyuk");
+            snprintf(err, errsz, "response too large");
             return -1;
         }
     }
@@ -407,7 +413,7 @@ static int http_fetch_depth(const char *url, int depth, char **out,
     if (!rb.p) { rb.p = (char *)malloc(1); if (rb.p) rb.p[0] = '\0'; }
     if (rb.len == 0) {
         free(rb.p);
-        snprintf(err, errsz, "bos HTTP yaniti: %s", url);
+        snprintf(err, errsz, "empty HTTP response: %s", url);
         return -1;
     }
 
@@ -474,7 +480,7 @@ static int http_fetch_depth(const char *url, int depth, char **out,
         const char *body = hdr_end + 4;
         size_t blen = rb.len - (size_t)(body - rb.p);
         char *res = (char *)malloc(blen + 1);
-        if (!res) { free(rb.p); snprintf(err, errsz, "bellek yetersiz"); return -1; }
+        if (!res) { free(rb.p); snprintf(err, errsz, "out of memory"); return -1; }
         memcpy(res, body, blen); res[blen] = '\0';
         free(rb.p);
         *out = res; *out_len = blen;
@@ -1328,6 +1334,24 @@ static const char *base_name(const char *path) {
     return s ? s + 1 : path;
 }
 
+void cve_update_build_recent_nvd_url(int days_back, char *out, size_t out_sz) {
+    if (!out || out_sz == 0) return;
+    if (days_back < 1) days_back = 1;
+    if (days_back > 120) days_back = 120; /* NVD API 2.0 max date span is 120 days */
+    time_t now = time(NULL);
+    time_t start = now - (time_t)days_back * 86400;
+    struct tm tm_s, tm_e;
+    gmtime_r(&start, &tm_s);
+    gmtime_r(&now, &tm_e);
+    char s_buf[32], e_buf[32];
+    strftime(s_buf, sizeof(s_buf), "%Y-%m-%dT00:00:00.000Z", &tm_s);
+    strftime(e_buf, sizeof(e_buf), "%Y-%m-%dT23:59:59.999Z", &tm_e);
+    snprintf(out, out_sz,
+             "https://services.nvd.nist.gov/rest/json/cves/2.0"
+             "?lastModStartDate=%s&lastModEndDate=%s&resultsPerPage=2000&startIndex=0",
+             s_buf, e_buf);
+}
+
 int cve_update_run(const char *nvd_src, const char *kev_src,
                    const char *epss_src, const char *out_path,
                    int max_pages, int verbose,
@@ -1335,8 +1359,42 @@ int cve_update_run(const char *nvd_src, const char *kev_src,
     if (err && errsz) err[0] = '\0';
     if (stats) memset(stats, 0, sizeof(*stats));
     if (!out_path || !out_path[0]) {
-        if (err) snprintf(err, errsz, "cikti yolu bos");
+        if (err) snprintf(err, errsz, "output path is empty");
         return -1;
+    }
+
+    char resolved_nvd[1200] = "";
+    if (nvd_src && strcmp(nvd_src, CVE_NVD_RECENT_MAGIC) == 0) {
+        const char *compact_feed = getenv("ASHWIRE_CVE_FEED_URL");
+        if (compact_feed && compact_feed[0]) {
+            /* Direct pre-built compact TSV feed fast path */
+            char *fbuf = NULL; size_t flen = 0; char ferr[200] = "";
+            if (fetch_url(compact_feed, &fbuf, &flen, ferr, sizeof(ferr)) == 0 &&
+                fbuf && flen > 32 && strncmp(fbuf, "# ashwire-nvd", 13) == 0) {
+                mkdir_parent(out_path);
+                char tmp_p[600];
+                snprintf(tmp_p, sizeof(tmp_p), "%s.tmp", out_path);
+                FILE *ffp = fopen(tmp_p, "wb");
+                if (ffp) {
+                    int ok = (fwrite(fbuf, 1, flen, ffp) == flen && fclose(ffp) == 0 &&
+                              rename(tmp_p, out_path) == 0);
+                    if (ok) {
+                        int lines = 0;
+                        for (size_t i = 0; i < flen; i++) if (fbuf[i] == '\n') lines++;
+                        free(fbuf);
+                        if (stats) {
+                            stats->rules = lines;
+                            copy_str(stats->out_path, sizeof(stats->out_path), out_path);
+                        }
+                        return 0;
+                    }
+                    unlink(tmp_p);
+                }
+            }
+            free(fbuf);
+        }
+        cve_update_build_recent_nvd_url(120, resolved_nvd, sizeof(resolved_nvd));
+        nvd_src = resolved_nvd;
     }
 
     KevEntry *kev_arr = NULL;
@@ -1349,12 +1407,12 @@ int cve_update_run(const char *nvd_src, const char *kev_src,
     StrMap epss_map;
     memset(&epss_map, 0, sizeof(epss_map));
 
-    /* 1) KEV */
+    /* 1) CISA KEV */
     if (kev_src && kev_src[0]) {
         char *buf = NULL; size_t blen = 0;
         char ferr[200] = "";
         if (fetch_url(kev_src, &buf, &blen, ferr, sizeof(ferr)) != 0) {
-            if (err) snprintf(err, errsz, "KEV kaynagi alinamadi: %s", ferr);
+            if (err) snprintf(err, errsz, "failed to fetch KEV feed: %s", ferr);
             goto fail;
         }
         KevParseCtx kctx;
@@ -1363,23 +1421,23 @@ int cve_update_run(const char *nvd_src, const char *kev_src,
         int n = stream_array_objects(buf, blen, "vulnerabilities", kev_obj_cb, &kctx);
         free(buf);
         if (n < 0) {
-            if (err) snprintf(err, errsz, "KEV JSON ayristirilamadi");
+            if (err) snprintf(err, errsz, "failed to parse KEV JSON");
             goto fail;
         }
-        if (verbose) fprintf(stderr, "[UPDATE-DB] KEV: %d kayit\n", kev_count);
+        if (verbose) fprintf(stderr, "[UPDATE-DB] KEV: %d entries\n", kev_count);
     }
 
-    /* 2) EPSS (opsiyonel) */
+    /* 2) EPSS (optional; non-fatal if upstream is temporarily unavailable) */
     if (epss_src && epss_src[0]) {
         char *buf = NULL; size_t blen = 0;
         char ferr[200] = "";
-        if (fetch_url(epss_src, &buf, &blen, ferr, sizeof(ferr)) != 0) {
-            if (err) snprintf(err, errsz, "EPSS kaynagi alinamadi: %s", ferr);
-            goto fail;
+        if (fetch_url(epss_src, &buf, &blen, ferr, sizeof(ferr)) == 0) {
+            parse_epss_data(buf, blen, &epss_arr, &epss_count, &epss_cap,
+                            &epss_map, verbose);
+            free(buf);
+        } else if (verbose) {
+            fprintf(stderr, "[UPDATE-DB] EPSS optional feed skipped: %s\n", ferr);
         }
-        parse_epss_data(buf, blen, &epss_arr, &epss_count, &epss_cap,
-                        &epss_map, verbose);
-        free(buf);
     }
 
     /* 3) Cikti dosyasi */
@@ -1388,7 +1446,7 @@ int cve_update_run(const char *nvd_src, const char *kev_src,
     snprintf(tmp_path, sizeof(tmp_path), "%s.tmp", out_path);
     FILE *fp = fopen(tmp_path, "w");
     if (!fp) {
-        if (err) snprintf(err, errsz, "cikti dosyasi acilamadi: %s (%s)",
+        if (err) snprintf(err, errsz, "cannot open output file: %s (%s)",
                           tmp_path, strerror(errno));
         goto fail;
     }
@@ -1426,7 +1484,7 @@ int cve_update_run(const char *nvd_src, const char *kev_src,
             char *buf = NULL; size_t blen = 0;
             char ferr[200] = "";
             if (fetch_url(page_url, &buf, &blen, ferr, sizeof(ferr)) != 0) {
-                snprintf(err, errsz, "NVD kaynagi alinamadi: %s", ferr);
+                snprintf(err, errsz, "failed to fetch NVD feed: %s", ferr);
                 fclose(fp); unlink(tmp_path);
                 goto fail;
             }
@@ -1440,7 +1498,7 @@ int cve_update_run(const char *nvd_src, const char *kev_src,
                                          nvd_obj_cb, &ctx);
             free(buf);
             if (n < 0) {
-                snprintf(err, errsz, "NVD JSON ayristirilamadi (sayfa %d)", page);
+                snprintf(err, errsz, "failed to parse NVD JSON (page %d)", page);
                 fclose(fp); unlink(tmp_path);
                 goto fail;
             }
@@ -1458,7 +1516,8 @@ int cve_update_run(const char *nvd_src, const char *kev_src,
         }
     }
 
-    /* 5) NVD'de gorulmeyen KEV kayitlarini genis aralikla ekle */
+    /* 5) Record KEV-only entries with explicit "unverified" version marker (NEVER "*" wildcard,
+     * so patched versions do not suffer false-positive KEV floods). */
     for (int i = 0; i < kev_count; i++) {
         if (kev_arr[i].seen) continue;
         if (!kev_arr[i].vendor[0] || !kev_arr[i].product[0]) continue;
@@ -1477,20 +1536,20 @@ int cve_update_run(const char *nvd_src, const char *kev_src,
                  kev_arr[i].desc[0] ? " - " : "",
                  kev_arr[i].desc[0] ? kev_arr[i].desc : "");
         const char *rec = kev_arr[i].action[0] ? kev_arr[i].action :
-                          "CISA KEV gerekliliklerini uygulayin";
-        write_rule(&ctx, aliases, "*", "*", kev_arr[i].cve, 0.0f, "HIGH",
+                          "Apply CISA KEV required vendor remediation";
+        write_rule(&ctx, aliases, "*", "unverified", kev_arr[i].cve, 0.0f, "HIGH",
                    1, epss, desc, rec);
         ctx.stats.kev_only_added++;
     }
 
     int werr = ctx.write_error;
     if (fclose(fp) != 0 || werr) {
-        snprintf(err, errsz, "cikti yazma hatasi: %s", tmp_path);
+        snprintf(err, errsz, "output write error: %s", tmp_path);
         unlink(tmp_path);
         goto fail;
     }
     if (rename(tmp_path, out_path) != 0) {
-        snprintf(err, errsz, "cikti tasinamadi: %s (%s)", out_path, strerror(errno));
+        snprintf(err, errsz, "failed to rename output file: %s (%s)", out_path, strerror(errno));
         unlink(tmp_path);
         goto fail;
     }

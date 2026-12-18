@@ -62,7 +62,59 @@ typedef struct {
     int  new_cves;
     int  new_ports_list[32];
     int  new_ports_n;
+    int  closed_ports_list[32];
+    int  closed_ports_n;
 } StorageSonarDiff;
+
+typedef struct {
+    char   mac[MAX_MAC_LEN];
+    char   last_ip[MAX_IP_LEN];
+    char   hostname[64];
+    char   vendor[64];
+    char   os_guess[64];
+    char   device_type[32];
+    time_t first_seen;
+    time_t last_seen;
+    int    is_trusted;
+    char   custom_label[40];
+    char   notes[256];
+    int    ip_change_count;
+} StorageDeviceRecord;
+
+typedef struct {
+    char   mac[MAX_MAC_LEN];
+    char   ip[MAX_IP_LEN];
+    time_t seen_at;
+    char   hostname[64];
+    char   vendor[64];
+} StorageIpHistoryRecord;
+
+typedef struct {
+    long long id;
+    time_t    ts;
+    char      sig_name[64];
+    char      src_ip[MAX_IP_LEN];
+    char      dst_ip[MAX_IP_LEN];
+    int       src_port;
+    int       dst_port;
+    char      severity[16];
+    double    score;
+    int       confidence;
+    int       status;
+    char      analyst_note[256];
+    char      evidence_pcap[256];
+    char      description[128];
+} StorageAlertRecord;
+
+typedef struct {
+    long long        scan_id;
+    time_t           started_at;
+    char             target_ip[MAX_IP_LEN];
+    int              open_ports;
+    int              vuln_count;
+    char             os_guess[64];
+    StorageSonarDiff diff;
+} StorageSonarScanRecord;
 
 /* Lifecycle */
 int  storage_init(void);
@@ -92,6 +144,14 @@ int  storage_update_alert_triage(const char *sig_name, const char *src_ip,
 int  storage_save_sonar_scan(const char *target_ip, const char *os_guess,
                              const StoragePortEntry *ports, int port_count,
                              int total_vulns, StorageSonarDiff *diff_out);
+
+/* Historical / Time-Travel read queries */
+int  storage_load_devices(StorageDeviceRecord *out, int max);
+int  storage_load_ip_history(const char *mac_or_null, StorageIpHistoryRecord *out, int max);
+int  storage_load_alerts(int days_back, const char *severity_or_null,
+                         StorageAlertRecord *out, int max);
+int  storage_load_sonar_scans(StorageSonarScanRecord *out, int max);
+int  storage_load_sonar_ports(long long scan_id, StoragePortEntry *out, int max);
 
 /* ARBITER rules & rate limits */
 int  storage_save_arbiter_rule(const char *ip, const char *domain, int mode);

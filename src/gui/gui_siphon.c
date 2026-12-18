@@ -12,6 +12,8 @@
 #include "gui_internal.h"
 #include "siphon_replay.h"
 #include "tcp_stream.h"
+#include "object_export.h"
+#include "tls_decrypt.h"
 #include "flight_rec.h"
 #include <dirent.h>
 #include <stdlib.h>
@@ -19,10 +21,10 @@
 #include <sys/wait.h>
 #include <fcntl.h>
 
-/* ===== SIPHON gorunum tamponu (delta akis — korunur) ===== */
-#define NM_DISPLAY_MAX  16384
+/* ===== SIPHON display buffer (heap-allocated; eliminates 500 MB static .bss) ===== */
+#define NM_DISPLAY_MAX  4096
 #define NM_DELTA_MAX    512
-#define NM_DELTA_BUDGET 2048
+#define NM_DELTA_BUDGET 1024
 
 /* ===== Modul durumu ===== */
 static float g_scroll_nm_flows   = 0;
@@ -46,6 +48,33 @@ static int   g_nm_time_mode         = 0; /* 0=Saat, 1=Goreli, 2=Delta */
 
 static char  g_pcap_path[192] = "/tmp/ashwire.pcap";
 static int   g_pcap_path_edit = 0;
+
+/* BPF capture filter + SSLKEYLOGFILE + Export Objects + Filtered PCAP export state */
+static char  g_bpf_input[192]  = "";
+static int   g_bpf_edit        = 0;
+static char  g_bpf_status[128] = "";
+static int   g_bpf_err         = 0;
+
+static char  g_keylog_input[256] = "";
+static int   g_keylog_edit       = 0;
+static char  g_keylog_status[128]= "";
+
+static int   g_obj_modal_open        = 0;
+static int   g_obj_modal_just_opened = 0;
+static CarvedObjectList g_obj_list   = {0};
+static float g_obj_scroll            = 0.0f;
+static char  g_obj_dir[192]          = "/tmp/ashwire_objects";
+static int   g_obj_dir_edit          = 0;
+static char  g_obj_status[160]       = "";
+
+static unsigned char *g_stream_dec_c2s = NULL;
+static size_t         g_stream_dec_c2s_len = 0;
+static unsigned char *g_stream_dec_s2c = NULL;
+static size_t         g_stream_dec_s2c_len = 0;
+static int            g_stream_has_dec = 0;
+static int            g_stream_show_dec = 1;
+static char           g_stream_dec_info[128] = "";
+static int            g_nm_target_autoscroll = 0;
 
 /* --- Sprint 3 GUI: PCAP Replay & Evidence Modali + Follow TCP Stream Modali --- */
 static int   g_pcap_modal_open = 0;
@@ -197,35 +226,67 @@ void gui_siphon_open_pcap(const char *path) {
 static void nm_open_tcp_stream(const PacketRecord *sel_p);
 static void nm_draw_pcap_modal(int W, int H);
 static void nm_draw_stream_modal(int W, int H);
+static void nm_draw_objects_modal(int W, int H);
 
 int gui_siphon_modal_open(void) {
-  return (g_pcap_modal_open || g_stream_modal_open);
+  return (g_pcap_modal_open || g_stream_modal_open || g_obj_modal_open);
 }
 
-static PacketRecord nm_all_packets[NM_DISPLAY_MAX];
-static PacketRecord nm_dev_packets[NM_DISPLAY_MAX];
-static PacketRecord nm_delta_buf[NM_DELTA_MAX];
+int gui_siphon_text_editing(void) {
+  return (g_pkt_filter_active || g_pcap_path_edit || g_bpf_edit ||
+          g_keylog_edit || g_pcap_open_edit || g_obj_dir_edit);
+}
+
+static PacketRecord *nm_all_packets = NULL;
+static PacketRecord *nm_dev_packets = NULL;
+static PacketRecord *nm_delta_buf   = NULL;
 static int          nm_dpc            = 0;
 static int          nm_dstart         = 0;
 static int          nm_cursor         = 0;
 static unsigned     nm_fm_gen         = 0;
 static double       g_nm_last_refresh = 0.0;
 
+static int nm_bufs_ensure(void) {
+  if (!nm_all_packets)
+    nm_all_packets = (PacketRecord *)calloc(NM_DISPLAY_MAX, sizeof(PacketRecord));
+  if (!nm_dev_packets)
+    nm_dev_packets = (PacketRecord *)calloc(NM_DISPLAY_MAX, sizeof(PacketRecord));
+  if (!nm_delta_buf)
+    nm_delta_buf   = (PacketRecord *)calloc(NM_DELTA_MAX, sizeof(PacketRecord));
+  return (nm_all_packets && nm_dev_packets && nm_delta_buf) ? 0 : -1;
+}
+
 static FullStats    g_nm_stats;
 static double       g_nm_stats_ts = -10.0;
 
-/* ===== Gorunum ring yardimcilari (birebir korunur) ===== */
 static PacketRecord *nm_disp_get(int i) {
   return &nm_dev_packets[(nm_dstart + i) % NM_DISPLAY_MAX];
 }
 
 static void nm_disp_append(const PacketRecord *p) {
+  if (!nm_dev_packets) return;
   int w = (nm_dstart + nm_dpc) % NM_DISPLAY_MAX;
   nm_dev_packets[w] = *p;
   if (nm_dpc < NM_DISPLAY_MAX)
     nm_dpc++;
   else
     nm_dstart = (nm_dstart + 1) % NM_DISPLAY_MAX;
+}
+
+static void nm_try_decrypt_stream(void) {
+  free(g_stream_dec_c2s); g_stream_dec_c2s = NULL; g_stream_dec_c2s_len = 0;
+  free(g_stream_dec_s2c); g_stream_dec_s2c = NULL; g_stream_dec_s2c_len = 0;
+  g_stream_has_dec = 0;
+  g_stream_dec_info[0] = '\0';
+  if (!g_stream_has_data || tls_keylog_count() <= 0) return;
+  if (tls_decrypt_tcp_stream(g_stream_pair.c2s, g_stream_pair.c2s_len,
+                             g_stream_pair.s2c, g_stream_pair.s2c_len,
+                             &g_stream_dec_c2s, &g_stream_dec_c2s_len,
+                             &g_stream_dec_s2c, &g_stream_dec_s2c_len,
+                             g_stream_dec_info, sizeof(g_stream_dec_info)) == 0) {
+    g_stream_has_dec = 1;
+    g_stream_show_dec = 1;
+  }
 }
 
 static void nm_open_tcp_stream(const PacketRecord *sel_p) {
@@ -252,6 +313,7 @@ static void nm_open_tcp_stream(const PacketRecord *sel_p) {
                                     &g_stream_pair, g_stream_err, sizeof(g_stream_err));
     if (rc == 0) {
       g_stream_has_data = 1;
+      nm_try_decrypt_stream();
       return;
     }
   }
@@ -304,6 +366,7 @@ static void nm_open_tcp_stream(const PacketRecord *sel_p) {
              "No TCP payload bytes in this flow (only handshake/ACKs). Open a PCAP for full seq reassembly.");
   } else {
     g_stream_has_data = 1;
+    nm_try_decrypt_stream();
   }
 }
 
@@ -344,6 +407,7 @@ void gui_siphon_select_target(const char *ip) {
   if (!ip || !ip[0]) return;
   strncpy(g_nm_target, ip, MAX_IP_LEN - 1);
   g_nm_target[MAX_IP_LEN - 1] = '\0';
+  g_nm_target_autoscroll = 1;
   g_nm_flow_dirty = 1;
 }
 
@@ -703,8 +767,8 @@ static void nm_draw_inspector(int x, int y, int w, int h,
           }
           unsigned char ch = sel_p->raw_data[bi];
           char ab[2] = { (char)((ch >= 32 && ch <= 126) ? ch : '.'), '\0' };
-          DrawTextC(ab, ax, ry + 2, 8,
-                    in_hl ? hl_col : ((ch >= 32 && ch <= 126) ? COLOR_TEXT : COLOR_TEXT_DIM));
+          DrawTextMono(ab, ax, ry + 2, 8,
+                       in_hl ? hl_col : ((ch >= 32 && ch <= 126) ? COLOR_TEXT : COLOR_TEXT_DIM));
         }
       }
     }
@@ -718,12 +782,13 @@ static void nm_draw_inspector(int x, int y, int w, int h,
 
 /* ========== Ana SIPHON Paneli ========== */
 void draw_panel_siphon(int W, int H) {
+  if (nm_bufs_ensure() != 0) return;
   int py      = GUI_CONTENT_Y;
   int pad     = 12;
   int gap     = 10;
   int panel_h = H - py - pad;
   if (panel_h < 220) panel_h = 220;
-  int modal_open = (g_pcap_modal_open || g_stream_modal_open);
+  int modal_open = (g_pcap_modal_open || g_stream_modal_open || g_obj_modal_open);
   if (modal_open) ui_set_input_locked(1);
   char buf[256];
 
@@ -834,7 +899,7 @@ void draw_panel_siphon(int W, int H) {
     }
     cy += 15;
 
-    int ip_list_h = 92;
+    int ip_list_h = 112;
     Rectangle ip_area = {(float)lx, (float)cy, (float)lw, (float)ip_list_h};
     DrawRectangleRounded(ip_area, ui_roundness(ip_area, 4.0f), 4, COLOR_TERMINAL_BG);
     DrawRectangleRoundedLinesEx(ip_area, ui_roundness(ip_area, 4.0f), 4, 1.0f,
@@ -844,6 +909,17 @@ void draw_panel_siphon(int W, int H) {
     float ip_content = (float)(g_mon_count * item_h + 4);
     float ip_max_scroll = ip_content - (float)ip_list_h;
     if (ip_max_scroll < 0) ip_max_scroll = 0;
+    if (g_nm_target_autoscroll && g_nm_target[0]) {
+      for (int i = 0; i < g_mon_count; i++) {
+        if (strcmp(g_nm_target, g_mon_ips[i]) == 0) {
+          float target_y = (float)(i * item_h);
+          if (target_y < g_scroll_nm_devices || target_y + item_h > g_scroll_nm_devices + ip_list_h)
+            g_scroll_nm_devices = target_y - (float)(ip_list_h - item_h);
+          break;
+        }
+      }
+      g_nm_target_autoscroll = 0;
+    }
     if (g_scroll_nm_devices > ip_max_scroll) g_scroll_nm_devices = ip_max_scroll;
     if (g_scroll_nm_devices < 0) g_scroll_nm_devices = 0;
     if (CheckCollisionPointRec(GetMousePosition(), ip_area) && ip_max_scroll > 0) {
@@ -1079,6 +1155,71 @@ void draw_panel_siphon(int W, int H) {
     }
     cy += 6;
 
+    /* --- 3b. BPF Capture Filter & SSLKEYLOGFILE TLS Decryption --- */
+    if (cy + 94 < py + panel_h - 110) {
+      ui_section_header(lx, cy, lw, "BPF & TLS KEYLOG", COLOR_AMBER,
+                        tls_keylog_count() > 0 ? "keylog ON" : "optional",
+                        tls_keylog_count() > 0 ? COLOR_GREEN : COLOR_TEXT_DIM);
+      cy += 15;
+
+      int apw = ui_text_w("BPF", 7) + 14;
+      Rectangle bpf_box = {(float)lx, (float)cy, (float)(lw - apw - 4), 20.0f};
+      Rectangle bpf_btn = {bpf_box.x + bpf_box.width + 4.0f, (float)cy, (float)apw, 20.0f};
+      if (IsMouseButtonPressed(MOUSE_BUTTON_LEFT)) {
+        if (CheckCollisionPointRec(GetMousePosition(), bpf_box)) {
+          g_bpf_edit = 1; g_keylog_edit = 0; g_pcap_path_edit = 0; g_pkt_filter_active = 0;
+        } else {
+          g_bpf_edit = 0;
+        }
+      }
+      int bpf_ent = GuiTextBox(bpf_box, g_bpf_input, (int)sizeof(g_bpf_input), g_bpf_edit != 0);
+      if (!g_bpf_input[0] && !g_bpf_edit)
+        ui_clip_text((int)bpf_box.x + 6, (int)bpf_box.y + 5, 7, COLOR_TEXT_DIM,
+                     (int)bpf_box.width - 10, "BPF: e.g. tcp port 443");
+      if (ui_action_btn(bpf_btn, "BPF", COLOR_AMBER, 1, 7) || (bpf_ent && g_bpf_edit)) {
+        char berr[128] = "";
+        if (full_monitor_set_bpf(g_bpf_input, berr, sizeof(berr)) == 0) {
+          g_bpf_err = 0;
+          snprintf(g_bpf_status, sizeof(g_bpf_status),
+                   g_bpf_input[0] ? "BPF applied" : "BPF cleared");
+        } else {
+          g_bpf_err = 1;
+          snprintf(g_bpf_status, sizeof(g_bpf_status), "BPF error: %.80s", berr);
+        }
+        g_bpf_edit = 0;
+      }
+      cy += 24;
+
+      int klw = ui_text_w("LOAD", 7) + 14;
+      Rectangle kl_box = {(float)lx, (float)cy, (float)(lw - klw - 4), 20.0f};
+      Rectangle kl_btn = {kl_box.x + kl_box.width + 4.0f, (float)cy, (float)klw, 20.0f};
+      if (IsMouseButtonPressed(MOUSE_BUTTON_LEFT)) {
+        if (CheckCollisionPointRec(GetMousePosition(), kl_box)) {
+          g_keylog_edit = 1; g_bpf_edit = 0; g_pcap_path_edit = 0; g_pkt_filter_active = 0;
+        } else {
+          g_keylog_edit = 0;
+        }
+      }
+      int kl_ent = GuiTextBox(kl_box, g_keylog_input, (int)sizeof(g_keylog_input), g_keylog_edit != 0);
+      if (!g_keylog_input[0] && !g_keylog_edit)
+        ui_clip_text((int)kl_box.x + 6, (int)kl_box.y + 5, 7, COLOR_TEXT_DIM,
+                     (int)kl_box.width - 10, "SSLKEYLOGFILE path...");
+      if (ui_action_btn(kl_btn, "LOAD", COLOR_GREEN, g_keylog_input[0] != '\0', 7) ||
+          (kl_ent && g_keylog_edit && g_keylog_input[0])) {
+        int n = tls_keylog_load(g_keylog_input);
+        if (n >= 0) snprintf(g_keylog_status, sizeof(g_keylog_status), "Loaded %d TLS secrets", n);
+        else        snprintf(g_keylog_status, sizeof(g_keylog_status), "Cannot read keylog file");
+        g_keylog_edit = 0;
+      }
+      cy += 22;
+      if (g_bpf_status[0] || g_keylog_status[0]) {
+        const char *st_txt = g_bpf_err ? g_bpf_status : (g_keylog_status[0] ? g_keylog_status : g_bpf_status);
+        ui_clip_text(lx, cy, 7, g_bpf_err ? COLOR_RED : COLOR_GREEN, lw, st_txt);
+        cy += 13;
+      }
+      cy += 4;
+    }
+
     /* --- 4. Protokol Dagilimi (FullStats — yeni Wireshark ozeti) --- */
     {
       int footer_need = 56;
@@ -1259,6 +1400,57 @@ void draw_panel_siphon(int W, int H) {
         g_pcap_modal_just_opened = 1;
       }
       tlim = opx - 6;
+    }
+    {
+      int exw = ui_text_w("EXPORT PCAP", 7) + 12;
+      int exx = tlim - exw;
+      if (exx > rx + 260) {
+        if (ui_action_btn((Rectangle){(float)exx, (float)(py + 6), (float)exw, 18.0f},
+                          "EXPORT PCAP", COLOR_ACCENT2, nm_dpc > 0, 7)) {
+          time_t now = time(NULL);
+          struct tm tmv;
+          localtime_r(&now, &tmv);
+          char outp[256], perr[128] = "";
+          snprintf(outp, sizeof(outp), "/tmp/ashwire_filtered_%04d%02d%02d_%02d%02d%02d.pcap",
+                   tmv.tm_year + 1900, tmv.tm_mon + 1, tmv.tm_mday,
+                   tmv.tm_hour, tmv.tm_min, tmv.tm_sec);
+          PacketRecord *flat = (PacketRecord *)malloc((size_t)nm_dpc * sizeof(PacketRecord));
+          if (flat) {
+            for (int k = 0; k < nm_dpc; k++) flat[k] = *nm_disp_get(k);
+            int wn = siphon_export_pcap(outp, flat, nm_dpc, perr, sizeof(perr));
+            free(flat);
+            if (wn > 0) {
+              char msg[192];
+              snprintf(msg, sizeof(msg), "Exported %d filtered packets -> %s", wn, outp);
+              mon_notice_set(msg);
+            } else {
+              mon_notice_set(perr[0] ? perr : "PCAP export failed");
+            }
+          }
+        }
+        tlim = exx - 6;
+      }
+    }
+    {
+      int obw = ui_text_w("OBJECTS", 7) + 12;
+      int obx = tlim - obw;
+      if (obx > rx + 260) {
+        if (ui_action_btn((Rectangle){(float)obx, (float)(py + 6), (float)obw, 18.0f},
+                          "OBJECTS", COLOR_SOFT_ORANGE, nm_dpc > 0, 7)) {
+          object_export_free(&g_obj_list);
+          PacketRecord *flat = (PacketRecord *)malloc((size_t)nm_dpc * sizeof(PacketRecord));
+          if (flat) {
+            for (int k = 0; k < nm_dpc; k++) flat[k] = *nm_disp_get(k);
+            object_export_scan_packets(flat, nm_dpc, &g_obj_list);
+            free(flat);
+          }
+          g_obj_scroll = 0.0f;
+          g_obj_status[0] = '\0';
+          g_obj_modal_open = 1;
+          g_obj_modal_just_opened = 1;
+        }
+        tlim = obx - 6;
+      }
     }
     int ev_n = flight_rec_evidence_count();
     int ev_p = flight_rec_pending_count();
@@ -1594,6 +1786,7 @@ void draw_panel_siphon(int W, int H) {
   }
   if (g_pcap_modal_open)   nm_draw_pcap_modal(W, H);
   if (g_stream_modal_open) nm_draw_stream_modal(W, H);
+  if (g_obj_modal_open)    nm_draw_objects_modal(W, H);
 }
 
 /* ========== Modal: PCAP Replay & Flight Recorder Evidence ========== */
@@ -1773,22 +1966,38 @@ static void nm_draw_stream_modal(int W, int H) {
     return;
   }
   int aw = 52, hw = 44;
-  if (ui_toggle_chip((Rectangle){xbtn.x - 10 - aw - hw - 4, (float)(my + 8), (float)aw, 20.0f},
-                     "ASCII", !g_stream_hex_mode, COLOR_GREEN, 1, 7))
-    g_stream_hex_mode = 0;
-  if (ui_toggle_chip((Rectangle){xbtn.x - 10 - hw, (float)(my + 8), (float)hw, 20.0f},
+  int tx_right = (int)xbtn.x - 10;
+  if (ui_toggle_chip((Rectangle){(float)(tx_right - hw), (float)(my + 8), (float)hw, 20.0f},
                      "HEX", g_stream_hex_mode, COLOR_ACCENT2, 1, 7))
     g_stream_hex_mode = 1;
+  tx_right -= hw + 4;
+  if (ui_toggle_chip((Rectangle){(float)(tx_right - aw), (float)(my + 8), (float)aw, 20.0f},
+                     "ASCII", !g_stream_hex_mode, COLOR_GREEN, 1, 7))
+    g_stream_hex_mode = 0;
+  tx_right -= aw + 6;
+  if (g_stream_has_dec) {
+    int dw = 92;
+    if (ui_toggle_chip((Rectangle){(float)(tx_right - dw), (float)(my + 8), (float)dw, 20.0f},
+                       g_stream_show_dec ? "TLS PLAIN" : "TLS RAW",
+                       g_stream_show_dec, COLOR_AMBER, 1, 7))
+      g_stream_show_dec = !g_stream_show_dec;
+  }
 
   cy += 24;
   DrawRectangle(mx + 6, cy, mw - 12, 1, ui_alpha(COLOR_BORDER, 90));
   cy += 8;
 
-  char sm[160];
-  snprintf(sm, sizeof(sm), "Client -> Server: %zu B (%llu pkts)   |   Server -> Client: %zu B (%llu pkts)",
-           g_stream_pair.c2s_len, (unsigned long long)g_stream_pair.c2s_pkts,
-           g_stream_pair.s2c_len, (unsigned long long)g_stream_pair.s2c_pkts);
-  ui_clip_text(cx, cy, 7, COLOR_TEXT_SEC, cw, sm);
+  const unsigned char *view_c2s = (g_stream_has_dec && g_stream_show_dec) ? g_stream_dec_c2s : g_stream_pair.c2s;
+  size_t view_c2s_len = (g_stream_has_dec && g_stream_show_dec) ? g_stream_dec_c2s_len : g_stream_pair.c2s_len;
+  const unsigned char *view_s2c = (g_stream_has_dec && g_stream_show_dec) ? g_stream_dec_s2c : g_stream_pair.s2c;
+  size_t view_s2c_len = (g_stream_has_dec && g_stream_show_dec) ? g_stream_dec_s2c_len : g_stream_pair.s2c_len;
+
+  char sm[220];
+  snprintf(sm, sizeof(sm), "Client -> Server: %zu B (%llu pkts)   |   Server -> Client: %zu B (%llu pkts)%s%s",
+           view_c2s_len, (unsigned long long)g_stream_pair.c2s_pkts,
+           view_s2c_len, (unsigned long long)g_stream_pair.s2c_pkts,
+           g_stream_dec_info[0] ? "   |   " : "", g_stream_dec_info);
+  ui_clip_text(cx, cy, 7, g_stream_has_dec ? COLOR_GREEN : COLOR_TEXT_SEC, cw, sm);
   cy += 16;
 
   int body_h = (my + mh - 40) - cy;
@@ -1803,8 +2012,8 @@ static void nm_draw_stream_modal(int W, int H) {
   } else {
     int cols = g_stream_hex_mode ? 16 : 88;
     int line_h = 15;
-    int l_c2s = (int)((g_stream_pair.c2s_len + (size_t)cols - 1) / (size_t)cols);
-    int l_s2c = (int)((g_stream_pair.s2c_len + (size_t)cols - 1) / (size_t)cols);
+    int l_c2s = (int)((view_c2s_len + (size_t)cols - 1) / (size_t)cols);
+    int l_s2c = (int)((view_s2c_len + (size_t)cols - 1) / (size_t)cols);
     if (l_c2s > 400) l_c2s = 400;
     if (l_s2c > 400) l_s2c = 400;
     int total_lines = 2 + l_c2s + 2 + l_s2c;
@@ -1821,8 +2030,8 @@ static void nm_draw_stream_modal(int W, int H) {
     BeginScissorModeScaled((int)br.x + 2, (int)br.y + 2, (int)br.width - 10, (int)br.height - 4);
     int cur_l = 0;
     for (int dir = 0; dir < 2; dir++) {
-      const unsigned char *buf = (dir == 0) ? g_stream_pair.c2s : g_stream_pair.s2c;
-      size_t blen = (dir == 0) ? g_stream_pair.c2s_len : g_stream_pair.s2c_len;
+      const unsigned char *buf = (dir == 0) ? view_c2s : view_s2c;
+      size_t blen = (dir == 0) ? view_c2s_len : view_s2c_len;
       int nlines = (dir == 0) ? l_c2s : l_s2c;
       Color dcol = (dir == 0) ? COLOR_SOFT_ORANGE : COLOR_GREEN;
       int hy = (int)br.y + 6 + cur_l * line_h - (int)g_stream_scroll;
@@ -1876,5 +2085,117 @@ static void nm_draw_stream_modal(int W, int H) {
   } else if (IsMouseButtonPressed(MOUSE_BUTTON_LEFT) &&
              !CheckCollisionPointRec(GetMousePosition(), mr)) {
     g_stream_modal_open = 0;
+  }
+}
+
+/* ========== Modal: Export Objects (HTTP / SMB2 File Carving) ========== */
+static void nm_draw_objects_modal(int W, int H) {
+  DrawRectangle(0, 0, W, H, (Color){0, 0, 0, 160});
+  int mw = W - 140;
+  if (mw > 760) mw = 760;
+  if (mw < 420) mw = W - 36;
+  int mh = H - 140;
+  if (mh > 460) mh = 460;
+  if (mh < 260) mh = H - 60;
+  int mx = (W - mw) / 2;
+  int my = (H - mh) / 2;
+  Rectangle mr = {(float)mx, (float)my, (float)mw, (float)mh};
+
+  DrawRectangleRounded((Rectangle){mr.x + 3, mr.y + 4, mr.width, mr.height},
+                       ui_roundness(mr, 5.0f), 6, (Color){0, 0, 0, 140});
+  DrawRoundedPanel(mr, COLOR_PANEL, COLOR_BORDER);
+
+  int cx = mx + 14, cw = mw - 28, cy = my + 12;
+  char title[96];
+  snprintf(title, sizeof(title), "EXPORT OBJECTS (HTTP & SMB2 CARVING) · %d FOUND", g_obj_list.count);
+  DrawTextC(title, cx, cy, 10, COLOR_TEXT);
+  Rectangle xbtn = {(float)(mx + mw - 30), (float)(my + 8), 20.0f, 20.0f};
+  if (ui_btn_ghost(xbtn, "x", 1, 1, 8) || IsKeyPressed(KEY_ESCAPE)) {
+    g_obj_modal_open = 0;
+    return;
+  }
+  cy += 24;
+  DrawRectangle(mx + 6, cy, mw - 12, 1, ui_alpha(COLOR_BORDER, 90));
+  cy += 8;
+
+  DrawTextC("Output Dir:", cx, cy + 5, 8, COLOR_TEXT_SEC);
+  int saw = ui_text_w("SAVE ALL", 8) + 18;
+  Rectangle dbox = {(float)(cx + 76), (float)cy, (float)(cw - 76 - saw - 8), 22.0f};
+  if (IsMouseButtonPressed(MOUSE_BUTTON_LEFT))
+    g_obj_dir_edit = CheckCollisionPointRec(GetMousePosition(), dbox);
+  GuiTextBox(dbox, g_obj_dir, (int)sizeof(g_obj_dir), g_obj_dir_edit != 0);
+  if (ui_action_btn((Rectangle){dbox.x + dbox.width + 8.0f, (float)cy, (float)saw, 22.0f},
+                    "SAVE ALL", COLOR_GREEN, g_obj_list.count > 0, 8)) {
+    int n = 0;
+    if (object_export_save_all(&g_obj_list, g_obj_dir, &n) == 0)
+      snprintf(g_obj_status, sizeof(g_obj_status), "Saved %d object(s) to %s", n, g_obj_dir);
+    else
+      snprintf(g_obj_status, sizeof(g_obj_status), "Failed to save objects");
+  }
+  cy += 30;
+
+  int bh = (my + mh - 42) - cy;
+  if (bh < 80) bh = 80;
+  Rectangle br = {(float)cx, (float)cy, (float)cw, (float)bh};
+  DrawRectangleRounded(br, 0.02f, 4, COLOR_TERMINAL_BG);
+  DrawRectangleRoundedLinesEx(br, 0.02f, 4, 1.0f, ui_alpha(COLOR_BORDER, 110));
+
+  const int row_h = 30;
+  float ch_tot = (float)(g_obj_list.count * row_h + 6);
+  float max_sc = ch_tot - (float)bh;
+  if (max_sc < 0) max_sc = 0;
+  if (CheckCollisionPointRec(GetMousePosition(), br) && max_sc > 0) {
+    g_obj_scroll -= GetMouseWheelMove() * 32.0f;
+    if (g_obj_scroll < 0) g_obj_scroll = 0;
+    if (g_obj_scroll > max_sc) g_obj_scroll = max_sc;
+  }
+
+  BeginScissorModeScaled((int)br.x + 2, (int)br.y + 2, (int)br.width - 10, (int)br.height - 4);
+  if (g_obj_list.count == 0) {
+    DrawTextC("No carved HTTP responses or SMB2 file transfers in the current filtered view.",
+              cx + 12, cy + 16, 8, COLOR_TEXT_DIM);
+  }
+  for (int i = 0; i < g_obj_list.count; i++) {
+    const CarvedObject *o = &g_obj_list.items[i];
+    int ry = cy + 4 + i * row_h - (int)g_obj_scroll;
+    if (ry + row_h < cy || ry > cy + bh) continue;
+    Rectangle rr = {(float)(cx + 6), (float)ry, (float)(cw - 20), (float)(row_h - 3)};
+    DrawRectangleRounded(rr, 0.08f, 4, (i & 1) ? COLOR_SURFACE : COLOR_SURFACE2);
+    int rx0 = (int)rr.x + 6;
+    rx0 += ui_pill_badge(rx0, (int)rr.y + 5, o->protocol, 7,
+                         strcmp(o->protocol, "HTTP") == 0 ? COLOR_GREEN : COLOR_SOFT_ORANGE) + 8;
+    ui_clip_text(rx0, (int)rr.y + 7, 8, COLOR_TEXT, 180, o->filename);
+    rx0 += 186;
+    ui_clip_text(rx0, (int)rr.y + 7, 7, COLOR_TEXT_SEC, 140, o->content_type);
+    rx0 += 146;
+    char szb[64];
+    snprintf(szb, sizeof(szb), "%zu B · %s", o->size, o->src_ip);
+    ui_clip_text(rx0, (int)rr.y + 7, 7, COLOR_TEXT_DIM, (int)(rr.x + rr.width) - rx0 - 66, szb);
+    if (ui_action_btn((Rectangle){rr.x + rr.width - 58.0f, rr.y + 4.0f, 52.0f, 19.0f},
+                      "SAVE", COLOR_ACCENT2, 1, 7)) {
+      char sp[256] = "";
+      if (object_export_save_one(o, g_obj_dir, sp, sizeof(sp)) == 0)
+        snprintf(g_obj_status, sizeof(g_obj_status), "Saved: %s", sp);
+      else
+        snprintf(g_obj_status, sizeof(g_obj_status), "Failed to save %s", o->filename);
+    }
+  }
+  EndScissorMode();
+  if (max_sc > 0)
+    draw_custom_scrollbar(br.x + br.width - 6, br.y + 2, 5.0f, br.height - 4, ch_tot, &g_obj_scroll);
+
+  int by = my + mh - 32;
+  if (g_obj_status[0])
+    ui_clip_text(cx, by + 5, 8, COLOR_GREEN, cw - 90, g_obj_status);
+  int clw = ui_text_w("CLOSE", 8) + 20;
+  if (ui_action_btn((Rectangle){(float)(mx + mw - 14 - clw), (float)by, (float)clw, 22.0f},
+                    "CLOSE", COLOR_TEXT_SEC, 1, 8))
+    g_obj_modal_open = 0;
+
+  if (g_obj_modal_just_opened) {
+    g_obj_modal_just_opened = 0;
+  } else if (IsMouseButtonPressed(MOUSE_BUTTON_LEFT) &&
+             !CheckCollisionPointRec(GetMousePosition(), mr)) {
+    g_obj_modal_open = 0;
   }
 }

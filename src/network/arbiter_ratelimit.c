@@ -597,7 +597,7 @@ int arbiter_ratelimit_set(const char *ip, int down_kbps, int up_kbps) {
     platform_mutex_unlock(&dc_rl_lock);
 
     if (rc == ARB_RL_OK) {
-        fprintf(stderr, "%s %s -> indirme %dkbit / yukleme %dkbit\n",
+        fprintf(stderr, "%s %s -> down %dkbit / up %dkbit\n",
                 RL_TAG, ip, down_kbps, up_kbps);
     }
     return rc;

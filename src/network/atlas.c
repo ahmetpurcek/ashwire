@@ -19,6 +19,7 @@
 
 #include <arpa/inet.h>
 #include <ctype.h>
+#include <dlfcn.h>
 #include <math.h>
 #include <netdb.h>
 #include <stdio.h>
@@ -26,9 +27,14 @@
 #include <string.h>
 #include <strings.h>
 #include <sys/socket.h>
+#include <sys/stat.h>
 #include <sys/time.h>
 #include <time.h>
 #include <unistd.h>
+
+#ifdef HAVE_OPENSSL
+#include <openssl/ssl.h>
+#endif
 
 #ifndef M_PI
 #define M_PI 3.14159265358979323846
@@ -541,51 +547,424 @@ static int at_fetch_geoip_http(const char *ip, AtGeoEntry *out) {
     return ok;
 }
 
-/* Sprint 5: cevrimdisi MMDB dosyasini bir kez yukler. Dosya yoksa mevcut
- * ip-api.com HTTP yolu (g_at_geoip_online) aynen kullanilir. */
+/* Built-in offline GeoIP / ASN prefix fallback so ATLAS works out-of-the-box
+ * even before the user downloads a full DB-IP / GeoLite2 MMDB file. */
+typedef struct {
+    const char *cidr;
+    const char *country;
+    const char *city;
+    const char *org;
+    const char *asn;
+} AtBuiltinGeo;
+
+static const AtBuiltinGeo k_builtin_geo[] = {
+    { "1.1.1.0/24",     "US", "San Francisco", "Cloudflare",        "AS13335 Cloudflare, Inc." },
+    { "1.0.0.0/24",     "AU", "Sydney",        "Cloudflare",        "AS13335 Cloudflare, Inc." },
+    { "104.16.0.0/12",  "US", "San Francisco", "Cloudflare CDN",    "AS13335 Cloudflare, Inc." },
+    { "172.64.0.0/13",  "US", "San Francisco", "Cloudflare CDN",    "AS13335 Cloudflare, Inc." },
+    { "8.8.8.0/24",     "US", "Mountain View", "Google Public DNS", "AS15169 Google LLC" },
+    { "8.8.4.0/24",     "US", "Mountain View", "Google Public DNS", "AS15169 Google LLC" },
+    { "142.250.0.0/15", "US", "Mountain View", "Google LLC",        "AS15169 Google LLC" },
+    { "172.217.0.0/16", "US", "Mountain View", "Google LLC",        "AS15169 Google LLC" },
+    { "216.58.192.0/19","US", "Mountain View", "Google LLC",        "AS15169 Google LLC" },
+    { "9.9.9.0/24",     "CH", "Zurich",        "Quad9 DNS",         "AS19281 Quad9" },
+    { "149.112.112.0/24","CH","Zurich",        "Quad9 DNS",         "AS19281 Quad9" },
+    { "208.67.220.0/22","US", "San Francisco", "Cisco OpenDNS",     "AS36692 OpenDNS" },
+    { "140.82.112.0/20","US", "San Francisco", "GitHub Inc.",       "AS36459 GitHub, Inc." },
+    { "185.199.108.0/22","US","San Francisco", "GitHub Pages/CDN",  "AS54113 Fastly" },
+    { "151.101.0.0/16", "US", "San Francisco", "Fastly CDN",        "AS54113 Fastly" },
+    { "157.240.0.0/16", "US", "Menlo Park",    "Meta Platforms",    "AS32934 Meta" },
+    { "31.13.24.0/21",  "IE", "Dublin",        "Meta Platforms",    "AS32934 Meta" },
+    { "17.0.0.0/8",     "US", "Cupertino",     "Apple Inc.",        "AS714 Apple Inc." },
+    { "13.64.0.0/11",   "US", "Redmond",       "Microsoft Azure",   "AS8075 Microsoft Corp" },
+    { "20.0.0.0/11",    "US", "Redmond",       "Microsoft Azure",   "AS8075 Microsoft Corp" },
+    { "40.64.0.0/10",   "US", "Redmond",       "Microsoft Azure",   "AS8075 Microsoft Corp" },
+    { "52.0.0.0/10",    "US", "Seattle",       "Amazon AWS",        "AS16509 Amazon.com" },
+    { "54.64.0.0/11",   "US", "Seattle",       "Amazon AWS",        "AS16509 Amazon.com" },
+    { "3.0.0.0/9",      "US", "Ashburn",       "Amazon AWS",        "AS16509 Amazon.com" },
+    { "23.0.0.0/12",    "US", "Cambridge",     "Akamai CDN",        "AS20940 Akamai" },
+    { "104.64.0.0/10",  "US", "Cambridge",     "Akamai CDN",        "AS20940 Akamai" },
+    { "185.220.100.0/22","DE","Frankfurt",     "Tor Exit / Relay",  "AS205100 F3 Netze" },
+    { "45.142.212.0/22","NL", "Amsterdam",     "Hosting / VPS",     "AS49870 Hosting" },
+    { "138.68.0.0/16",  "US", "New York",      "DigitalOcean",      "AS14061 DigitalOcean" },
+    { "159.65.0.0/16",  "US", "New York",      "DigitalOcean",      "AS14061 DigitalOcean" },
+    { "116.202.0.0/15", "DE", "Falkenstein",   "Hetzner Online",    "AS24940 Hetzner" },
+    { "95.216.0.0/15",  "FI", "Helsinki",      "Hetzner Online",    "AS24940 Hetzner" },
+    { "51.38.0.0/16",   "FR", "Roubaix",       "OVHcloud",          "AS16276 OVH SAS" },
+    { "47.88.0.0/13",   "SG", "Singapore",     "Alibaba Cloud",     "AS45102 Alibaba" },
+    { "119.28.0.0/15",  "CN", "Shenzhen",      "Tencent Cloud",     "AS132203 Tencent" },
+    { "94.140.14.0/23", "CY", "Limassol",      "AdGuard DNS",       "AS212238 AdGuard" },
+    /* Broad RIR regional fallbacks so public WAN IPs always resolve to a region */
+    { "185.0.0.0/8",    "EU", "Europe",        "RIPE NCC",          "RIPE-NCC" },
+    { "193.0.0.0/8",    "EU", "Europe",        "RIPE NCC",          "RIPE-NCC" },
+    { "194.0.0.0/7",    "EU", "Europe",        "RIPE NCC",          "RIPE-NCC" },
+    { "77.0.0.0/8",     "EU", "Europe",        "RIPE NCC",          "RIPE-NCC" },
+    { "78.0.0.0/7",     "EU", "Europe",        "RIPE NCC",          "RIPE-NCC" },
+    { "80.0.0.0/5",     "EU", "Europe",        "RIPE NCC",          "RIPE-NCC" },
+    { "88.0.0.0/6",     "EU", "Europe",        "RIPE NCC",          "RIPE-NCC" },
+    { "1.0.0.0/8",      "AP", "Asia-Pacific",  "APNIC",             "APNIC" },
+    { "101.0.0.0/8",    "AP", "Asia-Pacific",  "APNIC",             "APNIC" },
+    { "103.0.0.0/8",    "AP", "Asia-Pacific",  "APNIC",             "APNIC" },
+    { "177.0.0.0/8",    "BR", "South America", "LACNIC",            "LACNIC" },
+    { "186.0.0.0/7",    "SA", "South America", "LACNIC",            "LACNIC" },
+    { "41.0.0.0/8",     "ZA", "Africa",        "AFRINIC",           "AFRINIC" },
+    { "102.0.0.0/8",    "AF", "Africa",        "AFRINIC",           "AFRINIC" },
+    { "12.0.0.0/6",     "US", "North America", "ARIN",              "ARIN" },
+    { "64.0.0.0/5",     "US", "North America", "ARIN",              "ARIN" },
+    { "72.0.0.0/6",     "US", "North America", "ARIN",              "ARIN" },
+    { "96.0.0.0/6",     "US", "North America", "ARIN",              "ARIN" },
+    { NULL, NULL, NULL, NULL, NULL }
+};
+
+static int at_geo_cidr_match(uint32_t iph, const char *cidr) {
+    unsigned a, b, c, d, pfx;
+    if (sscanf(cidr, "%u.%u.%u.%u/%u", &a, &b, &c, &d, &pfx) != 5 || pfx > 32)
+        return 0;
+    uint32_t net = (a << 24) | (b << 16) | (c << 8) | d;
+    uint32_t mask = (pfx == 0) ? 0u : (~0u << (32u - pfx));
+    return (iph & mask) == (net & mask);
+}
+
+static int at_fetch_geoip_builtin(const char *ip, AtGeoEntry *out) {
+    if (!ip || !out) return -1;
+    struct in_addr a;
+    if (inet_pton(AF_INET, ip, &a) != 1) return -1;
+    uint32_t iph = ntohl(a.s_addr);
+    for (int i = 0; k_builtin_geo[i].cidr; i++) {
+        if (at_geo_cidr_match(iph, k_builtin_geo[i].cidr)) {
+            snprintf(out->country, sizeof(out->country), "%.39s", k_builtin_geo[i].country);
+            snprintf(out->city,    sizeof(out->city),    "%.39s", k_builtin_geo[i].city);
+            snprintf(out->isp,     sizeof(out->isp),     "%.63s", k_builtin_geo[i].org);
+            snprintf(out->org,     sizeof(out->org),     "%.47s", k_builtin_geo[i].org);
+            snprintf(out->asn,     sizeof(out->asn),     "%.63s", k_builtin_geo[i].asn);
+            return 0;
+        }
+    }
+    return -1;
+}
+
 static void at_mmdb_load_once(void) {
     if (g_at_mmdb_tried) return;
     g_at_mmdb_tried = 1;
     const char *envp = getenv("ASHWIRE_GEOIP_MMDB");
+    if (envp && envp[0]) {
+        g_at_mmdb = atlas_mmdb_open(envp);
+        if (g_at_mmdb) {
+            fprintf(stderr, "[ATLAS] Offline MMDB loaded: %s\n", envp);
+            return;
+        }
+    }
+
+    char user_dbip[512] = "", user_city[512] = "", fhs_dbip[512] = "";
+    const char *home = getenv("HOME");
+    if (home && home[0]) {
+        snprintf(user_dbip, sizeof(user_dbip), "%s/.local/share/ashwire/dbip-country-lite.mmdb", home);
+        snprintf(user_city, sizeof(user_city), "%s/.local/share/ashwire/GeoLite2-City.mmdb", home);
+    }
+    ash_resolve_asset("dbip-country-lite.mmdb", fhs_dbip, sizeof(fhs_dbip));
+
     const char *cands[] = {
+        user_dbip[0] ? user_dbip : NULL,
+        user_city[0] ? user_city : NULL,
+        fhs_dbip[0]  ? fhs_dbip  : NULL,
+        "assets/dbip-country-lite.mmdb",
         "/usr/share/GeoIP/GeoLite2-City.mmdb",
         "/usr/share/GeoIP/GeoLite2-Country.mmdb",
         "/usr/local/share/GeoIP/GeoLite2-City.mmdb",
         "/usr/local/share/GeoIP/GeoLite2-Country.mmdb",
         "/var/lib/GeoIP/GeoLite2-City.mmdb",
         "/var/lib/GeoIP/GeoLite2-Country.mmdb",
-        "/usr/share/ettercap/GeoLite2-Country.mmdb",
-        NULL
+        "/usr/share/ettercap/GeoLite2-Country.mmdb"
     };
-    if (envp && envp[0]) {
-        g_at_mmdb = atlas_mmdb_open(envp);
-        if (g_at_mmdb) {
-            fprintf(stderr, "[ATLAS] Cevrimdisi MMDB yuklendi: %s\n", envp);
-            return;
-        }
-    }
-    for (int i = 0; cands[i]; i++) {
+    for (size_t i = 0; i < sizeof(cands) / sizeof(cands[0]); i++) {
+        if (!cands[i]) continue;
         g_at_mmdb = atlas_mmdb_open(cands[i]);
         if (g_at_mmdb) {
-            fprintf(stderr, "[ATLAS] Cevrimdisi MMDB yuklendi: %s\n", cands[i]);
+            fprintf(stderr, "[ATLAS] Offline MMDB loaded: %s\n", cands[i]);
             return;
         }
     }
 }
 
 static int at_fetch_geoip_offline(const char *ip, AtGeoEntry *out) {
-    if (!g_at_mmdb || !out || !ip) return -1;
-    char country[40] = "", city[40] = "", isp[64] = "", asn[64] = "";
-    if (atlas_mmdb_lookup(g_at_mmdb, ip, country, sizeof(country),
-                          city, sizeof(city), isp, sizeof(isp),
-                          asn, sizeof(asn)) != 0)
-        return -1;
-    snprintf(out->country, sizeof(out->country), "%.39s", country);
-    snprintf(out->city, sizeof(out->city), "%.39s", city);
-    snprintf(out->isp, sizeof(out->isp), "%.63s", isp);
-    snprintf(out->asn, sizeof(out->asn), "%.63s", asn);
-    if (isp[0]) snprintf(out->org, sizeof(out->org), "%.47s", isp);
+    if (!out || !ip) return -1;
+    if (g_at_mmdb) {
+        char country[40] = "", city[40] = "", isp[64] = "", asn[64] = "";
+        if (atlas_mmdb_lookup(g_at_mmdb, ip, country, sizeof(country),
+                              city, sizeof(city), isp, sizeof(isp),
+                              asn, sizeof(asn)) == 0) {
+            snprintf(out->country, sizeof(out->country), "%.39s", country);
+            snprintf(out->city, sizeof(out->city), "%.39s", city);
+            snprintf(out->isp, sizeof(out->isp), "%.63s", isp);
+            snprintf(out->asn, sizeof(out->asn), "%.63s", asn);
+            if (isp[0]) snprintf(out->org, sizeof(out->org), "%.47s", isp);
+            /* Enrich org/ASN from built-in table if country-only DB-IP Lite was used */
+            if (!out->org[0] || !out->asn[0]) {
+                AtGeoEntry bi;
+                memset(&bi, 0, sizeof(bi));
+                if (at_fetch_geoip_builtin(ip, &bi) == 0) {
+                    if (!out->org[0]) snprintf(out->org, sizeof(out->org), "%.47s", bi.org);
+                    if (!out->asn[0]) snprintf(out->asn, sizeof(out->asn), "%.63s", bi.asn);
+                    if (!out->city[0]) snprintf(out->city, sizeof(out->city), "%.39s", bi.city);
+                }
+            }
+            return 0;
+        }
+    }
+    return at_fetch_geoip_builtin(ip, out);
+}
+
+int atlas_geoip_mmdb_loaded(void) {
+    return g_at_mmdb ? 1 : 0;
+}
+
+int atlas_geoip_lookup_offline(const char *ip, char *country, size_t csz,
+                               char *org, size_t osz, char *asn, size_t asz) {
+    at_mmdb_load_once();
+    AtGeoEntry e;
+    memset(&e, 0, sizeof(e));
+    if (at_fetch_geoip_offline(ip, &e) != 0) return -1;
+    if (country && csz) snprintf(country, csz, "%s", e.country);
+    if (org && osz)     snprintf(org, osz, "%s", e.org);
+    if (asn && asz)     snprintf(asn, asz, "%s", e.asn);
     return 0;
+}
+
+#ifdef HAVE_OPENSSL
+static int at_extract_location(const char *hdr, const char *hdr_end,
+                               char *out, size_t osz) {
+    const char *p = hdr;
+    while (p < hdr_end) {
+        const char *nl = (const char *)memchr(p, '\n', (size_t)(hdr_end - p));
+        size_t ll = nl ? (size_t)(nl - p) : (size_t)(hdr_end - p);
+        if (ll > 9 && strncasecmp(p, "Location:", 9) == 0) {
+            const char *v = p + 9;
+            const char *ve = p + ll;
+            while (v < ve && (*v == ' ' || *v == '\t')) v++;
+            while (ve > v && (ve[-1] == '\r' || ve[-1] == '\n' || ve[-1] == ' ')) ve--;
+            size_t vl = (size_t)(ve - v);
+            if (vl == 0 || vl >= osz) return -1;
+            memcpy(out, v, vl);
+            out[vl] = '\0';
+            return 0;
+        }
+        if (!nl) break;
+        p = nl + 1;
+    }
+    return -1;
+}
+
+static int at_https_download_file_depth(const char *host, const char *path,
+                                        const char *dest_path, int depth) {
+    if (depth > 5 || !host || !host[0] || !path || path[0] != '/') return -1;
+
+    struct addrinfo hints, *res = NULL;
+    memset(&hints, 0, sizeof(hints));
+    hints.ai_family = AF_UNSPEC;
+    hints.ai_socktype = SOCK_STREAM;
+    if (getaddrinfo(host, "443", &hints, &res) != 0 || !res) return -1;
+    int fd = -1;
+    for (struct addrinfo *p = res; p; p = p->ai_next) {
+        fd = socket(p->ai_family, p->ai_socktype, p->ai_protocol);
+        if (fd < 0) continue;
+        struct timeval tv = { 12, 0 };
+        setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv));
+        setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &tv, sizeof(tv));
+        if (connect(fd, p->ai_addr, p->ai_addrlen) == 0) break;
+        close(fd); fd = -1;
+    }
+    freeaddrinfo(res);
+    if (fd < 0) return -1;
+
+    SSL_CTX *ctx = SSL_CTX_new(TLS_client_method());
+    if (!ctx) { close(fd); return -1; }
+    SSL_CTX_set_default_verify_paths(ctx);
+    SSL_CTX_set_verify(ctx, SSL_VERIFY_PEER, NULL);
+    SSL *ssl = SSL_new(ctx);
+    if (!ssl) { SSL_CTX_free(ctx); close(fd); return -1; }
+    SSL_set_fd(ssl, fd);
+    SSL_set_tlsext_host_name(ssl, host);
+    if (SSL_connect(ssl) != 1) {
+        SSL_free(ssl); SSL_CTX_free(ctx); close(fd);
+        return -1;
+    }
+
+    char req[1024];
+    int rlen = snprintf(req, sizeof(req),
+        "GET %s HTTP/1.1\r\nHost: %s\r\nUser-Agent: Ashwire/1.0\r\n"
+        "Accept: */*\r\nAccept-Encoding: identity\r\nConnection: close\r\n\r\n",
+        path, host);
+    if (rlen <= 0 || (size_t)rlen >= sizeof(req) || SSL_write(ssl, req, rlen) <= 0) {
+        SSL_free(ssl); SSL_CTX_free(ctx); close(fd);
+        return -1;
+    }
+
+    FILE *fp = NULL;
+    char hdr[4096];
+    char redir_loc[512] = "";
+    int hlen = 0, body_started = 0, status_code = 0;
+    size_t total_written = 0;
+    unsigned char buf[16384];
+    for (;;) {
+        int n = SSL_read(ssl, buf, sizeof(buf));
+        if (n <= 0) break;
+        if (!body_started) {
+            int take = (hlen + n < (int)sizeof(hdr) - 1) ? n : ((int)sizeof(hdr) - 1 - hlen);
+            memcpy(hdr + hlen, buf, (size_t)take);
+            hlen += take;
+            hdr[hlen] = '\0';
+            char *sep = strstr(hdr, "\r\n\r\n");
+            if (sep) {
+                if (strncmp(hdr, "HTTP/1.", 7) == 0 && hlen >= 12)
+                    status_code = atoi(hdr + 9);
+                if (status_code == 301 || status_code == 302 || status_code == 303 ||
+                    status_code == 307 || status_code == 308) {
+                    at_extract_location(hdr, sep, redir_loc, sizeof(redir_loc));
+                    break;
+                }
+                if (status_code != 200) break;
+                fp = fopen(dest_path, "wb");
+                if (!fp) break;
+                body_started = 1;
+                size_t hdr_bytes = (size_t)(sep - hdr) + 4;
+                if ((size_t)hlen > hdr_bytes) {
+                    size_t rem = (size_t)hlen - hdr_bytes;
+                    total_written += fwrite(hdr + hdr_bytes, 1, rem, fp);
+                }
+                if (n > take)
+                    total_written += fwrite(buf + take, 1, (size_t)(n - take), fp);
+            }
+        } else if (fp) {
+            total_written += fwrite(buf, 1, (size_t)n, fp);
+        }
+    }
+    if (fp) fclose(fp);
+    SSL_shutdown(ssl); SSL_free(ssl); SSL_CTX_free(ctx); close(fd);
+
+    if (redir_loc[0]) {
+        if (strncasecmp(redir_loc, "https://", 8) == 0) {
+            const char *hstart = redir_loc + 8;
+            const char *slash = strchr(hstart, '/');
+            char nhost[256], npath[512];
+            size_t hl = slash ? (size_t)(slash - hstart) : strlen(hstart);
+            if (hl == 0 || hl >= sizeof(nhost)) return -1;
+            memcpy(nhost, hstart, hl);
+            nhost[hl] = '\0';
+            snprintf(npath, sizeof(npath), "%s", slash ? slash : "/");
+            return at_https_download_file_depth(nhost, npath, dest_path, depth + 1);
+        } else if (redir_loc[0] == '/') {
+            return at_https_download_file_depth(host, redir_loc, dest_path, depth + 1);
+        }
+        return -1;
+    }
+
+    if (status_code != 200 || total_written < 1024) {
+        unlink(dest_path);
+        return -1;
+    }
+    return 0;
+}
+
+static int at_https_download_file(const char *host, const char *path, const char *dest_path) {
+    return at_https_download_file_depth(host, path, dest_path, 0);
+}
+#endif
+
+static int at_gunzip_file(const char *gz_path, const char *out_path) {
+    void *dl = dlopen("libz.so.1", RTLD_LAZY);
+    if (!dl) dl = dlopen("libz.so", RTLD_LAZY);
+    if (!dl) return -1;
+    typedef void *(*fn_gzopen_t)(const char *, const char *);
+    typedef int (*fn_gzread_t)(void *, void *, unsigned);
+    typedef int (*fn_gzclose_t)(void *);
+    fn_gzopen_t  p_gzopen  = (fn_gzopen_t)dlsym(dl, "gzopen");
+    fn_gzread_t  p_gzread  = (fn_gzread_t)dlsym(dl, "gzread");
+    fn_gzclose_t p_gzclose = (fn_gzclose_t)dlsym(dl, "gzclose");
+    if (!p_gzopen || !p_gzread || !p_gzclose) { dlclose(dl); return -1; }
+
+    void *gz = p_gzopen(gz_path, "rb");
+    if (!gz) { dlclose(dl); return -1; }
+    FILE *out = fopen(out_path, "wb");
+    if (!out) { p_gzclose(gz); dlclose(dl); return -1; }
+
+    unsigned char buf[16384];
+    int n;
+    size_t total = 0;
+    while ((n = p_gzread(gz, buf, sizeof(buf))) > 0) {
+        total += fwrite(buf, 1, (size_t)n, out);
+    }
+    fclose(out);
+    p_gzclose(gz);
+    dlclose(dl);
+    return (n == 0 && total > 4096) ? 0 : -1;
+}
+
+int atlas_download_dbip_lite(char *msg_out, size_t msg_sz) {
+    if (msg_out && msg_sz) msg_out[0] = '\0';
+#ifndef HAVE_OPENSSL
+    if (msg_out && msg_sz) snprintf(msg_out, msg_sz, "OpenSSL required for HTTPS download");
+    return -1;
+#else
+    const char *home = getenv("HOME");
+    char dest_dir[384], gz_path[512], tmp_mmdb[512], final_mmdb[512];
+    if (home && home[0]) {
+        char d1[300], d2[340];
+        snprintf(d1, sizeof(d1), "%s/.local", home);
+        snprintf(d2, sizeof(d2), "%s/.local/share", home);
+        snprintf(dest_dir, sizeof(dest_dir), "%s/.local/share/ashwire", home);
+        mkdir(d1, 0700); mkdir(d2, 0700); mkdir(dest_dir, 0700);
+    } else {
+        snprintf(dest_dir, sizeof(dest_dir), "/tmp");
+    }
+    snprintf(gz_path, sizeof(gz_path), "%s/dbip-country-lite.mmdb.gz", dest_dir);
+    snprintf(tmp_mmdb, sizeof(tmp_mmdb), "%s/dbip-country-lite.mmdb.tmp", dest_dir);
+    snprintf(final_mmdb, sizeof(final_mmdb), "%s/dbip-country-lite.mmdb", dest_dir);
+
+    time_t now = time(NULL);
+    struct tm tmv;
+    gmtime_r(&now, &tmv);
+    int yr = tmv.tm_year + 1900, mo = tmv.tm_mon + 1;
+    int dl_ok = 0;
+    for (int tries = 0; tries < 2 && !dl_ok; tries++) {
+        char url_path[128];
+        snprintf(url_path, sizeof(url_path), "/free/dbip-country-lite-%04d-%02d.mmdb.gz", yr, mo);
+        if (at_https_download_file("download.db-ip.com", url_path, gz_path) == 0) {
+            dl_ok = 1;
+            break;
+        }
+        mo--;
+        if (mo < 1) { mo = 12; yr--; }
+    }
+    if (!dl_ok) {
+        if (msg_out && msg_sz)
+            snprintf(msg_out, msg_sz, "DB-IP download failed (using built-in offline GeoIP)");
+        return -1;
+    }
+    if (at_gunzip_file(gz_path, tmp_mmdb) != 0) {
+        unlink(gz_path); unlink(tmp_mmdb);
+        if (msg_out && msg_sz) snprintf(msg_out, msg_sz, "Failed to decompress DB-IP MMDB");
+        return -1;
+    }
+    unlink(gz_path);
+    if (rename(tmp_mmdb, final_mmdb) != 0) {
+        unlink(tmp_mmdb);
+        if (msg_out && msg_sz) snprintf(msg_out, msg_sz, "Failed to install MMDB");
+        return -1;
+    }
+    AtlasMmdb *fresh = atlas_mmdb_open(final_mmdb);
+    if (!fresh) {
+        if (msg_out && msg_sz) snprintf(msg_out, msg_sz, "Downloaded MMDB failed validation");
+        return -1;
+    }
+    platform_mutex_lock(&g_at_lock);
+    if (g_at_mmdb) atlas_mmdb_close(g_at_mmdb);
+    g_at_mmdb = fresh;
+    g_at_mmdb_tried = 1;
+    platform_mutex_unlock(&g_at_lock);
+    if (msg_out && msg_sz)
+        snprintf(msg_out, msg_sz, "DB-IP Country Lite MMDB installed (%04d-%02d)", yr, mo);
+    return 0;
+#endif
 }
 
 static void *at_enrich_worker(void *arg) {
@@ -826,8 +1205,7 @@ void atlas_set_geoip_online(int enable) {
 }
 
 void atlas_request_geoip(const char *ip) {
-    if (g_at_offline && !g_at_mmdb) return;
-    if (!g_at_geoip_online && !g_at_mmdb) return;
+    /* Built-in offline prefix GeoIP + MMDB always work offline with zero network calls */
     if (!g_at_inited || !ip || !ip[0]) return;
     if (at_is_private_ipv4(ip) || at_is_multicast_or_bcast(ip)) return;
 

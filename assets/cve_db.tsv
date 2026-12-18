@@ -1,5 +1,5 @@
 # Ashwire SONAR Offline CVE Database
-# version: 2026-12-17
+# version: 2026-12-18
 # schema: 1
 #
 # Offline vulnerability matching table for SONAR.
@@ -169,3 +169,77 @@ rabbitmq|rabbitmq/amqp	amqp|http|http-alt	<3.11.24 || >=3.12.0,<3.12.7	CVE-2023-
 
 rsync|rsyncd	rsync	<3.4.0	CVE-2024-12084	9.8	CRITICAL	Unauthenticated RCE via heap buffer overflow in rsync daemon	Upgrade immediately to rsync 3.4.0+ and disable anonymous daemon access
 rsync|rsyncd	rsync	<3.2.5	CVE-2022-29154	7.4	HIGH	Client-side arbitrary file overwrite triggered by malicious server	Upgrade to rsync 3.2.5+ / 3.4.0+
+
+# ==================== DEVOPS, GIT, MONITORING, BROKERS ====================
+gitlab	http|https|http-alt	>=16.1.0,<16.1.6 || >=16.2.0,<16.2.9 || >=16.3.0,<16.3.7 || >=16.4.0,<16.4.5 || >=16.5.0,<16.5.6 || >=16.6.0,<16.6.4 || >=16.7.0,<16.7.2	CVE-2023-7028	10.0	CRITICAL	Unauthenticated account takeover via password reset email injection	Upgrade immediately to GitLab 16.7.2+ / 16.6.4+ / 16.5.6+
+gitlab	http|https|http-alt	>=15.8.0,<16.11.10 || >=17.0.0,<17.0.8 || >=17.1.0,<17.1.7 || >=17.2.0,<17.2.5 || >=17.3.0,<17.3.2	CVE-2024-6678	9.9	CRITICAL	Pipeline execution as arbitrary user enabling repository/CI takeover	Upgrade to GitLab 17.3.2+ / 17.2.5+ / 17.1.7+
+gitlab	http|https|http-alt	>=11.9.0,<13.8.8 || >=13.9.0,<13.9.6 || >=13.10.0,<13.10.3	CVE-2021-22205	10.0	CRITICAL	Unauthenticated RCE via ExifTool DjVu image parsing	Upgrade to GitLab 13.10.3+ / 17.x immediately
+confluence	http|https|http-alt	>=8.0.0,<8.5.4 || >=8.6.0,<8.7.2	CVE-2023-22527	10.0	CRITICAL	Unauthenticated OGNL template injection leading to remote code execution	Upgrade immediately to Atlassian Confluence 8.5.4+ / 8.7.2+
+confluence	http|https|http-alt	>=8.0.0,<8.3.3 || >=8.4.0,<8.4.3 || >=8.5.0,<8.5.2	CVE-2023-22515	9.8	CRITICAL	Broken access control allowing unauthenticated admin account creation	Upgrade to Atlassian Confluence 8.5.2+ / 8.4.3+
+activemq|apache activemq	http|https|amqp|openwire	<5.15.16 || >=5.16.0,<5.16.7 || >=5.17.0,<5.17.6 || >=5.18.0,<5.18.3	CVE-2023-46604	10.0	CRITICAL	Unauthenticated RCE via OpenWire ClassPathXmlApplicationContext deserialization	Upgrade immediately to Apache ActiveMQ 5.18.3+ / 5.17.6+ / 5.16.7+
+apache solr|solr	http|https|http-alt	>=5.0.0,<8.11.4 || >=9.0.0,<9.7.0	CVE-2024-45216	9.8	CRITICAL	Authentication bypass in Solr PKIAuthenticationPlugin via crafted URL path	Upgrade to Apache Solr 9.7.0+ or 8.11.4+
+zabbix	http|https|zabbix	>=6.0.0,<6.0.32 || >=6.4.0,<6.4.17 || >=7.0.0,<7.0.1	CVE-2024-22120	9.1	CRITICAL	Time-based SQL injection in audit log leading to admin session hijack & RCE	Upgrade to Zabbix 7.0.1+ / 6.4.17+ / 6.0.32+
+zabbix	http|https|zabbix	>=6.0.0,<6.0.36 || >=6.4.0,<6.4.21 || >=7.0.0,<7.0.6	CVE-2024-42327	9.9	CRITICAL	SQL injection in Zabbix API CUser.get() granting full admin privileges	Upgrade immediately to Zabbix 7.0.6+ / 6.4.21+ / 6.0.36+
+nextcloud	http|https|http-alt	<26.0.10 || >=27.0.0,<27.1.5 || >=28.0.0,<28.0.1	CVE-2024-23656	7.5	HIGH	Authentication/authorization bypass in Nextcloud sharing endpoints	Upgrade to Nextcloud 28.0.1+ / 27.1.5+
+minio	http|https|http-alt	>=2019.0,<2023.03.20	CVE-2023-28432	7.5	HIGH	Cluster bootstrap endpoint leaks all environment variables and root credentials	Upgrade to MinIO RELEASE.2023-03-20T20-16-18Z+ and rotate credentials
+keycloak	http|https|http-alt	<22.0.10 || >=23.0.0,<24.0.3	CVE-2024-1722	8.8	HIGH	Session/redirect validation bypass enabling token theft	Upgrade to Keycloak 24.0.3+ / 25.x
+splunk	http|https|http-alt	<9.0.7 || >=9.1.0,<9.1.2	CVE-2023-46214	8.8	HIGH	Remote code execution via XSLT transformation in Splunk Web	Upgrade to Splunk Enterprise 9.1.2+ / 9.0.7+
+grafana	http|https|http-alt	>=10.0.0,<10.4.10 || >=11.0.0,<11.0.6 || >=11.1.0,<11.1.7 || >=11.2.0,<11.2.2	CVE-2024-8118	7.5	HIGH	Privilege escalation / alert rule manipulation flaw	Upgrade to Grafana 11.2.2+ / 11.1.7+ / 10.4.10+
+kibana	http|https|http-alt	>=8.10.0,<8.14.2	CVE-2024-37287	9.9	CRITICAL	Prototype pollution leading to arbitrary code execution in Kibana	Upgrade immediately to Kibana 8.14.2+
+prometheus	http|https|http-alt	<2.45.3 || >=2.46.0,<2.49.1	CVE-2024-21626	7.5	HIGH	Denial of service via unbounded query/label allocation	Upgrade to Prometheus 2.49.1+ / 2.45.3+
+vault|hashicorp vault	http|https|http-alt	<1.15.6 || >=1.16.0,<1.16.1	CVE-2024-2048	7.5	HIGH	Memory exhaustion / rate-limit bypass on unauthenticated endpoints	Upgrade to HashiCorp Vault 1.16.1+ / 1.15.6+
+jenkins	http|https|http-alt	<2.492	CVE-2025-27622	6.5	MEDIUM	Agent/controller secret redaction bypass in view configuration	Upgrade to Jenkins 2.492+ / LTS 2.479.3+
+
+# ==================== NETWORK APPLIANCES, VPN & GATEWAYS ====================
+fortios|fortinet|fortigate	http|https|http-alt	>=7.0.0,<7.0.16 || >=7.2.0,<7.2.9 || >=7.4.0,<7.4.5	CVE-2024-47575	9.8	CRITICAL	FortiJump: missing authentication for critical function in FortiManager/FortiOS fgfmd	Upgrade FortiOS/FortiManager immediately and restrict fgfmd access
+fortios|fortinet|fortigate	http|https|http-alt	>=6.0.0,<6.0.18 || >=6.2.0,<6.2.16 || >=6.4.0,<6.4.15 || >=7.0.0,<7.0.14 || >=7.2.0,<7.2.7 || >=7.4.0,<7.4.3	CVE-2024-21762	9.8	CRITICAL	Out-of-bounds write in FortiOS SSL VPN enabling pre-auth RCE	Upgrade FortiOS immediately or disable SSL VPN
+fortios|fortinet|fortigate	http|https|http-alt	>=7.0.0,<7.0.17 || >=7.2.0,<7.2.11 || >=7.4.0,<7.4.7	CVE-2024-55591	9.8	CRITICAL	Authentication bypass on Node.js WebSocket module granting super-admin access	Upgrade FortiOS immediately and restrict management interfaces
+pan-os|palo alto	http|https|http-alt	>=10.2.0,<10.2.9 || >=11.0.0,<11.0.4 || >=11.1.0,<11.1.2	CVE-2024-3400	10.0	CRITICAL	GlobalProtect gateway command injection enabling unauthenticated root RCE	Apply PAN-OS hotfix immediately and disable device telemetry if unpatched
+pan-os|palo alto	http|https|http-alt	>=10.1.0,<10.1.14 || >=10.2.0,<10.2.12 || >=11.0.0,<11.0.6 || >=11.1.0,<11.1.5 || >=11.2.0,<11.2.4	CVE-2024-0012	9.8	CRITICAL	Management web interface authentication bypass granting PAN-OS admin privileges	Restrict management interface to jump hosts and upgrade PAN-OS immediately
+ivanti|pulse secure	http|https|http-alt	>=9.0,<9.1.19 || >=22.0,<22.7.2	CVE-2024-21887	9.1	CRITICAL	Command injection in Ivanti Connect Secure web components enabling RCE	Upgrade Ivanti Connect Secure and run External Integrity Checker Tool
+cisco ios xe|cisco	http|https|http-alt	>=16.12.0,<17.9.4	CVE-2023-20198	10.0	CRITICAL	Cisco IOS XE Web UI privilege escalation creating level-15 admin account	Disable HTTP/HTTPS Web UI immediately and apply Cisco IOS XE patch
+routeros|mikrotik	http|https|winbox|ssh	<6.49.7 || >=7.0,<7.9	CVE-2023-30799	9.1	CRITICAL	MikroTik RouterOS privilege escalation from admin to super-admin root shell	Upgrade to RouterOS 7.15+ / 6.49.15+ and restrict WinBox/HTTP to management VLAN
+routeros|mikrotik	http|https|winbox|ssh	<6.42.1	CVE-2018-14847	9.8	CRITICAL	WinBox directory traversal allowing unauthenticated read of user.dat credentials	Upgrade RouterOS immediately and rotate all credentials
+pfsense	http|https|http-alt	<2.7.1	CVE-2023-42325	8.8	HIGH	pfSense WebGUI command injection and XSS in status/diag interfaces	Upgrade to pfSense CE 2.7.2+ / Plus 23.09+
+opnsense	http|https|http-alt	<24.1.2	CVE-2024-25618	7.5	HIGH	Authenticated command/XSS flaws in legacy web plugins	Upgrade to OPNsense 24.7+ / 25.1+
+openvpn	openvpn|udp|tcp	<2.5.10 || >=2.6.0,<2.6.10	CVE-2024-27459	7.5	HIGH	Stack overflow / DoS in OpenVPN Windows interactive service and packet handling	Upgrade to OpenVPN 2.6.10+ / 2.5.10+
+
+# ==================== PROXIES, EDGE, WEB FRAMEWORKS & DNS ====================
+traefik	http|https|http-alt	<2.11.2 || >=3.0.0,<3.0.1	CVE-2024-28869	7.5	HIGH	HTTP/2 CONTINUATION flood causing memory exhaustion (DoS)	Upgrade to Traefik 3.0.1+ or 2.11.2+
+envoy	http|https|http-alt	<1.28.2 || >=1.29.0,<1.29.3	CVE-2024-27919	7.5	HIGH	HTTP/2 CONTINUATION frame flood causing memory/CPU exhaustion	Upgrade to Envoy 1.29.3+ / 1.28.2+
+varnish	http|https|http-alt	<6.0.13 || >=7.0.0,<7.4.3	CVE-2024-30156	7.5	HIGH	HTTP/2 CONTINUATION flood denial of service	Upgrade to Varnish Cache 7.4.3+ / 6.0.13+
+caddy	http|https|http-alt	<2.7.6	CVE-2023-44487	7.5	HIGH	HTTP/2 Rapid Reset denial of service via net/http2	Upgrade to Caddy 2.7.6+ (built with patched Go runtime)
+apache|apache httpd|httpd	http|https|http-alt	>=2.4.0,<=2.4.61	CVE-2024-40898	9.1	CRITICAL	SSRF in mod_rewrite on Windows and proxy URL handling edge cases	Upgrade to Apache HTTP Server 2.4.62+
+apache|apache httpd|httpd	http|https|http-alt	>=2.4.0,<=2.4.63	CVE-2025-23048	7.5	HIGH	TLS session resumption access control bypass across vhosts	Upgrade to Apache HTTP Server 2.4.64+
+nginx	http|https|http-alt	>=1.25.0,<1.26.1 || >=1.27.0,<1.27.0	CVE-2024-32760	7.5	HIGH	HTTP/3 QUIC module memory corruption leading to worker crash or code execution	Upgrade to nginx 1.26.1+ or 1.27.0+
+apache tomcat|tomcat|apache-coyote	http|https|http-alt	>=9.0.0,<9.0.86 || >=10.1.0,<10.1.19 || >=11.0.0,<11.0.0	CVE-2024-24549	7.5	HIGH	HTTP/2 header handling denial of service (DoS)	Upgrade to Apache Tomcat 10.1.19+ / 9.0.86+
+node.js|nodejs|express	http|https|http-alt	>=18.0.0,<18.20.4 || >=20.0.0,<20.15.1 || >=22.0.0,<22.4.1	CVE-2024-36138	7.5	HIGH	Bypass of experimental permission model and HTTP/2 DoS flaws	Upgrade to Node.js 22.4.1+ / 20.15.1+ / 18.20.4+
+dnsmasq	domain|dns	<2.83	CVE-2020-25684	8.1	HIGH	DNSpooq: DNS cache poisoning and heap buffer overflow (RCE) in DNSSEC	Upgrade to dnsmasq 2.83+ / 2.90+
+dnsmasq	domain|dns	<2.90	CVE-2023-28450	7.5	HIGH	EDNS0 UDP packet size default allows DNS fragmentation/poisoning DoS	Upgrade to dnsmasq 2.90+
+unbound	domain|dns	<1.19.1	CVE-2023-50387	7.5	HIGH	KeyTrap: algorithmic complexity CPU exhaustion in DNSSEC validation	Upgrade to Unbound 1.19.1+
+unbound	domain|dns	<1.21.1	CVE-2024-8508	7.5	HIGH	Unbounded name compression causing resolver CPU exhaustion (DoS)	Upgrade to Unbound 1.21.1+
+bind|bind/isc dns|isc bind	domain|dns	>=9.18.0,<9.18.24 || >=9.19.0,<9.19.21	CVE-2023-50387	7.5	HIGH	KeyTrap: DNSSEC validation CPU exhaustion (DoS)	Upgrade to BIND 9.18.24+ / 9.20+
+
+# ==================== REMOTE ACCESS, VOIP, SMB, CRYPTO, INFRA ====================
+openssl	*	>=3.0.0,<3.0.15 || >=3.1.0,<3.1.7 || >=3.2.0,<3.2.3 || >=3.3.0,<3.3.2	CVE-2024-6119	7.5	HIGH	Crash (DoS) during X.509 certificate name check on malformed SAN	Upgrade to OpenSSL 3.3.2+ / 3.2.3+ / 3.0.15+
+openssl	*	>=3.0.0,<3.0.16 || >=3.2.0,<3.2.4 || >=3.3.0,<3.3.3 || >=3.4.0,<3.4.1	CVE-2024-13176	6.5	MEDIUM	ECDSA timing side-channel leak during signature computation	Upgrade to OpenSSL 3.4.1+ / 3.3.3+ / 3.0.16+
+openssh	ssh|ssh-alt	<9.8p1	CVE-2024-39894	5.9	MEDIUM	Keystroke timing obfuscation bypass via channel message ordering	Upgrade to OpenSSH 9.8p1+ / 9.9p2+
+xrdp	rdp|ms-wbt-server	<0.9.24	CVE-2023-42822	8.8	HIGH	Out-of-bounds read/crash in font glyph loading enabling DoS or memory leak	Upgrade to xrdp 0.9.24+ / 0.10+
+tightvnc|realvnc|libvncserver|vnc	vnc|rfb	<0.9.14	CVE-2020-29260	7.5	HIGH	Memory leak and heap buffer overflow in RFB client/server decoding	Upgrade LibVNCServer to 0.9.14+ and tunnel VNC over SSH/VPN
+asterisk	sip|voip|http	<18.24.2 || >=20.0.0,<20.9.2 || >=21.0.0,<21.4.2	CVE-2024-42365	8.8	HIGH	AMI/SIP path traversal and arbitrary file overwrite leading to RCE	Upgrade to Asterisk 21.4.2+ / 20.9.2+ / 18.24.2+
+freepbx	http|https|sip	<16.0.40 || >=17.0.0,<17.0.19	CVE-2024-45507	9.8	CRITICAL	Unauthenticated command injection in FreePBX endpoint/admin module	Upgrade FreePBX immediately and restrict web admin to management VLAN
+net-snmp|snmpd	snmp	<5.9.4	CVE-2022-44792	7.5	HIGH	NULL pointer dereference in snmpd handling crafted SET request (DoS)	Upgrade to Net-SNMP 5.9.4+ and enforce SNMPv3
+ntpd|ntp	ntp	<4.2.8p17	CVE-2023-26555	7.5	HIGH	Out-of-bounds write in ntpq/ntpd packet parsing	Upgrade to NTP 4.2.8p17+ or migrate to chrony
+samba|smbd	smb|microsoft-ds|netbios-ssn	>=4.0.0,<4.18.11 || >=4.19.0,<4.19.6 || >=4.20.0,<4.20.1	CVE-2023-4154	7.5	HIGH	AD DC DirSync access control bypass exposing sensitive directory attributes	Upgrade to Samba 4.20.1+ / 4.19.6+ / 4.18.11+
+postgresql|postgres	postgresql	>=13.0,<13.19 || >=14.0,<14.16 || >=15.0,<15.11 || >=16.0,<16.7 || >=17.0,<17.3	CVE-2025-1094	8.1	HIGH	Improper UTF-8 quoting in libpq escaping functions enabling SQL injection	Upgrade to PostgreSQL 17.3+ / 16.7+ / 15.11+ / 14.16+
+redis	redis	>=2.6.0,<6.2.17 || >=7.0.0,<7.2.7 || >=7.4.0,<7.4.2	CVE-2024-46981	7.0	HIGH	Lua script garbage collector manipulation leading to remote code execution	Upgrade to Redis 7.4.2+ / 7.2.7+ / 6.2.17+
+mariadb	mariadb|mysql	>=10.5.0,<10.5.27 || >=10.6.0,<10.6.20 || >=10.11.0,<10.11.10 || >=11.4.0,<11.4.4	CVE-2024-21096	7.0	HIGH	mysqldump/client command injection via malicious server dump output	Upgrade to MariaDB 11.4.4+ / 10.11.10+ / 10.6.20+
+mysql	mysql	>=8.0.0,<=8.0.39 || >=8.4.0,<=8.4.2	CVE-2024-21247	6.5	MEDIUM	MySQL Server repeatable crash (DoS) via optimizer/InnoDB queries	Upgrade to MySQL 8.0.40+ / 8.4.3+
+exim	smtp|smtps|submission	>=4.97.0,<4.98.1	CVE-2025-26794	7.5	HIGH	SQL injection in Exim ETRN SQLite hints database handling	Upgrade to Exim 4.98.1+
+proftpd	ftp	<1.3.8c || >=1.3.9,<1.3.9rc3	CVE-2024-57392	7.5	HIGH	Buffer overflow in mod_sftp/FTP command parsing causing crash/DoS	Upgrade to ProFTPD 1.3.8c+ / 1.3.9+
+dovecot	pop3|pop3s|imap|imaps	>=2.3.0,<2.3.21.1	CVE-2024-23184	7.5	HIGH	Memory exhaustion (DoS) via large numbers of address headers in email	Upgrade to Dovecot 2.3.21.1+
+cups	ipp|printer|http	<=2.4.10	CVE-2024-47076	8.6	HIGH	libcupsfilters fails to sanitize IPP attributes from untrusted remote printer	Upgrade libcupsfilters and disable cups-browsed on untrusted networks
+docker|docker engine	docker|docker-ssl|http|https	<25.0.6 || >=26.0.0,<26.1.5 || >=27.0.0,<27.1.1	CVE-2024-21626	8.6	HIGH	Leaky Vessels: runc working directory fd leak enabling container breakout	Upgrade runc 1.1.12+ and Docker Engine 27.1.1+
+kubernetes|kubernetes api	kubernetes|http|https	>=1.0.0,<1.29.10 || >=1.30.0,<1.30.6 || >=1.31.0,<1.31.2	CVE-2024-10220	8.1	HIGH	Arbitrary command execution via gitRepo volume subPath traversal	Upgrade Kubernetes 1.31.2+ / 1.30.6+ / 1.29.10+ and disable gitRepo volumes
+mosquitto	mqtt|unknown	<2.0.20	CVE-2024-3935	7.5	HIGH	Memory exhaustion and broker crash via crafted MQTT v5 packet properties	Upgrade to Eclipse Mosquitto 2.0.20+
+rabbitmq|rabbitmq/amqp	amqp|http|http-alt	<3.12.14 || >=3.13.0,<3.13.1	CVE-2024-28180	6.5	MEDIUM	Management plugin XSS / session exposure on unhardened cluster nodes	Upgrade to RabbitMQ 3.13.1+ / 3.12.14+

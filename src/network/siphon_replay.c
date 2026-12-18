@@ -14,7 +14,7 @@ int siphon_replay_file(const char *path, int max_packets, int use_scope_all,
     if (!st) return -1;
     memset(st, 0, sizeof(*st));
     if (!path || !path[0]) {
-        snprintf(st->err, sizeof(st->err), "PCAP dosya yolu bos");
+        snprintf(st->err, sizeof(st->err), "PCAP file path is empty");
         return -1;
     }
 
@@ -22,7 +22,7 @@ int siphon_replay_file(const char *path, int max_packets, int use_scope_all,
     pcap_t *h = pcap_open_offline(path, errbuf);
     if (!h) {
         snprintf(st->err, sizeof(st->err), "%s",
-                 errbuf[0] ? errbuf : "pcap dosyasi acilamadi");
+                 errbuf[0] ? errbuf : "failed to open pcap file");
         return -1;
     }
 
@@ -64,7 +64,7 @@ int siphon_replay_file(const char *path, int max_packets, int use_scope_all,
         st->bytes += (uint64_t)(hdr->len > 0 ? hdr->len : hdr->caplen);
     }
     if (r == -1) {
-        snprintf(st->err, sizeof(st->err), "PCAP okuma hatasi: %s", pcap_geterr(h));
+        snprintf(st->err, sizeof(st->err), "PCAP read error: %s", pcap_geterr(h));
         rc = -1;
     }
     pcap_close(h);

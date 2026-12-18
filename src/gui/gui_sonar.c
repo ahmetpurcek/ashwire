@@ -54,13 +54,14 @@ static void *ps_nvd_update_thread(void *arg) {
     }
     CveUpdateStats st;
     char err[160] = "";
-    /* 1 sayfa NVD (2000 CVE) + tam CISA KEV hizli guncelleme */
-    int rc = cve_update_run(CVE_NVD_DEFAULT_URL, CVE_KEV_DEFAULT_URL, NULL,
-                            out_path, 1, 0, &st, err, sizeof(err));
+    /* Recent 120-day NVD (up to 3 pages / 6000 CVEs) + full CISA KEV + FIRST.org EPSS */
+    int rc = cve_update_run(CVE_NVD_DEFAULT_URL, CVE_KEV_DEFAULT_URL, CVE_EPSS_DEFAULT_URL,
+                            out_path, 3, 0, &st, err, sizeof(err));
     if (rc == 0) {
         cve_db_reload();
         snprintf(g_ps_upd_msg, sizeof(g_ps_upd_msg),
-                 "NVD/KEV reloaded: %d rules (%d KEV)", st.rules, st.kev_rules);
+                 "NVD/KEV/EPSS reloaded: %d rules (%d KEV, %d EPSS)",
+                 st.rules, st.kev_rules, st.epss_entries);
     } else {
         snprintf(g_ps_upd_msg, sizeof(g_ps_upd_msg),
                  "NVD/KEV update failed: %.90s", err[0] ? err : "network/TLS error");

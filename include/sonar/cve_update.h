@@ -31,8 +31,13 @@ int cve_update_run(const char *nvd_src, const char *kev_src,
                    int max_pages, int verbose,
                    CveUpdateStats *stats, char *err, size_t err_sz);
 
-/* Varsayilan kaynak adresleri */
-#define CVE_NVD_DEFAULT_URL  "https://services.nvd.nist.gov/rest/json/cves/2.0?resultsPerPage=2000&startIndex=0"
+/* Default data feed URLs (NVD uses rolling recent 120-day window, never 1999 startIndex=0) */
+#define CVE_NVD_RECENT_MAGIC "auto:recent"
+#define CVE_NVD_DEFAULT_URL  CVE_NVD_RECENT_MAGIC
 #define CVE_KEV_DEFAULT_URL  "https://www.cisa.gov/sites/default/files/feeds/known_exploited_vulnerabilities.json"
+#define CVE_EPSS_DEFAULT_URL "https://api.first.org/data/v1/epss?percentile-gt=0.5&limit=5000"
+
+/* Build an NVD API 2.0 URL covering the last `days_back` days (clamped to 1..120). */
+void cve_update_build_recent_nvd_url(int days_back, char *out, size_t out_sz);
 
 #endif /* CVE_UPDATE_H */

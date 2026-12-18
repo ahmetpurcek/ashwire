@@ -30,6 +30,7 @@
 #include "gui.h"
 #include "siphon_replay.h"
 #include "tcp_stream.h"
+#include "tls_decrypt.h"
 #include "flight_rec.h"
 #include "cve_update.h"
 #include <stdio.h>
@@ -442,6 +443,11 @@ int main(int argc, char *argv[]) {
     license_init();
     ai_analyst_init();
     probe_client_init();
+    tls_keylog_init();
+
+    if (!demo_mode && storage_is_ready()) {
+        ids_restore_from_storage(30);
+    }
 
     if (!demo_mode && storage_is_ready() &&
         ash_settings_get_int("arbiter_restore_on_start", 0) != 0) {
@@ -449,6 +455,10 @@ int main(int argc, char *argv[]) {
         int sn = storage_load_arbiter_rules(saved, 64);
         for (int i = 0; i < sn; i++)
             arbiter_add_rule(saved[i].ip, saved[i].domain, saved[i].mode);
+        StorageRateLimit rls[64];
+        int rn = storage_load_ratelimits(rls, 64);
+        for (int i = 0; i < rn; i++)
+            arbiter_ratelimit_set(rls[i].ip, rls[i].down_kbps, rls[i].up_kbps);
     }
 
     if (demo_mode) {
@@ -478,6 +488,7 @@ int main(int argc, char *argv[]) {
     gui_cleanup();
     arp_spoof_stop();
     probe_client_cleanup();
+    tls_keylog_cleanup();
     notifier_cleanup();
     dossier_cleanup();
     aegis_cleanup();
@@ -491,7 +502,7 @@ int main(int argc, char *argv[]) {
     oui_db_cleanup();
     platform_cleanup();
 
-    printf("Ashwire kapatildi.\n");
+    printf("Ashwire shut down cleanly.\n");
     return 0;
 }
 
@@ -1262,9 +1273,9 @@ static int cmd_scan(int argc, char *argv[]) {
 static int cmd_update_db(int argc, char *argv[]) {
     const char *nvd = CVE_NVD_DEFAULT_URL;
     const char *kev = CVE_KEV_DEFAULT_URL;
-    const char *epss = NULL;
+    const char *epss = CVE_EPSS_DEFAULT_URL;
     const char *out = NULL;
-    int max_pages = 0;
+    int max_pages = 3;
 
     for (int i = 1; i < argc; i++) {
         if (!strcmp(argv[i], "--update-db")) continue;
@@ -1285,12 +1296,12 @@ static int cmd_update_db(int argc, char *argv[]) {
         } else if (!strcmp(argv[i], "--max-pages") && i + 1 < argc) {
             max_pages = atoi(argv[++i]);
         } else if (!strcmp(argv[i], "--help") || !strcmp(argv[i], "-h")) {
-            printf("Kullanim: ashwire --update-db [--nvd <URL|dosya|none>] "
-                   "[--kev <URL|dosya|none>] [--epss <URL|dosya>] "
+            printf("Usage: ashwire --update-db [--nvd <URL|file|none>] "
+                   "[--kev <URL|file|none>] [--epss <URL|file|none>] "
                    "[--out <cve_nvd.tsv>] [--max-pages <N>]\n");
             return 0;
         } else {
-            fprintf(stderr, "Bilinmeyen secenek: %s\n", argv[i]);
+            fprintf(stderr, "Unknown option: %s\n", argv[i]);
             return 2;
         }
     }
@@ -1309,7 +1320,7 @@ static int cmd_update_db(int argc, char *argv[]) {
     }
 
     if (platform_init() != 0) {
-        fprintf(stderr, "Platform baslatilamadi!\n");
+        fprintf(stderr, "Platform initialization failed!\n");
         return 1;
     }
     CveUpdateStats st;
@@ -1317,13 +1328,13 @@ static int cmd_update_db(int argc, char *argv[]) {
     int rc = cve_update_run(nvd, kev, epss, out, max_pages, 0, &st,
                             err, sizeof(err));
     if (rc != 0) {
-        fprintf(stderr, "[UPDATE-DB] hata: %s\n",
-                err[0] ? err : "bilinmeyen hata");
+        fprintf(stderr, "[UPDATE-DB] error: %s\n",
+                err[0] ? err : "unknown error");
         platform_cleanup();
         return 1;
     }
-    printf("[UPDATE-DB] kural=%d kev=%d nvd_cve=%d kev_kayit=%d epss=%d "
-           "sayfa=%d -> %s\n",
+    printf("[UPDATE-DB] rules=%d kev=%d nvd_cves=%d kev_entries=%d epss=%d "
+           "pages=%d -> %s\n",
            st.rules, st.kev_rules, st.nvd_cves, st.kev_entries,
            st.epss_entries, st.pages, out);
     platform_cleanup();

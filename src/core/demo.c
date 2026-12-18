@@ -17,6 +17,7 @@
 #include "aegis.h"
 #include "dossier.h"
 #include "cve_db.h"
+#include "storage.h"
 
 #include <arpa/inet.h>
 #include <stdio.h>
@@ -297,7 +298,7 @@ static const DemoDevSpec k_demo_devs[] = {
     { "10.42.0.5",   "54:E1:AD:10:42:05", "Lenovo ThinkPad",     "ashwire-soc",     "Bilgisayar",     RISK_NONE,     0, 1 },
     { "10.42.0.10",  "00:1B:21:10:42:10", "Dell PowerEdge",      "prod-web-01",     "Bilgisayar",     RISK_HIGH,     0, 0 },
     { "10.42.0.15",  "00:11:32:10:42:15", "Synology Inc.",       "nas-vault-01",    "Bilgisayar",     RISK_HIGH,     0, 0 },
-    { "10.42.0.22",  "C0:56:E3:10:42:22", "Hikvision Digital",   "cam-lobby-02",    "IoT / Kamera",   RISK_MEDIUM,   0, 0 },
+    { "10.42.0.22",  "C0:56:E3:10:42:22", "Hikvision Digital",   "cam-lobby-02",    "IoT / Camera",   RISK_MEDIUM,   0, 0 },
     { "10.42.0.35",  "0C:C4:7A:10:42:35", "Supermicro",          "ci-runner-01",    "Bilgisayar",     RISK_MEDIUM,   0, 0 },
     { "10.42.0.41",  "A4:83:E7:10:42:41", "Apple Inc.",          "dev-macbook-pro", "Bilgisayar",     RISK_LOW,      0, 0 },
     { "10.42.0.48",  "3C:D9:2B:10:42:48", "HP Enterprise",       "win11-finance",   "Bilgisayar",     RISK_MEDIUM,   0, 0 },
@@ -675,10 +676,10 @@ static void demo_seed_sonar(void) {
                       "Hikvision IP Camera Web UI", "HTTP/1.1 200 OK",
                       3.12, 64, 0, 90, "Embedded Linux");
         demo_add_port(p, &n, 554, PORT_OPEN, "rtsp", "RTSP", "1.0",
-                      "Canli video akisi (H.264/RTSP)", "RTSP/1.0 200 OK",
+                      "Live video stream (H.264/RTSP)", "RTSP/1.0 200 OK",
                       2.45, 64, 0, 88, "Embedded Linux");
         demo_add_port(p, &n, 1883, PORT_OPEN, "mqtt", "Mosquitto", "2.0.15",
-                      "IoT telemetri brokeri", "MQTT v3.1.1",
+                      "IoT telemetry broker", "MQTT v3.1.1",
                       2.95, 64, 0, 92, "Embedded Linux");
         demo_finish_target("10.42.0.22", "Embedded Linux 3.18 (ARMv7 IoT)", 88,
                            3.05, 327.8, p, n, 96);
@@ -1036,6 +1037,63 @@ static void demo_seed_initial_packets(void) {
  *   Public Lifecycle
  * ================================================================== */
 
+static void demo_seed_storage_history(void) {
+    if (!storage_is_ready()) return;
+    time_t now = time(NULL);
+
+    /* Historical devices & IP lease changes in :memory: DB */
+    storage_upsert_device("D4:CA:6D:10:42:01", "10.42.0.1",  "gw-core-01",   "MikroTik",        "RouterOS 7",   "Gateway",      now - 86400 * 14);
+    storage_upsert_device("00:1B:21:10:42:10", "10.42.0.10", "prod-web-01",  "Intel Corporate", "Ubuntu 22.04", "Server",       now - 86400 * 12);
+    storage_upsert_device("00:11:32:10:42:15", "10.42.0.15", "nas-vault-01", "Synology Inc.",   "Linux 5.10",   "NAS",          now - 86400 * 12);
+    storage_upsert_device("C0:56:E3:10:42:22", "10.42.0.29", "cam-lobby-02", "Hikvision Digital","Embedded Linux","IoT / Camera", now - 86400 * 7);
+    storage_upsert_device("C0:56:E3:10:42:22", "10.42.0.22", "cam-lobby-02", "Hikvision Digital","Embedded Linux","IoT / Camera", now - 3600 * 2);
+    storage_upsert_device("02:DE:AD:99:19:90", "10.42.0.184","rogue-kali-99","Randomized MAC",  "Kali Linux",   "Unknown",      now - 86400 * 1);
+    storage_upsert_device("02:DE:AD:99:19:90", "10.42.0.199","rogue-kali-99","Randomized MAC",  "Kali Linux",   "Unknown",      now - 600);
+
+    /* Baseline + follow-up SONAR scans to demonstrate Attack Surface Diff */
+    StoragePortEntry base_web[3] = {
+        { 22,  "tcp", "ssh",   "OpenSSH",      "8.9p1",  3 },
+        { 80,  "tcp", "http",  "Apache httpd", "2.4.49", 5 },
+        { 443, "tcp", "https", "nginx",        "1.24.0", 2 }
+    };
+    storage_save_sonar_scan("10.42.0.10", "Linux 5.15 (Ubuntu 22.04 LTS)", base_web, 3, 10, NULL);
+
+    StoragePortEntry new_web[5] = {
+        { 22,   "tcp", "ssh",   "OpenSSH",      "8.9p1",  3 },
+        { 80,   "tcp", "http",  "Apache httpd", "2.4.49", 5 },
+        { 443,  "tcp", "https", "nginx",        "1.24.0", 2 },
+        { 3000, "tcp", "http",  "Grafana",      "11.1.0", 1 },
+        { 6379, "tcp", "redis", "Redis",        "6.2.5",  4 }
+    };
+    storage_save_sonar_scan("10.42.0.10", "Linux 5.15 (Ubuntu 22.04 LTS)", new_web, 5, 15, NULL);
+
+    StoragePortEntry base_cam[3] = {
+        { 22,  "tcp", "ssh",  "Dropbear",  "2020.81", 1 },
+        { 80,  "tcp", "http", "lighttpd",  "1.4.55",  2 },
+        { 554, "tcp", "rtsp", "RTSP",      "1.0",     0 }
+    };
+    storage_save_sonar_scan("10.42.0.22", "Embedded Linux 3.18 (ARMv7 IoT)", base_cam, 3, 3, NULL);
+    StoragePortEntry new_cam[4] = {
+        { 22,   "tcp", "ssh",  "Dropbear",  "2020.81", 1 },
+        { 80,   "tcp", "http", "lighttpd",  "1.4.55",  2 },
+        { 554,  "tcp", "rtsp", "RTSP",      "1.0",     0 },
+        { 1883, "tcp", "mqtt", "Mosquitto", "2.0.15",  2 }
+    };
+    storage_save_sonar_scan("10.42.0.22", "Embedded Linux 3.18 (ARMv7 IoT)", new_cam, 4, 5, NULL);
+
+    /* Archived 30-day WARDEN alerts */
+    storage_save_alert(now - 86400 * 5, "ARP Spoof / MITM Attack", "10.42.0.199", "10.42.0.1",
+                       0, 0, "CRITICAL", 97.0, 98, 2, "Confirmed rogue host", "", "Forged ARP reply for gateway");
+    storage_save_alert(now - 86400 * 3, "DNS Tunneling / DGA (C2)", "10.42.0.22", "185.220.101.42",
+                       51990, 53, "CRITICAL", 91.0, 91, 1, "", "", "High-entropy subdomain exfiltration");
+    storage_save_alert(now - 86400 * 2, "SSH Brute Force Attack", "10.42.0.199", "10.42.0.10",
+                       55204, 22, "HIGH", 84.0, 88, 2, "", "", "42 failed auth bursts in 10s");
+    storage_save_alert(now - 3600 * 4, "Cleartext Credentials (HTTP Basic)", "10.42.0.48", "10.42.0.15",
+                       59210, 80, "HIGH", 76.0, 96, 1, "", "", "HTTP Basic Authorization header over port 80");
+    storage_save_alert(now - 1800, "Slow (Stealth) Port Scan", "10.42.0.22", "10.42.0.15",
+                       47220, 445, "MEDIUM", 64.0, 74, 0, "", "", "28 distinct ports probed over 180s");
+}
+
 void demo_init_all(void) {
     if (!g_demo_active) return;
 
@@ -1046,10 +1104,11 @@ void demo_init_all(void) {
     demo_seed_arbiter_and_block();
     demo_seed_aegis();
     demo_seed_dossier_notes();
+    demo_seed_storage_history();
     demo_seed_initial_packets();
 
-    printf("[DEMO] Ashwire demo modu hazir: %d cihaz, 14 IDS uyarisi, 5 SONAR hedefi, "
-           "8 ARBITER kurali, 7 AEGIS olayi, canli paket akisi aktif.\n",
+    printf("[DEMO] Ashwire demo mode ready: %d hosts, 14 IDS alerts, 5 SONAR targets, "
+           "8 ARBITER rules, 7 AEGIS events, live packet stream active.\n",
            DEMO_DEV_COUNT);
     fflush(stdout);
 }

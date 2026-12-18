@@ -21,6 +21,18 @@
 #define M_PI 3.14159265358979323846
 #endif
 
+static volatile int g_at_dbip_busy = 0;
+static volatile int g_at_dbip_done = 0;
+static char         g_at_dbip_msg[140] = "";
+
+static void *at_dbip_download_worker(void *arg) {
+    (void)arg;
+    atlas_download_dbip_lite(g_at_dbip_msg, sizeof(g_at_dbip_msg));
+    g_at_dbip_done = 1;
+    g_at_dbip_busy = 0;
+    return NULL;
+}
+
 /* ===== Ozel GLSL 330 Taktik Metalik + Fresnel Rim + Fog Shader ===== */
 static const char *ATLAS_VS_330 =
     "#version 330\n"
@@ -2137,21 +2149,44 @@ void draw_panel_atlas(int W, int H) {
     }
     bx += w_c + 8;
 
-    /* Sprint 5: Offline MMDB / Online GeoIP kontrolu */
-    static int s_at_geo_online = 1;
-    const char *glbl = s_at_geo_online ? "GEOIP: AUTO" : "GEOIP: OFFLINE";
+    /* Offline Built-in / MMDB / Online GeoIP control + 1-click DB-IP Lite download */
+    static int s_at_geo_online = 0;
+    if (g_at_dbip_done) {
+        g_at_dbip_done = 0;
+        if (g_at_dbip_msg[0]) mon_notice_set(g_at_dbip_msg);
+    }
+    const char *glbl = s_at_geo_online ? "GEOIP: AUTO"
+                      : (atlas_geoip_mmdb_loaded() ? "GEOIP: MMDB" : "GEOIP: OFFLINE");
     w_c = ui_text_w(glbl, 7) + 16;
-    if (bx + w_c < W - pad - 140) {
+    if (bx + w_c < W - pad - 180) {
         if (ui_toggle_chip((Rectangle){(float)bx, (float)by, (float)w_c, (float)ch},
                            glbl, !s_at_geo_online,
                            s_at_geo_online ? COLOR_TEXT_SEC : COLOR_GREEN, 1, 7)) {
             s_at_geo_online = !s_at_geo_online;
             atlas_set_geoip_online(s_at_geo_online);
             mon_notice_set(s_at_geo_online
-                               ? "ATLAS GeoIP: Offline MMDB + HTTP fallback"
-                               : "ATLAS GeoIP: Offline MMDB only (zero external requests)");
+                               ? "ATLAS GeoIP: Offline MMDB + Built-in + HTTP fallback"
+                               : "ATLAS GeoIP: 100% Offline (MMDB + Built-in ASN/RIR)");
         }
-        bx += w_c;
+        bx += w_c + 4;
+    }
+    if (!atlas_geoip_mmdb_loaded()) {
+        const char *dlbl = g_at_dbip_busy ? "FETCHING..." : "GET DB-IP";
+        w_c = ui_text_w(dlbl, 7) + 14;
+        if (bx + w_c < W - pad - 150) {
+            if (ui_action_btn((Rectangle){(float)bx, (float)by, (float)w_c, (float)ch},
+                              dlbl, COLOR_ACCENT2, !g_at_dbip_busy, 7)) {
+                g_at_dbip_busy = 1;
+                g_at_dbip_done = 0;
+                mon_notice_set("Downloading free DB-IP Country Lite MMDB (CC BY 4.0)...");
+                platform_thread_t th;
+                if (platform_thread_create(&th, at_dbip_download_worker, NULL) == 0)
+                    platform_thread_detach(th);
+                else
+                    g_at_dbip_busy = 0;
+            }
+            bx += w_c;
+        }
     }
 
     {

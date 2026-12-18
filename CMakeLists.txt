@@ -68,6 +68,8 @@ set(SOURCES
     src/network/siphon.c
     src/network/siphon_replay.c
     src/network/tcp_stream.c
+    src/network/object_export.c
+    src/network/tls_decrypt.c
     src/network/flight_rec.c
     src/network/filter_engine.c
     src/network/quic_sni.c
@@ -214,6 +216,8 @@ set(ASHWIRE_PROBE_SOURCES
     src/network/siphon.c
     src/network/siphon_replay.c
     src/network/tcp_stream.c
+    src/network/object_export.c
+    src/network/tls_decrypt.c
     src/network/flight_rec.c
     src/network/filter_engine.c
     src/network/quic_sni.c
@@ -298,6 +302,8 @@ if(BUILD_TESTING)
         src/network/siphon.c
         src/network/siphon_replay.c
         src/network/tcp_stream.c
+        src/network/object_export.c
+        src/network/tls_decrypt.c
         src/network/flight_rec.c
         src/network/filter_engine.c
         src/network/quic_sni.c
@@ -347,6 +353,7 @@ if(BUILD_TESTING)
         test_storage
         test_dossier
         test_core_p2
+        test_trust_fixes
     )
     foreach(t ${ASHWIRE_TESTS})
         add_executable(${t} tests/${t}.c)

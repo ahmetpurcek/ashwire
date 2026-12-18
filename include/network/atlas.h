@@ -198,6 +198,10 @@ void atlas_reset_traffic(void);
 void atlas_set_offline_mode(int enable);
 /* Sprint 5: 0 = yalniz cevrimdisi MMDB; 1 = mmdb yoksa/cozulmezse HTTP */
 void atlas_set_geoip_online(int enable);
+int  atlas_geoip_mmdb_loaded(void);
+int  atlas_geoip_lookup_offline(const char *ip, char *country, size_t csz,
+                                char *org, size_t osz, char *asn, size_t asz);
+int  atlas_download_dbip_lite(char *msg_out, size_t msg_sz);
 
 /* ===== Canli paket & pasif DNS kancalari (siphon thread'inden, thread-safe) ===== */
 void atlas_ingest_packet(const PacketRecord *pkt);

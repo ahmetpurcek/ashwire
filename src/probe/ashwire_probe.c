@@ -392,8 +392,9 @@ int main(int argc, char *argv[]) {
     else snprintf(g_iface_name, sizeof(g_iface_name), "auto");
 
     if (geteuid() != 0 && g_verbose)
-        fprintf(stderr, "[PROBE] Root degil; pcap izni yoksa procfs fallback kullanilir.\n");
-    if (platform_init() != 0) { fprintf(stderr, "Platform baslatilamadi\n"); return 1; }
+        fprintf(stderr, "[PROBE] Running without root; falling back to procfs if pcap lacks capabilities.\n");
+    if (platform_init() != 0) { fprintf(stderr, "Platform initialization failed\n"); return 1; }
+    full_monitor_set_ring_capacity(512);
     full_monitor_init();
     ids_init();
     ids_register_alert_cb(probe_alert_cb, NULL);

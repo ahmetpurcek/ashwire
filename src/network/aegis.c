@@ -203,7 +203,7 @@ static void ag_load_defaults_locked(void) {
     r.trigger = AEGIS_TRG_IDS_ALERT;
     r.min_sev = 3;
     r.min_conf = 60;
-    snprintf(r.pattern, sizeof(r.pattern), "Port,Tarama,Scan,Brute,Flood,SYN");
+    snprintf(r.pattern, sizeof(r.pattern), "Port,Scan,Brute,Flood,SYN");
     r.actions = AEGIS_ACT_RATE_LIMIT | AEGIS_ACT_WATCHLIST;
     r.rl_down_kbps = 1000;
     r.rl_up_kbps = 500;

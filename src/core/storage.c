@@ -624,12 +624,258 @@ int storage_save_sonar_scan(const char *target_ip, const char *os_guess,
             int still = 0;
             for (int i = 0; i < port_count; i++)
                 if (ports[i].port == prev_ports[k]) { still = 1; break; }
-            if (!still) diff_out->closed_ports++;
+            if (!still) {
+                diff_out->closed_ports++;
+                if (diff_out->closed_ports_n < 32)
+                    diff_out->closed_ports_list[diff_out->closed_ports_n++] = prev_ports[k];
+            }
         }
     }
 
     platform_mutex_unlock(&g_st_lock);
     return (scan_id > 0) ? 0 : -1;
+}
+
+static void st_col_copy(sqlite3_stmt *st, int col, char *dst, size_t sz) {
+    if (!dst || sz == 0) return;
+    const unsigned char *s = p_col_text(st, col);
+    snprintf(dst, sz, "%s", s ? (const char *)s : "");
+}
+
+int storage_load_devices(StorageDeviceRecord *out, int max) {
+    if (!out || max <= 0 || !g_db) return 0;
+    platform_mutex_lock(&g_st_lock);
+    sqlite3_stmt *st = NULL;
+    int n = 0;
+    const char *sql =
+        "SELECT d.mac, d.last_ip, d.hostname, d.vendor, d.os_guess, d.device_type, "
+        "       d.first_seen, d.last_seen, d.is_trusted, d.custom_label, d.notes, "
+        "       (SELECT COUNT(DISTINCT ip) FROM device_ip_history h WHERE h.mac = d.mac) "
+        "FROM devices d ORDER BY d.last_seen DESC LIMIT ?";
+    if (g_db && p_prepare(g_db, sql, -1, &st, NULL) == SQLITE_OK) {
+        p_bind_int(st, 1, max);
+        while (p_step(st) == SQLITE_ROW && n < max) {
+            StorageDeviceRecord *r = &out[n];
+            memset(r, 0, sizeof(*r));
+            st_col_copy(st, 0, r->mac, sizeof(r->mac));
+            st_col_copy(st, 1, r->last_ip, sizeof(r->last_ip));
+            st_col_copy(st, 2, r->hostname, sizeof(r->hostname));
+            st_col_copy(st, 3, r->vendor, sizeof(r->vendor));
+            st_col_copy(st, 4, r->os_guess, sizeof(r->os_guess));
+            st_col_copy(st, 5, r->device_type, sizeof(r->device_type));
+            r->first_seen      = (time_t)p_col_int64(st, 6);
+            r->last_seen       = (time_t)p_col_int64(st, 7);
+            r->is_trusted      = p_col_int(st, 8);
+            st_col_copy(st, 9, r->custom_label, sizeof(r->custom_label));
+            st_col_copy(st, 10, r->notes, sizeof(r->notes));
+            r->ip_change_count = p_col_int(st, 11);
+            n++;
+        }
+        p_finalize(st);
+    }
+    platform_mutex_unlock(&g_st_lock);
+    return n;
+}
+
+int storage_load_ip_history(const char *mac_or_null, StorageIpHistoryRecord *out, int max) {
+    if (!out || max <= 0 || !g_db) return 0;
+    platform_mutex_lock(&g_st_lock);
+    sqlite3_stmt *st = NULL;
+    int n = 0;
+    int has_mac = (mac_or_null && mac_or_null[0]);
+    const char *sql = has_mac
+        ? "SELECT h.mac, h.ip, h.seen_at, COALESCE(d.hostname,''), COALESCE(d.vendor,'') "
+          "FROM device_ip_history h LEFT JOIN devices d ON d.mac = h.mac "
+          "WHERE h.mac = ? ORDER BY h.seen_at DESC, h.id DESC LIMIT ?"
+        : "SELECT h.mac, h.ip, h.seen_at, COALESCE(d.hostname,''), COALESCE(d.vendor,'') "
+          "FROM device_ip_history h LEFT JOIN devices d ON d.mac = h.mac "
+          "ORDER BY h.seen_at DESC, h.id DESC LIMIT ?";
+    if (g_db && p_prepare(g_db, sql, -1, &st, NULL) == SQLITE_OK) {
+        if (has_mac) {
+            p_bind_text(st, 1, mac_or_null, -1, SQLITE_TRANSIENT);
+            p_bind_int(st, 2, max);
+        } else {
+            p_bind_int(st, 1, max);
+        }
+        while (p_step(st) == SQLITE_ROW && n < max) {
+            StorageIpHistoryRecord *r = &out[n];
+            memset(r, 0, sizeof(*r));
+            st_col_copy(st, 0, r->mac, sizeof(r->mac));
+            st_col_copy(st, 1, r->ip, sizeof(r->ip));
+            r->seen_at = (time_t)p_col_int64(st, 2);
+            st_col_copy(st, 3, r->hostname, sizeof(r->hostname));
+            st_col_copy(st, 4, r->vendor, sizeof(r->vendor));
+            n++;
+        }
+        p_finalize(st);
+    }
+    platform_mutex_unlock(&g_st_lock);
+    return n;
+}
+
+int storage_load_alerts(int days_back, const char *severity_or_null,
+                        StorageAlertRecord *out, int max) {
+    if (!out || max <= 0 || !g_db) return 0;
+    platform_mutex_lock(&g_st_lock);
+    sqlite3_stmt *st = NULL;
+    int n = 0;
+    time_t cutoff = (days_back > 0) ? (time(NULL) - (time_t)days_back * 86400) : 0;
+    int has_sev = (severity_or_null && severity_or_null[0] &&
+                   strcmp(severity_or_null, "ALL") != 0);
+    const char *sql = has_sev
+        ? "SELECT id, ts, sig_name, src_ip, dst_ip, src_port, dst_port, severity, "
+          "       score, confidence, status, analyst_note, evidence_pcap, description "
+          "FROM warden_alerts WHERE ts >= ? AND severity = ? "
+          "ORDER BY ts DESC, id DESC LIMIT ?"
+        : "SELECT id, ts, sig_name, src_ip, dst_ip, src_port, dst_port, severity, "
+          "       score, confidence, status, analyst_note, evidence_pcap, description "
+          "FROM warden_alerts WHERE ts >= ? "
+          "ORDER BY ts DESC, id DESC LIMIT ?";
+    if (g_db && p_prepare(g_db, sql, -1, &st, NULL) == SQLITE_OK) {
+        p_bind_int64(st, 1, (long long)cutoff);
+        if (has_sev) {
+            p_bind_text(st, 2, severity_or_null, -1, SQLITE_TRANSIENT);
+            p_bind_int(st, 3, max);
+        } else {
+            p_bind_int(st, 2, max);
+        }
+        while (p_step(st) == SQLITE_ROW && n < max) {
+            StorageAlertRecord *r = &out[n];
+            memset(r, 0, sizeof(*r));
+            r->id         = p_col_int64(st, 0);
+            r->ts         = (time_t)p_col_int64(st, 1);
+            st_col_copy(st, 2, r->sig_name, sizeof(r->sig_name));
+            st_col_copy(st, 3, r->src_ip, sizeof(r->src_ip));
+            st_col_copy(st, 4, r->dst_ip, sizeof(r->dst_ip));
+            r->src_port   = p_col_int(st, 5);
+            r->dst_port   = p_col_int(st, 6);
+            st_col_copy(st, 7, r->severity, sizeof(r->severity));
+            r->score      = p_col_double(st, 8);
+            r->confidence = p_col_int(st, 9);
+            r->status     = p_col_int(st, 10);
+            st_col_copy(st, 11, r->analyst_note, sizeof(r->analyst_note));
+            st_col_copy(st, 12, r->evidence_pcap, sizeof(r->evidence_pcap));
+            st_col_copy(st, 13, r->description, sizeof(r->description));
+            n++;
+        }
+        p_finalize(st);
+    }
+    platform_mutex_unlock(&g_st_lock);
+    return n;
+}
+
+static int st_load_ports_for_scan_locked(long long scan_id, int *ports_out, int cap) {
+    sqlite3_stmt *st = NULL;
+    int pn = 0;
+    if (p_prepare(g_db, "SELECT port FROM sonar_ports WHERE scan_id=?",
+                  -1, &st, NULL) == SQLITE_OK) {
+        p_bind_int64(st, 1, scan_id);
+        while (p_step(st) == SQLITE_ROW && pn < cap)
+            ports_out[pn++] = p_col_int(st, 0);
+        p_finalize(st);
+    }
+    return pn;
+}
+
+int storage_load_sonar_scans(StorageSonarScanRecord *out, int max) {
+    if (!out || max <= 0 || !g_db) return 0;
+    platform_mutex_lock(&g_st_lock);
+    sqlite3_stmt *st = NULL;
+    int n = 0;
+    const char *sql =
+        "SELECT id, started_at, target_ip, open_ports, vuln_count, os_guess "
+        "FROM sonar_scans ORDER BY started_at DESC, id DESC LIMIT ?";
+    if (g_db && p_prepare(g_db, sql, -1, &st, NULL) == SQLITE_OK) {
+        p_bind_int(st, 1, max);
+        while (p_step(st) == SQLITE_ROW && n < max) {
+            StorageSonarScanRecord *r = &out[n];
+            memset(r, 0, sizeof(*r));
+            r->scan_id    = p_col_int64(st, 0);
+            r->started_at = (time_t)p_col_int64(st, 1);
+            st_col_copy(st, 2, r->target_ip, sizeof(r->target_ip));
+            r->open_ports = p_col_int(st, 3);
+            r->vuln_count = p_col_int(st, 4);
+            st_col_copy(st, 5, r->os_guess, sizeof(r->os_guess));
+            n++;
+        }
+        p_finalize(st);
+    }
+
+    /* Compute Attack Surface Diff for each scan against the previous scan of the same target_ip */
+    for (int i = 0; i < n; i++) {
+        long long prev_id = 0;
+        int prev_vulns = 0;
+        if (p_prepare(g_db,
+                "SELECT id, vuln_count FROM sonar_scans "
+                "WHERE target_ip=? AND id < ? ORDER BY id DESC LIMIT 1",
+                -1, &st, NULL) == SQLITE_OK) {
+            p_bind_text(st, 1, out[i].target_ip, -1, SQLITE_TRANSIENT);
+            p_bind_int64(st, 2, out[i].scan_id);
+            if (p_step(st) == SQLITE_ROW) {
+                prev_id    = p_col_int64(st, 0);
+                prev_vulns = p_col_int(st, 1);
+            }
+            p_finalize(st);
+        }
+        if (prev_id > 0) {
+            int cur_ports[256], prev_ports[256];
+            int cur_n  = st_load_ports_for_scan_locked(out[i].scan_id, cur_ports, 256);
+            int prev_n = st_load_ports_for_scan_locked(prev_id, prev_ports, 256);
+            StorageSonarDiff *df = &out[i].diff;
+            df->prev_scan_exists = 1;
+            df->new_cves = out[i].vuln_count - prev_vulns;
+            for (int c = 0; c < cur_n; c++) {
+                int found = 0;
+                for (int p = 0; p < prev_n; p++)
+                    if (prev_ports[p] == cur_ports[c]) { found = 1; break; }
+                if (!found) {
+                    df->new_open_ports++;
+                    if (df->new_ports_n < 32)
+                        df->new_ports_list[df->new_ports_n++] = cur_ports[c];
+                }
+            }
+            for (int p = 0; p < prev_n; p++) {
+                int still = 0;
+                for (int c = 0; c < cur_n; c++)
+                    if (cur_ports[c] == prev_ports[p]) { still = 1; break; }
+                if (!still) {
+                    df->closed_ports++;
+                    if (df->closed_ports_n < 32)
+                        df->closed_ports_list[df->closed_ports_n++] = prev_ports[p];
+                }
+            }
+        }
+    }
+    platform_mutex_unlock(&g_st_lock);
+    return n;
+}
+
+int storage_load_sonar_ports(long long scan_id, StoragePortEntry *out, int max) {
+    if (!out || max <= 0 || !g_db || scan_id <= 0) return 0;
+    platform_mutex_lock(&g_st_lock);
+    sqlite3_stmt *st = NULL;
+    int n = 0;
+    if (g_db && p_prepare(g_db,
+            "SELECT port, proto, service, product, version, cve_count "
+            "FROM sonar_ports WHERE scan_id=? ORDER BY port ASC LIMIT ?",
+            -1, &st, NULL) == SQLITE_OK) {
+        p_bind_int64(st, 1, scan_id);
+        p_bind_int(st, 2, max);
+        while (p_step(st) == SQLITE_ROW && n < max) {
+            StoragePortEntry *r = &out[n];
+            memset(r, 0, sizeof(*r));
+            r->port = p_col_int(st, 0);
+            st_col_copy(st, 1, r->proto, sizeof(r->proto));
+            st_col_copy(st, 2, r->service, sizeof(r->service));
+            st_col_copy(st, 3, r->product, sizeof(r->product));
+            st_col_copy(st, 4, r->version, sizeof(r->version));
+            r->cve_count = p_col_int(st, 5);
+            n++;
+        }
+        p_finalize(st);
+    }
+    platform_mutex_unlock(&g_st_lock);
+    return n;
 }
 
 int storage_save_arbiter_rule(const char *ip, const char *domain, int mode) {

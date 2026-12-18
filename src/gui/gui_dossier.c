@@ -8,12 +8,35 @@
  *  - EXPORT   : Clean 2-step Basic export (Scope + Format) with collapsed Advanced Options
  */
 #include "gui_internal.h"
+#include "storage.h"
 
 /* ===== Module State ===== */
 static DossierSnapshot  *g_dos_snap          = NULL;
 static double            g_dos_last_refresh  = -10.0;
 static int               g_dos_force_refresh = 1;
-static int               g_dos_subtab        = 0; /* 0=DEVICES, 1=TIMELINE, 2=EXPORT */
+static int               g_dos_subtab        = 0; /* 0=DEVICES, 1=TIMELINE, 2=HISTORY, 3=EXPORT */
+
+/* Time-Travel SQLite History subtab state */
+static int                    g_hist_view      = 0; /* 0=SCAN DIFFS, 1=ALERTS (30d), 2=DEVICES & IP */
+static int                    g_hist_dirty     = 1;
+static double                 g_hist_last_ts   = -10.0;
+static char                   g_hist_sev[16]   = "ALL";
+static char                   g_hist_search[64]= "";
+static bool                   g_hist_s_edit    = false;
+static float                  g_hist_scroll    = 0.0f;
+static float                  g_hist_rscroll   = 0.0f;
+static int                    g_hist_sel_idx   = 0;
+static StorageDeviceRecord   *g_hist_devs      = NULL;
+static int                    g_hist_dev_n     = 0;
+static StorageIpHistoryRecord *g_hist_ips      = NULL;
+static int                    g_hist_ip_n      = 0;
+static StorageAlertRecord    *g_hist_alerts    = NULL;
+static int                    g_hist_alert_n   = 0;
+static StorageSonarScanRecord *g_hist_scans    = NULL;
+static int                    g_hist_scan_n    = 0;
+static StoragePortEntry       g_hist_ports[64];
+static int                    g_hist_port_n    = 0;
+static long long              g_hist_port_sid  = -1;
 
 /* Host list & selection */
 static char              g_dos_sel_ip[MAX_IP_LEN] = "";
@@ -198,6 +221,10 @@ void gui_dossier_cleanup(void) {
         dossier_free_snapshot(g_dos_snap);
         g_dos_snap = NULL;
     }
+    free(g_hist_devs);   g_hist_devs = NULL;   g_hist_dev_n = 0;
+    free(g_hist_ips);    g_hist_ips = NULL;    g_hist_ip_n = 0;
+    free(g_hist_alerts); g_hist_alerts = NULL; g_hist_alert_n = 0;
+    free(g_hist_scans);  g_hist_scans = NULL;  g_hist_scan_n = 0;
 }
 
 /* ===== Subtab 0: DEVICES ===== */
@@ -1337,6 +1364,490 @@ static void dos_draw_subtab_studio(int px, int py, int pw, int ph, const Dossier
                               (float)(rec_h - 4), rcontent_h, &g_exp_rec_scroll);
 }
 
+static void dos_fmt_dt_ui(time_t ts, char *out, size_t sz) {
+    if (ts <= 0) { snprintf(out, sz, "-"); return; }
+    struct tm tmv;
+    if (localtime_r(&ts, &tmv))
+        snprintf(out, sz, "%04d-%02d-%02d %02d:%02d",
+                 tmv.tm_year + 1900, tmv.tm_mon + 1, tmv.tm_mday,
+                 tmv.tm_hour, tmv.tm_min);
+    else
+        snprintf(out, sz, "-");
+}
+
+static void dos_hist_reload(void) {
+    if (!storage_is_ready()) return;
+    if (!g_hist_devs)   g_hist_devs   = (StorageDeviceRecord *)calloc(128, sizeof(StorageDeviceRecord));
+    if (!g_hist_ips)    g_hist_ips    = (StorageIpHistoryRecord *)calloc(256, sizeof(StorageIpHistoryRecord));
+    if (!g_hist_alerts) g_hist_alerts = (StorageAlertRecord *)calloc(256, sizeof(StorageAlertRecord));
+    if (!g_hist_scans)  g_hist_scans  = (StorageSonarScanRecord *)calloc(128, sizeof(StorageSonarScanRecord));
+    if (g_hist_devs)   g_hist_dev_n   = storage_load_devices(g_hist_devs, 128);
+    if (g_hist_ips)    g_hist_ip_n    = storage_load_ip_history(NULL, g_hist_ips, 256);
+    if (g_hist_alerts) g_hist_alert_n = storage_load_alerts(30, g_hist_sev, g_hist_alerts, 256);
+    if (g_hist_scans)  g_hist_scan_n  = storage_load_sonar_scans(g_hist_scans, 128);
+    g_hist_port_sid = -1;
+    g_hist_port_n = 0;
+    g_hist_dirty = 0;
+    g_hist_last_ts = GetTime();
+}
+
+/* ===== Subtab 2: Time-Travel SQLite History & Attack Surface Diff ===== */
+static void dos_draw_subtab_history(int x, int y, int w, int h) {
+    double now = GetTime();
+    if (g_hist_dirty || (now - g_hist_last_ts) >= 5.0)
+        dos_hist_reload();
+
+    /* Top control bar */
+    Rectangle bar = {(float)x, (float)y, (float)w, 38};
+    DrawRectangleRounded(bar, 0.06f, 5, COLOR_PANEL);
+    DrawRectangleRoundedLinesEx(bar, 0.06f, 5, 1.0f, ui_alpha(COLOR_BORDER, 130));
+
+    int bx = x + 10, by = y + 8;
+    const char *views[3] = { "ATTACK SURFACE DIFFS", "30-DAY ALERT ARCHIVE", "DEVICES & IP HISTORY" };
+    Color vcols[3] = { COLOR_ACCENT2, COLOR_RED, COLOR_GREEN };
+    for (int i = 0; i < 3; i++) {
+        int vw = ui_text_w(views[i], 7) + 18;
+        if (ui_toggle_chip((Rectangle){(float)bx, (float)by, (float)vw, 22},
+                           views[i], g_hist_view == i, vcols[i], 1, 7)) {
+            if (g_hist_view != i) {
+                g_hist_view = i;
+                g_hist_scroll = 0.0f;
+                g_hist_rscroll = 0.0f;
+                g_hist_sel_idx = 0;
+            }
+        }
+        bx += vw + 6;
+    }
+
+    if (g_hist_view == 1) {
+        static const char *sevs[5] = { "ALL", "CRITICAL", "HIGH", "MEDIUM", "LOW" };
+        Color scols[5] = { COLOR_TEXT_SEC, COLOR_RED, COLOR_ORANGE, COLOR_ACCENT2, COLOR_GREEN };
+        bx += 6;
+        for (int s = 0; s < 5; s++) {
+            int sw = ui_text_w(sevs[s], 7) + 12;
+            if (ui_toggle_chip((Rectangle){(float)bx, (float)by, (float)sw, 22},
+                               sevs[s], strcmp(g_hist_sev, sevs[s]) == 0, scols[s], 1, 7)) {
+                snprintf(g_hist_sev, sizeof(g_hist_sev), "%s", sevs[s]);
+                g_hist_dirty = 1;
+                g_hist_scroll = 0.0f;
+            }
+            bx += sw + 4;
+        }
+    }
+
+    int sw = 200;
+    if (bx + sw + 90 < x + w) {
+        Rectangle sb = {(float)(x + w - sw - 88), (float)by, (float)sw, 22};
+        if (IsMouseButtonPressed(MOUSE_BUTTON_LEFT))
+            g_hist_s_edit = CheckCollisionPointRec(GetMousePosition(), sb);
+        GuiTextBox(sb, g_hist_search, (int)sizeof(g_hist_search), g_hist_s_edit);
+        if (!g_hist_search[0] && !g_hist_s_edit)
+            DrawTextC("Filter IP / MAC / sig...", (int)sb.x + 6, (int)sb.y + 6, 7, COLOR_TEXT_DIM);
+    }
+    if (ui_action_btn((Rectangle){(float)(x + w - 82), (float)by, 74, 22},
+                      "RELOAD", COLOR_ACCENT2, 1, 7)) {
+        g_hist_dirty = 1;
+    }
+
+    int py = y + 46, ph = h - 46;
+    if (ph < 100) ph = 100;
+
+    if (!storage_is_ready()) {
+        Rectangle nr = {(float)x, (float)py, (float)w, (float)ph};
+        DrawRectangleRounded(nr, 0.03f, 5, COLOR_PANEL);
+        DrawTextC("SQLite storage unavailable (libsqlite3 not loaded).",
+                  x + 16, py + 20, 9, COLOR_TEXT_DIM);
+        return;
+    }
+
+    if (g_hist_view == 0) {
+        /* Left: Historical SONAR scans with Attack Surface Diff badges; Right: Ports & Diff breakdown */
+        int lw = (int)((float)w * 0.54f);
+        int rw = w - lw - 10;
+        Rectangle lr = {(float)x, (float)py, (float)lw, (float)ph};
+        Rectangle rr = {(float)(x + lw + 10), (float)py, (float)rw, (float)ph};
+        DrawRectangleRounded(lr, 0.02f, 5, COLOR_PANEL);
+        DrawRectangleRoundedLinesEx(lr, 0.02f, 5, 1.0f, ui_alpha(COLOR_BORDER, 130));
+        DrawRectangleRounded(rr, 0.02f, 5, COLOR_PANEL);
+        DrawRectangleRoundedLinesEx(rr, 0.02f, 5, 1.0f, ui_alpha(COLOR_BORDER, 130));
+
+        char hdr[96];
+        snprintf(hdr, sizeof(hdr), "PERSISTED SONAR SCANS (%d) · ATTACK SURFACE DIFF", g_hist_scan_n);
+        ui_section_header(x + 10, py + 8, lw - 20, hdr, COLOR_ACCENT2, "SQLite WAL", COLOR_TEXT_DIM);
+
+        int ly = py + 32, lh = ph - 38;
+        const int row_h = 46;
+        int match_idx[128], mc = 0;
+        for (int i = 0; i < g_hist_scan_n && mc < 128; i++) {
+            if (g_hist_search[0] &&
+                !dos_ci_contains(g_hist_scans[i].target_ip, g_hist_search) &&
+                !dos_ci_contains(g_hist_scans[i].os_guess, g_hist_search))
+                continue;
+            match_idx[mc++] = i;
+        }
+        if (g_hist_sel_idx >= mc) g_hist_sel_idx = mc > 0 ? mc - 1 : 0;
+
+        float content_h = (float)(mc * row_h + 6);
+        float max_sc = content_h - (float)lh;
+        if (max_sc < 0.0f) max_sc = 0.0f;
+        if (CheckCollisionPointRec(GetMousePosition(), lr)) {
+            float mw = GetMouseWheelMove();
+            if (mw != 0.0f) g_hist_scroll -= mw * 38.0f;
+        }
+        if (g_hist_scroll < 0.0f) g_hist_scroll = 0.0f;
+        if (g_hist_scroll > max_sc) g_hist_scroll = max_sc;
+
+        BeginScissorModeScaled(x + 2, ly, lw - 10, lh);
+        if (mc == 0) {
+            DrawTextC("No persisted SONAR scans yet. Run a scan in SONAR to track attack surface drift.",
+                      x + 14, ly + 16, 8, COLOR_TEXT_DIM);
+        }
+        for (int k = 0; k < mc; k++) {
+            const StorageSonarScanRecord *s = &g_hist_scans[match_idx[k]];
+            int ry = ly + 2 + k * row_h - (int)g_hist_scroll;
+            if (ry + row_h < ly || ry > ly + lh) continue;
+            Rectangle item = {(float)(x + 8), (float)ry, (float)(lw - 22), (float)(row_h - 4)};
+            int sel = (k == g_hist_sel_idx);
+            int hov = CheckCollisionPointRec(GetMousePosition(), item) &&
+                      CheckCollisionPointRec(GetMousePosition(), lr);
+            DrawRectangleRounded(item, 0.10f, 4,
+                                 sel ? ui_alpha(COLOR_ACCENT2, 32) : (hov ? COLOR_PANEL_HOVER : COLOR_SURFACE));
+            if (sel) DrawRectangle((int)item.x + 1, (int)item.y + 4, 3, (int)item.height - 8, COLOR_ACCENT2);
+
+            char dt[32];
+            dos_fmt_dt_ui(s->started_at, dt, sizeof(dt));
+            DrawTextBold(s->target_ip, (int)item.x + 10, (int)item.y + 6, 9, 1.0f, COLOR_TEXT);
+            DrawTextC(dt, (int)item.x + 10, (int)item.y + 24, 7, COLOR_TEXT_DIM);
+            if (s->os_guess[0])
+                ui_clip_text((int)item.x + 124, (int)item.y + 24, 7, COLOR_TEXT_SEC, 180, s->os_guess);
+
+            int px = (int)(item.x + item.width) - 8;
+            char pbuf[48];
+            if (s->diff.prev_scan_exists) {
+                if (s->diff.new_open_ports > 0) {
+                    snprintf(pbuf, sizeof(pbuf), "+%d PORT", s->diff.new_open_ports);
+                    int pw = ui_text_w(pbuf, 7) + 12;
+                    px -= pw;
+                    ui_pill_badge(px, (int)item.y + 6, pbuf, 7, COLOR_RED);
+                    px -= 5;
+                }
+                if (s->diff.closed_ports > 0) {
+                    snprintf(pbuf, sizeof(pbuf), "-%d CLOSED", s->diff.closed_ports);
+                    int pw = ui_text_w(pbuf, 7) + 12;
+                    px -= pw;
+                    ui_pill_badge(px, (int)item.y + 6, pbuf, 7, COLOR_GREEN);
+                    px -= 5;
+                }
+                if (s->diff.new_cves != 0) {
+                    snprintf(pbuf, sizeof(pbuf), "%+d CVE", s->diff.new_cves);
+                    int pw = ui_text_w(pbuf, 7) + 12;
+                    px -= pw;
+                    ui_pill_badge(px, (int)item.y + 6, pbuf, 7, s->diff.new_cves > 0 ? COLOR_ORANGE : COLOR_GREEN);
+                    px -= 5;
+                }
+                if (s->diff.new_open_ports == 0 && s->diff.closed_ports == 0 && s->diff.new_cves == 0) {
+                    int pw = ui_text_w("NO DRIFT", 7) + 12;
+                    px -= pw;
+                    ui_pill_badge(px, (int)item.y + 6, "NO DRIFT", 7, COLOR_TEXT_DIM);
+                    px -= 5;
+                }
+            } else {
+                int pw = ui_text_w("BASELINE", 7) + 12;
+                px -= pw;
+                ui_pill_badge(px, (int)item.y + 6, "BASELINE", 7, COLOR_ACCENT2);
+                px -= 5;
+            }
+            snprintf(pbuf, sizeof(pbuf), "%d open · %d CVE", s->open_ports, s->vuln_count);
+            int sw2 = ui_text_w(pbuf, 7);
+            DrawTextC(pbuf, (int)(item.x + item.width) - sw2 - 10, (int)item.y + 24, 7, COLOR_TEXT_SEC);
+
+            if (hov && IsMouseButtonPressed(MOUSE_BUTTON_LEFT)) {
+                g_hist_sel_idx = k;
+                g_hist_rscroll = 0.0f;
+            }
+        }
+        EndScissorMode();
+        if (max_sc > 0.0f)
+            draw_custom_scrollbar((float)(x + lw - 6), (float)ly, 5.0f, (float)lh, content_h, &g_hist_scroll);
+
+        /* Right pane: Selected scan port list & diff details */
+        int rx = x + lw + 20, ry0 = py + 8;
+        if (mc > 0 && g_hist_sel_idx < mc) {
+            const StorageSonarScanRecord *sel_s = &g_hist_scans[match_idx[g_hist_sel_idx]];
+            if (g_hist_port_sid != sel_s->scan_id) {
+                g_hist_port_n = storage_load_sonar_ports(sel_s->scan_id, g_hist_ports, 64);
+                g_hist_port_sid = sel_s->scan_id;
+            }
+            char rhdr[96];
+            snprintf(rhdr, sizeof(rhdr), "SCAN #%lld · %s", sel_s->scan_id, sel_s->target_ip);
+            ui_section_header(rx, ry0, rw - 20, rhdr, COLOR_ACCENT2,
+                              sel_s->os_guess[0] ? sel_s->os_guess : "OS unknown", COLOR_TEXT_DIM);
+            int cur_y = ry0 + 26;
+
+            if (sel_s->diff.prev_scan_exists) {
+                char dsum[256] = "Diff vs previous scan: ";
+                size_t off = strlen(dsum);
+                if (sel_s->diff.new_ports_n > 0) {
+                    off += (size_t)snprintf(dsum + off, sizeof(dsum) - off, "New open [");
+                    for (int p = 0; p < sel_s->diff.new_ports_n && off + 10 < sizeof(dsum); p++)
+                        off += (size_t)snprintf(dsum + off, sizeof(dsum) - off, "%s%d", p ? "," : "", sel_s->diff.new_ports_list[p]);
+                    off += (size_t)snprintf(dsum + off, sizeof(dsum) - off, "]  ");
+                }
+                if (sel_s->diff.closed_ports_n > 0) {
+                    off += (size_t)snprintf(dsum + off, sizeof(dsum) - off, "Closed [");
+                    for (int p = 0; p < sel_s->diff.closed_ports_n && off + 10 < sizeof(dsum); p++)
+                        off += (size_t)snprintf(dsum + off, sizeof(dsum) - off, "%s%d", p ? "," : "", sel_s->diff.closed_ports_list[p]);
+                    off += (size_t)snprintf(dsum + off, sizeof(dsum) - off, "]  ");
+                }
+                if (sel_s->diff.new_ports_n == 0 && sel_s->diff.closed_ports_n == 0 && sel_s->diff.new_cves == 0)
+                    snprintf(dsum + off, sizeof(dsum) - off, "No port or CVE changes detected.");
+                Rectangle db = {(float)rx, (float)cur_y, (float)(rw - 20), 26};
+                DrawRectangleRounded(db, 0.14f, 4, COLOR_SURFACE2);
+                ui_clip_text(rx + 8, cur_y + 7, 7,
+                             sel_s->diff.new_open_ports > 0 ? COLOR_RED : COLOR_GREEN,
+                             rw - 36, dsum);
+                cur_y += 32;
+            }
+
+            DrawTextC("PORT", rx + 6, cur_y, 7, COLOR_TEXT_DIM);
+            DrawTextC("SERVICE", rx + 70, cur_y, 7, COLOR_TEXT_DIM);
+            DrawTextC("PRODUCT / VERSION", rx + 150, cur_y, 7, COLOR_TEXT_DIM);
+            DrawTextC("CVEs", rx + rw - 64, cur_y, 7, COLOR_TEXT_DIM);
+            cur_y += 16;
+
+            int plh = (py + ph) - cur_y - 8;
+            if (plh < 40) plh = 40;
+            float p_content = (float)(g_hist_port_n * 22 + 4);
+            float p_max_sc = p_content - (float)plh;
+            if (p_max_sc < 0.0f) p_max_sc = 0.0f;
+            if (CheckCollisionPointRec(GetMousePosition(), rr) && p_max_sc > 0.0f) {
+                float mw = GetMouseWheelMove();
+                if (mw != 0.0f) g_hist_rscroll -= mw * 36.0f;
+            }
+            if (g_hist_rscroll < 0.0f) g_hist_rscroll = 0.0f;
+            if (g_hist_rscroll > p_max_sc) g_hist_rscroll = p_max_sc;
+
+            BeginScissorModeScaled(rx, cur_y, rw - (p_max_sc > 0.0f ? 26 : 20), plh);
+            for (int p = 0; p < g_hist_port_n; p++) {
+                int pyrow = cur_y + p * 22 - (int)g_hist_rscroll;
+                if (pyrow + 22 < cur_y || pyrow > cur_y + plh) continue;
+                const StoragePortEntry *pe = &g_hist_ports[p];
+                int is_new = 0;
+                for (int np = 0; np < sel_s->diff.new_ports_n; np++)
+                    if (sel_s->diff.new_ports_list[np] == pe->port) { is_new = 1; break; }
+                char pstr[24], pv[128], cstr[16];
+                snprintf(pstr, sizeof(pstr), "%d/%s", pe->port, pe->proto[0] ? pe->proto : "tcp");
+                snprintf(pv, sizeof(pv), "%s %s", pe->product, pe->version);
+                snprintf(cstr, sizeof(cstr), "%d", pe->cve_count);
+                DrawTextMono(pstr, rx + 6, pyrow + 3, 7, is_new ? COLOR_RED : COLOR_ACCENT2);
+                ui_clip_text(rx + 70, pyrow + 3, 7, COLOR_TEXT, 76, pe->service[0] ? pe->service : "-");
+                ui_clip_text(rx + 150, pyrow + 3, 7, COLOR_TEXT_SEC, rw - 226, pv);
+                DrawTextMono(cstr, rx + rw - 64, pyrow + 3, 7, pe->cve_count > 0 ? COLOR_ORANGE : COLOR_TEXT_DIM);
+            }
+            EndScissorMode();
+            if (p_max_sc > 0.0f)
+                draw_custom_scrollbar((float)(x + lw + 10 + rw - 8), (float)cur_y,
+                                      5.0f, (float)plh, p_content, &g_hist_rscroll);
+        } else {
+            ui_section_header(rx, ry0, rw - 20, "SCAN DETAILS", COLOR_ACCENT2, "", COLOR_TEXT_DIM);
+            DrawTextC("Select a historical scan on the left.", rx, ry0 + 34, 8, COLOR_TEXT_DIM);
+        }
+    } else if (g_hist_view == 1) {
+        /* 30-Day Persisted WARDEN Alert Archive */
+        Rectangle ar = {(float)x, (float)py, (float)w, (float)ph};
+        DrawRectangleRounded(ar, 0.02f, 5, COLOR_PANEL);
+        DrawRectangleRoundedLinesEx(ar, 0.02f, 5, 1.0f, ui_alpha(COLOR_BORDER, 130));
+
+        int match_idx[256], mc = 0;
+        for (int i = 0; i < g_hist_alert_n && mc < 256; i++) {
+            const StorageAlertRecord *a = &g_hist_alerts[i];
+            if (g_hist_search[0] &&
+                !dos_ci_contains(a->sig_name, g_hist_search) &&
+                !dos_ci_contains(a->src_ip, g_hist_search) &&
+                !dos_ci_contains(a->dst_ip, g_hist_search) &&
+                !dos_ci_contains(a->description, g_hist_search))
+                continue;
+            match_idx[mc++] = i;
+        }
+
+        char hdr[96];
+        snprintf(hdr, sizeof(hdr), "30-DAY WARDEN ALERT ARCHIVE (%d stored alerts)", mc);
+        ui_section_header(x + 12, py + 8, w - 24, hdr, COLOR_RED, "Persisted across restarts", COLOR_TEXT_DIM);
+
+        int ly = py + 34, lh = ph - 40;
+        const int row_h = 34;
+        float content_h = (float)(mc * row_h + 6);
+        float max_sc = content_h - (float)lh;
+        if (max_sc < 0.0f) max_sc = 0.0f;
+        if (CheckCollisionPointRec(GetMousePosition(), ar)) {
+            float mw = GetMouseWheelMove();
+            if (mw != 0.0f) g_hist_scroll -= mw * 40.0f;
+        }
+        if (g_hist_scroll < 0.0f) g_hist_scroll = 0.0f;
+        if (g_hist_scroll > max_sc) g_hist_scroll = max_sc;
+
+        BeginScissorModeScaled(x + 2, ly, w - 12, lh);
+        if (mc == 0) {
+            DrawTextC("No archived WARDEN alerts match the current filter.", x + 14, ly + 16, 8, COLOR_TEXT_DIM);
+        }
+        for (int k = 0; k < mc; k++) {
+            const StorageAlertRecord *a = &g_hist_alerts[match_idx[k]];
+            int ry = ly + 2 + k * row_h - (int)g_hist_scroll;
+            if (ry + row_h < ly || ry > ly + lh) continue;
+            Rectangle item = {(float)(x + 8), (float)ry, (float)(w - 22), (float)(row_h - 3)};
+            DrawRectangleRounded(item, 0.08f, 4, (k & 1) ? COLOR_SURFACE : COLOR_SURFACE2);
+            int sev_i = (strcmp(a->severity, "CRITICAL") == 0) ? 4 :
+                        (strcmp(a->severity, "HIGH") == 0) ? 3 :
+                        (strcmp(a->severity, "MEDIUM") == 0) ? 2 : 1;
+            Color sc = dos_sev_color(sev_i);
+            char dt[32], flow[96];
+            dos_fmt_dt_ui(a->ts, dt, sizeof(dt));
+            snprintf(flow, sizeof(flow), "%s -> %s:%d", a->src_ip, a->dst_ip, a->dst_port);
+
+            int cx0 = (int)item.x + 8;
+            cx0 += ui_pill_badge(cx0, (int)item.y + 7, a->severity, 7, sc) + 8;
+            DrawTextMono(dt, cx0, (int)item.y + 9, 7, COLOR_TEXT_DIM);
+            cx0 += 116;
+            ui_clip_text(cx0, (int)item.y + 9, 8, COLOR_TEXT, 230, a->sig_name);
+            cx0 += 238;
+            ui_clip_text(cx0, (int)item.y + 9, 7, COLOR_ACCENT2, 220, flow);
+            cx0 += 226;
+            int rem = (int)(item.x + item.width) - cx0 - 8;
+            if (rem > 40)
+                ui_clip_text(cx0, (int)item.y + 9, 7, COLOR_TEXT_SEC, rem, a->description);
+        }
+        EndScissorMode();
+        if (max_sc > 0.0f)
+            draw_custom_scrollbar((float)(x + w - 8), (float)ly, 5.0f, (float)lh, content_h, &g_hist_scroll);
+    } else {
+        /* Persisted Device Inventory + IP Change History */
+        int lw = (int)((float)w * 0.56f);
+        int rw = w - lw - 10;
+        Rectangle lr = {(float)x, (float)py, (float)lw, (float)ph};
+        Rectangle rr = {(float)(x + lw + 10), (float)py, (float)rw, (float)ph};
+        DrawRectangleRounded(lr, 0.02f, 5, COLOR_PANEL);
+        DrawRectangleRoundedLinesEx(lr, 0.02f, 5, 1.0f, ui_alpha(COLOR_BORDER, 130));
+        DrawRectangleRounded(rr, 0.02f, 5, COLOR_PANEL);
+        DrawRectangleRoundedLinesEx(rr, 0.02f, 5, 1.0f, ui_alpha(COLOR_BORDER, 130));
+
+        int match_idx[128], mc = 0;
+        for (int i = 0; i < g_hist_dev_n && mc < 128; i++) {
+            const StorageDeviceRecord *d = &g_hist_devs[i];
+            if (g_hist_search[0] &&
+                !dos_ci_contains(d->last_ip, g_hist_search) &&
+                !dos_ci_contains(d->mac, g_hist_search) &&
+                !dos_ci_contains(d->hostname, g_hist_search) &&
+                !dos_ci_contains(d->vendor, g_hist_search))
+                continue;
+            match_idx[mc++] = i;
+        }
+        if (g_hist_sel_idx >= mc) g_hist_sel_idx = mc > 0 ? mc - 1 : 0;
+
+        char hdr[96];
+        snprintf(hdr, sizeof(hdr), "PERSISTED DEVICE INVENTORY (%d MACs)", mc);
+        ui_section_header(x + 10, py + 8, lw - 20, hdr, COLOR_GREEN, "First/Last Seen", COLOR_TEXT_DIM);
+
+        int ly = py + 32, lh = ph - 38;
+        const int row_h = 46;
+        float content_h = (float)(mc * row_h + 6);
+        float max_sc = content_h - (float)lh;
+        if (max_sc < 0.0f) max_sc = 0.0f;
+        if (CheckCollisionPointRec(GetMousePosition(), lr)) {
+            float mw = GetMouseWheelMove();
+            if (mw != 0.0f) g_hist_scroll -= mw * 38.0f;
+        }
+        if (g_hist_scroll < 0.0f) g_hist_scroll = 0.0f;
+        if (g_hist_scroll > max_sc) g_hist_scroll = max_sc;
+
+        BeginScissorModeScaled(x + 2, ly, lw - 10, lh);
+        if (mc == 0) {
+            DrawTextC("No persisted devices recorded in SQLite yet.", x + 14, ly + 16, 8, COLOR_TEXT_DIM);
+        }
+        for (int k = 0; k < mc; k++) {
+            const StorageDeviceRecord *d = &g_hist_devs[match_idx[k]];
+            int ry = ly + 2 + k * row_h - (int)g_hist_scroll;
+            if (ry + row_h < ly || ry > ly + lh) continue;
+            Rectangle item = {(float)(x + 8), (float)ry, (float)(lw - 22), (float)(row_h - 4)};
+            int sel = (k == g_hist_sel_idx);
+            int hov = CheckCollisionPointRec(GetMousePosition(), item) &&
+                      CheckCollisionPointRec(GetMousePosition(), lr);
+            DrawRectangleRounded(item, 0.10f, 4,
+                                 sel ? ui_alpha(COLOR_GREEN, 32) : (hov ? COLOR_PANEL_HOVER : COLOR_SURFACE));
+            if (sel) DrawRectangle((int)item.x + 1, (int)item.y + 4, 3, (int)item.height - 8, COLOR_GREEN);
+
+            char fs[32], ls[32], sub[140], ipb[24];
+            dos_fmt_dt_ui(d->first_seen, fs, sizeof(fs));
+            dos_fmt_dt_ui(d->last_seen, ls, sizeof(ls));
+            snprintf(sub, sizeof(sub), "%s · %s · First: %s", d->mac, d->vendor[0] ? d->vendor : "-", fs);
+            DrawTextBold(d->last_ip, (int)item.x + 10, (int)item.y + 6, 9, 1.0f, COLOR_TEXT);
+            if (d->hostname[0])
+                ui_clip_text((int)item.x + 126, (int)item.y + 7, 8, COLOR_TEXT_SEC, 180, d->hostname);
+            ui_clip_text((int)item.x + 10, (int)item.y + 24, 7, COLOR_TEXT_DIM, (int)item.width - 130, sub);
+
+            if (d->ip_change_count > 1) {
+                snprintf(ipb, sizeof(ipb), "%d IPs", d->ip_change_count);
+                int pw = ui_text_w(ipb, 7) + 12;
+                ui_pill_badge((int)(item.x + item.width) - pw - 8, (int)item.y + 6, ipb, 7, COLOR_AMBER);
+            }
+            int lsw = ui_text_w(ls, 7);
+            DrawTextC(ls, (int)(item.x + item.width) - lsw - 8, (int)item.y + 24, 7, COLOR_TEXT_DIM);
+
+            if (hov && IsMouseButtonPressed(MOUSE_BUTTON_LEFT)) {
+                g_hist_sel_idx = k;
+                g_hist_rscroll = 0.0f;
+            }
+        }
+        EndScissorMode();
+        if (max_sc > 0.0f)
+            draw_custom_scrollbar((float)(x + lw - 6), (float)ly, 5.0f, (float)lh, content_h, &g_hist_scroll);
+
+        /* Right pane: IP Change History (for selected MAC or all) */
+        int rx = x + lw + 20, ry0 = py + 8;
+        const char *sel_mac = (mc > 0 && g_hist_sel_idx < mc) ? g_hist_devs[match_idx[g_hist_sel_idx]].mac : NULL;
+        char rhdr[96];
+        snprintf(rhdr, sizeof(rhdr), "IP CHANGE HISTORY%s%s", sel_mac ? " · " : "", sel_mac ? sel_mac : "");
+        ui_section_header(rx, ry0, rw - 20, rhdr, COLOR_AMBER, "DHCP / ARP Lease Log", COLOR_TEXT_DIM);
+
+        int rly = py + 34, rlh = ph - 40;
+        int ip_match_n = 0;
+        for (int i = 0; i < g_hist_ip_n; i++) {
+            if (sel_mac && sel_mac[0] && strcasecmp(g_hist_ips[i].mac, sel_mac) != 0) continue;
+            ip_match_n++;
+        }
+        float ip_content = (float)(ip_match_n * 26 + 4);
+        float ip_max_sc = ip_content - (float)rlh;
+        if (ip_max_sc < 0.0f) ip_max_sc = 0.0f;
+        if (CheckCollisionPointRec(GetMousePosition(), rr) && ip_max_sc > 0.0f) {
+            float mw = GetMouseWheelMove();
+            if (mw != 0.0f) g_hist_rscroll -= mw * 36.0f;
+        }
+        if (g_hist_rscroll < 0.0f) g_hist_rscroll = 0.0f;
+        if (g_hist_rscroll > ip_max_sc) g_hist_rscroll = ip_max_sc;
+
+        BeginScissorModeScaled(rx, rly, rw - (ip_max_sc > 0.0f ? 26 : 20), rlh);
+        int shown = 0;
+        for (int i = 0; i < g_hist_ip_n; i++) {
+            const StorageIpHistoryRecord *ih = &g_hist_ips[i];
+            if (sel_mac && sel_mac[0] && strcasecmp(ih->mac, sel_mac) != 0) continue;
+            int ryrow = rly + shown * 26 - (int)g_hist_rscroll;
+            shown++;
+            if (ryrow + 26 < rly || ryrow > rly + rlh) continue;
+            char dt[32];
+            dos_fmt_dt_ui(ih->seen_at, dt, sizeof(dt));
+            DrawTextMono(dt, rx + 4, ryrow + 5, 7, COLOR_TEXT_DIM);
+            DrawTextMono(ih->ip, rx + 118, ryrow + 5, 8, COLOR_ACCENT2);
+            ui_clip_text(rx + 230, ryrow + 5, 7, COLOR_TEXT_SEC, rw - 260,
+                         ih->hostname[0] ? ih->hostname : ih->mac);
+        }
+        if (shown == 0)
+            DrawTextC("No IP change history entries recorded for this MAC.", rx + 4, rly + 12, 8, COLOR_TEXT_DIM);
+        EndScissorMode();
+        if (ip_max_sc > 0.0f)
+            draw_custom_scrollbar((float)(x + lw + 10 + rw - 8), (float)rly,
+                                  5.0f, (float)rlh, ip_content, &g_hist_rscroll);
+    }
+}
+
 /* ===== Main DOSSIER Tab ===== */
 void draw_panel_dossier(int W, int H) {
     if (!g_dos_snap) {
@@ -1356,16 +1867,18 @@ void draw_panel_dossier(int W, int H) {
     const int pad = 10;
     int sub_y = GUI_HEADER_H;
 
-    static const char *st_labels[3] = { "DEVICES", "TIMELINE", "EXPORT" };
-    Color st_cols[3] = { COLOR_ACCENT, COLOR_ACCENT2, COLOR_GREEN };
-    int hit = subtab_bar(W, 16, sub_y, st_labels, st_cols, 3, g_dos_subtab);
+    static const char *st_labels[4] = { "DEVICES", "TIMELINE", "HISTORY", "EXPORT" };
+    Color st_cols[4] = { COLOR_ACCENT, COLOR_ACCENT2, COLOR_AMBER, COLOR_GREEN };
+    int hit = subtab_bar(W, 16, sub_y, st_labels, st_cols, 4, g_dos_subtab);
     if (hit >= 0) {
         if (hit != g_dos_subtab) {
             g_dos_subtab = hit;
             g_dos_search_edit = false;
             g_tl_search_edit  = false;
+            g_hist_s_edit     = false;
             g_dos_note_edit   = 0;
             g_exp_edit_box    = 0;
+            if (g_dos_subtab == 2) g_hist_dirty = 1;
         }
     }
 
@@ -1403,6 +1916,8 @@ void draw_panel_dossier(int W, int H) {
         dos_draw_subtab_profile(pad, body_y, W - pad * 2, body_h, g_dos_snap);
     } else if (g_dos_subtab == 1) {
         dos_draw_subtab_timeline(pad, body_y, W - pad * 2, body_h, g_dos_snap);
+    } else if (g_dos_subtab == 2) {
+        dos_draw_subtab_history(pad, body_y, W - pad * 2, body_h);
     } else {
         dos_draw_subtab_studio(pad, body_y, W - pad * 2, body_h, g_dos_snap);
     }

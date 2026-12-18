@@ -300,20 +300,20 @@ static void ap_check_smb(const char *ip, int port, int tmo, PortAuditReport *out
         if ((sm & 0x0002) == 0) {
             if (sm & 0x0001) {
                 ap_add(out, "smb_signing_optional", "MEDIUM",
-                       "SMB imzalama zorunlu degil (relay riski)", ev,
-                       "SMB imzalamayi zorunlu kilin (GPO: Digitally sign communications always)");
+                       "SMB signing not required (relay risk)", ev,
+                       "Enforce SMB signing (GPO: Digitally sign communications always)");
             } else {
                 ap_add(out, "smb_signing_disabled", "HIGH",
-                       "SMB imzalama kapali", ev,
-                       "SMB imzalamayi etkinlestirin ve SMBv1'i devre disi birakin");
+                       "SMB signing disabled", ev,
+                       "Enable SMB signing and disable SMBv1");
             }
         }
     }
     int pos = 0;
     if (ap_smb1_negotiate(ip, port, tmo, &pos) == 0 && pos == 1) {
-        ap_add(out, "smb_v1", "HIGH", "SMBv1 (CIFS) etkin",
-               "SMB_COM_NEGOTIATE yaniti alindi (status=0)",
-               "SMBv1'i devre disi birakin; yalnizca SMB2/3 kullanin");
+        ap_add(out, "smb_v1", "HIGH", "SMBv1 (CIFS) enabled",
+               "SMB_COM_NEGOTIATE reply received (status=0)",
+               "Disable SMBv1; enforce SMB2/SMB3 only");
     }
 }
 
@@ -346,8 +346,8 @@ static void ap_check_redis(const char *ip, int port, int tmo, PortAuditReport *o
         char ev[160];
         snprintf(ev, sizeof(ev), "PING -> +PONG%s%s",
                  ver[0] ? "; redis_version:" : "", ver);
-        ap_add(out, "redis_noauth", "HIGH", "Redis kimlik dogrulamasi yok", ev,
-               "requirepass ayarlayin; Redis'i guvenilir aga ve localhost'a kisitlayin");
+        ap_add(out, "redis_noauth", "HIGH", "Redis accessible without authentication", ev,
+               "Configure requirepass; bind Redis to localhost or trusted network");
     }
     close(fd);
 }
@@ -378,8 +378,8 @@ static void ap_check_ftp(const char *ip, int port, int tmo, PortAuditReport *out
     if (anon) {
         char ev[150];
         snprintf(ev, sizeof(ev), "USER anonymous -> 331/230; PASS -> 230 (+230 anonim giris)");
-        ap_add(out, "ftp_anonymous", "HIGH", "FTP anonim giris acik", ev,
-               "Anonim FTP'yi kapat ve FTP yerine SFTP/FTPS kullanin");
+        ap_add(out, "ftp_anonymous", "HIGH", "Anonymous FTP login enabled", ev,
+               "Disable anonymous FTP and migrate to SFTP/FTPS");
     }
     close(fd);
 }
@@ -400,8 +400,8 @@ static void ap_check_docker(const char *ip, int port, int tmo, PortAuditReport *
         snprintf(ev, sizeof(ev), "GET /version -> 200; Version=%s ApiVersion=%s",
                  ver[0] ? ver : "?", api[0] ? api : "?");
         ap_add(out, "docker_api", "HIGH",
-               "Docker API kimlik dogrulamasi olmadan erisilebilir (2375)", ev,
-               "2375/TCP'yi kapat; TLS + karsilikli kimlik dogrulamali 2376 kullan");
+               "Unauthenticated Docker API exposed (2375)", ev,
+               "Close 2375/TCP; use mutual-TLS authenticated port 2376");
     }
 }
 
@@ -421,8 +421,8 @@ static void ap_check_elasticsearch(const char *ip, int port, int tmo, PortAuditR
         snprintf(ev, sizeof(ev), "GET / -> 200; cluster_name=%s version=%s",
                  cluster[0] ? cluster : "?", ver[0] ? ver : "?");
         ap_add(out, "elasticsearch_open", "HIGH",
-               "Elasticsearch kimlik dogrulamasi olmadan erisilebilir", ev,
-               "X-Pack Security / temel kimlik dogrulamasi ve ag kisitlamasi uygulayin");
+               "Unauthenticated Elasticsearch cluster exposed", ev,
+               "Enable X-Pack Security / authentication and restrict network access");
     }
 }
 
@@ -443,8 +443,8 @@ static void ap_check_memcached(const char *ip, int port, int tmo, PortAuditRepor
         line[i] = '\0';
         char ev[140];
         snprintf(ev, sizeof(ev), "stats -> %s", line[0] ? line : "STAT ... END");
-        ap_add(out, "memcached_open", "HIGH", "Memcached kimlik dogrulamasi yok", ev,
-               "Memcached'i yalnizca localhost/guvenilir aga baglayin ve SASL kullanin");
+        ap_add(out, "memcached_open", "HIGH", "Unauthenticated Memcached exposed", ev,
+               "Bind Memcached to localhost/private network and enable SASL");
     }
 }
 
@@ -468,8 +468,8 @@ static void ap_check_rtsp(const char *ip, int port, int tmo, PortAuditReport *ou
         while (*p && *p != '\r' && *p != '\n' && i < 90) line[i++] = *p++;
         line[i] = '\0';
         ap_add(out, "rtsp_open", "LOW",
-               "RTSP OPTIONS kimlik dogrulamasi istemeden yanit verdi", line,
-               "RTSP kimlik dogrulamasi ve ag erisim kontrolu uygulayin");
+               "RTSP OPTIONS responded without authentication", line,
+               "Enforce RTSP authentication and restrict network access");
     }
 }
 
@@ -543,8 +543,8 @@ static void ap_check_snmp(const char *ip, int port, int tmo, PortAuditReport *ou
                     snprintf(ev, sizeof(ev), "SNMPv2c community=%s yanit alindi; %s",
                              communities[ci], printable[0] ? printable : "sysDescr");
                     ap_add(out, "snmp_default_community", "HIGH",
-                           "SNMP varsayilan community yanit veriyor", ev,
-                           "SNMPv3 kullanin; varsayilan community'leri degistirin veya SNMP'yi kisitlayin");
+                           "SNMP responds to default community string", ev,
+                           "Migrate to SNMPv3; rotate default community strings and restrict access");
                     close(fd);
                     return;
                 }
@@ -582,16 +582,16 @@ static void ap_check_web(const char *ip, int port, int tmo, PortAuditReport *out
         char ev[160];
         snprintf(ev, sizeof(ev), "GET / -> %d; eksik: %s", st, missing);
         ap_add(out, "web_missing_headers", "LOW",
-               "Eksik HTTP guvenlik basliklari", ev,
-               "CSP, X-Content-Type-Options, X-Frame-Options ve Referrer-Policy basliklarini ekleyin");
+               "Missing HTTP security headers", ev,
+               "Add CSP, X-Content-Type-Options, X-Frame-Options, and Referrer-Policy headers");
     }
 
     const char *body = ap_http_body(resp);
     if (strstr(body, "Index of /")) {
         char ev[100];
         snprintf(ev, sizeof(ev), "GET / -> %d; govdede 'Index of /' bulundu", st);
-        ap_add(out, "web_dir_listing", "MEDIUM", "Acik dizin listeleme (Index of /)", ev,
-               "Dizin listelemesini kapat (Options -Indexes) ve erisimi kisitlayin");
+        ap_add(out, "web_dir_listing", "MEDIUM", "Open directory listing (Index of /)", ev,
+               "Disable directory indexing (Options -Indexes) and restrict access");
     }
 
     /* /.git/HEAD */
@@ -600,8 +600,8 @@ static void ap_check_web(const char *ip, int port, int tmo, PortAuditReport *out
     if (n2 > 0 && ap_http_status(r2, n2) == 200) {
         const char *b2 = ap_http_body(r2);
         if (strncmp(b2, "ref: ", 5) == 0) {
-            ap_add(out, "web_git_exposed", "HIGH", "Git deposu acikta (.git/HEAD)", b2,
-                   ".git dizinini web kokunden kaldirin ve erisimi engelleyin");
+            ap_add(out, "web_git_exposed", "HIGH", "Exposed Git repository (.git/HEAD)", b2,
+                   "Remove .git from web root and deny external access");
         }
     }
 
@@ -638,8 +638,8 @@ static void ap_check_web(const char *ip, int port, int tmo, PortAuditReport *out
             char ev[160];
             snprintf(ev, sizeof(ev), "GET /.env -> 200; anahtarlar: %s",
                      keys[0] ? keys : "?");
-            ap_add(out, "web_env_exposed", "HIGH", ".env dosyasi acikta", ev,
-                   ".env dosyasini web kokunden kaldirin, sirleri dondurun ve erisimi engelleyin");
+            ap_add(out, "web_env_exposed", "HIGH", "Exposed .env configuration file", ev,
+                   "Remove .env from web root, rotate leaked secrets, and block access");
         }
     }
 }
@@ -893,14 +893,14 @@ static void ap_tls_x509_checks(const unsigned char *der, int derlen,
             snprintf(ev, sizeof(ev), "notAfter=%s; CN=%s",
                      when, cn[0] ? cn : "-");
             ap_add(out, "tls_cert_expired", "HIGH",
-                   "TLS sertifikasi suresi dolmus", ev,
-                   "Sertifikayi yenileyin ve zinciri guncelleyin");
+                   "TLS certificate expired", ev,
+                   "Renew the certificate and update the chain");
         } else if (days < 30.0) {
             char ev[140];
-            snprintf(ev, sizeof(ev), "notAfter=%s (%.0f gun kaldi)", when, days);
+            snprintf(ev, sizeof(ev), "notAfter=%s (%.0f days left)", when, days);
             ap_add(out, "tls_cert_expiring", "MEDIUM",
-                   "TLS sertifikasi 30 gun icinde sona eriyor", ev,
-                   "Sertifikayi simdiden yenileyin");
+                   "TLS certificate expires within 30 days", ev,
+                   "Renew the certificate proactively");
         }
     }
 
@@ -909,19 +909,19 @@ static void ap_tls_x509_checks(const unsigned char *der, int derlen,
         char ev[140];
         snprintf(ev, sizeof(ev), "subject=issuer; CN=%s", cn[0] ? cn : "-");
         ap_add(out, "tls_cert_selfsigned", "MEDIUM",
-               "TLS sertifikasi self-signed", ev,
-               "Guvenilir bir CA tarafindan imzalanmis sertifika kullanin");
+               "Self-signed TLS certificate", ev,
+               "Deploy a certificate signed by a trusted CA");
     }
 
     int hostok = X509_check_ip_asc(cert, ip, 0);
     if (hostok != 1) hostok = X509_check_host(cert, ip, 0, 0, NULL);
     if (hostok != 1) {
         char ev[150];
-        snprintf(ev, sizeof(ev), "CN=%s hedef %s ile uyusmuyor",
+        snprintf(ev, sizeof(ev), "CN=%s does not match target %s",
                  cn[0] ? cn : "-", ip);
         ap_add(out, "tls_hostname_mismatch", "MEDIUM",
-               "TLS sertifikasi hedef adla uyusmuyor", ev,
-               "Sertifika SAN/CN degerlerini hedef adla eslestirin");
+               "TLS certificate hostname mismatch", ev,
+               "Match certificate SAN/CN entries to the target hostname");
     }
     X509_free(cert);
 }
@@ -952,9 +952,9 @@ static void ap_check_tls(const char *ip, int port, int tmo, PortAuditReport *out
     if (ap_tls_handshake(ip, port, 0x0301, 0, tmo, &ver, &cipher, NULL, NULL) == 1 &&
         ver == 0x0301) {
         ap_add(out, "tls_weak_protocol", "MEDIUM",
-               "TLS 1.0 destekleniyor (zayif protokol)",
+               "TLS 1.0 supported (deprecated protocol)",
                "ClientHello TLS 1.0 -> ServerHello TLS 1.0",
-               "Yalnizca TLS 1.2+ (tercihen TLS 1.3) kabul edin");
+               "Enforce TLS 1.2+ (preferably TLS 1.3) only");
     }
 
     /* 3) Zayif sifre paketi destegi */
@@ -964,10 +964,10 @@ static void ap_check_tls(const char *ip, int port, int tmo, PortAuditReport *out
             cipher == 0x0003 || cipher == 0x0001 || cipher == 0x0002) {
             char ev[80];
             snprintf(ev, sizeof(ev),
-                     "Sunucu zayif sifre paketi secti: 0x%04x", cipher);
+                     "Server selected weak cipher suite: 0x%04x", cipher);
             ap_add(out, "tls_weak_cipher", "HIGH",
-                   "Zayif TLS sifre paketi destekleniyor", ev,
-                   "RC4/3DES/NULL/EXPORT sifre paketlerini devre disi birakin");
+                   "Weak TLS cipher suite supported", ev,
+                   "Disable RC4, 3DES, NULL, and EXPORT cipher suites");
         }
     }
 }

@@ -7,7 +7,7 @@
 #include "platform.h"
 #include "arp_scanner.h"
 
-#define MAX_RAW_SIZE    512
+#define MAX_RAW_SIZE    2048
 #define MAX_LAYERS      10
 
 /* ===== Arbiter (per-IP per-site bloklama) için yapısal alanlar =====
@@ -113,6 +113,12 @@ typedef struct {
 
 void full_monitor_init(void);
 void full_monitor_cleanup(void);
+void full_monitor_set_ring_capacity(int cap);
+int  full_monitor_get_ring_capacity(void);
+int  full_monitor_set_bpf(const char *expr, char *err, size_t err_sz);
+void full_monitor_get_bpf(char *out, size_t sz);
+int  siphon_export_pcap(const char *path, const PacketRecord *pkts, int count,
+                        char *err, size_t err_sz);
 void full_monitor_start(const char *iface);
 void full_monitor_stop(void);
 

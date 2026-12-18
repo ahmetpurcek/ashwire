@@ -218,6 +218,8 @@ typedef struct {
 int  ids_get_incidents_snapshot(IdsIncident *out, int max_count);
 int  ids_set_alert_status(int index, int status);
 int  ids_set_alert_note(int index, const char *note);
+/* Restore persisted recent alerts from SQLite on startup without duplicating rows */
+int  ids_restore_from_storage(int days_back);
 
 /* Demo modu tohumlama API */
 void ids_demo_seed_alert(const IdsGuiAlert *a);

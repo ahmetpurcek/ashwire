@@ -600,18 +600,18 @@ static int raw_arp_sweep(const char *iface, const char *local_ip,
                          int *sent_out, int *replies_out, int *elapsed_ms_out) {
     int ifindex = (int)if_nametoindex(iface);
     if (ifindex <= 0) {
-        scanner_log("Raw ARP: gecersiz arayuz %s", iface);
+        scanner_log("Raw ARP: invalid interface %s", iface);
         return -1;
     }
     uint32_t own_ip_h = 0;
     if (ip_to_u32(local_ip, &own_ip_h) != 0) {
-        scanner_log("Raw ARP: yerel IPv4 yok (%s)", iface);
+        scanner_log("Raw ARP: no local IPv4 address (%s)", iface);
         return -1;
     }
 
     int fd = socket(AF_PACKET, SOCK_RAW, htons(ETH_P_ARP));
     if (fd < 0) {
-        scanner_log("Raw ARP: AF_PACKET soketi acilamadi (%s) - root/CAP_NET_RAW gerekli",
+        scanner_log("Raw ARP: AF_PACKET socket failed (%s) - requires root/CAP_NET_RAW",
                     strerror(errno));
         return -1;
     }
@@ -621,7 +621,7 @@ static int raw_arp_sweep(const char *iface, const char *local_ip,
     bind_addr.sll_protocol = htons(ETH_P_ARP);
     bind_addr.sll_ifindex = ifindex;
     if (bind(fd, (struct sockaddr *)&bind_addr, sizeof(bind_addr)) < 0) {
-        scanner_log("Raw ARP: bind basarisiz (%s)", strerror(errno));
+        scanner_log("Raw ARP: bind failed (%s)", strerror(errno));
         close(fd);
         return -1;
     }
@@ -747,7 +747,7 @@ int scanner_full_scan(void) {
             g_results.devices[i].last_seen = now;
         int cnt = g_results.device_count;
         platform_mutex_unlock(&g_results_lock);
-        scanner_log("Ag taramasi tamamlandi: %d aktif cihaz dogrulandi", cnt);
+        scanner_log("Network scan complete: %d active hosts verified", cnt);
         return cnt;
     }
 
@@ -771,9 +771,9 @@ int scanner_full_scan(void) {
     int pick_err = choose_interface(g_cfg_iface[0] ? g_cfg_iface : NULL, &pif);
     if (pick_err != 0) {
         if (pick_err == -2)
-            scanner_log("Arayuz %s icin IPv4 adresi yok", g_cfg_iface);
+            scanner_log("Interface %s has no IPv4 address", g_cfg_iface);
         else
-            scanner_log("Arayuz bulunamadi: %s", g_cfg_iface[0] ? g_cfg_iface : "otomatik");
+            scanner_log("Interface not found: %s", g_cfg_iface[0] ? g_cfg_iface : "auto");
         platform_mutex_lock(&g_results_lock);
         g_results.is_scanning = 0;
         platform_mutex_unlock(&g_results_lock);
@@ -800,7 +800,7 @@ int scanner_full_scan(void) {
     int nhosts = 0;
     if (parse_target_spec(spec, hosts, ARP_MAX_HOSTS, &nhosts,
                           network_range, sizeof(network_range)) != 0) {
-        scanner_log("Gecersiz CIDR/hedef: %s (/16 - /32 destekli)", spec ? spec : "-");
+        scanner_log("Invalid CIDR/target: %s (/16 - /32 supported)", spec ? spec : "-");
         free(hosts);
         platform_mutex_lock(&g_results_lock);
         g_results.is_scanning = 0;
@@ -808,7 +808,7 @@ int scanner_full_scan(void) {
         return -1;
     }
 
-    scanner_log("Kesif: iface=%s ip=%s mac=%s ag=%s pps=%d",
+    scanner_log("Discovery: iface=%s ip=%s mac=%s net=%s pps=%d",
                 iface, local_ip, local_mac[0] ? local_mac : "-",
                 network_range, g_cfg_pps);
     scanner_log("Gateway: %s (%s)", gateway_ip[0] ? gateway_ip : "-",
@@ -816,7 +816,7 @@ int scanner_full_scan(void) {
 
     unsigned char own_mac[6];
     if (parse_mac(local_mac, own_mac) != 0) {
-        scanner_log("Yerel MAC okunamadi: %s", local_mac);
+        scanner_log("Failed to read local MAC: %s", local_mac);
         memset(own_mac, 0, sizeof(own_mac));
         own_mac[0] = 0x02;   /* fallback: LAA, gonderim yine de denenir */
     }
@@ -831,7 +831,7 @@ int scanner_full_scan(void) {
     if (!sweep_ok) {
         sent = 0; replies = 0; elapsed_ms = 0;
     }
-    scanner_log("Raw ARP sweep: gonderilen=%d yanit=%d sure=%d ms",
+    scanner_log("Raw ARP sweep: sent=%d replies=%d elapsed=%d ms",
                 sent, replies, elapsed_ms);
 
     /* Yeni cihaz listesi (heap: 4096 * Device) */
@@ -1017,7 +1017,7 @@ int scanner_full_scan(void) {
     g_last_passive = passive_seen;
     g_last_elapsed_ms = elapsed_ms;
 
-    scanner_log("Tarama tamamlandi: %d cihaz (ARP yanit=%d, pasif=%d, %d ms)",
+    scanner_log("Discovery complete: %d hosts (ARP=%d, passive=%d, %d ms)",
                 total_now, replies, passive_seen, elapsed_ms);
 
     free(pd);
@@ -1049,7 +1049,7 @@ void scanner_set_interface(const char *iface) {
         return;
     }
     if (!platform_iface_is_valid(iface)) {
-        scanner_log("Gecersiz arayuz adi: %s", iface);
+        scanner_log("Invalid interface name: %s", iface);
         return;
     }
     set_str(g_cfg_iface, sizeof(g_cfg_iface), iface);
@@ -1077,7 +1077,7 @@ void scanner_set_cidr(const char *cidr) {
     if (slash) {
         int prefix = atoi(slash + 1);
         if (prefix < 16 || prefix > 32) {
-            scanner_log("Gecersiz CIDR: %s", cidr);
+            scanner_log("Invalid CIDR: %s", cidr);
             return;
         }
         char ip[64];
@@ -1087,13 +1087,13 @@ void scanner_set_cidr(const char *cidr) {
         ip[l] = '\0';
         struct in_addr a;
         if (inet_pton(AF_INET, ip, &a) != 1) {
-            scanner_log("Gecersiz CIDR: %s", cidr);
+            scanner_log("Invalid CIDR: %s", cidr);
             return;
         }
     } else {
         struct in_addr a;
         if (inet_pton(AF_INET, probe, &a) != 1) {
-            scanner_log("Gecersiz hedef IP/CIDR: %s", cidr);
+            scanner_log("Invalid target IP/CIDR: %s", cidr);
             return;
         }
     }
@@ -1145,7 +1145,7 @@ void scanner_start_auto_scan(int interval_sec) {
         platform_thread_detach(thread);
     else
         g_auto_scan_running = 0;
-    scanner_log("Otonom tarama baslatildi (her %d saniyede bir)", interval_sec);
+    scanner_log("Autonomous LAN scan started (every %ds)", interval_sec);
 }
 
 /* ========== Baslatma / Temizlik ========== */
@@ -1156,7 +1156,7 @@ void scanner_init(void) {
     platform_mutex_init(&g_results_lock);
     platform_mutex_init(&g_log_lock);
     g_initialized = 1;
-    scanner_log("Native L2 tarayici baslatildi (raw ARP + pasif kesif)");
+    scanner_log("Native L2 discovery started (raw ARP + passive listeners)");
 }
 
 void scanner_cleanup(void) {

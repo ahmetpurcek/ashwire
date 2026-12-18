@@ -1170,7 +1170,7 @@ int wardensig_beacon_observe(uint32_t src_ip, uint32_t dst_ip, uint16_t dport,
     b->last_alert = ts;
     if (desc && desclen)
         snprintf(desc, desclen,
-                 "Periyodik baglanti: %d ornek, ort=%.1f sn, CV=%.3f (olasi C2 beaconing)",
+                 "Periodic callback: %d samples, mean=%.1fs, CV=%.3f (suspected C2 beaconing)",
                  n, mean, cv);
     return 1;
 }
@@ -1218,7 +1218,7 @@ int wardensig_responder_response(uint32_t src_ip, int kind, double ts,
         const char *what = kind == 0 ? "LLMNR" : (kind == 1 ? "NBT-NS" : "mDNS");
         if (desc && desclen)
             snprintf(desc, desclen,
-                     "%s yanitlari 10 sn icinde %d kez: sahte yanit/zehirleme suphesi (Responder)",
+                     "%s responses %d times in 10s: suspected spoofing/poisoning (Responder)",
                      what, thr);
         return 1;
     }
@@ -1248,7 +1248,7 @@ int wardensig_smb_admin_share(const uint8_t *p, int len, char *desc, size_t desc
     if (!hit) return 0;
     if (desc && desclen)
         snprintf(desc, desclen,
-                 "SMB yonetici paylasimina erisim: %s (PsExec / Pass-the-Hash olabilir)", hit);
+                 "SMB admin share access: %s (possible PsExec / Pass-the-Hash)", hit);
     return 1;
 }
 
@@ -1499,18 +1499,18 @@ int wardensig_tls_cert_anomaly(const uint8_t *payload, int len,
             }
             if (vowels == 0 || (cl2 >= 10 && digits * 2 >= (int)cl2)) {
                 mask |= 32;
-                ws_why_add(why, sizeof(why), &wu, "rastgele/anlamsiz CN");
+                ws_why_add(why, sizeof(why), &wu, "random/high-entropy CN");
             }
         }
     } else if (!san_dns[0]) {
         mask |= 32;
-        ws_why_add(why, sizeof(why), &wu, "CN ve SAN bos");
+        ws_why_add(why, sizeof(why), &wu, "empty CN and SAN");
     }
     if (!mask) return 0;
     if (desc && desclen) {
-        snprintf(desc, desclen, "TLS sertifika anomalisi: %s | CN=%s%s",
+        snprintf(desc, desclen, "TLS certificate anomaly: %s | CN=%s%s",
                  why, has_cn ? cname : "-",
-                 san_dns[0] ? "" : " (SAN yok)");
+                 san_dns[0] ? "" : " (no SAN)");
     }
     return mask;
 }
@@ -1591,8 +1591,8 @@ int wardensig_exfil_observe(uint32_t src_ip, uint32_t dst_ip, int payload_len,
     e->last_alert = ts;
     if (desc && desclen)
         snprintf(desc, desclen,
-                 "Anormal disa veri akisi: %.1f MB giden / %.1f MB gelen "
-                 "(%.0f sn pencere)",
+                 "Anomalous outbound transfer: %.1f MB out / %.1f MB in "
+                 "(%.0fs window)",
                  (double)e->out_bytes / (1024.0 * 1024.0),
                  (double)e->in_bytes / (1024.0 * 1024.0),
                  ts - e->first);
@@ -1680,8 +1680,8 @@ int wardensig_kerberos_observe(uint32_t src_ip, uint32_t dst_ip,
             if (kind) *kind = 1;
             if (desc && desclen)
                 snprintf(desc, desclen,
-                         "TGS-REQ RC4-HMAC (etype 23) patlamasi: %d istek / "
-                         "%.0f sn - Kerberoasting olabilir",
+                         "TGS-REQ RC4-HMAC (etype 23) burst: %d requests / "
+                         "%.0fs - suspected Kerberoasting",
                          k->tgs23, ts - k->first);
             return 1;
         }
@@ -1694,8 +1694,8 @@ int wardensig_kerberos_observe(uint32_t src_ip, uint32_t dst_ip,
             if (kind) *kind = 2;
             if (desc && desclen)
                 snprintf(desc, desclen,
-                         "AS-REP etype 23 patlamasi: %d yanit / %.0f sn - "
-                         "AS-REP roasting olabilir",
+                         "AS-REP etype 23 burst: %d replies / %.0fs - "
+                         "suspected AS-REP roasting",
                          k->asrep23, ts - k->first);
             return 1;
         }

@@ -185,7 +185,7 @@ void arbiter_set_iface(const char *iface) {
     if (!iface || !iface[0] || strcmp(iface, "any") == 0) return;
     /* Siki arayuz adi allowlist'i (argv enjeksiyonu/gecersiz ad yok). */
     if (!platform_iface_is_valid(iface)) {
-        fprintf(stderr, "[ARBITER] Gecersiz arayuz adi reddedildi\n");
+        fprintf(stderr, "[ARBITER] Rejected invalid interface name\n");
         return;
     }
     platform_mutex_lock(&dc_lock);

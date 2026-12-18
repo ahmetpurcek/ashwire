@@ -136,7 +136,8 @@ static int service_matches_hints(const char *svc_lo, const char *hints_lo) {
 
 static int version_matches(const char *version, const char *range) {
     if (!version || !version[0] || !range || !range[0]) return 0;
-    if (strcmp(range, "*") == 0) return 1;
+    /* Never false-positive on unverified/wildcard KEV-only entries when a version is known */
+    if (strcmp(range, "*") == 0 || strcmp(range, "unverified") == 0) return 0;
     return cve_db_version_in_range(version, range);
 }
 

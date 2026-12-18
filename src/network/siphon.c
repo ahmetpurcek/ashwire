@@ -51,12 +51,24 @@ static CaptureMode g_capture_mode_pref = CAPTURE_MODE_PASSIVE;
 static char g_desired_iface[MAX_IFACE_LEN] = {0};
 static volatile sig_atomic_t g_monitor_thread_alive = 0;
 
-/* ---- CIRCULAR PACKET BUFFER (tüm paketler sırayla) ---- */
-#define PACKET_BUFFER_SIZE 50000
-static PacketRecord packet_buffer[PACKET_BUFFER_SIZE];
-static int write_idx = 0;       /* sonraki yazılacak slot (mod PACKET_BUFFER_SIZE) */
-static int packet_count = 0;    /* buffer'daki gerçek paket sayısı (max PACKET_BUFFER_SIZE) */
-static int total_captured = 0;  /* toplam yakalanan paket (kümülatif, sadece stats için) */
+/* ---- DYNAMIC CIRCULAR PACKET BUFFER (heap-allocated; eliminates 750 MB static .bss) ---- */
+#define PACKET_BUFFER_DEFAULT_CAP 4096
+#define PACKET_BUFFER_MIN_CAP     256
+#define PACKET_BUFFER_MAX_CAP     32768
+static PacketRecord *packet_buffer = NULL;
+static int g_pkt_buf_cap = PACKET_BUFFER_DEFAULT_CAP;
+static int write_idx = 0;       /* next write slot (mod g_pkt_buf_cap) */
+static int packet_count = 0;    /* packets currently in ring (max g_pkt_buf_cap) */
+static int total_captured = 0;  /* cumulative packets captured (stats) */
+static char g_bpf_expr[256] = "";
+static int  g_bpf_dirty = 0;
+
+static int pkt_buf_ensure_locked(void) {
+    if (packet_buffer) return 0;
+    if (g_pkt_buf_cap < PACKET_BUFFER_MIN_CAP) g_pkt_buf_cap = PACKET_BUFFER_DEFAULT_CAP;
+    packet_buffer = (PacketRecord *)calloc((size_t)g_pkt_buf_cap, sizeof(PacketRecord));
+    return packet_buffer ? 0 : -1;
+}
 
 /* ---- STATS ---- */
 static FullStats stats;
@@ -1960,12 +1972,14 @@ int full_monitor_feed_frame(int datalink_type, const unsigned char *data,
     }
 
     platform_mutex_lock(&global_lock);
-    pkt.packet_number = total_captured + 1;
-    packet_buffer[write_idx] = pkt;
-    write_idx = (write_idx + 1) % PACKET_BUFFER_SIZE;
-    total_captured++;
-    if (packet_count < PACKET_BUFFER_SIZE) packet_count++;
-    stats.total = total_captured;
+    if (pkt_buf_ensure_locked() == 0) {
+        pkt.packet_number = total_captured + 1;
+        packet_buffer[write_idx] = pkt;
+        write_idx = (write_idx + 1) % g_pkt_buf_cap;
+        total_captured++;
+        if (packet_count < g_pkt_buf_cap) packet_count++;
+        stats.total = total_captured;
+    }
     platform_mutex_unlock(&global_lock);
 
     if (out) *out = pkt;
@@ -1976,12 +1990,109 @@ int full_monitor_feed_frame(int datalink_type, const unsigned char *data,
  *   CORE API
  * ================================================================== */
 
+void full_monitor_set_ring_capacity(int cap) {
+    if (cap < PACKET_BUFFER_MIN_CAP) cap = PACKET_BUFFER_MIN_CAP;
+    if (cap > PACKET_BUFFER_MAX_CAP) cap = PACKET_BUFFER_MAX_CAP;
+    if (!initialized) {
+        g_pkt_buf_cap = cap;
+        return;
+    }
+    platform_mutex_lock(&global_lock);
+    PacketRecord *nb = (PacketRecord *)calloc((size_t)cap, sizeof(PacketRecord));
+    if (nb) {
+        free(packet_buffer);
+        packet_buffer = nb;
+        g_pkt_buf_cap = cap;
+        write_idx = 0;
+        packet_count = 0;
+    }
+    platform_mutex_unlock(&global_lock);
+}
+
+int full_monitor_get_ring_capacity(void) {
+    return g_pkt_buf_cap;
+}
+
+int full_monitor_set_bpf(const char *expr, char *err, size_t err_sz) {
+    if (err && err_sz) err[0] = '\0';
+    const char *e = (expr && expr[0]) ? expr : "";
+    if (e[0]) {
+        pcap_t *dead = pcap_open_dead(DLT_EN10MB, 65535);
+        if (dead) {
+            struct bpf_program prog;
+            int rc = pcap_compile(dead, &prog, e, 1, PCAP_NETMASK_UNKNOWN);
+            if (rc != 0) {
+                if (err && err_sz) snprintf(err, err_sz, "%s", pcap_geterr(dead));
+                pcap_close(dead);
+                return -1;
+            }
+            pcap_freecode(&prog);
+            pcap_close(dead);
+        }
+    }
+    if (initialized) platform_mutex_lock(&global_lock);
+    snprintf(g_bpf_expr, sizeof(g_bpf_expr), "%s", e);
+    g_bpf_dirty = 1;
+    if (initialized) platform_mutex_unlock(&global_lock);
+    return 0;
+}
+
+void full_monitor_get_bpf(char *out, size_t sz) {
+    if (!out || sz == 0) return;
+    if (initialized) platform_mutex_lock(&global_lock);
+    snprintf(out, sz, "%s", g_bpf_expr);
+    if (initialized) platform_mutex_unlock(&global_lock);
+}
+
+int siphon_export_pcap(const char *path, const PacketRecord *pkts, int count,
+                       char *err, size_t err_sz) {
+    if (err && err_sz) err[0] = '\0';
+    if (!path || !path[0]) {
+        if (err && err_sz) snprintf(err, err_sz, "output path is empty");
+        return -1;
+    }
+    if (!pkts || count <= 0) {
+        if (err && err_sz) snprintf(err, err_sz, "no packets to export");
+        return -1;
+    }
+    pcap_t *dead = pcap_open_dead(DLT_EN10MB, 65535);
+    if (!dead) {
+        if (err && err_sz) snprintf(err, err_sz, "pcap_open_dead failed");
+        return -1;
+    }
+    pcap_dumper_t *dumper = pcap_dump_open(dead, path);
+    if (!dumper) {
+        if (err && err_sz) snprintf(err, err_sz, "%s", pcap_geterr(dead));
+        pcap_close(dead);
+        return -1;
+    }
+    int written = 0;
+    for (int i = 0; i < count; i++) {
+        if (pkts[i].raw_len <= 0) continue;
+        struct pcap_pkthdr hdr;
+        double ts = pkts[i].timestamp > 0.0 ? pkts[i].timestamp : (double)time(NULL);
+        hdr.ts.tv_sec  = (time_t)ts;
+        hdr.ts.tv_usec = (suseconds_t)((ts - (double)hdr.ts.tv_sec) * 1000000.0);
+        if (hdr.ts.tv_usec < 0) hdr.ts.tv_usec = 0;
+        hdr.caplen = (bpf_u_int32)pkts[i].raw_len;
+        hdr.len    = (bpf_u_int32)(pkts[i].length > pkts[i].raw_len ? pkts[i].length : pkts[i].raw_len);
+        pcap_dump((u_char *)dumper, &hdr, pkts[i].raw_data);
+        written++;
+    }
+    pcap_dump_flush(dumper);
+    pcap_dump_close(dumper);
+    pcap_close(dead);
+    return written;
+}
+
 void full_monitor_init(void) {
     if (initialized) return;
     passive_discovery_init();
     arbiter_init();
     platform_mutex_init(&global_lock);
-    memset(packet_buffer, 0, sizeof(packet_buffer));
+    pkt_buf_ensure_locked();
+    if (packet_buffer)
+        memset(packet_buffer, 0, (size_t)g_pkt_buf_cap * sizeof(PacketRecord));
     memset(&stats, 0, sizeof(stats));
     write_idx = 0;
     packet_count = 0;
@@ -2007,6 +2118,12 @@ void full_monitor_cleanup(void) {
         platform_mutex_destroy(&g_dump_lock);
         g_dump_lock_init = 0;
     }
+    platform_mutex_lock(&global_lock);
+    free(packet_buffer);
+    packet_buffer = NULL;
+    packet_count = 0;
+    write_idx = 0;
+    platform_mutex_unlock(&global_lock);
     platform_mutex_destroy(&global_lock);
     initialized = 0;
 }
@@ -2095,11 +2212,13 @@ static void handle_packet(const struct pcap_pkthdr *header, const u_char *packet
 
     /* Buffer'a ekle (thread-safe) */
     platform_mutex_lock(&global_lock);
-    packet_buffer[write_idx] = pkt;
-    write_idx = (write_idx + 1) % PACKET_BUFFER_SIZE;
-    total_captured++;
-    if (packet_count < PACKET_BUFFER_SIZE) packet_count++;
-    stats.total = total_captured;
+    if (pkt_buf_ensure_locked() == 0) {
+        packet_buffer[write_idx] = pkt;
+        write_idx = (write_idx + 1) % g_pkt_buf_cap;
+        total_captured++;
+        if (packet_count < g_pkt_buf_cap) packet_count++;
+        stats.total = total_captured;
+    }
     platform_mutex_unlock(&global_lock);
 }
 
@@ -2299,11 +2418,13 @@ static int poll_proc_net_file(const char *path, const char *proto) {
             atlas_ingest_packet(&pkt);
 
             platform_mutex_lock(&global_lock);
-            packet_buffer[write_idx] = pkt;
-            write_idx = (write_idx + 1) % PACKET_BUFFER_SIZE;
-            total_captured++;
-            if (packet_count < PACKET_BUFFER_SIZE) packet_count++;
-            stats.total = total_captured;
+            if (pkt_buf_ensure_locked() == 0) {
+                packet_buffer[write_idx] = pkt;
+                write_idx = (write_idx + 1) % g_pkt_buf_cap;
+                total_captured++;
+                if (packet_count < g_pkt_buf_cap) packet_count++;
+                stats.total = total_captured;
+            }
             if (strcmp(pkt.protocol, "TCP") == 0 ||
                 strcmp(pkt.protocol, "TLS") == 0 ||
                 strcmp(pkt.protocol, "HTTP") == 0 ||
@@ -2504,10 +2625,23 @@ static void *monitor_thread(void *arg) {
             fprintf(stderr, "[FULL_MONITOR] pcap_setdirection(INOUT) desteklenmiyor — surucu varsayilani kullanilacak\n");
         }
         pcap_setnonblock(handle, 1, errbuf);
+        g_bpf_dirty = 1;
 
         fprintf(stderr, "[FULL_MONITOR] Capture started (datalink=%d)\n", dlt);
 
         while (running) {
+            if (g_bpf_dirty) {
+                char bpf_copy[256] = "";
+                platform_mutex_lock(&global_lock);
+                snprintf(bpf_copy, sizeof(bpf_copy), "%s", g_bpf_expr);
+                g_bpf_dirty = 0;
+                platform_mutex_unlock(&global_lock);
+                struct bpf_program fp;
+                if (pcap_compile(handle, &fp, bpf_copy, 1, PCAP_NETMASK_UNKNOWN) == 0) {
+                    pcap_setfilter(handle, &fp);
+                    pcap_freecode(&fp);
+                }
+            }
             int ret = pcap_dispatch(handle, 100, pcap_cb, NULL);
             if (ret == 0) platform_sleep_ms(5);
             else if (ret < 0 && ret != PCAP_ERROR_BREAK) platform_sleep_ms(50);
@@ -2591,7 +2725,7 @@ void full_monitor_set_capture_mode(CaptureMode mode) {
         return;
     if (g_capture_mode_pref == mode) return;
     g_capture_mode_pref = mode;
-    fprintf(stderr, "[FULL_MONITOR] Izleme modu: %s\n", capture_mode_name(mode));
+    fprintf(stderr, "[FULL_MONITOR] Capture mode: %s\n", capture_mode_name(mode));
     if (mode == CAPTURE_MODE_PASSIVE && !demo_is_active() && arp_spoof_is_running()) {
         fprintf(stderr, "[FULL_MONITOR] Pasif moda gecis: ARP/NDP zehirleme durduruluyor\n");
         arp_spoof_stop();
@@ -2668,7 +2802,8 @@ static unsigned g_fm_gen = 0;
 void full_monitor_clear(void) {
     if (!initialized) return;
     platform_mutex_lock(&global_lock);
-    memset(packet_buffer, 0, sizeof(packet_buffer));
+    if (packet_buffer)
+        memset(packet_buffer, 0, (size_t)g_pkt_buf_cap * sizeof(PacketRecord));
     write_idx = 0;
     packet_count = 0;
     total_captured = 0;
@@ -2678,75 +2813,61 @@ void full_monitor_clear(void) {
     g_act_head = 0;
     g_act_count = 0;
     memset(g_act_ring, 0, sizeof(g_act_ring));
-    g_fm_gen++;  /* ring tamamen degisti -> GUI tam yenileme yapmali */
+    g_fm_gen++;
     platform_mutex_unlock(&global_lock);
 }
 
 int full_monitor_get_packets(PacketRecord *out, int max_count, int offset) {
+    (void)offset;
     if (!out || max_count <= 0) return 0;
     platform_mutex_lock(&global_lock);
-    int avail = packet_count;  /* buffer'da mevcut paket sayısı (max PACKET_BUFFER_SIZE) */
+    if (!packet_buffer || packet_count <= 0) {
+        platform_mutex_unlock(&global_lock);
+        return 0;
+    }
+    int avail = packet_count;
     int count = (avail < max_count) ? avail : max_count;
-    /* En YENI count paketi döndür (canlı görünüm). Eski kod "write_idx - avail"
-     * ile EN ESKİ 2048'e kilitleniyordu: buffer 2048'i aşınca GUI yeni
-     * paketlere hiç ulaşamıyor, ring kaydıkça penceredeki hedef satırları
-     * boşalıp liste tamamen kayboluyor, sonra pencere bir sonraki yoğun
-     * bölgeye gelince topluca geri geliyordu. */
-    int start = (write_idx - count + PACKET_BUFFER_SIZE) % PACKET_BUFFER_SIZE;
+    int start = (write_idx - count + g_pkt_buf_cap) % g_pkt_buf_cap;
     for (int i = 0; i < count; i++) {
-        out[i] = packet_buffer[(start + i) % PACKET_BUFFER_SIZE];
+        out[i] = packet_buffer[(start + i) % g_pkt_buf_cap];
     }
     platform_mutex_unlock(&global_lock);
     return count;
 }
 
-/* Delta (fark) cekme: GUI her karede TUM ringi kopyalamak yerine yalnizca
- * son cekilen paket numarasindan (cursor) sonra gelen paketleri alir.
- * Boylece 100 ms'de 16K paket kopyalanmaz; capture thread'i kilit altinda
- * bekletilmez ve kernel paket dusurmaz. Ring tasarsa (cursor eski kaldi)
- * geriye dogru tarama ile en yeni max_count paket doldurulur.
- *
- * @param cursor   giris: son gorulen paket numarasi; cikis: yeni son numara
- * @param out      cikti tamponu (kronolojik sirada, eski->yeni)
- * @param max_count en fazla kac paket doldurulacak
- * @return yazilan paket sayisi (0 = yeni paket yok) */
 int full_monitor_get_new_packets(int *cursor, PacketRecord *out, int max_count) {
     if (!out || max_count <= 0 || !cursor) return 0;
     platform_mutex_lock(&global_lock);
     int avail = packet_count;
-    if (avail <= 0) {
+    if (!packet_buffer || avail <= 0) {
         platform_mutex_unlock(&global_lock);
         return 0;
     }
-    int oldest_num = packet_buffer[write_idx].packet_number; /* ring'in en eskisi */
-    int newest_idx = (write_idx - 1 + PACKET_BUFFER_SIZE) % PACKET_BUFFER_SIZE;
+    int oldest_idx = (avail < g_pkt_buf_cap) ? 0 : write_idx;
+    int oldest_num = packet_buffer[oldest_idx].packet_number;
+    int newest_idx = (write_idx - 1 + g_pkt_buf_cap) % g_pkt_buf_cap;
     int newest_num = packet_buffer[newest_idx].packet_number;
     int cur = *cursor;
-    /* cursor'u gecerli araliga kilitle: [oldest_num-1, newest_num] */
     if (cur < oldest_num - 1) cur = oldest_num - 1;
     if (cur > newest_num) cur = newest_num;
-    int want = newest_num - cur;               /* beklenen yeni paket sayisi */
-    if (want > max_count) want = max_count;    /* cikti tamponunu asma */
+    int want = newest_num - cur;
+    if (want > max_count) want = max_count;
     if (want <= 0) {
         *cursor = newest_num;
         platform_mutex_unlock(&global_lock);
         return 0;
     }
-    /* Beklenen baslangic indeksi: cur+1 numarali paketin yeri */
-    int start = (write_idx - avail + (cur + 1 - oldest_num)) % PACKET_BUFFER_SIZE;
-    if (start < 0) start += PACKET_BUFFER_SIZE;
+    int start = (write_idx - avail + (cur + 1 - oldest_num)) % g_pkt_buf_cap;
+    if (start < 0) start += g_pkt_buf_cap;
     int n = 0;
     if (packet_buffer[start].packet_number == cur + 1) {
-        /* Surekli aralik: dogrudan kopyala (kronolojik) */
         for (int i = 0; i < want; i++) {
-            out[n++] = packet_buffer[(start + i) % PACKET_BUFFER_SIZE];
+            out[n++] = packet_buffer[(start + i) % g_pkt_buf_cap];
         }
     } else {
-        /* Ring tasmis / numara kopmus: en yeni want paketi geriye dogru
-         * tara, sonra kronolojik siraya cevir. */
         int found = 0;
         for (int k = 0; k < avail && found < want; k++) {
-            PacketRecord *q = &packet_buffer[(newest_idx - k + PACKET_BUFFER_SIZE) % PACKET_BUFFER_SIZE];
+            PacketRecord *q = &packet_buffer[(newest_idx - k + g_pkt_buf_cap) % g_pkt_buf_cap];
             if (q->packet_number > 0) out[found++] = *q;
         }
         for (int a = 0, b = found - 1; a < b; a++, b--) {
@@ -2775,19 +2896,21 @@ unsigned full_monitor_generation(void) {
 int full_monitor_get_filtered(PacketRecord *out, int max_count, const char *filter_proto) {
     if (!out || max_count <= 0 || !filter_proto) return 0;
     platform_mutex_lock(&global_lock);
+    if (!packet_buffer || packet_count <= 0) {
+        platform_mutex_unlock(&global_lock);
+        return 0;
+    }
     int avail = packet_count;
-    int newest = (write_idx - 1 + PACKET_BUFFER_SIZE) % PACKET_BUFFER_SIZE;
+    int newest = (write_idx - 1 + g_pkt_buf_cap) % g_pkt_buf_cap;
     int found = 0;
-    /* En yeni eslesmeler oncelikli: yeniden eskiye tara */
     for (int k = 0; k < avail && found < max_count; k++) {
         PacketRecord *p =
-            &packet_buffer[(newest - k + PACKET_BUFFER_SIZE) % PACKET_BUFFER_SIZE];
+            &packet_buffer[(newest - k + g_pkt_buf_cap) % g_pkt_buf_cap];
         if (strcasecmp(p->protocol, filter_proto) == 0 ||
             strstr(p->protocol, filter_proto)) {
             out[found++] = *p;
         }
     }
-    /* GUI kronolojik (eski->yeni) sirada bekliyor */
     for (int a = 0, b = found - 1; a < b; a++, b--) {
         PacketRecord t = out[a]; out[a] = out[b]; out[b] = t;
     }
@@ -2843,7 +2966,7 @@ void full_monitor_pcap_record_stop(void) {
         g_pcap_dumper = NULL;
     }
     platform_mutex_unlock(&g_dump_lock);
-    fprintf(stderr, "[PCAP] Kayit durduruldu (%llu paket)\n", g_pcap_dump_packets);
+    fprintf(stderr, "[PCAP] Recording stopped (%llu packets)\n", g_pcap_dump_packets);
 }
 
 int full_monitor_pcap_record_is_active(void) {
@@ -4383,6 +4506,7 @@ void full_monitor_demo_set_active(int on, const char *iface,
     running = on ? 1 : 0;
     g_capture_mode = on ? 2 : 0;
     g_arp_spoof_running = on ? 1 : 0;
+    g_spoof_target_count = on ? 10 : 0;
     if (iface && iface[0]) {
         strncpy(g_capture_opened_iface, iface, sizeof(g_capture_opened_iface) - 1);
         strncpy(g_spoof_iface, iface, sizeof(g_spoof_iface) - 1);
@@ -4403,12 +4527,14 @@ void full_monitor_demo_inject_frame(const unsigned char *data, int caplen, doubl
     passive_discovery_observe_frame(PD_DLT_EN10MB, data, caplen, ts);
 
     platform_mutex_lock(&global_lock);
-    pkt.packet_number = total_captured + 1;
-    packet_buffer[write_idx] = pkt;
-    write_idx = (write_idx + 1) % PACKET_BUFFER_SIZE;
-    total_captured++;
-    if (packet_count < PACKET_BUFFER_SIZE) packet_count++;
-    stats.total = total_captured;
+    if (pkt_buf_ensure_locked() == 0) {
+        pkt.packet_number = total_captured + 1;
+        packet_buffer[write_idx] = pkt;
+        write_idx = (write_idx + 1) % g_pkt_buf_cap;
+        total_captured++;
+        if (packet_count < g_pkt_buf_cap) packet_count++;
+        stats.total = total_captured;
+    }
     platform_mutex_unlock(&global_lock);
 
     act_note(&pkt);

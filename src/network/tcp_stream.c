@@ -175,7 +175,7 @@ int tcp_stream_follow_pcap(const char *pcap_path,
                            char *err, size_t errsz) {
     if (err && errsz) err[0] = '\0';
     if (!pcap_path || !ip_a || !ip_b || !out) {
-        if (err) snprintf(err, errsz, "Gecersiz parametre");
+        if (err) snprintf(err, errsz, "Invalid parameter");
         return -1;
     }
     memset(out, 0, sizeof(*out));
@@ -187,7 +187,7 @@ int tcp_stream_follow_pcap(const char *pcap_path,
     struct in_addr ia, ib;
     if (inet_pton(AF_INET, ip_a, &ia) != 1 ||
         inet_pton(AF_INET, ip_b, &ib) != 1) {
-        if (err) snprintf(err, errsz, "IPv4 adresi gecersiz");
+        if (err) snprintf(err, errsz, "Invalid IPv4 address");
         return -1;
     }
     uint32_t a = ntohl(ia.s_addr);
@@ -196,12 +196,12 @@ int tcp_stream_follow_pcap(const char *pcap_path,
     char eb[PCAP_ERRBUF_SIZE] = {0};
     pcap_t *h = pcap_open_offline(pcap_path, eb);
     if (!h) {
-        if (err) snprintf(err, errsz, "%s", eb[0] ? eb : "pcap acilamadi");
+        if (err) snprintf(err, errsz, "%s", eb[0] ? eb : "failed to open pcap");
         return -1;
     }
     int dlt = pcap_datalink(h);
     if (dlt != DLT_EN10MB && dlt != DLT_LINUX_SLL) {
-        if (err) snprintf(err, errsz, "Desteklenmeyen datalink tipi: %d", dlt);
+        if (err) snprintf(err, errsz, "Unsupported datalink type: %d", dlt);
         pcap_close(h);
         return -1;
     }
@@ -248,7 +248,7 @@ int tcp_stream_follow_pcap(const char *pcap_path,
         ts_free_dir(&dirs[0]);
         ts_free_dir(&dirs[1]);
         if (err)
-            snprintf(err, errsz, "Akis PCAP icinde bulunamadi: %s:%d-%s:%d",
+            snprintf(err, errsz, "Flow not found in PCAP: %s:%d-%s:%d",
                      ip_a, port_a, ip_b, port_b);
         return -2;
     }
