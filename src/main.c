@@ -28,6 +28,9 @@
 #include "ai_analyst.h"
 #include "probe_client.h"
 #include "threat_intel.h"
+#include "telemetry_log.h"
+#include "flow_collector.h"
+#include "agent_server.h"
 #include "gui.h"
 #include "siphon_replay.h"
 #include "tcp_stream.h"
@@ -444,6 +447,9 @@ int main(int argc, char *argv[]) {
     license_init();
     ai_analyst_init();
     probe_client_init();
+    telemetry_init();
+    flow_collector_init();
+    agent_server_init();
     tls_keylog_init();
 
     if (!demo_mode && storage_is_ready()) {
@@ -488,6 +494,9 @@ int main(int argc, char *argv[]) {
     /* Temizlik */
     gui_cleanup();
     arp_spoof_stop();
+    agent_server_cleanup();
+    flow_collector_cleanup();
+    telemetry_cleanup();
     probe_client_cleanup();
     tls_keylog_cleanup();
     notifier_cleanup();

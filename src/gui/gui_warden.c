@@ -10,16 +10,22 @@
 #include "gui_internal.h"
 #include "warden_sig.h"
 #include "threat_intel.h"
+#include "telemetry_log.h"
 #include "flight_rec.h"
 
 /* ===== Modul durumu ===== */
 static float g_scroll_alerts = 0.0f;
 static float g_scroll_map    = 0.0f;
+static float g_scroll_xray   = 0.0f;
 
 static char  g_w_search[64]  = {0};
 static int   g_w_search_edit = 0;
 static int   g_w_hide_fp     = 0;
 static int   g_w_dir_filter  = 0; /* 0=ALL, 1=INBOUND, 2=OUTBOUND, 3=LATERAL */
+static int   g_w_right_mode  = 0; /* 0=THREAT ALERTS, 1=LIVE X-RAY TELEMETRY */
+static int   g_w_xray_tab    = 0; /* 0=FLOWS, 1=DNS, 2=TLS, 3=HTTP, 4=SMB/AUTH */
+static char  g_w_xray_q[96]  = {0};
+static int   g_w_xray_q_edit = 0;
 static int   g_w_map_mode    = 0; /* 0 = Host Tehdit Haritasi, 1 = Korelasyonlu Olaylar */
 
 /* Secili alarm (stabil kimlik: snapshot indeksi + son secim) */
@@ -660,8 +666,12 @@ static void w_draw_detail(int x, int y, int w, int h, int raw_idx,
   const char *v_ip = al->port_owner_attacker ? al->src_ip : al->dst_ip;
   uint16_t v_port  = al->port_owner_attacker ? al->src_port : al->dst_port;
 
-  char flow[220];
-  if (al->sensor_id[0] && strcmp(al->sensor_id, "local") != 0)
+  char flow[256];
+  if (al->process_name[0])
+    snprintf(flow, sizeof(flow), "%s:%u  ->  %s:%u  [%s · %s(%u/%s)]",
+             a_ip, a_port, v_ip, v_port, al->sensor_id,
+             al->process_name, (unsigned)al->process_pid, al->username);
+  else if (al->sensor_id[0] && strcmp(al->sensor_id, "local") != 0)
     snprintf(flow, sizeof(flow), "%s:%u  ->  %s:%u  [%s]",
              a_ip, a_port, v_ip, v_port, al->sensor_id);
   else if (al->mitre_tactic[0])
@@ -782,6 +792,160 @@ static void w_draw_detail(int x, int y, int w, int h, int raw_idx,
   }
 }
 
+/* ===== Zeek-Style Live Meta-Log X-Ray Panel (Flows / DNS / TLS / HTTP / SMB) ===== */
+static void w_draw_xray_panel(int rx, int py, int rw, int rem_h) {
+  TelemetryStats ts;
+  telemetry_get_stats(&ts);
+
+  DrawRoundedPanel((Rectangle){(float)rx, (float)py, (float)rw, (float)rem_h},
+                   COLOR_SURFACE, ui_alpha(COLOR_BORDER, 95));
+
+  int hx = rx + 10;
+  /* Mode switch (ALERTS | LIVE X-RAY) */
+  if (ui_toggle_chip((Rectangle){(float)hx, (float)(py + 6), 88.0f, 20.0f},
+                     "THREAT ALERTS", 0, COLOR_RED, 1, 7)) {
+    g_w_right_mode = 0;
+    return;
+  }
+  ui_toggle_chip((Rectangle){(float)(hx + 92), (float)(py + 6), 92.0f, 20.0f},
+                 "LIVE X-RAY", 1, COLOR_ACCENT2, 1, 7);
+
+  /* Sub-tabs: FLOWS | DNS | TLS/JA4 | HTTP | SMB/AUTH */
+  char lbls[5][28];
+  snprintf(lbls[0], sizeof(lbls[0]), "FLOWS (%d)", ts.flow_count);
+  snprintf(lbls[1], sizeof(lbls[1]), "DNS (%d)", ts.dns_count);
+  snprintf(lbls[2], sizeof(lbls[2]), "TLS (%d)", ts.tls_count);
+  snprintf(lbls[3], sizeof(lbls[3]), "HTTP (%d)", ts.http_count);
+  snprintf(lbls[4], sizeof(lbls[4]), "SMB/AUTH (%d)", ts.smb_count);
+
+  int tx = hx + 194;
+  int clr_w = ui_text_w("CLEAR", 7) + 16;
+  int tlim = rx + rw - 10 - clr_w - 6;
+  for (int i = 0; i < 5; i++) {
+    int tw = ui_text_w(lbls[i], 7) + 12;
+    if (tx + tw > tlim) break;
+    if (ui_toggle_chip((Rectangle){(float)tx, (float)(py + 6), (float)tw, 20.0f},
+                       lbls[i], g_w_xray_tab == i, COLOR_GREEN, 1, 7)) {
+      g_w_xray_tab = i;
+      g_scroll_xray = 0;
+    }
+    tx += tw + 4;
+  }
+  if (ui_action_btn((Rectangle){(float)(rx + rw - 10 - clr_w), (float)(py + 6), (float)clr_w, 20.0f},
+                    "CLEAR", COLOR_RED, 1, 7)) {
+    telemetry_clear();
+    g_scroll_xray = 0;
+  }
+
+  /* Structured query bar */
+  int qy = py + 31;
+  Rectangle qbox = {(float)(rx + 10), (float)qy, (float)(rw - 20), 22.0f};
+  if (IsMouseButtonPressed(MOUSE_BUTTON_LEFT)) {
+    if (CheckCollisionPointRec(GetMousePosition(), qbox)) g_w_xray_q_edit = 1;
+    else g_w_xray_q_edit = 0;
+  }
+  ui_textbox(qbox, g_w_xray_q, (int)sizeof(g_w_xray_q), g_w_xray_q_edit != 0);
+  if (IsKeyPressed(KEY_ENTER) || IsKeyPressed(KEY_ESCAPE)) g_w_xray_q_edit = 0;
+  if (!g_w_xray_q[0] && !g_w_xray_q_edit) {
+    DrawTextC("Query: ip:192.168.1.42  dir:outbound  proc:curl  domain:example.com  ja4:...  src:agent",
+              rx + 18, qy + 6, 7, ui_alpha(COLOR_TEXT_DIM, 165));
+  }
+
+  int top = qy + 28;
+  int rows_h = (py + rem_h) - top - 6;
+  if (rows_h < 40) rows_h = 40;
+  DrawRectangle(rx + 6, top - 3, rw - 12, 1, ui_alpha(COLOR_BORDER, 80));
+
+  int row_h = 22;
+  int count = 0;
+  static TelFlowEntry s_flows[256];
+  static TelDnsEntry  s_dns[256];
+  static TelTlsEntry  s_tls[256];
+  static TelHttpEntry s_http[256];
+  static TelSmbEntry  s_smb[256];
+
+  if (g_w_xray_tab == 0) count = telemetry_get_flows(g_w_xray_q, s_flows, 256);
+  else if (g_w_xray_tab == 1) count = telemetry_get_dns(g_w_xray_q, s_dns, 256);
+  else if (g_w_xray_tab == 2) count = telemetry_get_tls(g_w_xray_q, s_tls, 256);
+  else if (g_w_xray_tab == 3) count = telemetry_get_http(g_w_xray_q, s_http, 256);
+  else count = telemetry_get_smb(g_w_xray_q, s_smb, 256);
+
+  if (count == 0) {
+    DrawTextC("No telemetry records match yet — start capture, NetFlow collector, or connect an endpoint agent.",
+              rx + 14, top + 16, 8, COLOR_TEXT_DIM);
+    return;
+  }
+
+  float content_h = (float)(count * row_h);
+  float max_sc = content_h - (float)rows_h;
+  if (max_sc < 0) max_sc = 0;
+  if (g_scroll_xray > max_sc) g_scroll_xray = max_sc;
+  if (g_scroll_xray < 0) g_scroll_xray = 0;
+  Rectangle area = {(float)rx, (float)top, (float)rw, (float)rows_h};
+  if (CheckCollisionPointRec(GetMousePosition(), area) && max_sc > 0) {
+    g_scroll_xray -= GetMouseWheelMove() * 32.0f;
+    if (g_scroll_xray < 0) g_scroll_xray = 0;
+    if (g_scroll_xray > max_sc) g_scroll_xray = max_sc;
+  }
+
+  BeginScissorModeScaled(rx + 2, top, max_sc > 0 ? (rw - 10) : (rw - 4), rows_h);
+  for (int i = 0; i < count; i++) {
+    int iy = top + i * row_h - (int)g_scroll_xray;
+    if (iy + row_h < top || iy > top + rows_h) continue;
+    if (i & 1) DrawRectangle(rx + 4, iy, rw - 12, row_h, (Color){255, 255, 255, 4});
+
+    char line[256];
+    Color lc = COLOR_TEXT_SEC;
+    if (g_w_xray_tab == 0) {
+      const TelFlowEntry *f = &s_flows[i];
+      ui_pill_badge(rx + 8, iy + 3, w_dir_short(f->direction), 7, w_dir_color(f->direction));
+      if (f->ti_hit) lc = COLOR_RED;
+      char pinfo[80] = "";
+      if (f->process_name[0])
+        snprintf(pinfo, sizeof(pinfo), "  proc=%s(%u/%s)", f->process_name, f->process_pid, f->username);
+      snprintf(line, sizeof(line), "%s:%u -> %s:%u  [%s · %s · %llu pkts · %llu B]%s",
+               f->src_ip, f->src_port, f->dst_ip, f->dst_port,
+               f->proto == 6 ? "TCP" : (f->proto == 17 ? "UDP" : "IP"),
+               f->source, (unsigned long long)f->packets, (unsigned long long)f->bytes, pinfo);
+      ui_clip_text(rx + 46, iy + 6, 7, lc, rw - 60, line);
+    } else if (g_w_xray_tab == 1) {
+      const TelDnsEntry *d = &s_dns[i];
+      if (d->ti_hit) lc = COLOR_RED;
+      else if (d->dga_suspect) lc = COLOR_ORANGE;
+      snprintf(line, sizeof(line), "%s  ->  %s  [%s · %s · H=%.2f%s · %s%s%s]",
+               d->src_ip, d->query, d->qtype, d->rcode, d->entropy,
+               d->dga_suspect ? " DGA?" : "", d->source,
+               d->process_name[0] ? " proc=" : "", d->process_name);
+      ui_clip_text(rx + 10, iy + 6, 7, lc, rw - 24, line);
+    } else if (g_w_xray_tab == 2) {
+      const TelTlsEntry *t = &s_tls[i];
+      ui_pill_badge(rx + 8, iy + 3, w_dir_short(t->direction), 7, w_dir_color(t->direction));
+      if (t->ti_hit) lc = COLOR_RED;
+      snprintf(line, sizeof(line), "%s -> %s:%u  SNI=%s  JA3=%.12s  JA4=%s  JA3S=%.12s  %s",
+               t->src_ip, t->dst_ip, t->dst_port, t->sni[0] ? t->sni : "-",
+               t->ja3[0] ? t->ja3 : "-", t->ja4[0] ? t->ja4 : "-",
+               t->ja3s[0] ? t->ja3s : "-", t->cert_note);
+      ui_clip_text(rx + 46, iy + 6, 7, lc, rw - 60, line);
+    } else if (g_w_xray_tab == 3) {
+      const TelHttpEntry *h = &s_http[i];
+      ui_pill_badge(rx + 8, iy + 3, w_dir_short(h->direction), 7, w_dir_color(h->direction));
+      snprintf(line, sizeof(line), "%s -> %s:%u  %s %s%s  UA=%s",
+               h->src_ip, h->dst_ip, h->dst_port, h->method, h->host, h->uri, h->user_agent);
+      ui_clip_text(rx + 46, iy + 6, 7, COLOR_TEXT_SEC, rw - 60, line);
+    } else {
+      const TelSmbEntry *s = &s_smb[i];
+      ui_pill_badge(rx + 8, iy + 3, w_dir_short(s->direction), 7, w_dir_color(s->direction));
+      ui_pill_badge(rx + 46, iy + 3, s->service, 7, COLOR_ORANGE);
+      snprintf(line, sizeof(line), "%s -> %s:%u  %s", s->src_ip, s->dst_ip, s->dst_port, s->detail);
+      ui_clip_text(rx + 106, iy + 6, 7, COLOR_TEXT_SEC, rw - 120, line);
+    }
+  }
+  EndScissorMode();
+  if (max_sc > 0)
+    draw_custom_scrollbar((float)(rx + rw - 6), (float)top, 5.0f,
+                          (float)rows_h, content_h, &g_scroll_xray);
+}
+
 /* ========== Ana WARDEN Paneli ========== */
 void draw_panel_warden(int W, int H) {
   w_refresh_snapshots();
@@ -880,6 +1044,10 @@ void draw_panel_warden(int W, int H) {
 
   int py = y0 + top_h + gap;
   int rem_h = (y0 + total_h) - py;
+  if (g_w_right_mode == 1) {
+    w_draw_xray_panel(rx, py, rw, rem_h);
+    return;
+  }
   int det_h = (sel_valid && rem_h >= 240) ? 136 : 0;
   int tbl_h = det_h > 0 ? (rem_h - det_h - gap) : rem_h;
 
@@ -887,11 +1055,18 @@ void draw_panel_warden(int W, int H) {
   DrawRoundedPanel((Rectangle){(float)rx, (float)py, (float)rw, (float)tbl_h},
                    COLOR_SURFACE, ui_alpha(COLOR_BORDER, 95));
 
-  /* Baslik + aktif filtre cipi + TEMIZLE */
+  /* Baslik + ALERTS/X-RAY gecisi + aktif filtre cipi + TEMIZLE */
   {
     int hx = rx + 10;
-    DrawTextC("THREAT ALERTS", hx, py + 9, 9, COLOR_TEXT);
-    int bx = hx + ui_text_w("THREAT ALERTS", 9) + 7;
+    ui_toggle_chip((Rectangle){(float)hx, (float)(py + 6), 88.0f, 20.0f},
+                   "THREAT ALERTS", 1, COLOR_RED, 1, 7);
+    if (ui_toggle_chip((Rectangle){(float)(hx + 92), (float)(py + 6), 86.0f, 20.0f},
+                       "LIVE X-RAY", 0, COLOR_ACCENT2, 1, 7)) {
+      g_w_right_mode = 1;
+      g_scroll_xray = 0;
+      return;
+    }
+    int bx = hx + 184;
     char cnt[24];
     snprintf(cnt, sizeof(cnt), "%d", view_n);
     bx += ui_pill_badge(bx, py + 7, cnt, 7,

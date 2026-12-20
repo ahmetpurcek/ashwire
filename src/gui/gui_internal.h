@@ -82,9 +82,12 @@ extern float g_phys_scale;
 /* ===== Moduller arasi fonksiyonlar ===== */
 void mon_notice_set(const char *msg);
 int mon_list_has(const char *ip);
+int mon_list_add(const char *ip);
 int mon_list_active(void);
 int mon_list_toggle(const char *ip);
 int mon_list_remove_at(int idx);
+int mon_host_needs_arp_spoof(const char *ip);
+const char *mon_host_mode_label(const char *ip, Color *col_out);
 void ids_rebuild_alert_view(void);
 void mon_list_sync_scope(void);
 void BeginScissorModeScaled(int x, int y, int width, int height);

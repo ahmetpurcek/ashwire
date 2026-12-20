@@ -6,6 +6,8 @@
  * include'lar ve paylasim icin extern/prototip bildirimleri duzenlendi.
  */
 #include "gui_internal.h"
+#include "agent_server.h"
+#include "flow_collector.h"
 
 
 /* ========== Izleme Listesi (paket izleme kapsami) ==========
@@ -38,6 +40,52 @@ int mon_list_has(const char *ip) {
   for (int i = 0; i < g_mon_count; i++)
     if (strcmp(g_mon_ips[i], ip) == 0) return 1;
   return 0;
+}
+
+int mon_list_add(const char *ip) {
+  if (!ip || !ip[0]) return 0;
+  if (mon_list_has(ip)) return 0;
+  if (g_mon_count >= MON_LIST_MAX) return -1;
+  strncpy(g_mon_ips[g_mon_count], ip, MAX_IP_LEN - 1);
+  g_mon_ips[g_mon_count][MAX_IP_LEN - 1] = '\0';
+  g_mon_count++;
+  mon_list_sync_scope();
+  return 1;
+}
+
+int mon_host_needs_arp_spoof(const char *ip) {
+  if (!ip || !ip[0]) return 0;
+  /* Zero-Spoof rule: hosts with an active endpoint agent or NetFlow/sFlow
+   * telemetry are NEVER ARP-spoofed. ARP spoof runs only on manually added
+   * non-agent devices (phones, smart TVs, IoT, cameras) when SPOOF is ON. */
+  if (agent_server_has_host(ip)) return 0;
+  if (flow_collector_has_host(ip)) return 0;
+  return mon_list_has(ip);
+}
+
+const char *mon_host_mode_label(const char *ip, Color *col_out) {
+  if (!ip || !ip[0]) {
+    if (col_out) *col_out = COLOR_TEXT_DIM;
+    return "";
+  }
+  if (agent_server_has_host(ip)) {
+    if (col_out) *col_out = COLOR_GREEN;
+    return "AGENT";
+  }
+  if (flow_collector_has_host(ip)) {
+    if (col_out) *col_out = COLOR_ACCENT2;
+    return "NETFLOW";
+  }
+  if (mon_list_has(ip)) {
+    if (full_monitor_get_capture_mode() == CAPTURE_MODE_ACTIVE_GW_MITM) {
+      if (col_out) *col_out = COLOR_ORANGE;
+      return "ARP-MITM";
+    }
+    if (col_out) *col_out = COLOR_TEXT_SEC;
+    return "PASSIVE";
+  }
+  if (col_out) *col_out = COLOR_TEXT_DIM;
+  return "";
 }
 
 int mon_list_active(void) { return g_mon_count > 0; }

@@ -1,0 +1,60 @@
+name: Build Cross-Platform ashwire-agent
+
+on:
+  push:
+    paths:
+      - 'agent/**'
+      - '.github/workflows/build-agents.yml'
+  workflow_dispatch:
+
+jobs:
+  build-linux:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install OpenSSL dev
+        run: sudo apt-get update && sudo apt-get install -y libssl-dev
+      - name: Build ashwire-agent (Linux x86_64)
+        run: |
+          gcc -std=c11 -O2 -Wall -Wextra -D_GNU_SOURCE \
+            agent/agent_main.c agent/agent_linux.c \
+            -o ashwire-agent-linux-x86_64 -lssl -lcrypto
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ashwire-agent-linux-x86_64
+          path: ashwire-agent-linux-x86_64
+
+  build-windows:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install MinGW-w64
+        run: sudo apt-get update && sudo apt-get install -y gcc-mingw-w64-x86-64
+      - name: Cross-compile ashwire-agent.exe (Windows x86_64, zero external DLLs)
+        run: |
+          x86_64-w64-mingw32-gcc -std=c11 -O2 -Wall -Wextra -static-libgcc \
+            agent/agent_main.c agent/agent_windows.c \
+            -o ashwire-agent-windows-x86_64.exe \
+            -lws2_32 -liphlpapi -lsecur32 -lcrypt32 -lbcrypt -ladvapi32
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ashwire-agent-windows-x86_64
+          path: ashwire-agent-windows-x86_64.exe
+
+  build-macos:
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install OpenSSL via Homebrew
+        run: brew install openssl@3
+      - name: Build ashwire-agent (macOS arm64)
+        run: |
+          OPENSSL_PREFIX=$(brew --prefix openssl@3)
+          clang -std=c11 -O2 -Wall -Wextra \
+            -I"${OPENSSL_PREFIX}/include" -L"${OPENSSL_PREFIX}/lib" \
+            agent/agent_main.c agent/agent_macos.c \
+            -o ashwire-agent-macos-arm64 -lssl -lcrypto
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ashwire-agent-macos-arm64
+          path: ashwire-agent-macos-arm64

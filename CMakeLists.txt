@@ -76,6 +76,9 @@ set(SOURCES
     src/network/warden.c
     src/network/warden_sig.c
     src/network/threat_intel.c
+    src/network/telemetry_log.c
+    src/network/flow_collector.c
+    src/network/agent_server.c
     src/network/raw_inject.c
     src/network/arbiter.c
     src/network/arbiter_ratelimit.c
@@ -225,6 +228,9 @@ set(ASHWIRE_PROBE_SOURCES
     src/network/warden.c
     src/network/warden_sig.c
     src/network/threat_intel.c
+    src/network/telemetry_log.c
+    src/network/flow_collector.c
+    src/network/agent_server.c
     src/network/raw_inject.c
     src/network/arbiter.c
     src/network/arbiter_ratelimit.c
@@ -264,6 +270,33 @@ if(OpenSSL_FOUND)
     endif()
 endif()
 ashwire_harden(ashwire-probe)
+
+# Standalone lightweight zero-driver Linux endpoint agent (no Raylib, no libpcap)
+if(OpenSSL_FOUND AND TARGET OpenSSL::SSL)
+    add_executable(ashwire-agent
+        agent/agent_main.c
+        agent/agent_linux.c
+    )
+    target_include_directories(ashwire-agent PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/agent)
+    target_compile_definitions(ashwire-agent PRIVATE _GNU_SOURCE)
+    target_compile_options(ashwire-agent PRIVATE -Wall -Wextra -Wno-unused-parameter)
+    target_link_libraries(ashwire-agent PRIVATE OpenSSL::SSL OpenSSL::Crypto)
+    ashwire_harden(ashwire-agent)
+endif()
+
+# Optional Windows x86_64 cross-compile target (zero external DLLs, native Win32 Schannel/BCrypt)
+find_program(MINGW_X64_GCC x86_64-w64-mingw32-gcc)
+if(MINGW_X64_GCC)
+    add_custom_target(ashwire-agent-win
+        COMMAND ${MINGW_X64_GCC} -std=c11 -O2 -Wall -Wextra -Wno-cast-function-type -static-libgcc
+            ${CMAKE_CURRENT_SOURCE_DIR}/agent/agent_main.c
+            ${CMAKE_CURRENT_SOURCE_DIR}/agent/agent_windows.c
+            -o ${CMAKE_CURRENT_BINARY_DIR}/ashwire-agent.exe
+            -lws2_32 -liphlpapi -lsecur32 -lcrypt32 -lbcrypt -ladvapi32
+        BYPRODUCTS ${CMAKE_CURRENT_BINARY_DIR}/ashwire-agent.exe
+        COMMENT "Cross-compiling zero-DLL Windows ashwire-agent.exe"
+    )
+endif()
 
 if(ASHWIRE_BUILD_FUZZERS)
     if(CMAKE_C_COMPILER_ID MATCHES "Clang")
@@ -312,6 +345,9 @@ if(BUILD_TESTING)
         src/network/warden.c
         src/network/warden_sig.c
         src/network/threat_intel.c
+        src/network/telemetry_log.c
+        src/network/flow_collector.c
+        src/network/agent_server.c
         src/network/raw_inject.c
         src/network/arbiter.c
         src/network/arbiter_ratelimit.c
@@ -358,6 +394,7 @@ if(BUILD_TESTING)
         test_core_p2
         test_trust_fixes
         test_ndr_phase1
+        test_ndr_phase2
     )
     foreach(t ${ASHWIRE_TESTS})
         add_executable(${t} tests/${t}.c)

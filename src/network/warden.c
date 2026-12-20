@@ -11,6 +11,7 @@
 #include "notifier.h"
 #include "warden_sig.h"
 #include "threat_intel.h"
+#include "telemetry_log.h"
 #include <arpa/inet.h>
 #include <stdio.h>
 #include <string.h>
@@ -2605,6 +2606,83 @@ static void ids_ext_check(const IdsPktInfo *pi, const PacketRecord *pkt) {
     if (ts <= 0) ts = (double)time(NULL);
     char hit[128], desc[256];
 
+    /* --- Telemetry Meta-Log: Flow + HTTP + SMB/SSH/RDP/Kerberos --- */
+    char sip_s[46] = {0}, dip_s[46] = {0};
+    uint8_t pdir = IDS_DIR_UNKNOWN;
+    if (pi->is_ipv4) {
+        ids_ip_to_str(pi->src_ip, sip_s, sizeof(sip_s));
+        ids_ip_to_str(pi->dst_ip, dip_s, sizeof(dip_s));
+        pdir = ids_classify_direction_u32(pi->src_ip, pi->dst_ip, 0);
+        uint8_t pr = pi->is_tcp ? 6 : (pi->is_udp ? 17 : (pi->is_icmp ? 1 : 0));
+        int ti_flow = 0;
+        if (pi->src_ip && threat_intel_check_ip(htonl(pi->src_ip), NULL, 0, NULL, 0)) ti_flow = 1;
+        if (!ti_flow && pi->dst_ip && threat_intel_check_ip(htonl(pi->dst_ip), NULL, 0, NULL, 0)) ti_flow = 1;
+        telemetry_record_flow(sip_s, pi->src_port, dip_s, pi->dst_port, pr, pdir,
+                              1, (uint64_t)(pkt && pkt->length > 0 ? pkt->length : pi->payload_len + 40),
+                              "local", NULL, 0, NULL,
+                              (pi->is_tcp && (pi->tcp_flags & 0x02) && !(pi->tcp_flags & 0x10)) ? "SYN" : "ESTAB",
+                              ti_flow);
+
+        /* HTTP request meta-log */
+        if (pi->is_tcp && pi->payload && pi->payload_len >= 12) {
+            const char *pp = (const char *)pi->payload;
+            if (!strncmp(pp, "GET ", 4) || !strncmp(pp, "POST ", 5) ||
+                !strncmp(pp, "PUT ", 4) || !strncmp(pp, "DELETE ", 7) ||
+                !strncmp(pp, "HEAD ", 5) || !strncmp(pp, "PATCH ", 6) ||
+                !strncmp(pp, "OPTIONS ", 8)) {
+                char meth[12] = {0}, uri[160] = {0}, host[96] = {0}, ua[96] = {0};
+                int n = pi->payload_len < 1024 ? pi->payload_len : 1024;
+                char htmp[1025];
+                memcpy(htmp, pp, (size_t)n);
+                htmp[n] = '\0';
+                char *sp1 = strchr(htmp, ' ');
+                if (sp1 && (size_t)(sp1 - htmp) < sizeof(meth)) {
+                    memcpy(meth, htmp, (size_t)(sp1 - htmp));
+                    char *u = sp1 + 1;
+                    char *sp2 = strpbrk(u, " \r\n");
+                    size_t ul = sp2 ? (size_t)(sp2 - u) : strlen(u);
+                    if (ul >= sizeof(uri)) ul = sizeof(uri) - 1;
+                    memcpy(uri, u, ul);
+                }
+                char *hl = strcasestr(htmp, "\nHost:");
+                if (hl) {
+                    hl += 6; while (*hl == ' ' || *hl == '\t') hl++;
+                    char *he = strpbrk(hl, "\r\n");
+                    size_t hlen = he ? (size_t)(he - hl) : strlen(hl);
+                    if (hlen >= sizeof(host)) hlen = sizeof(host) - 1;
+                    memcpy(host, hl, hlen);
+                }
+                char *ual = strcasestr(htmp, "\nUser-Agent:");
+                if (ual) {
+                    ual += 12; while (*ual == ' ' || *ual == '\t') ual++;
+                    char *ue = strpbrk(ual, "\r\n");
+                    size_t ualen = ue ? (size_t)(ue - ual) : strlen(ual);
+                    if (ualen >= sizeof(ua)) ualen = sizeof(ua) - 1;
+                    memcpy(ua, ual, ualen);
+                }
+                telemetry_record_http(sip_s, dip_s, pi->dst_port, pdir,
+                                      meth, host, uri, ua, 0);
+            }
+        }
+
+        /* Auth / lateral service session meta-log */
+        if (pi->is_tcp && (pi->tcp_flags & 0x02) && !(pi->tcp_flags & 0x10)) {
+            const char *svc = NULL;
+            if (pi->dst_port == 445 || pi->dst_port == 139) svc = "SMB";
+            else if (pi->dst_port == 22) svc = "SSH";
+            else if (pi->dst_port == 3389) svc = "RDP";
+            else if (pi->dst_port == 5985 || pi->dst_port == 5986) svc = "WINRM";
+            else if (pi->dst_port == 88) svc = "KERBEROS";
+            else if (pi->dst_port == 21) svc = "FTP";
+            else if (pi->dst_port == 23) svc = "TELNET";
+            if (svc) {
+                char sdet[96];
+                snprintf(sdet, sizeof(sdet), "TCP SYN session -> :%u", pi->dst_port);
+                telemetry_record_smb(sip_s, dip_s, pi->dst_port, pdir, svc, sdet);
+            }
+        }
+    }
+
     /* --- IOC & Live Threat Intel: IP / CIDR --- */
     if (pi->is_ipv4) {
         char ti_src[48] = {0}, ti_lbl[64] = {0};
@@ -2641,19 +2719,23 @@ static void ids_ext_check(const IdsPktInfo *pi, const PacketRecord *pkt) {
                                       ja3, sizeof(ja3), ja4, sizeof(ja4),
                                       sni, sizeof(sni)) > 0) {
             const char *badname = NULL;
+            int tls_ti = 0;
             if (ja3[0] && wardensig_ja3_known_bad(ja3, &badname)) {
+                tls_ti = 1;
                 snprintf(desc, sizeof(desc), "JA3=%s (%s) JA4=%s", ja3,
                          badname ? badname : "known bad", ja4);
                 ids_raise_alert("Malicious TLS Fingerprint (JA3)", "CRITICAL",
                                 SCORE_KRITIK, pi, desc);
             }
             if (ja3[0] && wardensig_ioc_check_ja3(ja3, hit, sizeof(hit))) {
+                tls_ti = 1;
                 snprintf(desc, sizeof(desc), "IOC Match (JA3): %s | %s",
                          hit, ja3);
                 ids_raise_alert("IOC Match (JA3)", "CRITICAL",
                                 SCORE_KRITIK, pi, desc);
             }
             if (sni[0] && wardensig_ioc_check_domain(sni, hit, sizeof(hit))) {
+                tls_ti = 1;
                 snprintf(desc, sizeof(desc), "IOC Match (Domain): %s | %s",
                          hit, sni);
                 ids_raise_alert("IOC Match (Domain)", "CRITICAL",
@@ -2661,11 +2743,14 @@ static void ids_ext_check(const IdsPktInfo *pi, const PacketRecord *pkt) {
             } else if (sni[0]) {
                 char ti_src[48] = {0}, ti_lbl[64] = {0};
                 if (threat_intel_check_domain(sni, ti_src, sizeof(ti_src), ti_lbl, sizeof(ti_lbl))) {
+                    tls_ti = 1;
                     snprintf(desc, sizeof(desc), "[%s] %s | SNI=%s", ti_src, ti_lbl, sni);
                     ids_raise_alert("Threat Intel Domain Match", "CRITICAL",
                                     SCORE_KRITIK, pi, desc);
                 }
             }
+            telemetry_record_tls(sip_s, dip_s, pi->dst_port, pdir,
+                                 sni, ja3, ja4, "", badname ? badname : "", tls_ti);
             if (wardensig_beacon_observe(pi->src_ip, pi->dst_ip, pi->dst_port,
                                          ts, desc, sizeof(desc))) {
                 ids_raise_alert("C2 Beaconing (Periodic Callback)",
@@ -2682,12 +2767,16 @@ static void ids_ext_check(const IdsPktInfo *pi, const PacketRecord *pkt) {
         if (wardensig_tls_serverhello(pi->payload, pi->payload_len,
                                       ja3s, sizeof(ja3s)) > 0 && ja3s[0]) {
             const char *badname = NULL;
+            int s_ti = 0;
             if (wardensig_ja3s_known_bad(ja3s, &badname)) {
+                s_ti = 1;
                 snprintf(desc, sizeof(desc), "JA3S=%s (%s)", ja3s,
                          badname ? badname : "known C2 server");
                 ids_raise_alert("Malicious TLS Server Fingerprint (JA3S)",
                                 "CRITICAL", SCORE_KRITIK, pi, desc);
             }
+            telemetry_record_tls(sip_s, dip_s, pi->src_port, pdir,
+                                 "", "", "", ja3s, badname ? badname : "ServerHello", s_ti);
         }
     }
 
@@ -2715,17 +2804,23 @@ static void ids_ext_check(const IdsPktInfo *pi, const PacketRecord *pkt) {
         }
     }
 
-    /* --- IOC & Threat Intel: DNS / HTTP domain --- */
+    /* --- IOC & Threat Intel: DNS / HTTP domain + DNS Meta-Log --- */
     if (pi->dns_qname[0]) {
         char ti_src[48] = {0}, ti_lbl[64] = {0};
+        int dns_ti = 0;
         if (wardensig_ioc_check_domain(pi->dns_qname, hit, sizeof(hit))) {
+            dns_ti = 1;
             snprintf(desc, sizeof(desc), "IOC Match (Domain): %s | %s",
                      hit, pi->dns_qname);
             ids_raise_alert("IOC Match (Domain)", "CRITICAL", SCORE_KRITIK, pi, desc);
         } else if (threat_intel_check_domain(pi->dns_qname, ti_src, sizeof(ti_src), ti_lbl, sizeof(ti_lbl))) {
+            dns_ti = 1;
             snprintf(desc, sizeof(desc), "[%s] %s | DNS=%s", ti_src, ti_lbl, pi->dns_qname);
             ids_raise_alert("Threat Intel Domain Match", "CRITICAL", SCORE_KRITIK, pi, desc);
         }
+        telemetry_record_dns(sip_s, dip_s, pi->dns_qname, "A",
+                             pi->dns_is_response ? "NOERROR" : "QUERY",
+                             pi->dns_is_response, 0, dns_ti, "local", NULL);
     }
     if (pkt && pkt->app_domain[0]) {
         char ti_src[48] = {0}, ti_lbl[64] = {0};
@@ -2775,6 +2870,7 @@ static void ids_ext_check(const IdsPktInfo *pi, const PacketRecord *pkt) {
         (pi->dst_port == 445 || pi->dst_port == 139 || pi->src_port == 445)) {
         if (wardensig_smb_admin_share(pi->payload, pi->payload_len,
                                       desc, sizeof(desc))) {
+            telemetry_record_smb(sip_s, dip_s, pi->dst_port, pdir, "SMB", desc);
             ids_raise_alert("SMB Lateral Movement (Admin Share)", "HIGH",
                             SCORE_YUKSEK, pi, desc);
         }

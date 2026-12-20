@@ -29,12 +29,12 @@ static char g_backup_path[256] = "";
 static volatile int g_test_busy = 0;
 static char g_test_res[160] = "";
 
-/* Optional hooks filled in by Step 5 modules (weak/default empty until registered) */
+/* Optional hooks filled in by Step 5 / NDR Phase 2 modules */
 typedef void (*SettingsTabDrawFn)(int cx, int cy, int cw, int ch, int *edit_id);
-static SettingsTabDrawFn g_ext_tab_fn[3] = {NULL, NULL, NULL};
+static SettingsTabDrawFn g_ext_tab_fn[4] = {NULL, NULL, NULL, NULL};
 
 void gui_settings_register_tab(int slot, void (*fn)(int, int, int, int, int *)) {
-  if (slot >= 0 && slot < 3) g_ext_tab_fn[slot] = fn;
+  if (slot >= 0 && slot < 4) g_ext_tab_fn[slot] = fn;
 }
 
 static void set_toast(const char *msg) {
@@ -43,7 +43,7 @@ static void set_toast(const char *msg) {
 }
 
 void gui_settings_open(int tab) {
-  if (tab >= 0 && tab < 5) g_set_tab = tab;
+  if (tab >= 0 && tab < 6) g_set_tab = tab;
   g_set_open = 1;
   g_set_just_opened = 1;
   g_set_edit = 0;
@@ -343,19 +343,19 @@ void gui_settings_draw_modal(int W, int H) {
   }
 
   /* Sub-tab strip inside modal */
-  static const char *const t_lbls[5] = {
-      "GENERAL & DB", "NOTIFICATIONS", "AI ANALYST", "REMOTE PROBE", "LICENSE"
+  static const char *const t_lbls[6] = {
+      "GENERAL & DB", "NOTIFICATIONS", "AI ANALYST", "REMOTE PROBE", "AGENTS & FLOWS", "LICENSE"
   };
   int tx = mx + 14;
   int ty = my + 34;
-  for (int i = 0; i < 5; i++) {
-    int tw = ui_text_w(t_lbls[i], 7) + 18;
+  for (int i = 0; i < 6; i++) {
+    int tw = ui_text_w(t_lbls[i], 7) + 14;
     if (ui_toggle_chip((Rectangle){(float)tx, (float)ty, (float)tw, 21.0f},
                        t_lbls[i], g_set_tab == i, COLOR_ACCENT2, 1, 7)) {
       g_set_tab = i;
       g_set_edit = 0;
     }
-    tx += tw + 6;
+    tx += tw + 5;
   }
   DrawRectangle(mx + 12, ty + 27, mw - 24, 1, ui_alpha(COLOR_BORDER, 110));
 
@@ -368,7 +368,7 @@ void gui_settings_draw_modal(int W, int H) {
     draw_tab_general(cx, cy, cw, ch);
   } else if (g_set_tab == 1) {
     draw_tab_notifications(cx, cy, cw, ch);
-  } else if (g_set_tab >= 2 && g_set_tab <= 4) {
+  } else if (g_set_tab >= 2 && g_set_tab <= 5) {
     int slot = g_set_tab - 2;
     if (g_ext_tab_fn[slot]) {
       g_ext_tab_fn[slot](cx, cy, cw, ch, &g_set_edit);

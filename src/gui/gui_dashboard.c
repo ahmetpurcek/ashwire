@@ -537,11 +537,18 @@ static void draw_dash_devices_panel(int x, int y, int w, int h, int blk_eng) {
     int text_x = (int)item_r.x + 19;
     int text_lim = (int)mbtn.x - 6;
 
-    const char *pill_txt = is_blk ? "CUT"
-                                  : (is_gw ? "GW"
-                                           : (is_local ? "LOCAL" : NULL));
-    Color pill_col = is_blk ? COLOR_RED
-                            : (is_gw ? COLOR_ACCENT2 : COLOR_GREEN);
+    const char *pill_txt = NULL;
+    Color pill_col = COLOR_GREEN;
+    if (is_blk) {
+      pill_txt = "CUT"; pill_col = COLOR_RED;
+    } else if (is_gw) {
+      pill_txt = "GW"; pill_col = COLOR_ACCENT2;
+    } else if (is_local) {
+      pill_txt = "LOCAL"; pill_col = COLOR_GREEN;
+    } else {
+      const char *mlbl = mon_host_mode_label(d->ip, &pill_col);
+      if (mlbl[0]) pill_txt = mlbl;
+    }
     int pill_need = pill_txt ? (ui_text_w(pill_txt, 7) + 14) : 0;
 
     int ip_max_w = text_lim - text_x - pill_need;
@@ -686,7 +693,9 @@ static void draw_mon_list_panel(int rx, int ry, int rw, int rh) {
         DrawRectangleRounded(row, ui_roundness(row, 3.0f), 4, (Color){255, 255, 255, 3});
       }
 
-      DrawCircle((int)row.x + 8, iy + 11, 2.5f, COLOR_GREEN);
+      Color mcol = COLOR_GREEN;
+      const char *mlbl = mon_host_mode_label(g_mon_ips[i], &mcol);
+      DrawCircle((int)row.x + 8, iy + 11, 2.5f, mcol);
 
       Rectangle xb = {row.x + row.width - 22, (float)(iy + 3), 18.0f, 16.0f};
       int over_x = CheckCollisionPointRec(GetMousePosition(), xb);
@@ -694,11 +703,17 @@ static void draw_mon_list_panel(int rx, int ry, int rw, int rh) {
       int ip_x = (int)row.x + 17;
       DrawTextC(g_mon_ips[i], ip_x, iy + 6, 9, COLOR_TEXT);
 
+      int badge_w = mlbl[0] ? (ui_text_w(mlbl, 7) + 12) : 0;
+      int badge_x = (int)xb.x - 4 - badge_w;
+      if (mlbl[0] && badge_x > ip_x + ui_text_w(g_mon_ips[i], 9) + 6) {
+        ui_pill_badge(badge_x, iy + 3, mlbl, 7, mcol);
+      }
+
       const char *mm = mon_list_mac_of(g_mon_ips[i]);
       if (mm && mm[0]) {
-        int mac_x = ip_x + ui_text_w(g_mon_ips[i], 9) + 10;
-        int mac_max = (int)xb.x - 6 - mac_x;
-        if (mac_max > 40)
+        int mac_x = ip_x + ui_text_w(g_mon_ips[i], 9) + 8;
+        int mac_max = (mlbl[0] ? badge_x : (int)xb.x) - 6 - mac_x;
+        if (mac_max > 42)
           ui_clip_text(mac_x, iy + 7, 7, COLOR_TEXT_DIM, mac_max, mm);
       }
 
@@ -1011,8 +1026,18 @@ void capture_start_all(void) {
   arp_spoof_set_full_mitm(0);
   if (full_monitor_get_capture_mode() != CAPTURE_MODE_PASSIVE &&
       g_scan.gateway_ip[0] && g_scan.local_iface[0]) {
+    /* Sync selective ARP targets immediately: Agent & NetFlow hosts are
+     * strictly excluded (Zero-Spoof); only manually added non-agent hosts
+     * (phones, smart TVs, IoT) enter the ARP spoof target list. */
+    static Device spoof_devs[MAX_DEVICES];
+    int scnt = 0;
+    for (int mi = 0; mi < g_scan.device_count && scnt < MAX_DEVICES; mi++)
+      if (mon_host_needs_arp_spoof(g_scan.devices[mi].ip))
+        spoof_devs[scnt++] = g_scan.devices[mi];
+    arp_spoof_sync_targets(spoof_devs, scnt, g_scan.gateway_ip, g_scan.local_ip);
     full_monitor_set_capture_mode(CAPTURE_MODE_ACTIVE_GW_MITM);
-    arp_spoof_start_all(g_scan.gateway_ip, g_scan.local_iface);
+    if (scnt > 0)
+      arp_spoof_start_all(g_scan.gateway_ip, g_scan.local_iface);
   }
 }
 
@@ -1037,7 +1062,8 @@ void capture_start_for(const char *ip) {
    * bizden gecsin (hedef <-> partner 2 yonlu zehirleme). Boylece hedef
    * TV'ye, laptop'a vs. ne gonderiyorsa paketleri gorunur olur. */
   int is_local = (strcmp(ip, g_scan.local_ip) == 0);
-  if (!is_local && full_monitor_get_capture_mode() != CAPTURE_MODE_PASSIVE &&
+  int allow_spoof = (!is_local && mon_host_needs_arp_spoof(ip));
+  if (allow_spoof && full_monitor_get_capture_mode() != CAPTURE_MODE_PASSIVE &&
       g_scan.gateway_ip[0] && g_scan.local_iface[0]) {
     full_monitor_set_capture_mode(CAPTURE_MODE_ACTIVE_FULL_MITM);
     arp_spoof_sync_partners(g_scan.devices, g_scan.device_count,
@@ -1170,8 +1196,13 @@ static void draw_right_panel_device(int rx, int ry, int rw, int rh) {
     Color rolec = is_gw ? COLOR_ACCENT2 : (is_local ? COLOR_GREEN : COLOR_TEXT_SEC);
     if (bx + ui_text_w(role, 7) + 12 <= badge_lim)
       bx += ui_pill_badge(bx, ry + 7, role, 7, rolec) + 5;
-    if (mon_in && bx + ui_text_w("WATCHED", 7) + 12 <= badge_lim)
-      bx += ui_pill_badge(bx, ry + 7, "WATCHED", 7, COLOR_GREEN) + 5;
+    if (mon_in) {
+      Color mcol = COLOR_GREEN;
+      const char *mlbl = mon_host_mode_label(dev->ip, &mcol);
+      const char *use = mlbl[0] ? mlbl : "WATCHED";
+      if (bx + ui_text_w(use, 7) + 12 <= badge_lim)
+        bx += ui_pill_badge(bx, ry + 7, use, 7, mcol) + 5;
+    }
     if (blk_act && bx + ui_text_w("ARP CUT", 7) + 12 <= badge_lim)
       ui_pill_badge(bx, ry + 7, "ARP CUT", 7, COLOR_RED);
   }

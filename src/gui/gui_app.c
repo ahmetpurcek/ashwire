@@ -7,6 +7,7 @@
  */
 #include "gui_internal.h"
 #include "demo.h"
+#include "agent_server.h"
 
 /* ===== Modul durumu ===== */
 GuiTab g_active_tab = TAB_DASHBOARD;
@@ -304,13 +305,25 @@ void gui_draw(void) {
     g_ids_alert_count =
         ids_get_alerts_snapshot(g_ids_alerts_snapshot, IDS_MAX_GUI_ALERTS);
     ids_rebuild_alert_view();
+
+    /* Hybrid auto-watchlist: automatically register connected endpoint agent
+     * IPs into the monitored scope (marked AGENT / Zero-Spoof). */
+    {
+      char aips[AGENT_MAX_HOSTS][46];
+      int an = agent_server_get_host_ips(aips, AGENT_MAX_HOSTS);
+      for (int ai = 0; ai < an; ai++) {
+        mon_list_add(aips[ai]);
+      }
+    }
+
     if (g_capture_all) {
-      /* Izleme listesi kapsami: yalnizca listedeki cihazlar spoof edilir.
-       * Bos listede izleme zaten baslatilamaz (capture_start_all kapisi). */
+      /* Selective ARP-Spoof rule: ONLY manually added non-agent / non-NetFlow
+       * devices (phones, IoT, cameras) receive ARP spoof. Agent & NetFlow
+       * hosts are strictly excluded (Zero-Spoof). */
       static Device mondevs[MAX_DEVICES];
       int mcnt = 0;
       for (int mi = 0; mi < g_scan.device_count && mcnt < MAX_DEVICES; mi++)
-        if (mon_list_has(g_scan.devices[mi].ip))
+        if (mon_host_needs_arp_spoof(g_scan.devices[mi].ip))
           mondevs[mcnt++] = g_scan.devices[mi];
       arp_spoof_sync_targets(mondevs, mcnt, g_scan.gateway_ip,
                              g_scan.local_ip);

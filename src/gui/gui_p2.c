@@ -5,6 +5,8 @@
 #include "gui_internal.h"
 #include "ai_analyst.h"
 #include "probe_client.h"
+#include "agent_server.h"
+#include "flow_collector.h"
 #include "license.h"
 
 /* ===== Settings Tab 2: AI ANALYST ===== */
@@ -25,7 +27,13 @@ static char     g_pr_ep[192] = "127.0.0.1:9443";
 static char     g_pr_tok[128] = "";
 static char     g_pr_pin[96] = "";
 
-/* ===== Settings Tab 4: LICENSE ===== */
+/* ===== Settings Tab 4: AGENTS & NETFLOW (Zero-Spoof) ===== */
+static char     g_ag_port[12] = "9444";
+static char     g_nf_port[12] = "2055";
+static char     g_sf_port[12] = "6343";
+static int      g_rtr_snip    = 0; /* 0=OPNsense, 1=MikroTik, 2=UniFi, 3=OpenWrt */
+
+/* ===== Settings Tab 5: LICENSE ===== */
 static char     g_lic_input[512] = "";
 static char     g_lic_msg[160] = "";
 
@@ -637,8 +645,146 @@ void gui_ai_draw_modal(int W, int H) {
   }
 }
 
+static void draw_tab_agents_flows(int cx, int cy, int cw, int ch, int *edit_id) {
+  AgentServerStats as;
+  agent_server_get_stats(&as);
+  FlowCollectorStats fc;
+  flow_collector_get_stats(&fc);
+  int y = cy;
+
+  /* ---- Section 1: Endpoint Agent Server (TLS 1.3 + HMAC-SHA256) ---- */
+  char ahint[112];
+  snprintf(ahint, sizeof(ahint), "%s · %d/%d agents · %llu events · %llu alerts",
+           as.running ? "ONLINE" : "STOPPED", as.connected_agents, as.total_agents,
+           (unsigned long long)as.events_rx, (unsigned long long)as.alerts_raised);
+  ui_section_header(cx, y, cw, "ENDPOINT AGENTS (Windows / macOS / Linux · ZERO-SPOOF)",
+                    COLOR_GREEN, ahint, as.running ? COLOR_GREEN : COLOR_TEXT_DIM);
+  y += 20;
+
+  DrawTextC("PORT", cx, y + 6, 7, COLOR_TEXT_DIM);
+  p2_tb(450, (Rectangle){(float)(cx + 34), (float)y, 58.0f, 21.0f}, g_ag_port, (int)sizeof(g_ag_port), edit_id);
+  if (ui_action_btn((Rectangle){(float)(cx + 98), (float)y, 82.0f, 21.0f},
+                    as.running ? "STOP" : "START TLS",
+                    as.running ? COLOR_RED : COLOR_GREEN, 1, 7)) {
+    if (as.running) agent_server_stop();
+    else agent_server_start("0.0.0.0", atoi(g_ag_port) > 0 ? atoi(g_ag_port) : 9444, NULL);
+  }
+  if (ui_action_btn((Rectangle){(float)(cx + 186), (float)y, 94.0f, 21.0f},
+                    "COPY TOKEN", COLOR_ACCENT2, as.token[0] != '\0', 7)) {
+    SetClipboardText(as.token);
+    mon_notice_set("Agent auth token copied to clipboard");
+  }
+  if (ui_action_btn((Rectangle){(float)(cx + 286), (float)y, 114.0f, 21.0f},
+                    "COPY CMD (WIN/LIN)", COLOR_ACCENT2, as.token[0] != '\0', 7)) {
+    char cmd[256];
+    snprintf(cmd, sizeof(cmd), "ashwire-agent --server %s:%d --token %s",
+             g_scan.local_ip[0] ? g_scan.local_ip : "127.0.0.1",
+             as.port > 0 ? as.port : 9444, as.token);
+    SetClipboardText(cmd);
+    mon_notice_set("Agent launch command copied to clipboard");
+  }
+  if (as.cert_fp[0]) {
+    char fpb[48];
+    snprintf(fpb, sizeof(fpb), "PIN: %.16s...", as.cert_fp);
+    ui_clip_text(cx + 408, y + 6, 7, COLOR_TEXT_DIM, cw - 408, fpb);
+  }
+  y += 26;
+
+  /* Connected Agents list (compact) */
+  AgentHostInfo ags[16];
+  int an = agent_server_get_agents(ags, 16);
+  int ah = an > 0 ? (an * 20 + 8) : 26;
+  if (ah > 88) ah = 88;
+  Rectangle ar = {(float)cx, (float)y, (float)cw, (float)ah};
+  DrawRectangleRounded(ar, 0.04f, 4, COLOR_SURFACE2);
+  DrawRectangleRoundedLinesEx(ar, 0.04f, 4, 1.0f, ui_alpha(COLOR_BORDER, 110));
+  if (an == 0) {
+    char sample[192];
+    snprintf(sample, sizeof(sample),
+             "Connected agents auto-join Watchlist as [AGENT · ZERO-SPOOF]. Token: %.24s...",
+             as.token[0] ? as.token : "(start server)");
+    ui_clip_text(cx + 8, y + 7, 7, COLOR_TEXT_DIM, cw - 16, sample);
+  } else {
+    int ay = y + 4;
+    for (int i = 0; i < an && ay + 18 <= y + ah; i++) {
+      draw_led((float)(cx + 10), (float)(ay + 7), 2.8f,
+               ags[i].connected ? COLOR_GREEN : COLOR_TEXT_DIM, ags[i].connected);
+      char row[192];
+      snprintf(row, sizeof(row), "%s (%s) · %s [ZERO-SPOOF] · %u conns · %u listen · %llu alerts",
+               ags[i].hostname, ags[i].os, ags[i].ip, ags[i].active_conns,
+               ags[i].listen_ports, (unsigned long long)ags[i].alerts_raised);
+      ui_clip_text(cx + 20, ay + 2, 7, COLOR_TEXT_SEC, cw - 28, row);
+      ay += 20;
+    }
+  }
+  y += ah + 12;
+
+  /* ---- Section 2: NetFlow v5/v9 / IPFIX & sFlow v5 Collector ---- */
+  char fhint[128];
+  snprintf(fhint, sizeof(fhint), "%s · v5:%llu v9:%llu IPFIX:%llu sFlow:%llu · %d hosts",
+           fc.running ? "LISTENING" : "STOPPED",
+           (unsigned long long)fc.flows_v5, (unsigned long long)fc.flows_v9,
+           (unsigned long long)fc.flows_ipfix, (unsigned long long)fc.flows_sflow,
+           fc.observed_hosts);
+  ui_section_header(cx, y, cw, "ROUTER FLOW COLLECTOR (NetFlow v5/v9 · IPFIX · sFlow v5)",
+                    COLOR_ACCENT2, fhint, fc.running ? COLOR_GREEN : COLOR_TEXT_DIM);
+  y += 20;
+
+  DrawTextC("NF/IPFIX", cx, y + 6, 7, COLOR_TEXT_DIM);
+  p2_tb(451, (Rectangle){(float)(cx + 56), (float)y, 54.0f, 21.0f}, g_nf_port, (int)sizeof(g_nf_port), edit_id);
+  DrawTextC("sFLOW", cx + 118, y + 6, 7, COLOR_TEXT_DIM);
+  p2_tb(452, (Rectangle){(float)(cx + 156), (float)y, 54.0f, 21.0f}, g_sf_port, (int)sizeof(g_sf_port), edit_id);
+  if (ui_action_btn((Rectangle){(float)(cx + 218), (float)y, 96.0f, 21.0f},
+                    fc.running ? "STOP UDP" : "START UDP",
+                    fc.running ? COLOR_RED : COLOR_GREEN, 1, 7)) {
+    if (fc.running) flow_collector_stop();
+    else flow_collector_start(atoi(g_nf_port), atoi(g_sf_port));
+  }
+  ui_clip_text(cx + 322, y + 6, 7, COLOR_TEXT_DIM, cw - 322, fc.status);
+  y += 26;
+
+  /* Router quick-config snippets */
+  static const char *const rnames[4] = { "OPNsense", "MikroTik", "UniFi / Edge", "OpenWrt" };
+  int rx = cx;
+  for (int i = 0; i < 4; i++) {
+    int rw = ui_text_w(rnames[i], 7) + 14;
+    if (ui_toggle_chip((Rectangle){(float)rx, (float)y, (float)rw, 19.0f},
+                       rnames[i], g_rtr_snip == i, COLOR_ACCENT2, 1, 7))
+      g_rtr_snip = i;
+    rx += rw + 4;
+  }
+  const char *lip = g_scan.local_ip[0] ? g_scan.local_ip : "<ASHWIRE_IP>";
+  char snip[256];
+  if (g_rtr_snip == 0)
+    snprintf(snip, sizeof(snip), "OPNsense UI -> Reporting -> NetFlow: Listening=LAN, Version=v9, Destinations=%s:%s", lip, g_nf_port);
+  else if (g_rtr_snip == 1)
+    snprintf(snip, sizeof(snip), "/ip/traffic-flow set enabled=yes interfaces=all ; /ip/traffic-flow/target add dst-address=%s port=%s version=9", lip, g_nf_port);
+  else if (g_rtr_snip == 2)
+    snprintf(snip, sizeof(snip), "UniFi Network -> Settings -> System -> Integrations -> NetFlow: Collector=%s Port=%s Version=9", lip, g_nf_port);
+  else
+    snprintf(snip, sizeof(snip), "opkg install softflowd && softflowd -i br-lan -v 9 -n %s:%s", lip, g_nf_port);
+
+  if (ui_action_btn((Rectangle){(float)(cx + cw - 86), (float)y, 86.0f, 19.0f},
+                    "COPY SNIPPET", COLOR_GREEN, 1, 7)) {
+    SetClipboardText(snip);
+    mon_notice_set("Router NetFlow config copied to clipboard");
+  }
+  y += 24;
+
+  int rem_h = (cy + ch) - y - 4;
+  if (rem_h < 34) rem_h = 34;
+  Rectangle sbox = {(float)cx, (float)y, (float)cw, (float)rem_h};
+  DrawRectangleRounded(sbox, 0.04f, 4, COLOR_TERMINAL_BG);
+  DrawRectangleRoundedLinesEx(sbox, 0.04f, 4, 1.0f, ui_alpha(COLOR_BORDER, 110));
+  ui_clip_text(cx + 8, y + 8, 7, COLOR_GREEN, cw - 16, snip);
+  if (rem_h >= 40)
+    ui_clip_text(cx + 8, y + 24, 7, COLOR_TEXT_DIM, cw - 16,
+                 "Tip: Phones/IoT without agents can either flow via Router NetFlow (Zero-Spoof) or be manually watched with ARP-MITM.");
+}
+
 void gui_p2_init(void) {
   gui_settings_register_tab(0, draw_tab_ai);
   gui_settings_register_tab(1, draw_tab_probe);
-  gui_settings_register_tab(2, draw_tab_license);
+  gui_settings_register_tab(2, draw_tab_agents_flows);
+  gui_settings_register_tab(3, draw_tab_license);
 }

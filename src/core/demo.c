@@ -18,6 +18,7 @@
 #include "dossier.h"
 #include "cve_db.h"
 #include "storage.h"
+#include "telemetry_log.h"
 
 #include <arpa/inet.h>
 #include <stdio.h>
@@ -1094,6 +1095,26 @@ static void demo_seed_storage_history(void) {
                        47220, 445, "MEDIUM", 64.0, 74, 0, "", "", "28 distinct ports probed over 180s");
 }
 
+static void demo_seed_telemetry(void) {
+    telemetry_record_flow("10.42.0.199", 54120, "185.220.101.4", 443, 6, IDS_DIR_OUTBOUND,
+                          142, 68400, "agent:rogue-kali", "ncat", 4812, "kali", "ESTAB", 1);
+    telemetry_record_flow("10.42.0.41", 51890, "10.42.0.15", 445, 6, IDS_DIR_LATERAL,
+                          84, 49152, "agent:dev-ws-01", "smbclient", 3102, "dev", "ESTAB", 0);
+    telemetry_record_flow("10.42.0.22", 49112, "45.142.212.61", 8443, 6, IDS_DIR_OUTBOUND,
+                          610, 412000, "netflow:10.42.0.1", "", 0, "", "FLOW", 1);
+    telemetry_record_dns("10.42.0.199", "1.1.1.1", "x8k2m9q7v3z1p5n4.evil-c2.example", "A",
+                         "NXDOMAIN", 1, 1, 1, "local", "");
+    telemetry_record_dns("10.42.0.41", "10.42.0.1", "api.github.com", "A",
+                         "NOERROR", 1, 0, 0, "local", "");
+    telemetry_record_tls("10.42.0.199", "45.142.212.61", 443, IDS_DIR_OUTBOUND,
+                         "pool.minexmr.com", "72a589da586844d7f0818ce684948eea",
+                         "t13d1516h2_8daaf6152771_e5627efa2ab1", "", "Cobalt Strike", 1);
+    telemetry_record_http("10.42.0.199", "10.42.0.10", 80, IDS_DIR_LATERAL,
+                          "GET", "prod-web-01.lan", "/login?user=admin'+OR+1=1--", "sqlmap/1.7", 200);
+    telemetry_record_smb("10.42.0.199", "10.42.0.15", 445, IDS_DIR_LATERAL,
+                         "SMB", "Admin share access: \\\\10.42.0.15\\ADMIN$");
+}
+
 void demo_init_all(void) {
     if (!g_demo_active) return;
 
@@ -1105,6 +1126,7 @@ void demo_init_all(void) {
     demo_seed_aegis();
     demo_seed_dossier_notes();
     demo_seed_storage_history();
+    demo_seed_telemetry();
     demo_seed_initial_packets();
 
     printf("[DEMO] Ashwire demo mode ready: %d hosts, 14 IDS alerts, 5 SONAR targets, "
