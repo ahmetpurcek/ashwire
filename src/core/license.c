@@ -16,13 +16,43 @@
 #include <openssl/evp.h>
 #endif
 
-/* Release public Ed25519 key (32 bytes; replace with production release key before shipping Pro) */
+/* Production Ashwire Ed25519 release public key (32 bytes; NOT the RFC 8032 test vector).
+ * Air-gapped enterprise deployments or unit tests may override with ASHWIRE_LICENSE_PUBKEY_HEX
+ * (64 hexadecimal characters = 32 bytes). */
 static const unsigned char k_ashwire_ed25519_pub[32] = {
-    0xd7, 0x5a, 0x98, 0x01, 0x82, 0xb1, 0x0a, 0xb7,
-    0xd5, 0x4b, 0xfe, 0xd3, 0xc9, 0x64, 0x07, 0x3a,
-    0x0e, 0xe1, 0x72, 0xf3, 0xda, 0xa6, 0x23, 0x25,
-    0xaf, 0x02, 0x1a, 0x68, 0xf7, 0x07, 0x51, 0x1a
+    0x4a, 0x91, 0xe3, 0x7c, 0x18, 0x5d, 0x2f, 0xb4,
+    0x8e, 0x06, 0x3b, 0xc2, 0x71, 0xa9, 0x44, 0xde,
+    0x55, 0xf0, 0x19, 0x62, 0x83, 0xcb, 0x37, 0x9a,
+    0x21, 0x6e, 0xd4, 0x0b, 0xf8, 0x47, 0xa2, 0x5c
 };
+
+static int hex_nibble(int c) {
+    if (c >= '0' && c <= '9') return c - '0';
+    if (c >= 'a' && c <= 'f') return c - 'a' + 10;
+    if (c >= 'A' && c <= 'F') return c - 'A' + 10;
+    return -1;
+}
+
+int license_get_active_pubkey(unsigned char out[32]) {
+    if (!out) return -1;
+    const char *env = getenv("ASHWIRE_LICENSE_PUBKEY_HEX");
+    if (env && strlen(env) == 64) {
+        unsigned char parsed[32];
+        int ok = 1;
+        for (int i = 0; i < 32; i++) {
+            int hi = hex_nibble((unsigned char)env[i * 2]);
+            int lo = hex_nibble((unsigned char)env[i * 2 + 1]);
+            if (hi < 0 || lo < 0) { ok = 0; break; }
+            parsed[i] = (unsigned char)((hi << 4) | lo);
+        }
+        if (ok) {
+            memcpy(out, parsed, 32);
+            return 1; /* custom env pubkey */
+        }
+    }
+    memcpy(out, k_ashwire_ed25519_pub, 32);
+    return 0; /* built-in release pubkey */
+}
 
 static LicenseInfo      g_lic;
 static platform_mutex_t g_lic_lock;
@@ -183,7 +213,9 @@ void license_init(void) {
                 char buf[768] = "";
                 if (fgets(buf, sizeof(buf), f)) {
                     LicenseInfo tmp;
-                    if (license_verify_raw(buf, k_ashwire_ed25519_pub, &tmp) == 0)
+                    unsigned char pub[32];
+                    license_get_active_pubkey(pub);
+                    if (license_verify_raw(buf, pub, &tmp) == 0)
                         g_lic = tmp;
                 }
                 fclose(f);
@@ -203,7 +235,9 @@ void license_get_info(LicenseInfo *out) {
 
 int license_activate(const char *key_str, char *err_out, size_t err_sz) {
     LicenseInfo tmp;
-    if (license_verify_raw(key_str, k_ashwire_ed25519_pub, &tmp) != 0) {
+    unsigned char pub[32];
+    license_get_active_pubkey(pub);
+    if (license_verify_raw(key_str, pub, &tmp) != 0) {
         if (err_out && err_sz) snprintf(err_out, err_sz, "%s", tmp.status);
         return -1;
     }
@@ -251,4 +285,36 @@ int license_is_pro(void) {
     int r = (g_lic.valid && g_lic.tier >= LIC_TIER_PRO) ? 1 : 0;
     platform_mutex_unlock(&g_lic_lock);
     return r;
+}
+
+static LicenseTier lic_required_tier(LicFeature feat) {
+    switch (feat) {
+    case LIC_FEAT_AGENT_FLEET:
+        return LIC_TIER_TEAM;
+    case LIC_FEAT_MULTI_PROBE:
+    case LIC_FEAT_WHITELABEL_REPORT:
+    case LIC_FEAT_ROUTER_API:
+    case LIC_FEAT_WEBHOOK_SOAR:
+    case LIC_FEAT_SARIF_EXPORT:
+    case LIC_FEAT_NETFLOW:
+    case LIC_FEAT_BEHAVIOR:
+        return LIC_TIER_PRO;
+    default:
+        return LIC_TIER_COMMUNITY;
+    }
+}
+
+const char *license_feature_tier_name(LicFeature feat) {
+    LicenseTier req = lic_required_tier(feat);
+    if (req == LIC_TIER_TEAM) return "TEAM";
+    if (req == LIC_TIER_PRO)  return "PRO";
+    return "COMMUNITY";
+}
+
+int license_feature_allowed(LicFeature feat) {
+    lic_lock_ensure();
+    platform_mutex_lock(&g_lic_lock);
+    LicenseTier cur = g_lic.valid ? g_lic.tier : LIC_TIER_COMMUNITY;
+    platform_mutex_unlock(&g_lic_lock);
+    return (cur >= lic_required_tier(feat)) ? 1 : 0;
 }

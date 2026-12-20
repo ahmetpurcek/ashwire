@@ -57,8 +57,21 @@ typedef enum {
     DOSSIER_FMT_HTML     = 0,
     DOSSIER_FMT_MARKDOWN = 1,
     DOSSIER_FMT_JSON     = 2,
-    DOSSIER_FMT_PDF      = 3
+    DOSSIER_FMT_PDF      = 3,
+    DOSSIER_FMT_CSV      = 4,
+    DOSSIER_FMT_SARIF    = 5
 } DossierExportFormat;
+
+/* ===== Kanit Tabanli Uyumluluk Matrisi Satiri (CIS v8 / ISO 27001 / NIS2 / KVKK) ===== */
+typedef struct {
+    char domain[48];
+    char cis_v8[24];
+    char iso_27001[24];
+    char nis2_kvkk[32];
+    char status[16];      /* "PASS", "WARN", "FAIL" */
+    char evidence[192];   /* Gercek motor verisinden uretilen kanit metni */
+    char remediation[192];
+} DossierComplianceRow;
 
 typedef enum {
     DOSSIER_SCOPE_NETWORK = 0,  /* Tum ag denetim raporu */
@@ -349,6 +362,10 @@ int dossier_export_report(const DossierSnapshot *snap,
                           const DossierExportOpts *opts,
                           char *out_path, size_t out_path_sz,
                           char *err_out, size_t err_sz);
+
+/* Kanit tabanli 12-kontrol CIS v8 / ISO 27001:2022 / NIS2 / KVKK matrisi olusturur */
+int dossier_build_compliance(const DossierSnapshot *snap,
+                             DossierComplianceRow *out, int max_rows);
 
 /* Olusturulan HTML/rapor dosyasini kullanicinin varsayilan tarayicisinda acar (non-blocking) */
 int dossier_open_in_browser(const char *path);

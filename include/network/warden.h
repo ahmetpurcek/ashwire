@@ -249,6 +249,25 @@ void        ids_ingest_remote_flow(const char *sensor_id, const char *src_ip,
                                    uint16_t dst_port, uint8_t proto,
                                    uint64_t pkt_count, uint64_t byte_count);
 
+/* NDR Faz 3: Persistent False-Positive Suppression / Whitelist */
+typedef struct {
+    long long id;
+    char      sig_pattern[64];
+    char      host_ip[46];
+    char      extra[64];
+    char      reason[96];
+    time_t    created_at;
+} IdsSuppressRule;
+
+long long ids_suppress_add(const char *sig_pattern, const char *host_ip,
+                           const char *extra, const char *reason);
+int       ids_suppress_remove(long long id);
+int       ids_suppress_list(IdsSuppressRule *out, int max);
+int       ids_suppress_count(void);
+void      ids_suppress_reload(void);
+int       ids_is_suppressed(const char *sig_name, const char *src_ip,
+                            const char *dst_ip, const char *desc);
+
 /* Demo modu tohumlama API */
 void ids_demo_seed_alert(const IdsGuiAlert *a);
 void ids_demo_seed_host(const char *ip, const char *hostname,

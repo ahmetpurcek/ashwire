@@ -2343,6 +2343,50 @@ int atlas_get_host_rates(AtlasHostRate *out, int max_count) {
     return n;
 }
 
+int atlas_get_attack_paths(AtlasAttackPath *out, int max_paths) {
+    if (!out || max_paths <= 0) return 0;
+    IdsIncident incs[32];
+    int in = ids_get_incidents_snapshot(incs, 32);
+    if (in <= 0) return 0;
+    int np = 0;
+    for (int i = 0; i < in && np < max_paths; i++) {
+        if (!incs[i].attacker_ip[0] || !incs[i].victim_ip[0]) continue;
+        AtlasAttackPath *p = &out[np];
+        memset(p, 0, sizeof(*p));
+        snprintf(p->hops[0], sizeof(p->hops[0]), "%.45s", incs[i].attacker_ip);
+        snprintf(p->hops[1], sizeof(p->hops[1]), "%.45s", incs[i].victim_ip);
+        p->hop_count = 2;
+        p->killchain = incs[i].killchain;
+        p->max_score = incs[i].max_score;
+
+        /* Chain downstream lateral / exfil hops where victim became a pivot attacker */
+        const char *cur = p->hops[1];
+        for (int step = 0; step < ATLAS_MAX_PATH_HOPS - 2; step++) {
+            int extended = 0;
+            for (int j = 0; j < in; j++) {
+                if (strcmp(incs[j].attacker_ip, cur) != 0 || !incs[j].victim_ip[0]) continue;
+                int dup = 0;
+                for (int h = 0; h < p->hop_count; h++)
+                    if (strcmp(p->hops[h], incs[j].victim_ip) == 0) { dup = 1; break; }
+                if (dup) continue;
+                snprintf(p->hops[p->hop_count], sizeof(p->hops[0]), "%.45s", incs[j].victim_ip);
+                cur = p->hops[p->hop_count];
+                p->hop_count++;
+                if (incs[j].killchain > p->killchain) p->killchain = incs[j].killchain;
+                if (incs[j].max_score > p->max_score) p->max_score = incs[j].max_score;
+                extended = 1;
+                break;
+            }
+            if (!extended) break;
+        }
+        snprintf(p->summary, sizeof(p->summary), "%s -> %s (%d hops, %s)",
+                 p->hops[0], p->hops[p->hop_count - 1], p->hop_count,
+                 incs[i].last_sig[0] ? incs[i].last_sig : "correlated incident");
+        np++;
+    }
+    return np;
+}
+
 void atlas_demo_seed_geo(const char *ip, const char *domain, const char *ptr,
                          const char *country, const char *city,
                          const char *isp, const char *asn, const char *org) {

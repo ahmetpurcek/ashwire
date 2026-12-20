@@ -54,7 +54,8 @@ enum {
     AEGIS_ACT_RATE_LIMIT  = 1u << 3,  /* ARBITER Hiz Limiti (tc/HTB) */
     AEGIS_ACT_ARBITER_BLK = 1u << 4,  /* ARBITER Domain Engelle (DNS+RST) */
     AEGIS_ACT_SONAR_SCAN  = 1u << 5,  /* SONAR Top 100 tarama baslat */
-    AEGIS_ACT_PCAP_REC    = 1u << 6   /* Adli PCAP kaydi baslat */
+    AEGIS_ACT_PCAP_REC    = 1u << 6,  /* Adli PCAP kaydi baslat */
+    AEGIS_ACT_WEBHOOK     = 1u << 7   /* SIEM / Ticket / SOAR HTTPS POST Webhook */
 };
 
 /* ===== Olay / Mudahale Durumu ===== */
@@ -81,6 +82,8 @@ typedef struct {
     char             pattern[128];     /* imza / domain / port listesi / vendor (virgullu) */
     char             target_ip[MAX_IP_LEN];      /* "" = any LAN host, else specific host IP */
     char             action_domain[MAX_DOMAIN_LEN]; /* explicit domain for BLOCK DOMAIN ("" = matched) */
+    char             webhook_url[256]; /* HTTPS/HTTP URL for AEGIS_ACT_WEBHOOK */
+    char             webhook_fmt[24];  /* "generic", "slack", "discord", "splunk_hec", "thehive", "jira" */
     unsigned         actions;          /* AEGIS_ACT_* bitmask */
     int              rl_down_kbps;     /* Hiz limiti indirme (kbps) */
     int              rl_up_kbps;       /* Hiz limiti yukleme (kbps) */
@@ -105,6 +108,8 @@ typedef struct {
     char             target_mac[MAX_MAC_LEN];
     char             domain[MAX_DOMAIN_LEN];
     char             pcap_path[192];
+    char             webhook_url[256];
+    char             webhook_fmt[24];
     char             detail[192];
     char             outcome[128];
     int              rl_down_kbps;
@@ -146,6 +151,10 @@ typedef int (*AegisWatchlistHasFn)(const char *ip);
 void aegis_init(void);
 void aegis_cleanup(void);
 void aegis_set_watchlist_hooks(AegisWatchlistHasFn has_fn, AegisWatchlistFn set_fn);
+
+/* NDR Faz 3: Direct SIEM/Ticket webhook dispatch (Slack/Discord/Splunk/TheHive/Jira/Generic) */
+/* Webhook SOAR dispatch (HTTP/HTTPS POST for Slack/Discord/Splunk HEC/TheHive/Jira/Generic) */
+int  aegis_dispatch_webhook(const AegisEvent *ev, char *err_out, size_t err_sz);
 
 /* ===== Calisma Modu & Kalicilik ===== */
 void      aegis_set_mode(AegisMode mode);

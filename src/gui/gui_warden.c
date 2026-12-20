@@ -22,7 +22,8 @@ static char  g_w_search[64]  = {0};
 static int   g_w_search_edit = 0;
 static int   g_w_hide_fp     = 0;
 static int   g_w_dir_filter  = 0; /* 0=ALL, 1=INBOUND, 2=OUTBOUND, 3=LATERAL */
-static int   g_w_right_mode  = 0; /* 0=THREAT ALERTS, 1=LIVE X-RAY TELEMETRY */
+static int   g_w_right_mode  = 0; /* 0=THREAT ALERTS, 1=LIVE X-RAY TELEMETRY, 2=FP SUPPRESSIONS */
+static float g_scroll_sup    = 0.0f;
 static int   g_w_xray_tab    = 0; /* 0=FLOWS, 1=DNS, 2=TLS, 3=HTTP, 4=SMB/AUTH */
 static char  g_w_xray_q[96]  = {0};
 static int   g_w_xray_q_edit = 0;
@@ -739,8 +740,19 @@ static void w_draw_detail(int x, int y, int w, int h, int raw_idx,
     *removed_raw_out = raw_idx;
   }
 
+  int sup_w = ui_text_w("SUPPRESS", 7) + 12;
+  Rectangle supb = {delb.x - 5.0f - (float)sup_w, (float)ty, (float)sup_w, 20.0f};
+  if (ui_action_btn(supb, "SUPPRESS", COLOR_AMBER, 1, 7)) {
+    ids_suppress_add(al->sig_name, a_ip, "", "Analyst suppressed from WARDEN");
+    ids_set_alert_status(raw_idx, IDS_ALERT_STATUS_FALSEPOS);
+    al->status = IDS_ALERT_STATUS_FALSEPOS;
+    char msg[112];
+    snprintf(msg, sizeof(msg), "Suppressed '%s' for %s (persisted in SQLite)", al->sig_name, a_ip);
+    mon_notice_set(msg);
+  }
+
   int ev_w = ui_text_w(al->evidence_pcap[0] ? "EVIDENCE PCAP" : "EVIDENCE", 7) + 14;
-  Rectangle evb = {delb.x - 6.0f - (float)ev_w, (float)ty, (float)ev_w, 20.0f};
+  Rectangle evb = {supb.x - 5.0f - (float)ev_w, (float)ty, (float)ev_w, 20.0f};
   int have_ev = (al->evidence_pcap[0] != '\0' || flight_rec_evidence_count() > 0 ||
                  flight_rec_last_evidence_path()[0] != '\0');
   if (ui_action_btn(evb, al->evidence_pcap[0] ? "EVIDENCE PCAP" : "EVIDENCE",
@@ -801,14 +813,24 @@ static void w_draw_xray_panel(int rx, int py, int rw, int rem_h) {
                    COLOR_SURFACE, ui_alpha(COLOR_BORDER, 95));
 
   int hx = rx + 10;
-  /* Mode switch (ALERTS | LIVE X-RAY) */
+  /* Mode switch (ALERTS | LIVE X-RAY | SUPPRESSIONS) */
   if (ui_toggle_chip((Rectangle){(float)hx, (float)(py + 6), 88.0f, 20.0f},
                      "THREAT ALERTS", 0, COLOR_RED, 1, 7)) {
     g_w_right_mode = 0;
     return;
   }
-  ui_toggle_chip((Rectangle){(float)(hx + 92), (float)(py + 6), 92.0f, 20.0f},
+  ui_toggle_chip((Rectangle){(float)(hx + 92), (float)(py + 6), 84.0f, 20.0f},
                  "LIVE X-RAY", 1, COLOR_ACCENT2, 1, 7);
+  {
+    char slbl[32];
+    snprintf(slbl, sizeof(slbl), "SUPPRESS (%d)", ids_suppress_count());
+    if (ui_toggle_chip((Rectangle){(float)(hx + 180), (float)(py + 6), 86.0f, 20.0f},
+                       slbl, 0, COLOR_AMBER, 1, 7)) {
+      g_w_right_mode = 2;
+      g_scroll_sup = 0.0f;
+      return;
+    }
+  }
 
   /* Sub-tabs: FLOWS | DNS | TLS/JA4 | HTTP | SMB/AUTH */
   char lbls[5][28];
@@ -818,7 +840,7 @@ static void w_draw_xray_panel(int rx, int py, int rw, int rem_h) {
   snprintf(lbls[3], sizeof(lbls[3]), "HTTP (%d)", ts.http_count);
   snprintf(lbls[4], sizeof(lbls[4]), "SMB/AUTH (%d)", ts.smb_count);
 
-  int tx = hx + 194;
+  int tx = hx + 272;
   int clr_w = ui_text_w("CLEAR", 7) + 16;
   int tlim = rx + rw - 10 - clr_w - 6;
   for (int i = 0; i < 5; i++) {
@@ -946,6 +968,87 @@ static void w_draw_xray_panel(int rx, int py, int rw, int rem_h) {
                           (float)rows_h, content_h, &g_scroll_xray);
 }
 
+/* ===== Persistent FP Suppression / Whitelist Manager Panel ===== */
+static void w_draw_suppressions_panel(int rx, int py, int rw, int rem_h) {
+  DrawRoundedPanel((Rectangle){(float)rx, (float)py, (float)rw, (float)rem_h},
+                   COLOR_SURFACE, ui_alpha(COLOR_BORDER, 95));
+
+  int hx = rx + 10;
+  if (ui_toggle_chip((Rectangle){(float)hx, (float)(py + 6), 88.0f, 20.0f},
+                     "THREAT ALERTS", 0, COLOR_RED, 1, 7)) {
+    g_w_right_mode = 0;
+    return;
+  }
+  if (ui_toggle_chip((Rectangle){(float)(hx + 92), (float)(py + 6), 84.0f, 20.0f},
+                     "LIVE X-RAY", 0, COLOR_ACCENT2, 1, 7)) {
+    g_w_right_mode = 1;
+    g_scroll_xray = 0;
+    return;
+  }
+  IdsSuppressRule rules[64];
+  int rn = ids_suppress_list(rules, 64);
+  char slbl[32];
+  snprintf(slbl, sizeof(slbl), "SUPPRESS (%d)", rn);
+  ui_toggle_chip((Rectangle){(float)(hx + 180), (float)(py + 6), 86.0f, 20.0f},
+                 slbl, 1, COLOR_AMBER, 1, 7);
+  DrawTextC("Persisted in SQLite — click REMOVE to re-enable alerts",
+            hx + 276, py + 10, 7, COLOR_TEXT_DIM);
+
+  DrawRectangle(rx + 6, py + 30, rw - 12, 1, ui_alpha(COLOR_BORDER, 90));
+
+  int hy = py + 35;
+  DrawTextC("SIGNATURE PATTERN", rx + 12, hy, 7, COLOR_ACCENT2);
+  DrawTextC("HOST / SCOPE", rx + 240, hy, 7, COLOR_TEXT_DIM);
+  DrawTextC("REASON", rx + 370, hy, 7, COLOR_TEXT_DIM);
+  DrawRectangle(rx + 6, hy + 13, rw - 12, 1, ui_alpha(COLOR_BORDER, 60));
+
+  int top = hy + 16;
+  int rows_h = rem_h - (top - py) - 8;
+  if (rows_h < 32) rows_h = 32;
+
+  if (rn == 0) {
+    DrawTextC("No false-positive suppression rules configured. Select any WARDEN alert and click SUPPRESS to silence benign noise.",
+              rx + 14, top + 14, 8, COLOR_TEXT_DIM);
+    return;
+  }
+
+  const int row_h = 26;
+  float content_h = (float)(rn * row_h + 6);
+  float max_sc = content_h - (float)rows_h;
+  if (max_sc < 0.0f) max_sc = 0.0f;
+  Rectangle clip = {(float)rx, (float)top, (float)rw, (float)rows_h};
+  if (CheckCollisionPointRec(GetMousePosition(), clip)) {
+    float wh = GetMouseWheelMove();
+    if (wh != 0.0f) g_scroll_sup -= wh * 32.0f;
+  }
+  if (g_scroll_sup < 0.0f) g_scroll_sup = 0.0f;
+  if (g_scroll_sup > max_sc) g_scroll_sup = max_sc;
+
+  BeginScissorModeScaled(rx + 2, top, rw - 12, rows_h);
+  for (int i = 0; i < rn; i++) {
+    int y = top + i * row_h - (int)g_scroll_sup;
+    if (y + row_h < top || y > top + rows_h) continue;
+    Rectangle r = {(float)(rx + 6), (float)y, (float)(rw - 20), (float)(row_h - 3)};
+    DrawRectangleRounded(r, 0.08f, 4, (i & 1) ? COLOR_SURFACE2 : COLOR_PANEL);
+    ui_clip_text(rx + 12, y + 6, 8, COLOR_TEXT, 222, rules[i].sig_pattern);
+    ui_clip_text(rx + 240, y + 6, 7, COLOR_ACCENT2, 124,
+                 rules[i].host_ip[0] ? rules[i].host_ip : "*");
+    ui_clip_text(rx + 370, y + 6, 7, COLOR_TEXT_SEC, rw - 460,
+                 rules[i].reason[0] ? rules[i].reason : "Suppressed");
+    if (ui_action_btn((Rectangle){(float)(rx + rw - 82), (float)(y + 2), 62.0f, 19.0f},
+                      "REMOVE", COLOR_RED, 1, 7)) {
+      ids_suppress_remove(rules[i].id);
+      mon_notice_set("Suppression rule removed.");
+      break;
+    }
+  }
+  EndScissorMode();
+  if (max_sc > 0.0f) {
+    draw_custom_scrollbar((float)(rx + rw - 8), (float)top, 5.0f,
+                          (float)rows_h, content_h, &g_scroll_sup);
+  }
+}
+
 /* ========== Ana WARDEN Paneli ========== */
 void draw_panel_warden(int W, int H) {
   w_refresh_snapshots();
@@ -1048,6 +1151,10 @@ void draw_panel_warden(int W, int H) {
     w_draw_xray_panel(rx, py, rw, rem_h);
     return;
   }
+  if (g_w_right_mode == 2) {
+    w_draw_suppressions_panel(rx, py, rw, rem_h);
+    return;
+  }
   int det_h = (sel_valid && rem_h >= 240) ? 136 : 0;
   int tbl_h = det_h > 0 ? (rem_h - det_h - gap) : rem_h;
 
@@ -1055,18 +1162,26 @@ void draw_panel_warden(int W, int H) {
   DrawRoundedPanel((Rectangle){(float)rx, (float)py, (float)rw, (float)tbl_h},
                    COLOR_SURFACE, ui_alpha(COLOR_BORDER, 95));
 
-  /* Baslik + ALERTS/X-RAY gecisi + aktif filtre cipi + TEMIZLE */
+  /* Baslik + ALERTS/X-RAY/SUPPRESS gecisi + aktif filtre cipi + TEMIZLE */
   {
     int hx = rx + 10;
     ui_toggle_chip((Rectangle){(float)hx, (float)(py + 6), 88.0f, 20.0f},
                    "THREAT ALERTS", 1, COLOR_RED, 1, 7);
-    if (ui_toggle_chip((Rectangle){(float)(hx + 92), (float)(py + 6), 86.0f, 20.0f},
+    if (ui_toggle_chip((Rectangle){(float)(hx + 92), (float)(py + 6), 84.0f, 20.0f},
                        "LIVE X-RAY", 0, COLOR_ACCENT2, 1, 7)) {
       g_w_right_mode = 1;
       g_scroll_xray = 0;
       return;
     }
-    int bx = hx + 184;
+    char slbl[32];
+    snprintf(slbl, sizeof(slbl), "SUPPRESS (%d)", ids_suppress_count());
+    if (ui_toggle_chip((Rectangle){(float)(hx + 180), (float)(py + 6), 86.0f, 20.0f},
+                       slbl, 0, COLOR_AMBER, 1, 7)) {
+      g_w_right_mode = 2;
+      g_scroll_sup = 0.0f;
+      return;
+    }
+    int bx = hx + 272;
     char cnt[24];
     snprintf(cnt, sizeof(cnt), "%d", view_n);
     bx += ui_pill_badge(bx, py + 7, cnt, 7,

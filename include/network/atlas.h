@@ -227,6 +227,20 @@ typedef struct {
 
 int atlas_get_host_rates(AtlasHostRate *out, int max_count);
 
+/* NDR Faz 3: Correlated Multi-Hop Attack Path / Blast Radius */
+#define ATLAS_MAX_ATTACK_PATHS 16
+#define ATLAS_MAX_PATH_HOPS     6
+
+typedef struct {
+    char     hops[ATLAS_MAX_PATH_HOPS][MAX_IP_LEN];
+    int      hop_count;
+    int      killchain;        /* 1=Recon, 2=Lateral/Exploit, 3=C2/Exfil */
+    double   max_score;
+    char     summary[128];
+} AtlasAttackPath;
+
+int atlas_get_attack_paths(AtlasAttackPath *out, int max_paths);
+
 /* Demo modu: dis IP GeoIP / PTR / DNS zenginlestirme tohumu */
 void atlas_demo_seed_geo(const char *ip, const char *domain, const char *ptr,
                          const char *country, const char *city,

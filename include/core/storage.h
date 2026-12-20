@@ -186,6 +186,42 @@ int  storage_record_risk_snapshot(const char *grade, float avg_score,
                                   int host_count);
 int  storage_load_risk_snapshots(StorageRiskPoint *out, int max);
 
+typedef struct {
+    char   host_ip[MAX_IP_LEN];
+    time_t first_seen;
+    int    samples;
+    int    upload_count;
+    double upload_mean;
+    double upload_m2;
+} StorageBehProfile;
+
+typedef struct {
+    char   host_ip[MAX_IP_LEN];
+    char   peer_ip[MAX_IP_LEN];
+    int    dst_port;
+    time_t first_seen;
+} StorageBehEdge;
+
+typedef struct {
+    long long id;
+    char      sig_pattern[64];
+    char      host_ip[MAX_IP_LEN];
+    char      extra[64];
+    char      reason[96];
+    time_t    created_at;
+} StorageSuppression;
+
+/* Behavioral baseline & FP suppression persistence */
+int  storage_save_behavior_profile(const StorageBehProfile *p);
+int  storage_load_behavior_profiles(StorageBehProfile *out, int max);
+int  storage_save_behavior_edge(const char *host_ip, const char *peer_ip, int dst_port, time_t first_seen);
+int  storage_load_behavior_edges(StorageBehEdge *out, int max);
+
+long long storage_add_suppression(const char *sig_pattern, const char *host_ip,
+                                  const char *extra, const char *reason);
+int  storage_delete_suppression(long long id);
+int  storage_load_suppressions(StorageSuppression *out, int max);
+
 /* Maintenance: retention & backup */
 int  storage_apply_retention(int keep_days);
 int  storage_backup_to(const char *dest_path);

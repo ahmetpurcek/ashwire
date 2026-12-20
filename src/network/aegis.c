@@ -15,16 +15,24 @@
 #include "arp_block.h"
 #include "atlas.h"
 
+#include <arpa/inet.h>
 #include <ctype.h>
 #include <errno.h>
 #include <math.h>
+#include <netdb.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <strings.h>
+#include <sys/socket.h>
 #include <sys/stat.h>
+#include <sys/time.h>
 #include <sys/types.h>
 #include <unistd.h>
+#ifdef HAVE_OPENSSL
+#include <openssl/ssl.h>
+#include <openssl/err.h>
+#endif
 
 #define AG_COOL_MAX    256
 
@@ -341,6 +349,215 @@ static void ag_append_txt(char *dst, size_t sz, const char *part) {
     else       snprintf(dst, sz, "%s", part);
 }
 
+/* ===== Webhook SOAR Dispatch (Slack / Discord / Splunk HEC / TheHive / Jira / Generic) ===== */
+static void ag_json_esc(const char *in, char *out, size_t sz) {
+    if (!out || sz == 0) return;
+    size_t j = 0;
+    for (size_t i = 0; in && in[i] && j + 2 < sz; i++) {
+        unsigned char c = (unsigned char)in[i];
+        if (c == '"' || c == '\\') { out[j++] = '\\'; out[j++] = (char)c; }
+        else if (c == '\n') { out[j++] = '\\'; out[j++] = 'n'; }
+        else if (c == '\r') { out[j++] = '\\'; out[j++] = 'r'; }
+        else if (c == '\t') { out[j++] = '\\'; out[j++] = 't'; }
+        else if (c >= 0x20) { out[j++] = (char)c; }
+    }
+    out[j] = '\0';
+}
+
+int aegis_dispatch_webhook(const AegisEvent *ev, char *err_out, size_t err_sz) {
+    if (err_out && err_sz) err_out[0] = '\0';
+    if (!ev || !ev->webhook_url[0]) {
+        if (err_out && err_sz) snprintf(err_out, err_sz, "missing webhook URL");
+        return -1;
+    }
+
+    int use_tls = 0;
+    const char *p = ev->webhook_url;
+    if (strncmp(p, "https://", 8) == 0) { use_tls = 1; p += 8; }
+    else if (strncmp(p, "http://", 7) == 0) { use_tls = 0; p += 7; }
+    else {
+        if (err_out && err_sz) snprintf(err_out, err_sz, "URL must start with http:// or https://");
+        return -1;
+    }
+
+    char host[128] = "", path[256] = "/";
+    int port = use_tls ? 443 : 80;
+    const char *slash = strchr(p, '/');
+    size_t hlen = slash ? (size_t)(slash - p) : strlen(p);
+    if (slash) snprintf(path, sizeof(path), "%.255s", slash);
+    if (hlen == 0 || hlen >= sizeof(host)) {
+        if (err_out && err_sz) snprintf(err_out, err_sz, "invalid webhook host");
+        return -1;
+    }
+    memcpy(host, p, hlen);
+    host[hlen] = '\0';
+    char *colon = strrchr(host, ':');
+    if (colon && !strchr(colon, ']')) {
+        *colon = '\0';
+        int pt = atoi(colon + 1);
+        if (pt > 0 && pt <= 65535) port = pt;
+    }
+
+    /* Build JSON payload by format */
+    char erule[128], eip[64], emac[32], edom[192], edet[256], eout[192];
+    ag_json_esc(ev->rule_name, erule, sizeof(erule));
+    ag_json_esc(ev->target_ip, eip, sizeof(eip));
+    ag_json_esc(ev->target_mac, emac, sizeof(emac));
+    ag_json_esc(ev->domain, edom, sizeof(edom));
+    ag_json_esc(ev->detail, edet, sizeof(edet));
+    ag_json_esc(ev->outcome, eout, sizeof(eout));
+
+    char body[1536];
+    const char *fmt = ev->webhook_fmt[0] ? ev->webhook_fmt : "generic";
+    if (strcasecmp(fmt, "slack") == 0) {
+        snprintf(body, sizeof(body),
+                 "{\"text\":\"[ASHWIRE AEGIS] *%s* triggered on `%s` (%s) — %s\"}",
+                 erule, eip, aegis_trigger_name(ev->trigger), edet);
+    } else if (strcasecmp(fmt, "discord") == 0) {
+        snprintf(body, sizeof(body),
+                 "{\"content\":\"**[ASHWIRE AEGIS]** %s on `%s` — %s\"}",
+                 erule, eip, edet);
+    } else if (strcasecmp(fmt, "splunk_hec") == 0) {
+        snprintf(body, sizeof(body),
+                 "{\"time\":%ld,\"sourcetype\":\"ashwire:aegis\",\"event\":{"
+                 "\"rule_id\":%d,\"rule\":\"%s\",\"trigger\":\"%s\","
+                 "\"target_ip\":\"%s\",\"target_mac\":\"%s\",\"domain\":\"%s\","
+                 "\"detail\":\"%s\",\"status\":\"%s\"}}",
+                 (long)(ev->created_ts ? ev->created_ts : time(NULL)),
+                 ev->rule_id, erule, aegis_trigger_name(ev->trigger),
+                 eip, emac, edom, edet, aegis_status_name(ev->status));
+    } else if (strcasecmp(fmt, "thehive") == 0) {
+        snprintf(body, sizeof(body),
+                 "{\"title\":\"[ASHWIRE] %s (%s)\",\"description\":\"%s\","
+                 "\"type\":\"external\",\"source\":\"ashwire\","
+                 "\"sourceRef\":\"aegis-%d-%ld\",\"severity\":3,"
+                 "\"artifacts\":[{\"dataType\":\"ip\",\"data\":\"%s\"}]}",
+                 erule, eip, edet, ev->rule_id,
+                 (long)(ev->created_ts ? ev->created_ts : time(NULL)), eip);
+    } else if (strcasecmp(fmt, "teams") == 0) {
+        snprintf(body, sizeof(body),
+                 "{\"@type\":\"MessageCard\",\"@context\":\"http://schema.org/extensions\","
+                 "\"themeColor\":\"F54844\",\"summary\":\"[ASHWIRE AEGIS] %s\","
+                 "\"title\":\"[ASHWIRE AEGIS] %s (%s)\",\"text\":\"%s\"}",
+                 erule, erule, eip, edet);
+    } else if (strcasecmp(fmt, "pagerduty") == 0) {
+        snprintf(body, sizeof(body),
+                 "{\"event_action\":\"trigger\",\"payload\":{\"summary\":\"[ASHWIRE] %s on %s: %s\","
+                 "\"source\":\"%s\",\"severity\":\"critical\",\"component\":\"ashwire-aegis\","
+                 "\"custom_details\":{\"rule_id\":%d,\"mac\":\"%s\",\"domain\":\"%s\"}}}",
+                 erule, eip, edet, eip, ev->rule_id, emac, edom);
+    } else if (strcasecmp(fmt, "wazuh") == 0) {
+        snprintf(body, sizeof(body),
+                 "{\"integration\":\"ashwire\",\"aegis\":{\"rule_id\":%d,\"rule\":\"%s\","
+                 "\"trigger\":\"%s\",\"srcip\":\"%s\",\"mac\":\"%s\",\"domain\":\"%s\","
+                 "\"detail\":\"%s\",\"status\":\"%s\",\"timestamp\":%ld}}",
+                 ev->rule_id, erule, aegis_trigger_name(ev->trigger),
+                 eip, emac, edom, edet, aegis_status_name(ev->status),
+                 (long)(ev->created_ts ? ev->created_ts : time(NULL)));
+    } else if (strcasecmp(fmt, "jira") == 0) {
+        snprintf(body, sizeof(body),
+                 "{\"fields\":{\"summary\":\"[ASHWIRE AEGIS] %s on %s\","
+                 "\"description\":\"Trigger: %s\\nTarget: %s (%s)\\nDetail: %s\"}}",
+                 erule, eip, aegis_trigger_name(ev->trigger), eip, emac, edet);
+    } else {
+        snprintf(body, sizeof(body),
+                 "{\"source\":\"ashwire\",\"module\":\"aegis\",\"rule_id\":%d,"
+                 "\"rule\":\"%s\",\"trigger\":\"%s\",\"target_ip\":\"%s\","
+                 "\"target_mac\":\"%s\",\"domain\":\"%s\",\"detail\":\"%s\","
+                 "\"outcome\":\"%s\",\"timestamp\":%ld}",
+                 ev->rule_id, erule, aegis_trigger_name(ev->trigger),
+                 eip, emac, edom, edet, eout,
+                 (long)(ev->created_ts ? ev->created_ts : time(NULL)));
+    }
+
+    char port_s[16];
+    snprintf(port_s, sizeof(port_s), "%d", port);
+    struct addrinfo hints, *res = NULL;
+    memset(&hints, 0, sizeof(hints));
+    hints.ai_family = AF_UNSPEC;
+    hints.ai_socktype = SOCK_STREAM;
+    if (getaddrinfo(host, port_s, &hints, &res) != 0 || !res) {
+        if (err_out && err_sz) snprintf(err_out, err_sz, "DNS resolve failed: %.64s", host);
+        return -1;
+    }
+
+    int fd = -1;
+    for (struct addrinfo *ai = res; ai; ai = ai->ai_next) {
+        fd = socket(ai->ai_family, ai->ai_socktype, ai->ai_protocol);
+        if (fd < 0) continue;
+        struct timeval tv = { 3, 0 };
+        setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv));
+        setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &tv, sizeof(tv));
+        if (connect(fd, ai->ai_addr, ai->ai_addrlen) == 0) break;
+        close(fd);
+        fd = -1;
+    }
+    freeaddrinfo(res);
+    if (fd < 0) {
+        if (err_out && err_sz) snprintf(err_out, err_sz, "connect failed: %.64s:%d", host, port);
+        return -1;
+    }
+
+    char req[2304];
+    int req_len = snprintf(req, sizeof(req),
+        "POST %s HTTP/1.1\r\n"
+        "Host: %s:%d\r\n"
+        "User-Agent: Ashwire-AEGIS/1.0\r\n"
+        "Content-Type: application/json\r\n"
+        "Content-Length: %zu\r\n"
+        "Connection: close\r\n\r\n%s",
+        path, host, port, strlen(body), body);
+
+    char resp[512] = "";
+    ssize_t rn = -1;
+    if (use_tls) {
+#ifdef HAVE_OPENSSL
+        SSL_CTX *ctx = SSL_CTX_new(TLS_client_method());
+        SSL *ssl = ctx ? SSL_new(ctx) : NULL;
+        if (!ssl) {
+            if (ctx) SSL_CTX_free(ctx);
+            close(fd);
+            if (err_out && err_sz) snprintf(err_out, err_sz, "TLS init failed");
+            return -1;
+        }
+        SSL_set_tlsext_host_name(ssl, host);
+        SSL_set_fd(ssl, fd);
+        if (SSL_connect(ssl) != 1) {
+            SSL_free(ssl);
+            SSL_CTX_free(ctx);
+            close(fd);
+            if (err_out && err_sz) snprintf(err_out, err_sz, "TLS handshake failed");
+            return -1;
+        }
+        int wn = SSL_write(ssl, req, req_len);
+        if (wn > 0) rn = SSL_read(ssl, resp, (int)sizeof(resp) - 1);
+        SSL_shutdown(ssl);
+        SSL_free(ssl);
+        SSL_CTX_free(ctx);
+#else
+        close(fd);
+        if (err_out && err_sz) snprintf(err_out, err_sz, "HTTPS requires OpenSSL");
+        return -1;
+#endif
+    } else {
+        ssize_t wn = send(fd, req, (size_t)req_len, MSG_NOSIGNAL);
+        if (wn > 0) rn = recv(fd, resp, sizeof(resp) - 1, 0);
+    }
+    close(fd);
+
+    if (rn <= 0) {
+        if (err_out && err_sz) snprintf(err_out, err_sz, "empty HTTP response");
+        return -1;
+    }
+    resp[rn] = '\0';
+    int http_code = 0;
+    if (sscanf(resp, "HTTP/%*d.%*d %d", &http_code) != 1 || http_code < 200 || http_code >= 300) {
+        if (err_out && err_sz) snprintf(err_out, err_sz, "HTTP %d", http_code);
+        return -1;
+    }
+    return 0;
+}
+
 static void ag_execute_actions_unlocked(AegisEvent *ev) {
     unsigned applied = 0;
     int any_fail = 0;
@@ -449,6 +666,20 @@ static void ag_execute_actions_unlocked(AegisEvent *ev) {
         ag_append_txt(out, sizeof(out), "Notified");
     }
 
+    /* 8. Harici Webhook SOAR (Slack / Discord / Splunk HEC / TheHive / Jira / Generic) */
+    if ((ev->actions & AEGIS_ACT_WEBHOOK) && ev->webhook_url[0]) {
+        char wh_err[96] = "";
+        if (aegis_dispatch_webhook(ev, wh_err, sizeof(wh_err)) == 0) {
+            applied |= AEGIS_ACT_WEBHOOK;
+            ag_append_txt(out, sizeof(out), "Webhook");
+        } else {
+            any_fail = 1;
+            char wb[64];
+            snprintf(wb, sizeof(wb), "Webhook err(%.40s)", wh_err[0] ? wh_err : "fail");
+            ag_append_txt(out, sizeof(out), wb);
+        }
+    }
+
     ev->applied_actions = applied;
     if (applied == 0 && any_fail) {
         ev->status = AEGIS_EV_FAILED;
@@ -546,15 +777,17 @@ int aegis_save_config(void) {
     fprintf(fp, "MODE|%d\n", (int)g_ag_mode);
     for (int i = 0; i < g_ag_rule_n; i++) {
         const AegisRule *r = &g_ag_rules[i];
-        char nm[64], pt[128], tip[MAX_IP_LEN], adom[MAX_DOMAIN_LEN];
+        char nm[64], pt[128], tip[MAX_IP_LEN], adom[MAX_DOMAIN_LEN], wurl[256], wfmt[24];
         ag_sanitize_field(r->name, nm, sizeof(nm));
         ag_sanitize_field(r->pattern, pt, sizeof(pt));
         ag_sanitize_field(r->target_ip, tip, sizeof(tip));
         ag_sanitize_field(r->action_domain, adom, sizeof(adom));
-        fprintf(fp, "RULE|%d|%d|%d|%d|%d|%.2f|%u|%d|%d|%d|%d|%s|%s|%s|%s\n",
+        ag_sanitize_field(r->webhook_url, wurl, sizeof(wurl));
+        ag_sanitize_field(r->webhook_fmt, wfmt, sizeof(wfmt));
+        fprintf(fp, "RULE|%d|%d|%d|%d|%d|%.2f|%u|%d|%d|%d|%d|%s|%s|%s|%s|%s|%s\n",
                 r->id, r->enabled, (int)r->trigger, r->min_sev, r->min_conf,
                 r->threshold_val, r->actions, r->rl_down_kbps, r->rl_up_kbps,
-                r->ttl_sec, r->cooldown_sec, nm, pt, tip, adom);
+                r->ttl_sec, r->cooldown_sec, nm, pt, tip, adom, wurl, wfmt);
     }
     for (int i = 0; i < g_ag_safe_n; i++) {
         char val[64], note[64];
@@ -583,7 +816,7 @@ int aegis_load_config(void) {
     int sn = 0;
     int loaded_mode = -1;
 
-    char line[512];
+    char line[1024];
     while (fgets(line, sizeof(line), fp)) {
         size_t l = strlen(line);
         while (l > 0 && (line[l - 1] == '\n' || line[l - 1] == '\r')) line[--l] = '\0';
@@ -593,11 +826,11 @@ int aegis_load_config(void) {
             int m = atoi(line + 5);
             if (m >= AEGIS_MODE_OFF && m <= AEGIS_MODE_AUTO) loaded_mode = m;
         } else if (strncmp(line, "RULE|", 5) == 0 && rn < AEGIS_MAX_RULES) {
-            /* 13-15 fields: id|en|trg|sev|conf|thr|act|dn|up|ttl|cd|name|pat[|target_ip|action_domain] */
+            /* 13-17 fields: id|en|trg|sev|conf|thr|act|dn|up|ttl|cd|name|pat[|target_ip|action_domain|webhook_url|webhook_fmt] */
             char *p = line + 5;
-            char *fields[16];
+            char *fields[18];
             int nf = 0;
-            while (nf < 15) {
+            while (nf < 17) {
                 fields[nf++] = p;
                 char *bar = strchr(p, '|');
                 if (!bar) break;
@@ -623,6 +856,8 @@ int aegis_load_config(void) {
                 if (nf >= 13) snprintf(r->pattern, sizeof(r->pattern), "%.127s", fields[12]);
                 if (nf >= 14) snprintf(r->target_ip, sizeof(r->target_ip), "%.45s", fields[13]);
                 if (nf >= 15) snprintf(r->action_domain, sizeof(r->action_domain), "%.159s", fields[14]);
+                if (nf >= 16) snprintf(r->webhook_url, sizeof(r->webhook_url), "%.255s", fields[15]);
+                if (nf >= 17) snprintf(r->webhook_fmt, sizeof(r->webhook_fmt), "%.23s", fields[16]);
                 if (r->id <= 0) r->id = max_id + 1;
                 if (r->id > max_id) max_id = r->id;
                 rn++;
@@ -882,6 +1117,8 @@ static void ag_fire_candidate(const AegisRule *rule, const char *ip, const char 
     ev.actions      = rule->actions;
     ev.rl_down_kbps = rule->rl_down_kbps;
     ev.rl_up_kbps   = rule->rl_up_kbps;
+    snprintf(ev.webhook_url, sizeof(ev.webhook_url), "%.255s", rule->webhook_url);
+    snprintf(ev.webhook_fmt, sizeof(ev.webhook_fmt), "%.23s", rule->webhook_fmt);
     snprintf(ev.target_ip, sizeof(ev.target_ip), "%.45s", ip);
     if (mac && mac[0]) snprintf(ev.target_mac, sizeof(ev.target_mac), "%.17s", mac);
     {
@@ -1359,6 +1596,8 @@ int aegis_test_rule_dryrun(int rule_id, const char *sample_ip) {
     ev.actions      = r.actions;
     ev.rl_down_kbps = r.rl_down_kbps;
     ev.rl_up_kbps   = r.rl_up_kbps;
+    snprintf(ev.webhook_url, sizeof(ev.webhook_url), "%.255s", r.webhook_url);
+    snprintf(ev.webhook_fmt, sizeof(ev.webhook_fmt), "%.23s", r.webhook_fmt);
     snprintf(ev.target_ip, sizeof(ev.target_ip), "%.45s",
              r.target_ip[0] ? r.target_ip
                             : ((sample_ip && sample_ip[0]) ? sample_ip : "192.168.0.99"));

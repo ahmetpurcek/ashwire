@@ -5,6 +5,7 @@
 #include "warden.h"
 #include "threat_intel.h"
 #include "telemetry_log.h"
+#include "behavior.h"
 #include "platform.h"
 
 #include <arpa/inet.h>
@@ -172,6 +173,7 @@ static void fc_emit_flow(const char *src_kind, const char *exporter,
     /* Record into Live Telemetry X-Ray & WARDEN host/flow maps */
     telemetry_record_flow(src_ip, src_port, dst_ip, dst_port, proto, dir,
                           pkts, bytes, sensor_id, NULL, 0, NULL, "FLOW", ti_hit);
+    behavior_observe_flow(src_ip, dst_ip, dst_port, proto, dir, bytes, NULL, NULL);
     ids_ingest_remote_flow(sensor_id, src_ip, dst_ip, src_port, dst_port, proto, pkts, bytes);
 
     int trig_scan = 0, scan_ports = 0;

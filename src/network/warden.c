@@ -12,6 +12,8 @@
 #include "warden_sig.h"
 #include "threat_intel.h"
 #include "telemetry_log.h"
+#include "behavior.h"
+#include "sonar.h"
 #include <arpa/inet.h>
 #include <stdio.h>
 #include <string.h>
@@ -849,6 +851,140 @@ void ids_lookup_mitre(const char *sig_name, char *tactic_out, size_t tsz,
 static __thread char g_ext_mitre_tactic[32];
 static __thread char g_ext_mitre_id[16];
 
+/* ==================================================================
+ *  NDR Faz 3: Persistent FP Suppression + SONAR -> WARDEN Risk Boost
+ * ================================================================== */
+#define IDS_MAX_SUPPRESS 128
+static IdsSuppressRule g_suppress[IDS_MAX_SUPPRESS];
+static int             g_suppress_n = 0;
+
+void ids_suppress_reload(void) {
+    platform_mutex_lock(&g_ids_lock);
+    g_suppress_n = 0;
+    if (storage_is_ready()) {
+        StorageSuppression tmp[IDS_MAX_SUPPRESS];
+        int n = storage_load_suppressions(tmp, IDS_MAX_SUPPRESS);
+        for (int i = 0; i < n && g_suppress_n < IDS_MAX_SUPPRESS; i++) {
+            IdsSuppressRule *r = &g_suppress[g_suppress_n++];
+            r->id = tmp[i].id;
+            snprintf(r->sig_pattern, sizeof(r->sig_pattern), "%.63s", tmp[i].sig_pattern);
+            snprintf(r->host_ip, sizeof(r->host_ip), "%.45s", tmp[i].host_ip);
+            snprintf(r->extra, sizeof(r->extra), "%.63s", tmp[i].extra);
+            snprintf(r->reason, sizeof(r->reason), "%.95s", tmp[i].reason);
+            r->created_at = tmp[i].created_at;
+        }
+    }
+    platform_mutex_unlock(&g_ids_lock);
+}
+
+static int ids_is_suppressed_locked(const char *sig_name, const char *src_ip,
+                                    const char *dst_ip, const char *desc) {
+    for (int i = 0; i < g_suppress_n; i++) {
+        const IdsSuppressRule *r = &g_suppress[i];
+        if (r->sig_pattern[0] && (!sig_name || !strcasestr(sig_name, r->sig_pattern)))
+            continue;
+        if (r->host_ip[0] &&
+            (!src_ip || strcmp(src_ip, r->host_ip) != 0) &&
+            (!dst_ip || strcmp(dst_ip, r->host_ip) != 0))
+            continue;
+        if (r->extra[0] && (!desc || !strcasestr(desc, r->extra)))
+            continue;
+        return 1;
+    }
+    return 0;
+}
+
+int ids_is_suppressed(const char *sig_name, const char *src_ip,
+                      const char *dst_ip, const char *desc) {
+    platform_mutex_lock(&g_ids_lock);
+    int hit = ids_is_suppressed_locked(sig_name, src_ip, dst_ip, desc);
+    platform_mutex_unlock(&g_ids_lock);
+    return hit;
+}
+
+long long ids_suppress_add(const char *sig_pattern, const char *host_ip,
+                           const char *extra, const char *reason) {
+    long long id = storage_is_ready()
+                       ? storage_add_suppression(sig_pattern, host_ip, extra, reason)
+                       : (long long)(time(NULL) & 0x7FFFFFFF);
+    platform_mutex_lock(&g_ids_lock);
+    if (g_suppress_n < IDS_MAX_SUPPRESS) {
+        IdsSuppressRule *r = &g_suppress[g_suppress_n++];
+        memset(r, 0, sizeof(*r));
+        r->id = id > 0 ? id : (long long)g_suppress_n;
+        if (sig_pattern) snprintf(r->sig_pattern, sizeof(r->sig_pattern), "%.63s", sig_pattern);
+        if (host_ip) snprintf(r->host_ip, sizeof(r->host_ip), "%.45s", host_ip);
+        if (extra) snprintf(r->extra, sizeof(r->extra), "%.63s", extra);
+        if (reason) snprintf(r->reason, sizeof(r->reason), "%.95s", reason);
+        r->created_at = time(NULL);
+        id = r->id;
+    }
+    platform_mutex_unlock(&g_ids_lock);
+    return id;
+}
+
+int ids_suppress_remove(long long id) {
+    if (storage_is_ready()) storage_delete_suppression(id);
+    int removed = 0;
+    platform_mutex_lock(&g_ids_lock);
+    for (int i = 0; i < g_suppress_n; i++) {
+        if (g_suppress[i].id == id) {
+            memmove(&g_suppress[i], &g_suppress[i + 1],
+                    (size_t)(g_suppress_n - 1 - i) * sizeof(IdsSuppressRule));
+            g_suppress_n--;
+            removed = 1;
+            break;
+        }
+    }
+    platform_mutex_unlock(&g_ids_lock);
+    return removed ? 0 : -1;
+}
+
+int ids_suppress_list(IdsSuppressRule *out, int max) {
+    if (!out || max <= 0) return 0;
+    platform_mutex_lock(&g_ids_lock);
+    int n = g_suppress_n < max ? g_suppress_n : max;
+    for (int i = 0; i < n; i++) out[i] = g_suppress[i];
+    platform_mutex_unlock(&g_ids_lock);
+    return n;
+}
+
+int ids_suppress_count(void) {
+    platform_mutex_lock(&g_ids_lock);
+    int n = g_suppress_n;
+    platform_mutex_unlock(&g_ids_lock);
+    return n;
+}
+
+/* SONAR -> WARDEN Risk Multiplier: boost severity/score if target host has critical/high CVEs */
+static void ids_apply_sonar_risk_boost(const char *target_ip, char *sev_buf, size_t sev_sz,
+                                       double *score, char *desc, size_t desc_sz) {
+    if (!target_ip || !target_ip[0]) return;
+    PortScanTargetSummary sums[32];
+    int n = portscan_get_all_results(sums, 32);
+    for (int i = 0; i < n; i++) {
+        if (strcmp(sums[i].target_ip, target_ip) != 0) continue;
+        if (sums[i].total_vulns_found > 0) {
+            if (*score <= 1.0) {
+                *score += 0.15;
+                if (*score > 1.0) *score = 1.0;
+            } else {
+                *score += 2.0;
+                if (*score > 10.0) *score = 10.0;
+            }
+            AshSeverity sv = ash_sev_parse(sev_buf);
+            if (sv == ASH_SEV_MEDIUM) snprintf(sev_buf, sev_sz, "HIGH");
+            else if (sv == ASH_SEV_HIGH && (sums[i].crit_vuln_count > 0 || sums[i].total_vulns_found >= 2))
+                snprintf(sev_buf, sev_sz, "CRITICAL");
+            char tag[48];
+            snprintf(tag, sizeof(tag), " [SONAR: %d CVEs]", sums[i].total_vulns_found);
+            if (!strstr(desc, "[SONAR:") && strlen(desc) + strlen(tag) + 1 < desc_sz)
+                strcat(desc, tag);
+        }
+        break;
+    }
+}
+
 /* Uyarı üretim çekirdeği. ev_bits==0 veren çağrılar (eski API türevleri)
  * güven 100 kabul edilir ve şiddet düşürülmez; yeni kural blokları kanıt
  * bitlerini vererek güven mekanizmasını aktifleştirir. */
@@ -864,6 +1000,16 @@ static int ids_raise_alert_ev(const char *sig, const char *sev, double score,
     if (pi->is_arp) {
         att = pi->arp_sender_ip;
         vic = pi->arp_target_ip;
+    }
+
+    /* Persistent False-Positive Suppression check */
+    char att_s[46], vic_s[46];
+    ids_ip_to_str(att, att_s, sizeof(att_s));
+    ids_ip_to_str(vic, vic_s, sizeof(vic_s));
+    if (ids_is_suppressed_locked(sig, att_s, vic_s, desc)) {
+        g_ids.suppressed_fps++;
+        platform_mutex_unlock(&g_ids_lock);
+        return -1;
     }
 
     /* Aynı uyarının kısa sürede tekrarı bastırılır */
@@ -905,6 +1051,10 @@ static int ids_raise_alert_ev(const char *sig, const char *sev, double score,
     a->score = score;
     strncpy(a->severity, out_sev, sizeof(a->severity) - 1);
     strncpy(a->description, desc, sizeof(a->description) - 1);
+    ids_apply_sonar_risk_boost(a->dst_ip, a->severity, sizeof(a->severity),
+                               &a->score, a->description, sizeof(a->description));
+    out_sev = a->severity;
+    score = a->score;
     a->confidence = conf;
     a->evidence_bits = ev_bits;
     strncpy(a->fp_reason, fp_reason,
@@ -2752,10 +2902,14 @@ static void ids_ext_check(const IdsPktInfo *pi, const PacketRecord *pkt) {
             telemetry_record_tls(sip_s, dip_s, pi->dst_port, pdir,
                                  sni, ja3, ja4, "", badname ? badname : "", tls_ti);
             if (wardensig_beacon_observe(pi->src_ip, pi->dst_ip, pi->dst_port,
-                                         ts, desc, sizeof(desc))) {
+                                         ts, desc, sizeof(desc)) ||
+                behavior_observe_beacon(pi->src_ip, pi->dst_ip, pi->dst_port,
+                                        ts, desc, sizeof(desc))) {
                 ids_raise_alert("C2 Beaconing (Periodic Callback)",
                                 "HIGH", SCORE_YUKSEK, pi, desc);
             }
+            behavior_observe_flow(sip_s, dip_s, pi->dst_port, 6, pdir,
+                                  (uint64_t)(pi->payload_len + 40), NULL, ja4);
         }
     }
 
@@ -2838,7 +2992,9 @@ static void ids_ext_check(const IdsPktInfo *pi, const PacketRecord *pkt) {
     if (pi->is_tcp && pi->payload_len == 0 &&
         (pi->tcp_flags & 0x02) && !(pi->tcp_flags & 0x10)) {
         if (wardensig_beacon_observe(pi->src_ip, pi->dst_ip, pi->dst_port,
-                                     ts, desc, sizeof(desc))) {
+                                     ts, desc, sizeof(desc)) ||
+            behavior_observe_beacon(pi->src_ip, pi->dst_ip, pi->dst_port,
+                                    ts, desc, sizeof(desc))) {
             ids_raise_alert("C2 Beaconing (Periodic Callback)", "HIGH",
                             SCORE_YUKSEK, pi, desc);
         }
@@ -4580,6 +4736,8 @@ void ids_init(void) {
     memset(g_scope_ips, 0, sizeof(g_scope_ips));
     g_ids_initialized = 1;
     ids_ext_engine_init();
+    ids_suppress_reload();
+    behavior_init();
 }
 
 void ids_cleanup(void) {
@@ -5143,9 +5301,21 @@ int ids_ingest_remote_alert(const IdsGuiAlert *remote) {
 
     uint32_t att = ids_demo_parse_ip(remote->src_ip);
     uint32_t vic = ids_demo_parse_ip(remote->dst_ip);
-    const char *out_sev = ash_sev_canonical(ash_sev_parse(remote->severity));
+    char boost_sev[16];
+    snprintf(boost_sev, sizeof(boost_sev), "%.15s", ash_sev_canonical(ash_sev_parse(remote->severity)));
+    double boost_score = remote->score;
+    char boost_desc[128];
+    snprintf(boost_desc, sizeof(boost_desc), "%.127s", remote->description);
+    ids_apply_sonar_risk_boost(remote->dst_ip, boost_sev, sizeof(boost_sev),
+                               &boost_score, boost_desc, sizeof(boost_desc));
+    const char *out_sev = ash_sev_canonical(ash_sev_parse(boost_sev));
 
     platform_mutex_lock(&g_ids_lock);
+    if (ids_is_suppressed_locked(remote->sig_name, remote->src_ip, remote->dst_ip, boost_desc)) {
+        g_ids.suppressed_fps++;
+        platform_mutex_unlock(&g_ids_lock);
+        return -1;
+    }
     IdsGuiAlert *a;
     if (g_alert_count >= IDS_MAX_ALERTS) {
         memmove(&g_alert_buf[0], &g_alert_buf[1],
@@ -5156,6 +5326,8 @@ int ids_ingest_remote_alert(const IdsGuiAlert *remote) {
         a = &g_alert_buf[g_alert_count++];
     }
     *a = *remote;
+    a->score = boost_score;
+    snprintf(a->description, sizeof(a->description), "%.127s", boost_desc);
     uint64_t my_seq = ++g_alert_seq;
     a->alert_seq = my_seq;
     snprintf(a->severity, sizeof(a->severity), "%.15s", out_sev);

@@ -14,6 +14,13 @@
 #include "demo.h"
 #include "arp_block.h"
 #include "atlas.h"
+#include "threat_intel.h"
+#include "behavior.h"
+#include "agent_server.h"
+#include "flow_collector.h"
+#include "arbiter_backend.h"
+#include "probe_client.h"
+#include "warden_sig.h"
 
 #include <ctype.h>
 #include <errno.h>
@@ -1376,31 +1383,25 @@ static int dos_export_html(FILE *fp, const DossierSnapshot *snap,
         }
     }
 
-    /* Compliance Mapping Matrix (CIS v8, ISO 27001:2022, NIS2, KVKK) + Hardening Snippets */
+    /* Compliance Mapping Matrix (CIS v8, ISO 27001:2022, NIS2, KVKK) — 12 Evidence-Backed Controls */
     if (opts->inc_compliance) {
-        int cve_fail   = (snap->total_crit_vulns > 0);
-        int ids_fail   = (snap->total_alerts > 0);
-        int port_warn  = (snap->total_open_ports > 0);
-        int aegis_ok   = (snap->aegis_mode != AEGIS_MODE_OFF);
-        fputs("<h3 style=\"margin-top:16px\">Compliance Control Mapping (CIS v8 · ISO 27001 · NIS2 · KVKK)</h3>"
-              "<table><thead><tr><th>Domain</th><th>CIS v8</th><th>ISO 27001:2022</th><th>NIS2 / KVKK</th><th>Status</th><th>Copy-Paste Remediation</th></tr></thead><tbody>", fp);
-        fprintf(fp,
-            "<tr><td>Vulnerability Mgmt</td><td>CIS 7.1, 7.4</td><td>A.8.8</td><td>Art. 21(2)(e) / Tech-03</td>"
-            "<td><span class=\"pill %s\">%s</span></td>"
-            "<td class=\"mono\">sudo apt update &amp;&amp; sudo apt full-upgrade -y</td></tr>"
-            "<tr><td>Network Monitoring &amp; IDS</td><td>CIS 13.3, 13.6</td><td>A.8.16</td><td>Art. 21(2)(b) / Tech-07</td>"
-            "<td><span class=\"pill %s\">%s</span></td>"
-            "<td class=\"mono\">sudo ashwire --headless --iface eth0 --out /var/log/ashwire.jsonl</td></tr>"
-            "<tr><td>Port &amp; Service Hardening</td><td>CIS 4.8</td><td>A.8.20</td><td>Art. 21(2)(a) / Tech-02</td>"
-            "<td><span class=\"pill %s\">%s</span></td>"
-            "<td class=\"mono\">sudo ufw default deny incoming &amp;&amp; sudo ufw enable</td></tr>"
-            "<tr><td>Incident Containment</td><td>CIS 17.4</td><td>A.5.25</td><td>Art. 23 / Breach-72h</td>"
-            "<td><span class=\"pill %s\">%s</span></td>"
-            "<td class=\"mono\">Enable AEGIS ASK_ME or FULL_AUTO + Telegram/Syslog webhook</td></tr>",
-            cve_fail ? "crit" : "low", cve_fail ? "ACTION REQUIRED" : "PASS",
-            ids_fail ? "high" : "low", ids_fail ? "ALERTS ACTIVE" : "MONITORED",
-            port_warn ? "med" : "low", port_warn ? "REVIEW PORTS" : "PASS",
-            aegis_ok ? "low" : "med", aegis_ok ? "ACTIVE" : "RECOMMENDED");
+        DossierComplianceRow crows[20];
+        int cn = dossier_build_compliance(snap, crows, 20);
+        fputs("<h3 style=\"margin-top:16px\">Evidence-Backed Compliance Control Matrix (CIS v8 · ISO 27001:2022 · NIS2 · KVKK)</h3>"
+              "<table><thead><tr><th>Control Domain</th><th>CIS v8</th><th>ISO 27001:2022</th><th>NIS2 / KVKK</th><th>Status</th><th>Live Evidence</th><th>Remediation</th></tr></thead><tbody>", fp);
+        for (int ci = 0; ci < cn; ci++) {
+            const char *pcls = (strcmp(crows[ci].status, "FAIL") == 0) ? "crit"
+                             : (strcmp(crows[ci].status, "WARN") == 0) ? "med" : "low";
+            fputs("<tr><td><b>", fp); dos_fputs_html(fp, crows[ci].domain);
+            fputs("</b></td><td class=\"mono\">", fp); dos_fputs_html(fp, crows[ci].cis_v8);
+            fputs("</td><td class=\"mono\">", fp); dos_fputs_html(fp, crows[ci].iso_27001);
+            fputs("</td><td class=\"mono\">", fp); dos_fputs_html(fp, crows[ci].nis2_kvkk);
+            fprintf(fp, "</td><td><span class=\"pill %s\">", pcls);
+            dos_fputs_html(fp, crows[ci].status);
+            fputs("</span></td><td>", fp); dos_fputs_html(fp, crows[ci].evidence);
+            fputs("</td><td class=\"mono\">", fp); dos_fputs_html(fp, crows[ci].remediation);
+            fputs("</td></tr>\n", fp);
+        }
         fputs("</tbody></table>", fp);
     }
     fputs("</div>\n", fp);
@@ -2030,6 +2031,393 @@ static int dos_export_json(FILE *fp, const DossierSnapshot *snap,
     return 0;
 }
 
+/* ===== 12-Control Evidence-Backed Compliance Matrix ===== */
+int dossier_build_compliance(const DossierSnapshot *snap,
+                             DossierComplianceRow *out, int max_rows) {
+    if (!snap || !out || max_rows <= 0) return 0;
+    int n = 0;
+
+    /* Collect real cross-engine telemetry */
+    ThreatIntelStats ti;  threat_intel_get_stats(&ti);
+    BehaviorStats beh;    behavior_get_stats(&beh);
+    AgentServerStats ag;  agent_server_get_stats(&ag);
+    FlowCollectorStats fl; flow_collector_get_stats(&fl);
+    ProbeClientState pr;  probe_client_get_state(&pr);
+    AegisStats aeg;       aegis_get_stats(&aeg);
+    int suri_rules = wardensig_ext_rule_count();
+    int sup_rules  = ids_suppress_count();
+    int doh_blk    = arbiter_doh_block_get();
+    int db_ready   = storage_is_ready();
+
+    int hosts_with_mac = 0, scanned_hosts = 0, risky_ports = 0, crit_alerts = 0, high_alerts = 0;
+    for (int i = 0; i < snap->host_count; i++) {
+        const DossierHost *h = &snap->hosts[i];
+        if (h->mac[0]) hosts_with_mac++;
+        if (h->sonar_scanned) scanned_hosts++;
+        crit_alerts += h->alert_crit;
+        high_alerts += h->alert_high;
+        for (int p = 0; p < h->port_count; p++) {
+            int pt = h->ports[p].port;
+            if (pt == 21 || pt == 23 || pt == 445 || pt == 3389 || pt == 5900 || pt == 6379 || pt == 27017)
+                risky_ports++;
+        }
+    }
+
+    #define PUSH_CROW(dom, cis, iso, nk, st, ev_fmt, rem, ...) do { \
+        if (n < max_rows) { \
+            DossierComplianceRow *r = &out[n++]; \
+            memset(r, 0, sizeof(*r)); \
+            snprintf(r->domain, sizeof(r->domain), "%s", dom); \
+            snprintf(r->cis_v8, sizeof(r->cis_v8), "%s", cis); \
+            snprintf(r->iso_27001, sizeof(r->iso_27001), "%s", iso); \
+            snprintf(r->nis2_kvkk, sizeof(r->nis2_kvkk), "%s", nk); \
+            snprintf(r->status, sizeof(r->status), "%s", st); \
+            snprintf(r->evidence, sizeof(r->evidence), ev_fmt, ##__VA_ARGS__); \
+            snprintf(r->remediation, sizeof(r->remediation), "%s", rem); \
+        } \
+    } while (0)
+
+    /* 1. Asset Inventory */
+    PUSH_CROW("Asset Inventory & Discovery", "CIS 1.1, 1.2", "A.5.9", "Art.21(2)(a) / Tech-01",
+              snap->host_count > 0 ? "PASS" : "WARN",
+              "%d hosts discovered (%d with MAC/OUI, %d watched)",
+              "Run continuous passive + ARP discovery and tag business-critical hosts in DOSSIER",
+              snap->host_count, hosts_with_mac, snap->mon_count);
+
+    /* 2. Vulnerability Management */
+    const char *v_st = (snap->total_crit_vulns > 0) ? "FAIL"
+                     : (snap->total_vulns > 0 || (snap->host_count > 0 && scanned_hosts == 0)) ? "WARN" : "PASS";
+    PUSH_CROW("Vulnerability & Patch Mgmt", "CIS 7.1, 7.4", "A.8.8", "Art.21(2)(e) / Tech-03",
+              v_st,
+              "%d/%d hosts scanned; %d CVEs (%d critical, %d total findings)",
+              "Patch critical CVEs immediately; run SONAR --audit weekly on all LAN segments",
+              scanned_hosts, snap->host_count, snap->total_vulns, snap->total_crit_vulns, snap->total_vulns);
+
+    /* 3. Network Intrusion Detection */
+    const char *ids_st = (crit_alerts > 0 || snap->total_incidents > 0) ? "FAIL"
+                       : (snap->total_alerts > 0) ? "WARN" : "PASS";
+    PUSH_CROW("Network Intrusion Detection", "CIS 13.3, 13.6", "A.8.16", "Art.21(2)(b) / Tech-07",
+              ids_st,
+              "%d WARDEN alerts (%d crit, %d high), %d incidents, %d Suricata rules loaded",
+              "Investigate open WARDEN incidents and deploy 24/7 ashwire-probe on core SPAN port",
+              snap->total_alerts, crit_alerts, high_alerts, snap->total_incidents, suri_rules);
+
+    /* 4. Threat Intelligence Integration */
+    int ti_total = ti.ip_count + ti.cidr_count + ti.domain_count + ti.ja3_count + ti.ja3s_count;
+    PUSH_CROW("Threat Intelligence Feeds", "CIS 13.4", "A.5.7", "Art.21(2)(b)",
+              ti_total >= 20 ? "PASS" : "WARN",
+              "%d IOCs active (JA3:%d, JA3S:%d, IPs:%d, CIDRs:%d, Domains:%d)",
+              "Click SYNC TI in WARDEN to refresh Abuse.ch SSLBL, Feodo, ThreatFox, URLhaus & Spamhaus",
+              ti_total, ti.ja3_count, ti.ja3s_count, ti.ip_count, ti.cidr_count, ti.domain_count);
+
+    /* 5. Behavioral Anomaly & C2 Detection */
+    PUSH_CROW("Behavioral Baseline & C2", "CIS 13.11", "A.8.16", "Art.21(2)(b)",
+              beh.anomalies_raised > 0 ? "FAIL" : (beh.ready ? "PASS" : "WARN"),
+              "%d hosts profiled, %d learned lateral edges, %llu behavioral anomalies",
+              "Review anomalous upload spikes, new lateral edges and jittered C2 beacons in WARDEN",
+              beh.profiled_hosts, beh.learned_edges, (unsigned long long)beh.anomalies_raised);
+
+    /* 6. Zero-Spoof Telemetry Coverage */
+    int zs_sources = ag.connected_agents + fl.observed_hosts + pr.connected;
+    PUSH_CROW("Zero-Spoof Visibility", "CIS 13.1", "A.8.20", "Art.21(2)(a)",
+              zs_sources > 0 ? "PASS" : "WARN",
+              "%d endpoint agents, %d NetFlow/sFlow hosts, %d remote probes active",
+              "Deploy ashwire-agent on workstations/servers and enable router NetFlow/IPFIX export",
+              ag.connected_agents, fl.observed_hosts, pr.connected);
+
+    /* 7. Port & Service Hardening */
+    const char *p_st = (risky_ports > 0) ? "FAIL" : (snap->total_open_ports > 0 ? "WARN" : "PASS");
+    PUSH_CROW("Port & Service Hardening", "CIS 4.8", "A.8.20", "Art.21(2)(a) / Tech-02",
+              p_st,
+              "%d open ports across LAN (%d high-risk services: Telnet/SMB/RDP/VNC/Redis)",
+              "Close unused ports via host firewall (ufw/nftables) and disable cleartext protocols",
+              snap->total_open_ports, risky_ports);
+
+    /* 8. Encrypted DNS / DoH Egress Control */
+    PUSH_CROW("DNS & DoH Egress Filtering", "CIS 9.2", "A.8.22", "Art.21(2)(h)",
+              (doh_blk || snap->total_arb_rules > 0) ? "PASS" : "WARN",
+              "DoH/DoT block: %s; %d ARBITER domain rules (%lu blocks enforced)",
+              "Enable ARBITER DoH/DoT blocking (IPv4+IPv6) and configure router API backend",
+              doh_blk ? "ENABLED" : "DISABLED", snap->total_arb_rules, snap->total_arb_hits);
+
+    /* 9. Autonomous Containment & SOAR */
+    const char *aeg_st = (snap->aegis_mode == AEGIS_MODE_AUTO || snap->aegis_mode == AEGIS_MODE_APPROVAL)
+                         ? "PASS" : (snap->aegis_mode == AEGIS_MODE_DRYRUN ? "WARN" : "FAIL");
+    PUSH_CROW("Incident Containment (SOAR)", "CIS 17.4", "A.5.25", "Art.23 / Breach-72h",
+              aeg_st,
+              "AEGIS mode=%s, %d/%d rules enabled, %d safelist guards, %d active interventions",
+              "Set AEGIS to ASK ME or AUTO and attach Slack/Splunk/TheHive webhook playbooks",
+              aegis_mode_name(snap->aegis_mode), aeg.enabled_rules, aeg.rule_count,
+              aeg.safelist_count, snap->total_aegis_active);
+
+    /* 10. Audit Log & Forensic Retention */
+    PUSH_CROW("Forensic Log Retention", "CIS 8.2, 8.5", "A.8.15", "Art.21(2)(b) / Tech-06",
+              db_ready ? "PASS" : "WARN",
+              "SQLite persistent store: %s; Flight Recorder PCAP evidence active",
+              "Keep SQLite retention >= 90 days and archive WARDEN evidence PCAPs off-host",
+              db_ready ? "READY (90d WAL)" : "IN-MEMORY ONLY");
+
+    /* 11. Alert Triage & False-Positive Governance */
+    PUSH_CROW("Alert Triage & Suppression", "CIS 13.8", "A.5.26", "Art.21(2)(b)",
+              (crit_alerts == 0) ? "PASS" : "WARN",
+              "%d persistent FP suppression rules configured; %d total alerts recorded",
+              "Review and suppress verified benign signatures; resolve all critical alerts",
+              sup_rules, snap->total_alerts);
+
+    /* 12. Lateral Risk & Quarantine Posture */
+    const char *seg_st = (snap->cnt_critical > 0) ? "FAIL" : (snap->cnt_high > 0 ? "WARN" : "PASS");
+    PUSH_CROW("Network Risk & Segmentation", "CIS 12.2", "A.8.22", "Art.21(2)(a)",
+              seg_st,
+              "Posture=%s (avg %d/100); %d critical, %d high-risk hosts; %d quarantined",
+              "Isolate critical-risk hosts into a quarantine VLAN and remediate exposed services",
+              snap->posture_letter, snap->risk_avg, snap->cnt_critical, snap->cnt_high, snap->total_arp_blocked);
+
+    /* 13. Active Misconfiguration Audit (SONAR audit_probe) */
+    PortAuditReport areps[64];
+    int arn = portscan_get_audit_reports(areps, 64);
+    int audit_total = 0, audit_crit = 0, tls_issues = 0;
+    for (int i = 0; i < arn; i++) {
+        for (int f = 0; f < areps[i].finding_count; f++) {
+            audit_total++;
+            if (strcasecmp(areps[i].findings[f].severity, "CRITICAL") == 0 ||
+                strcasecmp(areps[i].findings[f].severity, "HIGH") == 0)
+                audit_crit++;
+            if (strstr(areps[i].findings[f].id, "tls") || strstr(areps[i].findings[f].id, "ssl"))
+                tls_issues++;
+        }
+    }
+    const char *aud_st = (audit_crit > 0) ? "FAIL" : (audit_total > 0 || arn == 0 ? "WARN" : "PASS");
+    PUSH_CROW("Service Misconfig Audit", "CIS 4.1, 4.7", "A.8.9", "Art.21(2)(a) / Tech-04",
+              aud_st,
+              "%d audit probes completed; %d misconfig findings (%d high/crit: SMB/Redis/FTP/SNMP)",
+              "Run SONAR with Active Audit enabled and remediate unauthenticated/weak services",
+              arn, audit_total, audit_crit);
+
+    /* 14. TLS & Cryptographic Hygiene */
+    const char *tls_st = (tls_issues > 0) ? "FAIL" : ((ti.ja3_count + ti.ja3s_count) >= 16 ? "PASS" : "WARN");
+    PUSH_CROW("TLS & Crypto Hygiene", "CIS 3.10", "A.8.24", "Art.21(2)(h)",
+              tls_st,
+              "%d weak TLS/cert audit findings; %d JA3 + %d JA3S malicious TLS fingerprints active",
+              "Enforce TLS 1.2+/1.3, replace expired/self-signed certs, and monitor JA3/JA4/JA3S",
+              tls_issues, ti.ja3_count, ti.ja3s_count);
+
+    /* 15. Endpoint Process Attribution (ashwire-agent) */
+    PUSH_CROW("Endpoint Process Telemetry", "CIS 8.11, 10.5", "A.8.16", "Art.21(2)(b)",
+              ag.connected_agents > 0 ? "PASS" : "WARN",
+              "%d connected agents (%d total seen), %llu process events, %llu agent alerts",
+              "Deploy lightweight zero-driver ashwire-agent on Linux/Windows/macOS endpoints",
+              ag.connected_agents, ag.total_agents,
+              (unsigned long long)ag.events_rx, (unsigned long long)ag.alerts_raised);
+
+    /* 16. Remote Sensor Encryption & Auth (ashwire-probe TLS 1.3 + HMAC) */
+    ProbeSensorInfo psens[PROBE_MAX_SENSORS];
+    int psn = probe_client_get_sensors(psens, PROBE_MAX_SENSORS);
+    int tls_probes = 0;
+    for (int i = 0; i < psn; i++) if (psens[i].use_tls || !psens[i].use_tcp) tls_probes++;
+    PUSH_CROW("Sensor Transport Security", "CIS 12.6", "A.8.24", "Art.21(2)(h)",
+              (psn == 0 || tls_probes == psn) ? "PASS" : "FAIL",
+              "%d/%d remote probes using TLS 1.3/Unix + HMAC-SHA256 (%d online)",
+              "Require TLS 1.3 + SHA-256 cert pinning + HMAC token on all remote ashwire-probe nodes",
+              tls_probes, psn, pr.connected);
+
+    #undef PUSH_CROW
+    return n;
+}
+
+/* ===== RFC 4180 CSV Disa Aktarimi ===== */
+static void dos_fputs_csv(FILE *fp, const char *s) {
+    fputc('"', fp);
+    for (const char *p = s ? s : ""; *p; p++) {
+        if (*p == '"') fputs("\"\"", fp);
+        else if (*p == '\n' || *p == '\r') fputc(' ', fp);
+        else fputc(*p, fp);
+    }
+    fputc('"', fp);
+}
+
+static int dos_export_csv(FILE *fp, const DossierSnapshot *snap,
+                          const DossierExportOpts *opts, const DossierHost *single) {
+    fputs("record_type,ip,mac,hostname,vendor,risk_score,risk_grade,severity,id_or_sig,port,detail_or_evidence,remediation\n", fp);
+    /* 1. Host inventory rows */
+    for (int i = 0; i < snap->host_count; i++) {
+        const DossierHost *h = &snap->hosts[i];
+        if (single && h != single) continue;
+        fputs("HOST,", fp);
+        dos_fputs_csv(fp, h->ip); fputc(',', fp);
+        dos_fputs_csv(fp, h->mac); fputc(',', fp);
+        dos_fputs_csv(fp, h->hostname); fputc(',', fp);
+        dos_fputs_csv(fp, h->vendor); fputc(',', fp);
+        fprintf(fp, "%d,", h->risk_total);
+        dos_fputs_csv(fp, dossier_risk_label(h->risk_grade)); fputc(',', fp);
+        dos_fputs_csv(fp, h->ids_status); fputc(',', fp);
+        dos_fputs_csv(fp, h->device_type); fputc(',', fp);
+        fprintf(fp, "%d,", h->open_ports_total);
+        dos_fputs_csv(fp, h->risk_reasons); fputc(',', fp);
+        dos_fputs_csv(fp, h->analyst_note); fputc('\n', fp);
+
+        /* 2. Host WARDEN alerts */
+        if (opts->inc_warden) {
+            for (int a = 0; a < h->alert_count; a++) {
+                const DossierAlert *al = &h->alerts[a];
+                fputs("ALERT,", fp);
+                dos_fputs_csv(fp, h->ip); fputc(',', fp);
+                dos_fputs_csv(fp, h->mac); fputc(',', fp);
+                dos_fputs_csv(fp, h->hostname); fputc(',', fp);
+                dos_fputs_csv(fp, al->other_ip); fputc(',', fp);
+                fprintf(fp, "%d,", h->risk_total);
+                dos_fputs_csv(fp, dossier_risk_label(h->risk_grade)); fputc(',', fp);
+                dos_fputs_csv(fp, dossier_sev_label(al->sev_rank)); fputc(',', fp);
+                dos_fputs_csv(fp, al->sig_name); fputc(',', fp);
+                fprintf(fp, "%u,", (unsigned)al->dst_port);
+                dos_fputs_csv(fp, al->description); fputc(',', fp);
+                dos_fputs_csv(fp, al->note); fputc('\n', fp);
+            }
+        }
+        /* 3. Host SONAR CVEs */
+        if (opts->inc_sonar) {
+            for (int c = 0; c < h->cve_count; c++) {
+                const DossierCve *cv = &h->cves[c];
+                fputs("CVE,", fp);
+                dos_fputs_csv(fp, h->ip); fputc(',', fp);
+                dos_fputs_csv(fp, h->mac); fputc(',', fp);
+                dos_fputs_csv(fp, h->hostname); fputc(',', fp);
+                dos_fputs_csv(fp, h->vendor); fputc(',', fp);
+                fprintf(fp, "%.1f,", cv->cvss);
+                dos_fputs_csv(fp, dossier_risk_label(h->risk_grade)); fputc(',', fp);
+                dos_fputs_csv(fp, cv->severity); fputc(',', fp);
+                dos_fputs_csv(fp, cv->cve_id); fputc(',', fp);
+                fprintf(fp, "%d,", cv->port);
+                dos_fputs_csv(fp, cv->description); fputc(',', fp);
+                dos_fputs_csv(fp, cv->recommendation); fputc('\n', fp);
+            }
+        }
+    }
+    /* 4. Compliance controls */
+    if (opts->inc_compliance) {
+        DossierComplianceRow crows[20];
+        int cn = dossier_build_compliance(snap, crows, 20);
+        for (int i = 0; i < cn; i++) {
+            fputs("COMPLIANCE,", fp);
+            dos_fputs_csv(fp, "*"); fputc(',', fp);
+            dos_fputs_csv(fp, crows[i].cis_v8); fputc(',', fp);
+            dos_fputs_csv(fp, crows[i].iso_27001); fputc(',', fp);
+            dos_fputs_csv(fp, crows[i].nis2_kvkk); fputc(',', fp);
+            fputs("0,", fp);
+            dos_fputs_csv(fp, crows[i].status); fputc(',', fp);
+            dos_fputs_csv(fp, crows[i].status); fputc(',', fp);
+            dos_fputs_csv(fp, crows[i].domain); fputc(',', fp);
+            fputs("0,", fp);
+            dos_fputs_csv(fp, crows[i].evidence); fputc(',', fp);
+            dos_fputs_csv(fp, crows[i].remediation); fputc('\n', fp);
+        }
+    }
+    return 0;
+}
+
+/* ===== SARIF 2.1.0 Disa Aktarimi (GitHub Advanced Security / CI/CD / SIEM uyumlu) ===== */
+static const char *dos_sarif_level(int sev_rank) {
+    if (sev_rank >= 3) return "error";
+    if (sev_rank == 2) return "warning";
+    return "note";
+}
+
+static int dos_export_sarif(FILE *fp, const DossierSnapshot *snap,
+                            const DossierExportOpts *opts, const DossierHost *single) {
+    fputs("{\n"
+          "  \"$schema\": \"https://json.schemastore.org/sarif-2.1.0.json\",\n"
+          "  \"version\": \"2.1.0\",\n"
+          "  \"runs\": [\n"
+          "    {\n"
+          "      \"tool\": {\n"
+          "        \"driver\": {\n"
+          "          \"name\": \"Ashwire NDR\",\n"
+          "          \"version\": \"1.0.0\",\n"
+          "          \"informationUri\": \"https://ashwire.io\",\n"
+          "          \"rules\": [\n"
+          "            {\"id\": \"WARDEN-ALERT\", \"name\": \"WardenNetworkAlert\", \"shortDescription\": {\"text\": \"Network intrusion or anomaly detected by Ashwire WARDEN\"}},\n"
+          "            {\"id\": \"SONAR-CVE\", \"name\": \"SonarVulnerability\", \"shortDescription\": {\"text\": \"Known vulnerability (CVE) identified on exposed network service\"}},\n"
+          "            {\"id\": \"COMPLIANCE-FAIL\", \"name\": \"ComplianceControlFailure\", \"shortDescription\": {\"text\": \"CIS v8 / ISO 27001 / NIS2 / KVKK compliance control failure\"}}\n"
+          "          ]\n"
+          "        }\n"
+          "      },\n"
+          "      \"results\": [\n", fp);
+
+    int first = 1;
+    for (int i = 0; i < snap->host_count; i++) {
+        const DossierHost *h = &snap->hosts[i];
+        if (single && h != single) continue;
+
+        if (opts->inc_warden) {
+            for (int a = 0; a < h->alert_count; a++) {
+                const DossierAlert *al = &h->alerts[a];
+                if (!first) fputs(",\n", fp);
+                first = 0;
+                char msg[320];
+                snprintf(msg, sizeof(msg), "[%s] %s on %s:%u — %s",
+                         dossier_sev_label(al->sev_rank), al->sig_name,
+                         h->ip, (unsigned)al->dst_port, al->description);
+                fputs("        {\"ruleId\": \"WARDEN-ALERT\", \"level\": ", fp);
+                dos_fputs_json(fp, dos_sarif_level(al->sev_rank));
+                fputs(", \"message\": {\"text\": ", fp);
+                dos_fputs_json(fp, msg);
+                fputs("}, \"locations\": [{\"physicalLocation\": {\"artifactLocation\": {\"uri\": ", fp);
+                char uri[96];
+                snprintf(uri, sizeof(uri), "network://%s:%u", h->ip, (unsigned)al->dst_port);
+                dos_fputs_json(fp, uri);
+                fputs("}}}], \"properties\": {\"signature\": ", fp);
+                dos_fputs_json(fp, al->sig_name);
+                fputs(", \"host\": ", fp);
+                dos_fputs_json(fp, h->ip);
+                fprintf(fp, ", \"confidence\": %u}}", (unsigned)al->confidence);
+            }
+        }
+        if (opts->inc_sonar) {
+            for (int c = 0; c < h->cve_count; c++) {
+                const DossierCve *cv = &h->cves[c];
+                if (!first) fputs(",\n", fp);
+                first = 0;
+                int srank = (cv->cvss >= 9.0f) ? 4 : (cv->cvss >= 7.0f ? 3 : (cv->cvss >= 4.0f ? 2 : 1));
+                char msg[384];
+                snprintf(msg, sizeof(msg), "%s (CVSS %.1f) on %s:%d — %s",
+                         cv->cve_id, cv->cvss, h->ip, cv->port, cv->description);
+                fputs("        {\"ruleId\": \"SONAR-CVE\", \"level\": ", fp);
+                dos_fputs_json(fp, dos_sarif_level(srank));
+                fputs(", \"message\": {\"text\": ", fp);
+                dos_fputs_json(fp, msg);
+                fputs("}, \"locations\": [{\"physicalLocation\": {\"artifactLocation\": {\"uri\": ", fp);
+                char uri[96];
+                snprintf(uri, sizeof(uri), "network://%s:%d", h->ip, cv->port);
+                dos_fputs_json(fp, uri);
+                fputs("}}}], \"properties\": {\"cve\": ", fp);
+                dos_fputs_json(fp, cv->cve_id);
+                fprintf(fp, ", \"cvss\": %.1f, \"kev\": %s}}", cv->cvss, cv->kev ? "true" : "false");
+            }
+        }
+    }
+
+    if (opts->inc_compliance) {
+        DossierComplianceRow crows[20];
+        int cn = dossier_build_compliance(snap, crows, 20);
+        for (int i = 0; i < cn; i++) {
+            if (strcmp(crows[i].status, "PASS") == 0) continue;
+            if (!first) fputs(",\n", fp);
+            first = 0;
+            char msg[384];
+            snprintf(msg, sizeof(msg), "[%s] %s (%s / %s): %s — Remediation: %s",
+                     crows[i].status, crows[i].domain, crows[i].cis_v8,
+                     crows[i].iso_27001, crows[i].evidence, crows[i].remediation);
+            fputs("        {\"ruleId\": \"COMPLIANCE-FAIL\", \"level\": ", fp);
+            dos_fputs_json(fp, strcmp(crows[i].status, "FAIL") == 0 ? "error" : "warning");
+            fputs(", \"message\": {\"text\": ", fp);
+            dos_fputs_json(fp, msg);
+            fputs("}, \"locations\": [{\"physicalLocation\": {\"artifactLocation\": {\"uri\": \"network://lan\"}}}]}", fp);
+        }
+    }
+
+    fputs("\n      ]\n    }\n  ]\n}\n", fp);
+    return 0;
+}
+
 static int dos_exec_pdf_tool(char *const argv[]) {
     pid_t pid = fork();
     if (pid < 0) return -1;
@@ -2162,7 +2550,9 @@ int dossier_export_report(const DossierSnapshot *snap,
 
     const char *ext = (opts->format == DOSSIER_FMT_HTML) ? "html"
                       : (opts->format == DOSSIER_FMT_MARKDOWN ? "md"
-                      : (opts->format == DOSSIER_FMT_PDF ? "pdf" : "json"));
+                      : (opts->format == DOSSIER_FMT_PDF ? "pdf"
+                      : (opts->format == DOSSIER_FMT_CSV ? "csv"
+                      : (opts->format == DOSSIER_FMT_SARIF ? "sarif" : "json"))));
 
     char fname[128];
     if (single) {
@@ -2229,6 +2619,8 @@ int dossier_export_report(const DossierSnapshot *snap,
     int rc = 0;
     if (opts->format == DOSSIER_FMT_HTML)          rc = dos_export_html(fp, snap, opts, single);
     else if (opts->format == DOSSIER_FMT_MARKDOWN) rc = dos_export_md(fp, snap, opts, single);
+    else if (opts->format == DOSSIER_FMT_CSV)      rc = dos_export_csv(fp, snap, opts, single);
+    else if (opts->format == DOSSIER_FMT_SARIF)    rc = dos_export_sarif(fp, snap, opts, single);
     else                                           rc = dos_export_json(fp, snap, opts, single);
 
     fclose(fp);

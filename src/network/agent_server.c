@@ -5,6 +5,7 @@
 #include "warden.h"
 #include "threat_intel.h"
 #include "telemetry_log.h"
+#include "behavior.h"
 #include "platform.h"
 
 #include <arpa/inet.h>
@@ -272,6 +273,8 @@ static void as_handle_event(int slot_idx, const char *line) {
         telemetry_record_flow(sip, (uint16_t)sp, dip, (uint16_t)dp, (uint8_t)pr, dir,
                               1, (uint64_t)(bytes > 0 ? bytes : 256),
                               sensor_id, proc, (uint32_t)pid, user, state, ti_hit);
+        behavior_observe_flow(sip, dip, (uint16_t)dp, (uint8_t)pr, dir,
+                              (uint64_t)(bytes > 0 ? bytes : 256), proc, NULL);
         ids_ingest_remote_flow(sensor_id, sip, dip, (uint16_t)sp, (uint16_t)dp,
                                (uint8_t)pr, 1, (uint64_t)(bytes > 0 ? bytes : 256));
 

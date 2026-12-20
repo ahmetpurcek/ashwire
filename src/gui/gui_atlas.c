@@ -726,6 +726,39 @@ static void at_draw_edges_and_pulses(const AtlasGraph *g, int sel_idx, float t) 
         rlVertex3f(p_back.x, p_back.y, p_back.z);
         rlEnd();
     }
+
+    /* Phase 3: Correlated Multi-Hop Attack Path 3D Arc Overlay */
+    {
+        AtlasAttackPath paths[4];
+        int pn = atlas_get_attack_paths(paths, 4);
+        for (int pi = 0; pi < pn; pi++) {
+            for (int hi = 0; hi + 1 < paths[pi].hop_count; hi++) {
+                const AtlasNode *na = NULL, *nb = NULL;
+                for (int ni = 0; ni < g->node_count; ni++) {
+                    if (!na && strcmp(g->nodes[ni].ip, paths[pi].hops[hi]) == 0) na = &g->nodes[ni];
+                    if (!nb && strcmp(g->nodes[ni].ip, paths[pi].hops[hi + 1]) == 0) nb = &g->nodes[ni];
+                }
+                if (!na || !nb) continue;
+                Vector3 pa = at_node_anchor(na);
+                Vector3 pb = at_node_anchor(nb);
+                float lift = at_edge_lift(na, nb, 1) + 0.55f;
+                rlBegin(RL_LINES);
+                Vector3 prev = pa;
+                for (int s = 1; s <= 20; s++) {
+                    Vector3 cur = at_arc_point(pa, pb, (float)s / 20.0f, lift);
+                    rlColor4ub(245, 72, 68, 245);
+                    rlVertex3f(prev.x, prev.y, prev.z);
+                    rlVertex3f(cur.x, cur.y, cur.z);
+                    prev = cur;
+                }
+                rlEnd();
+                float pt = fmodf(t * 0.65f + (float)hi * 0.27f, 1.0f);
+                Vector3 ppos = at_arc_point(pa, pb, pt, lift);
+                at_draw_part(&g_gpu.m_sphere_lo, MatrixScale(0.32f, 0.32f, 0.32f),
+                             ppos, COLOR_RED, COLOR_ORANGE, 1.0f);
+            }
+        }
+    }
 }
 
 /* ===== Kamera yardimcilari ===== */
@@ -1136,6 +1169,41 @@ static void at_draw_inspector_overview(int rx, int ry, int rw, int rh,
              g_mon_count, g->active_flows, g->ext_count);
     ui_clip_text(cx + 76, cy + 42, 8, COLOR_TEXT_SEC, cw - 84, mtxt);
     cy += 70;
+
+    /* Correlated Multi-Hop Attack Paths (Phase 3 WARDEN -> ATLAS) */
+    {
+        AtlasAttackPath paths[4];
+        int pn = atlas_get_attack_paths(paths, 4);
+        if (pn > 0) {
+            int max_show = pn > 2 ? 2 : pn;
+            int ph = 18 + max_show * 30 + 6;
+            char phdr[32];
+            snprintf(phdr, sizeof(phdr), "%d active chain%s", pn, pn > 1 ? "s" : "");
+            ui_section_header(cx, cy, cw, "ATTACK PATHS", COLOR_RED, phdr, COLOR_RED);
+            cy += 18;
+            Rectangle pr = {(float)cx, (float)cy, (float)cw, (float)(ph - 18)};
+            DrawRectangleRounded(pr, 0.08f, 4, (Color){28, 14, 16, 235});
+            DrawRectangleRoundedLinesEx(pr, 0.08f, 4, 1.0f, ui_alpha(COLOR_RED, 165));
+            int py = cy + 5;
+            for (int pi = 0; pi < max_show; pi++) {
+                char chain[192] = "";
+                size_t off = 0;
+                for (int hi = 0; hi < paths[pi].hop_count && off + 20 < sizeof(chain); hi++) {
+                    off += (size_t)snprintf(chain + off, sizeof(chain) - off, "%s%s",
+                                            hi > 0 ? " -> " : "", paths[pi].hops[hi]);
+                }
+                ui_clip_text(cx + 8, py, 7, COLOR_TEXT, cw - 16, chain);
+                const char *kcl = (paths[pi].killchain >= 3) ? "C2/EXFIL"
+                                : (paths[pi].killchain == 2 ? "LATERAL" : "RECON");
+                char subp[144];
+                snprintf(subp, sizeof(subp), "%s · %.1f · %.96s",
+                         kcl, paths[pi].max_score, paths[pi].summary);
+                ui_clip_text(cx + 8, py + 13, 7, COLOR_RED, cw - 16, subp);
+                py += 30;
+            }
+            cy += (ph - 18) + 8;
+        }
+    }
 
     int idxs[ATLAS_MAX_NODES];
     int match_n = 0;

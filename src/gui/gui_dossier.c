@@ -1090,15 +1090,17 @@ static void dos_draw_subtab_studio(int px, int py, int pw, int ph, const Dossier
         DrawTextC("EXPORT:", bx, ty + 7, 7, COLOR_TEXT_DIM);
         bx += ui_text_w("EXPORT:", 7) + 8;
 
-        struct { const char *lbl; Color col; int kind; } fbtns[5] = {
-            { "HTML", COLOR_ACCENT,      0 },
-            { "PDF",  COLOR_RED,         4 },
-            { "MD",   COLOR_ACCENT2,     1 },
-            { "JSON", COLOR_GREEN,       2 },
-            { "ALL",  COLOR_SOFT_ORANGE, 3 },
+        struct { const char *lbl; Color col; int kind; } fbtns[7] = {
+            { "HTML",  COLOR_ACCENT,      0 },
+            { "PDF",   COLOR_RED,         4 },
+            { "MD",    COLOR_ACCENT2,     1 },
+            { "JSON",  COLOR_GREEN,       2 },
+            { "CSV",   COLOR_AMBER,       5 },
+            { "SARIF", COLOR_ACCENT2,     6 },
+            { "ALL",   COLOR_SOFT_ORANGE, 3 },
         };
-        for (int i = 0; i < 5; i++) {
-            int fw = ui_text_w(fbtns[i].lbl, 7) + 18;
+        for (int i = 0; i < 7; i++) {
+            int fw = ui_text_w(fbtns[i].lbl, 7) + 14;
             if (bx + fw > bar_lim) break;
             if (ui_action_btn((Rectangle){(float)bx, (float)ty, (float)fw, 26},
                               fbtns[i].lbl, fbtns[i].col, can_exp, 7)) {
@@ -1110,15 +1112,21 @@ static void dos_draw_subtab_studio(int px, int py, int pw, int ph, const Dossier
                     dos_do_export(DOSSIER_FMT_MARKDOWN, g_exp_opts.scope, g_dos_sel_ip);
                 else if (fbtns[i].kind == 2)
                     dos_do_export(DOSSIER_FMT_JSON, g_exp_opts.scope, g_dos_sel_ip);
+                else if (fbtns[i].kind == 5)
+                    dos_do_export(DOSSIER_FMT_CSV, g_exp_opts.scope, g_dos_sel_ip);
+                else if (fbtns[i].kind == 6)
+                    dos_do_export(DOSSIER_FMT_SARIF, g_exp_opts.scope, g_dos_sel_ip);
                 else {
                     dos_do_export(DOSSIER_FMT_MARKDOWN, g_exp_opts.scope, g_dos_sel_ip);
                     dos_do_export(DOSSIER_FMT_JSON, g_exp_opts.scope, g_dos_sel_ip);
+                    dos_do_export(DOSSIER_FMT_CSV, g_exp_opts.scope, g_dos_sel_ip);
+                    dos_do_export(DOSSIER_FMT_SARIF, g_exp_opts.scope, g_dos_sel_ip);
                     dos_do_export(DOSSIER_FMT_HTML, g_exp_opts.scope, g_dos_sel_ip);
                     dos_do_export(DOSSIER_FMT_PDF, g_exp_opts.scope, g_dos_sel_ip);
-                    dos_ui_msg(0, "Exported all 4 formats (HTML + PDF + MD + JSON).");
+                    dos_ui_msg(0, "Exported all 6 formats (HTML + PDF + MD + JSON + CSV + SARIF).");
                 }
             }
-            bx += fw + 5;
+            bx += fw + 4;
         }
         ty += 34;
     }

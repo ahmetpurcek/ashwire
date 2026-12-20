@@ -400,6 +400,35 @@ static void draw_tab_license(int cx, int cy, int cw, int ch, int *edit_id) {
   }
   if (g_lic_msg[0])
     ui_clip_text(cx, y + 32, 8, COLOR_ACCENT2, cw, g_lic_msg);
+  y += 58;
+
+  /* Edition Feature Entitlement Matrix (live license_feature_allowed) */
+  ui_section_header(cx, y, cw, "EDITION FEATURE ENTITLEMENTS (COMMUNITY vs PRO vs TEAM)",
+                    COLOR_ACCENT2, lic.tier_name,
+                    lic.tier >= LIC_TIER_PRO ? COLOR_GREEN : COLOR_TEXT_DIM);
+  y += 22;
+  static const struct { LicFeature feat; const char *name; } frows[8] = {
+    { LIC_FEAT_MULTI_PROBE,       "Multi-Sensor 24/7 ashwire-probe Fleet (TLS 1.3 + HMAC)" },
+    { LIC_FEAT_NETFLOW,           "NetFlow v5/v9 + IPFIX + sFlow Zero-Spoof Collector" },
+    { LIC_FEAT_BEHAVIOR,          "14-Day Behavioral Baseline & Jitter-Tolerant C2" },
+    { LIC_FEAT_ROUTER_API,        "ARBITER Router API Auto-Quarantine (5 Vendors)" },
+    { LIC_FEAT_WEBHOOK_SOAR,      "AEGIS Webhook SOAR (Slack/Splunk/TheHive/Wazuh)" },
+    { LIC_FEAT_WHITELABEL_REPORT, "DOSSIER White-Label PDF/HTML Client Reports" },
+    { LIC_FEAT_SARIF_EXPORT,      "DOSSIER 16-Control Compliance + CSV & SARIF 2.1.0" },
+    { LIC_FEAT_AGENT_FLEET,       "Unlimited Cross-Platform ashwire-agent Fleet" },
+  };
+  for (int i = 0; i < 8; i++) {
+    int ok = license_feature_allowed(frows[i].feat);
+    const char *req = license_feature_tier_name(frows[i].feat);
+    Rectangle rr = {(float)cx, (float)y, (float)cw, 22.0f};
+    DrawRectangleRounded(rr, 0.12f, 4, (i & 1) ? COLOR_SURFACE2 : COLOR_SURFACE);
+    ui_clip_text(cx + 10, y + 5, 7, ok ? COLOR_TEXT : COLOR_TEXT_SEC, cw - 150, frows[i].name);
+    ui_pill_badge(cx + cw - 134, y + 3, req, 7,
+                  strcmp(req, "TEAM") == 0 ? COLOR_AMBER : COLOR_ACCENT2);
+    ui_pill_badge(cx + cw - 72, y + 3, ok ? "UNLOCKED" : "LOCKED", 7,
+                  ok ? COLOR_GREEN : COLOR_TEXT_DIM);
+    y += 25;
+  }
 }
 
 static void *ai_modal_worker(void *arg) {

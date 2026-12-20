@@ -75,6 +75,7 @@ set(SOURCES
     src/network/quic_sni.c
     src/network/warden.c
     src/network/warden_sig.c
+    src/network/behavior.c
     src/network/threat_intel.c
     src/network/telemetry_log.c
     src/network/flow_collector.c
@@ -227,6 +228,7 @@ set(ASHWIRE_PROBE_SOURCES
     src/network/quic_sni.c
     src/network/warden.c
     src/network/warden_sig.c
+    src/network/behavior.c
     src/network/threat_intel.c
     src/network/telemetry_log.c
     src/network/flow_collector.c
@@ -344,6 +346,7 @@ if(BUILD_TESTING)
         src/network/quic_sni.c
         src/network/warden.c
         src/network/warden_sig.c
+        src/network/behavior.c
         src/network/threat_intel.c
         src/network/telemetry_log.c
         src/network/flow_collector.c
@@ -395,6 +398,7 @@ if(BUILD_TESTING)
         test_trust_fixes
         test_ndr_phase1
         test_ndr_phase2
+        test_ndr_phase3
     )
     foreach(t ${ASHWIRE_TESTS})
         add_executable(${t} tests/${t}.c)

@@ -131,6 +131,7 @@ static void ag_draw_action_pills(int x, int y, int max_x, unsigned acts,
         { AEGIS_ACT_WATCHLIST,   "WATCHLIST",  COLOR_GREEN },
         { AEGIS_ACT_SONAR_SCAN,  "SONAR",      COLOR_SOFT_ORANGE },
         { AEGIS_ACT_PCAP_REC,    "PCAP",       COLOR_YELLOW },
+        { AEGIS_ACT_WEBHOOK,     "WEBHOOK",    COLOR_AMBER },
         { AEGIS_ACT_NOTIFY,      "ALERT",      COLOR_TEXT_SEC },
     };
     char rl_buf[40], dm_buf[56];
@@ -263,6 +264,8 @@ static void ag_fmt_rule_sentence(const AegisRule *r, int target_spec, int dom_sp
     if (r->actions & AEGIS_ACT_WATCHLIST)   AG_ADD_ACT("Watchlist");
     if (r->actions & AEGIS_ACT_SONAR_SCAN)  AG_ADD_ACT("SONAR Top100");
     if (r->actions & AEGIS_ACT_PCAP_REC)    AG_ADD_ACT("Record PCAP");
+    if (r->actions & AEGIS_ACT_WEBHOOK)
+        AG_ADD_ACT("Webhook (%s)", r->webhook_fmt[0] ? r->webhook_fmt : "generic");
     if (r->actions & AEGIS_ACT_NOTIFY)      AG_ADD_ACT("Alert");
     #undef AG_ADD_ACT
     if (!acts[0]) snprintf(acts, sizeof(acts), "(select at least one action)");
@@ -726,6 +729,7 @@ static void ag_draw_full_rule_builder(int rx, int ry, int rw, int rh) {
     {
         int has_rl  = (g_ed_rule.actions & AEGIS_ACT_RATE_LIMIT) != 0;
         int has_blk = (g_ed_rule.actions & AEGIS_ACT_ARBITER_BLK) != 0;
+        int has_wh  = (g_ed_rule.actions & AEGIS_ACT_WEBHOOK) != 0;
         int info_lines = 0;
         if (g_ed_rule.actions & AEGIS_ACT_ARP_BLOCK)  info_lines++;
         if (g_ed_rule.actions & AEGIS_ACT_WATCHLIST)  info_lines++;
@@ -734,19 +738,20 @@ static void ag_draw_full_rule_builder(int rx, int ry, int rw, int rh) {
         if (g_ed_rule.actions & AEGIS_ACT_NOTIFY)     info_lines++;
 
         /* Simulate chip row wrap for action buttons */
-        struct { unsigned bit; const char *lbl; Color col; } acts[7] = {
+        struct { unsigned bit; const char *lbl; Color col; } acts[8] = {
             { AEGIS_ACT_ARP_BLOCK,   "ARP CUT",      COLOR_RED },
             { AEGIS_ACT_RATE_LIMIT,  "RATE LIMIT",   COLOR_ACCENT2 },
             { AEGIS_ACT_ARBITER_BLK, "BLOCK DOMAIN", COLOR_ACCENT },
             { AEGIS_ACT_WATCHLIST,   "WATCHLIST",    COLOR_GREEN },
             { AEGIS_ACT_SONAR_SCAN,  "SONAR SCAN",   COLOR_SOFT_ORANGE },
             { AEGIS_ACT_PCAP_REC,    "RECORD PCAP",  COLOR_YELLOW },
+            { AEGIS_ACT_WEBHOOK,     "WEBHOOK",      COLOR_AMBER },
             { AEGIS_ACT_NOTIFY,      "ALERT ONLY",   COLOR_TEXT_SEC },
         };
         int chip_rows = 1;
         {
             int ax = cx + 12;
-            for (int i = 0; i < 7; i++) {
+            for (int i = 0; i < 8; i++) {
                 int aw_i = ui_text_w(acts[i].lbl, 7) + 18;
                 if (ax > cx + 12 && ax + aw_i > cx + iw - 12) {
                     ax = cx + 12;
@@ -758,9 +763,10 @@ static void ag_draw_full_rule_builder(int rx, int ry, int rw, int rh) {
 
         int rl_box_h  = has_rl  ? 84 : 0;
         int blk_box_h = has_blk ? (g_ed_rule.trigger == AEGIS_TRG_DOMAIN ? (g_ed_dom_specific ? 84 : 56) : 58) : 0;
+        int wh_box_h  = has_wh  ? 82 : 0;
         int notes_h   = (info_lines > 0) ? (info_lines * 18 + 8) : 0;
         int c3_h = 44 + chip_rows * 27 + (has_rl ? rl_box_h + 8 : 0)
-                 + (has_blk ? blk_box_h + 8 : 0) + notes_h;
+                 + (has_blk ? blk_box_h + 8 : 0) + (has_wh ? wh_box_h + 8 : 0) + notes_h;
 
         DrawRectangleRounded((Rectangle){(float)cx, (float)y, (float)iw, (float)c3_h}, 0.04f, 5, COLOR_SURFACE);
         DrawRectangleRoundedLinesEx((Rectangle){(float)cx, (float)y, (float)iw, (float)c3_h},
@@ -772,7 +778,7 @@ static void ag_draw_full_rule_builder(int rx, int ry, int rw, int rh) {
         ky += 22;
 
         int ax = kx, ay = ky;
-        for (int i = 0; i < 7; i++) {
+        for (int i = 0; i < 8; i++) {
             int on = (g_ed_rule.actions & acts[i].bit) != 0;
             int aw_i = ui_text_w(acts[i].lbl, 7) + 18;
             if (ax > kx && ax + aw_i > kx + kw) {
@@ -897,6 +903,48 @@ static void ag_draw_full_rule_builder(int rx, int ry, int rw, int rh) {
                     DrawTextC("Required", bx0 + 112 + dw, by0 + 5, 7, COLOR_RED);
             }
             ky += blk_box_h + 8;
+        }
+
+        /* Inline WEBHOOK SOAR configuration box */
+        if (has_wh) {
+            Rectangle whb = {(float)kx, (float)ky, (float)kw, (float)wh_box_h};
+            DrawRectangleRounded(whb, 0.06f, 4, (Color){24, 20, 14, 255});
+            DrawRectangleRoundedLinesEx(whb, 0.06f, 4, 1.0f, ui_alpha(COLOR_AMBER, 160));
+
+            int wx0 = kx + 10, wy0 = ky + 7;
+            DrawTextC("WEBHOOK SOAR SETTINGS", wx0, wy0, 7, COLOR_AMBER);
+            DrawTextC("HTTP/HTTPS POST payload on trigger",
+                      wx0 + ui_text_w("WEBHOOK SOAR SETTINGS", 7) + 12, wy0, 7, COLOR_TEXT_DIM);
+            wy0 += 19;
+
+            DrawTextC("Format:", wx0, wy0 + 4, 7, COLOR_TEXT_DIM);
+            int fx0 = wx0 + 52;
+            static const char *const wfmts[9] = {
+                "generic", "slack", "discord", "teams", "pagerduty",
+                "splunk_hec", "thehive", "jira", "wazuh"
+            };
+            for (int k = 0; k < 9; k++) {
+                int w_c = ui_text_w(wfmts[k], 7) + 10;
+                if (fx0 + w_c > kx + kw - 6) break;
+                int sel = (g_ed_rule.webhook_fmt[0] ? strcasecmp(g_ed_rule.webhook_fmt, wfmts[k]) == 0 : k == 0);
+                if (ui_toggle_chip((Rectangle){(float)fx0, (float)wy0, (float)w_c, 20},
+                                   wfmts[k], sel, COLOR_AMBER, 1, 7)) {
+                    snprintf(g_ed_rule.webhook_fmt, sizeof(g_ed_rule.webhook_fmt), "%s", wfmts[k]);
+                }
+                fx0 += w_c + 3;
+            }
+            wy0 += 26;
+
+            DrawTextC("URL:", wx0, wy0 + 5, 7, COLOR_TEXT_SEC);
+            int uw = kw - 58;
+            Rectangle r_wh = {(float)(wx0 + 38), (float)wy0, (float)uw, 22};
+            if (GuiTextBox(r_wh, g_ed_rule.webhook_url, (int)sizeof(g_ed_rule.webhook_url),
+                           g_ed_edit_box == 7))
+                g_ed_edit_box = (g_ed_edit_box == 7) ? 0 : 7;
+            if (!g_ed_rule.webhook_url[0] && g_ed_edit_box != 7)
+                ui_clip_text(wx0 + 44, wy0 + 5, 7, COLOR_TEXT_DIM, uw - 12,
+                             "https://hooks.slack.com/services/... or http://siem:8088/services/collector");
+            ky += wh_box_h + 8;
         }
 
         /* Crisp 1-line explanations for every other enabled action */

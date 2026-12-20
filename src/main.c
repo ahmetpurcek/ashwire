@@ -31,6 +31,7 @@
 #include "telemetry_log.h"
 #include "flow_collector.h"
 #include "agent_server.h"
+#include "behavior.h"
 #include "gui.h"
 #include "siphon_replay.h"
 #include "tcp_stream.h"
@@ -507,6 +508,7 @@ int main(int argc, char *argv[]) {
     atlas_cleanup();
     full_monitor_cleanup();
     ids_cleanup();
+    behavior_cleanup();
     threat_intel_cleanup();
     scanner_cleanup();
     storage_cleanup();
