@@ -17,7 +17,7 @@
 #include <stddef.h>
 
 /* ---- Aho-Corasick ---- */
-#define WARDENSIG_MAX_PATTERNS 512
+#define WARDENSIG_MAX_PATTERNS 4096
 #define WARDENSIG_MAX_MATCHES  64
 
 typedef struct {
@@ -28,18 +28,45 @@ typedef struct {
 
 void wardensig_ac_reset(void);
 int  wardensig_ac_add(const char *needle, int tag);
+int  wardensig_ac_add_bytes(const uint8_t *bytes, int len, int tag);
 int  wardensig_ac_add_ext_rules(void);
 int  wardensig_ac_build(void);
 int  wardensig_ac_scan_ci(const uint8_t *p, int n,
                           WardensigMatch *out, int max_out);
 
-/* ---- Harici kurallar ---- */
+/* ---- Harici kurallar (Suricata tam baslik + coklu content + hex + flow + pcre) ---- */
+typedef struct {
+    uint8_t        proto;       /* 6=TCP, 17=UDP, 1=ICMP, 0=other */
+    uint32_t       src_ip;      /* host byte order */
+    uint32_t       dst_ip;      /* host byte order */
+    uint16_t       src_port;
+    uint16_t       dst_port;
+    uint8_t        tcp_flags;
+    int            is_request;  /* 1 = client->server (to_server), 0 = to_client */
+    const uint8_t *payload;
+    int            payload_len;
+    const char    *tls_sni;     /* optional extracted SNI */
+    const char    *dns_query;   /* optional extracted DNS QNAME */
+} WsPktView;
+
 void wardensig_rules_reload(void);
+int  wardensig_rules_load_file(const char *path);
+int  wardensig_rules_parse_line(const char *line);
+void wardensig_rules_clear(void);
 int  wardensig_ext_rule_count(void);
+int  wardensig_ext_rule_skipped_count(void);
 int  wardensig_ext_rule_get(int idx, const char **sig, const char **sev,
                             double *score, int *request_only);
+int  wardensig_ext_rule_get_meta(int idx, uint32_t *sid,
+                                 const char **mitre_tactic,
+                                 const char **mitre_id);
 int  wardensig_ext_rule_by_tag(int tag, const char **sig, const char **sev,
                                double *score, int *request_only);
+/* Full Suricata verification (header + flow + all content clauses + pcre).
+ * Returns 1 if rule[idx] strictly matches pv, 0 otherwise. */
+int  wardensig_ext_rule_match(int idx, const WsPktView *pv);
+/* Evaluate meta-buffer rules (tls.sni / dns.query) that do not anchor on raw payload */
+int  wardensig_ext_rule_scan_meta(const WsPktView *pv, int *out_idxs, int max_out);
 
 /* ---- HTTP normalizasyonu ---- */
 int  wardensig_normalize_http(const uint8_t *in, int n, char *out, int outlen);
@@ -56,7 +83,10 @@ int  wardensig_tls_clienthello(const uint8_t *payload, int len,
                                char *ja3, size_t ja3len,
                                char *ja4, size_t ja4len,
                                char *sni, size_t snilen);
+int  wardensig_tls_serverhello(const uint8_t *payload, int len,
+                               char *ja3s, size_t ja3slen);
 int  wardensig_ja3_known_bad(const char *ja3, const char **name);
+int  wardensig_ja3s_known_bad(const char *ja3s, const char **name);
 
 /* ---- Beaconing ---- */
 void wardensig_beacon_reset(void);

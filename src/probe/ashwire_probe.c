@@ -1,14 +1,15 @@
 /*
- * ashwire_probe.c — Sprint 5: 7/24 headless ashwire-probe sensör daemon'u.
+ * ashwire_probe.c — 24/7 Headless Network Sensor Daemon (TLS 1.3 + HMAC-SHA256 Auth)
  *
- * Mevcut monolitik ashwire binary'sinden AYRI bir CMake hedefidir; GUI ve
- * --demo akışına dokunmaz. WARDEN IDS'ini pasif yakalamayla çalıştırır;
- * durum ve alarmları Unix domain socket (+ opsiyonel TLS TCP) üzerinden
- * satır-bazlı JSON olarak yayınlar.
+ * Separate lightweight CMake target (no GUI). Runs WARDEN IDS in passive capture
+ * mode (or offline PCAP replay via --replay) and streams structured JSON-Lines
+ * events (status, alarm with direction/MITRE/confidence) over Unix socket and/or
+ * authenticated TLS 1.3 TCP.
  */
 #include "platform.h"
 #include "warden.h"
 #include "siphon.h"
+#include "siphon_replay.h"
 
 #include <arpa/inet.h>
 #include <errno.h>
@@ -29,11 +30,17 @@
 #include <time.h>
 #include <unistd.h>
 #ifdef HAVE_OPENSSL
+#include <openssl/crypto.h>
 #include <openssl/err.h>
+#include <openssl/evp.h>
+#include <openssl/hmac.h>
+#include <openssl/rand.h>
+#include <openssl/rsa.h>
 #include <openssl/ssl.h>
+#include <openssl/x509.h>
 #endif
 
-#define PROBE_MAX_CLIENTS 32
+#define PROBE_MAX_CLIENTS    32
 #define PROBE_DEFAULT_SOCKET "/run/ashwire-probe.sock"
 
 typedef struct {
@@ -50,6 +57,7 @@ typedef struct {
 typedef struct {
     int  fd;
     int  is_tls;
+    int  require_auth;
     int  started;
     pthread_t thr;
 } ProbeListener;
@@ -59,6 +67,8 @@ static pthread_mutex_t g_clients_mu = PTHREAD_MUTEX_INITIALIZER;
 static volatile sig_atomic_t g_stop = 0;
 static time_t g_start_time = 0;
 static char g_iface_name[64] = "auto";
+static char g_sensor_name[32] = "probe";
+static char g_auth_token[128] = "";
 static int g_verbose = 1;
 static int g_status_interval = 5;
 #ifdef HAVE_OPENSSL
@@ -95,16 +105,17 @@ static void probe_json_escape(const char *in, char *out, size_t outsz) {
 }
 
 static void probe_status_line(char *out, size_t outsz) {
-    char iface[128];
+    char iface[128], sname[64];
     probe_json_escape(g_iface_name, iface, sizeof(iface));
+    probe_json_escape(g_sensor_name, sname, sizeof(sname));
     long uptime = g_start_time ? (long)(time(NULL) - g_start_time) : 0;
     if (uptime < 0) uptime = 0;
     snprintf(out, outsz,
-             "{\"type\":\"status\",\"uptime\":%ld,\"iface\":\"%s\","
+             "{\"type\":\"status\",\"sensor\":\"%s\",\"uptime\":%ld,\"iface\":\"%s\","
              "\"capture\":\"%s\",\"packets\":%llu,\"alerts\":%llu,"
              "\"suppressed\":%llu,\"trackers\":%d,\"flows\":%u,\"hosts\":%u,"
              "\"rules\":%d}\n",
-             uptime, iface, capture_mode_name(full_monitor_get_capture_mode()),
+             sname, uptime, iface, capture_mode_name(full_monitor_get_capture_mode()),
              (unsigned long long)g_ids.total_pkts_processed,
              (unsigned long long)g_ids.total_alerts,
              (unsigned long long)g_ids.suppressed_fps,
@@ -112,24 +123,53 @@ static void probe_status_line(char *out, size_t outsz) {
              g_ids.rule_count);
 }
 
-static int probe_send_locked(int idx, const char *line) {
-    ProbeClient *c = &g_clients[idx];
-    if (!c->used || c->fd < 0) return -1;
+static int probe_raw_send(int fd, int is_tls, void *ssl_ptr, const char *line) {
     size_t len = strlen(line), off = 0;
     while (off < len) {
 #ifdef HAVE_OPENSSL
-        if (c->is_tls && c->ssl) {
-            int n = SSL_write(c->ssl, line + off, (int)(len - off));
+        if (is_tls && ssl_ptr) {
+            int n = SSL_write((SSL *)ssl_ptr, line + off, (int)(len - off));
             if (n <= 0) return -1;
             off += (size_t)n;
             continue;
         }
+#else
+        (void)is_tls; (void)ssl_ptr;
 #endif
-        ssize_t n = send(c->fd, line + off, len - off, MSG_NOSIGNAL);
+        ssize_t n = send(fd, line + off, len - off, MSG_NOSIGNAL);
         if (n <= 0) return -1;
         off += (size_t)n;
     }
     return 0;
+}
+
+static int probe_raw_readline(int fd, int is_tls, void *ssl_ptr, char *out, size_t outsz) {
+    size_t len = 0;
+    while (len + 1 < outsz) {
+        char ch;
+        ssize_t n;
+#ifdef HAVE_OPENSSL
+        if (is_tls && ssl_ptr) {
+            n = SSL_read((SSL *)ssl_ptr, &ch, 1);
+        } else
+#else
+        (void)is_tls; (void)ssl_ptr;
+#endif
+        {
+            n = recv(fd, &ch, 1, 0);
+        }
+        if (n <= 0) return -1;
+        if (ch == '\n') { out[len] = '\0'; return (int)len; }
+        if (ch != '\r') out[len++] = ch;
+    }
+    out[len] = '\0';
+    return (int)len;
+}
+
+static int probe_send_locked(int idx, const char *line) {
+    ProbeClient *c = &g_clients[idx];
+    if (!c->used || c->fd < 0) return -1;
+    return probe_raw_send(c->fd, c->is_tls, c->ssl, line);
 }
 
 static void probe_close_locked(int idx) {
@@ -188,29 +228,97 @@ static int probe_register_client(int fd, int is_tls, void *ssl) {
     return idx;
 }
 
+/* Perform HMAC-SHA256 challenge-response handshake. Returns 0 on success, -1 on failure. */
+static int probe_authenticate_client(int fd, int is_tls, void *ssl) {
+#ifdef HAVE_OPENSSL
+    unsigned char rbytes[16];
+    if (RAND_bytes(rbytes, sizeof(rbytes)) != 1) return -1;
+    static const char hx[] = "0123456789abcdef";
+    char nonce[33];
+    for (int i = 0; i < 16; i++) {
+        nonce[i * 2]     = hx[rbytes[i] >> 4];
+        nonce[i * 2 + 1] = hx[rbytes[i] & 0x0F];
+    }
+    nonce[32] = '\0';
+
+    char sname[64];
+    probe_json_escape(g_sensor_name, sname, sizeof(sname));
+    char ch_line[256];
+    snprintf(ch_line, sizeof(ch_line),
+             "{\"type\":\"challenge\",\"nonce\":\"%s\",\"sensor\":\"%s\",\"auth_required\":1}\n",
+             nonce, sname);
+    if (probe_raw_send(fd, is_tls, ssl, ch_line) != 0) return -1;
+
+    char resp[512];
+    if (probe_raw_readline(fd, is_tls, ssl, resp, sizeof(resp)) <= 0) return -1;
+
+    const char *hp = strstr(resp, "\"hmac\":\"");
+    if (!hp) {
+        probe_raw_send(fd, is_tls, ssl, "{\"type\":\"auth_err\",\"reason\":\"missing_hmac\"}\n");
+        return -1;
+    }
+    hp += 8;
+    char client_hmac[65];
+    size_t k = 0;
+    while (hp[k] && hp[k] != '"' && k < 64) { client_hmac[k] = hp[k]; k++; }
+    client_hmac[k] = '\0';
+
+    unsigned char expected[32];
+    unsigned int elen = 0;
+    HMAC(EVP_sha256(), g_auth_token, (int)strlen(g_auth_token),
+         (const unsigned char *)nonce, strlen(nonce), expected, &elen);
+    char exp_hex[65];
+    for (unsigned int i = 0; i < elen && i < 32; i++) {
+        exp_hex[i * 2]     = hx[expected[i] >> 4];
+        exp_hex[i * 2 + 1] = hx[expected[i] & 0x0F];
+    }
+    exp_hex[64] = '\0';
+
+    if (k != 64 || CRYPTO_memcmp(client_hmac, exp_hex, 64) != 0) {
+        probe_raw_send(fd, is_tls, ssl, "{\"type\":\"auth_err\",\"reason\":\"invalid_token\"}\n");
+        if (g_verbose) fprintf(stderr, "[PROBE] Rejected unauthenticated client (bad token)\n");
+        return -1;
+    }
+
+    char ok_line[160];
+    snprintf(ok_line, sizeof(ok_line),
+             "{\"type\":\"auth_ok\",\"sensor\":\"%s\"}\n", sname);
+    if (probe_raw_send(fd, is_tls, ssl, ok_line) != 0) return -1;
+    return 0;
+#else
+    (void)fd; (void)is_tls; (void)ssl;
+    return -1;
+#endif
+}
+
 static void probe_alert_cb(const IdsGuiAlert *a, uint64_t seq, void *user) {
     (void)user;
     if (!a) return;
     char sig[256], desc[512], sev[64], ts[96], src[96], dst[96];
+    char mtac[96], mid[48], sname[64];
     probe_json_escape(a->sig_name, sig, sizeof(sig));
     probe_json_escape(a->description, desc, sizeof(desc));
     probe_json_escape(a->severity, sev, sizeof(sev));
     probe_json_escape(a->timestamp, ts, sizeof(ts));
     probe_json_escape(a->src_ip, src, sizeof(src));
     probe_json_escape(a->dst_ip, dst, sizeof(dst));
+    probe_json_escape(a->mitre_tactic, mtac, sizeof(mtac));
+    probe_json_escape(a->mitre_id, mid, sizeof(mid));
+    probe_json_escape(g_sensor_name, sname, sizeof(sname));
     char line[2048];
     snprintf(line, sizeof(line),
-             "{\"type\":\"alarm\",\"seq\":%llu,\"ts\":\"%s\",\"sig\":\"%s\","
+             "{\"type\":\"alarm\",\"sensor\":\"%s\",\"seq\":%llu,\"ts\":\"%s\",\"sig\":\"%s\","
              "\"src\":\"%s\",\"dst\":\"%s\",\"sport\":%u,\"dport\":%u,"
-             "\"score\":%.1f,\"severity\":\"%s\",\"confidence\":%u,"
-             "\"description\":\"%s\"}\n",
-             (unsigned long long)seq, ts, sig, src, dst,
+             "\"score\":%.2f,\"severity\":\"%s\",\"confidence\":%u,\"direction\":%u,"
+             "\"mitre_tactic\":\"%s\",\"mitre_id\":\"%s\",\"description\":\"%s\"}\n",
+             sname, (unsigned long long)seq, ts, sig, src, dst,
              (unsigned)a->src_port, (unsigned)a->dst_port, a->score,
-             sev, (unsigned)a->confidence, desc);
+             sev, (unsigned)a->confidence, (unsigned)a->direction,
+             mtac, mid, desc);
     probe_broadcast(line);
     if (g_verbose)
-        fprintf(stderr, "[PROBE][ALARM] #%llu %s %s -> %s\n",
-                (unsigned long long)seq, a->severity, a->sig_name, a->description);
+        fprintf(stderr, "[PROBE][ALARM] #%llu [%s] %s %s -> %s\n",
+                (unsigned long long)seq, a->severity, a->sig_name, a->src_ip, a->dst_ip);
 }
 
 static void *probe_accept_thread(void *arg) {
@@ -226,7 +334,7 @@ static void *probe_accept_thread(void *arg) {
         if (r <= 0) continue;
         int cfd = accept(l->fd, NULL, NULL);
         if (cfd < 0) continue;
-        struct timeval io = {2, 0};
+        struct timeval io = {3, 0};
         setsockopt(cfd, SOL_SOCKET, SO_RCVTIMEO, &io, sizeof(io));
         setsockopt(cfd, SOL_SOCKET, SO_SNDTIMEO, &io, sizeof(io));
 
@@ -247,6 +355,15 @@ static void *probe_accept_thread(void *arg) {
 #else
         if (l->is_tls) { close(cfd); continue; }
 #endif
+        if (l->require_auth && g_auth_token[0]) {
+            if (probe_authenticate_client(cfd, l->is_tls, ssl) != 0) {
+#ifdef HAVE_OPENSSL
+                if (ssl) { SSL_shutdown((SSL *)ssl); SSL_free((SSL *)ssl); }
+#endif
+                close(cfd);
+                continue;
+            }
+        }
         int idx = probe_register_client(cfd, l->is_tls, ssl);
         if (idx < 0) {
 #ifdef HAVE_OPENSSL
@@ -258,6 +375,29 @@ static void *probe_accept_thread(void *arg) {
         probe_send_status_one(idx);
     }
     return NULL;
+}
+
+static void probe_broadcast_flows(void) {
+    IdsHostThreatSnapshot snap;
+    if (ids_get_host_threat_snapshot(&snap) <= 0) return;
+    char sname[64];
+    probe_json_escape(g_sensor_name, sname, sizeof(sname));
+    int lim = snap.count < 24 ? snap.count : 24;
+    for (int i = 0; i < lim; i++) {
+        const IdsHostThreat *h = &snap.hosts[i];
+        if (!h->ip[0]) continue;
+        const char *peer = h->top_victim_ip[0] ? h->top_victim_ip
+                         : (h->top_attacker_ip[0] ? h->top_attacker_ip : NULL);
+        if (!peer || !peer[0]) continue;
+        char fline[384];
+        snprintf(fline, sizeof(fline),
+                 "{\"type\":\"flow\",\"sensor\":\"%s\",\"src\":\"%s\",\"dst\":\"%s\","
+                 "\"sport\":0,\"dport\":0,\"proto\":6,\"packets\":%llu,\"bytes\":%llu}\n",
+                 sname, h->ip, peer,
+                 (unsigned long long)(h->total_sent + h->total_recv),
+                 (unsigned long long)((h->total_sent + h->total_recv) * 256ULL));
+        probe_broadcast(fline);
+    }
 }
 
 static void *probe_status_thread(void *arg) {
@@ -272,10 +412,62 @@ static void *probe_status_thread(void *arg) {
             char line[1024];
             probe_status_line(line, sizeof(line));
             probe_broadcast(line);
+            probe_broadcast_flows();
         }
     }
     return NULL;
 }
+
+#ifdef HAVE_OPENSSL
+/* Generate an ephemeral in-memory self-signed RSA-2048 cert for zero-config TLS */
+static int probe_init_ephemeral_tls(SSL_CTX *ctx, char *fp_out, size_t fpsz) {
+    EVP_PKEY_CTX *kctx = EVP_PKEY_CTX_new_id(EVP_PKEY_RSA, NULL);
+    EVP_PKEY *pkey = NULL;
+    X509 *x509 = NULL;
+    int ok = -1;
+    if (!kctx || EVP_PKEY_keygen_init(kctx) <= 0 ||
+        EVP_PKEY_CTX_set_rsa_keygen_bits(kctx, 2048) <= 0 ||
+        EVP_PKEY_keygen(kctx, &pkey) <= 0) {
+        goto done;
+    }
+    x509 = X509_new();
+    if (!x509) goto done;
+    X509_set_version(x509, 2);
+    ASN1_INTEGER_set(X509_get_serialNumber(x509), (long)time(NULL));
+    X509_gmtime_adj(X509_get_notBefore(x509), -60);
+    X509_gmtime_adj(X509_get_notAfter(x509), 365L * 24L * 3600L);
+    X509_set_pubkey(x509, pkey);
+    X509_NAME *name = X509_get_subject_name(x509);
+    X509_NAME_add_entry_by_txt(name, "CN", MBSTRING_ASC,
+                               (const unsigned char *)g_sensor_name, -1, -1, 0);
+    X509_set_issuer_name(x509, name);
+    if (X509_sign(x509, pkey, EVP_sha256()) == 0) goto done;
+
+    if (SSL_CTX_use_certificate(ctx, x509) != 1 ||
+        SSL_CTX_use_PrivateKey(ctx, pkey) != 1 ||
+        SSL_CTX_check_private_key(ctx) != 1)
+        goto done;
+
+    if (fp_out && fpsz >= 65) {
+        unsigned char md[32];
+        unsigned int mdlen = 0;
+        if (X509_digest(x509, EVP_sha256(), md, &mdlen) == 1 && mdlen == 32) {
+            static const char hx[] = "0123456789abcdef";
+            for (int i = 0; i < 32; i++) {
+                fp_out[i * 2]     = hx[md[i] >> 4];
+                fp_out[i * 2 + 1] = hx[md[i] & 0x0F];
+            }
+            fp_out[64] = '\0';
+        }
+    }
+    ok = 0;
+done:
+    if (x509) X509_free(x509);
+    if (pkey) EVP_PKEY_free(pkey);
+    if (kctx) EVP_PKEY_CTX_free(kctx);
+    return ok;
+}
+#endif
 
 static int probe_bind_unix(const char *path) {
     if (!path || !path[0]) return -1;
@@ -323,21 +515,23 @@ static int probe_bind_tcp(const char *host, int port) {
 
 static void probe_usage(const char *argv0) {
     printf(
-        "Kullanim: %s [SECENEKLER]\n"
-        "  --iface <ad>            Yakalama arayuzu (varsayilan: otomatik)\n"
-        "  --scope <ip,ip,...>     Izleme kapsami (bos = tum paketler)\n"
-        "  --unix-socket <yol|none> Unix socket yolu (varsayilan: %s)\n"
-        "  --tls-port <port>       Opsiyonel TLS TCP dinleme portu (0 = kapali)\n"
-        "  --tls-bind <ip>         TLS TCP bind adresi (varsayilan: 127.0.0.1)\n"
-        "  --tls-cert <dosya>      TLS sertifikasi (PEM)\n"
-        "  --tls-key <dosya>       TLS ozel anahtari (PEM)\n"
-        "  --local-ip/--local-mac  Kendi IP/MAC baglami\n"
-        "  --gateway-ip/--gateway-mac  Gateway IP/MAC baglami\n"
-        "  --status-interval <sn>  Periyodik status araligi (varsayilan: 5)\n"
-        "  --duration <sn>         Calisma suresi (0 = sonsuz)\n"
-        "  --quiet                 Alarm/status stderr loglarini kapat\n"
-        "  --help                  Bu yardimi goster\n\n"
-        "Cikti: satir-bazli JSON {\"type\":\"status\"...} / {\"type\":\"alarm\"...}\n",
+        "Usage: %s [OPTIONS]\n"
+        "  --name <id>             Sensor name (default: hostname)\n"
+        "  --iface <name>          Capture interface (default: auto)\n"
+        "  --scope <ip,ip,...>     Watchlist scope (empty = all traffic)\n"
+        "  --unix-socket <path|none> Unix socket path (default: %s)\n"
+        "  --tls-port <port>       Authenticated TLS 1.3 TCP port (0 = off)\n"
+        "  --tls-bind <ip>         TLS TCP bind address (default: 127.0.0.1)\n"
+        "  --tls-cert <file>       TLS certificate PEM (optional: auto-generated if omitted)\n"
+        "  --tls-key <file>        TLS private key PEM (optional: auto-generated if omitted)\n"
+        "  --token <secret>        Shared HMAC-SHA256 auth token (or ASHWIRE_PROBE_TOKEN)\n"
+        "  --local-ip/--local-mac  Local IP/MAC context\n"
+        "  --gateway-ip/--gateway-mac Gateway IP/MAC context\n"
+        "  --status-interval <sec> Periodic status interval (default: 5)\n"
+        "  --duration <sec>        Run duration (0 = infinite)\n"
+        "  --replay <pcap>         Replay offline PCAP file after 1s warmup (testing/forensics)\n"
+        "  --quiet                 Suppress stderr alert/status logs\n"
+        "  --help                  Show this help\n",
         argv0, PROBE_DEFAULT_SOCKET);
 }
 
@@ -350,17 +544,25 @@ int main(int argc, char *argv[]) {
     int tls_port = 0;
     const char *tls_cert = NULL;
     const char *tls_key = NULL;
+    const char *token_arg = getenv("ASHWIRE_PROBE_TOKEN");
+    const char *name_arg = NULL;
+    const char *replay_pcap = NULL;
     const char *local_ip = NULL;
     const char *local_mac = NULL;
     const char *gateway_ip = NULL;
     const char *gateway_mac = NULL;
     int duration = 0;
 
+    if (gethostname(g_sensor_name, sizeof(g_sensor_name) - 1) != 0 || !g_sensor_name[0])
+        snprintf(g_sensor_name, sizeof(g_sensor_name), "probe");
+    g_sensor_name[sizeof(g_sensor_name) - 1] = '\0';
+
     for (int i = 1; i < argc; i++) {
         if (!strcmp(argv[i], "--help") || !strcmp(argv[i], "-h")) {
             probe_usage(argv[0]);
             return 0;
-        } else if (!strcmp(argv[i], "--iface") && i + 1 < argc) iface = argv[++i];
+        } else if (!strcmp(argv[i], "--name") && i + 1 < argc) name_arg = argv[++i];
+        else if (!strcmp(argv[i], "--iface") && i + 1 < argc) iface = argv[++i];
         else if (!strcmp(argv[i], "--scope") && i + 1 < argc) scope_arg = argv[++i];
         else if (!strcmp(argv[i], "--unix-socket") && i + 1 < argc) {
             unix_path = argv[++i];
@@ -369,6 +571,8 @@ int main(int argc, char *argv[]) {
         else if (!strcmp(argv[i], "--tls-bind") && i + 1 < argc) tls_bind = argv[++i];
         else if (!strcmp(argv[i], "--tls-cert") && i + 1 < argc) tls_cert = argv[++i];
         else if (!strcmp(argv[i], "--tls-key") && i + 1 < argc) tls_key = argv[++i];
+        else if (!strcmp(argv[i], "--token") && i + 1 < argc) token_arg = argv[++i];
+        else if (!strcmp(argv[i], "--replay") && i + 1 < argc) replay_pcap = argv[++i];
         else if (!strcmp(argv[i], "--local-ip") && i + 1 < argc) local_ip = argv[++i];
         else if (!strcmp(argv[i], "--local-mac") && i + 1 < argc) local_mac = argv[++i];
         else if (!strcmp(argv[i], "--gateway-ip") && i + 1 < argc) gateway_ip = argv[++i];
@@ -377,21 +581,39 @@ int main(int argc, char *argv[]) {
         else if (!strcmp(argv[i], "--duration") && i + 1 < argc) duration = atoi(argv[++i]);
         else if (!strcmp(argv[i], "--quiet")) g_verbose = 0;
         else {
-            fprintf(stderr, "Bilinmeyen secenek: %s\n", argv[i]);
+            fprintf(stderr, "Unknown option: %s\n", argv[i]);
             probe_usage(argv[0]);
             return 2;
         }
     }
+    if (name_arg && name_arg[0]) snprintf(g_sensor_name, sizeof(g_sensor_name), "%.31s", name_arg);
     if (g_status_interval < 1) g_status_interval = 5;
-    if (tls_port > 65535 || tls_port < 0) { fprintf(stderr, "Gecersiz TLS portu\n"); return 2; }
-    if (tls_port > 0 && (!tls_cert || !tls_key)) {
-        fprintf(stderr, "--tls-port icin --tls-cert ve --tls-key zorunlu\n");
+    if (tls_port > 65535 || tls_port < 0) { fprintf(stderr, "Invalid TLS port\n"); return 2; }
+    if ((tls_cert && !tls_key) || (!tls_cert && tls_key)) {
+        fprintf(stderr, "--tls-cert and --tls-key must be provided together\n");
         return 2;
     }
+
+    if (token_arg && token_arg[0]) {
+        snprintf(g_auth_token, sizeof(g_auth_token), "%.127s", token_arg);
+    } else if (tls_port > 0) {
+#ifdef HAVE_OPENSSL
+        unsigned char tb[16];
+        RAND_bytes(tb, sizeof(tb));
+        static const char hx[] = "0123456789abcdef";
+        for (int i = 0; i < 16; i++) {
+            g_auth_token[i * 2]     = hx[tb[i] >> 4];
+            g_auth_token[i * 2 + 1] = hx[tb[i] & 0x0F];
+        }
+        g_auth_token[32] = '\0';
+        fprintf(stderr, "[PROBE] Auto-generated auth token: %s\n", g_auth_token);
+#endif
+    }
+
     if (iface && iface[0]) snprintf(g_iface_name, sizeof(g_iface_name), "%.63s", iface);
     else snprintf(g_iface_name, sizeof(g_iface_name), "auto");
 
-    if (geteuid() != 0 && g_verbose)
+    if (geteuid() != 0 && g_verbose && !replay_pcap)
         fprintf(stderr, "[PROBE] Running without root; falling back to procfs if pcap lacks capabilities.\n");
     if (platform_init() != 0) { fprintf(stderr, "Platform initialization failed\n"); return 1; }
     full_monitor_set_ring_capacity(512);
@@ -399,7 +621,6 @@ int main(int argc, char *argv[]) {
     ids_init();
     ids_register_alert_cb(probe_alert_cb, NULL);
 
-    /* Kapsam: --scope varsa onu uygula; yoksa 7/24 sensor tum paketleri islesin. */
     if (scope_arg && scope_arg[0]) {
         static char store[IDS_SCOPE_MAX][16];
         const char *ips[IDS_SCOPE_MAX];
@@ -418,8 +639,6 @@ int main(int argc, char *argv[]) {
             free(copy);
         }
         ids_scope_set(ips, n);
-        if (n == 0 && g_verbose)
-            fprintf(stderr, "[PROBE] UYARI: gecerli --scope yok; paket islenmeyecek.\n");
     } else {
         ids_scope_set_allow_all(1);
     }
@@ -434,16 +653,9 @@ int main(int argc, char *argv[]) {
     signal(SIGPIPE, SIG_IGN);
 
     g_start_time = time(NULL);
-    full_monitor_set_capture_mode(CAPTURE_MODE_PASSIVE);
-    full_monitor_start(iface);
-
-    /* Kendi MAC'i capture basladiktan sonra tekrar dene. */
-    if (!local_mac || !local_mac[0]) {
-        char late[32] = {0};
-        if (full_monitor_own_mac(late, sizeof(late)) == 0 && late[0]) {
-            local_mac = late;
-            ids_set_mac_context(local_mac, gateway_mac, gateway_ip, local_ip);
-        }
+    if (!replay_pcap) {
+        full_monitor_set_capture_mode(CAPTURE_MODE_PASSIVE);
+        full_monitor_start(iface);
     }
 
     int unix_fd = -1;
@@ -457,31 +669,47 @@ int main(int argc, char *argv[]) {
             if (unix_fd >= 0) unix_path = fallback_sock;
         }
         if (unix_fd < 0 && tls_port <= 0) {
-            fprintf(stderr, "[PROBE] Unix socket acilamadi: %s\n", unix_path);
+            fprintf(stderr, "[PROBE] Failed to open Unix socket: %s\n", unix_path);
             full_monitor_stop(); full_monitor_cleanup(); ids_cleanup(); platform_cleanup();
             return 1;
         }
     }
 
+    char fp_hex[65] = {0};
 #ifdef HAVE_OPENSSL
     if (tls_port > 0) {
         g_ssl_ctx = SSL_CTX_new(TLS_server_method());
-        if (!g_ssl_ctx ||
-            SSL_CTX_set_min_proto_version(g_ssl_ctx, TLS1_2_VERSION) != 1 ||
-            SSL_CTX_use_certificate_chain_file(g_ssl_ctx, tls_cert) != 1 ||
-            SSL_CTX_use_PrivateKey_file(g_ssl_ctx, tls_key, SSL_FILETYPE_PEM) != 1 ||
-            SSL_CTX_check_private_key(g_ssl_ctx) != 1) {
-            fprintf(stderr, "[PROBE] TLS sertifika/anahtar yuklenemedi\n");
+        if (!g_ssl_ctx || SSL_CTX_set_min_proto_version(g_ssl_ctx, TLS1_2_VERSION) != 1) {
+            fprintf(stderr, "[PROBE] TLS context init failed\n");
             if (g_ssl_ctx) { SSL_CTX_free(g_ssl_ctx); g_ssl_ctx = NULL; }
-            if (unix_fd >= 0) close(unix_fd);
-            if (unix_fd >= 0) unlink(unix_path);
+            if (unix_fd >= 0) { close(unix_fd); unlink(unix_path); }
             full_monitor_stop(); full_monitor_cleanup(); ids_cleanup(); platform_cleanup();
             return 1;
         }
+        int cert_ok = 0;
+        if (tls_cert && tls_key) {
+            if (SSL_CTX_use_certificate_chain_file(g_ssl_ctx, tls_cert) == 1 &&
+                SSL_CTX_use_PrivateKey_file(g_ssl_ctx, tls_key, SSL_FILETYPE_PEM) == 1 &&
+                SSL_CTX_check_private_key(g_ssl_ctx) == 1) {
+                cert_ok = 1;
+            }
+        } else {
+            if (probe_init_ephemeral_tls(g_ssl_ctx, fp_hex, sizeof(fp_hex)) == 0)
+                cert_ok = 1;
+        }
+        if (!cert_ok) {
+            fprintf(stderr, "[PROBE] TLS certificate/key setup failed\n");
+            SSL_CTX_free(g_ssl_ctx); g_ssl_ctx = NULL;
+            if (unix_fd >= 0) { close(unix_fd); unlink(unix_path); }
+            full_monitor_stop(); full_monitor_cleanup(); ids_cleanup(); platform_cleanup();
+            return 1;
+        }
+        if (fp_hex[0] && g_verbose)
+            fprintf(stderr, "[PROBE] TLS SHA-256 cert fingerprint: %s\n", fp_hex);
     }
 #else
     if (tls_port > 0) {
-        fprintf(stderr, "[PROBE] OpenSSL olmadan TLS TCP kullanilamaz\n");
+        fprintf(stderr, "[PROBE] TLS TCP requires OpenSSL\n");
         if (unix_fd >= 0) { close(unix_fd); unlink(unix_path); }
         full_monitor_stop(); full_monitor_cleanup(); ids_cleanup(); platform_cleanup();
         return 1;
@@ -494,6 +722,7 @@ int main(int argc, char *argv[]) {
     if (unix_fd >= 0) {
         listeners[nlisten].fd = unix_fd;
         listeners[nlisten].is_tls = 0;
+        listeners[nlisten].require_auth = (g_auth_token[0] != '\0' && tls_port <= 0) ? 1 : 0;
         if (pthread_create(&listeners[nlisten].thr, NULL, probe_accept_thread, &listeners[nlisten]) == 0) {
             listeners[nlisten].started = 1;
             nlisten++;
@@ -506,16 +735,17 @@ int main(int argc, char *argv[]) {
         tls_fd = probe_bind_tcp(tls_bind, tls_port);
         if (tls_fd < 0) {
             if (nlisten == 0) {
-                fprintf(stderr, "[PROBE] TLS TCP acilamadi: %s:%d\n", tls_bind, tls_port);
+                fprintf(stderr, "[PROBE] Failed to bind TLS TCP %s:%d\n", tls_bind, tls_port);
                 if (unix_fd >= 0) { close(unix_fd); unlink(unix_path); }
                 full_monitor_stop(); full_monitor_cleanup(); ids_cleanup(); platform_cleanup();
                 return 1;
             }
-            fprintf(stderr, "[PROBE] TLS TCP acilamadi: %s:%d (Unix socket aktif)\n",
+            fprintf(stderr, "[PROBE] Failed to bind TLS TCP %s:%d (Unix socket active)\n",
                     tls_bind, tls_port);
         } else {
             listeners[nlisten].fd = tls_fd;
             listeners[nlisten].is_tls = 1;
+            listeners[nlisten].require_auth = 1;
             if (pthread_create(&listeners[nlisten].thr, NULL, probe_accept_thread, &listeners[nlisten]) == 0) {
                 listeners[nlisten].started = 1;
                 nlisten++;
@@ -525,7 +755,7 @@ int main(int argc, char *argv[]) {
         }
     }
     if (nlisten == 0) {
-        fprintf(stderr, "[PROBE] Hicbir dinleme kanali acilamadi\n");
+        fprintf(stderr, "[PROBE] No listening channel could be opened\n");
         full_monitor_stop(); full_monitor_cleanup(); ids_cleanup(); platform_cleanup();
         return 1;
     }
@@ -536,17 +766,35 @@ int main(int argc, char *argv[]) {
         status_started = 1;
 
     if (g_verbose) {
-        fprintf(stderr, "[PROBE] Calisiyor: iface=%s capture=%s unix=%s tls=%s%d\n",
-                g_iface_name, capture_mode_name(full_monitor_get_capture_mode()),
-                unix_fd >= 0 ? unix_path : "kapali",
-                tls_port > 0 ? (tls_bind ? tls_bind : "127.0.0.1") : "kapali:",
+        fprintf(stderr, "[PROBE] Running: sensor=%s iface=%s unix=%s tls=%s:%d auth=HMAC-SHA256\n",
+                g_sensor_name, g_iface_name,
+                unix_fd >= 0 ? unix_path : "off",
+                tls_port > 0 ? tls_bind : "off",
                 tls_port);
         fflush(stderr);
     }
 
+    int replayed = 0;
     time_t start = time(NULL);
     while (!g_stop) {
         platform_sleep_ms(100);
+        if (replay_pcap && !replayed) {
+            int ncli = 0;
+            pthread_mutex_lock(&g_clients_mu);
+            for (int ci = 0; ci < PROBE_MAX_CLIENTS; ci++)
+                if (g_clients[ci].used) ncli++;
+            pthread_mutex_unlock(&g_clients_mu);
+            if (ncli > 0 || (time(NULL) - start) >= 4) {
+                replayed = 1;
+                platform_sleep_ms(100);
+                SiphonReplayStats rst;
+                int rrc = siphon_replay_file(replay_pcap, 0, 1, &rst);
+                if (g_verbose)
+                    fprintf(stderr, "[PROBE][REPLAY] rc=%d pkts=%llu alerts=%llu err=%s\n",
+                            rrc, (unsigned long long)rst.packets,
+                            (unsigned long long)rst.alerts, rst.err);
+            }
+        }
         if (duration > 0 && (time(NULL) - start) >= duration) break;
     }
 

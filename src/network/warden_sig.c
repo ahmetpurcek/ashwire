@@ -11,6 +11,7 @@
  * Tamamen eklemelidir: mevcut warden kurallari/API'leri degismez.
  */
 #include "warden_sig.h"
+#include "threat_intel.h"
 #include "platform.h"
 
 #include <stdio.h>
@@ -20,8 +21,10 @@
 #include <ctype.h>
 #include <stdint.h>
 #include <stdarg.h>
+#include <limits.h>
 #include <math.h>
 #include <dirent.h>
+#include <regex.h>
 #include <arpa/inet.h>
 #include <time.h>
 
@@ -288,20 +291,24 @@ void wardensig_ac_reset(void) {
     g_ac_built = 0;
 }
 
-int wardensig_ac_add(const char *needle, int tag) {
-    if (!needle || !needle[0]) return -1;
+int wardensig_ac_add_bytes(const uint8_t *bytes, int len, int tag) {
+    if (!bytes || len <= 0) return -1;
     if (g_pat_count >= WARDENSIG_MAX_PATTERNS) return -1;
-    size_t n = strlen(needle);
-    if (n > 255) n = 255;
-    char *cp = (char *)malloc(n + 1);
+    if (len > 255) len = 255;
+    char *cp = (char *)malloc((size_t)len + 1);
     if (!cp) return -1;
-    for (size_t i = 0; i < n; i++) cp[i] = (char)tolower((unsigned char)needle[i]);
-    cp[n] = 0;
+    for (int i = 0; i < len; i++) cp[i] = (char)tolower((unsigned char)bytes[i]);
+    cp[len] = 0;
     g_pat[g_pat_count].needle = cp;
-    g_pat[g_pat_count].len = (int)n;
+    g_pat[g_pat_count].len = len;
     g_pat[g_pat_count].tag = tag;
     g_ac_built = 0;
     return g_pat_count++;
+}
+
+int wardensig_ac_add(const char *needle, int tag) {
+    if (!needle || !needle[0]) return -1;
+    return wardensig_ac_add_bytes((const uint8_t *)needle, (int)strlen(needle), tag);
 }
 
 static int ac_find_child(int node, unsigned char c) {
@@ -421,33 +428,179 @@ int wardensig_ac_scan_ci(const uint8_t *p, int n, WardensigMatch *out, int max_o
 }
 
 /* ==================================================================
- *  HARICI KURAL DOSYALARI (Suricata alt kumesi)
- *    alert tcp any any -> any any (msg:"..."; content:"..."; nocase;
- *                                  severity:high; sid:1000001; rev:1;)
+ *  HARICI KURAL DOSYALARI (Tam Suricata Baslik + Coklu Content + Hex + Flow + PCRE)
+ *    alert <proto> <src_ip> <src_port> (->|<>) <dst_ip> <dst_port>
+ *      (msg:"..."; flow:to_server,established; content:"..."; nocase;
+ *       content:"|de ad|"; distance:0; within:32; pcre:"/.../i";
+ *       classtype:...; sid:...;)
  * ================================================================== */
 
-#define WS_MAX_EXT_RULES 96
+#define WS_MAX_EXT_RULES     2048
+#define WS_MAX_RULE_CONTENTS 8
+#define WS_MAX_RULE_ADDRS    8
+#define WS_MAX_RULE_PORTS    12
+
+enum {
+    WS_PROTO_ANY  = 0,
+    WS_PROTO_TCP  = 1,
+    WS_PROTO_UDP  = 2,
+    WS_PROTO_ICMP = 3,
+    WS_PROTO_HTTP = 4,
+    WS_PROTO_TLS  = 5,
+    WS_PROTO_DNS  = 6,
+    WS_PROTO_SMB  = 7
+};
+
+enum {
+    WS_ADDR_ANY = 0,
+    WS_ADDR_HOME_NET,
+    WS_ADDR_EXTERNAL_NET,
+    WS_ADDR_CIDR
+};
+
+enum {
+    WS_BUF_PAYLOAD     = 0,
+    WS_BUF_HTTP_URI    = 1,
+    WS_BUF_HTTP_HEADER = 2,
+    WS_BUF_HTTP_METHOD = 3,
+    WS_BUF_TLS_SNI     = 4,
+    WS_BUF_DNS_QUERY   = 5
+};
 
 typedef struct {
-    char   sig[64];
-    char   sev[16];
-    double score;
-    int    request_only;
-    char   content[128];
+    int      kind;
+    int      negated;
+    uint32_t net_host;   /* host byte order */
+    uint32_t mask_host;
+} WsAddrItem;
+
+typedef struct {
+    int        any;
+    int        negated;
+    int        count;
+    WsAddrItem items[WS_MAX_RULE_ADDRS];
+} WsAddrSpec;
+
+typedef struct {
+    uint16_t lo;
+    uint16_t hi;
+    int      negated;
+} WsPortRange;
+
+typedef struct {
+    int         any;
+    int         negated;
+    int         count;
+    WsPortRange ranges[WS_MAX_RULE_PORTS];
+} WsPortSpec;
+
+typedef struct {
+    uint8_t bytes[128];
+    int     len;
+    int     nocase;
+    int     negated;
+    int     depth;      /* -1 = unset */
+    int     offset;     /* -1 = unset */
+    int     distance;   /* INT_MIN = unset */
+    int     within;     /* -1 = unset */
+    int     buf;        /* WS_BUF_* */
+} WsContentClause;
+
+typedef struct {
+    char            sig[64];
+    char            sev[16];
+    double          score;
+    uint32_t        sid;
+    char            mitre_tactic[32];
+    char            mitre_id[16];
+    int             proto;
+    WsAddrSpec      src_ip;
+    WsPortSpec      src_port;
+    int             bidir;        /* 0 = ->, 1 = <> */
+    WsAddrSpec      dst_ip;
+    WsPortSpec      dst_port;
+    int             flow_to_server;
+    int             flow_to_client;
+    int             flow_established;
+    int             request_only;
+    WsContentClause contents[WS_MAX_RULE_CONTENTS];
+    int             content_count;
+    int             anchor_idx;   /* index in contents[] used for AC prefilter, -1 = meta/pcre only */
+    int             uses_meta_buf;/* 1 if any clause targets tls.sni or dns.query */
+    int             has_pcre;
+    regex_t         pcre_re;
+    int             pcre_negated;
+    int             pcre_buf;
 } WsExtRule;
 
-static WsExtRule g_ext[WS_MAX_EXT_RULES];
-static int g_ext_count = 0;
+static WsExtRule *g_ext = NULL;
+static int        g_ext_cap = 0;
+static int        g_ext_count = 0;
+static int        g_ext_skipped = 0;
 
-static int ws_copy_quoted(const char *v, char *out, size_t outlen) {
+static void ws_ext_rule_free(WsExtRule *r) {
+    if (r && r->has_pcre) {
+        regfree(&r->pcre_re);
+        r->has_pcre = 0;
+    }
+}
+
+void wardensig_rules_clear(void) {
+    for (int i = 0; i < g_ext_count; i++) ws_ext_rule_free(&g_ext[i]);
+    g_ext_count = 0;
+    g_ext_skipped = 0;
+}
+
+static int ws_copy_quoted_raw(const char *v, char *out, size_t outlen, int *neg_out) {
+    if (neg_out) *neg_out = 0;
     while (*v == ' ' || *v == '\t') v++;
-    if (*v == '!') v++;
-    if (*v == ' ') v++;
-    if (*v == '"') v++;
+    if (*v == '!') {
+        if (neg_out) *neg_out = 1;
+        v++;
+        while (*v == ' ' || *v == '\t') v++;
+    }
+    if (*v != '"') return -1;
+    v++;
     size_t o = 0;
-    while (*v && *v != '"' && o + 1 < outlen) out[o++] = *v++;
+    while (*v && *v != '"') {
+        if (*v == '\\' && v[1]) {
+            v++;
+            if (o + 1 < outlen) out[o++] = *v;
+            v++;
+        } else {
+            if (o + 1 < outlen) out[o++] = *v;
+            v++;
+        }
+    }
     out[o] = 0;
-    return (int)o;
+    return (*v == '"') ? (int)o : -1;
+}
+
+/* Decode Suricata content string with mixed ASCII and |de ad be ef| hex blocks */
+static int ws_decode_content(const char *raw, uint8_t *out, int outcap) {
+    int o = 0;
+    int in_hex = 0;
+    const char *p = raw;
+    while (*p && o < outcap) {
+        if (*p == '|') {
+            in_hex = !in_hex;
+            p++;
+            continue;
+        }
+        if (!in_hex) {
+            out[o++] = (uint8_t)*p++;
+        } else {
+            while (*p == ' ' || *p == '\t') p++;
+            if (*p == '|') { in_hex = 0; p++; continue; }
+            if (!isxdigit((unsigned char)p[0]) || !isxdigit((unsigned char)p[1])) return -1;
+            int hi = isdigit((unsigned char)p[0]) ? p[0] - '0' : tolower((unsigned char)p[0]) - 'a' + 10;
+            int lo = isdigit((unsigned char)p[1]) ? p[1] - '0' : tolower((unsigned char)p[1]) - 'a' + 10;
+            out[o++] = (uint8_t)((hi << 4) | lo);
+            p += 2;
+        }
+    }
+    if (in_hex) return -1;
+    return o;
 }
 
 static void ws_rule_severity(WsExtRule *r, const char *v) {
@@ -456,52 +609,432 @@ static void ws_rule_severity(WsExtRule *r, const char *v) {
     for (; v[i] && i + 1 < sizeof(low); i++) low[i] = (char)tolower((unsigned char)v[i]);
     low[i] = 0;
     if (strstr(low, "crit") || strstr(low, "kritik")) {
-        snprintf(r->sev, sizeof(r->sev), "CRITICAL"); r->score = 95;
+        snprintf(r->sev, sizeof(r->sev), "CRITICAL"); r->score = 0.95;
     } else if (strstr(low, "high") || strstr(low, "yuksek")) {
-        snprintf(r->sev, sizeof(r->sev), "HIGH"); r->score = 85;
+        snprintf(r->sev, sizeof(r->sev), "HIGH"); r->score = 0.85;
     } else if (strstr(low, "low") || strstr(low, "dusuk")) {
-        snprintf(r->sev, sizeof(r->sev), "LOW"); r->score = 40;
+        snprintf(r->sev, sizeof(r->sev), "LOW"); r->score = 0.40;
     } else {
-        snprintf(r->sev, sizeof(r->sev), "MEDIUM"); r->score = 60;
+        snprintf(r->sev, sizeof(r->sev), "MEDIUM"); r->score = 0.65;
     }
 }
 
-static void ws_parse_rule_line(char *line) {
-    if (!line || !strstr(line, "alert")) return;
-    char *lp = strchr(line, '(');
+static void ws_classtype_map(WsExtRule *r, const char *ct) {
+    char low[64];
+    ws_lower_copy(low, sizeof(low), ct);
+    if (strstr(low, "trojan") || strstr(low, "command-and-control") || strstr(low, "malware-cnc")) {
+        if (r->score < 0.90) { snprintf(r->sev, sizeof(r->sev), "CRITICAL"); r->score = 0.95; }
+        if (!r->mitre_id[0]) { snprintf(r->mitre_tactic, sizeof(r->mitre_tactic), "Command and Control"); snprintf(r->mitre_id, sizeof(r->mitre_id), "T1071"); }
+    } else if (strstr(low, "attempted-admin") || strstr(low, "successful-admin") || strstr(low, "exploit") || strstr(low, "web-application-attack")) {
+        if (r->score < 0.85) { snprintf(r->sev, sizeof(r->sev), "HIGH"); r->score = 0.85; }
+        if (!r->mitre_id[0]) { snprintf(r->mitre_tactic, sizeof(r->mitre_tactic), "Initial Access"); snprintf(r->mitre_id, sizeof(r->mitre_id), "T1190"); }
+    } else if (strstr(low, "attempted-recon") || strstr(low, "network-scan")) {
+        if (!r->mitre_id[0]) { snprintf(r->mitre_tactic, sizeof(r->mitre_tactic), "Reconnaissance"); snprintf(r->mitre_id, sizeof(r->mitre_id), "T1595"); }
+    } else if (strstr(low, "credential-theft")) {
+        if (r->score < 0.85) { snprintf(r->sev, sizeof(r->sev), "HIGH"); r->score = 0.85; }
+        if (!r->mitre_id[0]) { snprintf(r->mitre_tactic, sizeof(r->mitre_tactic), "Credential Access"); snprintf(r->mitre_id, sizeof(r->mitre_id), "T1110"); }
+    } else if (strstr(low, "policy-violation") || strstr(low, "bad-unknown")) {
+        if (!r->mitre_id[0]) { snprintf(r->mitre_tactic, sizeof(r->mitre_tactic), "Defense Evasion"); snprintf(r->mitre_id, sizeof(r->mitre_id), "T1036"); }
+    }
+}
+
+static int ws_parse_addr_item(const char *tok, WsAddrItem *out) {
+    memset(out, 0, sizeof(*out));
+    while (*tok == ' ' || *tok == '\t') tok++;
+    if (*tok == '!') { out->negated = 1; tok++; }
+    if (strcasecmp(tok, "any") == 0) { out->kind = WS_ADDR_ANY; return 0; }
+    if (strcasecmp(tok, "$HOME_NET") == 0 || strcasecmp(tok, "$HTTP_SERVERS") == 0 ||
+        strcasecmp(tok, "$SQL_SERVERS") == 0 || strcasecmp(tok, "$DNS_SERVERS") == 0) {
+        out->kind = WS_ADDR_HOME_NET; return 0;
+    }
+    if (strcasecmp(tok, "$EXTERNAL_NET") == 0) {
+        out->kind = WS_ADDR_EXTERNAL_NET; return 0;
+    }
+    char copy[64];
+    snprintf(copy, sizeof(copy), "%s", tok);
+    char *slash = strchr(copy, '/');
+    int bits = 32;
+    if (slash) {
+        *slash = '\0';
+        bits = atoi(slash + 1);
+        if (bits < 0 || bits > 32) return -1;
+    }
+    struct in_addr a;
+    if (inet_pton(AF_INET, copy, &a) != 1) return -1;
+    out->kind = WS_ADDR_CIDR;
+    out->mask_host = (bits == 0) ? 0u : (~0u << (32 - bits));
+    out->net_host = ntohl(a.s_addr) & out->mask_host;
+    return 0;
+}
+
+static int ws_parse_addr_spec(const char *raw, WsAddrSpec *sp) {
+    memset(sp, 0, sizeof(*sp));
+    char buf[256];
+    snprintf(buf, sizeof(buf), "%s", raw);
+    char *s = ws_trim(buf);
+    if (*s == '!') { sp->negated = 1; s++; }
+    if (strcasecmp(s, "any") == 0) { sp->any = 1; return 0; }
+    if (*s == '[') {
+        s++;
+        char *rb = strrchr(s, ']');
+        if (!rb) return -1;
+        *rb = '\0';
+        char *save = NULL;
+        for (char *t = strtok_r(s, ",", &save); t; t = strtok_r(NULL, ",", &save)) {
+            if (sp->count >= WS_MAX_RULE_ADDRS) return -1;
+            if (ws_parse_addr_item(ws_trim(t), &sp->items[sp->count]) != 0) return -1;
+            sp->count++;
+        }
+        return sp->count > 0 ? 0 : -1;
+    }
+    if (ws_parse_addr_item(s, &sp->items[0]) != 0) return -1;
+    if (sp->items[0].kind == WS_ADDR_ANY && !sp->items[0].negated && !sp->negated) {
+        sp->any = 1;
+        return 0;
+    }
+    sp->count = 1;
+    return 0;
+}
+
+static int ws_add_port_range(WsPortSpec *sp, uint16_t lo, uint16_t hi, int neg) {
+    if (sp->count >= WS_MAX_RULE_PORTS) return -1;
+    sp->ranges[sp->count].lo = lo;
+    sp->ranges[sp->count].hi = hi;
+    sp->ranges[sp->count].negated = neg;
+    sp->count++;
+    return 0;
+}
+
+static int ws_parse_port_token(const char *tok, WsPortSpec *sp) {
+    while (*tok == ' ' || *tok == '\t') tok++;
+    int neg = 0;
+    if (*tok == '!') { neg = 1; tok++; }
+    if (strcasecmp(tok, "any") == 0) {
+        if (!neg && sp->count == 0) sp->any = 1;
+        return 0;
+    }
+    if (strcasecmp(tok, "$HTTP_PORTS") == 0) {
+        static const uint16_t hp[] = { 80, 81, 443, 8000, 8008, 8080, 8081, 8443, 8888 };
+        for (unsigned i = 0; i < sizeof(hp) / sizeof(hp[0]); i++)
+            if (ws_add_port_range(sp, hp[i], hp[i], neg) != 0) return -1;
+        return 0;
+    }
+    const char *col = strchr(tok, ':');
+    if (col) {
+        int lo = (col == tok) ? 0 : atoi(tok);
+        int hi = (col[1] == '\0') ? 65535 : atoi(col + 1);
+        if (lo < 0 || lo > 65535 || hi < 0 || hi > 65535 || lo > hi) return -1;
+        return ws_add_port_range(sp, (uint16_t)lo, (uint16_t)hi, neg);
+    }
+    if (!isdigit((unsigned char)tok[0])) return -1;
+    int p = atoi(tok);
+    if (p < 0 || p > 65535) return -1;
+    return ws_add_port_range(sp, (uint16_t)p, (uint16_t)p, neg);
+}
+
+static int ws_parse_port_spec(const char *raw, WsPortSpec *sp) {
+    memset(sp, 0, sizeof(*sp));
+    char buf[256];
+    snprintf(buf, sizeof(buf), "%s", raw);
+    char *s = ws_trim(buf);
+    if (*s == '!') { sp->negated = 1; s++; }
+    if (strcasecmp(s, "any") == 0) { sp->any = 1; return 0; }
+    if (*s == '[') {
+        s++;
+        char *rb = strrchr(s, ']');
+        if (!rb) return -1;
+        *rb = '\0';
+        char *save = NULL;
+        for (char *t = strtok_r(s, ",", &save); t; t = strtok_r(NULL, ",", &save)) {
+            if (ws_parse_port_token(ws_trim(t), sp) != 0) return -1;
+        }
+        return sp->count > 0 ? 0 : -1;
+    }
+    return ws_parse_port_token(s, sp);
+}
+
+/* Split Suricata rule header respecting [...] lists */
+static int ws_split_header(char *hdr, char *toks[7]) {
+    int n = 0;
+    char *p = hdr;
+    while (*p && n < 7) {
+        while (*p == ' ' || *p == '\t') p++;
+        if (!*p) break;
+        toks[n++] = p;
+        int depth = 0;
+        while (*p) {
+            if (*p == '[') depth++;
+            else if (*p == ']' && depth > 0) depth--;
+            else if ((*p == ' ' || *p == '\t') && depth == 0) { *p++ = '\0'; break; }
+            p++;
+        }
+    }
+    return n;
+}
+
+/* Split option string on unquoted semicolons */
+static char *ws_next_option(char **cursor) {
+    char *p = *cursor;
+    if (!p || !*p) return NULL;
+    while (*p == ' ' || *p == '\t') p++;
+    if (!*p) { *cursor = p; return NULL; }
+    char *start = p;
+    int inq = 0;
+    while (*p) {
+        if (*p == '\\' && inq && p[1]) { p += 2; continue; }
+        if (*p == '"') inq = !inq;
+        else if (*p == ';' && !inq) {
+            *p = '\0';
+            *cursor = p + 1;
+            return ws_trim(start);
+        }
+        p++;
+    }
+    *cursor = p;
+    return ws_trim(start);
+}
+
+static int ws_compile_pcre(WsExtRule *r, const char *val, int cur_buf) {
+    char raw[384];
+    int neg = 0;
+    if (ws_copy_quoted_raw(val, raw, sizeof(raw), &neg) <= 0) return -1;
+    if (raw[0] != '/') return -1;
+    char *last_sl = strrchr(raw + 1, '/');
+    if (!last_sl || last_sl == raw) return -1;
+    *last_sl = '\0';
+    const char *pat = raw + 1;
+    const char *flags = last_sl + 1;
+    int cflags = REG_EXTENDED | REG_NOSUB;
+    for (const char *f = flags; *f; f++) {
+        if (*f == 'i') cflags |= REG_ICASE;
+        else if (*f == 'm') cflags |= REG_NEWLINE;
+        else if (*f == 's' || *f == 'R' || *f == 'U' || *f == 'H') { /* handled/ignored safely */ }
+        else return -1; /* unsupported PCRE modifier -> skip rule safely */
+    }
+    if (r->has_pcre) { regfree(&r->pcre_re); r->has_pcre = 0; }
+    if (regcomp(&r->pcre_re, pat, cflags) != 0) return -1;
+    r->has_pcre = 1;
+    r->pcre_negated = neg;
+    r->pcre_buf = cur_buf;
+    return 0;
+}
+
+static int ws_parse_rule_line(const char *src_line) {
+    if (!src_line) return 0;
+    char line[2048];
+    snprintf(line, sizeof(line), "%s", src_line);
+    char *s = ws_trim(line);
+    if (!*s || *s == '#') return 0;
+    if (strncmp(s, "alert", 5) != 0 || (s[5] != ' ' && s[5] != '\t')) return 0;
+
+    char *lp = strchr(s, '(');
     char *rp = lp ? strrchr(lp, ')') : NULL;
-    if (!lp) return;
-    if (rp) *rp = 0;
+    if (!lp || !rp) { g_ext_skipped++; return -1; }
+    *lp = '\0';
+    *rp = '\0';
 
     WsExtRule r;
     memset(&r, 0, sizeof(r));
     snprintf(r.sev, sizeof(r.sev), "MEDIUM");
-    r.score = 60;
+    r.score = 0.65;
+    r.anchor_idx = -1;
 
-    char *p = lp + 1;
-    while (*p) {
-        char *semi = strchr(p, ';');
-        if (semi) *semi = 0;
-        char *tok = ws_trim(p);
+    char *htoks[7];
+    if (ws_split_header(s, htoks) != 7) { g_ext_skipped++; return -1; }
+
+    if (strcasecmp(htoks[1], "tcp") == 0) r.proto = WS_PROTO_TCP;
+    else if (strcasecmp(htoks[1], "udp") == 0) r.proto = WS_PROTO_UDP;
+    else if (strcasecmp(htoks[1], "icmp") == 0) r.proto = WS_PROTO_ICMP;
+    else if (strcasecmp(htoks[1], "ip") == 0) r.proto = WS_PROTO_ANY;
+    else if (strcasecmp(htoks[1], "http") == 0) r.proto = WS_PROTO_HTTP;
+    else if (strcasecmp(htoks[1], "tls") == 0) r.proto = WS_PROTO_TLS;
+    else if (strcasecmp(htoks[1], "dns") == 0) r.proto = WS_PROTO_DNS;
+    else if (strcasecmp(htoks[1], "smb") == 0) r.proto = WS_PROTO_SMB;
+    else { g_ext_skipped++; return -1; }
+
+    if (ws_parse_addr_spec(htoks[2], &r.src_ip) != 0 ||
+        ws_parse_port_spec(htoks[3], &r.src_port) != 0 ||
+        ws_parse_addr_spec(htoks[5], &r.dst_ip) != 0 ||
+        ws_parse_port_spec(htoks[6], &r.dst_port) != 0) {
+        g_ext_skipped++;
+        return -1;
+    }
+    if (strcmp(htoks[4], "->") == 0) r.bidir = 0;
+    else if (strcmp(htoks[4], "<>") == 0) r.bidir = 1;
+    else { g_ext_skipped++; return -1; }
+
+    int cur_buf = WS_BUF_PAYLOAD;
+    int last_content = -1;
+    int unsupported = 0;
+    char *cur = lp + 1;
+    char *tok;
+    while ((tok = ws_next_option(&cur)) != NULL) {
+        if (!tok[0]) continue;
         if (!strncmp(tok, "msg:", 4)) {
-            ws_copy_quoted(tok + 4, r.sig, sizeof(r.sig));
+            ws_copy_quoted_raw(tok + 4, r.sig, sizeof(r.sig), NULL);
         } else if (!strncmp(tok, "content:", 8)) {
-            if (!r.content[0]) ws_copy_quoted(tok + 8, r.content, sizeof(r.content));
+            if (r.content_count >= WS_MAX_RULE_CONTENTS) { unsupported = 1; break; }
+            char raw[256];
+            int neg = 0;
+            if (ws_copy_quoted_raw(tok + 8, raw, sizeof(raw), &neg) < 0) { unsupported = 1; break; }
+            WsContentClause *cc = &r.contents[r.content_count];
+            memset(cc, 0, sizeof(*cc));
+            cc->len = ws_decode_content(raw, cc->bytes, (int)sizeof(cc->bytes));
+            if (cc->len <= 0) { unsupported = 1; break; }
+            cc->negated = neg;
+            cc->depth = -1;
+            cc->offset = -1;
+            cc->distance = INT_MIN;
+            cc->within = -1;
+            cc->buf = cur_buf;
+            if (cur_buf == WS_BUF_TLS_SNI || cur_buf == WS_BUF_DNS_QUERY)
+                r.uses_meta_buf = 1;
+            last_content = r.content_count++;
+        } else if (!strcasecmp(tok, "nocase")) {
+            if (last_content >= 0) r.contents[last_content].nocase = 1;
+        } else if (!strncmp(tok, "depth:", 6)) {
+            if (last_content >= 0) r.contents[last_content].depth = atoi(tok + 6);
+        } else if (!strncmp(tok, "offset:", 7)) {
+            if (last_content >= 0) r.contents[last_content].offset = atoi(tok + 7);
+        } else if (!strncmp(tok, "distance:", 9)) {
+            if (last_content >= 0) r.contents[last_content].distance = atoi(tok + 9);
+        } else if (!strncmp(tok, "within:", 7)) {
+            if (last_content >= 0) r.contents[last_content].within = atoi(tok + 7);
+        } else if (!strcasecmp(tok, "http_uri")) {
+            if (last_content >= 0) r.contents[last_content].buf = WS_BUF_HTTP_URI;
+        } else if (!strcasecmp(tok, "http_header") || !strcasecmp(tok, "http_raw_header")) {
+            if (last_content >= 0) r.contents[last_content].buf = WS_BUF_HTTP_HEADER;
+        } else if (!strcasecmp(tok, "http_method")) {
+            if (last_content >= 0) r.contents[last_content].buf = WS_BUF_HTTP_METHOD;
+        } else if (!strcasecmp(tok, "http.uri") || !strcasecmp(tok, "http.uri.raw")) {
+            cur_buf = WS_BUF_HTTP_URI;
+        } else if (!strcasecmp(tok, "http.header") || !strcasecmp(tok, "http.header_names")) {
+            cur_buf = WS_BUF_HTTP_HEADER;
+        } else if (!strcasecmp(tok, "http.method")) {
+            cur_buf = WS_BUF_HTTP_METHOD;
+        } else if (!strcasecmp(tok, "tls.sni") || !strcasecmp(tok, "tls_sni")) {
+            cur_buf = WS_BUF_TLS_SNI;
+            r.uses_meta_buf = 1;
+        } else if (!strcasecmp(tok, "dns.query") || !strcasecmp(tok, "dns_query")) {
+            cur_buf = WS_BUF_DNS_QUERY;
+            r.uses_meta_buf = 1;
+        } else if (!strcasecmp(tok, "http.request_body") || !strcasecmp(tok, "pkt_data")) {
+            cur_buf = WS_BUF_PAYLOAD;
+        } else if (!strncmp(tok, "flow:", 5)) {
+            if (strstr(tok + 5, "to_server") || strstr(tok + 5, "from_client")) {
+                r.flow_to_server = 1;
+                r.request_only = 1;
+            }
+            if (strstr(tok + 5, "to_client") || strstr(tok + 5, "from_server"))
+                r.flow_to_client = 1;
+            if (strstr(tok + 5, "established"))
+                r.flow_established = 1;
+        } else if (!strncmp(tok, "pcre:", 5)) {
+            if (ws_compile_pcre(&r, tok + 5, cur_buf) != 0) { unsupported = 1; break; }
         } else if (!strncmp(tok, "severity:", 9)) {
             ws_rule_severity(&r, tok + 9);
         } else if (!strncmp(tok, "classtype:", 10)) {
-            if (!strncmp(tok + 10, "trojan", 6) || !strncmp(tok + 10, "exploit", 7))
-                if (r.score < 85) { snprintf(r.sev, sizeof(r.sev), "HIGH"); r.score = 85; }
-        } else if (!strncmp(tok, "threshold:type", 14)) {
-            if (strstr(tok, "limit")) r.request_only = 1;
+            ws_classtype_map(&r, tok + 10);
+        } else if (!strncmp(tok, "sid:", 4)) {
+            r.sid = (uint32_t)strtoul(tok + 4, NULL, 10);
+        } else if (!strncmp(tok, "metadata:", 9)) {
+            const char *mt = strstr(tok + 9, "mitre_technique_id");
+            if (mt) {
+                mt += 18;
+                while (*mt == ' ' || *mt == '\t' || *mt == ':') mt++;
+                size_t i = 0;
+                while (mt[i] && mt[i] != ',' && mt[i] != ' ' && i + 1 < sizeof(r.mitre_id)) {
+                    r.mitre_id[i] = mt[i]; i++;
+                }
+                r.mitre_id[i] = '\0';
+            }
+            const char *ta = strstr(tok + 9, "mitre_tactic_name");
+            if (ta) {
+                ta += 17;
+                while (*ta == ' ' || *ta == '\t' || *ta == ':') ta++;
+                size_t i = 0;
+                while (ta[i] && ta[i] != ',' && i + 1 < sizeof(r.mitre_tactic)) {
+                    r.mitre_tactic[i] = (ta[i] == '_') ? ' ' : ta[i]; i++;
+                }
+                r.mitre_tactic[i] = '\0';
+            }
+        } else if (!strncmp(tok, "rev:", 4) || !strncmp(tok, "reference:", 10) ||
+                   !strncmp(tok, "priority:", 9) || !strncmp(tok, "threshold:", 10) ||
+                   !strncmp(tok, "detection_filter:", 17) || !strcasecmp(tok, "fast_pattern") ||
+                   !strncmp(tok, "fast_pattern:", 13) || !strcasecmp(tok, "startswith") ||
+                   !strcasecmp(tok, "endswith") || !strcasecmp(tok, "bsize:") ||
+                   !strncmp(tok, "flowbits:", 9) || !strncmp(tok, "tag:", 4)) {
+            /* Metadata / non-breaking hints; ignore safely */
+            if (!strcasecmp(tok, "startswith") && last_content >= 0) {
+                r.contents[last_content].offset = 0;
+                r.contents[last_content].depth = r.contents[last_content].len;
+            }
+        } else if (!strncmp(tok, "byte_test:", 10) || !strncmp(tok, "byte_jump:", 10) ||
+                   !strncmp(tok, "byte_extract:", 13) || !strncmp(tok, "isdataat:", 9) ||
+                   !strncmp(tok, "dsize:", 6) || !strncmp(tok, "urilen:", 7) ||
+                   !strncmp(tok, "file_data", 9) || !strncmp(tok, "dataset:", 8) ||
+                   !strncmp(tok, "luajit:", 7) || !strncmp(tok, "ja3.", 4) ||
+                   !strncmp(tok, "tls.cert_", 9) || !strncmp(tok, "ssh.", 4) ||
+                   !strncmp(tok, "http.user_agent", 15) || !strncmp(tok, "http.host", 9)) {
+            /* Semantic modifiers not yet evaluated -> skip rule cleanly instead of FP flood */
+            unsupported = 1;
+            break;
         }
-        if (!semi) break;
-        p = semi + 1;
     }
-    if (!r.content[0]) return;
-    if (!r.sig[0]) snprintf(r.sig, sizeof(r.sig), "%s", r.content);
-    if (g_ext_count >= WS_MAX_EXT_RULES) return;
+
+    if (unsupported || (r.content_count == 0 && !r.has_pcre)) {
+        ws_ext_rule_free(&r);
+        g_ext_skipped++;
+        return -1;
+    }
+
+    /* Choose best positive payload/HTTP content clause as Aho-Corasick anchor */
+    int best_len = 0;
+    for (int i = 0; i < r.content_count; i++) {
+        if (r.contents[i].negated) continue;
+        if (r.contents[i].buf == WS_BUF_TLS_SNI || r.contents[i].buf == WS_BUF_DNS_QUERY)
+            continue;
+        if (r.contents[i].len > best_len) {
+            best_len = r.contents[i].len;
+            r.anchor_idx = i;
+        }
+    }
+
+    if (!r.sig[0]) snprintf(r.sig, sizeof(r.sig), "Suricata SID %u", r.sid);
+    if (g_ext_count >= WS_MAX_EXT_RULES) {
+        ws_ext_rule_free(&r);
+        g_ext_skipped++;
+        return -1;
+    }
+    if (g_ext_count >= g_ext_cap) {
+        int ncap = g_ext_cap ? g_ext_cap * 2 : 128;
+        if (ncap > WS_MAX_EXT_RULES) ncap = WS_MAX_EXT_RULES;
+        WsExtRule *na = (WsExtRule *)realloc(g_ext, (size_t)ncap * sizeof(WsExtRule));
+        if (!na) { ws_ext_rule_free(&r); return -1; }
+        g_ext = na;
+        g_ext_cap = ncap;
+    }
     g_ext[g_ext_count++] = r;
+    return 1;
+}
+
+int wardensig_rules_parse_line(const char *line) {
+    return ws_parse_rule_line(line);
+}
+
+int wardensig_rules_load_file(const char *path) {
+    if (!path || !path[0]) return -1;
+    FILE *f = fopen(path, "r");
+    if (!f) return -1;
+    char line[2048];
+    int loaded = 0;
+    while (fgets(line, sizeof(line), f)) {
+        char *t = ws_trim(line);
+        if (!*t || *t == '#') continue;
+        if (ws_parse_rule_line(t) > 0) loaded++;
+    }
+    fclose(f);
+    return loaded;
 }
 
 static void ws_load_rules_dir(const char *dir) {
@@ -515,23 +1048,15 @@ static void ws_load_rules_dir(const char *dir) {
             continue;
         char path[768];
         snprintf(path, sizeof(path), "%s/%s", dir, de->d_name);
-        FILE *f = fopen(path, "r");
-        if (!f) continue;
-        char line[1536];
-        while (fgets(line, sizeof(line), f)) {
-            char *h = strchr(line, '#');
-            if (h && h == line) continue;
-            if (h) *h = 0;
-            if (strstr(line, "alert")) ws_parse_rule_line(line);
-        }
-        fclose(f);
+        wardensig_rules_load_file(path);
     }
     closedir(d);
 }
 
 void wardensig_rules_reload(void) {
-    g_ext_count = 0;
-    memset(g_ext, 0, sizeof(g_ext));
+    wardensig_rules_clear();
+    const char *envdir = getenv("ASHWIRE_RULES_DIR");
+    if (envdir && envdir[0]) ws_load_rules_dir(envdir);
     const char *home = getenv("HOME");
     if (home && home[0]) {
         char dir[512];
@@ -542,6 +1067,7 @@ void wardensig_rules_reload(void) {
 }
 
 int wardensig_ext_rule_count(void) { return g_ext_count; }
+int wardensig_ext_rule_skipped_count(void) { return g_ext_skipped; }
 
 int wardensig_ext_rule_get(int idx, const char **sig, const char **sev,
                            double *score, int *request_only) {
@@ -550,6 +1076,16 @@ int wardensig_ext_rule_get(int idx, const char **sig, const char **sev,
     if (sev) *sev = g_ext[idx].sev;
     if (score) *score = g_ext[idx].score;
     if (request_only) *request_only = g_ext[idx].request_only;
+    return 0;
+}
+
+int wardensig_ext_rule_get_meta(int idx, uint32_t *sid,
+                                const char **mitre_tactic,
+                                const char **mitre_id) {
+    if (idx < 0 || idx >= g_ext_count) return -1;
+    if (sid) *sid = g_ext[idx].sid;
+    if (mitre_tactic) *mitre_tactic = g_ext[idx].mitre_tactic;
+    if (mitre_id) *mitre_id = g_ext[idx].mitre_id;
     return 0;
 }
 
@@ -562,9 +1098,252 @@ int wardensig_ext_rule_by_tag(int tag, const char **sig, const char **sev,
 int wardensig_ac_add_ext_rules(void) {
     int added = 0;
     for (int i = 0; i < g_ext_count; i++) {
-        if (wardensig_ac_add(g_ext[i].content, -(i + 1)) >= 0) added++;
+        int ai = g_ext[i].anchor_idx;
+        if (ai >= 0 && ai < g_ext[i].content_count) {
+            if (wardensig_ac_add_bytes(g_ext[i].contents[ai].bytes,
+                                       g_ext[i].contents[ai].len, -(i + 1)) >= 0)
+                added++;
+        }
     }
     return added;
+}
+
+/* ---- Strict Suricata Rule Matcher ---- */
+
+static int ws_match_addr_item(const WsAddrItem *it, uint32_t ip_host) {
+    int m = 0;
+    if (it->kind == WS_ADDR_ANY) m = 1;
+    else if (it->kind == WS_ADDR_HOME_NET) m = wardensig_ip_is_private(ip_host);
+    else if (it->kind == WS_ADDR_EXTERNAL_NET) m = (ip_host != 0 && !wardensig_ip_is_private(ip_host));
+    else if (it->kind == WS_ADDR_CIDR) m = ((ip_host & it->mask_host) == it->net_host);
+    return it->negated ? !m : m;
+}
+
+static int ws_match_addr_spec(const WsAddrSpec *sp, uint32_t ip_host) {
+    if (sp->any) return sp->negated ? 0 : 1;
+    int pos_seen = 0, pos_hit = 0;
+    for (int i = 0; i < sp->count; i++) {
+        if (sp->items[i].negated) {
+            /* negated list item acts as exclusion */
+            if (!ws_match_addr_item(&sp->items[i], ip_host)) return sp->negated ? 1 : 0;
+        } else {
+            pos_seen = 1;
+            if (ws_match_addr_item(&sp->items[i], ip_host)) pos_hit = 1;
+        }
+    }
+    int m = pos_seen ? pos_hit : 1;
+    return sp->negated ? !m : m;
+}
+
+static int ws_match_port_spec(const WsPortSpec *sp, uint16_t port) {
+    if (sp->any) return sp->negated ? 0 : 1;
+    int pos_seen = 0, pos_hit = 0;
+    for (int i = 0; i < sp->count; i++) {
+        int in_r = (port >= sp->ranges[i].lo && port <= sp->ranges[i].hi);
+        if (sp->ranges[i].negated) {
+            if (in_r) return sp->negated ? 1 : 0;
+        } else {
+            pos_seen = 1;
+            if (in_r) pos_hit = 1;
+        }
+    }
+    int m = pos_seen ? pos_hit : 1;
+    return sp->negated ? !m : m;
+}
+
+static int ws_match_proto(const WsExtRule *r, const WsPktView *pv) {
+    switch (r->proto) {
+        case WS_PROTO_ANY:  return 1;
+        case WS_PROTO_TCP:  return pv->proto == 6;
+        case WS_PROTO_UDP:  return pv->proto == 17;
+        case WS_PROTO_ICMP: return pv->proto == 1;
+        case WS_PROTO_HTTP: return pv->proto == 6;
+        case WS_PROTO_TLS:  return pv->proto == 6;
+        case WS_PROTO_DNS:  return (pv->proto == 17 || pv->proto == 6) &&
+                                   (pv->src_port == 53 || pv->dst_port == 53 || pv->dns_query != NULL);
+        case WS_PROTO_SMB:  return pv->proto == 6 &&
+                                   (pv->dst_port == 445 || pv->src_port == 445 ||
+                                    pv->dst_port == 139 || pv->src_port == 139);
+        default: return 0;
+    }
+}
+
+static void ws_select_buffer(const WsPktView *pv, int buf_kind,
+                             const uint8_t **out_ptr, int *out_len) {
+    *out_ptr = NULL;
+    *out_len = 0;
+    if (buf_kind == WS_BUF_TLS_SNI) {
+        if (pv->tls_sni && pv->tls_sni[0]) {
+            *out_ptr = (const uint8_t *)pv->tls_sni;
+            *out_len = (int)strlen(pv->tls_sni);
+        }
+        return;
+    }
+    if (buf_kind == WS_BUF_DNS_QUERY) {
+        if (pv->dns_query && pv->dns_query[0]) {
+            *out_ptr = (const uint8_t *)pv->dns_query;
+            *out_len = (int)strlen(pv->dns_query);
+        }
+        return;
+    }
+    if (!pv->payload || pv->payload_len <= 0) return;
+    if (buf_kind == WS_BUF_PAYLOAD) {
+        *out_ptr = pv->payload;
+        *out_len = pv->payload_len;
+        return;
+    }
+    /* Parse HTTP request line + headers cleanly */
+    const uint8_t *p = pv->payload;
+    int n = pv->payload_len;
+    const uint8_t *sp1 = (const uint8_t *)memchr(p, ' ', (size_t)n);
+    if (!sp1) return;
+    if (buf_kind == WS_BUF_HTTP_METHOD) {
+        *out_ptr = p;
+        *out_len = (int)(sp1 - p);
+        return;
+    }
+    int rem1 = n - (int)(sp1 - p) - 1;
+    if (rem1 <= 0) return;
+    const uint8_t *uri = sp1 + 1;
+    const uint8_t *sp2 = (const uint8_t *)memchr(uri, ' ', (size_t)rem1);
+    const uint8_t *eol = (const uint8_t *)memchr(uri, '\n', (size_t)rem1);
+    if (buf_kind == WS_BUF_HTTP_URI) {
+        const uint8_t *end = (sp2 && (!eol || sp2 < eol)) ? sp2 : eol;
+        int ulen = end ? (int)(end - uri) : rem1;
+        while (ulen > 0 && uri[ulen - 1] == '\r') ulen--;
+        if (ulen > 0) { *out_ptr = uri; *out_len = ulen; }
+        return;
+    }
+    if (buf_kind == WS_BUF_HTTP_HEADER) {
+        if (!eol) return;
+        const uint8_t *hdr = eol + 1;
+        int hrem = n - (int)(hdr - p);
+        if (hrem <= 0) return;
+        /* Stop at \r\n\r\n */
+        for (int i = 0; i + 3 < hrem; i++) {
+            if (hdr[i] == '\r' && hdr[i + 1] == '\n' && hdr[i + 2] == '\r' && hdr[i + 3] == '\n') {
+                hrem = i + 2;
+                break;
+            }
+        }
+        *out_ptr = hdr;
+        *out_len = hrem;
+    }
+}
+
+static int ws_find_bytes(const uint8_t *hay, int hlen, int start, int end,
+                         const uint8_t *ndl, int nlen, int nocase) {
+    if (start < 0) start = 0;
+    if (end > hlen) end = hlen;
+    if (nlen <= 0 || start + nlen > end) return -1;
+    for (int i = start; i + nlen <= end; i++) {
+        int k = 0;
+        if (nocase) {
+            while (k < nlen && tolower(hay[i + k]) == tolower(ndl[k])) k++;
+        } else {
+            while (k < nlen && hay[i + k] == ndl[k]) k++;
+        }
+        if (k == nlen) return i;
+    }
+    return -1;
+}
+
+static int ws_match_rule_locked(const WsExtRule *r, const WsPktView *pv) {
+    if (!ws_match_proto(r, pv)) return 0;
+
+    int fwd = ws_match_addr_spec(&r->src_ip, pv->src_ip) &&
+              ws_match_port_spec(&r->src_port, pv->src_port) &&
+              ws_match_addr_spec(&r->dst_ip, pv->dst_ip) &&
+              ws_match_port_spec(&r->dst_port, pv->dst_port);
+    int rev = 0;
+    if (!fwd && r->bidir) {
+        rev = ws_match_addr_spec(&r->src_ip, pv->dst_ip) &&
+              ws_match_port_spec(&r->src_port, pv->dst_port) &&
+              ws_match_addr_spec(&r->dst_ip, pv->src_ip) &&
+              ws_match_port_spec(&r->dst_port, pv->src_port);
+    }
+    if (!fwd && !rev) return 0;
+
+    if (r->flow_to_server && !pv->is_request) return 0;
+    if (r->flow_to_client && pv->is_request) return 0;
+    if (r->flow_established && pv->proto == 6 &&
+        (pv->tcp_flags & 0x02) && !(pv->tcp_flags & 0x10))
+        return 0; /* pure SYN is not established */
+
+    /* Evaluate all content clauses with relative cursor tracking per buffer */
+    int cursor = 0;
+    int last_buf = -1;
+    for (int i = 0; i < r->content_count; i++) {
+        const WsContentClause *cc = &r->contents[i];
+        const uint8_t *buf = NULL;
+        int blen = 0;
+        ws_select_buffer(pv, cc->buf, &buf, &blen);
+        if (cc->buf != last_buf) { cursor = 0; last_buf = cc->buf; }
+
+        int start = 0;
+        int end = blen;
+        if (cc->distance != INT_MIN) {
+            start = cursor + cc->distance;
+            if (start < 0) start = 0;
+        } else if (cc->offset >= 0) {
+            start = cc->offset;
+        }
+        if (cc->within > 0) {
+            int wend = start + cc->within;
+            if (wend < end) end = wend;
+        } else if (cc->depth > 0) {
+            int dend = (cc->offset >= 0 ? cc->offset : 0) + cc->depth;
+            if (dend < end) end = dend;
+        }
+
+        int pos = (buf && blen > 0)
+                      ? ws_find_bytes(buf, blen, start, end, cc->bytes, cc->len, cc->nocase)
+                      : -1;
+        if (cc->negated) {
+            if (pos >= 0) return 0;
+        } else {
+            if (pos < 0) return 0;
+            cursor = pos + cc->len;
+        }
+    }
+
+    if (r->has_pcre) {
+        const uint8_t *buf = NULL;
+        int blen = 0;
+        ws_select_buffer(pv, r->pcre_buf, &buf, &blen);
+        if (!buf || blen <= 0) return r->pcre_negated ? 1 : 0;
+        int cap = blen < 8191 ? blen : 8191;
+        char tmp[8192];
+        for (int i = 0; i < cap; i++) tmp[i] = buf[i] ? (char)buf[i] : ' ';
+        tmp[cap] = '\0';
+        int rm = (regexec(&r->pcre_re, tmp, 0, NULL, 0) == 0);
+        if (r->pcre_negated ? rm : !rm) return 0;
+    }
+
+    return 1;
+}
+
+int wardensig_ext_rule_match(int idx, const WsPktView *pv) {
+    if (!pv) return 0;
+    int ok = 0;
+    wardensig_lock();
+    if (idx >= 0 && idx < g_ext_count)
+        ok = ws_match_rule_locked(&g_ext[idx], pv);
+    wardensig_unlock();
+    return ok;
+}
+
+int wardensig_ext_rule_scan_meta(const WsPktView *pv, int *out_idxs, int max_out) {
+    if (!pv || !out_idxs || max_out <= 0) return 0;
+    int cnt = 0;
+    wardensig_lock();
+    for (int i = 0; i < g_ext_count && cnt < max_out; i++) {
+        if (g_ext[i].anchor_idx >= 0 && !g_ext[i].uses_meta_buf) continue;
+        if (ws_match_rule_locked(&g_ext[i], pv))
+            out_idxs[cnt++] = i;
+    }
+    wardensig_unlock();
+    return cnt;
 }
 
 /* ==================================================================
@@ -1070,20 +1849,79 @@ int wardensig_tls_clienthello(const uint8_t *p, int len,
     return 1;
 }
 
-static const struct { const char *ja3; const char *name; } k_bad_ja3[] = {
-    { "72a589da586844d7f0818ce684948eea", "Cobalt Strike" },
-    { "a0e9f5d64349fb13191bc781f81f42e1", "Metasploit/Meterpreter" },
-    { "6734f37431670b3ab4292b8f60f29984", "TrickBot" },
-    { "4d7a28d6f2263ed61de88ca66eb011e3", "AsyncRAT" },
-};
+int wardensig_tls_serverhello(const uint8_t *payload, int len,
+                              char *ja3s, size_t ja3slen) {
+    if (ja3s && ja3slen) ja3s[0] = 0;
+    if (!payload || len < 44) return 0;
+    if (payload[0] != 0x16 || payload[1] != 0x03) return 0;
+    int rec_len = ws_be16(payload + 3);
+    if (rec_len <= 0 || 5 + rec_len > len) rec_len = len - 5;
+    if (rec_len < 39) return 0;
+    const uint8_t *hs = payload + 5;
+    if (hs[0] != 0x02) return 0; /* HandshakeType = ServerHello (2) */
+    int hs_len = ((int)hs[1] << 16) | ((int)hs[2] << 8) | hs[3];
+    if (hs_len <= 0 || 4 + hs_len > rec_len) hs_len = rec_len - 4;
+    const uint8_t *sh = hs + 4;
+    int slen = hs_len;
+    if (slen < 38) return 0;
+
+    uint16_t ver = ws_be16(sh);
+    int off = 2 + 32; /* version + random */
+    if (off >= slen) return 0;
+    int sid_len = sh[off++];
+    if (off + sid_len + 3 > slen) return 0;
+    off += sid_len;
+
+    uint16_t cipher = ws_be16(sh + off);
+    off += 2;
+    off += 1; /* compression method */
+
+    uint16_t exttypes[128];
+    int en = 0;
+    if (off + 2 <= slen) {
+        int ext_total = ws_be16(sh + off);
+        off += 2;
+        if (off + ext_total > slen) ext_total = slen - off;
+        int eoff = off, eend = off + ext_total;
+        while (eoff + 4 <= eend && en < 128) {
+            uint16_t et = ws_be16(sh + eoff);
+            int el = ws_be16(sh + eoff + 2);
+            if (eoff + 4 + el > eend) break;
+            if (!ws_is_grease(et)) exttypes[en++] = et;
+            eoff += 4 + el;
+        }
+    }
+
+    char jbuf[1024];
+    size_t ju = 0;
+    jbuf[0] = 0;
+    ws_sb_add(jbuf, sizeof(jbuf), &ju, "%u,%u,", (unsigned)ver, (unsigned)cipher);
+    for (int i = 0; i < en; i++)
+        ws_sb_add(jbuf, sizeof(jbuf), &ju, "%s%u", i ? "-" : "", (unsigned)exttypes[i]);
+    if (ja3s && ja3slen >= 33) ws_md5_hex((const uint8_t *)jbuf, ju, ja3s);
+    return 1;
+}
+
+static __thread char g_tls_ja3_label[64];
 
 int wardensig_ja3_known_bad(const char *ja3, const char **name) {
     if (!ja3 || !ja3[0]) return 0;
-    for (size_t i = 0; i < sizeof(k_bad_ja3) / sizeof(k_bad_ja3[0]); i++) {
-        if (strcasecmp(ja3, k_bad_ja3[i].ja3) == 0) {
-            if (name) *name = k_bad_ja3[i].name;
-            return 1;
-        }
+    char src[48] = {0}, lbl[48] = {0};
+    if (threat_intel_check_ja3(ja3, src, sizeof(src), lbl, sizeof(lbl))) {
+        snprintf(g_tls_ja3_label, sizeof(g_tls_ja3_label), "%s", lbl[0] ? lbl : src);
+        if (name) *name = g_tls_ja3_label;
+        return 1;
+    }
+    return 0;
+}
+
+int wardensig_ja3s_known_bad(const char *ja3s, const char **name) {
+    if (!ja3s || !ja3s[0]) return 0;
+    char src[48] = {0}, lbl[48] = {0};
+    if (threat_intel_check_ja3s(ja3s, src, sizeof(src), lbl, sizeof(lbl))) {
+        snprintf(g_tls_ja3_label, sizeof(g_tls_ja3_label), "%s", lbl[0] ? lbl : src);
+        if (name) *name = g_tls_ja3_label;
+        return 1;
     }
     return 0;
 }

@@ -10,6 +10,7 @@
 #include "storage.h"
 #include "notifier.h"
 #include "warden_sig.h"
+#include "threat_intel.h"
 #include <arpa/inet.h>
 #include <stdio.h>
 #include <string.h>
@@ -735,6 +736,118 @@ static const char *ids_sev_downgrade(const char *sev) {
     }
 }
 
+/* ==================================================================
+ *  NDR Faz 1: Direction Classification & MITRE ATT&CK Mapping
+ * ================================================================== */
+
+const char *ids_direction_name(uint8_t dir) {
+    switch (dir) {
+        case IDS_DIR_INBOUND:  return "INBOUND";
+        case IDS_DIR_OUTBOUND: return "OUTBOUND";
+        case IDS_DIR_LATERAL:  return "LATERAL";
+        default:               return "UNKNOWN";
+    }
+}
+
+static int ids_ip_host_is_internal(uint32_t ip_host) {
+    if (ip_host == 0) return 0;
+    if (wardensig_ip_is_private(ip_host)) return 1;
+    /* Link-local 169.254.0.0/16 & CGNAT 100.64.0.0/10 & loopback 127.0.0.0/8 */
+    uint8_t a = (uint8_t)(ip_host >> 24);
+    uint8_t b = (uint8_t)((ip_host >> 16) & 0xFF);
+    if (a == 127) return 1;
+    if (a == 169 && b == 254) return 1;
+    if (a == 100 && (b >= 64 && b <= 127)) return 1;
+    return 0;
+}
+
+static uint8_t ids_classify_direction_u32(uint32_t src_host, uint32_t dst_host, int is_arp) {
+    if (is_arp) return IDS_DIR_LATERAL;
+    if (src_host == 0 || dst_host == 0) return IDS_DIR_UNKNOWN;
+    int s_in = ids_ip_host_is_internal(src_host);
+    int d_in = ids_ip_host_is_internal(dst_host);
+    if (s_in && d_in)   return IDS_DIR_LATERAL;
+    if (!s_in && d_in)  return IDS_DIR_INBOUND;
+    if (s_in && !d_in)  return IDS_DIR_OUTBOUND;
+    return IDS_DIR_UNKNOWN;
+}
+
+uint8_t ids_classify_direction_str(const char *src_ip, const char *dst_ip) {
+    if (!src_ip || !dst_ip) return IDS_DIR_UNKNOWN;
+    struct in_addr sa, da;
+    if (inet_pton(AF_INET, src_ip, &sa) == 1 && inet_pton(AF_INET, dst_ip, &da) == 1) {
+        return ids_classify_direction_u32(ntohl(sa.s_addr), ntohl(da.s_addr), 0);
+    }
+    /* IPv6 ULA (fc00::/7) and link-local (fe80::/10) */
+    int s_in = (strncasecmp(src_ip, "fe80:", 5) == 0 || strncasecmp(src_ip, "fc", 2) == 0 ||
+                strncasecmp(src_ip, "fd", 2) == 0 || strcmp(src_ip, "::1") == 0);
+    int d_in = (strncasecmp(dst_ip, "fe80:", 5) == 0 || strncasecmp(dst_ip, "fc", 2) == 0 ||
+                strncasecmp(dst_ip, "fd", 2) == 0 || strcmp(dst_ip, "::1") == 0);
+    if (s_in && d_in)   return IDS_DIR_LATERAL;
+    if (!s_in && d_in)  return IDS_DIR_INBOUND;
+    if (s_in && !d_in)  return IDS_DIR_OUTBOUND;
+    return IDS_DIR_UNKNOWN;
+}
+
+void ids_lookup_mitre(const char *sig_name, char *tactic_out, size_t tsz,
+                      char *id_out, size_t isz) {
+    if (tactic_out && tsz) tactic_out[0] = '\0';
+    if (id_out && isz) id_out[0] = '\0';
+    if (!sig_name || !sig_name[0]) return;
+
+    static const struct { const char *kw; const char *tactic; const char *id; } map[] = {
+        { "SMB Lateral",    "Lateral Movement",    "T1021.002" },
+        { "Kerberoast",     "Credential Access",   "T1558.003" },
+        { "AS-REP",         "Credential Access",   "T1558.004" },
+        { "LLMNR",          "Credential Access",   "T1557.001" },
+        { "NBT-NS",         "Credential Access",   "T1557.001" },
+        { "mDNS Poison",    "Credential Access",   "T1557.001" },
+        { "ARP Spoof",      "Credential Access",   "T1557.002" },
+        { "ARP IP",         "Credential Access",   "T1557.002" },
+        { "Rogue DHCP",     "Credential Access",   "T1557"     },
+        { "Credential",     "Credential Access",   "T1552.001" },
+        { "Cleartext",      "Credential Access",   "T1040"     },
+        { "Brute",          "Credential Access",   "T1110"     },
+        { "Beaconing",      "Command and Control", "T1071.001" },
+        { "DGA",            "Command and Control", "T1568.002" },
+        { "DNS Tunnel",     "Command and Control", "T1071.004" },
+        { "JA3",            "Command and Control", "T1071.001" },
+        { "Tor Exit",       "Command and Control", "T1090.003" },
+        { "Threat Intel",   "Command and Control", "T1071"     },
+        { "IOC Match",      "Command and Control", "T1071"     },
+        { "TLS Cert",       "Command and Control", "T1587.003" },
+        { "Exfiltration",   "Exfiltration",        "T1041"     },
+        { "Port Scan",      "Discovery",           "T1046"     },
+        { "SYN Scan",       "Discovery",           "T1046"     },
+        { "FIN Scan",       "Discovery",           "T1046"     },
+        { "Xmas",           "Discovery",           "T1046"     },
+        { "NULL Scan",      "Discovery",           "T1046"     },
+        { "Ping Sweep",     "Discovery",           "T1018"     },
+        { "SQL",            "Initial Access",      "T1190"     },
+        { "XSS",            "Initial Access",      "T1190"     },
+        { "Command Inj",    "Execution",           "T1059"     },
+        { "Log4",           "Initial Access",      "T1190"     },
+        { "Shellcode",      "Execution",           "T1203"     },
+        { "Reverse Shell",  "Execution",           "T1059.004" },
+        { "Meterpreter",    "Command and Control", "T1071"     },
+        { "Flood",          "Impact",              "T1498"     },
+        { "Broadcast",      "Impact",              "T1498"     },
+        { "DNS Anomaly",    "Command and Control", "T1071.004" },
+    };
+    for (unsigned i = 0; i < sizeof(map) / sizeof(map[0]); i++) {
+        if (strcasestr(sig_name, map[i].kw)) {
+            if (tactic_out && tsz) snprintf(tactic_out, tsz, "%s", map[i].tactic);
+            if (id_out && isz) snprintf(id_out, isz, "%s", map[i].id);
+            return;
+        }
+    }
+    if (tactic_out && tsz) snprintf(tactic_out, tsz, "Defense Evasion");
+    if (id_out && isz) snprintf(id_out, isz, "T1071");
+}
+
+static __thread char g_ext_mitre_tactic[32];
+static __thread char g_ext_mitre_id[16];
+
 /* Uyarı üretim çekirdeği. ev_bits==0 veren çağrılar (eski API türevleri)
  * güven 100 kabul edilir ve şiddet düşürülmez; yeni kural blokları kanıt
  * bitlerini vererek güven mekanizmasını aktifleştirir. */
@@ -781,9 +894,11 @@ static int ids_raise_alert_ev(const char *sig, const char *sev, double score,
     }
 
     memset(a, 0, sizeof(*a));
+    uint64_t my_seq = ++g_alert_seq;
+    a->alert_seq = my_seq;
     strncpy(a->sig_name, sig, sizeof(a->sig_name) - 1);
-    ids_ip_to_str(pi->src_ip, a->src_ip, sizeof(a->src_ip));
-    ids_ip_to_str(pi->dst_ip, a->dst_ip, sizeof(a->dst_ip));
+    ids_ip_to_str(att, a->src_ip, sizeof(a->src_ip));
+    ids_ip_to_str(vic, a->dst_ip, sizeof(a->dst_ip));
     a->src_port = pi->src_port;
     a->dst_port = pi->dst_port;
     a->score = score;
@@ -793,6 +908,18 @@ static int ids_raise_alert_ev(const char *sig, const char *sev, double score,
     a->evidence_bits = ev_bits;
     strncpy(a->fp_reason, fp_reason,
             sizeof(a->fp_reason) - 1);
+    a->direction = ids_classify_direction_u32(att, vic, pi->is_arp);
+    if (g_ext_mitre_id[0]) {
+        snprintf(a->mitre_tactic, sizeof(a->mitre_tactic), "%s",
+                 g_ext_mitre_tactic[0] ? g_ext_mitre_tactic : "Initial Access");
+        snprintf(a->mitre_id, sizeof(a->mitre_id), "%s", g_ext_mitre_id);
+        g_ext_mitre_tactic[0] = '\0';
+        g_ext_mitre_id[0] = '\0';
+    } else {
+        ids_lookup_mitre(sig, a->mitre_tactic, sizeof(a->mitre_tactic),
+                         a->mitre_id, sizeof(a->mitre_id));
+    }
+    snprintf(a->sensor_id, sizeof(a->sensor_id), "local");
     time_t now = time(NULL);
     struct tm *tm = localtime(&now);
     if (tm) {
@@ -816,7 +943,6 @@ static int ids_raise_alert_ev(const char *sig, const char *sev, double score,
     /* Sprint 2: uyariyi kilit altinda kopyala, kilidi birak, callback'i
      * kilit DISINDA cagir. seq yalnizca gercekten uretilen uyarilarda artar. */
     IdsGuiAlert out_copy = *a;
-    uint64_t my_seq = ++g_alert_seq;
     ids_alert_cb_t cb = g_alert_cb;
     void *cb_user = g_alert_cb_user;
     ids_alert_cb_t lcbs[IDS_MAX_ALERT_LISTENERS];
@@ -830,12 +956,15 @@ static int ids_raise_alert_ev(const char *sig, const char *sev, double score,
     int ret = g_alert_count - 1;
     platform_mutex_unlock(&g_ids_lock);
     if (storage_is_ready()) {
-        storage_save_alert(time(NULL), out_copy.sig_name, out_copy.src_ip,
-                           out_copy.dst_ip, (int)out_copy.src_port,
-                           (int)out_copy.dst_port, out_copy.severity,
-                           out_copy.score, (int)out_copy.confidence,
-                           out_copy.status, out_copy.note, "",
-                           out_copy.description);
+        storage_save_alert_ex(time(NULL), out_copy.sig_name, out_copy.src_ip,
+                              out_copy.dst_ip, (int)out_copy.src_port,
+                              (int)out_copy.dst_port, out_copy.severity,
+                              out_copy.score, (int)out_copy.confidence,
+                              out_copy.status, out_copy.note, out_copy.evidence_pcap,
+                              out_copy.description, (int)out_copy.direction,
+                              out_copy.mitre_tactic, out_copy.mitre_id,
+                              out_copy.sensor_id, out_copy.process_name,
+                              (int)out_copy.process_pid, out_copy.username);
     }
     notifier_emit(NOTIF_EVT_ALERT, out_copy.severity, out_copy.sig_name,
                   out_copy.src_ip, out_copy.dst_ip, out_copy.description);
@@ -2211,11 +2340,15 @@ static int ids_payload_likely_encrypted(const uint8_t *p, int n) {
     if (lim < 32) return 0;
     uint8_t seen[256];
     memset(seen, 0, sizeof(seen));
-    int uniq = 0;
+    int uniq = 0, nonprint = 0;
     for (int i = 0; i < lim; i++) {
-        if (!seen[p[i]]) { seen[p[i]] = 1; uniq++; }
+        uint8_t c = p[i];
+        if (!seen[c]) { seen[c] = 1; uniq++; }
+        if (c < 0x09 || (c > 0x0D && c < 0x20) || c >= 0x7F) nonprint++;
     }
-    return uniq >= 40;   /* 64 baytta 40+ farklı değer: yüksek entropi */
+    /* Printable ASCII (HTTP/SQL/JSON/CLI) is never encrypted regardless of char variety */
+    if (nonprint * 100 < lim * 15) return 0;
+    return uniq >= 40;
 }
 
 /* Payload'i alintiya cevir: basilabilir karakterler aynen, digerleri "..." */
@@ -2242,19 +2375,38 @@ static void ids_excerpt(const uint8_t *p, int n, char *out, int outlen) {
     out[k] = '\0';
 }
 
-/* Sprint 2: Aho-Corasick tabanli imza taramasi (yerlesik + harici).
- * p: taranacak tampon (ham veya normalize), scan: uzunluk. */
+static void ids_build_pkt_view(const IdsPktInfo *pi, const uint8_t *p, int scan,
+                               int is_request, const char *sni, WsPktView *pv) {
+    memset(pv, 0, sizeof(*pv));
+    pv->proto = pi->is_tcp ? 6 : (pi->is_udp ? 17 : (pi->is_icmp ? 1 : 0));
+    pv->src_ip = pi->src_ip;
+    pv->dst_ip = pi->dst_ip;
+    pv->src_port = pi->src_port;
+    pv->dst_port = pi->dst_port;
+    pv->tcp_flags = pi->tcp_flags;
+    pv->is_request = is_request;
+    pv->payload = p;
+    pv->payload_len = scan;
+    pv->tls_sni = (sni && sni[0]) ? sni : NULL;
+    pv->dns_query = pi->dns_qname[0] ? pi->dns_qname : NULL;
+}
+
+/* Sprint 2 + NDR Faz 1: Aho-Corasick pre-filter + strict Suricata rule verifier */
 static void ids_payload_sig_scan(const IdsPktInfo *pi, const uint8_t *p,
                                  int scan, int is_request, int normalized) {
     WardensigMatch ms[WARDENSIG_MAX_MATCHES];
     int nm = wardensig_ac_scan_ci(p, scan, ms, WARDENSIG_MAX_MATCHES);
     if (nm <= 0) return;
+    WsPktView pv;
+    ids_build_pkt_view(pi, p, scan, is_request, NULL, &pv);
     char k2[96], desc[192], ex[64];
     for (int m = 0; m < nm; m++) {
         int tag = ms[m].tag;
         const char *sig, *sev;
         double score;
         int request_only;
+        uint32_t ext_sid = 0;
+        const char *mtac = NULL, *mid = NULL;
         if (tag >= 0) {
             if (tag >= IDS_SIG_COUNT) continue;
             const IdsSig *sg = &g_sigs[tag];
@@ -2264,9 +2416,11 @@ static void ids_payload_sig_scan(const IdsPktInfo *pi, const uint8_t *p,
             if (!ids_sig_left_boundary_ok(p, ms[m].pos, sg->needle)) continue;
             snprintf(k2, sizeof(k2), "G|%d|%u", tag, pi->src_ip);
         } else {
-            if (wardensig_ext_rule_by_tag(tag, &sig, &sev, &score,
-                                          &request_only) != 0) continue;
-            if (request_only && !is_request) continue;
+            int ridx = -tag - 1;
+            if (wardensig_ext_rule_get(ridx, &sig, &sev, &score,
+                                       &request_only) != 0) continue;
+            if (!wardensig_ext_rule_match(ridx, &pv)) continue;
+            wardensig_ext_rule_get_meta(ridx, &ext_sid, &mtac, &mid);
             snprintf(k2, sizeof(k2), "X|%d|%u", tag, pi->src_ip);
         }
         IdsTracker *tr = ids_tracker_get(k2);
@@ -2277,7 +2431,11 @@ static void ids_payload_sig_scan(const IdsPktInfo *pi, const uint8_t *p,
         if (exlen > 48) exlen = 48;
         if (exlen < 1) exlen = 1;
         ids_excerpt(p + ms[m].pos, exlen, ex, sizeof(ex));
-        if (normalized)
+        if (tag < 0 && ext_sid > 0)
+            snprintf(desc, sizeof(desc),
+                     "Suricata SID:%u match: %s | excerpt: %s",
+                     ext_sid, sig ? sig : "?", ex);
+        else if (normalized)
             snprintf(desc, sizeof(desc),
                      "L7 payload (normalized) match: %s | excerpt: %s",
                      sig ? sig : "?", ex);
@@ -2285,8 +2443,12 @@ static void ids_payload_sig_scan(const IdsPktInfo *pi, const uint8_t *p,
             snprintf(desc, sizeof(desc),
                      "L7 payload match: %s | excerpt: %s",
                      sig ? sig : "?", ex);
-        ids_raise_alert(sig ? sig : "External Rule Match", sev ? sev : "MEDIUM",
-                        score, pi, desc);
+        if (mid && mid[0]) {
+            snprintf(g_ext_mitre_tactic, sizeof(g_ext_mitre_tactic), "%s", mtac ? mtac : "");
+            snprintf(g_ext_mitre_id, sizeof(g_ext_mitre_id), "%s", mid);
+        }
+        ids_raise_alert_ev(sig ? sig : "External Rule Match", sev ? sev : "MEDIUM",
+                           score, pi, desc, IDS_EV_PAYLOAD_MATCH);
     }
 }
 
@@ -2298,8 +2460,14 @@ static void ids_ext_rebuild_ac(void) {
     wardensig_ac_build();
 }
 
+static void ids_ti_on_et_rules_updated(void) {
+    ids_rules_reload();
+}
+
 static void ids_ext_engine_init(void) {
     int extn;
+    threat_intel_init();
+    threat_intel_set_rules_cb(ids_ti_on_et_rules_updated);
     wardensig_lock();              /* Sprint 2.1: reload vs canli tarama kilidi */
     wardensig_rules_reload();
     ids_ext_rebuild_ac();
@@ -2340,6 +2508,34 @@ static void ids_check_payload(const IdsPktInfo *pi) {
 
     /* Sprint 2: tam payload, Aho-Corasick coklu desen (yerlesik + harici) */
     ids_payload_sig_scan(pi, p, scan, is_request, 0);
+
+    /* Non-anchored (PCRE-only / negated-content) Suricata rules */
+    {
+        WsPktView pv;
+        ids_build_pkt_view(pi, p, scan, is_request, NULL, &pv);
+        int midxs[8];
+        int mn = wardensig_ext_rule_scan_meta(&pv, midxs, 8);
+        for (int mi = 0; mi < mn; mi++) {
+            const char *sig = NULL, *sev = NULL, *mtac = NULL, *mid = NULL;
+            double sc = SCORE_ORTA;
+            uint32_t sid = 0;
+            if (wardensig_ext_rule_get(midxs[mi], &sig, &sev, &sc, NULL) != 0) continue;
+            wardensig_ext_rule_get_meta(midxs[mi], &sid, &mtac, &mid);
+            snprintf(k2, sizeof(k2), "XM|%d|%u", midxs[mi], pi->src_ip);
+            tr = ids_tracker_get(k2);
+            if (!tr) continue;
+            ids_tracker_bump(tr, 0);
+            if (!ids_tracker_can_alert(tr)) continue;
+            snprintf(desc, sizeof(desc), "Suricata SID:%u (PCRE/meta) match: %s",
+                     sid, sig ? sig : "rule");
+            if (mid && mid[0]) {
+                snprintf(g_ext_mitre_tactic, sizeof(g_ext_mitre_tactic), "%s", mtac ? mtac : "");
+                snprintf(g_ext_mitre_id, sizeof(g_ext_mitre_id), "%s", mid);
+            }
+            ids_raise_alert_ev(sig ? sig : "External Rule Match", sev ? sev : "MEDIUM",
+                               sc, pi, desc, IDS_EV_PAYLOAD_MATCH);
+        }
+    }
 
     /* HTTP normalizasyonu: URL-decode + path sikistirma + kucuk harf.
      * Orijinal tampon ile eslesmeyen gizlenmis payload'lari yakalar. */
@@ -2409,16 +2605,29 @@ static void ids_ext_check(const IdsPktInfo *pi, const PacketRecord *pkt) {
     if (ts <= 0) ts = (double)time(NULL);
     char hit[128], desc[256];
 
-    /* --- IOC: IP --- */
+    /* --- IOC & Live Threat Intel: IP / CIDR --- */
     if (pi->is_ipv4) {
-        /* warden IP'leri kanonik host-order; IOC katmani network-order bekler */
+        char ti_src[48] = {0}, ti_lbl[64] = {0};
+        /* warden IP'leri kanonik host-order; IOC/TI katmani network-order bekler */
         if (pi->src_ip && wardensig_ioc_check_ip(htonl(pi->src_ip), hit, sizeof(hit))) {
             snprintf(desc, sizeof(desc), "IOC Match (IP): %s", hit);
             ids_raise_alert("IOC Match (IP)", "CRITICAL", SCORE_KRITIK, pi, desc);
+        } else if (pi->src_ip && threat_intel_check_ip(htonl(pi->src_ip), ti_src, sizeof(ti_src), ti_lbl, sizeof(ti_lbl))) {
+            int is_tor = (strstr(ti_src, "Tor") != NULL);
+            snprintf(desc, sizeof(desc), "[%s] %s (src)", ti_src, ti_lbl);
+            ids_raise_alert(is_tor ? "Tor Exit Node Traffic" : "Threat Intel IP Match",
+                            is_tor ? "MEDIUM" : "CRITICAL",
+                            is_tor ? SCORE_ORTA : SCORE_KRITIK, pi, desc);
         }
         if (pi->dst_ip && wardensig_ioc_check_ip(htonl(pi->dst_ip), hit, sizeof(hit))) {
             snprintf(desc, sizeof(desc), "IOC Match (IP): %s", hit);
             ids_raise_alert("IOC Match (IP)", "CRITICAL", SCORE_KRITIK, pi, desc);
+        } else if (pi->dst_ip && threat_intel_check_ip(htonl(pi->dst_ip), ti_src, sizeof(ti_src), ti_lbl, sizeof(ti_lbl))) {
+            int is_tor = (strstr(ti_src, "Tor") != NULL);
+            snprintf(desc, sizeof(desc), "[%s] %s (dst)", ti_src, ti_lbl);
+            ids_raise_alert(is_tor ? "Tor Exit Node Traffic" : "Threat Intel IP Match",
+                            is_tor ? "MEDIUM" : "CRITICAL",
+                            is_tor ? SCORE_ORTA : SCORE_KRITIK, pi, desc);
         }
     }
 
@@ -2449,6 +2658,13 @@ static void ids_ext_check(const IdsPktInfo *pi, const PacketRecord *pkt) {
                          hit, sni);
                 ids_raise_alert("IOC Match (Domain)", "CRITICAL",
                                 SCORE_KRITIK, pi, desc);
+            } else if (sni[0]) {
+                char ti_src[48] = {0}, ti_lbl[64] = {0};
+                if (threat_intel_check_domain(sni, ti_src, sizeof(ti_src), ti_lbl, sizeof(ti_lbl))) {
+                    snprintf(desc, sizeof(desc), "[%s] %s | SNI=%s", ti_src, ti_lbl, sni);
+                    ids_raise_alert("Threat Intel Domain Match", "CRITICAL",
+                                    SCORE_KRITIK, pi, desc);
+                }
             }
             if (wardensig_beacon_observe(pi->src_ip, pi->dst_ip, pi->dst_port,
                                          ts, desc, sizeof(desc))) {
@@ -2458,18 +2674,69 @@ static void ids_ext_check(const IdsPktInfo *pi, const PacketRecord *pkt) {
         }
     }
 
-    /* --- IOC: DNS / HTTP domain --- */
-    if (pi->dns_qname[0] &&
-        wardensig_ioc_check_domain(pi->dns_qname, hit, sizeof(hit))) {
-        snprintf(desc, sizeof(desc), "IOC Match (Domain): %s | %s",
-                 hit, pi->dns_qname);
-        ids_raise_alert("IOC Match (Domain)", "CRITICAL", SCORE_KRITIK, pi, desc);
+    /* --- TLS ServerHello: JA3S (C2 Server Fingerprint) --- */
+    if (pi->is_tcp && pi->payload && pi->payload_len >= 44 &&
+        pi->payload[0] == 0x16 && pi->payload[1] == 0x03 &&
+        pi->payload[5] == 0x02) {
+        char ja3s[64] = {0};
+        if (wardensig_tls_serverhello(pi->payload, pi->payload_len,
+                                      ja3s, sizeof(ja3s)) > 0 && ja3s[0]) {
+            const char *badname = NULL;
+            if (wardensig_ja3s_known_bad(ja3s, &badname)) {
+                snprintf(desc, sizeof(desc), "JA3S=%s (%s)", ja3s,
+                         badname ? badname : "known C2 server");
+                ids_raise_alert("Malicious TLS Server Fingerprint (JA3S)",
+                                "CRITICAL", SCORE_KRITIK, pi, desc);
+            }
+        }
     }
-    if (pkt && pkt->app_domain[0] &&
-        wardensig_ioc_check_domain(pkt->app_domain, hit, sizeof(hit))) {
-        snprintf(desc, sizeof(desc), "IOC Match (Domain): %s | %s",
-                 hit, pkt->app_domain);
-        ids_raise_alert("IOC Match (Domain)", "CRITICAL", SCORE_KRITIK, pi, desc);
+
+    /* --- Suricata Meta-Buffer Rules (tls.sni / dns.query) --- */
+    if (sni[0] || pi->dns_qname[0]) {
+        WsPktView pv;
+        ids_build_pkt_view(pi, pi->payload, pi->payload_len,
+                           pi->src_port >= 1024, sni, &pv);
+        int midxs[8];
+        int mn = wardensig_ext_rule_scan_meta(&pv, midxs, 8);
+        for (int i = 0; i < mn; i++) {
+            const char *sig = NULL, *sev = NULL, *mtac = NULL, *mid = NULL;
+            double sc = SCORE_ORTA;
+            uint32_t sid = 0;
+            if (wardensig_ext_rule_get(midxs[i], &sig, &sev, &sc, NULL) != 0) continue;
+            wardensig_ext_rule_get_meta(midxs[i], &sid, &mtac, &mid);
+            snprintf(desc, sizeof(desc), "Suricata SID:%u (%s) | %s",
+                     sid, sni[0] ? sni : pi->dns_qname, sig ? sig : "rule");
+            if (mid && mid[0]) {
+                snprintf(g_ext_mitre_tactic, sizeof(g_ext_mitre_tactic), "%s", mtac ? mtac : "");
+                snprintf(g_ext_mitre_id, sizeof(g_ext_mitre_id), "%s", mid);
+            }
+            ids_raise_alert(sig ? sig : "Suricata Meta Match", sev ? sev : "HIGH",
+                            sc, pi, desc);
+        }
+    }
+
+    /* --- IOC & Threat Intel: DNS / HTTP domain --- */
+    if (pi->dns_qname[0]) {
+        char ti_src[48] = {0}, ti_lbl[64] = {0};
+        if (wardensig_ioc_check_domain(pi->dns_qname, hit, sizeof(hit))) {
+            snprintf(desc, sizeof(desc), "IOC Match (Domain): %s | %s",
+                     hit, pi->dns_qname);
+            ids_raise_alert("IOC Match (Domain)", "CRITICAL", SCORE_KRITIK, pi, desc);
+        } else if (threat_intel_check_domain(pi->dns_qname, ti_src, sizeof(ti_src), ti_lbl, sizeof(ti_lbl))) {
+            snprintf(desc, sizeof(desc), "[%s] %s | DNS=%s", ti_src, ti_lbl, pi->dns_qname);
+            ids_raise_alert("Threat Intel Domain Match", "CRITICAL", SCORE_KRITIK, pi, desc);
+        }
+    }
+    if (pkt && pkt->app_domain[0]) {
+        char ti_src[48] = {0}, ti_lbl[64] = {0};
+        if (wardensig_ioc_check_domain(pkt->app_domain, hit, sizeof(hit))) {
+            snprintf(desc, sizeof(desc), "IOC Match (Domain): %s | %s",
+                     hit, pkt->app_domain);
+            ids_raise_alert("IOC Match (Domain)", "CRITICAL", SCORE_KRITIK, pi, desc);
+        } else if (threat_intel_check_domain(pkt->app_domain, ti_src, sizeof(ti_src), ti_lbl, sizeof(ti_lbl))) {
+            snprintf(desc, sizeof(desc), "[%s] %s | Host=%s", ti_src, ti_lbl, pkt->app_domain);
+            ids_raise_alert("Threat Intel Domain Match", "CRITICAL", SCORE_KRITIK, pi, desc);
+        }
     }
 
     /* --- Beaconing: saf TCP SYN (veri yok) --- */
@@ -4589,7 +4856,16 @@ void ids_demo_seed_alert(const IdsGuiAlert *a) {
     if (!a) return;
     platform_mutex_lock(&g_ids_lock);
     if (g_alert_count < IDS_MAX_GUI_ALERTS) {
-        g_alert_buf[g_alert_count++] = *a;
+        IdsGuiAlert *dst = &g_alert_buf[g_alert_count++];
+        *dst = *a;
+        if (!dst->alert_seq) dst->alert_seq = ++g_alert_seq;
+        if (dst->direction == IDS_DIR_UNKNOWN)
+            dst->direction = ids_classify_direction_str(dst->src_ip, dst->dst_ip);
+        if (!dst->mitre_id[0])
+            ids_lookup_mitre(dst->sig_name, dst->mitre_tactic, sizeof(dst->mitre_tactic),
+                             dst->mitre_id, sizeof(dst->mitre_id));
+        if (!dst->sensor_id[0])
+            snprintf(dst->sensor_id, sizeof(dst->sensor_id), "local");
     }
     platform_mutex_unlock(&g_ids_lock);
 }
@@ -4719,12 +4995,149 @@ int ids_restore_from_storage(int days_back) {
         dst->status = recs[i].status;
         snprintf(dst->note, sizeof(dst->note), "%.255s", recs[i].analyst_note);
         dst->confidence = (uint8_t)(recs[i].confidence < 0 ? 0 : (recs[i].confidence > 100 ? 100 : recs[i].confidence));
+        dst->direction = (uint8_t)(recs[i].direction > 0 ? recs[i].direction
+                                                         : ids_classify_direction_str(dst->src_ip, dst->dst_ip));
+        if (recs[i].mitre_id[0]) {
+            snprintf(dst->mitre_tactic, sizeof(dst->mitre_tactic), "%.31s", recs[i].mitre_tactic);
+            snprintf(dst->mitre_id, sizeof(dst->mitre_id), "%.15s", recs[i].mitre_id);
+        } else {
+            ids_lookup_mitre(dst->sig_name, dst->mitre_tactic, sizeof(dst->mitre_tactic),
+                             dst->mitre_id, sizeof(dst->mitre_id));
+        }
+        snprintf(dst->sensor_id, sizeof(dst->sensor_id), "%.31s",
+                 recs[i].sensor_id[0] ? recs[i].sensor_id : "local");
+        snprintf(dst->process_name, sizeof(dst->process_name), "%.63s", recs[i].process_name);
+        dst->process_pid = (uint32_t)(recs[i].process_pid > 0 ? recs[i].process_pid : 0);
+        snprintf(dst->username, sizeof(dst->username), "%.31s", recs[i].username);
+        snprintf(dst->evidence_pcap, sizeof(dst->evidence_pcap), "%.127s", recs[i].evidence_pcap);
         added++;
     }
     if (added > 0) g_ids.total_alerts += (uint64_t)added;
     platform_mutex_unlock(&g_ids_lock);
     free(recs);
     return added;
+}
+
+int ids_attach_evidence(uint64_t alert_seq, const char *pcap_path) {
+    if (!alert_seq || !pcap_path || !pcap_path[0]) return -1;
+    char sig[64] = {0}, src[46] = {0}, dst[46] = {0};
+    int found = 0;
+    platform_mutex_lock(&g_ids_lock);
+    for (int i = g_alert_count - 1; i >= 0; i--) {
+        if (g_alert_buf[i].alert_seq == alert_seq) {
+            snprintf(g_alert_buf[i].evidence_pcap, sizeof(g_alert_buf[i].evidence_pcap),
+                     "%.127s", pcap_path);
+            snprintf(sig, sizeof(sig), "%s", g_alert_buf[i].sig_name);
+            snprintf(src, sizeof(src), "%s", g_alert_buf[i].src_ip);
+            snprintf(dst, sizeof(dst), "%s", g_alert_buf[i].dst_ip);
+            found = 1;
+            break;
+        }
+    }
+    platform_mutex_unlock(&g_ids_lock);
+    if (found && storage_is_ready()) {
+        storage_update_alert_evidence(sig, src, dst, pcap_path);
+    }
+    return found ? 0 : -1;
+}
+
+int ids_ingest_remote_alert(const IdsGuiAlert *remote) {
+    if (!remote || !remote->sig_name[0]) return -1;
+    if (!g_ids.running) ids_init();
+
+    uint32_t att = ids_demo_parse_ip(remote->src_ip);
+    uint32_t vic = ids_demo_parse_ip(remote->dst_ip);
+    const char *out_sev = ash_sev_canonical(ash_sev_parse(remote->severity));
+
+    platform_mutex_lock(&g_ids_lock);
+    IdsGuiAlert *a;
+    if (g_alert_count >= IDS_MAX_ALERTS) {
+        memmove(&g_alert_buf[0], &g_alert_buf[1],
+                sizeof(IdsGuiAlert) * (IDS_MAX_ALERTS - 1));
+        g_alert_count = IDS_MAX_ALERTS - 1;
+        a = &g_alert_buf[g_alert_count];
+    } else {
+        a = &g_alert_buf[g_alert_count++];
+    }
+    *a = *remote;
+    uint64_t my_seq = ++g_alert_seq;
+    a->alert_seq = my_seq;
+    snprintf(a->severity, sizeof(a->severity), "%.15s", out_sev);
+    if (!a->timestamp[0]) {
+        time_t now = time(NULL);
+        struct tm tmv;
+        if (localtime_r(&now, &tmv))
+            strftime(a->timestamp, sizeof(a->timestamp), "%H:%M:%S", &tmv);
+        else
+            snprintf(a->timestamp, sizeof(a->timestamp), "--:--:--");
+    }
+    if (a->direction == IDS_DIR_UNKNOWN)
+        a->direction = ids_classify_direction_str(a->src_ip, a->dst_ip);
+    if (!a->mitre_id[0])
+        ids_lookup_mitre(a->sig_name, a->mitre_tactic, sizeof(a->mitre_tactic),
+                         a->mitre_id, sizeof(a->mitre_id));
+    if (!a->sensor_id[0])
+        snprintf(a->sensor_id, sizeof(a->sensor_id), "probe:remote");
+    if (a->confidence == 0) a->confidence = 90;
+
+    g_ids.total_alerts++;
+    if (att || vic) {
+        uint32_t pts = ids_sev_points(out_sev);
+        uint32_t fl  = ids_sig_flags(a->sig_name);
+        if (att) ids_host_credit(att, pts, fl);
+        if (vic) ids_host_victim(vic, pts, fl);
+        if (att && vic) ids_incident_update(att, vic, a->sig_name, out_sev, a->score);
+    }
+
+    IdsGuiAlert out_copy = *a;
+    ids_alert_cb_t cb = g_alert_cb;
+    void *cb_user = g_alert_cb_user;
+    ids_alert_cb_t lcbs[IDS_MAX_ALERT_LISTENERS];
+    void *lusers[IDS_MAX_ALERT_LISTENERS];
+    int ln = g_alert_listener_count;
+    if (ln > IDS_MAX_ALERT_LISTENERS) ln = IDS_MAX_ALERT_LISTENERS;
+    for (int li = 0; li < ln; li++) {
+        lcbs[li] = g_alert_listeners[li];
+        lusers[li] = g_alert_listener_users[li];
+    }
+    int ret = g_alert_count - 1;
+    platform_mutex_unlock(&g_ids_lock);
+
+    if (storage_is_ready()) {
+        storage_save_alert_ex(time(NULL), out_copy.sig_name, out_copy.src_ip,
+                              out_copy.dst_ip, (int)out_copy.src_port,
+                              (int)out_copy.dst_port, out_copy.severity,
+                              out_copy.score, (int)out_copy.confidence,
+                              out_copy.status, out_copy.note, out_copy.evidence_pcap,
+                              out_copy.description, (int)out_copy.direction,
+                              out_copy.mitre_tactic, out_copy.mitre_id,
+                              out_copy.sensor_id, out_copy.process_name,
+                              (int)out_copy.process_pid, out_copy.username);
+    }
+    notifier_emit(NOTIF_EVT_ALERT, out_copy.severity, out_copy.sig_name,
+                  out_copy.src_ip, out_copy.dst_ip, out_copy.description);
+    if (cb) cb(&out_copy, my_seq, cb_user);
+    for (int li = 0; li < ln; li++)
+        if (lcbs[li]) lcbs[li](&out_copy, my_seq, lusers[li]);
+    return ret;
+}
+
+void ids_ingest_remote_flow(const char *sensor_id, const char *src_ip,
+                            const char *dst_ip, uint16_t src_port,
+                            uint16_t dst_port, uint8_t proto,
+                            uint64_t pkt_count, uint64_t byte_count) {
+    (void)sensor_id;
+    uint32_t sip = ids_demo_parse_ip(src_ip);
+    uint32_t dip = ids_demo_parse_ip(dst_ip);
+    if (!sip || !dip) return;
+    ids_demo_seed_flow(src_ip, dst_ip, src_port, dst_port, proto, pkt_count, byte_count);
+    platform_mutex_lock(&g_ids_lock);
+    IdsHost *sh = ids_host_get_or_create(sip);
+    IdsHost *dh = ids_host_get_or_create(dip);
+    if (sh) { sh->sent_pkts += pkt_count; sh->last_seen = time(NULL); }
+    if (dh) { dh->recv_pkts += pkt_count; dh->last_seen = time(NULL); }
+    g_ids.total_pkts_processed += pkt_count;
+    platform_mutex_unlock(&g_ids_lock);
 }
 
 

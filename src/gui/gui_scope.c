@@ -84,9 +84,10 @@ void ids_rebuild_alert_view(void) {
   g_ids_alert_view_count = 0;
   for (int i = 0; i < g_ids_alert_count; i++) {
     IdsGuiAlert *va = &g_ids_alerts_snapshot[i];
-    /* Kapsam: iki uc da listede yoksa gosterme. BOS liste = kapsam yok
-     * -> hicbir uyari gosterilmez (bos listeyken izleme yok). */
-    if (!mon_list_has(va->src_ip) && !mon_list_has(va->dst_ip))
+    /* Remote sensor alerts (ashwire-probe / netflow / agent) always surface even
+     * if their remote subnet is not in the local machine's watchlist. */
+    int is_remote = (va->sensor_id[0] != '\0' && strcmp(va->sensor_id, "local") != 0);
+    if (!is_remote && !mon_list_has(va->src_ip) && !mon_list_has(va->dst_ip))
       continue;
     /* Onem derecesi filtresi: secili seviye disi kayitlari gizle. */
     if (g_ids_sev_filter >= 0 &&

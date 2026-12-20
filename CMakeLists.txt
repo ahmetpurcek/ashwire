@@ -75,6 +75,7 @@ set(SOURCES
     src/network/quic_sni.c
     src/network/warden.c
     src/network/warden_sig.c
+    src/network/threat_intel.c
     src/network/raw_inject.c
     src/network/arbiter.c
     src/network/arbiter_ratelimit.c
@@ -223,6 +224,7 @@ set(ASHWIRE_PROBE_SOURCES
     src/network/quic_sni.c
     src/network/warden.c
     src/network/warden_sig.c
+    src/network/threat_intel.c
     src/network/raw_inject.c
     src/network/arbiter.c
     src/network/arbiter_ratelimit.c
@@ -309,6 +311,7 @@ if(BUILD_TESTING)
         src/network/quic_sni.c
         src/network/warden.c
         src/network/warden_sig.c
+        src/network/threat_intel.c
         src/network/raw_inject.c
         src/network/arbiter.c
         src/network/arbiter_ratelimit.c
@@ -354,6 +357,7 @@ if(BUILD_TESTING)
         test_dossier
         test_core_p2
         test_trust_fixes
+        test_ndr_phase1
     )
     foreach(t ${ASHWIRE_TESTS})
         add_executable(${t} tests/${t}.c)

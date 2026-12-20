@@ -362,6 +362,7 @@ static int fr_seal_write(const FRPending *p) {
     cb = g_fr_cb;
     cb_user = g_fr_cb_user;
     platform_mutex_unlock(&g_fr_lock);
+    ids_attach_evidence(p->seq, path);
     if (cb) cb(p->seq, path, cb_user);
     return 0;
 }

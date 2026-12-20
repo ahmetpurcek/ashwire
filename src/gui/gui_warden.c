@@ -9,6 +9,7 @@
  */
 #include "gui_internal.h"
 #include "warden_sig.h"
+#include "threat_intel.h"
 #include "flight_rec.h"
 
 /* ===== Modul durumu ===== */
@@ -18,6 +19,7 @@ static float g_scroll_map    = 0.0f;
 static char  g_w_search[64]  = {0};
 static int   g_w_search_edit = 0;
 static int   g_w_hide_fp     = 0;
+static int   g_w_dir_filter  = 0; /* 0=ALL, 1=INBOUND, 2=OUTBOUND, 3=LATERAL */
 static int   g_w_map_mode    = 0; /* 0 = Host Tehdit Haritasi, 1 = Korelasyonlu Olaylar */
 
 /* Secili alarm (stabil kimlik: snapshot indeksi + son secim) */
@@ -47,9 +49,31 @@ static int w_alert_matches_search(const IdsGuiAlert *al) {
   if (w_ci_contains(al->dst_ip, g_w_search)) return 1;
   if (w_ci_contains(al->description, g_w_search)) return 1;
   if (w_ci_contains(al->fp_reason, g_w_search)) return 1;
+  if (w_ci_contains(al->mitre_id, g_w_search)) return 1;
+  if (w_ci_contains(al->mitre_tactic, g_w_search)) return 1;
+  if (w_ci_contains(al->sensor_id, g_w_search)) return 1;
+  if (w_ci_contains(ids_direction_name(al->direction), g_w_search)) return 1;
   char pbuf[32];
   snprintf(pbuf, sizeof(pbuf), "%u:%u", al->src_port, al->dst_port);
   return w_ci_contains(pbuf, g_w_search);
+}
+
+static const char *w_dir_short(uint8_t dir) {
+  switch (dir) {
+    case IDS_DIR_INBOUND:  return "IN";
+    case IDS_DIR_OUTBOUND: return "OUT";
+    case IDS_DIR_LATERAL:  return "LAT";
+    default:               return "--";
+  }
+}
+
+static Color w_dir_color(uint8_t dir) {
+  switch (dir) {
+    case IDS_DIR_INBOUND:  return COLOR_ORANGE;
+    case IDS_DIR_OUTBOUND: return COLOR_RED;
+    case IDS_DIR_LATERAL:  return COLOR_ACCENT2;
+    default:               return COLOR_TEXT_DIM;
+  }
 }
 
 static const char *w_status_short(int st) {
@@ -223,38 +247,56 @@ static void w_draw_left(int x, int y, int w, int h) {
   }
   cy += 70;
 
-  /* Sprint 2+3: Harici kural/IOC yenileme + Flight Recorder kanit kisayolu */
+  /* Sprint 2+3 + NDR Faz 1: Rules/IOC reload, Live Threat Intel Sync & Evidence PCAP */
   {
+    ThreatIntelStats tis;
+    threat_intel_get_stats(&tis);
+    int ti_total = tis.ip_count + tis.cidr_count + tis.domain_count + tis.ja3_count + tis.ja3s_count;
+    int skipped = wardensig_ext_rule_skipped_count();
+    char tline[128];
+    if (tis.syncing)
+      snprintf(tline, sizeof(tline), "TI: %s", tis.status);
+    else if (skipped > 0)
+      snprintf(tline, sizeof(tline), "TI: %d IOC/JA3 · Suricata skipped: %d", ti_total, skipped);
+    else
+      snprintf(tline, sizeof(tline), "TI: %d IP · %d DOM · %d JA3/S",
+               tis.ip_count + tis.cidr_count, tis.domain_count, tis.ja3_count + tis.ja3s_count);
+    ui_clip_text(cx, cy, 7, tis.syncing ? COLOR_ACCENT2 : COLOR_TEXT_DIM, cw, tline);
+    cy += 14;
+
     int ev_n = flight_rec_evidence_count();
-    char evlbl[28];
-    snprintf(evlbl, sizeof(evlbl), ev_n > 0 ? "EVIDENCE (%d)" : "EVIDENCE", ev_n);
-    int rbw = ui_text_w("RELOAD RULES/IOC", 7) + 16;
-    int ebw = ui_text_w(evlbl, 7) + 14;
-    if (rbw + ebw + 6 > cw) {
-      rbw = (cw - 6) * 58 / 100;
-      ebw = cw - 6 - rbw;
-    }
-    if (ui_action_btn((Rectangle){(float)cx, (float)cy, (float)rbw, 20.0f},
-                      "RELOAD RULES/IOC", COLOR_ACCENT2, 1, 7)) {
+    char evlbl[24];
+    snprintf(evlbl, sizeof(evlbl), ev_n > 0 ? "PCAP (%d)" : "PCAP", ev_n);
+    const char *tilbl = tis.syncing ? "SYNCING..." : "SYNC TI";
+    int bw1 = (cw - 8) * 38 / 100;
+    int bw2 = (cw - 8) * 34 / 100;
+    int bw3 = cw - 8 - bw1 - bw2;
+    if (ui_action_btn((Rectangle){(float)cx, (float)cy, (float)bw1, 20.0f},
+                      "RELOAD RULES", COLOR_ACCENT2, 1, 7)) {
       int rc = ids_rules_reload();
-      char msg[96];
-      snprintf(msg, sizeof(msg), "WARDEN reloaded: %d rules · %d IOCs",
-               rc, wardensig_ioc_count());
+      char msg[112];
+      snprintf(msg, sizeof(msg), "WARDEN reloaded: %d rules (%d skipped) · %d IOCs",
+               rc, wardensig_ext_rule_skipped_count(), wardensig_ioc_count());
       mon_notice_set(msg);
     }
-    if (ui_action_btn((Rectangle){(float)(cx + rbw + 6), (float)cy, (float)ebw, 20.0f},
+    if (ui_action_btn((Rectangle){(float)(cx + bw1 + 4), (float)cy, (float)bw2, 20.0f},
+                      tilbl, tis.syncing ? COLOR_AMBER : COLOR_GREEN, !tis.syncing, 7)) {
+      threat_intel_sync_async();
+      mon_notice_set("Threat Intel sync started (Abuse.ch / Spamhaus / Tor / ET Open)...");
+    }
+    if (ui_action_btn((Rectangle){(float)(cx + bw1 + bw2 + 8), (float)cy, (float)bw3, 20.0f},
                       evlbl, ev_n > 0 ? COLOR_SOFT_ORANGE : COLOR_TEXT_SEC, 1, 7)) {
       gui_siphon_open_pcap(NULL);
     }
   }
-  cy += 26;
+  cy += 25;
 
   {
-    const char *fhint = (g_ids_sev_filter >= 0 || g_w_search[0] || g_w_hide_fp)
+    const char *fhint = (g_ids_sev_filter >= 0 || g_w_dir_filter > 0 || g_w_search[0] || g_w_hide_fp)
                             ? "filtered"
                             : "all";
     ui_section_header(cx, cy, cw, "FILTERS", COLOR_ACCENT2, fhint,
-                      (g_ids_sev_filter >= 0 || g_w_search[0] || g_w_hide_fp)
+                      (g_ids_sev_filter >= 0 || g_w_dir_filter > 0 || g_w_search[0] || g_w_hide_fp)
                           ? COLOR_ACCENT2
                           : COLOR_TEXT_DIM);
   }
@@ -305,7 +347,27 @@ static void w_draw_left(int x, int y, int w, int h) {
       fx += bw + 4;
     }
   }
-  cy += 26;
+  cy += 24;
+
+  /* Direction filter chips: ALL | INBOUND | OUTBOUND | LATERAL */
+  {
+    const char *dlabels[] = { "ALL DIR", "INBOUND", "OUTBOUND", "LATERAL" };
+    Color dcols[]         = { COLOR_TEXT_SEC, COLOR_ORANGE, COLOR_RED, COLOR_ACCENT2 };
+    int dx = cx;
+    for (int i = 0; i < 4; i++) {
+      int bw = ui_text_w(dlabels[i], 7) + 12;
+      if (dx + bw > cx + cw) bw = (cx + cw) - dx;
+      if (bw < 28) break;
+      Rectangle r = {(float)dx, (float)cy, (float)bw, 19.0f};
+      int sel = (g_w_dir_filter == i);
+      if (ui_toggle_chip(r, dlabels[i], sel, dcols[i], 1, 7)) {
+        g_w_dir_filter = (g_w_dir_filter == i) ? 0 : i;
+        g_scroll_alerts = 0;
+      }
+      dx += bw + 4;
+    }
+  }
+  cy += 24;
 
   g_w_hide_fp = w_switch(
       cx, (Rectangle){(float)(cx + cw - 30), (float)cy, 30.0f, 14.0f},
@@ -579,6 +641,12 @@ static void w_draw_detail(int x, int y, int w, int h, int raw_idx,
   }
   if (bx + ui_text_w(sev_tr(al->severity), 7) + 12 <= lim)
     bx += ui_pill_badge(bx, y + 7, sev_tr(al->severity), 7, sc) + 5;
+  if (al->direction != IDS_DIR_UNKNOWN &&
+      bx + ui_text_w(ids_direction_name(al->direction), 7) + 12 <= lim)
+    bx += ui_pill_badge(bx, y + 7, ids_direction_name(al->direction), 7,
+                        w_dir_color(al->direction)) + 5;
+  if (al->mitre_id[0] && bx + ui_text_w(al->mitre_id, 7) + 12 <= lim)
+    bx += ui_pill_badge(bx, y + 7, al->mitre_id, 7, COLOR_ACCENT2) + 5;
   if (bx + ui_text_w(riskb, 7) + 12 <= lim)
     bx += ui_pill_badge(bx, y + 7, riskb, 7, sc) + 5;
   if (bx + ui_text_w(confb, 7) + 12 <= lim)
@@ -592,8 +660,15 @@ static void w_draw_detail(int x, int y, int w, int h, int raw_idx,
   const char *v_ip = al->port_owner_attacker ? al->src_ip : al->dst_ip;
   uint16_t v_port  = al->port_owner_attacker ? al->src_port : al->dst_port;
 
-  char flow[160];
-  snprintf(flow, sizeof(flow), "%s:%u  ->  %s:%u", a_ip, a_port, v_ip, v_port);
+  char flow[220];
+  if (al->sensor_id[0] && strcmp(al->sensor_id, "local") != 0)
+    snprintf(flow, sizeof(flow), "%s:%u  ->  %s:%u  [%s]",
+             a_ip, a_port, v_ip, v_port, al->sensor_id);
+  else if (al->mitre_tactic[0])
+    snprintf(flow, sizeof(flow), "%s:%u  ->  %s:%u  ·  %s",
+             a_ip, a_port, v_ip, v_port, al->mitre_tactic);
+  else
+    snprintf(flow, sizeof(flow), "%s:%u  ->  %s:%u", a_ip, a_port, v_ip, v_port);
   DrawTextC("FLOW", cx, y + 36, 7, COLOR_TEXT_DIM);
   {
     int flow_max = cw - 52;
@@ -654,15 +729,23 @@ static void w_draw_detail(int x, int y, int w, int h, int raw_idx,
     *removed_raw_out = raw_idx;
   }
 
-  int ev_w = ui_text_w("EVIDENCE", 7) + 14;
+  int ev_w = ui_text_w(al->evidence_pcap[0] ? "EVIDENCE PCAP" : "EVIDENCE", 7) + 14;
   Rectangle evb = {delb.x - 6.0f - (float)ev_w, (float)ty, (float)ev_w, 20.0f};
-  int have_ev = (flight_rec_evidence_count() > 0 || flight_rec_last_evidence_path()[0] != '\0');
-  if (ui_action_btn(evb, "EVIDENCE", have_ev ? COLOR_SOFT_ORANGE : COLOR_TEXT_SEC, 1, 7)) {
-    gui_siphon_open_pcap(NULL);
+  int have_ev = (al->evidence_pcap[0] != '\0' || flight_rec_evidence_count() > 0 ||
+                 flight_rec_last_evidence_path()[0] != '\0');
+  if (ui_action_btn(evb, al->evidence_pcap[0] ? "EVIDENCE PCAP" : "EVIDENCE",
+                    have_ev ? COLOR_SOFT_ORANGE : COLOR_TEXT_SEC, 1, 7)) {
+    gui_siphon_open_pcap(al->evidence_pcap[0] ? al->evidence_pcap : NULL);
+  }
+
+  int sip_w = ui_text_w("OPEN IN SIPHON", 7) + 14;
+  Rectangle sipb = {evb.x - 6.0f - (float)sip_w, (float)ty, (float)sip_w, 20.0f};
+  if (ui_action_btn(sipb, "OPEN IN SIPHON", COLOR_GREEN, a_ip && a_ip[0], 7)) {
+    gui_siphon_filter_ip(a_ip);
   }
 
   int ai_w = ui_text_w("AI EXPLAIN", 7) + 14;
-  Rectangle aib = {evb.x - 6.0f - (float)ai_w, (float)ty, (float)ai_w, 20.0f};
+  Rectangle aib = {sipb.x - 6.0f - (float)ai_w, (float)ty, (float)ai_w, 20.0f};
   if (ui_action_btn(aib, "AI EXPLAIN", COLOR_ACCENT2, 1, 7)) {
     char ctx[768];
     snprintf(ctx, sizeof(ctx),
@@ -722,8 +805,10 @@ void draw_panel_warden(int W, int H) {
   int cnt_kritik = 0, cnt_yuksek = 0, cnt_orta = 0, cnt_dusuk = 0;
   for (int i = 0; i < g_ids_alert_count; i++) {
     IdsGuiAlert *va = &g_ids_alerts_snapshot[i];
-    if (!mon_list_has(va->src_ip) && !mon_list_has(va->dst_ip)) continue;
+    int is_remote = (va->sensor_id[0] != '\0' && strcmp(va->sensor_id, "local") != 0);
+    if (!is_remote && !mon_list_has(va->src_ip) && !mon_list_has(va->dst_ip)) continue;
     if (g_w_hide_fp && va->status == IDS_ALERT_STATUS_FALSEPOS) continue;
+    if (g_w_dir_filter > 0 && va->direction != (uint8_t)g_w_dir_filter) continue;
     AshSeverity sv = ash_sev_parse(va->severity);
     if (sv == ASH_SEV_CRITICAL) cnt_kritik++;
     else if (sv == ASH_SEV_HIGH) cnt_yuksek++;
@@ -765,13 +850,14 @@ void draw_panel_warden(int W, int H) {
     }
   }
 
-  /* Gorunum listesi: kapsam + severity (g_ids_alert_map) + arama + FP gizle */
+  /* Gorunum listesi: kapsam + severity + direction + arama + FP gizle */
   int view_raw[IDS_MAX_GUI_ALERTS];
   int view_n = 0;
   for (int i = 0; i < g_ids_alert_view_count; i++) {
     int raw = g_ids_alert_map[i];
     IdsGuiAlert *al = &g_ids_alerts_snapshot[raw];
     if (g_w_hide_fp && al->status == IDS_ALERT_STATUS_FALSEPOS) continue;
+    if (g_w_dir_filter > 0 && al->direction != (uint8_t)g_w_dir_filter) continue;
     if (!w_alert_matches_search(al)) continue;
     view_raw[view_n++] = raw;
   }
@@ -843,8 +929,9 @@ void draw_panel_warden(int W, int H) {
 
   int show_conf = (rw >= 640);
   int c_sev  = rx + 10;
-  int c_time = rx + 80;
-  int c_sig  = rx + 142;
+  int c_dir  = rx + 72;
+  int c_time = rx + 108;
+  int c_sig  = rx + 166;
   int c_del  = rx + rw - 30;
   int c_st   = c_del - 62;
   int c_conf = show_conf ? (c_st - 48) : c_st;
@@ -859,8 +946,9 @@ void draw_panel_warden(int W, int H) {
 
   int hy = py + 35;
   DrawTextC("SEV", c_sev, hy, 7, COLOR_TEXT_DIM);
+  DrawTextC("DIR", c_dir, hy, 7, COLOR_TEXT_DIM);
   DrawTextC("TIME", c_time, hy, 7, COLOR_TEXT_DIM);
-  DrawTextC("SIGNATURE / THREAT", c_sig, hy, 7, COLOR_ACCENT2);
+  DrawTextC("SIGNATURE / MITRE", c_sig, hy, 7, COLOR_ACCENT2);
   if (flow_w > 30) DrawTextC("ATTACKER -> TARGET", c_flow, hy, 7, COLOR_TEXT_DIM);
   DrawTextC("RISK", c_risk, hy, 7, COLOR_TEXT_DIM);
   if (show_conf) DrawTextC("CONF", c_conf, hy, 7, COLOR_TEXT_DIM);
@@ -935,17 +1023,23 @@ void draw_panel_warden(int W, int H) {
         DrawRectangle((int)rr.x, iy, row_w, row_h, (Color){255, 255, 255, 3});
       }
 
-      /* Onem rozeti */
+      /* Onem & Yon rozetleri */
       ui_pill_badge(c_sev, iy + 5, sev_tr(al->severity), 7, sc);
+      ui_pill_badge(c_dir, iy + 5, w_dir_short(al->direction), 7, w_dir_color(al->direction));
 
       /* Zaman */
       ui_clip_text(c_time, iy + 8, 7, COLOR_TEXT_DIM, 52, al->timestamp);
 
-      /* Imza */
+      /* Imza + MITRE ID */
       Color sigc = (al->status == IDS_ALERT_STATUS_FALSEPOS)
                        ? COLOR_TEXT_DIM
                        : COLOR_TEXT;
-      ui_clip_text(c_sig, iy + 7, 8, sigc, sig_w, al->sig_name);
+      char sigdisp[96];
+      if (al->mitre_id[0])
+        snprintf(sigdisp, sizeof(sigdisp), "%s [%s]", al->sig_name, al->mitre_id);
+      else
+        snprintf(sigdisp, sizeof(sigdisp), "%s", al->sig_name);
+      ui_clip_text(c_sig, iy + 7, 8, sigc, sig_w, sigdisp);
 
       /* Saldirgan -> Hedef */
       const char *a_ip = al->port_owner_attacker ? al->dst_ip : al->src_ip;

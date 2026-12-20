@@ -180,7 +180,14 @@ static int init_schema_locked(void) {
         "  status INTEGER DEFAULT 0,"
         "  analyst_note TEXT DEFAULT '',"
         "  evidence_pcap TEXT DEFAULT '',"
-        "  description TEXT DEFAULT ''"
+        "  description TEXT DEFAULT '',"
+        "  direction INTEGER DEFAULT 0,"
+        "  mitre_tactic TEXT DEFAULT '',"
+        "  mitre_id TEXT DEFAULT '',"
+        "  sensor_id TEXT DEFAULT 'local',"
+        "  process_name TEXT DEFAULT '',"
+        "  process_pid INTEGER DEFAULT 0,"
+        "  username TEXT DEFAULT ''"
         ");"
         "CREATE INDEX IF NOT EXISTS idx_wa_ts ON warden_alerts(ts);"
         "CREATE TABLE IF NOT EXISTS sonar_scans ("
@@ -227,7 +234,24 @@ static int init_schema_locked(void) {
         "  active_alerts INTEGER NOT NULL,"
         "  host_count INTEGER NOT NULL"
         ");";
-    return exec_sql_locked(schema);
+    int rc = exec_sql_locked(schema);
+    if (rc != 0) return rc;
+    /* Safe idempotent column migrations for existing ashwire.db files */
+    static const char *migrations[] = {
+        "ALTER TABLE warden_alerts ADD COLUMN direction INTEGER DEFAULT 0;",
+        "ALTER TABLE warden_alerts ADD COLUMN mitre_tactic TEXT DEFAULT '';",
+        "ALTER TABLE warden_alerts ADD COLUMN mitre_id TEXT DEFAULT '';",
+        "ALTER TABLE warden_alerts ADD COLUMN sensor_id TEXT DEFAULT 'local';",
+        "ALTER TABLE warden_alerts ADD COLUMN process_name TEXT DEFAULT '';",
+        "ALTER TABLE warden_alerts ADD COLUMN process_pid INTEGER DEFAULT 0;",
+        "ALTER TABLE warden_alerts ADD COLUMN username TEXT DEFAULT '';"
+    };
+    for (unsigned i = 0; i < sizeof(migrations) / sizeof(migrations[0]); i++) {
+        char *err = NULL;
+        (void)p_exec(g_db, migrations[i], NULL, NULL, &err);
+        if (err && p_free) p_free(err);
+    }
+    return 0;
 }
 
 int storage_init_path(const char *custom_path) {
@@ -483,11 +507,15 @@ int storage_set_device_meta(const char *mac, int is_trusted,
     return rc;
 }
 
-int storage_save_alert(time_t ts, const char *sig_name, const char *src_ip,
-                       const char *dst_ip, int src_port, int dst_port,
-                       const char *severity, double score, int confidence,
-                       int status, const char *analyst_note,
-                       const char *evidence_pcap, const char *description) {
+int storage_save_alert_ex(time_t ts, const char *sig_name, const char *src_ip,
+                          const char *dst_ip, int src_port, int dst_port,
+                          const char *severity, double score, int confidence,
+                          int status, const char *analyst_note,
+                          const char *evidence_pcap, const char *description,
+                          int direction, const char *mitre_tactic,
+                          const char *mitre_id, const char *sensor_id,
+                          const char *process_name, int process_pid,
+                          const char *username) {
     if (!sig_name || !g_db) return -1;
     if (ts <= 0) ts = time(NULL);
     platform_mutex_lock(&g_st_lock);
@@ -495,8 +523,9 @@ int storage_save_alert(time_t ts, const char *sig_name, const char *src_ip,
     int rc = -1;
     if (g_db && p_prepare(g_db,
             "INSERT INTO warden_alerts(ts,sig_name,src_ip,dst_ip,src_port,dst_port,"
-            "severity,score,confidence,status,analyst_note,evidence_pcap,description)"
-            " VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)", -1, &st, NULL) == SQLITE_OK) {
+            "severity,score,confidence,status,analyst_note,evidence_pcap,description,"
+            "direction,mitre_tactic,mitre_id,sensor_id,process_name,process_pid,username)"
+            " VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)", -1, &st, NULL) == SQLITE_OK) {
         p_bind_int64(st, 1, (long long)ts);
         p_bind_text(st, 2, sig_name, -1, SQLITE_TRANSIENT);
         p_bind_text(st, 3, src_ip ? src_ip : "", -1, SQLITE_TRANSIENT);
@@ -510,6 +539,44 @@ int storage_save_alert(time_t ts, const char *sig_name, const char *src_ip,
         p_bind_text(st, 11, analyst_note ? analyst_note : "", -1, SQLITE_TRANSIENT);
         p_bind_text(st, 12, evidence_pcap ? evidence_pcap : "", -1, SQLITE_TRANSIENT);
         p_bind_text(st, 13, description ? description : "", -1, SQLITE_TRANSIENT);
+        p_bind_int(st, 14, direction);
+        p_bind_text(st, 15, mitre_tactic ? mitre_tactic : "", -1, SQLITE_TRANSIENT);
+        p_bind_text(st, 16, mitre_id ? mitre_id : "", -1, SQLITE_TRANSIENT);
+        p_bind_text(st, 17, (sensor_id && sensor_id[0]) ? sensor_id : "local", -1, SQLITE_TRANSIENT);
+        p_bind_text(st, 18, process_name ? process_name : "", -1, SQLITE_TRANSIENT);
+        p_bind_int(st, 19, process_pid);
+        p_bind_text(st, 20, username ? username : "", -1, SQLITE_TRANSIENT);
+        if (p_step(st) == SQLITE_DONE) rc = 0;
+        p_finalize(st);
+    }
+    platform_mutex_unlock(&g_st_lock);
+    return rc;
+}
+
+int storage_save_alert(time_t ts, const char *sig_name, const char *src_ip,
+                       const char *dst_ip, int src_port, int dst_port,
+                       const char *severity, double score, int confidence,
+                       int status, const char *analyst_note,
+                       const char *evidence_pcap, const char *description) {
+    return storage_save_alert_ex(ts, sig_name, src_ip, dst_ip, src_port, dst_port,
+                                 severity, score, confidence, status, analyst_note,
+                                 evidence_pcap, description, 0, "", "", "local", "", 0, "");
+}
+
+int storage_update_alert_evidence(const char *sig_name, const char *src_ip,
+                                  const char *dst_ip, const char *evidence_pcap) {
+    if (!sig_name || !src_ip || !evidence_pcap || !g_db) return -1;
+    platform_mutex_lock(&g_st_lock);
+    sqlite3_stmt *st = NULL;
+    int rc = -1;
+    if (g_db && p_prepare(g_db,
+            "UPDATE warden_alerts SET evidence_pcap=? "
+            "WHERE id=(SELECT id FROM warden_alerts WHERE sig_name=? AND src_ip=? AND dst_ip=? ORDER BY id DESC LIMIT 1)",
+            -1, &st, NULL) == SQLITE_OK) {
+        p_bind_text(st, 1, evidence_pcap, -1, SQLITE_TRANSIENT);
+        p_bind_text(st, 2, sig_name, -1, SQLITE_TRANSIENT);
+        p_bind_text(st, 3, src_ip, -1, SQLITE_TRANSIENT);
+        p_bind_text(st, 4, dst_ip ? dst_ip : "", -1, SQLITE_TRANSIENT);
         if (p_step(st) == SQLITE_DONE) rc = 0;
         p_finalize(st);
     }
@@ -724,11 +791,13 @@ int storage_load_alerts(int days_back, const char *severity_or_null,
                    strcmp(severity_or_null, "ALL") != 0);
     const char *sql = has_sev
         ? "SELECT id, ts, sig_name, src_ip, dst_ip, src_port, dst_port, severity, "
-          "       score, confidence, status, analyst_note, evidence_pcap, description "
+          "       score, confidence, status, analyst_note, evidence_pcap, description, "
+          "       direction, mitre_tactic, mitre_id, sensor_id, process_name, process_pid, username "
           "FROM warden_alerts WHERE ts >= ? AND severity = ? "
           "ORDER BY ts DESC, id DESC LIMIT ?"
         : "SELECT id, ts, sig_name, src_ip, dst_ip, src_port, dst_port, severity, "
-          "       score, confidence, status, analyst_note, evidence_pcap, description "
+          "       score, confidence, status, analyst_note, evidence_pcap, description, "
+          "       direction, mitre_tactic, mitre_id, sensor_id, process_name, process_pid, username "
           "FROM warden_alerts WHERE ts >= ? "
           "ORDER BY ts DESC, id DESC LIMIT ?";
     if (g_db && p_prepare(g_db, sql, -1, &st, NULL) == SQLITE_OK) {
@@ -756,6 +825,13 @@ int storage_load_alerts(int days_back, const char *severity_or_null,
             st_col_copy(st, 11, r->analyst_note, sizeof(r->analyst_note));
             st_col_copy(st, 12, r->evidence_pcap, sizeof(r->evidence_pcap));
             st_col_copy(st, 13, r->description, sizeof(r->description));
+            r->direction  = p_col_int(st, 14);
+            st_col_copy(st, 15, r->mitre_tactic, sizeof(r->mitre_tactic));
+            st_col_copy(st, 16, r->mitre_id, sizeof(r->mitre_id));
+            st_col_copy(st, 17, r->sensor_id, sizeof(r->sensor_id));
+            st_col_copy(st, 18, r->process_name, sizeof(r->process_name));
+            r->process_pid = p_col_int(st, 19);
+            st_col_copy(st, 20, r->username, sizeof(r->username));
             n++;
         }
         p_finalize(st);

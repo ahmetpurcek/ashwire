@@ -17,9 +17,13 @@ static int          g_ai_status_err = 0;
 static volatile int g_ai_test_busy = 0;
 static AiConfig     g_ai_test_cfg;
 
-/* ===== Settings Tab 3: REMOTE PROBE ===== */
-static int      g_pr_tcp = 0;
-static char     g_pr_ep[192] = "/run/ashwire-probe.sock";
+/* ===== Settings Tab 3: REMOTE PROBE (Multi-Sensor TLS + HMAC) ===== */
+static int      g_pr_tcp = 1;
+static int      g_pr_tls = 1;
+static char     g_pr_name[32] = "dmz-gw";
+static char     g_pr_ep[192] = "127.0.0.1:9443";
+static char     g_pr_tok[128] = "";
+static char     g_pr_pin[96] = "";
 
 /* ===== Settings Tab 4: LICENSE ===== */
 static char     g_lic_input[512] = "";
@@ -241,58 +245,108 @@ static void draw_tab_ai(int cx, int cy, int cw, int ch, int *edit_id) {
 static void draw_tab_probe(int cx, int cy, int cw, int ch, int *edit_id) {
   ProbeClientState ps;
   probe_client_get_state(&ps);
+  ProbeSensorInfo sensors[PROBE_MAX_SENSORS];
+  int sn = probe_client_get_sensors(sensors, PROBE_MAX_SENSORS);
   int y = cy;
 
-  char hint[96];
-  snprintf(hint, sizeof(hint), "%s · Events: %llu",
-           ps.connected ? "CONNECTED" : "DISCONNECTED",
+  char hint[128];
+  snprintf(hint, sizeof(hint), "%d/%d ONLINE · Alerts->WARDEN: %llu · Events: %llu",
+           ps.connected, ps.sensor_count,
+           (unsigned long long)ps.alerts_ingested,
            (unsigned long long)ps.events_rx);
-  ui_section_header(cx, y, cw, "REMOTE 24/7 SENSOR (ashwire-probe)",
-                    COLOR_GREEN, hint, ps.connected ? COLOR_GREEN : COLOR_TEXT_DIM);
+  ui_section_header(cx, y, cw, "MULTI-SENSOR 24/7 FLEET (ashwire-probe TLS + HMAC)",
+                    COLOR_GREEN, hint, ps.connected > 0 ? COLOR_GREEN : COLOR_TEXT_DIM);
   y += 22;
 
-  if (ui_toggle_chip((Rectangle){(float)cx, (float)y, 108.0f, 22.0f},
-                     "UNIX SOCKET", !g_pr_tcp, COLOR_ACCENT2, 1, 7)) {
+  /* Row 1: Mode + Name + Endpoint + Add Sensor */
+  if (ui_toggle_chip((Rectangle){(float)cx, (float)y, 76.0f, 22.0f},
+                     "UNIX", !g_pr_tcp, COLOR_ACCENT2, 1, 7)) {
     g_pr_tcp = 0;
     snprintf(g_pr_ep, sizeof(g_pr_ep), "/run/ashwire-probe.sock");
   }
-  if (ui_toggle_chip((Rectangle){(float)(cx + 114), (float)y, 104.0f, 22.0f},
-                     "REMOTE TCP", g_pr_tcp, COLOR_AMBER, 1, 7)) {
+  if (ui_toggle_chip((Rectangle){(float)(cx + 80), (float)y, 82.0f, 22.0f},
+                     "TLS TCP", g_pr_tcp, COLOR_GREEN, 1, 7)) {
     g_pr_tcp = 1;
+    g_pr_tls = 1;
     snprintf(g_pr_ep, sizeof(g_pr_ep), "127.0.0.1:9443");
   }
-  int epx = cx + 226;
-  int epw = cw - 226 - 102;
-  if (epw < 120) epw = 120;
+  int nx = cx + 168;
+  p2_tb(400, (Rectangle){(float)nx, (float)y, 92.0f, 22.0f},
+        g_pr_name, (int)sizeof(g_pr_name), edit_id);
+  int epx = nx + 98;
+  int epw = cw - (epx - cx) - 102;
+  if (epw < 110) epw = 110;
   p2_tb(401, (Rectangle){(float)epx, (float)y, (float)epw, 22.0f},
         g_pr_ep, (int)sizeof(g_pr_ep), edit_id);
   if (ui_action_btn((Rectangle){(float)(epx + epw + 6), (float)y, 96.0f, 22.0f},
-                    ps.connected ? "DISCONNECT" : "CONNECT",
-                    ps.connected ? COLOR_RED : COLOR_GREEN, 1, 7)) {
-    if (ps.connected) probe_client_disconnect();
-    else probe_client_connect(g_pr_tcp, g_pr_ep);
+                    "+ ADD SENSOR", COLOR_GREEN, sn < PROBE_MAX_SENSORS, 7)) {
+    probe_client_add_sensor(g_pr_name, g_pr_tcp, g_pr_ep, g_pr_tls, g_pr_tok, g_pr_pin);
   }
-  y += 30;
+  y += 28;
 
-  draw_led((float)(cx + 6), (float)(y + 6), 3.0f, ps.connected ? COLOR_GREEN : COLOR_TEXT_DIM, ps.connected);
-  ui_clip_text(cx + 16, y + 1, 8, COLOR_TEXT_SEC, cw - 20, ps.status);
-  y += 22;
+  /* Row 2: Auth Token + Optional SHA-256 Cert Pin */
+  DrawTextC("TOKEN", cx, y + 6, 7, COLOR_TEXT_DIM);
+  int tw = (cw - 110) / 2;
+  if (tw < 90) tw = 90;
+  p2_tb(402, (Rectangle){(float)(cx + 42), (float)y, (float)tw, 21.0f},
+        g_pr_tok, (int)sizeof(g_pr_tok), edit_id);
+  int px = cx + 42 + tw + 8;
+  DrawTextC("PIN", px, y + 6, 7, COLOR_TEXT_DIM);
+  int pw = (cx + cw) - (px + 26);
+  if (pw < 60) pw = 60;
+  p2_tb(403, (Rectangle){(float)(px + 26), (float)y, (float)pw, 21.0f},
+        g_pr_pin, (int)sizeof(g_pr_pin), edit_id);
+  y += 28;
 
+  /* Configured sensors list */
+  int list_h = sn > 0 ? (sn * 24 + 8) : 28;
+  if (list_h > 110) list_h = 110;
+  Rectangle sr = {(float)cx, (float)y, (float)cw, (float)list_h};
+  DrawRectangleRounded(sr, 0.04f, 4, COLOR_SURFACE2);
+  DrawRectangleRoundedLinesEx(sr, 0.04f, 4, 1.0f, ui_alpha(COLOR_BORDER, 110));
+  if (sn == 0) {
+    ui_clip_text(cx + 10, y + 8, 7, COLOR_TEXT_DIM, cw - 20,
+                 "No sensors added. Start probe: sudo ./build/ashwire-probe --name dmz --tls-port 9443 --token <secret>");
+  } else {
+    int sy = y + 4;
+    for (int i = 0; i < sn && sy + 22 <= y + list_h; i++) {
+      Color scol = sensors[i].connected ? COLOR_GREEN
+                   : (sensors[i].state == PROBE_STATE_AUTH_FAILED ||
+                      sensors[i].state == PROBE_STATE_PIN_MISMATCH) ? COLOR_RED
+                   : COLOR_AMBER;
+      draw_led((float)(cx + 10), (float)(sy + 9), 3.0f, scol, sensors[i].connected);
+      char row[220];
+      snprintf(row, sizeof(row), "%s  (%s%s)  ·  %s  ·  %llu alerts",
+               sensors[i].name, sensors[i].use_tls ? "TLS " : "",
+               sensors[i].endpoint, sensors[i].status,
+               (unsigned long long)sensors[i].alerts_ingested);
+      ui_clip_text(cx + 20, sy + 4, 7, COLOR_TEXT_SEC, cw - 92, row);
+      if (ui_action_btn((Rectangle){(float)(cx + cw - 68), (float)(sy + 1), 62.0f, 19.0f},
+                        "REMOVE", COLOR_RED, 1, 7)) {
+        probe_client_remove_sensor(sensors[i].id);
+        break;
+      }
+      sy += 24;
+    }
+  }
+  y += list_h + 8;
+
+  /* Live stream log */
   int lh = (cy + ch) - y - 6;
-  if (lh < 80) lh = 80;
+  if (lh < 70) lh = 70;
   Rectangle lr = {(float)cx, (float)y, (float)cw, (float)lh};
   DrawRectangleRounded(lr, 0.04f, 4, COLOR_TERMINAL_BG);
   DrawRectangleRoundedLinesEx(lr, 0.04f, 4, 1.0f, ui_alpha(COLOR_BORDER, 120));
   if (ps.line_count == 0) {
-    ui_clip_text(cx + 10, y + 12, 8, COLOR_TEXT_DIM, cw - 20,
-                 "Start sensor: sudo ./build/ashwire-probe --iface eth0 --socket /run/ashwire-probe.sock");
+    ui_clip_text(cx + 10, y + 10, 7, COLOR_TEXT_DIM, cw - 20,
+                 "Remote sensor alarms feed directly into WARDEN, ATLAS, DOSSIER & SQLite.");
   } else {
-    int max_r = (lh - 10) / 16;
+    int max_r = (lh - 10) / 15;
     int start = ps.line_count > max_r ? ps.line_count - max_r : 0;
     int ly = y + 6;
     for (int i = start; i < ps.line_count; i++) {
       ui_clip_text(cx + 8, ly, 7, COLOR_TEXT_SEC, cw - 16, ps.lines[i]);
-      ly += 16;
+      ly += 15;
     }
   }
 }

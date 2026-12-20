@@ -27,6 +27,7 @@
 #include "notifier.h"
 #include "ai_analyst.h"
 #include "probe_client.h"
+#include "threat_intel.h"
 #include "gui.h"
 #include "siphon_replay.h"
 #include "tcp_stream.h"
@@ -497,6 +498,7 @@ int main(int argc, char *argv[]) {
     atlas_cleanup();
     full_monitor_cleanup();
     ids_cleanup();
+    threat_intel_cleanup();
     scanner_cleanup();
     storage_cleanup();
     oui_db_cleanup();

@@ -54,6 +54,12 @@
 #define IDS_F_CRED       (1u << 8)     /* duz metin kimlik bilgisi sizintisi */
 #define IDS_F_DHCP       (1u << 9)     /* rogue DHCP / evil twin / MITM */
 
+/* ========== Trafik Yonu (North-South vs East-West) ========== */
+#define IDS_DIR_UNKNOWN  0
+#define IDS_DIR_INBOUND  1     /* External -> Internal */
+#define IDS_DIR_OUTBOUND 2     /* Internal -> External */
+#define IDS_DIR_LATERAL  3     /* Internal -> Internal (East-West) */
+
 /* ========== GUI için düz alert yapısı ========== */
 typedef struct {
     char        sig_name[64];
@@ -63,7 +69,7 @@ typedef struct {
     uint16_t    dst_port;
     char        timestamp[32];
     double      score;
-    char        severity[16];   /* KRITIK, YUKSEK, ORTA, DUSUK */
+    char        severity[16];   /* CRITICAL, HIGH, MEDIUM, LOW */
     char        description[128];
     int         status;         /* IDS_ALERT_STATUS_* (SOC v3 triyaj) */
     char        note[256];      /* analist notu (SOC v3 triyaj) */
@@ -72,6 +78,16 @@ typedef struct {
     uint8_t     confidence;     /* 0-100: çok düşük kanıt (0) -> kesinleşmiş tehdit (100) */
     uint8_t     evidence_bits;  /* IDS_EV_* bitleri: hangi kanıtlar birikti */
     char        fp_reason[64];  /* muhtemel false positive ise nedeni */
+    /* --- NDR Faz 1: Yon, MITRE ATT&CK, Sensor, Process, Kanit PCAP --- */
+    uint64_t    alert_seq;      /* monotonic alert sequence ID (Flight Recorder link) */
+    uint8_t     direction;      /* IDS_DIR_* */
+    char        mitre_tactic[32];
+    char        mitre_id[16];
+    char        sensor_id[32];  /* "local", "probe:<name>", "netflow:<r>", "agent:<h>" */
+    char        process_name[64];
+    uint32_t    process_pid;
+    char        username[32];
+    char        evidence_pcap[128];
 } IdsGuiAlert;
 
 /* ---  Kanıt bitleri (IDS_EV_*) --- */
@@ -220,6 +236,18 @@ int  ids_set_alert_status(int index, int status);
 int  ids_set_alert_note(int index, const char *note);
 /* Restore persisted recent alerts from SQLite on startup without duplicating rows */
 int  ids_restore_from_storage(int days_back);
+
+/* NDR Faz 1: Direction, MITRE ATT&CK, Evidence PCAP backfill & Remote Sensor Ingestion */
+const char *ids_direction_name(uint8_t dir);
+uint8_t     ids_classify_direction_str(const char *src_ip, const char *dst_ip);
+void        ids_lookup_mitre(const char *sig_name, char *tactic_out, size_t tsz,
+                             char *id_out, size_t isz);
+int         ids_attach_evidence(uint64_t alert_seq, const char *pcap_path);
+int         ids_ingest_remote_alert(const IdsGuiAlert *remote);
+void        ids_ingest_remote_flow(const char *sensor_id, const char *src_ip,
+                                   const char *dst_ip, uint16_t src_port,
+                                   uint16_t dst_port, uint8_t proto,
+                                   uint64_t pkt_count, uint64_t byte_count);
 
 /* Demo modu tohumlama API */
 void ids_demo_seed_alert(const IdsGuiAlert *a);

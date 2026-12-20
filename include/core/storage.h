@@ -104,6 +104,13 @@ typedef struct {
     char      analyst_note[256];
     char      evidence_pcap[256];
     char      description[128];
+    int       direction;
+    char      mitre_tactic[32];
+    char      mitre_id[16];
+    char      sensor_id[32];
+    char      process_name[64];
+    int       process_pid;
+    char      username[32];
 } StorageAlertRecord;
 
 typedef struct {
@@ -137,8 +144,19 @@ int  storage_save_alert(time_t ts, const char *sig_name, const char *src_ip,
                         const char *severity, double score, int confidence,
                         int status, const char *analyst_note,
                         const char *evidence_pcap, const char *description);
+int  storage_save_alert_ex(time_t ts, const char *sig_name, const char *src_ip,
+                           const char *dst_ip, int src_port, int dst_port,
+                           const char *severity, double score, int confidence,
+                           int status, const char *analyst_note,
+                           const char *evidence_pcap, const char *description,
+                           int direction, const char *mitre_tactic,
+                           const char *mitre_id, const char *sensor_id,
+                           const char *process_name, int process_pid,
+                           const char *username);
 int  storage_update_alert_triage(const char *sig_name, const char *src_ip,
                                  int status, const char *analyst_note);
+int  storage_update_alert_evidence(const char *sig_name, const char *src_ip,
+                                   const char *dst_ip, const char *evidence_pcap);
 
 /* SONAR scans, ports & diff */
 int  storage_save_sonar_scan(const char *target_ip, const char *os_guess,
