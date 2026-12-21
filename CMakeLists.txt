@@ -41,6 +41,7 @@ set(SOURCES
     src/gui/gui_atlas.c
     src/gui/gui_warden.c
     src/gui/gui_dashboard.c
+    src/gui/gui_sensors.c
     src/gui/gui_siphon.c
     src/gui/gui_sonar.c
     src/gui/gui_scope.c

@@ -56,14 +56,15 @@
 
 /* ========== Tabs ========== */
 typedef enum {
-    TAB_DASHBOARD = 0,
-    TAB_ATLAS,      /* ATLAS — canli 3D ag topolojisi ve trafik haritasi */
-    TAB_WARDEN,     /* WARDEN — IDS alarm merkezi */
-    TAB_SIPHON,     /* SIPHON — paket yakalama ve analiz */
-    TAB_SONAR,      /* SONAR — port ve servis tarayici */
-    TAB_ARBITER,    /* ARBITER — kural, bloklama ve hiz sinirlama */
-    TAB_AEGIS,      /* AEGIS — otonom mudahale ve kural motoru (Mini SOAR) */
-    TAB_DOSSIER,    /* DOSSIER — cihaz 360 risk profili ve tek tik rapor */
+    TAB_DASHBOARD = 0, /* DASHBOARD — Network & Devices */
+    TAB_ATLAS,         /* ATLAS — Live 3D Topology */
+    TAB_WARDEN,        /* WARDEN — Threat Alerts & Traffic Log */
+    TAB_SENSORS,       /* SENSORS — Agents, Router Flows & Remote Probes */
+    TAB_SIPHON,        /* SIPHON — Packet Inspector */
+    TAB_SONAR,         /* SONAR — Port & Vulnerability Scanner */
+    TAB_ARBITER,       /* ARBITER — Bandwidth & Access Control */
+    TAB_AEGIS,         /* AEGIS — Auto-Response Rules */
+    TAB_DOSSIER,       /* DOSSIER — Reports & Security Checks */
     TAB_COUNT
 } GuiTab;
 

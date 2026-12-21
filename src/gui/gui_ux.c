@@ -54,9 +54,9 @@ void gui_ux_handle_shortcuts(void) {
   int alt  = IsKeyDown(KEY_LEFT_ALT) || IsKeyDown(KEY_RIGHT_ALT);
   int ctrl = IsKeyDown(KEY_LEFT_CONTROL) || IsKeyDown(KEY_RIGHT_CONTROL);
 
-  /* Alt+1..8: instant tab navigation */
+  /* Alt+1..9: instant tab navigation */
   if (alt) {
-    for (int k = 0; k < (int)TAB_COUNT && k < 8; k++) {
+    for (int k = 0; k < (int)TAB_COUNT && k < 9; k++) {
       if (IsKeyPressed(KEY_ONE + k)) {
         g_active_tab = (GuiTab)k;
         return;
@@ -185,9 +185,9 @@ static void draw_help_modal(int W, int H) {
   }
 
   static const struct { const char *k; const char *d; } rows[] = {
-      { "Alt + 1 .. 8",  "Switch directly between DASHBOARD .. DOSSIER tabs" },
-      { "Ctrl + ,",      "Open Settings, SQLite DB, Notifications, AI & Probe hub" },
-      { "Ctrl + E",      "Jump to DOSSIER Report Studio (HTML / PDF / MD / JSON)" },
+      { "Alt + 1 .. 9",  "Switch between DASHBOARD, ATLAS, WARDEN, SENSORS .. DOSSIER" },
+      { "Ctrl + ,",      "Open Settings, SQLite DB, Notifications, AI & License" },
+      { "Ctrl + E",      "Jump to DOSSIER Report Studio (HTML/PDF/MD/JSON/CSV/SARIF)" },
       { "Space",         "Pause / Resume live packet capture in SIPHON" },
       { "Right-Click",   "Host quick actions (Copy IP/MAC, SIPHON, SONAR, ARBITER)" },
       { "Ctrl + C",      "Copy highlighted text selection to clipboard" },

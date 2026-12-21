@@ -763,7 +763,7 @@ static void ag_draw_full_rule_builder(int rx, int ry, int rw, int rh) {
 
         int rl_box_h  = has_rl  ? 84 : 0;
         int blk_box_h = has_blk ? (g_ed_rule.trigger == AEGIS_TRG_DOMAIN ? (g_ed_dom_specific ? 84 : 56) : 58) : 0;
-        int wh_box_h  = has_wh  ? 82 : 0;
+        int wh_box_h  = has_wh  ? 106 : 0;
         int notes_h   = (info_lines > 0) ? (info_lines * 18 + 8) : 0;
         int c3_h = 44 + chip_rows * 27 + (has_rl ? rl_box_h + 8 : 0)
                  + (has_blk ? blk_box_h + 8 : 0) + (has_wh ? wh_box_h + 8 : 0) + notes_h;
@@ -923,17 +923,22 @@ static void ag_draw_full_rule_builder(int rx, int ry, int rw, int rh) {
                 "generic", "slack", "discord", "teams", "pagerduty",
                 "splunk_hec", "thehive", "jira", "wazuh"
             };
+            int wrapped = 0;
             for (int k = 0; k < 9; k++) {
-                int w_c = ui_text_w(wfmts[k], 7) + 10;
-                if (fx0 + w_c > kx + kw - 6) break;
+                int w_c = ui_text_w(wfmts[k], 7) + 12;
+                if (fx0 > wx0 + 52 && fx0 + w_c > kx + kw - 8) {
+                    fx0 = wx0 + 52;
+                    wy0 += 23;
+                    wrapped = 1;
+                }
                 int sel = (g_ed_rule.webhook_fmt[0] ? strcasecmp(g_ed_rule.webhook_fmt, wfmts[k]) == 0 : k == 0);
                 if (ui_toggle_chip((Rectangle){(float)fx0, (float)wy0, (float)w_c, 20},
                                    wfmts[k], sel, COLOR_AMBER, 1, 7)) {
                     snprintf(g_ed_rule.webhook_fmt, sizeof(g_ed_rule.webhook_fmt), "%s", wfmts[k]);
                 }
-                fx0 += w_c + 3;
+                fx0 += w_c + 4;
             }
-            wy0 += 26;
+            wy0 += wrapped ? 26 : 30;
 
             DrawTextC("URL:", wx0, wy0 + 5, 7, COLOR_TEXT_SEC);
             int uw = kw - 58;

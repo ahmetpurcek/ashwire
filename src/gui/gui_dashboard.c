@@ -7,6 +7,9 @@
  */
 #include "gui_internal.h"
 #include "passive_discovery.h"
+#include "agent_server.h"
+#include "flow_collector.h"
+#include "probe_client.h"
 #include <stdlib.h>
 
 /* ===== Modul durumu ===== */
@@ -25,7 +28,6 @@ static float g_scroll_mon_list = 0;
 static float g_scroll_scanlog = 0;       /* tarama kayitlari scroll */
 static char  g_dash_filter[64] = {0};    /* sol cihaz listesi arama filtresi */
 static int   g_dash_filter_edit = 0;
-static int   g_dash_qs_dismissed = 0;    /* dismissible 4-step Quick-Start strip */
 
 /* --- NIC / CIDR / PPS Ayar Modali & Pasif Kesif Modali (Sprint 1 GUI) --- */
 static int           g_dash_cfg_open = 0;
@@ -109,20 +111,34 @@ int gui_dashboard_modal_open(void) {
   return (g_dash_cfg_open || g_dash_passive_open);
 }
 
-/* ========== Birlesik HUD Header (ASHWIRE + Sekmeler + Durum) ========== */
+static int           g_dash_mid_tab = 0; /* 0=WATCHLIST, 1=BLOCKED, 2=SCAN LOGS */
+
+void dash_open_netcfg_ext(void) {
+  g_active_tab = TAB_DASHBOARD;
+  dash_open_netcfg();
+}
+
+void dash_open_passive_ext(void) {
+  g_active_tab = TAB_DASHBOARD;
+  g_dash_cfg_open = 0;
+  g_dash_passive_open = 1;
+  g_dash_passive_just_opened = 1;
+}
+
+/* ========== Birlesik HUD Ust Baslik (Eski Temiz Ust Panel — 9 Sekme) ========== */
 void draw_header(int W) {
   const int H = GUI_HEADER_H;
   DrawRectangle(0, 0, W, H, COLOR_HEADER_BG);
   DrawRectangle(0, H - 1, W, 1, ui_alpha(COLOR_BORDER, 140));
 
-  /* Sol: Kor Dugum AW vektor logosu + kalin ASHWIRE basligi + dikey ayrac */
+  /* Sol: AW vektor logosu + ASHWIRE + dikey ayrac */
   draw_ashwire_logo(14.0f, 10.0f, 28.0f, 21.0f);
   DrawTextBold("ASHWIRE", 48, 14, 14, 1.4f, COLOR_TEXT);
   int div_x = 48 + ui_bold_w_sp("ASHWIRE", 14, 1.4f) + 12;
   DrawRectangle(div_x, 12, 1, H - 24, ui_alpha(COLOR_BORDER, 95));
   int left_end = div_x + 14;
 
-  /* Sag kume (soldan saga): [Izleme Bilgileri] | [AI] | [SETTINGS] | [Saat] */
+  /* Sag kume (soldan saga): [PASSIVE/SPOOF] [START/STOP] | [AI] | [SETTINGS] | [Saat] */
   char clock[16];
   time_now_hms(clock, sizeof(clock));
   int cw = ui_text_w(clock, 10);
@@ -141,7 +157,7 @@ void draw_header(int W) {
   Rectangle ai_btn   = {(float)(div2_x - 8 - ai_w), 10.0f, (float)ai_w, 22.0f};
   int div1_x      = (int)ai_btn.x - 8;
 
-  int mon_w       = 64;
+  int mon_w       = 62;
   int mode_w      = 68;
   Rectangle mon_btn  = {(float)(div1_x - 8 - mon_w), 10.0f, (float)mon_w, 22.0f};
   Rectangle mode_btn = {mon_btn.x - 6.0f - (float)mode_w, 10.0f, (float)mode_w, 22.0f};
@@ -151,69 +167,96 @@ void draw_header(int W) {
   Color stc = (g_ids.running && monitoring) ? COLOR_GREEN : COLOR_TEXT_DIM;
   const char *stt = (g_ids.running && monitoring) ? "MONITORING" : "IDLE";
   int stw = ui_text_w(stt, 7);
-  int stw_max = ui_text_w("MONITORING", 7);
   int stx = (int)mode_btn.x - 10 - stw;
-  int fixed_right_bound = (int)mode_btn.x - 10 - stw_max - 20;
+  int fixed_right_bound = (int)mode_btn.x - 10;
 
-  /* Sola hizali ana sekmeler (sifir kayma, temiz Burp-tarzi alt cizgi) */
-  const char *labels[] = {"DASHBOARD", "ATLAS", "WARDEN", "SIPHON",
-                            "SONAR", "ARBITER", "AEGIS", "DOSSIER"};
-  AegisStats aegis_hdr;
-  aegis_get_stats(&aegis_hdr);
+  /* Ust sekme sirasi (orijinal temiz Ashwire sirasi + SENSORS) */
+  static const struct { GuiTab tab; const char *lbl; } nav[TAB_COUNT] = {
+    { TAB_DASHBOARD, "DASHBOARD" },
+    { TAB_ATLAS,     "ATLAS"     },
+    { TAB_WARDEN,    "WARDEN"    },
+    { TAB_SENSORS,   "SENSORS"   },
+    { TAB_SIPHON,    "SIPHON"    },
+    { TAB_SONAR,     "SONAR"     },
+    { TAB_ARBITER,   "ARBITER"   },
+    { TAB_AEGIS,     "AEGIS"     },
+    { TAB_DOSSIER,   "DOSSIER"   },
+  };
+
+  AegisStats aegis_hdr;   aegis_get_stats(&aegis_hdr);
+  AgentServerStats ast;   agent_server_get_stats(&ast);
+  FlowCollectorStats fst; flow_collector_get_stats(&fst);
+  ProbeClientState pst;   probe_client_get_state(&pst);
   int aegis_dot = (aegis_hdr.pending_count > 0 || aegis_hdr.active_count > 0);
-  int font_sz = (W < 1180) ? 10 : 11;
-  float tab_sp = 0.6f;
+  int sens_dot  = (ast.connected_agents > 0 || pst.connected > 0 || fst.running);
+  int ward_crit = 0;
+  for (int i = 0; i < g_ids_alert_count; i++) {
+    if (g_ids_alerts_snapshot[i].status != IDS_ALERT_STATUS_FALSEPOS &&
+        ash_sev_parse(g_ids_alerts_snapshot[i].severity) >= ASH_SEV_HIGH) {
+      ward_crit = 1;
+      break;
+    }
+  }
+
+  int font_sz = (W < 1260) ? 9 : 10;
+  float tab_sp = 0.5f;
   int tws[TAB_COUNT];
   int sum_tw = 0;
   for (int i = 0; i < (int)TAB_COUNT; i++) {
-    tws[i] = ui_text_w_sp(labels[i], font_sz, tab_sp);
+    tws[i] = ui_text_w_sp(nav[i].lbl, font_sz, tab_sp);
     sum_tw += tws[i];
   }
-  if (aegis_dot) sum_tw += 12; /* AEGIS nokta boslugu (DOSSIER ile cakismasin) */
+  if (aegis_dot) sum_tw += 10;
+  if (sens_dot)  sum_tw += 10;
+  if (ward_crit) sum_tw += 10;
 
-  int avail_w = fixed_right_bound - left_end - 8;
-  int tab_gap = 18;
+  int avail_w = fixed_right_bound - left_end - 12;
+  int tab_gap = 16;
   if ((int)TAB_COUNT > 1) {
     int max_gap = (avail_w - sum_tw) / ((int)TAB_COUNT - 1);
     if (max_gap < tab_gap) tab_gap = max_gap;
   }
-  if (tab_gap < 10) tab_gap = 10;
+  if (tab_gap < 8) tab_gap = 8;
 
   int tx = left_end;
   int hpad = tab_gap / 2 - 1;
-  if (hpad > 7) hpad = 7;
-  if (hpad < 3) hpad = 3;
+  if (hpad > 6) hpad = 6;
+  if (hpad < 2) hpad = 2;
   int ty = (H - font_sz) / 2;
 
   for (int i = 0; i < (int)TAB_COUNT; i++) {
     int tw = tws[i];
-    int extra = (i == (int)TAB_AEGIS && aegis_dot) ? 12 : 0;
+    int has_dot = ((nav[i].tab == TAB_AEGIS && aegis_dot) ||
+                   (nav[i].tab == TAB_SENSORS && sens_dot) ||
+                   (nav[i].tab == TAB_WARDEN && ward_crit));
+    int extra = has_dot ? 10 : 0;
+    if (tx + tw + extra > fixed_right_bound) break;
+
     Rectangle hit = {(float)(tx - hpad), 4.0f, (float)(tw + extra + hpad * 2), (float)(H - 8)};
     ui_textsel_register_btn(hit);
-    int hover = CheckCollisionPointRec(GetMousePosition(), hit);
+    int hover = !ui_input_locked() && CheckCollisionPointRec(GetMousePosition(), hit);
 
     Font tf = ui_pick_font(font_sz);
-    Color tc = (i == (int)g_active_tab || hover) ? COLOR_TEXT : COLOR_TEXT_DIM;
+    Color tc = (nav[i].tab == g_active_tab || hover) ? COLOR_TEXT : COLOR_TEXT_DIM;
     if (tf.texture.id > 0 && tf.texture.id != GetFontDefault().texture.id) {
-      DrawTextEx(tf, labels[i], (Vector2){(float)tx, (float)ty},
-                 (float)font_sz, tab_sp, tc);
+      DrawTextEx(tf, nav[i].lbl, (Vector2){(float)tx, (float)ty}, (float)font_sz, tab_sp, tc);
     } else {
-      DrawText(labels[i], tx, ty, font_sz, tc);
+      DrawText(nav[i].lbl, tx, ty, font_sz, tc);
     }
 
-    if (i == (int)g_active_tab) {
+    if (nav[i].tab == g_active_tab) {
       DrawRectangle(tx, H - 2, tw, 2, COLOR_ACCENT);
     }
-
-    if (i == (int)TAB_AEGIS && aegis_dot) {
-      Color dc = (aegis_hdr.pending_count > 0) ? COLOR_ACCENT2 : COLOR_GREEN;
-      DrawCircle(tx + tw + 7, ty + font_sz / 2, 2.4f, dc);
+    if (has_dot) {
+      Color dc = (nav[i].tab == TAB_WARDEN) ? COLOR_RED
+               : (nav[i].tab == TAB_SENSORS ? COLOR_GREEN
+               : (aegis_hdr.pending_count > 0 ? COLOR_ACCENT2 : COLOR_GREEN));
+      DrawCircle(tx + tw + 6, ty + font_sz / 2, 2.3f, dc);
     }
 
     if (hover && IsMouseButtonPressed(MOUSE_BUTTON_LEFT)) {
-      g_active_tab = i;
-      if (i == TAB_DASHBOARD) {
-        g_selected_device_ip[0] = '\0';
+      g_active_tab = nav[i].tab;
+      if (nav[i].tab == TAB_DASHBOARD) {
         g_scroll_devices = 0;
         g_selected_packet_num = -1;
       }
@@ -222,21 +265,21 @@ void draw_header(int W) {
   }
   int tabs_end = tx - tab_gap;
 
-  /* 1) Izleme bilgileri: sessiz durum noktasi + SPOOF/PASSIVE + START/STOP */
-  if (stx - 14 > tabs_end) {
-    DrawCircle(stx - 8, H / 2, 2.6f, stc);
+  /* Bosluk yetiyorsa IDLE/MONITORING durumu (asla sekmelerle cakismaz!) */
+  if (stx - 16 > tabs_end) {
+    DrawCircle(stx - 8, H / 2, 2.5f, stc);
     DrawTextC(stt, stx, (H - 9) / 2, 7, (g_ids.running && monitoring) ? COLOR_TEXT_SEC : COLOR_TEXT_DIM);
   }
 
-  /* Capture mode toggle (SPOOF / PASSIVE) — duz notr yuzey + kucuk amber nokta */
+  /* Capture mode toggle (PASSIVE / SPOOF) */
   if (ui_toggle_dot(mode_btn, is_passive ? "PASSIVE" : "SPOOF",
                     !is_passive, COLOR_AMBER, 1, 7)) {
     if (is_passive) {
       full_monitor_set_capture_mode(CAPTURE_MODE_ACTIVE_GW_MITM);
-      mon_notice_set("Capture mode: SPOOF (ARP spoof enabled)");
+      mon_notice_set("Capture mode: SPOOF (Manual non-agent hosts only)");
     } else {
       full_monitor_set_capture_mode(CAPTURE_MODE_PASSIVE);
-      mon_notice_set("Capture mode: PASSIVE (SPAN/promiscuous, no ARP spoof)");
+      mon_notice_set("Capture mode: PASSIVE (Zero ARP spoof)");
     }
     if (g_capture_all) {
       capture_start_all();
@@ -248,7 +291,7 @@ void draw_header(int W) {
     }
   }
 
-  /* START / STOP butonu — sakin sicak amber CTA (START) / yumusak notr-kirmizi (STOP) */
+  /* START / STOP CTA */
   {
     int mhov = !ui_input_locked() && CheckCollisionPointRec(GetMousePosition(), mon_btn);
     ui_textsel_register_btn(mon_btn);
@@ -262,10 +305,11 @@ void draw_header(int W) {
     }
     const char *mlbl = monitoring ? "STOP" : "START";
     int mlw = ui_text_w(mlbl, 8);
-    int mx = (int)roundf(mon_btn.x + (mon_btn.width - (float)mlw) * 0.5f);
-    int my = (int)roundf(mon_btn.y + (mon_btn.height - 10.0f) * 0.5f);
     ui_textsel_push_suppress();
-    DrawTextC(mlbl, mx, my, 8, monitoring ? (mhov ? COLOR_TEXT : (Color){226, 148, 148, 255}) : (mhov ? COLOR_TEXT : COLOR_CTA_TEXT));
+    DrawTextC(mlbl, (int)roundf(mon_btn.x + (mon_btn.width - (float)mlw) * 0.5f),
+              (int)roundf(mon_btn.y + (mon_btn.height - 10.0f) * 0.5f), 8,
+              monitoring ? (mhov ? COLOR_TEXT : (Color){226, 148, 148, 255})
+                         : (mhov ? COLOR_TEXT : COLOR_CTA_TEXT));
     ui_textsel_pop_suppress();
     if (mhov && IsMouseButtonPressed(MOUSE_BUTTON_LEFT)) {
       if (monitoring) capture_stop_all();
@@ -273,10 +317,8 @@ void draw_header(int W) {
     }
   }
 
-  /* Ayrac 1: Izleme | AI */
   DrawRectangle(div1_x, 13, 1, H - 26, ui_alpha(COLOR_BORDER, 90));
 
-  /* 2) AI Security Analyst — duz notr buton (aktifse kucuk yesil nokta) */
   {
     AiConfig aic;
     ai_analyst_get_config(&aic);
@@ -285,20 +327,19 @@ void draw_header(int W) {
     }
   }
 
-  /* Ayrac 2: AI | SETTINGS */
   DrawRectangle(div2_x, 13, 1, H - 26, ui_alpha(COLOR_BORDER, 90));
-
-  /* 3) SETTINGS — duz notr buton */
   if (ui_btn_neutral(set_btn, "SETTINGS", 1, 7)) {
     gui_settings_open(0);
   }
 
-  /* Ayrac 3: SETTINGS | Saat */
   DrawRectangle(div3_x, 13, 1, H - 26, ui_alpha(COLOR_BORDER, 90));
-
-  /* 4) Saat */
   DrawCircle(clock_led_x, H / 2, 2.3f, COLOR_GREEN);
   DrawTextC(clock, clock_x, (H - 11) / 2, 10, COLOR_TEXT_SEC);
+}
+
+void draw_soc_shell(int W, int H, int sw) {
+  (void)H; (void)sw;
+  draw_header(W);
 }
 
 /* Ust uyari rozeti: panellerden SONRA cizilir (4 sn sonra kendiliginden kaybolur) */
@@ -844,65 +885,11 @@ static void draw_blocked_list_panel(int x, int y, int w, int h, int blk_eng) {
                "ARP black-hole isolates selected hosts from the network.");
 }
 
-/* ========== Main Dashboard Panel (2-Zone Layout + Dismissible Quick-Start) ========== */
+/* ========== Main Dashboard Panel (Clean 2-Zone Layout — Simple & Readable) ========== */
 void draw_panel_dashboard(int W, int H) {
   int y0      = GUI_CONTENT_Y;
   int pad     = 12;
   int gap     = 10;
-
-  /* Dismissible compact 4-step Quick-Start strip — sade yatay adim cubugu */
-  if (!g_dash_qs_dismissed) {
-    int qs_h = 30;
-    Rectangle qr = {(float)pad, (float)y0, (float)(W - pad * 2), (float)qs_h};
-    DrawRoundedPanel(qr, COLOR_SURFACE, ui_alpha(COLOR_BORDER, 95));
-
-    int s1_ok = (g_scan.device_count > 0);
-    int s2_ok = (g_mon_count > 0);
-    int s3_ok = (g_capture_all || g_capture_active_ip[0] != '\0');
-
-    int qx = pad + 12;
-    DrawTextC("WORKFLOW", qx, y0 + 10, 7, COLOR_TEXT_DIM);
-    qx += ui_text_w("WORKFLOW", 7) + 12;
-
-    struct { const char *lbl; int done; int action; } steps[4] = {
-      { "1. Scan LAN",          s1_ok, 0 },
-      { "2. Add to Watchlist",  s2_ok, 1 },
-      { "3. Start Monitoring",  s3_ok, 2 },
-      { "4. Inspect & Report",  0,     3 },
-    };
-    int xlim = W - pad - 30;
-    for (int i = 0; i < 4; i++) {
-      int sw = ui_text_w(steps[i].lbl, 7) + (steps[i].done ? 24 : 18);
-      if (qx + sw > xlim) break;
-      Rectangle sr = {(float)qx, (float)(y0 + 5), (float)sw, 20.0f};
-      int en = (i == 0) ? 0 : ((i == 1) ? (s1_ok && !s2_ok) : ((i == 2) ? (s2_ok && !s3_ok) : 1));
-      if (ui_toggle_dot(sr, steps[i].lbl, steps[i].done, COLOR_GREEN, en || steps[i].done, 7)) {
-        if (i == 1 && s1_ok && !s2_ok) {
-          for (int k = 0; k < g_scan.device_count; k++) {
-            const char *dip = g_scan.devices[k].ip;
-            if (!dip[0] || mon_list_has(dip)) continue;
-            if (mon_list_toggle(dip) < 0) break;
-          }
-        } else if (i == 2 && s2_ok && !s3_ok) {
-          capture_start_all();
-        } else if (i == 3) {
-          g_active_tab = TAB_DOSSIER;
-        }
-      }
-      qx += sw + 6;
-      if (i < 3 && qx + 14 < xlim) {
-        DrawTextC("→", qx + 2, y0 + 9, 8, COLOR_TEXT_DIM);
-        qx += 14;
-      }
-    }
-
-    if (ui_btn_ghost((Rectangle){(float)(W - pad - 24), (float)(y0 + 5), 18.0f, 20.0f},
-                     "x", 0, 1, 8)) {
-      g_dash_qs_dismissed = 1;
-    }
-    y0 += qs_h + 8;
-  }
-
   int total_h = H - y0 - pad;
   if (total_h < 200) total_h = 200;
 
@@ -910,65 +897,83 @@ void draw_panel_dashboard(int W, int H) {
   int modal_open = (g_dash_cfg_open || g_dash_passive_open);
   if (modal_open) ui_set_input_locked(1);
 
-  int left_w = (W < 1020) ? 330 : 396;
+  /* 1) Sol Bolge: LAN Cihazlari (kompakt genislik) */
+  int left_w = (W < 1080) ? 316 : 348;
   draw_dash_devices_panel(pad, y0, left_w, total_h, blk_eng);
 
+  /* 2) Sag Bolge: 3 Sade Ozet Karti + Izleme/Engellenenler + Detay/Kayitlar */
   int rx = pad + left_w + gap;
   int rw = W - rx - pad;
   if (rw < 300) rw = 300;
 
-  int top_h = 56;
+  /* 2a) 3 Ferah KPI Karti (5 sıkısık kart degil, temiz 3 kart) */
+  int top_h = 58;
   int card_gap = 8;
   int cw = (rw - card_gap * 2) / 3;
-  char buf[64], sub[128];
 
-  snprintf(buf, sizeof(buf), "%d", g_scan.total);
-  snprintf(sub, sizeof(sub), "Net: %s",
-           g_scan.network_range[0] ? g_scan.network_range : "...");
-  draw_stat_card((Rectangle){(float)rx, (float)y0, (float)cw, (float)top_h},
-                 "HOSTS", buf, COLOR_ACCENT, sub);
+  AgentServerStats ast;   agent_server_get_stats(&ast);
+  FlowCollectorStats fst; flow_collector_get_stats(&fst);
+  ProbeClientState pst;   probe_client_get_state(&pst);
 
-  snprintf(buf, sizeof(buf), "%s",
-           g_scan.gateway_ip[0] ? g_scan.gateway_ip : "...");
-  snprintf(sub, sizeof(sub), "MAC: %s",
-           g_scan.gateway_mac[0] ? g_scan.gateway_mac : "-");
-  draw_stat_card(
-      (Rectangle){(float)(rx + cw + card_gap), (float)y0, (float)cw, (float)top_h},
-      "GATEWAY", buf, COLOR_ACCENT2, sub);
+  int n_crit = 0, n_high = 0;
+  for (int i = 0; i < g_ids_alert_count; i++) {
+    if (g_ids_alerts_snapshot[i].status == IDS_ALERT_STATUS_FALSEPOS) continue;
+    AshSeverity sv = ash_sev_parse(g_ids_alerts_snapshot[i].severity);
+    if (sv == ASH_SEV_CRITICAL) n_crit++;
+    else if (sv == ASH_SEV_HIGH) n_high++;
+  }
+  int active_sources = ast.connected_agents + pst.connected + (fst.running ? 1 : 0);
 
-  snprintf(buf, sizeof(buf), "%s",
-           g_scan.local_ip[0] ? g_scan.local_ip : "...");
-  snprintf(sub, sizeof(sub), "%s",
-           g_scan.local_iface[0] ? g_scan.local_iface : "no interface");
+  Rectangle c1 = {(float)rx, (float)y0, (float)cw, (float)top_h};
+  Rectangle c2 = {(float)(rx + cw + card_gap), (float)y0, (float)cw, (float)top_h};
   int c3x = rx + (cw + card_gap) * 2;
   int c3w = rx + rw - c3x;
-  draw_stat_card(
-      (Rectangle){(float)c3x, (float)y0, (float)c3w, (float)top_h},
-      "THIS HOST", buf, COLOR_GREEN, sub);
+  Rectangle c3 = {(float)c3x, (float)y0, (float)c3w, (float)top_h};
+
+  /* Kart 1: NETWORK & HOSTS */
+  draw_stat_card(c1, "DEVICES", TextFormat("%d", g_scan.total), COLOR_ACCENT,
+                 TextFormat("%s · %s",
+                            g_scan.local_iface[0] ? g_scan.local_iface : "auto",
+                            g_scan.network_range[0] ? g_scan.network_range : "scanning..."));
   {
     int cfgw = ui_text_w("NIC/CFG", 7) + 12;
-    if (cfgw < 50) cfgw = 50;
-    Rectangle cfgb = {(float)(c3x + c3w - cfgw - 6), (float)(y0 + 5),
-                      (float)cfgw, 17.0f};
-    if (!g_dash_cfg_open && !g_dash_passive_open &&
-        ui_action_btn(cfgb, "NIC/CFG", COLOR_ACCENT2, 1, 7)) {
+    Rectangle cfgb = {(float)(rx + cw - cfgw - 6), (float)(y0 + 5), (float)cfgw, 17.0f};
+    if (!modal_open && ui_action_btn(cfgb, "NIC/CFG", COLOR_ACCENT2, 1, 7)) {
       dash_open_netcfg();
     }
   }
 
-  /* 2b) Orta satir: yan yana Izleme Listesi ve Engellenen Cihazlar */
+  /* Kart 2: THREATS (tikla -> WARDEN) */
+  draw_stat_card(c2, "THREATS", TextFormat("%d", g_ids_alert_count),
+                 n_crit > 0 ? COLOR_RED : (n_high > 0 ? COLOR_ORANGE : COLOR_GREEN),
+                 n_crit + n_high > 0
+                   ? TextFormat("%d critical · %d high", n_crit, n_high)
+                   : "No active threats");
+
+  /* Kart 3: SENSORS (tikla -> SENSORS) */
+  draw_stat_card(c3, "SENSORS", active_sources > 0 ? TextFormat("%d active", active_sources) : "Local only",
+                 active_sources > 0 ? COLOR_GREEN : COLOR_TEXT_SEC,
+                 TextFormat("Agents: %d · Flow: %s · Probes: %d",
+                            ast.connected_agents, fst.running ? "On" : "Off", pst.connected));
+
+  if (!modal_open && !ui_input_locked() && IsMouseButtonPressed(MOUSE_BUTTON_LEFT)) {
+    Vector2 mp = GetMousePosition();
+    if (CheckCollisionPointRec(mp, c2))      gui_warden_open_view(0, 0);
+    else if (CheckCollisionPointRec(mp, c3)) gui_sensors_open(0);
+  }
+
+  /* 2b) Orta satir: yan yana Watchlist ve Blocked Devices (eski sade duzen) */
   int mid_y = y0 + top_h + gap;
-  int mid_h = (total_h - top_h - gap * 2) * 39 / 100;
+  int mid_h = (total_h - top_h - gap * 2) * 40 / 100;
   if (mid_h < 164) mid_h = 164;
-  if (mid_h > 220) mid_h = 220;
+  if (mid_h > 224) mid_h = 224;
   int half_w = (rw - gap) / 2;
 
   draw_mon_list_panel(rx, mid_y, half_w, mid_h);
-  draw_blocked_list_panel(rx + half_w + gap, mid_y, rw - half_w - gap, mid_h,
-                          blk_eng);
+  draw_blocked_list_panel(rx + half_w + gap, mid_y, rw - half_w - gap, mid_h, blk_eng);
 
-  /* 2c) Alt bolge: cihaz seciliyse kompakt Cihaz Detayi + altta Tarama Kayitlari;
-   * secili degilse Tarama Kayitlari tam yukseklik. */
+  /* 2c) Alt bolge: cihaz seciliyse Cihaz Detayi + altta Kayitlar;
+   * secili degilse sade RECENT ALERTS | SCAN LOGS paneli. */
   int bot_y = mid_y + mid_h + gap;
   int bot_h = (y0 + total_h) - bot_y;
   if (bot_h < 80) bot_h = 80;
@@ -982,10 +987,48 @@ void draw_panel_dashboard(int W, int H) {
     int log_h = (bot_y + bot_h) - log_y;
     if (log_h >= 64) draw_right_panel_logs(rx, log_y, rw, log_h);
   } else {
-    draw_right_panel_logs(rx, bot_y, rw, bot_h);
+    /* Sade alt panel: RECENT ALERTS varsa goster, SCAN LOGS ile tek tik gecis */
+    int th = 26;
+    if (ui_toggle_chip((Rectangle){(float)rx, (float)bot_y, 112.0f, 22.0f},
+                       "RECENT ALERTS", g_dash_mid_tab == 0, COLOR_RED, 1, 7))
+      g_dash_mid_tab = 0;
+    if (ui_toggle_chip((Rectangle){(float)(rx + 118), (float)bot_y, 92.0f, 22.0f},
+                       "SCAN LOGS", g_dash_mid_tab == 1, COLOR_ACCENT2, 1, 7))
+      g_dash_mid_tab = 1;
+
+    if (g_dash_mid_tab == 1) {
+      draw_right_panel_logs(rx, bot_y + th, rw, bot_h - th);
+    } else {
+      Rectangle ap = {(float)rx, (float)(bot_y + th), (float)rw, (float)(bot_h - th)};
+      DrawRoundedPanel(ap, COLOR_PANEL, COLOR_BORDER);
+      int ax = rx + 12, ay = bot_y + th + 10, aw = rw - 24, ah = bot_h - th - 20;
+      if (g_ids_alert_count == 0) {
+        ui_clip_text(ax, ay + 6, 8, COLOR_TEXT_DIM, aw,
+                     "No threats detected yet. Add devices to Watchlist and click START, or connect a Sensor.");
+      } else {
+        int max_r = ah / 24;
+        if (max_r < 1) max_r = 1;
+        int shown = 0;
+        for (int i = g_ids_alert_count - 1; i >= 0 && shown < max_r; i--) {
+          const IdsGuiAlert *al = &g_ids_alerts_snapshot[i];
+          if (al->status == IDS_ALERT_STATUS_FALSEPOS) continue;
+          int ry = ay + shown * 24;
+          Rectangle rr = {(float)ax, (float)ry, (float)aw, 21.0f};
+          int hov = !ui_input_locked() && CheckCollisionPointRec(GetMousePosition(), rr);
+          DrawRectangleRounded(rr, 0.08f, 4, hov ? COLOR_PANEL_HOVER : ((shown & 1) ? COLOR_SURFACE2 : COLOR_SURFACE));
+          int cx0 = ax + 6;
+          cx0 += ui_pill_badge(cx0, ry + 3, al->severity, 7, severity_color(al->severity)) + 6;
+          char line[160];
+          snprintf(line, sizeof(line), "%s   (%s -> %s:%u)",
+                   al->sig_name, al->src_ip, al->dst_ip, (unsigned)al->dst_port);
+          ui_clip_text(cx0, ry + 5, 8, COLOR_TEXT, (ax + aw - 8) - cx0, line);
+          if (hov && IsMouseButtonPressed(MOUSE_BUTTON_LEFT)) gui_warden_open_view(0, 0);
+          shown++;
+        }
+      }
+    }
   }
 
-  /* Ortalanmis modallar: tum panellerin ustunde cizilir (sifir tasma, arka tiklama kilitli) */
   if (modal_open) ui_set_input_locked(0);
   if (g_dash_cfg_open)     dash_draw_netcfg_modal(W, H);
   if (g_dash_passive_open) dash_draw_passive_modal(W, H);
@@ -1020,7 +1063,7 @@ void capture_start_all(void) {
   /* Paket yakalama, trafigin ve ARP spoof'un actigi arayuzde olmali
      (enp6s0); aksi halde otomatik secim wlan0'a takilir ve hic paket
      gorunmez. */
-  strncpy(g_capture_iface, g_scan.local_iface, MAX_IFACE_LEN - 1);
+  snprintf(g_capture_iface, sizeof(g_capture_iface), "%s", g_scan.local_iface);
   full_monitor_start(g_scan.local_iface[0] ? g_scan.local_iface : NULL);
   arp_spoof_sync_partners(NULL, 0, NULL, NULL, NULL);
   arp_spoof_set_full_mitm(0);
@@ -1054,7 +1097,7 @@ void capture_start_for(const char *ip) {
   strncpy(g_capture_active_ip, ip, MAX_IP_LEN - 1);
 
   /* pcap'i baslat — spoof/trafik arayuzuyle ayni NIC (default route) */
-  strncpy(g_capture_iface, g_scan.local_iface, MAX_IFACE_LEN - 1);
+  snprintf(g_capture_iface, sizeof(g_capture_iface), "%s", g_scan.local_iface);
   full_monitor_start(g_scan.local_iface[0] ? g_scan.local_iface : NULL);
 
   /* Yerel cihaz degilse ve pasif mod secilmediyse ARP spoof baslat.

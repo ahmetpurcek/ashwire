@@ -14,7 +14,9 @@
 static DossierSnapshot  *g_dos_snap          = NULL;
 static double            g_dos_last_refresh  = -10.0;
 static int               g_dos_force_refresh = 1;
-static int               g_dos_subtab        = 0; /* 0=DEVICES, 1=TIMELINE, 2=HISTORY, 3=EXPORT */
+static int               g_dos_subtab        = 0; /* 0=DEVICES, 1=TIMELINE, 2=HISTORY, 3=COMPLIANCE, 4=EXPORT */
+static int               g_comp_filter       = 0; /* 0=ALL, 1=FAIL, 2=WARN, 3=PASS */
+static float             g_comp_scroll       = 0.0f;
 
 /* Time-Travel SQLite History subtab state */
 static int                    g_hist_view      = 0; /* 0=SCAN DIFFS, 1=ALERTS (30d), 2=DEVICES & IP */
@@ -212,6 +214,12 @@ void gui_dossier_focus_ip(const char *ip) {
         g_dos_prof_content_h = 0.0f;
     }
     g_dos_subtab = 0;
+    g_dos_force_refresh = 1;
+    g_active_tab = TAB_DOSSIER;
+}
+
+void gui_dossier_open_subtab(int subtab) {
+    if (subtab >= 0 && subtab < 5) g_dos_subtab = subtab;
     g_dos_force_refresh = 1;
     g_active_tab = TAB_DOSSIER;
 }
@@ -1856,6 +1864,129 @@ static void dos_draw_subtab_history(int x, int y, int w, int h) {
     }
 }
 
+/* ===== Subtab 3: LIVE 16-CONTROL EVIDENCE-BACKED COMPLIANCE ===== */
+static void dos_draw_subtab_compliance(int x, int y, int w, int h, const DossierSnapshot *snap) {
+    DossierComplianceRow rows[20];
+    int n = dossier_build_compliance(snap, rows, 20);
+    int n_pass = 0, n_warn = 0, n_fail = 0;
+    for (int i = 0; i < n; i++) {
+        if (strcmp(rows[i].status, "PASS") == 0) n_pass++;
+        else if (strcmp(rows[i].status, "WARN") == 0) n_warn++;
+        else n_fail++;
+    }
+    int score = n > 0 ? ((n_pass * 100 + n_warn * 50) / n) : 0;
+
+    /* Top KPI Strip (58px so sub-text never clips border) */
+    int kpi_h = 58;
+    int kw = (w - 24) / 4;
+    draw_stat_card((Rectangle){(float)x, (float)y, (float)kw, (float)kpi_h},
+                   "COMPLIANCE SCORE", TextFormat("%d%%", score),
+                   score >= 80 ? COLOR_GREEN : (score >= 55 ? COLOR_AMBER : COLOR_RED),
+                   "CIS v8 · ISO 27001 · NIS2 · KVKK");
+    draw_stat_card((Rectangle){(float)(x + (kw + 8) * 1), (float)y, (float)kw, (float)kpi_h},
+                   "CONTROLS PASS", TextFormat("%d / %d", n_pass, n), COLOR_GREEN, "Verified by live evidence");
+    draw_stat_card((Rectangle){(float)(x + (kw + 8) * 2), (float)y, (float)kw, (float)kpi_h},
+                   "WARNINGS", TextFormat("%d", n_warn), COLOR_AMBER, "Action recommended");
+    draw_stat_card((Rectangle){(float)(x + (kw + 8) * 3), (float)y, (float)(w - (kw + 8) * 3), (float)kpi_h},
+                   "FAILURES", TextFormat("%d", n_fail), n_fail > 0 ? COLOR_RED : COLOR_GREEN,
+                   n_fail > 0 ? "Immediate remediation needed" : "No critical failures");
+
+    int py = y + kpi_h + 10;
+    int ph = (y + h) - py;
+    if (ph < 100) return;
+    Rectangle pr = {(float)x, (float)py, (float)w, (float)ph};
+    DrawRoundedPanel(pr, COLOR_PANEL, COLOR_BORDER);
+
+    /* Filter chips + Quick Export */
+    int fx = x + 12, fy = py + 10;
+    static const char *flbls[4] = {"ALL (16)", "FAIL", "WARN", "PASS"};
+    Color fcols[4] = {COLOR_ACCENT2, COLOR_RED, COLOR_AMBER, COLOR_GREEN};
+    for (int i = 0; i < 4; i++) {
+        int fw = ui_text_w(flbls[i], 7) + 18;
+        if (ui_toggle_chip((Rectangle){(float)fx, (float)fy, (float)fw, 22.0f},
+                           flbls[i], g_comp_filter == i, fcols[i], 1, 7)) {
+            g_comp_filter = i;
+            g_comp_scroll = 0.0f;
+        }
+        fx += fw + 5;
+    }
+    if (ui_action_btn((Rectangle){(float)(x + w - 216), (float)fy, 98.0f, 22.0f},
+                      "EXPORT SARIF", COLOR_ACCENT2, 1, 7)) {
+        dos_do_export(DOSSIER_FMT_SARIF, DOSSIER_SCOPE_NETWORK, "");
+    }
+    if (ui_action_btn((Rectangle){(float)(x + w - 112), (float)fy, 100.0f, 22.0f},
+                      "EXPORT HTML", COLOR_GREEN, 1, 7)) {
+        dos_do_export(DOSSIER_FMT_HTML, DOSSIER_SCOPE_NETWORK, "");
+    }
+
+    int c_st  = x + 16;
+    int c_dom = x + 76;
+    int dom_w = (w - 100) * 24 / 100;
+    if (dom_w < 150) dom_w = 150;
+    int c_fw  = c_dom + dom_w + 10;
+    int fw_w  = (w - 100) * 18 / 100;
+    if (fw_w < 120) fw_w = 120;
+    int c_ev  = c_fw + fw_w + 10;
+    int ev_w  = (x + w - 22) - c_ev;
+
+    int hy = fy + 28;
+    DrawTextC("STATUS", c_st, hy, 7, COLOR_TEXT_DIM);
+    DrawTextC("SECURITY CHECK", c_dom, hy, 7, COLOR_ACCENT2);
+    DrawTextC("STANDARD", c_fw, hy, 7, COLOR_TEXT_DIM);
+    if (ev_w > 60) DrawTextC("FINDING & RECOMMENDED FIX", c_ev, hy, 7, COLOR_TEXT_DIM);
+    DrawRectangle(x + 8, hy + 14, w - 16, 1, ui_alpha(COLOR_BORDER, 90));
+
+    int ly = hy + 18, lh = (py + ph - 10) - ly;
+    if (lh < 40) return;
+    int vis[20], vn = 0;
+    for (int i = 0; i < n; i++) {
+        if (g_comp_filter == 1 && strcmp(rows[i].status, "FAIL") != 0) continue;
+        if (g_comp_filter == 2 && strcmp(rows[i].status, "WARN") != 0) continue;
+        if (g_comp_filter == 3 && strcmp(rows[i].status, "PASS") != 0) continue;
+        vis[vn++] = i;
+    }
+
+    const int row_h = 46;
+    float content_h = (float)(vn * row_h + 6);
+    float max_sc = content_h - (float)lh;
+    if (max_sc < 0.0f) max_sc = 0.0f;
+    Rectangle lr = {(float)x, (float)ly, (float)w, (float)lh};
+    if (CheckCollisionPointRec(GetMousePosition(), lr)) {
+        float mw = GetMouseWheelMove();
+        if (mw != 0.0f) g_comp_scroll -= mw * 36.0f;
+    }
+    if (g_comp_scroll < 0.0f) g_comp_scroll = 0.0f;
+    if (g_comp_scroll > max_sc) g_comp_scroll = max_sc;
+
+    BeginScissorModeScaled(x + 6, ly, w - 16, lh);
+    for (int k = 0; k < vn; k++) {
+        const DossierComplianceRow *r = &rows[vis[k]];
+        int y0 = ly + 2 + k * row_h - (int)g_comp_scroll;
+        if (y0 + row_h < ly || y0 > ly + lh) continue;
+        Color sc = (strcmp(r->status, "FAIL") == 0) ? COLOR_RED
+                 : (strcmp(r->status, "WARN") == 0 ? COLOR_AMBER : COLOR_GREEN);
+        Rectangle item = {(float)(x + 8), (float)y0, (float)(w - 22), (float)(row_h - 4)};
+        DrawRectangleRounded(item, 0.08f, 4, (k & 1) ? COLOR_SURFACE2 : COLOR_SURFACE);
+        DrawRectangle((int)item.x + 1, (int)item.y + 5, 3, (int)item.height - 10, sc);
+
+        ui_pill_badge(c_st, y0 + 11, r->status, 7, sc);
+        ui_clip_text(c_dom, y0 + 7, 8, COLOR_TEXT, dom_w, r->domain);
+        ui_clip_text(c_dom, y0 + 23, 7, COLOR_TEXT_DIM, dom_w, r->nis2_kvkk);
+
+        char fw_s[64];
+        snprintf(fw_s, sizeof(fw_s), "%s · %s", r->cis_v8, r->iso_27001);
+        ui_clip_text(c_fw, y0 + 13, 7, COLOR_ACCENT2, fw_w, fw_s);
+
+        if (ev_w > 60) {
+            ui_clip_text(c_ev, y0 + 7, 7, COLOR_TEXT_SEC, ev_w, r->evidence);
+            ui_clip_text(c_ev, y0 + 23, 7, COLOR_TEXT_DIM, ev_w, r->remediation);
+        }
+    }
+    EndScissorMode();
+    if (max_sc > 0.0f)
+        draw_custom_scrollbar((float)(x + w - 10), (float)ly, 5.0f, (float)lh, content_h, &g_comp_scroll);
+}
+
 /* ===== Main DOSSIER Tab ===== */
 void draw_panel_dossier(int W, int H) {
     if (!g_dos_snap) {
@@ -1875,9 +2006,9 @@ void draw_panel_dossier(int W, int H) {
     const int pad = 10;
     int sub_y = GUI_HEADER_H;
 
-    static const char *st_labels[4] = { "DEVICES", "TIMELINE", "HISTORY", "EXPORT" };
-    Color st_cols[4] = { COLOR_ACCENT, COLOR_ACCENT2, COLOR_AMBER, COLOR_GREEN };
-    int hit = subtab_bar(W, 16, sub_y, st_labels, st_cols, 4, g_dos_subtab);
+    static const char *st_labels[5] = { "DEVICES", "TIMELINE", "HISTORY", "CHECKS", "EXPORT" };
+    Color st_cols[5] = { COLOR_ACCENT, COLOR_ACCENT2, COLOR_AMBER, COLOR_GREEN, COLOR_SOFT_ORANGE };
+    int hit = subtab_bar(W, 16, sub_y, st_labels, st_cols, 5, g_dos_subtab);
     if (hit >= 0) {
         if (hit != g_dos_subtab) {
             g_dos_subtab = hit;
@@ -1926,6 +2057,8 @@ void draw_panel_dossier(int W, int H) {
         dos_draw_subtab_timeline(pad, body_y, W - pad * 2, body_h, g_dos_snap);
     } else if (g_dos_subtab == 2) {
         dos_draw_subtab_history(pad, body_y, W - pad * 2, body_h);
+    } else if (g_dos_subtab == 3) {
+        dos_draw_subtab_compliance(pad, body_y, W - pad * 2, body_h, g_dos_snap);
     } else {
         dos_draw_subtab_studio(pad, body_y, W - pad * 2, body_h, g_dos_snap);
     }

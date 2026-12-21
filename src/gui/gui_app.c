@@ -363,18 +363,21 @@ void gui_draw(void) {
   draw_header(V_WIDTH);
   if (global_modal || tab_modal) ui_set_input_locked(0);
 
-  /* Sekme icerigi: global modal acikken tamamen kilitlenir (sekme modallari kendi govdesini kilitler) */
+  /* Sekme icerigi: tam pencere genisliginde (0..V_WIDTH) cizilir */
   if (global_modal) ui_set_input_locked(1);
 
   switch (g_active_tab) {
   case TAB_DASHBOARD:
     draw_panel_dashboard(V_WIDTH, V_HEIGHT);
     break;
+  case TAB_WARDEN:
+    draw_panel_warden(V_WIDTH, V_HEIGHT);
+    break;
   case TAB_ATLAS:
     draw_panel_atlas(V_WIDTH, V_HEIGHT);
     break;
-  case TAB_WARDEN:
-    draw_panel_warden(V_WIDTH, V_HEIGHT);
+  case TAB_SENSORS:
+    draw_panel_sensors(V_WIDTH, V_HEIGHT);
     break;
   case TAB_SIPHON:
     draw_panel_siphon(V_WIDTH, V_HEIGHT);
@@ -382,14 +385,14 @@ void gui_draw(void) {
   case TAB_SONAR:
     draw_panel_sonar(V_WIDTH, V_HEIGHT);
     break;
+  case TAB_DOSSIER:
+    draw_panel_dossier(V_WIDTH, V_HEIGHT);
+    break;
   case TAB_ARBITER:
     draw_panel_arbiter(V_WIDTH, V_HEIGHT);
     break;
   case TAB_AEGIS:
     draw_panel_aegis(V_WIDTH, V_HEIGHT);
-    break;
-  case TAB_DOSSIER:
-    draw_panel_dossier(V_WIDTH, V_HEIGHT);
     break;
   default:
     break;
@@ -422,7 +425,7 @@ void gui_draw(void) {
   /* Otomatik ekran goruntusu yakalama modu (--screenshots <dir>) */
   if (g_screenshot_dir[0] && !g_screenshot_done) {
     static const char *tab_names[TAB_COUNT] = {
-      "dashboard", "atlas", "warden", "siphon",
+      "dashboard", "atlas", "warden", "sensors", "siphon",
       "sonar", "arbiter", "aegis", "dossier"
     };
     if (g_screenshot_wait == 0) {
