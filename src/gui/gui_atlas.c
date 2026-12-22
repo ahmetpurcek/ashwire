@@ -1125,7 +1125,7 @@ static void at_draw_inspector_overview(int rx, int ry, int rw, int rh,
                                        const AtlasGraph *g) {
     int cx = rx + 10, cy = ry + 10, cw = rw - 20;
     ui_section_header(cx, cy, cw, "ATLAS · OVERVIEW", COLOR_ACCENT,
-                      g->mitm_active ? "MITM ACTIVE" : "PASSIVE",
+                      g->mitm_active ? "MITM ACTIVE" : "IDLE",
                       g->mitm_active ? COLOR_ACCENT2 : COLOR_TEXT_DIM);
     cy += 20;
 

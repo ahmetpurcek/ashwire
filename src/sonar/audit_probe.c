@@ -17,6 +17,7 @@
  * (portscan_set_active_audit(1) / ashwire --scan --audit) calisir.
  */
 #include "audit_probe.h"
+#include "sonar_yaml.h"
 #include "platform.h"
 
 #include <arpa/inet.h>
@@ -1095,6 +1096,9 @@ int audit_probe_port(const char *ip, int port, const char *service, int is_ssl,
         ap_check_web(ip, port, tmo, out);
         did = 1;
     }
+
+    /* Run user & built-in custom YAML probes matching this port/service */
+    sonar_yaml_run_port(ip, port, svc, tls, tmo, out);
 
     (void)did;
     return out->finding_count;

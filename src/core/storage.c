@@ -628,6 +628,35 @@ int storage_update_alert_triage(const char *sig_name, const char *src_ip,
     return rc;
 }
 
+int storage_delete_alert(const char *sig_name, const char *src_ip, const char *dst_ip) {
+    if (!sig_name || !src_ip || !g_db) return -1;
+    platform_mutex_lock(&g_st_lock);
+    sqlite3_stmt *st = NULL;
+    int rc = -1;
+    if (g_db && p_prepare(g_db,
+            "DELETE FROM warden_alerts "
+            "WHERE id=(SELECT id FROM warden_alerts WHERE sig_name=? AND src_ip=? AND dst_ip=? ORDER BY id DESC LIMIT 1)",
+            -1, &st, NULL) == SQLITE_OK) {
+        p_bind_text(st, 1, sig_name, -1, SQLITE_TRANSIENT);
+        p_bind_text(st, 2, src_ip, -1, SQLITE_TRANSIENT);
+        p_bind_text(st, 3, dst_ip ? dst_ip : "", -1, SQLITE_TRANSIENT);
+        if (p_step(st) == SQLITE_DONE) rc = 0;
+        p_finalize(st);
+    }
+    platform_mutex_unlock(&g_st_lock);
+    return rc;
+}
+
+int storage_clear_alerts(void) {
+    if (!g_db) return -1;
+    platform_mutex_lock(&g_st_lock);
+    int rc = -1;
+    if (g_db && p_exec(g_db, "DELETE FROM warden_alerts;", NULL, NULL, NULL) == SQLITE_OK)
+        rc = 0;
+    platform_mutex_unlock(&g_st_lock);
+    return rc;
+}
+
 int storage_save_sonar_scan(const char *target_ip, const char *os_guess,
                             const StoragePortEntry *ports, int port_count,
                             int total_vulns, StorageSonarDiff *diff_out) {

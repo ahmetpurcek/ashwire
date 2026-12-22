@@ -1,0 +1,14 @@
+id: exposed-phpinfo
+name: Exposed phpinfo() Diagnostics Page
+severity: MEDIUM
+protocol: http
+ports: [80, 443, 8080, 8000, 8443]
+services: [http, https]
+request:
+  method: GET
+  path: /phpinfo.php
+matchers:
+  status: [200]
+  condition: and
+  contains: ["PHP Version", "Configuration"]
+recommendation: Remove phpinfo.php from production web roots to prevent environment secret leakage.

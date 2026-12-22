@@ -148,15 +148,14 @@ static const struct { const char *hash; const char *label; } k_builtin_ja3[] = {
     { "28a2c9bd18a11de089ef85a160da29e4", "Mythic C2" },
 };
 
+/* Distinctive C2-only JA3S fingerprints (excludes universal TLS 1.3 / standard
+ * OpenSSL/Nginx TLS 1.2 ServerHello hashes such as 771,4865,43-51 / 51-43 /
+ * 771,4866,43-51 / 771,49200,65281-11-35 which collide with Google/MS/CDN). */
 static const struct { const char *hash; const char *label; } k_builtin_ja3s[] = {
     { "ae4edc6faf64d08308082ad26be60767", "Cobalt Strike TeamServer" },
     { "b742b407517bac9536a77a7b0fee28e9", "Cobalt Strike (Java TLS)" },
     { "fd4bc6cea4877646ccd62f0792ec0b62", "Metasploit Handler" },
-    { "e35df3e00ca4ef31d42b34bebaa2f86e", "AsyncRAT / Quasar C2" },
-    { "15af977ce25de452b96affa2addb1036", "Sliver C2 Server" },
     { "475c9302dc42b24e1db13b5ff7509d49", "TrickBot C2 Server" },
-    { "eb1d94daa7e0344597e756a1fb6e7054", "Emotet C2 Server" },
-    { "f4febc55ea12b31ae17cfb7e614afda8", "Covenant / Empire C2" },
 };
 
 static const char *ti_source_name(uint8_t s) {

@@ -335,8 +335,9 @@ const char *portscan_timing_name(int level);
 /* Seçilen template'in çözülmüş değerlerini döndürür (GUI önizlemesi). */
 void        portscan_timing_preview(int level, StealthConfig *out);
 
-/* Demo modu: tamamlanmis tarama hedefini dogrudan ekle */
+/* Demo / Import: tamamlanmis tarama hedefini dogrudan ekle veya guncelle */
 void        portscan_demo_add_target(const PortScanResults *res);
+void        portscan_import_add_target(const PortScanResults *res);
 
 /* ========== Sprint 4: OS parmak izi + opsiyonel aktif denetim ========== */
 /*

@@ -157,6 +157,8 @@ int  storage_update_alert_triage(const char *sig_name, const char *src_ip,
                                  int status, const char *analyst_note);
 int  storage_update_alert_evidence(const char *sig_name, const char *src_ip,
                                    const char *dst_ip, const char *evidence_pcap);
+int  storage_delete_alert(const char *sig_name, const char *src_ip, const char *dst_ip);
+int  storage_clear_alerts(void);
 
 /* SONAR scans, ports & diff */
 int  storage_save_sonar_scan(const char *target_ip, const char *os_guess,

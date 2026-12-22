@@ -236,9 +236,9 @@ static void draw_onboarding_modal(int W, int H) {
                mx + 52, my + 15, 10, 0.8f, COLOR_TEXT);
 
   /* Step pills */
-  static const char *const slbls[3] = { "1. INTERFACE", "2. CAPTURE MODE", "3. READY" };
+  static const char *const slbls[2] = { "1. INTERFACE", "2. READY" };
   int sx = mx + 16, sy = my + 44;
-  for (int i = 0; i < 3; i++) {
+  for (int i = 0; i < 2; i++) {
     int sw = ui_text_w(slbls[i], 7) + 18;
     if (ui_toggle_chip((Rectangle){(float)sx, (float)sy, (float)sw, 21.0f},
                        slbls[i], g_onb_step == i, COLOR_ACCENT, 1, 7))
@@ -270,33 +270,16 @@ static void draw_onboarding_modal(int W, int H) {
       }
       cy += 28;
     }
-  } else if (g_onb_step == 1) {
-    int is_p = (full_monitor_get_capture_mode() == CAPTURE_MODE_PASSIVE);
-    DrawTextC("Choose your default capture mode:",
-              cx, cy, 8, COLOR_TEXT_SEC);
-    cy += 26;
-    if (ui_toggle_chip((Rectangle){(float)cx, (float)cy, (float)cw, 36.0f},
-                       "ACTIVE SPOOF (Recommended for Home/Lab LANs — full MITM inspection)",
-                       !is_p, COLOR_AMBER, 1, 8))
-      full_monitor_set_capture_mode(CAPTURE_MODE_ACTIVE_GW_MITM);
-    cy += 44;
-    if (ui_toggle_chip((Rectangle){(float)cx, (float)cy, (float)cw, 36.0f},
-                       "PASSIVE / SPAN (Zero ARP packets — ideal for enterprise switch mirror ports)",
-                       is_p, COLOR_GREEN, 1, 8))
-      full_monitor_set_capture_mode(CAPTURE_MODE_PASSIVE);
-    cy += 48;
-    DrawTextC("You can switch SPOOF / PASSIVE anytime from the top bar.",
-              cx, cy, 7, COLOR_TEXT_DIM);
   } else {
     DrawTextC("Everything is configured and ready:", cx, cy, 9, COLOR_TEXT);
     cy += 24;
     DrawTextC("• Add devices to the Watchlist on DASHBOARD, then click START in the top bar.",
               cx, cy, 8, COLOR_TEXT_SEC);
     cy += 20;
-    DrawTextC("• Right-click any host row for quick actions (SIPHON, SONAR, DOSSIER, ARBITER).",
+    DrawTextC("• Or connect Agents / Router Flows / Probes in SENSORS for zero-spoof visibility.",
               cx, cy, 8, COLOR_TEXT_SEC);
     cy += 20;
-    DrawTextC("• Press F1 anytime for keyboard shortcuts, or click SETTINGS for Notifications/AI/DB.",
+    DrawTextC("• Press F1 anytime for keyboard shortcuts, or click SETTINGS for DB & License.",
               cx, cy, 8, COLOR_TEXT_SEC);
   }
 
@@ -307,7 +290,7 @@ static void draw_onboarding_modal(int W, int H) {
     ash_settings_set_int("onboarding_done", 1);
     g_onb_open = 0;
   }
-  if (g_onb_step < 2) {
+  if (g_onb_step < 1) {
     if (ui_btn_primary((Rectangle){(float)(mx + mw - 104), (float)fy, 88.0f, 24.0f},
                        "NEXT ->", 1, 8))
       g_onb_step++;

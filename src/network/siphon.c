@@ -46,8 +46,7 @@ static platform_mutex_t global_lock;
 /* Yakalama modu (GUI Tehdit Haritası göstergesi): 0=kapalı, 1=procfs, 2=pcap */
 static int g_capture_mode = 0;
 
-/* ---- Sprint 1: izleme modu (varsayilan PASSIVE) + canli NIC gecisi ---- */
-static CaptureMode g_capture_mode_pref = CAPTURE_MODE_PASSIVE;
+/* ---- Canli NIC gecisi ---- */
 static char g_desired_iface[MAX_IFACE_LEN] = {0};
 static volatile sig_atomic_t g_monitor_thread_alive = 0;
 
@@ -2718,33 +2717,7 @@ void full_monitor_stop(void) {
     g_capture_mode = 0;
 }
 
-/* ---- Sprint 1: izleme modu + canli NIC gecisi ---- */
-void full_monitor_set_capture_mode(CaptureMode mode) {
-    if (mode != CAPTURE_MODE_PASSIVE && mode != CAPTURE_MODE_ACTIVE_GW_MITM &&
-        mode != CAPTURE_MODE_ACTIVE_FULL_MITM)
-        return;
-    if (g_capture_mode_pref == mode) return;
-    g_capture_mode_pref = mode;
-    fprintf(stderr, "[FULL_MONITOR] Capture mode: %s\n", capture_mode_name(mode));
-    if (mode == CAPTURE_MODE_PASSIVE && !demo_is_active() && arp_spoof_is_running()) {
-        fprintf(stderr, "[FULL_MONITOR] Pasif moda gecis: ARP/NDP zehirleme durduruluyor\n");
-        arp_spoof_stop();
-    }
-}
-
-CaptureMode full_monitor_get_capture_mode(void) {
-    return g_capture_mode_pref;
-}
-
-const char *capture_mode_name(CaptureMode mode) {
-    switch (mode) {
-        case CAPTURE_MODE_PASSIVE: return "PASSIVE (SPAN dinleme, sifir ARP/NDP)";
-        case CAPTURE_MODE_ACTIVE_GW_MITM: return "ACTIVE_GW_MITM";
-        case CAPTURE_MODE_ACTIVE_FULL_MITM: return "ACTIVE_FULL_MITM";
-        default: return "UNKNOWN";
-    }
-}
-
+/* ---- Canli NIC gecisi ---- */
 int full_monitor_set_interface(const char *iface) {
     if (!monitor_iface_name_ok(iface)) {
         fprintf(stderr, "[FULL_MONITOR] Gecersiz arayuz: %s\n", iface ? iface : "");
@@ -4196,10 +4169,6 @@ void arp_spoof_start(const char *target_ip, const char *gateway_ip, const char *
     }
     if (g_arp_spoof_running) return;
     if (!target_ip || !gateway_ip || !iface) return;
-    if (full_monitor_get_capture_mode() == CAPTURE_MODE_PASSIVE) {
-        fprintf(stderr, "[ARP_SPOOF] Pasif mod etkin: ARP/NDP zehirleme reddedildi (once aktif mod secin)\n");
-        return;
-    }
 
     spoof_lock_ensure_init();
     spoof_guards_install();
@@ -4239,10 +4208,6 @@ void arp_spoof_start_all(const char *gateway_ip, const char *iface) {
     }
     if (g_arp_spoof_running) return;
     if (!gateway_ip || !iface) return;
-    if (full_monitor_get_capture_mode() == CAPTURE_MODE_PASSIVE) {
-        fprintf(stderr, "[ARP_SPOOF] Pasif mod etkin: ARP/NDP zehirleme reddedildi (once aktif mod secin)\n");
-        return;
-    }
 
     spoof_lock_ensure_init();
     spoof_guards_install();

@@ -68,6 +68,7 @@ set(SOURCES
     src/network/passive_discovery.c
     src/network/siphon.c
     src/network/siphon_replay.c
+    src/network/siphon_stats.c
     src/network/tcp_stream.c
     src/network/object_export.c
     src/network/tls_decrypt.c
@@ -100,6 +101,8 @@ set(SOURCES
     src/sonar/cve_nvd.c
     src/sonar/cve_update.c
     src/sonar/audit_probe.c
+    src/sonar/sonar_import.c
+    src/sonar/sonar_yaml.c
 )
 
 add_executable(ashwire ${SOURCES})
@@ -221,6 +224,7 @@ set(ASHWIRE_PROBE_SOURCES
     src/network/passive_discovery.c
     src/network/siphon.c
     src/network/siphon_replay.c
+    src/network/siphon_stats.c
     src/network/tcp_stream.c
     src/network/object_export.c
     src/network/tls_decrypt.c
@@ -251,6 +255,8 @@ set(ASHWIRE_PROBE_SOURCES
     src/sonar/cve_nvd.c
     src/sonar/cve_update.c
     src/sonar/audit_probe.c
+    src/sonar/sonar_import.c
+    src/sonar/sonar_yaml.c
 )
 add_executable(ashwire-probe ${ASHWIRE_PROBE_SOURCES})
 target_include_directories(ashwire-probe PRIVATE
@@ -339,6 +345,7 @@ if(BUILD_TESTING)
         src/network/passive_discovery.c
         src/network/siphon.c
         src/network/siphon_replay.c
+        src/network/siphon_stats.c
         src/network/tcp_stream.c
         src/network/object_export.c
         src/network/tls_decrypt.c
@@ -369,6 +376,8 @@ if(BUILD_TESTING)
         src/sonar/cve_nvd.c
         src/sonar/cve_update.c
         src/sonar/audit_probe.c
+        src/sonar/sonar_import.c
+        src/sonar/sonar_yaml.c
     )
     add_library(ashwire_backend STATIC ${ASHWIRE_BACKEND_LIB_SOURCES})
     target_include_directories(ashwire_backend PUBLIC
@@ -400,6 +409,7 @@ if(BUILD_TESTING)
         test_ndr_phase1
         test_ndr_phase2
         test_ndr_phase3
+        test_phase4_features
     )
     foreach(t ${ASHWIRE_TESTS})
         add_executable(${t} tests/${t}.c)
@@ -415,10 +425,19 @@ include(GNUInstallDirs)
 install(TARGETS ashwire ashwire-probe
     RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR}
 )
+if(TARGET ashwire-agent)
+    install(TARGETS ashwire-agent
+        RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR}
+    )
+endif()
 install(FILES
     assets/cve_db.tsv
     assets/cve_nvd_sample.tsv
     assets/oui.tsv
+    DESTINATION ${CMAKE_INSTALL_DATADIR}/ashwire
+)
+install(DIRECTORY
+    assets/probes
     DESTINATION ${CMAKE_INSTALL_DATADIR}/ashwire
 )
 install(FILES

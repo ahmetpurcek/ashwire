@@ -21,6 +21,14 @@ int tls13_decrypt_record(uint16_t cipher_suite,
                          unsigned char *plain_out, size_t *plain_len,
                          uint8_t *inner_type);
 
+/* Low-level TLS 1.2 CBC (AES-128/256-CBC + HMAC-SHA1/256/384) record decryptor */
+int tls12_decrypt_cbc_record(uint16_t cipher_suite,
+                             const unsigned char *enc_key, size_t key_len,
+                             const unsigned char *mac_key, size_t mac_len,
+                             uint64_t seq, const unsigned char rec_hdr[5],
+                             const unsigned char *body, size_t body_len,
+                             unsigned char *plain_out, size_t *plain_len);
+
 /* Decrypts TLS 1.2 / 1.3 Application Data records across a bidirectional TCP stream.
  * Returns 0 on success (at least one record decrypted), -1 if no matching key/TLS. */
 int tls_decrypt_tcp_stream(const unsigned char *c2s, size_t c2s_len,

@@ -17,7 +17,7 @@ ScanResults g_scan;
 ScanLog g_scanlog;
 static float g_scroll_devices = 0;
 char g_selected_device_ip[MAX_IP_LEN] = {0};
-double g_last_refresh = 0;
+double g_last_refresh = -10.0;
 float g_scroll_device_detail = 0;
 char g_capture_active_ip[MAX_IP_LEN] = {0}; /* aktif trafik izleme yapilan cihaz */
 int g_capture_all = 0; /* tum ag izleme (ARP spoof + full_monitor) aktif */
@@ -26,6 +26,7 @@ static ArpBlockSnapshot g_arp_block;     /* Agdan Kesme (ARP) engel listesi */
 static float g_scroll_blk = 0;           /* engellenen cihazlar listesi scroll */
 static float g_scroll_mon_list = 0;
 static float g_scroll_scanlog = 0;       /* tarama kayitlari scroll */
+static float g_scroll_dash_alerts = 0;   /* son alarmlar listesi scroll */
 static char  g_dash_filter[64] = {0};    /* sol cihaz listesi arama filtresi */
 static int   g_dash_filter_edit = 0;
 
@@ -138,7 +139,7 @@ void draw_header(int W) {
   DrawRectangle(div_x, 12, 1, H - 24, ui_alpha(COLOR_BORDER, 95));
   int left_end = div_x + 14;
 
-  /* Sag kume (soldan saga): [PASSIVE/SPOOF] [START/STOP] | [AI] | [SETTINGS] | [Saat] */
+  /* Sag kume (soldan saga): [IDLE/MONITORING] [START/STOP] | [AI] | [SETTINGS] | [Saat] */
   char clock[16];
   time_now_hms(clock, sizeof(clock));
   int cw = ui_text_w(clock, 10);
@@ -158,17 +159,14 @@ void draw_header(int W) {
   int div1_x      = (int)ai_btn.x - 8;
 
   int mon_w       = 62;
-  int mode_w      = 68;
   Rectangle mon_btn  = {(float)(div1_x - 8 - mon_w), 10.0f, (float)mon_w, 22.0f};
-  Rectangle mode_btn = {mon_btn.x - 6.0f - (float)mode_w, 10.0f, (float)mode_w, 22.0f};
 
   int monitoring = (g_capture_all || g_capture_active_ip[0]);
-  int is_passive = (full_monitor_get_capture_mode() == CAPTURE_MODE_PASSIVE);
   Color stc = (g_ids.running && monitoring) ? COLOR_GREEN : COLOR_TEXT_DIM;
   const char *stt = (g_ids.running && monitoring) ? "MONITORING" : "IDLE";
   int stw = ui_text_w(stt, 7);
-  int stx = (int)mode_btn.x - 10 - stw;
-  int fixed_right_bound = (int)mode_btn.x - 10;
+  int stx = (int)mon_btn.x - 10 - stw;
+  int fixed_right_bound = (int)mon_btn.x - 10;
 
   /* Ust sekme sirasi (orijinal temiz Ashwire sirasi + SENSORS) */
   static const struct { GuiTab tab; const char *lbl; } nav[TAB_COUNT] = {
@@ -269,26 +267,6 @@ void draw_header(int W) {
   if (stx - 16 > tabs_end) {
     DrawCircle(stx - 8, H / 2, 2.5f, stc);
     DrawTextC(stt, stx, (H - 9) / 2, 7, (g_ids.running && monitoring) ? COLOR_TEXT_SEC : COLOR_TEXT_DIM);
-  }
-
-  /* Capture mode toggle (PASSIVE / SPOOF) */
-  if (ui_toggle_dot(mode_btn, is_passive ? "PASSIVE" : "SPOOF",
-                    !is_passive, COLOR_AMBER, 1, 7)) {
-    if (is_passive) {
-      full_monitor_set_capture_mode(CAPTURE_MODE_ACTIVE_GW_MITM);
-      mon_notice_set("Capture mode: SPOOF (Manual non-agent hosts only)");
-    } else {
-      full_monitor_set_capture_mode(CAPTURE_MODE_PASSIVE);
-      mon_notice_set("Capture mode: PASSIVE (Zero ARP spoof)");
-    }
-    if (g_capture_all) {
-      capture_start_all();
-    } else if (g_capture_active_ip[0]) {
-      char tip[MAX_IP_LEN];
-      strncpy(tip, g_capture_active_ip, sizeof(tip) - 1);
-      tip[sizeof(tip) - 1] = '\0';
-      capture_start_for(tip);
-    }
   }
 
   /* START / STOP CTA */
@@ -915,9 +893,10 @@ void draw_panel_dashboard(int W, int H) {
   FlowCollectorStats fst; flow_collector_get_stats(&fst);
   ProbeClientState pst;   probe_client_get_state(&pst);
 
-  int n_crit = 0, n_high = 0;
+  int n_active = 0, n_crit = 0, n_high = 0;
   for (int i = 0; i < g_ids_alert_count; i++) {
     if (g_ids_alerts_snapshot[i].status == IDS_ALERT_STATUS_FALSEPOS) continue;
+    n_active++;
     AshSeverity sv = ash_sev_parse(g_ids_alerts_snapshot[i].severity);
     if (sv == ASH_SEV_CRITICAL) n_crit++;
     else if (sv == ASH_SEV_HIGH) n_high++;
@@ -944,11 +923,11 @@ void draw_panel_dashboard(int W, int H) {
   }
 
   /* Kart 2: THREATS (tikla -> WARDEN) */
-  draw_stat_card(c2, "THREATS", TextFormat("%d", g_ids_alert_count),
-                 n_crit > 0 ? COLOR_RED : (n_high > 0 ? COLOR_ORANGE : COLOR_GREEN),
+  draw_stat_card(c2, "THREATS", TextFormat("%d", n_active),
+                 n_crit > 0 ? COLOR_RED : (n_high > 0 ? COLOR_ORANGE : (n_active > 0 ? COLOR_ACCENT2 : COLOR_GREEN)),
                  n_crit + n_high > 0
                    ? TextFormat("%d critical · %d high", n_crit, n_high)
-                   : "No active threats");
+                   : (n_active > 0 ? "Click to inspect in WARDEN" : "No active threats"));
 
   /* Kart 3: SENSORS (tikla -> SENSORS) */
   draw_stat_card(c3, "SENSORS", active_sources > 0 ? TextFormat("%d active", active_sources) : "Local only",
@@ -989,42 +968,135 @@ void draw_panel_dashboard(int W, int H) {
   } else {
     /* Sade alt panel: RECENT ALERTS varsa goster, SCAN LOGS ile tek tik gecis */
     int th = 26;
-    if (ui_toggle_chip((Rectangle){(float)rx, (float)bot_y, 112.0f, 22.0f},
-                       "RECENT ALERTS", g_dash_mid_tab == 0, COLOR_RED, 1, 7))
+    int vis_alerts = 0;
+    for (int i = 0; i < g_ids_alert_count; i++)
+      if (g_ids_alerts_snapshot[i].status != IDS_ALERT_STATUS_FALSEPOS) vis_alerts++;
+    char ralbl[36];
+    if (vis_alerts > 0) snprintf(ralbl, sizeof(ralbl), "RECENT ALERTS (%d)", vis_alerts);
+    else                snprintf(ralbl, sizeof(ralbl), "RECENT ALERTS");
+    int raw_w = ui_text_w(ralbl, 7) + 18;
+    if (ui_toggle_chip((Rectangle){(float)rx, (float)bot_y, (float)raw_w, 22.0f},
+                       ralbl, g_dash_mid_tab == 0, COLOR_RED, 1, 7))
       g_dash_mid_tab = 0;
-    if (ui_toggle_chip((Rectangle){(float)(rx + 118), (float)bot_y, 92.0f, 22.0f},
+    if (ui_toggle_chip((Rectangle){(float)(rx + raw_w + 6), (float)bot_y, 92.0f, 22.0f},
                        "SCAN LOGS", g_dash_mid_tab == 1, COLOR_ACCENT2, 1, 7))
       g_dash_mid_tab = 1;
+    if (g_dash_mid_tab == 0 && vis_alerts > 0) {
+      int ow = ui_text_w("OPEN IN WARDEN", 7) + 16;
+      if (ui_action_btn((Rectangle){(float)(rx + rw - ow), (float)bot_y, (float)ow, 22.0f},
+                        "OPEN IN WARDEN", COLOR_ACCENT2, 1, 7))
+        gui_warden_open_view(0, 0);
+    }
 
     if (g_dash_mid_tab == 1) {
       draw_right_panel_logs(rx, bot_y + th, rw, bot_h - th);
     } else {
       Rectangle ap = {(float)rx, (float)(bot_y + th), (float)rw, (float)(bot_h - th)};
       DrawRoundedPanel(ap, COLOR_PANEL, COLOR_BORDER);
-      int ax = rx + 12, ay = bot_y + th + 10, aw = rw - 24, ah = bot_h - th - 20;
-      if (g_ids_alert_count == 0) {
-        ui_clip_text(ax, ay + 6, 8, COLOR_TEXT_DIM, aw,
+      int ax = rx + 10, ay = bot_y + th + 8, aw = rw - 20, ah = bot_h - th - 16;
+      if (vis_alerts == 0) {
+        ui_clip_text(ax + 2, ay + 6, 8, COLOR_TEXT_DIM, aw - 4,
                      "No threats detected yet. Add devices to Watchlist and click START, or connect a Sensor.");
       } else {
-        int max_r = ah / 24;
-        if (max_r < 1) max_r = 1;
-        int shown = 0;
-        for (int i = g_ids_alert_count - 1; i >= 0 && shown < max_r; i--) {
-          const IdsGuiAlert *al = &g_ids_alerts_snapshot[i];
-          if (al->status == IDS_ALERT_STATUS_FALSEPOS) continue;
-          int ry = ay + shown * 24;
-          Rectangle rr = {(float)ax, (float)ry, (float)aw, 21.0f};
-          int hov = !ui_input_locked() && CheckCollisionPointRec(GetMousePosition(), rr);
-          DrawRectangleRounded(rr, 0.08f, 4, hov ? COLOR_PANEL_HOVER : ((shown & 1) ? COLOR_SURFACE2 : COLOR_SURFACE));
-          int cx0 = ax + 6;
-          cx0 += ui_pill_badge(cx0, ry + 3, al->severity, 7, severity_color(al->severity)) + 6;
-          char line[160];
-          snprintf(line, sizeof(line), "%s   (%s -> %s:%u)",
-                   al->sig_name, al->src_ip, al->dst_ip, (unsigned)al->dst_port);
-          ui_clip_text(cx0, ry + 5, 8, COLOR_TEXT, (ax + aw - 8) - cx0, line);
-          if (hov && IsMouseButtonPressed(MOUSE_BUTTON_LEFT)) gui_warden_open_view(0, 0);
-          shown++;
+        int idxs[IDS_MAX_GUI_ALERTS], in = 0;
+        for (int i = g_ids_alert_count - 1; i >= 0 && in < IDS_MAX_GUI_ALERTS; i--) {
+          if (g_ids_alerts_snapshot[i].status == IDS_ALERT_STATUS_FALSEPOS) continue;
+          idxs[in++] = i;
         }
+        const int row_h = 44;
+        float content_h = (float)(in * row_h + 4);
+        float max_sc = content_h - (float)ah;
+        if (max_sc < 0.0f) max_sc = 0.0f;
+        if (g_scroll_dash_alerts > max_sc) g_scroll_dash_alerts = max_sc;
+        if (g_scroll_dash_alerts < 0.0f) g_scroll_dash_alerts = 0.0f;
+        if (CheckCollisionPointRec(GetMousePosition(), ap) && max_sc > 0.0f) {
+          g_scroll_dash_alerts -= GetMouseWheelMove() * 34.0f;
+          if (g_scroll_dash_alerts < 0.0f) g_scroll_dash_alerts = 0.0f;
+          if (g_scroll_dash_alerts > max_sc) g_scroll_dash_alerts = max_sc;
+        }
+
+        int list_w = max_sc > 0.0f ? (aw - 10) : aw;
+        BeginScissorModeScaled(ax, ay, list_w, ah);
+        for (int k = 0; k < in; k++) {
+          int raw = idxs[k];
+          const IdsGuiAlert *al = &g_ids_alerts_snapshot[raw];
+          int ry0 = ay + k * row_h - (int)g_scroll_dash_alerts;
+          if (ry0 + row_h < ay || ry0 > ay + ah) continue;
+
+          Rectangle rr = {(float)ax, (float)ry0, (float)list_w, (float)(row_h - 4)};
+          int hov = !ui_input_locked() && CheckCollisionPointRec(GetMousePosition(), rr) &&
+                    CheckCollisionPointRec(GetMousePosition(), ap);
+          Color sc = severity_color(al->severity);
+          DrawRectangleRounded(rr, 0.08f, 4,
+                               hov ? COLOR_PANEL_HOVER : ((k & 1) ? COLOR_SURFACE2 : COLOR_SURFACE));
+          DrawRectangle((int)rr.x + 1, (int)rr.y + 4, 2, (int)rr.height - 8, sc);
+
+          /* Right side of Line 1: [PCAP] button (if captured) + Status + Timestamp */
+          int right_x = ax + list_w - 6;
+          int over_pcap = 0;
+          int has_pcap = (al->evidence_pcap[0] != '\0' && FileExists(al->evidence_pcap));
+          if (has_pcap) {
+            int pw_b = ui_text_w("PCAP", 7) + 12;
+            Rectangle pb = {(float)(right_x - pw_b), (float)(ry0 + 3), (float)pw_b, 17.0f};
+            over_pcap = CheckCollisionPointRec(GetMousePosition(), pb);
+            if (ui_action_btn(pb, "PCAP", COLOR_SOFT_ORANGE, 1, 7)) {
+              gui_siphon_open_pcap(al->evidence_pcap);
+            }
+            right_x -= (pw_b + 6);
+          }
+          const char *st_s = (al->status == IDS_ALERT_STATUS_ACK) ? "CONFIRMED"
+                           : (al->status == IDS_ALERT_STATUS_REVIEWING ? "REVIEW" : "NEW");
+          Color st_c = (al->status == IDS_ALERT_STATUS_ACK) ? COLOR_GREEN
+                     : (al->status == IDS_ALERT_STATUS_REVIEWING ? COLOR_SOFT_ORANGE : COLOR_ACCENT2);
+          int stw = ui_text_w(st_s, 7) + 10;
+          right_x -= stw;
+          ui_pill_badge(right_x, ry0 + 3, st_s, 7, st_c);
+          right_x -= 8;
+
+          int tsw = ui_text_w(al->timestamp, 7);
+          right_x -= tsw;
+          DrawTextC(al->timestamp, right_x, ry0 + 6, 7, COLOR_TEXT_DIM);
+          right_x -= 8;
+
+          /* Left side of Line 1: [SEV] [DIR] Signature [MITRE] */
+          int cx0 = ax + 8;
+          cx0 += ui_pill_badge(cx0, ry0 + 3, al->severity, 7, sc) + 5;
+          if (al->direction != IDS_DIR_UNKNOWN) {
+            const char *dl = (al->direction == IDS_DIR_INBOUND) ? "IN"
+                           : (al->direction == IDS_DIR_OUTBOUND ? "OUT" : "LAT");
+            Color dc = (al->direction == IDS_DIR_OUTBOUND) ? COLOR_RED
+                     : (al->direction == IDS_DIR_INBOUND ? COLOR_ORANGE : COLOR_ACCENT2);
+            cx0 += ui_pill_badge(cx0, ry0 + 3, dl, 7, dc) + 5;
+          }
+          char title[112];
+          if (al->mitre_id[0]) snprintf(title, sizeof(title), "%s  [%s]", al->sig_name, al->mitre_id);
+          else                 snprintf(title, sizeof(title), "%s", al->sig_name);
+          if (right_x > cx0 + 40)
+            ui_clip_text(cx0, ry0 + 5, 8, COLOR_TEXT, right_x - cx0, title);
+
+          /* Line 2: Attacker -> Target · Description / Reason */
+          const char *a_ip = al->port_owner_attacker ? al->dst_ip : al->src_ip;
+          uint16_t a_port  = al->port_owner_attacker ? al->dst_port : al->src_port;
+          const char *v_ip = al->port_owner_attacker ? al->src_ip : al->dst_ip;
+          uint16_t v_port  = al->port_owner_attacker ? al->src_port : al->dst_port;
+          char sub[220];
+          if (al->description[0])
+            snprintf(sub, sizeof(sub), "%s:%u -> %s:%u  ·  %s",
+                     a_ip, (unsigned)a_port, v_ip, (unsigned)v_port, al->description);
+          else
+            snprintf(sub, sizeof(sub), "%s:%u -> %s:%u  ·  Risk %.0f%% · Conf %u%%",
+                     a_ip, (unsigned)a_port, v_ip, (unsigned)v_port,
+                     al->score * 100.0, (unsigned)al->confidence);
+          ui_clip_text(ax + 8, ry0 + 23, 7, COLOR_TEXT_SEC, list_w - 16, sub);
+
+          if (hov && !over_pcap && IsMouseButtonPressed(MOUSE_BUTTON_LEFT)) {
+            gui_warden_focus_alert(raw);
+          }
+        }
+        EndScissorMode();
+        if (max_sc > 0.0f)
+          draw_custom_scrollbar((float)(ax + aw - 6), (float)ay, 5.0f, (float)ah,
+                                content_h, &g_scroll_dash_alerts);
       }
     }
   }
@@ -1067,18 +1139,16 @@ void capture_start_all(void) {
   full_monitor_start(g_scan.local_iface[0] ? g_scan.local_iface : NULL);
   arp_spoof_sync_partners(NULL, 0, NULL, NULL, NULL);
   arp_spoof_set_full_mitm(0);
-  if (full_monitor_get_capture_mode() != CAPTURE_MODE_PASSIVE &&
-      g_scan.gateway_ip[0] && g_scan.local_iface[0]) {
-    /* Sync selective ARP targets immediately: Agent & NetFlow hosts are
-     * strictly excluded (Zero-Spoof); only manually added non-agent hosts
-     * (phones, smart TVs, IoT) enter the ARP spoof target list. */
+  if (g_scan.gateway_ip[0] && g_scan.local_iface[0]) {
+    /* Selective ARP targets: Agent & NetFlow hosts are strictly excluded
+     * (Zero-Spoof); manually added non-agent hosts (phones, TVs, IoT) enter
+     * the ARP spoof target list automatically. */
     static Device spoof_devs[MAX_DEVICES];
     int scnt = 0;
     for (int mi = 0; mi < g_scan.device_count && scnt < MAX_DEVICES; mi++)
       if (mon_host_needs_arp_spoof(g_scan.devices[mi].ip))
         spoof_devs[scnt++] = g_scan.devices[mi];
     arp_spoof_sync_targets(spoof_devs, scnt, g_scan.gateway_ip, g_scan.local_ip);
-    full_monitor_set_capture_mode(CAPTURE_MODE_ACTIVE_GW_MITM);
     if (scnt > 0)
       arp_spoof_start_all(g_scan.gateway_ip, g_scan.local_iface);
   }
@@ -1106,9 +1176,7 @@ void capture_start_for(const char *ip) {
    * TV'ye, laptop'a vs. ne gonderiyorsa paketleri gorunur olur. */
   int is_local = (strcmp(ip, g_scan.local_ip) == 0);
   int allow_spoof = (!is_local && mon_host_needs_arp_spoof(ip));
-  if (allow_spoof && full_monitor_get_capture_mode() != CAPTURE_MODE_PASSIVE &&
-      g_scan.gateway_ip[0] && g_scan.local_iface[0]) {
-    full_monitor_set_capture_mode(CAPTURE_MODE_ACTIVE_FULL_MITM);
+  if (allow_spoof && g_scan.gateway_ip[0] && g_scan.local_iface[0]) {
     arp_spoof_sync_partners(g_scan.devices, g_scan.device_count,
                             ip, g_scan.local_ip, g_scan.gateway_ip);
     arp_spoof_set_full_mitm(1);
@@ -1330,10 +1398,10 @@ static void draw_right_panel_device(int rx, int ry, int rw, int rh) {
   }
 
   int next_x = (int)(dbtn.x + dbtn.width) + 8;
-  int pw = ui_text_w("PASSIVE INFO", 8) + 18;
+  int pw = ui_text_w("FINGERPRINT", 8) + 18;
   if (next_x + pw <= rx + rw - 10) {
     Rectangle pbtn = {(float)next_x, (float)ay, (float)pw, 22.0f};
-    if (ui_action_btn(pbtn, "PASSIVE INFO", ph ? COLOR_GREEN : COLOR_TEXT_SEC,
+    if (ui_action_btn(pbtn, "FINGERPRINT", ph ? COLOR_GREEN : COLOR_TEXT_SEC,
                       1, 8)) {
       g_dash_cfg_open = 0;
       g_dash_passive_open = 1;
@@ -1543,7 +1611,7 @@ static void dash_draw_passive_modal(int W, int H) {
   int cy = my + 12;
 
   char hdr[96];
-  snprintf(hdr, sizeof(hdr), "PASSIVE DISCOVERY · %s", g_selected_device_ip);
+  snprintf(hdr, sizeof(hdr), "HOST FINGERPRINT · %s", g_selected_device_ip);
   ui_clip_text(cx, cy, 10, COLOR_TEXT, cw - 34, hdr);
   Rectangle xbtn = {(float)(mx + mw - 30), (float)(my + 8), 20.0f, 20.0f};
   if (ui_btn_ghost(xbtn, "x", 1, 1, 8) || IsKeyPressed(KEY_ESCAPE)) {
@@ -1565,9 +1633,9 @@ static void dash_draw_passive_modal(int W, int H) {
 
   if (!ph) {
     ui_clip_text(cx, cy + 12, 9, COLOR_TEXT_DIM, cw,
-                 "No passive DHCP / mDNS / SSDP / LLDP / NDP fingerprint observed yet.");
+                 "No DHCP / mDNS / SSDP / LLDP / NDP fingerprint observed yet.");
     ui_clip_text(cx, cy + 32, 8, COLOR_TEXT_DIM, cw,
-                 "Start monitoring to passively collect host metadata with zero packets sent.");
+                 "Start monitoring to collect host OS, model, and service metadata.");
   } else {
     char srcs[96] = "-";
     passive_discovery_sources_string(ph->sources, srcs, (int)sizeof(srcs));

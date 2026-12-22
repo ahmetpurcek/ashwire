@@ -126,25 +126,69 @@ static void sens_draw_agents(int px, int py, int pw, int ph) {
              srv_ip, srv_port, ast.token[0] ? ast.token : "<SECRET>");
   }
 
-  int box_h = 64;
+  /* Word-wrap command using actual monospace pixel width (never split IP:port or flags mid-token) */
+  char lines[8][160];
+  int nlines = 0;
+  {
+    int max_px = w - 16;
+    if (max_px < 120) max_px = 120;
+    const char *p = cmd;
+    while (*p && nlines < 8) {
+      while (*p == ' ') p++;
+      if (!*p) break;
+      char cur[160] = "";
+      while (*p) {
+        const char *ws = p;
+        while (*ws == ' ') ws++;
+        if (!*ws) { p = ws; break; }
+        const char *we = ws;
+        while (*we && *we != ' ') we++;
+        size_t tlen = (size_t)(we - ws);
+        char tok[160];
+        if (tlen >= sizeof(tok)) tlen = sizeof(tok) - 1;
+        memcpy(tok, ws, tlen);
+        tok[tlen] = '\0';
+
+        char cand[160];
+        if (cur[0]) snprintf(cand, sizeof(cand), "%s %s", cur, tok);
+        else        snprintf(cand, sizeof(cand), "%s", tok);
+
+        if (ui_mono_w(cand, 7) <= max_px) {
+          snprintf(cur, sizeof(cur), "%s", cand);
+          p = we;
+        } else if (cur[0]) {
+          /* Token doesn't fit on current line: push to next line cleanly without splitting it */
+          break;
+        } else {
+          /* Single token itself is wider than the whole box (e.g. long hex secret): fit exact pixel width */
+          size_t fit = 1;
+          while (fit < tlen) {
+            char sub[160];
+            memcpy(sub, ws, fit + 1);
+            sub[fit + 1] = '\0';
+            if (ui_mono_w(sub, 7) > max_px) break;
+            fit++;
+          }
+          memcpy(cur, ws, fit);
+          cur[fit] = '\0';
+          p = ws + fit;
+          break;
+        }
+      }
+      if (cur[0]) {
+        snprintf(lines[nlines++], sizeof(lines[0]), "%s", cur);
+      }
+    }
+  }
+
+  int box_h = nlines * 15 + 14;
+  if (box_h < 46) box_h = 46;
   Rectangle cbox = {(float)x, (float)y, (float)w, (float)box_h};
   DrawRectangleRounded(cbox, 0.06f, 4, COLOR_TERMINAL_BG);
   DrawRectangleRoundedLinesEx(cbox, 0.06f, 4, 1.0f, ui_alpha(COLOR_BORDER, 110));
   BeginScissorModeScaled(x + 2, y + 2, w - 4, box_h - 4);
-  int max_c = (w - 14) / 6;
-  if (max_c < 24) max_c = 24;
-  size_t clen = strlen(cmd), pos = 0;
-  int cy_l = y + 8;
-  while (pos < clen && cy_l + 13 <= y + box_h - 4) {
-    char seg[128];
-    size_t take = clen - pos;
-    if ((int)take > max_c) take = (size_t)max_c;
-    if (take >= sizeof(seg)) take = sizeof(seg) - 1;
-    memcpy(seg, cmd + pos, take);
-    seg[take] = '\0';
-    DrawTextMono(seg, x + 7, cy_l, 7, COLOR_GREEN);
-    pos += take;
-    cy_l += 15;
+  for (int li = 0; li < nlines; li++) {
+    DrawTextMono(lines[li], x + 8, y + 8 + li * 15, 7, COLOR_GREEN);
   }
   EndScissorMode();
   y += box_h + 8;

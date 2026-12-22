@@ -25,6 +25,7 @@ double g_mon_notice_ts = 0;
 int g_ids_alert_map[IDS_MAX_GUI_ALERTS];
 int g_ids_alert_view_count = 0;
 int g_ids_sev_filter = -1;
+int g_w_scope_only = 0; /* 0 = show all alerts (live + history), 1 = Watchlist hosts only */
 
 /* ===== Dosya ici prototipler ===== */
 static int severity_rank(const char *sev);
@@ -77,12 +78,8 @@ const char *mon_host_mode_label(const char *ip, Color *col_out) {
     return "NETFLOW";
   }
   if (mon_list_has(ip)) {
-    if (full_monitor_get_capture_mode() == CAPTURE_MODE_ACTIVE_GW_MITM) {
-      if (col_out) *col_out = COLOR_ORANGE;
-      return "ARP-MITM";
-    }
-    if (col_out) *col_out = COLOR_TEXT_SEC;
-    return "PASSIVE";
+    if (col_out) *col_out = COLOR_ORANGE;
+    return "ARP-MITM";
   }
   if (col_out) *col_out = COLOR_TEXT_DIM;
   return "";
@@ -132,11 +129,13 @@ void ids_rebuild_alert_view(void) {
   g_ids_alert_view_count = 0;
   for (int i = 0; i < g_ids_alert_count; i++) {
     IdsGuiAlert *va = &g_ids_alerts_snapshot[i];
-    /* Remote sensor alerts (ashwire-probe / netflow / agent) always surface even
-     * if their remote subnet is not in the local machine's watchlist. */
-    int is_remote = (va->sensor_id[0] != '\0' && strcmp(va->sensor_id, "local") != 0);
-    if (!is_remote && !mon_list_has(va->src_ip) && !mon_list_has(va->dst_ip))
-      continue;
+    /* Optional watchlist-only scope filter (off by default so persisted
+     * history and all detected alerts are immediately inspectable in WARDEN). */
+    if (g_w_scope_only) {
+      int is_remote = (va->sensor_id[0] != '\0' && strcmp(va->sensor_id, "local") != 0);
+      if (!is_remote && !mon_list_has(va->src_ip) && !mon_list_has(va->dst_ip))
+        continue;
+    }
     /* Onem derecesi filtresi: secili seviye disi kayitlari gizle. */
     if (g_ids_sev_filter >= 0 &&
         severity_rank(va->severity) != g_ids_sev_filter)

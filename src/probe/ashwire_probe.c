@@ -112,10 +112,10 @@ static void probe_status_line(char *out, size_t outsz) {
     if (uptime < 0) uptime = 0;
     snprintf(out, outsz,
              "{\"type\":\"status\",\"sensor\":\"%s\",\"uptime\":%ld,\"iface\":\"%s\","
-             "\"capture\":\"%s\",\"packets\":%llu,\"alerts\":%llu,"
+             "\"capture\":\"dpi\",\"packets\":%llu,\"alerts\":%llu,"
              "\"suppressed\":%llu,\"trackers\":%d,\"flows\":%u,\"hosts\":%u,"
              "\"rules\":%d}\n",
-             sname, uptime, iface, capture_mode_name(full_monitor_get_capture_mode()),
+             sname, uptime, iface,
              (unsigned long long)g_ids.total_pkts_processed,
              (unsigned long long)g_ids.total_alerts,
              (unsigned long long)g_ids.suppressed_fps,
@@ -654,7 +654,6 @@ int main(int argc, char *argv[]) {
 
     g_start_time = time(NULL);
     if (!replay_pcap) {
-        full_monitor_set_capture_mode(CAPTURE_MODE_PASSIVE);
         full_monitor_start(iface);
     }
 

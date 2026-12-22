@@ -1,0 +1,14 @@
+id: spring-actuator-env
+name: Exposed Spring Boot Actuator Environment
+severity: HIGH
+protocol: http
+ports: [8080, 8081, 8000, 80, 443, 8443]
+services: [http, https, http-alt]
+request:
+  method: GET
+  path: /actuator/env
+matchers:
+  status: [200]
+  condition: or
+  contains: ["activeProfiles", "propertySources"]
+recommendation: Disable public exposure of /actuator/env and require Spring Security authentication.

@@ -17,8 +17,13 @@
 #include "cve_nvd.h"
 #include "cve_update.h"
 #include "audit_probe.h"
+#include "sonar_import.h"
+#include "sonar_yaml.h"
 #include <stdlib.h>
 #include <sys/stat.h>
+#include <unistd.h>
+#include <sys/wait.h>
+#include <fcntl.h>
 
 /* ================= Durum ================= */
 #define PS_UI_ROW_H        22
@@ -35,6 +40,77 @@ static CveNvdInfo     g_ps_nvd_info;
 static volatile int   g_ps_upd_busy = 0;
 static volatile int   g_ps_upd_done = 0;
 static char           g_ps_upd_msg[160] = "";
+
+/* --- Faz 4: Nmap/Masscan/Nessus Import Modal & YAML Custom Probes Modal --- */
+static int            g_ps_imp_modal = 0;
+static int            g_ps_imp_just_opened = 0;
+static char           g_ps_imp_path[256] = "";
+static int            g_ps_imp_edit = 0;
+static char           g_ps_imp_status[192] = "";
+static int            g_ps_imp_err = 0;
+static volatile int   g_ps_imp_browse_busy = 0;
+static volatile int   g_ps_imp_browse_ready = 0;
+static char           g_ps_imp_browse_res[256] = "";
+
+static int            g_ps_yaml_modal = 0;
+static int            g_ps_yaml_just_opened = 0;
+static float          g_ps_yaml_scroll = 0.0f;
+static volatile int   g_ps_yaml_running = 0;
+static volatile int   g_ps_yaml_done = 0;
+static char           g_ps_yaml_status[160] = "";
+
+static void *ps_imp_browse_thread(void *arg) {
+    (void)arg;
+    int pfd[2];
+    if (pipe(pfd) == 0) {
+        pid_t pid = fork();
+        if (pid == 0) {
+            close(pfd[0]);
+            dup2(pfd[1], 1);
+            int dn = open("/dev/null", O_WRONLY);
+            if (dn >= 0) { dup2(dn, 2); if (dn > 2) close(dn); }
+            close(pfd[1]);
+            char *zargv[] = {
+                "zenity", "--file-selection", "--title=Import Nmap / Masscan / Nessus",
+                "--file-filter=Scan Reports (*.xml *.json *.nessus) | *.xml *.json *.nessus",
+                "--file-filter=All files | *", NULL
+            };
+            execvp("zenity", zargv);
+            char *kargv[] = { "kdialog", "--getopenfilename", ".", "*.xml *.json *.nessus", NULL };
+            execvp("kdialog", kargv);
+            _exit(127);
+        }
+        close(pfd[1]);
+        char out[256] = {0};
+        ssize_t n = read(pfd[0], out, sizeof(out) - 1);
+        close(pfd[0]);
+        int st = 0;
+        if (pid > 0) waitpid(pid, &st, 0);
+        if (n > 0) {
+            while (n > 0 && (out[n - 1] == '\n' || out[n - 1] == '\r')) out[--n] = '\0';
+            if (out[0]) {
+                snprintf(g_ps_imp_browse_res, sizeof(g_ps_imp_browse_res), "%s", out);
+                g_ps_imp_browse_ready = 1;
+            }
+        }
+    }
+    g_ps_imp_browse_busy = 0;
+    return NULL;
+}
+
+static void *ps_yaml_run_thread(void *arg) {
+    (void)arg;
+    int nf = sonar_yaml_run_all_targets(1200);
+    snprintf(g_ps_yaml_status, sizeof(g_ps_yaml_status),
+             nf > 0 ? "YAML probes complete: %d finding(s) added to Audit Findings"
+                    : "YAML probes complete: no issues matched open ports", nf);
+    g_ps_yaml_done = 1;
+    g_ps_yaml_running = 0;
+    return NULL;
+}
+
+static void ps_draw_import_modal(int W, int H);
+static void ps_draw_yaml_modal(int W, int H);
 
 static void ps_msg(const char *s);
 
@@ -1000,19 +1076,38 @@ static void ps_draw_target_list(int x, int y, int w, int h) {
                      COLOR_SURFACE, ui_alpha(COLOR_BORDER, 120));
     DrawTextC("RESULTS", x + 10, y + 8, 9, COLOR_ACCENT);
 
-    /* Sağ üst: UPDATE NVD/KEV + RELOAD CVE + DB durumu */
-    int rw = ui_text_w("RELOAD CVE", 8) + 16;
+    /* Sağ üst: IMPORT + YAML PROBES + UPDATE NVD/KEV + RELOAD CVE */
+    int rw = ui_text_w("RELOAD CVE", 7) + 14;
     Rectangle rbtn = {(float)(x + w - rw - 8), (float)(y + 4), (float)rw, 18};
     if (ps_chip(rbtn, "RELOAD CVE", 0, COLOR_ACCENT2, 1)) {
         ps_reload_cve_db();
         cve_nvd_get_info(&g_ps_nvd_info);
     }
 
-    const char *ulbl = g_ps_upd_busy ? "UPDATING..." : "UPDATE NVD/KEV";
-    int uw = ui_text_w(ulbl, 8) + 16;
-    Rectangle ubtn = {rbtn.x - 6.0f - (float)uw, (float)(y + 4), (float)uw, 18};
+    const char *ulbl = g_ps_upd_busy ? "UPDATING..." : "UPDATE NVD";
+    int uw = ui_text_w(ulbl, 7) + 14;
+    Rectangle ubtn = {rbtn.x - 5.0f - (float)uw, (float)(y + 4), (float)uw, 18};
     if (ps_chip(ubtn, ulbl, g_ps_upd_busy, COLOR_GREEN, !g_ps_upd_busy))
         ps_start_nvd_update();
+
+    char ylbl[28];
+    snprintf(ylbl, sizeof(ylbl), "YAML (%d)", sonar_yaml_count());
+    int yw = ui_text_w(ylbl, 7) + 14;
+    Rectangle ybtn = {ubtn.x - 5.0f - (float)yw, (float)(y + 4), (float)yw, 18};
+    if (ps_chip(ybtn, ylbl, g_ps_yaml_modal, COLOR_SOFT_ORANGE, 1)) {
+        sonar_yaml_reload();
+        g_ps_yaml_scroll = 0.0f;
+        g_ps_yaml_modal = 1;
+        g_ps_yaml_just_opened = 1;
+    }
+
+    int iw = ui_text_w("IMPORT", 7) + 14;
+    Rectangle ibtn = {ybtn.x - 5.0f - (float)iw, (float)(y + 4), (float)iw, 18};
+    if (ps_chip(ibtn, "IMPORT", g_ps_imp_modal, COLOR_GREEN, 1)) {
+        g_ps_imp_modal = 1;
+        g_ps_imp_just_opened = 1;
+        g_ps_imp_err = 0;
+    }
 
     char dbtxt[128];
     if (g_ps_cve_info.loaded) {
@@ -1026,7 +1121,7 @@ static void ps_draw_target_list(int x, int y, int w, int h) {
     } else {
         snprintf(dbtxt, sizeof(dbtxt), "CVE DB: not loaded");
     }
-    int db_lim = (int)ubtn.x - 10;
+    int db_lim = (int)ibtn.x - 10;
     int db_min_x = x + 152;
     if (db_lim - db_min_x > 80) {
         int dbw = ui_text_w(dbtxt, 7);
@@ -1602,13 +1697,14 @@ static void ps_draw_detail(int x, int y, int w, int h) {
 
 /* ================= Ana giriş ================= */
 int gui_sonar_modal_open(void) {
-    return (g_ps_combo_open || g_ps_audit_modal);
+    return (g_ps_combo_open || g_ps_audit_modal || g_ps_imp_modal || g_ps_yaml_modal);
 }
 
 void draw_panel_sonar(int W, int H) {
     if (!g_ps_init_done) {
         g_ps_init_done = 1;
         memset(&g_ps_view, 0, sizeof(g_ps_view));
+        sonar_yaml_init();
         ps_resolve_spec();
     }
 
@@ -1617,8 +1713,9 @@ void draw_panel_sonar(int W, int H) {
     int left_w = 304;
     int gap = 12;
 
-    /* Açılır liste veya audit modali açıkken alttaki kontroller etkileşimsiz kalır. */
-    g_ps_input_locked = g_ps_combo_open || g_ps_audit_modal;
+    /* Açılır liste veya modal açıkken alttaki kontroller etkileşimsiz kalır. */
+    int any_modal = g_ps_audit_modal || g_ps_imp_modal || g_ps_yaml_modal;
+    g_ps_input_locked = g_ps_combo_open || any_modal;
     int sonar_lock = g_ps_input_locked;
     if (sonar_lock) ui_set_input_locked(1);
 
@@ -1627,6 +1724,14 @@ void draw_panel_sonar(int W, int H) {
         cve_db_get_info(&g_ps_cve_info);
         cve_nvd_get_info(&g_ps_nvd_info);
         ps_msg(g_ps_upd_msg);
+    }
+    if (g_ps_yaml_done) {
+        g_ps_yaml_done = 0;
+        ps_msg(g_ps_yaml_status);
+    }
+    if (g_ps_imp_browse_ready) {
+        g_ps_imp_browse_ready = 0;
+        snprintf(g_ps_imp_path, sizeof(g_ps_imp_path), "%s", g_ps_imp_browse_res);
     }
 
     ps_sync_results();
@@ -1638,11 +1743,13 @@ void draw_panel_sonar(int W, int H) {
 
     if (sonar_lock) ui_set_input_locked(0);
 
-    /* En üst katman: opak açılır liste + Audit Findings modali. */
-    if (g_ps_audit_modal) ui_set_input_locked(1);
+    /* En üst katman: opak açılır liste + modallar. */
+    if (any_modal) ui_set_input_locked(1);
     ps_combo_overlay();
-    if (g_ps_audit_modal) ui_set_input_locked(0);
+    if (any_modal) ui_set_input_locked(0);
     if (g_ps_audit_modal) ps_draw_audit_modal(W, H);
+    if (g_ps_imp_modal)   ps_draw_import_modal(W, H);
+    if (g_ps_yaml_modal)  ps_draw_yaml_modal(W, H);
 
     /* Durum mesajı (6 sn) */
     if (g_ps_msg[0] && GetTime() - g_ps_msg_ts < 6.0) {
@@ -1780,4 +1887,187 @@ static void ps_draw_audit_modal(int W, int H) {
                !CheckCollisionPointRec(GetMousePosition(), mr)) {
         g_ps_audit_modal = 0;
     }
+}
+
+/* ========== Modal: Import Nmap XML / Masscan / Nessus ========== */
+static void ps_draw_import_modal(int W, int H) {
+    DrawRectangle(0, 0, W, H, (Color){0, 0, 0, 160});
+    int mw = 540, mh = 220;
+    if (mw > W - 40) mw = W - 40;
+    int mx = (W - mw) / 2, my = (H - mh) / 2;
+    Rectangle mr = {(float)mx, (float)my, (float)mw, (float)mh};
+    DrawRoundedPanel(mr, COLOR_PANEL, COLOR_BORDER);
+
+    int cx = mx + 14, cw = mw - 28, cy = my + 12;
+    DrawTextC("IMPORT EXTERNAL SCAN REPORT", cx, cy, 10, COLOR_TEXT);
+    if (ui_btn_ghost((Rectangle){(float)(mx + mw - 30), (float)(my + 8), 20.0f, 20.0f}, "x", 1, 1, 8) ||
+        IsKeyPressed(KEY_ESCAPE)) {
+        g_ps_imp_modal = 0;
+        g_ps_imp_edit = 0;
+        return;
+    }
+    cy += 24;
+    DrawRectangle(mx + 6, cy, mw - 12, 1, ui_alpha(COLOR_BORDER, 90));
+    cy += 12;
+
+    DrawTextC("Supports Nmap XML (.xml), Masscan (.json / .xml), and Nessus (.nessus)", cx, cy, 8, COLOR_TEXT_SEC);
+    cy += 20;
+
+    int brw = ui_text_w("BROWSE", 8) + 18;
+    int inw = cw - brw - 8;
+    Rectangle pbox = {(float)cx, (float)cy, (float)inw, 24.0f};
+    if (IsMouseButtonPressed(MOUSE_BUTTON_LEFT))
+        g_ps_imp_edit = CheckCollisionPointRec(GetMousePosition(), pbox) ? 1 : 0;
+    int ent = ui_textbox(pbox, g_ps_imp_path, (int)sizeof(g_ps_imp_path), g_ps_imp_edit != 0);
+    if (!g_ps_imp_path[0] && !g_ps_imp_edit)
+        ui_clip_text(cx + 8, cy + 7, 7, COLOR_TEXT_DIM, inw - 14, "/path/to/nmap.xml, masscan.json, or scan.nessus");
+
+    if (ui_action_btn((Rectangle){(float)(cx + inw + 8), (float)cy, (float)brw, 24.0f},
+                      "BROWSE", COLOR_ACCENT2, !g_ps_imp_browse_busy, 8)) {
+        g_ps_imp_browse_busy = 1;
+        platform_thread_t t;
+        if (platform_thread_create(&t, ps_imp_browse_thread, NULL) == 0) platform_thread_detach(t);
+        else g_ps_imp_browse_busy = 0;
+    }
+    cy += 34;
+
+    if (g_ps_imp_status[0]) {
+        ui_clip_text(cx, cy, 8, g_ps_imp_err ? COLOR_RED : COLOR_GREEN, cw, g_ps_imp_status);
+        cy += 18;
+    }
+
+    int by = my + mh - 36;
+    int imw = ui_text_w("IMPORT REPORT", 8) + 22;
+    if ((ui_btn_primary((Rectangle){(float)cx, (float)by, (float)imw, 24.0f},
+                        "IMPORT REPORT", g_ps_imp_path[0] != '\0', 8) ||
+         (ent && g_ps_imp_path[0]))) {
+        SonarImportStats st;
+        if (sonar_import_file(g_ps_imp_path, &st) == 0) {
+            g_ps_imp_err = 0;
+            snprintf(g_ps_imp_status, sizeof(g_ps_imp_status),
+                     "Imported %s: %d host(s) · %d open ports · %d CVEs · %d audit findings",
+                     sonar_import_format_name(st.format),
+                     st.hosts_imported, st.ports_imported, st.vulns_imported, st.findings_imported);
+            g_ps_view_gen = 0;
+            g_ps_last_copy = 0;
+            ps_msg(g_ps_imp_status);
+        } else {
+            g_ps_imp_err = 1;
+            snprintf(g_ps_imp_status, sizeof(g_ps_imp_status), "%s",
+                     st.err[0] ? st.err : "Import failed");
+        }
+    }
+
+    int clw = ui_text_w("CLOSE", 8) + 20;
+    if (ui_action_btn((Rectangle){(float)(mx + mw - 14 - clw), (float)by, (float)clw, 24.0f},
+                      "CLOSE", COLOR_TEXT_SEC, 1, 8)) {
+        g_ps_imp_modal = 0;
+        g_ps_imp_edit = 0;
+    }
+
+    if (g_ps_imp_just_opened) g_ps_imp_just_opened = 0;
+    else if (IsMouseButtonPressed(MOUSE_BUTTON_LEFT) && !CheckCollisionPointRec(GetMousePosition(), mr)) {
+        g_ps_imp_modal = 0;
+        g_ps_imp_edit = 0;
+    }
+}
+
+/* ========== Modal: SONAR Custom YAML Probes ========== */
+static void ps_draw_yaml_modal(int W, int H) {
+    DrawRectangle(0, 0, W, H, (Color){0, 0, 0, 160});
+    int mw = 620, mh = 400;
+    if (mw > W - 40) mw = W - 40;
+    if (mh > H - 60) mh = H - 60;
+    int mx = (W - mw) / 2, my = (H - mh) / 2;
+    Rectangle mr = {(float)mx, (float)my, (float)mw, (float)mh};
+    DrawRoundedPanel(mr, COLOR_PANEL, COLOR_BORDER);
+
+    int cx = mx + 14, cw = mw - 28, cy = my + 12;
+    DrawTextC("CUSTOM YAML PROBES", cx, cy, 10, COLOR_TEXT);
+    if (ui_btn_ghost((Rectangle){(float)(mx + mw - 30), (float)(my + 8), 20.0f, 20.0f}, "x", 1, 1, 8) ||
+        IsKeyPressed(KEY_ESCAPE)) {
+        g_ps_yaml_modal = 0;
+        return;
+    }
+    cy += 24;
+    DrawRectangle(mx + 6, cy, mw - 12, 1, ui_alpha(COLOR_BORDER, 90));
+    cy += 10;
+
+    ui_clip_text(cx, cy, 7, COLOR_TEXT_DIM, cw,
+                 "Templates loaded from assets/probes/ and ~/.config/ashwire/probes/*.yaml (also run with Active Audit)");
+    cy += 18;
+
+    SonarYamlProbe list[SONAR_YAML_MAX_PROBES];
+    int pn = sonar_yaml_list(list, SONAR_YAML_MAX_PROBES);
+    int lh = (my + mh - 48) - cy;
+    if (lh < 80) lh = 80;
+    Rectangle lr = {(float)cx, (float)cy, (float)cw, (float)lh};
+    DrawRectangleRounded(lr, 0.03f, 4, COLOR_TERMINAL_BG);
+    DrawRectangleRoundedLinesEx(lr, 0.03f, 4, 1.0f, ui_alpha(COLOR_BORDER, 110));
+
+    if (pn == 0) {
+        DrawTextC("No YAML probe templates loaded.", cx + 12, cy + 14, 8, COLOR_TEXT_DIM);
+    } else {
+        const int row_h = 44;
+        float ch = (float)(pn * row_h + 6);
+        float max_sc = ch - (float)lh;
+        if (max_sc < 0.0f) max_sc = 0.0f;
+        if (CheckCollisionPointRec(GetMousePosition(), lr) && max_sc > 0.0f) {
+            g_ps_yaml_scroll -= GetMouseWheelMove() * 32.0f;
+            if (g_ps_yaml_scroll < 0.0f) g_ps_yaml_scroll = 0.0f;
+            if (g_ps_yaml_scroll > max_sc) g_ps_yaml_scroll = max_sc;
+        }
+        BeginScissorModeScaled(cx + 2, cy + 2, cw - 10, lh - 4);
+        for (int i = 0; i < pn; i++) {
+            int ry0 = cy + 4 + i * row_h - (int)g_ps_yaml_scroll;
+            if (ry0 + row_h < cy || ry0 > cy + lh) continue;
+            const SonarYamlProbe *p = &list[i];
+            Rectangle rr = {(float)(cx + 4), (float)ry0, (float)(cw - 14), (float)(row_h - 4)};
+            DrawRectangleRounded(rr, 0.08f, 4, (i & 1) ? COLOR_SURFACE2 : COLOR_SURFACE);
+            int bx = cx + 10;
+            bx += ui_pill_badge(bx, ry0 + 4, p->severity, 7, severity_color(p->severity)) + 6;
+            bx += ui_pill_badge(bx, ry0 + 4, p->protocol, 7, COLOR_ACCENT2) + 6;
+            ui_clip_text(bx, ry0 + 6, 8, COLOR_TEXT, (cx + cw - 18) - bx, p->name);
+
+            char sub[192];
+            if (strcmp(p->protocol, "tcp") == 0)
+                snprintf(sub, sizeof(sub), "id: %s  ·  ports: %d  ·  file: %s",
+                         p->id, p->port_count > 0 ? p->ports[0] : 0, p->source_file);
+            else
+                snprintf(sub, sizeof(sub), "id: %s  ·  %s %s  ·  file: %s",
+                         p->id, p->method, p->path, p->source_file);
+            ui_clip_text(cx + 10, ry0 + 23, 7, COLOR_TEXT_DIM, cw - 28, sub);
+        }
+        EndScissorMode();
+        if (max_sc > 0.0f)
+            draw_custom_scrollbar((float)(cx + cw - 7), (float)cy, 5.0f, (float)lh, ch, &g_ps_yaml_scroll);
+    }
+
+    int by = my + mh - 36;
+    const char *rlbl = g_ps_yaml_running ? "RUNNING..." : "RUN ON TARGETS";
+    int runw = ui_text_w(rlbl, 8) + 20;
+    if (ui_btn_primary((Rectangle){(float)cx, (float)by, (float)runw, 24.0f},
+                       rlbl, !g_ps_yaml_running && g_ps_sums_n > 0 && pn > 0, 8)) {
+        g_ps_yaml_running = 1;
+        g_ps_yaml_done = 0;
+        platform_thread_t t;
+        if (platform_thread_create(&t, ps_yaml_run_thread, NULL) == 0) platform_thread_detach(t);
+        else g_ps_yaml_running = 0;
+    }
+    int relw = ui_text_w("RELOAD", 8) + 18;
+    if (ui_action_btn((Rectangle){(float)(cx + runw + 8), (float)by, (float)relw, 24.0f},
+                      "RELOAD", COLOR_ACCENT2, !g_ps_yaml_running, 8)) {
+        int n = sonar_yaml_reload();
+        snprintf(g_ps_yaml_status, sizeof(g_ps_yaml_status), "Reloaded %d YAML probe(s)", n);
+        ps_msg(g_ps_yaml_status);
+    }
+    int clw = ui_text_w("CLOSE", 8) + 20;
+    if (ui_action_btn((Rectangle){(float)(mx + mw - 14 - clw), (float)by, (float)clw, 24.0f},
+                      "CLOSE", COLOR_TEXT_SEC, 1, 8)) {
+        g_ps_yaml_modal = 0;
+    }
+
+    if (g_ps_yaml_just_opened) g_ps_yaml_just_opened = 0;
+    else if (IsMouseButtonPressed(MOUSE_BUTTON_LEFT) && !CheckCollisionPointRec(GetMousePosition(), mr))
+        g_ps_yaml_modal = 0;
 }

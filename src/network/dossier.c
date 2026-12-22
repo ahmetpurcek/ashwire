@@ -1493,7 +1493,7 @@ static int dos_export_html(FILE *fp, const DossierSnapshot *snap,
                     h->is_gateway ? "GW " : "",
                     h->is_local ? "LOCAL " : "",
                     h->is_arp_blocked ? "ARP-CUT " : "",
-                    h->aegis_active_count > 0 ? "AEGIS " : (h->is_monitored ? "WATCHED" : "PASSIVE"));
+                    h->aegis_active_count > 0 ? "AEGIS " : (h->is_monitored ? "WATCHED" : "UNWATCHED"));
         }
         fputs("</tbody></table></div>\n", fp);
     }
@@ -1765,7 +1765,7 @@ static int dos_export_md(FILE *fp, const DossierSnapshot *snap,
             fprintf(fp, " | **%d** (%s) | %d / %d | %d | %s |\n",
                     h->risk_total, dossier_risk_label(h->risk_grade),
                     h->open_ports_total, h->vuln_total, h->alert_total,
-                    h->is_arp_blocked ? "ARP CUT" : (h->is_monitored ? "WATCHED" : "PASSIVE"));
+                    h->is_arp_blocked ? "ARP CUT" : (h->is_monitored ? "WATCHED" : "UNWATCHED"));
         }
         fputc('\n', fp);
     }

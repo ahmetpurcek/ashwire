@@ -2924,10 +2924,29 @@ static void ids_ext_check(const IdsPktInfo *pi, const PacketRecord *pkt) {
             int s_ti = 0;
             if (wardensig_ja3s_known_bad(ja3s, &badname)) {
                 s_ti = 1;
-                snprintf(desc, sizeof(desc), "JA3S=%s (%s)", ja3s,
-                         badname ? badname : "known C2 server");
-                ids_raise_alert("Malicious TLS Server Fingerprint (JA3S)",
-                                "CRITICAL", SCORE_KRITIK, pi, desc);
+                /* JA3S alone has low entropy on standard port 443; escalate to
+                 * HIGH/CRITICAL only when corroborated by TI IP hit or non-443 port. */
+                char ti_s[32] = {0}, ti_l[48] = {0};
+                int ip_corrob = threat_intel_check_ip(pi->src_ip, ti_s, sizeof(ti_s),
+                                                      ti_l, sizeof(ti_l));
+                int non_std_port = (pi->src_port != 443 && pi->src_port != 8443);
+                if (ip_corrob) {
+                    snprintf(desc, sizeof(desc), "JA3S=%s (%s) + TI IP hit (%s)",
+                             ja3s, badname ? badname : "C2 server",
+                             ti_l[0] ? ti_l : ti_s);
+                    ids_raise_alert("Malicious TLS Server Fingerprint (JA3S)",
+                                    "CRITICAL", SCORE_KRITIK, pi, desc);
+                } else if (non_std_port) {
+                    snprintf(desc, sizeof(desc), "JA3S=%s (%s) on non-standard port %u",
+                             ja3s, badname ? badname : "C2 server", (unsigned)pi->src_port);
+                    ids_raise_alert("Suspicious TLS Server Fingerprint (JA3S)",
+                                    "HIGH", SCORE_YUKSEK, pi, desc);
+                } else {
+                    snprintf(desc, sizeof(desc), "JA3S=%s (%s) — TLS server fingerprint match (verify destination)",
+                             ja3s, badname ? badname : "known C2 profile");
+                    ids_raise_alert("Suspicious TLS Server Fingerprint (JA3S)",
+                                    "MEDIUM", SCORE_ORTA, pi, desc);
+                }
             }
             telemetry_record_tls(sip_s, dip_s, pi->src_port, pdir,
                                  "", "", "", ja3s, badname ? badname : "ServerHello", s_ti);
@@ -4929,8 +4948,11 @@ void ids_clear_alerts(void) {
  * Dizini 0..g_alert_count-1 arasinda olmali (GUI snapshot indeksi). */
 int ids_remove_alert(int index) {
     int ok = 0;
+    IdsGuiAlert cp;
+    memset(&cp, 0, sizeof(cp));
     platform_mutex_lock(&g_ids_lock);
     if (index >= 0 && index < g_alert_count) {
+        cp = g_alert_buf[index];
         if (index + 1 < g_alert_count) {
             memmove(&g_alert_buf[index], &g_alert_buf[index + 1],
                     sizeof(IdsGuiAlert) * (g_alert_count - index - 1));
@@ -4940,6 +4962,9 @@ int ids_remove_alert(int index) {
         ok = 1;
     }
     platform_mutex_unlock(&g_ids_lock);
+    if (ok && storage_is_ready()) {
+        storage_delete_alert(cp.sig_name, cp.src_ip, cp.dst_ip);
+    }
     return ok;
 }
 
@@ -5225,6 +5250,10 @@ int ids_restore_from_storage(int days_back) {
     if (n <= 0) { free(recs); return 0; }
 
     /* Insert oldest -> newest so WARDEN's chronological buffer preserves order */
+    time_t now_ts = time(NULL);
+    struct tm now_tm;
+    localtime_r(&now_ts, &now_tm);
+
     platform_mutex_lock(&g_ids_lock);
     int added = 0;
     for (int i = n - 1; i >= 0; i--) {
@@ -5237,11 +5266,16 @@ int ids_restore_from_storage(int days_back) {
         dst->src_port = (uint16_t)recs[i].src_port;
         dst->dst_port = (uint16_t)recs[i].dst_port;
         struct tm tmv;
-        if (recs[i].ts > 0 && localtime_r(&recs[i].ts, &tmv))
-            snprintf(dst->timestamp, sizeof(dst->timestamp), "%02d:%02d:%02d",
-                     tmv.tm_hour, tmv.tm_min, tmv.tm_sec);
-        else
+        if (recs[i].ts > 0 && localtime_r(&recs[i].ts, &tmv)) {
+            if (tmv.tm_year == now_tm.tm_year && tmv.tm_yday == now_tm.tm_yday)
+                snprintf(dst->timestamp, sizeof(dst->timestamp), "%02d:%02d:%02d",
+                         tmv.tm_hour, tmv.tm_min, tmv.tm_sec);
+            else
+                snprintf(dst->timestamp, sizeof(dst->timestamp), "%02d-%02d %02d:%02d",
+                         tmv.tm_mon + 1, tmv.tm_mday, tmv.tm_hour, tmv.tm_min);
+        } else {
             snprintf(dst->timestamp, sizeof(dst->timestamp), "--:--:--");
+        }
         dst->score = recs[i].score;
         snprintf(dst->severity, sizeof(dst->severity), "%.15s",
                  ash_sev_canonical(ash_sev_parse(recs[i].severity)));
@@ -5264,6 +5298,35 @@ int ids_restore_from_storage(int days_back) {
         dst->process_pid = (uint32_t)(recs[i].process_pid > 0 ? recs[i].process_pid : 0);
         snprintf(dst->username, sizeof(dst->username), "%.31s", recs[i].username);
         snprintf(dst->evidence_pcap, sizeof(dst->evidence_pcap), "%.127s", recs[i].evidence_pcap);
+
+        /* Rebuild Threat Map & Correlated Incidents for restored non-FP alerts */
+        if (dst->status != IDS_ALERT_STATUS_FALSEPOS) {
+            uint32_t sip = ids_demo_parse_ip(dst->src_ip);
+            uint32_t dip = ids_demo_parse_ip(dst->dst_ip);
+            uint32_t pts = (uint32_t)(dst->score * 100.0);
+            if (pts < 15) pts = 15;
+            if (pts > 100) pts = 100;
+            uint32_t flg = ids_sig_flags(dst->sig_name);
+            if (sip) {
+                IdsHost *sh = ids_host_get_or_create(sip);
+                if (sh) {
+                    if (pts > sh->attack_score) sh->attack_score = pts;
+                    sh->flags |= flg;
+                    sh->last_seen = now_ts;
+                }
+            }
+            if (dip && dip != sip) {
+                IdsHost *dh = ids_host_get_or_create(dip);
+                if (dh) {
+                    uint32_t vpts = pts > 10 ? pts - 10 : pts;
+                    if (vpts > dh->victim_score) dh->victim_score = vpts;
+                    dh->last_seen = now_ts;
+                }
+            }
+            if (sip && dip) {
+                ids_incident_update(sip, dip, dst->sig_name, dst->severity, dst->score);
+            }
+        }
         added++;
     }
     if (added > 0) g_ids.total_alerts += (uint64_t)added;

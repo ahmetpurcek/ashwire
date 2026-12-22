@@ -25,7 +25,11 @@ typedef struct {
     char     err[160];
 } SiphonReplayStats;
 
-/* Donus: 0 basarili, -1 hata (st->err dolu). */
+/* Donus: 0 basarili, -1 hata (st->err dolu).
+ * run_ids=0: yalnizca SIPHON paket inceleme (canli WARDEN'i tetiklemez/kirletmez).
+ * run_ids=1: offline WARDEN IDS + ATLAS analiziyle tam replay. */
+int siphon_replay_file_ex(const char *path, int max_packets, int use_scope_all,
+                          int run_ids, SiphonReplayStats *st);
 int siphon_replay_file(const char *path, int max_packets, int use_scope_all,
                        SiphonReplayStats *st);
 

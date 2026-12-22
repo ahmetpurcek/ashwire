@@ -4197,14 +4197,35 @@ void portscan_start_list(const char *target_ip, PortScanType type,
 
 /* ---------- Demo modu: hedef sonucu ekle ---------- */
 void portscan_demo_add_target(const PortScanResults *res) {
-    if (!g_initialized || !res || !res->target_ip[0]) return;
-    PsTargetRecord *rec = calloc(1, sizeof(PsTargetRecord));
-    if (!rec) return;
-    strncpy(rec->target_ip, res->target_ip, MAX_IP_LEN - 1);
-    struct in_addr a;
-    if (inet_pton(AF_INET, res->target_ip, &a) == 1) rec->ip_addr = a.s_addr;
-    platform_mutex_init(&rec->lock);
-    platform_mutex_init(&rec->rtt_lock);
+    portscan_import_add_target(res);
+}
+
+void portscan_import_add_target(const PortScanResults *res) {
+    if (!g_initialized) portscan_init();
+    if (!res || !res->target_ip[0]) return;
+
+    platform_mutex_lock(&g_targets_lock);
+    PsTargetRecord *rec = g_targets;
+    while (rec) {
+        if (strcmp(rec->target_ip, res->target_ip) == 0) break;
+        rec = rec->next;
+    }
+    if (!rec) {
+        rec = calloc(1, sizeof(PsTargetRecord));
+        if (!rec) { platform_mutex_unlock(&g_targets_lock); return; }
+        strncpy(rec->target_ip, res->target_ip, MAX_IP_LEN - 1);
+        struct in_addr a;
+        if (inet_pton(AF_INET, res->target_ip, &a) == 1) rec->ip_addr = a.s_addr;
+        platform_mutex_init(&rec->lock);
+        platform_mutex_init(&rec->rtt_lock);
+        PsTargetRecord **pp = &g_targets;
+        while (*pp) pp = &(*pp)->next;
+        *pp = rec;
+        g_target_count++;
+    }
+    platform_mutex_lock(&rec->lock);
+    uint64_t next_gen = rec->data.generation + 1;
+    free(rec->data.ports);
     rec->data = *res;
     rec->data.ports = NULL;
     rec->data.ports_capacity = 0;
@@ -4219,11 +4240,7 @@ void portscan_demo_add_target(const PortScanResults *res) {
             rec->data.ports_count = 0;
         }
     }
-    rec->data.generation = 1;
-    platform_mutex_lock(&g_targets_lock);
-    PsTargetRecord **pp = &g_targets;
-    while (*pp) pp = &(*pp)->next;
-    *pp = rec;
-    g_target_count++;
+    rec->data.generation = next_gen;
+    platform_mutex_unlock(&rec->lock);
     platform_mutex_unlock(&g_targets_lock);
 }

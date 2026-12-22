@@ -11,6 +11,7 @@
  */
 #include "gui_internal.h"
 #include "siphon_replay.h"
+#include "siphon_stats.h"
 #include "tcp_stream.h"
 #include "object_export.h"
 #include "tls_decrypt.h"
@@ -101,6 +102,26 @@ static int           g_stream_has_data = 0;
 static char          g_stream_err[160] = "";
 static char          g_stream_title[128] = "";
 
+/* --- Faz 4: SIPHON Conversations & I/O Traffic Graph Modals --- */
+static int                 g_conv_modal_open = 0;
+static int                 g_conv_modal_just_opened = 0;
+static int                 g_conv_sort = 0; /* 0=Bytes, 1=Pkts, 2=Duration */
+static float               g_conv_scroll = 0.0f;
+static SiphonConversation  g_convs[SIPHON_CONV_MAX];
+static int                 g_conv_count = 0;
+
+static int                 g_io_modal_open = 0;
+static int                 g_io_modal_just_opened = 0;
+static int                 g_io_unit_bytes = 0; /* 0=Packets, 1=KB */
+static int                 g_io_show_tcp = 1;
+static int                 g_io_show_udp = 1;
+static int                 g_io_show_web = 1;
+static int                 g_io_show_dns = 1;
+static SiphonIoGraph       g_io_graph;
+
+static void nm_draw_conv_modal(int W, int H);
+static void nm_draw_io_modal(int W, int H);
+
 static void nm_refresh_evidence_list(void) {
   g_ev_count = 0;
   char dir[320];
@@ -165,48 +186,62 @@ static void *nm_browse_thread(void *arg) {
   return NULL;
 }
 
+typedef struct {
+  char path[512];
+  int  run_ids; /* 0 = read-only SIPHON inspection, 1 = offline WARDEN IDS replay */
+} NmReplayArg;
+
 static void *nm_replay_thread(void *arg) {
-  char *path = (char *)arg;
-  if (!path) { g_pcap_replay_busy = 0; return NULL; }
+  NmReplayArg *ra = (NmReplayArg *)arg;
+  if (!ra || !ra->path[0]) { free(ra); g_pcap_replay_busy = 0; return NULL; }
   capture_stop_all();
   full_monitor_clear();
-  atlas_set_offline_mode(1);
+  if (ra->run_ids) atlas_set_offline_mode(1);
   SiphonReplayStats st;
-  int rc = siphon_replay_file(path, 0, 1, &st);
-  atlas_set_offline_mode(0);
+  int rc = siphon_replay_file_ex(ra->path, 0, 1, ra->run_ids, &st);
+  if (ra->run_ids) atlas_set_offline_mode(0);
   if (rc == 0) {
-    snprintf(g_pcap_loaded_path, sizeof(g_pcap_loaded_path), "%s", path);
+    snprintf(g_pcap_loaded_path, sizeof(g_pcap_loaded_path), "%s", ra->path);
     snprintf(g_nm_target, sizeof(g_nm_target), "*");
     g_nm_flow_dirty = 1;
     g_scroll_nm_flows = 0;
     g_selected_packet_num = -1;
     g_pcap_modal_err = 0;
-    snprintf(g_pcap_modal_status, sizeof(g_pcap_modal_status),
-             "Loaded %llu pkts · %llu alerts · %d hosts",
-             (unsigned long long)st.packets, (unsigned long long)st.alerts, st.hosts);
+    if (ra->run_ids) {
+      snprintf(g_pcap_modal_status, sizeof(g_pcap_modal_status),
+               "Replayed %llu pkts through WARDEN · %llu alerts · %d hosts",
+               (unsigned long long)st.packets, (unsigned long long)st.alerts, st.hosts);
+    } else {
+      snprintf(g_pcap_modal_status, sizeof(g_pcap_modal_status),
+               "Opened %llu packets in SIPHON (read-only)",
+               (unsigned long long)st.packets);
+    }
     mon_notice_set(g_pcap_modal_status);
   } else {
     g_pcap_modal_err = 1;
     snprintf(g_pcap_modal_status, sizeof(g_pcap_modal_status),
              "Failed: %s", st.err[0] ? st.err : "cannot open PCAP");
   }
-  free(path);
+  free(ra);
   g_pcap_replay_busy = 0;
   return NULL;
 }
 
-static void nm_start_replay(const char *path) {
+static void nm_start_replay_ex(const char *path, int run_ids) {
   if (!path || !path[0] || g_pcap_replay_busy) return;
-  char *dup = strdup(path);
-  if (!dup) return;
+  NmReplayArg *ra = (NmReplayArg *)calloc(1, sizeof(NmReplayArg));
+  if (!ra) return;
+  snprintf(ra->path, sizeof(ra->path), "%s", path);
+  ra->run_ids = run_ids ? 1 : 0;
   g_pcap_replay_busy = 1;
   g_pcap_modal_err = 0;
-  snprintf(g_pcap_modal_status, sizeof(g_pcap_modal_status), "Replaying PCAP...");
+  snprintf(g_pcap_modal_status, sizeof(g_pcap_modal_status),
+           run_ids ? "Replaying PCAP through WARDEN..." : "Opening PCAP in SIPHON...");
   platform_thread_t t;
-  if (platform_thread_create(&t, nm_replay_thread, dup) == 0) {
+  if (platform_thread_create(&t, nm_replay_thread, ra) == 0) {
     platform_thread_detach(t);
   } else {
-    free(dup);
+    free(ra);
     g_pcap_replay_busy = 0;
   }
 }
@@ -216,7 +251,9 @@ void gui_siphon_open_pcap(const char *path) {
   nm_refresh_evidence_list();
   if (path && path[0]) {
     snprintf(g_pcap_open_path, sizeof(g_pcap_open_path), "%s", path);
-    nm_start_replay(path);
+    /* Read-only inspection by default so viewing an old evidence PCAP never
+     * triggers duplicate live WARDEN alerts while monitoring is IDLE. */
+    nm_start_replay_ex(path, 0);
   } else {
     g_pcap_modal_open = 1;
     g_pcap_modal_just_opened = 1;
@@ -229,7 +266,8 @@ static void nm_draw_stream_modal(int W, int H);
 static void nm_draw_objects_modal(int W, int H);
 
 int gui_siphon_modal_open(void) {
-  return (g_pcap_modal_open || g_stream_modal_open || g_obj_modal_open);
+  return (g_pcap_modal_open || g_stream_modal_open || g_obj_modal_open ||
+          g_conv_modal_open || g_io_modal_open);
 }
 
 int gui_siphon_text_editing(void) {
@@ -1052,19 +1090,14 @@ void draw_panel_siphon(int W, int H) {
         snprintf(buf, sizeof(buf), "%d hosts monitored via gateway",
                  arp_spoof_get_target_count());
       else
-        snprintf(buf, sizeof(buf), "Passive target capture");
+        snprintf(buf, sizeof(buf), "Target packet capture");
       ui_clip_text(lx + 8, my, 7, mitm ? COLOR_SOFT_ORANGE : COLOR_TEXT_SEC,
                    lw - 16, buf);
       my += 14;
 
       if (!spoof_on) {
-        if (full_monitor_get_capture_mode() == CAPTURE_MODE_PASSIVE) {
-          ui_clip_text(lx + 8, my, 7, COLOR_TEXT_SEC, lw - 16,
-                       "Passive SPAN mode (ARP spoof disabled).");
-        } else {
-          ui_clip_text(lx + 8, my, 7, COLOR_RED, lw - 16,
-                       "Requires root / cap_net_raw.");
-        }
+        ui_clip_text(lx + 8, my, 7, COLOR_RED, lw - 16,
+                     "Requires root / cap_net_raw.");
         my += 14;
       }
       if (wlan) {
@@ -1452,6 +1485,43 @@ void draw_panel_siphon(int W, int H) {
         tlim = obx - 6;
       }
     }
+    {
+      int iow = ui_text_w("I/O GRAPH", 7) + 12;
+      int iox = tlim - iow;
+      if (iox > rx + 240) {
+        if (ui_action_btn((Rectangle){(float)iox, (float)(py + 6), (float)iow, 18.0f},
+                          "I/O GRAPH", COLOR_GREEN, nm_dpc > 0, 7)) {
+          PacketRecord *flat = (PacketRecord *)malloc((size_t)nm_dpc * sizeof(PacketRecord));
+          if (flat) {
+            for (int k = 0; k < nm_dpc; k++) flat[k] = *nm_disp_get(k);
+            siphon_build_io_graph(flat, nm_dpc, &g_io_graph);
+            free(flat);
+          }
+          g_io_modal_open = 1;
+          g_io_modal_just_opened = 1;
+        }
+        tlim = iox - 6;
+      }
+    }
+    {
+      int cvw = ui_text_w("CONV", 7) + 12;
+      int cvx = tlim - cvw;
+      if (cvx > rx + 230) {
+        if (ui_action_btn((Rectangle){(float)cvx, (float)(py + 6), (float)cvw, 18.0f},
+                          "CONV", COLOR_ACCENT2, nm_dpc > 0, 7)) {
+          PacketRecord *flat = (PacketRecord *)malloc((size_t)nm_dpc * sizeof(PacketRecord));
+          if (flat) {
+            for (int k = 0; k < nm_dpc; k++) flat[k] = *nm_disp_get(k);
+            g_conv_count = siphon_build_conversations(flat, nm_dpc, g_convs, SIPHON_CONV_MAX, g_conv_sort);
+            free(flat);
+          }
+          g_conv_scroll = 0.0f;
+          g_conv_modal_open = 1;
+          g_conv_modal_just_opened = 1;
+        }
+        tlim = cvx - 6;
+      }
+    }
     int ev_n = flight_rec_evidence_count();
     int ev_p = flight_rec_pending_count();
     if (flight_rec_active() || ev_n > 0) {
@@ -1787,6 +1857,8 @@ void draw_panel_siphon(int W, int H) {
   if (g_pcap_modal_open)   nm_draw_pcap_modal(W, H);
   if (g_stream_modal_open) nm_draw_stream_modal(W, H);
   if (g_obj_modal_open)    nm_draw_objects_modal(W, H);
+  if (g_conv_modal_open)   nm_draw_conv_modal(W, H);
+  if (g_io_modal_open)     nm_draw_io_modal(W, H);
 }
 
 /* ========== Modal: PCAP Replay & Flight Recorder Evidence ========== */
@@ -1819,11 +1891,12 @@ static void nm_draw_pcap_modal(int W, int H) {
   DrawRectangle(mx + 6, cy, mw - 12, 1, ui_alpha(COLOR_BORDER, 90));
   cy += 10;
 
-  DrawTextC("PCAP FILE PATH (replays into SIPHON + WARDEN + ATLAS + DOSSIER)", cx, cy, 7, COLOR_TEXT_DIM);
+  DrawTextC("PCAP FILE PATH (OPEN inspects packets read-only; REPLAY + IDS runs WARDEN)", cx, cy, 7, COLOR_TEXT_DIM);
   cy += 14;
-  int brw = ui_text_w("BROWSE", 8) + 18;
-  int ldw = ui_text_w(g_pcap_replay_busy ? "LOADING..." : "REPLAY", 8) + 20;
-  int inw = cw - brw - ldw - 12;
+  int brw = ui_text_w("BROWSE", 8) + 16;
+  int opw = ui_text_w(g_pcap_replay_busy ? "LOADING..." : "OPEN", 8) + 18;
+  int rpw = ui_text_w("REPLAY + IDS", 7) + 14;
+  int inw = cw - brw - opw - rpw - 18;
   if (inw < 120) inw = 120;
   Rectangle pbox = {(float)cx, (float)cy, (float)inw, 24.0f};
   if (IsMouseButtonPressed(MOUSE_BUTTON_LEFT))
@@ -1843,11 +1916,15 @@ static void nm_draw_pcap_modal(int W, int H) {
     else
       g_pcap_browse_busy = 0;
   }
-  if ((ui_action_btn((Rectangle){pbox.x + pbox.width + brw + 12, (float)cy, (float)ldw, 24.0f},
-                     g_pcap_replay_busy ? "LOADING..." : "REPLAY",
+  if ((ui_action_btn((Rectangle){pbox.x + pbox.width + brw + 12, (float)cy, (float)opw, 24.0f},
+                     g_pcap_replay_busy ? "LOADING..." : "OPEN",
                      COLOR_GREEN, !g_pcap_replay_busy && g_pcap_open_path[0] != '\0', 8) ||
        (ent && g_pcap_open_path[0] && !g_pcap_replay_busy))) {
-    nm_start_replay(g_pcap_open_path);
+    nm_start_replay_ex(g_pcap_open_path, 0);
+  }
+  if (ui_action_btn((Rectangle){pbox.x + pbox.width + brw + opw + 18, (float)cy, (float)rpw, 24.0f},
+                    "REPLAY + IDS", COLOR_AMBER, !g_pcap_replay_busy && g_pcap_open_path[0] != '\0', 7)) {
+    nm_start_replay_ex(g_pcap_open_path, 1);
   }
   cy += 30;
 
@@ -1897,12 +1974,17 @@ static void nm_draw_pcap_modal(int W, int H) {
       if (hov) DrawRectangleRec(rr, (Color){255, 255, 255, 10});
       const char *base = strrchr(g_ev_files[i], '/');
       base = base ? base + 1 : g_ev_files[i];
-      ui_clip_text((int)rr.x + 8, ry + 5, 8, COLOR_SOFT_ORANGE, (int)rr.width - 84, base);
-      Rectangle rpb = {rr.x + rr.width - 68, (float)(ry + 2), 64.0f, 18.0f};
-      if (ui_action_btn(rpb, "REPLAY", COLOR_GREEN, !g_pcap_replay_busy, 7) ||
-          (hov && IsMouseButtonPressed(MOUSE_BUTTON_LEFT))) {
+      ui_clip_text((int)rr.x + 8, ry + 5, 8, COLOR_SOFT_ORANGE, (int)rr.width - 134, base);
+      Rectangle opb = {rr.x + rr.width - 124, (float)(ry + 2), 54.0f, 18.0f};
+      Rectangle rpb = {rr.x + rr.width - 66,  (float)(ry + 2), 62.0f, 18.0f};
+      int over_rp = CheckCollisionPointRec(GetMousePosition(), rpb);
+      if (ui_action_btn(rpb, "IDS RUN", COLOR_AMBER, !g_pcap_replay_busy, 7)) {
         snprintf(g_pcap_open_path, sizeof(g_pcap_open_path), "%s", g_ev_files[i]);
-        nm_start_replay(g_ev_files[i]);
+        nm_start_replay_ex(g_ev_files[i], 1);
+      } else if (ui_action_btn(opb, "OPEN", COLOR_GREEN, !g_pcap_replay_busy, 7) ||
+                 (hov && !over_rp && IsMouseButtonPressed(MOUSE_BUTTON_LEFT))) {
+        snprintf(g_pcap_open_path, sizeof(g_pcap_open_path), "%s", g_ev_files[i]);
+        nm_start_replay_ex(g_ev_files[i], 0);
       }
     }
     EndScissorMode();
@@ -2198,4 +2280,322 @@ static void nm_draw_objects_modal(int W, int H) {
              !CheckCollisionPointRec(GetMousePosition(), mr)) {
     g_obj_modal_open = 0;
   }
+}
+
+static void nm_fmt_bytes(uint64_t b, char *out, size_t sz) {
+  if (b >= 1024ULL * 1024ULL)      snprintf(out, sz, "%.1f MB", (double)b / (1024.0 * 1024.0));
+  else if (b >= 1024ULL)           snprintf(out, sz, "%.1f KB", (double)b / 1024.0);
+  else                             snprintf(out, sz, "%llu B", (unsigned long long)b);
+}
+
+/* ========== Modal: SIPHON Conversations (A <-> B bidirectional stats) ========== */
+static void nm_draw_conv_modal(int W, int H) {
+  DrawRectangle(0, 0, W, H, (Color){0, 0, 0, 160});
+  int mw = 780;
+  if (mw > W - 40) mw = W - 40;
+  int mh = 460;
+  if (mh > H - 60) mh = H - 60;
+  int mx = (W - mw) / 2, my = (H - mh) / 2;
+  Rectangle mr = {(float)mx, (float)my, (float)mw, (float)mh};
+  DrawRoundedPanel(mr, COLOR_PANEL, COLOR_BORDER);
+
+  int cx = mx + 14, cw = mw - 28, cy = my + 12;
+  DrawTextC("CONVERSATIONS (ENDPOINT PAIRS)", cx, cy, 10, COLOR_TEXT);
+  if (ui_btn_ghost((Rectangle){(float)(mx + mw - 30), (float)(my + 8), 20.0f, 20.0f}, "x", 1, 1, 8) ||
+      IsKeyPressed(KEY_ESCAPE)) {
+    g_conv_modal_open = 0;
+    return;
+  }
+  cy += 24;
+  DrawRectangle(mx + 6, cy, mw - 12, 1, ui_alpha(COLOR_BORDER, 90));
+  cy += 8;
+
+  /* Sort chips + Refresh */
+  DrawTextC("SORT:", cx, cy + 5, 7, COLOR_TEXT_DIM);
+  static const char *slbls[3] = { "BYTES", "PACKETS", "DURATION" };
+  int sx = cx + 40;
+  for (int i = 0; i < 3; i++) {
+    int sw = ui_text_w(slbls[i], 7) + 16;
+    if (ui_toggle_chip((Rectangle){(float)sx, (float)cy, (float)sw, 20.0f},
+                       slbls[i], g_conv_sort == i, COLOR_ACCENT2, 1, 7)) {
+      g_conv_sort = i;
+      PacketRecord *flat = (PacketRecord *)malloc((size_t)(nm_dpc > 0 ? nm_dpc : 1) * sizeof(PacketRecord));
+      if (flat && nm_dpc > 0) {
+        for (int k = 0; k < nm_dpc; k++) flat[k] = *nm_disp_get(k);
+        g_conv_count = siphon_build_conversations(flat, nm_dpc, g_convs, SIPHON_CONV_MAX, g_conv_sort);
+      }
+      free(flat);
+      g_conv_scroll = 0.0f;
+    }
+    sx += sw + 5;
+  }
+  char chint[64];
+  snprintf(chint, sizeof(chint), "%d conversations · click row to filter", g_conv_count);
+  int hw = ui_text_w(chint, 7);
+  DrawTextC(chint, cx + cw - hw, cy + 5, 7, COLOR_TEXT_DIM);
+  cy += 28;
+
+  /* Proportional table headers */
+  int c_a   = cx + 8;
+  int c_b   = cx + cw * 22 / 100;
+  int c_pr  = cx + cw * 44 / 100;
+  int c_ab  = cx + cw * 57 / 100;
+  int c_ba  = cx + cw * 71 / 100;
+  int c_tot = cx + cw * 85 / 100;
+  DrawTextC("ENDPOINT A", c_a, cy, 7, COLOR_ACCENT2);
+  DrawTextC("ENDPOINT B", c_b, cy, 7, COLOR_ACCENT2);
+  DrawTextC("PROTO / APP", c_pr, cy, 7, COLOR_TEXT_DIM);
+  DrawTextC("A -> B", c_ab, cy, 7, COLOR_TEXT_DIM);
+  DrawTextC("B -> A", c_ba, cy, 7, COLOR_TEXT_DIM);
+  DrawTextC("TOTAL", c_tot, cy, 7, COLOR_TEXT_DIM);
+  cy += 14;
+  DrawRectangle(cx, cy, cw, 1, ui_alpha(COLOR_BORDER, 90));
+  cy += 4;
+
+  int lh = (my + mh - 44) - cy;
+  if (lh < 80) lh = 80;
+  Rectangle lr = {(float)cx, (float)cy, (float)cw, (float)lh};
+  DrawRectangleRounded(lr, 0.03f, 4, COLOR_TERMINAL_BG);
+
+  if (g_conv_count == 0) {
+    DrawTextC("No conversations in current packet view.", cx + 12, cy + 14, 8, COLOR_TEXT_DIM);
+  } else {
+    const int row_h = 26;
+    float content_h = (float)(g_conv_count * row_h + 6);
+    float max_sc = content_h - (float)lh;
+    if (max_sc < 0.0f) max_sc = 0.0f;
+    if (CheckCollisionPointRec(GetMousePosition(), lr) && max_sc > 0.0f) {
+      g_conv_scroll -= GetMouseWheelMove() * 32.0f;
+      if (g_conv_scroll < 0.0f) g_conv_scroll = 0.0f;
+      if (g_conv_scroll > max_sc) g_conv_scroll = max_sc;
+    }
+    BeginScissorModeScaled(cx + 2, cy + 2, cw - 10, lh - 4);
+    for (int i = 0; i < g_conv_count; i++) {
+      int ry0 = cy + 3 + i * row_h - (int)g_conv_scroll;
+      if (ry0 + row_h < cy || ry0 > cy + lh) continue;
+      const SiphonConversation *cv = &g_convs[i];
+      Rectangle rr = {(float)(cx + 4), (float)ry0, (float)(cw - 14), (float)(row_h - 2)};
+      int hov = CheckCollisionPointRec(GetMousePosition(), rr) && CheckCollisionPointRec(GetMousePosition(), lr);
+      DrawRectangleRounded(rr, 0.08f, 4, hov ? COLOR_PANEL_HOVER : ((i & 1) ? COLOR_SURFACE2 : COLOR_SURFACE));
+
+      ui_clip_text(c_a, ry0 + 6, 8, COLOR_TEXT, c_b - c_a - 8, cv->ip_a);
+      ui_clip_text(c_b, ry0 + 6, 8, COLOR_TEXT_SEC, c_pr - c_b - 8, cv->ip_b);
+      char plbl[40];
+      if (cv->top_port > 0) snprintf(plbl, sizeof(plbl), "%s/%s:%u", cv->proto, cv->top_app, (unsigned)cv->top_port);
+      else                  snprintf(plbl, sizeof(plbl), "%s", cv->proto);
+      ui_clip_text(c_pr, ry0 + 6, 7, proto_color(cv->top_app), c_ab - c_pr - 6, plbl);
+
+      char ab_s[32], ba_s[32], tot_s[48], b1[20], b2[20], bt[20];
+      nm_fmt_bytes(cv->bytes_ab, b1, sizeof(b1));
+      nm_fmt_bytes(cv->bytes_ba, b2, sizeof(b2));
+      nm_fmt_bytes(cv->total_bytes, bt, sizeof(bt));
+      snprintf(ab_s, sizeof(ab_s), "%u · %s", cv->pkts_ab, b1);
+      snprintf(ba_s, sizeof(ba_s), "%u · %s", cv->pkts_ba, b2);
+      snprintf(tot_s, sizeof(tot_s), "%u · %s", cv->total_pkts, bt);
+      ui_clip_text(c_ab, ry0 + 6, 7, COLOR_TEXT_SEC, c_ba - c_ab - 6, ab_s);
+      ui_clip_text(c_ba, ry0 + 6, 7, COLOR_TEXT_SEC, c_tot - c_ba - 6, ba_s);
+      ui_clip_text(c_tot, ry0 + 6, 7, COLOR_GREEN, (cx + cw - 12) - c_tot, tot_s);
+
+      if (hov && IsMouseButtonPressed(MOUSE_BUTTON_LEFT)) {
+        char fexpr[160];
+        snprintf(fexpr, sizeof(fexpr), "ip.addr == %s and ip.addr == %s", cv->ip_a, cv->ip_b);
+        nm_set_filter(fexpr);
+        g_conv_modal_open = 0;
+        mon_notice_set("Filtered SIPHON packets to selected conversation");
+        break;
+      }
+    }
+    EndScissorMode();
+    if (max_sc > 0.0f)
+      draw_custom_scrollbar((float)(cx + cw - 7), (float)cy, 5.0f, (float)lh, content_h, &g_conv_scroll);
+  }
+
+  int by = my + mh - 34;
+  int clw = ui_text_w("CLOSE", 8) + 20;
+  if (ui_action_btn((Rectangle){(float)(mx + mw - 14 - clw), (float)by, (float)clw, 22.0f},
+                    "CLOSE", COLOR_TEXT_SEC, 1, 8))
+    g_conv_modal_open = 0;
+
+  if (g_conv_modal_just_opened) g_conv_modal_just_opened = 0;
+  else if (IsMouseButtonPressed(MOUSE_BUTTON_LEFT) && !CheckCollisionPointRec(GetMousePosition(), mr))
+    g_conv_modal_open = 0;
+}
+
+/* ========== Modal: SIPHON I/O Traffic Graph ========== */
+static void nm_draw_io_modal(int W, int H) {
+  DrawRectangle(0, 0, W, H, (Color){0, 0, 0, 160});
+  int mw = 760;
+  if (mw > W - 40) mw = W - 40;
+  int mh = 430;
+  if (mh > H - 60) mh = H - 60;
+  int mx = (W - mw) / 2, my = (H - mh) / 2;
+  Rectangle mr = {(float)mx, (float)my, (float)mw, (float)mh};
+  DrawRoundedPanel(mr, COLOR_PANEL, COLOR_BORDER);
+
+  int cx = mx + 14, cw = mw - 28, cy = my + 12;
+  DrawTextC("I/O TRAFFIC GRAPH", cx, cy, 10, COLOR_TEXT);
+  if (ui_btn_ghost((Rectangle){(float)(mx + mw - 30), (float)(my + 8), 20.0f, 20.0f}, "x", 1, 1, 8) ||
+      IsKeyPressed(KEY_ESCAPE)) {
+    g_io_modal_open = 0;
+    return;
+  }
+  cy += 24;
+  DrawRectangle(mx + 6, cy, mw - 12, 1, ui_alpha(COLOR_BORDER, 90));
+  cy += 8;
+
+  /* Unit & series toggles */
+  int tx = cx;
+  int w_p = ui_text_w("PACKETS", 7) + 16;
+  int w_b = ui_text_w("BYTES / KB", 7) + 16;
+  if (ui_toggle_chip((Rectangle){(float)tx, (float)cy, (float)w_p, 20.0f},
+                     "PACKETS", !g_io_unit_bytes, COLOR_ACCENT2, 1, 7))
+    g_io_unit_bytes = 0;
+  tx += w_p + 5;
+  if (ui_toggle_chip((Rectangle){(float)tx, (float)cy, (float)w_b, 20.0f},
+                     "BYTES / KB", g_io_unit_bytes, COLOR_ACCENT2, 1, 7))
+    g_io_unit_bytes = 1;
+  tx += w_b + 14;
+
+  struct { const char *lbl; int *flag; Color col; } ser[4] = {
+    { "TCP",     &g_io_show_tcp, COLOR_SOFT_ORANGE },
+    { "UDP",     &g_io_show_udp, COLOR_ACCENT2 },
+    { "TLS/WEB", &g_io_show_web, COLOR_GREEN },
+    { "DNS",     &g_io_show_dns, COLOR_YELLOW },
+  };
+  for (int i = 0; i < 4; i++) {
+    int sw = ui_text_w(ser[i].lbl, 7) + 14;
+    if (ui_toggle_chip((Rectangle){(float)tx, (float)cy, (float)sw, 20.0f},
+                       ser[i].lbl, *ser[i].flag, ser[i].col, 1, 7))
+      *ser[i].flag = !(*ser[i].flag);
+    tx += sw + 5;
+  }
+
+  char sum_s[64], tb[24];
+  nm_fmt_bytes(g_io_graph.total_bytes, tb, sizeof(tb));
+  snprintf(sum_s, sizeof(sum_s), "%u pkts · %s · %.1fs/bin",
+           g_io_graph.total_pkts, tb, g_io_graph.bucket_sec);
+  int sum_w = ui_text_w(sum_s, 7);
+  if (cx + cw - sum_w > tx + 8)
+    DrawTextC(sum_s, cx + cw - sum_w, cy + 5, 7, COLOR_TEXT_DIM);
+  cy += 28;
+
+  int gh = (my + mh - 52) - cy;
+  if (gh < 140) gh = 140;
+  Rectangle gr = {(float)cx, (float)cy, (float)cw, (float)gh};
+  DrawRectangleRounded(gr, 0.03f, 4, COLOR_TERMINAL_BG);
+  DrawRectangleRoundedLinesEx(gr, 0.03f, 4, 1.0f, ui_alpha(COLOR_BORDER, 110));
+
+  int nb = g_io_graph.bucket_count;
+  if (nb <= 0 || g_io_graph.total_pkts == 0) {
+    DrawTextC("No traffic data in current SIPHON view.", cx + 14, cy + 16, 8, COLOR_TEXT_DIM);
+  } else {
+    int pad_l = 52, pad_r = 14, pad_t = 16, pad_b = 26;
+    int px = cx + pad_l;
+    int py = cy + pad_t;
+    int pw = cw - pad_l - pad_r;
+    int ph = gh - pad_t - pad_b;
+    double max_val = g_io_unit_bytes ? (double)g_io_graph.max_bytes : (double)g_io_graph.max_pkts;
+    if (max_val < 1.0) max_val = 1.0;
+
+    /* Horizontal grid lines + Y axis labels */
+    for (int g = 0; g <= 4; g++) {
+      int gy = py + ph - (ph * g) / 4;
+      DrawLine(px, gy, px + pw, gy, ui_alpha(COLOR_BORDER, g == 0 ? 150 : 60));
+      char ylbl[24];
+      double v = max_val * ((double)g / 4.0);
+      if (g_io_unit_bytes) nm_fmt_bytes((uint64_t)v, ylbl, sizeof(ylbl));
+      else                 snprintf(ylbl, sizeof(ylbl), "%.0f", v);
+      int yw = ui_text_w(ylbl, 7);
+      DrawTextC(ylbl, px - yw - 6, gy - 4, 7, COLOR_TEXT_DIM);
+    }
+
+    /* All-traffic translucent bars */
+    float step = (float)pw / (float)nb;
+    float bar_w = step > 3.0f ? (step - 1.5f) : step;
+    if (bar_w < 1.5f) bar_w = 1.5f;
+    for (int i = 0; i < nb; i++) {
+      double v = g_io_unit_bytes ? (double)g_io_graph.buckets[i].bytes_all
+                                 : (double)g_io_graph.buckets[i].pkts_all;
+      float bh = (float)((v / max_val) * (double)ph);
+      if (bh > 0.5f) {
+        DrawRectangle((int)(px + i * step), (int)(py + ph - bh),
+                      (int)bar_w, (int)bh, ui_alpha(COLOR_TEXT_SEC, 42));
+      }
+    }
+
+    /* Overlay protocol polylines */
+    for (int s = 0; s < 4; s++) {
+      if (!(*ser[s].flag)) continue;
+      for (int i = 1; i < nb; i++) {
+        double v0 = 0.0, v1 = 0.0;
+        const SiphonIoBucket *b0 = &g_io_graph.buckets[i - 1];
+        const SiphonIoBucket *b1 = &g_io_graph.buckets[i];
+        if (s == 0) { v0 = g_io_unit_bytes ? (double)b0->bytes_tcp : (double)b0->pkts_tcp;
+                      v1 = g_io_unit_bytes ? (double)b1->bytes_tcp : (double)b1->pkts_tcp; }
+        else if (s == 1) { v0 = g_io_unit_bytes ? (double)b0->bytes_udp : (double)b0->pkts_udp;
+                           v1 = g_io_unit_bytes ? (double)b1->bytes_udp : (double)b1->pkts_udp; }
+        else if (s == 2) { v0 = g_io_unit_bytes ? (double)b0->bytes_web : (double)b0->pkts_web;
+                           v1 = g_io_unit_bytes ? (double)b1->bytes_web : (double)b1->pkts_web; }
+        else             { v0 = g_io_unit_bytes ? (double)b0->bytes_dns : (double)b0->pkts_dns;
+                           v1 = g_io_unit_bytes ? (double)b1->bytes_dns : (double)b1->pkts_dns; }
+        Vector2 p0 = { (float)px + ((float)(i - 1) + 0.5f) * step, (float)(py + ph) - (float)((v0 / max_val) * ph) };
+        Vector2 p1 = { (float)px + ((float)i + 0.5f) * step,       (float)(py + ph) - (float)((v1 / max_val) * ph) };
+        DrawLineEx(p0, p1, 1.8f, ser[s].col);
+      }
+    }
+
+    /* X axis start / mid / end time labels */
+    int idxs[3] = { 0, nb / 2, nb - 1 };
+    for (int k = 0; k < 3; k++) {
+      if (k == 1 && nb < 4) continue;
+      if (k == 2 && nb < 2) continue;
+      time_t ts = (time_t)g_io_graph.buckets[idxs[k]].t_start;
+      struct tm tmv;
+      char tbuf[24] = "0s";
+      if (ts > 100000 && localtime_r(&ts, &tmv))
+        snprintf(tbuf, sizeof(tbuf), "%02d:%02d:%02d", tmv.tm_hour, tmv.tm_min, tmv.tm_sec);
+      else
+        snprintf(tbuf, sizeof(tbuf), "+%.0fs", g_io_graph.buckets[idxs[k]].t_start - g_io_graph.t_min);
+      int tw = ui_text_w(tbuf, 7);
+      int lx = px + (int)((float)idxs[k] * step);
+      if (k == 2) lx = px + pw - tw;
+      else if (k == 1) lx -= tw / 2;
+      DrawTextC(tbuf, lx, py + ph + 8, 7, COLOR_TEXT_DIM);
+    }
+
+    /* Interactive hover crosshair + tooltip */
+    Vector2 mp = GetMousePosition();
+    Rectangle plot_r = {(float)px, (float)py, (float)pw, (float)ph};
+    if (CheckCollisionPointRec(mp, plot_r)) {
+      int bi = (int)((mp.x - (float)px) / step);
+      if (bi < 0) bi = 0;
+      if (bi >= nb) bi = nb - 1;
+      float hx = (float)px + ((float)bi + 0.5f) * step;
+      DrawLine((int)hx, py, (int)hx, py + ph, ui_alpha(COLOR_ACCENT, 170));
+      const SiphonIoBucket *bk = &g_io_graph.buckets[bi];
+      char bt[24], tip[140];
+      nm_fmt_bytes(bk->bytes_all, bt, sizeof(bt));
+      snprintf(tip, sizeof(tip), "+%.0fs: %u pkts (%s) · TCP:%u UDP:%u WEB:%u DNS:%u",
+               bk->t_start - g_io_graph.t_min, bk->pkts_all, bt,
+               bk->pkts_tcp, bk->pkts_udp, bk->pkts_web, bk->pkts_dns);
+      int tip_w = ui_text_w(tip, 7) + 16;
+      int tip_x = (int)hx + 8;
+      if (tip_x + tip_w > cx + cw - 6) tip_x = (int)hx - tip_w - 8;
+      if (tip_x < px + 4) tip_x = px + 4;
+      Rectangle tr = {(float)tip_x, (float)(py + 6), (float)tip_w, 20.0f};
+      DrawRectangleRounded(tr, 0.2f, 4, (Color){18, 18, 22, 235});
+      DrawRectangleRoundedLinesEx(tr, 0.2f, 4, 1.0f, ui_alpha(COLOR_ACCENT2, 160));
+      DrawTextC(tip, tip_x + 8, py + 11, 7, COLOR_TEXT);
+    }
+  }
+
+  int by = my + mh - 36;
+  int clw = ui_text_w("CLOSE", 8) + 20;
+  if (ui_action_btn((Rectangle){(float)(mx + mw - 14 - clw), (float)by, (float)clw, 22.0f},
+                    "CLOSE", COLOR_TEXT_SEC, 1, 8))
+    g_io_modal_open = 0;
+
+  if (g_io_modal_just_opened) g_io_modal_just_opened = 0;
+  else if (IsMouseButtonPressed(MOUSE_BUTTON_LEFT) && !CheckCollisionPointRec(GetMousePosition(), mr))
+    g_io_modal_open = 0;
 }

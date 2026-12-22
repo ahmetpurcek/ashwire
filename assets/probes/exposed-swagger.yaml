@@ -1,0 +1,14 @@
+id: exposed-swagger-api
+name: Exposed Swagger / OpenAPI Documentation
+severity: LOW
+protocol: http
+ports: [80, 443, 8080, 8000, 3000, 5000]
+services: [http, https, http-alt]
+request:
+  method: GET
+  path: /v2/api-docs
+matchers:
+  status: [200]
+  condition: and
+  contains: ["swagger", "paths"]
+recommendation: Restrict Swagger/OpenAPI endpoints to authenticated developers or internal networks.

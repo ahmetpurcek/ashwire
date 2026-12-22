@@ -5,7 +5,7 @@
 <h1 align="center">Ashwire</h1>
 
 <p align="center">
-  <strong>Native Linux local network (LAN) security, IDS, packet forensics, port/CVE scanner, traffic policy &amp; SOC console — unified in a single C11 binary.</strong>
+  <strong>Native Linux NDR, advanced IDS, packet forensics, port/CVE scanner, traffic policy &amp; SOC console — unified in a single C11 platform.</strong>
 </p>
 
 <p align="center">
@@ -31,16 +31,17 @@
 Built from scratch in **C (C11)** with **Raylib**, **libpcap**, **OpenSSL**, and **SQLite3 WAL** — with zero Electron/JVM overhead — every module shares **one real-time packet and state pipeline**:
 
 ```text
-ARP + Passive Discovery ──► Watchlist (Scope) ──► SIPHON (L2–L7 Dissector & PCAP Replay)
-   (39k Offline OUI)                                     │
-                                                         ├──► ATLAS   (3D/2D Topology & Offline MMDB GeoIP)
-                                                         ├──► WARDEN  (IDS, JA3/C2 Beacon, IOC & SIEM Hub)
-                                                         ├──► ARBITER (DNS/RST/iptables/nftables/DoH & tc)
-                                                         └──► AEGIS   (Playbook Mini SOAR & Rollback)
-                                                                    │
-                 SONAR (11 Scan Modes, NVD/KEV/EPSS & Audit) ───────┴──► DOSSIER (360° Risk, Compliance & PDF)
-                                                                    │
-                                                            SQLite3 WAL History + 24/7 ashwire-probe
+3-Input Hybrid Telemetry:
+  • ashwire-agent (Linux/Win/macOS) ──┐
+  • NetFlow v5/v9 · IPFIX · sFlow ────┼──► WARDEN  (Suricata, Threat Intel, IN/OUT/LAT, MITRE, Traffic Log, Behavior)
+  • ashwire-probe (24/7 TLS DPI) ─────┤      ├──► SIPHON  (L2–L7 Dissector, TLS 1.2 CBC/AEAD & 1.3, Conv, I/O Graph)
+  • Local libpcap + Hybrid Watchlist ─┘      ├──► ATLAS   (3D/2D Topology, 3D Attack Paths & Offline MMDB GeoIP)
+    (39k Offline OUI · Zero-Spoof Agents)    ├──► ARBITER (DNS/RST/nftables/IPv6 DoH, 5 Router APIs & tc/HTB)
+                                             └──► AEGIS   (Playbook SOAR, 9 Webhooks & Rollback)
+                                                    │
+       SONAR (11 Modes, Nmap/Nessus Import, ────────┴──► DOSSIER (360° Risk, 16-Control Checks, PDF/CSV/SARIF)
+              NVD/KEV/EPSS & YAML Probes)           │
+                                            SQLite3 WAL Persistence (Alerts, Profiles, Triage & Scan Diffs)
 ```
 
 ---
@@ -54,7 +55,7 @@ ARP + Passive Discovery ──► Watchlist (Scope) ──► SIPHON (L2–L7 Di
 5. [How to Use (Zero-Config Launch)](#how-to-use-zero-config-launch)
 6. [Demo Mode (`--demo`)](#demo-mode---demo)
 7. [CLI, PCAP Replay & Headless Modes](#cli-pcap-replay--headless-modes)
-8. [24/7 Remote Sensor (`ashwire-probe`)](#247-remote-sensor-ashwire-probe)
+8. [24/7 Remote Sensors & Endpoint Agents (`ashwire-probe` & `ashwire-agent`)](#247-remote-sensors--endpoint-agents-ashwire-probe--ashwire-agent)
 9. [Running the Unit Test Suite (`ctest`)](#running-the-unit-test-suite-ctest)
 10. [Limits & Operational Notes](#limits--operational-notes)
 11. [Legal](#legal)
@@ -65,24 +66,25 @@ ARP + Passive Discovery ──► Watchlist (Scope) ──► SIPHON (L2–L7 Di
 
 | Tab | What it does |
 |---|---|
-| **DASHBOARD** *(Discovery & Scope)* | Multi-interface NIC/CIDR/PPS selector, active raw ARP sweep + passive L2/L3 discovery (`mDNS`, `SSDP`, `DHCP`, `LLDP`, `CDP`, `NBNS`), 39,627-entry offline IEEE OUI vendor database with randomized MAC detection, Watchlist scope control, Active **`SPOOF`** / **`PASSIVE`** (SPAN) mode toggle, and 1-click ARP black-hole isolation (`CUT` / `RESTORE`). |
-| **ATLAS** *(3D & 2D Network Topology)* | Interactive 3D & 2D Top-Down graph (`ORBIT`, `TIERS`, `FORCE`) showing LAN hosts, animated live packet pulses, threat edges, and external WAN destinations enriched via offline MaxMind GeoLite2 `.mmdb` (plus opt-in online GeoIP/ASN). |
-| **WARDEN** *(Intrusion Detection)* | Signature + behavioral IDS engine with **JA3/JA3S** TLS fingerprinting, periodic **C2 beaconing** detection, custom **IOC/Rule hot-reload** (`RELOAD RULES/IOC`), false-positive suppression, interactive Threat Map (`HOSTS` / `INCIDENTS`), kill-chain correlation, Evidence drawer, SOC triage (`NEW` / `REVIEWING` / `CONFIRMED` / `FALSE POSITIVE`), and `--headless` JSONL streaming. |
-| **SIPHON** *(Packet Forensics)* | Wireshark-style 3-pane capture analyzer with crisp **JetBrainsMono** Hex/ASCII dump, synchronized byte-range PDU tree, deep dissectors (`Ethernet`, `ARP`, `IPv4/IPv6`, `TCP/UDP/ICMP`, `DNS`, `HTTP`, `TLS SNI/JA3`, `QUIC Initial SNI`, `SMB2`, `Kerberos`, `MQTT`, `Modbus`), Wireshark-like display filters, **Follow TCP Stream**, **Flight Recorder** ring-buffer, `.pcap` recording, and **Offline `.pcap`/`.pcapng` Replay** (`OPEN PCAP`). |
-| **SONAR** *(Port, OS & CVE Scanner)* | Multi-target scanner supporting 11 modes (`TCP Connect`, `SYN`, `FIN`, `NULL`, `XMAS`, `ACK`, `Window`, `Maimon`, `UDP`, `-sO`), `T0`–`T5` timing templates, decoy/MAC-spoof/fragmentation controls, OS fingerprinting, opt-in **Active Misconfig Audit** probes (`SMB`/`TLS`/`Redis`/`FTP`), and offline **CVE/CVSS + NVD / CISA KEV / EPSS** matching with live `UPDATE NVD/KEV` sync and historical scan diffing. |
-| **ARBITER** *(Policy & Traffic Shaping)* | Enforces per-host and per-domain blocking (`exact`, `*.domain`, glob, IP) combining DNS sinkhole, TCP RST, QUIC ICMP, deterministic kernel **`iptables` (`ASHWIRE_SB`) + native `nftables`**, **DoH/DoT blocker**, optional **Router API** hooks, `tc`/HTB per-IP bandwidth caps, and observed domain history. |
-| **AEGIS** *(Playbook Mini SOAR)* | Playbook-driven response engine with 4 modes: `OFF`, `SIMULATE` (Dry-Run), `ASK ME` (Approval Queue), and `AUTO`. Includes gateway/local/safelist protection, MAC baseline anomaly detection, timed TTL quarantine, automatic forensic PCAP capture, and a 1-click **REVERT ALL ACTIVE** emergency brake. |
-| **DOSSIER** *(360° Risk & Report Studio)* | Aggregates WARDEN, SONAR, ARBITER, and AEGIS signals into transparent 0–100 per-host risk scores, a network posture grade (`A`–`F`), SQLite3 **SVG Risk Trend** charts, **CIS v8 / ISO 27001:2022 / NIS2 / KVKK** compliance control mapping with copy-paste remediation commands, persistent analyst notes, and 1-click **White-Label PDF, HTML, Markdown, and JSON** exports. |
+| **DASHBOARD** *(Discovery & Scope)* | Multi-interface NIC/CIDR/PPS selector, active raw ARP sweep + L2/L3 host fingerprinting (`mDNS`, `SSDP`, `DHCP`, `LLDP`, `CDP`, `NBNS`), 39,627-entry offline IEEE OUI vendor database with randomized MAC detection, automatic hybrid Watchlist scope (`AGENT`/`NETFLOW` hosts are zero-spoof; manually watched devices use ARP-MITM on `START`), 1-click ARP black-hole isolation (`CUT` / `RESTORE`), and rich 2-line `RECENT ALERTS` with direct WARDEN & PCAP jump. |
+| **ATLAS** *(3D & 2D Network Topology)* | Interactive 3D & 2D Top-Down graph (`ORBIT`, `TIERS`, `FORCE`) showing LAN hosts, animated live packet pulses, multi-hop **3D Attack Path** visualization, threat edges, and external WAN destinations enriched via offline MaxMind GeoLite2 `.mmdb` (plus opt-in online GeoIP/ASN). |
+| **WARDEN** *(Intrusion Detection & NDR)* | Full **Suricata rule parser** (multi-`content`, hex bytes, `pcre`, sticky buffers, `Loaded/Skipped` stats), live **Threat Intel Sync** (Abuse.ch SSLBL/Feodo/ThreatFox/URLhaus, Spamhaus DROP, Tor Exit Nodes, ET Open), **INBOUND / OUTBOUND / LATERAL** direction & **MITRE ATT&CK** tagging, **JA3/JA4/JA3S** TLS fingerprinting, **Zeek-style Traffic Log** (`Flows / DNS / TLS / HTTP / SMB`), **14-day SQLite Behavioral Baseline** & jitter-tolerant C2 detection, SONAR→WARDEN risk boost, persistent SQLite **Muted Alerts** (FP suppression), inline analyst notes, **Flight Recorder** evidence PCAPs, interactive Threat Map (`HOSTS` / `INCIDENTS`), and `--headless` JSONL streaming. |
+| **SENSORS** *(Zero-Spoof Telemetry Hub)* | Unified 3-input sensor console: **AGENTS** (TLS 1.3 + HMAC receiver for lightweight cross-platform `ashwire-agent` with copy-paste Linux/Windows/macOS install commands), **ROUTER FLOWS** (UDP **NetFlow v5/v9, IPFIX & sFlow v5** collector with copy-paste setup snippets for OPNsense, pfSense, MikroTik, UniFi, OpenWrt & Cisco), and **REMOTE PROBES** (up to 16 concurrent TLS 1.3 + HMAC `ashwire-probe` 24/7 DPI sensors). |
+| **SIPHON** *(Packet Forensics)* | Wireshark-style 3-pane capture analyzer with crisp **JetBrainsMono** Hex/ASCII dump, synchronized byte-range PDU tree, deep dissectors (`Ethernet`, `ARP`, `IPv4/IPv6`, `TCP/UDP/ICMP`, `DNS`, `HTTP`, `TLS SNI/JA3/JA4`, `QUIC Initial SNI`, `SMB2`, `Kerberos`, `MQTT`, `Modbus`), Wireshark-like display filters, **Follow TCP Stream** with **TLS 1.3 + TLS 1.2 AEAD & CBC** decryption (`SSLKEYLOGFILE`), **Conversations (`CONV`)**, interactive **I/O Traffic Graph (`I/O GRAPH`)**, **Flight Recorder** ring-buffer, `.pcap` recording, and read-only **OPEN PCAP** inspection or explicit **REPLAY + IDS**. |
+| **SONAR** *(Port, OS, CVE & YAML Scanner)* | Multi-target scanner supporting 11 modes (`TCP Connect`, `SYN`, `FIN`, `NULL`, `XMAS`, `ACK`, `Window`, `Maimon`, `UDP`, `-sO`), `T0`–`T5` timing templates, decoy/MAC-spoof/fragmentation controls, OS fingerprinting, external **Nmap XML / Masscan JSON-XML / Nessus `.nessus` Import (`IMPORT`)**, opt-in **Active Audit** + **Custom YAML Probe Engine (`YAML`)** (`assets/probes/` & `~/.config/ashwire/probes/`), and offline **CVE/CVSS + NVD / CISA KEV / EPSS** matching with live `UPDATE NVD` sync and historical scan diffing. |
+| **ARBITER** *(Policy & Traffic Shaping)* | Enforces per-host and per-domain blocking (`exact`, `*.domain`, glob, IP) combining DNS sinkhole, TCP RST, QUIC ICMP, deterministic kernel **`iptables` (`ASHWIRE_SB`) + native `nftables`**, **IPv4 + IPv6 DoH/DoT blocker**, full block/unblock **Router API** drivers (**OPNsense, pfSense, MikroTik, UniFi, OpenWrt**), `tc`/HTB per-IP bandwidth caps, and observed domain history. |
+| **AEGIS** *(Playbook Mini SOAR)* | Playbook-driven response engine with 4 modes: `OFF`, `SIMULATE` (Dry-Run), `ASK ME` (Approval Queue), and `AUTO`. Includes gateway/local/safelist protection, MAC baseline anomaly detection, timed TTL quarantine, automatic forensic PCAP capture, **9 outbound webhook formats** (`generic`, `slack`, `discord`, `teams`, `pagerduty`, `splunk_hec`, `thehive`, `jira`, `wazuh`), and a 1-click **REVERT ALL ACTIVE** emergency brake. |
+| **DOSSIER** *(360° Risk & Report Studio)* | Aggregates WARDEN, SONAR, ARBITER, and AEGIS signals into transparent 0–100 per-host risk scores, a network posture grade (`A`–`F`), SQLite3 **SVG Risk Trend** charts, 16-control evidence-backed **CHECKS** (**CIS v8 / ISO 27001:2022 / NIS2 / KVKK**) with remediation guidance, persistent analyst notes, and 1-click **White-Label PDF, HTML, Markdown, JSON, CSV & SARIF 2.1.0** exports. |
 
 ---
 
 ## Platform & Enterprise Capabilities
 
-- **SQLite3 WAL Persistence:** Automatically stores device inventory, IP history, WARDEN alerts, SONAR scan diffs, ARBITER policies, and posture risk snapshots in `~/.local/share/ashwire/ashwire.db` (configurable retention + 1-click `VACUUM INTO` backup; zero disk writes in `--demo`).
+- **SQLite3 WAL Persistence:** Automatically stores device inventory, IP history, WARDEN alerts, triage status/notes, FP suppression rules, 14-day behavioral host profiles, SONAR scan diffs, ARBITER policies, and posture risk snapshots in `~/.local/share/ashwire/ashwire.db` (configurable retention + 1-click `VACUUM INTO` backup; zero disk writes in `--demo`).
 - **Notifications & SIEM Hub (`SETTINGS` -> `NOTIFICATIONS`):** Native OpenSSL TLS + POSIX async delivery (zero `libcurl`) to **Telegram**, **Slack**, **Discord**, **Generic JSON Webhooks** (with HMAC-SHA256 signing & custom headers), **SMTP**, **Syslog RFC 5424 + CEF (UDP/TCP)**, and rolling 10 MB JSONL logs — with per-minute anti-spam throttling and 1-click test alerts.
-- **Power-User UX:** Global keyboard shortcuts (`Alt+1..8` tabs, `Ctrl+,` Settings, `Ctrl+E` Quick Export, `Space` pause SIPHON, `F1` Shortcuts overlay, `Esc` close modals), unified right-click host context menu across panels, crisp multi-tier Unicode typography (`DejaVuSans` + `JetBrainsMono`), and adaptive 60/24/12 FPS power saving.
+- **Power-User UX:** Global keyboard shortcuts (`Alt+1..9` tabs, `Ctrl+,` Settings, `Ctrl+E` Quick Export, `Space` pause SIPHON, `F1` Shortcuts overlay, `Esc` close modals), unified right-click host context menu across panels, crisp multi-tier Unicode typography (`DejaVuSans` + `JetBrainsMono`), and adaptive 60/24/12 FPS power saving.
 - **Opt-In Local AI Security Analyst (`SETTINGS` -> `AI ANALYST`):** Strictly disabled by default; connects locally to **Ollama** or any OpenAI-compatible BYOK endpoint over TLS to explain alerts/hosts and generate SIPHON display filters (also includes an offline deterministic NL->filter builder).
-- **24/7 Sensor & Offline Licensing (`SETTINGS` -> `REMOTE PROBE` / `LICENSE`):** Connects to local or remote `ashwire-probe` systemd daemons over Unix socket / TCP and supports offline **Ed25519** signed license verification.
+- **Zero-Spoof Sensors & Offline Licensing (`SENSORS` / `SETTINGS` -> `LICENSE`):** Connects up to 16 TLS 1.3 + HMAC `ashwire-probe` sensors, unlimited cross-platform `ashwire-agent` endpoints, and NetFlow/IPFIX/sFlow routers; supports offline **Ed25519** signed license verification (`ASHWIRE_LICENSE_PUBKEY_HEX` production key override + Community/Pro feature entitlements).
 
 ---
 
@@ -93,38 +95,42 @@ ARP + Passive Discovery ──► Watchlist (Scope) ──► SIPHON (L2–L7 Di
 <table>
   <tr>
     <td width="50%">
-      <strong>DASHBOARD — Discovery, Watchlist &amp; ARP Black-Hole</strong><br/>
+      <strong>DASHBOARD — Discovery, Watchlist &amp; Recent Alerts</strong><br/>
       <img src="docs/screenshots/dashboard.png" alt="Dashboard" />
     </td>
     <td width="50%">
-      <strong>WARDEN — IDS Alerts, Threat Map &amp; SOC Triage</strong><br/>
+      <strong>WARDEN — IDS Alerts, Threat Map &amp; Forensic Triage</strong><br/>
       <img src="docs/screenshots/warden.png" alt="Warden IDS" />
     </td>
   </tr>
   <tr>
     <td width="50%">
-      <strong>SIPHON — Wireshark-Style PDU &amp; JetBrainsMono Hex/ASCII</strong><br/>
-      <img src="docs/screenshots/siphon.png" alt="Siphon Packet Analyzer" />
+      <strong>SENSORS — Endpoint Agents, Router Flows &amp; 24/7 Probes</strong><br/>
+      <img src="docs/screenshots/sensors.png" alt="Sensors Hub" />
     </td>
     <td width="50%">
-      <strong>SONAR — Stealth Port Scan &amp; NVD/KEV/EPSS CVE Matching</strong><br/>
-      <img src="docs/screenshots/sonar.png" alt="Sonar Port Scanner" />
+      <strong>SIPHON — PDU Tree, JetBrainsMono Hex, Conv &amp; I/O Graph</strong><br/>
+      <img src="docs/screenshots/siphon.png" alt="Siphon Packet Analyzer" />
     </td>
   </tr>
   <tr>
+    <td width="50%">
+      <strong>SONAR — Stealth Scan, Nmap/Nessus Import &amp; YAML Probes</strong><br/>
+      <img src="docs/screenshots/sonar.png" alt="Sonar Port Scanner" />
+    </td>
     <td width="50%">
       <strong>ARBITER — Domain/IP Blocking, nftables/DoH &amp; tc/HTB</strong><br/>
       <img src="docs/screenshots/arbiter.png" alt="Arbiter" />
     </td>
-    <td width="50%">
-      <strong>AEGIS — Playbook Mini SOAR &amp; Approval Queue</strong><br/>
-      <img src="docs/screenshots/aegis.png" alt="Aegis SOAR" />
-    </td>
   </tr>
   <tr>
-    <td colspan="2" align="center">
-      <strong>DOSSIER — 360° Device Risk Profile, Compliance &amp; White-Label PDF Studio</strong><br/>
-      <img src="docs/screenshots/dossier.png" alt="Dossier" width="75%" />
+    <td width="50%">
+      <strong>AEGIS — Playbook Mini SOAR &amp; 9-Format Webhooks</strong><br/>
+      <img src="docs/screenshots/aegis.png" alt="Aegis SOAR" />
+    </td>
+    <td width="50%">
+      <strong>DOSSIER — 360° Risk Profile, Checks &amp; PDF/CSV/SARIF Studio</strong><br/>
+      <img src="docs/screenshots/dossier.png" alt="Dossier" />
     </td>
   </tr>
 </table>
@@ -142,8 +148,8 @@ sudo apt install ./ashwire_1.0.0_amd64.deb
 ```
 
 What the `.deb` package configures automatically:
-- Installs `/usr/bin/ashwire` and `/usr/bin/ashwire-probe`
-- Installs FHS data assets under `/usr/share/ashwire/` (`oui.tsv`, `cve_db.tsv`, `cve_nvd_sample.tsv`, bundled `DejaVuSans` & `JetBrainsMono` fonts)
+- Installs `/usr/bin/ashwire`, `/usr/bin/ashwire-probe`, and `/usr/bin/ashwire-agent`
+- Installs FHS data assets under `/usr/share/ashwire/` (`oui.tsv`, `cve_db.tsv`, `cve_nvd_sample.tsv`, built-in YAML probes under `probes/`, and bundled `DejaVuSans` & `JetBrainsMono` fonts)
 - Applies Linux network capabilities (`setcap cap_net_raw,cap_net_admin=eip`) in `postinst` so raw packet capture, ARP discovery, and stealth scans work cleanly as your normal desktop user
 - Installs the desktop launcher (`/usr/share/applications/ashwire.desktop`) and Polkit GUI elevation policy (`/usr/share/polkit-1/actions/org.ashwire.policy` with `allow_gui=true`) for full kernel firewall privileges via `pkexec`
 - Installs the optional `ashwire-probe.service` systemd unit
@@ -189,6 +195,9 @@ cd ashwire
 
 cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DCMAKE_INSTALL_PREFIX=/usr
 cmake --build build -j"$(nproc)"
+
+# Optional: cross-compile zero-DLL Windows endpoint agent (requires mingw-w64)
+cmake --build build --target ashwire-agent-win
 ```
 
 To build your own `.deb` package locally:
@@ -228,22 +237,22 @@ ashwire --demo
 
 ### Typical Workflow
 
-1. **Discover hosts (`DASHBOARD`):** Ashwire runs raw ARP + passive discovery on your selected interface (`NIC/CFG` to pick interface, custom CIDR, or PPS rate).
-2. **Define your scope (`WATCHLIST`):** Click `ADD ALL` or toggle individual hosts (`WATCH`). Capture and WARDEN IDS operate strictly on watchlisted targets.
-3. **Start live monitoring:**
-   - Choose **`SPOOF`** (active gateway-level ARP capture, default) or **`PASSIVE`** (SPAN / mirror port mode) in the top header, then click **`START`** (or **`STOP`** to restore ARP tables cleanly).
+1. **Discover hosts (`DASHBOARD`):** Ashwire runs raw ARP discovery and L2/L3 fingerprinting on your selected interface (`NIC/CFG` to pick interface, custom CIDR, or PPS rate).
+2. **Define your scope (`WATCHLIST` & `SENSORS`):**
+   - Connect zero-spoof sources in **`SENSORS`** (**Agents** for Linux/Windows/macOS endpoints, **Router Flows** for NetFlow/IPFIX/sFlow, or **Remote Probes** for 24/7 DPI) — agent IPs join the Watchlist automatically without ARP spoofing.
+   - For devices without an agent (phones, TVs, IoT), click `WATCH` or `ADD ALL` on **`DASHBOARD`**, then click **`START`** in the top bar (or **`STOP`** to restore ARP tables cleanly).
    - Click **`CUT`** / **`RESTORE`** on any host row for instant ARP black-hole isolation.
-4. **Visualize & dissect (`ATLAS` & `SIPHON`):**
-   - Switch to **`ATLAS`** to inspect the 3D/2D topology, toggle `EXTERNAL` WAN nodes, and inspect offline MMDB GeoIP/ASN data.
-   - Switch to **`SIPHON`** to apply display filters (`ip.addr == ...`, `tls.sni`, `smb2`, `mqtt`, `modbus`, `!arp`), inspect PDU + JetBrainsMono hex dump, run **TCP STREAM** reassembly, or click **`OPEN PCAP`** for offline `.pcap`/`.pcapng` forensics.
-5. **Triage threats (`WARDEN`):** Review severity cards, inspect JA3/beaconing/evidence badges, switch `THREAT MAP` between `HOSTS` and `INCIDENTS`, and update SOC triage status.
-6. **Scan & audit (`SONAR`):** Select targets, scan type, timing (`T0`–`T5`), optional `Active Audit`, and click `START SCAN`. Use `UPDATE NVD/KEV` to refresh NVD/CISA KEV/EPSS feeds.
-7. **Enforce & automate (`ARBITER` & `AEGIS`):**
-   - In **`ARBITER`**, block domains/IPs (`BLOCKLIST`), set bandwidth caps (`RATE LIMITER`), review visited domains (`HISTORY`), or enable DoH/DoT & Router API rules (`GATEWAY & DoH`).
-   - In **`AEGIS`**, start in `SIMULATE` or `ASK ME`, protect critical assets in `SAFELIST`, and approve/revert playbook actions — or hit **`REVERT ALL ACTIVE`** at any time.
-8. **Configure & export (`SETTINGS` & `DOSSIER`):**
-   - Open **`SETTINGS`** (`Ctrl+,`) to configure SQLite retention/backup, Telegram/Slack/Discord/Syslog/Webhook alerts, optional local Ollama/BYOK AI Analyst, Remote Probe, and License.
-   - Open **`DOSSIER`** to review 360° risk breakdowns, compliance mapping (CIS/ISO/NIS2/KVKK), SVG risk trends, and export **White-Label PDF, HTML, Markdown, or JSON** reports.
+3. **Visualize & dissect (`ATLAS` & `SIPHON`):**
+   - Switch to **`ATLAS`** to inspect the 3D/2D topology, multi-hop **3D Attack Paths**, `EXTERNAL` WAN nodes, and offline MMDB GeoIP/ASN data.
+   - Switch to **`SIPHON`** to apply display filters (`ip.addr == ...`, `tls.sni`, `smb2`, `mqtt`, `modbus`, `!arp`), inspect PDU + JetBrainsMono hex dump, run **TCP STREAM** reassembly (with TLS 1.2 CBC/AEAD & TLS 1.3 keylog decryption), open **Conversations (`CONV`)** or **I/O Graph (`I/O GRAPH`)**, or click **`OPEN PCAP`** for read-only `.pcap`/`.pcapng` forensics.
+4. **Triage threats (`WARDEN`):** Review live + persisted alerts, switch between `ALERTS`, `TRAFFIC LOG`, and `RULES & BASELINE`, inspect MITRE/direction/PCAP evidence, save analyst notes, mute false positives, or click `OPEN PCAP` / `BLOCK IP` directly from Alert Details.
+5. **Scan & audit (`SONAR`):** Select targets, scan type, timing (`T0`–`T5`), optional `Active Audit`, and click `START SCAN`. Import external **Nmap / Masscan / Nessus** reports via `IMPORT`, run or reload custom templates via `YAML`, and refresh NVD/CISA KEV/EPSS via `UPDATE NVD`.
+6. **Enforce & automate (`ARBITER` & `AEGIS`):**
+   - In **`ARBITER`**, block domains/IPs (`BLOCKLIST`), set bandwidth caps (`RATE LIMITER`), review visited domains (`HISTORY`), or enable IPv4/IPv6 DoH/DoT & Router API rules (`GATEWAY & DoH`).
+   - In **`AEGIS`**, start in `SIMULATE` or `ASK ME`, protect critical assets in `SAFELIST`, configure SIEM/chat webhooks, and approve/revert playbook actions — or hit **`REVERT ALL ACTIVE`** at any time.
+7. **Configure & export (`SETTINGS` & `DOSSIER`):**
+   - Open **`SETTINGS`** (`Ctrl+,`) to configure SQLite retention/backup, Telegram/Slack/Discord/Syslog/Webhook alerts, optional local Ollama/BYOK AI Analyst, and License.
+   - Open **`DOSSIER`** to review 360° risk breakdowns, 16-control evidence-backed `CHECKS` (CIS/ISO/NIS2/KVKK), SVG risk trends, and export **White-Label PDF, HTML, Markdown, JSON, CSV, or SARIF 2.1.0** reports.
 
 ### Troubleshooting
 
@@ -288,8 +297,8 @@ ashwire --follow capture.pcap --flow 10.42.0.199:49008-10.42.0.10:80
 # CLI SONAR port scan + opt-in active misconfig audit
 sudo ashwire --scan 192.168.1.0/24 --ports 1-1024 --type syn --audit --json
 
-# CLI active + passive discovery
-sudo ashwire --discover --iface eth0 --cidr 192.168.1.0/24 --pps 1000 --passive 5 --json
+# CLI ARP host discovery
+sudo ashwire --discover --iface eth0 --cidr 192.168.1.0/24 --pps 1000 --json
 
 # List network interfaces as JSON
 ashwire --list-ifaces --json
@@ -297,7 +306,7 @@ ashwire --list-ifaces --json
 # Refresh local NVD / CISA KEV / EPSS vulnerability database
 ashwire --update-db
 
-# Automated 1920x1080 screenshot capture of all 8 GUI tabs (used for docs/CI)
+# Automated 1920x1080 screenshot capture of all 9 GUI tabs (used for docs/CI)
 ./build/ashwire --demo --screenshots docs/screenshots
 ```
 
@@ -305,25 +314,35 @@ Run `ashwire --help` for the full option reference.
 
 ---
 
-## 24/7 Remote Sensor (`ashwire-probe`)
+## 24/7 Remote Sensors & Endpoint Agents (`ashwire-probe` & `ashwire-agent`)
 
-`ashwire-probe` is a lightweight, zero-GUI background sensor daemon designed for continuous 24/7 monitoring on a Raspberry Pi, SPAN port appliance, or Linux server:
+`ashwire-probe` is a lightweight, zero-GUI Linux DPI sensor daemon for 24/7 monitoring on a Raspberry Pi, SPAN port appliance, or gateway server over **TLS 1.3 + HMAC-SHA256**:
 
 ```bash
-# Run directly on a capture interface
-sudo ashwire-probe --iface eth0 --scope-cidr 192.168.1.0/24 --socket /run/ashwire-probe.sock
+# Run a 24/7 remote DPI sensor with TLS 1.3 + shared token authentication
+sudo ashwire-probe --name dmz-gw --iface eth0 --tls-port 9443 --token <SECRET>
 
 # Or manage via systemd after installing the .deb package
 sudo systemctl enable --now ashwire-probe
 ```
 
-Connect from the Ashwire desktop GUI via **`SETTINGS` -> `REMOTE PROBE`** using either the local Unix socket or a remote TCP endpoint.
+`ashwire-agent` is a standalone, zero-driver endpoint telemetry binary (~40 KB on Linux, zero-DLL ~300 KB `.exe` on Windows, native `libproc` on macOS) that streams live process/PID/user connections and DNS activity without ARP spoofing:
+
+```bash
+# Linux / macOS
+./ashwire-agent --server <ASHWIRE_IP>:9444 --token <SECRET>
+
+# Windows (zero external DLLs — native Win32 iphlpapi + Schannel)
+.\ashwire-agent.exe --server <ASHWIRE_IP>:9444 --token <SECRET>
+```
+
+Connect and manage agents, NetFlow/IPFIX/sFlow routers, and up to 16 remote probes directly from the **`SENSORS`** tab in the Ashwire GUI.
 
 ---
 
 ## Running the Unit Test Suite (`ctest`)
 
-Ashwire ships with a native CTest suite covering the SIPHON display filter engine, CVE/NVD/KEV matcher, WARDEN IDS detection & FP suppression, ARBITER rule matching, SQLite3 WAL storage & scan diffing, DOSSIER risk/compliance/PDF generation, OUI lookup, AI filter builder, and Ed25519 license verification:
+Ashwire ships with a 12-suite native CTest battery covering the SIPHON display filter engine, Conversations & I/O Graph analytics, TLS 1.2 CBC/AEAD & TLS 1.3 decryption, CVE/NVD/KEV matcher, Nmap/Masscan/Nessus import, SONAR custom YAML probes, WARDEN Suricata/Threat Intel/MITRE/Flight Recorder/Behavioral baseline/FP suppression, `ashwire-probe` TLS+HMAC streaming, NetFlow v5/v9/IPFIX/sFlow collector, `ashwire-agent` ingestion, ARBITER rule & 5-router drivers, AEGIS webhooks, SQLite3 WAL persistence, DOSSIER 16-control compliance/CSV/SARIF/PDF export, and Ed25519 licensing:
 
 ```bash
 ctest --test-dir build --output-on-failure
@@ -334,10 +353,10 @@ ctest --test-dir build --output-on-failure
 ## Limits & Operational Notes
 
 - **Privileges:** Live `libpcap` capture, ARP positioning/black-hole, ARBITER injection/`iptables`/`nftables`/`tc`, and raw SONAR scan modes (`SYN`, `FIN`, `NULL`, `XMAS`, `ACK`, `Window`, `Maimon`, `UDP`, `-sO`) require Linux capabilities (`cap_net_raw,cap_net_admin=eip`) or `pkexec`/root.
-- **In-path requirement for ARBITER:** Ashwire is not an inline router. To enforce DNS/RST/ICMP rules on another host's traffic, click **`START`** (`SPOOF` mode) first so traffic traverses your host; kernel `iptables`/`nftables` rules also apply locally.
-- **ARP black-hole vs. SPOOF:** `CUT` / `RESTORE` isolates a host without forwarding traffic; removing the block sends corrective ARP replies to restore connectivity cleanly.
-- **Mandatory watchlist scope:** Both GUI and headless IDS require a non-empty watchlist to process packets.
-- **Data & config paths:** Settings, rules, custom IOCs, and analyst notes live in `~/.config/ashwire/`; the SQLite3 WAL database lives in `~/.local/share/ashwire/ashwire.db` (both skipped in `--demo`).
+- **Hybrid Zero-Spoof Capture:** Devices reporting via `ashwire-agent` or `NetFlow/IPFIX/sFlow` are automatically excluded from ARP spoofing. Manually watchlisted non-agent hosts (phones, TVs, IoT) use automatic gateway ARP-MITM when **`START`** is active.
+- **In-path requirement for ARBITER:** Ashwire is not an inline router. To enforce local DNS/RST/ICMP rules on another LAN host's traffic, click **`START`** first so traffic traverses your host; kernel `iptables`/`nftables` rules also apply locally, or connect a supported Router API.
+- **ARP black-hole vs. Monitoring:** `CUT` / `RESTORE` isolates a host without forwarding traffic; removing the block sends corrective ARP replies to restore connectivity cleanly.
+- **Data & config paths:** Settings, custom YAML probes (`probes/`), rules, custom IOCs, and analyst notes live in `~/.config/ashwire/`; the SQLite3 WAL database, Threat Intel cache, and Flight Recorder evidence PCAPs live in `~/.local/share/ashwire/` (all skipped in `--demo`).
 
 ---
 

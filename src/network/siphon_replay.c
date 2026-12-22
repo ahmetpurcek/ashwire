@@ -9,8 +9,8 @@
 #include <stdio.h>
 #include <string.h>
 
-int siphon_replay_file(const char *path, int max_packets, int use_scope_all,
-                       SiphonReplayStats *st) {
+int siphon_replay_file_ex(const char *path, int max_packets, int use_scope_all,
+                          int run_ids, SiphonReplayStats *st) {
     if (!st) return -1;
     memset(st, 0, sizeof(*st));
     if (!path || !path[0]) {
@@ -35,7 +35,7 @@ int siphon_replay_file(const char *path, int max_packets, int use_scope_all,
     }
     st->datalink = dlt;
 
-    if (use_scope_all) ids_scope_set_allow_all(1);
+    if (run_ids && use_scope_all) ids_scope_set_allow_all(1);
 
     struct pcap_pkthdr *hdr = NULL;
     const u_char *data = NULL;
@@ -51,12 +51,13 @@ int siphon_replay_file(const char *path, int max_packets, int use_scope_all,
                                      (int)hdr->len, ts, &pkt))
             continue;
 
-        /* WARDEN: tam kare (VLAN dahil, caplen). SLL kareleri Ethernet
-         * bekleyen ids_parse_pkt tarafindan cozulemez; atlanir. */
-        if (dlt == DLT_EN10MB)
+        /* WARDEN: yalnizca acikca offline IDS replay istendiginde (run_ids=1) beslenir;
+         * kanit PCAP'ini SIPHON'da salt-okunur acmak canli WARDEN'i tetiklemez. */
+        if (run_ids && dlt == DLT_EN10MB)
             ids_process_packet_raw(&pkt, data, (int)hdr->caplen);
 
-        atlas_ingest_packet(&pkt);
+        if (run_ids)
+            atlas_ingest_packet(&pkt);
 
         if (st->packets == 0) st->first_ts = ts;
         st->last_ts = ts;
@@ -69,11 +70,16 @@ int siphon_replay_file(const char *path, int max_packets, int use_scope_all,
     }
     pcap_close(h);
 
-    if (use_scope_all) ids_scope_set_allow_all(0);
+    if (run_ids && use_scope_all) ids_scope_set_allow_all(0);
 
-    st->alerts = g_ids.total_alerts;
+    st->alerts = run_ids ? g_ids.total_alerts : 0;
     st->alert_seq = ids_alert_seq();
-    st->hosts = (int)g_ids.host_count;
-    st->active_flows = (int)g_ids.active_flows;
+    st->hosts = run_ids ? (int)g_ids.host_count : 0;
+    st->active_flows = run_ids ? (int)g_ids.active_flows : 0;
     return rc;
+}
+
+int siphon_replay_file(const char *path, int max_packets, int use_scope_all,
+                       SiphonReplayStats *st) {
+    return siphon_replay_file_ex(path, max_packets, use_scope_all, 1, st);
 }

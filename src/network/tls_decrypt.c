@@ -1,11 +1,13 @@
 /*
- * tls_decrypt.c — NSS SSLKEYLOGFILE parser + TLS 1.2 / 1.3 AEAD record decryptor
+ * tls_decrypt.c — NSS SSLKEYLOGFILE parser + TLS 1.2 (AEAD & CBC) / 1.3 decryptor
  *
  * Supports:
  *  - TLS 1.3: CLIENT_TRAFFIC_SECRET_0 / SERVER_TRAFFIC_SECRET_0
  *             (AES-128-GCM-SHA256, AES-256-GCM-SHA384, CHACHA20-POLY1305-SHA256)
- *  - TLS 1.2: CLIENT_RANDOM (master secret + RFC 5246 PRF key expansion for
- *             AES-128-GCM / AES-256-GCM suites)
+ *  - TLS 1.2: CLIENT_RANDOM (master secret + RFC 5246 PRF SHA-256/SHA-384)
+ *             AES-128-GCM, AES-256-GCM, ChaCha20-Poly1305,
+ *             AES-128-CBC-SHA, AES-256-CBC-SHA, AES-128-CBC-SHA256,
+ *             AES-256-CBC-SHA256, AES-256-CBC-SHA384
  */
 #include "tls_decrypt.h"
 #include "platform.h"
@@ -256,35 +258,161 @@ int tls13_decrypt_record(uint16_t cipher_suite,
     return 0;
 }
 
-/* RFC 5246 P_hash(SHA-256) for TLS 1.2 key expansion */
-static int tls12_prf_sha256(const unsigned char *secret, size_t slen,
-                            const char *label,
-                            const unsigned char *seed, size_t seed_len,
-                            unsigned char *out, size_t out_len) {
+/* RFC 5246 P_hash(SHA-256 or SHA-384) for TLS 1.2 key expansion */
+static int tls12_prf_hash(const EVP_MD *md, const unsigned char *secret, size_t slen,
+                          const char *label,
+                          const unsigned char *seed, size_t seed_len,
+                          unsigned char *out, size_t out_len) {
+    size_t hlen = (size_t)EVP_MD_size(md);
     size_t llen = strlen(label);
     unsigned char ls[128];
-    if (llen + seed_len > sizeof(ls)) return -1;
+    if (llen + seed_len > sizeof(ls) || hlen > EVP_MAX_MD_SIZE) return -1;
     memcpy(ls, label, llen);
     memcpy(ls + llen, seed, seed_len);
     size_t lslen = llen + seed_len;
 
-    unsigned char A[32], buf[32 + sizeof(ls)], digest[32];
+    unsigned char A[EVP_MAX_MD_SIZE], buf[EVP_MAX_MD_SIZE + sizeof(ls)], digest[EVP_MAX_MD_SIZE];
     unsigned int dlen = 0;
-    if (!HMAC(EVP_sha256(), secret, (int)slen, ls, lslen, A, &dlen)) return -1;
+    if (!HMAC(md, secret, (int)slen, ls, lslen, A, &dlen) || dlen != hlen) return -1;
 
     size_t written = 0;
     while (written < out_len) {
-        memcpy(buf, A, 32);
-        memcpy(buf + 32, ls, lslen);
-        if (!HMAC(EVP_sha256(), secret, (int)slen, buf, 32 + lslen, digest, &dlen))
+        memcpy(buf, A, hlen);
+        memcpy(buf + hlen, ls, lslen);
+        if (!HMAC(md, secret, (int)slen, buf, hlen + lslen, digest, &dlen) || dlen != hlen)
             return -1;
-        size_t take = (out_len - written < 32) ? (out_len - written) : 32;
+        size_t take = (out_len - written < hlen) ? (out_len - written) : hlen;
         memcpy(out + written, digest, take);
         written += take;
         if (written < out_len) {
-            if (!HMAC(EVP_sha256(), secret, (int)slen, A, 32, A, &dlen)) return -1;
+            if (!HMAC(md, secret, (int)slen, A, hlen, A, &dlen) || dlen != hlen) return -1;
         }
     }
+    return 0;
+}
+
+typedef struct {
+    int               is_cbc;
+    int               is_chacha;
+    const EVP_CIPHER *cipher;
+    const EVP_MD     *prf_md;
+    const EVP_MD     *mac_md;
+    size_t            key_len;
+    size_t            mac_len;
+    size_t            iv_len;
+} Tls12SuiteInfo;
+
+static int tls12_suite_info(uint16_t suite, Tls12SuiteInfo *si) {
+    memset(si, 0, sizeof(*si));
+    si->prf_md = EVP_sha256();
+    switch (suite) {
+    /* TLS 1.2 AEAD: ChaCha20-Poly1305 */
+    case 0xcca8: case 0xcca9: case 0xccaa:
+        si->is_chacha = 1; si->cipher = EVP_chacha20_poly1305();
+        si->key_len = 32; si->iv_len = 12; return 0;
+    /* TLS 1.2 AEAD: AES-256-GCM-SHA384 */
+    case 0xc030: case 0xc02c: case 0x009d: case 0x009f:
+        si->cipher = EVP_aes_256_gcm(); si->prf_md = EVP_sha384();
+        si->key_len = 32; si->iv_len = 4; return 0;
+    /* TLS 1.2 AEAD: AES-128-GCM-SHA256 */
+    case 0xc02f: case 0xc02b: case 0x009c: case 0x009e:
+        si->cipher = EVP_aes_128_gcm();
+        si->key_len = 16; si->iv_len = 4; return 0;
+    /* TLS 1.2 CBC: AES-128-CBC-SHA */
+    case 0x002f: case 0x0033: case 0xc013: case 0xc009:
+        si->is_cbc = 1; si->cipher = EVP_aes_128_cbc(); si->mac_md = EVP_sha1();
+        si->key_len = 16; si->mac_len = 20; si->iv_len = 16; return 0;
+    /* TLS 1.2 CBC: AES-256-CBC-SHA */
+    case 0x0035: case 0x0039: case 0xc014: case 0xc00a:
+        si->is_cbc = 1; si->cipher = EVP_aes_256_cbc(); si->mac_md = EVP_sha1();
+        si->key_len = 32; si->mac_len = 20; si->iv_len = 16; return 0;
+    /* TLS 1.2 CBC: AES-128-CBC-SHA256 */
+    case 0x003c: case 0x0067: case 0xc027: case 0xc023:
+        si->is_cbc = 1; si->cipher = EVP_aes_128_cbc(); si->mac_md = EVP_sha256();
+        si->key_len = 16; si->mac_len = 32; si->iv_len = 16; return 0;
+    /* TLS 1.2 CBC: AES-256-CBC-SHA256 */
+    case 0x003d: case 0x006b:
+        si->is_cbc = 1; si->cipher = EVP_aes_256_cbc(); si->mac_md = EVP_sha256();
+        si->key_len = 32; si->mac_len = 32; si->iv_len = 16; return 0;
+    /* TLS 1.2 CBC: AES-256-CBC-SHA384 */
+    case 0xc028: case 0xc024:
+        si->is_cbc = 1; si->cipher = EVP_aes_256_cbc(); si->prf_md = EVP_sha384(); si->mac_md = EVP_sha384();
+        si->key_len = 32; si->mac_len = 48; si->iv_len = 16; return 0;
+    default:
+        /* Fallback to AES-128-GCM for unknown AEAD suites */
+        si->cipher = EVP_aes_128_gcm();
+        si->key_len = 16; si->iv_len = 4; return 0;
+    }
+}
+
+int tls12_decrypt_cbc_record(uint16_t cipher_suite,
+                             const unsigned char *enc_key, size_t key_len,
+                             const unsigned char *mac_key, size_t mac_len,
+                             uint64_t seq, const unsigned char rec_hdr[5],
+                             const unsigned char *body, size_t body_len,
+                             unsigned char *plain_out, size_t *plain_len) {
+    if (!enc_key || !mac_key || !rec_hdr || !body || !plain_out || !plain_len) return -1;
+    Tls12SuiteInfo si;
+    if (tls12_suite_info(cipher_suite, &si) != 0 || !si.is_cbc || !si.mac_md) return -1;
+    if (key_len != si.key_len || mac_len != si.mac_len) return -1;
+    if (body_len < 32 || ((body_len - 16) % 16) != 0) return -1;
+
+    const unsigned char *explicit_iv = body;
+    const unsigned char *ct = body + 16;
+    size_t ct_len = body_len - 16;
+
+    EVP_CIPHER_CTX *ctx = EVP_CIPHER_CTX_new();
+    if (!ctx) return -1;
+    int out1 = 0, out2 = 0, ok = 0;
+    if (EVP_DecryptInit_ex(ctx, si.cipher, NULL, enc_key, explicit_iv) == 1 &&
+        EVP_CIPHER_CTX_set_padding(ctx, 0) == 1 &&
+        EVP_DecryptUpdate(ctx, plain_out, &out1, ct, (int)ct_len) == 1 &&
+        EVP_DecryptFinal_ex(ctx, plain_out + out1, &out2) == 1) {
+        ok = 1;
+    }
+    EVP_CIPHER_CTX_free(ctx);
+    if (!ok) return -1;
+
+    size_t dec_len = (size_t)(out1 + out2);
+    if (dec_len < mac_len + 1) return -1;
+
+    /* RFC 5246 §6.2.3.2 padding check (all pad+1 trailing bytes must equal pad) */
+    uint8_t pad = plain_out[dec_len - 1];
+    size_t pad_total = (size_t)pad + 1;
+    if (pad_total + mac_len > dec_len) return -1;
+    unsigned char bad_pad = 0;
+    for (size_t i = dec_len - pad_total; i < dec_len; i++)
+        bad_pad |= (unsigned char)(plain_out[i] ^ pad);
+    if (bad_pad != 0) return -1;
+
+    size_t msg_len = dec_len - pad_total - mac_len;
+    const unsigned char *rec_mac = plain_out + msg_len;
+
+    /* Verify HMAC(mac_key, seq(8) || type(1) || ver(2) || msg_len(2) || plaintext) */
+    unsigned char mac_hdr[13];
+    for (int i = 0; i < 8; i++) mac_hdr[i] = (unsigned char)((seq >> (56 - 8 * i)) & 0xFF);
+    mac_hdr[8]  = rec_hdr[0];
+    mac_hdr[9]  = rec_hdr[1];
+    mac_hdr[10] = rec_hdr[2];
+    mac_hdr[11] = (unsigned char)((msg_len >> 8) & 0xFF);
+    mac_hdr[12] = (unsigned char)(msg_len & 0xFF);
+
+    unsigned char calc_mac[EVP_MAX_MD_SIZE];
+    unsigned int calc_len = 0;
+    unsigned char *mac_in = (unsigned char *)malloc(13 + msg_len);
+    if (!mac_in) return -1;
+    memcpy(mac_in, mac_hdr, 13);
+    if (msg_len > 0) memcpy(mac_in + 13, plain_out, msg_len);
+    int mac_ok = (HMAC(si.mac_md, mac_key, (int)mac_len, mac_in, 13 + msg_len, calc_mac, &calc_len) != NULL &&
+                  calc_len == mac_len);
+    free(mac_in);
+    if (!mac_ok) return -1;
+
+    unsigned char mac_diff = 0;
+    for (size_t i = 0; i < mac_len; i++) mac_diff |= (unsigned char)(calc_mac[i] ^ rec_mac[i]);
+    if (mac_diff != 0) return -1;
+
+    *plain_len = msg_len;
     return 0;
 }
 
@@ -351,6 +479,16 @@ int tls13_decrypt_record(uint16_t cipher_suite,
     (void)cipher_suite; (void)traffic_secret; (void)secret_len; (void)seq;
     (void)rec_hdr; (void)ciphertext; (void)ct_len; (void)plain_out;
     (void)plain_len; (void)inner_type;
+    return -1;
+}
+int tls12_decrypt_cbc_record(uint16_t cipher_suite,
+                             const unsigned char *enc_key, size_t key_len,
+                             const unsigned char *mac_key, size_t mac_len,
+                             uint64_t seq, const unsigned char rec_hdr[5],
+                             const unsigned char *body, size_t body_len,
+                             unsigned char *plain_out, size_t *plain_len) {
+    (void)cipher_suite; (void)enc_key; (void)key_len; (void)mac_key; (void)mac_len;
+    (void)seq; (void)rec_hdr; (void)body; (void)body_len; (void)plain_out; (void)plain_len;
     return -1;
 }
 #endif
@@ -504,25 +642,27 @@ int tls_decrypt_tcp_stream(const unsigned char *c2s, size_t c2s_len,
             if (info_out && info_sz) snprintf(info_out, info_sz, "TLS 1.2 handshake found, no CLIENT_RANDOM match");
             return -1;
         }
-        int is_chacha = (suite == 0xcca8 || suite == 0xcca9 || suite == 0xccaa);
-        int is_aes256 = (suite == 0xc030 || suite == 0xc02c || suite == 0x009d);
-        const EVP_CIPHER *cipher = is_chacha ? EVP_chacha20_poly1305()
-                                 : (is_aes256 ? EVP_aes_256_gcm() : EVP_aes_128_gcm());
-        size_t klen = (is_chacha || is_aes256) ? 32 : 16;
-        size_t ivlen = is_chacha ? 12 : 4;
-        unsigned char seed[64], kb[128];
+        Tls12SuiteInfo si;
+        tls12_suite_info(suite, &si);
+        size_t kb_len = si.mac_len * 2 + si.key_len * 2 + si.iv_len * 2;
+        unsigned char seed[64], kb[256];
+        if (kb_len > sizeof(kb)) return -1;
         memcpy(seed, sr, 32);
         memcpy(seed + 32, cr, 32);
-        if (tls12_prf_sha256(msec, mlen, "key expansion", seed, 64, kb, klen * 2 + ivlen * 2) != 0)
+        if (tls12_prf_hash(si.prf_md, msec, mlen, "key expansion", seed, 64, kb, kb_len) != 0)
             return -1;
-        const unsigned char *ckey = kb;
-        const unsigned char *skey = kb + klen;
-        const unsigned char *civ  = kb + klen * 2;
-        const unsigned char *siv  = kb + klen * 2 + ivlen;
+
+        const unsigned char *cmac = kb;
+        const unsigned char *smac = kb + si.mac_len;
+        const unsigned char *ckey = kb + si.mac_len * 2;
+        const unsigned char *skey = ckey + si.key_len;
+        const unsigned char *civ  = skey + si.key_len;
+        const unsigned char *siv  = civ + si.iv_len;
 
         const unsigned char *dirs[2] = { c2s, s2c };
         size_t dlens[2] = { c2s_len, s2c_len };
         const unsigned char *keys[2] = { ckey, skey };
+        const unsigned char *macs[2] = { cmac, smac };
         const unsigned char *ivs[2]  = { civ, siv };
         for (int d = 0; d < 2; d++) {
             size_t pos = 0;
@@ -534,13 +674,20 @@ int tls_decrypt_tcp_stream(const unsigned char *c2s, size_t c2s_len,
                 if (pos + 5 + rlen > dlens[d]) break;
                 if (rtype == 0x14) { after_ccs = 1; seq = 0; }
                 else if (after_ccs) {
-                    if (rtype == 0x17 && rlen > (is_chacha ? 16 : 24)) {
+                    size_t min_len = si.is_cbc ? 32 : (si.is_chacha ? 17 : 25);
+                    if (rtype == 0x17 && rlen >= min_len) {
                         unsigned char *tmp = (unsigned char *)malloc(rlen);
                         size_t plen = 0;
                         if (tmp) {
-                            if (tls12_decrypt_aead_record(cipher, is_chacha, keys[d], ivs[d], seq,
-                                                          dirs[d] + pos, dirs[d] + pos + 5, rlen,
-                                                          tmp, &plen) == 0 && plen > 0) {
+                            int drc = si.is_cbc
+                                ? tls12_decrypt_cbc_record(suite, keys[d], si.key_len,
+                                                           macs[d], si.mac_len, seq,
+                                                           dirs[d] + pos, dirs[d] + pos + 5, rlen,
+                                                           tmp, &plen)
+                                : tls12_decrypt_aead_record(si.cipher, si.is_chacha, keys[d], ivs[d], seq,
+                                                            dirs[d] + pos, dirs[d] + pos + 5, rlen,
+                                                            tmp, &plen);
+                            if (drc == 0 && plen > 0) {
                                 if (d == 0) append_bytes(&pc, &pcl, &pcc, tmp, plen);
                                 else        append_bytes(&ps, &psl, &psc, tmp, plen);
                                 dec_records++;
@@ -554,7 +701,8 @@ int tls_decrypt_tcp_stream(const unsigned char *c2s, size_t c2s_len,
             }
         }
         if (info_out && info_sz)
-            snprintf(info_out, info_sz, "TLS 1.2 decrypted (%d records, suite 0x%04x)", dec_records, suite);
+            snprintf(info_out, info_sz, "TLS 1.2 %s decrypted (%d records, suite 0x%04x)",
+                     si.is_cbc ? "CBC" : "AEAD", dec_records, suite);
     }
 
     if (dec_records == 0) {

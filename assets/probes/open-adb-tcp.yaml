@@ -1,0 +1,11 @@
+id: open-adb-tcp
+name: Unauthenticated Android Debug Bridge (ADB) over TCP
+severity: CRITICAL
+protocol: tcp
+ports: [5555]
+request:
+  payload: "CNXN\x00\x00\x00\x01\x00\x10\x00\x00\x07\x00\x00\x00\x32\x02\x00\x00\xbc\xb1\xa7\xb1host::\x00"
+matchers:
+  condition: or
+  contains: ["CNXN", "device::"]
+recommendation: Disable ADB over TCP/IP immediately and firewall port 5555.

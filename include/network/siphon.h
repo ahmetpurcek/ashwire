@@ -91,13 +91,6 @@ typedef struct {
     unsigned short vlan_id[3];         /* 12-bit VLAN ID */
 } PacketRecord;
 
-/* ===== İzleme Modları (Sprint 1) ===== */
-typedef enum {
-    CAPTURE_MODE_PASSIVE = 0,          /* Opsiyonel: yalnız libpcap/SPAN dinleme, sıfır ARP/NDP */
-    CAPTURE_MODE_ACTIVE_GW_MITM = 1,   /* Varsayılan: Watchlist <-> gateway ARP/NDP konumlandırma */
-    CAPTURE_MODE_ACTIVE_FULL_MITM = 2  /* Tek hedef <-> tüm LAN (east-west) */
-} CaptureMode;
-
 typedef struct {
     int total;
     int tcp;
@@ -122,10 +115,7 @@ int  siphon_export_pcap(const char *path, const PacketRecord *pkts, int count,
 void full_monitor_start(const char *iface);
 void full_monitor_stop(void);
 
-/* ---- Sprint 1: izleme modu + canlı NIC geçişi ---- */
-void        full_monitor_set_capture_mode(CaptureMode mode);
-CaptureMode full_monitor_get_capture_mode(void);
-const char *capture_mode_name(CaptureMode mode);
+/* ---- Canlı NIC geçişi ---- */
 /* Arayuz adini dogrular ve kaydeder; yakalama calisiyorsa canli gecis yapar.
  * "any" tum arayuzleri dinler. Donus 0 = kabul, -1 = gecersiz/gecis basarisiz. */
 int         full_monitor_set_interface(const char *iface);
