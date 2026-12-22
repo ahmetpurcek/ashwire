@@ -335,50 +335,96 @@ Run `ashwire --help` for the full option reference.
 
 Endpoint machines and remote network segments **do not** need the full Ashwire Console installed — only the lightweight standalone agent or probe binary.
 
-### 1. Endpoint Agent (`ashwire-agent`) — Windows, macOS & Linux System Tray / Menu Bar
+### 1. Endpoint Agent (`ashwire-agent`) — Build, Install & Run per OS
 
-`ashwire-agent` is a zero-driver, zero-login background sensor that behaves like a lightweight VPN tray client: enter your **Ashwire Server (`IP:9444`)** and **Secret Token** (from `SENSORS -> AGENTS`) once, click **Connect**, and it minimizes quietly to the OS System Tray / Menu Bar while streaming process-attributed connections, listening ports, DNS queries, and **Hostname + IP + MAC** identity over **TLS 1.3 + HMAC-SHA256** (with zero ARP spoofing).
+`ashwire-agent` (`agent/`) is a zero-driver, zero-login background client that lives in the OS System Tray / Menu Bar. Enter your **Ashwire Server (`IP:9444`)** and **Secret Token** (from `SENSORS -> AGENTS` in the main console) once, click **Connect**, and it minimizes silently while streaming process-attributed connections, listening ports, DNS queries, and **Hostname + IP + MAC** over **TLS 1.3 + HMAC-SHA256** (zero ARP spoofing).
 
-- **Windows (Zero external DLLs · Native Win32 System Tray):**
-  1. Download and run **`AshwireAgentSetup-1.0.0-win64.exe`** (standard Next → Install wizard, no Admin UAC or Npcap/VC++ runtime needed) — or run the standalone **`ashwire-agent-1.0.0-win64-portable.exe`** directly.
-  2. Enter your Ashwire Server `IP:9444` and Secret Token, optionally check **Start automatically with Windows**, and click **Connect**.
-  3. The window automatically minimizes to the bottom-right **System Tray** (right-click for `Open / Connect-Disconnect / Auto-Start / Quit`).
-- **macOS (Zero Homebrew · Native Cocoa Menu Bar):**
-  1. Open **`AshwireAgent-1.0.0-macos-arm64.dmg`** (built via `.github/workflows/build-agents.yml` with static OpenSSL) and drag **`AshwireAgent.app`** into **Applications**.
-  2. Launch **Ashwire Agent** — it lives exclusively in the top-right **Menu Bar** (`AW` icon, no Dock clutter). Click it to enter your Server `IP:9444` + Secret Token and enable startup launch (`LaunchAgents`).
-- **Linux Desktop & Headless Servers (D-Bus Tray + CLI Fallback):**
-  ```bash
-  # Desktop install (Application Menu launcher + D-Bus System Tray + X11 mini window)
-  sudo apt install ./ashwire-agent_1.0.0_amd64.deb
-  ashwire-agent
+#### Windows (`AshwireAgentSetup-1.0.0-win64.exe` & Portable `.exe`)
 
-  # Or run the standalone binary directly (auto-switches to CLI if DISPLAY is unset)
-  ./ashwire-agent-1.0.0-linux-x64 --server <ASHWIRE_IP>:9444 --token <SECRET>
+Build both the zero-DLL Windows System Tray binary and the NSIS setup installer directly from your Linux host (requires `gcc-mingw-w64-x86-64` and `nsis`):
 
-  # Useful flags (all platforms)
-  ashwire-agent --tray            # Start minimized directly in System Tray & auto-connect
-  ashwire-agent --autostart-on    # Register OS startup entry
-  ashwire-agent --headless --server <ASHWIRE_IP>:9444 --token <SECRET>
-  ```
+```bash
+# Cross-compile from Linux repo root:
+cmake --build build --target ashwire-agent-win ashwire-agent-win-installer
+# Outputs:
+#   build/ashwire-agent.exe                    (portable zero-DLL System Tray app)
+#   build/AshwireAgentSetup-1.0.0-win64.exe    (Windows Next -> Install wizard + Uninstaller)
+
+# Or package everything into dist/ in one step:
+./scripts/package_dist.sh
+# Outputs under dist/:
+#   dist/AshwireAgentSetup-1.0.0-win64.exe
+#   dist/ashwire-agent-1.0.0-win64-portable.exe
+```
+
+Copy either `.exe` from `build/` or `dist/` onto the target Windows PC (or serve it from your own release/website download page):
+1. Run **`AshwireAgentSetup-1.0.0-win64.exe`** (installs to `%LOCALAPPDATA%\Ashwire Agent`, zero Admin UAC and zero external DLLs/Npcap needed) — or double-click **`ashwire-agent-1.0.0-win64-portable.exe`** directly.
+2. Enter your Ashwire Server `IP:9444` and Secret Token, optionally check **Start automatically with Windows**, and click **Connect**.
+3. The window minimizes to the bottom-right **System Tray** (right-click icon for `Open / Connect-Disconnect / Auto-Start / Quit`).
+
+#### macOS (`AshwireAgent.app` & `.dmg` — Native Cocoa Menu Bar)
+
+Build natively on any macOS machine (requires Xcode Command Line Tools + `brew install openssl@3` at build time; links `libssl.a`/`libcrypto.a` statically so target Macs need **zero Homebrew**):
+
+```bash
+brew install openssl@3
+OPENSSL_PREFIX=$(brew --prefix openssl@3)
+
+mkdir -p AshwireAgent.app/Contents/MacOS AshwireAgent.app/Contents/Resources
+cp agent/packaging/macos/Info.plist AshwireAgent.app/Contents/Info.plist
+
+clang -O2 -Wall -Wextra -Wno-unused-parameter -fobjc-arc \
+  -Iagent/core -Iagent/ui -I"${OPENSSL_PREFIX}/include" \
+  agent/main.c agent/core/agent_core.c agent/platform/agent_macos.c agent/ui/agent_ui_macos.m \
+  "${OPENSSL_PREFIX}/lib/libssl.a" "${OPENSSL_PREFIX}/lib/libcrypto.a" \
+  -framework Cocoa -lpthread \
+  -o AshwireAgent.app/Contents/MacOS/ashwire-agent
+
+# Optional: wrap into a distributable .dmg (same build runs automatically on macos-latest in .github/workflows/build-agents.yml)
+mkdir -p dmg_stage && cp -R AshwireAgent.app dmg_stage/ && ln -s /Applications dmg_stage/Applications
+hdiutil create -volname "Ashwire Agent" -srcfolder dmg_stage -ov -format UDZO AshwireAgent-1.0.0-macos-arm64.dmg
+```
+
+Install & run on any Mac:
+1. Open **`AshwireAgent-1.0.0-macos-arm64.dmg`** and drag **`AshwireAgent.app`** into **Applications** (or open `AshwireAgent.app` directly).
+2. It runs exclusively in the top-right **Menu Bar** (`AW` icon, no Dock icon). Click it to enter your Server `IP:9444` + Secret Token and optionally enable startup launch (`~/Library/LaunchAgents/com.ashwire.agent.plist`).
+
+#### Linux Desktop & Headless Servers (`ashwire-agent`)
+
+Built automatically with the main CMake build (`build/ashwire-agent`), and packaged into standalone files (`dist/ashwire-agent_1.0.0_amd64.deb` and `dist/ashwire-agent-1.0.0-linux-x64`) by `./scripts/package_dist.sh`:
+
+```bash
+# Option A — Install standalone .deb on another Linux desktop/laptop (adds Application Menu + D-Bus System Tray)
+sudo apt install ./dist/ashwire-agent_1.0.0_amd64.deb
+ashwire-agent
+
+# Option B — Run standalone binary directly on a desktop or headless SSH server
+./dist/ashwire-agent-1.0.0-linux-x64 --server <ASHWIRE_IP>:9444 --token <SECRET>
+
+# Useful CLI flags (Windows / macOS / Linux)
+ashwire-agent --tray            # Start minimized in System Tray & auto-connect using saved config
+ashwire-agent --autostart-on    # Enable OS startup entry (--autostart-off to remove)
+ashwire-agent --headless --server <ASHWIRE_IP>:9444 --token <SECRET>
+```
 
 ### 2. 24/7 Remote DPI Sensor (`ashwire-probe`) — Linux Gateways, SPAN Ports & Raspberry Pi
 
-`ashwire-probe` is a headless Linux DPI sensor daemon (`probe/ashwire_probe.c`) that streams full packet/IDS telemetry to the main Ashwire Console over **TLS 1.3 + HMAC-SHA256**:
+`ashwire-probe` (`probe/ashwire_probe.c`) is built automatically alongside Ashwire (`build/ashwire-probe`) and packaged to `dist/ashwire-probe-1.0.0-linux-x64` by `./scripts/package_dist.sh`. It streams full packet/IDS telemetry to the main Ashwire Console over **TLS 1.3 + HMAC-SHA256**:
 
 ```bash
-# 1. Copy standalone binary (dist/ashwire-probe-1.0.0-linux-x64) to your gateway / Pi, or install the .deb
-sudo install -m 0755 ashwire-probe-1.0.0-linux-x64 /usr/local/bin/ashwire-probe
+# 1. Copy build/ashwire-probe (or dist/ashwire-probe-1.0.0-linux-x64) to your gateway / SPAN box / Raspberry Pi
+sudo install -m 0755 dist/ashwire-probe-1.0.0-linux-x64 /usr/local/bin/ashwire-probe
 
 # 2. Run directly on a SPAN/mirror or gateway interface
 sudo ashwire-probe --name dmz-gw --iface eth0 --tls-port 9443 --token <SECRET>
 
-# 3. Or run persistently via systemd (unit located at probe/ashwire-probe.service)
+# 3. Or install as a persistent 24/7 systemd daemon (unit file: probe/ashwire-probe.service)
 sudo cp probe/ashwire-probe.service /etc/systemd/system/
 sudo systemctl daemon-reload
 sudo systemctl enable --now ashwire-probe
 ```
 
-Manage connected agents (with live **Hostname · IP · MAC** inventory), NetFlow/IPFIX/sFlow routers, and up to 16 remote probes directly from the **`SENSORS`** tab in the Ashwire GUI.
+Manage connected agents (with live **Hostname · IP · MAC** inventory persisted to SQLite), NetFlow/IPFIX/sFlow routers, and up to 16 remote probes directly from the **`SENSORS`** tab in the Ashwire GUI.
 
 ---
 
