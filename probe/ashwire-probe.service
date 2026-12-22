@@ -1,0 +1,20 @@
+[Unit]
+Description=Ashwire 24/7 Headless Network Sensor (ashwire-probe)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+ExecStart=/usr/bin/ashwire-probe --socket /run/ashwire-probe.sock
+Restart=on-failure
+RestartSec=3
+AmbientCapabilities=CAP_NET_RAW CAP_NET_ADMIN
+CapabilityBoundingSet=CAP_NET_RAW CAP_NET_ADMIN
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=read-only
+RuntimeDirectory=ashwire-probe
+ReadWritePaths=/var/log/ashwire /run/ashwire-probe
+
+[Install]
+WantedBy=multi-user.target

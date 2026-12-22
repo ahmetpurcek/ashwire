@@ -1,0 +1,10 @@
+[Desktop Entry]
+Type=Application
+Name=Ashwire Agent
+GenericName=Endpoint Telemetry Sensor
+Comment=Lightweight zero-driver Ashwire NDR endpoint sensor (System Tray)
+Exec=/usr/bin/ashwire-agent
+Icon=ashwire
+Terminal=false
+Categories=Network;Security;System;
+StartupNotify=false

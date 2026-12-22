@@ -72,6 +72,103 @@ void agent_get_primary_ip(char *out, size_t sz) {
     free(addrs);
 }
 
+void agent_get_primary_mac(char *out, size_t sz) {
+    if (!out || sz < 18) return;
+    out[0] = '\0';
+    wsa_ensure();
+    ULONG buflen = 16384;
+    PIP_ADAPTER_ADDRESSES addrs = (PIP_ADAPTER_ADDRESSES)malloc(buflen);
+    if (!addrs) return;
+    if (GetAdaptersAddresses(AF_INET, GAA_FLAG_SKIP_ANYCAST | GAA_FLAG_SKIP_MULTICAST,
+                             NULL, addrs, &buflen) == ERROR_SUCCESS) {
+        /* Prefer adapter carrying our primary non-loopback/non-APIPA IPv4 */
+        for (PIP_ADAPTER_ADDRESSES a = addrs; a; a = a->Next) {
+            if (a->OperStatus != IfOperStatusUp || a->IfType == IF_TYPE_SOFTWARE_LOOPBACK ||
+                a->PhysicalAddressLength != 6)
+                continue;
+            for (PIP_ADAPTER_UNICAST_ADDRESS u = a->FirstUnicastAddress; u; u = u->Next) {
+                if (u->Address.lpSockaddr && u->Address.lpSockaddr->sa_family == AF_INET) {
+                    struct sockaddr_in *sin = (struct sockaddr_in *)u->Address.lpSockaddr;
+                    char ip[46] = {0};
+                    if (inet_ntop(AF_INET, &sin->sin_addr, ip, sizeof(ip)) &&
+                        strncmp(ip, "127.", 4) != 0 && strncmp(ip, "169.254.", 8) != 0) {
+                        const BYTE *m = a->PhysicalAddress;
+                        snprintf(out, sz, "%02X:%02X:%02X:%02X:%02X:%02X",
+                                 m[0], m[1], m[2], m[3], m[4], m[5]);
+                        free(addrs);
+                        return;
+                    }
+                }
+            }
+        }
+        /* Fallback: first physical up adapter */
+        for (PIP_ADAPTER_ADDRESSES a = addrs; a; a = a->Next) {
+            if (a->OperStatus != IfOperStatusUp || a->IfType == IF_TYPE_SOFTWARE_LOOPBACK ||
+                a->PhysicalAddressLength != 6)
+                continue;
+            const BYTE *m = a->PhysicalAddress;
+            if (m[0] || m[1] || m[2] || m[3] || m[4] || m[5]) {
+                snprintf(out, sz, "%02X:%02X:%02X:%02X:%02X:%02X",
+                         m[0], m[1], m[2], m[3], m[4], m[5]);
+                break;
+            }
+        }
+    }
+    free(addrs);
+}
+
+int agent_config_path(char *out, size_t sz) {
+    if (!out || sz < 32) return -1;
+    char appdata[MAX_PATH] = {0};
+    DWORD n = GetEnvironmentVariableA("APPDATA", appdata, sizeof(appdata));
+    char dir[MAX_PATH] = {0};
+    if (n > 0 && n < sizeof(appdata)) {
+        snprintf(dir, sizeof(dir), "%s\\Ashwire", appdata);
+    } else {
+        snprintf(dir, sizeof(dir), ".");
+    }
+    CreateDirectoryA(dir, NULL);
+    snprintf(out, sz, "%s\\agent.conf", dir);
+    return 0;
+}
+
+static const char *WIN_RUN_SUBKEY = "Software\\Microsoft\\Windows\\CurrentVersion\\Run";
+static const char *WIN_RUN_VAL    = "AshwireAgent";
+
+int agent_autostart_get(void) {
+    HKEY hk = NULL;
+    if (RegOpenKeyExA(HKEY_CURRENT_USER, WIN_RUN_SUBKEY, 0, KEY_READ, &hk) != ERROR_SUCCESS)
+        return 0;
+    DWORD type = 0, cb = 0;
+    LONG rc = RegQueryValueExA(hk, WIN_RUN_VAL, NULL, &type, NULL, &cb);
+    RegCloseKey(hk);
+    return (rc == ERROR_SUCCESS && cb > 0) ? 1 : 0;
+}
+
+int agent_autostart_set(int enabled) {
+    HKEY hk = NULL;
+    if (RegCreateKeyExA(HKEY_CURRENT_USER, WIN_RUN_SUBKEY, 0, NULL, 0,
+                        KEY_WRITE, NULL, &hk, NULL) != ERROR_SUCCESS)
+        return -1;
+    LONG rc;
+    if (!enabled) {
+        rc = RegDeleteValueA(hk, WIN_RUN_VAL);
+        RegCloseKey(hk);
+        return (rc == ERROR_SUCCESS || rc == ERROR_FILE_NOT_FOUND) ? 0 : -1;
+    }
+    char exe[MAX_PATH] = {0};
+    if (GetModuleFileNameA(NULL, exe, sizeof(exe)) == 0) {
+        RegCloseKey(hk);
+        return -1;
+    }
+    char cmd[MAX_PATH + 32];
+    snprintf(cmd, sizeof(cmd), "\"%s\" --tray", exe);
+    rc = RegSetValueExA(hk, WIN_RUN_VAL, 0, REG_SZ,
+                        (const BYTE *)cmd, (DWORD)(strlen(cmd) + 1));
+    RegCloseKey(hk);
+    return (rc == ERROR_SUCCESS) ? 0 : -1;
+}
+
 static void win_proc_info(DWORD pid, char *proc, size_t psz,
                           char *user, size_t usz, char *exe, size_t esz) {
     proc[0] = user[0] = exe[0] = '\0';

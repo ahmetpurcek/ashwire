@@ -1,4 +1,4 @@
-name: Build Cross-Platform ashwire-agent
+name: Build Cross-Platform Ashwire Agents
 
 on:
   push:
@@ -12,49 +12,70 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - name: Install OpenSSL dev
-        run: sudo apt-get update && sudo apt-get install -y libssl-dev
-      - name: Build ashwire-agent (Linux x86_64)
+      - name: Install build dependencies
+        run: sudo apt-get update && sudo apt-get install -y libssl-dev libx11-dev libdbus-1-dev pkg-config dpkg-dev
+      - name: Build ashwire-agent (Linux x86_64 Tray + CLI)
         run: |
-          gcc -std=c11 -O2 -Wall -Wextra -D_GNU_SOURCE \
-            agent/agent_main.c agent/agent_linux.c \
-            -o ashwire-agent-linux-x86_64 -lssl -lcrypto
+          gcc -std=c11 -O2 -Wall -Wextra -Wno-unused-parameter -D_GNU_SOURCE -DHAVE_DBUS \
+            -Iagent/core -Iagent/ui $(pkg-config --cflags dbus-1 x11) \
+            agent/main.c agent/core/agent_core.c agent/platform/agent_linux.c agent/ui/agent_ui_linux.c \
+            -o ashwire-agent-linux-x64 \
+            $(pkg-config --libs dbus-1 x11) -lssl -lcrypto -lpthread
       - uses: actions/upload-artifact@v4
         with:
-          name: ashwire-agent-linux-x86_64
-          path: ashwire-agent-linux-x86_64
+          name: ashwire-agent-linux-x64
+          path: ashwire-agent-linux-x64
 
   build-windows:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - name: Install MinGW-w64
-        run: sudo apt-get update && sudo apt-get install -y gcc-mingw-w64-x86-64
-      - name: Cross-compile ashwire-agent.exe (Windows x86_64, zero external DLLs)
+      - name: Install MinGW-w64 & NSIS
+        run: sudo apt-get update && sudo apt-get install -y gcc-mingw-w64-x86-64 nsis
+      - name: Cross-compile Windows System Tray ashwire-agent.exe & NSIS Setup
         run: |
-          x86_64-w64-mingw32-gcc -std=c11 -O2 -Wall -Wextra -static-libgcc \
-            agent/agent_main.c agent/agent_windows.c \
-            -o ashwire-agent-windows-x86_64.exe \
-            -lws2_32 -liphlpapi -lsecur32 -lcrypt32 -lbcrypt -ladvapi32
+          x86_64-w64-mingw32-windres -I agent/ui agent/ui/ashwire_agent.rc -O coff -o ashwire_agent_res.o
+          x86_64-w64-mingw32-gcc -std=c11 -O2 -mwindows -Wall -Wextra -Wno-cast-function-type -Wno-unused-parameter -static-libgcc \
+            -Iagent/core -Iagent/ui \
+            agent/main.c agent/core/agent_core.c agent/platform/agent_windows.c agent/ui/agent_ui_win32.c \
+            ashwire_agent_res.o \
+            -o ashwire-agent-win64-portable.exe \
+            -lws2_32 -liphlpapi -lsecur32 -lcrypt32 -lbcrypt -ladvapi32 -lshell32 -lgdi32 -luser32
+          LC_ALL=C makensis -V2 \
+            -DOUTFILE=AshwireAgentSetup-1.0.0-win64.exe \
+            -DAGENT_EXE=ashwire-agent-win64-portable.exe \
+            -DAGENT_ICO=agent/ui/ashwire_agent.ico \
+            agent/packaging/windows/ashwire-agent.nsi
       - uses: actions/upload-artifact@v4
         with:
-          name: ashwire-agent-windows-x86_64
-          path: ashwire-agent-windows-x86_64.exe
+          name: ashwire-agent-windows
+          path: |
+            ashwire-agent-win64-portable.exe
+            AshwireAgentSetup-1.0.0-win64.exe
 
   build-macos:
     runs-on: macos-latest
     steps:
       - uses: actions/checkout@v4
-      - name: Install OpenSSL via Homebrew
+      - name: Install OpenSSL (static libs for zero-Homebrew bundle)
         run: brew install openssl@3
-      - name: Build ashwire-agent (macOS arm64)
+      - name: Build native Cocoa Menu Bar AshwireAgent.app & .dmg
         run: |
           OPENSSL_PREFIX=$(brew --prefix openssl@3)
-          clang -std=c11 -O2 -Wall -Wextra \
-            -I"${OPENSSL_PREFIX}/include" -L"${OPENSSL_PREFIX}/lib" \
-            agent/agent_main.c agent/agent_macos.c \
-            -o ashwire-agent-macos-arm64 -lssl -lcrypto
+          mkdir -p AshwireAgent.app/Contents/MacOS AshwireAgent.app/Contents/Resources
+          cp agent/packaging/macos/Info.plist AshwireAgent.app/Contents/Info.plist
+          clang -O2 -Wall -Wextra -Wno-unused-parameter -fobjc-arc \
+            -Iagent/core -Iagent/ui -I"${OPENSSL_PREFIX}/include" \
+            agent/main.c agent/core/agent_core.c agent/platform/agent_macos.c agent/ui/agent_ui_macos.m \
+            "${OPENSSL_PREFIX}/lib/libssl.a" "${OPENSSL_PREFIX}/lib/libcrypto.a" \
+            -framework Cocoa -lpthread \
+            -o AshwireAgent.app/Contents/MacOS/ashwire-agent
+          mkdir -p dmg_stage
+          cp -R AshwireAgent.app dmg_stage/
+          ln -s /Applications dmg_stage/Applications
+          hdiutil create -volname "Ashwire Agent" -srcfolder dmg_stage \
+            -ov -format UDZO AshwireAgent-1.0.0-macos-arm64.dmg
       - uses: actions/upload-artifact@v4
         with:
-          name: ashwire-agent-macos-arm64
-          path: ashwire-agent-macos-arm64
+          name: ashwire-agent-macos
+          path: AshwireAgent-1.0.0-macos-arm64.dmg

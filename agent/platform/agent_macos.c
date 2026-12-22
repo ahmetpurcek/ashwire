@@ -10,6 +10,8 @@
 #include <ctype.h>
 #include <ifaddrs.h>
 #include <libproc.h>
+#include <mach-o/dyld.h>
+#include <net/if_dl.h>
 #include <netdb.h>
 #include <netinet/in.h>
 #include <pwd.h>
@@ -19,6 +21,7 @@
 #include <strings.h>
 #include <sys/proc_info.h>
 #include <sys/socket.h>
+#include <sys/stat.h>
 #include <sys/time.h>
 #include <unistd.h>
 
@@ -54,6 +57,115 @@ void agent_get_primary_ip(char *out, size_t sz) {
         }
     }
     freeifaddrs(ifap);
+}
+
+void agent_get_primary_mac(char *out, size_t sz) {
+    if (!out || sz < 18) return;
+    out[0] = '\0';
+    struct ifaddrs *ifap = NULL;
+    if (getifaddrs(&ifap) != 0) return;
+    char pref_if[32] = {0};
+    for (struct ifaddrs *ifa = ifap; ifa; ifa = ifa->ifa_next) {
+        if (!ifa->ifa_addr || ifa->ifa_addr->sa_family != AF_INET) continue;
+        if (!ifa->ifa_name || strncmp(ifa->ifa_name, "lo", 2) == 0) continue;
+        struct sockaddr_in *sin = (struct sockaddr_in *)ifa->ifa_addr;
+        char ip[46] = {0};
+        if (inet_ntop(AF_INET, &sin->sin_addr, ip, sizeof(ip)) && strncmp(ip, "127.", 4) != 0) {
+            snprintf(pref_if, sizeof(pref_if), "%s", ifa->ifa_name);
+            break;
+        }
+    }
+    for (struct ifaddrs *ifa = ifap; ifa; ifa = ifa->ifa_next) {
+        if (!ifa->ifa_addr || ifa->ifa_addr->sa_family != AF_LINK) continue;
+        if (!ifa->ifa_name || strncmp(ifa->ifa_name, "lo", 2) == 0) continue;
+        if (pref_if[0] && strcmp(ifa->ifa_name, pref_if) != 0) continue;
+        struct sockaddr_dl *sdl = (struct sockaddr_dl *)ifa->ifa_addr;
+        if (sdl->sdl_alen == 6) {
+            const unsigned char *m = (const unsigned char *)LLADDR(sdl);
+            if (m[0] || m[1] || m[2] || m[3] || m[4] || m[5]) {
+                snprintf(out, sz, "%02X:%02X:%02X:%02X:%02X:%02X",
+                         m[0], m[1], m[2], m[3], m[4], m[5]);
+                freeifaddrs(ifap);
+                return;
+            }
+        }
+    }
+    freeifaddrs(ifap);
+}
+
+static void mac_mkdir_p(const char *dir) {
+    char tmp[512];
+    snprintf(tmp, sizeof(tmp), "%s", dir);
+    for (char *p = tmp + 1; *p; p++) {
+        if (*p == '/') {
+            *p = '\0';
+            mkdir(tmp, 0700);
+            *p = '/';
+        }
+    }
+    mkdir(tmp, 0700);
+}
+
+int agent_config_path(char *out, size_t sz) {
+    if (!out || sz < 32) return -1;
+    const char *home = getenv("HOME");
+    char dir[448];
+    if (home && home[0])
+        snprintf(dir, sizeof(dir), "%s/Library/Application Support/Ashwire", home);
+    else
+        snprintf(dir, sizeof(dir), "/tmp/ashwire-agent");
+    mac_mkdir_p(dir);
+    snprintf(out, sz, "%s/agent.conf", dir);
+    return 0;
+}
+
+static int mac_plist_path(char *out, size_t sz) {
+    const char *home = getenv("HOME");
+    if (!home || !home[0]) return -1;
+    char dir[448];
+    snprintf(dir, sizeof(dir), "%s/Library/LaunchAgents", home);
+    mac_mkdir_p(dir);
+    snprintf(out, sz, "%s/com.ashwire.agent.plist", dir);
+    return 0;
+}
+
+int agent_autostart_get(void) {
+    char p[512];
+    if (mac_plist_path(p, sizeof(p)) != 0) return 0;
+    return access(p, F_OK) == 0 ? 1 : 0;
+}
+
+int agent_autostart_set(int enabled) {
+    char p[512];
+    if (mac_plist_path(p, sizeof(p)) != 0) return -1;
+    if (!enabled) {
+        unlink(p);
+        return 0;
+    }
+    char exe[512] = "/Applications/AshwireAgent.app/Contents/MacOS/ashwire-agent";
+    uint32_t esz = (uint32_t)sizeof(exe);
+    _NSGetExecutablePath(exe, &esz);
+    FILE *f = fopen(p, "w");
+    if (!f) return -1;
+    fprintf(f,
+            "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n"
+            "<!DOCTYPE plist PUBLIC \"-//Apple//DTD PLIST 1.0//EN\" "
+            "\"http://www.apple.com/DTDs/PropertyList-1.0.dtd\">\n"
+            "<plist version=\"1.0\">\n"
+            "<dict>\n"
+            "  <key>Label</key><string>com.ashwire.agent</string>\n"
+            "  <key>ProgramArguments</key>\n"
+            "  <array>\n"
+            "    <string>%s</string>\n"
+            "    <string>--tray</string>\n"
+            "  </array>\n"
+            "  <key>RunAtLoad</key><true/>\n"
+            "  <key>KeepAlive</key><false/>\n"
+            "</dict>\n"
+            "</plist>\n",
+            exe);
+    fclose(f);
+    return 0;
 }
 
 int agent_collect_conns(AgentConn *out, int max) {

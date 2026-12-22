@@ -6,6 +6,8 @@
 #include "threat_intel.h"
 #include "telemetry_log.h"
 #include "behavior.h"
+#include "storage.h"
+#include "oui_db.h"
 #include "platform.h"
 
 #include <arpa/inet.h>
@@ -193,17 +195,37 @@ static int as_is_high_risk_listen_port(uint16_t port) {
     return 0;
 }
 
+static void as_persist_agent_device(const char *hostname, const char *os,
+                                    const char *ip, const char *mac) {
+    if (!storage_is_ready()) return;
+    if (!mac || !mac[0] || strlen(mac) < 11) return;
+    if (!ip || !ip[0]) return;
+    char vendor[64] = "";
+    if (oui_lookup(mac, vendor, sizeof(vendor)) != 0) vendor[0] = '\0';
+    const char *os_pretty = "Endpoint";
+    if (os && strcasecmp(os, "windows") == 0) os_pretty = "Windows (Agent)";
+    else if (os && strcasecmp(os, "macos") == 0) os_pretty = "macOS (Agent)";
+    else if (os && strcasecmp(os, "linux") == 0) os_pretty = "Linux (Agent)";
+    storage_upsert_device(mac, ip, hostname && hostname[0] ? hostname : "",
+                          vendor, os_pretty, "Endpoint Agent", time(NULL));
+}
+
 static int as_find_or_alloc_agent_locked(const char *hostname, const char *os,
-                                         const char *ip, const char *peer_ip) {
+                                         const char *ip, const char *mac,
+                                         const char *peer_ip) {
     for (int i = 0; i < AGENT_MAX_HOSTS; i++) {
         if (g_as_agents[i].info.active &&
-            ((hostname[0] && strcmp(g_as_agents[i].info.hostname, hostname) == 0) ||
+            ((mac && mac[0] && g_as_agents[i].info.mac[0] &&
+              strcasecmp(g_as_agents[i].info.mac, mac) == 0) ||
+             (hostname[0] && strcmp(g_as_agents[i].info.hostname, hostname) == 0) ||
              (ip[0] && strcmp(g_as_agents[i].info.ip, ip) == 0))) {
             AgentSlot *s = &g_as_agents[i];
             s->info.connected = 1;
             s->info.last_seen = time(NULL);
+            if (hostname && hostname[0]) snprintf(s->info.hostname, sizeof(s->info.hostname), "%.47s", hostname);
             if (os && os[0]) snprintf(s->info.os, sizeof(s->info.os), "%.15s", os);
             if (ip && ip[0]) snprintf(s->info.ip, sizeof(s->info.ip), "%.45s", ip);
+            if (mac && mac[0]) snprintf(s->info.mac, sizeof(s->info.mac), "%.17s", mac);
             if (peer_ip && peer_ip[0]) snprintf(s->info.peer_ip, sizeof(s->info.peer_ip), "%.45s", peer_ip);
             return i;
         }
@@ -220,6 +242,7 @@ static int as_find_or_alloc_agent_locked(const char *hostname, const char *os,
                      hostname[0] ? hostname : peer_ip);
             snprintf(s->info.os, sizeof(s->info.os), "%.15s", os[0] ? os : "unknown");
             snprintf(s->info.ip, sizeof(s->info.ip), "%.45s", ip[0] ? ip : peer_ip);
+            if (mac && mac[0]) snprintf(s->info.mac, sizeof(s->info.mac), "%.17s", mac);
             snprintf(s->info.peer_ip, sizeof(s->info.peer_ip), "%.45s", peer_ip);
             return i;
         }
@@ -421,18 +444,40 @@ static void as_handle_event(int slot_idx, const char *line) {
         }
     } else if (strcmp(type, "heartbeat") == 0) {
         double conns = 0, listn = 0;
-        char ip[46] = {0};
+        char ip[46] = {0}, mac[18] = {0}, hb_host[48] = {0};
         as_json_num(line, "conns", &conns);
         as_json_num(line, "listeners", &listn);
         as_json_str(line, "ip", ip, sizeof(ip));
+        as_json_str(line, "mac", mac, sizeof(mac));
+        as_json_str(line, "host", hb_host, sizeof(hb_host));
+        char cur_host[48] = {0}, cur_os[16] = {0}, cur_ip[46] = {0}, cur_mac[18] = {0};
+        int identity_changed = 0;
         platform_mutex_lock(&g_as_lock);
         if (slot_idx >= 0 && slot_idx < AGENT_MAX_HOSTS) {
-            g_as_agents[slot_idx].info.active_conns = (uint32_t)conns;
-            if (listn > 0) g_as_agents[slot_idx].info.listen_ports = (uint32_t)listn;
-            if (ip[0]) snprintf(g_as_agents[slot_idx].info.ip, sizeof(g_as_agents[slot_idx].info.ip), "%.45s", ip);
+            AgentHostInfo *ai = &g_as_agents[slot_idx].info;
+            ai->active_conns = (uint32_t)conns;
+            if (listn > 0) ai->listen_ports = (uint32_t)listn;
+            if (ip[0] && strcmp(ai->ip, ip) != 0) {
+                snprintf(ai->ip, sizeof(ai->ip), "%.45s", ip);
+                identity_changed = 1;
+            }
+            if (mac[0] && strcasecmp(ai->mac, mac) != 0) {
+                snprintf(ai->mac, sizeof(ai->mac), "%.17s", mac);
+                identity_changed = 1;
+            }
+            if (hb_host[0] && strcmp(ai->hostname, hb_host) != 0) {
+                snprintf(ai->hostname, sizeof(ai->hostname), "%.47s", hb_host);
+                identity_changed = 1;
+            }
+            snprintf(cur_host, sizeof(cur_host), "%s", ai->hostname);
+            snprintf(cur_os, sizeof(cur_os), "%s", ai->os);
+            snprintf(cur_ip, sizeof(cur_ip), "%s", ai->ip);
+            snprintf(cur_mac, sizeof(cur_mac), "%s", ai->mac);
             g_as_agents[slot_idx].baseline_done = 1;
         }
         platform_mutex_unlock(&g_as_lock);
+        if (identity_changed)
+            as_persist_agent_device(cur_host, cur_os, cur_ip, cur_mac);
     }
 }
 
@@ -478,11 +523,12 @@ static void *as_client_thread(void *arg) {
     char auth_line[1024] = {0};
     if (as_readline(fd, ssl_ptr, auth_line, sizeof(auth_line), &g_as_run) <= 0) goto cleanup;
 
-    char got_hmac[96] = {0}, host[48] = {0}, os[16] = {0}, ip[46] = {0};
+    char got_hmac[96] = {0}, host[48] = {0}, os[16] = {0}, ip[46] = {0}, mac[18] = {0};
     as_json_str(auth_line, "hmac", got_hmac, sizeof(got_hmac));
     as_json_str(auth_line, "host", host, sizeof(host));
     as_json_str(auth_line, "os", os, sizeof(os));
     as_json_str(auth_line, "ip", ip, sizeof(ip));
+    as_json_str(auth_line, "mac", mac, sizeof(mac));
 
     unsigned char exp[32];
     unsigned int elen = 0;
@@ -502,8 +548,9 @@ static void *as_client_thread(void *arg) {
 
     int slot = -1;
     platform_mutex_lock(&g_as_lock);
-    slot = as_find_or_alloc_agent_locked(host, os, ip, peer_ip);
+    slot = as_find_or_alloc_agent_locked(host, os, ip, mac, peer_ip);
     platform_mutex_unlock(&g_as_lock);
+    as_persist_agent_device(host, os, ip[0] ? ip : peer_ip, mac);
 
     if (as_send_all(fd, ssl_ptr, "{\"type\":\"auth_ok\",\"server\":\"ashwire\"}\n") != 0)
         goto disconnect;

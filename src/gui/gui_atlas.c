@@ -348,6 +348,75 @@ static void at_draw_part(Model *m, Matrix xf, Vector3 pos, Color tint,
     m->transform = MatrixIdentity();
 }
 
+static void at_draw_3d_ring(Vector3 center, float r, Matrix rot, Color col, int segs) {
+    Vector3 prev = {0};
+    for (int i = 0; i <= segs; i++) {
+        float a = (float)i * (2.0f * PI / (float)segs);
+        Vector3 lp = { r * cosf(a), 0.0f, r * sinf(a) };
+        Vector3 wp = Vector3Add(center, Vector3Transform(lp, rot));
+        if (i > 0) DrawLine3D(prev, wp, col);
+        prev = wp;
+    }
+}
+
+static void at_draw_wan_globe(Vector3 wp, float t, Color acc, int selected) {
+    Color wire_col = selected ? COLOR_ACCENT2 : ui_alpha(COLOR_GREEN, 175);
+    Color dim_wire = selected ? ui_alpha(COLOR_ACCENT2, 95) : ui_alpha(COLOR_GREEN, 85);
+    Color orb_col  = selected ? COLOR_ACCENT2 : ui_alpha(COLOR_GREEN, 225);
+
+    /* 1. Opaque dark obsidian sphere core (writes depth so back arcs & satellites occlude cleanly!) */
+    at_draw_part(&g_gpu.m_sphere, MatrixScale(1.56f, 1.56f, 1.56f),
+                 wp, (Color){18, 25, 29, 255}, acc, 0.10f);
+
+    /* 2. Precision globe latitude parallels & rotating longitude meridians (no ugly diagonal triangles) */
+    float rg = 0.80f;
+    Matrix spin = MatrixRotateY(t * 0.28f);
+    static const float lats[3] = { -35.0f, 0.0f, 35.0f };
+    for (int li = 0; li < 3; li++) {
+        float rad = lats[li] * DEG2RAD;
+        float lr  = rg * cosf(rad);
+        float ly  = rg * sinf(rad);
+        at_draw_3d_ring((Vector3){wp.x, wp.y + ly, wp.z}, lr, MatrixIdentity(),
+                        li == 1 ? wire_col : dim_wire, 48);
+    }
+    for (int mi = 0; mi < 6; mi++) {
+        float ma = (float)mi * (PI / 6.0f);
+        Matrix mr = MatrixMultiply(MatrixRotateZ(90.0f * DEG2RAD),
+                                   MatrixMultiply(MatrixRotateY(ma), spin));
+        at_draw_3d_ring(wp, rg, mr, (mi % 2 == 0) ? wire_col : dim_wire, 44);
+    }
+
+    /* 3. Subtle polar axis caps */
+    at_draw_part(&g_gpu.m_sphere_lo, MatrixScale(0.11f, 0.11f, 0.11f),
+                 (Vector3){wp.x, wp.y + rg + 0.02f, wp.z}, orb_col, orb_col, 0.85f);
+    at_draw_part(&g_gpu.m_sphere_lo, MatrixScale(0.11f, 0.11f, 0.11f),
+                 (Vector3){wp.x, wp.y - rg - 0.02f, wp.z}, orb_col, orb_col, 0.85f);
+
+    /* 4. Primary wide-clearance tilted orbital ring (1.22 radius -> crisp gap around 0.80 globe) */
+    Matrix orb1 = MatrixMultiply(MatrixRotateX(18.0f * DEG2RAD), MatrixRotateZ(-12.0f * DEG2RAD));
+    at_draw_3d_ring(wp, 1.22f, orb1, orb_col, 72);
+    at_draw_3d_ring(wp, 1.245f, orb1, ui_alpha(orb_col, 95), 72);
+
+    /* Two glowing micro-satellites orbiting smoothly along Ring 1 */
+    for (int si = 0; si < 2; si++) {
+        float sa = t * 0.95f + (float)si * PI;
+        Vector3 sp = Vector3Add(wp, Vector3Transform((Vector3){1.22f * cosf(sa), 0.0f, 1.22f * sinf(sa)}, orb1));
+        at_draw_part(&g_gpu.m_sphere_lo, MatrixScale(0.14f, 0.14f, 0.14f),
+                     sp, si == 0 ? COLOR_GREEN : COLOR_ACCENT2,
+                     si == 0 ? COLOR_GREEN : COLOR_ACCENT2, 0.95f);
+    }
+
+    /* 5. Secondary counter-tilted hairline orbit ring (1.38 radius) + 1 counter-orbiting node */
+    Matrix orb2 = MatrixMultiply(MatrixRotateX(-26.0f * DEG2RAD), MatrixRotateZ(22.0f * DEG2RAD));
+    at_draw_3d_ring(wp, 1.38f, orb2, ui_alpha(COLOR_GREEN, 105), 72);
+    {
+        float sa2 = -t * 0.65f + 1.1f;
+        Vector3 sp2 = Vector3Add(wp, Vector3Transform((Vector3){1.38f * cosf(sa2), 0.0f, 1.38f * sinf(sa2)}, orb2));
+        at_draw_part(&g_gpu.m_sphere_lo, MatrixScale(0.11f, 0.11f, 0.11f),
+                     sp2, COLOR_TEXT, COLOR_GREEN, 0.90f);
+    }
+}
+
 static void at_draw_flat_ring(Vector3 center, float radius, float thickness,
                               Color col, float emissive) {
     Matrix xf = MatrixMultiply(
@@ -456,22 +525,9 @@ static void at_draw_node_3d(const AtlasNode *nd, int selected, int hovered, floa
     /* 2. Cihaz turune ozel cok parcali 3D model */
     switch (nd->kind) {
     case ATLAS_NODE_WAN: {
-        float bob = 0.14f * sinf(t * 1.4f);
+        float bob = 0.12f * sinf(t * 1.4f);
         Vector3 wp = {p.x, p.y + bob, p.z};
-        at_draw_part(&g_gpu.m_sphere, MatrixScale(1.62f, 1.62f, 1.62f),
-                     wp, (Color){22, 28, 30, 230}, acc, 0.15f);
-        at_set_mat(acc, 0.95f);
-        g_gpu.m_sphere_lo.transform = MatrixMultiply(
-            MatrixScale(1.88f, 1.88f, 1.88f),
-            MatrixRotateY(t * 0.35f));
-        DrawModelWires(g_gpu.m_sphere_lo, wp, 1.0f,
-                       selected ? COLOR_ACCENT2 : ui_alpha(COLOR_GREEN, 200));
-        g_gpu.m_sphere_lo.transform = MatrixIdentity();
-        Matrix orb = MatrixMultiply(
-            MatrixScale(1.42f, 1.42f, 0.75f),
-            MatrixMultiply(MatrixRotateX(68.0f * DEG2RAD), MatrixRotateY(-t * 0.5f)));
-        at_draw_part(&g_gpu.m_torus, orb, wp,
-                     selected ? COLOR_ACCENT2 : ui_alpha(COLOR_GREEN, 220), acc, 0.85f);
+        at_draw_wan_globe(wp, t, acc, selected);
         break;
     }
 

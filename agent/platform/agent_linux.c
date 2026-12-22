@@ -16,6 +16,7 @@
 #include <string.h>
 #include <strings.h>
 #include <sys/socket.h>
+#include <sys/stat.h>
 #include <sys/time.h>
 #include <unistd.h>
 
@@ -53,6 +54,131 @@ void agent_get_primary_ip(char *out, size_t sz) {
         }
     }
     freeifaddrs(ifap);
+}
+
+static int linux_read_iface_mac(const char *ifname, char *out, size_t sz) {
+    if (!ifname || !ifname[0] || !out || sz < 18) return 0;
+    char path[128];
+    snprintf(path, sizeof(path), "/sys/class/net/%s/address", ifname);
+    FILE *f = fopen(path, "r");
+    if (!f) return 0;
+    char buf[32] = {0};
+    int ok = 0;
+    if (fgets(buf, sizeof(buf), f)) {
+        size_t n = strlen(buf);
+        while (n > 0 && (buf[n - 1] == '\n' || buf[n - 1] == '\r' || buf[n - 1] == ' '))
+            buf[--n] = '\0';
+        if (n == 17 && strcmp(buf, "00:00:00:00:00:00") != 0) {
+            for (size_t i = 0; i < 17; i++)
+                out[i] = (char)toupper((unsigned char)buf[i]);
+            out[17] = '\0';
+            ok = 1;
+        }
+    }
+    fclose(f);
+    return ok;
+}
+
+void agent_get_primary_mac(char *out, size_t sz) {
+    if (!out || sz == 0) return;
+    out[0] = '\0';
+    struct ifaddrs *ifap = NULL;
+    if (getifaddrs(&ifap) != 0) return;
+    /* First prefer the interface carrying our primary non-loopback IPv4 */
+    for (struct ifaddrs *ifa = ifap; ifa; ifa = ifa->ifa_next) {
+        if (!ifa->ifa_addr || ifa->ifa_addr->sa_family != AF_INET) continue;
+        if (!ifa->ifa_name || strcmp(ifa->ifa_name, "lo") == 0) continue;
+        struct sockaddr_in *sin = (struct sockaddr_in *)ifa->ifa_addr;
+        char ip[46] = {0};
+        if (inet_ntop(AF_INET, &sin->sin_addr, ip, sizeof(ip)) && strncmp(ip, "127.", 4) != 0) {
+            if (linux_read_iface_mac(ifa->ifa_name, out, sz)) {
+                freeifaddrs(ifap);
+                return;
+            }
+        }
+    }
+    /* Fallback: first non-loopback interface with a non-zero MAC */
+    for (struct ifaddrs *ifa = ifap; ifa; ifa = ifa->ifa_next) {
+        if (!ifa->ifa_name || strcmp(ifa->ifa_name, "lo") == 0) continue;
+        if (linux_read_iface_mac(ifa->ifa_name, out, sz)) break;
+    }
+    freeifaddrs(ifap);
+}
+
+static void linux_mkdir_p(const char *dir) {
+    char tmp[512];
+    snprintf(tmp, sizeof(tmp), "%s", dir);
+    for (char *p = tmp + 1; *p; p++) {
+        if (*p == '/') {
+            *p = '\0';
+            mkdir(tmp, 0700);
+            *p = '/';
+        }
+    }
+    mkdir(tmp, 0700);
+}
+
+int agent_config_path(char *out, size_t sz) {
+    if (!out || sz < 32) return -1;
+    const char *xdg = getenv("XDG_CONFIG_HOME");
+    const char *home = getenv("HOME");
+    char dir[448];
+    if (xdg && xdg[0])
+        snprintf(dir, sizeof(dir), "%s/ashwire", xdg);
+    else if (home && home[0])
+        snprintf(dir, sizeof(dir), "%s/.config/ashwire", home);
+    else
+        snprintf(dir, sizeof(dir), "/tmp/ashwire-agent");
+    linux_mkdir_p(dir);
+    snprintf(out, sz, "%s/agent.conf", dir);
+    return 0;
+}
+
+static int linux_autostart_path(char *out, size_t sz) {
+    const char *xdg = getenv("XDG_CONFIG_HOME");
+    const char *home = getenv("HOME");
+    char dir[448];
+    if (xdg && xdg[0])
+        snprintf(dir, sizeof(dir), "%s/autostart", xdg);
+    else if (home && home[0])
+        snprintf(dir, sizeof(dir), "%s/.config/autostart", home);
+    else
+        return -1;
+    linux_mkdir_p(dir);
+    snprintf(out, sz, "%s/ashwire-agent.desktop", dir);
+    return 0;
+}
+
+int agent_autostart_get(void) {
+    char p[512];
+    if (linux_autostart_path(p, sizeof(p)) != 0) return 0;
+    return access(p, F_OK) == 0 ? 1 : 0;
+}
+
+int agent_autostart_set(int enabled) {
+    char p[512];
+    if (linux_autostart_path(p, sizeof(p)) != 0) return -1;
+    if (!enabled) {
+        unlink(p);
+        return 0;
+    }
+    char exe[512] = "/usr/bin/ashwire-agent";
+    ssize_t rl = readlink("/proc/self/exe", exe, sizeof(exe) - 1);
+    if (rl > 0) exe[rl] = '\0';
+    FILE *f = fopen(p, "w");
+    if (!f) return -1;
+    fprintf(f,
+            "[Desktop Entry]\n"
+            "Type=Application\n"
+            "Name=Ashwire Agent\n"
+            "Comment=Ashwire Endpoint Telemetry Agent\n"
+            "Exec=\"%s\" --tray\n"
+            "Icon=ashwire\n"
+            "Terminal=false\n"
+            "X-GNOME-Autostart-enabled=true\n",
+            exe);
+    fclose(f);
+    return 0;
 }
 
 /* ---------- /proc/<pid> socket inode -> process map ---------- */

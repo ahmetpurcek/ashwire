@@ -69,7 +69,7 @@ Built from scratch in **C (C11)** with **Raylib**, **libpcap**, **OpenSSL**, and
 | **DASHBOARD** *(Discovery & Scope)* | Multi-interface NIC/CIDR/PPS selector, active raw ARP sweep + L2/L3 host fingerprinting (`mDNS`, `SSDP`, `DHCP`, `LLDP`, `CDP`, `NBNS`), 39,627-entry offline IEEE OUI vendor database with randomized MAC detection, automatic hybrid Watchlist scope (`AGENT`/`NETFLOW` hosts are zero-spoof; manually watched devices use ARP-MITM on `START`), 1-click ARP black-hole isolation (`CUT` / `RESTORE`), and rich 2-line `RECENT ALERTS` with direct WARDEN & PCAP jump. |
 | **ATLAS** *(3D & 2D Network Topology)* | Interactive 3D & 2D Top-Down graph (`ORBIT`, `TIERS`, `FORCE`) showing LAN hosts, animated live packet pulses, multi-hop **3D Attack Path** visualization, threat edges, and external WAN destinations enriched via offline MaxMind GeoLite2 `.mmdb` (plus opt-in online GeoIP/ASN). |
 | **WARDEN** *(Intrusion Detection & NDR)* | Full **Suricata rule parser** (multi-`content`, hex bytes, `pcre`, sticky buffers, `Loaded/Skipped` stats), live **Threat Intel Sync** (Abuse.ch SSLBL/Feodo/ThreatFox/URLhaus, Spamhaus DROP, Tor Exit Nodes, ET Open), **INBOUND / OUTBOUND / LATERAL** direction & **MITRE ATT&CK** tagging, **JA3/JA4/JA3S** TLS fingerprinting, **Zeek-style Traffic Log** (`Flows / DNS / TLS / HTTP / SMB`), **14-day SQLite Behavioral Baseline** & jitter-tolerant C2 detection, SONAR→WARDEN risk boost, persistent SQLite **Muted Alerts** (FP suppression), inline analyst notes, **Flight Recorder** evidence PCAPs, interactive Threat Map (`HOSTS` / `INCIDENTS`), and `--headless` JSONL streaming. |
-| **SENSORS** *(Zero-Spoof Telemetry Hub)* | Unified 3-input sensor console: **AGENTS** (TLS 1.3 + HMAC receiver for lightweight cross-platform `ashwire-agent` with copy-paste Linux/Windows/macOS install commands), **ROUTER FLOWS** (UDP **NetFlow v5/v9, IPFIX & sFlow v5** collector with copy-paste setup snippets for OPNsense, pfSense, MikroTik, UniFi, OpenWrt & Cisco), and **REMOTE PROBES** (up to 16 concurrent TLS 1.3 + HMAC `ashwire-probe` 24/7 DPI sensors). |
+| **SENSORS** *(Zero-Spoof Telemetry Hub)* | Unified 3-input sensor console: **AGENTS** (TLS 1.3 + HMAC receiver for lightweight native System Tray / Menu Bar `ashwire-agent` clients on Windows, macOS & Linux with automatic **Hostname + IP + MAC** inventory persistence), **ROUTER FLOWS** (UDP **NetFlow v5/v9, IPFIX & sFlow v5** collector with copy-paste setup snippets for OPNsense, pfSense, MikroTik, UniFi, OpenWrt & Cisco), and **REMOTE PROBES** (up to 16 concurrent TLS 1.3 + HMAC `ashwire-probe` 24/7 DPI sensors). |
 | **SIPHON** *(Packet Forensics)* | Wireshark-style 3-pane capture analyzer with crisp **JetBrainsMono** Hex/ASCII dump, synchronized byte-range PDU tree, deep dissectors (`Ethernet`, `ARP`, `IPv4/IPv6`, `TCP/UDP/ICMP`, `DNS`, `HTTP`, `TLS SNI/JA3/JA4`, `QUIC Initial SNI`, `SMB2`, `Kerberos`, `MQTT`, `Modbus`), Wireshark-like display filters, **Follow TCP Stream** with **TLS 1.3 + TLS 1.2 AEAD & CBC** decryption (`SSLKEYLOGFILE`), **Conversations (`CONV`)**, interactive **I/O Traffic Graph (`I/O GRAPH`)**, **Flight Recorder** ring-buffer, `.pcap` recording, and read-only **OPEN PCAP** inspection or explicit **REPLAY + IDS**. |
 | **SONAR** *(Port, OS, CVE & YAML Scanner)* | Multi-target scanner supporting 11 modes (`TCP Connect`, `SYN`, `FIN`, `NULL`, `XMAS`, `ACK`, `Window`, `Maimon`, `UDP`, `-sO`), `T0`–`T5` timing templates, decoy/MAC-spoof/fragmentation controls, OS fingerprinting, external **Nmap XML / Masscan JSON-XML / Nessus `.nessus` Import (`IMPORT`)**, opt-in **Active Audit** + **Custom YAML Probe Engine (`YAML`)** (`assets/probes/` & `~/.config/ashwire/probes/`), and offline **CVE/CVSS + NVD / CISA KEV / EPSS** matching with live `UPDATE NVD` sync and historical scan diffing. |
 | **ARBITER** *(Policy & Traffic Shaping)* | Enforces per-host and per-domain blocking (`exact`, `*.domain`, glob, IP) combining DNS sinkhole, TCP RST, QUIC ICMP, deterministic kernel **`iptables` (`ASHWIRE_SB`) + native `nftables`**, **IPv4 + IPv6 DoH/DoT blocker**, full block/unblock **Router API** drivers (**OPNsense, pfSense, MikroTik, UniFi, OpenWrt**), `tc`/HTB per-IP bandwidth caps, and observed domain history. |
@@ -171,6 +171,7 @@ sudo apt update
 sudo apt install -y \
     build-essential cmake pkg-config git \
     libpcap-dev libssl-dev libsqlite3-0 libraylib-dev \
+    libx11-dev libdbus-1-dev \
     iptables nftables iproute2 libcap2-bin
 ```
 
@@ -180,27 +181,43 @@ sudo apt update
 sudo apt install -y \
     build-essential cmake pkg-config git \
     libpcap-dev libssl-dev libsqlite3-0 \
-    libgl1-mesa-dev libx11-dev libxcursor-dev libxinerama-dev \
+    libgl1-mesa-dev libx11-dev libdbus-1-dev libxcursor-dev libxinerama-dev \
     libxi-dev libxrandr-dev libxkbcommon-dev libwayland-dev \
     iptables nftables iproute2 libcap2-bin
 ```
 
+> - Optional for building the Windows System Tray `.exe` and NSIS setup installer from Linux: `sudo apt install -y gcc-mingw-w64-x86-64 nsis`.
 > - `weasyprint` is an optional runtime package for rich HTML-to-PDF rendering in DOSSIER (Ashwire also includes a zero-dependency built-in native PDF 1.4 generator as fallback).
 
 #### 2. Configure, build & package
+
+The repository keeps the main console, endpoint agents, and 24/7 sensor cleanly separated at the top level:
+
+```text
+src/ & include/  ─ Main Ashwire Console (Linux Desktop & CLI)
+agent/           ─ Standalone Cross-Platform Endpoint Agent (core/, platform/, ui/, packaging/)
+probe/           ─ Standalone 24/7 Headless DPI Sensor (ashwire_probe.c + systemd unit)
+scripts/         ─ Website-ready multi-platform distribution packager (package_dist.sh)
+```
 
 ```bash
 git clone https://github.com/ahmetpurcek/ashwire.git
 cd ashwire
 
+# Build main console (ashwire), 24/7 sensor (ashwire-probe), and Linux Tray agent (ashwire-agent)
 cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DCMAKE_INSTALL_PREFIX=/usr
 cmake --build build -j"$(nproc)"
 
-# Optional: cross-compile zero-DLL Windows endpoint agent (requires mingw-w64)
-cmake --build build --target ashwire-agent-win
+# Optional: cross-compile zero-DLL Windows System Tray .exe & NSIS Setup installer
+cmake --build build --target ashwire-agent-win ashwire-agent-win-installer
 ```
 
-To build your own `.deb` package locally:
+To generate all standalone distribution packages in one step (Main Linux `.deb`, Windows NSIS Setup `.exe`, Windows portable Tray `.exe`, Linux Agent `.deb` & binary, 24/7 Probe binary, and `SHA256SUMS.txt` under `dist/`):
+```bash
+./scripts/package_dist.sh
+```
+
+Or build only the main console `.deb` locally:
 ```bash
 cd build && cpack -G DEB
 sudo apt install ./ashwire_1.0.0_amd64.deb
@@ -316,27 +333,52 @@ Run `ashwire --help` for the full option reference.
 
 ## 24/7 Remote Sensors & Endpoint Agents (`ashwire-probe` & `ashwire-agent`)
 
-`ashwire-probe` is a lightweight, zero-GUI Linux DPI sensor daemon for 24/7 monitoring on a Raspberry Pi, SPAN port appliance, or gateway server over **TLS 1.3 + HMAC-SHA256**:
+Endpoint machines and remote network segments **do not** need the full Ashwire Console installed — only the lightweight standalone agent or probe binary.
+
+### 1. Endpoint Agent (`ashwire-agent`) — Windows, macOS & Linux System Tray / Menu Bar
+
+`ashwire-agent` is a zero-driver, zero-login background sensor that behaves like a lightweight VPN tray client: enter your **Ashwire Server (`IP:9444`)** and **Secret Token** (from `SENSORS -> AGENTS`) once, click **Connect**, and it minimizes quietly to the OS System Tray / Menu Bar while streaming process-attributed connections, listening ports, DNS queries, and **Hostname + IP + MAC** identity over **TLS 1.3 + HMAC-SHA256** (with zero ARP spoofing).
+
+- **Windows (Zero external DLLs · Native Win32 System Tray):**
+  1. Download and run **`AshwireAgentSetup-1.0.0-win64.exe`** (standard Next → Install wizard, no Admin UAC or Npcap/VC++ runtime needed) — or run the standalone **`ashwire-agent-1.0.0-win64-portable.exe`** directly.
+  2. Enter your Ashwire Server `IP:9444` and Secret Token, optionally check **Start automatically with Windows**, and click **Connect**.
+  3. The window automatically minimizes to the bottom-right **System Tray** (right-click for `Open / Connect-Disconnect / Auto-Start / Quit`).
+- **macOS (Zero Homebrew · Native Cocoa Menu Bar):**
+  1. Open **`AshwireAgent-1.0.0-macos-arm64.dmg`** (built via `.github/workflows/build-agents.yml` with static OpenSSL) and drag **`AshwireAgent.app`** into **Applications**.
+  2. Launch **Ashwire Agent** — it lives exclusively in the top-right **Menu Bar** (`AW` icon, no Dock clutter). Click it to enter your Server `IP:9444` + Secret Token and enable startup launch (`LaunchAgents`).
+- **Linux Desktop & Headless Servers (D-Bus Tray + CLI Fallback):**
+  ```bash
+  # Desktop install (Application Menu launcher + D-Bus System Tray + X11 mini window)
+  sudo apt install ./ashwire-agent_1.0.0_amd64.deb
+  ashwire-agent
+
+  # Or run the standalone binary directly (auto-switches to CLI if DISPLAY is unset)
+  ./ashwire-agent-1.0.0-linux-x64 --server <ASHWIRE_IP>:9444 --token <SECRET>
+
+  # Useful flags (all platforms)
+  ashwire-agent --tray            # Start minimized directly in System Tray & auto-connect
+  ashwire-agent --autostart-on    # Register OS startup entry
+  ashwire-agent --headless --server <ASHWIRE_IP>:9444 --token <SECRET>
+  ```
+
+### 2. 24/7 Remote DPI Sensor (`ashwire-probe`) — Linux Gateways, SPAN Ports & Raspberry Pi
+
+`ashwire-probe` is a headless Linux DPI sensor daemon (`probe/ashwire_probe.c`) that streams full packet/IDS telemetry to the main Ashwire Console over **TLS 1.3 + HMAC-SHA256**:
 
 ```bash
-# Run a 24/7 remote DPI sensor with TLS 1.3 + shared token authentication
+# 1. Copy standalone binary (dist/ashwire-probe-1.0.0-linux-x64) to your gateway / Pi, or install the .deb
+sudo install -m 0755 ashwire-probe-1.0.0-linux-x64 /usr/local/bin/ashwire-probe
+
+# 2. Run directly on a SPAN/mirror or gateway interface
 sudo ashwire-probe --name dmz-gw --iface eth0 --tls-port 9443 --token <SECRET>
 
-# Or manage via systemd after installing the .deb package
+# 3. Or run persistently via systemd (unit located at probe/ashwire-probe.service)
+sudo cp probe/ashwire-probe.service /etc/systemd/system/
+sudo systemctl daemon-reload
 sudo systemctl enable --now ashwire-probe
 ```
 
-`ashwire-agent` is a standalone, zero-driver endpoint telemetry binary (~40 KB on Linux, zero-DLL ~300 KB `.exe` on Windows, native `libproc` on macOS) that streams live process/PID/user connections and DNS activity without ARP spoofing:
-
-```bash
-# Linux / macOS
-./ashwire-agent --server <ASHWIRE_IP>:9444 --token <SECRET>
-
-# Windows (zero external DLLs — native Win32 iphlpapi + Schannel)
-.\ashwire-agent.exe --server <ASHWIRE_IP>:9444 --token <SECRET>
-```
-
-Connect and manage agents, NetFlow/IPFIX/sFlow routers, and up to 16 remote probes directly from the **`SENSORS`** tab in the Ashwire GUI.
+Manage connected agents (with live **Hostname · IP · MAC** inventory), NetFlow/IPFIX/sFlow routers, and up to 16 remote probes directly from the **`SENSORS`** tab in the Ashwire GUI.
 
 ---
 

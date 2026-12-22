@@ -207,12 +207,14 @@ static void sens_draw_agents(int px, int py, int pw, int ph) {
   ry += 22;
 
   int c_host = rx + 8;
-  int c_ip   = rx + rw_in * 28 / 100;
-  int c_conn = rx + rw_in * 50 / 100;
-  int c_al   = rx + rw_in * 68 / 100;
-  DrawTextC("DEVICE", c_host, ry, 7, COLOR_TEXT_DIM);
+  int c_ip   = rx + rw_in * 27 / 100;
+  int c_mac  = rx + rw_in * 44 / 100;
+  int c_conn = rx + rw_in * 63 / 100;
+  int c_al   = rx + rw_in * 79 / 100;
+  DrawTextC("HOSTNAME / OS", c_host, ry, 7, COLOR_TEXT_DIM);
   DrawTextC("IP ADDRESS", c_ip, ry, 7, COLOR_TEXT_DIM);
-  DrawTextC("CONNECTIONS", c_conn, ry, 7, COLOR_TEXT_DIM);
+  DrawTextC("MAC ADDRESS", c_mac, ry, 7, COLOR_TEXT_DIM);
+  DrawTextC("TRAFFIC", c_conn, ry, 7, COLOR_TEXT_DIM);
   DrawTextC("ALERTS", c_al, ry, 7, COLOR_TEXT_DIM);
   ry += 14;
   DrawRectangle(rx, ry, rw_in, 1, ui_alpha(COLOR_BORDER, 90));
@@ -250,9 +252,11 @@ static void sens_draw_agents(int px, int py, int pw, int ph) {
     draw_led((float)(c_host + 4), (float)(y0 + 14), 3.0f, a->connected ? COLOR_GREEN : COLOR_TEXT_DIM, a->connected);
     char hlbl[72];
     snprintf(hlbl, sizeof(hlbl), "%s (%s)", a->hostname[0] ? a->hostname : "device", a->os[0] ? a->os : "os");
-    ui_clip_text(c_host + 14, y0 + 8, 8, COLOR_TEXT, (c_ip - c_host) - 20, hlbl);
-    ui_clip_text(c_ip, y0 + 8, 8, COLOR_ACCENT2, (c_conn - c_ip) - 8, a->ip);
-    DrawTextMono(TextFormat("%u active · %u ports", a->active_conns, a->listen_ports),
+    ui_clip_text(c_host + 14, y0 + 8, 8, COLOR_TEXT, (c_ip - c_host) - 18, hlbl);
+    ui_clip_text(c_ip, y0 + 8, 8, COLOR_ACCENT2, (c_mac - c_ip) - 8, a->ip);
+    ui_clip_text(c_mac, y0 + 9, 7, COLOR_TEXT_SEC, (c_conn - c_mac) - 8,
+                 a->mac[0] ? a->mac : "—");
+    DrawTextMono(TextFormat("%u conn · %u port", a->active_conns, a->listen_ports),
                  c_conn, y0 + 9, 7, COLOR_TEXT_SEC);
     DrawTextMono(TextFormat("%llu", (unsigned long long)a->alerts_raised),
                  c_al, y0 + 9, 8, a->alerts_raised > 0 ? COLOR_RED : COLOR_TEXT_DIM);

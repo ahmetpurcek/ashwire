@@ -21,6 +21,7 @@ typedef struct {
     char     hostname[48];
     char     os[16];          /* "linux", "windows", "macos" */
     char     ip[46];          /* agent's primary LAN IP */
+    char     mac[18];         /* agent's primary NIC MAC (AA:BB:CC:DD:EE:FF) */
     char     peer_ip[46];     /* TCP remote peer IP */
     time_t   first_seen;
     time_t   last_seen;

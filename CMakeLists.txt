@@ -212,7 +212,7 @@ ashwire_harden(ashwire)
 
 # --- Sprint 5: separate 7/24 headless sensor daemon (does not replace ashwire) ---
 set(ASHWIRE_PROBE_SOURCES
-    src/probe/ashwire_probe.c
+    probe/ashwire_probe.c
     src/core/platform.c
     src/core/utils.c
     src/core/app_config.c
@@ -280,31 +280,85 @@ if(OpenSSL_FOUND)
 endif()
 ashwire_harden(ashwire-probe)
 
-# Standalone lightweight zero-driver Linux endpoint agent (no Raylib, no libpcap)
+# Standalone lightweight zero-driver Linux endpoint agent (System Tray + X11 mini-UI + CLI)
 if(OpenSSL_FOUND AND TARGET OpenSSL::SSL)
+    pkg_check_modules(AGENT_X11 IMPORTED_TARGET x11)
+    pkg_check_modules(AGENT_DBUS IMPORTED_TARGET dbus-1)
     add_executable(ashwire-agent
-        agent/agent_main.c
-        agent/agent_linux.c
+        agent/main.c
+        agent/core/agent_core.c
+        agent/platform/agent_linux.c
+        agent/ui/agent_ui_linux.c
     )
-    target_include_directories(ashwire-agent PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/agent)
+    target_include_directories(ashwire-agent PRIVATE
+        ${CMAKE_CURRENT_SOURCE_DIR}/agent/core
+        ${CMAKE_CURRENT_SOURCE_DIR}/agent/ui
+    )
     target_compile_definitions(ashwire-agent PRIVATE _GNU_SOURCE)
     target_compile_options(ashwire-agent PRIVATE -Wall -Wextra -Wno-unused-parameter)
-    target_link_libraries(ashwire-agent PRIVATE OpenSSL::SSL OpenSSL::Crypto)
+    target_link_libraries(ashwire-agent PRIVATE OpenSSL::SSL OpenSSL::Crypto Threads::Threads)
+    if(AGENT_X11_FOUND)
+        target_link_libraries(ashwire-agent PRIVATE PkgConfig::AGENT_X11)
+    else()
+        target_link_libraries(ashwire-agent PRIVATE X11)
+    endif()
+    if(AGENT_DBUS_FOUND)
+        target_compile_definitions(ashwire-agent PRIVATE HAVE_DBUS)
+        target_link_libraries(ashwire-agent PRIVATE PkgConfig::AGENT_DBUS)
+    endif()
     ashwire_harden(ashwire-agent)
 endif()
 
-# Optional Windows x86_64 cross-compile target (zero external DLLs, native Win32 Schannel/BCrypt)
+# Optional Windows x86_64 cross-compile target (zero-DLL Win32 System Tray + optional NSIS Setup.exe)
 find_program(MINGW_X64_GCC x86_64-w64-mingw32-gcc)
+find_program(MINGW_X64_WINDRES x86_64-w64-mingw32-windres)
+find_program(MAKENSIS_BIN makensis)
 if(MINGW_X64_GCC)
+    set(WIN_AGENT_RES_CMD "")
+    set(WIN_AGENT_RES_OBJ "")
+    if(MINGW_X64_WINDRES)
+        set(WIN_AGENT_RES_OBJ ${CMAKE_CURRENT_BINARY_DIR}/ashwire_agent_res.o)
+        add_custom_command(
+            OUTPUT ${WIN_AGENT_RES_OBJ}
+            COMMAND ${MINGW_X64_WINDRES}
+                -I ${CMAKE_CURRENT_SOURCE_DIR}/agent/ui
+                ${CMAKE_CURRENT_SOURCE_DIR}/agent/ui/ashwire_agent.rc
+                -O coff -o ${WIN_AGENT_RES_OBJ}
+            DEPENDS
+                ${CMAKE_CURRENT_SOURCE_DIR}/agent/ui/ashwire_agent.rc
+                ${CMAKE_CURRENT_SOURCE_DIR}/agent/ui/ashwire_agent.ico
+            COMMENT "Compiling Windows resources (Ashwire icon & metadata)"
+        )
+    endif()
+
     add_custom_target(ashwire-agent-win
-        COMMAND ${MINGW_X64_GCC} -std=c11 -O2 -Wall -Wextra -Wno-cast-function-type -static-libgcc
-            ${CMAKE_CURRENT_SOURCE_DIR}/agent/agent_main.c
-            ${CMAKE_CURRENT_SOURCE_DIR}/agent/agent_windows.c
+        COMMAND ${MINGW_X64_GCC} -std=c11 -O2 -mwindows -Wall -Wextra -Wno-cast-function-type -Wno-unused-parameter -static-libgcc
+            -I${CMAKE_CURRENT_SOURCE_DIR}/agent/core
+            -I${CMAKE_CURRENT_SOURCE_DIR}/agent/ui
+            ${CMAKE_CURRENT_SOURCE_DIR}/agent/main.c
+            ${CMAKE_CURRENT_SOURCE_DIR}/agent/core/agent_core.c
+            ${CMAKE_CURRENT_SOURCE_DIR}/agent/platform/agent_windows.c
+            ${CMAKE_CURRENT_SOURCE_DIR}/agent/ui/agent_ui_win32.c
+            ${WIN_AGENT_RES_OBJ}
             -o ${CMAKE_CURRENT_BINARY_DIR}/ashwire-agent.exe
-            -lws2_32 -liphlpapi -lsecur32 -lcrypt32 -lbcrypt -ladvapi32
+            -lws2_32 -liphlpapi -lsecur32 -lcrypt32 -lbcrypt -ladvapi32 -lshell32 -lgdi32 -luser32
+        DEPENDS ${WIN_AGENT_RES_OBJ}
         BYPRODUCTS ${CMAKE_CURRENT_BINARY_DIR}/ashwire-agent.exe
-        COMMENT "Cross-compiling zero-DLL Windows ashwire-agent.exe"
+        COMMENT "Cross-compiling zero-DLL Windows System Tray ashwire-agent.exe"
     )
+
+    if(MAKENSIS_BIN)
+        add_custom_target(ashwire-agent-win-installer
+            COMMAND ${CMAKE_COMMAND} -E env LC_ALL=C ${MAKENSIS_BIN} -V2
+                -DOUTFILE=${CMAKE_CURRENT_BINARY_DIR}/AshwireAgentSetup-${PROJECT_VERSION}-win64.exe
+                -DAGENT_EXE=${CMAKE_CURRENT_BINARY_DIR}/ashwire-agent.exe
+                -DAGENT_ICO=${CMAKE_CURRENT_SOURCE_DIR}/agent/ui/ashwire_agent.ico
+                ${CMAKE_CURRENT_SOURCE_DIR}/agent/packaging/windows/ashwire-agent.nsi
+            DEPENDS ashwire-agent-win
+            BYPRODUCTS ${CMAKE_CURRENT_BINARY_DIR}/AshwireAgentSetup-${PROJECT_VERSION}-win64.exe
+            COMMENT "Packaging Windows NSIS installer AshwireAgentSetup-${PROJECT_VERSION}-win64.exe"
+        )
+    endif()
 endif()
 
 if(ASHWIRE_BUILD_FUZZERS)
@@ -465,7 +519,7 @@ install(FILES packaging/linux/ashwire.desktop
 install(FILES packaging/linux/org.ashwire.policy
     DESTINATION ${CMAKE_INSTALL_DATADIR}/polkit-1/actions
 )
-install(FILES packaging/linux/ashwire-probe.service
+install(FILES probe/ashwire-probe.service
     DESTINATION lib/systemd/system
 )
 

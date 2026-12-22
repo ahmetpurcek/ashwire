@@ -386,12 +386,12 @@ static void test_agent_e2e_and_zero_spoof(void) {
     waitpid(badp, &bst, 0);
     assert(WIFEXITED(bst) && WEXITSTATUS(bst) == 3);
 
-    /* 3b) Real Linux ashwire-agent with valid token + exact SHA-256 cert pin */
+    /* 3b) Real Linux ashwire-agent with valid token + exact SHA-256 cert pin + MAC/Hostname/IP identity */
     pid_t okp = fork();
     assert(okp >= 0);
     if (okp == 0) {
         execl(agent_bin, agent_bin, "--server", srv, "--token", tok,
-              "--name", "dev-linux-01", "--ip", "192.168.1.120",
+              "--name", "dev-linux-01", "--ip", "192.168.1.120", "--mac", "AA:BB:CC:11:22:33",
               "--pin", as.cert_fp, "--interval", "300", "--duration", "4", "--quiet", (char *)NULL);
         _exit(127);
     }
@@ -406,6 +406,15 @@ static void test_agent_e2e_and_zero_spoof(void) {
         platform_sleep_ms(100);
     }
     assert(agent_connected == 1);
+
+    /* Verify Hostname + IP + MAC recorded in agent table and persisted in SQLite */
+    AgentHostInfo ahosts[8];
+    int ahn = agent_server_get_agents(ahosts, 8);
+    assert(ahn >= 1);
+    assert(strcmp(ahosts[0].hostname, "dev-linux-01") == 0);
+    assert(strcmp(ahosts[0].ip, "192.168.1.120") == 0);
+    assert(strcmp(ahosts[0].mac, "AA:BB:CC:11:22:33") == 0);
+    assert(storage_get_device_first_seen("AA:BB:CC:11:22:33") > 0);
 
     /* Verify Hybrid Zero-Spoof Auto-Watchlist hooks */
     assert(agent_server_has_host("192.168.1.120") == 1);
