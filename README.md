@@ -148,11 +148,10 @@ sudo apt install ./ashwire_1.0.0_amd64.deb
 ```
 
 What the `.deb` package configures automatically:
-- Installs `/usr/bin/ashwire`, `/usr/bin/ashwire-probe`, and `/usr/bin/ashwire-agent`
+- Installs **only** the main Ashwire Console (`/usr/bin/ashwire`) — endpoint agents (`ashwire-agent`) and 24/7 remote sensors (`ashwire-probe`) are packaged and installed completely separately
 - Installs FHS data assets under `/usr/share/ashwire/` (`oui.tsv`, `cve_db.tsv`, `cve_nvd_sample.tsv`, built-in YAML probes under `probes/`, and bundled `DejaVuSans` & `JetBrainsMono` fonts)
 - Applies Linux network capabilities (`setcap cap_net_raw,cap_net_admin=eip`) in `postinst` so raw packet capture, ARP discovery, and stealth scans work cleanly as your normal desktop user
 - Installs the desktop launcher (`/usr/share/applications/ashwire.desktop`) and Polkit GUI elevation policy (`/usr/share/polkit-1/actions/org.ashwire.policy` with `allow_gui=true`) for full kernel firewall privileges via `pkexec`
-- Installs the optional `ashwire-probe.service` systemd unit
 
 ### Option 2 — BlackArch / Arch Linux (`PKGBUILD`)
 

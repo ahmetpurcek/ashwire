@@ -476,14 +476,9 @@ endif()
 # --- FHS Installation Rules & Debian (.deb) CPack Packaging ---
 include(GNUInstallDirs)
 
-install(TARGETS ashwire ashwire-probe
+install(TARGETS ashwire
     RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR}
 )
-if(TARGET ashwire-agent)
-    install(TARGETS ashwire-agent
-        RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR}
-    )
-endif()
 install(FILES
     assets/cve_db.tsv
     assets/cve_nvd_sample.tsv
@@ -519,9 +514,6 @@ install(FILES packaging/linux/ashwire.desktop
 install(FILES packaging/linux/org.ashwire.policy
     DESTINATION ${CMAKE_INSTALL_DATADIR}/polkit-1/actions
 )
-install(FILES probe/ashwire-probe.service
-    DESTINATION lib/systemd/system
-)
 
 set(CPACK_GENERATOR "DEB")
 set(CPACK_PACKAGE_NAME "ashwire")
@@ -535,7 +527,7 @@ set(CPACK_DEBIAN_FILE_NAME DEB-DEFAULT)
 set(CPACK_DEBIAN_PACKAGE_DEPENDS "libpcap0.8 | libpcap0.8t64, libssl3 | libssl3t64, libsqlite3-0, iproute2, policykit-1 | polkitd, iptables | nftables, libcap2-bin")
 set(CPACK_DEBIAN_PACKAGE_RECOMMENDS "weasyprint, nftables")
 set(CPACK_DEBIAN_PACKAGE_CONTROL_EXTRA
-    "${CMAKE_CURRENT_SOURCE_DIR}/packaging/debian/postinst;${CMAKE_CURRENT_SOURCE_DIR}/packaging/debian/prerm"
+    "${CMAKE_CURRENT_SOURCE_DIR}/packaging/debian/postinst"
 )
 include(CPack)
 
