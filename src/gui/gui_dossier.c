@@ -107,8 +107,8 @@ static Color dos_grade_color(DossierRiskGrade g) {
     case DOSSIER_RISK_CRITICAL: return COLOR_RED;
     case DOSSIER_RISK_HIGH:     return COLOR_ORANGE;
     case DOSSIER_RISK_MEDIUM:   return COLOR_ACCENT2;
-    case DOSSIER_RISK_LOW:      return COLOR_GREEN;
-    default:                    return (Color){142, 148, 158, 255};
+    case DOSSIER_RISK_LOW:      return COLOR_OK;
+    default:                    return COLOR_TEXT_DIM;
     }
 }
 
@@ -264,7 +264,7 @@ static void dos_draw_risk_bar(int x, int y, int w, const char *label,
     DrawTextC(vtxt, x + w - vw, y, 7, val > 0 ? col : COLOR_TEXT_DIM);
 
     Rectangle bg = {(float)x, (float)(y + 14), (float)w, 7.0f};
-    DrawRectangleRounded(bg, 0.5f, 4, (Color){14, 15, 18, 230});
+    DrawRectangleRounded(bg, 0.5f, 4, COLOR_TERMINAL_BG);
     if (val > 0 && max_v > 0) {
         float fw = (float)w * ((float)val / (float)max_v);
         if (fw > (float)w) fw = (float)w;
@@ -279,44 +279,43 @@ static void dos_draw_subtab_profile(int px, int py, int pw, int ph, const Dossie
     if (right_w < 320) right_w = 320;
 
     Rectangle lp = {(float)px, (float)py, (float)left_w, (float)ph};
-    Rectangle rp = {(float)(px + left_w + 8), (float)py, (float)right_w, (float)ph};
-    DrawRoundedPanel(lp, COLOR_PANEL, COLOR_BORDER);
-    DrawRoundedPanel(rp, COLOR_PANEL, COLOR_BORDER);
+    Rectangle rp = {(float)(px + left_w + 12), (float)py, (float)(right_w - 4), (float)ph};
+    DrawRoundedPanel(lp, COLOR_PANEL, COLOR_BORDER_SUBTLE);
+    DrawRoundedPanel(rp, COLOR_PANEL, COLOR_BORDER_SUBTLE);
 
     /* ---- LEFT: Risk-Ranked Host List ---- */
-    int lx = px + 10, ly = py + 10, lw = left_w - 20;
+    int lx = px + 12, ly = py + 12, lw = left_w - 24;
     char lcnt[24];
-    snprintf(lcnt, sizeof(lcnt), "%d hosts", snap->host_count);
-    ui_section_header(lx, ly, lw, "LAN HOSTS", COLOR_ACCENT, lcnt, COLOR_TEXT_DIM);
-    ly += 19;
+    snprintf(lcnt, sizeof(lcnt), "%d devices", snap->host_count);
+    ui_section_header(lx, ly, lw, "Network Devices", COLOR_ACCENT, lcnt, COLOR_TEXT_DIM);
+    ly += 20;
 
     int has_q = (g_dos_search[0] != '\0');
     int clrw = has_q ? 22 : 0;
-    Rectangle sb = {(float)lx, (float)ly, (float)(lw - (has_q ? clrw + 4 : 0)), 22};
+    Rectangle sb = {(float)lx, (float)ly, (float)(lw - (has_q ? clrw + 4 : 0)), 24};
     if (GuiTextBox(sb, g_dos_search, (int)sizeof(g_dos_search), g_dos_search_edit))
         g_dos_search_edit = !g_dos_search_edit;
-    if (!g_dos_search_edit && !g_dos_search[0])
-        DrawTextC("Search IP, MAC, vendor, tag...", lx + 6, ly + 6, 7, COLOR_TEXT_DIM);
-    if (has_q && ui_action_btn((Rectangle){(float)(lx + lw - clrw), (float)ly, (float)clrw, 22},
+    ui_placeholder(sb, g_dos_search, g_dos_search_edit, "Search IP, name, vendor, label...", 0);
+    if (has_q && ui_action_btn((Rectangle){(float)(lx + lw - clrw), (float)ly, (float)clrw, 24},
                                "x", COLOR_TEXT_DIM, 1, 9)) {
         g_dos_search[0] = '\0';
         g_dos_list_scroll = 0.0f;
     }
-    ly += 27;
+    ly += 30;
 
-    static const char *slbls[4] = { "RISK", "IP", "ALERTS", "PORTS" };
+    static const char *slbls[4] = { "Risk", "IP", "Alerts", "Ports" };
     int sx = lx;
     for (int s = 0; s < 4; s++) {
         int sw0 = ui_text_w(slbls[s], 7) + 14;
         if (sx + sw0 > lx + lw) sw0 = (lx + lw) - sx;
-        if (ui_toggle_chip((Rectangle){(float)sx, (float)ly, (float)sw0, 20},
+        if (ui_toggle_chip((Rectangle){(float)sx, (float)ly, (float)sw0, 21},
                            slbls[s], g_dos_sort == s, COLOR_ACCENT2, 1, 7)) {
             g_dos_sort = s;
             g_dos_list_scroll = 0.0f;
         }
         sx += sw0 + 4;
     }
-    ly += 26;
+    ly += 27;
 
     int idxs[DOSSIER_MAX_HOSTS];
     int match_n = 0;
@@ -385,8 +384,8 @@ static void dos_draw_subtab_profile(int px, int py, int pw, int ph, const Dossie
         snprintf(rb, sizeof(rb), "%d", h->risk_total);
         int rbw = ui_text_w(rb, 7) + 12;
         char hdr[64];
-        if (h->is_gateway)      snprintf(hdr, sizeof(hdr), "GW · %.40s", h->ip);
-        else if (h->is_local)   snprintf(hdr, sizeof(hdr), "LOCAL · %.36s", h->ip);
+        if (h->is_gateway)      snprintf(hdr, sizeof(hdr), "Router · %.38s", h->ip);
+        else if (h->is_local)   snprintf(hdr, sizeof(hdr), "This PC · %.36s", h->ip);
         else                    snprintf(hdr, sizeof(hdr), "%.45s", h->ip);
 
         DrawCircle((int)rr.x + 9, (int)rr.y + 11, 2.5f, gc);
@@ -395,10 +394,10 @@ static void dos_draw_subtab_profile(int px, int py, int pw, int ph, const Dossie
         ui_pill_badge((int)(rr.x + rr.width) - rbw - 4, (int)rr.y + 4, rb, 7, gc);
 
         char ind[48] = "";
-        if (h->is_arp_blocked)         snprintf(ind, sizeof(ind), "CUT");
-        else if (h->vuln_crit > 0)     snprintf(ind, sizeof(ind), "CVE:%d", h->vuln_total);
-        else if (h->alert_total > 0)   snprintf(ind, sizeof(ind), "!%d", h->alert_total);
-        else if (h->open_ports_total > 0) snprintf(ind, sizeof(ind), "P:%d", h->open_ports_total);
+        if (h->is_arp_blocked)         snprintf(ind, sizeof(ind), "Blocked");
+        else if (h->vuln_crit > 0)     snprintf(ind, sizeof(ind), "%d CVE%s", h->vuln_total, h->vuln_total == 1 ? "" : "s");
+        else if (h->alert_total > 0)   snprintf(ind, sizeof(ind), "%d alert%s", h->alert_total, h->alert_total == 1 ? "" : "s");
+        else if (h->open_ports_total > 0) snprintf(ind, sizeof(ind), "%d port%s", h->open_ports_total, h->open_ports_total == 1 ? "" : "s");
         else if (h->analyst_tag[0])    snprintf(ind, sizeof(ind), "%.10s", h->analyst_tag);
         int iw = ind[0] ? (ui_text_w(ind, 7) + 8) : 0;
 
@@ -478,24 +477,24 @@ static void dos_draw_subtab_profile(int px, int py, int pw, int ph, const Dossie
     const char *glbl = dossier_risk_label(sel->risk_grade);
     int glw = ui_text_w(glbl, 7);
     DrawTextC(glbl, (int)(rbox.x + (rbox.width - glw) / 2), (int)rbox.y + 32, 7, gc);
-    int sub_w = ui_text_w("/100 RISK", 7);
-    DrawTextC("/100 RISK", (int)(rbox.x + (rbox.width - sub_w) / 2), (int)rbox.y + 45, 7, COLOR_TEXT_DIM);
+    int sub_w = ui_text_w("Risk / 100", 7);
+    DrawTextC("Risk / 100", (int)(rbox.x + (rbox.width - sub_w) / 2), (int)rbox.y + 45, 7, COLOR_TEXT_DIM);
 
     int text_lim = cw - rbox_w - 28;
     DrawCircle(rx + 14, y + 19, 4.0f, gc);
     DrawTextBold(sel->ip, rx + 24, y + 12, 13, 0.8f, COLOR_TEXT);
     int bx = rx + 24 + ui_text_w_sp(sel->ip, 13, 0.8f) + 10;
     int blim = rx + text_lim;
-    if (sel->is_gateway && bx + 70 < blim)
-        bx += ui_pill_badge(bx, y + 11, "GATEWAY", 7, COLOR_ACCENT2) + 5;
-    if (sel->is_local && bx + 74 < blim)
-        bx += ui_pill_badge(bx, y + 11, "THIS HOST", 7, COLOR_GREEN) + 5;
+    if (sel->is_gateway && bx + 64 < blim)
+        bx += ui_pill_badge(bx, y + 11, "Router", 7, COLOR_ACCENT2) + 5;
+    if (sel->is_local && bx + 66 < blim)
+        bx += ui_pill_badge(bx, y + 11, "This PC", 7, COLOR_OK) + 5;
     if (sel->is_arp_blocked && bx + 64 < blim)
-        bx += ui_pill_badge(bx, y + 11, "ARP CUT", 7, COLOR_RED) + 5;
-    if (sel->aegis_protected && bx + 80 < blim)
-        bx += ui_pill_badge(bx, y + 11, "PROTECTED", 7, COLOR_GREEN) + 5;
-    else if (sel->aegis_active_count > 0 && bx + 84 < blim)
-        bx += ui_pill_badge(bx, y + 11, "AEGIS ACTIVE", 7, COLOR_ORANGE) + 5;
+        bx += ui_pill_badge(bx, y + 11, "Blocked", 7, COLOR_RED) + 5;
+    if (sel->aegis_protected && bx + 78 < blim)
+        bx += ui_pill_badge(bx, y + 11, "Protected", 7, COLOR_OK) + 5;
+    else if (sel->aegis_active_count > 0 && bx + 88 < blim)
+        bx += ui_pill_badge(bx, y + 11, "Auto-Defense", 7, COLOR_ORANGE) + 5;
     if (sel->analyst_tag[0] && bx + ui_text_w(sel->analyst_tag, 7) + 14 < blim)
         ui_pill_badge(bx, y + 11, sel->analyst_tag, 7, COLOR_ACCENT2);
 
@@ -512,31 +511,40 @@ static void dos_draw_subtab_profile(int px, int py, int pw, int ph, const Dossie
     dos_fmt_hms_ui(sel->last_seen, t2, sizeof(t2));
     dos_fmt_rate_ui(sel->bps_in, rin, sizeof(rin));
     dos_fmt_rate_ui(sel->bps_out, rout, sizeof(rout));
-    snprintf(id2, sizeof(id2), "OS: %.36s · First: %s · Last: %s · RX %s · TX %s",
+    snprintf(id2, sizeof(id2), "OS: %.36s · First seen: %s · Last seen: %s · Down %s · Up %s",
              sel->os_guess[0] ? sel->os_guess : "Unknown", t1, t2, rin, rout);
     ui_clip_text(rx + 12, y + 52, 7, COLOR_TEXT_DIM, text_lim, id2);
 
     /* Bottom Action & 1-Click Export Bar */
-    DrawRectangle(rx + 8, y + 76, cw - 16, 1, ui_alpha(COLOR_BORDER, 90));
+    DrawRectangle(rx + 8, y + 76, cw - 16, 1, COLOR_BORDER_SUBTLE);
     int ax = rx + 10, ay = y + 83;
-    int bw_sn = ui_text_w("SONAR SCAN", 7) + 16;
-    int bw_sp = ui_text_w("SIPHON", 7) + 16;
-    int bw_ar = ui_text_w("ARBITER", 7) + 16;
-    int bw_ag = ui_text_w("AEGIS", 7) + 16;
-    int bw_ai = ui_text_w("AI BRIEF", 7) + 16;
-    if (dos_btn_in_clip((Rectangle){(float)ax, (float)ay, (float)bw_sn, 23}, clip, "SONAR SCAN", COLOR_TEXT_SEC, 1, 7))
+    int bw_sn = ui_text_w("Scan Ports", 7) + 16;
+    int bw_sp = ui_text_w("Packets", 7) + 16;
+    int bw_ar = ui_text_w("Block / Limit", 7) + 16;
+    int bw_ag = ui_text_w("Auto-Defense", 7) + 16;
+    int bw_ai = ui_text_w("Ask AI", 7) + 16;
+    Rectangle r_sn = {(float)ax, (float)ay, (float)bw_sn, 23};
+    if (dos_btn_in_clip(r_sn, clip, "Scan Ports", COLOR_TEXT_SEC, 1, 7))
         gui_sonar_focus_ip(sel->ip);
+    ui_tooltip(r_sn, "Scan this device for open ports and vulnerabilities in SONAR");
     ax += bw_sn + 5;
-    if (dos_btn_in_clip((Rectangle){(float)ax, (float)ay, (float)bw_sp, 23}, clip, "SIPHON", COLOR_TEXT_SEC, 1, 7))
+    Rectangle r_sp = {(float)ax, (float)ay, (float)bw_sp, 23};
+    if (dos_btn_in_clip(r_sp, clip, "Packets", COLOR_TEXT_SEC, 1, 7))
         gui_siphon_filter_ip(sel->ip);
+    ui_tooltip(r_sp, "Inspect live network packets for this device in SIPHON");
     ax += bw_sp + 5;
-    if (dos_btn_in_clip((Rectangle){(float)ax, (float)ay, (float)bw_ar, 23}, clip, "ARBITER", COLOR_TEXT_SEC, !sel->is_gateway, 7))
+    Rectangle r_ar = {(float)ax, (float)ay, (float)bw_ar, 23};
+    if (dos_btn_in_clip(r_ar, clip, "Block / Limit", COLOR_TEXT_SEC, !sel->is_gateway, 7))
         gui_arbiter_focus_ip(sel->ip);
+    ui_tooltip(r_ar, "Block websites or set speed limits for this device in ARBITER");
     ax += bw_ar + 5;
-    if (dos_btn_in_clip((Rectangle){(float)ax, (float)ay, (float)bw_ag, 23}, clip, "AEGIS", COLOR_TEXT_SEC, 1, 7))
+    Rectangle r_ag = {(float)ax, (float)ay, (float)bw_ag, 23};
+    if (dos_btn_in_clip(r_ag, clip, "Auto-Defense", COLOR_TEXT_SEC, 1, 7))
         g_active_tab = TAB_AEGIS;
+    ui_tooltip(r_ag, "Open automated response playbooks in AEGIS");
     ax += bw_ag + 5;
-    if (dos_btn_in_clip((Rectangle){(float)ax, (float)ay, (float)bw_ai, 23}, clip, "AI BRIEF", COLOR_TEXT_SEC, 1, 7)) {
+    Rectangle r_ai = {(float)ax, (float)ay, (float)bw_ai, 23};
+    if (dos_btn_in_clip(r_ai, clip, "Ask AI", COLOR_ACCENT2, 1, 7)) {
         char ctx[1024];
         snprintf(ctx, sizeof(ctx),
                  "Provide a concise risk brief and step-by-step hardening plan for this host.\n"
@@ -552,6 +560,7 @@ static void dos_draw_subtab_profile(int px, int py, int pw, int ph, const Dossie
                  sel->alert_total, sel->risk_reasons);
         gui_ai_open_analysis(sel->ip, ctx);
     }
+    ui_tooltip(r_ai, "Ask Ashwire AI to summarize risks and suggest fixes");
     ax += bw_ai + 5;
 
     int ex = rx + cw - 10;
@@ -567,62 +576,61 @@ static void dos_draw_subtab_profile(int px, int py, int pw, int ph, const Dossie
     ex -= (eh_w + 4);
     if (dos_btn_in_clip((Rectangle){(float)ex, (float)ay, (float)eh_w, 23}, clip, "HTML", COLOR_TEXT_SEC, 1, 7))
         dos_do_export(DOSSIER_FMT_HTML, DOSSIER_SCOPE_HOST, sel->ip);
-    int lbl_ew = ui_text_w("Export Host:", 7);
+    int lbl_ew = ui_text_w("Export:", 7);
     if (ex - ax > lbl_ew + 12)
-        DrawTextC("Export Host:", ex - lbl_ew - 8, ay + 6, 7, COLOR_TEXT_DIM);
+        DrawTextC("Export:", ex - lbl_ew - 8, ay + 6, 7, COLOR_TEXT_DIM);
 
     y += hero_h + 12;
 
     /* 2. RISK BREAKDOWN CARD */
-    ui_section_header(rx, y, cw, "RISK BREAKDOWN (0-100)", gc, sel->risk_reasons, COLOR_TEXT_SEC);
+    ui_section_header(rx, y, cw, "Security Risk Breakdown (0-100)", gc, sel->risk_reasons, COLOR_TEXT_SEC);
     y += 18;
     int rb_h = 84;
     DrawRectangleRounded((Rectangle){(float)rx, (float)y, (float)cw, (float)rb_h}, 0.05f, 5, COLOR_SURFACE);
     DrawRectangleRoundedLinesEx((Rectangle){(float)rx, (float)y, (float)cw, (float)rb_h},
-                                0.05f, 5, 1.0f, ui_alpha(COLOR_BORDER, 130));
+                                0.05f, 5, 1.0f, COLOR_BORDER_SUBTLE);
     int half = (cw - 32) / 2;
-    dos_draw_risk_bar(rx + 10, y + 10, half, "WARDEN · IDS Alerts & Flags",
+    dos_draw_risk_bar(rx + 10, y + 10, half, "WARDEN · Threat Alerts",
                       sel->risk_warden, 40, COLOR_RED);
-    dos_draw_risk_bar(rx + 22 + half, y + 10, half, "SONAR · Open Ports & CVEs",
+    dos_draw_risk_bar(rx + 22 + half, y + 10, half, "SONAR · Open Ports & Vulnerabilities",
                       sel->risk_sonar, 35, COLOR_ORANGE);
-    dos_draw_risk_bar(rx + 10, y + 46, half, "ARBITER · Blocks & Rate Policy",
+    dos_draw_risk_bar(rx + 10, y + 46, half, "ARBITER · Website Blocks & Limits",
                       sel->risk_arbiter, 15, COLOR_ACCENT2);
-    dos_draw_risk_bar(rx + 22 + half, y + 46, half, "AEGIS · Responses & Quarantine",
-                      sel->risk_aegis, 10, COLOR_GREEN);
+    dos_draw_risk_bar(rx + 22 + half, y + 46, half, "AEGIS · Auto-Defense Actions",
+                      sel->risk_aegis, 10, COLOR_OK);
     y += rb_h + 12;
 
     /* 3. ANALYST TAG & NOTE */
-    ui_section_header(rx, y, cw, "ANALYST TAG & NOTE", COLOR_ACCENT2, "saved locally", COLOR_TEXT_DIM);
+    ui_section_header(rx, y, cw, "Device Label & Notes", COLOR_ACCENT2, "saved locally", COLOR_TEXT_DIM);
     y += 18;
     int nt_h = 44;
     DrawRectangleRounded((Rectangle){(float)rx, (float)y, (float)cw, (float)nt_h}, 0.05f, 5, COLOR_SURFACE);
     DrawRectangleRoundedLinesEx((Rectangle){(float)rx, (float)y, (float)cw, (float)nt_h},
-                                0.05f, 5, 1.0f, ui_alpha(COLOR_BORDER, 130));
-    int tag_w = 136;
-    int save_w = ui_text_w("SAVE", 7) + 20, clr_w = 26;
+                                0.05f, 5, 1.0f, COLOR_BORDER_SUBTLE);
+    int tag_w = 140;
+    int save_w = ui_text_w("Save", 7) + 20, clr_w = 26;
     int note_w = cw - tag_w - save_w - clr_w - 36;
     if (note_w < 100) note_w = 100;
 
     Rectangle tb1 = {(float)(rx + 8), (float)(y + 10), (float)tag_w, 24};
     if (GuiTextBox(tb1, g_dos_tag_buf, (int)sizeof(g_dos_tag_buf), g_dos_note_edit == 1))
         g_dos_note_edit = (g_dos_note_edit == 1) ? 0 : 1;
-    if (g_dos_note_edit != 1 && !g_dos_tag_buf[0])
-        DrawTextC("Tag (e.g. Server)", (int)tb1.x + 6, (int)tb1.y + 7, 7, COLOR_TEXT_DIM);
+    ui_placeholder(tb1, g_dos_tag_buf, g_dos_note_edit == 1, "Label (e.g. Server)", 0);
 
     Rectangle tb2 = {tb1.x + tb1.width + 6.0f, (float)(y + 10), (float)note_w, 24};
     if (GuiTextBox(tb2, g_dos_note_buf, (int)sizeof(g_dos_note_buf), g_dos_note_edit == 2))
         g_dos_note_edit = (g_dos_note_edit == 2) ? 0 : 2;
-    if (g_dos_note_edit != 2 && !g_dos_note_buf[0])
-        DrawTextC("Add a persistent analyst note...", (int)tb2.x + 6, (int)tb2.y + 7, 7, COLOR_TEXT_DIM);
+    ui_placeholder(tb2, g_dos_note_buf, g_dos_note_edit == 2,
+                   "Add a note to remember about this device...", 0);
 
     const char *nkey = sel->mac[0] ? sel->mac : sel->ip;
     if (dos_btn_in_clip((Rectangle){tb2.x + tb2.width + 6.0f, (float)(y + 10), (float)save_w, 24},
-                        clip, "SAVE", COLOR_GREEN, 1, 7)) {
+                        clip, "Save", COLOR_ACCENT2, 1, 7)) {
         if (dossier_set_note(nkey, g_dos_tag_buf, g_dos_note_buf) == 0) {
             g_dos_force_refresh = 1;
-            dos_ui_msg(0, "Analyst note saved (%s).", sel->ip);
+            dos_ui_msg(0, "Device note saved (%s).", sel->ip);
         } else {
-            dos_ui_msg(1, "Failed to write analyst note.");
+            dos_ui_msg(1, "Failed to save device note.");
         }
     }
     if (dos_btn_in_clip((Rectangle){tb2.x + tb2.width + save_w + 10.0f, (float)(y + 10), (float)clr_w, 24},
@@ -631,17 +639,17 @@ static void dos_draw_subtab_profile(int px, int py, int pw, int ph, const Dossie
         g_dos_note_buf[0] = '\0';
         dossier_set_note(nkey, "", "");
         g_dos_force_refresh = 1;
-        dos_ui_msg(0, "Analyst note cleared (%s).", sel->ip);
+        dos_ui_msg(0, "Device note cleared (%s).", sel->ip);
     }
     y += nt_h + 12;
 
     /* 4. SONAR · PORTS & CVES */
     char shdr[64];
-    if (sel->sonar_scanning)     snprintf(shdr, sizeof(shdr), "SCANNING...");
-    else if (sel->sonar_scanned) snprintf(shdr, sizeof(shdr), "%d open · %d CVEs (CVSS %.1f)",
+    if (sel->sonar_scanning)     snprintf(shdr, sizeof(shdr), "Scanning...");
+    else if (sel->sonar_scanned) snprintf(shdr, sizeof(shdr), "%d open ports · %d CVEs (max %.1f)",
                                           sel->open_ports_total, sel->vuln_total, sel->max_cvss);
     else                         snprintf(shdr, sizeof(shdr), "Not scanned yet");
-    ui_section_header(rx, y, cw, "SONAR · SERVICES & CVES", COLOR_ACCENT2, shdr,
+    ui_section_header(rx, y, cw, "Open Ports & Known Vulnerabilities (SONAR)", COLOR_ACCENT2, shdr,
                       sel->vuln_crit > 0 ? COLOR_RED : COLOR_TEXT_DIM);
     y += 18;
     int s_h = 32;
@@ -649,17 +657,17 @@ static void dos_draw_subtab_profile(int px, int py, int pw, int ph, const Dossie
     if (sel->cve_count > 0)  s_h += 22 + sel->cve_count * 38;
     DrawRectangleRounded((Rectangle){(float)rx, (float)y, (float)cw, (float)s_h}, 0.04f, 5, COLOR_SURFACE);
     DrawRectangleRoundedLinesEx((Rectangle){(float)rx, (float)y, (float)cw, (float)s_h},
-                                0.04f, 5, 1.0f, ui_alpha(COLOR_BORDER, 130));
+                                0.04f, 5, 1.0f, COLOR_BORDER_SUBTLE);
     int sy = y + 8;
     if (sel->port_count == 0 && sel->cve_count == 0) {
-        DrawTextC("No open ports or CVEs recorded. Use 'SONAR SCAN' above to inspect this host.",
+        DrawTextC("No open ports or known flaws recorded yet. Click 'Scan Ports' above to check this device.",
                   rx + 10, sy + 2, 7, COLOR_TEXT_DIM);
     } else {
         if (sel->port_count > 0) {
-            DrawTextC("PORT", rx + 10, sy, 7, COLOR_TEXT_DIM);
-            DrawTextC("SERVICE", rx + 76, sy, 7, COLOR_TEXT_DIM);
-            DrawTextC("PRODUCT / VERSION", rx + 162, sy, 7, COLOR_TEXT_DIM);
-            DrawTextC("DETAILS / TLS", rx + 332, sy, 7, COLOR_TEXT_DIM);
+            DrawTextC("Port", rx + 10, sy, 7, COLOR_TEXT_DIM);
+            DrawTextC("Service", rx + 76, sy, 7, COLOR_TEXT_DIM);
+            DrawTextC("Software / Version", rx + 162, sy, 7, COLOR_TEXT_DIM);
+            DrawTextC("Details / Encryption", rx + 332, sy, 7, COLOR_TEXT_DIM);
             sy += 16;
             for (int p = 0; p < sel->port_count; p++) {
                 const DossierPort *dp = &sel->ports[p];
@@ -680,7 +688,7 @@ static void dos_draw_subtab_profile(int px, int py, int pw, int ph, const Dossie
         }
         if (sel->cve_count > 0) {
             sy += 4;
-            DrawTextC("MATCHED VULNERABILITIES:", rx + 10, sy, 7, COLOR_ORANGE);
+            DrawTextC("Matched Vulnerabilities", rx + 10, sy, 7, COLOR_ORANGE);
             sy += 16;
             for (int c = 0; c < sel->cve_count; c++) {
                 const DossierCve *dc = &sel->cves[c];
@@ -718,9 +726,9 @@ static void dos_draw_subtab_profile(int px, int py, int pw, int ph, const Dossie
 
     /* 5. WARDEN · IDS ALERTS & CORRELATION */
     char whdr[64];
-    snprintf(whdr, sizeof(whdr), "Atk:%u · Vic:%u · %d alerts · %d incidents",
+    snprintf(whdr, sizeof(whdr), "Attacker: %u · Target: %u · %d alerts · %d incidents",
              sel->attack_score, sel->victim_score, sel->alert_total, sel->incident_count);
-    ui_section_header(rx, y, cw, "WARDEN · IDS & CORRELATION", COLOR_RED, whdr,
+    ui_section_header(rx, y, cw, "Threat Alerts & Incidents (WARDEN)", COLOR_RED, whdr,
                       sel->alert_total > 0 ? COLOR_RED : COLOR_TEXT_DIM);
     y += 18;
     int w_h = 32;
@@ -775,7 +783,7 @@ static void dos_draw_subtab_profile(int px, int py, int pw, int ph, const Dossie
     else
         snprintf(ahdr, sizeof(ahdr), "%d rules · %lu blocks · %d domains",
                  sel->arb_rule_count, sel->arb_hits, sel->domain_total);
-    ui_section_header(rx, y, cw, "ARBITER · DOMAINS & POLICY", COLOR_SOFT_ORANGE, ahdr, COLOR_TEXT_DIM);
+    ui_section_header(rx, y, cw, "Visited Sites & Access Policy (ARBITER)", COLOR_SOFT_ORANGE, ahdr, COLOR_TEXT_DIM);
     y += 18;
     int a_h = (sel->domain_count > 0) ? (16 + sel->domain_count * 22) : 32;
     DrawRectangleRounded((Rectangle){(float)rx, (float)y, (float)cw, (float)a_h}, 0.04f, 5, COLOR_SURFACE);
@@ -802,7 +810,7 @@ static void dos_draw_subtab_profile(int px, int py, int pw, int ph, const Dossie
     char eghdr[64];
     snprintf(eghdr, sizeof(eghdr), "%d active · %d pending · %d total",
              sel->aegis_active_count, sel->aegis_pending_count, sel->aegis_event_count);
-    ui_section_header(rx, y, cw, "AEGIS · RESPONSES", COLOR_ORANGE, eghdr, COLOR_TEXT_DIM);
+    ui_section_header(rx, y, cw, "Auto-Defense Activity (AEGIS)", COLOR_ORANGE, eghdr, COLOR_TEXT_DIM);
     y += 18;
     int eg_h = (sel->aegis_event_count > 0) ? (16 + sel->aegis_event_count * 24) : 32;
     DrawRectangleRounded((Rectangle){(float)rx, (float)y, (float)cw, (float)eg_h}, 0.04f, 5, COLOR_SURFACE);
@@ -838,7 +846,7 @@ static void dos_draw_subtab_profile(int px, int py, int pw, int ph, const Dossie
     }
     char rhdr[32];
     snprintf(rhdr, sizeof(rhdr), "%d actions", hr_n);
-    ui_section_header(rx, y, cw, "HOST HARDENING ACTIONS", COLOR_GREEN, rhdr, COLOR_TEXT_DIM);
+    ui_section_header(rx, y, cw, "Recommended Security Fixes", COLOR_OK, rhdr, COLOR_TEXT_DIM);
     y += 18;
     int rec_h = (hr_n > 0) ? (14 + hr_n * 38) : 32;
     DrawRectangleRounded((Rectangle){(float)rx, (float)y, (float)cw, (float)rec_h}, 0.04f, 5, COLOR_SURFACE);
@@ -922,8 +930,7 @@ static void dos_draw_subtab_timeline(int px, int py, int pw, int ph, const Dossi
         Rectangle qb = {(float)(cx + cw - q_w), (float)cy, (float)q_w, 22};
         if (GuiTextBox(qb, g_tl_search, (int)sizeof(g_tl_search), g_tl_search_edit))
             g_tl_search_edit = !g_tl_search_edit;
-        if (!g_tl_search_edit && !g_tl_search[0])
-            DrawTextC("Search events...", (int)qb.x + 6, (int)qb.y + 6, 7, COLOR_TEXT_DIM);
+        ui_placeholder(qb, g_tl_search, g_tl_search_edit, "Search events...", 0);
     }
     cy += 30;
 
@@ -1142,8 +1149,8 @@ static void dos_draw_subtab_studio(int px, int py, int pw, int ph, const Dossier
     /* Optional 1-line Last Exported Report strip */
     if (has_last) {
         Rectangle lb = {(float)cx, (float)ty, (float)cw, 26.0f};
-        DrawRectangleRounded(lb, 0.14f, 4, (Color){18, 26, 20, 255});
-        DrawRectangleRoundedLinesEx(lb, 0.14f, 4, 1.0f, ui_alpha(COLOR_GREEN, 135));
+        DrawRectangleRounded(lb, 0.14f, 4, ui_alpha(COLOR_OK, 20));
+        DrawRectangleRoundedLinesEx(lb, 0.14f, 4, 1.0f, ui_alpha(COLOR_OK, 135));
 
         const char *open_target = g_last_html_path[0] ? g_last_html_path : g_last_exp_path;
         int ow2 = ui_text_w("COPY PATH", 7) + 16;
@@ -1235,9 +1242,8 @@ static void dos_draw_subtab_studio(int px, int py, int pw, int ph, const Dossier
         Rectangle sbox = {(float)cx, (float)ty, (float)cw, 23};
         if (GuiTextBox(sbox, g_exp_opts.exec_summary, (int)sizeof(g_exp_opts.exec_summary), g_exp_edit_box == 3))
             g_exp_edit_box = (g_exp_edit_box == 3) ? 0 : 3;
-        if (g_exp_edit_box != 3 && !g_exp_opts.exec_summary[0])
-            ui_clip_text(cx + 6, ty + 6, 7, COLOR_TEXT_DIM, cw - 12,
-                         "e.g. Internal LAN security audit conducted for Q4...");
+        ui_placeholder(sbox, g_exp_opts.exec_summary, g_exp_edit_box == 3,
+                       "e.g. Internal LAN security audit conducted for Q4...", 0);
         ty += 32;
 
         /* Row C: Included Section Toggles */
@@ -1305,7 +1311,7 @@ static void dos_draw_subtab_studio(int px, int py, int pw, int ph, const Dossier
     DrawRectangleRounded((Rectangle){(float)bar_x, (float)bar_y, (float)bar_w, 8}, 0.4f, 4, COLOR_TERMINAL_BG);
     int tot = snap->host_count > 0 ? snap->host_count : 1;
     const int dcnt[5] = { snap->cnt_critical, snap->cnt_high, snap->cnt_medium, snap->cnt_low, snap->cnt_clean };
-    Color dcol[5] = { COLOR_RED, COLOR_ORANGE, COLOR_ACCENT2, COLOR_GREEN, (Color){112, 118, 128, 255} };
+    Color dcol[5] = { COLOR_RED, COLOR_ORANGE, COLOR_ACCENT2, COLOR_OK, COLOR_BORDER };
     float cur_x = (float)bar_x;
     for (int i = 0; i < 5; i++) {
         if (dcnt[i] <= 0) continue;
@@ -1457,8 +1463,7 @@ static void dos_draw_subtab_history(int x, int y, int w, int h) {
         if (IsMouseButtonPressed(MOUSE_BUTTON_LEFT))
             g_hist_s_edit = CheckCollisionPointRec(GetMousePosition(), sb);
         GuiTextBox(sb, g_hist_search, (int)sizeof(g_hist_search), g_hist_s_edit);
-        if (!g_hist_search[0] && !g_hist_s_edit)
-            DrawTextC("Filter IP / MAC / sig...", (int)sb.x + 6, (int)sb.y + 6, 7, COLOR_TEXT_DIM);
+        ui_placeholder(sb, g_hist_search, g_hist_s_edit, "Filter IP / MAC / sig...", 0);
     }
     if (ui_action_btn((Rectangle){(float)(x + w - 82), (float)by, 74, 22},
                       "RELOAD", COLOR_ACCENT2, 1, 7)) {
@@ -2003,11 +2008,11 @@ void draw_panel_dossier(int W, int H) {
         g_dos_force_refresh = 0;
     }
 
-    const int pad = 10;
+    const int pad = UI_SPACE_4;
     int sub_y = GUI_HEADER_H;
 
-    static const char *st_labels[5] = { "DEVICES", "TIMELINE", "HISTORY", "CHECKS", "EXPORT" };
-    Color st_cols[5] = { COLOR_ACCENT, COLOR_ACCENT2, COLOR_AMBER, COLOR_GREEN, COLOR_SOFT_ORANGE };
+    static const char *st_labels[5] = { "Devices", "Timeline", "History", "Security Checks", "Export Report" };
+    Color st_cols[5] = { COLOR_ACCENT, COLOR_ACCENT2, COLOR_AMBER, COLOR_OK, COLOR_SOFT_ORANGE };
     int hit = subtab_bar(W, 16, sub_y, st_labels, st_cols, 5, g_dos_subtab);
     if (hit >= 0) {
         if (hit != g_dos_subtab) {
@@ -2021,19 +2026,19 @@ void draw_panel_dossier(int W, int H) {
         }
     }
 
-    int ref_w = ui_text_w("REFRESH", 7) + 18;
-    Rectangle ref_btn = {(float)(W - pad - ref_w), (float)(sub_y + 4), (float)ref_w, 22};
-    if (ui_action_btn(ref_btn, "REFRESH", COLOR_TEXT_SEC, 1, 7)) {
+    int ref_w = ui_text_w("Refresh", 7) + 18;
+    Rectangle ref_btn = {(float)(W - pad - ref_w), (float)(sub_y + 7), (float)ref_w, 22};
+    if (ui_action_btn(ref_btn, "Refresh", COLOR_TEXT_SEC, 1, 7)) {
         g_dos_force_refresh = 1;
         dos_ui_msg(0, "DOSSIER snapshot refreshed from all engines.");
     }
 
     char post_txt[48];
-    snprintf(post_txt, sizeof(post_txt), "POSTURE: %s · AVG %d/100",
+    snprintf(post_txt, sizeof(post_txt), "Grade: %s · Avg Risk %d/100",
              g_dos_snap->posture_letter, g_dos_snap->risk_avg);
     int pw_txt = ui_text_w(post_txt, 7) + 16;
     if ((int)ref_btn.x - pw_txt - 12 > (W / 2) + 120) {
-        ui_pill_badge((int)ref_btn.x - pw_txt - 8, sub_y + 6, post_txt, 7,
+        ui_pill_badge((int)ref_btn.x - pw_txt - 8, sub_y + 9, post_txt, 7,
                       dos_posture_color(g_dos_snap->posture_letter));
     }
 

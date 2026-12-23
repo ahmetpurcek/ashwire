@@ -315,29 +315,29 @@ static int ps_chip(Rectangle r, const char *label, int active, Color col,
     return ui_toggle_chip(r, label, active, COLOR_ACCENT, enabled, 8);
 }
 
-/* Aç/kapa anahtarı */
+/* Clean Ember Gold switch (respects g_ps_input_locked) */
 static int ps_switch(Rectangle r, int on, const char *label) {
     ui_textsel_register_btn(r);
     int hov = !g_ps_input_locked && CheckCollisionPointRec(GetMousePosition(), r);
     ui_textsel_push_suppress();
     DrawTextC(label, (int)(r.x - ui_text_w(label, 8) - 8),
-              (int)(r.y + (r.height - 10) / 2), 8, COLOR_TEXT_SEC);
+              (int)(r.y + (r.height - 10) / 2), 8, on ? COLOR_TEXT : COLOR_TEXT_SEC);
     ui_textsel_pop_suppress();
-    DrawRectangleRounded(r, 1.0f, 8, on ? ui_alpha(COLOR_GREEN, 56) : COLOR_SURFACE2);
+    DrawRectangleRounded(r, 1.0f, 8, on ? ui_alpha(COLOR_ACCENT2, 60) : COLOR_SURFACE2);
     DrawRectangleRoundedLinesEx(r, 1.0f, 8, 1.0f,
-                                on ? ui_alpha(COLOR_GREEN, 120) : ui_alpha(COLOR_BORDER, 100));
+                                on ? ui_alpha(COLOR_ACCENT2, 165) : ui_alpha(COLOR_BORDER, 105));
     float kx = on ? r.x + r.width - r.height + 2 : r.x + 2;
     DrawCircle((int)(kx + (r.height - 4) / 2), (int)(r.y + r.height / 2),
-               r.height / 2 - 3, on ? COLOR_GREEN : COLOR_TEXT_DIM);
+               r.height / 2 - 3, on ? COLOR_ACCENT2 : COLOR_TEXT_DIM);
     if (hov && IsMouseButtonPressed(MOUSE_BUTTON_LEFT)) return !on;
     return on;
 }
 
-/* Bölüm başlığı — temiz sade tipografi */
+/* Bold clean section header */
 static void ps_section(int x, int y, int w, const char *title, const char *hint) {
-    DrawTextC(title, x, y, 9, COLOR_TEXT);
+    DrawTextBold(title, x, y, 9, 0.3f, COLOR_TEXT);
     if (hint && hint[0])
-        DrawTextC(hint, x + w - ui_text_w(hint, 7), y + 2, 7, COLOR_TEXT_DIM);
+        DrawTextC(hint, x + w - ui_text_w(hint, 7), y + 1, 7, COLOR_TEXT_MUTED);
 }
 
 /* Aynı anda tek alan düzenlenebilen metin kutusu */
@@ -643,35 +643,36 @@ static void ps_sync_results(void) {
 /* ================= Sol panel ================= */
 static void ps_draw_left(int x, int y, int w, int h) {
     DrawRoundedPanel((Rectangle){(float)x, (float)y, (float)w, (float)h},
-                     COLOR_SURFACE, ui_alpha(COLOR_BORDER, 120));
+                     COLOR_SURFACE, COLOR_BORDER_SUBTLE);
 
-    int cx = x + 12;
-    int cw = w - 24;
-    int cy = y + 10;
+    int cx = x + UI_SPACE_4;
+    int cw = w - UI_SPACE_4 * 2;
+    int cy = y + UI_SPACE_3;
 
-    /* --- Başlık --- */
-    DrawTextC("SONAR", cx, cy, 12, COLOR_TEXT);
+    /* --- Title --- */
+    DrawTextBold("SONAR", cx, cy, 12, 0.4f, COLOR_TEXT);
     int run = portscan_is_running();
     {
-        const char *st = run ? "SCANNING" : "READY";
+        const char *st = run ? "Scanning" : "Ready";
         int stw = ui_text_w(st, 7);
-        int stx = x + w - 12 - stw;
-        draw_led((float)(stx - 8), (float)(cy + 8), 3.0f,
-                 run ? COLOR_GREEN : COLOR_TEXT_DIM, run);
-        DrawTextC(st, stx, cy + 4, 7, run ? COLOR_GREEN : COLOR_TEXT_DIM);
+        int stx = x + w - UI_SPACE_4 - stw;
+        if (run) draw_ember_dot((float)(stx - 9), (float)(cy + 7), 2.8f);
+        else     DrawCircle(stx - 9, cy + 7, 2.5f, COLOR_OK);
+        DrawTextC(st, stx, cy + 2, 7, run ? COLOR_ACCENT2 : COLOR_OK);
     }
-    cy += 22;
+    cy += 18;
+    ui_clip_text(cx, cy, 7, COLOR_TEXT_DIM, cw, "Port & Vulnerability Scanner");
+    cy += 20;
 
-    /* --- 1. Hedefler --- */
+    /* --- 1. Select Targets --- */
     char hint[48];
     snprintf(hint, sizeof(hint), "%d selected", g_ps_sel_n);
-    ps_section(cx, cy, cw, "TARGETS", hint);
-    cy += 15;
+    ps_section(cx, cy, cw, "Devices to Scan", hint);
+    cy += 18;
 
-    int list_h = 104;
+    int list_h = g_ps_adv_open ? 96 : 148;
     Rectangle lb = {(float)cx, (float)cy, (float)cw, (float)list_h};
-    DrawRectangleRounded(lb, 0.03f, 4, (Color){18, 18, 20, 255});
-    DrawRectangleRoundedLinesEx(lb, 0.03f, 4, 1.0f, ui_alpha(COLOR_BORDER, 120));
+    DrawCardPanel(lb, COLOR_TERMINAL_BG, COLOR_BORDER_SUBTLE);
 
     int dev_n = g_scan.device_count;
     int rows_visible = list_h / PS_UI_ROW_H;
@@ -737,9 +738,8 @@ static void ps_draw_left(int x, int y, int w, int h) {
     /* Serbest metin hedef */
     Rectangle tb = {(float)cx, (float)cy, (float)cw, 22};
     ps_textbox(1, tb, g_ps_extra, (int)sizeof(g_ps_extra));
-    if (!g_ps_extra[0] && g_ps_edit_field != 1)
-        DrawTextC("Extra targets: 10.0.0.5, 10.0.0.0/24, 10.0.0.10-20",
-                  cx + 6, cy + 6, 7, ui_alpha(COLOR_TEXT_DIM, 150));
+    ui_placeholder(tb, g_ps_extra, g_ps_edit_field == 1,
+                   "Extra targets: 10.0.0.5, 10.0.0.0/24, 10.0.0.10-20", 0);
 
     if (strcmp(g_ps_extra_prev, g_ps_extra) != 0) {
         strncpy(g_ps_extra_prev, g_ps_extra, sizeof(g_ps_extra_prev) - 1);
@@ -765,45 +765,24 @@ static void ps_draw_left(int x, int y, int w, int h) {
     }
     cy += 14;
 
-    /* --- 2. Tarama tipi --- */
-    ps_section(cx, cy, cw, "SCAN TYPE", "probe mode");
-    cy += 15;
-
-    static const char *const types[] = {
-        "TCP Connect", "TCP SYN", "TCP SYN + Frag", "TCP FIN", "TCP NULL",
-        "TCP XMAS", "TCP ACK", "TCP Window", "TCP Maimon", "UDP",
-        "IP Protocol (nmap -sO)"
-    };
-    /* Secici sol panel genisligine tam oturur (sagda olu bosluk kalmaz) */
-    int tyw = cw;
-    Rectangle tr = {(float)cx, (float)cy, (float)tyw, 23};
-    ps_combo(tr, types, 11, &g_ps_type_sel);
-    if (g_ps_combo_changed) {
-        /* Seçim overlay'de yapıldı; SYN+Frag girdisi fragment bayrağını açar. */
-        g_ps_combo_changed = 0;
-        if (g_ps_type_sel == 2) g_ps_frag = 1;
-        ps_resolve_spec();
-    }
-    cy += 34;
-
-    /* --- 3. Portlar --- */
+    /* --- 2. Ports to Check (Always visible — primary choice for junior users) --- */
     char phint[48];
     if (g_ps_port_mode == PS_UI_LIST) {
-        if (g_ps_spec_valid) snprintf(phint, sizeof(phint), "%d ports (custom)", g_ps_list_count);
+        if (g_ps_spec_valid) snprintf(phint, sizeof(phint), "%d ports", g_ps_list_count);
         else                 snprintf(phint, sizeof(phint), "custom");
     } else if (g_ps_port_mode == PS_UI_TOP) {
-        snprintf(phint, sizeof(phint), ps_ports_are_protocols() ? "top proto" : "top 100");
+        snprintf(phint, sizeof(phint), ps_ports_are_protocols() ? "top proto" : "fast · top 100");
     } else {
         snprintf(phint, sizeof(phint), "range");
     }
-    ps_section(cx, cy, cw, "PORTS", phint);
-    cy += 15;
+    ps_section(cx, cy, cw, "Ports to Check", phint);
+    cy += 18;
 
     int prot = ps_ports_are_protocols();
     const char *p1 = prot ? "Top Proto" : "Top 100";
-    const char *p2 = prot ? "1-255" : "1-1024";
-    const char *p3 = "CUSTOM";
-    const char *p4 = "ALL";
+    const char *p2 = prot ? "1-255" : "Common";
+    const char *p3 = "Custom";
+    const char *p4 = "All";
     int w1 = ui_text_w(p1, 8) + 14;
     int w2 = ui_text_w(p2, 8) + 14;
     int w3 = ui_text_w(p3, 8) + 14;
@@ -815,14 +794,14 @@ static void ps_draw_left(int x, int y, int w, int h) {
     }
     int px = cx;
 
-    if (ps_chip((Rectangle){(float)px, (float)cy, (float)w1, 20}, p1,
+    if (ps_chip((Rectangle){(float)px, (float)cy, (float)w1, 22}, p1,
                 g_ps_port_mode == PS_UI_TOP, COLOR_ACCENT2, 1)) {
         g_ps_port_mode = PS_UI_TOP;
         if (g_ps_edit_field == 4) g_ps_edit_field = 0;
         ps_resolve_spec();
     }
     px += w1 + 5;
-    if (ps_chip((Rectangle){(float)px, (float)cy, (float)w2, 20}, p2,
+    if (ps_chip((Rectangle){(float)px, (float)cy, (float)w2, 22}, p2,
                 g_ps_port_mode == PS_UI_RANGE && g_ps_preset == 1, COLOR_ACCENT2, 1)) {
         g_ps_port_mode = PS_UI_RANGE; g_ps_preset = 1;
         if (g_ps_edit_field == 4) g_ps_edit_field = 0;
@@ -831,16 +810,16 @@ static void ps_draw_left(int x, int y, int w, int h) {
         ps_resolve_spec();
     }
     px += w2 + 5;
-    if (ps_chip((Rectangle){(float)px, (float)cy, (float)w3, 20}, p3,
+    if (ps_chip((Rectangle){(float)px, (float)cy, (float)w3, 22}, p3,
                 g_ps_port_mode == PS_UI_LIST, COLOR_ACCENT2, 1)) {
         if (g_ps_port_mode != PS_UI_LIST) {
             g_ps_port_mode = PS_UI_LIST;
-            g_ps_edit_field = 4;   /* kutu açılır ve odaklanır */
+            g_ps_edit_field = 4;
         }
         ps_resolve_spec();
     }
     px += w3 + 5;
-    if (ps_chip((Rectangle){(float)px, (float)cy, (float)w4, 20}, p4,
+    if (ps_chip((Rectangle){(float)px, (float)cy, (float)w4, 22}, p4,
                 g_ps_port_mode == PS_UI_RANGE && g_ps_preset == 3, COLOR_ACCENT2, 1)) {
         g_ps_port_mode = PS_UI_RANGE; g_ps_preset = 3;
         if (g_ps_edit_field == 4) g_ps_edit_field = 0;
@@ -848,17 +827,16 @@ static void ps_draw_left(int x, int y, int w, int h) {
         snprintf(g_ps_range_b, sizeof(g_ps_range_b), prot ? "255" : "65535");
         ps_resolve_spec();
     }
-    cy += 25;
+    cy += 28;
 
     if (g_ps_port_mode == PS_UI_RANGE) {
         int iw = (cw - 34) / 2;
-        ps_textbox(2, (Rectangle){(float)cx, (float)cy, (float)iw, 21},
+        ps_textbox(2, (Rectangle){(float)cx, (float)cy, (float)iw, 22},
                    g_ps_range_a, (int)sizeof(g_ps_range_a));
         DrawTextC("-", cx + iw + 6, cy + 5, 9, COLOR_TEXT_DIM);
         ps_textbox(3, (Rectangle){(float)(cx + iw + 16), (float)cy,
-                                  (float)iw, 21},
+                                  (float)iw, 22},
                    g_ps_range_b, (int)sizeof(g_ps_range_b));
-        /* aralık değişince spec'i tazele */
         int a = atoi(g_ps_range_a), b = atoi(g_ps_range_b);
         int maxp = prot ? 255 : 65535;
         if (a >= 1 && b >= a && b <= maxp) {
@@ -870,72 +848,94 @@ static void ps_draw_left(int x, int y, int w, int h) {
             snprintf(g_ps_list_err, sizeof(g_ps_list_err),
                      "Invalid range (1-%d)", maxp);
         }
-        cy += 24;
+        cy += 26;
     }
 
-    /* ÖZEL port kutusu yalnızca bu moddayken görünür. */
     if (g_ps_port_mode == PS_UI_LIST) {
-        Rectangle orow = {(float)cx, (float)cy, (float)cw, 21};
+        Rectangle orow = {(float)cx, (float)cy, (float)cw, 22};
         ps_textbox(4, orow, g_ps_list, (int)sizeof(g_ps_list));
-        DrawRectangleRoundedLinesEx(orow, 0.12f, 4, 1.4f,
-                                    ui_alpha(COLOR_ACCENT2, 220));
-        if (!g_ps_list[0] && g_ps_edit_field != 4)
-            DrawTextC("e.g. 80  443  5984  (space or comma)",
-                      cx + 6, cy + 6, 7, ui_alpha(COLOR_TEXT_DIM, 160));
-        cy += 24;
+        ui_placeholder(orow, g_ps_list, g_ps_edit_field == 4, "e.g. 22, 80, 443, 3389", 0);
+        cy += 26;
 
         ps_resolve_spec();
         if (g_ps_list_err[0]) {
             ps_text_clip(cx + 1, cy, 7, COLOR_RED, cw, g_ps_list_err);
         } else {
             char b[96];
-            snprintf(b, sizeof(b), "ONLY THESE %d PORT(S) WILL BE SCANNED", g_ps_list_count);
-            DrawTextC(b, cx + 1, cy, 7, COLOR_GREEN);
+            snprintf(b, sizeof(b), "Scanning only these %d port(s)", g_ps_list_count);
+            DrawTextC(b, cx + 1, cy, 7, COLOR_OK);
         }
-    } else if (g_ps_port_mode == PS_UI_RANGE) {
-        if (g_ps_list_err[0])
-            ps_text_clip(cx + 1, cy, 7, COLOR_RED, cw, g_ps_list_err);
-    } else if (prot) {
-        DrawTextC("IP proto: top 13 protocols", cx + 1, cy, 7, COLOR_TEXT_DIM);
+        cy += 14;
+    } else if (g_ps_port_mode == PS_UI_RANGE && g_ps_list_err[0]) {
+        ps_text_clip(cx + 1, cy, 7, COLOR_RED, cw, g_ps_list_err);
+        cy += 14;
     }
-    cy += 13;
 
-    /* --- 4. Timing --- */
-    ps_section(cx, cy, cw, "TIMING", portscan_timing_name(g_ps_timing));
-    cy += 15;
-
-    int tw = (cw - 5 * 4) / 6;
-    if (tw < 34) tw = 34;
-    for (int i = 0; i < 6; i++) {
-        char lbl[4] = { 'T', (char)('0' + i), 0, 0 };
-        if (ps_chip((Rectangle){(float)(cx + i * (tw + 4)), (float)cy,
-                                (float)tw, 20}, lbl, g_ps_timing == i,
-                    COLOR_ACCENT2, 1))
-            g_ps_timing = i;
-    }
-    cy += 30;
-
-    int aud = ps_switch((Rectangle){(float)(cx + cw - 30), (float)cy, 30, 14},
-                        g_ps_audit_on, "Active Audit (SMB/TLS/Redis/FTP)");
+    int aud = ui_switch(cx, (Rectangle){(float)(cx + cw - 32), (float)cy, 32, 16},
+                        g_ps_audit_on, "Check misconfigurations (SMB/TLS/Redis)");
     if (aud != g_ps_audit_on) {
         g_ps_audit_on = aud;
         portscan_set_active_audit(g_ps_audit_on);
     }
-    cy += 18;
+    cy += 24;
 
-    int adv = ps_switch((Rectangle){(float)(cx + cw - 30), (float)cy, 30, 14},
-                        g_ps_adv_open, "Advanced (rate/decoy/MAC/frag)");
-    if (adv != g_ps_adv_open) g_ps_adv_open = adv;
-    cy += 19;
+    /* --- 3. Progressive Disclosure: Advanced Scan Options (Scan Type, T0-T5, Stealth/Rate) --- */
+    static const char *const types[] = {
+        "TCP Connect", "TCP SYN", "TCP SYN + Frag", "TCP FIN", "TCP NULL",
+        "TCP XMAS", "TCP ACK", "TCP Window", "TCP Maimon", "UDP",
+        "IP Protocol (nmap -sO)"
+    };
+    {
+        char adv_sub[64];
+        snprintf(adv_sub, sizeof(adv_sub), "%s · T%d", types[g_ps_type_sel], g_ps_timing);
+        Rectangle adv_r = {(float)cx, (float)cy, (float)cw, 24.0f};
+        ui_collapsible_header(adv_r, "Advanced Scan Options", adv_sub, &g_ps_adv_open);
+        ui_tooltip(adv_r, "Configure probe method (SYN/UDP/FIN), speed template (T0-T5), rate limits, and stealth");
+        cy += 30;
+    }
 
     if (g_ps_adv_open) {
+        ps_section(cx, cy, cw, "Scan Method", "probe type");
+        cy += 16;
+        Rectangle tr = {(float)cx, (float)cy, (float)cw, 24};
+        ps_combo(tr, types, 11, &g_ps_type_sel);
+        if (g_ps_combo_changed) {
+            g_ps_combo_changed = 0;
+            if (g_ps_type_sel == 2) g_ps_frag = 1;
+            ps_resolve_spec();
+        }
+        cy += 30;
+
+        ps_section(cx, cy, cw, "Scan Speed", portscan_timing_name(g_ps_timing));
+        cy += 16;
+        int tw = (cw - 5 * 4) / 6;
+        if (tw < 34) tw = 34;
+        for (int i = 0; i < 6; i++) {
+            char lbl[4] = { 'T', (char)('0' + i), 0, 0 };
+            if (ps_chip((Rectangle){(float)(cx + i * (tw + 4)), (float)cy,
+                                    (float)tw, 20}, lbl, g_ps_timing == i,
+                        COLOR_ACCENT2, 1))
+                g_ps_timing = i;
+        }
+        cy += 26;
+
+        int mpw = (cw - 6) / 2;
+        int mqw = cw - 6 - mpw;
+        if (ps_chip((Rectangle){(float)cx, (float)cy, (float)mpw, 20},
+                    "Parallel", g_ps_mode == PS_MODE_PARALLEL, COLOR_ACCENT2, 1))
+            g_ps_mode = PS_MODE_PARALLEL;
+        if (ps_chip((Rectangle){(float)(cx + mpw + 6), (float)cy, (float)mqw, 20},
+                    "Sequential", g_ps_mode == PS_MODE_SEQUENTIAL, COLOR_ACCENT2, 1))
+            g_ps_mode = PS_MODE_SEQUENTIAL;
+        cy += 26;
+
         int colw = (cw - 10) / 2;
         struct {
             const char *lbl;
             char *buf;
             int   sz;
             int   id;
-        } fields[8] = {
+        } fields[7] = {
             { "min-rate", g_ps_min_rate, (int)sizeof(g_ps_min_rate), 10 },
             { "max-rate", g_ps_max_rate, (int)sizeof(g_ps_max_rate), 11 },
             { "jitter %", g_ps_jitter,   (int)sizeof(g_ps_jitter),   12 },
@@ -949,6 +949,7 @@ static void ps_draw_left(int x, int y, int w, int h) {
             int r = i / 2;
             int fx = cx + c * (colw + 10);
             int fy = cy + r * 22;
+            if (fy + 20 > y + h - 92) break;
             DrawTextC(fields[i].lbl, fx, fy + 5, 7, COLOR_TEXT_DIM);
             ps_textbox(fields[i].id,
                        (Rectangle){(float)(fx + 54), (float)fy,
@@ -956,57 +957,44 @@ static void ps_draw_left(int x, int y, int w, int h) {
                        fields[i].buf, fields[i].sz);
         }
         int fy = cy + 4 * 22;
-        g_ps_mac_spoof = ps_switch((Rectangle){(float)(cx + colw - 30),
-                                               (float)(fy + 2), 30, 14},
-                                   g_ps_mac_spoof, "MAC spoof");
-        g_ps_adaptive = ps_switch((Rectangle){(float)(cx + cw - 30),
-                                              (float)(fy + 2), 30, 14},
-                                  g_ps_adaptive, "Adaptive RTT");
-        fy += 20;
-        int frag_eff = (g_ps_frag || g_ps_type_sel == 2);
-        int frag_new = ps_switch((Rectangle){(float)(cx + colw - 30),
-                                             (float)(fy + 2), 30, 14},
-                                 frag_eff, "Fragment");
-        if (frag_new != frag_eff) {
-            if (!frag_new && g_ps_type_sel == 2) g_ps_type_sel = 1; /* düz SYN */
-            g_ps_frag = frag_new;
+        if (fy + 40 <= y + h - 48) {
+            g_ps_mac_spoof = ps_switch((Rectangle){(float)(cx + colw - 30),
+                                                   (float)(fy + 2), 30, 14},
+                                       g_ps_mac_spoof, "MAC spoof");
+            g_ps_adaptive = ps_switch((Rectangle){(float)(cx + cw - 30),
+                                                  (float)(fy + 2), 30, 14},
+                                      g_ps_adaptive, "Adaptive RTT");
+            fy += 20;
+            int frag_eff = (g_ps_frag || g_ps_type_sel == 2);
+            int frag_new = ps_switch((Rectangle){(float)(cx + colw - 30),
+                                                 (float)(fy + 2), 30, 14},
+                                     frag_eff, "Fragment");
+            if (frag_new != frag_eff) {
+                if (!frag_new && g_ps_type_sel == 2) g_ps_type_sel = 1;
+                g_ps_frag = frag_new;
+            }
+            g_ps_version = ps_switch((Rectangle){(float)(cx + cw - 30),
+                                                 (float)(fy + 2), 30, 14},
+                                     g_ps_version, "Service Ver");
         }
-        g_ps_version = ps_switch((Rectangle){(float)(cx + cw - 30),
-                                             (float)(fy + 2), 30, 14},
-                                 g_ps_version, "Version (-sV)");
-        cy = fy + 20;
     }
 
-    /* --- Alt: mod (çizginin üstünde) + başlat/durdur (çizginin altında) --- */
-    int by = y + h - 38;
-    int div_y = by - 8;
-    int mode_y = cy + 8;
-    if (mode_y + 20 > div_y - 6) mode_y = div_y - 26;
-
-    /* Mod secicileri paneli dengeli doldurur (sagda bosluk birakmaz) */
-    int mpw = (cw - 6) / 2;
-    int mqw = cw - 6 - mpw;
-    if (ps_chip((Rectangle){(float)cx, (float)mode_y, (float)mpw, 20},
-                "PARALLEL", g_ps_mode == PS_MODE_PARALLEL, COLOR_ACCENT2, 1))
-        g_ps_mode = PS_MODE_PARALLEL;
-    if (ps_chip((Rectangle){(float)(cx + mpw + 6), (float)mode_y, (float)mqw, 20},
-                "SEQUENTIAL", g_ps_mode == PS_MODE_SEQUENTIAL, COLOR_ACCENT2, 1))
-        g_ps_mode = PS_MODE_SEQUENTIAL;
-
-    DrawRectangle((float)cx, (float)div_y, (float)cw, 1,
-                  ui_alpha(COLOR_BORDER, 90));
+    /* --- Bottom: Start / Stop primary CTA --- */
+    int by = y + h - 42;
+    int div_y = by - 10;
+    DrawRectangle((float)cx, (float)div_y, (float)cw, 1, COLOR_BORDER_SUBTLE);
 
     run = portscan_is_running();
-    const char *sl = run ? "SCANNING..." : "START SCAN";
-    int stopw = 80;
+    const char *sl = run ? "Scanning..." : "Start Scan";
+    int stopw = 78;
     int startw = cw - stopw - 8;
     if (startw < 110) startw = 110;
-    Rectangle startb = {(float)cx, (float)by, (float)startw, 26};
-    Rectangle stopb = {(float)(cx + startw + 8), (float)by, (float)stopw, 26};
+    Rectangle startb = {(float)cx, (float)by, (float)startw, 28};
+    Rectangle stopb = {(float)(cx + startw + 8), (float)by, (float)stopw, 28};
     if (ui_btn_primary(startb, sl, !run && !g_ps_input_locked, 9)) {
         ps_start();
     }
-    if (ui_btn_danger(stopb, "STOP", run && !g_ps_input_locked, 8)) {
+    if (ui_btn_danger(stopb, "Stop", run && !g_ps_input_locked, 8)) {
         portscan_stop();
         ps_msg("Stop requested");
     }
@@ -1073,41 +1061,47 @@ static void ps_draw_target_list(int x, int y, int w, int h) {
     }
 
     DrawRoundedPanel((Rectangle){(float)x, (float)y, (float)w, (float)h},
-                     COLOR_SURFACE, ui_alpha(COLOR_BORDER, 120));
-    DrawTextC("RESULTS", x + 10, y + 8, 9, COLOR_ACCENT);
+                     COLOR_SURFACE, COLOR_BORDER_SUBTLE);
+    DrawTextBold("Scan Results", x + 12, y + 8, 10, 0.3f, COLOR_TEXT);
 
-    /* Sağ üst: IMPORT + YAML PROBES + UPDATE NVD/KEV + RELOAD CVE */
-    int rw = ui_text_w("RELOAD CVE", 7) + 14;
-    Rectangle rbtn = {(float)(x + w - rw - 8), (float)(y + 4), (float)rw, 18};
-    if (ps_chip(rbtn, "RELOAD CVE", 0, COLOR_ACCENT2, 1)) {
+    /* Top-right controls: Import + Custom Checks + Update CVE DB + Reload */
+    int rw = ui_text_w("Reload DB", 8) + 18;
+    Rectangle rbtn = {(float)(x + w - rw - 10), (float)(y + 5), (float)rw, 21};
+    if (ps_chip(rbtn, "Reload DB", 0, COLOR_ACCENT2, 1)) {
         ps_reload_cve_db();
         cve_nvd_get_info(&g_ps_nvd_info);
     }
+    ui_tooltip(rbtn, "Reload local vulnerability (CVE) database from disk");
 
-    const char *ulbl = g_ps_upd_busy ? "UPDATING..." : "UPDATE NVD";
-    int uw = ui_text_w(ulbl, 7) + 14;
-    Rectangle ubtn = {rbtn.x - 5.0f - (float)uw, (float)(y + 4), (float)uw, 18};
-    if (ps_chip(ubtn, ulbl, g_ps_upd_busy, COLOR_GREEN, !g_ps_upd_busy))
+    const char *ulbl = g_ps_upd_busy ? "Updating..." : "Update CVEs";
+    int uw = ui_text_w(ulbl, 8) + 18;
+    Rectangle ubtn = {rbtn.x - 6.0f - (float)uw, (float)(y + 5), (float)uw, 21};
+    if (ps_chip(ubtn, ulbl, g_ps_upd_busy, COLOR_OK, !g_ps_upd_busy))
         ps_start_nvd_update();
+    ui_tooltip(ubtn, "Download latest known vulnerability feeds (NVD / CISA KEV)");
 
-    char ylbl[28];
-    snprintf(ylbl, sizeof(ylbl), "YAML (%d)", sonar_yaml_count());
-    int yw = ui_text_w(ylbl, 7) + 14;
-    Rectangle ybtn = {ubtn.x - 5.0f - (float)yw, (float)(y + 4), (float)yw, 18};
+    char ylbl[32];
+    snprintf(ylbl, sizeof(ylbl), "Custom Checks (%d)", sonar_yaml_count());
+    int yw = ui_text_w(ylbl, 8) + 18;
+    Rectangle ybtn = {ubtn.x - 6.0f - (float)yw, (float)(y + 5), (float)yw, 21};
     if (ps_chip(ybtn, ylbl, g_ps_yaml_modal, COLOR_SOFT_ORANGE, 1)) {
         sonar_yaml_reload();
         g_ps_yaml_scroll = 0.0f;
         g_ps_yaml_modal = 1;
         g_ps_yaml_just_opened = 1;
     }
+    ui_tooltip(ybtn, "Run custom YAML security probes against discovered open ports");
 
-    int iw = ui_text_w("IMPORT", 7) + 14;
-    Rectangle ibtn = {ybtn.x - 5.0f - (float)iw, (float)(y + 4), (float)iw, 18};
-    if (ps_chip(ibtn, "IMPORT", g_ps_imp_modal, COLOR_GREEN, 1)) {
+    int iw = ui_text_w("Import", 8) + 18;
+    Rectangle ibtn = {ybtn.x - 6.0f - (float)iw, (float)(y + 5), (float)iw, 21};
+    if (ps_chip(ibtn, "Import", g_ps_imp_modal, COLOR_OK, 1)) {
         g_ps_imp_modal = 1;
         g_ps_imp_just_opened = 1;
         g_ps_imp_err = 0;
     }
+    ui_tooltip(ibtn, "Import scan results from Nmap, Masscan, or Nessus files");
+
+    int title_end = x + 12 + ui_bold_w_sp("Scan Results", 10, 0.3f) + 10;
 
     char dbtxt[128];
     if (g_ps_cve_info.loaded) {
@@ -1122,23 +1116,23 @@ static void ps_draw_target_list(int x, int y, int w, int h) {
         snprintf(dbtxt, sizeof(dbtxt), "CVE DB: not loaded");
     }
     int db_lim = (int)ibtn.x - 10;
-    int db_min_x = x + 152;
+    int db_min_x = title_end + 86;
     if (db_lim - db_min_x > 80) {
         int dbw = ui_text_w(dbtxt, 7);
         int dbx = db_lim - dbw;
         if (dbx < db_min_x) dbx = db_min_x;
-        ps_text_clip(dbx, y + 8, 7,
+        ps_text_clip(dbx, y + 9, 7,
                      g_ps_cve_info.loaded ? COLOR_TEXT_DIM : COLOR_AMBER,
                      db_lim - dbx, dbtxt);
     }
 
     if (g_ps_sums_n == 0) {
-        DrawTextC("No scans yet", x + 78, y + 8, 7, COLOR_TEXT_DIM);
+        DrawTextC("No scans yet", title_end, y + 9, 7, COLOR_TEXT_DIM);
         return;
     }
     char b[64];
-    snprintf(b, sizeof(b), "%d target(s)", g_ps_sums_n);
-    DrawTextC(b, x + 74, y + 8, 7, COLOR_TEXT_DIM);
+    snprintf(b, sizeof(b), "%d target%s", g_ps_sums_n, g_ps_sums_n == 1 ? "" : "s");
+    DrawTextC(b, title_end, y + 9, 7, COLOR_TEXT_DIM);
     DrawRectangle(x + 6, y + 25, w - 12, 1, ui_alpha(COLOR_BORDER, 100));
 
     int top = y + 29;
@@ -1271,12 +1265,12 @@ static void ps_draw_detail(int x, int y, int w, int h) {
               x + 10 + ui_text_w(s->target_ip, 11) + 12, y + 10, 8,
               COLOR_TEXT_DIM);
 
-    /* Sağ üst filtre düğmeleri: AUDIT (N) + CVE Only (N) */
+    /* Top-right filter buttons: Findings (N) + Vulnerable Only (N) */
     char flbl[48];
-    snprintf(flbl, sizeof(flbl), "CVE Only (%d)",
+    snprintf(flbl, sizeof(flbl), "Vulnerable Only (%d)",
              g_ps_view.vuln_ports_count);
     int fw = ui_text_w(flbl, 8) + 16;
-    Rectangle fbtn = {(float)(x + w - fw - 10), (float)(y + 6), (float)fw, 18};
+    Rectangle fbtn = {(float)(x + w - fw - 10), (float)(y + 6), (float)fw, 20};
     if (ps_chip(fbtn, flbl, g_ps_cve_only,
                 g_ps_view.total_vulns_found > 0 ? COLOR_RED : COLOR_ACCENT2, 1)) {
         g_ps_cve_only = !g_ps_cve_only;
@@ -1286,9 +1280,9 @@ static void ps_draw_detail(int x, int y, int w, int h) {
 
     int aud_n = portscan_audit_count();
     char albl[36];
-    snprintf(albl, sizeof(albl), "AUDIT (%d)", aud_n);
+    snprintf(albl, sizeof(albl), "Findings (%d)", aud_n);
     int aw = ui_text_w(albl, 7) + 14;
-    Rectangle abtn = {fbtn.x - 6.0f - (float)aw, (float)(y + 6), (float)aw, 18};
+    Rectangle abtn = {fbtn.x - 6.0f - (float)aw, (float)(y + 6), (float)aw, 20};
     if (ps_chip(abtn, albl, g_ps_audit_modal,
                 aud_n > 0 ? COLOR_ORANGE : COLOR_TEXT_SEC, 1)) {
         g_ps_audit_scroll = 0;
@@ -1709,9 +1703,10 @@ void draw_panel_sonar(int W, int H) {
     }
 
     int y = GUI_CONTENT_Y;
-    int h = H - y - 12;
-    int left_w = 304;
-    int gap = 12;
+    int pad = UI_SPACE_4;
+    int h = H - y - pad;
+    int left_w = 324;
+    int gap = UI_SPACE_3;
 
     /* Açılır liste veya modal açıkken alttaki kontroller etkileşimsiz kalır. */
     int any_modal = g_ps_audit_modal || g_ps_imp_modal || g_ps_yaml_modal;
@@ -1735,11 +1730,11 @@ void draw_panel_sonar(int W, int H) {
     }
 
     ps_sync_results();
-    ps_draw_left(12, y, left_w, h);
-    ps_draw_target_list(12 + left_w + gap, y, W - left_w - gap - 24, 178);
+    ps_draw_left(pad, y, left_w, h);
+    ps_draw_target_list(pad + left_w + gap, y, W - left_w - gap - pad * 2, 184);
 
-    int dy = y + 178 + gap;
-    ps_draw_detail(12 + left_w + gap, dy, W - left_w - gap - 24, h - 178 - gap);
+    int dy = y + 184 + gap;
+    ps_draw_detail(pad + left_w + gap, dy, W - left_w - gap - pad * 2, h - 184 - gap);
 
     if (sonar_lock) ui_set_input_locked(0);
 
@@ -1919,8 +1914,8 @@ static void ps_draw_import_modal(int W, int H) {
     if (IsMouseButtonPressed(MOUSE_BUTTON_LEFT))
         g_ps_imp_edit = CheckCollisionPointRec(GetMousePosition(), pbox) ? 1 : 0;
     int ent = ui_textbox(pbox, g_ps_imp_path, (int)sizeof(g_ps_imp_path), g_ps_imp_edit != 0);
-    if (!g_ps_imp_path[0] && !g_ps_imp_edit)
-        ui_clip_text(cx + 8, cy + 7, 7, COLOR_TEXT_DIM, inw - 14, "/path/to/nmap.xml, masscan.json, or scan.nessus");
+    ui_placeholder(pbox, g_ps_imp_path, g_ps_imp_edit != 0,
+                   "/path/to/nmap.xml, masscan.json, or scan.nessus", 0);
 
     if (ui_action_btn((Rectangle){(float)(cx + inw + 8), (float)cy, (float)brw, 24.0f},
                       "BROWSE", COLOR_ACCENT2, !g_ps_imp_browse_busy, 8)) {

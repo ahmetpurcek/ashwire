@@ -70,16 +70,16 @@ const char *mon_host_mode_label(const char *ip, Color *col_out) {
     return "";
   }
   if (agent_server_has_host(ip)) {
-    if (col_out) *col_out = COLOR_GREEN;
-    return "AGENT";
+    if (col_out) *col_out = COLOR_OK;
+    return "Agent";
   }
   if (flow_collector_has_host(ip)) {
     if (col_out) *col_out = COLOR_ACCENT2;
-    return "NETFLOW";
+    return "Router Flow";
   }
   if (mon_list_has(ip)) {
-    if (col_out) *col_out = COLOR_ORANGE;
-    return "ARP-MITM";
+    if (col_out) *col_out = COLOR_SOFT_ORANGE;
+    return "Watched";
   }
   if (col_out) *col_out = COLOR_TEXT_DIM;
   return "";

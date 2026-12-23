@@ -778,68 +778,73 @@ static Color dui_obs_kind_color(unsigned char kind) {
 /* ==================================================================
  *  SOL OMURGA: ARBITER MOTORU + PAYLASILAN HEDEF IP SECIMI
  * ================================================================== */
+static int g_dec_tel_open = 0;  /* progressive disclosure: low-level engine telemetry */
+static int g_dec_mode_open = 0; /* progressive disclosure: DNS/RST/Sinkhole options */
+
 static void dui_draw_left_backbone(int x, int y, int w, int h) {
   DrawRoundedPanel((Rectangle){(float)x, (float)y, (float)w, (float)h},
-                   COLOR_SURFACE, ui_alpha(COLOR_BORDER, 130));
+                   COLOR_SURFACE, COLOR_BORDER_SUBTLE);
 
-  int cx = x + 12;
-  int cw = w - 24;
-  int cy = y + 10;
+  int cx = x + UI_SPACE_4;
+  int cw = w - UI_SPACE_4 * 2;
+  int cy = y + UI_SPACE_3;
   int mclick = IsMouseButtonPressed(MOUSE_BUTTON_LEFT);
   int en = arbiter_is_enabled();
 
-  DrawTextC("ARBITER", cx, cy, 12, COLOR_TEXT);
+  DrawTextBold("ARBITER", cx, cy, 12, 0.4f, COLOR_TEXT);
   {
-    const char *st = en ? "ACTIVE" : "STOPPED";
-    Color sc = en ? COLOR_GREEN : COLOR_RED;
+    const char *st = en ? "Active" : "Paused";
+    Color sc = en ? COLOR_OK : COLOR_RED;
     int stw = ui_text_w(st, 7);
-    int stx = x + w - 12 - stw;
-    draw_led((float)(stx - 8), (float)(cy + 7), 2.8f, sc, en);
-    DrawTextC(st, stx, cy + 3, 7, sc);
+    int stx = x + w - UI_SPACE_4 - stw;
+    if (en) draw_ember_dot((float)(stx - 9), (float)(cy + 7), 2.8f);
+    else    DrawCircle(stx - 9, cy + 7, 2.5f, sc);
+    DrawTextC(st, stx, cy + 2, 7, sc);
   }
-  cy += 22;
+  cy += 18;
+  ui_clip_text(cx, cy, 7, COLOR_TEXT_DIM, cw, "Website Blocking & Speed Limits");
+  cy += 20;
 
   {
-    const char *mlbl = en ? "STOP ENGINE" : "START ENGINE";
+    const char *mlbl = en ? "Pause Blocking" : "Enable Blocking";
     int mw = ui_text_w(mlbl, 8) + 26;
     if (mw > cw) mw = cw;
-    if (ui_action_btn((Rectangle){(float)cx, (float)cy, (float)mw, 25.0f},
-                      mlbl, en ? COLOR_RED : COLOR_GREEN, 1, 8)) {
+    Rectangle mbtn = {(float)cx, (float)cy, (float)mw, 26.0f};
+    if (en ? ui_btn_danger(mbtn, mlbl, 1, 8) : ui_btn_primary(mbtn, mlbl, 1, 8)) {
       arbiter_set_enabled(!en);
-      dui_status_set(en ? "Arbiter engine stopped." : "Arbiter engine started.");
+      dui_status_set(en ? "Arbiter blocking paused." : "Arbiter blocking enabled.");
     }
   }
   cy += 34;
 
+  /* Progressive disclosure: Engine Telemetry */
   {
-    char khint[32];
-    snprintf(khint, sizeof(khint), "%d rules", g_dec_snap_n);
-    ui_section_header(cx, cy, cw, "ENGINE TELEMETRY", COLOR_ACCENT, khint,
-                      g_dec_snap_n > 0 ? COLOR_ACCENT2 : COLOR_TEXT_DIM);
+    char khint[36];
+    snprintf(khint, sizeof(khint), "%d active rules", g_dec_snap_n);
+    Rectangle tr = {(float)cx, (float)cy, (float)cw, 24.0f};
+    ui_collapsible_header(tr, "Engine Telemetry", khint, &g_dec_tel_open);
+    ui_tooltip(tr, "Low-level firewall & packet injection counters (iptables, nftables, DNS sinkhole)");
+    cy += 30;
   }
-  cy += 17;
 
-  {
+  if (g_dec_tel_open) {
     Rectangle mb = {(float)cx, (float)cy, (float)cw, 80.0f};
-    DrawRectangleRounded(mb, 0.04f, 4, (Color){18, 18, 20, 255});
-    DrawRectangleRoundedLinesEx(mb, 0.04f, 4, 1.0f, ui_alpha(COLOR_BORDER, 110));
+    DrawCardPanel(mb, COLOR_TERMINAL_BG, COLOR_BORDER_SUBTLE);
 
     int colw = (cw - 20) / 2;
     int c1x = cx + 8;
     int c2x = cx + 12 + colw;
 
-    draw_led((float)(c1x + 3), (float)(cy + 11), 2.5f,
-             g_arb_stats.raw_ready ? COLOR_GREEN : COLOR_RED, 0);
-    DrawTextC("RAW INJECT", c1x + 10, cy + 6, 7,
-              g_arb_stats.raw_ready ? COLOR_GREEN : COLOR_RED);
+    DrawCircle(c1x + 3, cy + 11, 2.5f, g_arb_stats.raw_ready ? COLOR_OK : COLOR_RED);
+    DrawTextC("Raw Inject", c1x + 10, cy + 6, 7,
+              g_arb_stats.raw_ready ? COLOR_OK : COLOR_RED);
     int nft_ok = arbiter_nft_available();
     int fw_any = (g_arb_stats.fw_ready || nft_ok);
-    draw_led((float)(c2x + 3), (float)(cy + 11), 2.5f,
-             fw_any ? COLOR_GREEN : COLOR_RED, 0);
-    DrawTextC(nft_ok ? (g_arb_stats.fw_ready ? "IPT + NFT" : "NFTABLES") : "IPTABLES",
-              c2x + 10, cy + 6, 7, fw_any ? COLOR_GREEN : COLOR_RED);
+    DrawCircle(c2x + 3, cy + 11, 2.5f, fw_any ? COLOR_OK : COLOR_RED);
+    DrawTextC(nft_ok ? (g_arb_stats.fw_ready ? "IPT + NFT" : "nftables") : "iptables",
+              c2x + 10, cy + 6, 7, fw_any ? COLOR_OK : COLOR_RED);
 
-    DrawRectangle(cx + 6, cy + 21, cw - 12, 1, ui_alpha(COLOR_BORDER, 70));
+    DrawRectangle(cx + 6, cy + 21, cw - 12, 1, COLOR_BORDER_SUBTLE);
 
     char v1[24], v2[24], v3[24], v4[24], v5[24], v6[24];
     snprintf(v1, sizeof(v1), "%lu", g_arb_stats.sinkholed);
@@ -853,21 +858,21 @@ static void dui_draw_left_backbone(int x, int y, int w, int h) {
       const char *l1; const char *val1; Color col1;
       const char *l2; const char *val2; Color col2;
     } srows[3] = {
-      { "Sinkhole",  v1, COLOR_SOFT_ORANGE, "TCP RST",  v2, COLOR_ACCENT },
-      { "QUIC ICMP", v3, COLOR_ACCENT2,     "IP DROP",  v4, COLOR_RED },
-      { "DNS DROP",  v5, COLOR_RED,         "Observed", v6, COLOR_GREEN },
+      { "DNS Blocks", v1, COLOR_SOFT_ORANGE, "TCP Reset", v2, COLOR_RED },
+      { "QUIC Drop",  v3, COLOR_ACCENT2,     "IP Rules",  v4, COLOR_ORANGE },
+      { "DNS Rules",  v5, COLOR_RED,         "Observed",  v6, COLOR_OK },
     };
     for (int i = 0; i < 3; i++) {
       int ry = cy + 27 + i * 17;
       DrawTextC(srows[i].l1, c1x, ry + 1, 7, COLOR_TEXT_DIM);
-      DrawTextC(srows[i].val1, c1x + colw - ui_text_w(srows[i].val1, 8) - 4,
-                ry, 8, srows[i].col1);
+      DrawTextMono(srows[i].val1, c1x + colw - ui_mono_w(srows[i].val1, 8) - 4,
+                   ry, 8, srows[i].col1);
       DrawTextC(srows[i].l2, c2x, ry + 1, 7, COLOR_TEXT_DIM);
-      DrawTextC(srows[i].val2, c2x + colw - ui_text_w(srows[i].val2, 8) - 2,
-                ry, 8, srows[i].col2);
+      DrawTextMono(srows[i].val2, c2x + colw - ui_mono_w(srows[i].val2, 8) - 2,
+                   ry, 8, srows[i].col2);
     }
+    cy += 88;
   }
-  cy += 90;
 
   int is_hist = (g_dec_subtab == 2);
   int nsel = dui_sel_count_cur();
@@ -879,15 +884,15 @@ static void dui_draw_left_backbone(int x, int y, int w, int h) {
       else
         snprintf(ihint, sizeof(ihint), "All (%d)", g_mon_count);
     } else {
-      snprintf(ihint, sizeof(ihint), "%d / %d selected", nsel, g_mon_count);
+      snprintf(ihint, sizeof(ihint), "%d of %d selected", nsel, g_mon_count);
     }
     ui_section_header(cx, cy, cw,
-                      is_hist ? "HOST FILTER" : "TARGET HOSTS",
+                      is_hist ? "Filter by Device" : "Select Devices",
                       COLOR_ACCENT2, ihint,
-                      (is_hist ? (g_dec_hist_sel > 0 ? COLOR_GREEN : COLOR_TEXT_DIM)
-                               : (nsel > 0 ? COLOR_ACCENT2 : COLOR_TEXT_DIM)));
+                      (is_hist ? (g_dec_hist_sel > 0 ? COLOR_OK : COLOR_TEXT_MUTED)
+                               : (nsel > 0 ? COLOR_ACCENT2 : COLOR_TEXT_MUTED)));
   }
-  cy += 17;
+  cy += 18;
 
   {
     int has_f = (g_dec_ip_filter[0] != '\0');
@@ -905,8 +910,7 @@ static void dui_draw_left_backbone(int x, int y, int w, int h) {
                g_dec_ip_filter_active != 0);
     if (IsKeyPressed(KEY_ENTER) || IsKeyPressed(KEY_ESCAPE))
       g_dec_ip_filter_active = 0;
-    if (!has_f && !g_dec_ip_filter_active)
-      DrawTextC("Search IP...", cx + 7, cy + 7, 7, ui_alpha(COLOR_TEXT_DIM, 160));
+    ui_placeholder(sbox, g_dec_ip_filter, g_dec_ip_filter_active != 0, "Search IP...", 0);
     if (has_f && ui_action_btn(clr, "X", COLOR_RED, 1, 8)) {
       g_dec_ip_filter[0] = '\0';
       g_dec_ip_filter_active = 0;
@@ -916,25 +920,25 @@ static void dui_draw_left_backbone(int x, int y, int w, int h) {
   cy += 28;
 
   if (is_hist) {
-    int aw = ui_text_w("ALL MONITORED HOSTS", 7) + 20;
+    int aw = ui_text_w("All Watched Devices", 7) + 20;
     if (aw > cw) aw = cw;
     if (ui_toggle_chip((Rectangle){(float)cx, (float)cy, (float)aw, 21.0f},
-                       "ALL MONITORED HOSTS", g_dec_hist_sel == 0,
-                       COLOR_GREEN, 1, 7)) {
+                       "All Watched Devices", g_dec_hist_sel == 0,
+                       COLOR_ACCENT2, 1, 7)) {
       g_dec_hist_sel = 0;
       g_dec_hist_scroll = 0;
     }
   } else {
-    int w1 = ui_text_w("SELECT ALL", 7) + 18;
-    int w2 = ui_text_w("CLEAR", 7) + 18;
+    int w1 = ui_text_w("Select All", 7) + 18;
+    int w2 = ui_text_w("Clear", 7) + 18;
     if (ui_action_btn((Rectangle){(float)cx, (float)cy, (float)w1, 21.0f},
-                      "SELECT ALL", COLOR_ACCENT2, g_mon_count > 0, 7)) {
+                      "Select All", COLOR_ACCENT2, g_mon_count > 0, 7)) {
       g_dec_sel_count = 0;
       for (int i = 0; i < g_mon_count; i++) dui_sel_add(g_mon_ips[i]);
-      dui_statusf("Selected %d hosts.", dui_sel_count_cur());
+      dui_statusf("Selected %d devices.", dui_sel_count_cur());
     }
     if (ui_action_btn((Rectangle){(float)(cx + w1 + 6), (float)cy, (float)w2, 21.0f},
-                      "CLEAR", COLOR_TEXT_DIM, g_dec_sel_count > 0, 7)) {
+                      "Clear", COLOR_TEXT_DIM, g_dec_sel_count > 0, 7)) {
       g_dec_sel_count = 0;
       dui_status_set("Selection cleared.");
     }
@@ -1077,31 +1081,31 @@ static void dui_draw_blocklist_right(int x, int y, int w, int h) {
   int mclick = IsMouseButtonPressed(MOUSE_BUTTON_LEFT);
   int nsel   = dui_sel_count_cur();
 
-  /* --- Ust Kart: Kural Olusturma & Mod/Sinkhole Ayarlari --- */
+  /* --- Top Card: Block a Website / Domain + Collapsible Advanced Blocking Options --- */
   int job_on = g_dec_job.thread_live;
-  int top_h  = job_on ? 124 : 98;
+  int top_h  = (g_dec_mode_open ? 128 : 96) + (job_on ? 28 : 0);
   DrawRoundedPanel((Rectangle){(float)x, (float)y, (float)w, (float)top_h},
-                   COLOR_SURFACE, ui_alpha(COLOR_BORDER, 130));
+                   COLOR_SURFACE, COLOR_BORDER_SUBTLE);
 
-  int cx = x + 12;
-  int cw = w - 24;
+  int cx = x + UI_SPACE_4;
+  int cw = w - UI_SPACE_4 * 2;
   {
-    char hint[48];
+    char hint[56];
     snprintf(hint, sizeof(hint),
-             nsel > 0 ? "Applies to %d selected hosts" : "select hosts on the left", nsel);
-    ui_section_header(cx, y + 10, cw, "BLOCK DOMAIN", COLOR_ACCENT, hint,
-                      nsel > 0 ? COLOR_ACCENT2 : COLOR_TEXT_DIM);
+             nsel > 0 ? "Applies to %d selected device(s)" : "Check devices on the left first", nsel);
+    ui_section_header(cx, y + 12, cw, "Block a Website or Domain", COLOR_ACCENT, hint,
+                      nsel > 0 ? COLOR_ACCENT2 : COLOR_TEXT_MUTED);
   }
 
-  int r1y = y + 30;
-  int ban_w = ui_text_w("BLOCK", 9) + 32;
-  int lbl_w = 104;
+  int r1y = y + 34;
+  int ban_w = ui_text_w("Block", 9) + 34;
+  int lbl_w = 112;
   int in_x  = cx + lbl_w;
   int in_w  = cw - lbl_w - ban_w - 8;
   if (in_w < 100) in_w = 100;
 
-  DrawTextC("Domain / Rule:", cx, r1y + 7, 8, COLOR_TEXT_SEC);
-  Rectangle in = {(float)in_x, (float)r1y, (float)in_w, 24.0f};
+  DrawTextC("Website / Rule:", cx, r1y + 7, 8, COLOR_TEXT_SEC);
+  Rectangle in = {(float)in_x, (float)r1y, (float)in_w, 26.0f};
   if (mclick) {
     if (CheckCollisionPointRec(GetMousePosition(), in)) {
       dui_unfocus_all();
@@ -1112,47 +1116,61 @@ static void dui_draw_blocklist_right(int x, int y, int w, int h) {
   }
   int entered = GuiTextBox(in, g_dec_domain, (int)sizeof(g_dec_domain),
                            g_dec_domain_active != 0);
-  if (!g_dec_domain[0] && !g_dec_domain_active)
-    ui_clip_text((int)in.x + 7, (int)in.y + 7, 8, ui_alpha(COLOR_TEXT_DIM, 155),
-                 in_w - 14, "e.g. instagram.com, *.youtube.com, *tiktok*");
+  ui_placeholder(in, g_dec_domain, g_dec_domain_active != 0,
+                 "e.g. instagram.com, *.youtube.com, *tiktok*", 0);
 
-  Rectangle bb = {(float)(in_x + in_w + 8), (float)r1y, (float)ban_w, 24.0f};
-  if (ui_btn_primary(bb, "BLOCK",
+  Rectangle bb = {(float)(in_x + in_w + 8), (float)r1y, (float)ban_w, 26.0f};
+  if (ui_btn_primary(bb, "Block",
                      !job_on && nsel > 0 && g_dec_domain[0] != '\0', 9))
     dui_do_ban();
   if (entered && g_dec_domain[0] && nsel > 0) dui_do_ban();
 
-  int r2y = r1y + 32;
-  DrawTextC("Mode:", cx, r2y + 6, 8, COLOR_TEXT_SEC);
-  int modes[3]        = { ARB_MODE_SINKHOLE, ARB_MODE_RST, ARB_MODE_BOTH };
-  const char *mlab[3] = { "DNS", "RST", "BOTH" };
-  int mx = cx + lbl_w;
-  for (int m = 0; m < 3; m++) {
-    Rectangle r = {(float)(mx + m * 58), (float)r2y, 54.0f, 21.0f};
-    if (ui_toggle_chip(r, mlab[m], g_dec_mode == modes[m], COLOR_ACCENT2, 1, 7))
-      g_dec_mode = modes[m];
+  int r2y = r1y + 34;
+  {
+    const char *mcur = (g_dec_mode == ARB_MODE_SINKHOLE) ? "DNS Sinkhole"
+                       : (g_dec_mode == ARB_MODE_RST ? "TCP Reset" : "DNS + Reset (recommended)");
+    char msub[72];
+    snprintf(msub, sizeof(msub), "%s · %s", mcur, g_dec_sinkhole);
+    Rectangle mr = {(float)cx, (float)r2y, (float)cw, 22.0f};
+    ui_collapsible_header(mr, "Blocking Method & Sinkhole IP", msub, &g_dec_mode_open);
+    ui_tooltip(mr, "Advanced: choose how blocked connections are dropped (DNS Sinkhole vs TCP RST)");
   }
-
-  int sx = mx + 3 * 58 + 16;
-  int slbl_w = ui_text_w("Sinkhole IP:", 8) + 8;
-  if (sx + slbl_w + 114 <= x + w - 12) {
-    DrawTextC("Sinkhole IP:", sx, r2y + 6, 8, COLOR_TEXT_SEC);
-    Rectangle sbox = {(float)(sx + slbl_w), (float)r2y, 114.0f, 21.0f};
-    if (mclick) {
-      if (CheckCollisionPointRec(GetMousePosition(), sbox)) {
-        dui_unfocus_all();
-        g_dec_sinkhole_active = 1;
-      } else {
-        g_dec_sinkhole_active = 0;
-      }
+  int cur_y = r2y + 28;
+  if (g_dec_mode_open) {
+    DrawTextC("Method:", cx, cur_y + 5, 8, COLOR_TEXT_SEC);
+    int modes[3]        = { ARB_MODE_SINKHOLE, ARB_MODE_RST, ARB_MODE_BOTH };
+    const char *mlab[3] = { "DNS Only", "TCP Reset", "Both" };
+    int mx = cx + lbl_w;
+    for (int m = 0; m < 3; m++) {
+      int mw = ui_text_w(mlab[m], 7) + 16;
+      Rectangle r = {(float)mx, (float)cur_y, (float)mw, 22.0f};
+      if (ui_toggle_chip(r, mlab[m], g_dec_mode == modes[m], COLOR_ACCENT2, 1, 7))
+        g_dec_mode = modes[m];
+      mx += mw + 6;
     }
-    if (GuiTextBox(sbox, g_dec_sinkhole, (int)sizeof(g_dec_sinkhole),
-                   g_dec_sinkhole_active != 0))
-      arbiter_set_sinkhole_ip(g_dec_sinkhole);
+
+    int sx = mx + 12;
+    int slbl_w = ui_text_w("Redirect IP:", 8) + 8;
+    if (sx + slbl_w + 114 <= x + w - 16) {
+      DrawTextC("Redirect IP:", sx, cur_y + 5, 8, COLOR_TEXT_SEC);
+      Rectangle sbox = {(float)(sx + slbl_w), (float)cur_y, 114.0f, 22.0f};
+      if (mclick) {
+        if (CheckCollisionPointRec(GetMousePosition(), sbox)) {
+          dui_unfocus_all();
+          g_dec_sinkhole_active = 1;
+        } else {
+          g_dec_sinkhole_active = 0;
+        }
+      }
+      if (GuiTextBox(sbox, g_dec_sinkhole, (int)sizeof(g_dec_sinkhole),
+                     g_dec_sinkhole_active != 0))
+        arbiter_set_sinkhole_ip(g_dec_sinkhole);
+    }
+    cur_y += 30;
   }
 
   if (job_on) {
-    int jy = r2y + 28;
+    int jy = cur_y;
     int processed = g_dec_job.processed;
     int total     = g_dec_job.total;
     float pct     = total > 0 ? (float)processed / (float)total : 0.0f;
@@ -1163,28 +1181,28 @@ static void dui_draw_blocklist_right(int x, int y, int w, int h) {
 
     char pb[280];
     snprintf(pb, sizeof(pb), "%d / %d  ·  %s", processed, total, cur);
-    int cbtn_w = ui_text_w("CANCEL", 7) + 16;
+    int cbtn_w = ui_text_w("Cancel", 7) + 16;
     ui_clip_text(cx, jy, 7, COLOR_TEXT_SEC, cw - cbtn_w - 10, pb);
-    if (ui_action_btn((Rectangle){(float)(cx + cw - cbtn_w), (float)(jy - 2),
-                                  (float)cbtn_w, 19.0f},
-                      "CANCEL", COLOR_RED, 1, 7))
+    if (ui_btn_danger((Rectangle){(float)(cx + cw - cbtn_w), (float)(jy - 2),
+                                  (float)cbtn_w, 20.0f},
+                      "Cancel", 1, 7))
       g_dec_job.cancel = 1;
-    dui_progress_bar((Rectangle){(float)cx, (float)(jy + 15),
+    dui_progress_bar((Rectangle){(float)cx, (float)(jy + 16),
                                  (float)(cw - cbtn_w - 10), 4.0f},
                      pct, COLOR_RED);
   }
 
-  int ly = y + top_h + 10;
-  int lh = h - top_h - 10;
+  int ly = y + top_h + UI_SPACE_3;
+  int lh = h - top_h - UI_SPACE_3;
   if (lh < 120) lh = 120;
   DrawRoundedPanel((Rectangle){(float)x, (float)ly, (float)w, (float)lh},
-                   COLOR_SURFACE, ui_alpha(COLOR_BORDER, 130));
+                   COLOR_SURFACE, COLOR_BORDER_SUBTLE);
 
   {
-    int clr_w = ui_text_w("CLEAR ALL", 7) + 18;
-    Rectangle clr_btn = {(float)(x + w - 12 - clr_w), (float)(ly + 6),
-                         (float)clr_w, 20.0f};
-    if (ui_action_btn(clr_btn, "CLEAR ALL", COLOR_RED,
+    int clr_w = ui_text_w("Clear All", 7) + 18;
+    Rectangle clr_btn = {(float)(x + w - UI_SPACE_4 - clr_w), (float)(ly + 8),
+                         (float)clr_w, 22.0f};
+    if (ui_btn_danger(clr_btn, "Clear All",
                       !job_on && g_dec_snap_n > 0, 7)) {
       arbiter_clear_rules();
       g_blk_exp_n = 0;
@@ -1193,25 +1211,25 @@ static void dui_draw_blocklist_right(int x, int y, int w, int h) {
       dui_status_set("Cleared all blocklist rules.");
     }
 
-    int iw = ui_text_w("BY HOST", 7) + 16;
-    int sw = ui_text_w("BY DOMAIN", 7) + 16;
-    Rectangle ib = {clr_btn.x - 8.0f - (float)iw, (float)(ly + 6), (float)iw, 20.0f};
-    Rectangle sb = {ib.x - 4.0f - (float)sw, (float)(ly + 6), (float)sw, 20.0f};
-    if (ui_toggle_chip(sb, "BY DOMAIN", g_dec_blk_view == 0, COLOR_ACCENT2, 1, 7)) {
+    int iw = ui_text_w("By Device", 7) + 16;
+    int sw = ui_text_w("By Website", 7) + 16;
+    Rectangle ib = {clr_btn.x - 8.0f - (float)iw, (float)(ly + 8), (float)iw, 22.0f};
+    Rectangle sb = {ib.x - 4.0f - (float)sw, (float)(ly + 8), (float)sw, 22.0f};
+    if (ui_toggle_chip(sb, "By Website", g_dec_blk_view == 0, COLOR_ACCENT2, 1, 7)) {
       g_dec_blk_view = 0;
       g_dec_scroll_doms = 0;
     }
-    if (ui_toggle_chip(ib, "BY HOST", g_dec_blk_view == 1, COLOR_ACCENT2, 1, 7)) {
+    if (ui_toggle_chip(ib, "By Device", g_dec_blk_view == 1, COLOR_ACCENT2, 1, 7)) {
       g_dec_blk_view = 1;
       g_dec_scroll_doms = 0;
     }
 
-    DrawTextC("ACTIVE RULES", cx, ly + 10, 9, COLOR_TEXT);
-    int bx = cx + ui_text_w("ACTIVE RULES", 9) + 7;
+    DrawTextBold("Blocked Websites & Rules", cx, ly + 11, 10, 0.3f, COLOR_TEXT);
+    int bx = cx + ui_bold_w_sp("Blocked Websites & Rules", 10, 0.3f) + 8;
     char cnt[24];
     snprintf(cnt, sizeof(cnt), "%d", g_dec_snap_n);
     if (bx + ui_text_w(cnt, 7) + 14 < (int)sb.x)
-      ui_pill_badge(bx, ly + 8, cnt, 7,
+      ui_pill_badge(bx, ly + 9, cnt, 7,
                     g_dec_snap_n > 0 ? COLOR_RED : COLOR_TEXT_DIM);
   }
 
@@ -1234,10 +1252,8 @@ static void dui_draw_blocklist_right(int x, int y, int w, int h) {
                g_dec_dom_filter_active != 0);
     if (IsKeyPressed(KEY_ENTER) || IsKeyPressed(KEY_ESCAPE))
       g_dec_dom_filter_active = 0;
-    if (!has_f && !g_dec_dom_filter_active)
-      DrawTextC(g_dec_blk_view == 0 ? "Search blocked domains..."
-                                    : "Search blocked IPs...",
-                cx + 7, sy + 7, 7, ui_alpha(COLOR_TEXT_DIM, 160));
+    ui_placeholder(sr, g_dec_dom_filter, g_dec_dom_filter_active != 0,
+                   g_dec_blk_view == 0 ? "Search blocked domains..." : "Search blocked IPs...", 0);
     if (has_f && ui_action_btn(cl, "X", COLOR_RED, 1, 8)) {
       g_dec_dom_filter[0] = '\0';
       g_dec_dom_filter_active = 0;
@@ -1956,9 +1972,7 @@ static void dui_draw_history_right(int x, int y, int w, int h) {
                  g_dec_vis_filter_active != 0);
       if (IsKeyPressed(KEY_ENTER) || IsKeyPressed(KEY_ESCAPE))
         g_dec_vis_filter_active = 0;
-      if (!has_f && !g_dec_vis_filter_active)
-        DrawTextC("Search domain or IP...", sx + 7, fy + 7, 7,
-                  ui_alpha(COLOR_TEXT_DIM, 160));
+      ui_placeholder(sr, g_dec_vis_filter, g_dec_vis_filter_active != 0, "Search domain or IP...", 0);
       if (has_f && ui_action_btn((Rectangle){(float)(cx + cw - 22), (float)fy,
                                              22.0f, 22.0f},
                                  "X", COLOR_RED, 1, 8)) {
@@ -2235,10 +2249,8 @@ static void dui_draw_gateway_right(int x, int y, int w, int h) {
   }
   GuiTextBox(r_ep,  g_dec_gw_ep,  (int)sizeof(g_dec_gw_ep),  g_dec_gw_edit == 1);
   GuiTextBox(r_tok, g_dec_gw_tok, (int)sizeof(g_dec_gw_tok), g_dec_gw_edit == 4);
-  if (!g_dec_gw_ep[0] && g_dec_gw_edit != 1)
-    ui_clip_text(c1 + 7, cy + 7, 7, ui_alpha(COLOR_TEXT_DIM, 150), colw - 14, "https://router-ip");
-  if (!g_dec_gw_tok[0] && g_dec_gw_edit != 4)
-    ui_clip_text(c2 + 7, cy + 7, 7, ui_alpha(COLOR_TEXT_DIM, 150), colw - 14, "API key or token");
+  ui_placeholder(r_ep,  g_dec_gw_ep,  g_dec_gw_edit == 1, "https://router-ip", 0);
+  ui_placeholder(r_tok, g_dec_gw_tok, g_dec_gw_edit == 4, "API key or token", 0);
   cy += 34;
 
   DrawTextC("USERNAME", c1, cy, 7, COLOR_TEXT_DIM);
@@ -2314,24 +2326,23 @@ void draw_panel_arbiter(int W, int H) {
     arbiter_get_stats(&g_arb_stats);
   }
 
-  /* Yalin ust alt-sekme cubugu (4 sekme: BLOCKLIST · RATE LIMITER · HISTORY · GATEWAY & DoH) */
   int y0 = GUI_HEADER_H;
-  const char *labels[4] = { "BLOCKLIST", "RATE LIMITER", "HISTORY", "GATEWAY & DoH" };
-  Color cols[4]         = { COLOR_RED, COLOR_ACCENT2, COLOR_GREEN, COLOR_SOFT_ORANGE };
+  const char *labels[4] = { "Block Websites", "Speed Limits", "Visited Sites", "Router & DNS" };
+  Color cols[4]         = { COLOR_RED, COLOR_ACCENT2, COLOR_OK, COLOR_SOFT_ORANGE };
   int hit = subtab_bar(W, 16, y0, labels, cols, 4, g_dec_subtab);
   if (hit >= 0) {
     g_dec_subtab = hit;
     dui_unfocus_all();
   }
 
-  int py  = y0 + GUI_SUBBAR_H + 8;
-  int pad = 12;
-  int gap = 10;
+  int py  = y0 + GUI_SUBBAR_H + UI_SPACE_3;
+  int pad = UI_SPACE_4;
+  int gap = UI_SPACE_3;
   int ph  = H - py - pad;
   if (ph < 220) ph = 220;
 
-  /* Sol ortak omurga: ARBITER motoru + hedef IP secimi */
-  int left_w = (W < 1020) ? 292 : 332;
+  /* Left backbone: ARBITER controls + device selection */
+  int left_w = (W < 1020) ? 304 : 344;
   dui_draw_left_backbone(pad, py, left_w, ph);
 
   /* Sag calisma alani: aktif alt sekme */

@@ -103,17 +103,17 @@ static void draw_host_cmenu(int W, int H) {
 
   struct { const char *lbl; int id; } items[8];
   int n = 0;
-  items[n++] = (typeof(items[0])){ "Copy IP Address",      1 };
+  items[n++] = (typeof(items[0])){ "Copy IP Address",          1 };
   if (has_mac)
-    items[n++] = (typeof(items[0])){ "Copy MAC Address",   2 };
-  items[n++] = (typeof(items[0])){ "Inspect in SIPHON",    3 };
-  items[n++] = (typeof(items[0])){ "Scan with SONAR",      4 };
-  items[n++] = (typeof(items[0])){ "Open 360° DOSSIER",    5 };
-  items[n++] = (typeof(items[0])){ "Policy in ARBITER",    6 };
+    items[n++] = (typeof(items[0])){ "Copy MAC Address",       2 };
+  items[n++] = (typeof(items[0])){ "Inspect Packets (SIPHON)", 3 };
+  items[n++] = (typeof(items[0])){ "Scan Ports (SONAR)",       4 };
+  items[n++] = (typeof(items[0])){ "Device Profile (DOSSIER)", 5 };
+  items[n++] = (typeof(items[0])){ "Block / Limit (ARBITER)",  6 };
   items[n++] = (typeof(items[0])){ watched ? "Remove from Watchlist" : "Add to Watchlist", 7 };
-  items[n++] = (typeof(items[0])){ "Ask Ashwire AI", 8 };
+  items[n++] = (typeof(items[0])){ "Ask Ashwire AI",           8 };
 
-  float mw = 196.0f;
+  float mw = 212.0f;
   float mh = 26.0f + (float)n * 24.0f + 6.0f;
   float mx = g_hcm.pos.x + 2.0f;
   float my = g_hcm.pos.y + 2.0f;
@@ -183,37 +183,38 @@ static void draw_help_modal(int W, int H) {
   int mx = (W - mw) / 2, my = (H - mh) / 2;
   Rectangle mr = {(float)mx, (float)my, (float)mw, (float)mh};
   DrawRoundedPanel(mr, COLOR_PANEL, COLOR_BORDER);
-  DrawTextBold("KEYBOARD SHORTCUTS (F1)",
-               mx + 14, my + 11, 10, 0.7f, COLOR_TEXT);
-  if (ui_btn_ghost((Rectangle){(float)(mx + mw - 30), (float)(my + 8), 22.0f, 20.0f},
+  ui_draw_brand_strip(mx + 1, my + 1, mw - 2, 2);
+  DrawTextBold("Keyboard Shortcuts (F1)",
+               mx + 16, my + 14, 11, 0.5f, COLOR_TEXT);
+  if (ui_btn_ghost((Rectangle){(float)(mx + mw - 32), (float)(my + 10), 22.0f, 22.0f},
                    "x", 1, 1, 8) || IsKeyPressed(KEY_ESCAPE)) {
     g_help_open = 0;
     return;
   }
 
   static const struct { const char *k; const char *d; } rows[] = {
-      { "Alt + 1 .. 9",  "Switch between DASHBOARD, ATLAS, WARDEN, SENSORS .. DOSSIER" },
-      { "Ctrl + Shift + A", "Toggle floating AI Assistant edge panel" },
-      { "Ctrl + ,",      "Open Settings, SQLite DB, Notifications, AI & License" },
-      { "Ctrl + E",      "Jump to DOSSIER Report Studio (HTML/PDF/MD/JSON/CSV/SARIF)" },
-      { "Space",         "Pause / Resume live packet capture in SIPHON" },
-      { "Right-Click",   "Host quick actions (Copy IP/MAC, SIPHON, SONAR, ARBITER)" },
-      { "Ctrl + C",      "Copy highlighted text selection to clipboard" },
-      { "F1",            "Toggle this keyboard shortcuts reference" },
-      { "Esc",           "Close active modal, drawer, or selection" },
+      { "Alt + 1 .. 9",     "Switch between DASHBOARD, ATLAS, WARDEN ... DOSSIER" },
+      { "Ctrl + Shift + A", "Toggle floating AI Assistant side panel" },
+      { "Ctrl + ,",         "Open Settings, History Database, Notifications & AI" },
+      { "Ctrl + E",         "Jump to DOSSIER Report Export" },
+      { "Space",            "Pause or resume live packet capture in SIPHON" },
+      { "Right-Click",      "Quick actions on any device row" },
+      { "Ctrl + C",         "Copy highlighted text to clipboard" },
+      { "F1",               "Show or hide this shortcuts guide" },
+      { "Esc",              "Close the active window or menu" },
   };
-  int y = my + 42;
+  int y = my + 44;
   for (unsigned i = 0; i < sizeof(rows) / sizeof(rows[0]); i++) {
-    DrawRectangleRounded((Rectangle){(float)(mx + 14), (float)y, 92.0f, 22.0f},
+    DrawRectangleRounded((Rectangle){(float)(mx + 16), (float)y, 96.0f, 22.0f},
                          0.22f, 4, COLOR_SURFACE2);
-    DrawRectangleRoundedLinesEx((Rectangle){(float)(mx + 14), (float)y, 92.0f, 22.0f},
-                                0.22f, 4, 1.0f, ui_alpha(COLOR_BORDER, 140));
-    DrawTextMono(rows[i].k, mx + 20, y + 6, 7, COLOR_ACCENT2);
-    ui_clip_text(mx + 116, y + 6, 8, COLOR_TEXT_SEC, mw - 130, rows[i].d);
+    DrawRectangleRoundedLinesEx((Rectangle){(float)(mx + 16), (float)y, 96.0f, 22.0f},
+                                0.22f, 4, 1.0f, COLOR_BORDER_SUBTLE);
+    DrawTextMono(rows[i].k, mx + 22, y + 6, 7, COLOR_ACCENT2);
+    ui_clip_text(mx + 122, y + 6, 8, COLOR_TEXT_SEC, mw - 136, rows[i].d);
     y += 28;
   }
-  if (ui_action_btn((Rectangle){(float)(mx + mw - 86), (float)(my + mh - 34), 72.0f, 24.0f},
-                    "CLOSE", COLOR_TEXT_SEC, 1, 8))
+  if (ui_action_btn((Rectangle){(float)(mx + mw - 88), (float)(my + mh - 36), 72.0f, 24.0f},
+                    "Close", COLOR_TEXT_SEC, 1, 8))
     g_help_open = 0;
 
   if (g_help_just_opened) g_help_just_opened = 0;
@@ -238,22 +239,23 @@ static void draw_onboarding_modal(int W, int H) {
   int mx = (W - mw) / 2, my = (H - mh) / 2;
   Rectangle mr = {(float)mx, (float)my, (float)mw, (float)mh};
   DrawRoundedPanel(mr, COLOR_PANEL, COLOR_BORDER);
+  ui_draw_brand_strip(mx + 1, my + 1, mw - 2, 2);
 
-  draw_ashwire_logo((float)(mx + 16), (float)(my + 12), 28.0f, 21.0f);
-  DrawTextBold("WELCOME TO ASHWIRE — QUICK SETUP",
-               mx + 52, my + 15, 10, 0.8f, COLOR_TEXT);
+  draw_ashwire_logo((float)(mx + 16), (float)(my + 14), 28.0f, 21.0f);
+  DrawTextBold("Welcome to Ashwire — Quick Setup",
+               mx + 52, my + 17, 11, 0.5f, COLOR_TEXT);
 
   /* Step pills */
-  static const char *const slbls[2] = { "1. INTERFACE", "2. READY" };
-  int sx = mx + 16, sy = my + 44;
+  static const char *const slbls[2] = { "1. Network Adapter", "2. Ready" };
+  int sx = mx + 16, sy = my + 46;
   for (int i = 0; i < 2; i++) {
     int sw = ui_text_w(slbls[i], 7) + 18;
-    if (ui_toggle_chip((Rectangle){(float)sx, (float)sy, (float)sw, 21.0f},
-                       slbls[i], g_onb_step == i, COLOR_ACCENT, 1, 7))
+    if (ui_toggle_chip((Rectangle){(float)sx, (float)sy, (float)sw, 22.0f},
+                       slbls[i], g_onb_step == i, COLOR_ACCENT2, 1, 7))
       g_onb_step = i;
     sx += sw + 6;
   }
-  DrawRectangle(mx + 14, sy + 28, mw - 28, 1, ui_alpha(COLOR_BORDER, 110));
+  DrawRectangle(mx + 14, sy + 29, mw - 28, 1, COLOR_BORDER_SUBTLE);
 
   int cx = mx + 18, cy = sy + 40, cw = mw - 36;
   if (g_onb_step == 0) {
@@ -281,30 +283,30 @@ static void draw_onboarding_modal(int W, int H) {
   } else {
     DrawTextC("Everything is configured and ready:", cx, cy, 9, COLOR_TEXT);
     cy += 24;
-    DrawTextC("• Add devices to the Watchlist on DASHBOARD, then click START in the top bar.",
+    DrawTextC("• Add devices to the Watchlist on DASHBOARD, then click Start in the top bar.",
               cx, cy, 8, COLOR_TEXT_SEC);
     cy += 20;
-    DrawTextC("• Or connect Agents / Router Flows / Probes in SENSORS for zero-spoof visibility.",
+    DrawTextC("• Or connect Agents, Router Flows, or Probes in SENSORS for passive visibility.",
               cx, cy, 8, COLOR_TEXT_SEC);
     cy += 20;
-    DrawTextC("• Press F1 anytime for keyboard shortcuts, or click SETTINGS for DB & License.",
+    DrawTextC("• Press F1 anytime for shortcuts, or click Settings for database & AI setup.",
               cx, cy, 8, COLOR_TEXT_SEC);
   }
 
   /* Footer buttons */
   int fy = my + mh - 36;
   if (ui_action_btn((Rectangle){(float)cx, (float)fy, 86.0f, 24.0f},
-                    "SKIP", COLOR_TEXT_DIM, 1, 8)) {
+                    "Skip", COLOR_TEXT_DIM, 1, 8)) {
     ash_settings_set_int("onboarding_done", 1);
     g_onb_open = 0;
   }
   if (g_onb_step < 1) {
     if (ui_btn_primary((Rectangle){(float)(mx + mw - 104), (float)fy, 88.0f, 24.0f},
-                       "NEXT ->", 1, 8))
+                       "Next ->", 1, 8))
       g_onb_step++;
   } else {
     if (ui_btn_primary((Rectangle){(float)(mx + mw - 134), (float)fy, 118.0f, 24.0f},
-                       "FINISH & SCAN", 1, 8)) {
+                       "Finish & Scan", 1, 8)) {
       ash_settings_set_int("onboarding_done", 1);
       g_onb_open = 0;
     }

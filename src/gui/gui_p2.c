@@ -100,14 +100,14 @@ static void draw_tab_ai(int cx, int cy, int cw, int ch, int *edit_id) {
                         : (det_prov == AI_PROVIDER_UNKNOWN) ? "INVALID KEY"
                         : det_name;
   Color hdr_col = (det_prov == AI_PROVIDER_UNKNOWN) ? COLOR_RED : COLOR_GREEN;
-  ui_section_header(cx, y, cw, "AI ASSISTANT (ZERO-CONFIG)",
+  ui_section_header(cx, y, cw, "AI Assistant",
                     COLOR_ACCENT2, hdr_badge, hdr_col);
   y += 24;
 
   /* 1. Built-in On-Demand Local AI Status Card */
   Rectangle lcard = { (float)cx, (float)y, (float)cw, 82.0f };
-  DrawRectangleRounded(lcard, 0.06f, 4, COLOR_SURFACE2);
-  DrawRectangleRoundedLinesEx(lcard, 0.06f, 4, 1.0f, ui_alpha(COLOR_BORDER, 130));
+  DrawRectangleRounded(lcard, ui_roundness(lcard, UI_RADIUS_CARD), 5, COLOR_SURFACE2);
+  DrawRectangleRoundedLinesEx(lcard, ui_roundness(lcard, UI_RADIUS_CARD), 5, 1.0f, COLOR_BORDER_SUBTLE);
   char l1[160], l2[192];
   snprintf(l1, sizeof(l1), "Built-in Local AI: %s  (~%llu MB · RAM %d MB)",
            lst.profile_name, (unsigned long long)lst.model_est_mb, lst.ram_mb);
@@ -170,10 +170,8 @@ static void draw_tab_ai(int cx, int cy, int cw, int ch, int *edit_id) {
 
   if (g_ai_key_reveal || *edit_id == 303 || !g_ai_key_ui[0]) {
     p2_tb(303, krect, g_ai_key_ui, (int)sizeof(g_ai_key_ui), edit_id);
-    if (!g_ai_key_ui[0] && *edit_id != 303) {
-      ui_clip_text(cx + 8, y + 7, 7, COLOR_TEXT_DIM, kb_w - 16,
-                   "Leave empty for Built-in Local AI, or paste sk-... / AIza... / sk-ant-...");
-    }
+    ui_placeholder(krect, g_ai_key_ui, *edit_id == 303,
+                   "Leave empty for Built-in Local AI, or paste sk-... / AIza... / sk-ant-...", 0);
   } else {
     /* Masked view when not editing */
     DrawRectangleRounded(krect, 0.14f, 4, COLOR_SURFACE2);
@@ -235,7 +233,7 @@ static void draw_tab_ai(int cx, int cy, int cw, int ch, int *edit_id) {
 
   /* Save & Test button + live thread-safe status */
   if (ui_btn_primary((Rectangle){ (float)cx, (float)y, 134.0f, 25.0f },
-                     g_ai_test_busy ? "TESTING..." : "SAVE & TEST",
+                     g_ai_test_busy ? "Testing..." : "Save & Test",
                      !g_ai_test_busy, 7)) {
     *edit_id = 0;
     int rc = ai_analyst_set_api_key(g_ai_key_ui);
@@ -281,8 +279,8 @@ static void draw_tab_probe(int cx, int cy, int cw, int ch, int *edit_id) {
            ps.connected, ps.sensor_count,
            (unsigned long long)ps.alerts_ingested,
            (unsigned long long)ps.events_rx);
-  ui_section_header(cx, y, cw, "MULTI-SENSOR 24/7 FLEET (ashwire-probe TLS + HMAC)",
-                    COLOR_GREEN, hint, ps.connected > 0 ? COLOR_GREEN : COLOR_TEXT_DIM);
+  ui_section_header(cx, y, cw, "Remote Network Probes (ashwire-probe)",
+                    COLOR_ACCENT2, hint, ps.connected > 0 ? COLOR_OK : COLOR_TEXT_DIM);
   y += 22;
 
   /* Row 1: Mode + Name + Endpoint + Add Sensor */
@@ -384,14 +382,14 @@ static void draw_tab_license(int cx, int cy, int cw, int ch, int *edit_id) {
   license_get_info(&lic);
   int y = cy;
 
-  ui_section_header(cx, y, cw, "OFFLINE ED25519 LICENSE (AIR-GAPPED READY)",
+  ui_section_header(cx, y, cw, "Offline License (Air-Gapped Ready)",
                     COLOR_ACCENT2, lic.tier_name,
-                    lic.tier >= LIC_TIER_PRO ? COLOR_GREEN : COLOR_ACCENT2);
+                    lic.tier >= LIC_TIER_PRO ? COLOR_OK : COLOR_ACCENT2);
   y += 22;
 
   Rectangle card = {(float)cx, (float)y, (float)cw, 84.0f};
-  DrawRectangleRounded(card, 0.06f, 4, COLOR_SURFACE2);
-  DrawRectangleRoundedLinesEx(card, 0.06f, 4, 1.0f, ui_alpha(COLOR_BORDER, 130));
+  DrawRectangleRounded(card, ui_roundness(card, UI_RADIUS_CARD), 5, COLOR_SURFACE2);
+  DrawRectangleRoundedLinesEx(card, ui_roundness(card, UI_RADIUS_CARD), 5, 1.0f, COLOR_BORDER_SUBTLE);
   char l1[192], l2[192];
   snprintf(l1, sizeof(l1), "Edition: %.15s   |   Holder: %.80s   |   Expires: %.23s",
            lic.tier_name, lic.holder, lic.expires);
@@ -408,12 +406,12 @@ static void draw_tab_license(int cx, int cy, int cw, int ch, int *edit_id) {
         g_lic_input, (int)sizeof(g_lic_input), edit_id);
   y += 32;
 
-  if (ui_btn_primary((Rectangle){(float)cx, (float)y, 126.0f, 24.0f},
-                     "ACTIVATE KEY", g_lic_input[0] != '\0', 8)) {
+  if (ui_btn_primary((Rectangle){(float)cx, (float)y, 126.0f, 25.0f},
+                     "Activate Key", g_lic_input[0] != '\0', 8)) {
     license_activate(g_lic_input, g_lic_msg, sizeof(g_lic_msg));
   }
-  if (ui_action_btn((Rectangle){(float)(cx + 134), (float)y, 126.0f, 24.0f},
-                    "REVERT COMMUNITY", COLOR_TEXT_SEC, lic.tier >= LIC_TIER_PRO, 8)) {
+  if (ui_action_btn((Rectangle){(float)(cx + 134), (float)y, 134.0f, 25.0f},
+                    "Revert Community", COLOR_TEXT_SEC, lic.tier >= LIC_TIER_PRO, 8)) {
     license_clear();
     snprintf(g_lic_msg, sizeof(g_lic_msg), "Reverted to Community Edition.");
   }
@@ -464,8 +462,8 @@ static void draw_tab_agents_flows(int cx, int cy, int cw, int ch, int *edit_id) 
   snprintf(ahint, sizeof(ahint), "%s · %d/%d agents · %llu events · %llu alerts",
            as.running ? "ONLINE" : "STOPPED", as.connected_agents, as.total_agents,
            (unsigned long long)as.events_rx, (unsigned long long)as.alerts_raised);
-  ui_section_header(cx, y, cw, "ENDPOINT AGENTS (Windows / macOS / Linux · ZERO-SPOOF)",
-                    COLOR_GREEN, ahint, as.running ? COLOR_GREEN : COLOR_TEXT_DIM);
+  ui_section_header(cx, y, cw, "Device Agents (Windows / macOS / Linux)",
+                    COLOR_ACCENT2, ahint, as.running ? COLOR_OK : COLOR_TEXT_DIM);
   y += 20;
 
   DrawTextC("PORT", cx, y + 6, 7, COLOR_TEXT_DIM);
@@ -533,8 +531,8 @@ static void draw_tab_agents_flows(int cx, int cy, int cw, int ch, int *edit_id) 
            (unsigned long long)fc.flows_v5, (unsigned long long)fc.flows_v9,
            (unsigned long long)fc.flows_ipfix, (unsigned long long)fc.flows_sflow,
            fc.observed_hosts);
-  ui_section_header(cx, y, cw, "ROUTER FLOW COLLECTOR (NetFlow v5/v9 · IPFIX · sFlow v5)",
-                    COLOR_ACCENT2, fhint, fc.running ? COLOR_GREEN : COLOR_TEXT_DIM);
+  ui_section_header(cx, y, cw, "Router Flow Collector (NetFlow / IPFIX / sFlow)",
+                    COLOR_ACCENT2, fhint, fc.running ? COLOR_OK : COLOR_TEXT_DIM);
   y += 20;
 
   DrawTextC("NF/IPFIX", cx, y + 6, 7, COLOR_TEXT_DIM);

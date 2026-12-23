@@ -125,29 +125,29 @@ static void ag_draw_action_pills(int x, int y, int max_x, unsigned acts,
                                  int dn_kbps, int up_kbps, const char *dom) {
     int cx = x;
     struct { unsigned bit; const char *lbl; Color col; } items[] = {
-        { AEGIS_ACT_ARP_BLOCK,   "ARP CUT",    COLOR_RED },
-        { AEGIS_ACT_RATE_LIMIT,  NULL,         COLOR_ACCENT2 },
-        { AEGIS_ACT_ARBITER_BLK, NULL,         COLOR_ACCENT },
-        { AEGIS_ACT_WATCHLIST,   "WATCHLIST",  COLOR_GREEN },
-        { AEGIS_ACT_SONAR_SCAN,  "SONAR",      COLOR_SOFT_ORANGE },
-        { AEGIS_ACT_PCAP_REC,    "PCAP",       COLOR_YELLOW },
-        { AEGIS_ACT_WEBHOOK,     "WEBHOOK",    COLOR_AMBER },
-        { AEGIS_ACT_NOTIFY,      "ALERT",      COLOR_TEXT_SEC },
+        { AEGIS_ACT_ARP_BLOCK,   "Isolate Device", COLOR_RED },
+        { AEGIS_ACT_RATE_LIMIT,  NULL,             COLOR_ACCENT2 },
+        { AEGIS_ACT_ARBITER_BLK, NULL,             COLOR_ACCENT },
+        { AEGIS_ACT_WATCHLIST,   "Watch",          COLOR_OK },
+        { AEGIS_ACT_SONAR_SCAN,  "Port Scan",      COLOR_SOFT_ORANGE },
+        { AEGIS_ACT_PCAP_REC,    "Save Packets",   COLOR_YELLOW },
+        { AEGIS_ACT_WEBHOOK,     "Webhook",        COLOR_AMBER },
+        { AEGIS_ACT_NOTIFY,      "Notify",         COLOR_TEXT_SEC },
     };
     char rl_buf[40], dm_buf[56];
     for (int i = 0; i < (int)(sizeof(items) / sizeof(items[0])); i++) {
         if (!(acts & items[i].bit)) continue;
         const char *lbl = items[i].lbl;
         if (items[i].bit == AEGIS_ACT_RATE_LIMIT) {
-            snprintf(rl_buf, sizeof(rl_buf), "LIMIT %.1f/%.1fM",
+            snprintf(rl_buf, sizeof(rl_buf), "Speed Cap %.1f/%.1fM",
                      (double)(dn_kbps > 0 ? dn_kbps : 1000) / 1000.0,
                      (double)(up_kbps > 0 ? up_kbps : 500) / 1000.0);
             lbl = rl_buf;
         } else if (items[i].bit == AEGIS_ACT_ARBITER_BLK) {
             if (dom && dom[0])
-                snprintf(dm_buf, sizeof(dm_buf), "BLOCK %.24s", dom);
+                snprintf(dm_buf, sizeof(dm_buf), "Block %.24s", dom);
             else
-                snprintf(dm_buf, sizeof(dm_buf), "BLOCK MATCHED");
+                snprintf(dm_buf, sizeof(dm_buf), "Block Domain");
             lbl = dm_buf;
         }
         int pw = ui_text_w(lbl, 7) + 12;
@@ -281,22 +281,35 @@ static void ag_draw_left_backbone(int x, int y, int w, int h,
                                   const AegisStats *st,
                                   const AegisEvent *events, int ev_n) {
     DrawRoundedPanel((Rectangle){(float)x, (float)y, (float)w, (float)h},
-                     COLOR_PANEL, COLOR_BORDER);
-    int cx = x + 12, cy = y + 12, cw = w - 24;
+                     COLOR_SURFACE, COLOR_BORDER_SUBTLE);
+    int cx = x + UI_SPACE_4, cy = y + UI_SPACE_3, cw = w - UI_SPACE_4 * 2;
 
     Color mc = ag_mode_color(st->mode);
-    ui_section_header(cx, cy, cw, "PROTECTION MODE", COLOR_ACCENT,
-                      aegis_mode_name(st->mode), mc);
+    DrawTextBold("AEGIS", cx, cy, 12, 0.4f, COLOR_TEXT);
+    {
+        const char *mn = aegis_mode_name(st->mode);
+        int mw = ui_text_w(mn, 7);
+        DrawTextC(mn, cx + cw - mw, cy + 2, 7, mc);
+    }
+    cy += 18;
+    ui_clip_text(cx, cy, 7, COLOR_TEXT_DIM, cw, "Automatic Threat Response");
     cy += 20;
 
-    /* 4 Mode Chips (content-sized, natural wrap) */
+    ui_section_header(cx, cy, cw, "Response Mode", COLOR_ACCENT, "", COLOR_TEXT_DIM);
+    cy += 18;
+
+    /* 4 Mode Chips */
     const int bh = 24;
     {
-        struct { AegisMode m; const char *lbl; Color col; const char *msg; } modes[4] = {
-            { AEGIS_MODE_OFF,      "OFF",      COLOR_TEXT_DIM,    "AEGIS paused." },
-            { AEGIS_MODE_DRYRUN,   "SIMULATE", COLOR_SOFT_ORANGE, "Simulate mode: logs matches without modifying traffic." },
-            { AEGIS_MODE_APPROVAL, "ASK ME",   COLOR_ACCENT2,     "Ask Me mode: matches wait in Activity for approval." },
-            { AEGIS_MODE_AUTO,     "AUTO",     COLOR_GREEN,       "Auto mode active. Safelist & TTL guards enabled." },
+        struct { AegisMode m; const char *lbl; Color col; const char *msg; const char *tip; } modes[4] = {
+            { AEGIS_MODE_OFF,      "Off",      COLOR_TEXT_DIM,    "AEGIS paused.",
+              "Automatic responses are disabled." },
+            { AEGIS_MODE_DRYRUN,   "Simulate", COLOR_SOFT_ORANGE, "Simulate mode: logs matches without modifying traffic.",
+              "Test rules safely — logs what would happen without blocking anything." },
+            { AEGIS_MODE_APPROVAL, "Ask Me",   COLOR_ACCENT2,     "Ask Me mode: matches wait in Activity for approval.",
+              "Recommended: asks for your 1-click approval before taking action." },
+            { AEGIS_MODE_AUTO,     "Auto",     COLOR_OK,          "Auto mode active. Safe devices & timers enabled.",
+              "Automatically applies and later reverts actions when rules trigger." },
         };
         int mx = cx, my = cy;
         for (int i = 0; i < 4; i++) {
@@ -304,91 +317,90 @@ static void ag_draw_left_backbone(int x, int y, int w, int h,
             if (mw > cw) mw = cw;
             if (mx > cx && mx + mw > cx + cw) {
                 mx = cx;
-                my += bh + 5;
+                my += bh + 6;
             }
-            if (ui_toggle_chip((Rectangle){(float)mx, (float)my, (float)mw, (float)bh},
-                               modes[i].lbl, st->mode == modes[i].m, modes[i].col, 1, 7)) {
+            Rectangle mr = {(float)mx, (float)my, (float)mw, (float)bh};
+            if (ui_toggle_chip(mr, modes[i].lbl, st->mode == modes[i].m, modes[i].col, 1, 7)) {
                 aegis_set_mode(modes[i].m);
                 ag_ui_msg("%s", modes[i].msg);
             }
-            mx += mw + 5;
+            ui_tooltip(mr, modes[i].tip);
+            mx += mw + 6;
         }
-        cy = my + bh + 8;
+        cy = my + bh + 10;
     }
 
-    /* Compact 1-line active mode indicator */
     const char *mdesc =
-        (st->mode == AEGIS_MODE_OFF)      ? "Engine paused (active TTL timers still expire)."
-        : (st->mode == AEGIS_MODE_DRYRUN) ? "Dry-run: simulates actions safely in Activity."
-        : (st->mode == AEGIS_MODE_APPROVAL) ? "Semi-auto: waits for 1-click approval."
-                                          : "Autonomous: applies & reverts actions automatically.";
-    Rectangle mbox = {(float)cx, (float)cy, (float)cw, 26};
-    DrawRectangleRounded(mbox, ui_roundness(mbox, 4.0f), 4, COLOR_SURFACE);
-    DrawRectangleRoundedLinesEx(mbox, ui_roundness(mbox, 4.0f), 4, 1.0f, ui_alpha(COLOR_BORDER, 90));
-    DrawCircle(cx + 10, cy + 13, 2.6f, mc);
-    ui_clip_text(cx + 20, cy + 8, 7, COLOR_TEXT_SEC, cw - 26, mdesc);
-    cy += 34;
+        (st->mode == AEGIS_MODE_OFF)      ? "Paused — active timers still expire safely."
+        : (st->mode == AEGIS_MODE_DRYRUN) ? "Dry-run — logs actions without changing traffic."
+        : (st->mode == AEGIS_MODE_APPROVAL) ? "Waits for your 1-click approval before acting."
+                                          : "Automatically blocks & restores devices.";
+    Rectangle mbox = {(float)cx, (float)cy, (float)cw, 28};
+    DrawCardPanel(mbox, COLOR_PANEL, COLOR_BORDER_SUBTLE);
+    DrawCircle(cx + 11, cy + 14, 2.7f, mc);
+    ui_clip_text(cx + 21, cy + 9, 7, COLOR_TEXT_SEC, cw - 28, mdesc);
+    cy += 36;
 
     /* 2x2 KPI Cards */
-    int bw = (cw - 6) / 2;
-    const int kh = 56;
+    int bw = (cw - 8) / 2;
+    const int kh = 58;
     char v1[24], v2[24], v3[24], v4[24], s4[32];
     snprintf(v1, sizeof(v1), "%d / %d", st->enabled_rules, st->rule_count);
     snprintf(v2, sizeof(v2), "%d", st->pending_count);
     snprintf(v3, sizeof(v3), "%d", st->active_count);
     snprintf(v4, sizeof(v4), "%llu", (unsigned long long)st->total_triggers);
-    snprintf(s4, sizeof(s4), "%llu ok · %llu rev",
+    snprintf(s4, sizeof(s4), "%llu applied · %llu undone",
              (unsigned long long)st->total_auto_applied,
              (unsigned long long)st->total_reverted);
 
     draw_stat_card((Rectangle){(float)cx, (float)cy, (float)bw, (float)kh},
-                   "ACTIVE RULES", v1, COLOR_TEXT, "configured");
-    draw_stat_card((Rectangle){(float)(cx + bw + 6), (float)cy, (float)bw, (float)kh},
-                   "PENDING", v2, st->pending_count > 0 ? COLOR_ACCENT2 : COLOR_TEXT_DIM,
-                   st->pending_count > 0 ? "awaiting review" : "queue empty");
-    cy += kh + 7;
+                   "Enabled Rules", v1, COLOR_TEXT, "active playbooks");
+    draw_stat_card((Rectangle){(float)(cx + bw + 8), (float)cy, (float)bw, (float)kh},
+                   "Pending", v2, st->pending_count > 0 ? COLOR_ACCENT2 : COLOR_TEXT_DIM,
+                   st->pending_count > 0 ? "awaiting approval" : "queue empty");
+    cy += kh + 8;
     draw_stat_card((Rectangle){(float)cx, (float)cy, (float)bw, (float)kh},
-                   "INTERVENTIONS", v3, st->active_count > 0 ? COLOR_RED : COLOR_GREEN,
-                   st->active_count > 0 ? "revertible" : "none active");
-    draw_stat_card((Rectangle){(float)(cx + bw + 6), (float)cy, (float)bw, (float)kh},
-                   "TRIGGERS", v4, COLOR_SOFT_ORANGE, s4);
+                   "Active Actions", v3, st->active_count > 0 ? COLOR_RED : COLOR_OK,
+                   st->active_count > 0 ? "can be undone" : "none active");
+    draw_stat_card((Rectangle){(float)(cx + bw + 8), (float)cy, (float)bw, (float)kh},
+                   "Triggers", v4, COLOR_SOFT_ORANGE, s4);
     cy += kh + 14;
 
-    /* Controls (content-sized, left-aligned) */
-    ui_section_header(cx, cy, cw, "CONTROLS", COLOR_ACCENT2, "", COLOR_TEXT_DIM);
+    /* Controls */
+    ui_section_header(cx, cy, cw, "Quick Controls", COLOR_ACCENT2, "", COLOR_TEXT_DIM);
     cy += 18;
 
     {
-        const char *em_lbl = "REVERT ALL ACTIVE";
+        const char *em_lbl = "Undo All Active Actions";
         int em_w = ui_text_w(em_lbl, 8) + 22;
         if (em_w > cw) em_w = cw;
-        if (ui_action_btn((Rectangle){(float)cx, (float)cy, (float)em_w, 25},
-                          em_lbl, COLOR_RED, st->active_count > 0, 8)) {
+        if (ui_btn_danger((Rectangle){(float)cx, (float)cy, (float)em_w, 26},
+                          em_lbl, st->active_count > 0, 8)) {
             int n = aegis_revert_all_active();
             blocklist_refresh();
-            ag_ui_msg("Emergency revert: %d active responses undone.", n);
+            ag_ui_msg("Emergency undo: %d active responses reverted.", n);
         }
-        cy += 31;
+        cy += 32;
 
-        char base_lbl[36];
-        snprintf(base_lbl, sizeof(base_lbl), "UPDATE BASELINE (%d)", st->baseline_count);
+        char base_lbl[40];
+        snprintf(base_lbl, sizeof(base_lbl), "Trust Current Devices (%d)", st->baseline_count);
         int b1w = ui_text_w(base_lbl, 7) + 18;
-        int b2w = ui_text_w("RESET DEFAULTS", 7) + 18;
+        int b2w = ui_text_w("Reset Defaults", 7) + 18;
         int bx = cx, by0 = cy;
-        if (ui_action_btn((Rectangle){(float)bx, (float)by0, (float)b1w, 23},
-                          base_lbl, COLOR_ACCENT2, g_scan.device_count > 0, 7)) {
+        if (ui_btn_neutral((Rectangle){(float)bx, (float)by0, (float)b1w, 24},
+                           base_lbl, g_scan.device_count > 0, 7)) {
             aegis_refresh_baseline(&g_scan);
-            ag_ui_msg("Saved %d LAN hosts as known MAC baseline.", g_scan.device_count);
+            ag_ui_msg("Saved %d LAN devices as known baseline.", g_scan.device_count);
         }
         bx += b1w + 6;
         if (bx + b2w > cx + cw) { bx = cx; by0 += 28; }
-        if (ui_action_btn((Rectangle){(float)bx, (float)by0, (float)b2w, 23},
-                          "RESET DEFAULTS", COLOR_TEXT_SEC, 1, 7)) {
+        if (ui_btn_neutral((Rectangle){(float)bx, (float)by0, (float)b2w, 24},
+                           "Reset Defaults", 1, 7)) {
             aegis_reset_default_rules();
             g_ed_open = 0;
             ag_ui_msg("Restored 6 default playbook rules.");
         }
-        cy = by0 + 29;
+        cy = by0 + 30;
     }
 
     if (g_ag_notice[0] && (GetTime() - g_ag_notice_ts) < 5.0) {
@@ -538,8 +550,7 @@ static void ag_draw_full_rule_builder(int rx, int ry, int rw, int rh) {
             Rectangle r_tip = {(float)(kx + 84), (float)ky, 200.0f, 23};
             if (GuiTextBox(r_tip, g_ed_rule.target_ip, (int)sizeof(g_ed_rule.target_ip), g_ed_edit_box == 3))
                 g_ed_edit_box = (g_ed_edit_box == 3) ? 0 : 3;
-            if (!g_ed_rule.target_ip[0] && g_ed_edit_box != 3)
-                DrawTextC("e.g. 192.168.0.15", kx + 90, ky + 6, 7, COLOR_TEXT_DIM);
+            ui_placeholder(r_tip, g_ed_rule.target_ip, g_ed_edit_box == 3, "e.g. 192.168.0.15", 0);
             if (!g_ed_rule.target_ip[0])
                 DrawTextC("Required: pick a host below or type an IP", kx + 294, ky + 6, 7, COLOR_ORANGE);
             ky += 29;
@@ -643,9 +654,8 @@ static void ag_draw_full_rule_builder(int rx, int ry, int rw, int rh) {
             Rectangle r_pat = {(float)(kx + 92), (float)ky, (float)pw_b, 23};
             if (GuiTextBox(r_pat, g_ed_rule.pattern, (int)sizeof(g_ed_rule.pattern), g_ed_edit_box == 2))
                 g_ed_edit_box = (g_ed_edit_box == 2) ? 0 : 2;
-            if (!g_ed_rule.pattern[0] && g_ed_edit_box != 2)
-                ui_clip_text(kx + 98, ky + 6, 7, COLOR_TEXT_DIM, pw_b - 12,
-                             "Optional comma list: ARP, Brute, SQLi, PortScan (empty = any)");
+            ui_placeholder(r_pat, g_ed_rule.pattern, g_ed_edit_box == 2,
+                           "Optional comma list: ARP, Brute, SQLi, PortScan (empty = any)", 0);
         } else if (g_ed_rule.trigger == AEGIS_TRG_NEW_DEVICE) {
             DrawTextC("Vendor / Type:", kx, ky + 6, 7, COLOR_TEXT_DIM);
             int pw_b = kw - 92;
@@ -653,9 +663,8 @@ static void ag_draw_full_rule_builder(int rx, int ry, int rw, int rh) {
             Rectangle r_pat = {(float)(kx + 92), (float)ky, (float)pw_b, 23};
             if (GuiTextBox(r_pat, g_ed_rule.pattern, (int)sizeof(g_ed_rule.pattern), g_ed_edit_box == 2))
                 g_ed_edit_box = (g_ed_edit_box == 2) ? 0 : 2;
-            if (!g_ed_rule.pattern[0] && g_ed_edit_box != 2)
-                ui_clip_text(kx + 98, ky + 6, 7, COLOR_TEXT_DIM, pw_b - 12,
-                             "Optional filter e.g. Espressif, Android (empty = any unknown MAC)");
+            ui_placeholder(r_pat, g_ed_rule.pattern, g_ed_edit_box == 2,
+                           "Optional filter e.g. Espressif, Android (empty = any unknown MAC)", 0);
             ky += 29;
             DrawTextC("Triggers when a MAC address not present in Known Baseline joins the LAN.",
                       kx, ky, 7, COLOR_TEXT_DIM);
@@ -666,9 +675,8 @@ static void ag_draw_full_rule_builder(int rx, int ry, int rw, int rh) {
             Rectangle r_pat = {(float)(kx + 96), (float)ky, (float)pw_b, 23};
             if (GuiTextBox(r_pat, g_ed_rule.pattern, (int)sizeof(g_ed_rule.pattern), g_ed_edit_box == 2))
                 g_ed_edit_box = (g_ed_edit_box == 2) ? 0 : 2;
-            if (!g_ed_rule.pattern[0] && g_ed_edit_box != 2)
-                ui_clip_text(kx + 102, ky + 6, 7, COLOR_TEXT_DIM, pw_b - 12,
-                             "Required: wildcard CSV e.g. *tiktok*,*torproject*,*mining*");
+            ui_placeholder(r_pat, g_ed_rule.pattern, g_ed_edit_box == 2,
+                           "Required: wildcard CSV e.g. *tiktok*,*torproject*,*mining*", 0);
             ky += 29;
             DrawTextC(g_ed_rule.pattern[0]
                           ? "Matches DNS queries, TLS SNI, HTTP Host, and QUIC SNI observed by ARBITER."
@@ -694,9 +702,8 @@ static void ag_draw_full_rule_builder(int rx, int ry, int rw, int rh) {
             Rectangle r_pat = {(float)(kx + 92), (float)ky, (float)pw_b, 23};
             if (GuiTextBox(r_pat, g_ed_rule.pattern, (int)sizeof(g_ed_rule.pattern), g_ed_edit_box == 2))
                 g_ed_edit_box = (g_ed_edit_box == 2) ? 0 : 2;
-            if (!g_ed_rule.pattern[0] && g_ed_edit_box != 2)
-                ui_clip_text(kx + 98, ky + 6, 7, COLOR_TEXT_DIM, pw_b - 12,
-                             "Optional open port CSV e.g. 23,445,3389,5900");
+            ui_placeholder(r_pat, g_ed_rule.pattern, g_ed_edit_box == 2,
+                           "Optional open port CSV e.g. 23,445,3389,5900", 0);
         } else if (g_ed_rule.trigger == AEGIS_TRG_TRAFFIC_SPIKE) {
             DrawTextC("Speed Limit:", kx, ky + 5, 7, COLOR_TEXT_DIM);
             int px = kx + 92;
@@ -805,7 +812,7 @@ static void ag_draw_full_rule_builder(int rx, int ry, int rw, int rh) {
         /* Inline RATE LIMIT configuration box */
         if (has_rl) {
             Rectangle rlb = {(float)kx, (float)ky, (float)kw, (float)rl_box_h};
-            DrawRectangleRounded(rlb, 0.06f, 4, (Color){16, 22, 26, 255});
+            DrawRectangleRounded(rlb, 0.06f, 4, COLOR_TERMINAL_BG);
             DrawRectangleRoundedLinesEx(rlb, 0.06f, 4, 1.0f, ui_alpha(COLOR_ACCENT2, 150));
 
             int rx0 = kx + 10, ry0 = ky + 7;
@@ -897,8 +904,8 @@ static void ag_draw_full_rule_builder(int rx, int ry, int rw, int rh) {
                 if (GuiTextBox(r_dm, g_ed_rule.action_domain, (int)sizeof(g_ed_rule.action_domain),
                                g_ed_edit_box == 4))
                     g_ed_edit_box = (g_ed_edit_box == 4) ? 0 : 4;
-                if (!g_ed_rule.action_domain[0] && g_ed_edit_box != 4)
-                    ui_clip_text(bx0 + 110, by0 + 5, 7, COLOR_TEXT_DIM, dw - 12, "e.g. tiktok.com or c2.bad.net");
+                ui_placeholder(r_dm, g_ed_rule.action_domain, g_ed_edit_box == 4,
+                               "e.g. tiktok.com or c2.bad.net", 0);
                 if (!g_ed_rule.action_domain[0])
                     DrawTextC("Required", bx0 + 112 + dw, by0 + 5, 7, COLOR_RED);
             }
@@ -946,9 +953,8 @@ static void ag_draw_full_rule_builder(int rx, int ry, int rw, int rh) {
             if (GuiTextBox(r_wh, g_ed_rule.webhook_url, (int)sizeof(g_ed_rule.webhook_url),
                            g_ed_edit_box == 7))
                 g_ed_edit_box = (g_ed_edit_box == 7) ? 0 : 7;
-            if (!g_ed_rule.webhook_url[0] && g_ed_edit_box != 7)
-                ui_clip_text(wx0 + 44, wy0 + 5, 7, COLOR_TEXT_DIM, uw - 12,
-                             "https://hooks.slack.com/services/... or http://siem:8088/services/collector");
+            ui_placeholder(r_wh, g_ed_rule.webhook_url, g_ed_edit_box == 7,
+                           "https://hooks.slack.com/services/... or http://siem:8088/services/collector", 0);
             ky += wh_box_h + 8;
         }
 
@@ -1091,7 +1097,7 @@ static void ag_draw_full_rule_builder(int rx, int ry, int rw, int rh) {
 /* ===== Subtab 0: RULES ===== */
 static void ag_draw_subtab_rules(int rx, int ry, int rw, int rh) {
     DrawRoundedPanel((Rectangle){(float)rx, (float)ry, (float)rw, (float)rh},
-                     COLOR_PANEL, COLOR_BORDER);
+                     COLOR_SURFACE, COLOR_BORDER_SUBTLE);
 
     /* Full-pane Guided Builder takes over the right panel cleanly */
     if (g_ed_open) {
@@ -1099,28 +1105,28 @@ static void ag_draw_subtab_rules(int rx, int ry, int rw, int rh) {
         return;
     }
 
-    int cx = rx + 12, cy = ry + 12, cw = rw - 24;
+    int cx = rx + UI_SPACE_4, cy = ry + UI_SPACE_3, cw = rw - UI_SPACE_4 * 2;
 
     static AegisRule rules[AEGIS_MAX_RULES];
     int rn = aegis_get_rules(rules, AEGIS_MAX_RULES);
 
     char hdr[48];
-    snprintf(hdr, sizeof(hdr), "PLAYBOOK RULES (%d)", rn);
-    int new_w  = ui_text_w("+ NEW RULE", 7) + 20;
-    int save_w = ui_text_w("SAVE", 7) + 20;
-    ui_section_header(cx, cy + 4, cw - new_w - save_w - 14, hdr, COLOR_ACCENT2, "", COLOR_TEXT_DIM);
+    snprintf(hdr, sizeof(hdr), "Playbook Rules (%d)", rn);
+    int new_w  = ui_text_w("+ New Rule", 8) + 22;
+    int save_w = ui_text_w("Save", 8) + 20;
+    ui_section_header(cx, cy + 5, cw - new_w - save_w - 14, hdr, COLOR_ACCENT2, "", COLOR_TEXT_DIM);
 
     if (ui_btn_neutral((Rectangle){(float)(cx + cw - new_w - save_w - 6), (float)cy,
-                                   (float)save_w, 23},
-                       "SAVE", 1, 7)) {
+                                   (float)save_w, 25},
+                       "Save", 1, 8)) {
         if (aegis_save_config() == 0) ag_ui_msg("Playbook rules saved to disk.");
         else ag_ui_msg("Failed to save rules.");
     }
-    if (ui_btn_primary((Rectangle){(float)(cx + cw - new_w), (float)cy, (float)new_w, 23},
-                       "+ NEW RULE", 1, 7)) {
+    if (ui_btn_primary((Rectangle){(float)(cx + cw - new_w), (float)cy, (float)new_w, 25},
+                       "+ New Rule", 1, 8)) {
         ag_ed_start_new();
     }
-    cy += 30;
+    cy += 34;
 
     int list_h = (ry + rh - 12) - cy;
     if (list_h < 60) return;
@@ -1156,25 +1162,25 @@ static void ag_draw_subtab_rules(int rx, int ry, int rw, int rh) {
 
         /* Top row: Rule name + target pill + action buttons */
         int bx = (int)(cr.x + cr.width) - 8;
-        int del_w = ui_text_w("DEL", 7) + 14;
-        int edt_w = ui_text_w("EDIT", 7) + 16;
-        int tst_w = ui_text_w("TEST", 7) + 16;
+        int del_w = ui_text_w("Delete", 7) + 14;
+        int edt_w = ui_text_w("Edit", 7) + 16;
+        int tst_w = ui_text_w("Test", 7) + 16;
         int tog_w = ui_text_w("OFF", 7) + 24;
 
         bx -= del_w;
         if (ui_btn_ghost((Rectangle){(float)bx, (float)(y0 + 7), (float)del_w, 21},
-                         "DEL", 1, 1, 7)) {
+                         "Delete", 1, 1, 7)) {
             aegis_delete_rule(r->id);
             ag_ui_msg("Rule deleted.");
         }
         bx -= (edt_w + 4);
         if (ui_btn_neutral((Rectangle){(float)bx, (float)(y0 + 7), (float)edt_w, 21},
-                           "EDIT", 1, 7)) {
+                           "Edit", 1, 7)) {
             ag_ed_open_existing(r);
         }
         bx -= (tst_w + 4);
         if (ui_btn_neutral((Rectangle){(float)bx, (float)(y0 + 7), (float)tst_w, 21},
-                           "TEST", 1, 7)) {
+                           "Test", 1, 7)) {
             const char *sip = r->target_ip[0]
                                   ? r->target_ip
                                   : ((g_scan.device_count > 0 && !g_scan.devices[0].is_gateway)
@@ -1184,7 +1190,7 @@ static void ag_draw_subtab_rules(int rx, int ry, int rw, int rh) {
         }
         bx -= (tog_w + 4);
         if (ui_toggle_dot((Rectangle){(float)bx, (float)(y0 + 7), (float)tog_w, 21},
-                          r->enabled ? "ON" : "OFF", r->enabled, COLOR_GREEN, 1, 7)) {
+                          r->enabled ? "On" : "Off", r->enabled, COLOR_OK, 1, 7)) {
             aegis_toggle_rule(r->id);
         }
 
@@ -1196,8 +1202,8 @@ static void ag_draw_subtab_rules(int rx, int ry, int rw, int rh) {
                       r->trigger_count > 0 ? COLOR_SOFT_ORANGE : COLOR_TEXT_DIM);
 
         char scope_s[56];
-        if (r->target_ip[0]) snprintf(scope_s, sizeof(scope_s), "HOST %s", r->target_ip);
-        else                 snprintf(scope_s, sizeof(scope_s), "ANY HOST");
+        if (r->target_ip[0]) snprintf(scope_s, sizeof(scope_s), "Device %s", r->target_ip);
+        else                 snprintf(scope_s, sizeof(scope_s), "Any Device");
         int sc_pw = ui_text_w(scope_s, 7) + 12;
         bx -= (sc_pw + 6);
         ui_pill_badge(bx, y0 + 9, scope_s, 7,
@@ -1207,24 +1213,24 @@ static void ag_draw_subtab_rules(int rx, int ry, int rw, int rh) {
                      r->enabled ? COLOR_TEXT : COLOR_TEXT_DIM,
                      bx - ((int)cr.x + 18), r->name);
 
-        /* Middle row: IF summary */
+        /* Middle row: When summary */
         char trg_s[192];
         ag_fmt_trigger_summary(r, trg_s, sizeof(trg_s));
-        DrawTextC("IF:", (int)cr.x + 12, y0 + 36, 7, COLOR_ACCENT2);
-        ui_clip_text((int)cr.x + 42, y0 + 36, 8,
+        DrawTextBold("When:", (int)cr.x + 12, y0 + 36, 7, 0.2f, COLOR_ACCENT2);
+        ui_clip_text((int)cr.x + 52, y0 + 36, 8,
                      r->enabled ? COLOR_TEXT_SEC : COLOR_TEXT_DIM,
-                     (int)cr.width - 54, trg_s);
+                     (int)cr.width - 64, trg_s);
 
-        /* Bottom row: THEN pills + TTL/Cooldown */
+        /* Bottom row: Do pills + Expiry/Wait */
         char ttl_s[24], meta_s[64];
         ag_fmt_ttl(r->ttl_sec, ttl_s, sizeof(ttl_s));
-        snprintf(meta_s, sizeof(meta_s), "TTL: %s · Cooldown: %ds", ttl_s, r->cooldown_sec);
+        snprintf(meta_s, sizeof(meta_s), "Duration: %s · Cooldown: %ds", ttl_s, r->cooldown_sec);
         int mw = ui_text_w(meta_s, 7);
-        DrawTextC(meta_s, (int)(cr.x + cr.width) - mw - 10, y0 + 62, 7, COLOR_TEXT_DIM);
+        DrawTextC(meta_s, (int)(cr.x + cr.width) - mw - 12, y0 + 62, 7, COLOR_TEXT_MUTED);
 
-        DrawTextC("THEN:", (int)cr.x + 12, y0 + 62, 7, COLOR_GREEN);
+        DrawTextBold("Do:", (int)cr.x + 12, y0 + 62, 7, 0.2f, COLOR_OK);
         ag_draw_action_pills((int)cr.x + 52, y0 + 59,
-                             (int)(cr.x + cr.width) - mw - 18,
+                             (int)(cr.x + cr.width) - mw - 20,
                              r->actions, r->rl_down_kbps, r->rl_up_kbps,
                              r->action_domain);
     }
@@ -1484,13 +1490,11 @@ static void ag_draw_subtab_safelist(int rx, int ry, int rw, int rh) {
     Rectangle b2 = {(float)(cx + f1_w + 6), (float)cy, (float)f2_w, 24};
     if (GuiTextBox(b1, g_sf_val, (int)sizeof(g_sf_val), g_sf_edit == 1))
         g_sf_edit = (g_sf_edit == 1) ? 0 : 1;
-    if (!g_sf_val[0] && g_sf_edit != 1)
-        ui_clip_text(cx + 6, cy + 6, 8, COLOR_TEXT_DIM, f1_w - 12, "IP or MAC address...");
+    ui_placeholder(b1, g_sf_val, g_sf_edit == 1, "IP or MAC address...", 0);
 
     if (GuiTextBox(b2, g_sf_note, (int)sizeof(g_sf_note), g_sf_edit == 2))
         g_sf_edit = (g_sf_edit == 2) ? 0 : 2;
-    if (!g_sf_note[0] && g_sf_edit != 2)
-        ui_clip_text(cx + f1_w + 12, cy + 6, 8, COLOR_TEXT_DIM, f2_w - 12, "Label (e.g. NAS, Workstation)");
+    ui_placeholder(b2, g_sf_note, g_sf_edit == 2, "Label (e.g. NAS, Workstation)", 0);
 
     if (ui_action_btn((Rectangle){(float)(cx + cw - add_w), (float)cy, (float)add_w, 24},
                       "+ ADD", COLOR_GREEN, g_sf_val[0] != '\0', 8)) {
@@ -1629,24 +1633,24 @@ void draw_panel_aegis(int W, int H) {
     static AegisEvent events[AEGIS_MAX_EVENTS];
     int ev_n = aegis_get_events(events, AEGIS_MAX_EVENTS);
 
-    char tab1_lbl[32];
+    char tab1_lbl[36];
     if (st.pending_count > 0)
-        snprintf(tab1_lbl, sizeof(tab1_lbl), "ACTIVITY (%d)", st.pending_count);
+        snprintf(tab1_lbl, sizeof(tab1_lbl), "Activity & Approvals (%d)", st.pending_count);
     else
-        snprintf(tab1_lbl, sizeof(tab1_lbl), "ACTIVITY");
+        snprintf(tab1_lbl, sizeof(tab1_lbl), "Activity & Approvals");
 
-    const char *sub_labels[3] = { "RULES", tab1_lbl, "SAFELIST" };
-    const Color sub_cols[3]   = { COLOR_ACCENT, COLOR_ACCENT2, COLOR_GREEN };
+    const char *sub_labels[3] = { "Playbook Rules", tab1_lbl, "Safe Devices" };
+    const Color sub_cols[3]   = { COLOR_ACCENT, COLOR_ACCENT2, COLOR_OK };
     int clicked = subtab_bar(W, 16, GUI_HEADER_H, sub_labels, sub_cols, 3, g_ag_subtab);
     if (clicked >= 0) g_ag_subtab = clicked;
 
-    const int pad = 10;
-    int py = GUI_HEADER_H + GUI_SUBBAR_H + 8;
+    const int pad = UI_SPACE_4;
+    int py = GUI_HEADER_H + GUI_SUBBAR_H + UI_SPACE_3;
     int ph = H - py - pad;
     if (ph < 180) ph = 180;
 
-    int lw = (W < 1040) ? 298 : 330;
-    int rx = pad + lw + 10;
+    int lw = (W < 1040) ? 312 : 344;
+    int rx = pad + lw + UI_SPACE_3;
     int rw = W - rx - pad;
     if (rw < 320) rw = 320;
 

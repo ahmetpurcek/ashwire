@@ -242,17 +242,17 @@ static int at_is_ipv4_str(const char *s) {
 }
 
 static Color at_node_accent(const AtlasNode *nd) {
-    if (nd->kind == ATLAS_NODE_WAN)      return COLOR_GREEN;
+    if (nd->kind == ATLAS_NODE_WAN)      return COLOR_ACCENT2;
     if (nd->kind == ATLAS_NODE_EXTERNAL) return nd->is_blocked ? COLOR_RED : COLOR_SOFT_ORANGE;
     if (nd->is_blocked)                  return COLOR_RED;
     if (nd->max_sev >= 4 || nd->attack_score >= 65) return COLOR_RED;
     if (nd->max_sev == 3 || nd->attack_score >= 35 || nd->crit_vulns > 0) return COLOR_ORANGE;
-    if (nd->is_local)                    return COLOR_ACCENT;
+    if (nd->is_local)                    return COLOR_TEXT;
     if (nd->is_gateway)                  return COLOR_ACCENT2;
     if (nd->aegis_active_count > 0)      return COLOR_ORANGE;
-    if (nd->is_mitm_target)              return COLOR_ACCENT2;
-    if (nd->is_monitored)                return COLOR_GREEN;
-    return (Color){142, 148, 158, 255};
+    if (nd->is_mitm_target)              return COLOR_SOFT_ORANGE;
+    if (nd->is_monitored)                return COLOR_YELLOW;
+    return COLOR_TEXT_DIM;
 }
 
 static const char *at_node_display_name(const AtlasNode *nd) {
@@ -360,13 +360,13 @@ static void at_draw_3d_ring(Vector3 center, float r, Matrix rot, Color col, int 
 }
 
 static void at_draw_wan_globe(Vector3 wp, float t, Color acc, int selected) {
-    Color wire_col = selected ? COLOR_ACCENT2 : ui_alpha(COLOR_GREEN, 175);
-    Color dim_wire = selected ? ui_alpha(COLOR_ACCENT2, 95) : ui_alpha(COLOR_GREEN, 85);
-    Color orb_col  = selected ? COLOR_ACCENT2 : ui_alpha(COLOR_GREEN, 225);
+    Color wire_col = selected ? COLOR_TEXT : ui_alpha(COLOR_ACCENT2, 185);
+    Color dim_wire = selected ? ui_alpha(COLOR_ACCENT2, 105) : ui_alpha(COLOR_ACCENT2, 80);
+    Color orb_col  = selected ? COLOR_TEXT : ui_alpha(COLOR_ACCENT2, 225);
 
-    /* 1. Opaque dark obsidian sphere core (writes depth so back arcs & satellites occlude cleanly!) */
+    /* 1. Opaque dark obsidian sphere core */
     at_draw_part(&g_gpu.m_sphere, MatrixScale(1.56f, 1.56f, 1.56f),
-                 wp, (Color){18, 25, 29, 255}, acc, 0.10f);
+                 wp, (Color){22, 20, 22, 255}, acc, 0.10f);
 
     /* 2. Precision globe latitude parallels & rotating longitude meridians (no ugly diagonal triangles) */
     float rg = 0.80f;
@@ -402,18 +402,18 @@ static void at_draw_wan_globe(Vector3 wp, float t, Color acc, int selected) {
         float sa = t * 0.95f + (float)si * PI;
         Vector3 sp = Vector3Add(wp, Vector3Transform((Vector3){1.22f * cosf(sa), 0.0f, 1.22f * sinf(sa)}, orb1));
         at_draw_part(&g_gpu.m_sphere_lo, MatrixScale(0.14f, 0.14f, 0.14f),
-                     sp, si == 0 ? COLOR_GREEN : COLOR_ACCENT2,
-                     si == 0 ? COLOR_GREEN : COLOR_ACCENT2, 0.95f);
+                     sp, si == 0 ? COLOR_YELLOW : COLOR_ACCENT2,
+                     si == 0 ? COLOR_YELLOW : COLOR_ACCENT2, 0.95f);
     }
 
     /* 5. Secondary counter-tilted hairline orbit ring (1.38 radius) + 1 counter-orbiting node */
     Matrix orb2 = MatrixMultiply(MatrixRotateX(-26.0f * DEG2RAD), MatrixRotateZ(22.0f * DEG2RAD));
-    at_draw_3d_ring(wp, 1.38f, orb2, ui_alpha(COLOR_GREEN, 105), 72);
+    at_draw_3d_ring(wp, 1.38f, orb2, ui_alpha(COLOR_SOFT_ORANGE, 105), 72);
     {
         float sa2 = -t * 0.65f + 1.1f;
         Vector3 sp2 = Vector3Add(wp, Vector3Transform((Vector3){1.38f * cosf(sa2), 0.0f, 1.38f * sinf(sa2)}, orb2));
         at_draw_part(&g_gpu.m_sphere_lo, MatrixScale(0.11f, 0.11f, 0.11f),
-                     sp2, COLOR_TEXT, COLOR_GREEN, 0.90f);
+                     sp2, COLOR_TEXT, COLOR_ACCENT2, 0.90f);
     }
 }
 
@@ -427,9 +427,9 @@ static void at_draw_flat_ring(Vector3 center, float radius, float thickness,
 
 /* ===== 3D Zemin Radari & Taktik Izgara ===== */
 static void at_draw_floor(float t, int active_pulse) {
-    at_set_mat((Color){60, 64, 74, 255}, 0.0f);
+    at_set_mat(COLOR_BORDER, 0.0f);
     g_gpu.m_cyl.transform = MatrixScale(36.0f, 0.04f, 36.0f);
-    DrawModel(g_gpu.m_cyl, (Vector3){0.0f, -0.05f, 0.0f}, 1.0f, (Color){16, 17, 21, 255});
+    DrawModel(g_gpu.m_cyl, (Vector3){0.0f, -0.05f, 0.0f}, 1.0f, (Color){14, 14, 16, 255});
     g_gpu.m_cyl.transform = MatrixIdentity();
 
     static const float rings[5] = { 3.2f, 6.4f, 9.8f, 13.5f, 17.5f };
@@ -491,9 +491,9 @@ static void at_draw_floor(float t, int active_pulse) {
 /* ===== 3D Prosedurel Donanim Modelleri ===== */
 static void at_draw_node_3d(const AtlasNode *nd, int selected, int hovered, float t) {
     Color acc = at_node_accent(nd);
-    Color body_dark  = (Color){38, 40, 46, 255};
-    Color body_mid   = (Color){56, 59, 68, 255};
-    Color body_steel = (Color){82, 86, 98, 255};
+    Color body_dark  = (Color){36, 34, 36, 255};
+    Color body_mid   = (Color){54, 51, 50, 255};
+    Color body_steel = (Color){82, 76, 72, 255};
     Vector3 p = {nd->x, nd->y, nd->z};
 
     /* 1. Zemin golge diski + durum halkasi */
@@ -597,7 +597,7 @@ static void at_draw_node_3d(const AtlasNode *nd, int selected, int hovered, floa
         Matrix mr = MatrixRotateX(-8.0f * DEG2RAD);
         at_draw_part(&g_gpu.m_box, MatrixMultiply(MatrixScale(0.96f, 0.56f, 0.06f), mr),
                      (Vector3){p.x - 0.10f, p.y + 0.54f, p.z - 0.04f}, body_dark, acc, 0.0f);
-        Color scr = ui_mix((Color){22, 26, 32, 255}, acc, 0.34f);
+        Color scr = ui_mix((Color){24, 22, 24, 255}, acc, 0.34f);
         at_draw_part(&g_gpu.m_box, MatrixMultiply(MatrixScale(0.86f, 0.46f, 0.02f), mr),
                      (Vector3){p.x - 0.10f, p.y + 0.54f, p.z}, scr, acc, 0.55f);
         at_draw_part(&g_gpu.m_box, MatrixScale(0.11f, 0.28f, 0.10f),
@@ -961,11 +961,11 @@ static void at_draw_projected_labels(const AtlasGraph *g, Camera3D cam,
         } else if (nd->kind == ATLAS_NODE_EXTERNAL) {
             snprintf(tag, sizeof(tag), "%.32s", nd->label[0] ? nd->label : nd->ip);
         } else if (nd->is_gateway) {
-            snprintf(tag, sizeof(tag), "GW · %.40s", nd->ip);
+            snprintf(tag, sizeof(tag), "ROUTER · %.36s", nd->ip);
         } else if (nd->is_local) {
-            snprintf(tag, sizeof(tag), "THIS HOST · %.40s", nd->ip);
+            snprintf(tag, sizeof(tag), "THIS PC · %.40s", nd->ip);
         } else if (nd->kind == ATLAS_NODE_SERVER) {
-            snprintf(tag, sizeof(tag), "SRV · %.40s", nd->ip);
+            snprintf(tag, sizeof(tag), "SERVER · %.40s", nd->ip);
         } else {
             snprintf(tag, sizeof(tag), "%.40s", nd->ip);
         }
@@ -975,30 +975,31 @@ static void at_draw_projected_labels(const AtlasGraph *g, Camera3D cam,
         Color ec = COLOR_SOFT_ORANGE;
         if (nd->kind == ATLAS_NODE_EXTERNAL) {
             if (nd->is_blocked) {
-                snprintf(extra, sizeof(extra), "BLOCK");
+                snprintf(extra, sizeof(extra), "BLOCKED");
                 ec = COLOR_RED;
             } else if (nd->service_hint[0]) {
                 snprintf(extra, sizeof(extra), "%.12s", nd->service_hint);
-                ec = COLOR_GREEN;
+                ec = COLOR_OK;
             }
         } else {
             if (nd->is_blocked) {
-                snprintf(extra, sizeof(extra), "CUT");
+                snprintf(extra, sizeof(extra), "BLOCKED");
                 ec = COLOR_RED;
             } else if (nd->alert_count > 0) {
-                snprintf(extra, sizeof(extra), "!%d", nd->alert_count);
+                snprintf(extra, sizeof(extra), "%d alert%s", nd->alert_count,
+                         nd->alert_count == 1 ? "" : "s");
                 ec = COLOR_RED;
             } else if (nd->aegis_active_count > 0) {
                 snprintf(extra, sizeof(extra), "AEGIS");
                 ec = COLOR_ORANGE;
             } else if (nd->is_mitm_target) {
-                snprintf(extra, sizeof(extra), "MITM");
+                snprintf(extra, sizeof(extra), "WATCHED");
                 ec = COLOR_ACCENT2;
             } else if (nd->is_rate_limited) {
-                snprintf(extra, sizeof(extra), "RL");
+                snprintf(extra, sizeof(extra), "LIMIT");
                 ec = COLOR_SOFT_ORANGE;
             } else if (nd->open_ports > 0) {
-                snprintf(extra, sizeof(extra), "P:%d", nd->open_ports);
+                snprintf(extra, sizeof(extra), "%d ports", nd->open_ports);
                 ec = COLOR_SOFT_ORANGE;
             }
         }
@@ -1179,14 +1180,14 @@ static int at_ov_matches(const AtlasNode *nd) {
 
 static void at_draw_inspector_overview(int rx, int ry, int rw, int rh,
                                        const AtlasGraph *g) {
-    int cx = rx + 10, cy = ry + 10, cw = rw - 20;
-    ui_section_header(cx, cy, cw, "ATLAS · OVERVIEW", COLOR_ACCENT,
-                      g->mitm_active ? "MITM ACTIVE" : "IDLE",
+    int cx = rx + UI_SPACE_3, cy = ry + UI_SPACE_3, cw = rw - UI_SPACE_3 * 2;
+    ui_section_header(cx, cy, cw, "ATLAS · Overview", COLOR_ACCENT,
+                      g->mitm_active ? "Monitoring" : "Idle",
                       g->mitm_active ? COLOR_ACCENT2 : COLOR_TEXT_DIM);
-    cy += 20;
+    cy += 22;
 
     int kw = (cw - 8) / 2;
-    const int kh = 56;
+    const int kh = 58;
     char v1[24], v2[24], v3[24], v4[24];
     snprintf(v1, sizeof(v1), "%d", g->lan_count);
     snprintf(v2, sizeof(v2), "%d", g->threat_nodes);
@@ -1194,37 +1195,32 @@ static void at_draw_inspector_overview(int rx, int ry, int rw, int rh,
     at_fmt_rate(g->total_bps, v4, sizeof(v4));
 
     draw_stat_card((Rectangle){(float)cx, (float)cy, (float)kw, (float)kh},
-                   "LAN HOSTS", v1, COLOR_TEXT, g_scan.network_range);
+                   "Devices", v1, COLOR_TEXT, g_scan.network_range);
     draw_stat_card((Rectangle){(float)(cx + kw + 8), (float)cy, (float)kw, (float)kh},
-                   "THREATS", v2, g->threat_nodes > 0 ? COLOR_RED : COLOR_GREEN,
-                   g->threat_nodes > 0 ? "alerts / CVEs" : "clean");
+                   "Threats", v2, g->threat_nodes > 0 ? COLOR_RED : COLOR_OK,
+                   g->threat_nodes > 0 ? "alerts / CVEs" : "All clear");
     cy += kh + 8;
     draw_stat_card((Rectangle){(float)cx, (float)cy, (float)kw, (float)kh},
-                   "BLOCKED", v3, g->blocked_nodes > 0 ? COLOR_RED : COLOR_TEXT_SEC,
-                   "ARP / ARBITER");
+                   "Blocked", v3, g->blocked_nodes > 0 ? COLOR_RED : COLOR_TEXT_SEC,
+                   "Isolated / rules");
     draw_stat_card((Rectangle){(float)(cx + kw + 8), (float)cy, (float)kw, (float)kh},
-                   "LIVE TRAFFIC", v4, COLOR_ACCENT2,
-                   g_capture_all ? "full scope" : (g_capture_active_ip[0] ? g_capture_active_ip : "idle"));
+                   "Live Traffic", v4, COLOR_ACCENT2,
+                   g_capture_all ? "All watched" : (g_capture_active_ip[0] ? g_capture_active_ip : "Paused"));
     cy += kh + 14;
 
-    ui_section_header(cx, cy, cw, "BACKBONE", COLOR_ACCENT2, g_scan.local_iface, COLOR_TEXT_DIM);
+    ui_section_header(cx, cy, cw, "Network Details", COLOR_ACCENT2, g_scan.local_iface, COLOR_TEXT_DIM);
     cy += 18;
-    DrawRectangleRounded((Rectangle){(float)cx, (float)cy, (float)cw, 60},
-                         0.10f, 4, COLOR_SURFACE);
-    DrawRectangleRoundedLinesEx((Rectangle){(float)cx, (float)cy, (float)cw, 60},
-                                0.10f, 4, 1.0f, ui_alpha(COLOR_BORDER, 130));
-    DrawTextC("Gateway:", cx + 8, cy + 8, 8, COLOR_TEXT_DIM);
-    ui_clip_text(cx + 76, cy + 8, 8, COLOR_ACCENT2, cw - 84,
-                 g_scan.gateway_ip[0] ? g_scan.gateway_ip : "-");
-    DrawTextC("This Host:", cx + 8, cy + 25, 8, COLOR_TEXT_DIM);
-    ui_clip_text(cx + 76, cy + 25, 8, COLOR_GREEN, cw - 84,
-                 g_scan.local_ip[0] ? g_scan.local_ip : "-");
-    DrawTextC("Scope:", cx + 8, cy + 42, 8, COLOR_TEXT_DIM);
+    DrawCardPanel((Rectangle){(float)cx, (float)cy, (float)cw, 62}, COLOR_SURFACE, COLOR_BORDER_SUBTLE);
+    DrawTextC("Router:", cx + 10, cy + 8, 8, COLOR_TEXT_DIM);
+    DrawTextMono(g_scan.gateway_ip[0] ? g_scan.gateway_ip : "-", cx + 78, cy + 8, 8, COLOR_ACCENT2);
+    DrawTextC("This PC:", cx + 10, cy + 26, 8, COLOR_TEXT_DIM);
+    DrawTextMono(g_scan.local_ip[0] ? g_scan.local_ip : "-", cx + 78, cy + 26, 8, COLOR_OK);
+    DrawTextC("Watching:", cx + 10, cy + 44, 8, COLOR_TEXT_DIM);
     char mtxt[64];
-    snprintf(mtxt, sizeof(mtxt), "%d watched · %d flows · %d ext",
+    snprintf(mtxt, sizeof(mtxt), "%d devices · %d active links · %d external",
              g_mon_count, g->active_flows, g->ext_count);
-    ui_clip_text(cx + 76, cy + 42, 8, COLOR_TEXT_SEC, cw - 84, mtxt);
-    cy += 70;
+    ui_clip_text(cx + 78, cy + 44, 7, COLOR_TEXT_SEC, cw - 86, mtxt);
+    cy += 72;
 
     /* Correlated Multi-Hop Attack Paths (Phase 3 WARDEN -> ATLAS) */
     {
@@ -1234,12 +1230,11 @@ static void at_draw_inspector_overview(int rx, int ry, int rw, int rh,
             int max_show = pn > 2 ? 2 : pn;
             int ph = 18 + max_show * 30 + 6;
             char phdr[32];
-            snprintf(phdr, sizeof(phdr), "%d active chain%s", pn, pn > 1 ? "s" : "");
-            ui_section_header(cx, cy, cw, "ATTACK PATHS", COLOR_RED, phdr, COLOR_RED);
+            snprintf(phdr, sizeof(phdr), "%d active", pn);
+            ui_section_header(cx, cy, cw, "Attack Paths", COLOR_RED, phdr, COLOR_RED);
             cy += 18;
             Rectangle pr = {(float)cx, (float)cy, (float)cw, (float)(ph - 18)};
-            DrawRectangleRounded(pr, 0.08f, 4, (Color){28, 14, 16, 235});
-            DrawRectangleRoundedLinesEx(pr, 0.08f, 4, 1.0f, ui_alpha(COLOR_RED, 165));
+            DrawCardPanel(pr, ui_alpha(COLOR_ACCENT, 22), ui_alpha(COLOR_ACCENT, 130));
             int py = cy + 5;
             for (int pi = 0; pi < max_show; pi++) {
                 char chain[192] = "";
@@ -1249,15 +1244,14 @@ static void at_draw_inspector_overview(int rx, int ry, int rw, int rh,
                                             hi > 0 ? " -> " : "", paths[pi].hops[hi]);
                 }
                 ui_clip_text(cx + 8, py, 7, COLOR_TEXT, cw - 16, chain);
-                const char *kcl = (paths[pi].killchain >= 3) ? "C2/EXFIL"
-                                : (paths[pi].killchain == 2 ? "LATERAL" : "RECON");
+                const char *kcl = (paths[pi].killchain >= 3) ? "Data Exfil / C2"
+                                : (paths[pi].killchain == 2 ? "Lateral Move" : "Recon");
                 char subp[144];
-                snprintf(subp, sizeof(subp), "%s · %.1f · %.96s",
-                         kcl, paths[pi].max_score, paths[pi].summary);
+                snprintf(subp, sizeof(subp), "%s · %.96s", kcl, paths[pi].summary);
                 ui_clip_text(cx + 8, py + 13, 7, COLOR_RED, cw - 16, subp);
                 py += 30;
             }
-            cy += (ph - 18) + 8;
+            cy += (ph - 18) + 10;
         }
     }
 
@@ -1269,28 +1263,26 @@ static void at_draw_inspector_overview(int rx, int ry, int rw, int rh,
 
     char dhdr[36];
     snprintf(dhdr, sizeof(dhdr), "%d/%d · click to focus", match_n, g->node_count);
-    ui_section_header(cx, cy, cw, "NODES", COLOR_SOFT_ORANGE, dhdr, COLOR_TEXT_DIM);
+    ui_section_header(cx, cy, cw, "Map Devices", COLOR_SOFT_ORANGE, dhdr, COLOR_TEXT_DIM);
     cy += 18;
 
     int has_q = (g_ov_search[0] != '\0');
     int clr_w = has_q ? 22 : 0;
-    Rectangle sbox = {(float)cx, (float)cy, (float)(cw - (has_q ? clr_w + 4 : 0)), 22};
+    Rectangle sbox = {(float)cx, (float)cy, (float)(cw - (has_q ? clr_w + 4 : 0)), 24};
     if (GuiTextBox(sbox, g_ov_search, (int)sizeof(g_ov_search), g_ov_search_edit)) {
         g_ov_search_edit = !g_ov_search_edit;
     }
-    if (!g_ov_search_edit && !g_ov_search[0]) {
-        DrawTextC("Filter IP, domain, org...", cx + 6, cy + 6, 7, COLOR_TEXT_DIM);
-    }
+    ui_placeholder(sbox, g_ov_search, g_ov_search_edit, "Search IP, name, or site...", 0);
     if (has_q) {
-        if (ui_action_btn((Rectangle){(float)(cx + cw - clr_w), (float)cy, (float)clr_w, 22},
-                          "x", COLOR_TEXT_DIM, 1, 9)) {
+        if (ui_btn_ghost((Rectangle){(float)(cx + cw - clr_w), (float)cy, (float)clr_w, 24},
+                         "x", 1, 1, 9)) {
             g_ov_search[0] = '\0';
             g_ov_scroll = 0.0f;
         }
     }
-    cy += 27;
+    cy += 30;
 
-    static const char *cat_lbls[5] = { "ALL", "THREAT", "MITM", "BLOCK", "EXT" };
+    static const char *cat_lbls[5] = { "All", "Threats", "Watched", "Blocked", "External" };
     Color cat_cols[5] = { COLOR_TEXT_SEC, COLOR_RED, COLOR_ACCENT2, COLOR_ORANGE, COLOR_SOFT_ORANGE };
     {
         int fx = cx;
@@ -1298,7 +1290,7 @@ static void at_draw_inspector_overview(int rx, int ry, int rw, int rh,
             int w0 = ui_text_w(cat_lbls[c], 7) + 12;
             if (fx + w0 > cx + cw) w0 = (cx + cw) - fx;
             if (w0 < 24) break;
-            if (ui_toggle_chip((Rectangle){(float)fx, (float)cy, (float)w0, 20},
+            if (ui_toggle_chip((Rectangle){(float)fx, (float)cy, (float)w0, 22},
                                cat_lbls[c], g_ov_cat == c, cat_cols[c], 1, 7)) {
                 g_ov_cat = c;
                 g_ov_scroll = 0.0f;
@@ -1307,13 +1299,12 @@ static void at_draw_inspector_overview(int rx, int ry, int rw, int rh,
             fx += w0 + 4;
         }
     }
-    cy += 26;
+    cy += 28;
 
     int list_h = (ry + rh - 10) - cy;
     if (list_h < 42) return;
     Rectangle lr = {(float)cx, (float)cy, (float)cw, (float)list_h};
-    DrawRectangleRounded(lr, 0.04f, 5, COLOR_TERMINAL_BG);
-    DrawRectangleRoundedLinesEx(lr, 0.04f, 5, 1.0f, ui_alpha(COLOR_BORDER, 130));
+    DrawCardPanel(lr, COLOR_TERMINAL_BG, COLOR_BORDER_SUBTLE);
 
     const int row_h = 28;
     float content_h = (float)(match_n * row_h + 6);
@@ -1346,19 +1337,19 @@ static void at_draw_inspector_overview(int rx, int ry, int rw, int rh,
         char rinfo[24];
         Color rc = COLOR_TEXT_DIM;
         if (nd->is_blocked) {
-            snprintf(rinfo, sizeof(rinfo), nd->kind == ATLAS_NODE_EXTERNAL ? "BLOCK" : "CUT");
+            snprintf(rinfo, sizeof(rinfo), "Blocked");
             rc = COLOR_RED;
         } else if (nd->risk_score > 0) {
-            snprintf(rinfo, sizeof(rinfo), "R:%d", nd->risk_score);
+            snprintf(rinfo, sizeof(rinfo), "Risk %d", nd->risk_score);
             rc = (nd->risk_score >= 60) ? COLOR_RED : (nd->risk_score >= 30 ? COLOR_ORANGE : COLOR_ACCENT2);
         } else if (nd->bps_in + nd->bps_out > 10.0f) {
             at_fmt_rate(nd->bps_in + nd->bps_out, rinfo, sizeof(rinfo));
         } else if (nd->kind == ATLAS_NODE_EXTERNAL && nd->service_hint[0]) {
             snprintf(rinfo, sizeof(rinfo), "%.10s", nd->service_hint);
-            rc = COLOR_GREEN;
+            rc = COLOR_OK;
         } else {
             snprintf(rinfo, sizeof(rinfo), "%s",
-                     nd->is_gateway ? "GW" : (nd->is_local ? "LOCAL" : (nd->kind == ATLAS_NODE_SERVER ? "SRV" : "")));
+                     nd->is_gateway ? "Router" : (nd->is_local ? "This PC" : (nd->kind == ATLAS_NODE_SERVER ? "Server" : "")));
         }
         int rw_txt = rinfo[0] ? (ui_text_w(rinfo, 7) + 8) : 0;
 
@@ -2183,21 +2174,21 @@ void draw_panel_atlas(int W, int H) {
         }
     }
 
-    const int pad = 10;
-    const int bar_h = 34;
+    const int pad = UI_SPACE_4;
+    const int bar_h = 38;
     int py = GUI_CONTENT_Y;
 
     Rectangle tbar = {(float)pad, (float)py, (float)(W - pad * 2), (float)bar_h};
-    DrawRoundedPanel(tbar, COLOR_PANEL, COLOR_BORDER);
+    DrawRoundedPanel(tbar, COLOR_PANEL, COLOR_BORDER_SUBTLE);
 
-    int bx = pad + 8;
-    int by = py + 6;
-    const int ch = 22;
+    int bx = pad + 10;
+    int by = py + 7;
+    const int ch = 24;
     int w_c;
 
-    w_c = ui_text_w("3D FREE", 7) + 16;
+    w_c = ui_text_w("3D View", 7) + 16;
     if (ui_toggle_chip((Rectangle){(float)bx, (float)by, (float)w_c, (float)ch},
-                       "3D FREE", !g_at_top_down, COLOR_ACCENT, 1, 7)) {
+                       "3D View", !g_at_top_down, COLOR_ACCENT, 1, 7)) {
         if (g_at_top_down) {
             g_at_top_down = 0;
             g_t_pitch = g_saved_3d_pitch;
@@ -2205,9 +2196,9 @@ void draw_panel_atlas(int W, int H) {
         }
     }
     bx += w_c + 4;
-    w_c = ui_text_w("2D TOP", 7) + 16;
+    w_c = ui_text_w("Top-Down", 7) + 16;
     if (ui_toggle_chip((Rectangle){(float)bx, (float)by, (float)w_c, (float)ch},
-                       "2D TOP", g_at_top_down, COLOR_ACCENT, 1, 7)) {
+                       "Top-Down", g_at_top_down, COLOR_ACCENT, 1, 7)) {
         if (!g_at_top_down) {
             g_saved_3d_pitch = g_t_pitch;
             g_saved_3d_dist  = g_t_dist;
@@ -2216,82 +2207,82 @@ void draw_panel_atlas(int W, int H) {
             g_t_dist  = 23.5f;
         }
     }
-    bx += w_c + 8;
+    bx += w_c + 10;
 
-    DrawRectangle(bx, by + 2, 1, ch - 4, ui_alpha(COLOR_BORDER, 150));
-    bx += 8;
+    DrawRectangle(bx, by + 3, 1, ch - 6, COLOR_BORDER_SUBTLE);
+    bx += 10;
 
-    w_c = ui_text_w("ORBIT", 7) + 16;
+    w_c = ui_text_w("Orbit", 7) + 16;
     if (ui_toggle_chip((Rectangle){(float)bx, (float)by, (float)w_c, (float)ch},
-                       "ORBIT", g_at_layout == ATLAS_LAYOUT_ORBIT, COLOR_ACCENT2, 1, 7))
+                       "Orbit", g_at_layout == ATLAS_LAYOUT_ORBIT, COLOR_ACCENT2, 1, 7))
         g_at_layout = ATLAS_LAYOUT_ORBIT;
     bx += w_c + 4;
-    w_c = ui_text_w("TIERS", 7) + 16;
+    w_c = ui_text_w("Layers", 7) + 16;
     if (ui_toggle_chip((Rectangle){(float)bx, (float)by, (float)w_c, (float)ch},
-                       "TIERS", g_at_layout == ATLAS_LAYOUT_TIERS, COLOR_ACCENT2, 1, 7))
+                       "Layers", g_at_layout == ATLAS_LAYOUT_TIERS, COLOR_ACCENT2, 1, 7))
         g_at_layout = ATLAS_LAYOUT_TIERS;
     bx += w_c + 4;
-    w_c = ui_text_w("FORCE", 7) + 16;
+    w_c = ui_text_w("Physics", 7) + 16;
     if (ui_toggle_chip((Rectangle){(float)bx, (float)by, (float)w_c, (float)ch},
-                       "FORCE", g_at_layout == ATLAS_LAYOUT_FORCE, COLOR_ACCENT2, 1, 7))
+                       "Physics", g_at_layout == ATLAS_LAYOUT_FORCE, COLOR_ACCENT2, 1, 7))
         g_at_layout = ATLAS_LAYOUT_FORCE;
-    bx += w_c + 8;
+    bx += w_c + 10;
 
-    DrawRectangle(bx, by + 2, 1, ch - 4, ui_alpha(COLOR_BORDER, 150));
-    bx += 8;
+    DrawRectangle(bx, by + 3, 1, ch - 6, COLOR_BORDER_SUBTLE);
+    bx += 10;
 
-    w_c = ui_text_w("EXTERNAL", 7) + (g_at_show_ext ? 24 : 16);
+    w_c = ui_text_w("External Sites", 7) + (g_at_show_ext ? 24 : 16);
     if (ui_toggle_dot((Rectangle){(float)bx, (float)by, (float)w_c, (float)ch},
-                      "EXTERNAL", g_at_show_ext, COLOR_SOFT_ORANGE, 1, 7))
+                      "External Sites", g_at_show_ext, COLOR_SOFT_ORANGE, 1, 7))
         g_at_show_ext = !g_at_show_ext;
     bx += w_c + 4;
 
-    const char *lbl_txt = (g_at_show_labels == 1) ? "LABELS: ALL"
-                          : (g_at_show_labels == 2 ? "LABELS: KEY" : "LABELS: OFF");
+    const char *lbl_txt = (g_at_show_labels == 1) ? "Labels: All"
+                          : (g_at_show_labels == 2 ? "Labels: Key" : "Labels: Off");
     w_c = ui_text_w(lbl_txt, 7) + (g_at_show_labels > 0 ? 24 : 16);
     if (ui_toggle_dot((Rectangle){(float)bx, (float)by, (float)w_c, (float)ch},
-                      lbl_txt, g_at_show_labels > 0, COLOR_GREEN, 1, 7))
+                      lbl_txt, g_at_show_labels > 0, COLOR_ACCENT2, 1, 7))
         g_at_show_labels = (g_at_show_labels + 1) % 3;
     bx += w_c + 4;
 
-    w_c = ui_text_w("FLOWS", 7) + (g_at_show_flows ? 24 : 16);
+    w_c = ui_text_w("Live Traffic", 7) + (g_at_show_flows ? 24 : 16);
     if (ui_toggle_dot((Rectangle){(float)bx, (float)by, (float)w_c, (float)ch},
-                      "FLOWS", g_at_show_flows, COLOR_GREEN, 1, 7))
+                      "Live Traffic", g_at_show_flows, COLOR_ACCENT2, 1, 7))
         g_at_show_flows = !g_at_show_flows;
     bx += w_c + 4;
 
-    w_c = ui_text_w("AUTO-SPIN", 7) + (g_at_auto_orbit ? 24 : 16);
+    w_c = ui_text_w("Auto-Spin", 7) + (g_at_auto_orbit ? 24 : 16);
     if (ui_toggle_dot((Rectangle){(float)bx, (float)by, (float)w_c, (float)ch},
-                      "AUTO-SPIN", g_at_auto_orbit, COLOR_ACCENT2, !g_at_top_down, 7))
+                      "Auto-Spin", g_at_auto_orbit, COLOR_ACCENT2, !g_at_top_down, 7))
         g_at_auto_orbit = !g_at_auto_orbit;
     bx += w_c + 4;
 
-    w_c = ui_text_w("CENTER", 7) + 16;
-    if (ui_action_btn((Rectangle){(float)bx, (float)by, (float)w_c, (float)ch},
-                      "CENTER", COLOR_TEXT_SEC, 1, 7)) {
+    w_c = ui_text_w("Center", 7) + 16;
+    if (ui_btn_neutral((Rectangle){(float)bx, (float)by, (float)w_c, (float)ch},
+                       "Center", 1, 7)) {
         at_reset_camera();
     }
     bx += w_c + 8;
 
-    /* Offline Built-in / MMDB / Online GeoIP control + 1-click DB-IP Lite download */
+    /* Offline Built-in / MMDB / Online GeoIP control */
     static int s_at_geo_online = 0;
     if (g_at_dbip_done) {
         g_at_dbip_done = 0;
         if (g_at_dbip_msg[0]) mon_notice_set(g_at_dbip_msg);
     }
-    const char *glbl = s_at_geo_online ? "GEOIP: AUTO"
-                      : (atlas_geoip_mmdb_loaded() ? "GEOIP: MMDB" : "GEOIP: OFFLINE");
+    const char *glbl = s_at_geo_online ? "GeoIP: Online"
+                      : (atlas_geoip_mmdb_loaded() ? "GeoIP: Local DB" : "GeoIP: Offline");
     w_c = ui_text_w(glbl, 7) + 16;
     if (bx + w_c < W - pad - 180) {
-        if (ui_toggle_chip((Rectangle){(float)bx, (float)by, (float)w_c, (float)ch},
-                           glbl, !s_at_geo_online,
-                           s_at_geo_online ? COLOR_TEXT_SEC : COLOR_GREEN, 1, 7)) {
+        Rectangle gr = {(float)bx, (float)by, (float)w_c, (float)ch};
+        if (ui_toggle_chip(gr, glbl, !s_at_geo_online, COLOR_ACCENT2, 1, 7)) {
             s_at_geo_online = !s_at_geo_online;
             atlas_set_geoip_online(s_at_geo_online);
             mon_notice_set(s_at_geo_online
-                               ? "ATLAS GeoIP: Offline MMDB + Built-in + HTTP fallback"
-                               : "ATLAS GeoIP: 100% Offline (MMDB + Built-in ASN/RIR)");
+                               ? "ATLAS GeoIP: Local database + online fallback"
+                               : "ATLAS GeoIP: Offline only (local database)");
         }
+        ui_tooltip(gr, "Choose whether country/ISP lookups for external IPs stay offline or query online");
         bx += w_c + 4;
     }
     if (!atlas_geoip_mmdb_loaded()) {
@@ -2516,39 +2507,39 @@ void draw_panel_atlas(int W, int H) {
     at_draw_projected_labels(&g_at_graph, cam, vp, sel_idx);
     at_draw_hover_hud(vp, &g_at_graph, g_hover_idx);
 
-    /* 7. Viewport ici sol-alt protokol lejanti + sag-alt okunakli ipucu seridi */
+    /* 7. Viewport protocol legend + navigation hint strip */
     {
-        int lx = (int)vp.x + 10;
-        int ly = (int)(vp.y + vp.height) - 26;
-        Rectangle leg_r = {(float)lx - 4, (float)ly - 3, 344, 21};
-        DrawRectangleRounded(leg_r, ui_roundness(leg_r, 4.0f), 4, (Color){14, 14, 18, 215});
-        DrawRectangleRoundedLinesEx(leg_r, ui_roundness(leg_r, 4.0f), 4, 1.0f, ui_alpha(COLOR_BORDER, 95));
+        int lx = (int)vp.x + 12;
+        int ly = (int)(vp.y + vp.height) - 28;
+        Rectangle leg_r = {(float)lx - 6, (float)ly - 4, 346, 22};
+        DrawRectangleRounded(leg_r, ui_roundness(leg_r, UI_RADIUS_CTRL), 4, ui_alpha(COLOR_BG, 225));
+        DrawRectangleRoundedLinesEx(leg_r, ui_roundness(leg_r, UI_RADIUS_CTRL), 4, 1.0f, COLOR_BORDER_SUBTLE);
         draw_dot_label(lx + 2,   ly + 2, COLOR_SOFT_ORANGE, "TCP", 7, COLOR_TEXT_SEC);
-        draw_dot_label(lx + 50,  ly + 2, COLOR_ACCENT2,     "UDP/MITM", 7, COLOR_TEXT_SEC);
-        draw_dot_label(lx + 128, ly + 2, COLOR_GREEN,       "DNS/TLS/HTTP", 7, COLOR_TEXT_SEC);
-        draw_dot_label(lx + 228, ly + 2, COLOR_YELLOW,      "ARP", 7, COLOR_TEXT_SEC);
-        draw_dot_label(lx + 276, ly + 2, COLOR_RED,         "THREAT", 7, COLOR_TEXT_SEC);
+        draw_dot_label(lx + 48,  ly + 2, COLOR_ACCENT2,     "UDP / Watch", 7, COLOR_TEXT_SEC);
+        draw_dot_label(lx + 132, ly + 2, COLOR_YELLOW,      "Web / DNS", 7, COLOR_TEXT_SEC);
+        draw_dot_label(lx + 214, ly + 2, COLOR_TEXT_SEC,    "ARP", 7, COLOR_TEXT_SEC);
+        draw_dot_label(lx + 262, ly + 2, COLOR_RED,         "Threat", 7, COLOR_TEXT_SEC);
 
         const char *hint = g_at_top_down
-            ? "Left: Pan · Wheel: Zoom · Click: Inspect · R: Center"
-            : "Left: Orbit · Right: Pan · Wheel: Zoom · Click: Inspect · Dbl-Click: Focus";
+            ? "Drag: Pan · Scroll: Zoom · Click: Inspect · R: Reset"
+            : "Left-Drag: Orbit · Right-Drag: Pan · Scroll: Zoom · Click: Inspect";
         int hw = ui_text_w(hint, 7);
-        int hpad_w = hw + 14;
-        if (vp.width > 372 + hpad_w) {
-            int hx = (int)(vp.x + vp.width) - hpad_w - 6;
-            Rectangle hr = {(float)hx, (float)ly - 3, (float)hpad_w, 21};
-            DrawRectangleRounded(hr, ui_roundness(hr, 4.0f), 4, (Color){14, 14, 18, 215});
-            DrawRectangleRoundedLinesEx(hr, ui_roundness(hr, 4.0f), 4, 1.0f, ui_alpha(COLOR_BORDER, 95));
-            DrawTextC(hint, hx + 7, ly + 2, 7, COLOR_TEXT_SEC);
+        int hpad_w = hw + 16;
+        if (vp.width > 376 + hpad_w) {
+            int hx = (int)(vp.x + vp.width) - hpad_w - 8;
+            Rectangle hr = {(float)hx, (float)ly - 4, (float)hpad_w, 22};
+            DrawRectangleRounded(hr, ui_roundness(hr, UI_RADIUS_CTRL), 4, ui_alpha(COLOR_BG, 225));
+            DrawRectangleRoundedLinesEx(hr, ui_roundness(hr, UI_RADIUS_CTRL), 4, 1.0f, COLOR_BORDER_SUBTLE);
+            DrawTextC(hint, hx + 8, ly + 2, 7, COLOR_TEXT_SEC);
         }
     }
 
-    /* 8. Sag 360 Derece Dugum Denetcisi Paneli */
-    DrawRoundedPanel(insp, COLOR_PANEL, COLOR_BORDER);
+    /* 8. Right 360 Device Inspector Panel */
+    DrawRoundedPanel(insp, COLOR_SURFACE, COLOR_BORDER_SUBTLE);
     if (sel_idx >= 0) {
         if (at_draw_inspector_node((int)insp.x, (int)insp.y, (int)insp.width,
                                    (int)insp.height, &g_at_graph, sel_idx)) {
-            DrawRoundedPanel(insp, COLOR_PANEL, COLOR_BORDER);
+            DrawRoundedPanel(insp, COLOR_SURFACE, COLOR_BORDER_SUBTLE);
             at_draw_inspector_overview((int)insp.x, (int)insp.y, (int)insp.width,
                                        (int)insp.height, &g_at_graph);
         }

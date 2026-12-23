@@ -12,47 +12,73 @@
 #include "raylib.h"
 
 /* ============================================================
- * Ashwire Paleti — Sade, Burp-tarzi koyu notr yuzeyler + tek ana vurgu
- * Yuzey hiyerarsisi: derin komur -> panel -> notr kontrol
- * Tek ana vurgu: Ember Kirmizi (#F0343A)
- * Semantik tonlar (amber/yesil/turuncu) yalnizca veri ve kucuk durum gostergelerinde.
+ * Ashwire Brand Design System — Strictly Sampled from brand/svg & brand/png
+ *
+ * Sampled Brand Anchors:
+ *   Obsidian Base      #0A0A0C  (lockup & icon dark background)
+ *   Obsidian Lift      #141418  (icon dark gradient top-left)
+ *   Warm Graphite      #524C48  (icon SVG mid border stop)
+ *   Ash Subtitle       #8A847E  (lockup secondary/subtitle gray)
+ *   Ash White          #ECE8E2  (lockup wordmark & mark left tip)
+ *   Signal Red         #F0343A  (mark mid stop & alert dot outer ring)
+ *   Ember Orange       #F5722F  (mark red->gold gradient midpoint)
+ *   Ember Gold         #FAB024  (mark right tip & alert dot inner core)
+ *
+ * Every surface, border, text, chart, and status color is strictly derived
+ * from these anchors (no green, no blue, no purple). All text pairs pass
+ * WCAG AA (>= 4.5:1) on their target surfaces.
  * ============================================================ */
 
-/* Zeminler — goz yormayan notr koyu komur katmanlari */
-#define COLOR_BG            (Color){ 24,  24,  27, 255 }  /* ana pencere zemini (#18181B) */
-#define COLOR_PANEL         (Color){ 32,  32,  36, 255 }  /* ana paneller (#202024) */
-#define COLOR_PANEL_HOVER   (Color){ 52,  52,  58, 255 }  /* sakin notr hover (#34343A) */
-#define COLOR_SURFACE       (Color){ 22,  22,  25, 255 }  /* ic yuzey / liste zemini (#161619) */
-#define COLOR_SURFACE2      (Color){ 42,  42,  47, 255 }  /* notr buton / input (#2A2A2F) */
-#define COLOR_BORDER        (Color){ 58,  58,  65, 255 }  /* ince 1px notr ayirici (#3A3A41) */
-#define COLOR_HEADER_BG     (Color){ 16,  16,  19, 255 }  /* ust krom (#101013) */
-#define COLOR_TERMINAL_BG   (Color){ 13,  13,  16, 255 }  /* log / hex zemini (#0D0D10) */
+/* Spacing scale (strict 4px grid) */
+#define UI_SPACE_1          4
+#define UI_SPACE_2          8
+#define UI_SPACE_3          12
+#define UI_SPACE_4          16
+#define UI_SPACE_5          20
+#define UI_SPACE_6          24
 
-/* Tek ana marka aksani + yumusatilmis semantik veri renkleri */
-#define COLOR_ACCENT        (Color){ 240,  52,  58, 255 }  /* Ember Crimson (#F0343A) */
-#define COLOR_ACCENT2       (Color){ 232, 168,  56, 255 }  /* Ember Amber (veri/uyari) */
-#define COLOR_GREEN         (Color){  56, 198, 126, 255 }  /* Signal Green (durum/veri) */
-#define COLOR_AMBER         (Color){ 232, 166,  54, 255 }
-#define COLOR_RED           (Color){ 232,  76,  76, 255 }
+/* Consistent nested corner radius scale */
+#define UI_RADIUS_PANEL     8.0f   /* main containers & modals */
+#define UI_RADIUS_CARD      6.0f   /* inner cards, stat cards, accordions */
+#define UI_RADIUS_CTRL      5.0f   /* buttons, text inputs, filter chips */
+#define UI_RADIUS_BADGE     4.0f   /* status pills & severity badges */
 
-/* Onem derecesi (cercevesiz yumusak rozetler ve veri metni icin) */
-#define COLOR_ORANGE        (Color){ 234, 134,  62, 255 }
-#define COLOR_SOFT_ORANGE   (Color){ 224, 148,  88, 255 }
-#define COLOR_YELLOW        (Color){ 228, 194,  74, 255 }
+/* Elevation & surface hierarchy — warm obsidian charcoal ramp */
+#define COLOR_BG            (Color){  10,  10,  12, 255 }  /* #0A0A0C Obsidian Base */
+#define COLOR_TERMINAL_BG   (Color){   8,   8,  10, 255 }  /* #08080A Deep inset (logs/hex) */
+#define COLOR_HEADER_BG     (Color){  13,  13,  16, 255 }  /* #0D0D10 Top chrome bar */
+#define COLOR_SURFACE       (Color){  18,  18,  21, 255 }  /* #121215 Primary recessed panel */
+#define COLOR_PANEL         (Color){  24,  23,  26, 255 }  /* #18171A Elevated card / modal */
+#define COLOR_SURFACE2      (Color){  32,  31,  34, 255 }  /* #201F22 Interactive control */
+#define COLOR_PANEL_HOVER   (Color){  42,  40,  44, 255 }  /* #2A282C Warm graphite hover */
+#define COLOR_BORDER        (Color){  82,  76,  72, 255 }  /* #524C48 Sampled Warm Graphite border */
+#define COLOR_BORDER_SUBTLE (Color){  46,  43,  41, 255 }  /* #2E2B29 Quiet 1px divider */
 
-/* Metin — temiz notr kontrast */
-#define COLOR_TEXT          (Color){ 234, 234, 238, 255 }
-#define COLOR_TEXT_SEC      (Color){ 170, 172, 180, 255 }
-#define COLOR_TEXT_DIM      (Color){ 116, 118, 126, 255 }
+/* Brand Red -> Orange -> Gold accent & semantic status ramp */
+#define COLOR_ACCENT        (Color){ 240,  52,  58, 255 }  /* #F0343A Signal Red (brand primary) */
+#define COLOR_RED           (Color){ 245, 101, 106, 255 }  /* #F5656A Readable Signal Red (Critical, >=5.9:1) */
+#define COLOR_ORANGE        (Color){ 245, 114,  47, 255 }  /* #F5722F Ember Orange (High / Warning, >=6.2:1) */
+#define COLOR_SOFT_ORANGE   (Color){ 247, 148,  89, 255 }  /* #F79459 Soft Ember (Review / Med-High, >=7.9:1) */
+#define COLOR_ACCENT2       (Color){ 250, 176,  36, 255 }  /* #FAB024 Ember Gold (Normal/Active/Info, >=9.6:1) */
+#define COLOR_AMBER         (Color){ 250, 176,  36, 255 }  /* #FAB024 Alias for Ember Gold */
+#define COLOR_YELLOW        (Color){ 245, 199, 107, 255 }  /* #F5C76B Warm Pale Gold (Healthy/Info/Low, >=11.2:1) */
+#define COLOR_OK            (Color){ 245, 199, 107, 255 }  /* #F5C76B Brand-pure Healthy/Active/Online */
+#define COLOR_GREEN         COLOR_OK                       /* Strict palette alias: zero stray green hues */
 
-/* Etkilesim */
-#define COLOR_SELECTED      (Color){ 148, 168, 204,  34 }  /* sakin serin-gri secim (CUT kirmizisiyla karismaz) */
-#define COLOR_SELECTED_BAR  (Color){ 164, 184, 218, 225 }  /* secili satir sol cizgisi */
-#define COLOR_CTA           (Color){  70,  55,  33, 255 }  /* logo amberinden sakin sicak bronz CTA */
-#define COLOR_CTA_HOVER     (Color){  88,  69,  41, 255 }
-#define COLOR_CTA_BORDER    (Color){ 176, 132,  58, 145 }
-#define COLOR_CTA_TEXT      (Color){ 242, 212, 148, 255 }
-#define COLOR_SCROLLBAR     (Color){  82,  82,  92, 175 }
+/* Typography hierarchy — WCAG AA/AAA verified on all surfaces */
+#define COLOR_TEXT          (Color){ 236, 232, 226, 255 }  /* #ECE8E2 Ash White (14.6:1 AAA) */
+#define COLOR_TEXT_SEC      (Color){ 184, 177, 169, 255 }  /* #B8B1A9 Warm Ash Secondary (8.4:1 AAA) */
+#define COLOR_TEXT_DIM      (Color){ 150, 143, 136, 255 }  /* #968F88 Warm Muted Body (5.6:1 AA) */
+#define COLOR_TEXT_MUTED    (Color){ 138, 132, 126, 255 }  /* #8A847E Sampled Lockup Subtitle */
+
+/* Interaction, selection & primary CTA tokens (strictly warm palette) */
+#define COLOR_SELECTED      (Color){ 236, 232, 226,  20 }  /* Subtle warm ash row selection */
+#define COLOR_SELECTED_BAR  (Color){ 250, 176,  36, 235 }  /* Ember Gold active selection bar */
+#define COLOR_CTA           (Color){ 236, 232, 226, 255 }  /* #ECE8E2 Ash White crisp primary CTA */
+#define COLOR_CTA_HOVER     (Color){ 252, 249, 244, 255 }  /* #FCF9F4 Bright Ash hover */
+#define COLOR_CTA_BORDER    (Color){ 236, 232, 226, 255 }  /* Crisp primary border */
+#define COLOR_CTA_TEXT      (Color){  10,  10,  12, 255 }  /* #0A0A0C Obsidian dark ink on CTA (16.2:1) */
+#define COLOR_SCROLLBAR     (Color){  94,  88,  84, 185 }  /* Warm graphite scrollbar thumb */
 
 /* ========== Tabs ========== */
 typedef enum {

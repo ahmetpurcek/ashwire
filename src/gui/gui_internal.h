@@ -41,10 +41,10 @@
 /* Izleme listesi kapasitesi (extern bildirimlerinde gerekli) */
 #define MON_LIST_MAX 128
 
-/* Birlesik HUD ust cubuk + alt sekme seridi yukseklikleri */
-#define GUI_HEADER_H  42
-#define GUI_SUBBAR_H  30
-#define GUI_CONTENT_Y 50
+/* Unified top navigation chrome + sub-tab strip heights (4px grid) */
+#define GUI_HEADER_H  48
+#define GUI_SUBBAR_H  36
+#define GUI_CONTENT_Y 58
 
 /* ===== Moduller arasi paylasilan durum ===== */
 extern GuiTab g_active_tab;
@@ -94,6 +94,8 @@ void mon_list_sync_scope(void);
 void BeginScissorModeScaled(int x, int y, int width, int height);
 void ui_end_scissor(void);
 int ui_textbox(Rectangle bounds, char *text, int textSize, bool editMode);
+void ui_placeholder(Rectangle bounds, const char *buf, int editing,
+                    const char *placeholder, int left_pad);
 void ui_textsel_begin_frame(int W, int H);
 void ui_textsel_end_frame(int W, int H);
 void ui_textsel_cancel_drag(void);
@@ -111,12 +113,27 @@ Font ui_pick_font(int eff_sz);
 void ui_draw_chevron_down(float cx, float cy, float size, Color color);
 void ui_draw_arrow_right(float x, float y, float len, Color color);
 void DrawRoundedPanel(Rectangle r, Color bg, Color border);
+void DrawCardPanel(Rectangle r, Color bg, Color border);
 Color ui_alpha(Color c, int a);
 Color ui_mix(Color a, Color b, float t);
+void ui_draw_brand_strip(int x, int y, int w, int h);
 void draw_ashwire_logo(float x, float y, float w, float h);
+void draw_ember_dot(float x, float y, float r);
 void draw_shield_icon(float cx, float cy, float s, Color fill, Color outline);
 void draw_led(float x, float y, float r, Color c, int pulse);
 void draw_dot_label(int x, int y, Color dot, const char *label, int size, Color text);
+void ui_icon_search(float cx, float cy, float s, Color c);
+void ui_icon_gear(float cx, float cy, float s, Color c);
+void ui_icon_spark(float cx, float cy, float s, Color c);
+void ui_icon_chevron_right(float cx, float cy, float s, Color c);
+void ui_icon_info(float cx, float cy, float s, Color c);
+void ui_tooltip(Rectangle trigger, const char *text);
+void ui_draw_tooltip_overlay(int W, int H);
+void ui_info_hint(int x, int y, const char *tooltip);
+int  ui_switch(int label_x, Rectangle r, int on, const char *label);
+int  ui_collapsible_header(Rectangle r, const char *title, const char *subtitle, int *expanded);
+void ui_view_banner(int x, int y, int w, const char *title, const char *subtitle,
+                    const char *right_meta, Color meta_col);
 const char *sev_tr(const char *sev);
 Color severity_color(const char *sev);
 Color cve_severity_color(const char *sev);

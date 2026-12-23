@@ -24,6 +24,7 @@ static char  g_fc_sf[16]   = "6343";
 static int   g_fc_rtr_tab  = 0;
 
 static int   g_pr_tcp      = 1;
+static int   g_pr_adv_open = 0;
 static char  g_pr_name[32] = "office-gw";
 static char  g_pr_ep[192]  = "127.0.0.1:9443";
 static char  g_pr_tok[128] = "";
@@ -52,65 +53,65 @@ static void sens_draw_agents(int px, int py, int pw, int ph) {
   AgentHostInfo agents[AGENT_MAX_HOSTS];
   int an = agent_server_get_agents(agents, AGENT_MAX_HOSTS);
 
-  int lw = (pw < 1040) ? 286 : 308;
-  int rw = pw - lw - 10;
+  int lw = (pw < 1040) ? 312 : 344;
+  int rw = pw - lw - UI_SPACE_3;
   Rectangle lp = {(float)px, (float)py, (float)lw, (float)ph};
-  Rectangle rp = {(float)(px + lw + 10), (float)py, (float)rw, (float)ph};
-  DrawRoundedPanel(lp, COLOR_PANEL, COLOR_BORDER);
-  DrawRoundedPanel(rp, COLOR_PANEL, COLOR_BORDER);
+  Rectangle rp = {(float)(px + lw + UI_SPACE_3), (float)py, (float)rw, (float)ph};
+  DrawRoundedPanel(lp, COLOR_SURFACE, COLOR_BORDER_SUBTLE);
+  DrawRoundedPanel(rp, COLOR_SURFACE, COLOR_BORDER_SUBTLE);
 
   /* LEFT: Compact Controls */
-  int x = px + 12, y = py + 12, w = lw - 24;
-  ui_section_header(x, y, w, "DEVICE AGENTS", COLOR_GREEN,
-                    ast.running ? "Running" : "Stopped",
-                    ast.running ? COLOR_GREEN : COLOR_TEXT_DIM);
+  int x = px + UI_SPACE_4, y = py + UI_SPACE_4, w = lw - UI_SPACE_4 * 2;
+  ui_section_header(x, y, w, "Device Agents", COLOR_ACCENT2,
+                    ast.running ? "Listening" : "Stopped",
+                    ast.running ? COLOR_OK : COLOR_TEXT_DIM);
   y += 20;
-  ui_clip_text(x, y, 7, COLOR_TEXT_DIM, w, "Monitor PCs without ARP spoofing.");
-  y += 18;
+  ui_clip_text(x, y, 7, COLOR_TEXT_DIM, w, "Install a lightweight agent on PCs for direct monitoring.");
+  y += 20;
 
-  DrawTextC("PORT", x, y + 5, 7, COLOR_TEXT_DIM);
-  sens_tb(601, (Rectangle){(float)(x + 36), (float)y, 62.0f, 22.0f}, g_as_port, (int)sizeof(g_as_port));
-  DrawTextC("TOKEN", x + 106, y + 5, 7, COLOR_TEXT_DIM);
-  int tw_in = w - 144;
+  DrawTextC("Port", x, y + 6, 7, COLOR_TEXT_DIM);
+  sens_tb(601, (Rectangle){(float)(x + 36), (float)y, 64.0f, 24.0f}, g_as_port, (int)sizeof(g_as_port));
+  DrawTextC("Secret", x + 108, y + 6, 7, COLOR_TEXT_DIM);
+  int tw_in = w - 150;
   if (tw_in < 70) tw_in = 70;
-  sens_tb(602, (Rectangle){(float)(x + 144), (float)y, (float)tw_in, 22.0f}, g_as_tok, (int)sizeof(g_as_tok));
-  if (!g_as_tok[0] && g_sens_edit != 602)
-    ui_clip_text(x + 150, y + 6, 7, COLOR_TEXT_DIM, tw_in - 10, "auto");
-  y += 30;
+  Rectangle tok_r = {(float)(x + 150), (float)y, (float)tw_in, 24.0f};
+  sens_tb(602, tok_r, g_as_tok, (int)sizeof(g_as_tok));
+  ui_placeholder(tok_r, g_as_tok, g_sens_edit == 602, "auto-generated", 0);
+  y += 34;
 
   if (!ast.running) {
-    int bw = ui_text_w("START", 8) + 28;
-    if (ui_btn_primary((Rectangle){(float)x, (float)y, (float)bw, 24.0f},
-                       "START", 1, 8)) {
+    int bw = ui_text_w("Start Listener", 8) + 28;
+    if (ui_btn_primary((Rectangle){(float)x, (float)y, (float)bw, 26.0f},
+                       "Start Listener", 1, 8)) {
       int p = atoi(g_as_port);
       if (agent_server_start("0.0.0.0", p > 0 ? p : 9444, g_as_tok[0] ? g_as_tok : NULL) == 0)
-        mon_notice_set("Agent receiver started");
+        mon_notice_set("Agent listener started");
       else
-        mon_notice_set("Could not start agent receiver");
+        mon_notice_set("Could not start agent listener");
     }
   } else {
-    int bw = ui_text_w("STOP", 8) + 28;
-    if (ui_btn_danger((Rectangle){(float)x, (float)y, (float)bw, 24.0f},
-                      "STOP", 1, 8)) {
+    int bw = ui_text_w("Stop Listener", 8) + 28;
+    if (ui_btn_danger((Rectangle){(float)x, (float)y, (float)bw, 26.0f},
+                      "Stop Listener", 1, 8)) {
       agent_server_stop();
-      mon_notice_set("Agent receiver stopped");
+      mon_notice_set("Agent listener stopped");
     }
   }
-  y += 36;
+  y += 40;
 
-  ui_section_header(x, y, w, "INSTALL COMMAND", COLOR_ACCENT2, "", COLOR_TEXT_DIM);
-  y += 20;
+  ui_section_header(x, y, w, "Quick Install Command", COLOR_ACCENT2, "Pick OS", COLOR_TEXT_MUTED);
+  y += 22;
 
   static const char *os_lbls[3] = {"Linux", "Windows", "macOS"};
   int ox = x;
   for (int i = 0; i < 3; i++) {
-    int ow = ui_text_w(os_lbls[i], 7) + 16;
-    if (ui_toggle_chip((Rectangle){(float)ox, (float)y, (float)ow, 20.0f},
+    int ow = ui_text_w(os_lbls[i], 7) + 18;
+    if (ui_toggle_chip((Rectangle){(float)ox, (float)y, (float)ow, 22.0f},
                        os_lbls[i], g_as_os_tab == i, COLOR_ACCENT2, 1, 7))
       g_as_os_tab = i;
-    ox += ow + 5;
+    ox += ow + 6;
   }
-  y += 26;
+  y += 30;
 
   const char *srv_ip = g_scan.local_ip[0] ? g_scan.local_ip : "<THIS_PC_IP>";
   int srv_port = ast.port > 0 ? ast.port : (atoi(g_as_port) > 0 ? atoi(g_as_port) : 9444);
@@ -181,53 +182,52 @@ static void sens_draw_agents(int px, int py, int pw, int ph) {
     }
   }
 
-  int box_h = nlines * 15 + 14;
-  if (box_h < 46) box_h = 46;
+  int box_h = nlines * 16 + 16;
+  if (box_h < 50) box_h = 50;
   Rectangle cbox = {(float)x, (float)y, (float)w, (float)box_h};
-  DrawRectangleRounded(cbox, 0.06f, 4, COLOR_TERMINAL_BG);
-  DrawRectangleRoundedLinesEx(cbox, 0.06f, 4, 1.0f, ui_alpha(COLOR_BORDER, 110));
+  DrawCardPanel(cbox, COLOR_TERMINAL_BG, COLOR_BORDER_SUBTLE);
   BeginScissorModeScaled(x + 2, y + 2, w - 4, box_h - 4);
   for (int li = 0; li < nlines; li++) {
-    DrawTextMono(lines[li], x + 8, y + 8 + li * 15, 7, COLOR_GREEN);
+    DrawTextMono(lines[li], x + 10, y + 9 + li * 16, 7, COLOR_YELLOW);
   }
   EndScissorMode();
-  y += box_h + 8;
+  y += box_h + 10;
 
-  int cpw = ui_text_w("COPY COMMAND", 7) + 20;
-  if (ui_action_btn((Rectangle){(float)x, (float)y, (float)cpw, 22.0f},
-                    "COPY COMMAND", COLOR_GREEN, 1, 7)) {
+  int cpw = ui_text_w("Copy Command", 8) + 22;
+  if (ui_btn_neutral((Rectangle){(float)x, (float)y, (float)cpw, 24.0f},
+                     "Copy Command", 1, 8)) {
     SetClipboardText(cmd);
-    mon_notice_set("Command copied to clipboard");
+    mon_notice_set("Install command copied to clipboard");
   }
 
   /* RIGHT: Connected Devices */
-  int rx = (int)rp.x + 12, ry = (int)rp.y + 12, rw_in = (int)rp.width - 24;
-  ui_section_header(rx, ry, rw_in, "CONNECTED DEVICES", COLOR_GREEN,
+  int rx = (int)rp.x + UI_SPACE_4, ry = (int)rp.y + UI_SPACE_4, rw_in = (int)rp.width - UI_SPACE_4 * 2;
+  ui_section_header(rx, ry, rw_in, "Connected Devices", COLOR_OK,
                     TextFormat("%d online", ast.connected_agents), COLOR_TEXT_DIM);
-  ry += 22;
+  ry += 24;
 
   int c_host = rx + 8;
   int c_ip   = rx + rw_in * 27 / 100;
   int c_mac  = rx + rw_in * 44 / 100;
   int c_conn = rx + rw_in * 63 / 100;
   int c_al   = rx + rw_in * 79 / 100;
-  DrawTextC("HOSTNAME / OS", c_host, ry, 7, COLOR_TEXT_DIM);
-  DrawTextC("IP ADDRESS", c_ip, ry, 7, COLOR_TEXT_DIM);
-  DrawTextC("MAC ADDRESS", c_mac, ry, 7, COLOR_TEXT_DIM);
-  DrawTextC("TRAFFIC", c_conn, ry, 7, COLOR_TEXT_DIM);
-  DrawTextC("ALERTS", c_al, ry, 7, COLOR_TEXT_DIM);
-  ry += 14;
-  DrawRectangle(rx, ry, rw_in, 1, ui_alpha(COLOR_BORDER, 90));
-  ry += 6;
+  DrawTextC("Device & OS", c_host, ry, 7, COLOR_TEXT_MUTED);
+  DrawTextC("IP Address", c_ip, ry, 7, COLOR_TEXT_MUTED);
+  DrawTextC("MAC Address", c_mac, ry, 7, COLOR_TEXT_MUTED);
+  DrawTextC("Activity", c_conn, ry, 7, COLOR_TEXT_MUTED);
+  DrawTextC("Alerts", c_al, ry, 7, COLOR_TEXT_MUTED);
+  ry += 16;
+  DrawRectangle(rx, ry, rw_in, 1, COLOR_BORDER_SUBTLE);
+  ry += 8;
 
-  int lh = (py + ph - 12) - ry;
+  int lh = (py + ph - UI_SPACE_4) - ry;
   if (lh < 40) lh = 40;
   Rectangle lr = {(float)rx, (float)ry, (float)rw_in, (float)lh};
-  DrawRectangleRounded(lr, 0.03f, 4, COLOR_TERMINAL_BG);
+  DrawCardPanel(lr, COLOR_TERMINAL_BG, COLOR_BORDER_SUBTLE);
   if (an == 0) {
-    ui_clip_text(rx + 12, ry + 14, 8, COLOR_TEXT_SEC, rw_in - 24, "No agents connected yet.");
-    ui_clip_text(rx + 12, ry + 32, 7, COLOR_TEXT_DIM, rw_in - 24,
-                 "Click START on the left, then run the copied command on any computer in your network.");
+    ui_clip_text(rx + 16, ry + 18, 9, COLOR_TEXT, rw_in - 32, "No device agents connected yet");
+    ui_clip_text(rx + 16, ry + 38, 8, COLOR_TEXT_DIM, rw_in - 32,
+                 "1. Click Start Listener on the left.  2. Copy the command and run it on any PC you want to monitor.");
     return;
   }
 
@@ -445,12 +445,19 @@ static void sens_draw_probes(int px, int py, int pw, int ph) {
   DrawTextC("TOKEN", x, y, 7, COLOR_TEXT_DIM); y += 12;
   sens_tb(623, (Rectangle){(float)x, (float)y, (float)w, 22.0f}, g_pr_tok, (int)sizeof(g_pr_tok)); y += 28;
 
-  DrawTextC("CERT PIN (optional)", x, y, 7, COLOR_TEXT_DIM); y += 12;
-  sens_tb(624, (Rectangle){(float)x, (float)y, (float)w, 22.0f}, g_pr_pin, (int)sizeof(g_pr_pin)); y += 30;
+  if (ui_collapsible_header((Rectangle){(float)x, (float)y, (float)w, 24.0f},
+                            "Advanced Security", "TLS cert pin", &g_pr_adv_open)) {
+    g_sens_edit = 0;
+  }
+  y += 30;
+  if (g_pr_adv_open) {
+    DrawTextC("TLS Certificate Pin (optional SHA-256)", x, y, 7, COLOR_TEXT_DIM); y += 14;
+    sens_tb(624, (Rectangle){(float)x, (float)y, (float)w, 24.0f}, g_pr_pin, (int)sizeof(g_pr_pin)); y += 32;
+  }
 
-  int cbw = ui_text_w("CONNECT", 8) + 26;
-  if (ui_btn_primary((Rectangle){(float)x, (float)y, (float)cbw, 24.0f},
-                     "CONNECT", sn < PROBE_MAX_SENSORS, 8)) {
+  int cbw = ui_text_w("Connect Sensor", 8) + 26;
+  if (ui_btn_primary((Rectangle){(float)x, (float)y, (float)cbw, 26.0f},
+                     "Connect Sensor", sn < PROBE_MAX_SENSORS, 8)) {
     probe_client_add_sensor(g_pr_name, g_pr_tcp, g_pr_ep, g_pr_tcp, g_pr_tok, g_pr_pin);
     mon_notice_set("Sensor added");
   }
@@ -520,17 +527,17 @@ static void sens_draw_probes(int px, int py, int pw, int ph) {
 }
 
 void draw_panel_sensors(int W, int H) {
-  const int pad = 12;
+  const int pad = UI_SPACE_4;
   int sub_y = GUI_HEADER_H;
-  static const char *labels[3] = { "AGENTS", "ROUTER FLOWS", "REMOTE PROBES" };
-  Color cols[3] = { COLOR_GREEN, COLOR_ACCENT2, COLOR_ACCENT };
+  static const char *labels[3] = { "Device Agents", "Router Flows", "Remote Probes" };
+  Color cols[3] = { COLOR_OK, COLOR_ACCENT2, COLOR_ACCENT };
   int hit = subtab_bar(W, 16, sub_y, labels, cols, 3, g_sens_subtab);
   if (hit >= 0) {
     g_sens_subtab = hit;
     g_sens_edit = 0;
   }
 
-  int py = sub_y + GUI_SUBBAR_H + 8;
+  int py = sub_y + GUI_SUBBAR_H + UI_SPACE_3;
   int ph = H - py - pad;
   int pw = W - pad * 2;
   if (ph < 180) ph = 180;

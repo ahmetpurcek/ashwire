@@ -738,7 +738,7 @@ static int aiw_render_action_card(AiUiMsg *m, int x, int y, int max_w,
         if (m->action_state == 0) {
             Rectangle ab = { (float)(x + max_w - 134), (float)by, 62.0f, 18.0f };
             Rectangle db = { (float)(x + max_w - 68),  (float)by, 60.0f, 18.0f };
-            if (ui_action_btn(ab, "APPLY", COLOR_GREEN, 1, 7)) {
+            if (ui_action_btn(ab, "Apply", COLOR_ACCENT2, 1, 7)) {
                 AiActionUiHooks hooks = {
                     .on_siphon_filter = aiw_action_siphon_cb,
                     .on_focus_host    = aiw_action_focus_cb,
@@ -752,14 +752,14 @@ static int aiw_render_action_card(AiUiMsg *m, int x, int y, int max_w,
                     mon_notice_set(res_msg);
                 }
             }
-            if (ui_action_btn(db, "DISMISS", COLOR_TEXT_DIM, 1, 7)) {
+            if (ui_action_btn(db, "Dismiss", COLOR_TEXT_DIM, 1, 7)) {
                 m->action_state = 2;
                 if (m->db_id > 0) storage_ai_update_action_state(m->db_id, 2);
             }
         } else if (m->action_state == 1) {
-            ui_pill_badge(x + max_w - 62, by, "APPLIED", 6, COLOR_GREEN);
+            ui_pill_badge(x + max_w - 62, by, "Applied", 6, COLOR_OK);
         } else {
-            ui_pill_badge(x + max_w - 72, by, "DISMISSED", 6, COLOR_TEXT_DIM);
+            ui_pill_badge(x + max_w - 72, by, "Dismissed", 6, COLOR_TEXT_DIM);
         }
     }
 
@@ -854,7 +854,11 @@ static void aiw_draw_pill(int W, int H) {
     }
 
     float cx = pr.x + pr.width * 0.5f + (side ? 1.0f : -1.0f);
-    draw_led(cx, pr.y + 18.0f, 3.0f, dot_c, pulse);
+    if (g_aiw.unread_reply) {
+        draw_ember_dot(cx, pr.y + 18.0f, 3.5f);
+    } else {
+        draw_led(cx, pr.y + 18.0f, 3.0f, dot_c, pulse);
+    }
 
     int lw = ui_text_w("AI", 8);
     DrawTextBold("AI", (int)roundf(cx - (float)lw * 0.5f), (int)(pr.y + 28.0f),
@@ -867,6 +871,7 @@ static void aiw_draw_pill(int W, int H) {
     }
     EndScissorMode();
     ui_textsel_pop_suppress();
+    if (!g_aiw.dragging) ui_tooltip(pr, "Open Ashwire AI Assistant (Ctrl+Shift+A) · Drag to move");
 }
 
 /* ======================== Main Non-Blocking Chatbot Window ======================== */
@@ -886,8 +891,9 @@ void gui_ai_draw_modal(int W, int H) {
 
     /* Subtle drop shadow + clean Ashwire panel */
     DrawRectangleRounded((Rectangle){ wr.x + 2.0f, wr.y + 4.0f, wr.width, wr.height },
-                         ui_roundness(wr, 7.0f), 8, (Color){ 0, 0, 0, 120 });
+                         ui_roundness(wr, UI_RADIUS_PANEL), 8, (Color){ 0, 0, 0, 130 });
     DrawRoundedPanel(wr, COLOR_PANEL, COLOR_BORDER);
+    ui_draw_brand_strip(wx + 2, wy + 1, ww - 4, 2);
 
     AiConfig cfg;
     ai_analyst_get_config(&cfg);
@@ -929,27 +935,33 @@ void gui_ai_draw_modal(int W, int H) {
     /* Header right buttons: [H] [+] [⤢] [_] */
     int rx = wx + ww - 8;
     rx -= 22;
-    if (ui_btn_ghost((Rectangle){ (float)rx, (float)hy, 22.0f, 19.0f }, "_", 0, 1, 8)) {
+    Rectangle rb_min = { (float)rx, (float)hy, 22.0f, 19.0f };
+    if (ui_btn_ghost(rb_min, "_", 0, 1, 8)) {
         aiw_close_window();
         return;
     }
+    ui_tooltip(rb_min, "Minimize AI panel");
     rx -= 24;
-    if (ui_btn_ghost((Rectangle){ (float)rx, (float)hy, 22.0f, 19.0f },
-                     g_aiw.expanded ? "<>" : "[]", 0, 1, 7)) {
+    Rectangle rb_exp = { (float)rx, (float)hy, 22.0f, 19.0f };
+    if (ui_btn_ghost(rb_exp, g_aiw.expanded ? "<>" : "[]", 0, 1, 7)) {
         g_aiw.expanded = !g_aiw.expanded;
     }
+    ui_tooltip(rb_exp, g_aiw.expanded ? "Compact size" : "Expand chat window");
     rx -= 24;
-    if (ui_btn_ghost((Rectangle){ (float)rx, (float)hy, 22.0f, 19.0f }, "+", 0, 1, 9)) {
+    Rectangle rb_new = { (float)rx, (float)hy, 22.0f, 19.0f };
+    if (ui_btn_ghost(rb_new, "+", 0, 1, 9)) {
         aiw_new_chat();
     }
+    ui_tooltip(rb_new, "Start a new chat");
     rx -= 26;
-    if (ui_toggle_chip((Rectangle){ (float)rx, (float)hy, 24.0f, 19.0f },
-                       "H", g_aiw.hist_open, COLOR_ACCENT2, 1, 7)) {
+    Rectangle rb_his = { (float)rx, (float)hy, 24.0f, 19.0f };
+    if (ui_toggle_chip(rb_his, "H", g_aiw.hist_open, COLOR_ACCENT2, 1, 7)) {
         g_aiw.hist_open = !g_aiw.hist_open;
         if (g_aiw.hist_open) aiw_refresh_sessions();
     }
+    ui_tooltip(rb_his, "Saved chat history");
 
-    DrawRectangle(wx + 1, wy + 34, ww - 2, 1, ui_alpha(COLOR_BORDER, 110));
+    DrawRectangle(wx + 1, wy + 34, ww - 2, 1, COLOR_BORDER_SUBTLE);
 
     /* ---- 2. Live Context Bar (24 px) ---- */
     int cy = wy + 35;
@@ -1238,18 +1250,16 @@ void gui_ai_draw_modal(int W, int H) {
         g_aiw.input_edit = CheckCollisionPointRec(GetMousePosition(), ibox) ? 1 : 0;
     }
     int tb_enter = ui_textbox(ibox, g_aiw.input, (int)sizeof(g_aiw.input), g_aiw.input_edit != 0);
-    if (!g_aiw.input[0] && !g_aiw.input_edit) {
-        ui_clip_text((int)ibox.x + 7, iy + 16, 7, ui_alpha(COLOR_TEXT_DIM, 165),
-                     (int)ibox.width - 14, "Ask about hosts, alerts, CVEs or filters...");
-    }
+    ui_placeholder(ibox, g_aiw.input, g_aiw.input_edit != 0,
+                   "Ask about hosts, alerts, CVEs or filters...", 0);
 
     Rectangle sbtn = { ibox.x + ibox.width + 6.0f, (float)(iy + 10), (float)btn_w, 24.0f };
     if (g_aiw.streaming) {
-        if (ui_action_btn(sbtn, "STOP", COLOR_RED, 1, 7)) {
+        if (ui_action_btn(sbtn, "Stop", COLOR_RED, 1, 7)) {
             ai_analyst_cancel(g_aiw.active_req_id);
         }
     } else {
-        int send_click = ui_btn_primary(sbtn, "SEND", g_aiw.input[0] != '\0', 7);
+        int send_click = ui_btn_primary(sbtn, "Send", g_aiw.input[0] != '\0', 7);
         int enter_hit  = (tb_enter || (g_aiw.input_edit && (IsKeyPressed(KEY_ENTER) || IsKeyPressed(KEY_KP_ENTER)))) &&
                          g_aiw.input[0] != '\0';
         if (send_click || enter_hit) {

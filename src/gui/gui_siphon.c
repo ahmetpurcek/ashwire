@@ -55,6 +55,8 @@ static char  g_bpf_input[192]  = "";
 static int   g_bpf_edit        = 0;
 static char  g_bpf_status[128] = "";
 static int   g_bpf_err         = 0;
+static int   g_nm_adv_open     = 0;  /* progressive disclosure: BPF + TLS Keylog */
+static int   g_nm_show_hex     = 0;  /* progressive disclosure: Raw Hex/ASCII dump */
 
 static char  g_keylog_input[256] = "";
 static int   g_keylog_edit       = 0;
@@ -455,28 +457,6 @@ void gui_siphon_select_target(const char *ip) {
   g_nm_flow_dirty = 1;
 }
 
-static int nm_switch(int label_x, Rectangle r, int on, const char *label) {
-  ui_textsel_register_btn(r);
-  int hov = CheckCollisionPointRec(GetMousePosition(), r);
-  int lmax = (int)r.x - label_x - 8;
-  if (lmax > 10) {
-    ui_textsel_push_suppress();
-    ui_clip_text(label_x, (int)(r.y + (r.height - 8) * 0.5f), 8,
-                 COLOR_TEXT_SEC, lmax, label);
-    ui_textsel_pop_suppress();
-  }
-  DrawRectangleRounded(r, 1.0f, 8, on ? ui_alpha(COLOR_GREEN, 56) : COLOR_SURFACE2);
-  DrawRectangleRoundedLinesEx(r, 1.0f, 8, 1.0f,
-                              on ? ui_alpha(COLOR_GREEN, 110)
-                                 : ui_alpha(COLOR_BORDER, 95));
-  float kx = on ? r.x + r.width - r.height + 2.0f : r.x + 2.0f;
-  DrawCircle((int)(kx + (r.height - 4.0f) * 0.5f),
-             (int)(r.y + r.height * 0.5f), r.height * 0.5f - 3.0f,
-             on ? COLOR_GREEN : COLOR_TEXT_DIM);
-  if (hov && IsMouseButtonPressed(MOUSE_BUTTON_LEFT)) return !on;
-  return on;
-}
-
 static Color nm_layer_color(const PduLayer *l) {
   if (!l) return COLOR_TEXT_SEC;
   switch (l->type) {
@@ -535,9 +515,9 @@ static void nm_draw_inspector(int x, int y, int w, int h,
   for (int li = 0; li < sel_p->layer_count; li++)
     if (sel_p->layers[li].type == LAYER_UDP) is_udp_pkt = 1;
 
-  int fw = ui_text_w("FILTER FLOW", 7) + 14;
-  Rectangle fbtn = {xbtn.x - 6.0f - (float)fw, (float)(y + 6), (float)fw, 18.0f};
-  if (ui_action_btn(fbtn, "FILTER FLOW", COLOR_ACCENT2, can_follow, 7)) {
+  int fw = ui_text_w("Filter Connection", 7) + 14;
+  Rectangle fbtn = {xbtn.x - 6.0f - (float)fw, (float)(y + 6), (float)fw, 20.0f};
+  if (ui_btn_neutral(fbtn, "Filter Connection", can_follow, 7)) {
     char expr[256];
     snprintf(expr, sizeof(expr),
              "ip.addr == %s and ip.addr == %s and %s.port == %s and %s.port == %s",
@@ -546,21 +526,33 @@ static void nm_draw_inspector(int x, int y, int w, int h,
              is_udp_pkt ? "udp" : "tcp", sel_p->dst_port);
     nm_set_filter(expr);
   }
+  ui_tooltip(fbtn, "Show only packets belonging to this specific connection");
 
   int lim = (int)fbtn.x - 8;
+  {
+    const char *hlbl = g_nm_show_hex ? "Hide Raw Hex" : "Raw Hex";
+    int hw = ui_text_w(hlbl, 7) + 14;
+    Rectangle hbtn = {(float)(lim - hw), (float)(y + 6), (float)hw, 20.0f};
+    if (ui_toggle_chip(hbtn, hlbl, g_nm_show_hex, COLOR_ACCENT2, 1, 7)) {
+      g_nm_show_hex = !g_nm_show_hex;
+    }
+    ui_tooltip(hbtn, "Show or hide raw hexadecimal & ASCII packet bytes");
+    lim = (int)hbtn.x - 6;
+  }
   if (can_follow && !is_udp_pkt) {
-    int sw = ui_text_w("TCP STREAM", 7) + 14;
-    Rectangle sbtn = {fbtn.x - 6.0f - (float)sw, (float)(y + 6), (float)sw, 18.0f};
-    if (ui_action_btn(sbtn, "TCP STREAM", COLOR_GREEN, 1, 7)) {
+    int sw = ui_text_w("Follow Stream", 7) + 14;
+    Rectangle sbtn = {(float)(lim - sw), (float)(y + 6), (float)sw, 20.0f};
+    if (ui_btn_neutral(sbtn, "Follow Stream", 1, 7)) {
       nm_open_tcp_stream(sel_p);
     }
+    ui_tooltip(sbtn, "Reconstruct the full conversation sent over this TCP connection");
     lim = (int)sbtn.x - 8;
   }
 
-  /* Sol ust: Paket basligi + protokol + VLAN + boyut + Domain/SNI rozeti */
-  snprintf(buf, sizeof(buf), "PACKET #%d", sel_p->packet_number);
-  DrawTextC(buf, cx, y + 9, 9, COLOR_TEXT);
-  int bx = cx + ui_text_w(buf, 9) + 8;
+  /* Left header: Packet # + protocol + size + Domain/SNI badge */
+  snprintf(buf, sizeof(buf), "Packet #%d", sel_p->packet_number);
+  DrawTextBold(buf, cx, y + 9, 10, 0.3f, COLOR_TEXT);
+  int bx = cx + ui_bold_w_sp(buf, 10, 0.3f) + 10;
 
   if (bx + ui_text_w(sel_p->protocol, 7) + 12 <= lim)
     bx += ui_pill_badge(bx, y + 7, sel_p->protocol, 7,
@@ -604,9 +596,9 @@ static void nm_draw_inspector(int x, int y, int w, int h,
   int body_h = h - 42;
   if (body_h < 40) return;
 
-  int split_gap = 8;
-  int left_w = (w - 20 - split_gap) * 48 / 100;
-  if (left_w < 200) left_w = (w - 20 - split_gap) / 2;
+  int split_gap = 10;
+  int left_w = g_nm_show_hex ? ((w - 20 - split_gap) * 48 / 100) : (w - 20);
+  if (g_nm_show_hex && left_w < 200) left_w = (w - 20 - split_gap) / 2;
   int right_x = cx + left_w + split_gap;
   int right_w = (x + w - 10) - right_x;
 
@@ -734,8 +726,8 @@ static void nm_draw_inspector(int x, int y, int w, int h,
                             &g_scroll_pdu_detail);
   }
 
-  /* ---- Sag: Hex & ASCII Dump (Katman Byte Vurgulu) ---- */
-  {
+  /* ---- Right: Raw Hex & ASCII Dump (Progressive Disclosure) ---- */
+  if (g_nm_show_hex && right_w >= 180) {
     Rectangle ha = {(float)right_x, (float)body_y, (float)right_w, (float)body_h};
     DrawRectangleRounded(ha, ui_roundness(ha, 4.0f), 4, COLOR_TERMINAL_BG);
     DrawRectangleRoundedLinesEx(ha, ui_roundness(ha, 4.0f), 4, 1.0f, ui_alpha(COLOR_BORDER, 80));
@@ -828,8 +820,8 @@ static void nm_draw_inspector(int x, int y, int w, int h,
 void draw_panel_siphon(int W, int H) {
   if (nm_bufs_ensure() != 0) return;
   int py      = GUI_CONTENT_Y;
-  int pad     = 12;
-  int gap     = 10;
+  int pad     = UI_SPACE_4;
+  int gap     = UI_SPACE_3;
   int panel_h = H - py - pad;
   if (panel_h < 220) panel_h = 220;
   int modal_open = (g_pcap_modal_open || g_stream_modal_open || g_obj_modal_open);
@@ -842,7 +834,7 @@ void draw_panel_siphon(int W, int H) {
     full_monitor_get_stats(&g_nm_stats);
   }
 
-  int ctrl_w   = (W < 1020) ? 284 : 316;
+  int ctrl_w   = (W < 1020) ? 296 : 328;
   int rx       = pad + ctrl_w + gap;
   int result_w = W - rx - pad;
   if (result_w < 320) result_w = 320;
@@ -909,39 +901,42 @@ void draw_panel_siphon(int W, int H) {
 
   /* ==================== SOL PANEL: KONTROLLER ==================== */
   {
-    int lx = pad + 12;
-    int lw = ctrl_w - 24;
-    int cy = py + 10;
+    int lx = pad + UI_SPACE_4;
+    int lw = ctrl_w - UI_SPACE_4 * 2;
+    int cy = py + UI_SPACE_3;
 
     DrawRoundedPanel((Rectangle){(float)pad, (float)py, (float)ctrl_w,
                                  (float)panel_h},
-                     COLOR_SURFACE, ui_alpha(COLOR_BORDER, 130));
+                     COLOR_SURFACE, COLOR_BORDER_SUBTLE);
 
-    /* Baslik + Yakalama Modu */
-    DrawTextC("SIPHON", lx, cy, 12, COLOR_TEXT);
+    /* Title + Capture Status */
+    DrawTextBold("SIPHON", lx, cy, 12, 0.4f, COLOR_TEXT);
     {
       int mode = full_monitor_get_mode();
-      const char *mstr = (mode == 2) ? "PCAP" : (mode == 1) ? "PROCFS" : "OFF";
-      Color mc = (mode == 2) ? COLOR_GREEN
+      const char *mstr = (mode == 2) ? "Live Capture" : (mode == 1) ? "Local Only" : "Idle";
+      Color mc = (mode == 2) ? COLOR_OK
                              : (mode == 1 ? COLOR_ACCENT2 : COLOR_TEXT_DIM);
       int mw = ui_text_w(mstr, 7);
-      int mx = pad + ctrl_w - 12 - mw;
-      draw_led((float)(mx - 8), (float)(cy + 7), 2.8f, mc, mode != 0);
-      DrawTextC(mstr, mx, cy + 3, 7, mc);
+      int mx = pad + ctrl_w - UI_SPACE_4 - mw;
+      if (mode == 2) draw_ember_dot((float)(mx - 9), (float)(cy + 7), 2.8f);
+      else           DrawCircle(mx - 9, cy + 7, 2.5f, mc);
+      DrawTextC(mstr, mx, cy + 2, 7, mc);
     }
-    cy += 22;
+    cy += 18;
+    ui_clip_text(lx, cy, 7, COLOR_TEXT_DIM, lw, "Packet Inspector — see live device traffic");
+    cy += 20;
 
-    /* --- 1. Hedef IP secimi --- */
+    /* --- 1. Select Device --- */
     {
       char hhint[64];
       if (g_nm_target[0])
         snprintf(hhint, sizeof(hhint), "%s", g_nm_target);
       else
         snprintf(hhint, sizeof(hhint), "%d watched", g_mon_count);
-      ui_section_header(lx, cy, lw, "TARGET HOST", COLOR_ACCENT, hhint,
+      ui_section_header(lx, cy, lw, "Select Device", COLOR_ACCENT, hhint,
                         g_nm_target[0] ? COLOR_ACCENT2 : COLOR_TEXT_DIM);
     }
-    cy += 15;
+    cy += 18;
 
     int ip_list_h = 112;
     Rectangle ip_area = {(float)lx, (float)cy, (float)lw, (float)ip_list_h};
@@ -1015,31 +1010,30 @@ void draw_panel_siphon(int W, int H) {
                             (float)ip_list_h, ip_content, &g_scroll_nm_devices);
     cy += ip_list_h + 10;
 
-    /* --- 2. Akis Kontrolu & MITM Sagligi --- */
+    /* --- 2. Stream Controls --- */
     {
       const char *ahint = (g_capture_all || g_capture_active_ip[0])
                               ? (g_nm_flow_paused ? "paused" : "live")
                               : "idle";
       Color ahc = (g_capture_all || g_capture_active_ip[0])
-                      ? (g_nm_flow_paused ? COLOR_ACCENT2 : COLOR_GREEN)
+                      ? (g_nm_flow_paused ? COLOR_ACCENT2 : COLOR_OK)
                       : COLOR_TEXT_DIM;
-      ui_section_header(lx, cy, lw, "STREAM CONTROL", COLOR_GREEN, ahint, ahc);
+      ui_section_header(lx, cy, lw, "Capture Controls", COLOR_OK, ahint, ahc);
     }
-    cy += 16;
+    cy += 18;
 
     {
       int monitoring = (g_capture_all || g_capture_active_ip[0]);
-      const char *flbl = g_nm_flow_paused ? "RESUME" : "PAUSE";
+      const char *flbl = g_nm_flow_paused ? "Resume" : "Pause";
       int w1 = ui_text_w(flbl, 8) + 20;
-      int w2 = ui_text_w("CLEAR BUFFER", 8) + 20;
-      if (ui_action_btn((Rectangle){(float)lx, (float)cy, (float)w1, 22.0f},
-                        flbl, g_nm_flow_paused ? COLOR_GREEN : COLOR_ACCENT2,
-                        monitoring, 8)) {
+      int w2 = ui_text_w("Clear List", 8) + 20;
+      if (ui_btn_neutral((Rectangle){(float)lx, (float)cy, (float)w1, 24.0f},
+                         flbl, monitoring, 8)) {
         g_nm_flow_paused = !g_nm_flow_paused;
         g_nm_flow_dirty = 1;
       }
-      if (ui_action_btn((Rectangle){(float)(lx + w1 + 6), (float)cy, (float)w2, 22.0f},
-                        "CLEAR BUFFER", COLOR_RED, c0 > 0 || nm_dpc > 0, 8)) {
+      if (ui_btn_danger((Rectangle){(float)(lx + w1 + 6), (float)cy, (float)w2, 24.0f},
+                        "Clear List", c0 > 0 || nm_dpc > 0, 8)) {
         full_monitor_clear();
         g_scroll_nm_flows = 0;
         g_nm_auto_scroll = 1;
@@ -1051,19 +1045,19 @@ void draw_panel_siphon(int W, int H) {
         g_nm_flow_dirty = 1;
       }
     }
-    cy += 28;
+    cy += 30;
 
-    /* Kendi ARP trafigini gizle anahtari */
+    /* Hide own ARP traffic switch */
     {
       int prev = g_nm_hide_own_arp;
-      g_nm_hide_own_arp = nm_switch(
-          lx, (Rectangle){(float)(lx + lw - 30), (float)cy, 30.0f, 14.0f},
-          g_nm_hide_own_arp, "Hide local ARP traffic");
+      g_nm_hide_own_arp = ui_switch(
+          lx, (Rectangle){(float)(lx + lw - 32), (float)cy, 32.0f, 16.0f},
+          g_nm_hide_own_arp, "Hide background ARP noise");
       if (g_nm_hide_own_arp != prev) g_nm_flow_dirty = 1;
     }
-    cy += 20;
+    cy += 24;
 
-    /* MITM / ARP spoof durum kutusu */
+    /* Gateway capture status card */
     if (capture_for_this || g_capture_all) {
       int spoof_on = arp_spoof_is_running();
       int mitm     = arp_spoof_get_full_mitm();
@@ -1072,50 +1066,48 @@ void draw_panel_siphon(int W, int H) {
       int fwd6     = arp_spoof_ipv6_forward_status();
       int wlan     = (g_scan.local_iface[0] == 'w' && g_scan.local_iface[1] == 'l');
 
-      int box_h = 44 + (!spoof_on ? 14 : 0) + (wlan ? 14 : 0);
+      int box_h = 46 + (!spoof_on ? 14 : 0) + (wlan ? 14 : 0);
       Rectangle mb = {(float)lx, (float)cy, (float)lw, (float)box_h};
-      DrawRectangleRounded(mb, ui_roundness(mb, 4.0f), 4, COLOR_TERMINAL_BG);
-      DrawRectangleRoundedLinesEx(mb, ui_roundness(mb, 4.0f), 4, 1.0f,
-                                  ui_alpha(COLOR_BORDER, 90));
+      DrawCardPanel(mb, COLOR_TERMINAL_BG, COLOR_BORDER_SUBTLE);
 
-      int my = cy + 6;
-      draw_led((float)(lx + 9), (float)(my + 5), 2.5f,
-               spoof_on ? COLOR_GREEN : COLOR_RED, spoof_on);
-      DrawTextC(spoof_on ? "ARP SPOOF: ACTIVE" : "ARP SPOOF: OFF",
-                lx + 17, my, 8, spoof_on ? COLOR_GREEN : COLOR_RED);
+      int my = cy + 7;
+      if (spoof_on) draw_ember_dot((float)(lx + 10), (float)(my + 5), 2.7f);
+      else          DrawCircle(lx + 10, my + 5, 2.5f, COLOR_RED);
+      DrawTextBold(spoof_on ? "Gateway Mirror: Active" : "Gateway Mirror: Off",
+                   lx + 19, my, 8, 0.2f, spoof_on ? COLOR_OK : COLOR_RED);
       snprintf(buf, sizeof(buf), "v4:%s v6:%s",
-               fwd4 == 1 ? "ON" : (fwd4 == 0 ? "OFF" : "?"),
-               fwd6 == 1 ? "ON" : (fwd6 == 0 ? "OFF" : "?"));
-      DrawTextC(buf, lx + lw - ui_text_w(buf, 7) - 6, my + 1, 7,
-                fwd4 == 1 ? COLOR_TEXT_SEC : COLOR_ACCENT2);
-      my += 15;
+               fwd4 == 1 ? "On" : (fwd4 == 0 ? "Off" : "?"),
+               fwd6 == 1 ? "On" : (fwd6 == 0 ? "Off" : "?"));
+      DrawTextMono(buf, lx + lw - ui_mono_w(buf, 7) - 8, my + 1, 7,
+                   fwd4 == 1 ? COLOR_TEXT_DIM : COLOR_ACCENT2);
+      my += 16;
 
       if (mitm)
-        snprintf(buf, sizeof(buf), "FULL MITM: target <-> %d hosts", pcount);
+        snprintf(buf, sizeof(buf), "Capturing device <-> %d LAN peers", pcount);
       else if (g_capture_all)
-        snprintf(buf, sizeof(buf), "%d hosts monitored via gateway",
+        snprintf(buf, sizeof(buf), "Watching %d devices through router",
                  arp_spoof_get_target_count());
       else
-        snprintf(buf, sizeof(buf), "Target packet capture");
-      ui_clip_text(lx + 8, my, 7, mitm ? COLOR_SOFT_ORANGE : COLOR_TEXT_SEC,
-                   lw - 16, buf);
+        snprintf(buf, sizeof(buf), "Watching selected device traffic");
+      ui_clip_text(lx + 10, my, 7, mitm ? COLOR_SOFT_ORANGE : COLOR_TEXT_SEC,
+                   lw - 20, buf);
       my += 14;
 
       if (!spoof_on) {
-        ui_clip_text(lx + 8, my, 7, COLOR_RED, lw - 16,
-                     "Requires root / cap_net_raw.");
+        ui_clip_text(lx + 10, my, 7, COLOR_RED, lw - 20,
+                     "Needs administrator privileges for raw capture.");
         my += 14;
       }
       if (wlan) {
-        ui_clip_text(lx + 8, my, 7, COLOR_ACCENT2, lw - 16,
-                     "Wi-Fi note: Ethernet / SPAN recommended.");
+        ui_clip_text(lx + 10, my, 7, COLOR_ACCENT2, lw - 20,
+                     "Tip: Wired Ethernet gives fuller visibility than Wi-Fi.");
       }
-      cy += box_h + 10;
+      cy += box_h + 12;
     } else {
       cy += 4;
     }
 
-    /* --- 3. PCAP Disk Kaydi (duzenlenebilir yol + zaman damgali ad) --- */
+    /* --- 3. Save Capture (PCAP) --- */
     {
       int rec = full_monitor_pcap_record_is_active();
       char rhint[48];
@@ -1124,16 +1116,16 @@ void draw_panel_siphon(int W, int H) {
                  full_monitor_pcap_record_bytes() / 1024.0);
       else
         snprintf(rhint, sizeof(rhint), "ready");
-      ui_section_header(lx, cy, lw, "PCAP RECORDING", COLOR_ACCENT2, rhint,
-                        rec ? COLOR_GREEN : COLOR_TEXT_DIM);
+      ui_section_header(lx, cy, lw, "Save Capture (PCAP)", COLOR_ACCENT2, rhint,
+                        rec ? COLOR_OK : COLOR_TEXT_MUTED);
     }
-    cy += 15;
+    cy += 18;
 
     {
       int rec = full_monitor_pcap_record_is_active();
-      int ts_w = ui_text_w("STAMP", 7) + 14;
-      Rectangle pbox = {(float)lx, (float)cy, (float)(lw - ts_w - 4), 21.0f};
-      Rectangle tbtn = {pbox.x + pbox.width + 4.0f, (float)cy, (float)ts_w, 21.0f};
+      int ts_w = ui_text_w("Timestamp", 7) + 14;
+      Rectangle pbox = {(float)lx, (float)cy, (float)(lw - ts_w - 6), 24.0f};
+      Rectangle tbtn = {pbox.x + pbox.width + 6.0f, (float)cy, (float)ts_w, 24.0f};
       if (IsMouseButtonPressed(MOUSE_BUTTON_LEFT)) {
         if (!rec && CheckCollisionPointRec(GetMousePosition(), pbox)) {
           g_pcap_path_edit = 1;
@@ -1145,11 +1137,9 @@ void draw_panel_siphon(int W, int H) {
       if (rec) {
         char active_path[192];
         full_monitor_pcap_record_path(active_path, sizeof(active_path));
-        DrawRectangleRounded(pbox, 0.12f, 4, (Color){18, 18, 20, 255});
-        DrawRectangleRoundedLinesEx(pbox, 0.12f, 4, 1.0f,
-                                    ui_alpha(COLOR_GREEN, 130));
-        ui_clip_text((int)pbox.x + 6, (int)pbox.y + 6, 7, COLOR_TEXT_SEC,
-                     (int)pbox.width - 12,
+        DrawCardPanel(pbox, COLOR_TERMINAL_BG, ui_alpha(COLOR_ACCENT2, 140));
+        ui_clip_text((int)pbox.x + 8, (int)pbox.y + 7, 7, COLOR_TEXT_SEC,
+                     (int)pbox.width - 14,
                      active_path[0] ? active_path : g_pcap_path);
       } else {
         GuiTextBox(pbox, g_pcap_path, (int)sizeof(g_pcap_path),
@@ -1157,7 +1147,7 @@ void draw_panel_siphon(int W, int H) {
         if (IsKeyPressed(KEY_ENTER) || IsKeyPressed(KEY_ESCAPE))
           g_pcap_path_edit = 0;
       }
-      if (ui_action_btn(tbtn, "STAMP", COLOR_ACCENT2, !rec, 7)) {
+      if (ui_btn_neutral(tbtn, "Timestamp", !rec, 7)) {
         time_t now = time(NULL);
         struct tm tmv;
         localtime_r(&now, &tmv);
@@ -1166,44 +1156,47 @@ void draw_panel_siphon(int W, int H) {
                  tmv.tm_year + 1900, tmv.tm_mon + 1, tmv.tm_mday,
                  tmv.tm_hour, tmv.tm_min, tmv.tm_sec);
       }
-      cy += 26;
+      cy += 28;
 
       int can_rec = (g_capture_all || g_capture_active_ip[0] != '\0');
-      const char *rlbl = rec ? "STOP RECORDING" : "RECORD PCAP";
+      const char *rlbl = rec ? "Stop Recording" : "Record to File";
       int rbw = ui_text_w(rlbl, 8) + (rec ? 36 : 24);
       if (rbw > lw) rbw = lw;
-      Rectangle rbtn = {(float)lx, (float)cy, (float)rbw, 22.0f};
+      Rectangle rbtn = {(float)lx, (float)cy, (float)rbw, 24.0f};
       if (rec) {
-        if (ui_action_btn(rbtn, rlbl, COLOR_RED, 1, 8)) {
+        if (ui_btn_danger(rbtn, rlbl, 1, 8)) {
           full_monitor_pcap_record_stop();
           g_pcap_rec_fail = 0;
         }
-        draw_led(rbtn.x + 10.0f, rbtn.y + 11.0f, 3.0f, COLOR_RED, 1);
+        draw_ember_dot(rbtn.x + 10.0f, rbtn.y + 12.0f, 3.0f);
       } else {
-        if (ui_action_btn(rbtn, rlbl, COLOR_GREEN, can_rec, 8)) {
+        if (ui_btn_neutral(rbtn, rlbl, can_rec, 8)) {
           const char *path = g_pcap_path[0] ? g_pcap_path : "/tmp/ashwire.pcap";
           g_pcap_rec_fail = (full_monitor_pcap_record_start(path) != 0);
         }
       }
-      cy += 26;
+      cy += 30;
       if (g_pcap_rec_fail) {
         ui_clip_text(lx, cy, 7, COLOR_RED, lw,
-                     "Cannot start recording (capture active & path writable).");
+                     "Cannot record: ensure capture is running and path is writable.");
         cy += 14;
       }
     }
-    cy += 6;
+    cy += 4;
 
-    /* --- 3b. BPF Capture Filter & SSLKEYLOGFILE TLS Decryption --- */
-    if (cy + 94 < py + panel_h - 110) {
-      ui_section_header(lx, cy, lw, "BPF & TLS KEYLOG", COLOR_AMBER,
-                        tls_keylog_count() > 0 ? "keylog ON" : "optional",
-                        tls_keylog_count() > 0 ? COLOR_GREEN : COLOR_TEXT_DIM);
-      cy += 15;
-
-      int apw = ui_text_w("BPF", 7) + 14;
-      Rectangle bpf_box = {(float)lx, (float)cy, (float)(lw - apw - 4), 20.0f};
-      Rectangle bpf_btn = {bpf_box.x + bpf_box.width + 4.0f, (float)cy, (float)apw, 20.0f};
+    /* --- 3b. Progressive Disclosure: Advanced Capture (BPF Filter & TLS Keylog) --- */
+    {
+      Rectangle adv_r = {(float)lx, (float)cy, (float)lw, 24.0f};
+      ui_collapsible_header(adv_r, "Advanced Capture",
+                            tls_keylog_count() > 0 ? "Keylog loaded" : "BPF · TLS Decrypt",
+                            &g_nm_adv_open);
+      ui_tooltip(adv_r, "Optional kernel-level BPF capture filters and TLS decryption key logs");
+      cy += 30;
+    }
+    if (g_nm_adv_open && cy + 72 < py + panel_h - 60) {
+      int apw = ui_text_w("Apply", 7) + 14;
+      Rectangle bpf_box = {(float)lx, (float)cy, (float)(lw - apw - 6), 22.0f};
+      Rectangle bpf_btn = {bpf_box.x + bpf_box.width + 6.0f, (float)cy, (float)apw, 22.0f};
       if (IsMouseButtonPressed(MOUSE_BUTTON_LEFT)) {
         if (CheckCollisionPointRec(GetMousePosition(), bpf_box)) {
           g_bpf_edit = 1; g_keylog_edit = 0; g_pcap_path_edit = 0; g_pkt_filter_active = 0;
@@ -1212,26 +1205,24 @@ void draw_panel_siphon(int W, int H) {
         }
       }
       int bpf_ent = GuiTextBox(bpf_box, g_bpf_input, (int)sizeof(g_bpf_input), g_bpf_edit != 0);
-      if (!g_bpf_input[0] && !g_bpf_edit)
-        ui_clip_text((int)bpf_box.x + 6, (int)bpf_box.y + 5, 7, COLOR_TEXT_DIM,
-                     (int)bpf_box.width - 10, "BPF: e.g. tcp port 443");
-      if (ui_action_btn(bpf_btn, "BPF", COLOR_AMBER, 1, 7) || (bpf_ent && g_bpf_edit)) {
+      ui_placeholder(bpf_box, g_bpf_input, g_bpf_edit != 0, "BPF filter (e.g. tcp port 443)", 0);
+      if (ui_btn_neutral(bpf_btn, "Apply", 1, 7) || (bpf_ent && g_bpf_edit)) {
         char berr[128] = "";
         if (full_monitor_set_bpf(g_bpf_input, berr, sizeof(berr)) == 0) {
           g_bpf_err = 0;
           snprintf(g_bpf_status, sizeof(g_bpf_status),
-                   g_bpf_input[0] ? "BPF applied" : "BPF cleared");
+                   g_bpf_input[0] ? "Capture filter applied" : "Capture filter cleared");
         } else {
           g_bpf_err = 1;
-          snprintf(g_bpf_status, sizeof(g_bpf_status), "BPF error: %.80s", berr);
+          snprintf(g_bpf_status, sizeof(g_bpf_status), "Filter error: %.80s", berr);
         }
         g_bpf_edit = 0;
       }
-      cy += 24;
+      cy += 26;
 
-      int klw = ui_text_w("LOAD", 7) + 14;
-      Rectangle kl_box = {(float)lx, (float)cy, (float)(lw - klw - 4), 20.0f};
-      Rectangle kl_btn = {kl_box.x + kl_box.width + 4.0f, (float)cy, (float)klw, 20.0f};
+      int klw = ui_text_w("Load", 7) + 14;
+      Rectangle kl_box = {(float)lx, (float)cy, (float)(lw - klw - 6), 22.0f};
+      Rectangle kl_btn = {kl_box.x + kl_box.width + 6.0f, (float)cy, (float)klw, 22.0f};
       if (IsMouseButtonPressed(MOUSE_BUTTON_LEFT)) {
         if (CheckCollisionPointRec(GetMousePosition(), kl_box)) {
           g_keylog_edit = 1; g_bpf_edit = 0; g_pcap_path_edit = 0; g_pkt_filter_active = 0;
@@ -1240,23 +1231,21 @@ void draw_panel_siphon(int W, int H) {
         }
       }
       int kl_ent = GuiTextBox(kl_box, g_keylog_input, (int)sizeof(g_keylog_input), g_keylog_edit != 0);
-      if (!g_keylog_input[0] && !g_keylog_edit)
-        ui_clip_text((int)kl_box.x + 6, (int)kl_box.y + 5, 7, COLOR_TEXT_DIM,
-                     (int)kl_box.width - 10, "SSLKEYLOGFILE path...");
-      if (ui_action_btn(kl_btn, "LOAD", COLOR_GREEN, g_keylog_input[0] != '\0', 7) ||
+      ui_placeholder(kl_box, g_keylog_input, g_keylog_edit != 0, "TLS keylog file (SSLKEYLOGFILE)...", 0);
+      if (ui_btn_neutral(kl_btn, "Load", g_keylog_input[0] != '\0', 7) ||
           (kl_ent && g_keylog_edit && g_keylog_input[0])) {
         int n = tls_keylog_load(g_keylog_input);
         if (n >= 0) snprintf(g_keylog_status, sizeof(g_keylog_status), "Loaded %d TLS secrets", n);
         else        snprintf(g_keylog_status, sizeof(g_keylog_status), "Cannot read keylog file");
         g_keylog_edit = 0;
       }
-      cy += 22;
+      cy += 24;
       if (g_bpf_status[0] || g_keylog_status[0]) {
         const char *st_txt = g_bpf_err ? g_bpf_status : (g_keylog_status[0] ? g_keylog_status : g_bpf_status);
-        ui_clip_text(lx, cy, 7, g_bpf_err ? COLOR_RED : COLOR_GREEN, lw, st_txt);
-        cy += 13;
+        ui_clip_text(lx, cy, 7, g_bpf_err ? COLOR_RED : COLOR_OK, lw, st_txt);
+        cy += 14;
       }
-      cy += 4;
+      cy += 6;
     }
 
     /* --- 4. Protokol Dagilimi (FullStats — yeni Wireshark ozeti) --- */
@@ -1266,7 +1255,7 @@ void draw_panel_siphon(int W, int H) {
       if (rem >= 80) {
         char thint[32];
         snprintf(thint, sizeof(thint), "%d total", g_nm_stats.total);
-        ui_section_header(lx, cy, lw, "PROTOCOL MIX", COLOR_SOFT_ORANGE,
+        ui_section_header(lx, cy, lw, "Protocol Mix", COLOR_SOFT_ORANGE,
                           thint, COLOR_TEXT_DIM);
         cy += 15;
 
@@ -1310,7 +1299,7 @@ void draw_panel_siphon(int W, int H) {
     {
       int ly = py + panel_h - 48;
       DrawRectangle(lx, ly, lw, 1, ui_alpha(COLOR_BORDER, 90));
-      DrawTextC("ACTIVITY (last 12)", lx, ly + 7, 7, COLOR_TEXT_DIM);
+      DrawTextC("Recent Activity (last 12)", lx, ly + 7, 7, COLOR_TEXT_DIM);
       if (have_own_mac) {
         DrawTextC(own_mac_buf, lx + lw - ui_text_w(own_mac_buf, 7), ly + 7, 7,
                   COLOR_TEXT_DIM);
@@ -1412,8 +1401,8 @@ void draw_panel_siphon(int W, int H) {
 
   /* Baslik + paket sayaci + zaman formati cipleri */
   {
-    /* Sag: Zaman formati secici (TIME / REL / DELTA) + OPEN PCAP / EVIDENCE */
-    const char *tmodes[3] = { "TIME", "REL", "DELTA" };
+    /* Right toolbar: Time format + Open/Save PCAP + Files + Traffic Graph + Conversations */
+    const char *tmodes[3] = { "Clock", "Rel", "Delta" };
     int tws[3];
     int total_tw = 0;
     for (int i = 0; i < 3; i++) {
@@ -1423,29 +1412,30 @@ void draw_panel_siphon(int W, int H) {
     int tx = rx + result_w - 10 - total_tw;
     int tlim = tx - 10;
     for (int i = 0; i < 3; i++) {
-      if (ui_toggle_chip((Rectangle){(float)tx, (float)(py + 6), (float)tws[i], 18.0f},
+      if (ui_toggle_chip((Rectangle){(float)tx, (float)(py + 7), (float)tws[i], 20.0f},
                          tmodes[i], g_nm_time_mode == i, COLOR_ACCENT2, 1, 7))
         g_nm_time_mode = i;
       tx += tws[i] + 3;
     }
 
-    int opw = ui_text_w("OPEN PCAP", 7) + 14;
+    int opw = ui_text_w("Open File", 7) + 14;
     int opx = tlim - opw;
     if (opx > rx + 210) {
-      if (ui_action_btn((Rectangle){(float)opx, (float)(py + 6), (float)opw, 18.0f},
-                        "OPEN PCAP", COLOR_GREEN, 1, 7)) {
+      Rectangle obr = {(float)opx, (float)(py + 7), (float)opw, 20.0f};
+      if (ui_btn_neutral(obr, "Open File", 1, 7)) {
         nm_refresh_evidence_list();
         g_pcap_modal_open = 1;
         g_pcap_modal_just_opened = 1;
       }
+      ui_tooltip(obr, "Open a saved .pcap/.pcapng capture file for offline inspection");
       tlim = opx - 6;
     }
     {
-      int exw = ui_text_w("EXPORT PCAP", 7) + 12;
+      int exw = ui_text_w("Export", 7) + 14;
       int exx = tlim - exw;
-      if (exx > rx + 260) {
-        if (ui_action_btn((Rectangle){(float)exx, (float)(py + 6), (float)exw, 18.0f},
-                          "EXPORT PCAP", COLOR_ACCENT2, nm_dpc > 0, 7)) {
+      if (exx > rx + 250) {
+        Rectangle exr = {(float)exx, (float)(py + 7), (float)exw, 20.0f};
+        if (ui_btn_neutral(exr, "Export", nm_dpc > 0, 7)) {
           time_t now = time(NULL);
           struct tm tmv;
           localtime_r(&now, &tmv);
@@ -1467,15 +1457,16 @@ void draw_panel_siphon(int W, int H) {
             }
           }
         }
+        ui_tooltip(exr, "Save currently filtered packets as a .pcap file");
         tlim = exx - 6;
       }
     }
     {
-      int obw = ui_text_w("OBJECTS", 7) + 12;
+      int obw = ui_text_w("Files", 7) + 14;
       int obx = tlim - obw;
-      if (obx > rx + 260) {
-        if (ui_action_btn((Rectangle){(float)obx, (float)(py + 6), (float)obw, 18.0f},
-                          "OBJECTS", COLOR_SOFT_ORANGE, nm_dpc > 0, 7)) {
+      if (obx > rx + 250) {
+        Rectangle obrr = {(float)obx, (float)(py + 7), (float)obw, 20.0f};
+        if (ui_btn_neutral(obrr, "Files", nm_dpc > 0, 7)) {
           object_export_free(&g_obj_list);
           PacketRecord *flat = (PacketRecord *)malloc((size_t)nm_dpc * sizeof(PacketRecord));
           if (flat) {
@@ -1488,15 +1479,16 @@ void draw_panel_siphon(int W, int H) {
           g_obj_modal_open = 1;
           g_obj_modal_just_opened = 1;
         }
+        ui_tooltip(obrr, "Extract files transferred in cleartext HTTP traffic");
         tlim = obx - 6;
       }
     }
     {
-      int iow = ui_text_w("I/O GRAPH", 7) + 12;
+      int iow = ui_text_w("Traffic Graph", 7) + 14;
       int iox = tlim - iow;
       if (iox > rx + 240) {
-        if (ui_action_btn((Rectangle){(float)iox, (float)(py + 6), (float)iow, 18.0f},
-                          "I/O GRAPH", COLOR_GREEN, nm_dpc > 0, 7)) {
+        Rectangle ior = {(float)iox, (float)(py + 7), (float)iow, 20.0f};
+        if (ui_btn_neutral(ior, "Traffic Graph", nm_dpc > 0, 7)) {
           PacketRecord *flat = (PacketRecord *)malloc((size_t)nm_dpc * sizeof(PacketRecord));
           if (flat) {
             for (int k = 0; k < nm_dpc; k++) flat[k] = *nm_disp_get(k);
@@ -1506,15 +1498,16 @@ void draw_panel_siphon(int W, int H) {
           g_io_modal_open = 1;
           g_io_modal_just_opened = 1;
         }
+        ui_tooltip(ior, "Plot packet volume over time by protocol");
         tlim = iox - 6;
       }
     }
     {
-      int cvw = ui_text_w("CONV", 7) + 12;
+      int cvw = ui_text_w("Conversations", 7) + 14;
       int cvx = tlim - cvw;
       if (cvx > rx + 230) {
-        if (ui_action_btn((Rectangle){(float)cvx, (float)(py + 6), (float)cvw, 18.0f},
-                          "CONV", COLOR_ACCENT2, nm_dpc > 0, 7)) {
+        Rectangle cvr = {(float)cvx, (float)(py + 7), (float)cvw, 20.0f};
+        if (ui_btn_neutral(cvr, "Conversations", nm_dpc > 0, 7)) {
           PacketRecord *flat = (PacketRecord *)malloc((size_t)nm_dpc * sizeof(PacketRecord));
           if (flat) {
             for (int k = 0; k < nm_dpc; k++) flat[k] = *nm_disp_get(k);
@@ -1525,6 +1518,7 @@ void draw_panel_siphon(int W, int H) {
           g_conv_modal_open = 1;
           g_conv_modal_just_opened = 1;
         }
+        ui_tooltip(cvr, "See top talking pairs of IP addresses and total bytes transferred");
         tlim = cvx - 6;
       }
     }
@@ -1609,19 +1603,13 @@ void draw_panel_siphon(int W, int H) {
         IsKeyPressed(KEY_ESCAPE))
       g_pkt_filter_active = 0;
 
-    /* Wireshark gecerlilik cercevesi: gecerli=yesil, gecersiz=kirmizi */
     if (!fv) {
       DrawRectangleLinesEx(fbb, 1.3f, COLOR_RED);
       ui_pill_badge(fx + fbw + 4, fb_y + 5, "INVALID", 7, COLOR_RED);
-    } else if (has_flt) {
-      DrawRectangleLinesEx(fbb, 1.2f, ui_alpha(COLOR_GREEN, 190));
     }
 
-    if (!has_flt && !g_pkt_filter_active) {
-      ui_clip_text(fx + 7, fb_y + 7, 7, ui_alpha(COLOR_TEXT_DIM, 155),
-                   fbw - 14,
-                   "e.g. !arp and tcp.port == 443 · or type plain English & click AI FILTER");
-    }
+    ui_placeholder(fbb, g_pkt_filter, g_pkt_filter_active != 0,
+                   "e.g. !arp and tcp.port == 443 · or type plain English & click AI FILTER", 0);
 
     /* AI FILTER: converts plain English query into SIPHON display filter (works offline) */
     int right_edge = rx + result_w - 10;
@@ -1909,9 +1897,8 @@ static void nm_draw_pcap_modal(int W, int H) {
     g_pcap_open_edit = CheckCollisionPointRec(GetMousePosition(), pbox);
   int ent = GuiTextBox(pbox, g_pcap_open_path, (int)sizeof(g_pcap_open_path),
                        g_pcap_open_edit != 0);
-  if (!g_pcap_open_path[0] && !g_pcap_open_edit)
-    ui_clip_text((int)pbox.x + 7, (int)pbox.y + 7, 7, ui_alpha(COLOR_TEXT_DIM, 150),
-                 inw - 14, "/path/to/capture.pcap or .pcapng");
+  ui_placeholder(pbox, g_pcap_open_path, g_pcap_open_edit != 0,
+                 "/path/to/capture.pcap or .pcapng", 0);
 
   if (ui_action_btn((Rectangle){pbox.x + pbox.width + 6, (float)cy, (float)brw, 24.0f},
                     "BROWSE", COLOR_ACCENT2, !g_pcap_browse_busy, 8)) {

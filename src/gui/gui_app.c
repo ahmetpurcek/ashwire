@@ -113,7 +113,7 @@ void gui_init(int width, int height) {
   g_cur_target_fps = 60;
   g_last_input_ts = GetTime();
 
-  /* raygui style — sade koyu notr tema */
+  /* raygui style — Ashwire Obsidian dark theme (strictly sampled palette) */
   GuiSetStyle(DEFAULT, TEXT_SIZE, 12);
   GuiSetStyle(DEFAULT, BACKGROUND_COLOR, ColorToInt(COLOR_PANEL));
   GuiSetStyle(BUTTON, BASE_COLOR_NORMAL, ColorToInt(COLOR_SURFACE2));
@@ -122,20 +122,20 @@ void gui_init(int width, int height) {
   GuiSetStyle(BUTTON, TEXT_COLOR_NORMAL, ColorToInt(COLOR_TEXT_SEC));
   GuiSetStyle(BUTTON, TEXT_COLOR_FOCUSED, ColorToInt(COLOR_TEXT));
   GuiSetStyle(BUTTON, TEXT_COLOR_PRESSED, ColorToInt(COLOR_TEXT));
-  GuiSetStyle(BUTTON, BORDER_COLOR_NORMAL, ColorToInt(ui_alpha(COLOR_BORDER, 90)));
-  GuiSetStyle(BUTTON, BORDER_COLOR_FOCUSED, ColorToInt(COLOR_BORDER));
+  GuiSetStyle(BUTTON, BORDER_COLOR_NORMAL, ColorToInt(ui_alpha(COLOR_BORDER, 95)));
+  GuiSetStyle(BUTTON, BORDER_COLOR_FOCUSED, ColorToInt(ui_alpha(COLOR_BORDER, 180)));
   GuiSetStyle(BUTTON, BORDER_WIDTH, 1);
 
-  /* Filtre kutusu (GuiTextBox) koyu temaya uysun — odaklaninca okunakli metin */
-  GuiSetStyle(TEXTBOX, BASE_COLOR_NORMAL, ColorToInt(COLOR_SURFACE));
-  GuiSetStyle(TEXTBOX, BASE_COLOR_FOCUSED, ColorToInt(COLOR_SURFACE));
-  GuiSetStyle(TEXTBOX, BASE_COLOR_PRESSED, ColorToInt(COLOR_SURFACE));
+  /* Text inputs — calm obsidian inset; focus darkens interior with blinking '|' caret */
+  GuiSetStyle(TEXTBOX, BASE_COLOR_NORMAL, ColorToInt(COLOR_TERMINAL_BG));
+  GuiSetStyle(TEXTBOX, BASE_COLOR_FOCUSED, ColorToInt(COLOR_TERMINAL_BG));
+  GuiSetStyle(TEXTBOX, BASE_COLOR_PRESSED, ColorToInt((Color){6, 6, 8, 255}));
   GuiSetStyle(TEXTBOX, TEXT_COLOR_NORMAL, ColorToInt(COLOR_TEXT));
   GuiSetStyle(TEXTBOX, TEXT_COLOR_FOCUSED, ColorToInt(COLOR_TEXT));
   GuiSetStyle(TEXTBOX, TEXT_COLOR_PRESSED, ColorToInt(COLOR_TEXT));
-  GuiSetStyle(TEXTBOX, BORDER_COLOR_NORMAL, ColorToInt(ui_alpha(COLOR_BORDER, 130)));
-  GuiSetStyle(TEXTBOX, BORDER_COLOR_FOCUSED, ColorToInt(ui_alpha(COLOR_BORDER, 210)));
-  GuiSetStyle(TEXTBOX, BORDER_COLOR_PRESSED, ColorToInt(ui_alpha(COLOR_ACCENT, 195)));
+  GuiSetStyle(TEXTBOX, BORDER_COLOR_NORMAL, ColorToInt(ui_alpha(COLOR_BORDER, 100)));
+  GuiSetStyle(TEXTBOX, BORDER_COLOR_FOCUSED, ColorToInt(ui_alpha(COLOR_BORDER, 118)));
+  GuiSetStyle(TEXTBOX, BORDER_COLOR_PRESSED, ColorToInt(ui_alpha(COLOR_BORDER, 108)));
   GuiSetStyle(TEXTBOX, BORDER_WIDTH, 1);
 
   /* Cok kademeli keskin TTF Font yukleme (DejaVuSans + JetBrainsMono, tam Unicode).
@@ -284,7 +284,7 @@ void gui_draw(void) {
     if ((g_capture_all || g_capture_active_ip[0]) && g_scan.local_iface[0] &&
         g_capture_iface[0] && strcmp(g_capture_iface, g_scan.local_iface) != 0) {
       fprintf(stderr,
-              "[GUI] Arayüz değişti: %s -> %s, izleme yeniden başlatılıyor\n",
+              "[GUI] Interface changed: %s -> %s, restarting capture\n",
               g_capture_iface, g_scan.local_iface);
       int was_all = g_capture_all;
       char saved_ip[MAX_IP_LEN];
@@ -415,6 +415,9 @@ void gui_draw(void) {
 
   /* Ust uyari rozeti: tum panellerin USTUNDE cizilir */
   draw_header_notice(V_WIDTH);
+
+  /* Deferred hover tooltips (above panels & modals, below right-click menu) */
+  ui_draw_tooltip_overlay(V_WIDTH, V_HEIGHT);
 
   /* Metin secimi vurgusu, sag-tik menusu ve kopyalama bildirimi (en ustte) */
   ui_textsel_end_frame(V_WIDTH, V_HEIGHT);
