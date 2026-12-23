@@ -1145,9 +1145,11 @@ void gui_ai_draw_modal(int W, int H) {
                              lst.state == AI_LLM_STATE_ERROR
                                  ? lst.status_msg
                                  : "One-time setup or paste your own Cloud API Key in Settings.");
+                int ready_on_disk = lst.engine_found && lst.model_present;
                 if (ui_btn_primary((Rectangle){ (float)(wx + pad_x + 10), (float)(cur_y + 74), 146.0f, 24.0f },
-                                   "ENABLE BUILT-IN AI", 1, 7)) {
-                    ai_llm_start_download();
+                                   ready_on_disk ? "START LOCAL AI" : "ENABLE BUILT-IN AI", 1, 7)) {
+                    if (ready_on_disk) ai_llm_ensure_started();
+                    else ai_llm_start_download();
                 }
                 if (ui_action_btn((Rectangle){ (float)(wx + pad_x + 162), (float)(cur_y + 74), 116.0f, 24.0f },
                                   "ENTER API KEY", COLOR_ACCENT2, 1, 7)) {

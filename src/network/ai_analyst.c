@@ -37,8 +37,9 @@
 
 #define AI_CONNECT_TIMEOUT_MS   10000
 #define AI_TTFB_TIMEOUT_MS      30000
-#define AI_TTFB_LOCAL_MS        90000
+#define AI_TTFB_LOCAL_MS        120000
 #define AI_STREAM_IDLE_MS       20000
+#define AI_STREAM_IDLE_LOCAL_MS 60000
 #define AI_MAX_TOOL_ROUNDS      4
 #define AI_MAX_TOOL_CALLS_ROUND 8
 #define AI_MAX_SSE_LINE         (1024 * 1024)
@@ -519,7 +520,8 @@ static int chunk_dec_feed(ChunkDecoder *d, const char *in, size_t len) {
             size_t avail = len - i;
             size_t take = avail < d->remaining ? avail : d->remaining;
             if (take > 0 && d->on_data) {
-                if (d->on_data(in + i, take, d->ud) != 0) return -1;
+                int cb_rc = d->on_data(in + i, take, d->ud);
+                if (cb_rc != 0) return cb_rc;
             }
             i += take;
             d->remaining -= take;
@@ -537,6 +539,8 @@ typedef struct {
     int     is_chunked;
     int     is_sse;
     int     headers_done;
+    int     got_sse_event;
+    int     sse_finished;
     AiBuf   hdr_buf;
     AiBuf   raw_body;      /* populated when non-SSE or error */
     AiBuf   sse_line;      /* current incomplete SSE line */
@@ -569,9 +573,15 @@ static int hsp_feed_body_bytes(const char *data, size_t len, void *ud) {
                 } else if (strncmp(ln, "data:", 5) == 0) {
                     const char *v = ln + 5;
                     while (*v == ' ') v++;
+                    p->got_sse_event = 1;
                     if (p->on_sse_event) {
-                        if (p->on_sse_event(p->cur_event, v, p->sse_ud) != 0)
-                            return -1;
+                        int ev_rc = p->on_sse_event(p->cur_event, v, p->sse_ud);
+                        if (ev_rc > 0) {
+                            p->sse_finished = 1;
+                            ai_buf_clear(&p->sse_line);
+                            return 1;
+                        }
+                        if (ev_rc < 0) return -1;
                     }
                 }
                 ai_buf_clear(&p->sse_line);
@@ -758,7 +768,10 @@ static int ai_http_post_stream(const char *endpoint,
                 if (pr == 0) {
                     uint64_t now = ai_now_ms();
                     uint64_t ttfb = (provider == AI_PROVIDER_BUILTIN) ? AI_TTFB_LOCAL_MS : AI_TTFB_TIMEOUT_MS;
-                    uint64_t lim = got_any ? AI_STREAM_IDLE_MS : ttfb;
+                    uint64_t idle = (provider == AI_PROVIDER_BUILTIN) ? AI_STREAM_IDLE_LOCAL_MS : AI_STREAM_IDLE_MS;
+                    /* For SSE, headers arrive before local LLM prompt evaluation finishes; keep TTFB budget until first event */
+                    int wait_first = (!got_any) || (hsp.is_sse && !hsp.got_sse_event);
+                    uint64_t lim = wait_first ? ttfb : idle;
                     if (now - last_rx_ms >= lim) {
                         if (err_out) snprintf(err_out, err_sz, "Timeout waiting for response from %.100s", u.host);
                         rc = -1;
@@ -775,7 +788,9 @@ static int ai_http_post_stream(const char *endpoint,
             if (n > 0) {
                 got_any = 1;
                 last_rx_ms = ai_now_ms();
-                if (hsp_feed(&hsp, rbuf, (size_t)n) != 0) break;
+                int frc = hsp_feed(&hsp, rbuf, (size_t)n);
+                if (frc != 0) break;
+                if (hsp.sse_finished) break;
                 if (hsp.is_chunked && hsp.chunk_dec.state == 3) break;
             } else {
                 break;
@@ -818,7 +833,9 @@ static int ai_http_post_stream(const char *endpoint,
             if (pr == 0) {
                 uint64_t now = ai_now_ms();
                 uint64_t ttfb = (provider == AI_PROVIDER_BUILTIN) ? AI_TTFB_LOCAL_MS : AI_TTFB_TIMEOUT_MS;
-                uint64_t lim = got_any ? AI_STREAM_IDLE_MS : ttfb;
+                uint64_t idle = (provider == AI_PROVIDER_BUILTIN) ? AI_STREAM_IDLE_LOCAL_MS : AI_STREAM_IDLE_MS;
+                int wait_first = (!got_any) || (hsp.is_sse && !hsp.got_sse_event);
+                uint64_t lim = wait_first ? ttfb : idle;
                 if (now - last_rx_ms >= lim) {
                     if (err_out) snprintf(err_out, err_sz, "Timeout waiting for response from %.100s", u.host);
                     rc = -1;
@@ -834,7 +851,9 @@ static int ai_http_post_stream(const char *endpoint,
             if (n > 0) {
                 got_any = 1;
                 last_rx_ms = ai_now_ms();
-                if (hsp_feed(&hsp, rbuf, (size_t)n) != 0) break;
+                int frc = hsp_feed(&hsp, rbuf, (size_t)n);
+                if (frc != 0) break;
+                if (hsp.sse_finished) break;
                 if (hsp.is_chunked && hsp.chunk_dec.state == 3) break;
             } else {
                 break;
@@ -952,7 +971,7 @@ static int on_sse_event_cb(const char *ev_name, const char *data, void *ud) {
     if (!data || !data[0]) return 0;
     if (strcmp(data, "[DONE]") == 0) {
         s->done_seen = 1;
-        return 0;
+        return 1;
     }
 
     AiJsonVal *root = ai_json_parse(data);
@@ -991,6 +1010,8 @@ static int on_sse_event_cb(const char *ev_name, const char *data, void *ud) {
             }
         } else if (type && strcmp(type, "message_stop") == 0) {
             s->done_seen = 1;
+            ai_json_free(root);
+            return 1;
         } else if (type && strcmp(type, "error") == 0) {
             const AiJsonVal *eo = ai_json_obj_get(root, "error");
             const char *em = ai_json_obj_str(eo, "message");
@@ -1275,10 +1296,11 @@ int ai_analyst_chat_stream(uint64_t req_id,
         StreamCtx sctx;
         stream_ctx_init(&sctx, prov, req_id, cb);
 
+        int max_tok = (prov == AI_PROVIDER_BUILTIN) ? 1536 : 4096;
         build_chat_body(&body, prov, model, system_prompt,
                         msgs_json.data ? msgs_json.data : "",
                         (tool_exec && !disable_tools) ? tools_json : NULL,
-                        4096, 1);
+                        max_tok, 1);
 
         int http_code = 0, was_sse = 0;
         char net_err[256] = "";
@@ -1405,7 +1427,7 @@ int ai_analyst_chat_stream(uint64_t req_id,
             if (msgs_json.len > 0) ai_buf_append_char(&msgs_json, ',');
             ai_buf_append_str(&msgs_json, "{\"role\":\"assistant\",\"content\":");
             if (sctx.reply_text.len > 0) ai_buf_append_json_str(&msgs_json, sctx.reply_text.data);
-            else ai_buf_append_str(&msgs_json, "null");
+            else ai_buf_append_str(&msgs_json, (prov == AI_PROVIDER_BUILTIN) ? "\"\"" : "null");
             ai_buf_append_str(&msgs_json, ",\"tool_calls\":[");
             int ccnt = 0;
             for (int i = 0; i < sctx.tool_count; i++) {

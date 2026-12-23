@@ -56,6 +56,7 @@ static char             g_model_path[512] = "";
 static uint64_t         g_model_est_mb = 1120;
 
 static char             g_bin_path[512] = "";
+static char             g_log_path[560] = "";
 static pid_t            g_child_pid = -1;
 static int              g_port = 0;
 static char             g_session_token[64] = "";
@@ -207,6 +208,14 @@ static int find_llm_binary(char *out, size_t sz) {
         }
     }
 
+    /* Fallback for sudo / non-sudo mismatch */
+    const char *sudo_u = getenv("SUDO_USER");
+    if (sudo_u && sudo_u[0] && strcmp(sudo_u, "root") != 0) {
+        char llm_dir[512];
+        snprintf(llm_dir, sizeof(llm_dir), "/home/%s/.local/share/ashwire/llm", sudo_u);
+        if (find_bin_in_dir(llm_dir, 0, out, sz)) return 1;
+    }
+
     const char *sys_cands[] = {
         "/usr/bin/ashwire-llm",
         "/usr/local/bin/ashwire-llm",
@@ -275,7 +284,7 @@ static void generate_session_token(char *out, size_t sz) {
     out[j] = '\0';
 }
 
-static int check_loopback_health(int port) {
+static int check_loopback_health(int port, const char *tok) {
     int fd = socket(AF_INET, SOCK_STREAM, 0);
     if (fd < 0) return 0;
     struct timeval tv = { 1, 0 };
@@ -292,7 +301,15 @@ static int check_loopback_health(int port) {
         close(fd);
         return 0;
     }
-    const char *req = "GET /health HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n";
+    char req[256];
+    if (tok && tok[0]) {
+        snprintf(req, sizeof(req),
+                 "GET /health HTTP/1.1\r\nHost: 127.0.0.1\r\nAuthorization: Bearer %s\r\nConnection: close\r\n\r\n",
+                 tok);
+    } else {
+        snprintf(req, sizeof(req),
+                 "GET /health HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n");
+    }
     (void)send(fd, req, strlen(req), 0);
     char buf[512];
     ssize_t n = recv(fd, buf, sizeof(buf) - 1, 0);
@@ -302,6 +319,23 @@ static int check_loopback_health(int port) {
     int code = 0;
     if (sscanf(buf, "HTTP/%*d.%*d %d", &code) == 1 && code == 200) return 1;
     return 0;
+}
+
+static void read_last_log_line(const char *path, char *out, size_t out_sz) {
+    if (!out || out_sz == 0) return;
+    out[0] = '\0';
+    if (!path || !path[0]) return;
+    FILE *f = fopen(path, "r");
+    if (!f) return;
+    char line[256];
+    while (fgets(line, sizeof(line), f)) {
+        char *nl = strpbrk(line, "\r\n");
+        if (nl) *nl = '\0';
+        char *p = line;
+        while (*p == ' ' || *p == '\t') p++;
+        if (*p) snprintf(out, out_sz, "%.159s", p);
+    }
+    fclose(f);
 }
 
 static void stop_child_locked(void) {
@@ -334,11 +368,16 @@ static void stop_child_locked(void) {
     }
 }
 
-/* Background thread: spawns ashwire-llm and waits until /health returns 200 */
-static void *llm_start_thread(void *arg) {
+/* Dedicated supervisor thread: forks ashwire-llm/llama-server and STAYS ALIVE for the
+ * entire lifetime of the child process.
+ * CRITICAL Linux rule: prctl(PR_SET_PDEATHSIG) fires when the *forking thread* exits,
+ * not only when the process exits! Keeping this lightweight supervisor thread alive
+ * guarantees llama-server stays up while chat is open AND is immediately reaped if the
+ * Ashwire process crashes. */
+static void *llm_supervisor_thread(void *arg) {
     (void)arg;
-    char bin[512], mpath[512], tok[64];
-    int port = 0;
+    char bin[512], mpath[512], tok[64], logp[560];
+    int port = 0, ram_mb = 8192;
 
     platform_mutex_lock(&g_llm_lock);
     if (g_state != AI_LLM_STATE_STARTING) {
@@ -362,17 +401,20 @@ static void *llm_start_thread(void *arg) {
     }
     generate_session_token(g_session_token, sizeof(g_session_token));
     g_port = port;
+    ram_mb = g_ram_mb;
     snprintf(bin, sizeof(bin), "%s", g_bin_path);
     snprintf(mpath, sizeof(mpath), "%s", g_model_path);
     snprintf(tok, sizeof(tok), "%s", g_session_token);
+    snprintf(logp, sizeof(logp), "%s", g_log_path);
     platform_mutex_unlock(&g_llm_lock);
 
     long ncpu = sysconf(_SC_NPROCESSORS_ONLN);
     int threads = (ncpu > 2) ? (int)(ncpu - 1) : 2;
     if (threads > 8) threads = 8;
-    char port_s[16], thr_s[16];
+    char port_s[16], thr_s[16], ctx_s[16];
     snprintf(port_s, sizeof(port_s), "%d", port);
     snprintf(thr_s, sizeof(thr_s), "%d", threads);
+    snprintf(ctx_s, sizeof(ctx_s), "%d", (ram_mb > 8192) ? 8192 : 4096);
 
     pid_t pid = fork();
     if (pid < 0) {
@@ -383,8 +425,9 @@ static void *llm_start_thread(void *arg) {
         return NULL;
     }
     if (pid == 0) {
-        /* Tie child lifetime to parent ashwire process so no orphan ever leaks */
+        /* Tie child lifetime to supervisor thread / Ashwire process so no orphan leaks */
         prctl(PR_SET_PDEATHSIG, SIGTERM);
+        if (getppid() == 1) _exit(0);
 
         /* Ensure bundled libllama.so / libggml*.so beside llama-server are found */
         char bindir[512];
@@ -401,20 +444,26 @@ static void *llm_start_thread(void *arg) {
             setenv("LD_LIBRARY_PATH", new_ld, 1);
         }
 
-        int devnull = open("/dev/null", O_RDWR);
+        int devnull = open("/dev/null", O_RDONLY);
         if (devnull >= 0) {
             dup2(devnull, STDIN_FILENO);
-            dup2(devnull, STDOUT_FILENO);
-            dup2(devnull, STDERR_FILENO);
             if (devnull > 2) close(devnull);
         }
+        int logfd = logp[0] ? open(logp, O_WRONLY | O_CREAT | O_TRUNC, 0600) : -1;
+        if (logfd < 0) logfd = open("/dev/null", O_WRONLY);
+        if (logfd >= 0) {
+            dup2(logfd, STDOUT_FILENO);
+            dup2(logfd, STDERR_FILENO);
+            if (logfd > 2) close(logfd);
+        }
+
         char *argv[] = {
             bin,
             "--host", "127.0.0.1",
             "--port", port_s,
             "--model", mpath,
             "--api-key", tok,
-            "--ctx-size", "4096",
+            "--ctx-size", ctx_s,
             "--threads", thr_s,
             "--jinja",
             NULL
@@ -428,8 +477,8 @@ static void *llm_start_thread(void *arg) {
     snprintf(g_status_msg, sizeof(g_status_msg), "Loading %s into memory...", g_profile_name);
     platform_mutex_unlock(&g_llm_lock);
 
-    /* Wait up to 35 seconds for /health == 200 */
-    uint64_t deadline = llm_now_ms() + 35000ULL;
+    /* Phase 1: Wait up to 60 seconds for /health == 200 */
+    uint64_t deadline = llm_now_ms() + 60000ULL;
     int healthy = 0;
     while (llm_now_ms() < deadline) {
         platform_mutex_lock(&g_llm_lock);
@@ -439,15 +488,25 @@ static void *llm_start_thread(void *arg) {
 
         int st = 0;
         if (waitpid(pid, &st, WNOHANG) == pid) {
+            char last_err[160] = "";
+            read_last_log_line(logp, last_err, sizeof(last_err));
             platform_mutex_lock(&g_llm_lock);
-            g_child_pid = -1;
-            g_state = AI_LLM_STATE_ERROR;
-            snprintf(g_status_msg, sizeof(g_status_msg),
-                     "Built-in AI engine exited during startup (check RAM or enter a Cloud API Key).");
+            if (g_child_pid == pid) {
+                g_child_pid = -1;
+                g_port = 0;
+                g_state = AI_LLM_STATE_ERROR;
+                if (last_err[0]) {
+                    snprintf(g_status_msg, sizeof(g_status_msg), "AI engine error: %.180s", last_err);
+                } else {
+                    snprintf(g_status_msg, sizeof(g_status_msg),
+                             "Built-in AI engine exited during startup (code %d).",
+                             WIFEXITED(st) ? WEXITSTATUS(st) : -1);
+                }
+            }
             platform_mutex_unlock(&g_llm_lock);
             return NULL;
         }
-        if (check_loopback_health(port)) {
+        if (check_loopback_health(port, tok)) {
             healthy = 1;
             break;
         }
@@ -455,19 +514,57 @@ static void *llm_start_thread(void *arg) {
     }
 
     platform_mutex_lock(&g_llm_lock);
-    if (g_child_pid == pid && g_state == AI_LLM_STATE_STARTING) {
-        if (healthy) {
-            g_state = AI_LLM_STATE_READY;
-            snprintf(g_status_msg, sizeof(g_status_msg), "Ready (%s)", g_profile_name);
-        } else {
-            stop_child_locked();
-            g_state = AI_LLM_STATE_ERROR;
-            snprintf(g_status_msg, sizeof(g_status_msg),
-                     "Timed out loading local AI model.");
-        }
+    if (g_child_pid != pid || g_state != AI_LLM_STATE_STARTING) {
+        platform_mutex_unlock(&g_llm_lock);
+        return NULL;
     }
+    if (!healthy) {
+        stop_child_locked();
+        g_state = AI_LLM_STATE_ERROR;
+        snprintf(g_status_msg, sizeof(g_status_msg), "Timed out loading local AI model.");
+        platform_mutex_unlock(&g_llm_lock);
+        return NULL;
+    }
+    g_state = AI_LLM_STATE_READY;
+    snprintf(g_status_msg, sizeof(g_status_msg), "Ready (%s)", g_profile_name);
     platform_mutex_unlock(&g_llm_lock);
-    return NULL;
+
+    /* Phase 2: Keep supervisor alive while llama-server runs so PR_SET_PDEATHSIG
+     * stays armed for real Ashwire crashes and never kills a healthy child! */
+    for (;;) {
+        platform_sleep_ms(200);
+        platform_mutex_lock(&g_llm_lock);
+        if (g_child_pid != pid) {
+            platform_mutex_unlock(&g_llm_lock);
+            return NULL;
+        }
+        int st = 0;
+        pid_t r = waitpid(pid, &st, WNOHANG);
+        if (r == pid) {
+            char last_err[160] = "";
+            read_last_log_line(logp, last_err, sizeof(last_err));
+            g_child_pid = -1;
+            g_port = 0;
+            g_session_token[0] = '\0';
+            g_unload_deadline_ms = 0;
+            g_state = AI_LLM_STATE_ERROR;
+            if (last_err[0]) {
+                snprintf(g_status_msg, sizeof(g_status_msg), "Engine stopped: %.180s", last_err);
+            } else {
+                snprintf(g_status_msg, sizeof(g_status_msg),
+                         "Engine exited unexpectedly (status %d)",
+                         WIFEXITED(st) ? WEXITSTATUS(st) : (WIFSIGNALED(st) ? -WTERMSIG(st) : -1));
+            }
+            platform_mutex_unlock(&g_llm_lock);
+            return NULL;
+        }
+        if (g_unload_deadline_ms > 0 && llm_now_ms() >= g_unload_deadline_ms) {
+            stop_child_locked();
+            platform_mutex_unlock(&g_llm_lock);
+            return NULL;
+        }
+        platform_mutex_unlock(&g_llm_lock);
+    }
 }
 
 /* Hook called by ai_analyst.c when provider == AI_PROVIDER_BUILTIN */
@@ -477,11 +574,11 @@ static int llm_resolve_endpoint(char *ep_out, size_t ep_sz,
                                 char *err_out, size_t err_sz) {
     ai_llm_ensure_started();
 
-    uint64_t deadline = llm_now_ms() + 38000ULL;
+    uint64_t deadline = llm_now_ms() + 65000ULL;
     for (;;) {
         platform_mutex_lock(&g_llm_lock);
         AiLlmState st = g_state;
-        if (st == AI_LLM_STATE_READY && g_port > 0) {
+        if (st == AI_LLM_STATE_READY && g_port > 0 && g_child_pid > 0) {
             snprintf(ep_out, ep_sz, "http://127.0.0.1:%d/v1/chat/completions", g_port);
             snprintf(model_out, model_sz, "%s", g_model_file[0] ? g_model_file : "local");
             snprintf(tok_out, tok_sz, "%s", g_session_token);
@@ -907,6 +1004,25 @@ void ai_llm_init(void) {
                      "%s/.local/share/ashwire/models/%s", home, g_model_file);
         else
             snprintf(g_model_path, sizeof(g_model_path), "/tmp/%s", g_model_file);
+
+        /* Fallback for sudo / non-sudo mismatch if model was installed under SUDO_USER */
+        if (!model_file_exists_valid(g_model_path)) {
+            const char *sudo_u = getenv("SUDO_USER");
+            if (sudo_u && sudo_u[0] && strcmp(sudo_u, "root") != 0) {
+                char alt[512];
+                snprintf(alt, sizeof(alt), "/home/%s/.local/share/ashwire/models/%s", sudo_u, g_model_file);
+                if (model_file_exists_valid(alt)) {
+                    snprintf(g_model_path, sizeof(g_model_path), "%s", alt);
+                }
+            }
+        }
+    }
+
+    const char *home_log = getenv("HOME");
+    if (home_log && home_log[0]) {
+        snprintf(g_log_path, sizeof(g_log_path), "%s/.local/share/ashwire/llm/server.log", home_log);
+    } else {
+        snprintf(g_log_path, sizeof(g_log_path), "/tmp/ashwire_llm_server.log");
     }
 
     int has_bin = find_llm_binary(g_bin_path, sizeof(g_bin_path));
@@ -965,16 +1081,6 @@ void ai_llm_get_status(AiLlmStatus *out) {
 void ai_llm_tick(void) {
     llm_lock_ensure();
     platform_mutex_lock(&g_llm_lock);
-    if (g_child_pid > 0 && g_state == AI_LLM_STATE_READY) {
-        int st = 0;
-        if (waitpid(g_child_pid, &st, WNOHANG) == g_child_pid) {
-            g_child_pid = -1;
-            g_port = 0;
-            int ready_disk = model_file_exists_valid(g_model_path) && (g_bin_path[0] != '\0');
-            g_state = ready_disk ? AI_LLM_STATE_IDLE : AI_LLM_STATE_UNINSTALLED;
-            snprintf(g_status_msg, sizeof(g_status_msg), "Engine stopped (0 MB RAM)");
-        }
-    }
     if (g_unload_deadline_ms > 0 && g_child_pid > 0 && llm_now_ms() >= g_unload_deadline_ms) {
         stop_child_locked();
     }
@@ -1002,7 +1108,7 @@ int ai_llm_ensure_started(void) {
     platform_mutex_unlock(&g_llm_lock);
 
     platform_thread_t th;
-    if (platform_thread_create(&th, llm_start_thread, NULL) == 0) {
+    if (platform_thread_create(&th, llm_supervisor_thread, NULL) == 0) {
         platform_thread_detach(th);
         return 0;
     }

@@ -31,6 +31,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/socket.h>
+#include <sys/stat.h>
 #include <unistd.h>
 
 /* ---------------- Mock Loopback SSE + Tool-Calling Server ---------------- */
@@ -368,6 +369,88 @@ int main(void) {
         assert(cap.done_ok == 1);
         assert(strstr(cap.streamed, "Merhaba Ashwire") != NULL);
         assert(strstr(cap.action, "apply_siphon_filter") != NULL);
+    }
+
+    /* 9. Real Subprocess Local LLM Supervisor Lifecycle (PR_SET_PDEATHSIG regression test!) */
+    {
+        const char *mock_bin = "/tmp/ashwire_test_mock_llm.py";
+        const char *mock_mdl = "/tmp/ashwire_test_mock_model.gguf";
+        FILE *fb = fopen(mock_bin, "w");
+        assert(fb != NULL);
+        fprintf(fb,
+            "#!/usr/bin/env python3\n"
+            "import sys, http.server, socketserver\n"
+            "port = int(sys.argv[sys.argv.index('--port') + 1])\n"
+            "class H(http.server.BaseHTTPRequestHandler):\n"
+            "    def log_message(self, *a): pass\n"
+            "    def do_GET(self):\n"
+            "        self.send_response(200); self.end_headers(); self.wfile.write(b'{\"status\":\"ok\"}')\n"
+            "    def do_POST(self):\n"
+            "        l = int(self.headers.get('Content-Length', 0))\n"
+            "        if l: self.rfile.read(l)\n"
+            "        self.send_response(200)\n"
+            "        self.send_header('Content-Type', 'text/event-stream')\n"
+            "        self.end_headers()\n"
+            "        self.wfile.write(b'data: {\"choices\":[{\"delta\":{\"content\":\"Local AI alive!\"}}]}\\n\\n')\n"
+            "        self.wfile.write(b'data: [DONE]\\n\\n')\n"
+            "        self.wfile.flush()\n"
+            "socketserver.TCPServer.allow_reuse_address = True\n"
+            "with socketserver.TCPServer(('127.0.0.1', port), H) as s:\n"
+            "    s.serve_forever()\n");
+        fclose(fb);
+        assert(chmod(mock_bin, 0755) == 0);
+
+        /* Sparse 12 MB dummy GGUF */
+        FILE *fm = fopen(mock_mdl, "wb");
+        assert(fm != NULL);
+        assert(fseek(fm, 12 * 1024 * 1024, SEEK_SET) == 0);
+        fputc(0, fm);
+        fclose(fm);
+
+        setenv("ASHWIRE_LLM_BIN", mock_bin, 1);
+        setenv("ASHWIRE_LLM_MODEL", mock_mdl, 1);
+        ai_llm_cleanup();
+        ai_llm_init();
+
+        AiLlmStatus lst;
+        ai_llm_get_status(&lst);
+        assert(lst.state == AI_LLM_STATE_IDLE);
+        assert(lst.port == 0);
+
+        assert(ai_llm_ensure_started() == 0);
+        int became_ready = 0;
+        for (int i = 0; i < 60; i++) {
+            ai_llm_get_status(&lst);
+            if (lst.state == AI_LLM_STATE_READY) { became_ready = 1; break; }
+            platform_sleep_ms(100);
+        }
+        assert(became_ready == 1);
+        assert(lst.port > 0);
+
+        /* Sleep 600ms AFTER ready to prove PR_SET_PDEATHSIG did NOT kill the child! */
+        platform_sleep_ms(600);
+        ai_llm_tick();
+        ai_llm_get_status(&lst);
+        assert(lst.state == AI_LLM_STATE_READY);
+
+        /* Send a real chat prompt through ai_analyst -> ai_llm -> mock llama-server */
+        ai_analyst_set_api_key("");
+        AiChatMsg m2;
+        snprintf(m2.role, sizeof(m2.role), "user");
+        m2.content = "ping";
+        char reply2[256] = "";
+        assert(ai_analyst_chat_stream(ai_analyst_next_req_id(), "sys", &m2, 1, NULL, reply2, sizeof(reply2)) == 0);
+        assert(strstr(reply2, "Local AI alive!") != NULL);
+
+        ai_llm_stop_now();
+        ai_llm_get_status(&lst);
+        assert(lst.state == AI_LLM_STATE_IDLE);
+        assert(lst.port == 0);
+
+        unsetenv("ASHWIRE_LLM_BIN");
+        unsetenv("ASHWIRE_LLM_MODEL");
+        unlink(mock_bin);
+        unlink(mock_mdl);
     }
 
     ai_llm_cleanup();
