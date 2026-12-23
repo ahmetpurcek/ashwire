@@ -121,27 +121,36 @@ static void draw_tab_ai(int cx, int cy, int cw, int ch, int *edit_id) {
 
   if (lst.state == AI_LLM_STATE_DOWNLOADING) {
     float pct = (lst.dl_total > 0) ? ((float)lst.dl_bytes / (float)lst.dl_total) : 0.0f;
-    char dls[96];
-    snprintf(dls, sizeof(dls), "Downloading: %.0f / %.0f MB (%.0f%%)",
-             (double)lst.dl_bytes / (1024.0 * 1024.0),
-             lst.dl_total ? (double)lst.dl_total / (1024.0 * 1024.0) : (double)lst.model_est_mb,
-             pct * 100.0f);
+    char dls[128];
+    if (lst.dl_total > 0) {
+      snprintf(dls, sizeof(dls), "%.56s (%.0f / %.0f MB · %.0f%%)",
+               lst.status_msg[0] ? lst.status_msg : "Downloading",
+               (double)lst.dl_bytes / (1024.0 * 1024.0),
+               (double)lst.dl_total / (1024.0 * 1024.0),
+               pct * 100.0f);
+    } else {
+      snprintf(dls, sizeof(dls), "%.96s", lst.status_msg[0] ? lst.status_msg : "Downloading...");
+    }
     ui_clip_text(cx + 12, y + 54, 7, COLOR_ACCENT2, cw - 120, dls);
     if (ui_action_btn((Rectangle){ (float)(cx + cw - 96), (float)(y + 48), 84.0f, 22.0f },
                       "CANCEL", COLOR_RED, 1, 7)) {
       ai_llm_cancel_download();
     }
-  } else if (lst.model_present) {
+  } else if (lst.model_present && lst.engine_found) {
     ui_clip_text(cx + 12, y + 54, 7, COLOR_GREEN, cw - 140,
-                 "Model installed on disk · Zero rate limit · 100% private.");
+                 "Engine + model installed on disk · Zero rate limit · 100% private.");
     if (ui_action_btn((Rectangle){ (float)(cx + cw - 110), (float)(y + 48), 98.0f, 22.0f },
                       "REMOVE MODEL", COLOR_RED, 1, 7)) {
       ai_llm_remove_model();
       ai_st_set(0, "Local model removed from disk.");
     }
   } else {
-    ui_clip_text(cx + 12, y + 54, 7, COLOR_TEXT_DIM, cw - 146,
-                 "Not downloaded yet. Click DOWNLOAD or use your own API Key below.");
+    ui_clip_text(cx + 12, y + 54, 7,
+                 lst.state == AI_LLM_STATE_ERROR ? COLOR_RED : COLOR_TEXT_DIM,
+                 cw - 146,
+                 lst.state == AI_LLM_STATE_ERROR
+                     ? lst.status_msg
+                     : "Not installed yet. Click DOWNLOAD AI or paste your own API Key below.");
     if (ui_action_btn((Rectangle){ (float)(cx + cw - 120), (float)(y + 48), 108.0f, 22.0f },
                       "DOWNLOAD AI", COLOR_ACCENT2, 1, 7)) {
       ai_llm_start_download();

@@ -19,6 +19,7 @@ typedef struct {
 
 /* Initialize and register tools with ai_analyst */
 void ai_tools_init(void);
+int  ai_tools_schemas_valid(void);
 
 /* Build the canonical system prompt for Ashwire AI (includes live tab/host context) */
 void ai_tools_build_system_prompt(const char *active_tab,

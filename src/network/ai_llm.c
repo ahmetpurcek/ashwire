@@ -1,13 +1,22 @@
 /*
  * ai_llm.c — On-Demand Built-In Local LLM Sidecar Manager (0 MB Idle RAM)
+ *
+ * - Zero manual setup: 1-click download installs BOTH the official prebuilt
+ *   llama-server engine (~25 MB, if not already on the system) AND the
+ *   hardware-matched GGUF model (~1.1 GB for <=8GB RAM, ~2.1 GB for >8GB RAM).
+ * - Handles long signed HTTPS redirect URLs (CloudFront / HuggingFace Xet /
+ *   GitHub Releases up to 4 KB) with full OpenSSL TLS certificate & hostname
+ *   verification.
+ * - Lazy-loads on chat open; auto-unloads (kills & reaps process, returning
+ *   100% RAM/VRAM to the OS) 30 seconds after chat closes.
  */
 #include "ai_llm.h"
 #include "ai_analyst.h"
-#include "demo.h"
 #include "platform.h"
 
 #include <arpa/inet.h>
 #include <ctype.h>
+#include <dirent.h>
 #include <errno.h>
 #include <fcntl.h>
 #include <netdb.h>
@@ -29,6 +38,10 @@
 #include <openssl/ssl.h>
 #include <openssl/x509v3.h>
 #endif
+
+/* Official prebuilt Linux x86_64 llama.cpp server release (~24.8 MB) */
+#define AI_LLM_ENGINE_URL_X64 \
+    "https://github.com/ggml-org/llama.cpp/releases/download/b13665/llama-b13665-bin-ubuntu-x64.tar.gz"
 
 static platform_mutex_t g_llm_lock;
 static int              g_llm_lock_init = 0;
@@ -114,11 +127,42 @@ void ai_llm_select_profile_for_ram(int ram_mb,
     }
 }
 
+/* Recursively find llama-server / ashwire-llm inside dir (max depth 3) */
+static int find_bin_in_dir(const char *dir, int depth, char *out, size_t sz) {
+    if (depth > 3 || !dir || !dir[0]) return 0;
+    const char *names[] = { "ashwire-llm", "llama-server" };
+    for (unsigned i = 0; i < 2; i++) {
+        char cand[640];
+        snprintf(cand, sizeof(cand), "%s/%s", dir, names[i]);
+        if (access(cand, X_OK) == 0) {
+            snprintf(out, sz, "%.511s", cand);
+            return 1;
+        }
+    }
+    DIR *dp = opendir(dir);
+    if (!dp) return 0;
+    struct dirent *de;
+    while ((de = readdir(dp)) != NULL) {
+        if (de->d_name[0] == '.') continue;
+        char sub[640];
+        snprintf(sub, sizeof(sub), "%s/%s", dir, de->d_name);
+        struct stat st;
+        if (stat(sub, &st) == 0 && S_ISDIR(st.st_mode)) {
+            if (find_bin_in_dir(sub, depth + 1, out, sz)) {
+                closedir(dp);
+                return 1;
+            }
+        }
+    }
+    closedir(dp);
+    return 0;
+}
+
 static int find_llm_binary(char *out, size_t sz) {
     out[0] = '\0';
     const char *env_bin = getenv("ASHWIRE_LLM_BIN");
     if (env_bin && env_bin[0] && access(env_bin, X_OK) == 0) {
-        snprintf(out, sz, "%s", env_bin);
+        snprintf(out, sz, "%.511s", env_bin);
         return 1;
     }
 
@@ -144,6 +188,10 @@ static int find_llm_binary(char *out, size_t sz) {
 
     const char *home = getenv("HOME");
     if (home && home[0]) {
+        char llm_dir[512];
+        snprintf(llm_dir, sizeof(llm_dir), "%s/.local/share/ashwire/llm", home);
+        if (find_bin_in_dir(llm_dir, 0, out, sz)) return 1;
+
         const char *ucands[] = {
             "%s/.local/bin/ashwire-llm",
             "%s/.local/bin/llama-server",
@@ -168,7 +216,7 @@ static int find_llm_binary(char *out, size_t sz) {
     };
     for (unsigned i = 0; i < sizeof(sys_cands) / sizeof(sys_cands[0]); i++) {
         if (access(sys_cands[i], X_OK) == 0) {
-            snprintf(out, sz, "%s", sys_cands[i]);
+            snprintf(out, sz, "%.511s", sys_cands[i]);
             return 1;
         }
     }
@@ -179,7 +227,6 @@ static int model_file_exists_valid(const char *path) {
     struct stat st;
     if (!path || !path[0]) return 0;
     if (stat(path, &st) != 0) return 0;
-    /* Any real GGUF model is at least 10 MB */
     return S_ISREG(st.st_mode) && st.st_size >= (10LL * 1024 * 1024);
 }
 
@@ -280,11 +327,10 @@ static void stop_child_locked(void) {
         }
     }
     if (g_state == AI_LLM_STATE_READY || g_state == AI_LLM_STATE_STARTING) {
-        g_state = model_file_exists_valid(g_model_path)
-                      ? AI_LLM_STATE_IDLE
-                      : AI_LLM_STATE_UNINSTALLED;
+        int ready_disk = model_file_exists_valid(g_model_path) && (g_bin_path[0] != '\0');
+        g_state = ready_disk ? AI_LLM_STATE_IDLE : AI_LLM_STATE_UNINSTALLED;
         snprintf(g_status_msg, sizeof(g_status_msg),
-                 g_state == AI_LLM_STATE_IDLE ? "Idle (0 MB RAM)" : "Model not installed");
+                 ready_disk ? "Idle (0 MB RAM)" : "Not installed yet");
     }
 }
 
@@ -299,16 +345,11 @@ static void *llm_start_thread(void *arg) {
         platform_mutex_unlock(&g_llm_lock);
         return NULL;
     }
-    if (!find_llm_binary(g_bin_path, sizeof(g_bin_path))) {
-        g_state = AI_LLM_STATE_ERROR;
-        snprintf(g_status_msg, sizeof(g_status_msg),
-                 "ashwire-llm engine binary not found. Run scripts/build_llm_sidecar.sh or enter a Cloud API Key in Settings -> AI.");
-        platform_mutex_unlock(&g_llm_lock);
-        return NULL;
-    }
-    if (!model_file_exists_valid(g_model_path)) {
+    if (!find_llm_binary(g_bin_path, sizeof(g_bin_path)) ||
+        !model_file_exists_valid(g_model_path)) {
         g_state = AI_LLM_STATE_UNINSTALLED;
-        snprintf(g_status_msg, sizeof(g_status_msg), "Built-in model not downloaded yet.");
+        snprintf(g_status_msg, sizeof(g_status_msg),
+                 "Click ENABLE BUILT-IN AI to complete one-time setup.");
         platform_mutex_unlock(&g_llm_lock);
         return NULL;
     }
@@ -342,8 +383,24 @@ static void *llm_start_thread(void *arg) {
         return NULL;
     }
     if (pid == 0) {
-        /* Child process: tie lifetime to parent ashwire process */
+        /* Tie child lifetime to parent ashwire process so no orphan ever leaks */
         prctl(PR_SET_PDEATHSIG, SIGTERM);
+
+        /* Ensure bundled libllama.so / libggml*.so beside llama-server are found */
+        char bindir[512];
+        snprintf(bindir, sizeof(bindir), "%s", bin);
+        char *sl = strrchr(bindir, '/');
+        if (sl) {
+            *sl = '\0';
+            const char *old_ld = getenv("LD_LIBRARY_PATH");
+            char new_ld[1024];
+            if (old_ld && old_ld[0])
+                snprintf(new_ld, sizeof(new_ld), "%s:%s", bindir, old_ld);
+            else
+                snprintf(new_ld, sizeof(new_ld), "%s", bindir);
+            setenv("LD_LIBRARY_PATH", new_ld, 1);
+        }
+
         int devnull = open("/dev/null", O_RDWR);
         if (devnull >= 0) {
             dup2(devnull, STDIN_FILENO);
@@ -371,8 +428,8 @@ static void *llm_start_thread(void *arg) {
     snprintf(g_status_msg, sizeof(g_status_msg), "Loading %s into memory...", g_profile_name);
     platform_mutex_unlock(&g_llm_lock);
 
-    /* Wait up to 25 seconds for /health == 200 */
-    uint64_t deadline = llm_now_ms() + 25000ULL;
+    /* Wait up to 35 seconds for /health == 200 */
+    uint64_t deadline = llm_now_ms() + 35000ULL;
     int healthy = 0;
     while (llm_now_ms() < deadline) {
         platform_mutex_lock(&g_llm_lock);
@@ -386,7 +443,7 @@ static void *llm_start_thread(void *arg) {
             g_child_pid = -1;
             g_state = AI_LLM_STATE_ERROR;
             snprintf(g_status_msg, sizeof(g_status_msg),
-                     "Built-in AI engine exited during startup (check RAM/GPU or enter a Cloud API Key).");
+                     "Built-in AI engine exited during startup (check RAM or enter a Cloud API Key).");
             platform_mutex_unlock(&g_llm_lock);
             return NULL;
         }
@@ -420,8 +477,7 @@ static int llm_resolve_endpoint(char *ep_out, size_t ep_sz,
                                 char *err_out, size_t err_sz) {
     ai_llm_ensure_started();
 
-    /* Wait up to 28 seconds if STARTING */
-    uint64_t deadline = llm_now_ms() + 28000ULL;
+    uint64_t deadline = llm_now_ms() + 38000ULL;
     for (;;) {
         platform_mutex_lock(&g_llm_lock);
         AiLlmState st = g_state;
@@ -437,9 +493,9 @@ static int llm_resolve_endpoint(char *ep_out, size_t ep_sz,
             if (err_out && err_sz) {
                 if (st == AI_LLM_STATE_UNINSTALLED)
                     snprintf(err_out, err_sz,
-                             "Built-in AI model is not downloaded yet. Click 'Enable Built-in AI' or add a Cloud API Key in Settings -> AI.");
+                             "Built-in AI is not installed yet. Click 'ENABLE BUILT-IN AI' or add a Cloud API Key in Settings -> AI.");
                 else if (st == AI_LLM_STATE_DOWNLOADING)
-                    snprintf(err_out, err_sz, "Built-in AI model is still downloading...");
+                    snprintf(err_out, err_sz, "Built-in AI is still downloading...");
                 else
                     snprintf(err_out, err_sz, "%s",
                              g_status_msg[0] ? g_status_msg : "Built-in AI engine unavailable.");
@@ -452,7 +508,7 @@ static int llm_resolve_endpoint(char *ep_out, size_t ep_sz,
     }
 }
 
-/* ======================== Verified HTTPS Model Downloader ======================== */
+/* ======================== Verified HTTPS Downloader (Supports Long Signed URLs) ======================== */
 
 static int dl_parse_https(const char *url, char *host, size_t hsz,
                           int *port_out, char *path, size_t psz) {
@@ -469,47 +525,41 @@ static int dl_parse_https(const char *url, char *host, size_t hsz,
         *col = '\0';
         *port_out = atoi(col + 1);
     }
-    snprintf(path, psz, "%s", sl ? sl : "/");
+    const char *src_path = sl ? sl : "/";
+    if (strlen(src_path) >= psz) return -1; /* never silently truncate signed query strings! */
+    snprintf(path, psz, "%s", src_path);
     return 0;
 }
 
-static void *llm_download_thread(void *arg) {
-    (void)arg;
+/* Downloads a single HTTPS URL (following up to 8 redirects with full TLS verification)
+ * atomically via <dest_path>.part -> rename(). */
+static int https_download_file(const char *start_url, const char *dest_path,
+                               uint64_t min_bytes, char *err, size_t err_sz) {
 #ifndef HAVE_OPENSSL
-    platform_mutex_lock(&g_llm_lock);
-    g_state = AI_LLM_STATE_ERROR;
-    snprintf(g_status_msg, sizeof(g_status_msg), "HTTPS download requires OpenSSL");
-    platform_mutex_unlock(&g_llm_lock);
-    return NULL;
+    (void)start_url; (void)dest_path; (void)min_bytes;
+    snprintf(err, err_sz, "HTTPS download requires OpenSSL");
+    return -1;
 #else
-    char url[1024], final_path[512], part_path[544];
-    platform_mutex_lock(&g_llm_lock);
-    snprintf(url, sizeof(url), "%s", g_model_url);
-    snprintf(final_path, sizeof(final_path), "%s", g_model_path);
-    snprintf(part_path, sizeof(part_path), "%s.part", g_model_path);
-    g_dl_bytes = 0;
-    g_dl_total = 0;
-    g_dl_cancel = 0;
-    platform_mutex_unlock(&g_llm_lock);
-
-    /* Ensure ~/.local/share/ashwire/models directory exists */
-    const char *home = getenv("HOME");
-    if (home && home[0]) {
-        char d[512];
-        snprintf(d, sizeof(d), "%s/.local", home); mkdir(d, 0700);
-        snprintf(d, sizeof(d), "%s/.local/share", home); mkdir(d, 0700);
-        snprintf(d, sizeof(d), "%s/.local/share/ashwire", home); mkdir(d, 0700);
-        snprintf(d, sizeof(d), "%s/.local/share/ashwire/models", home); mkdir(d, 0700);
+    char *url  = (char *)calloc(1, 4096);
+    char *path = (char *)calloc(1, 3840);
+    char *req  = (char *)calloc(1, 4608);
+    char *hdr  = (char *)calloc(1, 16384);
+    if (!url || !path || !req || !hdr) {
+        free(url); free(path); free(req); free(hdr);
+        snprintf(err, err_sz, "Out of memory");
+        return -1;
     }
 
-    int ok = 0;
-    char err[256] = "";
+    snprintf(url, 4096, "%s", start_url);
+    char part_path[544];
+    snprintf(part_path, sizeof(part_path), "%s.part", dest_path);
 
-    for (int hop = 0; hop < 6 && !g_dl_cancel; hop++) {
-        char host[256], path[768];
+    int ok = 0;
+    for (int hop = 0; hop < 8 && !g_dl_cancel; hop++) {
+        char host[256];
         int port = 443;
-        if (dl_parse_https(url, host, sizeof(host), &port, path, sizeof(path)) != 0) {
-            snprintf(err, sizeof(err), "Invalid HTTPS download URL");
+        if (dl_parse_https(url, host, sizeof(host), &port, path, 3840) != 0) {
+            snprintf(err, err_sz, "Invalid or oversized HTTPS URL");
             break;
         }
         char pstr[16];
@@ -519,14 +569,14 @@ static void *llm_download_thread(void *arg) {
         hints.ai_family = AF_UNSPEC;
         hints.ai_socktype = SOCK_STREAM;
         if (getaddrinfo(host, pstr, &hints, &res) != 0 || !res) {
-            snprintf(err, sizeof(err), "DNS lookup failed for %.100s", host);
+            snprintf(err, err_sz, "DNS lookup failed for %.100s", host);
             break;
         }
         int fd = -1;
         for (struct addrinfo *ai = res; ai; ai = ai->ai_next) {
             fd = socket(ai->ai_family, ai->ai_socktype, ai->ai_protocol);
             if (fd < 0) continue;
-            struct timeval tv = { 15, 0 };
+            struct timeval tv = { 10, 0 };
             setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv));
             setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &tv, sizeof(tv));
             if (connect(fd, ai->ai_addr, ai->ai_addrlen) == 0) break;
@@ -535,12 +585,12 @@ static void *llm_download_thread(void *arg) {
         }
         freeaddrinfo(res);
         if (fd < 0) {
-            snprintf(err, sizeof(err), "Failed to connect to %.100s", host);
+            snprintf(err, err_sz, "Failed to connect to %.100s", host);
             break;
         }
 
         SSL_CTX *ctx = SSL_CTX_new(TLS_client_method());
-        if (!ctx) { close(fd); snprintf(err, sizeof(err), "SSL_CTX_new failed"); break; }
+        if (!ctx) { close(fd); snprintf(err, err_sz, "SSL_CTX_new failed"); break; }
         SSL_CTX_set_min_proto_version(ctx, TLS1_2_VERSION);
         SSL_CTX_set_default_verify_paths(ctx);
         SSL_CTX_set_verify(ctx, SSL_VERIFY_PEER, NULL);
@@ -552,27 +602,30 @@ static void *llm_download_thread(void *arg) {
         SSL_set_fd(ssl, fd);
 
         if (SSL_connect(ssl) != 1) {
-            snprintf(err, sizeof(err), "TLS verification failed for %.100s", host);
+            snprintf(err, err_sz, "TLS verification failed for %.100s", host);
             SSL_free(ssl); SSL_CTX_free(ctx); close(fd);
             break;
         }
 
-        char req[1400];
-        int rlen = snprintf(req, sizeof(req),
-            "GET %s HTTP/1.1\r\nHost: %s\r\nUser-Agent: Ashwire/1.0\r\nAccept-Encoding: identity\r\nConnection: close\r\n\r\n",
+        int rlen = snprintf(req, 4608,
+            "GET %s HTTP/1.1\r\n"
+            "Host: %s\r\n"
+            "User-Agent: Ashwire/1.0\r\n"
+            "Accept: */*\r\n"
+            "Accept-Encoding: identity\r\n"
+            "Connection: close\r\n\r\n",
             path, host);
-        if (SSL_write(ssl, req, rlen) != rlen) {
-            snprintf(err, sizeof(err), "Failed sending download request");
+        if (rlen <= 0 || rlen >= 4608 || SSL_write(ssl, req, rlen) != rlen) {
+            snprintf(err, err_sz, "Failed sending HTTPS request");
             SSL_free(ssl); SSL_CTX_free(ctx); close(fd);
             break;
         }
 
-        /* Read response headers */
-        char hdr[8192];
+        /* Read full HTTP response headers (up to 16 KB for long CloudFront/S3 headers) */
         size_t hlen = 0;
         char *hend = NULL;
-        while (hlen + 1 < sizeof(hdr) && !g_dl_cancel) {
-            int n = SSL_read(ssl, hdr + hlen, (int)(sizeof(hdr) - 1 - hlen));
+        while (hlen + 1 < 16384 && !g_dl_cancel) {
+            int n = SSL_read(ssl, hdr + hlen, (int)(16383 - hlen));
             if (n <= 0) break;
             hlen += (size_t)n;
             hdr[hlen] = '\0';
@@ -580,7 +633,7 @@ static void *llm_download_thread(void *arg) {
             if (hend) break;
         }
         if (!hend) {
-            snprintf(err, sizeof(err), g_dl_cancel ? "Download cancelled" : "Invalid HTTP headers");
+            snprintf(err, err_sz, g_dl_cancel ? "Download cancelled" : "Incomplete HTTP headers");
             SSL_free(ssl); SSL_CTX_free(ctx); close(fd);
             break;
         }
@@ -596,24 +649,29 @@ static void *llm_download_thread(void *arg) {
                 char *eol = strpbrk(loc, "\r\n");
                 if (eol) *eol = '\0';
                 if (strncasecmp(loc, "https://", 8) == 0) {
-                    snprintf(url, sizeof(url), "%s", loc);
+                    if (strlen(loc) >= 4096) {
+                        snprintf(err, err_sz, "Redirect URL exceeds 4096 bytes");
+                        SSL_free(ssl); SSL_CTX_free(ctx); close(fd);
+                        break;
+                    }
+                    snprintf(url, 4096, "%s", loc);
                 } else if (loc[0] == '/') {
-                    snprintf(url, sizeof(url), "https://%s%s", host, loc);
+                    snprintf(url, 4096, "https://%s%s", host, loc);
                 } else {
-                    snprintf(err, sizeof(err), "Unsupported redirect URL");
+                    snprintf(err, err_sz, "Unsupported redirect scheme");
                     SSL_free(ssl); SSL_CTX_free(ctx); close(fd);
                     break;
                 }
                 SSL_shutdown(ssl); SSL_free(ssl); SSL_CTX_free(ctx); close(fd);
                 continue;
             }
-            snprintf(err, sizeof(err), "HTTP %d redirect missing Location", code);
+            snprintf(err, err_sz, "HTTP %d redirect missing Location", code);
             SSL_free(ssl); SSL_CTX_free(ctx); close(fd);
             break;
         }
 
         if (code != 200) {
-            snprintf(err, sizeof(err), "Download failed: HTTP %d", code);
+            snprintf(err, err_sz, "Download failed: HTTP %d from %.80s", code, host);
             SSL_free(ssl); SSL_CTX_free(ctx); close(fd);
             break;
         }
@@ -629,67 +687,194 @@ static void *llm_download_thread(void *arg) {
 
         FILE *outf = fopen(part_path, "wb");
         if (!outf) {
-            snprintf(err, sizeof(err), "Cannot create model file on disk");
+            snprintf(err, err_sz, "Cannot create file on disk");
             SSL_free(ssl); SSL_CTX_free(ctx); close(fd);
             break;
         }
+
+        /* Short recv timeout so CANCEL responds within ~2 seconds */
+        struct timeval rtv = { 2, 0 };
+        setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &rtv, sizeof(rtv));
 
         size_t body_off = (size_t)(hend - hdr) + 4;
         uint64_t written = 0;
         if (hlen > body_off) {
             size_t rem = hlen - body_off;
             if (fwrite(hend + 4, 1, rem, outf) != rem) {
-                snprintf(err, sizeof(err), "Disk write error");
+                snprintf(err, err_sz, "Disk write error");
                 fclose(outf); unlink(part_path);
                 SSL_free(ssl); SSL_CTX_free(ctx); close(fd);
                 break;
             }
             written += rem;
+            platform_mutex_lock(&g_llm_lock);
+            g_dl_bytes = written;
+            platform_mutex_unlock(&g_llm_lock);
         }
 
         char buf[32768];
         int write_err = 0;
+        int idle_timeouts = 0;
         while (!g_dl_cancel) {
             int n = SSL_read(ssl, buf, (int)sizeof(buf));
-            if (n <= 0) break;
-            if (fwrite(buf, 1, (size_t)n, outf) != (size_t)n) {
-                write_err = 1;
-                snprintf(err, sizeof(err), "Disk full / write failed");
+            if (n > 0) {
+                idle_timeouts = 0;
+                if (fwrite(buf, 1, (size_t)n, outf) != (size_t)n) {
+                    write_err = 1;
+                    snprintf(err, err_sz, "Disk full / write failed");
+                    break;
+                }
+                written += (uint64_t)n;
+                platform_mutex_lock(&g_llm_lock);
+                g_dl_bytes = written;
+                platform_mutex_unlock(&g_llm_lock);
+            } else {
+                int serr = SSL_get_error(ssl, n);
+                if (serr == SSL_ERROR_SYSCALL && (errno == EAGAIN || errno == EWOULDBLOCK || errno == EINTR)) {
+                    if (++idle_timeouts >= 15) { /* 30s stalled */
+                        write_err = 1;
+                        snprintf(err, err_sz, "Download stalled / timed out");
+                        break;
+                    }
+                    continue;
+                }
                 break;
             }
-            written += (uint64_t)n;
-            platform_mutex_lock(&g_llm_lock);
-            g_dl_bytes = written;
-            platform_mutex_unlock(&g_llm_lock);
         }
         fclose(outf);
         SSL_shutdown(ssl); SSL_free(ssl); SSL_CTX_free(ctx); close(fd);
 
         if (g_dl_cancel) {
             unlink(part_path);
-            snprintf(err, sizeof(err), "Download cancelled");
+            snprintf(err, err_sz, "Download cancelled");
             break;
         }
-        if (write_err || (clen > 0 && written < clen) || written < 10ULL * 1024 * 1024) {
+        if (write_err || (clen > 0 && written < clen) || written < min_bytes) {
             unlink(part_path);
-            if (!err[0]) snprintf(err, sizeof(err), "Incomplete model download");
+            if (!err[0]) snprintf(err, err_sz, "Incomplete download (%llu bytes)", (unsigned long long)written);
             break;
         }
-        if (rename(part_path, final_path) != 0) {
+        if (rename(part_path, dest_path) != 0) {
             unlink(part_path);
-            snprintf(err, sizeof(err), "Failed finalizing model file");
+            snprintf(err, err_sz, "Failed finalizing downloaded file");
             break;
         }
         ok = 1;
         break;
     }
 
+    free(url);
+    free(path);
+    free(req);
+    free(hdr);
+    return ok ? 0 : -1;
+#endif
+}
+
+static int extract_tar_gz(const char *tar_path, const char *dest_dir) {
+    pid_t pid = fork();
+    if (pid < 0) return -1;
+    if (pid == 0) {
+        int devnull = open("/dev/null", O_RDWR);
+        if (devnull >= 0) {
+            dup2(devnull, STDOUT_FILENO);
+            dup2(devnull, STDERR_FILENO);
+            if (devnull > 2) close(devnull);
+        }
+        char *argv[] = { "tar", "-xzf", (char *)tar_path, "-C", (char *)dest_dir, NULL };
+        execvp("tar", argv);
+        _exit(127);
+    }
+    int st = 0;
+    if (waitpid(pid, &st, 0) != pid) return -1;
+    return (WIFEXITED(st) && WEXITSTATUS(st) == 0) ? 0 : -1;
+}
+
+static void *llm_download_thread(void *arg) {
+    (void)arg;
+    const char *home = getenv("HOME");
+    char llm_dir[512] = "/tmp/ashwire_llm";
+    if (home && home[0]) {
+        char d[512];
+        snprintf(d, sizeof(d), "%s/.local", home); mkdir(d, 0700);
+        snprintf(d, sizeof(d), "%s/.local/share", home); mkdir(d, 0700);
+        snprintf(d, sizeof(d), "%s/.local/share/ashwire", home); mkdir(d, 0700);
+        snprintf(d, sizeof(d), "%s/.local/share/ashwire/models", home); mkdir(d, 0700);
+        snprintf(llm_dir, sizeof(llm_dir), "%s/.local/share/ashwire/llm", home);
+        mkdir(llm_dir, 0700);
+    }
+
+    char murl[512], mpath[512], pname[64];
+    int need_engine = 0, need_model = 0;
     platform_mutex_lock(&g_llm_lock);
-    if (ok) {
+    snprintf(murl, sizeof(murl), "%s", g_model_url);
+    snprintf(mpath, sizeof(mpath), "%s", g_model_path);
+    snprintf(pname, sizeof(pname), "%s", g_profile_name);
+    need_engine = !find_llm_binary(g_bin_path, sizeof(g_bin_path));
+    need_model  = !model_file_exists_valid(g_model_path);
+    g_dl_cancel = 0;
+    platform_mutex_unlock(&g_llm_lock);
+
+    char err[256] = "";
+    int ok = 1;
+
+    /* Step 1: Download & extract official prebuilt llama-server engine (~25 MB) if missing */
+    if (need_engine && !g_dl_cancel) {
+        platform_mutex_lock(&g_llm_lock);
+        g_dl_bytes = 0;
+        g_dl_total = 0;
+        snprintf(g_status_msg, sizeof(g_status_msg),
+                 need_model ? "Step 1/2: Downloading AI engine (~25 MB)..."
+                            : "Downloading AI engine (~25 MB)...");
+        platform_mutex_unlock(&g_llm_lock);
+
+        char tgz[560];
+        snprintf(tgz, sizeof(tgz), "%s/llama-engine.tar.gz", llm_dir);
+        if (https_download_file(AI_LLM_ENGINE_URL_X64, tgz, 1024ULL * 1024, err, sizeof(err)) != 0) {
+            ok = 0;
+        } else {
+            platform_mutex_lock(&g_llm_lock);
+            snprintf(g_status_msg, sizeof(g_status_msg), "Extracting AI engine...");
+            platform_mutex_unlock(&g_llm_lock);
+            int ex_rc = extract_tar_gz(tgz, llm_dir);
+            unlink(tgz);
+            if (ex_rc != 0) {
+                snprintf(err, sizeof(err), "Failed extracting AI engine archive (tar)");
+                ok = 0;
+            } else {
+                platform_mutex_lock(&g_llm_lock);
+                int found = find_llm_binary(g_bin_path, sizeof(g_bin_path));
+                platform_mutex_unlock(&g_llm_lock);
+                if (!found) {
+                    snprintf(err, sizeof(err), "llama-server binary not found after extraction");
+                    ok = 0;
+                }
+            }
+        }
+    }
+
+    /* Step 2: Download hardware-matched GGUF model if missing */
+    if (ok && need_model && !g_dl_cancel) {
+        platform_mutex_lock(&g_llm_lock);
+        g_dl_bytes = 0;
+        g_dl_total = 0;
+        snprintf(g_status_msg, sizeof(g_status_msg),
+                 need_engine ? "Step 2/2: Downloading %s..." : "Downloading %s...", pname);
+        platform_mutex_unlock(&g_llm_lock);
+
+        if (https_download_file(murl, mpath, 10ULL * 1024 * 1024, err, sizeof(err)) != 0) {
+            ok = 0;
+        }
+    }
+
+    platform_mutex_lock(&g_llm_lock);
+    find_llm_binary(g_bin_path, sizeof(g_bin_path));
+    int installed = model_file_exists_valid(g_model_path) && (g_bin_path[0] != '\0');
+    if (ok && installed) {
         g_state = AI_LLM_STATE_IDLE;
-        snprintf(g_status_msg, sizeof(g_status_msg), "Model ready on disk (0 MB RAM until opened)");
+        snprintf(g_status_msg, sizeof(g_status_msg), "Ready on disk (0 MB RAM until opened)");
     } else if (g_dl_cancel) {
-        g_state = AI_LLM_STATE_UNINSTALLED;
+        g_state = installed ? AI_LLM_STATE_IDLE : AI_LLM_STATE_UNINSTALLED;
         snprintf(g_status_msg, sizeof(g_status_msg), "Download cancelled");
     } else {
         g_state = AI_LLM_STATE_ERROR;
@@ -697,7 +882,6 @@ static void *llm_download_thread(void *arg) {
     }
     platform_mutex_unlock(&g_llm_lock);
     return NULL;
-#endif
 }
 
 /* ======================== Public Lifecycle API ======================== */
@@ -725,13 +909,16 @@ void ai_llm_init(void) {
             snprintf(g_model_path, sizeof(g_model_path), "/tmp/%s", g_model_file);
     }
 
-    find_llm_binary(g_bin_path, sizeof(g_bin_path));
-    if (model_file_exists_valid(g_model_path)) {
+    int has_bin = find_llm_binary(g_bin_path, sizeof(g_bin_path));
+    int has_mdl = model_file_exists_valid(g_model_path);
+    if (has_bin && has_mdl) {
         g_state = AI_LLM_STATE_IDLE;
         snprintf(g_status_msg, sizeof(g_status_msg), "Idle (0 MB RAM)");
     } else {
         g_state = AI_LLM_STATE_UNINSTALLED;
-        snprintf(g_status_msg, sizeof(g_status_msg), "Model not downloaded yet");
+        snprintf(g_status_msg, sizeof(g_status_msg),
+                 has_mdl ? "AI engine needs one-time install (~25 MB)"
+                         : "Not downloaded yet");
     }
     g_child_pid = -1;
     g_port = 0;
@@ -778,19 +965,16 @@ void ai_llm_get_status(AiLlmStatus *out) {
 void ai_llm_tick(void) {
     llm_lock_ensure();
     platform_mutex_lock(&g_llm_lock);
-    /* Reap unexpected child exit */
     if (g_child_pid > 0 && g_state == AI_LLM_STATE_READY) {
         int st = 0;
         if (waitpid(g_child_pid, &st, WNOHANG) == g_child_pid) {
             g_child_pid = -1;
             g_port = 0;
-            g_state = model_file_exists_valid(g_model_path)
-                          ? AI_LLM_STATE_IDLE
-                          : AI_LLM_STATE_UNINSTALLED;
+            int ready_disk = model_file_exists_valid(g_model_path) && (g_bin_path[0] != '\0');
+            g_state = ready_disk ? AI_LLM_STATE_IDLE : AI_LLM_STATE_UNINSTALLED;
             snprintf(g_status_msg, sizeof(g_status_msg), "Engine stopped (0 MB RAM)");
         }
     }
-    /* Auto-unload when grace timer expires */
     if (g_unload_deadline_ms > 0 && g_child_pid > 0 && llm_now_ms() >= g_unload_deadline_ms) {
         stop_child_locked();
     }
@@ -806,9 +990,10 @@ int ai_llm_ensure_started(void) {
         platform_mutex_unlock(&g_llm_lock);
         return 0;
     }
-    if (!model_file_exists_valid(g_model_path)) {
+    if (!find_llm_binary(g_bin_path, sizeof(g_bin_path)) ||
+        !model_file_exists_valid(g_model_path)) {
         g_state = AI_LLM_STATE_UNINSTALLED;
-        snprintf(g_status_msg, sizeof(g_status_msg), "Built-in model not downloaded yet");
+        snprintf(g_status_msg, sizeof(g_status_msg), "Click ENABLE BUILT-IN AI to install");
         platform_mutex_unlock(&g_llm_lock);
         return -1;
     }
@@ -856,14 +1041,15 @@ void ai_llm_stop_now(void) {
 }
 
 int ai_llm_start_download(void) {
-    if (demo_is_active()) return -1;
     llm_lock_ensure();
     platform_mutex_lock(&g_llm_lock);
     if (g_state == AI_LLM_STATE_DOWNLOADING) {
         platform_mutex_unlock(&g_llm_lock);
         return 0;
     }
-    if (model_file_exists_valid(g_model_path)) {
+    int has_bin = find_llm_binary(g_bin_path, sizeof(g_bin_path));
+    int has_mdl = model_file_exists_valid(g_model_path);
+    if (has_bin && has_mdl) {
         g_state = AI_LLM_STATE_IDLE;
         platform_mutex_unlock(&g_llm_lock);
         return 0;
@@ -872,7 +1058,7 @@ int ai_llm_start_download(void) {
     g_dl_cancel = 0;
     g_dl_bytes = 0;
     g_dl_total = 0;
-    snprintf(g_status_msg, sizeof(g_status_msg), "Downloading %s...", g_profile_name);
+    snprintf(g_status_msg, sizeof(g_status_msg), "Starting Built-in AI setup...");
     platform_mutex_unlock(&g_llm_lock);
 
     platform_thread_t th;

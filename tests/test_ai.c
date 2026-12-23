@@ -249,6 +249,7 @@ int main(void) {
 
     /* 6. Live + SQLite Read Tools & Human-in-the-Loop Action Safety Guards */
     {
+        assert(ai_tools_schemas_valid() == 1);
         const char *tools[] = {
             "get_network_overview", "list_hosts", "get_warden_alerts",
             "get_sonar_findings", "get_siphon_traffic", "get_topology_neighbors",

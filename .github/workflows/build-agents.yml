@@ -73,11 +73,16 @@ jobs:
           mkdir -p dmg_stage
           cp -R AshwireAgent.app dmg_stage/
           ln -s /Applications dmg_stage/Applications
+          dmg_ok=0
           for i in 1 2 3; do
-            hdiutil create -volname "Ashwire Agent" -srcfolder dmg_stage \
-              -ov -format UDZO AshwireAgent-1.0.0-macos-arm64.dmg && break
+            if hdiutil create -volname "Ashwire Agent" -srcfolder dmg_stage \
+              -ov -format UDZO AshwireAgent-1.0.0-macos-arm64.dmg; then
+              dmg_ok=1
+              break
+            fi
             sleep 3
           done
+          test "$dmg_ok" -eq 1
       - uses: actions/upload-artifact@v4
         with:
           name: ashwire-agent-macos

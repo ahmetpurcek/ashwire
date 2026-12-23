@@ -83,6 +83,7 @@ typedef struct {
     float            scroll_y;
     int              autoscroll;
     float            hist_scroll;
+    AiLlmState       prev_llm_state;
 } AiChatUi;
 
 static AiChatUi g_aiw;
@@ -893,6 +894,15 @@ void gui_ai_draw_modal(int W, int H) {
     AiLlmStatus lst;
     ai_llm_get_status(&lst);
 
+    /* Auto-start built-in local AI immediately after 1-click download finishes while open */
+    if (g_aiw.prev_llm_state == AI_LLM_STATE_DOWNLOADING &&
+        lst.state == AI_LLM_STATE_IDLE &&
+        cfg.provider == AI_PROVIDER_BUILTIN) {
+        ai_llm_ensure_started();
+        ai_llm_get_status(&lst);
+    }
+    g_aiw.prev_llm_state = lst.state;
+
     /* ---- 1. Header Bar (34 px) ---- */
     int hy = wy + 8;
     Color led_c = COLOR_TEXT_DIM;
@@ -1112,11 +1122,17 @@ void gui_ai_draw_modal(int W, int H) {
                     DrawRectangleRounded((Rectangle){ pb.x, pb.y, pb.width * pct, pb.height },
                                          0.5f, 4, COLOR_ACCENT2);
                 }
-                char dls[96];
-                snprintf(dls, sizeof(dls), "Downloading... %.0f / %.0f MB (%.0f%%)",
-                         (double)lst.dl_bytes / (1024.0 * 1024.0),
-                         lst.dl_total ? (double)lst.dl_total / (1024.0 * 1024.0) : (double)lst.model_est_mb,
-                         pct * 100.0f);
+                char dls[128];
+                if (lst.dl_total > 0) {
+                    snprintf(dls, sizeof(dls), "%.48s (%.0f / %.0f MB · %.0f%%)",
+                             lst.status_msg[0] ? lst.status_msg : "Downloading",
+                             (double)lst.dl_bytes / (1024.0 * 1024.0),
+                             (double)lst.dl_total / (1024.0 * 1024.0),
+                             pct * 100.0f);
+                } else {
+                    snprintf(dls, sizeof(dls), "%.96s",
+                             lst.status_msg[0] ? lst.status_msg : "Downloading...");
+                }
                 ui_clip_text(wx + pad_x + 10, cur_y + 62, 7, COLOR_ACCENT2, inner_w - 20, dls);
                 if (ui_action_btn((Rectangle){ (float)(wx + pad_x + 10), (float)(cur_y + 82), 84.0f, 22.0f },
                                   "CANCEL", COLOR_RED, 1, 7)) {
@@ -1219,7 +1235,7 @@ void gui_ai_draw_modal(int W, int H) {
     if (IsMouseButtonPressed(MOUSE_BUTTON_LEFT)) {
         g_aiw.input_edit = CheckCollisionPointRec(GetMousePosition(), ibox) ? 1 : 0;
     }
-    ui_textbox(ibox, g_aiw.input, (int)sizeof(g_aiw.input), g_aiw.input_edit != 0);
+    int tb_enter = ui_textbox(ibox, g_aiw.input, (int)sizeof(g_aiw.input), g_aiw.input_edit != 0);
     if (!g_aiw.input[0] && !g_aiw.input_edit) {
         ui_clip_text((int)ibox.x + 7, iy + 16, 7, ui_alpha(COLOR_TEXT_DIM, 165),
                      (int)ibox.width - 14, "Ask about hosts, alerts, CVEs or filters...");
@@ -1232,7 +1248,8 @@ void gui_ai_draw_modal(int W, int H) {
         }
     } else {
         int send_click = ui_btn_primary(sbtn, "SEND", g_aiw.input[0] != '\0', 7);
-        int enter_hit  = g_aiw.input_edit && IsKeyPressed(KEY_ENTER) && g_aiw.input[0] != '\0';
+        int enter_hit  = (tb_enter || (g_aiw.input_edit && (IsKeyPressed(KEY_ENTER) || IsKeyPressed(KEY_KP_ENTER)))) &&
+                         g_aiw.input[0] != '\0';
         if (send_click || enter_hit) {
             char tmp[512];
             snprintf(tmp, sizeof(tmp), "%s", g_aiw.input);

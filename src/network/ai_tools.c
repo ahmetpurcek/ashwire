@@ -936,6 +936,15 @@ void ai_tools_build_system_prompt(const char *active_tab,
         (extra_context && extra_context[0]) ? extra_context : "");
 }
 
+int ai_tools_schemas_valid(void) {
+    AiJsonVal *o = ai_json_parse(g_tools_openai);
+    AiJsonVal *a = ai_json_parse(g_tools_anthropic);
+    int ok = (o && a && ai_json_arr_len(o) == 11 && ai_json_arr_len(a) == 11);
+    ai_json_free(o);
+    ai_json_free(a);
+    return ok;
+}
+
 void ai_tools_init(void) {
     ai_analyst_register_tool_executor(ai_tools_exec, g_tools_openai, g_tools_anthropic);
 }

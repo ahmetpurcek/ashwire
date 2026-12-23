@@ -344,7 +344,7 @@ void gui_settings_draw_modal(int W, int H) {
 
   /* Sub-tab strip inside modal */
   static const char *const t_lbls[6] = {
-      "GENERAL & DB", "NOTIFICATIONS", "AI ANALYST", "REMOTE PROBE", "AGENTS & FLOWS", "LICENSE"
+      "GENERAL & DB", "NOTIFICATIONS", "AI", "REMOTE PROBE", "AGENTS & FLOWS", "LICENSE"
   };
   int tx = mx + 14;
   int ty = my + 34;

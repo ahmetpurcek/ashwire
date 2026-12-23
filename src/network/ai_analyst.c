@@ -37,7 +37,8 @@
 
 #define AI_CONNECT_TIMEOUT_MS   10000
 #define AI_TTFB_TIMEOUT_MS      30000
-#define AI_STREAM_IDLE_MS       15000
+#define AI_TTFB_LOCAL_MS        90000
+#define AI_STREAM_IDLE_MS       20000
 #define AI_MAX_TOOL_ROUNDS      4
 #define AI_MAX_TOOL_CALLS_ROUND 8
 #define AI_MAX_SSE_LINE         (1024 * 1024)
@@ -756,7 +757,8 @@ static int ai_http_post_stream(const char *endpoint,
                 int pr = poll(&pfd, 1, 100);
                 if (pr == 0) {
                     uint64_t now = ai_now_ms();
-                    uint64_t lim = got_any ? AI_STREAM_IDLE_MS : AI_TTFB_TIMEOUT_MS;
+                    uint64_t ttfb = (provider == AI_PROVIDER_BUILTIN) ? AI_TTFB_LOCAL_MS : AI_TTFB_TIMEOUT_MS;
+                    uint64_t lim = got_any ? AI_STREAM_IDLE_MS : ttfb;
                     if (now - last_rx_ms >= lim) {
                         if (err_out) snprintf(err_out, err_sz, "Timeout waiting for response from %.100s", u.host);
                         rc = -1;
@@ -815,7 +817,8 @@ static int ai_http_post_stream(const char *endpoint,
             int pr = poll(&pfd, 1, 100);
             if (pr == 0) {
                 uint64_t now = ai_now_ms();
-                uint64_t lim = got_any ? AI_STREAM_IDLE_MS : AI_TTFB_TIMEOUT_MS;
+                uint64_t ttfb = (provider == AI_PROVIDER_BUILTIN) ? AI_TTFB_LOCAL_MS : AI_TTFB_TIMEOUT_MS;
+                uint64_t lim = got_any ? AI_STREAM_IDLE_MS : ttfb;
                 if (now - last_rx_ms >= lim) {
                     if (err_out) snprintf(err_out, err_sz, "Timeout waiting for response from %.100s", u.host);
                     rc = -1;
@@ -1256,6 +1259,7 @@ int ai_analyst_chat_stream(uint64_t req_id,
     AiBuf final_reply;
     ai_buf_init(&final_reply);
     int used_fallback = 0;
+    int disable_tools = 0;
     int ok = 0;
 
     for (int round = 0; round < AI_MAX_TOOL_ROUNDS; round++) {
@@ -1273,8 +1277,8 @@ int ai_analyst_chat_stream(uint64_t req_id,
 
         build_chat_body(&body, prov, model, system_prompt,
                         msgs_json.data ? msgs_json.data : "",
-                        tool_exec ? tools_json : NULL,
-                        2048, 1);
+                        (tool_exec && !disable_tools) ? tools_json : NULL,
+                        4096, 1);
 
         int http_code = 0, was_sse = 0;
         char net_err[256] = "";
@@ -1290,6 +1294,16 @@ int ai_analyst_chat_stream(uint64_t req_id,
             ai_buf_free(&raw_resp);
             ok = 0;
             break;
+        }
+
+        /* Automatic retry without tools if a model/template rejects tool calling */
+        if ((http_code == 400 || http_code == 422 || http_code == 500) &&
+            tool_exec && !disable_tools && round == 0) {
+            disable_tools = 1;
+            stream_ctx_free(&sctx);
+            ai_buf_free(&raw_resp);
+            round--;
+            continue;
         }
 
         /* Silent model fallback on 404 model_not_found */

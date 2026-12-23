@@ -22,8 +22,8 @@ Makefile
 *.so
 *.so.*
 *.out
-core
-core.*
+/core
+core.[0-9]*
 /ashwire
 /ashwire-probe
 
