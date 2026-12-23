@@ -51,8 +51,15 @@ void gui_ux_handle_shortcuts(void) {
     return;
   }
 
-  int alt  = IsKeyDown(KEY_LEFT_ALT) || IsKeyDown(KEY_RIGHT_ALT);
-  int ctrl = IsKeyDown(KEY_LEFT_CONTROL) || IsKeyDown(KEY_RIGHT_CONTROL);
+  int alt   = IsKeyDown(KEY_LEFT_ALT) || IsKeyDown(KEY_RIGHT_ALT);
+  int ctrl  = IsKeyDown(KEY_LEFT_CONTROL) || IsKeyDown(KEY_RIGHT_CONTROL);
+  int shift = IsKeyDown(KEY_LEFT_SHIFT) || IsKeyDown(KEY_RIGHT_SHIFT);
+
+  /* Ctrl+Shift+A : toggle floating AI Copilot */
+  if (ctrl && shift && IsKeyPressed(KEY_A)) {
+    gui_ai_toggle();
+    return;
+  }
 
   /* Alt+1..9: instant tab navigation */
   if (alt) {
@@ -79,7 +86,7 @@ void gui_ux_handle_shortcuts(void) {
 
   /* Space on SIPHON (when no modal or textbox active): pause/resume live packet stream */
   if (!g_help_open && !g_onb_open && !gui_settings_is_open() &&
-      !gui_ai_modal_is_open() && !gui_siphon_modal_open() &&
+      !gui_ai_text_editing() && !gui_siphon_modal_open() &&
       !gui_siphon_text_editing() &&
       g_active_tab == TAB_SIPHON && IsKeyPressed(KEY_SPACE)) {
     g_nm_flow_paused = !g_nm_flow_paused;
@@ -104,7 +111,7 @@ static void draw_host_cmenu(int W, int H) {
   items[n++] = (typeof(items[0])){ "Open 360° DOSSIER",    5 };
   items[n++] = (typeof(items[0])){ "Policy in ARBITER",    6 };
   items[n++] = (typeof(items[0])){ watched ? "Remove from Watchlist" : "Add to Watchlist", 7 };
-  items[n++] = (typeof(items[0])){ "Analyze with AI (Opt-in)", 8 };
+  items[n++] = (typeof(items[0])){ "Ask Ashwire AI", 8 };
 
   float mw = 196.0f;
   float mh = 26.0f + (float)n * 24.0f + 6.0f;
@@ -186,6 +193,7 @@ static void draw_help_modal(int W, int H) {
 
   static const struct { const char *k; const char *d; } rows[] = {
       { "Alt + 1 .. 9",  "Switch between DASHBOARD, ATLAS, WARDEN, SENSORS .. DOSSIER" },
+      { "Ctrl + Shift + A", "Toggle floating AI Assistant edge panel" },
       { "Ctrl + ,",      "Open Settings, SQLite DB, Notifications, AI & License" },
       { "Ctrl + E",      "Jump to DOSSIER Report Studio (HTML/PDF/MD/JSON/CSV/SARIF)" },
       { "Space",         "Pause / Resume live packet capture in SIPHON" },

@@ -4,20 +4,37 @@
  */
 #include "gui_internal.h"
 #include "ai_analyst.h"
+#include "ai_llm.h"
 #include "probe_client.h"
 #include "agent_server.h"
 #include "flow_collector.h"
 #include "license.h"
 
-/* ===== Settings Tab 2: AI ANALYST ===== */
-static AiConfig     g_ai_ui;
-static int          g_ai_ui_loaded = 0;
-static char         g_nl_query[192] = "";
-static char         g_nl_out[192] = "";
-static char         g_ai_status[256] = "";
-static int          g_ai_status_err = 0;
-static volatile int g_ai_test_busy = 0;
-static AiConfig     g_ai_test_cfg;
+/* ===== Settings Tab 2: AI ASSISTANT (Zero-Config Single API Key + Built-In Local AI) ===== */
+static char             g_ai_key_ui[256] = "";
+static int              g_ai_ui_loaded = 0;
+static int              g_ai_key_reveal = 0;
+static char             g_ai_status[256] = "";
+static int              g_ai_status_err = 0;
+static volatile int     g_ai_test_busy = 0;
+static AiConfig         g_ai_test_cfg;
+static platform_mutex_t g_ai_st_lock;
+static int              g_ai_st_lock_init = 0;
+
+static void ai_st_lock_ensure(void) {
+  if (!g_ai_st_lock_init) {
+    platform_mutex_init(&g_ai_st_lock);
+    g_ai_st_lock_init = 1;
+  }
+}
+
+static void ai_st_set(int err, const char *msg) {
+  ai_st_lock_ensure();
+  platform_mutex_lock(&g_ai_st_lock);
+  g_ai_status_err = err;
+  snprintf(g_ai_status, sizeof(g_ai_status), "%s", msg ? msg : "");
+  platform_mutex_unlock(&g_ai_st_lock);
+}
 
 /* ===== Settings Tab 3: REMOTE PROBE (Multi-Sensor TLS + HMAC) ===== */
 static int      g_pr_tcp = 1;
@@ -37,23 +54,11 @@ static int      g_rtr_snip    = 0; /* 0=OPNsense, 1=MikroTik, 2=UniFi, 3=OpenWrt
 static char     g_lic_input[512] = "";
 static char     g_lic_msg[160] = "";
 
-/* ===== Standalone AI Host Analysis Modal ===== */
-static int          g_aim_open = 0;
-static int          g_aim_just_opened = 0;
-static volatile int g_aim_busy = 0;
-static char         g_aim_ip[MAX_IP_LEN] = "";
-static char         g_aim_ctx[2048] = "";
-static char         g_aim_prompt[256] = "";
-static int          g_aim_prompt_edit = 0;
-static char         g_aim_result[4096] = "";
-static float        g_aim_scroll = 0.0f;
-
 static void *ai_test_worker(void *arg) {
   (void)arg;
   char msg[256] = "";
   int rc = ai_analyst_test(&g_ai_test_cfg, msg, sizeof(msg));
-  g_ai_status_err = (rc != 0);
-  snprintf(g_ai_status, sizeof(g_ai_status), "%s", msg);
+  ai_st_set(rc != 0, msg);
   g_ai_test_busy = 0;
   return NULL;
 }
@@ -73,181 +78,186 @@ static int p2_tb(int id, Rectangle r, char *buf, int sz, int *edit_id) {
   return ret;
 }
 
-static int ai_preset_active(const char *substr, AiProvider prov) {
-  if (g_ai_ui.provider != prov) return 0;
-  if (!substr || !substr[0]) return 1;
-  return strstr(g_ai_ui.endpoint, substr) != NULL;
-}
-
-static void ai_apply_preset(AiProvider prov, const char *ep, const char *model,
-                            const char *label, int *edit_id) {
-  *edit_id = 0;
-  g_ai_ui.provider = prov;
-  g_ai_ui.enabled = 1;
-  snprintf(g_ai_ui.endpoint, sizeof(g_ai_ui.endpoint), "%s", ep);
-  snprintf(g_ai_ui.model, sizeof(g_ai_ui.model), "%s", model);
-  ai_analyst_set_config(&g_ai_ui);
-  g_ai_status_err = 0;
-  if (prov == AI_PROVIDER_OLLAMA) {
-    snprintf(g_ai_status, sizeof(g_ai_status),
-             "Switched to %s — click TEST CONNECTION to verify local Ollama.", label);
-  } else {
-    snprintf(g_ai_status, sizeof(g_ai_status),
-             "Switched to %s — paste your API key, then click SAVE / TEST.", label);
-  }
-}
-
 static void draw_tab_ai(int cx, int cy, int cw, int ch, int *edit_id) {
   (void)ch;
-  if (!g_ai_ui_loaded) { ai_analyst_get_config(&g_ai_ui); g_ai_ui_loaded = 1; }
+  ai_st_lock_ensure();
+  if (!g_ai_ui_loaded) {
+    AiConfig cur;
+    ai_analyst_get_config(&cur);
+    snprintf(g_ai_key_ui, sizeof(g_ai_key_ui), "%s", cur.api_key);
+    g_ai_ui_loaded = 1;
+  }
+
+  AiLlmStatus lst;
+  ai_llm_get_status(&lst);
+  const char *det_name = NULL;
+  char det_ep[256], det_mdl[96];
+  AiProvider det_prov = ai_detect_provider_from_key(
+      g_ai_key_ui, det_ep, sizeof(det_ep), det_mdl, sizeof(det_mdl), &det_name);
+
   int y = cy;
+  const char *hdr_badge = (det_prov == AI_PROVIDER_BUILTIN) ? "BUILT-IN (0 RAM IDLE)"
+                        : (det_prov == AI_PROVIDER_UNKNOWN) ? "INVALID KEY"
+                        : det_name;
+  Color hdr_col = (det_prov == AI_PROVIDER_UNKNOWN) ? COLOR_RED : COLOR_GREEN;
+  ui_section_header(cx, y, cw, "AI ASSISTANT (ZERO-CONFIG)",
+                    COLOR_ACCENT2, hdr_badge, hdr_col);
+  y += 24;
 
-  ui_section_header(cx, y, cw, "AI SECURITY ANALYST (OPT-IN / ZERO TELEMETRY)",
-                    COLOR_ACCENT2, g_ai_ui.enabled ? "ACTIVE" : "OFF (default)",
-                    g_ai_ui.enabled ? COLOR_GREEN : COLOR_TEXT_DIM);
-  y += 22;
+  /* 1. Built-in On-Demand Local AI Status Card */
+  Rectangle lcard = { (float)cx, (float)y, (float)cw, 82.0f };
+  DrawRectangleRounded(lcard, 0.06f, 4, COLOR_SURFACE2);
+  DrawRectangleRoundedLinesEx(lcard, 0.06f, 4, 1.0f, ui_alpha(COLOR_BORDER, 130));
+  char l1[160], l2[192];
+  snprintf(l1, sizeof(l1), "Built-in Local AI: %s  (~%llu MB · RAM %d MB)",
+           lst.profile_name, (unsigned long long)lst.model_est_mb, lst.ram_mb);
+  snprintf(l2, sizeof(l2),
+           det_prov == AI_PROVIDER_BUILTIN
+               ? "Active default · Loads only while chat is open (0 MB RAM when closed). Status: %.80s"
+               : "Standby (overridden by your Cloud API Key below · 0 MB RAM used).",
+           lst.status_msg);
+  ui_clip_text(cx + 12, y + 10, 8, COLOR_TEXT, cw - 126, l1);
+  ui_clip_text(cx + 12, y + 32, 7, COLOR_TEXT_SEC, cw - 24, l2);
 
-  /* Row 1: Master enable + Provider presets (auto-applies & saves immediately) */
-  int px = cx;
-  if (ui_toggle_chip((Rectangle){(float)px, (float)y, 76.0f, 22.0f},
-                     g_ai_ui.enabled ? "AI: ON" : "AI: OFF",
-                     g_ai_ui.enabled, COLOR_GREEN, 1, 7)) {
-    g_ai_ui.enabled = !g_ai_ui.enabled;
-    ai_analyst_set_config(&g_ai_ui);
-    g_ai_status_err = 0;
-    snprintf(g_ai_status, sizeof(g_ai_status),
-             g_ai_ui.enabled ? "AI Analyst enabled." : "AI Analyst disabled.");
+  if (lst.state == AI_LLM_STATE_DOWNLOADING) {
+    float pct = (lst.dl_total > 0) ? ((float)lst.dl_bytes / (float)lst.dl_total) : 0.0f;
+    char dls[96];
+    snprintf(dls, sizeof(dls), "Downloading: %.0f / %.0f MB (%.0f%%)",
+             (double)lst.dl_bytes / (1024.0 * 1024.0),
+             lst.dl_total ? (double)lst.dl_total / (1024.0 * 1024.0) : (double)lst.model_est_mb,
+             pct * 100.0f);
+    ui_clip_text(cx + 12, y + 54, 7, COLOR_ACCENT2, cw - 120, dls);
+    if (ui_action_btn((Rectangle){ (float)(cx + cw - 96), (float)(y + 48), 84.0f, 22.0f },
+                      "CANCEL", COLOR_RED, 1, 7)) {
+      ai_llm_cancel_download();
+    }
+  } else if (lst.model_present) {
+    ui_clip_text(cx + 12, y + 54, 7, COLOR_GREEN, cw - 140,
+                 "Model installed on disk · Zero rate limit · 100% private.");
+    if (ui_action_btn((Rectangle){ (float)(cx + cw - 110), (float)(y + 48), 98.0f, 22.0f },
+                      "REMOVE MODEL", COLOR_RED, 1, 7)) {
+      ai_llm_remove_model();
+      ai_st_set(0, "Local model removed from disk.");
+    }
+  } else {
+    ui_clip_text(cx + 12, y + 54, 7, COLOR_TEXT_DIM, cw - 146,
+                 "Not downloaded yet. Click DOWNLOAD or use your own API Key below.");
+    if (ui_action_btn((Rectangle){ (float)(cx + cw - 120), (float)(y + 48), 108.0f, 22.0f },
+                      "DOWNLOAD AI", COLOR_ACCENT2, 1, 7)) {
+      ai_llm_start_download();
+    }
   }
-  px += 82;
+  y += 98;
 
-  if (ui_toggle_chip((Rectangle){(float)px, (float)y, 70.0f, 22.0f},
-                     "OLLAMA", ai_preset_active(NULL, AI_PROVIDER_OLLAMA), COLOR_ACCENT2, 1, 7)) {
-    ai_apply_preset(AI_PROVIDER_OLLAMA, "http://localhost:11434/api/generate",
-                    "llama3.2", "Local Ollama", edit_id);
+  /* 2. Single Optional BYOK Cloud API Key (Zero Model/Endpoint Selection) */
+  DrawTextC("Custom Cloud API Key (Optional — auto-detects OpenAI, Gemini, Claude, Groq, OpenRouter, xAI):",
+            cx, y, 8, COLOR_TEXT_SEC);
+  y += 20;
+
+  int eye_w = 50, paste_w = 54, clr_w = 42;
+  int kb_w = cw - eye_w - paste_w - clr_w - 14;
+  if (kb_w < 160) kb_w = 160;
+  Rectangle krect = { (float)cx, (float)y, (float)kb_w, 24.0f };
+
+  if (g_ai_key_reveal || *edit_id == 303 || !g_ai_key_ui[0]) {
+    p2_tb(303, krect, g_ai_key_ui, (int)sizeof(g_ai_key_ui), edit_id);
+    if (!g_ai_key_ui[0] && *edit_id != 303) {
+      ui_clip_text(cx + 8, y + 7, 7, COLOR_TEXT_DIM, kb_w - 16,
+                   "Leave empty for Built-in Local AI, or paste sk-... / AIza... / sk-ant-...");
+    }
+  } else {
+    /* Masked view when not editing */
+    DrawRectangleRounded(krect, 0.14f, 4, COLOR_SURFACE2);
+    DrawRectangleRoundedLinesEx(krect, 0.14f, 4, 1.0f, COLOR_BORDER);
+    char masked[64];
+    size_t kl = strlen(g_ai_key_ui);
+    if (kl > 10)
+      snprintf(masked, sizeof(masked), "%.6s••••••••••••%.4s", g_ai_key_ui, g_ai_key_ui + kl - 4);
+    else
+      snprintf(masked, sizeof(masked), "••••••••••••");
+    ui_clip_text(cx + 8, y + 7, 8, COLOR_TEXT, kb_w - 16, masked);
+    if (IsMouseButtonPressed(MOUSE_BUTTON_LEFT) && CheckCollisionPointRec(GetMousePosition(), krect)) {
+      *edit_id = 303;
+    }
   }
-  px += 75;
 
-  if (ui_toggle_chip((Rectangle){(float)px, (float)y, 90.0f, 22.0f},
-                     "OPENAI GPT", ai_preset_active("openai.com", AI_PROVIDER_OPENAI), COLOR_GREEN, 1, 7)) {
-    ai_apply_preset(AI_PROVIDER_OPENAI, "https://api.openai.com/v1/chat/completions",
-                    "gpt-4o-mini", "OpenAI GPT", edit_id);
+  int bx = cx + kb_w + 5;
+  if (ui_action_btn((Rectangle){ (float)bx, (float)y, (float)eye_w, 24.0f },
+                    g_ai_key_reveal ? "HIDE" : "SHOW", COLOR_TEXT_SEC, g_ai_key_ui[0] != '\0', 7)) {
+    g_ai_key_reveal = !g_ai_key_reveal;
   }
-  px += 95;
-
-  if (ui_toggle_chip((Rectangle){(float)px, (float)y, 68.0f, 22.0f},
-                     "GEMINI", ai_preset_active("googleapis.com", AI_PROVIDER_OPENAI), COLOR_AMBER, 1, 7)) {
-    ai_apply_preset(AI_PROVIDER_OPENAI, "https://generativelanguage.googleapis.com/v1beta/openai/chat/completions",
-                    "gemini-2.5-flash", "Google Gemini", edit_id);
-  }
-  px += 73;
-
-  if (ui_toggle_chip((Rectangle){(float)px, (float)y, 68.0f, 22.0f},
-                     "CLAUDE", ai_preset_active(NULL, AI_PROVIDER_ANTHROPIC), COLOR_SOFT_ORANGE, 1, 7)) {
-    ai_apply_preset(AI_PROVIDER_ANTHROPIC, "https://api.anthropic.com/v1/messages",
-                    "claude-sonnet-4-20250514", "Anthropic Claude", edit_id);
-  }
-  px += 73;
-
-  int is_other_oai = (g_ai_ui.provider == AI_PROVIDER_OPENAI &&
-                      !strstr(g_ai_ui.endpoint, "openai.com") &&
-                      !strstr(g_ai_ui.endpoint, "googleapis.com"));
-  if (ui_toggle_chip((Rectangle){(float)px, (float)y, 96.0f, 22.0f},
-                     "GROQ / CUSTOM", is_other_oai, COLOR_TEXT_SEC, 1, 7)) {
-    ai_apply_preset(AI_PROVIDER_OPENAI, "https://api.groq.com/openai/v1/chat/completions",
-                    "llama-3.3-70b-versatile", "Groq / Custom OpenAI-Compat", edit_id);
-  }
-  y += 30;
-
-  DrawTextC("Endpoint URL:", cx, y + 5, 8, COLOR_TEXT_SEC);
-  p2_tb(301, (Rectangle){(float)(cx + 100), (float)y, (float)(cw - 100), 22.0f},
-        g_ai_ui.endpoint, (int)sizeof(g_ai_ui.endpoint), edit_id);
-  y += 28;
-
-  DrawTextC("Model Name:", cx, y + 5, 8, COLOR_TEXT_SEC);
-  p2_tb(302, (Rectangle){(float)(cx + 100), (float)y, 190.0f, 22.0f},
-        g_ai_ui.model, (int)sizeof(g_ai_ui.model), edit_id);
-
-  DrawTextC("API Key:", cx + 298, y + 5, 8, COLOR_TEXT_SEC);
-  int kb_x = cx + 354;
-  int paste_w = 50, clr_w = 34;
-  int kb_w = (cx + cw) - kb_x - paste_w - clr_w - 8;
-  if (kb_w < 100) kb_w = 100;
-  p2_tb(303, (Rectangle){(float)kb_x, (float)y, (float)kb_w, 22.0f},
-        g_ai_ui.api_key, (int)sizeof(g_ai_ui.api_key), edit_id);
-  if (!g_ai_ui.api_key[0] && *edit_id != 303) {
-    ui_clip_text(kb_x + 6, y + 6, 7, COLOR_TEXT_DIM, kb_w - 10,
-                 g_ai_ui.provider == AI_PROVIDER_OLLAMA
-                     ? "(optional for local Ollama)"
-                     : "sk-... / AIza... / sk-ant-...");
-  }
-  if (ui_action_btn((Rectangle){(float)(kb_x + kb_w + 4), (float)y, (float)paste_w, 22.0f},
+  bx += eye_w + 4;
+  if (ui_action_btn((Rectangle){ (float)bx, (float)y, (float)paste_w, 24.0f },
                     "PASTE", COLOR_ACCENT2, 1, 7)) {
     const char *clip = GetClipboardText();
     if (clip && clip[0]) {
-      snprintf(g_ai_ui.api_key, sizeof(g_ai_ui.api_key), "%s", clip);
-      ai_analyst_set_config(&g_ai_ui);
-      g_ai_status_err = 0;
-      snprintf(g_ai_status, sizeof(g_ai_status), "API key pasted & saved.");
+      snprintf(g_ai_key_ui, sizeof(g_ai_key_ui), "%s", clip);
+      int rc = ai_analyst_set_api_key(g_ai_key_ui);
+      if (rc == 0) {
+        ai_llm_stop_now();
+        ai_st_set(0, "API key pasted & saved (provider auto-detected).");
+      } else {
+        ai_st_set(1, "Unrecognized key prefix — check your API key.");
+      }
     }
   }
-  if (ui_action_btn((Rectangle){(float)(kb_x + kb_w + paste_w + 8), (float)y, (float)clr_w, 22.0f},
-                    "CLR", COLOR_RED, g_ai_ui.api_key[0] != '\0', 7)) {
-    g_ai_ui.api_key[0] = '\0';
-    ai_analyst_set_config(&g_ai_ui);
-    g_ai_status_err = 0;
-    snprintf(g_ai_status, sizeof(g_ai_status), "API key cleared.");
+  bx += paste_w + 4;
+  if (ui_action_btn((Rectangle){ (float)bx, (float)y, (float)clr_w, 24.0f },
+                    "CLR", COLOR_RED, g_ai_key_ui[0] != '\0', 7)) {
+    g_ai_key_ui[0] = '\0';
+    g_ai_key_reveal = 0;
+    *edit_id = 0;
+    ai_analyst_set_api_key("");
+    ai_st_set(0, "API key cleared — switched back to Built-in Local AI.");
   }
   y += 30;
 
-  if (ui_btn_primary((Rectangle){(float)cx, (float)y, 114.0f, 24.0f},
-                     "SAVE CONFIG", 1, 7)) {
-    ai_analyst_set_config(&g_ai_ui);
-    g_ai_status_err = 0;
-    snprintf(g_ai_status, sizeof(g_ai_status), "Saved: %s (%s)",
-             g_ai_ui.model[0] ? g_ai_ui.model : "default", g_ai_ui.endpoint);
+  /* Auto-detected provider line */
+  char det_line[160];
+  if (det_prov == AI_PROVIDER_BUILTIN) {
+    snprintf(det_line, sizeof(det_line), "Active mode: Built-in Local AI (no API key needed)");
+  } else if (det_prov == AI_PROVIDER_UNKNOWN) {
+    snprintf(det_line, sizeof(det_line), "Unrecognized API key prefix (expected sk-..., AIza..., sk-ant-..., gsk_..., sk-or-..., xai-...)");
+  } else {
+    snprintf(det_line, sizeof(det_line), "Detected: %s · Endpoint & model configured automatically", det_name);
   }
-  if (ui_action_btn((Rectangle){(float)(cx + 120), (float)y, 132.0f, 24.0f},
-                    g_ai_test_busy ? "TESTING..." : "TEST CONNECTION",
-                    COLOR_ACCENT2, !g_ai_test_busy, 7)) {
-    ai_analyst_set_config(&g_ai_ui);
-    g_ai_test_cfg = g_ai_ui;
-    g_ai_test_busy = 1;
-    g_ai_status_err = 0;
-    snprintf(g_ai_status, sizeof(g_ai_status), "Testing %s...", g_ai_ui.endpoint);
-    platform_thread_t th;
-    if (platform_thread_create(&th, ai_test_worker, NULL) == 0)
-      platform_thread_detach(th);
-    else
-      g_ai_test_busy = 0;
-  }
-  if (g_ai_status[0])
-    ui_clip_text(cx + 260, y + 6, 7, g_ai_status_err ? COLOR_RED : COLOR_GREEN,
-                 cw - 264, g_ai_status);
-  y += 36;
+  ui_clip_text(cx, y, 7, (det_prov == AI_PROVIDER_UNKNOWN) ? COLOR_RED : COLOR_GREEN, cw, det_line);
+  y += 24;
 
-  /* Natural Language -> SIPHON Display Filter generator */
-  ui_section_header(cx, y, cw, "NATURAL LANGUAGE -> SIPHON DISPLAY FILTER",
-                    COLOR_SOFT_ORANGE, "Works offline + with AI", COLOR_TEXT_DIM);
-  y += 20;
-  p2_tb(304, (Rectangle){(float)cx, (float)y, (float)(cw - 122), 23.0f},
-        g_nl_query, (int)sizeof(g_nl_query), edit_id);
-  if (!g_nl_query[0] && *edit_id != 304)
-    DrawTextC("e.g. Show DNS and failed TCP resets for 10.42.0.199", cx + 6, y + 6, 7, COLOR_TEXT_DIM);
-  if (ui_action_btn((Rectangle){(float)(cx + cw - 114), (float)y, 114.0f, 23.0f},
-                    "BUILD FILTER", COLOR_ACCENT2, g_nl_query[0] != '\0', 7)) {
-    ai_analyst_nl_to_filter(g_nl_query, g_nl_out, sizeof(g_nl_out));
-  }
-  y += 30;
-  if (g_nl_out[0]) {
-    Rectangle r = {(float)cx, (float)y, (float)(cw - 118), 24.0f};
-    DrawRectangleRounded(r, 0.14f, 4, COLOR_SURFACE2);
-    DrawTextMono(g_nl_out, cx + 8, y + 6, 8, COLOR_GREEN);
-    if (ui_action_btn((Rectangle){(float)(cx + cw - 110), (float)y, 110.0f, 24.0f},
-                      "OPEN IN SIPHON", COLOR_GREEN, 1, 7)) {
-      gui_siphon_filter_ip(g_nl_out);
-      SetClipboardText(g_nl_out);
+  /* Save & Test button + live thread-safe status */
+  if (ui_btn_primary((Rectangle){ (float)cx, (float)y, 134.0f, 25.0f },
+                     g_ai_test_busy ? "TESTING..." : "SAVE & TEST",
+                     !g_ai_test_busy, 7)) {
+    *edit_id = 0;
+    int rc = ai_analyst_set_api_key(g_ai_key_ui);
+    if (rc != 0) {
+      ai_st_set(1, "Invalid API key format.");
+    } else {
+      if (g_ai_key_ui[0]) ai_llm_stop_now();
+      ai_analyst_get_config(&g_ai_test_cfg);
+      g_ai_test_busy = 1;
+      ai_st_set(0, "Testing connection...");
+      platform_thread_t th;
+      if (platform_thread_create(&th, ai_test_worker, NULL) == 0)
+        platform_thread_detach(th);
+      else
+        g_ai_test_busy = 0;
     }
   }
+
+  char st_snap[256];
+  int st_err = 0;
+  platform_mutex_lock(&g_ai_st_lock);
+  snprintf(st_snap, sizeof(st_snap), "%s", g_ai_status);
+  st_err = g_ai_status_err;
+  platform_mutex_unlock(&g_ai_st_lock);
+  if (st_snap[0]) {
+    ui_clip_text(cx + 144, y + 6, 7, st_err ? COLOR_RED : COLOR_GREEN, cw - 148, st_snap);
+  }
+
+  y += 42;
+  ui_clip_text(cx, y, 7, COLOR_TEXT_DIM, cw,
+               "Tip: Click or drag the semi-circular AI tab on the window edge (or press Ctrl+Shift+A) to chat anytime.");
 }
 
 static void draw_tab_probe(int cx, int cy, int cw, int ch, int *edit_id) {
@@ -431,248 +441,7 @@ static void draw_tab_license(int cx, int cy, int cw, int ch, int *edit_id) {
   }
 }
 
-static void *ai_modal_worker(void *arg) {
-  (void)arg;
-  char full_prompt[2400];
-  if (g_aim_prompt[0]) {
-    snprintf(full_prompt, sizeof(full_prompt),
-             "Analyst Question: %s\n\nTelemetry Context:\n%s",
-             g_aim_prompt, g_aim_ctx);
-  } else {
-    snprintf(full_prompt, sizeof(full_prompt), "%s", g_aim_ctx);
-  }
-  ai_analyst_analyze(full_prompt, g_aim_result, sizeof(g_aim_result));
-  g_aim_busy = 0;
-  return NULL;
-}
-
-static void ai_launch_worker(void) {
-  AiConfig c;
-  ai_analyst_get_config(&c);
-  if (!c.enabled) {
-    snprintf(g_aim_result, sizeof(g_aim_result),
-             "AI Analyst is currently OFF (opt-in, zero telemetry by default).\n\n"
-             "Captured Telemetry Context:\n%s\n\n"
-             "Tip: Click 'AI SETTINGS' below to enable Local Ollama (100%% offline)\n"
-             "or connect an OpenAI-compatible BYOK API key for live AI triage,\n"
-             "attack explanation, and remediation playbooks.",
-             g_aim_ctx[0] ? g_aim_ctx : "No specific target context selected.");
-    return;
-  }
-  const char *prov_name = (c.provider == AI_PROVIDER_OLLAMA) ? "Local Ollama"
-                        : (c.provider == AI_PROVIDER_ANTHROPIC) ? "Anthropic Claude"
-                        : (strstr(c.endpoint, "googleapis.com") ? "Google Gemini"
-                        : (strstr(c.endpoint, "openai.com") ? "OpenAI GPT" : "OpenAI-Compat"));
-  snprintf(g_aim_result, sizeof(g_aim_result), "Analyzing telemetry via %s (%s)...",
-           prov_name, c.model[0] ? c.model : "default");
-  g_aim_scroll = 0.0f;
-  if (!g_aim_busy) {
-    g_aim_busy = 1;
-    platform_thread_t th;
-    if (platform_thread_create(&th, ai_modal_worker, NULL) == 0)
-      platform_thread_detach(th);
-    else
-      g_aim_busy = 0;
-  }
-}
-
-void gui_ai_open_analysis(const char *ip, const char *context_text) {
-  snprintf(g_aim_ip, sizeof(g_aim_ip), "%s", ip ? ip : "");
-  snprintf(g_aim_ctx, sizeof(g_aim_ctx), "%s", context_text ? context_text : "");
-  g_aim_prompt[0] = '\0';
-  g_aim_prompt_edit = 0;
-  g_aim_open = 1;
-  g_aim_just_opened = 1;
-  ai_launch_worker();
-}
-
-void gui_ai_open_network_overview(void) {
-  int crit = 0, high = 0;
-  for (int i = 0; i < g_ids_alert_count; i++) {
-    AshSeverity sv = ash_sev_parse(g_ids_alerts_snapshot[i].severity);
-    if (sv == ASH_SEV_CRITICAL) crit++;
-    else if (sv == ASH_SEV_HIGH) high++;
-  }
-  AegisStats ast;
-  aegis_get_stats(&ast);
-  char ctx[1024];
-  snprintf(ctx, sizeof(ctx),
-           "Provide an executive LAN security triage & prioritized remediation plan.\n"
-           "Subnet: %s | Interface: %s | Gateway: %s\n"
-           "Discovered Hosts: %d | Watchlisted: %d | Active Capture: %s\n"
-           "WARDEN Alerts: %d total (%d CRITICAL, %d HIGH)\n"
-           "AEGIS SOAR: %u active interventions, %u pending approvals.",
-           g_scan.network_range[0] ? g_scan.network_range : "unknown",
-           g_scan.local_iface[0] ? g_scan.local_iface : "auto",
-           g_scan.gateway_ip[0] ? g_scan.gateway_ip : "unknown",
-           g_scan.device_count, g_mon_count,
-           (g_capture_all || g_capture_active_ip[0]) ? "ACTIVE" : "IDLE",
-           g_ids_alert_count, crit, high,
-           ast.active_count, ast.pending_count);
-  gui_ai_open_analysis("", ctx);
-}
-
-int gui_ai_modal_is_open(void) { return g_aim_open; }
-
-void gui_ai_draw_modal(int W, int H) {
-  if (!g_aim_open) return;
-  DrawRectangle(0, 0, W, H, (Color){0, 0, 0, 165});
-  int mw = W - 160;
-  if (mw > 720) mw = 720;
-  if (mw < 500) mw = 500;
-  int mh = H - 120;
-  if (mh > 500) mh = 500;
-  if (mh < 360) mh = 360;
-  int mx = (W - mw) / 2, my = (H - mh) / 2;
-  Rectangle mr = {(float)mx, (float)my, (float)mw, (float)mh};
-  DrawRoundedPanel(mr, COLOR_PANEL, COLOR_BORDER);
-
-  AiConfig cfg;
-  ai_analyst_get_config(&cfg);
-  char hdr[112];
-  snprintf(hdr, sizeof(hdr), "AI SECURITY ANALYST — %s",
-           g_aim_ip[0] ? g_aim_ip : "NETWORK OVERVIEW");
-  DrawTextBold(hdr, mx + 14, my + 11, 10, 0.7f, COLOR_TEXT);
-
-  char st_lbl[72];
-  if (!cfg.enabled) {
-    snprintf(st_lbl, sizeof(st_lbl), "OFFLINE / DISABLED");
-  } else {
-    const char *pn = (cfg.provider == AI_PROVIDER_OLLAMA) ? "OLLAMA"
-                   : (cfg.provider == AI_PROVIDER_ANTHROPIC) ? "CLAUDE"
-                   : (strstr(cfg.endpoint, "googleapis.com") ? "GEMINI"
-                   : (strstr(cfg.endpoint, "openai.com") ? "OPENAI" : "CUSTOM"));
-    snprintf(st_lbl, sizeof(st_lbl), "%s · %.28s", pn, cfg.model[0] ? cfg.model : "model");
-  }
-  int st_w = ui_text_w(st_lbl, 7) + 14;
-  ui_pill_badge(mx + mw - 38 - st_w, my + 9, st_lbl, 7,
-                cfg.enabled ? COLOR_GREEN : COLOR_TEXT_DIM);
-
-  if (ui_btn_ghost((Rectangle){(float)(mx + mw - 30), (float)(my + 8), 22.0f, 20.0f},
-                   "x", 1, 1, 8) || IsKeyPressed(KEY_ESCAPE)) {
-    g_aim_open = 0;
-    g_aim_prompt_edit = 0;
-    return;
-  }
-
-  /* Optional follow-up question input bar */
-  int py = my + 36;
-  int run_w = 88;
-  Rectangle pbox = {(float)(mx + 14), (float)py, (float)(mw - 28 - run_w - 6), 23.0f};
-  if (IsMouseButtonPressed(MOUSE_BUTTON_LEFT)) {
-    g_aim_prompt_edit = CheckCollisionPointRec(GetMousePosition(), pbox) ? 1 : 0;
-  }
-  ui_textbox(pbox, g_aim_prompt, (int)sizeof(g_aim_prompt), g_aim_prompt_edit != 0);
-  if (!g_aim_prompt[0] && !g_aim_prompt_edit) {
-    ui_clip_text((int)pbox.x + 8, py + 7, 7, ui_alpha(COLOR_TEXT_DIM, 160),
-                 (int)pbox.width - 16,
-                 "Ask a follow-up question (e.g. 'How do I patch this host?') and click RUN AI...");
-  }
-  int run_click = ui_btn_primary((Rectangle){pbox.x + pbox.width + 6.0f, (float)py, (float)run_w, 23.0f},
-                                 g_aim_busy ? "RUNNING..." : "RUN AI", !g_aim_busy, 7);
-  if (run_click || (g_aim_prompt_edit && IsKeyPressed(KEY_ENTER) && !g_aim_busy)) {
-    g_aim_prompt_edit = 0;
-    ai_launch_worker();
-  }
-
-  Rectangle box = {(float)(mx + 14), (float)(py + 30), (float)(mw - 28), (float)(mh - 112)};
-  DrawRectangleRounded(box, 0.04f, 4, COLOR_TERMINAL_BG);
-  DrawRectangleRoundedLinesEx(box, 0.04f, 4, 1.0f, ui_alpha(COLOR_BORDER, 120));
-
-  /* Word-wrapped & scrollable output rendering */
-  if (CheckCollisionPointRec(GetMousePosition(), box)) {
-    g_aim_scroll -= GetMouseWheelMove() * 28.0f;
-  }
-  static char wlines[160][120];
-  int nlines = 0;
-  int max_px = (int)box.width - 28;
-  const char *p = g_aim_result;
-  while (*p && nlines < 160) {
-    if (*p == '\n') {
-      wlines[nlines++][0] = '\0';
-      p++;
-      continue;
-    }
-    char line[120];
-    int j = 0, last_sp = -1;
-    const char *start = p;
-    while (*p && *p != '\n' && j < 114) {
-      if (*p == ' ') last_sp = j;
-      line[j++] = *p++;
-      line[j] = '\0';
-      if (ui_text_w(line, 8) > max_px && j > 8) {
-        if (last_sp > 4) {
-          j = last_sp;
-          p = start + last_sp + 1;
-        } else {
-          j--;
-          p--;
-        }
-        line[j] = '\0';
-        break;
-      }
-    }
-    if (*p == '\n') p++;
-    snprintf(wlines[nlines++], sizeof(wlines[0]), "%s", line);
-  }
-  float content_h = (float)(nlines * 16 + 16);
-  float view_h = box.height;
-  float max_sc = content_h > view_h ? (content_h - view_h) : 0.0f;
-  if (g_aim_scroll < 0.0f) g_aim_scroll = 0.0f;
-  if (g_aim_scroll > max_sc) g_aim_scroll = max_sc;
-
-  BeginScissorModeScaled((int)box.x + 2, (int)box.y + 2, (int)box.width - 10, (int)box.height - 4);
-  int y0 = (int)(box.y + 8 - g_aim_scroll);
-  for (int i = 0; i < nlines; i++) {
-    int ly = y0 + i * 16;
-    if (ly + 16 < (int)box.y || ly > (int)(box.y + box.height)) continue;
-    Color lc = (wlines[i][0] == '1' || wlines[i][0] == '2' || wlines[i][0] == '3' ||
-                wlines[i][0] == '#') ? COLOR_ACCENT2 : COLOR_TEXT_SEC;
-    DrawTextC(wlines[i], (int)box.x + 10, ly, 8, lc);
-  }
-  EndScissorMode();
-  if (max_sc > 0.0f) {
-    draw_custom_scrollbar(box.x + box.width - 7, box.y + 4, 4,
-                          box.height - 8, content_h, &g_aim_scroll);
-  }
-
-  int fy = my + mh - 34;
-  int bx = mx + 14;
-  if (ui_action_btn((Rectangle){(float)bx, (float)fy, 152.0f, 24.0f},
-                    "SAVE TO DOSSIER", COLOR_GREEN, !g_aim_busy && g_aim_ip[0], 7)) {
-    char short_note[240];
-    snprintf(short_note, sizeof(short_note), "%.235s", g_aim_result);
-    for (char *q = short_note; *q; q++) if (*q == '\n' || *q == '\r') *q = ' ';
-    dossier_set_note(g_aim_ip, "AI-Reviewed", short_note);
-    mon_notice_set("AI summary saved to DOSSIER analyst note");
-  }
-  bx += 158;
-  if (ui_action_btn((Rectangle){(float)bx, (float)fy, 64.0f, 24.0f},
-                    "COPY", COLOR_TEXT_SEC, !g_aim_busy && g_aim_result[0], 7)) {
-    SetClipboardText(g_aim_result);
-    mon_notice_set("AI analysis copied to clipboard");
-  }
-  bx += 70;
-  if (ui_action_btn((Rectangle){(float)bx, (float)fy, 102.0f, 24.0f},
-                    "AI SETTINGS", COLOR_ACCENT2, 1, 7)) {
-    g_aim_open = 0;
-    g_aim_prompt_edit = 0;
-    gui_settings_open(2);
-    return;
-  }
-  if (ui_action_btn((Rectangle){(float)(mx + mw - 86), (float)fy, 72.0f, 24.0f},
-                    "CLOSE", COLOR_TEXT_SEC, 1, 8)) {
-    g_aim_open = 0;
-    g_aim_prompt_edit = 0;
-  }
-
-  if (g_aim_just_opened) g_aim_just_opened = 0;
-  else if (IsMouseButtonPressed(MOUSE_BUTTON_LEFT) &&
-           !CheckCollisionPointRec(GetMousePosition(), mr)) {
-    g_aim_open = 0;
-    g_aim_prompt_edit = 0;
-  }
-}
+/* Standalone floating AI widget now lives in src/gui/gui_ai.c */
 
 static void draw_tab_agents_flows(int cx, int cy, int cw, int ch, int *edit_id) {
   AgentServerStats as;

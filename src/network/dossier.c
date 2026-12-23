@@ -116,7 +116,7 @@ static void dos_load_notes_locked(void) {
     if (!g_dos_note_path[0]) return;
     FILE *fp = fopen(g_dos_note_path, "r");
     if (!fp) return;
-    char line[512];
+    char line[1280];
     while (fgets(line, sizeof(line), fp) && g_dos_note_n < DOSSIER_MAX_NOTES) {
         size_t l = strlen(line);
         while (l > 0 && (line[l - 1] == '\n' || line[l - 1] == '\r')) line[--l] = '\0';
@@ -131,7 +131,7 @@ static void dos_load_notes_locked(void) {
         DossierNoteEntry *e = &g_dos_notes[g_dos_note_n++];
         snprintf(e->key, sizeof(e->key), "%.63s", line);
         snprintf(e->tag, sizeof(e->tag), "%.39s", p1);
-        snprintf(e->note, sizeof(e->note), "%.255s", p2);
+        snprintf(e->note, sizeof(e->note), "%.1023s", p2);
     }
     fclose(fp);
 }
@@ -181,7 +181,7 @@ int dossier_set_note(const char *key, const char *tag, const char *note) {
     if (!g_dos_inited) dossier_init();
     if (!key || !key[0]) return -1;
 
-    char sk[64], st[40], sn[256];
+    char sk[64], st[40], sn[1024];
     dos_sanitize_pipe(key, sk, sizeof(sk));
     dos_sanitize_pipe(tag ? tag : "", st, sizeof(st));
     dos_sanitize_pipe(note ? note : "", sn, sizeof(sn));
@@ -209,7 +209,7 @@ int dossier_set_note(const char *key, const char *tag, const char *note) {
         }
         snprintf(g_dos_notes[idx].key, sizeof(g_dos_notes[idx].key), "%.63s", sk);
         snprintf(g_dos_notes[idx].tag, sizeof(g_dos_notes[idx].tag), "%.39s", st);
-        snprintf(g_dos_notes[idx].note, sizeof(g_dos_notes[idx].note), "%.255s", sn);
+        snprintf(g_dos_notes[idx].note, sizeof(g_dos_notes[idx].note), "%.1023s", sn);
     }
     int rc = dos_save_notes_locked();
     platform_mutex_unlock(&g_dos_lock);

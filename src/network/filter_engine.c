@@ -392,59 +392,65 @@ static int fx_bare_hit(const PacketRecord *p, const char *v) {
 
 /* ---------------- ifade parçalama ---------------- */
 
-/* İfadeyi wb içine kopyalar, küçük harfe çevirir ve AND/OR ayraçlarından
- * böler. Ayraç konumlarına '\0' yazar; terms[] ayrık parçaları gösterir,
- * seps[i] = terms[i] ile terms[i+1] arasındaki ayraçtır. */
-static int fx_split(const char *s0, size_t len, char wb[FX_MAX_EXPR + 1],
-                    char **terms, int *seps, int *n_out) {
-    size_t i;
-    int n = 1;
-    int in_quote = 0;
+/* ---------------- özyinelemeli ifade çözümleyici (parantez destekli) ---------------- */
 
-    if (len == 0) return 0;
-    if (len > FX_MAX_EXPR) return 0;
+#define FX_MAX_DEPTH 16
 
-    memcpy(wb, s0, len);
-    wb[len] = '\0';
-    for (i = 0; i < len; i++) {
-        if (wb[i] < 32 || wb[i] > 126) return 0;  /* yazdırılabilir ASCII */
-        wb[i] = fx_lc(wb[i]);
+typedef struct {
+    const char         *p;
+    const PacketRecord *pkt; /* NULL => yalnızca sözdizimi doğrulama */
+    int                 error;
+    int                 depth;
+} FxParser;
+
+static void fx_p_ws(FxParser *pr) {
+    while (*pr->p == ' ' || *pr->p == '\t') pr->p++;
+}
+
+static int fx_is_kw_after(char c) {
+    return c == '\0' || c == ' ' || c == '\t' || c == '(' || c == '!';
+}
+
+static int fx_match_and(FxParser *pr) {
+    fx_p_ws(pr);
+    if (pr->p[0] == '&' && pr->p[1] == '&') {
+        pr->p += 2;
+        return 1;
     }
-
-    terms[0] = wb;
-    for (i = 0; i < len; i++) {
-        int sep = 0;
-        size_t slen = 0;
-
-        if (wb[i] == '"') { in_quote = !in_quote; continue; }
-        if (in_quote) continue;
-
-        if (wb[i] == '&' && i + 1 < len && wb[i + 1] == '&') {
-            sep = FX_SEP_AND; slen = 2;
-        } else if (wb[i] == '|' && i + 1 < len && wb[i + 1] == '|') {
-            sep = FX_SEP_OR; slen = 2;
-        } else if (i + 2 < len && wb[i] == 'a' && wb[i + 1] == 'n' &&
-                   wb[i + 2] == 'd' &&
-                   (i == 0 || !isalnum((unsigned char)wb[i - 1])) &&
-                   (i + 3 >= len || !isalnum((unsigned char)wb[i + 3]))) {
-            sep = FX_SEP_AND; slen = 3;
-        } else if (i + 1 < len && wb[i] == 'o' && wb[i + 1] == 'r' &&
-                   (i == 0 || !isalnum((unsigned char)wb[i - 1])) &&
-                   (i + 2 >= len || !isalnum((unsigned char)wb[i + 2]))) {
-            sep = FX_SEP_OR; slen = 2;
-        }
-
-        if (sep) {
-            if (n >= FX_MAX_TERMS) return 0;
-            wb[i] = '\0';
-            seps[n - 1] = sep;
-            terms[n] = wb + i + slen;
-            n++;
-            i += slen - 1;
-        }
+    if (pr->p[0] == 'a' && pr->p[1] == 'n' && pr->p[2] == 'd' &&
+        fx_is_kw_after(pr->p[3])) {
+        pr->p += 3;
+        return 1;
     }
-    *n_out = n;
-    return 1;
+    return 0;
+}
+
+static int fx_match_or(FxParser *pr) {
+    fx_p_ws(pr);
+    if (pr->p[0] == '|' && pr->p[1] == '|') {
+        pr->p += 2;
+        return 1;
+    }
+    if (pr->p[0] == 'o' && pr->p[1] == 'r' &&
+        fx_is_kw_after(pr->p[2])) {
+        pr->p += 2;
+        return 1;
+    }
+    return 0;
+}
+
+static int fx_at_sep(const char *start, const char *q) {
+    if (*q == ')') return 1;
+    if (q[0] == '&' && q[1] == '&') return 1;
+    if (q[0] == '|' && q[1] == '|') return 1;
+    int prev_ok = (q > start) && (q[-1] == ' ' || q[-1] == '\t' || q[-1] == ')');
+    if (prev_ok) {
+        if (q[0] == 'a' && q[1] == 'n' && q[2] == 'd' && fx_is_kw_after(q[3]))
+            return 1;
+        if (q[0] == 'o' && q[1] == 'r' && fx_is_kw_after(q[2]))
+            return 1;
+    }
+    return 0;
 }
 
 /* ---------------- terim çözümleme ---------------- */
@@ -611,71 +617,145 @@ static int fx_term_hit(const FxTerm *t, const PacketRecord *p) {
     return t->negated ? !pos : pos;
 }
 
-static int fx_eval_terms(char **terms, int n, const int *seps,
-                         const PacketRecord *p) {
-    FxTerm t;
-    int res = 0, i = 0, g;
+static int fx_parse_or(FxParser *pr);
 
-    while (i < n) {
-        if (!fx_parse_term(terms[i], &t)) return 1; /* savunma: eleme yok */
-        g = fx_term_hit(&t, p);
-        while (i + 1 < n && seps[i] == FX_SEP_AND) {
-            i++;
-            if (!fx_parse_term(terms[i], &t)) return 1;
-            g = g && fx_term_hit(&t, p);
+static int fx_parse_unary(FxParser *pr) {
+    int neg = 0;
+    fx_p_ws(pr);
+    for (;;) {
+        if (*pr->p == '!') {
+            neg = !neg;
+            pr->p++;
+            fx_p_ws(pr);
+        } else if (strncmp(pr->p, "not", 3) == 0 &&
+                   (pr->p[3] == ' ' || pr->p[3] == '\t' || pr->p[3] == '(')) {
+            neg = !neg;
+            pr->p += 3;
+            fx_p_ws(pr);
+        } else {
+            break;
         }
-        res = res || g;
-        i++;
+    }
+
+    if (*pr->p == '(') {
+        if (pr->depth >= FX_MAX_DEPTH) {
+            pr->error = 1;
+            return 0;
+        }
+        pr->depth++;
+        pr->p++;
+        int v = fx_parse_or(pr);
+        fx_p_ws(pr);
+        if (*pr->p != ')') {
+            pr->error = 1;
+            return 0;
+        }
+        pr->p++;
+        pr->depth--;
+        return neg ? !v : v;
+    }
+
+    const char *start = pr->p;
+    const char *q = start;
+    int inq = 0;
+    while (*q) {
+        if (*q == '"') {
+            inq = !inq;
+            q++;
+            continue;
+        }
+        if (!inq && fx_at_sep(start, q)) break;
+        q++;
+    }
+    size_t len = (size_t)(q - start);
+    if (len == 0 || len > FX_MAX_EXPR) {
+        pr->error = 1;
+        return 0;
+    }
+    char slice[FX_MAX_EXPR + 1];
+    memcpy(slice, start, len);
+    slice[len] = '\0';
+    pr->p = q;
+
+    FxTerm t;
+    if (!fx_parse_term(slice, &t)) {
+        pr->error = 1;
+        return 0;
+    }
+    if (!pr->pkt) return 1;
+    int v = fx_term_hit(&t, pr->pkt);
+    return neg ? !v : v;
+}
+
+static int fx_parse_and(FxParser *pr) {
+    int res = fx_parse_unary(pr);
+    while (!pr->error && fx_match_and(pr)) {
+        int rhs = fx_parse_unary(pr);
+        res = res && rhs;
     }
     return res;
 }
 
-static int fx_validate_terms(char **terms, int n, const int *seps) {
-    FxTerm t;
-    (void)seps;
-    for (int i = 0; i < n; i++)
-        if (!fx_parse_term(terms[i], &t)) return 0;
-    return 1;
+static int fx_parse_or(FxParser *pr) {
+    int res = fx_parse_and(pr);
+    while (!pr->error && fx_match_or(pr)) {
+        int rhs = fx_parse_and(pr);
+        res = res || rhs;
+    }
+    return res;
 }
 
 /* ---------------- genel API ---------------- */
 
-/* Boş/yalnızca boşluk içeren ifadeler geçerlidir (filtre yok anlamında). */
-static int fx_prepare(const char *expr, char wb[FX_MAX_EXPR + 1],
-                      char **terms, int *seps, int *n) {
-    const char *s;
-    size_t len;
-
-    if (!expr) return 0;
-    s = fx_skip_sp(expr);
-    len = strlen(s);
+static int fx_run_expr(const char *expr, const PacketRecord *pkt, int *valid_out) {
+    if (!expr) {
+        if (valid_out) *valid_out = 1;
+        return 1;
+    }
+    const char *s = fx_skip_sp(expr);
+    size_t len = strlen(s);
     while (len && (s[len - 1] == ' ' || s[len - 1] == '\t')) len--;
-    if (len == 0) return 0;                     /* boş => "filtre yok" */
-    if (!fx_split(s, len, wb, terms, seps, n)) return -1;  /* yapısal hata */
-    if (!fx_validate_terms(terms, *n, seps)) return -1;    /* terim hatası */
-    return 1;
+    if (len == 0) {
+        if (valid_out) *valid_out = 1;
+        return 1;
+    }
+    if (len > FX_MAX_EXPR) {
+        if (valid_out) *valid_out = 0;
+        return 1;
+    }
+    char wb[FX_MAX_EXPR + 1];
+    for (size_t i = 0; i < len; i++) {
+        if (s[i] < 32 || s[i] > 126) {
+            if (valid_out) *valid_out = 0;
+            return 1;
+        }
+        wb[i] = fx_lc(s[i]);
+    }
+    wb[len] = '\0';
+
+    FxParser pr = { wb, pkt, 0, 0 };
+    int res = fx_parse_or(&pr);
+    fx_p_ws(&pr);
+    if (*pr.p != '\0') pr.error = 1;
+
+    if (pr.error) {
+        if (valid_out) *valid_out = 0;
+        return 1; /* geçersiz ifade: listeyi boşaltma */
+    }
+    if (valid_out) *valid_out = 1;
+    return res;
 }
 
 int filter_engine_expr_valid(const char *expr) {
-    char wb[FX_MAX_EXPR + 1];
-    char *terms[FX_MAX_TERMS];
-    int seps[FX_MAX_TERMS];
-    int n = 0, rc;
-
-    rc = fx_prepare(expr, wb, terms, seps, &n);
-    return (rc == 0) ? 1 : (rc == 1);
+    int valid = 0;
+    fx_run_expr(expr, NULL, &valid);
+    return valid;
 }
 
 int filter_engine_packet_matches(const PacketRecord *pkt, const char *expr) {
-    char wb[FX_MAX_EXPR + 1];
-    char *terms[FX_MAX_TERMS];
-    int seps[FX_MAX_TERMS];
-    int n = 0, rc;
-
     if (!pkt) return 1;
-    rc = fx_prepare(expr, wb, terms, seps, &n);
-    if (rc == 0) return 1;       /* boş ifade: her şey eşleşir */
-    if (rc < 0) return 1;        /* geçersiz ifade: listeyi boşaltma */
-    return fx_eval_terms(terms, n, seps, pkt);
+    int valid = 0;
+    int res = fx_run_expr(expr, pkt, &valid);
+    return valid ? res : 1;
 }
 

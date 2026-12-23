@@ -154,12 +154,8 @@ void draw_header(int W) {
   Rectangle set_btn  = {(float)(div3_x - 8 - set_w), 10.0f, (float)set_w, 22.0f};
   int div2_x      = (int)set_btn.x - 8;
 
-  int ai_w        = 34;
-  Rectangle ai_btn   = {(float)(div2_x - 8 - ai_w), 10.0f, (float)ai_w, 22.0f};
-  int div1_x      = (int)ai_btn.x - 8;
-
   int mon_w       = 62;
-  Rectangle mon_btn  = {(float)(div1_x - 8 - mon_w), 10.0f, (float)mon_w, 22.0f};
+  Rectangle mon_btn  = {(float)(div2_x - 8 - mon_w), 10.0f, (float)mon_w, 22.0f};
 
   int monitoring = (g_capture_all || g_capture_active_ip[0]);
   Color stc = (g_ids.running && monitoring) ? COLOR_GREEN : COLOR_TEXT_DIM;
@@ -292,16 +288,6 @@ void draw_header(int W) {
     if (mhov && IsMouseButtonPressed(MOUSE_BUTTON_LEFT)) {
       if (monitoring) capture_stop_all();
       else capture_start_all();
-    }
-  }
-
-  DrawRectangle(div1_x, 13, 1, H - 26, ui_alpha(COLOR_BORDER, 90));
-
-  {
-    AiConfig aic;
-    ai_analyst_get_config(&aic);
-    if (ui_toggle_dot(ai_btn, "AI", aic.enabled, COLOR_GREEN, 1, 7)) {
-      gui_ai_open_network_overview();
     }
   }
 

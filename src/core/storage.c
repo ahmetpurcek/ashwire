@@ -256,7 +256,26 @@ static int init_schema_locked(void) {
         "  extra TEXT NOT NULL DEFAULT '',"
         "  reason TEXT NOT NULL DEFAULT '',"
         "  created_at INTEGER NOT NULL"
-        ");";
+        ");"
+        "CREATE TABLE IF NOT EXISTS ai_sessions ("
+        "  id INTEGER PRIMARY KEY AUTOINCREMENT,"
+        "  title TEXT NOT NULL,"
+        "  context_tab TEXT DEFAULT '',"
+        "  context_ip TEXT DEFAULT '',"
+        "  created_at INTEGER NOT NULL,"
+        "  updated_at INTEGER NOT NULL"
+        ");"
+        "CREATE INDEX IF NOT EXISTS idx_ais_upd ON ai_sessions(updated_at DESC);"
+        "CREATE TABLE IF NOT EXISTS ai_messages ("
+        "  id INTEGER PRIMARY KEY AUTOINCREMENT,"
+        "  session_id INTEGER NOT NULL REFERENCES ai_sessions(id) ON DELETE CASCADE,"
+        "  role TEXT NOT NULL,"
+        "  content TEXT NOT NULL,"
+        "  action_json TEXT DEFAULT '',"
+        "  action_state INTEGER DEFAULT 0,"
+        "  created_at INTEGER NOT NULL"
+        ");"
+        "CREATE INDEX IF NOT EXISTS idx_aim_sid ON ai_messages(session_id, id);";
     int rc = exec_sql_locked(schema);
     if (rc != 0) return rc;
     /* Safe idempotent column migrations for existing ashwire.db files */
@@ -1346,6 +1365,167 @@ int storage_backup_to(const char *dest_path) {
     unlink(dest_path);
     if (p_prepare(g_db, "VACUUM INTO ?", -1, &st, NULL) == SQLITE_OK) {
         p_bind_text(st, 1, dest_path, -1, SQLITE_TRANSIENT);
+        if (p_step(st) == SQLITE_DONE) rc = 0;
+        p_finalize(st);
+    }
+    platform_mutex_unlock(&g_st_lock);
+    return rc;
+}
+
+/* ==================== AI Chat Sessions & Messages ==================== */
+
+long long storage_ai_create_session(const char *title, const char *context_tab, const char *context_ip) {
+    if (!g_db) return -1;
+    time_t now = time(NULL);
+    platform_mutex_lock(&g_st_lock);
+    sqlite3_stmt *st = NULL;
+    long long id = -1;
+    if (g_db && p_prepare(g_db,
+            "INSERT INTO ai_sessions(title,context_tab,context_ip,created_at,updated_at) VALUES(?,?,?,?,?)",
+            -1, &st, NULL) == SQLITE_OK) {
+        p_bind_text(st, 1, (title && title[0]) ? title : "New Chat", -1, SQLITE_TRANSIENT);
+        p_bind_text(st, 2, context_tab ? context_tab : "", -1, SQLITE_TRANSIENT);
+        p_bind_text(st, 3, context_ip ? context_ip : "", -1, SQLITE_TRANSIENT);
+        p_bind_int64(st, 4, (long long)now);
+        p_bind_int64(st, 5, (long long)now);
+        if (p_step(st) == SQLITE_DONE) id = p_last_rowid(g_db);
+        p_finalize(st);
+    }
+    platform_mutex_unlock(&g_st_lock);
+    return id;
+}
+
+int storage_ai_update_session_title(long long session_id, const char *title) {
+    if (session_id <= 0 || !title || !g_db) return -1;
+    platform_mutex_lock(&g_st_lock);
+    sqlite3_stmt *st = NULL;
+    int rc = -1;
+    if (g_db && p_prepare(g_db,
+            "UPDATE ai_sessions SET title=?, updated_at=? WHERE id=?",
+            -1, &st, NULL) == SQLITE_OK) {
+        p_bind_text(st, 1, title, -1, SQLITE_TRANSIENT);
+        p_bind_int64(st, 2, (long long)time(NULL));
+        p_bind_int64(st, 3, session_id);
+        if (p_step(st) == SQLITE_DONE) rc = 0;
+        p_finalize(st);
+    }
+    platform_mutex_unlock(&g_st_lock);
+    return rc;
+}
+
+int storage_ai_delete_session(long long session_id) {
+    if (session_id <= 0 || !g_db) return -1;
+    platform_mutex_lock(&g_st_lock);
+    sqlite3_stmt *st = NULL;
+    int rc = -1;
+    if (g_db && p_prepare(g_db, "DELETE FROM ai_messages WHERE session_id=?", -1, &st, NULL) == SQLITE_OK) {
+        p_bind_int64(st, 1, session_id);
+        p_step(st);
+        p_finalize(st);
+    }
+    if (g_db && p_prepare(g_db, "DELETE FROM ai_sessions WHERE id=?", -1, &st, NULL) == SQLITE_OK) {
+        p_bind_int64(st, 1, session_id);
+        if (p_step(st) == SQLITE_DONE) rc = 0;
+        p_finalize(st);
+    }
+    platform_mutex_unlock(&g_st_lock);
+    return rc;
+}
+
+int storage_ai_list_sessions(StorageAiSession *out, int max) {
+    if (!out || max <= 0 || !g_db) return 0;
+    platform_mutex_lock(&g_st_lock);
+    sqlite3_stmt *st = NULL;
+    int n = 0;
+    if (g_db && p_prepare(g_db,
+            "SELECT s.id, s.title, s.context_tab, s.context_ip, s.created_at, s.updated_at, "
+            "  (SELECT COUNT(*) FROM ai_messages m WHERE m.session_id = s.id) "
+            "FROM ai_sessions s ORDER BY s.updated_at DESC, s.id DESC LIMIT ?",
+            -1, &st, NULL) == SQLITE_OK) {
+        p_bind_int(st, 1, max);
+        while (p_step(st) == SQLITE_ROW && n < max) {
+            memset(&out[n], 0, sizeof(out[n]));
+            out[n].id = p_col_int64(st, 0);
+            st_col_copy(st, 1, out[n].title, sizeof(out[n].title));
+            st_col_copy(st, 2, out[n].context_tab, sizeof(out[n].context_tab));
+            st_col_copy(st, 3, out[n].context_ip, sizeof(out[n].context_ip));
+            out[n].created_at = (time_t)p_col_int64(st, 4);
+            out[n].updated_at = (time_t)p_col_int64(st, 5);
+            out[n].message_count = p_col_int(st, 6);
+            n++;
+        }
+        p_finalize(st);
+    }
+    platform_mutex_unlock(&g_st_lock);
+    return n;
+}
+
+long long storage_ai_append_message(long long session_id, const char *role,
+                                    const char *content, const char *action_json,
+                                    int action_state) {
+    if (session_id <= 0 || !g_db) return -1;
+    time_t now = time(NULL);
+    platform_mutex_lock(&g_st_lock);
+    sqlite3_stmt *st = NULL;
+    long long id = -1;
+    if (g_db && p_prepare(g_db,
+            "INSERT INTO ai_messages(session_id,role,content,action_json,action_state,created_at) VALUES(?,?,?,?,?,?)",
+            -1, &st, NULL) == SQLITE_OK) {
+        p_bind_int64(st, 1, session_id);
+        p_bind_text(st, 2, (role && role[0]) ? role : "user", -1, SQLITE_TRANSIENT);
+        p_bind_text(st, 3, content ? content : "", -1, SQLITE_TRANSIENT);
+        p_bind_text(st, 4, action_json ? action_json : "", -1, SQLITE_TRANSIENT);
+        p_bind_int(st, 5, action_state);
+        p_bind_int64(st, 6, (long long)now);
+        if (p_step(st) == SQLITE_DONE) id = p_last_rowid(g_db);
+        p_finalize(st);
+    }
+    if (id > 0 && p_prepare(g_db, "UPDATE ai_sessions SET updated_at=? WHERE id=?", -1, &st, NULL) == SQLITE_OK) {
+        p_bind_int64(st, 1, (long long)now);
+        p_bind_int64(st, 2, session_id);
+        p_step(st);
+        p_finalize(st);
+    }
+    platform_mutex_unlock(&g_st_lock);
+    return id;
+}
+
+int storage_ai_load_messages(long long session_id, StorageAiMessage *out, int max) {
+    if (session_id <= 0 || !out || max <= 0 || !g_db) return 0;
+    platform_mutex_lock(&g_st_lock);
+    sqlite3_stmt *st = NULL;
+    int n = 0;
+    if (g_db && p_prepare(g_db,
+            "SELECT id, session_id, role, content, action_json, action_state, created_at "
+            "FROM ai_messages WHERE session_id=? ORDER BY id ASC LIMIT ?",
+            -1, &st, NULL) == SQLITE_OK) {
+        p_bind_int64(st, 1, session_id);
+        p_bind_int(st, 2, max);
+        while (p_step(st) == SQLITE_ROW && n < max) {
+            memset(&out[n], 0, sizeof(out[n]));
+            out[n].id = p_col_int64(st, 0);
+            out[n].session_id = p_col_int64(st, 1);
+            st_col_copy(st, 2, out[n].role, sizeof(out[n].role));
+            st_col_copy(st, 3, out[n].content, sizeof(out[n].content));
+            st_col_copy(st, 4, out[n].action_json, sizeof(out[n].action_json));
+            out[n].action_state = p_col_int(st, 5);
+            out[n].created_at = (time_t)p_col_int64(st, 6);
+            n++;
+        }
+        p_finalize(st);
+    }
+    platform_mutex_unlock(&g_st_lock);
+    return n;
+}
+
+int storage_ai_update_action_state(long long message_id, int action_state) {
+    if (message_id <= 0 || !g_db) return -1;
+    platform_mutex_lock(&g_st_lock);
+    sqlite3_stmt *st = NULL;
+    int rc = -1;
+    if (g_db && p_prepare(g_db, "UPDATE ai_messages SET action_state=? WHERE id=?", -1, &st, NULL) == SQLITE_OK) {
+        p_bind_int(st, 1, action_state);
+        p_bind_int64(st, 2, message_id);
         if (p_step(st) == SQLITE_DONE) rc = 0;
         p_finalize(st);
     }

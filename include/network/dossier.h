@@ -267,7 +267,7 @@ typedef struct {
 typedef struct {
     char key[64];                   /* MAC (oncelikli) veya IP */
     char tag[40];
-    char note[256];
+    char note[1024];
 } DossierNoteEntry;
 
 /* ===== Tam Ag + Cihaz 360 Anlik Goruntusu (heap uzerinde ayrilir) ===== */

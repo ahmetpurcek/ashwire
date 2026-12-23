@@ -441,6 +441,12 @@ void gui_siphon_filter_ip(const char *ip) {
   g_active_tab = TAB_SIPHON;
 }
 
+void gui_siphon_set_filter(const char *expr) {
+  if (!expr) return;
+  nm_set_filter(expr);
+  g_active_tab = TAB_SIPHON;
+}
+
 void gui_siphon_select_target(const char *ip) {
   if (!ip || !ip[0]) return;
   strncpy(g_nm_target, ip, MAX_IP_LEN - 1);

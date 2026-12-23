@@ -42,9 +42,9 @@ jobs:
             -o ashwire-agent-win64-portable.exe \
             -lws2_32 -liphlpapi -lsecur32 -lcrypt32 -lbcrypt -ladvapi32 -lshell32 -lgdi32 -luser32
           LC_ALL=C makensis -V2 \
-            -DOUTFILE=AshwireAgentSetup-1.0.0-win64.exe \
-            -DAGENT_EXE=ashwire-agent-win64-portable.exe \
-            -DAGENT_ICO=agent/ui/ashwire_agent.ico \
+            -DOUTFILE="${PWD}/AshwireAgentSetup-1.0.0-win64.exe" \
+            -DAGENT_EXE="${PWD}/ashwire-agent-win64-portable.exe" \
+            -DAGENT_ICO="${PWD}/agent/ui/ashwire_agent.ico" \
             agent/packaging/windows/ashwire-agent.nsi
       - uses: actions/upload-artifact@v4
         with:
@@ -73,8 +73,11 @@ jobs:
           mkdir -p dmg_stage
           cp -R AshwireAgent.app dmg_stage/
           ln -s /Applications dmg_stage/Applications
-          hdiutil create -volname "Ashwire Agent" -srcfolder dmg_stage \
-            -ov -format UDZO AshwireAgent-1.0.0-macos-arm64.dmg
+          for i in 1 2 3; do
+            hdiutil create -volname "Ashwire Agent" -srcfolder dmg_stage \
+              -ov -format UDZO AshwireAgent-1.0.0-macos-arm64.dmg && break
+            sleep 3
+          done
       - uses: actions/upload-artifact@v4
         with:
           name: ashwire-agent-macos

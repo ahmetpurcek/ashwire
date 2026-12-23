@@ -224,6 +224,37 @@ long long storage_add_suppression(const char *sig_pattern, const char *host_ip,
 int  storage_delete_suppression(long long id);
 int  storage_load_suppressions(StorageSuppression *out, int max);
 
+/* AI Chat Sessions & Message History (SQLite WAL / :memory: in demo) */
+typedef struct {
+    long long id;
+    char      title[128];
+    char      context_tab[32];
+    char      context_ip[MAX_IP_LEN];
+    time_t    created_at;
+    time_t    updated_at;
+    int       message_count;
+} StorageAiSession;
+
+typedef struct {
+    long long id;
+    long long session_id;
+    char      role[16];          /* "user" | "assistant" | "action" */
+    char      content[4096];
+    char      action_json[1024];
+    int       action_state;      /* 0=pending, 1=applied, 2=dismissed */
+    time_t    created_at;
+} StorageAiMessage;
+
+long long storage_ai_create_session(const char *title, const char *context_tab, const char *context_ip);
+int       storage_ai_update_session_title(long long session_id, const char *title);
+int       storage_ai_delete_session(long long session_id);
+int       storage_ai_list_sessions(StorageAiSession *out, int max);
+long long storage_ai_append_message(long long session_id, const char *role,
+                                    const char *content, const char *action_json,
+                                    int action_state);
+int       storage_ai_load_messages(long long session_id, StorageAiMessage *out, int max);
+int       storage_ai_update_action_state(long long message_id, int action_state);
+
 /* Maintenance: retention & backup */
 int  storage_apply_retention(int keep_days);
 int  storage_backup_to(const char *dest_path);

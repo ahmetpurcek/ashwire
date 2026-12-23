@@ -50,6 +50,7 @@ set(SOURCES
     src/gui/gui_dossier.c
     src/gui/gui_settings.c
     src/gui/gui_ux.c
+    src/gui/gui_ai.c
     src/gui/gui_p2.c
     src/gui/gui_widgets.c
 
@@ -91,7 +92,10 @@ set(SOURCES
     src/network/aegis.c
     src/network/dossier.c
     src/network/notifier.c
+    src/network/ai_json.c
     src/network/ai_analyst.c
+    src/network/ai_llm.c
+    src/network/ai_tools.c
     src/network/probe_client.c
 
     # sonar
@@ -247,7 +251,10 @@ set(ASHWIRE_PROBE_SOURCES
     src/network/aegis.c
     src/network/dossier.c
     src/network/notifier.c
+    src/network/ai_json.c
     src/network/ai_analyst.c
+    src/network/ai_llm.c
+    src/network/ai_tools.c
     src/network/probe_client.c
     src/sonar/sonar.c
     src/sonar/service_probe.c
@@ -422,7 +429,10 @@ if(BUILD_TESTING)
         src/network/aegis.c
         src/network/dossier.c
         src/network/notifier.c
-        src/network/ai_analyst.c
+        src/network/ai_json.c
+    src/network/ai_analyst.c
+    src/network/ai_llm.c
+    src/network/ai_tools.c
         src/network/probe_client.c
         src/sonar/sonar.c
         src/sonar/service_probe.c
@@ -459,6 +469,7 @@ if(BUILD_TESTING)
         test_storage
         test_dossier
         test_core_p2
+        test_ai
         test_trust_fixes
         test_ndr_phase1
         test_ndr_phase2

@@ -26,6 +26,8 @@
 #include "dossier.h"
 #include "notifier.h"
 #include "ai_analyst.h"
+#include "ai_llm.h"
+#include "ai_tools.h"
 #include "probe_client.h"
 #include "threat_intel.h"
 #include "telemetry_log.h"
@@ -421,6 +423,8 @@ int main(int argc, char *argv[]) {
     notifier_init();
     license_init();
     ai_analyst_init();
+    ai_llm_init();
+    ai_tools_init();
     probe_client_init();
     telemetry_init();
     flow_collector_init();
@@ -474,6 +478,8 @@ int main(int argc, char *argv[]) {
     telemetry_cleanup();
     probe_client_cleanup();
     tls_keylog_cleanup();
+    ai_analyst_cleanup();
+    ai_llm_cleanup();
     notifier_cleanup();
     dossier_cleanup();
     aegis_cleanup();

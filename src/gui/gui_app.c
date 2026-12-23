@@ -352,8 +352,8 @@ void gui_draw(void) {
 
   int set_modal = gui_settings_is_open();
   int ux_modal  = gui_ux_modal_open();
-  int ai_modal  = gui_ai_modal_is_open();
-  int global_modal = (set_modal || ux_modal || ai_modal);
+  int ai_hover  = (!set_modal && !ux_modal) ? gui_ai_captures_mouse(V_WIDTH, V_HEIGHT) : 0;
+  int global_modal = (set_modal || ux_modal);
   int tab_modal = ((g_active_tab == TAB_DASHBOARD && gui_dashboard_modal_open()) ||
                    (g_active_tab == TAB_SIPHON && gui_siphon_modal_open()) ||
                    (g_active_tab == TAB_SONAR && gui_sonar_modal_open()));
@@ -363,8 +363,8 @@ void gui_draw(void) {
   draw_header(V_WIDTH);
   if (global_modal || tab_modal) ui_set_input_locked(0);
 
-  /* Sekme icerigi: tam pencere genisliginde (0..V_WIDTH) cizilir */
-  if (global_modal) ui_set_input_locked(1);
+  /* Sekme icerigi: non-blocking AI penceresi yalnizca fare ustundeyken alttaki tiklamayi tutar */
+  if (global_modal || ai_hover) ui_set_input_locked(1);
 
   switch (g_active_tab) {
   case TAB_DASHBOARD:
@@ -398,17 +398,17 @@ void gui_draw(void) {
     break;
   }
 
-  if (global_modal) ui_set_input_locked(0);
+  if (global_modal || ai_hover) ui_set_input_locked(0);
 
-  /* Global modallar katman sirasina gore cizilir; ustte baska modal varsa alttaki kilitlenir */
+  /* Yüzen kenar AI kulakçığı & non-blocking chatbot penceresi (Settings/UX modali altinda kilitli) */
+  if (set_modal || ux_modal) ui_set_input_locked(1);
+  gui_ai_draw_modal(V_WIDTH, V_HEIGHT);
+  if (set_modal || ux_modal) ui_set_input_locked(0);
+
+  /* Global modallar katman sirasina gore cizilir */
   if (set_modal) {
-    if (ai_modal || ux_modal) ui_set_input_locked(1);
-    gui_settings_draw_modal(V_WIDTH, V_HEIGHT);
-    if (ai_modal || ux_modal) ui_set_input_locked(0);
-  }
-  if (ai_modal) {
     if (ux_modal) ui_set_input_locked(1);
-    gui_ai_draw_modal(V_WIDTH, V_HEIGHT);
+    gui_settings_draw_modal(V_WIDTH, V_HEIGHT);
     if (ux_modal) ui_set_input_locked(0);
   }
   gui_ux_draw_overlays(V_WIDTH, V_HEIGHT);
