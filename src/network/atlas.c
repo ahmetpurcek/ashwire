@@ -656,11 +656,8 @@ static void at_mmdb_load_once(void) {
     }
 
     char user_dbip[512] = "", user_city[512] = "", fhs_dbip[512] = "";
-    const char *home = getenv("HOME");
-    if (home && home[0]) {
-        snprintf(user_dbip, sizeof(user_dbip), "%s/.local/share/ashwire/dbip-country-lite.mmdb", home);
-        snprintf(user_city, sizeof(user_city), "%s/.local/share/ashwire/GeoLite2-City.mmdb", home);
-    }
+    ash_data_path("dbip-country-lite.mmdb", user_dbip, sizeof(user_dbip));
+    ash_data_path("GeoLite2-City.mmdb", user_city, sizeof(user_city));
     ash_resolve_asset("dbip-country-lite.mmdb", fhs_dbip, sizeof(fhs_dbip));
 
     const char *cands[] = {
@@ -905,14 +902,9 @@ int atlas_download_dbip_lite(char *msg_out, size_t msg_sz) {
     if (msg_out && msg_sz) snprintf(msg_out, msg_sz, "OpenSSL required for HTTPS download");
     return -1;
 #else
-    const char *home = getenv("HOME");
     char dest_dir[384], gz_path[512], tmp_mmdb[512], final_mmdb[512];
-    if (home && home[0]) {
-        char d1[300], d2[340];
-        snprintf(d1, sizeof(d1), "%s/.local", home);
-        snprintf(d2, sizeof(d2), "%s/.local/share", home);
-        snprintf(dest_dir, sizeof(dest_dir), "%s/.local/share/ashwire", home);
-        mkdir(d1, 0700); mkdir(d2, 0700); mkdir(dest_dir, 0700);
+    if (ash_data_dir(dest_dir, sizeof(dest_dir)) == 0) {
+        ash_ensure_dir(dest_dir, 0700);
     } else {
         snprintf(dest_dir, sizeof(dest_dir), "/tmp");
     }

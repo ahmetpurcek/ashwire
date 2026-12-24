@@ -331,12 +331,9 @@ int sonar_yaml_reload(void) {
     if (total == 0)
         total += sonar_yaml_load_dir("assets/probes");
 
-    const char *home = getenv("HOME");
-    if (home && home[0]) {
-        char udir[320];
-        snprintf(udir, sizeof(udir), "%.240s/.config/ashwire/probes", home);
+    char udir[320];
+    if (ash_config_path("probes", udir, sizeof(udir)) == 0)
         total += sonar_yaml_load_dir(udir);
-    }
     return total;
 }
 

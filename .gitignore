@@ -13,6 +13,7 @@ CPackConfig.cmake
 CPackSourceConfig.cmake
 compile_commands.json
 Makefile
+!agent/Makefile
 *.cmake
 
 # ===== Compiled objects, binaries & crash dumps =====

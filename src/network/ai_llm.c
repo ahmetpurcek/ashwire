@@ -11,6 +11,7 @@
  *   100% RAM/VRAM to the OS) 30 seconds after chat closes.
  */
 #include "ai_llm.h"
+#include "app_config.h"
 #include "ai_analyst.h"
 #include "platform.h"
 
@@ -187,12 +188,13 @@ static int find_llm_binary(char *out, size_t sz) {
         }
     }
 
+    char data_llm[512];
+    if (ash_data_path("llm", data_llm, sizeof(data_llm)) == 0) {
+        if (find_bin_in_dir(data_llm, 0, out, sz)) return 1;
+    }
+
     const char *home = getenv("HOME");
     if (home && home[0]) {
-        char llm_dir[512];
-        snprintf(llm_dir, sizeof(llm_dir), "%s/.local/share/ashwire/llm", home);
-        if (find_bin_in_dir(llm_dir, 0, out, sz)) return 1;
-
         const char *ucands[] = {
             "%s/.local/bin/ashwire-llm",
             "%s/.local/bin/llama-server",
@@ -208,18 +210,11 @@ static int find_llm_binary(char *out, size_t sz) {
         }
     }
 
-    /* Fallback for sudo / non-sudo mismatch */
-    const char *sudo_u = getenv("SUDO_USER");
-    if (sudo_u && sudo_u[0] && strcmp(sudo_u, "root") != 0) {
-        char llm_dir[512];
-        snprintf(llm_dir, sizeof(llm_dir), "/home/%s/.local/share/ashwire/llm", sudo_u);
-        if (find_bin_in_dir(llm_dir, 0, out, sz)) return 1;
-    }
-
     const char *sys_cands[] = {
+        "/usr/libexec/ashwire/ashwire-llm",
+        "/usr/lib/ashwire/ashwire-llm",
         "/usr/bin/ashwire-llm",
         "/usr/local/bin/ashwire-llm",
-        "/usr/lib/ashwire/ashwire-llm",
         "/usr/bin/llama-server",
         "/usr/local/bin/llama-server"
     };
@@ -889,17 +884,12 @@ static int extract_tar_gz(const char *tar_path, const char *dest_dir) {
 
 static void *llm_download_thread(void *arg) {
     (void)arg;
-    const char *home = getenv("HOME");
     char llm_dir[512] = "/tmp/ashwire_llm";
-    if (home && home[0]) {
-        char d[512];
-        snprintf(d, sizeof(d), "%s/.local", home); mkdir(d, 0700);
-        snprintf(d, sizeof(d), "%s/.local/share", home); mkdir(d, 0700);
-        snprintf(d, sizeof(d), "%s/.local/share/ashwire", home); mkdir(d, 0700);
-        snprintf(d, sizeof(d), "%s/.local/share/ashwire/models", home); mkdir(d, 0700);
-        snprintf(llm_dir, sizeof(llm_dir), "%s/.local/share/ashwire/llm", home);
-        mkdir(llm_dir, 0700);
-    }
+    char models_dir[512];
+    if (ash_data_path("models", models_dir, sizeof(models_dir)) == 0)
+        ash_ensure_dir(models_dir, 0700);
+    if (ash_data_path("llm", llm_dir, sizeof(llm_dir)) == 0)
+        ash_ensure_dir(llm_dir, 0700);
 
     char murl[512], mpath[512], pname[64];
     int need_engine = 0, need_model = 0;
@@ -998,30 +988,14 @@ void ai_llm_init(void) {
     if (env_model && env_model[0]) {
         snprintf(g_model_path, sizeof(g_model_path), "%s", env_model);
     } else {
-        const char *home = getenv("HOME");
-        if (home && home[0])
-            snprintf(g_model_path, sizeof(g_model_path),
-                     "%s/.local/share/ashwire/models/%s", home, g_model_file);
+        char mdir[448];
+        if (ash_data_path("models", mdir, sizeof(mdir)) == 0)
+            snprintf(g_model_path, sizeof(g_model_path), "%s/%s", mdir, g_model_file);
         else
             snprintf(g_model_path, sizeof(g_model_path), "/tmp/%s", g_model_file);
-
-        /* Fallback for sudo / non-sudo mismatch if model was installed under SUDO_USER */
-        if (!model_file_exists_valid(g_model_path)) {
-            const char *sudo_u = getenv("SUDO_USER");
-            if (sudo_u && sudo_u[0] && strcmp(sudo_u, "root") != 0) {
-                char alt[512];
-                snprintf(alt, sizeof(alt), "/home/%s/.local/share/ashwire/models/%s", sudo_u, g_model_file);
-                if (model_file_exists_valid(alt)) {
-                    snprintf(g_model_path, sizeof(g_model_path), "%s", alt);
-                }
-            }
-        }
     }
 
-    const char *home_log = getenv("HOME");
-    if (home_log && home_log[0]) {
-        snprintf(g_log_path, sizeof(g_log_path), "%s/.local/share/ashwire/llm/server.log", home_log);
-    } else {
+    if (ash_data_path("llm/server.log", g_log_path, sizeof(g_log_path)) != 0) {
         snprintf(g_log_path, sizeof(g_log_path), "/tmp/ashwire_llm_server.log");
     }
 

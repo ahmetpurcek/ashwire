@@ -1,16 +1,18 @@
 /*
- * main.c — Ana Giriş Noktası
- * Ashwire — C Native Desktop Uygulaması
+ * main.c — Ashwire v2 Headless C11 Engine & CLI Entry Point
  *
- * İki çalışma modu:
- *   1) GUI modu (varsayılan): raylib penceresi ile normal masaüstü deneyimi.
- *   2) HEADLESS modu (--headless): GUI/raylib olmadan paket yakalar, WARDEN
- *      IDS motoruna besler ve üretilen uyarıları stdout'a + opsiyonel JSONL
- *      dosyasına yazar. Gerçek trafikle FP ölçümü ve SIEM entegrasyonu için.
+ * Modes:
+ *   1) Engine/Daemon mode (default): Runs the full C11 NDR/IDS/SOAR core engine
+ *      in the foreground terminal or as a 24/7 systemd service (zero GUI).
+ *   2) Headless IDS stream mode (--headless): Captures live traffic and streams
+ *      WARDEN alerts to stdout + optional JSONL file.
+ *   3) Offline / diagnostic CLI subcommands (--discover, --pcap, --follow, --scan, ...).
  */
 #include "platform.h"
 #include "utils.h"
 #include "app_config.h"
+#include "scope_manager.h"
+#include "engine_runtime.h"
 #include "oui_db.h"
 #include "storage.h"
 #include "license.h"
@@ -19,6 +21,7 @@
 #include "siphon.h"
 #include "passive_discovery.h"
 #include "warden.h"
+#include "arbiter.h"
 #include "arp_block.h"
 #include "sonar.h"
 #include "atlas.h"
@@ -34,7 +37,6 @@
 #include "flow_collector.h"
 #include "agent_server.h"
 #include "behavior.h"
-#include "gui.h"
 #include "siphon_replay.h"
 #include "tcp_stream.h"
 #include "tls_decrypt.h"
@@ -62,9 +64,13 @@ static void headless_on_sigint(int sig) {
 static void usage(const char *argv0) {
     printf(
         "Usage:\n"
-        "  %s                            (GUI mode)\n"
-        "  %s --demo                     (Showcase/Demo GUI mode — no root required, zero network I/O)\n"
-        "  %s --headless [OPTIONS]       (Headless IDS mode)\n"
+        "  %s [OPTIONS]                  (Core C11 Engine — terminal or systemd service)\n"
+        "  %s --demo                     (Showcase/Demo mode — no root required, zero network I/O)\n"
+        "  %s --headless [OPTIONS]       (Minimal Headless IDS stream mode)\n"
+        "\n"
+        "Engine options:\n"
+        "  --config-dir <path>   Override config directory (default: /etc/ashwire or ~/.config/ashwire)\n"
+        "  --data-dir <path>     Override data/DB directory (default: /var/lib/ashwire or ~/.local/share/ashwire)\n"
         "\n"
         "Headless options:\n"
         "  --iface <name>        Capture interface (default: auto)\n"
@@ -78,7 +84,7 @@ static void usage(const char *argv0) {
         "  --out <file>          Append JSONL alerts to file\n"
         "  --quiet               Suppress stdout alert lines (summary only)\n"
         "\n"
-        "Discovery / forensics / scan commands (no GUI):\n"
+        "Discovery / forensics / scan commands:\n"
         "  %s --list-ifaces [--json]\n"
         "  %s --discover [--iface <name>] [--cidr <CIDR|IP>] [--pps <N>] [--json]\n"
         "  %s --active-mitm --target <ip> --gateway <ip> --iface <name> [--duration <sec>]\n"
@@ -119,7 +125,7 @@ static uint32_t read_default_gateway(void) {
     FILE *fp = fopen("/proc/net/route", "r");
     if (!fp) return 0;
     char line[256];
-    fgets(line, sizeof(line), fp);
+    if (!fgets(line, sizeof(line), fp)) { fclose(fp); return 0; }
     uint32_t gw = 0;
     while (fgets(line, sizeof(line), fp)) {
         char iface[64];
@@ -358,10 +364,10 @@ static int cmd_update_db(int argc, char *argv[]);
 
 int main(int argc, char *argv[]) {
     int demo_mode = 0;
-    const char *screenshots_dir = NULL;
     for (int i = 1; i < argc; i++) {
         if (!strcmp(argv[i], "--demo")) demo_mode = 1;
-        else if (!strcmp(argv[i], "--screenshots") && i + 1 < argc) screenshots_dir = argv[++i];
+        else if (!strcmp(argv[i], "--config-dir") && i + 1 < argc) ash_set_config_dir(argv[++i]);
+        else if (!strcmp(argv[i], "--data-dir") && i + 1 < argc) ash_set_data_dir(argv[++i]);
     }
     if (demo_mode) demo_set_active(1);
     ash_config_init();
@@ -387,17 +393,22 @@ int main(int argc, char *argv[]) {
     if (argc > 1 && !strcmp(argv[1], "--update-db"))
         return cmd_update_db(argc, argv);
 
-    printf("=== ASHWIRE%s ===\n", demo_mode ? " [DEMO]" : "");
-    printf("Platform: %s\n", PLATFORM_NAME);
+    char cfg_dir[512] = "", data_dir[512] = "";
+    ash_config_dir(cfg_dir, sizeof(cfg_dir));
+    ash_data_dir(data_dir, sizeof(data_dir));
+
+    printf("=== ASHWIRE ENGINE v2.0%s ===\n", demo_mode ? " [DEMO]" : "");
+    printf("Platform : %s\n", PLATFORM_NAME);
+    printf("[CONFIG]   %s\n", cfg_dir);
+    printf("[DATA]     %s\n", data_dir);
 
     /* Packet capture & ARP/firewall require root or CAP_NET_RAW/CAP_NET_ADMIN */
     if (!demo_mode && geteuid() != 0) {
         fprintf(stderr,
-                "[ASHWIRE] Note: running without UID 0. Raw capture/spoof requires "
-                "CAP_NET_RAW/CAP_NET_ADMIN capabilities or pkexec/root.\n");
+                "[ASHWIRE] Note: running without UID 0. Raw capture/firewall requires "
+                "CAP_NET_RAW/CAP_NET_ADMIN capabilities (setcap) or root/systemd.\n");
     }
 
-    /* Platform init */
     if (platform_init() != 0) {
         fprintf(stderr, "[ASHWIRE] Platform initialization failed!\n");
         return 1;
@@ -409,10 +420,11 @@ int main(int argc, char *argv[]) {
         storage_apply_retention(ash_settings_get_int("retention_days", 90));
     }
 
-    /* Modüller başlat */
+    /* Initialize core C11 engine modules (passive-first defaults) */
     scanner_init();
     full_monitor_init();
     ids_init();
+    arbiter_init();
     arp_block_init();
     portscan_init();
     atlas_init();
@@ -447,32 +459,28 @@ int main(int argc, char *argv[]) {
             arbiter_ratelimit_set(rls[i].ip, rls[i].down_kbps, rls[i].up_kbps);
     }
 
+    engine_runtime_init(demo_mode);
+
     if (demo_mode) {
         demo_init_all();
+        engine_runtime_setup_demo();
     } else {
-        /* Otonom ağ taramasını başlat */
+        /* Start passive/autonomous LAN discovery (15s cadence) */
         scanner_start_auto_scan(15);
     }
 
-    /* GUI başlat */
-    if (screenshots_dir && screenshots_dir[0]) {
-        gui_set_screenshot_dir(screenshots_dir);
-        gui_init(1920, 1080);
-    } else {
-        gui_init(1280, 720);
-    }
-    if (demo_mode) {
-        demo_setup_gui();
-    }
+    printf("[ENGINE]   Core C11 engine running (Ctrl+C or SIGTERM to stop cleanly)\n");
+    fflush(stdout);
 
-    /* Ana döngü */
-    while (!gui_should_close()) {
-        gui_draw();
-    }
+    /* Main headless scheduler loop (500ms AEGIS + 2s maintenance + clean signal exit) */
+    engine_runtime_run();
 
-    /* Temizlik */
-    gui_cleanup();
+    /* Guaranteed clean teardown: restore ARP, tear down firewall/tc rules, checkpoint SQLite */
+    printf("\n[ENGINE]   Shutting down cleanly...\n");
+    fflush(stdout);
+
     arp_spoof_stop();
+    arbiter_cleanup();
     agent_server_cleanup();
     flow_collector_cleanup();
     telemetry_cleanup();
@@ -1223,13 +1231,10 @@ static int cmd_update_db(int argc, char *argv[]) {
 
     char outbuf[512];
     if (!out) {
-        const char *xdg = getenv("XDG_CONFIG_HOME");
-        const char *home = getenv("HOME");
-        if (xdg && xdg[0])
-            snprintf(outbuf, sizeof(outbuf), "%s/ashwire/cve_nvd.tsv", xdg);
-        else if (home && home[0])
-            snprintf(outbuf, sizeof(outbuf), "%s/.config/ashwire/cve_nvd.tsv", home);
-        else
+        char cfgdir[448];
+        if (ash_config_dir(cfgdir, sizeof(cfgdir)) == 0)
+            ash_ensure_dir(cfgdir, 0700);
+        if (ash_config_path("cve_nvd.tsv", outbuf, sizeof(outbuf)) != 0)
             snprintf(outbuf, sizeof(outbuf), "cve_nvd.tsv");
         out = outbuf;
     }

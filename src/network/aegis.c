@@ -158,14 +158,10 @@ static int ag_port_in_csv(const char *csv, int port) {
 }
 
 static void ag_resolve_cfg_path(void) {
-    const char *home = getenv("HOME");
-    if (home && home[0]) {
-        char d1[220], d2[240];
-        snprintf(d1, sizeof(d1), "%.200s/.config", home);
-        mkdir(d1, 0755);
-        snprintf(d2, sizeof(d2), "%.200s/.config/ashwire", home);
-        mkdir(d2, 0755);
-        snprintf(g_ag_cfg_path, sizeof(g_ag_cfg_path), "%.230s/aegis.conf", d2);
+    char d[240];
+    if (ash_config_dir(d, sizeof(d)) == 0) {
+        ash_ensure_dir(d, 0755);
+        snprintf(g_ag_cfg_path, sizeof(g_ag_cfg_path), "%.230s/aegis.conf", d);
     } else {
         snprintf(g_ag_cfg_path, sizeof(g_ag_cfg_path), "/tmp/ashwire_aegis.conf");
     }

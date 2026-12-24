@@ -9,6 +9,7 @@
  *   - Prefix-based zero-config BYOK provider/model auto-detection + silent 404 fallback
  */
 #include "ai_analyst.h"
+#include "app_config.h"
 #include "ai_json.h"
 #include "demo.h"
 #include "filter_engine.h"
@@ -177,21 +178,14 @@ static void ai_defaults(AiConfig *c) {
 }
 
 static int ai_conf_path(char *out, size_t sz) {
-    const char *home = getenv("HOME");
-    if (!home || !home[0]) return -1;
-    snprintf(out, sz, "%s/.config/ashwire/ai.conf", home);
-    return 0;
+    return ash_config_path("ai.conf", out, sz);
 }
 
 static void ai_persist_locked(void) {
     if (demo_is_active()) return;
-    const char *home = getenv("HOME");
-    if (!home || !home[0]) return;
-    char d1[512], d2[512], p[512];
-    snprintf(d1, sizeof(d1), "%s/.config", home);
-    snprintf(d2, sizeof(d2), "%s/.config/ashwire", home);
-    mkdir(d1, 0700);
-    mkdir(d2, 0700);
+    char d[512], p[512];
+    if (ash_config_dir(d, sizeof(d)) == 0)
+        ash_ensure_dir(d, 0700);
     if (ai_conf_path(p, sizeof(p)) == 0) {
         FILE *f = fopen(p, "w");
         if (f) {

@@ -2,6 +2,7 @@
  * agent_server.c — Multi-Endpoint TLS 1.3 + HMAC-SHA256 Server for ashwire-agent
  */
 #include "agent_server.h"
+#include "app_config.h"
 #include "warden.h"
 #include "threat_intel.h"
 #include "telemetry_log.h"
@@ -665,13 +666,9 @@ static void as_load_or_persist_token(void) {
         snprintf(g_as_token, sizeof(g_as_token), "%.127s", env_tok);
         return;
     }
-    const char *home = getenv("HOME");
-    char path[512] = "";
-    if (home && home[0]) {
-        char d1[512], d2[512];
-        snprintf(d1, sizeof(d1), "%s/.config", home);
-        snprintf(d2, sizeof(d2), "%s/.config/ashwire", home);
-        snprintf(path, sizeof(path), "%s/agent_token", d2);
+    char cfg_dir[448] = "", path[512] = "";
+    if (ash_config_dir(cfg_dir, sizeof(cfg_dir)) == 0) {
+        snprintf(path, sizeof(path), "%s/agent_token", cfg_dir);
         FILE *f = fopen(path, "r");
         if (f) {
             char buf[128] = {0};
@@ -687,8 +684,7 @@ static void as_load_or_persist_token(void) {
             }
             fclose(f);
         }
-        mkdir(d1, 0700);
-        mkdir(d2, 0700);
+        ash_ensure_dir(cfg_dir, 0700);
     }
 #ifdef HAVE_OPENSSL
     unsigned char tb[16];

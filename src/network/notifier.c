@@ -68,20 +68,13 @@ static void cfg_defaults(NotifierConfig *c) {
     c->rate_limit_per_min = 10;
     c->smtp_port = 587;
     c->syslog_port = 514;
-    const char *home = getenv("HOME");
-    if (home && home[0]) {
-        snprintf(c->jsonl_path, sizeof(c->jsonl_path),
-                 "%s/.local/share/ashwire/events.jsonl", home);
-    } else {
+    if (ash_data_path("events.jsonl", c->jsonl_path, sizeof(c->jsonl_path)) != 0) {
         snprintf(c->jsonl_path, sizeof(c->jsonl_path), "/tmp/ashwire_events.jsonl");
     }
 }
 
 static int conf_path(char *out, size_t sz) {
-    const char *home = getenv("HOME");
-    if (!home || !home[0]) return -1;
-    snprintf(out, sz, "%s/.config/ashwire/notifier.conf", home);
-    return 0;
+    return ash_config_path("notifier.conf", out, sz);
 }
 
 static void cfg_load_locked(void) {
@@ -139,13 +132,9 @@ static void cfg_load_locked(void) {
 
 static int cfg_save_locked(void) {
     if (demo_is_active()) return 0;
-    const char *home = getenv("HOME");
-    if (!home || !home[0]) return -1;
-    char d1[512], d2[512], p[512], tmp[528];
-    snprintf(d1, sizeof(d1), "%s/.config", home);
-    snprintf(d2, sizeof(d2), "%s/.config/ashwire", home);
-    mkdir(d1, 0700);
-    mkdir(d2, 0700);
+    char d[512], p[512], tmp[528];
+    if (ash_config_dir(d, sizeof(d)) == 0)
+        ash_ensure_dir(d, 0700);
     if (conf_path(p, sizeof(p)) != 0) return -1;
     snprintf(tmp, sizeof(tmp), "%s.tmp", p);
     FILE *f = fopen(tmp, "w");

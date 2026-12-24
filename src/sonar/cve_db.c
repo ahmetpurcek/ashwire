@@ -514,18 +514,14 @@ static int db_reload_locked(void) {
         }
     }
 
-    /* Kullanıcı ekleme / geçersiz kılma katmanı: ~/.config/ashwire/cve_db.tsv */
-    const char *home = getenv("HOME");
-    if (home && home[0]) {
-        char upath[320];
-        snprintf(upath, sizeof(upath), "%s/.config/ashwire/cve_db.tsv", home);
-        if (access(upath, R_OK) == 0) {
-            int un = db_parse_file_locked(upath, 1);
-            if (un > 0) {
-                g_info.loaded = 1;
-                g_info.user_rule_count = un;
-                copy_str(g_info.user_path, sizeof(g_info.user_path), upath);
-            }
+    /* Kullanıcı ekleme / geçersiz kılma katmanı: <config_dir>/cve_db.tsv */
+    char upath[320];
+    if (ash_config_path("cve_db.tsv", upath, sizeof(upath)) == 0 && access(upath, R_OK) == 0) {
+        int un = db_parse_file_locked(upath, 1);
+        if (un > 0) {
+            g_info.loaded = 1;
+            g_info.user_rule_count = un;
+            copy_str(g_info.user_path, sizeof(g_info.user_path), upath);
         }
     }
 

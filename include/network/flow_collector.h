@@ -45,4 +45,19 @@ int  flow_collector_has_host(const char *ip);
 
 void flow_collector_get_stats(FlowCollectorStats *out);
 
+/* Copy-paste NetFlow/IPFIX/sFlow router configuration snippets (extracted from legacy GUI) */
+typedef enum {
+    FC_ROUTER_OPNSENSE = 0,
+    FC_ROUTER_PFSENSE  = 1,
+    FC_ROUTER_MIKROTIK = 2,
+    FC_ROUTER_UNIFI    = 3,
+    FC_ROUTER_OPENWRT  = 4,
+    FC_ROUTER_CISCO    = 5,
+    FC_ROUTER_COUNT
+} FlowRouterKind;
+
+const char *flow_collector_router_name(FlowRouterKind kind);
+int         flow_collector_router_snippet(FlowRouterKind kind, const char *collector_ip,
+                                          int netflow_port, char *out, size_t out_sz);
+
 #endif /* ASHWIRE_FLOW_COLLECTOR_H */

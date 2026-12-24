@@ -1,10 +1,9 @@
 /*
- * demo.h — Ashwire Demo / Vitrin Modu (--demo)
+ * demo.h — Ashwire Demo / Showcase Mode (--demo)
  *
- * Gercek aga, raw soketlere, iptables/tc kurallarina veya kullanicinin
- * ~/.config/ashwire dosyalarina DOKUNMADAN tum sekmeleri (DASHBOARD, ATLAS,
- * WARDEN, SIPHON, SONAR, ARBITER, AEGIS, DOSSIER) tutarli ve canli akan
- * sentetik kurumsal lab verileriyle doldurur.
+ * Populates all backend engines (ARP discovery, ATLAS, WARDEN, SIPHON, SONAR,
+ * ARBITER, AEGIS, DOSSIER) with consistent synthetic lab data without touching
+ * real network sockets, iptables/tc rules, or disk config/DB files.
  */
 #ifndef DEMO_H
 #define DEMO_H
@@ -12,13 +11,10 @@
 int  demo_is_active(void);
 void demo_set_active(int active);
 
-/* Tum backend motorlarini demo senaryosuyla doldur (init sonrasi, GUI oncesi). */
+/* Populate all backend engines with synthetic demo data (after init). */
 void demo_init_all(void);
 
-/* GUI izleme listesi, aktif yakalama bayragi ve varsayilan secimleri kur. */
-void demo_setup_gui(void);
-
-/* Her karede cagirilir: canli paket akisi, 3D ATLAS nabizlari ve sayaclari besler. */
+/* Periodic tick: feeds live packet stream, ATLAS pulses, and counters. */
 void demo_tick(double now_sec);
 
 #endif /* DEMO_H */

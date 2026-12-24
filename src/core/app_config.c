@@ -6,6 +6,7 @@
 #include "platform.h"
 
 #include <ctype.h>
+#include <errno.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -29,6 +30,8 @@ static platform_mutex_t  g_set_lock;
 static int               g_set_lock_init = 0;
 static AshSetting        g_settings[ASH_SET_MAX];
 static int               g_setting_count = 0;
+static char              g_override_cfg_dir[512] = "";
+static char              g_override_data_dir[512] = "";
 
 static void set_lock_init(void) {
     if (!g_set_lock_init) {
@@ -37,21 +40,162 @@ static void set_lock_init(void) {
     }
 }
 
-static int settings_path(char *out, size_t out_sz) {
-    const char *home = getenv("HOME");
-    if (!home || !home[0]) return -1;
-    snprintf(out, out_sz, "%s/.config/ashwire/settings.conf", home);
+static void strip_trailing_slashes(char *p) {
+    if (!p) return;
+    size_t n = strlen(p);
+    while (n > 1 && p[n - 1] == '/') p[--n] = '\0';
+}
+
+void ash_set_config_dir(const char *dir) {
+    if (dir && dir[0]) {
+        snprintf(g_override_cfg_dir, sizeof(g_override_cfg_dir), "%s", dir);
+        strip_trailing_slashes(g_override_cfg_dir);
+    } else {
+        g_override_cfg_dir[0] = '\0';
+    }
+    /* Reload settings from new directory on next access */
+    set_lock_init();
+    platform_mutex_lock(&g_set_lock);
+    g_cfg_inited = 0;
+    platform_mutex_unlock(&g_set_lock);
+}
+
+void ash_set_data_dir(const char *dir) {
+    if (dir && dir[0]) {
+        snprintf(g_override_data_dir, sizeof(g_override_data_dir), "%s", dir);
+        strip_trailing_slashes(g_override_data_dir);
+    } else {
+        g_override_data_dir[0] = '\0';
+    }
+}
+
+int ash_ensure_dir(const char *path, unsigned mode) {
+    if (!path || !path[0]) return -1;
+    char tmp[512];
+    snprintf(tmp, sizeof(tmp), "%s", path);
+    strip_trailing_slashes(tmp);
+    for (char *p = tmp + 1; *p; p++) {
+        if (*p == '/') {
+            *p = '\0';
+            if (mkdir(tmp, (mode_t)mode) != 0 && errno != EEXIST) {
+                /* continue trying parent creation */
+            }
+            *p = '/';
+        }
+    }
+    if (mkdir(tmp, (mode_t)mode) != 0 && errno != EEXIST) {
+        struct stat st;
+        if (stat(tmp, &st) == 0 && S_ISDIR(st.st_mode)) return 0;
+        return -1;
+    }
     return 0;
 }
 
-static void settings_ensure_dir(void) {
+int ash_config_dir(char *out, size_t out_sz) {
+    if (!out || out_sz == 0) return -1;
+    out[0] = '\0';
+    if (g_override_cfg_dir[0]) {
+        snprintf(out, out_sz, "%s", g_override_cfg_dir);
+        return 0;
+    }
+    const char *env = getenv("ASHWIRE_CONFIG_DIR");
+    if (env && env[0]) {
+        snprintf(out, out_sz, "%s", env);
+        strip_trailing_slashes(out);
+        return 0;
+    }
+    if (geteuid() == 0) {
+        snprintf(out, out_sz, "/etc/ashwire");
+        return 0;
+    }
+    const char *xdg = getenv("XDG_CONFIG_HOME");
+    if (xdg && xdg[0]) {
+        snprintf(out, out_sz, "%s/ashwire", xdg);
+        return 0;
+    }
     const char *home = getenv("HOME");
-    if (!home || !home[0]) return;
-    char d1[512], d2[512];
-    snprintf(d1, sizeof(d1), "%s/.config", home);
-    snprintf(d2, sizeof(d2), "%s/.config/ashwire", home);
-    mkdir(d1, 0700);
-    mkdir(d2, 0700);
+    if (home && home[0]) {
+        snprintf(out, out_sz, "%s/.config/ashwire", home);
+        return 0;
+    }
+    snprintf(out, out_sz, "/tmp/ashwire/config");
+    return 0;
+}
+
+int ash_data_dir(char *out, size_t out_sz) {
+    if (!out || out_sz == 0) return -1;
+    out[0] = '\0';
+    if (g_override_data_dir[0]) {
+        snprintf(out, out_sz, "%s", g_override_data_dir);
+        return 0;
+    }
+    const char *env = getenv("ASHWIRE_DATA_DIR");
+    if (env && env[0]) {
+        snprintf(out, out_sz, "%s", env);
+        strip_trailing_slashes(out);
+        return 0;
+    }
+    if (geteuid() == 0) {
+        snprintf(out, out_sz, "/var/lib/ashwire");
+        return 0;
+    }
+    const char *xdg = getenv("XDG_DATA_HOME");
+    if (xdg && xdg[0]) {
+        snprintf(out, out_sz, "%s/ashwire", xdg);
+        return 0;
+    }
+    const char *home = getenv("HOME");
+    if (home && home[0]) {
+        snprintf(out, out_sz, "%s/.local/share/ashwire", home);
+        return 0;
+    }
+    snprintf(out, out_sz, "/tmp/ashwire/data");
+    return 0;
+}
+
+int ash_log_dir(char *out, size_t out_sz) {
+    if (!out || out_sz == 0) return -1;
+    out[0] = '\0';
+    const char *env = getenv("ASHWIRE_LOG_DIR");
+    if (env && env[0]) {
+        snprintf(out, out_sz, "%s", env);
+        strip_trailing_slashes(out);
+        return 0;
+    }
+    if (geteuid() == 0 && !g_override_data_dir[0]) {
+        snprintf(out, out_sz, "/var/log/ashwire");
+        return 0;
+    }
+    char d[480];
+    if (ash_data_dir(d, sizeof(d)) != 0) return -1;
+    snprintf(out, out_sz, "%s/logs", d);
+    return 0;
+}
+
+int ash_config_path(const char *rel, char *out, size_t out_sz) {
+    if (!rel || !rel[0] || !out || out_sz == 0) return -1;
+    char dir[448];
+    if (ash_config_dir(dir, sizeof(dir)) != 0) return -1;
+    snprintf(out, out_sz, "%s/%s", dir, rel);
+    return 0;
+}
+
+int ash_data_path(const char *rel, char *out, size_t out_sz) {
+    if (!rel || !rel[0] || !out || out_sz == 0) return -1;
+    char dir[448];
+    if (ash_data_dir(dir, sizeof(dir)) != 0) return -1;
+    snprintf(out, out_sz, "%s/%s", dir, rel);
+    return 0;
+}
+
+static int settings_path(char *out, size_t out_sz) {
+    return ash_config_path("settings.conf", out, out_sz);
+}
+
+static void settings_ensure_dir(void) {
+    char d[512];
+    if (ash_config_dir(d, sizeof(d)) == 0)
+        ash_ensure_dir(d, 0700);
 }
 
 static void settings_load_locked(void) {
@@ -211,12 +355,9 @@ int ash_resolve_asset(const char *rel_path, char *out, size_t out_sz) {
     if (!rel_path || !rel_path[0] || !out || out_sz == 0) return -1;
     out[0] = '\0';
 
-    /* 1) ~/.config/ashwire/<rel> */
-    const char *home = getenv("HOME");
-    if (home && home[0]) {
-        snprintf(out, out_sz, "%s/.config/ashwire/%s", home, rel_path);
-        if (file_readable(out)) return 0;
-    }
+    /* 1) <config_dir>/<rel> */
+    if (ash_config_path(rel_path, out, out_sz) == 0 && file_readable(out))
+        return 0;
 
     /* 2) ./assets/<rel> and ./<rel> */
     snprintf(out, out_sz, "assets/%s", rel_path);

@@ -300,13 +300,7 @@ static void fr_mkdir_p(const char *path) {
 }
 
 static void fr_evidence_dir(char *out, size_t outsz) {
-    const char *xdg = getenv("XDG_DATA_HOME");
-    const char *home = getenv("HOME");
-    if (xdg && xdg[0])
-        snprintf(out, outsz, "%s/ashwire/evidence", xdg);
-    else if (home && home[0])
-        snprintf(out, outsz, "%s/.local/share/ashwire/evidence", home);
-    else
+    if (ash_data_path("evidence", out, outsz) != 0)
         snprintf(out, outsz, "/tmp/ashwire/evidence");
 }
 

@@ -159,12 +159,13 @@ void dossier_init(void) {
     platform_mutex_init(&g_dos_lock);
     g_dos_inited = 1;
 
-    char home[220];
-    dos_resolve_user_home(home, sizeof(home), NULL, NULL);
     char cfg_dir[260];
-    snprintf(cfg_dir, sizeof(cfg_dir), "%.210s/.config/ashwire", home);
-    dos_mkdir_p(cfg_dir);
-    snprintf(g_dos_note_path, sizeof(g_dos_note_path), "%.255s/dossier_notes.conf", cfg_dir);
+    if (ash_config_dir(cfg_dir, sizeof(cfg_dir)) == 0) {
+        ash_ensure_dir(cfg_dir, 0755);
+        snprintf(g_dos_note_path, sizeof(g_dos_note_path), "%.255s/dossier_notes.conf", cfg_dir);
+    } else {
+        snprintf(g_dos_note_path, sizeof(g_dos_note_path), "/tmp/ashwire_dossier_notes.conf");
+    }
 
     platform_mutex_lock(&g_dos_lock);
     if (!demo_is_active()) dos_load_notes_locked();

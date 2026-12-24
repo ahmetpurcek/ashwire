@@ -2,6 +2,7 @@
  * threat_intel.c — Live Threat Intelligence Feed Sync & O(1) In-Memory Matcher
  */
 #include "threat_intel.h"
+#include "app_config.h"
 #include "platform.h"
 
 #include <arpa/inet.h>
@@ -465,10 +466,7 @@ static void ti_cache_dir(char *out, size_t outsz) {
         snprintf(out, outsz, "%s", env);
         return;
     }
-    const char *home = getenv("HOME");
-    if (home && home[0])
-        snprintf(out, outsz, "%s/.local/share/ashwire/ti", home);
-    else
+    if (ash_data_path("ti", out, outsz) != 0)
         snprintf(out, outsz, "/tmp/ashwire/ti");
 }
 
@@ -478,10 +476,7 @@ static void ti_rules_dir(char *out, size_t outsz) {
         snprintf(out, outsz, "%s", env);
         return;
     }
-    const char *home = getenv("HOME");
-    if (home && home[0])
-        snprintf(out, outsz, "%s/.config/ashwire/rules", home);
-    else
+    if (ash_config_path("rules", out, outsz) != 0)
         snprintf(out, outsz, "/tmp/ashwire/rules");
 }
 

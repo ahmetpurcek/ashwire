@@ -11,6 +11,7 @@
  * Tamamen eklemelidir: mevcut warden kurallari/API'leri degismez.
  */
 #include "warden_sig.h"
+#include "app_config.h"
 #include "threat_intel.h"
 #include "platform.h"
 
@@ -1057,12 +1058,9 @@ void wardensig_rules_reload(void) {
     wardensig_rules_clear();
     const char *envdir = getenv("ASHWIRE_RULES_DIR");
     if (envdir && envdir[0]) ws_load_rules_dir(envdir);
-    const char *home = getenv("HOME");
-    if (home && home[0]) {
-        char dir[512];
-        snprintf(dir, sizeof(dir), "%s/.config/ashwire/rules", home);
+    char dir[512];
+    if (ash_config_path("rules", dir, sizeof(dir)) == 0)
         ws_load_rules_dir(dir);
-    }
     ws_load_rules_dir("/usr/share/ashwire/rules");
 }
 
@@ -1466,12 +1464,9 @@ static void ws_load_ioc_dir(const char *dir) {
 
 void wardensig_ioc_reload(void) {
     g_ioc_ip_n = g_ioc_cidr_n = g_ioc_dom_n = g_ioc_ja3_n = 0;
-    const char *home = getenv("HOME");
-    if (home && home[0]) {
-        char dir[512];
-        snprintf(dir, sizeof(dir), "%s/.config/ashwire/ioc", home);
+    char dir[512];
+    if (ash_config_path("ioc", dir, sizeof(dir)) == 0)
         ws_load_ioc_dir(dir);
-    }
     ws_load_ioc_dir("/usr/share/ashwire/ioc");
 }
 

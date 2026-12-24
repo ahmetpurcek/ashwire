@@ -1,0 +1,21 @@
+[Unit]
+Description=Ashwire Native C11 NDR, IDS & SOAR Engine
+Documentation=https://ashwire.io/docs
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+ExecStart=/usr/bin/ashwire --config-dir /etc/ashwire --data-dir /var/lib/ashwire
+Restart=on-failure
+RestartSec=3
+TimeoutStopSec=15
+KillSignal=SIGTERM
+AmbientCapabilities=CAP_NET_RAW CAP_NET_ADMIN
+CapabilityBoundingSet=CAP_NET_RAW CAP_NET_ADMIN
+StateDirectory=ashwire
+ConfigurationDirectory=ashwire
+LogsDirectory=ashwire
+
+[Install]
+WantedBy=multi-user.target

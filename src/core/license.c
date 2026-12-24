@@ -2,6 +2,7 @@
  * license.c — Offline Ed25519 License Verification (OpenSSL EVP)
  */
 #include "license.h"
+#include "app_config.h"
 #include "demo.h"
 #include "platform.h"
 
@@ -195,10 +196,7 @@ int license_verify_raw(const char *key_str, const unsigned char pubkey[32],
 }
 
 static int lic_key_path(char *out, size_t sz) {
-    const char *home = getenv("HOME");
-    if (!home || !home[0]) return -1;
-    snprintf(out, sz, "%s/.config/ashwire/license.key", home);
-    return 0;
+    return ash_config_path("license.key", out, sz);
 }
 
 void license_init(void) {
@@ -245,20 +243,15 @@ int license_activate(const char *key_str, char *err_out, size_t err_sz) {
     platform_mutex_lock(&g_lic_lock);
     g_lic = tmp;
     if (!demo_is_active()) {
-        const char *home = getenv("HOME");
-        if (home && home[0]) {
-            char d1[512], d2[512], p[512];
-            snprintf(d1, sizeof(d1), "%s/.config", home);
-            snprintf(d2, sizeof(d2), "%s/.config/ashwire", home);
-            mkdir(d1, 0700);
-            mkdir(d2, 0700);
-            if (lic_key_path(p, sizeof(p)) == 0) {
-                FILE *f = fopen(p, "w");
-                if (f) {
-                    fprintf(f, "%s\n", key_str);
-                    fclose(f);
-                    chmod(p, 0600);
-                }
+        char d[512], p[512];
+        if (ash_config_dir(d, sizeof(d)) == 0)
+            ash_ensure_dir(d, 0700);
+        if (lic_key_path(p, sizeof(p)) == 0) {
+            FILE *f = fopen(p, "w");
+            if (f) {
+                fprintf(f, "%s\n", key_str);
+                fclose(f);
+                chmod(p, 0600);
             }
         }
     }

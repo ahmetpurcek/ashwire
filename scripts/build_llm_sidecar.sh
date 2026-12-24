@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Builds the lightweight on-demand ashwire-llm sidecar binary from llama.cpp
-# and installs it next to ./build/ashwire (or ~/.local/bin/ashwire-llm).
+# and installs it to ./build/ashwire-llm (or /usr/libexec/ashwire/ashwire-llm).
 set -euo pipefail
 
 ROOT_DIR="$(cd "$(dirname "$0")/.." && pwd)"

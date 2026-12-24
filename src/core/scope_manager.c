@@ -1,0 +1,293 @@
+/*
+ * scope_manager.c — Thread-Safe Watchlist Scope & Capture Orchestrator
+ */
+#include "scope_manager.h"
+#include "agent_server.h"
+#include "arbiter.h"
+#include "arp_scanner.h"
+#include "flow_collector.h"
+#include "siphon.h"
+#include "warden.h"
+
+#include <stdio.h>
+#include <string.h>
+
+static platform_mutex_t g_scope_lock;
+static int              g_scope_lock_init = 0;
+
+static char g_scope_ips[SCOPE_LIST_MAX][MAX_IP_LEN];
+static int  g_scope_count = 0;
+
+static int  g_cap_all = 0;
+static char g_cap_ip[MAX_IP_LEN] = "";
+static char g_cap_iface[MAX_IFACE_LEN] = "";
+
+static void scope_lock_ensure(void) {
+    if (!g_scope_lock_init) {
+        platform_mutex_init(&g_scope_lock);
+        g_scope_lock_init = 1;
+    }
+}
+
+void scope_init(void) {
+    scope_lock_ensure();
+    platform_mutex_lock(&g_scope_lock);
+    memset(g_scope_ips, 0, sizeof(g_scope_ips));
+    g_scope_count = 0;
+    g_cap_all = 0;
+    g_cap_ip[0] = '\0';
+    g_cap_iface[0] = '\0';
+    platform_mutex_unlock(&g_scope_lock);
+}
+
+void scope_cleanup(void) {
+    scope_capture_stop_all();
+    scope_clear();
+}
+
+static int scope_find_locked(const char *ip) {
+    if (!ip || !ip[0]) return -1;
+    for (int i = 0; i < g_scope_count; i++) {
+        if (strcmp(g_scope_ips[i], ip) == 0) return i;
+    }
+    return -1;
+}
+
+int scope_has(const char *ip) {
+    if (!ip || !ip[0]) return 0;
+    scope_lock_ensure();
+    platform_mutex_lock(&g_scope_lock);
+    int found = (scope_find_locked(ip) >= 0) ? 1 : 0;
+    platform_mutex_unlock(&g_scope_lock);
+    return found;
+}
+
+void scope_sync_engines(void) {
+    scope_lock_ensure();
+    char copy[SCOPE_LIST_MAX][MAX_IP_LEN];
+    int n = 0;
+    platform_mutex_lock(&g_scope_lock);
+    n = g_scope_count;
+    if (n > IDS_SCOPE_MAX) n = IDS_SCOPE_MAX;
+    for (int i = 0; i < n; i++) {
+        memcpy(copy[i], g_scope_ips[i], MAX_IP_LEN);
+        copy[i][MAX_IP_LEN - 1] = '\0';
+    }
+    platform_mutex_unlock(&g_scope_lock);
+
+    if (n <= 0) {
+        ids_scope_clear();
+        arbiter_clear_scope();
+    } else {
+        const char *ptrs[IDS_SCOPE_MAX];
+        for (int i = 0; i < n; i++) ptrs[i] = copy[i];
+        ids_scope_set(ptrs, n);
+        arbiter_set_scope(ptrs, n);
+    }
+}
+
+int scope_add(const char *ip) {
+    if (!ip || !ip[0]) return -1;
+    scope_lock_ensure();
+    platform_mutex_lock(&g_scope_lock);
+    if (scope_find_locked(ip) >= 0) {
+        platform_mutex_unlock(&g_scope_lock);
+        return 0;
+    }
+    if (g_scope_count >= SCOPE_LIST_MAX) {
+        platform_mutex_unlock(&g_scope_lock);
+        return -1;
+    }
+    snprintf(g_scope_ips[g_scope_count], MAX_IP_LEN, "%s", ip);
+    g_scope_count++;
+    platform_mutex_unlock(&g_scope_lock);
+
+    scope_sync_engines();
+    return 1;
+}
+
+int scope_remove(const char *ip) {
+    if (!ip || !ip[0]) return 0;
+    scope_lock_ensure();
+    int should_stop = 0;
+    platform_mutex_lock(&g_scope_lock);
+    int at = scope_find_locked(ip);
+    if (at < 0) {
+        platform_mutex_unlock(&g_scope_lock);
+        return 0;
+    }
+    for (int i = at; i < g_scope_count - 1; i++) {
+        snprintf(g_scope_ips[i], MAX_IP_LEN, "%s", g_scope_ips[i + 1]);
+    }
+    g_scope_ips[g_scope_count - 1][0] = '\0';
+    g_scope_count--;
+    if (g_scope_count == 0 && (g_cap_all || g_cap_ip[0]))
+        should_stop = 1;
+    platform_mutex_unlock(&g_scope_lock);
+
+    scope_sync_engines();
+    if (should_stop) scope_capture_stop_all();
+    return 1;
+}
+
+int scope_toggle(const char *ip) {
+    if (!ip || !ip[0]) return -1;
+    if (scope_has(ip)) {
+        scope_remove(ip);
+        return 0;
+    }
+    return scope_add(ip) > 0 ? 1 : -1;
+}
+
+void scope_clear(void) {
+    scope_lock_ensure();
+    platform_mutex_lock(&g_scope_lock);
+    memset(g_scope_ips, 0, sizeof(g_scope_ips));
+    g_scope_count = 0;
+    platform_mutex_unlock(&g_scope_lock);
+    scope_sync_engines();
+}
+
+int scope_count(void) {
+    scope_lock_ensure();
+    platform_mutex_lock(&g_scope_lock);
+    int n = g_scope_count;
+    platform_mutex_unlock(&g_scope_lock);
+    return n;
+}
+
+int scope_active(void) {
+    return scope_count() > 0;
+}
+
+int scope_list(char out[][MAX_IP_LEN], int max_items) {
+    if (!out || max_items <= 0) return 0;
+    scope_lock_ensure();
+    platform_mutex_lock(&g_scope_lock);
+    int n = g_scope_count < max_items ? g_scope_count : max_items;
+    for (int i = 0; i < n; i++) {
+        memcpy(out[i], g_scope_ips[i], MAX_IP_LEN);
+        out[i][MAX_IP_LEN - 1] = '\0';
+    }
+    platform_mutex_unlock(&g_scope_lock);
+    return n;
+}
+
+int scope_host_needs_arp_spoof(const char *ip) {
+    if (!ip || !ip[0]) return 0;
+    /* Zero-Spoof rule: hosts with an active endpoint agent or router NetFlow/sFlow
+     * telemetry are NEVER ARP-spoofed. */
+    if (agent_server_has_host(ip)) return 0;
+    if (flow_collector_has_host(ip)) return 0;
+    return scope_has(ip);
+}
+
+ScopeHostMode scope_host_mode(const char *ip) {
+    if (!ip || !ip[0]) return SCOPE_MODE_NONE;
+    if (agent_server_has_host(ip)) return SCOPE_MODE_AGENT;
+    if (flow_collector_has_host(ip)) return SCOPE_MODE_ROUTER_FLOW;
+    if (scope_has(ip)) return SCOPE_MODE_WATCHED;
+    return SCOPE_MODE_NONE;
+}
+
+const char *scope_host_mode_label(ScopeHostMode mode) {
+    switch (mode) {
+    case SCOPE_MODE_AGENT:       return "Agent";
+    case SCOPE_MODE_ROUTER_FLOW: return "Router Flow";
+    case SCOPE_MODE_WATCHED:     return "Watched";
+    default:                     return "";
+    }
+}
+
+void scope_capture_stop_all(void) {
+    if (arp_spoof_is_running()) arp_spoof_stop();
+    full_monitor_stop();
+    full_monitor_pcap_record_stop();
+
+    scope_lock_ensure();
+    platform_mutex_lock(&g_scope_lock);
+    g_cap_all = 0;
+    g_cap_ip[0] = '\0';
+    g_cap_iface[0] = '\0';
+    platform_mutex_unlock(&g_scope_lock);
+}
+
+int scope_capture_start_all(const ScanResults *scan) {
+    if (!scan) return -1;
+    if (scope_count() == 0) return -1;
+
+    scope_capture_stop_all();
+    full_monitor_clear();
+
+    scope_lock_ensure();
+    platform_mutex_lock(&g_scope_lock);
+    g_cap_all = 1;
+    g_cap_ip[0] = '\0';
+    snprintf(g_cap_iface, sizeof(g_cap_iface), "%s", scan->local_iface);
+    platform_mutex_unlock(&g_scope_lock);
+
+    full_monitor_start(scan->local_iface[0] ? scan->local_iface : NULL);
+    arp_spoof_sync_partners(NULL, 0, NULL, NULL, NULL);
+    arp_spoof_set_full_mitm(0);
+
+    if (scan->gateway_ip[0] && scan->local_iface[0]) {
+        Device spoof_devs[MAX_DEVICES];
+        int scnt = 0;
+        for (int i = 0; i < scan->device_count && scnt < MAX_DEVICES; i++) {
+            if (scope_host_needs_arp_spoof(scan->devices[i].ip))
+                spoof_devs[scnt++] = scan->devices[i];
+        }
+        arp_spoof_sync_targets(spoof_devs, scnt, scan->gateway_ip, scan->local_ip);
+        if (scnt > 0)
+            arp_spoof_start_all(scan->gateway_ip, scan->local_iface);
+    }
+    return 0;
+}
+
+int scope_capture_start_for(const char *ip, const ScanResults *scan) {
+    if (!ip || !ip[0] || !scan) return -1;
+
+    scope_capture_stop_all();
+
+    scope_lock_ensure();
+    platform_mutex_lock(&g_scope_lock);
+    g_cap_all = 0;
+    snprintf(g_cap_ip, sizeof(g_cap_ip), "%s", ip);
+    snprintf(g_cap_iface, sizeof(g_cap_iface), "%s", scan->local_iface);
+    platform_mutex_unlock(&g_scope_lock);
+
+    full_monitor_start(scan->local_iface[0] ? scan->local_iface : NULL);
+
+    int is_local = (strcmp(ip, scan->local_ip) == 0);
+    int allow_spoof = (!is_local && scope_host_needs_arp_spoof(ip));
+    if (allow_spoof && scan->gateway_ip[0] && scan->local_iface[0]) {
+        arp_spoof_sync_partners(scan->devices, scan->device_count,
+                                ip, scan->local_ip, scan->gateway_ip);
+        arp_spoof_set_full_mitm(1);
+        arp_spoof_start(ip, scan->gateway_ip, scan->local_iface);
+    } else {
+        arp_spoof_sync_partners(NULL, 0, NULL, NULL, NULL);
+        arp_spoof_set_full_mitm(0);
+    }
+    return 0;
+}
+
+void scope_capture_set_demo_state(const char *iface) {
+    scope_lock_ensure();
+    platform_mutex_lock(&g_scope_lock);
+    g_cap_all = 1;
+    g_cap_ip[0] = '\0';
+    snprintf(g_cap_iface, sizeof(g_cap_iface), "%s", iface ? iface : "eth0");
+    platform_mutex_unlock(&g_scope_lock);
+}
+
+void scope_capture_get_state(ScopeCaptureState *out) {
+    if (!out) return;
+    scope_lock_ensure();
+    platform_mutex_lock(&g_scope_lock);
+    out->capture_all = g_cap_all;
+    snprintf(out->active_ip, sizeof(out->active_ip), "%s", g_cap_ip);
+    snprintf(out->iface, sizeof(out->iface), "%s", g_cap_iface);
+    out->watchlist_count = g_scope_count;
+    platform_mutex_unlock(&g_scope_lock);
+}

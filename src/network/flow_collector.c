@@ -671,3 +671,65 @@ void flow_collector_get_stats(FlowCollectorStats *out) {
     *out = g_stats;
     platform_mutex_unlock(&g_fc_lock);
 }
+
+const char *flow_collector_router_name(FlowRouterKind kind) {
+    switch (kind) {
+    case FC_ROUTER_OPNSENSE: return "OPNsense";
+    case FC_ROUTER_PFSENSE:  return "pfSense";
+    case FC_ROUTER_MIKROTIK: return "MikroTik";
+    case FC_ROUTER_UNIFI:    return "UniFi";
+    case FC_ROUTER_OPENWRT:  return "OpenWrt";
+    case FC_ROUTER_CISCO:    return "Cisco";
+    default:                 return "Unknown";
+    }
+}
+
+int flow_collector_router_snippet(FlowRouterKind kind, const char *collector_ip,
+                                  int netflow_port, char *out, size_t out_sz) {
+    if (!out || out_sz == 0) return -1;
+    const char *lip = (collector_ip && collector_ip[0]) ? collector_ip : "<ASHWIRE_IP>";
+    int nfp = (netflow_port > 0) ? netflow_port : 2055;
+    switch (kind) {
+    case FC_ROUTER_OPNSENSE:
+        snprintf(out, out_sz,
+                 "OPNsense -> Reporting -> NetFlow\n"
+                 "Interfaces: LAN, WAN\n"
+                 "Version: 9 (or IPFIX)\n"
+                 "Destination: %s:%d", lip, nfp);
+        return 0;
+    case FC_ROUTER_PFSENSE:
+        snprintf(out, out_sz,
+                 "pfSense -> Install softflowd -> Services -> softflowd\n"
+                 "Interface: LAN\n"
+                 "Host: %s   Port: %d   Version: 9", lip, nfp);
+        return 0;
+    case FC_ROUTER_MIKROTIK:
+        snprintf(out, out_sz,
+                 "/ip traffic-flow set enabled=yes interfaces=all\n"
+                 "/ip traffic-flow target add dst-address=%s port=%d version=ipfix", lip, nfp);
+        return 0;
+    case FC_ROUTER_UNIFI:
+        snprintf(out, out_sz,
+                 "UniFi -> Settings -> System -> Integrations -> NetFlow\n"
+                 "Enable: ON\n"
+                 "Server: %s   Port: %d   Version: 9", lip, nfp);
+        return 0;
+    case FC_ROUTER_OPENWRT:
+        snprintf(out, out_sz,
+                 "opkg update && opkg install softflowd\n"
+                 "uci set softflowd.@softflowd[0].enabled='1'\n"
+                 "uci set softflowd.@softflowd[0].host_port='%s:%d'\n"
+                 "uci commit softflowd && /etc/init.d/softflowd restart", lip, nfp);
+        return 0;
+    case FC_ROUTER_CISCO:
+        snprintf(out, out_sz,
+                 "flow exporter ASHWIRE\n"
+                 "  destination %s\n"
+                 "  transport udp %d\n"
+                 "  export-protocol ipfix", lip, nfp);
+        return 0;
+    default:
+        out[0] = '\0';
+        return -1;
+    }
+}

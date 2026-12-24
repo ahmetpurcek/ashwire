@@ -5,6 +5,7 @@
  * automatic :memory: isolation in --demo mode, and clean retention + backup.
  */
 #include "storage.h"
+#include "app_config.h"
 #include "demo.h"
 #include "platform.h"
 
@@ -119,15 +120,9 @@ static int load_sqlite_lib(void) {
 }
 
 static void ensure_data_dir(void) {
-    const char *home = getenv("HOME");
-    if (!home || !home[0]) return;
-    char d1[512], d2[512], d3[512];
-    snprintf(d1, sizeof(d1), "%s/.local", home);
-    snprintf(d2, sizeof(d2), "%s/.local/share", home);
-    snprintf(d3, sizeof(d3), "%s/.local/share/ashwire", home);
-    mkdir(d1, 0700);
-    mkdir(d2, 0700);
-    mkdir(d3, 0700);
+    char d[512];
+    if (ash_data_dir(d, sizeof(d)) == 0)
+        ash_ensure_dir(d, 0700);
 }
 
 static int exec_sql_locked(const char *sql) {
@@ -318,13 +313,10 @@ int storage_init_path(const char *custom_path) {
         g_in_memory = 1;
     } else {
         ensure_data_dir();
-        const char *home = getenv("HOME");
-        if (!home || !home[0]) {
+        if (ash_data_path("ashwire.db", g_db_path, sizeof(g_db_path)) != 0) {
             path = ":memory:";
             g_in_memory = 1;
         } else {
-            snprintf(g_db_path, sizeof(g_db_path),
-                     "%s/.local/share/ashwire/ashwire.db", home);
             path = g_db_path;
             g_in_memory = 0;
         }

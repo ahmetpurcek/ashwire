@@ -8,6 +8,7 @@
  * ile guncellenir.
  */
 #include "cve_nvd.h"
+#include "app_config.h"
 #include "cve_db.h"
 #include "platform.h"
 
@@ -256,23 +257,10 @@ static int find_nvd_db_path(char *out, size_t n) {
     }
 
     /* Kullanici guncelledigi tam veritabani onceliklidir. */
-    const char *xdg = getenv("XDG_CONFIG_HOME");
-    if (xdg && xdg[0]) {
-        char xpath[400];
-        snprintf(xpath, sizeof(xpath), "%s/ashwire/cve_nvd.tsv", xdg);
-        if (access(xpath, R_OK) == 0) {
-            copy_str(out, n, xpath);
-            return 1;
-        }
-    }
-    const char *home = getenv("HOME");
-    if (home && home[0]) {
-        char upath[400];
-        snprintf(upath, sizeof(upath), "%s/.config/ashwire/cve_nvd.tsv", home);
-        if (access(upath, R_OK) == 0) {
-            copy_str(out, n, upath);
-            return 1;
-        }
+    char upath[400];
+    if (ash_config_path("cve_nvd.tsv", upath, sizeof(upath)) == 0 && access(upath, R_OK) == 0) {
+        copy_str(out, n, upath);
+        return 1;
     }
 
     char exe_dir[512];

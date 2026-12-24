@@ -1,20 +1,20 @@
 # Maintainer: Ashwire Team <security@ashwire.io>
 pkgname=ashwire
-pkgver=1.0.0
+pkgver=2.0.0
 pkgrel=1
-pkgdesc="Native C11 Local Network Security, IDS, Port Scanner, Policy & 360 Dossier Console"
+pkgdesc="Native C11 Headless Local Network Security, IDS, Forensics & SOAR Engine"
 arch=('x86_64' 'aarch64')
-url="https://github.com/ahmetpurcek/ashwire"
+url="https://ashwire.io"
 license=('MIT')
 groups=('blackarch' 'blackarch-networking' 'blackarch-sniffer' 'blackarch-scanner' 'blackarch-defensive')
-depends=('libpcap' 'openssl' 'sqlite' 'iproute2' 'polkit' 'libx11' 'libgl')
+depends=('libpcap' 'openssl' 'sqlite' 'iproute2' 'libcap')
 optdepends=(
   'nftables: native nftables policy & DoH/DoT blocking layer'
   'iptables-nft: ARBITER kernel DROP chain'
   'weasyprint: high-fidelity PDF report export from DOSSIER'
 )
-makedepends=('cmake' 'gcc' 'pkgconf' 'git')
-source=("$pkgname-$pkgver.tar.gz::$url/archive/refs/tags/v$pkgver.tar.gz")
+makedepends=('cmake' 'gcc' 'pkgconf')
+source=("$pkgname-$pkgver.tar.gz::$url/downloads/src/$pkgname-$pkgver.tar.gz")
 sha256sums=('SKIP')
 
 build() {
