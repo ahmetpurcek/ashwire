@@ -79,6 +79,8 @@ web/node_modules/
 web/dist/
 graphify-out/
 brand/
+.agents/
+design-system/
 .cache/
 .clangd/
 .vscode/
