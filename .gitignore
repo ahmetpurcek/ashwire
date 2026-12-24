@@ -75,6 +75,8 @@ aegis.conf
 dossier_notes.conf
 
 # ===== Local tooling, brand sources, IDE & OS =====
+web/node_modules/
+web/dist/
 graphify-out/
 brand/
 .cache/

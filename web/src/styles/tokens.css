@@ -1,0 +1,82 @@
+/*
+ * Ashwire v2 — Bespoke Design Tokens
+ * Palette sampled strictly from brand/svg/ashwire-lockup-dark.svg & brand/README.md.
+ * Token system craft informed by the unslop guide (CC BY 4.0).
+ */
+
+:root {
+  color-scheme: dark;
+
+  /* Surfaces (obsidian to warm charcoal graphite) */
+  --bg-void: #0a0a0c;
+  --bg-sidebar: #0e0e11;
+  --bg-surface: #141417;
+  --bg-surface-2: #19191d;
+  --bg-surface-3: #222227;
+  --bg-elevated: #28282e;
+
+  /* Hairlines & borders (warm ash tint) */
+  --border-subtle: rgba(236, 232, 226, 0.06);
+  --border-hairline: rgba(236, 232, 226, 0.09);
+  --border-strong: rgba(236, 232, 226, 0.16);
+  --border-focus: rgba(236, 232, 226, 0.34);
+
+  /* Ink hierarchy (warm ash parchment — >= 4.6:1 on surfaces) */
+  --ink-primary: #ece8e2;
+  --ink-secondary: #b5b0a8;
+  --ink-muted: #8a847e;
+  --ink-faint: #67625c;
+  --ink-inverse: #0a0a0c;
+
+  /* Semantic accents (brand ember + signal) */
+  --ember: #f0343a;
+  --ember-hover: #f54b51;
+  --ember-soft: rgba(240, 52, 58, 0.12);
+  --ember-border: rgba(240, 52, 58, 0.30);
+
+  --amber: #fab024;
+  --amber-soft: rgba(250, 176, 36, 0.12);
+  --amber-border: rgba(250, 176, 36, 0.30);
+
+  --signal: #26d67e;
+  --signal-soft: rgba(38, 214, 126, 0.11);
+  --signal-border: rgba(38, 214, 126, 0.28);
+
+  --steel: #7ba6d4;
+  --steel-soft: rgba(123, 166, 212, 0.12);
+  --steel-border: rgba(123, 166, 212, 0.28);
+
+  /* Typography */
+  --font-sans: 'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', system-ui, Roboto, sans-serif;
+  --font-mono: 'JetBrains Mono', 'IBM Plex Mono', ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+
+  /* Strict 4px spacing scale */
+  --sp-1: 4px;
+  --sp-2: 8px;
+  --sp-3: 12px;
+  --sp-4: 16px;
+  --sp-5: 20px;
+  --sp-6: 24px;
+  --sp-8: 32px;
+  --sp-10: 40px;
+
+  /* Nested border radii (inner = outer - padding) */
+  --radius-sm: 4px;
+  --radius-md: 6px;
+  --radius-lg: 10px;
+  --radius-xl: 12px;
+  --radius-pill: 999px;
+
+  /* Subtle elevation (neutral black only, never colored glows) */
+  --shadow-popover: 0 12px 32px rgba(0, 0, 0, 0.52), 0 0 0 1px var(--border-strong);
+  --shadow-modal: 0 24px 56px rgba(0, 0, 0, 0.68), 0 0 0 1px var(--border-strong);
+
+  /* Motion */
+  --ease: cubic-bezier(0.2, 0, 0, 1);
+  --dur-fast: 120ms;
+  --dur-base: 160ms;
+
+  /* Layout metrics */
+  --sidebar-w: 236px;
+  --topbar-h: 52px;
+}

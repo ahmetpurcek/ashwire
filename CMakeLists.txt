@@ -137,12 +137,64 @@ else()
     message(STATUS "OpenSSL not found: continuing without TLS/QUIC SNI extraction")
 endif()
 
+# --- Embedded Web Control Plane (CivetWeb MIT + OpenSSL TLS 1.3 + WebSocket) ---
+add_library(ashwire_civetweb STATIC third_party/civetweb/civetweb.c)
+target_include_directories(ashwire_civetweb PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/third_party/civetweb)
+target_compile_definitions(ashwire_civetweb PRIVATE
+    _GNU_SOURCE
+    USE_WEBSOCKET
+    NO_SSL_DL
+    OPENSSL_API_3_0
+    NO_CGI
+    NO_CACHING
+    NO_FILES
+)
+target_compile_options(ashwire_civetweb PRIVATE -w)
+if(OpenSSL_FOUND)
+    target_link_libraries(ashwire_civetweb PUBLIC OpenSSL::SSL OpenSSL::Crypto)
+endif()
+target_link_libraries(ashwire_civetweb PUBLIC Threads::Threads ${CMAKE_DL_LIBS})
+
+# Auto-embed gzipped frontend bundle from web/dist if built; otherwise use lightweight stub
+set(ASHWIRE_WEB_ASSETS_SRC "${CMAKE_CURRENT_SOURCE_DIR}/src/web/web_assets_default.c")
+if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/web/dist/index.html")
+    find_package(Python3 COMPONENTS Interpreter REQUIRED)
+    set(ASHWIRE_WEB_EMBED_C "${CMAKE_CURRENT_BINARY_DIR}/generated/web_assets_embed.c")
+    file(GLOB_RECURSE ASHWIRE_WEB_DIST_FILES "${CMAKE_CURRENT_SOURCE_DIR}/web/dist/*")
+    add_custom_command(
+        OUTPUT "${ASHWIRE_WEB_EMBED_C}"
+        COMMAND ${Python3_EXECUTABLE} "${CMAKE_CURRENT_SOURCE_DIR}/scripts/embed_web_assets.py"
+            "${CMAKE_CURRENT_SOURCE_DIR}/web/dist" "${ASHWIRE_WEB_EMBED_C}"
+        DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/scripts/embed_web_assets.py" ${ASHWIRE_WEB_DIST_FILES}
+        COMMENT "Embedding gzipped web/dist frontend bundle into C binary"
+    )
+    set(ASHWIRE_WEB_ASSETS_SRC "${ASHWIRE_WEB_EMBED_C}")
+endif()
+
+add_library(ashwire_web STATIC
+    src/web/web_tls.c
+    src/web/web_auth.c
+    src/web/web_ws.c
+    src/web/web_bootstrap.c
+    src/web/web_server.c
+    src/web/web_api_core.c
+    src/web/web_api_security.c
+    ${ASHWIRE_WEB_ASSETS_SRC}
+)
+target_include_directories(ashwire_web PUBLIC
+    ${CMAKE_CURRENT_SOURCE_DIR}/include/web
+)
+target_compile_options(ashwire_web PRIVATE
+    -Wall -Wextra -Wno-unused-parameter -Wno-missing-field-initializers
+)
+target_link_libraries(ashwire_web PUBLIC ashwire_core ashwire_civetweb)
+
 # --- Main Ashwire Engine Executable (terminal foreground + systemd service + CLI) ---
 add_executable(ashwire src/main.c)
 target_compile_options(ashwire PRIVATE
     -Wall -Wextra -Wno-unused-parameter -Wno-missing-field-initializers
 )
-target_link_libraries(ashwire PRIVATE ashwire_core)
+target_link_libraries(ashwire PRIVATE ashwire_web ashwire_core)
 ashwire_harden(ashwire)
 
 # --- Runtime tools (informational only; do not block build) ---
@@ -203,11 +255,16 @@ if(BUILD_TESTING)
         test_ndr_phase3
         test_phase4_features
         test_engine_v2
+        test_web_plane
     )
     foreach(t ${ASHWIRE_TESTS})
         add_executable(${t} tests/${t}.c)
         target_compile_options(${t} PRIVATE -UNDEBUG)
-        target_link_libraries(${t} PRIVATE ashwire_core)
+        if(t STREQUAL "test_web_plane")
+            target_link_libraries(${t} PRIVATE ashwire_web ashwire_core)
+        else()
+            target_link_libraries(${t} PRIVATE ashwire_core)
+        endif()
         add_test(NAME ${t} COMMAND ${t} WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR})
     endforeach()
 endif()

@@ -270,7 +270,37 @@ static int init_schema_locked(void) {
         "  action_state INTEGER DEFAULT 0,"
         "  created_at INTEGER NOT NULL"
         ");"
-        "CREATE INDEX IF NOT EXISTS idx_aim_sid ON ai_messages(session_id, id);";
+        "CREATE INDEX IF NOT EXISTS idx_aim_sid ON ai_messages(session_id, id);"
+        "CREATE TABLE IF NOT EXISTS web_users ("
+        "  id INTEGER PRIMARY KEY AUTOINCREMENT,"
+        "  username TEXT UNIQUE NOT NULL,"
+        "  role TEXT NOT NULL DEFAULT 'admin',"
+        "  pass_salt TEXT NOT NULL,"
+        "  pass_hash TEXT NOT NULL,"
+        "  created_at INTEGER NOT NULL"
+        ");"
+        "CREATE TABLE IF NOT EXISTS web_sessions ("
+        "  sid TEXT PRIMARY KEY,"
+        "  user_id INTEGER NOT NULL,"
+        "  username TEXT NOT NULL,"
+        "  role TEXT NOT NULL,"
+        "  csrf_token TEXT NOT NULL,"
+        "  client_ip TEXT DEFAULT '',"
+        "  created_at INTEGER NOT NULL,"
+        "  expires_at INTEGER NOT NULL"
+        ");"
+        "CREATE INDEX IF NOT EXISTS idx_ws_exp ON web_sessions(expires_at);"
+        "CREATE TABLE IF NOT EXISTS audit_log ("
+        "  id INTEGER PRIMARY KEY AUTOINCREMENT,"
+        "  ts INTEGER NOT NULL,"
+        "  username TEXT NOT NULL,"
+        "  client_ip TEXT DEFAULT '',"
+        "  action TEXT NOT NULL,"
+        "  target TEXT DEFAULT '',"
+        "  params_json TEXT DEFAULT '',"
+        "  result_code INTEGER DEFAULT 0"
+        ");"
+        "CREATE INDEX IF NOT EXISTS idx_aud_ts ON audit_log(ts DESC);";
     int rc = exec_sql_locked(schema);
     if (rc != 0) return rc;
     /* Safe idempotent column migrations for existing ashwire.db files */
@@ -1523,4 +1553,268 @@ int storage_ai_update_action_state(long long message_id, int action_state) {
     }
     platform_mutex_unlock(&g_st_lock);
     return rc;
+}
+
+/* ==================== Web Control Panel: Users, Sessions & Audit Log ==================== */
+
+int storage_web_user_count(void) {
+    if (!g_db) return 0;
+    platform_mutex_lock(&g_st_lock);
+    sqlite3_stmt *st = NULL;
+    int count = 0;
+    if (g_db && p_prepare(g_db, "SELECT COUNT(*) FROM web_users", -1, &st, NULL) == SQLITE_OK) {
+        if (p_step(st) == SQLITE_ROW) count = p_col_int(st, 0);
+        p_finalize(st);
+    }
+    platform_mutex_unlock(&g_st_lock);
+    return count;
+}
+
+int storage_web_user_create(const char *username, const char *role,
+                            const char *pass_salt, const char *pass_hash) {
+    if (!g_db || !username || !username[0] || !pass_salt || !pass_hash) return -1;
+    platform_mutex_lock(&g_st_lock);
+    sqlite3_stmt *st = NULL;
+    int rc = -1;
+    if (g_db && p_prepare(g_db,
+            "INSERT INTO web_users(username, role, pass_salt, pass_hash, created_at) "
+            "VALUES(?, ?, ?, ?, ?)", -1, &st, NULL) == SQLITE_OK) {
+        p_bind_text(st, 1, username, -1, SQLITE_TRANSIENT);
+        p_bind_text(st, 2, (role && role[0]) ? role : "admin", -1, SQLITE_TRANSIENT);
+        p_bind_text(st, 3, pass_salt, -1, SQLITE_TRANSIENT);
+        p_bind_text(st, 4, pass_hash, -1, SQLITE_TRANSIENT);
+        p_bind_int64(st, 5, (long long)time(NULL));
+        if (p_step(st) == SQLITE_DONE) rc = 0;
+        p_finalize(st);
+    }
+    platform_mutex_unlock(&g_st_lock);
+    return rc;
+}
+
+int storage_web_user_update_password(const char *username,
+                                     const char *pass_salt, const char *pass_hash) {
+    if (!g_db || !username || !username[0] || !pass_salt || !pass_hash) return -1;
+    platform_mutex_lock(&g_st_lock);
+    sqlite3_stmt *st = NULL;
+    int rc = -1;
+    if (g_db && p_prepare(g_db,
+            "UPDATE web_users SET pass_salt=?, pass_hash=? WHERE username=?",
+            -1, &st, NULL) == SQLITE_OK) {
+        p_bind_text(st, 1, pass_salt, -1, SQLITE_TRANSIENT);
+        p_bind_text(st, 2, pass_hash, -1, SQLITE_TRANSIENT);
+        p_bind_text(st, 3, username, -1, SQLITE_TRANSIENT);
+        if (p_step(st) == SQLITE_DONE) rc = 0;
+        p_finalize(st);
+    }
+    platform_mutex_unlock(&g_st_lock);
+    return rc;
+}
+
+int storage_web_user_get(const char *username, StorageWebUser *out) {
+    if (!g_db || !username || !username[0] || !out) return -1;
+    memset(out, 0, sizeof(*out));
+    platform_mutex_lock(&g_st_lock);
+    sqlite3_stmt *st = NULL;
+    int rc = -1;
+    if (g_db && p_prepare(g_db,
+            "SELECT id, username, role, pass_salt, pass_hash, created_at "
+            "FROM web_users WHERE username=?", -1, &st, NULL) == SQLITE_OK) {
+        p_bind_text(st, 1, username, -1, SQLITE_TRANSIENT);
+        if (p_step(st) == SQLITE_ROW) {
+            out->id = p_col_int64(st, 0);
+            st_col_copy(st, 1, out->username, sizeof(out->username));
+            st_col_copy(st, 2, out->role, sizeof(out->role));
+            st_col_copy(st, 3, out->pass_salt, sizeof(out->pass_salt));
+            st_col_copy(st, 4, out->pass_hash, sizeof(out->pass_hash));
+            out->created_at = (time_t)p_col_int64(st, 5);
+            rc = 0;
+        }
+        p_finalize(st);
+    }
+    platform_mutex_unlock(&g_st_lock);
+    return rc;
+}
+
+int storage_web_user_list(StorageWebUser *out, int max) {
+    if (!g_db || !out || max <= 0) return 0;
+    platform_mutex_lock(&g_st_lock);
+    sqlite3_stmt *st = NULL;
+    int n = 0;
+    if (g_db && p_prepare(g_db,
+            "SELECT id, username, role, created_at FROM web_users ORDER BY id ASC LIMIT ?",
+            -1, &st, NULL) == SQLITE_OK) {
+        p_bind_int(st, 1, max);
+        while (p_step(st) == SQLITE_ROW && n < max) {
+            memset(&out[n], 0, sizeof(out[n]));
+            out[n].id = p_col_int64(st, 0);
+            st_col_copy(st, 1, out[n].username, sizeof(out[n].username));
+            st_col_copy(st, 2, out[n].role, sizeof(out[n].role));
+            out[n].created_at = (time_t)p_col_int64(st, 3);
+            n++;
+        }
+        p_finalize(st);
+    }
+    platform_mutex_unlock(&g_st_lock);
+    return n;
+}
+
+int storage_web_session_create(const StorageWebSession *s) {
+    if (!g_db || !s || !s->sid[0]) return -1;
+    platform_mutex_lock(&g_st_lock);
+    sqlite3_stmt *st = NULL;
+    int rc = -1;
+    if (g_db && p_prepare(g_db,
+            "INSERT OR REPLACE INTO web_sessions"
+            "(sid, user_id, username, role, csrf_token, client_ip, created_at, expires_at) "
+            "VALUES(?, ?, ?, ?, ?, ?, ?, ?)", -1, &st, NULL) == SQLITE_OK) {
+        p_bind_text(st, 1, s->sid, -1, SQLITE_TRANSIENT);
+        p_bind_int64(st, 2, s->user_id);
+        p_bind_text(st, 3, s->username, -1, SQLITE_TRANSIENT);
+        p_bind_text(st, 4, s->role, -1, SQLITE_TRANSIENT);
+        p_bind_text(st, 5, s->csrf_token, -1, SQLITE_TRANSIENT);
+        p_bind_text(st, 6, s->client_ip, -1, SQLITE_TRANSIENT);
+        p_bind_int64(st, 7, (long long)s->created_at);
+        p_bind_int64(st, 8, (long long)s->expires_at);
+        if (p_step(st) == SQLITE_DONE) rc = 0;
+        p_finalize(st);
+    }
+    platform_mutex_unlock(&g_st_lock);
+    return rc;
+}
+
+int storage_web_session_get(const char *sid, StorageWebSession *out) {
+    if (!g_db || !sid || !sid[0] || !out) return -1;
+    memset(out, 0, sizeof(*out));
+    platform_mutex_lock(&g_st_lock);
+    sqlite3_stmt *st = NULL;
+    int rc = -1;
+    if (g_db && p_prepare(g_db,
+            "SELECT sid, user_id, username, role, csrf_token, client_ip, created_at, expires_at "
+            "FROM web_sessions WHERE sid=?", -1, &st, NULL) == SQLITE_OK) {
+        p_bind_text(st, 1, sid, -1, SQLITE_TRANSIENT);
+        if (p_step(st) == SQLITE_ROW) {
+            st_col_copy(st, 0, out->sid, sizeof(out->sid));
+            out->user_id = p_col_int64(st, 1);
+            st_col_copy(st, 2, out->username, sizeof(out->username));
+            st_col_copy(st, 3, out->role, sizeof(out->role));
+            st_col_copy(st, 4, out->csrf_token, sizeof(out->csrf_token));
+            st_col_copy(st, 5, out->client_ip, sizeof(out->client_ip));
+            out->created_at = (time_t)p_col_int64(st, 6);
+            out->expires_at = (time_t)p_col_int64(st, 7);
+            rc = 0;
+        }
+        p_finalize(st);
+    }
+    platform_mutex_unlock(&g_st_lock);
+    return rc;
+}
+
+int storage_web_session_touch(const char *sid, time_t new_expires) {
+    if (!g_db || !sid || !sid[0]) return -1;
+    platform_mutex_lock(&g_st_lock);
+    sqlite3_stmt *st = NULL;
+    int rc = -1;
+    if (g_db && p_prepare(g_db, "UPDATE web_sessions SET expires_at=? WHERE sid=?", -1, &st, NULL) == SQLITE_OK) {
+        p_bind_int64(st, 1, (long long)new_expires);
+        p_bind_text(st, 2, sid, -1, SQLITE_TRANSIENT);
+        if (p_step(st) == SQLITE_DONE) rc = 0;
+        p_finalize(st);
+    }
+    platform_mutex_unlock(&g_st_lock);
+    return rc;
+}
+
+int storage_web_session_delete(const char *sid) {
+    if (!g_db || !sid || !sid[0]) return -1;
+    platform_mutex_lock(&g_st_lock);
+    sqlite3_stmt *st = NULL;
+    int rc = -1;
+    if (g_db && p_prepare(g_db, "DELETE FROM web_sessions WHERE sid=?", -1, &st, NULL) == SQLITE_OK) {
+        p_bind_text(st, 1, sid, -1, SQLITE_TRANSIENT);
+        if (p_step(st) == SQLITE_DONE) rc = 0;
+        p_finalize(st);
+    }
+    platform_mutex_unlock(&g_st_lock);
+    return rc;
+}
+
+int storage_web_session_delete_user(const char *username) {
+    if (!g_db || !username || !username[0]) return -1;
+    platform_mutex_lock(&g_st_lock);
+    sqlite3_stmt *st = NULL;
+    int rc = -1;
+    if (g_db && p_prepare(g_db, "DELETE FROM web_sessions WHERE username=?", -1, &st, NULL) == SQLITE_OK) {
+        p_bind_text(st, 1, username, -1, SQLITE_TRANSIENT);
+        if (p_step(st) == SQLITE_DONE) rc = 0;
+        p_finalize(st);
+    }
+    platform_mutex_unlock(&g_st_lock);
+    return rc;
+}
+
+int storage_web_session_prune_expired(time_t now) {
+    if (!g_db) return -1;
+    platform_mutex_lock(&g_st_lock);
+    sqlite3_stmt *st = NULL;
+    int rc = -1;
+    if (g_db && p_prepare(g_db, "DELETE FROM web_sessions WHERE expires_at < ?", -1, &st, NULL) == SQLITE_OK) {
+        p_bind_int64(st, 1, (long long)now);
+        if (p_step(st) == SQLITE_DONE) rc = 0;
+        p_finalize(st);
+    }
+    platform_mutex_unlock(&g_st_lock);
+    return rc;
+}
+
+int storage_audit_append(const char *username, const char *client_ip,
+                         const char *action, const char *target,
+                         const char *params_json, int result_code) {
+    if (!g_db || !action || !action[0]) return -1;
+    platform_mutex_lock(&g_st_lock);
+    sqlite3_stmt *st = NULL;
+    int rc = -1;
+    if (g_db && p_prepare(g_db,
+            "INSERT INTO audit_log(ts, username, client_ip, action, target, params_json, result_code) "
+            "VALUES(?, ?, ?, ?, ?, ?, ?)", -1, &st, NULL) == SQLITE_OK) {
+        p_bind_int64(st, 1, (long long)time(NULL));
+        p_bind_text(st, 2, (username && username[0]) ? username : "system", -1, SQLITE_TRANSIENT);
+        p_bind_text(st, 3, client_ip ? client_ip : "", -1, SQLITE_TRANSIENT);
+        p_bind_text(st, 4, action, -1, SQLITE_TRANSIENT);
+        p_bind_text(st, 5, target ? target : "", -1, SQLITE_TRANSIENT);
+        p_bind_text(st, 6, params_json ? params_json : "", -1, SQLITE_TRANSIENT);
+        p_bind_int(st, 7, result_code);
+        if (p_step(st) == SQLITE_DONE) rc = 0;
+        p_finalize(st);
+    }
+    platform_mutex_unlock(&g_st_lock);
+    return rc;
+}
+
+int storage_audit_load(StorageAuditRecord *out, int max, int offset) {
+    if (!g_db || !out || max <= 0) return 0;
+    if (offset < 0) offset = 0;
+    platform_mutex_lock(&g_st_lock);
+    sqlite3_stmt *st = NULL;
+    int n = 0;
+    if (g_db && p_prepare(g_db,
+            "SELECT id, ts, username, client_ip, action, target, params_json, result_code "
+            "FROM audit_log ORDER BY id DESC LIMIT ? OFFSET ?", -1, &st, NULL) == SQLITE_OK) {
+        p_bind_int(st, 1, max);
+        p_bind_int(st, 2, offset);
+        while (p_step(st) == SQLITE_ROW && n < max) {
+            memset(&out[n], 0, sizeof(out[n]));
+            out[n].id = p_col_int64(st, 0);
+            out[n].ts = (time_t)p_col_int64(st, 1);
+            st_col_copy(st, 2, out[n].username, sizeof(out[n].username));
+            st_col_copy(st, 3, out[n].client_ip, sizeof(out[n].client_ip));
+            st_col_copy(st, 4, out[n].action, sizeof(out[n].action));
+            st_col_copy(st, 5, out[n].target, sizeof(out[n].target));
+            st_col_copy(st, 6, out[n].params_json, sizeof(out[n].params_json));
+            out[n].result_code = p_col_int(st, 7);
+            n++;
+        }
+        p_finalize(st);
+    }
+    platform_mutex_unlock(&g_st_lock);
+    return n;
 }

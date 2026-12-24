@@ -1,0 +1,363 @@
+/*
+ * test_web_plane.c — Integration & Security Tests for Ashwire v2 Web Control Plane
+ *
+ * Verifies:
+ *   1) Automatic Local Root CA + SAN server TLS certificate generation
+ *   2) First-run setup gate, PBKDF2-HMAC-SHA256 auth, session cookie, CSRF, RBAC, brute-force lockout, audit log
+ *   3) Live HTTPS REST API calls (setup -> login -> status -> devices -> visibility -> warden -> siphon -> atlas -> sonar -> arbiter -> aegis -> dossier -> sensors)
+ *   4) Self-hosted Bootstrap token lifecycle & dynamic PowerShell / Shell install script generation
+ *   5) Non-blocking WebSocket event ring buffer publishing
+ */
+#include "app_config.h"
+#include "demo.h"
+#include "engine_runtime.h"
+#include "platform.h"
+#include "storage.h"
+#include "web_auth.h"
+#include "web_bootstrap.h"
+#include "web_server.h"
+#include "web_tls.h"
+#include "web_ws.h"
+
+#include "aegis.h"
+#include "agent_server.h"
+#include "ai_analyst.h"
+#include "ai_llm.h"
+#include "arbiter.h"
+#include "arp_block.h"
+#include "arp_scanner.h"
+#include "atlas.h"
+#include "dossier.h"
+#include "flow_collector.h"
+#include "license.h"
+#include "notifier.h"
+#include "probe_client.h"
+#include "siphon.h"
+#include "sonar.h"
+#include "telemetry_log.h"
+#include "warden.h"
+
+#include <arpa/inet.h>
+#include <assert.h>
+#include <netinet/in.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/socket.h>
+#include <unistd.h>
+
+#ifdef HAVE_OPENSSL
+#include <openssl/ssl.h>
+#endif
+
+static int https_request(int port, const char *method, const char *path,
+                         const char *cookie, const char *csrf, const char *body,
+                         int *status_out, char *resp_out, size_t resp_sz,
+                         char *set_cookie_out, size_t sc_sz) {
+#ifndef HAVE_OPENSSL
+    (void)port; (void)method; (void)path; (void)cookie; (void)csrf; (void)body;
+    (void)status_out; (void)resp_out; (void)resp_sz; (void)set_cookie_out; (void)sc_sz;
+    return -1;
+#else
+    if (status_out) *status_out = 0;
+    if (resp_out && resp_sz) resp_out[0] = '\0';
+    if (set_cookie_out && sc_sz) set_cookie_out[0] = '\0';
+
+    int fd = socket(AF_INET, SOCK_STREAM, 0);
+    if (fd < 0) return -1;
+    struct sockaddr_in sa;
+    memset(&sa, 0, sizeof(sa));
+    sa.sin_family = AF_INET;
+    sa.sin_port = htons((uint16_t)port);
+    inet_pton(AF_INET, "127.0.0.1", &sa.sin_addr);
+    if (connect(fd, (struct sockaddr *)&sa, sizeof(sa)) != 0) {
+        close(fd);
+        return -1;
+    }
+
+    SSL_CTX *ctx = SSL_CTX_new(TLS_client_method());
+    SSL *ssl = SSL_new(ctx);
+    SSL_set_fd(ssl, fd);
+    if (SSL_connect(ssl) != 1) {
+        SSL_free(ssl); SSL_CTX_free(ctx); close(fd);
+        return -1;
+    }
+
+    char req[4096];
+    size_t blen = body ? strlen(body) : 0;
+    int n = snprintf(req, sizeof(req),
+                     "%s %s HTTP/1.1\r\n"
+                     "Host: 127.0.0.1:%d\r\n"
+                     "Connection: close\r\n"
+                     "%s%s%s"
+                     "%s%s%s"
+                     "Content-Type: application/json\r\n"
+                     "Content-Length: %zu\r\n"
+                     "\r\n%s",
+                     method, path, port,
+                     cookie && cookie[0] ? "Cookie: ashwire_sid=" : "",
+                     cookie && cookie[0] ? cookie : "",
+                     cookie && cookie[0] ? "\r\n" : "",
+                     csrf && csrf[0] ? "X-Ashwire-CSRF: " : "",
+                     csrf && csrf[0] ? csrf : "",
+                     csrf && csrf[0] ? "\r\n" : "",
+                     blen, body ? body : "");
+
+    SSL_write(ssl, req, n);
+
+    char raw[32768];
+    size_t total = 0;
+    while (total + 1 < sizeof(raw)) {
+        int r = SSL_read(ssl, raw + total, (int)(sizeof(raw) - 1 - total));
+        if (r <= 0) break;
+        total += (size_t)r;
+    }
+    raw[total] = '\0';
+
+    SSL_shutdown(ssl);
+    SSL_free(ssl);
+    SSL_CTX_free(ctx);
+    close(fd);
+
+    if (status_out) sscanf(raw, "HTTP/%*s %d", status_out);
+    if (set_cookie_out && sc_sz) {
+        const char *sc = strstr(raw, "Set-Cookie: ashwire_sid=");
+        if (sc) {
+            sc += strlen("Set-Cookie: ashwire_sid=");
+            size_t i = 0;
+            while (sc[i] && sc[i] != ';' && sc[i] != '\r' && i + 1 < sc_sz) {
+                set_cookie_out[i] = sc[i];
+                i++;
+            }
+            set_cookie_out[i] = '\0';
+        }
+    }
+    const char *sep = strstr(raw, "\r\n\r\n");
+    if (sep && resp_out && resp_sz) {
+        snprintf(resp_out, resp_sz, "%s", sep + 4);
+    }
+    return 0;
+#endif
+}
+
+int main(void) {
+    ash_set_config_dir("/tmp/ashwire_web_test_cfg");
+    ash_set_data_dir("/tmp/ashwire_web_test_data");
+    ash_ensure_dir("/tmp/ashwire_web_test_cfg", 0700);
+    ash_ensure_dir("/tmp/ashwire_web_test_data", 0700);
+
+    assert(platform_init() == 0);
+    assert(storage_init_path(":memory:") == 0);
+
+    scanner_init();
+    full_monitor_init();
+    ids_init();
+    arbiter_init();
+    arp_block_init();
+    portscan_init();
+    atlas_init();
+    aegis_init();
+    dossier_init();
+    notifier_init();
+    license_init();
+    ai_analyst_init();
+    ai_llm_init();
+    probe_client_init();
+    telemetry_init();
+    flow_collector_init();
+    agent_server_init();
+    engine_runtime_init(0);
+
+    /* 1) TLS cert & Root CA generation */
+    WebTlsInfo tinfo;
+    assert(web_tls_ensure("192.168.50.10", &tinfo) == 0);
+    assert(tinfo.ready == 1);
+    assert(strlen(tinfo.sha256_fp) == 64);
+    printf("[PASS] TLS 1.3 Root CA + SAN certificate generated (%s)\n", tinfo.sha256_fp);
+
+    /* 2) Start live HTTPS server on test port 18443 */
+    int port = 18443;
+    WebServerConfig cfg;
+    web_server_default_config(&cfg);
+    snprintf(cfg.bind_addr, sizeof(cfg.bind_addr), "127.0.0.1");
+    cfg.https_port = port;
+    snprintf(cfg.lan_ip, sizeof(cfg.lan_ip), "192.168.50.10");
+    assert(web_server_start(&cfg) == 0);
+    assert(web_server_is_running() == 1);
+
+    int st = 0;
+    char body[16384], sid[160] = "", csrf[96] = "";
+
+    /* 3) Before setup, protected endpoints MUST return 403 */
+    assert(https_request(port, "GET", "/api/system/status", NULL, NULL, NULL, &st, body, sizeof(body), NULL, 0) == 0);
+    assert(st == 403);
+    assert(https_request(port, "GET", "/api/setup/status", NULL, NULL, NULL, &st, body, sizeof(body), NULL, 0) == 0);
+    assert(st == 200 && strstr(body, "\"admin_configured\":false") != NULL);
+    printf("[PASS] First-run setup gate blocks unconfigured access\n");
+
+    /* 4) Complete first-run admin setup */
+    assert(https_request(port, "POST", "/api/setup/init", NULL, NULL,
+                         "{\"username\":\"admin\",\"password\":\"StrongPass#2026\"}",
+                         &st, body, sizeof(body), sid, sizeof(sid)) == 0);
+    assert(st == 200 && strlen(sid) == 64);
+    const char *cp = strstr(body, "\"csrf_token\":\"");
+    assert(cp != NULL);
+    cp += strlen("\"csrf_token\":\"");
+    size_t ci = 0;
+    while (cp[ci] && cp[ci] != '"' && ci + 1 < sizeof(csrf)) { csrf[ci] = cp[ci]; ci++; }
+    csrf[ci] = '\0';
+    assert(strlen(csrf) == 32);
+    printf("[PASS] Admin setup + HttpOnly session cookie + CSRF token issued\n");
+
+    /* 5) Mutating request without CSRF MUST fail with 403 */
+    assert(https_request(port, "POST", "/api/scope/watchlist", sid, NULL,
+                         "{\"ip\":\"192.168.50.99\"}", &st, body, sizeof(body), NULL, 0) == 0);
+    assert(st == 403);
+    /* With valid CSRF MUST succeed */
+    assert(https_request(port, "POST", "/api/scope/watchlist", sid, csrf,
+                         "{\"ip\":\"192.168.50.99\"}", &st, body, sizeof(body), NULL, 0) == 0);
+    assert(st == 200);
+    printf("[PASS] CSRF enforcement verified on mutating endpoints\n");
+
+    /* 6) Verify core & security read endpoints over real TLS */
+    const char *get_paths[] = {
+        "/api/system/status",
+        "/api/system/ifaces",
+        "/api/system/ca.crt",
+        "/api/devices",
+        "/api/visibility/summary",
+        "/api/warden/alerts",
+        "/api/warden/risky-devices",
+        "/api/warden/traffic-log?type=flows",
+        "/api/warden/rules",
+        "/api/siphon/packets",
+        "/api/siphon/conversations",
+        "/api/siphon/iograph",
+        "/api/siphon/objects",
+        "/api/atlas/graph",
+        "/api/sonar/results",
+        "/api/sonar/probes",
+        "/api/arbiter/rules",
+        "/api/arbiter/observations",
+        "/api/arbiter/ratelimits",
+        "/api/arbiter/backend",
+        "/api/aegis/mode",
+        "/api/aegis/rules",
+        "/api/aegis/events",
+        "/api/aegis/safelist",
+        "/api/dossier/summary",
+        "/api/dossier/checks",
+        "/api/dossier/trend",
+        "/api/sensors/agent-server",
+        "/api/sensors/agents",
+        "/api/sensors/flows",
+        "/api/sensors/router-snippets",
+        "/api/sensors/probes",
+        "/api/ai/status",
+        "/api/settings",
+        "/api/notifications",
+        "/api/license",
+        "/api/audit-log"
+    };
+    for (unsigned i = 0; i < sizeof(get_paths) / sizeof(get_paths[0]); i++) {
+        assert(https_request(port, "GET", get_paths[i], sid, NULL, NULL, &st, body, sizeof(body), NULL, 0) == 0);
+        if (st != 200) {
+            fprintf(stderr, "FAILED %s -> HTTP %d: %s\n", get_paths[i], st, body);
+        }
+        assert(st == 200);
+    }
+    printf("[PASS] All %zu core & security HTTPS REST endpoints returned HTTP 200\n",
+           sizeof(get_paths) / sizeof(get_paths[0]));
+
+    /* 7) Bootstrap token + install scripts */
+    assert(https_request(port, "POST", "/api/bootstrap/token", sid, csrf, "{\"max_uses\":3}",
+                         &st, body, sizeof(body), NULL, 0) == 0);
+    assert(st == 200 && strstr(body, "\"token\":\"") != NULL);
+    char btok[96] = "";
+    const char *tp = strstr(body, "\"token\":\"") + strlen("\"token\":\"");
+    size_t ti = 0;
+    while (tp[ti] && tp[ti] != '"' && ti + 1 < sizeof(btok)) { btok[ti] = tp[ti]; ti++; }
+    btok[ti] = '\0';
+
+    char ps_path[256], sh_path[256];
+    snprintf(ps_path, sizeof(ps_path), "/bootstrap/install.ps1?token=%s", btok);
+    snprintf(sh_path, sizeof(sh_path), "/bootstrap/install.sh?token=%s", btok);
+    assert(https_request(port, "GET", ps_path, NULL, NULL, NULL, &st, body, sizeof(body), NULL, 0) == 0);
+    assert(st == 200 && strstr(body, "AshwireAgent") != NULL && strstr(body, "Get-FileHash") != NULL);
+    assert(https_request(port, "GET", sh_path, NULL, NULL, NULL, &st, body, sizeof(body), NULL, 0) == 0);
+    assert(st == 200 && strstr(body, "ashwire-agent") != NULL && strstr(body, "sha256sum") != NULL);
+    /* Invalid token rejected */
+    assert(https_request(port, "GET", "/bootstrap/install.sh?token=deadbeef", NULL, NULL, NULL, &st, body, sizeof(body), NULL, 0) == 0);
+    assert(st == 403);
+    printf("[PASS] Self-hosted Bootstrap token & SHA-256 verified install scripts passed\n");
+
+    /* 7b) RBAC check: create read-only analyst user, verify 200 read & 403 admin mutation */
+    assert(https_request(port, "POST", "/api/users", sid, csrf,
+                         "{\"username\":\"soc_analyst\",\"password\":\"AnalystPass#2026\",\"role\":\"analyst\"}",
+                         &st, body, sizeof(body), NULL, 0) == 0);
+    assert(st == 200);
+    char asid[160] = "", acsrf[96] = "";
+    assert(https_request(port, "POST", "/api/auth/login", NULL, NULL,
+                         "{\"username\":\"soc_analyst\",\"password\":\"AnalystPass#2026\"}",
+                         &st, body, sizeof(body), asid, sizeof(asid)) == 0);
+    assert(st == 200 && strlen(asid) == 64);
+    const char *acp = strstr(body, "\"csrf_token\":\"");
+    assert(acp != NULL);
+    acp += strlen("\"csrf_token\":\"");
+    size_t aci = 0;
+    while (acp[aci] && acp[aci] != '"' && aci + 1 < sizeof(acsrf)) { acsrf[aci] = acp[aci]; aci++; }
+    acsrf[aci] = '\0';
+    assert(https_request(port, "GET", "/api/warden/alerts", asid, NULL, NULL, &st, body, sizeof(body), NULL, 0) == 0);
+    assert(st == 200);
+    assert(https_request(port, "POST", "/api/scope/watchlist", asid, acsrf,
+                         "{\"ip\":\"192.168.50.88\"}", &st, body, sizeof(body), NULL, 0) == 0);
+    assert(st == 403);
+    printf("[PASS] RBAC verified: analyst can read alerts (200) and is denied admin mutations (403)\n");
+
+    /* 8) Brute-force lockout check (5 bad attempts -> 429) */
+    for (int k = 0; k < 5; k++) {
+        assert(https_request(port, "POST", "/api/auth/login", NULL, NULL,
+                             "{\"username\":\"admin\",\"password\":\"wrongpass123\"}",
+                             &st, body, sizeof(body), NULL, 0) == 0);
+        assert(st == 401);
+    }
+    assert(https_request(port, "POST", "/api/auth/login", NULL, NULL,
+                         "{\"username\":\"admin\",\"password\":\"wrongpass123\"}",
+                         &st, body, sizeof(body), NULL, 0) == 0);
+    assert(st == 429);
+    printf("[PASS] Brute-force IP lockout triggered HTTP 429 after 5 failed attempts\n");
+
+    /* 9) Non-blocking WebSocket event publish */
+    web_ws_publish(WS_CH_ALERTS, "test_alert", "{\"sig\":\"SQLi\"}");
+    assert(web_ws_dropped_count() == 0);
+    printf("[PASS] Non-blocking WebSocket event bus verified\n");
+
+    /* 10) Audit log recorded actions */
+    StorageAuditRecord aud[32];
+    int an = storage_audit_load(aud, 32, 0);
+    assert(an >= 3);
+    printf("[PASS] Immutable SQLite audit_log recorded %d entries\n", an);
+
+    web_server_stop();
+    agent_server_cleanup();
+    flow_collector_cleanup();
+    telemetry_cleanup();
+    probe_client_cleanup();
+    ai_analyst_cleanup();
+    ai_llm_cleanup();
+    notifier_cleanup();
+    dossier_cleanup();
+    aegis_cleanup();
+    atlas_cleanup();
+    portscan_cleanup();
+    arp_block_cleanup();
+    arbiter_cleanup();
+    ids_cleanup();
+    full_monitor_cleanup();
+    scanner_cleanup();
+    storage_cleanup();
+    platform_cleanup();
+
+    printf("ALL test_web_plane CHECKS PASSED\n");
+    return 0;
+}

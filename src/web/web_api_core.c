@@ -1,0 +1,1114 @@
+/*
+ * web_api_core.c — Auth, Setup, System, Devices, Visibility, Scope, Sensors, AI & Settings APIs
+ */
+#include "web_internal.h"
+#include "web_auth.h"
+#include "web_bootstrap.h"
+#include "web_server.h"
+#include "web_tls.h"
+#include "web_ws.h"
+
+#include "aegis.h"
+#include "agent_server.h"
+#include "ai_analyst.h"
+#include "ai_llm.h"
+#include "app_config.h"
+#include "arp_block.h"
+#include "arp_scanner.h"
+#include "demo.h"
+#include "engine_runtime.h"
+#include "flow_collector.h"
+#include "license.h"
+#include "notifier.h"
+#include "platform.h"
+#include "probe_client.h"
+#include "scope_manager.h"
+#include "siphon.h"
+#include "storage.h"
+#include "warden.h"
+
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <time.h>
+#include <unistd.h>
+
+static time_t g_api_boot_ts = 0;
+
+static int require_admin(struct mg_connection *conn, const WebReqCtx *ctx) {
+    if (!ctx->is_admin) {
+        web_send_error(conn, 403, "Admin role required for this action");
+        return 0;
+    }
+    return 1;
+}
+
+static const char *device_visibility_source(const Device *d, int mirror_mode) {
+    if (!d) return "arp_only";
+    if (agent_server_has_host(d->ip)) return "endpoint_agent";
+    if (flow_collector_has_host(d->ip)) return "router_flow";
+    if (mirror_mode) return "full_dpi_span";
+    if (scope_has(d->ip) && arp_spoof_is_running()) return "active_mitm";
+    return "arp_only";
+}
+
+/* ==================== Auth & Setup ==================== */
+
+static int handle_setup_status(struct mg_connection *conn) {
+    PlatformIface ifaces[32];
+    int in = platform_list_interfaces(ifaces, 32);
+    char def_if[MAX_IFACE_LEN] = "";
+    platform_get_default_interface(def_if, sizeof(def_if));
+
+    AgentServerStats ast;
+    agent_server_get_stats(&ast);
+    FlowCollectorStats fst;
+    flow_collector_get_stats(&fst);
+    ProbeClientState pst;
+    probe_client_get_state(&pst);
+
+    char cap_mode[32] = "passive";
+    ash_settings_get("capture_mode", cap_mode, sizeof(cap_mode));
+    if (!cap_mode[0]) snprintf(cap_mode, sizeof(cap_mode), "passive");
+
+    AiBuf b;
+    ai_buf_init(&b);
+    ai_buf_append_char(&b, '{');
+    int f = 1;
+    web_jb_kv_bool(&b, &f, "admin_configured", web_auth_is_configured());
+    web_jb_kv_bool(&b, &f, "demo_mode", demo_is_active());
+    web_jb_kv_str(&b, &f, "capture_iface", def_if);
+    web_jb_kv_str(&b, &f, "capture_mode", cap_mode);
+
+    ai_buf_append_str(&b, ",\"visibility_sources\":{");
+    int vf = 1;
+    web_jb_kv_bool(&b, &vf, "local_pcap", full_monitor_get_mode() == 2);
+    web_jb_kv_int(&b, &vf, "agents_connected", ast.connected_agents);
+    web_jb_kv_bool(&b, &vf, "netflow_active", fst.running);
+    web_jb_kv_int(&b, &vf, "probes_connected", pst.connected);
+    ai_buf_append_str(&b, "},\"interfaces\":[");
+    for (int i = 0; i < in; i++) {
+        if (i > 0) ai_buf_append_char(&b, ',');
+        ai_buf_append_char(&b, '{');
+        int kf = 1;
+        web_jb_kv_str(&b, &kf, "name", ifaces[i].name);
+        web_jb_kv_str(&b, &kf, "ip", ifaces[i].ip);
+        web_jb_kv_str(&b, &kf, "mac", ifaces[i].mac);
+        web_jb_kv_str(&b, &kf, "cidr", ifaces[i].cidr);
+        web_jb_kv_str(&b, &kf, "kind", ifaces[i].kind);
+        web_jb_kv_bool(&b, &kf, "is_up", ifaces[i].is_up);
+        web_jb_kv_bool(&b, &kf, "is_default", ifaces[i].is_default);
+        ai_buf_append_char(&b, '}');
+    }
+    ai_buf_append_str(&b, "]}");
+    int rc = web_send_buf(conn, 200, &b);
+    ai_buf_free(&b);
+    return rc;
+}
+
+static int handle_setup_init(struct mg_connection *conn, const WebReqCtx *ctx) {
+    if (web_auth_is_configured())
+        return web_send_error(conn, 409, "Initial setup is already completed");
+    AiJsonVal *body = web_read_json(conn, 65536);
+    if (!body) return web_send_error(conn, 400, "Invalid JSON payload");
+
+    const char *user = ai_json_obj_str(body, "username");
+    const char *pass = ai_json_obj_str(body, "password");
+    const char *iface = ai_json_obj_str(body, "capture_iface");
+    const char *mode = ai_json_obj_str(body, "capture_mode");
+
+    char err[160] = "";
+    if (web_auth_create_user(user ? user : "admin", pass ? pass : "", "admin", err, sizeof(err)) != 0) {
+        ai_json_free(body);
+        return web_send_error(conn, 400, err[0] ? err : "Failed to create admin user");
+    }
+
+    if (iface && iface[0]) {
+        ash_settings_set("capture_iface", iface);
+        scanner_set_interface(iface);
+    }
+    if (mode && mode[0]) {
+        ash_settings_set("capture_mode", mode);
+    }
+
+    StorageWebSession sess;
+    int retry = 0;
+    int lrc = web_auth_login(user ? user : "admin", pass ? pass : "", ctx->client_ip, &sess, &retry);
+    ai_json_free(body);
+    if (lrc != 0) return web_send_ok(conn, "Admin created; please log in");
+
+    AiBuf b;
+    ai_buf_init(&b);
+    ai_buf_append_char(&b, '{');
+    int f = 1;
+    web_jb_kv_bool(&b, &f, "ok", 1);
+    web_jb_kv_str(&b, &f, "username", sess.username);
+    web_jb_kv_str(&b, &f, "role", sess.role);
+    web_jb_kv_str(&b, &f, "csrf_token", sess.csrf_token);
+    ai_buf_append_char(&b, '}');
+
+    mg_printf(conn,
+              "HTTP/1.1 200 OK\r\n"
+              "Content-Type: application/json; charset=utf-8\r\n"
+              "Set-Cookie: ashwire_sid=%s; HttpOnly; Secure; SameSite=Strict; Path=/; Max-Age=%d\r\n"
+              "Content-Length: %zu\r\n"
+              WEB_SEC_HEADERS
+              "\r\n",
+              sess.sid, WEB_AUTH_SESSION_TTL_SEC, b.len);
+    mg_write(conn, b.data, b.len);
+    ai_buf_free(&b);
+    return 200;
+}
+
+static int handle_auth_login(struct mg_connection *conn, const WebReqCtx *ctx) {
+    if (!web_auth_is_configured())
+        return web_send_error(conn, 403, "Setup required before login");
+    AiJsonVal *body = web_read_json(conn, 16384);
+    if (!body) return web_send_error(conn, 400, "Invalid JSON");
+
+    const char *user = ai_json_obj_str(body, "username");
+    const char *pass = ai_json_obj_str(body, "password");
+
+    StorageWebSession sess;
+    int retry = 0;
+    int rc = web_auth_login(user ? user : "", pass ? pass : "", ctx->client_ip, &sess, &retry);
+    ai_json_free(body);
+
+    if (rc == -2) {
+        AiBuf b;
+        ai_buf_init(&b);
+        ai_buf_appendf(&b, "{\"ok\":false,\"error\":\"Too many failed attempts\",\"retry_after\":%d}", retry);
+        int sr = web_send_buf(conn, 429, &b);
+        ai_buf_free(&b);
+        return sr;
+    }
+    if (rc != 0) return web_send_error(conn, 401, "Invalid username or password");
+
+    AiBuf b;
+    ai_buf_init(&b);
+    ai_buf_append_char(&b, '{');
+    int f = 1;
+    web_jb_kv_bool(&b, &f, "ok", 1);
+    web_jb_kv_str(&b, &f, "username", sess.username);
+    web_jb_kv_str(&b, &f, "role", sess.role);
+    web_jb_kv_str(&b, &f, "csrf_token", sess.csrf_token);
+    ai_buf_append_char(&b, '}');
+
+    mg_printf(conn,
+              "HTTP/1.1 200 OK\r\n"
+              "Content-Type: application/json; charset=utf-8\r\n"
+              "Set-Cookie: ashwire_sid=%s; HttpOnly; Secure; SameSite=Strict; Path=/; Max-Age=%d\r\n"
+              "Content-Length: %zu\r\n"
+              WEB_SEC_HEADERS
+              "\r\n",
+              sess.sid, WEB_AUTH_SESSION_TTL_SEC, b.len);
+    mg_write(conn, b.data, b.len);
+    ai_buf_free(&b);
+    return 200;
+}
+
+static int handle_auth_logout(struct mg_connection *conn, const WebReqCtx *ctx) {
+    if (ctx->authenticated) web_auth_logout(ctx->session.sid, ctx->client_ip);
+    const char *body = "{\"ok\":true}";
+    mg_printf(conn,
+              "HTTP/1.1 200 OK\r\n"
+              "Content-Type: application/json; charset=utf-8\r\n"
+              "Set-Cookie: ashwire_sid=; HttpOnly; Secure; SameSite=Strict; Path=/; Max-Age=0\r\n"
+              "Content-Length: %zu\r\n"
+              WEB_SEC_HEADERS
+              "\r\n",
+              strlen(body));
+    mg_write(conn, body, strlen(body));
+    return 200;
+}
+
+static int handle_auth_me(struct mg_connection *conn, const WebReqCtx *ctx) {
+    AiBuf b;
+    ai_buf_init(&b);
+    ai_buf_append_char(&b, '{');
+    int f = 1;
+    web_jb_kv_bool(&b, &f, "authenticated", ctx->authenticated);
+    web_jb_kv_bool(&b, &f, "setup_required", !web_auth_is_configured());
+    web_jb_kv_bool(&b, &f, "demo_mode", demo_is_active());
+    if (ctx->authenticated) {
+        web_jb_kv_str(&b, &f, "username", ctx->session.username);
+        web_jb_kv_str(&b, &f, "role", ctx->session.role);
+        web_jb_kv_str(&b, &f, "csrf_token", ctx->session.csrf_token);
+    }
+    ai_buf_append_char(&b, '}');
+    int rc = web_send_buf(conn, 200, &b);
+    ai_buf_free(&b);
+    return rc;
+}
+
+/* ==================== System, TLS, Backup & Audit ==================== */
+
+static int handle_system_status(struct mg_connection *conn) {
+    if (g_api_boot_ts == 0) g_api_boot_ts = time(NULL);
+    WebServerInfo wsi;
+    web_server_get_info(&wsi);
+    ScanResults scan;
+    engine_runtime_get_scan(&scan);
+    StorageStats sst;
+    storage_get_stats(&sst);
+    AgentServerStats ast;
+    agent_server_get_stats(&ast);
+    FlowCollectorStats fst;
+    flow_collector_get_stats(&fst);
+    ProbeClientState pst;
+    probe_client_get_state(&pst);
+    AegisStats ags;
+    aegis_get_stats(&ags);
+    LicenseInfo lic;
+    license_get_info(&lic);
+
+    AiBuf b;
+    ai_buf_init(&b);
+    ai_buf_append_char(&b, '{');
+    int f = 1;
+    web_jb_kv_str(&b, &f, "version", "2.0.0");
+    web_jb_kv_str(&b, &f, "platform", PLATFORM_NAME);
+    web_jb_kv_bool(&b, &f, "demo_mode", demo_is_active());
+    web_jb_kv_int(&b, &f, "uptime_sec", (long long)(time(NULL) - g_api_boot_ts));
+    web_jb_kv_str(&b, &f, "lan_ip", scan.local_ip[0] ? scan.local_ip : wsi.lan_ip);
+    web_jb_kv_str(&b, &f, "local_iface", scan.local_iface);
+    web_jb_kv_str(&b, &f, "gateway_ip", scan.gateway_ip);
+    web_jb_kv_str(&b, &f, "network_range", scan.network_range);
+    web_jb_kv_int(&b, &f, "https_port", wsi.https_port);
+    web_jb_kv_str(&b, &f, "cert_fp", wsi.cert_fp);
+    web_jb_kv_int(&b, &f, "capture_mode", full_monitor_get_mode());
+    web_jb_kv_bool(&b, &f, "mirror_suspected", full_monitor_mirror_suspected());
+    web_jb_kv_bool(&b, &f, "mitm_running", arp_spoof_is_running());
+    web_jb_kv_int(&b, &f, "device_count", scan.device_count);
+    web_jb_kv_int(&b, &f, "watchlist_count", scope_count());
+    web_jb_kv_uint(&b, &f, "packets_processed", (unsigned long long)g_ids.total_pkts_processed);
+    web_jb_kv_uint(&b, &f, "total_alerts", (unsigned long long)g_ids.total_alerts);
+    web_jb_kv_int(&b, &f, "agents_online", ast.connected_agents);
+    web_jb_kv_int(&b, &f, "probes_online", pst.connected);
+    web_jb_kv_bool(&b, &f, "netflow_running", fst.running);
+    web_jb_kv_str(&b, &f, "aegis_mode", aegis_mode_name(ags.mode));
+    web_jb_kv_int(&b, &f, "aegis_pending", ags.pending_count);
+    web_jb_kv_int(&b, &f, "aegis_active", ags.active_count);
+    web_jb_kv_bool(&b, &f, "storage_ready", sst.ready);
+    web_jb_kv_uint(&b, &f, "db_bytes", (unsigned long long)sst.db_bytes);
+    web_jb_kv_int(&b, &f, "ws_clients", web_ws_client_count());
+    web_jb_kv_str(&b, &f, "license_tier", lic.tier_name);
+    ai_buf_append_char(&b, '}');
+    int rc = web_send_buf(conn, 200, &b);
+    ai_buf_free(&b);
+    return rc;
+}
+
+static int handle_devices_list(struct mg_connection *conn) {
+    ScanResults scan;
+    engine_runtime_get_scan(&scan);
+    int mirror = full_monitor_mirror_suspected();
+
+    AiBuf b;
+    ai_buf_init(&b);
+    ai_buf_append_str(&b, "{\"local_ip\":");
+    ai_buf_append_json_str(&b, scan.local_ip);
+    ai_buf_append_str(&b, ",\"gateway_ip\":");
+    ai_buf_append_json_str(&b, scan.gateway_ip);
+    ai_buf_append_str(&b, ",\"local_iface\":");
+    ai_buf_append_json_str(&b, scan.local_iface);
+    ai_buf_append_str(&b, ",\"network_range\":");
+    ai_buf_append_json_str(&b, scan.network_range);
+    ai_buf_append_str(&b, ",\"devices\":[");
+
+    for (int i = 0; i < scan.device_count; i++) {
+        const Device *d = &scan.devices[i];
+        if (i > 0) ai_buf_append_char(&b, ',');
+        ai_buf_append_char(&b, '{');
+        int f = 1;
+        web_jb_kv_str(&b, &f, "ip", d->ip);
+        web_jb_kv_str(&b, &f, "mac", d->mac);
+        web_jb_kv_str(&b, &f, "hostname", d->hostname);
+        web_jb_kv_str(&b, &f, "vendor", d->vendor);
+        web_jb_kv_str(&b, &f, "type", d->type);
+        web_jb_kv_bool(&b, &f, "is_gateway", d->is_gateway);
+        web_jb_kv_bool(&b, &f, "is_local", d->is_local);
+        web_jb_kv_int(&b, &f, "risk", (int)d->risk);
+        web_jb_kv_bool(&b, &f, "watched", scope_has(d->ip));
+        web_jb_kv_bool(&b, &f, "arp_blocked", arp_block_is_blocked(d->ip));
+        web_jb_kv_str(&b, &f, "visibility", device_visibility_source(d, mirror));
+        web_jb_kv_str(&b, &f, "scope_mode", scope_host_mode_label(scope_host_mode(d->ip)));
+        ai_buf_append_char(&b, '}');
+    }
+    ai_buf_append_str(&b, "]}");
+    int rc = web_send_buf(conn, 200, &b);
+    ai_buf_free(&b);
+    return rc;
+}
+
+static int handle_visibility_summary(struct mg_connection *conn) {
+    ScanResults scan;
+    engine_runtime_get_scan(&scan);
+    int mirror = full_monitor_mirror_suspected();
+    int c_span = 0, c_agent = 0, c_flow = 0, c_mitm = 0, c_arp = 0;
+
+    for (int i = 0; i < scan.device_count; i++) {
+        const char *v = device_visibility_source(&scan.devices[i], mirror);
+        if (strcmp(v, "full_dpi_span") == 0) c_span++;
+        else if (strcmp(v, "endpoint_agent") == 0) c_agent++;
+        else if (strcmp(v, "router_flow") == 0) c_flow++;
+        else if (strcmp(v, "active_mitm") == 0) c_mitm++;
+        else c_arp++;
+    }
+    int total = scan.device_count;
+    int monitored = c_span + c_agent + c_flow + c_mitm;
+    int pct = (total > 0) ? (monitored * 100 / total) : 0;
+
+    AiBuf b;
+    ai_buf_init(&b);
+    ai_buf_append_char(&b, '{');
+    int f = 1;
+    web_jb_kv_int(&b, &f, "total_devices", total);
+    web_jb_kv_int(&b, &f, "monitored_devices", monitored);
+    web_jb_kv_int(&b, &f, "unmonitored_devices", c_arp);
+    web_jb_kv_int(&b, &f, "coverage_percent", pct);
+    web_jb_kv_int(&b, &f, "full_dpi_span", c_span);
+    web_jb_kv_int(&b, &f, "endpoint_agent", c_agent);
+    web_jb_kv_int(&b, &f, "router_flow", c_flow);
+    web_jb_kv_int(&b, &f, "active_mitm", c_mitm);
+    web_jb_kv_int(&b, &f, "arp_only", c_arp);
+    ai_buf_append_char(&b, '}');
+    int rc = web_send_buf(conn, 200, &b);
+    ai_buf_free(&b);
+    return rc;
+}
+
+/* ==================== Core Dispatcher ==================== */
+
+int web_api_handle_core(struct mg_connection *conn, const WebReqCtx *ctx) {
+    const char *m = ctx->method;
+    const char *u = ctx->uri;
+
+    /* Auth & Setup */
+    if (strcmp(u, "/api/setup/status") == 0 && strcmp(m, "GET") == 0)
+        return handle_setup_status(conn);
+    if (strcmp(u, "/api/setup/init") == 0 && strcmp(m, "POST") == 0)
+        return handle_setup_init(conn, ctx);
+    if (strcmp(u, "/api/auth/login") == 0 && strcmp(m, "POST") == 0)
+        return handle_auth_login(conn, ctx);
+    if (strcmp(u, "/api/auth/logout") == 0 && strcmp(m, "POST") == 0)
+        return handle_auth_logout(conn, ctx);
+    if (strcmp(u, "/api/auth/me") == 0 && strcmp(m, "GET") == 0)
+        return handle_auth_me(conn, ctx);
+
+    /* RBAC User Management (Admin only) */
+    if (strcmp(u, "/api/users") == 0) {
+        if (!require_admin(conn, ctx)) return 403;
+        if (strcmp(m, "GET") == 0) {
+            StorageWebUser users[32];
+            int n = storage_web_user_list(users, 32);
+            AiBuf b; ai_buf_init(&b);
+            ai_buf_append_str(&b, "{\"users\":[");
+            for (int i = 0; i < n; i++) {
+                if (i > 0) ai_buf_append_char(&b, ',');
+                ai_buf_append_char(&b, '{');
+                int f = 1;
+                web_jb_kv_int(&b, &f, "id", users[i].id);
+                web_jb_kv_str(&b, &f, "username", users[i].username);
+                web_jb_kv_str(&b, &f, "role", users[i].role);
+                web_jb_kv_int(&b, &f, "created_at", (long long)users[i].created_at);
+                ai_buf_append_char(&b, '}');
+            }
+            ai_buf_append_str(&b, "]}");
+            int rc = web_send_buf(conn, 200, &b);
+            ai_buf_free(&b);
+            return rc;
+        }
+        if (strcmp(m, "POST") == 0) {
+            AiJsonVal *body = web_read_json(conn, 8192);
+            if (!body) return web_send_error(conn, 400, "Invalid JSON");
+            const char *un = ai_json_obj_str(body, "username");
+            const char *pw = ai_json_obj_str(body, "password");
+            const char *role = ai_json_obj_str(body, "role");
+            char err[160] = "";
+            int rc = web_auth_create_user(un ? un : "", pw ? pw : "", role ? role : "analyst", err, sizeof(err));
+            ai_json_free(body);
+            web_auth_audit(&ctx->session, ctx->client_ip, "users.create", un ? un : "", role ? role : "analyst", rc == 0 ? 201 : 400);
+            if (rc != 0) return web_send_error(conn, 400, err[0] ? err : "Unable to create user");
+            return web_send_ok(conn, "User created");
+        }
+    }
+
+    /* System */
+    if (strcmp(u, "/api/system/status") == 0 && strcmp(m, "GET") == 0)
+        return handle_system_status(conn);
+
+    if (strcmp(u, "/api/system/ifaces") == 0 && strcmp(m, "GET") == 0) {
+        PlatformIface list[32];
+        int n = platform_list_interfaces(list, 32);
+        AiBuf b; ai_buf_init(&b);
+        ai_buf_append_str(&b, "{\"interfaces\":[");
+        for (int i = 0; i < n; i++) {
+            if (i > 0) ai_buf_append_char(&b, ',');
+            ai_buf_append_char(&b, '{');
+            int f = 1;
+            web_jb_kv_str(&b, &f, "name", list[i].name);
+            web_jb_kv_str(&b, &f, "ip", list[i].ip);
+            web_jb_kv_str(&b, &f, "mac", list[i].mac);
+            web_jb_kv_str(&b, &f, "cidr", list[i].cidr);
+            web_jb_kv_str(&b, &f, "kind", list[i].kind);
+            web_jb_kv_str(&b, &f, "operstate", list[i].operstate);
+            web_jb_kv_bool(&b, &f, "is_up", list[i].is_up);
+            web_jb_kv_bool(&b, &f, "is_default", list[i].is_default);
+            ai_buf_append_char(&b, '}');
+        }
+        ai_buf_append_str(&b, "]}");
+        int rc = web_send_buf(conn, 200, &b);
+        ai_buf_free(&b);
+        return rc;
+    }
+
+    if (strcmp(u, "/api/system/ca.crt") == 0 && strcmp(m, "GET") == 0) {
+        WebTlsInfo ti;
+        web_tls_get_info(&ti);
+        if (!ti.ca_cert_path[0]) return web_send_error(conn, 404, "CA certificate not ready");
+        return web_send_file_download(conn, ti.ca_cert_path, "application/x-x509-ca-cert", "ashwire-root-ca.crt");
+    }
+
+    if (strcmp(u, "/api/system/tls-cert") == 0 && strcmp(m, "POST") == 0) {
+        if (!require_admin(conn, ctx)) return 403;
+        AiJsonVal *body = web_read_json(conn, WEB_MAX_UPLOAD_DOC);
+        if (!body) return web_send_error(conn, 400, "Invalid JSON");
+        const char *cert = ai_json_obj_str(body, "cert_pem");
+        const char *key = ai_json_obj_str(body, "key_pem");
+        char err[160] = "";
+        int rc = web_tls_install_custom(cert ? cert : "", cert ? strlen(cert) : 0,
+                                        key ? key : "", key ? strlen(key) : 0,
+                                        err, sizeof(err));
+        ai_json_free(body);
+        web_auth_audit(&ctx->session, ctx->client_ip, "system.tls_cert_install", "tls", "", rc == 0 ? 200 : 400);
+        if (rc != 0) return web_send_error(conn, 400, err[0] ? err : "Invalid TLS certificate");
+        return web_send_ok(conn, "Custom TLS certificate installed (restart engine to apply)");
+    }
+
+    if (strcmp(u, "/api/system/backup") == 0 && strcmp(m, "GET") == 0) {
+        if (!require_admin(conn, ctx)) return 403;
+        char tmp[256];
+        snprintf(tmp, sizeof(tmp), "/tmp/ashwire_backup_%ld.db", (long)time(NULL));
+        if (storage_backup_to(tmp) != 0)
+            return web_send_error(conn, 500, "Database backup failed");
+        web_auth_audit(&ctx->session, ctx->client_ip, "system.backup", "ashwire.db", "", 200);
+        int rc = web_send_file_download(conn, tmp, "application/x-sqlite3", "ashwire-backup.db");
+        unlink(tmp);
+        return rc;
+    }
+
+    if (strcmp(u, "/api/system/retention") == 0 && strcmp(m, "POST") == 0) {
+        if (!require_admin(conn, ctx)) return 403;
+        AiJsonVal *body = web_read_json(conn, 4096);
+        int days = ai_json_obj_int(body, "keep_days", 90);
+        ai_json_free(body);
+        if (days < 1 || days > 3650) return web_send_error(conn, 400, "keep_days must be 1..3650");
+        ash_settings_set_int("retention_days", days);
+        int rc = storage_apply_retention(days);
+        char p[64]; snprintf(p, sizeof(p), "{\"keep_days\":%d}", days);
+        web_auth_audit(&ctx->session, ctx->client_ip, "system.retention", "ashwire.db", p, rc == 0 ? 200 : 500);
+        return web_send_ok(conn, "Retention applied");
+    }
+
+    if (strcmp(u, "/api/audit-log") == 0 && strcmp(m, "GET") == 0) {
+        int limit = web_get_query_int(conn, "limit", 100);
+        int offset = web_get_query_int(conn, "offset", 0);
+        if (limit < 1) limit = 1;
+        if (limit > 500) limit = 500;
+        StorageAuditRecord *recs = (StorageAuditRecord *)calloc((size_t)limit, sizeof(*recs));
+        if (!recs) return web_send_error(conn, 500, "Out of memory");
+        int n = storage_audit_load(recs, limit, offset);
+        AiBuf b; ai_buf_init(&b);
+        ai_buf_append_str(&b, "{\"items\":[");
+        for (int i = 0; i < n; i++) {
+            if (i > 0) ai_buf_append_char(&b, ',');
+            ai_buf_append_char(&b, '{');
+            int f = 1;
+            web_jb_kv_int(&b, &f, "id", recs[i].id);
+            web_jb_kv_int(&b, &f, "ts", (long long)recs[i].ts);
+            web_jb_kv_str(&b, &f, "username", recs[i].username);
+            web_jb_kv_str(&b, &f, "client_ip", recs[i].client_ip);
+            web_jb_kv_str(&b, &f, "action", recs[i].action);
+            web_jb_kv_str(&b, &f, "target", recs[i].target);
+            web_jb_kv_str(&b, &f, "params", recs[i].params_json);
+            web_jb_kv_int(&b, &f, "result_code", recs[i].result_code);
+            ai_buf_append_char(&b, '}');
+        }
+        ai_buf_append_str(&b, "]}");
+        free(recs);
+        int rc = web_send_buf(conn, 200, &b);
+        ai_buf_free(&b);
+        return rc;
+    }
+
+    /* Discovery, Visibility & Scope */
+    if (strcmp(u, "/api/devices") == 0 && strcmp(m, "GET") == 0)
+        return handle_devices_list(conn);
+
+    if (strcmp(u, "/api/visibility/summary") == 0 && strcmp(m, "GET") == 0)
+        return handle_visibility_summary(conn);
+
+    if (strcmp(u, "/api/devices/scan") == 0 && strcmp(m, "POST") == 0) {
+        if (!require_admin(conn, ctx)) return 403;
+        AiJsonVal *body = web_read_json(conn, 8192);
+        if (body) {
+            const char *iface = ai_json_obj_str(body, "iface");
+            const char *cidr = ai_json_obj_str(body, "cidr");
+            int pps = ai_json_obj_int(body, "pps", 0);
+            if (iface) scanner_set_interface(iface);
+            if (cidr) scanner_set_cidr(cidr);
+            if (pps > 0) scanner_set_pps(pps);
+            ai_json_free(body);
+        }
+        if (!demo_is_active()) scanner_full_scan();
+        web_auth_audit(&ctx->session, ctx->client_ip, "devices.scan", "", "", 200);
+        return handle_devices_list(conn);
+    }
+
+    if (strcmp(u, "/api/scope/watchlist") == 0 && strcmp(m, "GET") == 0) {
+        char ips[SCOPE_LIST_MAX][MAX_IP_LEN];
+        int n = scope_list(ips, SCOPE_LIST_MAX);
+        AiBuf b; ai_buf_init(&b);
+        ai_buf_append_str(&b, "{\"ips\":[");
+        for (int i = 0; i < n; i++) {
+            if (i > 0) ai_buf_append_char(&b, ',');
+            ai_buf_append_json_str(&b, ips[i]);
+        }
+        ai_buf_append_str(&b, "]}");
+        int rc = web_send_buf(conn, 200, &b);
+        ai_buf_free(&b);
+        return rc;
+    }
+
+    if (strcmp(u, "/api/scope/watchlist") == 0 && strcmp(m, "POST") == 0) {
+        if (!require_admin(conn, ctx)) return 403;
+        AiJsonVal *body = web_read_json(conn, 16384);
+        if (!body) return web_send_error(conn, 400, "Invalid JSON");
+        const char *ip = ai_json_obj_str(body, "ip");
+        int add_all = ai_json_obj_bool(body, "all", 0);
+        if (add_all) {
+            ScanResults scan;
+            engine_runtime_get_scan(&scan);
+            for (int i = 0; i < scan.device_count; i++) scope_add(scan.devices[i].ip);
+            web_auth_audit(&ctx->session, ctx->client_ip, "scope.add_all", "*", "", 200);
+        } else if (ip && ip[0]) {
+            scope_add(ip);
+            web_auth_audit(&ctx->session, ctx->client_ip, "scope.add", ip, "", 200);
+        }
+        ai_json_free(body);
+        return web_send_ok(conn, "Watchlist updated");
+    }
+
+    if (strncmp(u, "/api/scope/watchlist/", 21) == 0 && strcmp(m, "DELETE") == 0) {
+        if (!require_admin(conn, ctx)) return 403;
+        const char *ip = u + 21;
+        if (strcmp(ip, "all") == 0) scope_clear();
+        else scope_remove(ip);
+        web_auth_audit(&ctx->session, ctx->client_ip, "scope.remove", ip, "", 200);
+        return web_send_ok(conn, "Removed from watchlist");
+    }
+
+    /* /api/devices/:ip/arp-block  and  /api/devices/:ip/mitm */
+    if (strncmp(u, "/api/devices/", 13) == 0 && strcmp(m, "POST") == 0) {
+        const char *rest = u + 13;
+        const char *slash = strchr(rest, '/');
+        if (slash && slash > rest) {
+            char ip[MAX_IP_LEN];
+            size_t iplen = (size_t)(slash - rest);
+            if (iplen >= sizeof(ip)) iplen = sizeof(ip) - 1;
+            memcpy(ip, rest, iplen);
+            ip[iplen] = '\0';
+            const char *act = slash + 1;
+
+            if (strcmp(act, "arp-block") == 0) {
+                if (!require_admin(conn, ctx)) return 403;
+                AiJsonVal *body = web_read_json(conn, 4096);
+                int blk = ai_json_obj_bool(body, "block", 1);
+                const char *mac = ai_json_obj_str(body, "mac");
+                int rc = demo_is_active() ? 1 : arp_block_set(ip, mac ? mac : "", blk);
+                ai_json_free(body);
+                char p[64]; snprintf(p, sizeof(p), "{\"block\":%s}", blk ? "true" : "false");
+                web_auth_audit(&ctx->session, ctx->client_ip, "device.arp_block", ip, p, rc >= 0 ? 200 : 500);
+                if (rc < 0) return web_send_error(conn, 500, "ARP black-hole engine unavailable (root/CAP_NET_RAW required)");
+                return web_send_ok(conn, blk ? "Device isolated via ARP black-hole" : "Device unblocked");
+            }
+            if (strcmp(act, "mitm") == 0) {
+                if (!require_admin(conn, ctx)) return 403;
+                AiJsonVal *body = web_read_json(conn, 4096);
+                int enable = ai_json_obj_bool(body, "enable", 1);
+                ai_json_free(body);
+                ScanResults scan;
+                engine_runtime_get_scan(&scan);
+                if (!demo_is_active()) {
+                    if (enable) {
+                        scope_add(ip);
+                        scope_capture_start_for(ip, &scan);
+                    } else {
+                        scope_capture_stop_all();
+                    }
+                }
+                char p[64]; snprintf(p, sizeof(p), "{\"enable\":%s}", enable ? "true" : "false");
+                web_auth_audit(&ctx->session, ctx->client_ip, "device.mitm", ip, p, 200);
+                return web_send_ok(conn, enable ? "Active MITM capture started" : "Active MITM capture stopped");
+            }
+        }
+    }
+
+    /* SENSORS Hub */
+    if (strcmp(u, "/api/sensors/agent-server") == 0) {
+        if (strcmp(m, "GET") == 0) {
+            AgentServerStats st;
+            agent_server_get_stats(&st);
+            AiBuf b; ai_buf_init(&b);
+            ai_buf_append_char(&b, '{');
+            int f = 1;
+            web_jb_kv_bool(&b, &f, "running", st.running);
+            web_jb_kv_int(&b, &f, "port", st.port);
+            web_jb_kv_int(&b, &f, "connected_agents", st.connected_agents);
+            web_jb_kv_int(&b, &f, "total_agents", st.total_agents);
+            web_jb_kv_uint(&b, &f, "events_rx", (unsigned long long)st.events_rx);
+            web_jb_kv_uint(&b, &f, "alerts_raised", (unsigned long long)st.alerts_raised);
+            web_jb_kv_str(&b, &f, "token", ctx->is_admin ? st.token : "");
+            web_jb_kv_str(&b, &f, "cert_fp", st.cert_fp);
+            web_jb_kv_str(&b, &f, "status", st.status);
+            ai_buf_append_char(&b, '}');
+            int rc = web_send_buf(conn, 200, &b);
+            ai_buf_free(&b);
+            return rc;
+        }
+        if (strcmp(m, "POST") == 0) {
+            if (!require_admin(conn, ctx)) return 403;
+            AiJsonVal *body = web_read_json(conn, 4096);
+            int start = ai_json_obj_bool(body, "start", 1);
+            int port = ai_json_obj_int(body, "port", 9444);
+            const char *tok = ai_json_obj_str(body, "token");
+            int rc = 0;
+            if (start) rc = agent_server_start("0.0.0.0", port, (tok && tok[0]) ? tok : NULL);
+            else agent_server_stop();
+            ai_json_free(body);
+            web_auth_audit(&ctx->session, ctx->client_ip, start ? "sensors.agent_start" : "sensors.agent_stop", "agent_server", "", rc == 0 ? 200 : 500);
+            if (rc != 0) return web_send_error(conn, 500, "Failed to start agent listener");
+            return web_send_ok(conn, start ? "Agent listener started" : "Agent listener stopped");
+        }
+    }
+
+    if (strcmp(u, "/api/sensors/agents") == 0 && strcmp(m, "GET") == 0) {
+        AgentHostInfo agents[AGENT_MAX_HOSTS];
+        int n = agent_server_get_agents(agents, AGENT_MAX_HOSTS);
+        AiBuf b; ai_buf_init(&b);
+        ai_buf_append_str(&b, "{\"agents\":[");
+        for (int i = 0; i < n; i++) {
+            if (i > 0) ai_buf_append_char(&b, ',');
+            ai_buf_append_char(&b, '{');
+            int f = 1;
+            web_jb_kv_bool(&b, &f, "connected", agents[i].connected);
+            web_jb_kv_str(&b, &f, "hostname", agents[i].hostname);
+            web_jb_kv_str(&b, &f, "os", agents[i].os);
+            web_jb_kv_str(&b, &f, "ip", agents[i].ip);
+            web_jb_kv_str(&b, &f, "mac", agents[i].mac);
+            web_jb_kv_uint(&b, &f, "active_conns", agents[i].active_conns);
+            web_jb_kv_uint(&b, &f, "listen_ports", agents[i].listen_ports);
+            web_jb_kv_uint(&b, &f, "events_rx", (unsigned long long)agents[i].events_rx);
+            web_jb_kv_uint(&b, &f, "alerts_raised", (unsigned long long)agents[i].alerts_raised);
+            web_jb_kv_int(&b, &f, "last_seen", (long long)agents[i].last_seen);
+            ai_buf_append_char(&b, '}');
+        }
+        ai_buf_append_str(&b, "]}");
+        int rc = web_send_buf(conn, 200, &b);
+        ai_buf_free(&b);
+        return rc;
+    }
+
+    if (strcmp(u, "/api/sensors/flows") == 0) {
+        if (strcmp(m, "GET") == 0) {
+            FlowCollectorStats st;
+            flow_collector_get_stats(&st);
+            AiBuf b; ai_buf_init(&b);
+            ai_buf_append_char(&b, '{');
+            int f = 1;
+            web_jb_kv_bool(&b, &f, "running", st.running);
+            web_jb_kv_int(&b, &f, "netflow_port", st.netflow_port);
+            web_jb_kv_int(&b, &f, "sflow_port", st.sflow_port);
+            web_jb_kv_uint(&b, &f, "flows_v5", (unsigned long long)st.flows_v5);
+            web_jb_kv_uint(&b, &f, "flows_v9", (unsigned long long)st.flows_v9);
+            web_jb_kv_uint(&b, &f, "flows_ipfix", (unsigned long long)st.flows_ipfix);
+            web_jb_kv_uint(&b, &f, "flows_sflow", (unsigned long long)st.flows_sflow);
+            web_jb_kv_int(&b, &f, "observed_hosts", st.observed_hosts);
+            web_jb_kv_str(&b, &f, "last_exporter", st.last_exporter);
+            web_jb_kv_str(&b, &f, "status", st.status);
+            ai_buf_append_char(&b, '}');
+            int rc = web_send_buf(conn, 200, &b);
+            ai_buf_free(&b);
+            return rc;
+        }
+        if (strcmp(m, "POST") == 0) {
+            if (!require_admin(conn, ctx)) return 403;
+            AiJsonVal *body = web_read_json(conn, 4096);
+            int start = ai_json_obj_bool(body, "start", 1);
+            int nfp = ai_json_obj_int(body, "netflow_port", 2055);
+            int sfp = ai_json_obj_int(body, "sflow_port", 6343);
+            ai_json_free(body);
+            int rc = 0;
+            if (start) rc = flow_collector_start(nfp, sfp);
+            else flow_collector_stop();
+            web_auth_audit(&ctx->session, ctx->client_ip, start ? "sensors.flows_start" : "sensors.flows_stop", "flows", "", rc == 0 ? 200 : 500);
+            if (rc != 0) return web_send_error(conn, 500, "Failed to bind NetFlow/sFlow UDP ports");
+            return web_send_ok(conn, start ? "Flow collector started" : "Flow collector stopped");
+        }
+    }
+
+    if (strcmp(u, "/api/sensors/router-snippets") == 0 && strcmp(m, "GET") == 0) {
+        WebServerInfo wsi; web_server_get_info(&wsi);
+        FlowCollectorStats fst; flow_collector_get_stats(&fst);
+        int nfp = fst.netflow_port > 0 ? fst.netflow_port : 2055;
+        AiBuf b; ai_buf_init(&b);
+        ai_buf_append_str(&b, "{\"snippets\":[");
+        for (int i = 0; i < FC_ROUTER_COUNT; i++) {
+            char snip[512];
+            flow_collector_router_snippet((FlowRouterKind)i, wsi.lan_ip, nfp, snip, sizeof(snip));
+            if (i > 0) ai_buf_append_char(&b, ',');
+            ai_buf_append_char(&b, '{');
+            int f = 1;
+            web_jb_kv_str(&b, &f, "vendor", flow_collector_router_name((FlowRouterKind)i));
+            web_jb_kv_str(&b, &f, "config", snip);
+            ai_buf_append_char(&b, '}');
+        }
+        ai_buf_append_str(&b, "]}");
+        int rc = web_send_buf(conn, 200, &b);
+        ai_buf_free(&b);
+        return rc;
+    }
+
+    if (strcmp(u, "/api/sensors/probes") == 0) {
+        if (strcmp(m, "GET") == 0) {
+            ProbeSensorInfo list[PROBE_MAX_SENSORS];
+            int n = probe_client_get_sensors(list, PROBE_MAX_SENSORS);
+            AiBuf b; ai_buf_init(&b);
+            ai_buf_append_str(&b, "{\"probes\":[");
+            for (int i = 0; i < n; i++) {
+                if (i > 0) ai_buf_append_char(&b, ',');
+                ai_buf_append_char(&b, '{');
+                int f = 1;
+                web_jb_kv_int(&b, &f, "id", list[i].id);
+                web_jb_kv_str(&b, &f, "name", list[i].name);
+                web_jb_kv_str(&b, &f, "endpoint", list[i].endpoint);
+                web_jb_kv_bool(&b, &f, "connected", list[i].connected);
+                web_jb_kv_bool(&b, &f, "use_tcp", list[i].use_tcp);
+                web_jb_kv_bool(&b, &f, "use_tls", list[i].use_tls);
+                web_jb_kv_uint(&b, &f, "remote_packets", (unsigned long long)list[i].remote_packets);
+                web_jb_kv_uint(&b, &f, "remote_alerts", (unsigned long long)list[i].remote_alerts);
+                web_jb_kv_str(&b, &f, "status", list[i].status);
+                ai_buf_append_char(&b, '}');
+            }
+            ai_buf_append_str(&b, "]}");
+            int rc = web_send_buf(conn, 200, &b);
+            ai_buf_free(&b);
+            return rc;
+        }
+        if (strcmp(m, "POST") == 0) {
+            if (!require_admin(conn, ctx)) return 403;
+            AiJsonVal *body = web_read_json(conn, 4096);
+            if (!body) return web_send_error(conn, 400, "Invalid JSON");
+            const char *name = ai_json_obj_str(body, "name");
+            const char *ep = ai_json_obj_str(body, "endpoint");
+            const char *tok = ai_json_obj_str(body, "token");
+            const char *pin = ai_json_obj_str(body, "cert_pin");
+            int use_tcp = ai_json_obj_bool(body, "use_tcp", 1);
+            int use_tls = ai_json_obj_bool(body, "use_tls", 1);
+            int id = probe_client_add_sensor(name ? name : "probe", use_tcp, ep ? ep : "",
+                                             use_tls, tok ? tok : "", pin ? pin : "");
+            ai_json_free(body);
+            web_auth_audit(&ctx->session, ctx->client_ip, "sensors.probe_add", ep ? ep : "", "", id >= 0 ? 200 : 400);
+            if (id < 0) return web_send_error(conn, 400, "Failed to add remote probe");
+            return web_send_ok(conn, "Remote probe added");
+        }
+    }
+
+    if (strncmp(u, "/api/sensors/probes/", 20) == 0 && strcmp(m, "DELETE") == 0) {
+        if (!require_admin(conn, ctx)) return 403;
+        int id = atoi(u + 20);
+        probe_client_remove_sensor(id);
+        web_auth_audit(&ctx->session, ctx->client_ip, "sensors.probe_remove", u + 20, "", 200);
+        return web_send_ok(conn, "Probe removed");
+    }
+
+    if (strcmp(u, "/api/bootstrap/token") == 0 && strcmp(m, "POST") == 0) {
+        if (!require_admin(conn, ctx)) return 403;
+        AiJsonVal *body = web_read_json(conn, 4096);
+        int max_uses = body ? ai_json_obj_int(body, "max_uses", 5) : 5;
+        if (body) ai_json_free(body);
+        BootstrapTokenInfo bt;
+        if (web_bootstrap_create_token(max_uses, &bt) != 0)
+            return web_send_error(conn, 500, "Failed to create enrollment token");
+        WebServerInfo wsi;
+        web_server_get_info(&wsi);
+        char ps1[384], sh[384], prb[384];
+        snprintf(ps1, sizeof(ps1), "irm https://%s:%d/bootstrap/install.ps1?token=%s | iex", wsi.lan_ip, wsi.https_port, bt.token);
+        snprintf(sh, sizeof(sh), "curl -kfsSL 'https://%s:%d/bootstrap/install.sh?token=%s' | sudo sh", wsi.lan_ip, wsi.https_port, bt.token);
+        snprintf(prb, sizeof(prb), "curl -kfsSL 'https://%s:%d/bootstrap/install-probe.sh?token=%s' | sudo sh", wsi.lan_ip, wsi.https_port, bt.token);
+        web_auth_audit(&ctx->session, ctx->client_ip, "bootstrap.token_create", "", "", 200);
+
+        AiBuf b; ai_buf_init(&b);
+        ai_buf_append_char(&b, '{');
+        int f = 1;
+        web_jb_kv_str(&b, &f, "token", bt.token);
+        web_jb_kv_int(&b, &f, "expires_at", (long long)bt.expires_at);
+        web_jb_kv_int(&b, &f, "max_uses", bt.max_uses);
+        web_jb_kv_str(&b, &f, "windows_cmd", ps1);
+        web_jb_kv_str(&b, &f, "linux_cmd", sh);
+        web_jb_kv_str(&b, &f, "probe_cmd", prb);
+        ai_buf_append_char(&b, '}');
+        int rc = web_send_buf(conn, 200, &b);
+        ai_buf_free(&b);
+        return rc;
+    }
+
+    /* AI Assistant */
+    if (strcmp(u, "/api/ai/status") == 0 && strcmp(m, "GET") == 0) {
+        AiConfig cfg; ai_analyst_get_config(&cfg);
+        AiLlmStatus lst; ai_llm_get_status(&lst);
+        AiBuf b; ai_buf_init(&b);
+        ai_buf_append_char(&b, '{');
+        int f = 1;
+        web_jb_kv_bool(&b, &f, "enabled", cfg.enabled);
+        web_jb_kv_str(&b, &f, "provider", ai_provider_display_name(cfg.provider));
+        web_jb_kv_str(&b, &f, "model", cfg.model);
+        web_jb_kv_bool(&b, &f, "has_api_key", cfg.api_key[0] != '\0');
+        web_jb_kv_int(&b, &f, "local_state", (int)lst.state);
+        web_jb_kv_str(&b, &f, "local_profile", lst.profile_name);
+        web_jb_kv_uint(&b, &f, "local_est_mb", (unsigned long long)lst.model_est_mb);
+        web_jb_kv_uint(&b, &f, "dl_bytes", (unsigned long long)lst.dl_bytes);
+        web_jb_kv_uint(&b, &f, "dl_total", (unsigned long long)lst.dl_total);
+        web_jb_kv_str(&b, &f, "local_status", lst.status_msg);
+        ai_buf_append_char(&b, '}');
+        int rc = web_send_buf(conn, 200, &b);
+        ai_buf_free(&b);
+        return rc;
+    }
+
+    if (strcmp(u, "/api/ai/config") == 0 && strcmp(m, "PUT") == 0) {
+        if (!require_admin(conn, ctx)) return 403;
+        AiJsonVal *body = web_read_json(conn, 8192);
+        if (!body) return web_send_error(conn, 400, "Invalid JSON");
+        const char *key = ai_json_obj_str(body, "api_key");
+        ai_analyst_set_api_key(key ? key : "");
+        ai_json_free(body);
+        web_auth_audit(&ctx->session, ctx->client_ip, "ai.config_update", "ai", "", 200);
+        return web_send_ok(conn, "AI configuration updated");
+    }
+
+    if (strcmp(u, "/api/ai/test") == 0 && strcmp(m, "POST") == 0) {
+        AiConfig cfg; ai_analyst_get_config(&cfg);
+        char msg[256] = "";
+        int rc = ai_analyst_test(&cfg, msg, sizeof(msg));
+        AiBuf b; ai_buf_init(&b);
+        ai_buf_append_char(&b, '{');
+        int f = 1;
+        web_jb_kv_bool(&b, &f, "ok", rc == 0);
+        web_jb_kv_str(&b, &f, "message", msg);
+        ai_buf_append_char(&b, '}');
+        int sr = web_send_buf(conn, rc == 0 ? 200 : 400, &b);
+        ai_buf_free(&b);
+        return sr;
+    }
+
+    if (strcmp(u, "/api/ai/local/download") == 0 && strcmp(m, "POST") == 0) {
+        if (!require_admin(conn, ctx)) return 403;
+        ai_llm_start_download();
+        return web_send_ok(conn, "Local AI download started");
+    }
+
+    if (strcmp(u, "/api/ai/local/stop") == 0 && strcmp(m, "POST") == 0) {
+        if (!require_admin(conn, ctx)) return 403;
+        ai_llm_stop_now();
+        return web_send_ok(conn, "Local AI stopped (0 MB RAM)");
+    }
+
+    if (strcmp(u, "/api/ai/chat") == 0 && strcmp(m, "POST") == 0) {
+        AiJsonVal *body = web_read_json(conn, 65536);
+        if (!body) return web_send_error(conn, 400, "Invalid JSON");
+        const char *prompt = ai_json_obj_str(body, "message");
+        const char *nl_filter = ai_json_obj_str(body, "nl_filter");
+        if (nl_filter && nl_filter[0]) {
+            char flt[256] = "";
+            ai_analyst_nl_to_filter(nl_filter, flt, sizeof(flt));
+            ai_json_free(body);
+            AiBuf b; ai_buf_init(&b);
+            ai_buf_append_str(&b, "{\"ok\":true,\"filter\":");
+            ai_buf_append_json_str(&b, flt);
+            ai_buf_append_char(&b, '}');
+            int sr = web_send_buf(conn, 200, &b);
+            ai_buf_free(&b);
+            return sr;
+        }
+        if (!prompt || !prompt[0]) {
+            ai_json_free(body);
+            return web_send_error(conn, 400, "message is required");
+        }
+        char *reply = (char *)calloc(1, 16384);
+        if (!reply) { ai_json_free(body); return web_send_error(conn, 500, "OOM"); }
+        AiChatMsg msg;
+        memset(&msg, 0, sizeof(msg));
+        snprintf(msg.role, sizeof(msg.role), "user");
+        msg.content = (char *)prompt;
+        uint64_t req_id = ai_analyst_next_req_id();
+        int rc = ai_analyst_chat_stream(req_id, NULL, &msg, 1, NULL, reply, 16384);
+        ai_json_free(body);
+        AiBuf b; ai_buf_init(&b);
+        ai_buf_append_char(&b, '{');
+        int f = 1;
+        web_jb_kv_bool(&b, &f, "ok", rc == 0);
+        web_jb_kv_str(&b, &f, "reply", reply);
+        ai_buf_append_char(&b, '}');
+        free(reply);
+        int sr = web_send_buf(conn, 200, &b);
+        ai_buf_free(&b);
+        return sr;
+    }
+
+    /* Settings, Notifications & License */
+    if (strcmp(u, "/api/settings") == 0) {
+        if (strcmp(m, "GET") == 0) {
+            AiBuf b; ai_buf_init(&b);
+            ai_buf_append_char(&b, '{');
+            int f = 1;
+            web_jb_kv_int(&b, &f, "retention_days", ash_settings_get_int("retention_days", 90));
+            web_jb_kv_bool(&b, &f, "geoip_online", ash_settings_get_int("geoip_online", 0));
+            web_jb_kv_bool(&b, &f, "arbiter_restore_on_start", ash_settings_get_int("arbiter_restore_on_start", 0));
+            char cm[32] = "passive";
+            ash_settings_get("capture_mode", cm, sizeof(cm));
+            web_jb_kv_str(&b, &f, "capture_mode", cm[0] ? cm : "passive");
+            ai_buf_append_char(&b, '}');
+            int rc = web_send_buf(conn, 200, &b);
+            ai_buf_free(&b);
+            return rc;
+        }
+        if (strcmp(m, "PUT") == 0) {
+            if (!require_admin(conn, ctx)) return 403;
+            AiJsonVal *body = web_read_json(conn, 8192);
+            if (!body) return web_send_error(conn, 400, "Invalid JSON");
+            if (ai_json_obj_get(body, "retention_days"))
+                ash_settings_set_int("retention_days", ai_json_obj_int(body, "retention_days", 90));
+            if (ai_json_obj_get(body, "geoip_online"))
+                ash_settings_set_int("geoip_online", ai_json_obj_bool(body, "geoip_online", 0));
+            if (ai_json_obj_get(body, "arbiter_restore_on_start"))
+                ash_settings_set_int("arbiter_restore_on_start", ai_json_obj_bool(body, "arbiter_restore_on_start", 0));
+            const char *cm = ai_json_obj_str(body, "capture_mode");
+            if (cm && cm[0]) ash_settings_set("capture_mode", cm);
+            ai_json_free(body);
+            web_auth_audit(&ctx->session, ctx->client_ip, "settings.update", "settings", "", 200);
+            return web_send_ok(conn, "Settings saved");
+        }
+    }
+
+    if (strcmp(u, "/api/notifications") == 0) {
+        if (strcmp(m, "GET") == 0) {
+            NotifierConfig nc; notifier_get_config(&nc);
+            NotifierStats ns; notifier_get_stats(&ns);
+            AiBuf b; ai_buf_init(&b);
+            ai_buf_append_char(&b, '{');
+            int f = 1;
+            web_jb_kv_bool(&b, &f, "enabled", nc.enabled);
+            web_jb_kv_bool(&b, &f, "trig_crit_high", nc.trig_crit_high);
+            web_jb_kv_bool(&b, &f, "trig_new_mac", nc.trig_new_mac);
+            web_jb_kv_bool(&b, &f, "trig_crit_cve", nc.trig_crit_cve);
+            web_jb_kv_bool(&b, &f, "trig_aegis", nc.trig_aegis);
+            web_jb_kv_int(&b, &f, "rate_limit_per_min", nc.rate_limit_per_min);
+            web_jb_kv_bool(&b, &f, "tg_enabled", nc.tg_enabled);
+            web_jb_kv_str(&b, &f, "tg_chat_id", nc.tg_chat_id);
+            web_jb_kv_bool(&b, &f, "slack_enabled", nc.slack_enabled);
+            web_jb_kv_bool(&b, &f, "discord_enabled", nc.discord_enabled);
+            web_jb_kv_bool(&b, &f, "webhook_enabled", nc.webhook_enabled);
+            web_jb_kv_str(&b, &f, "webhook_url", nc.webhook_url);
+            web_jb_kv_bool(&b, &f, "syslog_enabled", nc.syslog_enabled);
+            web_jb_kv_str(&b, &f, "syslog_host", nc.syslog_host);
+            web_jb_kv_int(&b, &f, "syslog_port", nc.syslog_port);
+            web_jb_kv_bool(&b, &f, "jsonl_enabled", nc.jsonl_enabled);
+            web_jb_kv_uint(&b, &f, "sent_ok", (unsigned long long)ns.sent_ok);
+            web_jb_kv_uint(&b, &f, "sent_fail", (unsigned long long)ns.sent_fail);
+            web_jb_kv_str(&b, &f, "last_status", ns.last_status);
+            ai_buf_append_char(&b, '}');
+            int rc = web_send_buf(conn, 200, &b);
+            ai_buf_free(&b);
+            return rc;
+        }
+        if (strcmp(m, "PUT") == 0) {
+            if (!require_admin(conn, ctx)) return 403;
+            AiJsonVal *body = web_read_json(conn, 16384);
+            if (!body) return web_send_error(conn, 400, "Invalid JSON");
+            NotifierConfig nc; notifier_get_config(&nc);
+            if (ai_json_obj_get(body, "enabled")) nc.enabled = ai_json_obj_bool(body, "enabled", nc.enabled);
+            if (ai_json_obj_get(body, "trig_crit_high")) nc.trig_crit_high = ai_json_obj_bool(body, "trig_crit_high", nc.trig_crit_high);
+            if (ai_json_obj_get(body, "trig_new_mac")) nc.trig_new_mac = ai_json_obj_bool(body, "trig_new_mac", nc.trig_new_mac);
+            if (ai_json_obj_get(body, "trig_crit_cve")) nc.trig_crit_cve = ai_json_obj_bool(body, "trig_crit_cve", nc.trig_crit_cve);
+            if (ai_json_obj_get(body, "trig_aegis")) nc.trig_aegis = ai_json_obj_bool(body, "trig_aegis", nc.trig_aegis);
+            if (ai_json_obj_get(body, "tg_enabled")) nc.tg_enabled = ai_json_obj_bool(body, "tg_enabled", nc.tg_enabled);
+            const char *s;
+            if ((s = ai_json_obj_str(body, "tg_bot_token")) != NULL) snprintf(nc.tg_bot_token, sizeof(nc.tg_bot_token), "%s", s);
+            if ((s = ai_json_obj_str(body, "tg_chat_id")) != NULL) snprintf(nc.tg_chat_id, sizeof(nc.tg_chat_id), "%s", s);
+            if (ai_json_obj_get(body, "slack_enabled")) nc.slack_enabled = ai_json_obj_bool(body, "slack_enabled", nc.slack_enabled);
+            if ((s = ai_json_obj_str(body, "slack_webhook")) != NULL) snprintf(nc.slack_webhook, sizeof(nc.slack_webhook), "%s", s);
+            if (ai_json_obj_get(body, "discord_enabled")) nc.discord_enabled = ai_json_obj_bool(body, "discord_enabled", nc.discord_enabled);
+            if ((s = ai_json_obj_str(body, "discord_webhook")) != NULL) snprintf(nc.discord_webhook, sizeof(nc.discord_webhook), "%s", s);
+            if (ai_json_obj_get(body, "webhook_enabled")) nc.webhook_enabled = ai_json_obj_bool(body, "webhook_enabled", nc.webhook_enabled);
+            if ((s = ai_json_obj_str(body, "webhook_url")) != NULL) snprintf(nc.webhook_url, sizeof(nc.webhook_url), "%s", s);
+            if (ai_json_obj_get(body, "syslog_enabled")) nc.syslog_enabled = ai_json_obj_bool(body, "syslog_enabled", nc.syslog_enabled);
+            if ((s = ai_json_obj_str(body, "syslog_host")) != NULL) snprintf(nc.syslog_host, sizeof(nc.syslog_host), "%s", s);
+            if (ai_json_obj_get(body, "syslog_port")) nc.syslog_port = ai_json_obj_int(body, "syslog_port", 514);
+            if (ai_json_obj_get(body, "jsonl_enabled")) nc.jsonl_enabled = ai_json_obj_bool(body, "jsonl_enabled", nc.jsonl_enabled);
+            notifier_set_config(&nc);
+            ai_json_free(body);
+            web_auth_audit(&ctx->session, ctx->client_ip, "notifications.update", "notifier", "", 200);
+            return web_send_ok(conn, "Notification settings saved");
+        }
+    }
+
+    if (strcmp(u, "/api/notifications/test") == 0 && strcmp(m, "POST") == 0) {
+        if (!require_admin(conn, ctx)) return 403;
+        char st[256] = "";
+        int rc = notifier_send_test(st, sizeof(st));
+        AiBuf b; ai_buf_init(&b);
+        ai_buf_append_char(&b, '{');
+        int f = 1;
+        web_jb_kv_bool(&b, &f, "ok", rc == 0);
+        web_jb_kv_str(&b, &f, "status", st);
+        ai_buf_append_char(&b, '}');
+        int sr = web_send_buf(conn, 200, &b);
+        ai_buf_free(&b);
+        return sr;
+    }
+
+    if (strcmp(u, "/api/license") == 0) {
+        if (strcmp(m, "GET") == 0) {
+            LicenseInfo lic; license_get_info(&lic);
+            AiBuf b; ai_buf_init(&b);
+            ai_buf_append_char(&b, '{');
+            int f = 1;
+            web_jb_kv_bool(&b, &f, "valid", lic.valid);
+            web_jb_kv_str(&b, &f, "tier", lic.tier_name);
+            web_jb_kv_str(&b, &f, "holder", lic.holder);
+            web_jb_kv_str(&b, &f, "email", lic.email);
+            web_jb_kv_str(&b, &f, "expires", lic.expires);
+            web_jb_kv_str(&b, &f, "status", lic.status);
+            ai_buf_append_char(&b, '}');
+            int rc = web_send_buf(conn, 200, &b);
+            ai_buf_free(&b);
+            return rc;
+        }
+        if (strcmp(m, "POST") == 0) {
+            if (!require_admin(conn, ctx)) return 403;
+            AiJsonVal *body = web_read_json(conn, 4096);
+            if (!body) return web_send_error(conn, 400, "Invalid JSON");
+            const char *key = ai_json_obj_str(body, "key");
+            char err[160] = "";
+            int rc = license_activate(key ? key : "", err, sizeof(err));
+            ai_json_free(body);
+            web_auth_audit(&ctx->session, ctx->client_ip, "license.activate", "", "", rc == 0 ? 200 : 400);
+            if (rc != 0) return web_send_error(conn, 400, err[0] ? err : "Invalid license key");
+            return web_send_ok(conn, "License activated");
+        }
+    }
+
+    return 0;
+}

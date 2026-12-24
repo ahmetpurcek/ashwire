@@ -1,0 +1,438 @@
+export interface AuthMe {
+  authenticated: boolean;
+  setup_required: boolean;
+  demo_mode: boolean;
+  username?: string;
+  role?: 'admin' | 'analyst' | string;
+  csrf_token?: string;
+}
+
+export interface NetInterface {
+  name: string;
+  ip: string;
+  mac: string;
+  cidr: string;
+  kind: string;
+  operstate?: string;
+  is_up: boolean;
+  is_default: boolean;
+}
+
+export interface SetupStatus {
+  admin_configured: boolean;
+  demo_mode: boolean;
+  capture_iface: string;
+  capture_mode: string;
+  visibility_sources: {
+    local_pcap: boolean;
+    agents_connected: number;
+    netflow_active: boolean;
+    probes_connected: number;
+  };
+  interfaces: NetInterface[];
+}
+
+export interface SystemStatus {
+  version: string;
+  platform: string;
+  demo_mode: boolean;
+  uptime_sec: number;
+  lan_ip: string;
+  local_iface: string;
+  gateway_ip: string;
+  network_range: string;
+  https_port: number;
+  cert_fp: string;
+  capture_mode: number;
+  mirror_suspected: boolean;
+  mitm_running: boolean;
+  device_count: number;
+  watchlist_count: number;
+  packets_processed: number;
+  total_alerts: number;
+  agents_online: number;
+  probes_online: number;
+  netflow_running: boolean;
+  aegis_mode: string;
+  aegis_pending: number;
+  aegis_active: number;
+  storage_ready: boolean;
+  db_bytes: number;
+  ws_clients: number;
+  license_tier: string;
+}
+
+export interface DeviceItem {
+  ip: string;
+  mac: string;
+  hostname: string;
+  vendor: string;
+  type: string;
+  is_gateway: boolean;
+  is_local: boolean;
+  risk: number;
+  watched: boolean;
+  arp_blocked: boolean;
+  visibility: 'full_dpi_span' | 'endpoint_agent' | 'router_flow' | 'active_mitm' | 'arp_only' | string;
+  scope_mode: string;
+}
+
+export interface DevicesResponse {
+  local_ip: string;
+  gateway_ip: string;
+  local_iface: string;
+  network_range: string;
+  devices: DeviceItem[];
+}
+
+export interface VisibilitySummary {
+  total_devices: number;
+  monitored_devices: number;
+  unmonitored_devices: number;
+  coverage_percent: number;
+  full_dpi_span: number;
+  endpoint_agent: number;
+  router_flow: number;
+  active_mitm: number;
+  arp_only: number;
+}
+
+export interface AtlasNode {
+  id: number;
+  key: string;
+  ip: string;
+  mac: string;
+  label: string;
+  vendor: string;
+  kind: number;
+  is_gateway: boolean;
+  is_local: boolean;
+  is_blocked: boolean;
+  is_rate_limited: boolean;
+  bps_in: number;
+  bps_out: number;
+  pps: number;
+  attack_score: number;
+  victim_score: number;
+  country: string;
+  org: string;
+  domain: string;
+  risk_score: number;
+  x: number;
+  y: number;
+  z: number;
+}
+
+export interface AtlasEdge {
+  src: number;
+  dst: number;
+  proto: string;
+  bps: number;
+  is_threat: boolean;
+  is_blocked: boolean;
+}
+
+export interface AtlasAttackPath {
+  killchain: number;
+  max_score: number;
+  summary: string;
+  hops: string[];
+}
+
+export interface AtlasGraphResponse {
+  summary: {
+    lan_count: number;
+    ext_count: number;
+    active_flows: number;
+    threat_nodes: number;
+    blocked_nodes: number;
+    total_bps: number;
+    total_pps: number;
+  };
+  nodes: AtlasNode[];
+  edges: AtlasEdge[];
+  attack_paths: AtlasAttackPath[];
+}
+
+export interface WardenAlert {
+  index: number;
+  seq: number;
+  timestamp: string;
+  sig_name: string;
+  severity: string;
+  score: number;
+  confidence: number;
+  src_ip: string;
+  src_port: number;
+  dst_ip: string;
+  dst_port: number;
+  direction: string;
+  mitre_tactic: string;
+  mitre_id: string;
+  sensor_id: string;
+  process_name: string;
+  process_pid: number;
+  username: string;
+  status: number;
+  note: string;
+  description: string;
+  evidence_pcap: string;
+}
+
+export interface WardenAlertsResponse {
+  alerts: WardenAlert[];
+  total: number;
+  stats: { packets: number; alerts: number; suppressed: number };
+}
+
+export interface WardenSuppressRule {
+  id: number;
+  sig_pattern: string;
+  host_ip: string;
+  extra: string;
+  reason: string;
+  created_at: number;
+}
+
+export interface WardenRiskyResponse {
+  hosts: Array<{
+    ip: string;
+    hostname: string;
+    attack_score: number;
+    victim_score: number;
+    flags: number;
+    status: string;
+    sent_pkts: number;
+    recv_pkts: number;
+  }>;
+  incidents: Array<{
+    attacker_ip: string;
+    victim_ip: string;
+    alert_count: number;
+    killchain: number;
+    worst_severity: string;
+    max_score: number;
+    last_sig: string;
+    last_seen: number;
+  }>;
+}
+
+export interface WardenRulesInfo {
+  ext_rules_loaded: number;
+  ext_rules_skipped: number;
+  ioc_count: number;
+  ti_ips: number;
+  ti_domains: number;
+  ti_ja3: number;
+  ti_syncing: boolean;
+  ti_status: string;
+}
+
+export interface SiphonPacketSummary {
+  num: number;
+  ts: number;
+  src_ip: string;
+  src_port: string;
+  dst_ip: string;
+  dst_port: string;
+  protocol: string;
+  length: number;
+  flags: string;
+  domain: string;
+  info: string;
+}
+
+export interface SiphonPacketDetail {
+  num: number;
+  ts: number;
+  src_ip: string;
+  src_port: string;
+  dst_ip: string;
+  dst_port: string;
+  src_mac: string;
+  dst_mac: string;
+  protocol: string;
+  length: number;
+  ttl: number;
+  info: string;
+  layers: Array<{
+    name: string;
+    summary: string;
+    offset: number;
+    length: number;
+    fields: string;
+  }>;
+  raw_hex: string;
+}
+
+export interface SonarTargetSummary {
+  target_ip: string;
+  scan_type: string;
+  is_scanning: boolean;
+  scan_complete: boolean;
+  open_count: number;
+  total_scanned: number;
+  total_target_ports: number;
+  total_vulns: number;
+  crit_vulns: number;
+  max_cvss: number;
+}
+
+export interface SonarTargetDetail {
+  target_ip: string;
+  os_guess: string;
+  os_confidence: number;
+  open_count: number;
+  total_vulns: number;
+  max_cvss: number;
+  is_scanning: boolean;
+  ports: Array<{
+    port: number;
+    status: string;
+    service: string;
+    product: string;
+    version: string;
+    info: string;
+    is_ssl: boolean;
+    vulns: Array<{
+      cve: string;
+      severity: string;
+      cvss: number;
+      kev: boolean;
+      epss: number;
+      summary: string;
+    }>;
+  }>;
+}
+
+export interface ArbiterRule {
+  index: number;
+  ip: string;
+  domain: string;
+  mode: number;
+  enabled: boolean;
+  hits: number;
+}
+
+export interface ArbiterObservation {
+  ip: string;
+  domain: string;
+  kind: number;
+  count: number;
+  blocked: boolean;
+}
+
+export interface ArbiterRateLimit {
+  ip: string;
+  down_kbps: number;
+  up_kbps: number;
+  applied: boolean;
+  error: number;
+  error_text: string;
+}
+
+export interface AegisModeInfo {
+  mode: number;
+  mode_name: string;
+  rule_count: number;
+  enabled_rules: number;
+  pending_count: number;
+  active_count: number;
+  safelist_count: number;
+  total_triggers: number;
+  total_reverted: number;
+}
+
+export interface AegisRule {
+  id: number;
+  name: string;
+  enabled: boolean;
+  trigger: number;
+  trigger_name: string;
+  min_sev: number;
+  min_conf: number;
+  pattern: string;
+  actions: number;
+  ttl_sec: number;
+  cooldown_sec: number;
+  trigger_count: number;
+}
+
+export interface AegisEvent {
+  id: number;
+  created_ts: number;
+  expires_ts: number;
+  status: number;
+  status_name: string;
+  rule_name: string;
+  target_ip: string;
+  target_mac: string;
+  domain: string;
+  detail: string;
+  outcome: string;
+  actions: number;
+}
+
+export interface DossierSummary {
+  posture_grade: string;
+  risk_avg: number;
+  risk_max: number;
+  host_count: number;
+  cnt_critical: number;
+  cnt_high: number;
+  cnt_medium: number;
+  cnt_low: number;
+  cnt_clean: number;
+  total_open_ports: number;
+  total_vulns: number;
+  total_alerts: number;
+  hosts: Array<{
+    ip: string;
+    mac: string;
+    hostname: string;
+    vendor: string;
+    risk_total: number;
+    risk_label: string;
+    alert_total: number;
+    open_ports: number;
+    vuln_total: number;
+    analyst_tag: string;
+    analyst_note: string;
+  }>;
+  recommendations: Array<{
+    priority: number;
+    category: string;
+    host_ip: string;
+    title: string;
+    action: string;
+  }>;
+  timeline: Array<{
+    ts: number;
+    time_str: string;
+    source: string;
+    severity: number;
+    host_ip: string;
+    title: string;
+    detail: string;
+  }>;
+}
+
+export interface DossierCheck {
+  index: number;
+  domain: string;
+  cis_v8: string;
+  iso_27001: string;
+  nis2_kvkk: string;
+  status: string;
+  evidence: string;
+  remediation: string;
+}
+
+export interface BootstrapTokenResp {
+  token: string;
+  expires_at: number;
+  max_uses: number;
+  windows_cmd: string;
+  linux_cmd: string;
+  probe_cmd: string;
+}

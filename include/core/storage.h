@@ -259,4 +259,56 @@ int       storage_ai_update_action_state(long long message_id, int action_state)
 int  storage_apply_retention(int keep_days);
 int  storage_backup_to(const char *dest_path);
 
+/* Web Control Panel: Users, Sessions & Immutable Audit Log */
+typedef struct {
+    long long id;
+    char      username[64];
+    char      role[16];          /* "admin" | "analyst" */
+    char      pass_salt[65];     /* hex */
+    char      pass_hash[129];    /* PBKDF2-HMAC-SHA256 hex */
+    time_t    created_at;
+} StorageWebUser;
+
+typedef struct {
+    char      sid[129];
+    long long user_id;
+    char      username[64];
+    char      role[16];
+    char      csrf_token[65];
+    char      client_ip[MAX_IP_LEN];
+    time_t    created_at;
+    time_t    expires_at;
+} StorageWebSession;
+
+typedef struct {
+    long long id;
+    time_t    ts;
+    char      username[64];
+    char      client_ip[MAX_IP_LEN];
+    char      action[64];
+    char      target[160];
+    char      params_json[512];
+    int       result_code;
+} StorageAuditRecord;
+
+int  storage_web_user_count(void);
+int  storage_web_user_create(const char *username, const char *role,
+                             const char *pass_salt, const char *pass_hash);
+int  storage_web_user_update_password(const char *username,
+                                      const char *pass_salt, const char *pass_hash);
+int  storage_web_user_get(const char *username, StorageWebUser *out);
+int  storage_web_user_list(StorageWebUser *out, int max);
+
+int  storage_web_session_create(const StorageWebSession *s);
+int  storage_web_session_get(const char *sid, StorageWebSession *out);
+int  storage_web_session_touch(const char *sid, time_t new_expires);
+int  storage_web_session_delete(const char *sid);
+int  storage_web_session_delete_user(const char *username);
+int  storage_web_session_prune_expired(time_t now);
+
+int  storage_audit_append(const char *username, const char *client_ip,
+                          const char *action, const char *target,
+                          const char *params_json, int result_code);
+int  storage_audit_load(StorageAuditRecord *out, int max, int offset);
+
 #endif /* ASHWIRE_STORAGE_H */

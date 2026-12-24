@@ -1,0 +1,1742 @@
+/*
+ * web_api_security.c — WARDEN, SIPHON, ATLAS, SONAR, ARBITER, AEGIS & DOSSIER REST APIs
+ */
+#include "web_internal.h"
+#include "web_auth.h"
+
+#include "aegis.h"
+#include "app_config.h"
+#include "arbiter.h"
+#include "arbiter_backend.h"
+#include "arbiter_ratelimit.h"
+#include "atlas.h"
+#include "cve_update.h"
+#include "demo.h"
+#include "dossier.h"
+#include "engine_runtime.h"
+#include "filter_engine.h"
+#include "object_export.h"
+#include "scope_manager.h"
+#include "siphon.h"
+#include "siphon_replay.h"
+#include "siphon_stats.h"
+#include "sonar.h"
+#include "sonar_import.h"
+#include "sonar_yaml.h"
+#include "storage.h"
+#include "tcp_stream.h"
+#include "telemetry_log.h"
+#include "threat_intel.h"
+#include "tls_decrypt.h"
+#include "warden.h"
+#include "warden_sig.h"
+
+#include <ctype.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <strings.h>
+#include <time.h>
+#include <unistd.h>
+
+static int require_admin(struct mg_connection *conn, const WebReqCtx *ctx) {
+    if (!ctx->is_admin) {
+        web_send_error(conn, 403, "Admin role required for this action");
+        return 0;
+    }
+    return 1;
+}
+
+static int ci_contains(const char *hay, const char *needle) {
+    if (!needle || !needle[0]) return 1;
+    if (!hay || !hay[0]) return 0;
+    size_t nlen = strlen(needle);
+    for (const char *p = hay; *p; p++) {
+        if (strncasecmp(p, needle, nlen) == 0) return 1;
+    }
+    return 0;
+}
+
+static void append_hex(AiBuf *b, const unsigned char *data, size_t len, size_t max_bytes) {
+    static const char hx[] = "0123456789abcdef";
+    if (len > max_bytes) len = max_bytes;
+    ai_buf_append_char(b, '"');
+    for (size_t i = 0; i < len; i++) {
+        char pair[3] = { hx[data[i] >> 4], hx[data[i] & 0x0F], '\0' };
+        ai_buf_append(b, pair, 2);
+    }
+    ai_buf_append_char(b, '"');
+}
+
+/* ==================== WARDEN ==================== */
+
+static int handle_warden(struct mg_connection *conn, const WebReqCtx *ctx) {
+    const char *m = ctx->method;
+    const char *u = ctx->uri;
+
+    if (strcmp(u, "/api/warden/alerts") == 0 && strcmp(m, "GET") == 0) {
+        char sev_f[24] = "", dir_f[24] = "", q[128] = "";
+        web_get_query_param(conn, "severity", sev_f, sizeof(sev_f));
+        web_get_query_param(conn, "direction", dir_f, sizeof(dir_f));
+        web_get_query_param(conn, "q", q, sizeof(q));
+        int scope_only = web_get_query_int(conn, "scope_only", 0);
+        int offset = web_get_query_int(conn, "offset", 0);
+        int limit = web_get_query_int(conn, "limit", 100);
+        if (offset < 0) offset = 0;
+        if (limit < 1) limit = 1;
+        if (limit > IDS_MAX_GUI_ALERTS) limit = IDS_MAX_GUI_ALERTS;
+
+        IdsGuiAlert *sn = (IdsGuiAlert *)calloc(IDS_MAX_GUI_ALERTS, sizeof(*sn));
+        if (!sn) return web_send_error(conn, 500, "OOM");
+        int n = ids_get_alerts_snapshot(sn, IDS_MAX_GUI_ALERTS);
+
+        AiBuf b; ai_buf_init(&b);
+        ai_buf_append_str(&b, "{\"alerts\":[");
+        int matched = 0, emitted = 0;
+        for (int i = 0; i < n; i++) {
+            const IdsGuiAlert *a = &sn[i];
+            if (scope_only && !scope_has(a->src_ip) && !scope_has(a->dst_ip)) continue;
+            if (sev_f[0] && strcasecmp(a->severity, sev_f) != 0) continue;
+            if (dir_f[0] && strcasecmp(ids_direction_name(a->direction), dir_f) != 0) continue;
+            if (q[0] && !ci_contains(a->sig_name, q) && !ci_contains(a->src_ip, q) &&
+                !ci_contains(a->dst_ip, q) && !ci_contains(a->description, q) &&
+                !ci_contains(a->mitre_id, q)) continue;
+            if (matched >= offset && emitted < limit) {
+                if (emitted > 0) ai_buf_append_char(&b, ',');
+                ai_buf_append_char(&b, '{');
+                int f = 1;
+                web_jb_kv_int(&b, &f, "index", i);
+                web_jb_kv_uint(&b, &f, "seq", (unsigned long long)a->alert_seq);
+                web_jb_kv_str(&b, &f, "timestamp", a->timestamp);
+                web_jb_kv_str(&b, &f, "sig_name", a->sig_name);
+                web_jb_kv_str(&b, &f, "severity", a->severity);
+                web_jb_kv_dbl(&b, &f, "score", a->score);
+                web_jb_kv_int(&b, &f, "confidence", a->confidence);
+                web_jb_kv_str(&b, &f, "src_ip", a->src_ip);
+                web_jb_kv_int(&b, &f, "src_port", a->src_port);
+                web_jb_kv_str(&b, &f, "dst_ip", a->dst_ip);
+                web_jb_kv_int(&b, &f, "dst_port", a->dst_port);
+                web_jb_kv_str(&b, &f, "direction", ids_direction_name(a->direction));
+                web_jb_kv_str(&b, &f, "mitre_tactic", a->mitre_tactic);
+                web_jb_kv_str(&b, &f, "mitre_id", a->mitre_id);
+                web_jb_kv_str(&b, &f, "sensor_id", a->sensor_id);
+                web_jb_kv_str(&b, &f, "process_name", a->process_name);
+                web_jb_kv_uint(&b, &f, "process_pid", a->process_pid);
+                web_jb_kv_str(&b, &f, "username", a->username);
+                web_jb_kv_int(&b, &f, "status", a->status);
+                web_jb_kv_str(&b, &f, "note", a->note);
+                web_jb_kv_str(&b, &f, "description", a->description);
+                web_jb_kv_str(&b, &f, "evidence_pcap", a->evidence_pcap);
+                ai_buf_append_char(&b, '}');
+                emitted++;
+            }
+            matched++;
+        }
+        ai_buf_appendf(&b, "],\"total\":%d,\"stats\":{\"packets\":%llu,\"alerts\":%llu,\"suppressed\":%llu}}",
+                       matched, (unsigned long long)g_ids.total_pkts_processed,
+                       (unsigned long long)g_ids.total_alerts,
+                       (unsigned long long)g_ids.suppressed_fps);
+        free(sn);
+        int rc = web_send_buf(conn, 200, &b);
+        ai_buf_free(&b);
+        return rc;
+    }
+
+    if (strncmp(u, "/api/warden/alerts/", 19) == 0 && strcmp(m, "PATCH") == 0) {
+        int idx = atoi(u + 19);
+        AiJsonVal *body = web_read_json(conn, 8192);
+        if (!body) return web_send_error(conn, 400, "Invalid JSON");
+        if (ai_json_obj_get(body, "status"))
+            ids_set_alert_status(idx, ai_json_obj_int(body, "status", 0));
+        const char *note = ai_json_obj_str(body, "note");
+        if (note) ids_set_alert_note(idx, note);
+        ai_json_free(body);
+        web_auth_audit(&ctx->session, ctx->client_ip, "warden.alert_triage", u + 19, "", 200);
+        return web_send_ok(conn, "Alert updated");
+    }
+
+    if (strcmp(u, "/api/warden/suppress") == 0) {
+        if (strcmp(m, "GET") == 0) {
+            IdsSuppressRule rules[128];
+            int n = ids_suppress_list(rules, 128);
+            AiBuf b; ai_buf_init(&b);
+            ai_buf_append_str(&b, "{\"rules\":[");
+            for (int i = 0; i < n; i++) {
+                if (i > 0) ai_buf_append_char(&b, ',');
+                ai_buf_append_char(&b, '{');
+                int f = 1;
+                web_jb_kv_int(&b, &f, "id", rules[i].id);
+                web_jb_kv_str(&b, &f, "sig_pattern", rules[i].sig_pattern);
+                web_jb_kv_str(&b, &f, "host_ip", rules[i].host_ip);
+                web_jb_kv_str(&b, &f, "extra", rules[i].extra);
+                web_jb_kv_str(&b, &f, "reason", rules[i].reason);
+                web_jb_kv_int(&b, &f, "created_at", (long long)rules[i].created_at);
+                ai_buf_append_char(&b, '}');
+            }
+            ai_buf_append_str(&b, "]}");
+            int rc = web_send_buf(conn, 200, &b);
+            ai_buf_free(&b);
+            return rc;
+        }
+        if (strcmp(m, "POST") == 0) {
+            AiJsonVal *body = web_read_json(conn, 4096);
+            if (!body) return web_send_error(conn, 400, "Invalid JSON");
+            const char *sig = ai_json_obj_str(body, "sig_pattern");
+            const char *hip = ai_json_obj_str(body, "host_ip");
+            const char *ext = ai_json_obj_str(body, "extra");
+            const char *rsn = ai_json_obj_str(body, "reason");
+            long long id = ids_suppress_add(sig ? sig : "", hip ? hip : "", ext ? ext : "", rsn ? rsn : "");
+            ai_json_free(body);
+            web_auth_audit(&ctx->session, ctx->client_ip, "warden.suppress_add", sig ? sig : "", "", id > 0 ? 200 : 400);
+            if (id <= 0) return web_send_error(conn, 400, "Failed to add suppression rule");
+            return web_send_ok(conn, "Suppression rule added");
+        }
+    }
+
+    if (strncmp(u, "/api/warden/suppress/", 21) == 0 && strcmp(m, "DELETE") == 0) {
+        long long id = strtoll(u + 21, NULL, 10);
+        ids_suppress_remove(id);
+        web_auth_audit(&ctx->session, ctx->client_ip, "warden.suppress_del", u + 21, "", 200);
+        return web_send_ok(conn, "Suppression removed");
+    }
+
+    if (strcmp(u, "/api/warden/risky-devices") == 0 && strcmp(m, "GET") == 0) {
+        IdsHostThreatSnapshot *hts = (IdsHostThreatSnapshot *)calloc(1, sizeof(*hts));
+        IdsIncident *incs = (IdsIncident *)calloc(64, sizeof(*incs));
+        if (!hts || !incs) { free(hts); free(incs); return web_send_error(conn, 500, "OOM"); }
+        ids_get_host_threat_snapshot(hts);
+        int inc_n = ids_get_incidents_snapshot(incs, 64);
+
+        AiBuf b; ai_buf_init(&b);
+        ai_buf_append_str(&b, "{\"hosts\":[");
+        for (int i = 0; i < hts->count; i++) {
+            const IdsHostThreat *h = &hts->hosts[i];
+            if (i > 0) ai_buf_append_char(&b, ',');
+            ai_buf_append_char(&b, '{');
+            int f = 1;
+            web_jb_kv_str(&b, &f, "ip", h->ip);
+            web_jb_kv_str(&b, &f, "hostname", h->hostname);
+            web_jb_kv_uint(&b, &f, "attack_score", h->attack_score);
+            web_jb_kv_uint(&b, &f, "victim_score", h->victim_score);
+            web_jb_kv_uint(&b, &f, "flags", h->flags);
+            web_jb_kv_str(&b, &f, "status", h->status);
+            web_jb_kv_uint(&b, &f, "sent_pkts", (unsigned long long)h->total_sent);
+            web_jb_kv_uint(&b, &f, "recv_pkts", (unsigned long long)h->total_recv);
+            ai_buf_append_char(&b, '}');
+        }
+        ai_buf_append_str(&b, "],\"incidents\":[");
+        for (int i = 0; i < inc_n; i++) {
+            if (i > 0) ai_buf_append_char(&b, ',');
+            ai_buf_append_char(&b, '{');
+            int f = 1;
+            web_jb_kv_str(&b, &f, "attacker_ip", incs[i].attacker_ip);
+            web_jb_kv_str(&b, &f, "victim_ip", incs[i].victim_ip);
+            web_jb_kv_uint(&b, &f, "alert_count", incs[i].alert_count);
+            web_jb_kv_int(&b, &f, "killchain", incs[i].killchain);
+            web_jb_kv_str(&b, &f, "worst_severity", incs[i].worst_severity);
+            web_jb_kv_dbl(&b, &f, "max_score", incs[i].max_score);
+            web_jb_kv_str(&b, &f, "last_sig", incs[i].last_sig);
+            web_jb_kv_int(&b, &f, "last_seen", (long long)incs[i].last_seen);
+            ai_buf_append_char(&b, '}');
+        }
+        ai_buf_append_str(&b, "]}");
+        free(hts);
+        free(incs);
+        int rc = web_send_buf(conn, 200, &b);
+        ai_buf_free(&b);
+        return rc;
+    }
+
+    if (strcmp(u, "/api/warden/traffic-log") == 0 && strcmp(m, "GET") == 0) {
+        char kind[24] = "flows", q[128] = "";
+        web_get_query_param(conn, "type", kind, sizeof(kind));
+        web_get_query_param(conn, "q", q, sizeof(q));
+        int limit = web_get_query_int(conn, "limit", 120);
+        if (limit < 1) limit = 1;
+        if (limit > 500) limit = 500;
+
+        TelemetryStats tst;
+        telemetry_get_stats(&tst);
+        AiBuf b; ai_buf_init(&b);
+        ai_buf_append_str(&b, "{\"type\":");
+        ai_buf_append_json_str(&b, kind);
+        ai_buf_appendf(&b, ",\"counts\":{\"flows\":%d,\"dns\":%d,\"tls\":%d,\"http\":%d,\"smb\":%d},\"items\":[",
+                       tst.flow_count, tst.dns_count, tst.tls_count, tst.http_count, tst.smb_count);
+
+        if (strcmp(kind, "dns") == 0) {
+            TelDnsEntry *arr = (TelDnsEntry *)calloc((size_t)limit, sizeof(*arr));
+            int n = arr ? telemetry_get_dns(q, arr, limit) : 0;
+            for (int i = 0; i < n; i++) {
+                if (i > 0) ai_buf_append_char(&b, ',');
+                ai_buf_append_char(&b, '{');
+                int f = 1;
+                web_jb_kv_int(&b, &f, "ts", (long long)arr[i].ts);
+                web_jb_kv_str(&b, &f, "src_ip", arr[i].src_ip);
+                web_jb_kv_str(&b, &f, "dst_ip", arr[i].dst_ip);
+                web_jb_kv_str(&b, &f, "query", arr[i].query);
+                web_jb_kv_str(&b, &f, "qtype", arr[i].qtype);
+                web_jb_kv_str(&b, &f, "rcode", arr[i].rcode);
+                web_jb_kv_bool(&b, &f, "dga_suspect", arr[i].dga_suspect);
+                web_jb_kv_bool(&b, &f, "ti_hit", arr[i].ti_hit);
+                web_jb_kv_str(&b, &f, "process_name", arr[i].process_name);
+                ai_buf_append_char(&b, '}');
+            }
+            free(arr);
+        } else if (strcmp(kind, "tls") == 0) {
+            TelTlsEntry *arr = (TelTlsEntry *)calloc((size_t)limit, sizeof(*arr));
+            int n = arr ? telemetry_get_tls(q, arr, limit) : 0;
+            for (int i = 0; i < n; i++) {
+                if (i > 0) ai_buf_append_char(&b, ',');
+                ai_buf_append_char(&b, '{');
+                int f = 1;
+                web_jb_kv_int(&b, &f, "ts", (long long)arr[i].ts);
+                web_jb_kv_str(&b, &f, "src_ip", arr[i].src_ip);
+                web_jb_kv_str(&b, &f, "dst_ip", arr[i].dst_ip);
+                web_jb_kv_int(&b, &f, "dst_port", arr[i].dst_port);
+                web_jb_kv_str(&b, &f, "sni", arr[i].sni);
+                web_jb_kv_str(&b, &f, "ja3", arr[i].ja3);
+                web_jb_kv_str(&b, &f, "ja4", arr[i].ja4);
+                web_jb_kv_bool(&b, &f, "ti_hit", arr[i].ti_hit);
+                ai_buf_append_char(&b, '}');
+            }
+            free(arr);
+        } else if (strcmp(kind, "http") == 0) {
+            TelHttpEntry *arr = (TelHttpEntry *)calloc((size_t)limit, sizeof(*arr));
+            int n = arr ? telemetry_get_http(q, arr, limit) : 0;
+            for (int i = 0; i < n; i++) {
+                if (i > 0) ai_buf_append_char(&b, ',');
+                ai_buf_append_char(&b, '{');
+                int f = 1;
+                web_jb_kv_int(&b, &f, "ts", (long long)arr[i].ts);
+                web_jb_kv_str(&b, &f, "src_ip", arr[i].src_ip);
+                web_jb_kv_str(&b, &f, "dst_ip", arr[i].dst_ip);
+                web_jb_kv_str(&b, &f, "method", arr[i].method);
+                web_jb_kv_str(&b, &f, "host", arr[i].host);
+                web_jb_kv_str(&b, &f, "uri", arr[i].uri);
+                web_jb_kv_int(&b, &f, "status_code", arr[i].status_code);
+                ai_buf_append_char(&b, '}');
+            }
+            free(arr);
+        } else if (strcmp(kind, "smb") == 0) {
+            TelSmbEntry *arr = (TelSmbEntry *)calloc((size_t)limit, sizeof(*arr));
+            int n = arr ? telemetry_get_smb(q, arr, limit) : 0;
+            for (int i = 0; i < n; i++) {
+                if (i > 0) ai_buf_append_char(&b, ',');
+                ai_buf_append_char(&b, '{');
+                int f = 1;
+                web_jb_kv_int(&b, &f, "ts", (long long)arr[i].ts);
+                web_jb_kv_str(&b, &f, "src_ip", arr[i].src_ip);
+                web_jb_kv_str(&b, &f, "dst_ip", arr[i].dst_ip);
+                web_jb_kv_int(&b, &f, "dst_port", arr[i].dst_port);
+                web_jb_kv_str(&b, &f, "service", arr[i].service);
+                web_jb_kv_str(&b, &f, "detail", arr[i].detail);
+                ai_buf_append_char(&b, '}');
+            }
+            free(arr);
+        } else {
+            TelFlowEntry *arr = (TelFlowEntry *)calloc((size_t)limit, sizeof(*arr));
+            int n = arr ? telemetry_get_flows(q, arr, limit) : 0;
+            for (int i = 0; i < n; i++) {
+                if (i > 0) ai_buf_append_char(&b, ',');
+                ai_buf_append_char(&b, '{');
+                int f = 1;
+                web_jb_kv_int(&b, &f, "last_seen", (long long)arr[i].last_seen);
+                web_jb_kv_str(&b, &f, "src_ip", arr[i].src_ip);
+                web_jb_kv_int(&b, &f, "src_port", arr[i].src_port);
+                web_jb_kv_str(&b, &f, "dst_ip", arr[i].dst_ip);
+                web_jb_kv_int(&b, &f, "dst_port", arr[i].dst_port);
+                web_jb_kv_int(&b, &f, "proto", arr[i].proto);
+                web_jb_kv_str(&b, &f, "direction", ids_direction_name(arr[i].direction));
+                web_jb_kv_uint(&b, &f, "packets", (unsigned long long)arr[i].packets);
+                web_jb_kv_uint(&b, &f, "bytes", (unsigned long long)arr[i].bytes);
+                web_jb_kv_str(&b, &f, "source", arr[i].source);
+                web_jb_kv_str(&b, &f, "process_name", arr[i].process_name);
+                web_jb_kv_bool(&b, &f, "ti_hit", arr[i].ti_hit);
+                ai_buf_append_char(&b, '}');
+            }
+            free(arr);
+        }
+        ai_buf_append_str(&b, "]}");
+        int rc = web_send_buf(conn, 200, &b);
+        ai_buf_free(&b);
+        return rc;
+    }
+
+    if (strcmp(u, "/api/warden/intel/sync") == 0 && strcmp(m, "POST") == 0) {
+        if (!require_admin(conn, ctx)) return 403;
+        threat_intel_sync_async();
+        web_auth_audit(&ctx->session, ctx->client_ip, "warden.intel_sync", "feeds", "", 200);
+        return web_send_ok(conn, "Threat intelligence sync started");
+    }
+
+    if (strcmp(u, "/api/warden/rules") == 0) {
+        if (strcmp(m, "GET") == 0) {
+            ThreatIntelStats tis;
+            threat_intel_get_stats(&tis);
+            AiBuf b; ai_buf_init(&b);
+            ai_buf_append_char(&b, '{');
+            int f = 1;
+            web_jb_kv_int(&b, &f, "ext_rules_loaded", wardensig_ext_rule_count());
+            web_jb_kv_int(&b, &f, "ext_rules_skipped", wardensig_ext_rule_skipped_count());
+            web_jb_kv_int(&b, &f, "ioc_count", wardensig_ioc_count());
+            web_jb_kv_int(&b, &f, "ti_ips", tis.ip_count);
+            web_jb_kv_int(&b, &f, "ti_domains", tis.domain_count);
+            web_jb_kv_int(&b, &f, "ti_ja3", tis.ja3_count);
+            web_jb_kv_bool(&b, &f, "ti_syncing", tis.syncing);
+            web_jb_kv_str(&b, &f, "ti_status", tis.status);
+            ai_buf_append_char(&b, '}');
+            int rc = web_send_buf(conn, 200, &b);
+            ai_buf_free(&b);
+            return rc;
+        }
+        if (strcmp(m, "POST") == 0) {
+            if (!require_admin(conn, ctx)) return 403;
+            AiJsonVal *body = web_read_json(conn, WEB_MAX_UPLOAD_DOC);
+            if (!body) return web_send_error(conn, 400, "Invalid JSON");
+            const char *fname = ai_json_obj_str(body, "filename");
+            const char *content = ai_json_obj_str(body, "content");
+            if (!fname || !web_valid_filename(fname) || !content) {
+                ai_json_free(body);
+                return web_send_error(conn, 400, "Valid filename and rules content required");
+            }
+            char rdir[448], fpath[512];
+            if (ash_config_path("rules", rdir, sizeof(rdir)) != 0) {
+                ai_json_free(body);
+                return web_send_error(conn, 500, "Config dir unavailable");
+            }
+            ash_ensure_dir(rdir, 0700);
+            snprintf(fpath, sizeof(fpath), "%s/%s", rdir, fname);
+            FILE *f = fopen(fpath, "wb");
+            if (!f) { ai_json_free(body); return web_send_error(conn, 500, "Write failed"); }
+            fwrite(content, 1, strlen(content), f);
+            fclose(f);
+            wardensig_rules_reload();
+            ai_json_free(body);
+            web_auth_audit(&ctx->session, ctx->client_ip, "warden.rules_upload", fname, "", 200);
+            return web_send_ok(conn, "Suricata rules uploaded and reloaded");
+        }
+    }
+
+    return 0;
+}
+
+/* ==================== SIPHON ==================== */
+
+static int handle_siphon(struct mg_connection *conn, const WebReqCtx *ctx) {
+    const char *m = ctx->method;
+    const char *u = ctx->uri;
+
+    if (strcmp(u, "/api/siphon/start") == 0 && strcmp(m, "POST") == 0) {
+        if (!require_admin(conn, ctx)) return 403;
+        AiJsonVal *body = web_read_json(conn, 8192);
+        const char *iface = body ? ai_json_obj_str(body, "iface") : NULL;
+        const char *target = body ? ai_json_obj_str(body, "target_ip") : NULL;
+        ScanResults scan;
+        engine_runtime_get_scan(&scan);
+        if (!demo_is_active()) {
+            if (target && target[0]) scope_capture_start_for(target, &scan);
+            else full_monitor_start((iface && iface[0]) ? iface : (scan.local_iface[0] ? scan.local_iface : NULL));
+        }
+        if (body) ai_json_free(body);
+        web_auth_audit(&ctx->session, ctx->client_ip, "siphon.start", target ? target : "", "", 200);
+        return web_send_ok(conn, "Packet capture started");
+    }
+
+    if (strcmp(u, "/api/siphon/stop") == 0 && strcmp(m, "POST") == 0) {
+        if (!require_admin(conn, ctx)) return 403;
+        if (!demo_is_active()) scope_capture_stop_all();
+        web_auth_audit(&ctx->session, ctx->client_ip, "siphon.stop", "", "", 200);
+        return web_send_ok(conn, "Packet capture stopped");
+    }
+
+    if (strcmp(u, "/api/siphon/clear") == 0 && strcmp(m, "POST") == 0) {
+        if (!require_admin(conn, ctx)) return 403;
+        full_monitor_clear();
+        web_auth_audit(&ctx->session, ctx->client_ip, "siphon.clear", "", "", 200);
+        return web_send_ok(conn, "Packet buffer cleared");
+    }
+
+    if (strcmp(u, "/api/siphon/packets") == 0 && strcmp(m, "GET") == 0) {
+        char expr[256] = "";
+        web_get_query_param(conn, "filter", expr, sizeof(expr));
+        int offset = web_get_query_int(conn, "offset", 0);
+        int limit = web_get_query_int(conn, "limit", 100);
+        if (offset < 0) offset = 0;
+        if (limit < 1) limit = 1;
+        if (limit > 500) limit = 500;
+
+        int valid_expr = filter_engine_expr_valid(expr);
+        int total_in_ring = full_monitor_packet_count();
+        int fetch_n = total_in_ring > 2000 ? 2000 : total_in_ring;
+        PacketRecord *pkts = fetch_n > 0 ? (PacketRecord *)calloc((size_t)fetch_n, sizeof(*pkts)) : NULL;
+        int got = (pkts && fetch_n > 0) ? full_monitor_get_packets(pkts, fetch_n, 0) : 0;
+
+        FullStats fst;
+        full_monitor_get_stats(&fst);
+
+        AiBuf b; ai_buf_init(&b);
+        ai_buf_appendf(&b, "{\"filter_valid\":%s,\"capture_mode\":%d,\"ring_total\":%d,\"packets\":[",
+                       valid_expr ? "true" : "false", full_monitor_get_mode(), total_in_ring);
+        int matched = 0, emitted = 0;
+        for (int i = 0; i < got; i++) {
+            if (expr[0] && valid_expr && !filter_engine_packet_matches(&pkts[i], expr)) continue;
+            if (matched >= offset && emitted < limit) {
+                if (emitted > 0) ai_buf_append_char(&b, ',');
+                ai_buf_append_char(&b, '{');
+                int f = 1;
+                web_jb_kv_int(&b, &f, "num", pkts[i].packet_number);
+                web_jb_kv_dbl(&b, &f, "ts", pkts[i].timestamp);
+                web_jb_kv_str(&b, &f, "src_ip", pkts[i].src_ip);
+                web_jb_kv_str(&b, &f, "src_port", pkts[i].src_port);
+                web_jb_kv_str(&b, &f, "dst_ip", pkts[i].dst_ip);
+                web_jb_kv_str(&b, &f, "dst_port", pkts[i].dst_port);
+                web_jb_kv_str(&b, &f, "protocol", pkts[i].protocol);
+                web_jb_kv_int(&b, &f, "length", pkts[i].length);
+                web_jb_kv_str(&b, &f, "flags", pkts[i].flags);
+                web_jb_kv_str(&b, &f, "domain", pkts[i].app_domain);
+                web_jb_kv_str(&b, &f, "info", pkts[i].info);
+                ai_buf_append_char(&b, '}');
+                emitted++;
+            }
+            matched++;
+        }
+        ai_buf_appendf(&b, "],\"matched\":%d,\"stats\":{\"total\":%d,\"tcp\":%d,\"udp\":%d,\"dns\":%d,\"arp\":%d,\"icmp\":%d}}",
+                       matched, fst.total, fst.tcp, fst.udp, fst.dns, fst.arp, fst.icmp);
+        free(pkts);
+        int rc = web_send_buf(conn, 200, &b);
+        ai_buf_free(&b);
+        return rc;
+    }
+
+    if (strncmp(u, "/api/siphon/packets/", 20) == 0 && strcmp(m, "GET") == 0) {
+        int want_num = atoi(u + 20);
+        int total_in_ring = full_monitor_packet_count();
+        int fetch_n = total_in_ring > 2000 ? 2000 : total_in_ring;
+        PacketRecord *pkts = fetch_n > 0 ? (PacketRecord *)calloc((size_t)fetch_n, sizeof(*pkts)) : NULL;
+        int got = (pkts && fetch_n > 0) ? full_monitor_get_packets(pkts, fetch_n, 0) : 0;
+        const PacketRecord *found = NULL;
+        for (int i = 0; i < got; i++) {
+            if (pkts[i].packet_number == want_num) { found = &pkts[i]; break; }
+        }
+        if (!found) { free(pkts); return web_send_error(conn, 404, "Packet not found in ring buffer"); }
+
+        AiBuf b; ai_buf_init(&b);
+        ai_buf_append_char(&b, '{');
+        int f = 1;
+        web_jb_kv_int(&b, &f, "num", found->packet_number);
+        web_jb_kv_dbl(&b, &f, "ts", found->timestamp);
+        web_jb_kv_str(&b, &f, "src_ip", found->src_ip);
+        web_jb_kv_str(&b, &f, "src_port", found->src_port);
+        web_jb_kv_str(&b, &f, "dst_ip", found->dst_ip);
+        web_jb_kv_str(&b, &f, "dst_port", found->dst_port);
+        web_jb_kv_str(&b, &f, "src_mac", found->src_mac);
+        web_jb_kv_str(&b, &f, "dst_mac", found->dst_mac);
+        web_jb_kv_str(&b, &f, "protocol", found->protocol);
+        web_jb_kv_int(&b, &f, "length", found->length);
+        web_jb_kv_int(&b, &f, "ttl", found->ttl);
+        web_jb_kv_str(&b, &f, "info", found->info);
+        ai_buf_append_str(&b, ",\"layers\":[");
+        for (int i = 0; i < found->layer_count && i < MAX_LAYERS; i++) {
+            if (i > 0) ai_buf_append_char(&b, ',');
+            ai_buf_append_char(&b, '{');
+            int lf = 1;
+            web_jb_kv_str(&b, &lf, "name", found->layers[i].name);
+            web_jb_kv_str(&b, &lf, "summary", found->layers[i].summary);
+            web_jb_kv_int(&b, &lf, "offset", found->layers[i].offset);
+            web_jb_kv_int(&b, &lf, "length", found->layers[i].length);
+            web_jb_kv_str(&b, &lf, "fields", found->layers[i].fields);
+            ai_buf_append_char(&b, '}');
+        }
+        ai_buf_append_str(&b, "],\"raw_hex\":");
+        append_hex(&b, found->raw_data, found->raw_len > 0 ? (size_t)found->raw_len : 0, MAX_RAW_SIZE);
+        ai_buf_append_char(&b, '}');
+        free(pkts);
+        int rc = web_send_buf(conn, 200, &b);
+        ai_buf_free(&b);
+        return rc;
+    }
+
+    if (strcmp(u, "/api/siphon/conversations") == 0 && strcmp(m, "GET") == 0) {
+        int sort_mode = web_get_query_int(conn, "sort", 0);
+        int total_in_ring = full_monitor_packet_count();
+        int fetch_n = total_in_ring > 2000 ? 2000 : total_in_ring;
+        PacketRecord *pkts = fetch_n > 0 ? (PacketRecord *)calloc((size_t)fetch_n, sizeof(*pkts)) : NULL;
+        int got = (pkts && fetch_n > 0) ? full_monitor_get_packets(pkts, fetch_n, 0) : 0;
+        SiphonConversation *convs = (SiphonConversation *)calloc(SIPHON_CONV_MAX, sizeof(*convs));
+        int n = (pkts && convs && got > 0) ? siphon_build_conversations(pkts, got, convs, SIPHON_CONV_MAX, sort_mode) : 0;
+
+        AiBuf b; ai_buf_init(&b);
+        ai_buf_append_str(&b, "{\"conversations\":[");
+        for (int i = 0; i < n; i++) {
+            if (i > 0) ai_buf_append_char(&b, ',');
+            ai_buf_append_char(&b, '{');
+            int f = 1;
+            web_jb_kv_str(&b, &f, "ip_a", convs[i].ip_a);
+            web_jb_kv_str(&b, &f, "ip_b", convs[i].ip_b);
+            web_jb_kv_str(&b, &f, "proto", convs[i].proto);
+            web_jb_kv_str(&b, &f, "top_app", convs[i].top_app);
+            web_jb_kv_int(&b, &f, "top_port", convs[i].top_port);
+            web_jb_kv_uint(&b, &f, "total_pkts", convs[i].total_pkts);
+            web_jb_kv_uint(&b, &f, "total_bytes", (unsigned long long)convs[i].total_bytes);
+            ai_buf_append_char(&b, '}');
+        }
+        ai_buf_append_str(&b, "]}");
+        free(pkts);
+        free(convs);
+        int rc = web_send_buf(conn, 200, &b);
+        ai_buf_free(&b);
+        return rc;
+    }
+
+    if (strcmp(u, "/api/siphon/iograph") == 0 && strcmp(m, "GET") == 0) {
+        int total_in_ring = full_monitor_packet_count();
+        int fetch_n = total_in_ring > 2000 ? 2000 : total_in_ring;
+        PacketRecord *pkts = fetch_n > 0 ? (PacketRecord *)calloc((size_t)fetch_n, sizeof(*pkts)) : NULL;
+        int got = (pkts && fetch_n > 0) ? full_monitor_get_packets(pkts, fetch_n, 0) : 0;
+        SiphonIoGraph g;
+        memset(&g, 0, sizeof(g));
+        if (pkts && got > 0) siphon_build_io_graph(pkts, got, &g);
+        free(pkts);
+
+        AiBuf b; ai_buf_init(&b);
+        ai_buf_appendf(&b, "{\"bucket_sec\":%.3f,\"total_pkts\":%u,\"total_bytes\":%llu,\"buckets\":[",
+                       g.bucket_sec, g.total_pkts, (unsigned long long)g.total_bytes);
+        for (int i = 0; i < g.bucket_count; i++) {
+            if (i > 0) ai_buf_append_char(&b, ',');
+            ai_buf_appendf(&b, "{\"t\":%.3f,\"pkts\":%u,\"bytes\":%llu,\"tcp\":%u,\"udp\":%u,\"web\":%u,\"dns\":%u}",
+                           g.buckets[i].t_start, g.buckets[i].pkts_all, (unsigned long long)g.buckets[i].bytes_all,
+                           g.buckets[i].pkts_tcp, g.buckets[i].pkts_udp, g.buckets[i].pkts_web, g.buckets[i].pkts_dns);
+        }
+        ai_buf_append_str(&b, "]}");
+        int rc = web_send_buf(conn, 200, &b);
+        ai_buf_free(&b);
+        return rc;
+    }
+
+    if (strcmp(u, "/api/siphon/stream") == 0 && strcmp(m, "GET") == 0) {
+        char ipa[64] = "", ipb[64] = "";
+        web_get_query_param(conn, "ip_a", ipa, sizeof(ipa));
+        web_get_query_param(conn, "ip_b", ipb, sizeof(ipb));
+        int pa = web_get_query_int(conn, "port_a", 0);
+        int pb = web_get_query_int(conn, "port_b", 0);
+        if (!ipa[0] || !ipb[0] || pa <= 0 || pb <= 0)
+            return web_send_error(conn, 400, "ip_a, port_a, ip_b, port_b required");
+
+        int total_in_ring = full_monitor_packet_count();
+        int fetch_n = total_in_ring > 2000 ? 2000 : total_in_ring;
+        PacketRecord *pkts = fetch_n > 0 ? (PacketRecord *)calloc((size_t)fetch_n, sizeof(*pkts)) : NULL;
+        int got = (pkts && fetch_n > 0) ? full_monitor_get_packets(pkts, fetch_n, 0) : 0;
+
+        AiBuf c2s, s2c;
+        ai_buf_init(&c2s);
+        ai_buf_init(&s2c);
+        for (int i = 0; i < got; i++) {
+            int sp = atoi(pkts[i].src_port), dp = atoi(pkts[i].dst_port);
+            if (strcmp(pkts[i].src_ip, ipa) == 0 && sp == pa &&
+                strcmp(pkts[i].dst_ip, ipb) == 0 && dp == pb) {
+                if (pkts[i].raw_len > 0) ai_buf_append(&c2s, pkts[i].raw_data, (size_t)pkts[i].raw_len);
+            } else if (strcmp(pkts[i].src_ip, ipb) == 0 && sp == pb &&
+                       strcmp(pkts[i].dst_ip, ipa) == 0 && dp == pa) {
+                if (pkts[i].raw_len > 0) ai_buf_append(&s2c, pkts[i].raw_data, (size_t)pkts[i].raw_len);
+            }
+        }
+        free(pkts);
+
+        unsigned char *pc2s = NULL, *ps2c = NULL;
+        size_t pc2s_len = 0, ps2c_len = 0;
+        char dec_info[160] = "";
+        int decrypted = 0;
+        if (tls_keylog_count() > 0 && c2s.len > 0) {
+            if (tls_decrypt_tcp_stream((const unsigned char *)c2s.data, c2s.len,
+                                       (const unsigned char *)s2c.data, s2c.len,
+                                       &pc2s, &pc2s_len, &ps2c, &ps2c_len,
+                                       dec_info, sizeof(dec_info)) == 0) {
+                decrypted = 1;
+            }
+        }
+
+        AiBuf b; ai_buf_init(&b);
+        ai_buf_append_char(&b, '{');
+        int f = 1;
+        web_jb_kv_bool(&b, &f, "decrypted", decrypted);
+        web_jb_kv_str(&b, &f, "tls_info", dec_info);
+        web_jb_kv_int(&b, &f, "c2s_bytes", (long long)(decrypted ? pc2s_len : c2s.len));
+        web_jb_kv_int(&b, &f, "s2c_bytes", (long long)(decrypted ? ps2c_len : s2c.len));
+        ai_buf_append_str(&b, ",\"c2s_hex\":");
+        append_hex(&b, decrypted ? pc2s : (const unsigned char *)c2s.data,
+                   decrypted ? pc2s_len : c2s.len, 16384);
+        ai_buf_append_str(&b, ",\"s2c_hex\":");
+        append_hex(&b, decrypted ? ps2c : (const unsigned char *)s2c.data,
+                   decrypted ? ps2c_len : s2c.len, 16384);
+        ai_buf_append_char(&b, '}');
+        free(pc2s);
+        free(ps2c);
+        ai_buf_free(&c2s);
+        ai_buf_free(&s2c);
+        int rc = web_send_buf(conn, 200, &b);
+        ai_buf_free(&b);
+        return rc;
+    }
+
+    if (strcmp(u, "/api/siphon/keylog") == 0 && strcmp(m, "POST") == 0) {
+        if (!require_admin(conn, ctx)) return 403;
+        size_t blen = 0;
+        char *body = web_read_body(conn, WEB_MAX_UPLOAD_DOC, &blen);
+        if (!body || blen == 0) { free(body); return web_send_error(conn, 400, "Empty keylog payload"); }
+        char kpath[512];
+        if (ash_data_path("sslkeylog.txt", kpath, sizeof(kpath)) != 0)
+            snprintf(kpath, sizeof(kpath), "/tmp/ashwire_sslkeylog.txt");
+        FILE *f = fopen(kpath, "wb");
+        if (!f) { free(body); return web_send_error(conn, 500, "Failed to save keylog"); }
+        fwrite(body, 1, blen, f);
+        fclose(f);
+        free(body);
+        int loaded = tls_keylog_load(kpath);
+        web_auth_audit(&ctx->session, ctx->client_ip, "siphon.keylog_upload", "sslkeylog.txt", "", loaded >= 0 ? 200 : 400);
+        AiBuf b; ai_buf_init(&b);
+        ai_buf_appendf(&b, "{\"ok\":true,\"entries_loaded\":%d}", loaded);
+        int rc = web_send_buf(conn, 200, &b);
+        ai_buf_free(&b);
+        return rc;
+    }
+
+    if (strcmp(u, "/api/siphon/objects") == 0 && strcmp(m, "GET") == 0) {
+        int total_in_ring = full_monitor_packet_count();
+        int fetch_n = total_in_ring > 2000 ? 2000 : total_in_ring;
+        PacketRecord *pkts = fetch_n > 0 ? (PacketRecord *)calloc((size_t)fetch_n, sizeof(*pkts)) : NULL;
+        int got = (pkts && fetch_n > 0) ? full_monitor_get_packets(pkts, fetch_n, 0) : 0;
+        CarvedObjectList list;
+        memset(&list, 0, sizeof(list));
+        if (pkts && got > 0) object_export_scan_packets(pkts, got, &list);
+        free(pkts);
+
+        AiBuf b; ai_buf_init(&b);
+        ai_buf_append_str(&b, "{\"objects\":[");
+        for (int i = 0; i < list.count; i++) {
+            if (i > 0) ai_buf_append_char(&b, ',');
+            ai_buf_append_char(&b, '{');
+            int f = 1;
+            web_jb_kv_int(&b, &f, "index", i);
+            web_jb_kv_int(&b, &f, "packet_no", list.items[i].packet_no);
+            web_jb_kv_str(&b, &f, "protocol", list.items[i].protocol);
+            web_jb_kv_str(&b, &f, "src_ip", list.items[i].src_ip);
+            web_jb_kv_str(&b, &f, "dst_ip", list.items[i].dst_ip);
+            web_jb_kv_str(&b, &f, "filename", list.items[i].filename);
+            web_jb_kv_str(&b, &f, "content_type", list.items[i].content_type);
+            web_jb_kv_uint(&b, &f, "size", (unsigned long long)list.items[i].size);
+            ai_buf_append_char(&b, '}');
+        }
+        ai_buf_append_str(&b, "]}");
+        object_export_free(&list);
+        int rc = web_send_buf(conn, 200, &b);
+        ai_buf_free(&b);
+        return rc;
+    }
+
+    if (strncmp(u, "/api/siphon/objects/", 20) == 0 && strcmp(m, "GET") == 0) {
+        int idx = atoi(u + 20);
+        int total_in_ring = full_monitor_packet_count();
+        int fetch_n = total_in_ring > 2000 ? 2000 : total_in_ring;
+        PacketRecord *pkts = fetch_n > 0 ? (PacketRecord *)calloc((size_t)fetch_n, sizeof(*pkts)) : NULL;
+        int got = (pkts && fetch_n > 0) ? full_monitor_get_packets(pkts, fetch_n, 0) : 0;
+        CarvedObjectList list;
+        memset(&list, 0, sizeof(list));
+        if (pkts && got > 0) object_export_scan_packets(pkts, got, &list);
+        free(pkts);
+        if (idx < 0 || idx >= list.count) {
+            object_export_free(&list);
+            return web_send_error(conn, 404, "Carved object not found");
+        }
+        int rc = web_send_mem_download(conn, list.items[idx].data, list.items[idx].size,
+                                       "application/octet-stream", list.items[idx].filename);
+        object_export_free(&list);
+        return rc;
+    }
+
+    if (strcmp(u, "/api/siphon/pcap/upload") == 0 && strcmp(m, "POST") == 0) {
+        if (!require_admin(conn, ctx)) return 403;
+        size_t blen = 0;
+        char *body = web_read_body(conn, WEB_MAX_UPLOAD_PCAP, &blen);
+        if (!body || blen < 24) { free(body); return web_send_error(conn, 400, "Invalid or too large PCAP upload"); }
+        char tmp[256];
+        snprintf(tmp, sizeof(tmp), "/tmp/ashwire_upload_%ld.pcap", (long)time(NULL));
+        FILE *f = fopen(tmp, "wb");
+        if (!f) { free(body); return web_send_error(conn, 500, "Unable to stage PCAP"); }
+        fwrite(body, 1, blen, f);
+        fclose(f);
+        free(body);
+
+        int run_ids = web_get_query_int(conn, "run_ids", 1);
+        SiphonReplayStats st;
+        int rc = siphon_replay_file_ex(tmp, 0, 1, run_ids, &st);
+        unlink(tmp);
+        web_auth_audit(&ctx->session, ctx->client_ip, "siphon.pcap_upload", "pcap", "", rc == 0 ? 200 : 400);
+        if (rc != 0) return web_send_error(conn, 400, st.err[0] ? st.err : "PCAP replay failed");
+
+        AiBuf b; ai_buf_init(&b);
+        ai_buf_appendf(&b, "{\"ok\":true,\"packets\":%llu,\"bytes\":%llu,\"alerts\":%llu,\"hosts\":%d}",
+                       (unsigned long long)st.packets, (unsigned long long)st.bytes,
+                       (unsigned long long)st.alerts, st.hosts);
+        int sr = web_send_buf(conn, 200, &b);
+        ai_buf_free(&b);
+        return sr;
+    }
+
+    if (strncmp(u, "/api/siphon/evidence/", 21) == 0 && strcmp(m, "GET") == 0) {
+        const char *fname = u + 21;
+        if (!web_valid_filename(fname))
+            return web_send_error(conn, 400, "Invalid evidence filename");
+        char edir[448], full[512];
+        if (ash_data_path("evidence", edir, sizeof(edir)) != 0)
+            snprintf(edir, sizeof(edir), "/tmp/ashwire/evidence");
+        snprintf(full, sizeof(full), "%s/%s", edir, fname);
+        return web_send_file_download(conn, full, "application/vnd.tcpdump.pcap", fname);
+    }
+
+    return 0;
+}
+
+/* ==================== ATLAS ==================== */
+
+static int handle_atlas(struct mg_connection *conn, const WebReqCtx *ctx) {
+    const char *m = ctx->method;
+    const char *u = ctx->uri;
+
+    if (strcmp(u, "/api/atlas/graph") == 0 && strcmp(m, "GET") == 0) {
+        int show_ext = web_get_query_int(conn, "external", 1);
+        int layout = web_get_query_int(conn, "layout", 0);
+        ScanResults scan;
+        engine_runtime_get_scan(&scan);
+        ScopeCaptureState cst;
+        scope_capture_get_state(&cst);
+        char mips[SCOPE_LIST_MAX][MAX_IP_LEN];
+        int mcnt = scope_list(mips, SCOPE_LIST_MAX);
+
+        AtlasGraph *g = (AtlasGraph *)calloc(1, sizeof(*g));
+        if (!g) return web_send_error(conn, 500, "OOM");
+        atlas_update(&scan, mips, mcnt, cst.capture_all, cst.active_ip,
+                     show_ext, (AtlasLayoutMode)layout, 0.05f, g);
+
+        AtlasAttackPath paths[ATLAS_MAX_ATTACK_PATHS];
+        int pn = atlas_get_attack_paths(paths, ATLAS_MAX_ATTACK_PATHS);
+
+        AiBuf b; ai_buf_init(&b);
+        ai_buf_append_str(&b, "{\"summary\":{");
+        int sf = 1;
+        web_jb_kv_int(&b, &sf, "lan_count", g->lan_count);
+        web_jb_kv_int(&b, &sf, "ext_count", g->ext_count);
+        web_jb_kv_int(&b, &sf, "active_flows", g->active_flows);
+        web_jb_kv_int(&b, &sf, "threat_nodes", g->threat_nodes);
+        web_jb_kv_int(&b, &sf, "blocked_nodes", g->blocked_nodes);
+        web_jb_kv_dbl(&b, &sf, "total_bps", g->total_bps);
+        web_jb_kv_dbl(&b, &sf, "total_pps", g->total_pps);
+        ai_buf_append_str(&b, "},\"nodes\":[");
+        for (int i = 0; i < g->node_count; i++) {
+            const AtlasNode *n = &g->nodes[i];
+            if (i > 0) ai_buf_append_char(&b, ',');
+            ai_buf_append_char(&b, '{');
+            int f = 1;
+            web_jb_kv_int(&b, &f, "id", i);
+            web_jb_kv_str(&b, &f, "key", n->key);
+            web_jb_kv_str(&b, &f, "ip", n->ip);
+            web_jb_kv_str(&b, &f, "mac", n->mac);
+            web_jb_kv_str(&b, &f, "label", n->label);
+            web_jb_kv_str(&b, &f, "vendor", n->vendor);
+            web_jb_kv_int(&b, &f, "kind", (int)n->kind);
+            web_jb_kv_bool(&b, &f, "is_gateway", n->is_gateway);
+            web_jb_kv_bool(&b, &f, "is_local", n->is_local);
+            web_jb_kv_bool(&b, &f, "is_blocked", n->is_blocked);
+            web_jb_kv_bool(&b, &f, "is_rate_limited", n->is_rate_limited);
+            web_jb_kv_dbl(&b, &f, "bps_in", n->bps_in);
+            web_jb_kv_dbl(&b, &f, "bps_out", n->bps_out);
+            web_jb_kv_dbl(&b, &f, "pps", n->pps);
+            web_jb_kv_uint(&b, &f, "attack_score", n->attack_score);
+            web_jb_kv_uint(&b, &f, "victim_score", n->victim_score);
+            web_jb_kv_str(&b, &f, "country", n->geo_country);
+            web_jb_kv_str(&b, &f, "org", n->org_name);
+            web_jb_kv_str(&b, &f, "domain", n->resolved_domain);
+            web_jb_kv_int(&b, &f, "risk_score", n->risk_score);
+            web_jb_kv_dbl(&b, &f, "x", n->x);
+            web_jb_kv_dbl(&b, &f, "y", n->y);
+            web_jb_kv_dbl(&b, &f, "z", n->z);
+            ai_buf_append_char(&b, '}');
+        }
+        ai_buf_append_str(&b, "],\"edges\":[");
+        for (int i = 0; i < g->edge_count; i++) {
+            const AtlasEdge *e = &g->edges[i];
+            if (i > 0) ai_buf_append_char(&b, ',');
+            ai_buf_append_char(&b, '{');
+            int f = 1;
+            web_jb_kv_int(&b, &f, "src", e->src);
+            web_jb_kv_int(&b, &f, "dst", e->dst);
+            web_jb_kv_str(&b, &f, "proto", e->dominant_proto);
+            web_jb_kv_dbl(&b, &f, "bps", e->bps);
+            web_jb_kv_bool(&b, &f, "is_threat", e->is_attack);
+            web_jb_kv_bool(&b, &f, "is_blocked", e->is_blocked);
+            ai_buf_append_char(&b, '}');
+        }
+        ai_buf_append_str(&b, "],\"attack_paths\":[");
+        for (int i = 0; i < pn; i++) {
+            if (i > 0) ai_buf_append_char(&b, ',');
+            ai_buf_append_char(&b, '{');
+            int f = 1;
+            web_jb_kv_int(&b, &f, "killchain", paths[i].killchain);
+            web_jb_kv_dbl(&b, &f, "max_score", paths[i].max_score);
+            web_jb_kv_str(&b, &f, "summary", paths[i].summary);
+            ai_buf_append_str(&b, ",\"hops\":[");
+            for (int h = 0; h < paths[i].hop_count; h++) {
+                if (h > 0) ai_buf_append_char(&b, ',');
+                ai_buf_append_json_str(&b, paths[i].hops[h]);
+            }
+            ai_buf_append_str(&b, "]}");
+        }
+        ai_buf_append_str(&b, "]}");
+        free(g);
+        int rc = web_send_buf(conn, 200, &b);
+        ai_buf_free(&b);
+        return rc;
+    }
+
+    if (strncmp(u, "/api/atlas/geoip/", 17) == 0 && strcmp(m, "POST") == 0) {
+        const char *ip = u + 17;
+        atlas_request_geoip(ip);
+        char country[48] = "", org[64] = "", asn[64] = "";
+        atlas_geoip_lookup_offline(ip, country, sizeof(country), org, sizeof(org), asn, sizeof(asn));
+        AiBuf b; ai_buf_init(&b);
+        ai_buf_append_char(&b, '{');
+        int f = 1;
+        web_jb_kv_str(&b, &f, "ip", ip);
+        web_jb_kv_str(&b, &f, "country", country);
+        web_jb_kv_str(&b, &f, "org", org);
+        web_jb_kv_str(&b, &f, "asn", asn);
+        ai_buf_append_char(&b, '}');
+        int rc = web_send_buf(conn, 200, &b);
+        ai_buf_free(&b);
+        return rc;
+    }
+
+    return 0;
+}
+
+/* ==================== SONAR ==================== */
+
+static int handle_sonar(struct mg_connection *conn, const WebReqCtx *ctx) {
+    const char *m = ctx->method;
+    const char *u = ctx->uri;
+
+    if (strcmp(u, "/api/sonar/scan") == 0) {
+        if (strcmp(m, "POST") == 0) {
+            if (!require_admin(conn, ctx)) return 403;
+            AiJsonVal *body = web_read_json(conn, 16384);
+            if (!body) return web_send_error(conn, 400, "Invalid JSON");
+            const char *target = ai_json_obj_str(body, "targets");
+            const char *ports_s = ai_json_obj_str(body, "ports");
+            int scan_type = ai_json_obj_int(body, "type", 0);
+            int audit = ai_json_obj_bool(body, "audit", 0);
+            if (!target || !target[0]) {
+                ai_json_free(body);
+                return web_send_error(conn, 400, "targets is required");
+            }
+            char expanded[64][MAX_IP_LEN];
+            char err[160] = "";
+            int tn = portscan_expand_targets(target, expanded, 64, err, sizeof(err));
+            if (tn <= 0) { ai_json_free(body); return web_send_error(conn, 400, err[0] ? err : "Invalid target"); }
+
+            PortSpec spec;
+            memset(&spec, 0, sizeof(spec));
+            if (ports_s && ports_s[0] && strcasecmp(ports_s, "top100") != 0) {
+                if (!portscan_parse_ports(ports_s, &spec, err, sizeof(err))) {
+                    ai_json_free(body);
+                    return web_send_error(conn, 400, err[0] ? err : "Invalid port spec");
+                }
+            } else {
+                portscan_spec_top(&spec, 100);
+            }
+            portscan_set_active_audit(audit);
+            const char *ptrs[64];
+            for (int i = 0; i < tn; i++) ptrs[i] = expanded[i];
+            int rc = demo_is_active() ? 0 : portscan_start_multi(ptrs, tn, (PortScanType)scan_type, &spec, PS_MODE_PARALLEL);
+            ai_json_free(body);
+            web_auth_audit(&ctx->session, ctx->client_ip, "sonar.scan_start", target, "", rc == 0 ? 200 : 500);
+            return web_send_ok(conn, "SONAR scan started");
+        }
+        if (strcmp(m, "DELETE") == 0) {
+            if (!require_admin(conn, ctx)) return 403;
+            portscan_stop();
+            web_auth_audit(&ctx->session, ctx->client_ip, "sonar.scan_stop", "", "", 200);
+            return web_send_ok(conn, "SONAR scan stopped");
+        }
+    }
+
+    if (strcmp(u, "/api/sonar/results") == 0 && strcmp(m, "GET") == 0) {
+        char target_ip[MAX_IP_LEN] = "";
+        web_get_query_param(conn, "ip", target_ip, sizeof(target_ip));
+
+        if (target_ip[0]) {
+            PortScanResults res;
+            memset(&res, 0, sizeof(res));
+            if (!portscan_get_results(target_ip, &res))
+                return web_send_error(conn, 404, "Target scan results not found");
+            AiBuf b; ai_buf_init(&b);
+            ai_buf_append_char(&b, '{');
+            int f = 1;
+            web_jb_kv_str(&b, &f, "target_ip", res.target_ip);
+            web_jb_kv_str(&b, &f, "os_guess", res.os_guess);
+            web_jb_kv_int(&b, &f, "os_confidence", res.os_confidence);
+            web_jb_kv_int(&b, &f, "open_count", res.open_count);
+            web_jb_kv_int(&b, &f, "total_vulns", res.total_vulns_found);
+            web_jb_kv_dbl(&b, &f, "max_cvss", res.max_cvss);
+            web_jb_kv_bool(&b, &f, "is_scanning", res.is_scanning);
+            ai_buf_append_str(&b, ",\"ports\":[");
+            for (int i = 0; i < res.ports_count; i++) {
+                const PortResult *pr = &res.ports[i];
+                if (i > 0) ai_buf_append_char(&b, ',');
+                ai_buf_append_char(&b, '{');
+                int pf = 1;
+                web_jb_kv_int(&b, &pf, "port", pr->port);
+                web_jb_kv_str(&b, &pf, "status", portscan_status_name(pr->status));
+                web_jb_kv_str(&b, &pf, "service", pr->service);
+                web_jb_kv_str(&b, &pf, "product", pr->product);
+                web_jb_kv_str(&b, &pf, "version", pr->version);
+                web_jb_kv_str(&b, &pf, "info", pr->info);
+                web_jb_kv_bool(&b, &pf, "is_ssl", pr->is_ssl);
+                ai_buf_append_str(&b, ",\"vulns\":[");
+                for (int v = 0; v < pr->vuln_count; v++) {
+                    if (v > 0) ai_buf_append_char(&b, ',');
+                    ai_buf_append_char(&b, '{');
+                    int vf = 1;
+                    web_jb_kv_str(&b, &vf, "cve", pr->vulns[v].cve_id);
+                    web_jb_kv_str(&b, &vf, "severity", pr->vulns[v].severity);
+                    web_jb_kv_dbl(&b, &vf, "cvss", pr->vulns[v].cvss);
+                    web_jb_kv_bool(&b, &vf, "kev", pr->vulns[v].kev);
+                    web_jb_kv_dbl(&b, &vf, "epss", pr->vulns[v].epss);
+                    web_jb_kv_str(&b, &vf, "summary", pr->vulns[v].description);
+                    ai_buf_append_char(&b, '}');
+                }
+                ai_buf_append_str(&b, "]}");
+            }
+            ai_buf_append_str(&b, "]}");
+            portscan_free_results(&res);
+            int rc = web_send_buf(conn, 200, &b);
+            ai_buf_free(&b);
+            return rc;
+        }
+
+        PortScanTargetSummary sums[64];
+        int n = portscan_get_all_results(sums, 64);
+        AiBuf b; ai_buf_init(&b);
+        ai_buf_appendf(&b, "{\"running\":%s,\"targets\":[", portscan_is_running() ? "true" : "false");
+        for (int i = 0; i < n; i++) {
+            if (i > 0) ai_buf_append_char(&b, ',');
+            ai_buf_append_char(&b, '{');
+            int f = 1;
+            web_jb_kv_str(&b, &f, "target_ip", sums[i].target_ip);
+            web_jb_kv_str(&b, &f, "scan_type", portscan_type_name(sums[i].scan_type));
+            web_jb_kv_bool(&b, &f, "is_scanning", sums[i].is_scanning);
+            web_jb_kv_bool(&b, &f, "scan_complete", sums[i].scan_complete);
+            web_jb_kv_int(&b, &f, "open_count", sums[i].open_count);
+            web_jb_kv_int(&b, &f, "total_scanned", sums[i].total_scanned);
+            web_jb_kv_int(&b, &f, "total_target_ports", sums[i].total_target_ports);
+            web_jb_kv_int(&b, &f, "total_vulns", sums[i].total_vulns_found);
+            web_jb_kv_int(&b, &f, "crit_vulns", sums[i].crit_vuln_count);
+            web_jb_kv_dbl(&b, &f, "max_cvss", sums[i].max_cvss);
+            ai_buf_append_char(&b, '}');
+        }
+        ai_buf_append_str(&b, "]}");
+        int rc = web_send_buf(conn, 200, &b);
+        ai_buf_free(&b);
+        return rc;
+    }
+
+    if (strcmp(u, "/api/sonar/import") == 0 && strcmp(m, "POST") == 0) {
+        if (!require_admin(conn, ctx)) return 403;
+        size_t blen = 0;
+        char *body = web_read_body(conn, WEB_MAX_UPLOAD_DOC, &blen);
+        if (!body || blen == 0) { free(body); return web_send_error(conn, 400, "Empty scan import"); }
+        SonarImportStats st;
+        memset(&st, 0, sizeof(st));
+        int rc = sonar_import_buffer(body, blen, &st);
+        free(body);
+        web_auth_audit(&ctx->session, ctx->client_ip, "sonar.import", sonar_import_format_name(st.format), "", rc == 0 ? 200 : 400);
+        if (rc != 0) return web_send_error(conn, 400, st.err[0] ? st.err : "Unsupported scan format");
+        AiBuf b; ai_buf_init(&b);
+        ai_buf_appendf(&b, "{\"ok\":true,\"format\":\"%s\",\"hosts\":%d,\"ports\":%d,\"vulns\":%d}",
+                       sonar_import_format_name(st.format), st.hosts_imported, st.ports_imported, st.vulns_imported);
+        int sr = web_send_buf(conn, 200, &b);
+        ai_buf_free(&b);
+        return sr;
+    }
+
+    if (strcmp(u, "/api/sonar/cve/update") == 0 && strcmp(m, "POST") == 0) {
+        if (!require_admin(conn, ctx)) return 403;
+        char outp[512] = "";
+        ash_config_path("cve_nvd.tsv", outp, sizeof(outp));
+        CveUpdateStats st;
+        char err[256] = "";
+        int rc = cve_update_run(NULL, NULL, NULL, outp[0] ? outp : NULL, 2, 0, &st, err, sizeof(err));
+        if (rc == 0) portscan_recheck_vulns();
+        web_auth_audit(&ctx->session, ctx->client_ip, "sonar.cve_update", "cve_nvd", "", rc == 0 ? 200 : 500);
+        if (rc != 0) return web_send_error(conn, 500, err[0] ? err : "CVE update failed");
+        return web_send_ok(conn, "CVE database updated");
+    }
+
+    if (strcmp(u, "/api/sonar/probes") == 0) {
+        if (strcmp(m, "GET") == 0) {
+            SonarYamlProbe list[SONAR_YAML_MAX_PROBES];
+            int n = sonar_yaml_list(list, SONAR_YAML_MAX_PROBES);
+            AiBuf b; ai_buf_init(&b);
+            ai_buf_append_str(&b, "{\"probes\":[");
+            for (int i = 0; i < n; i++) {
+                if (i > 0) ai_buf_append_char(&b, ',');
+                ai_buf_append_char(&b, '{');
+                int f = 1;
+                web_jb_kv_str(&b, &f, "id", list[i].id);
+                web_jb_kv_str(&b, &f, "name", list[i].name);
+                web_jb_kv_str(&b, &f, "severity", list[i].severity);
+                web_jb_kv_str(&b, &f, "protocol", list[i].protocol);
+                web_jb_kv_str(&b, &f, "path", list[i].path);
+                web_jb_kv_str(&b, &f, "source_file", list[i].source_file);
+                ai_buf_append_char(&b, '}');
+            }
+            ai_buf_append_str(&b, "]}");
+            int rc = web_send_buf(conn, 200, &b);
+            ai_buf_free(&b);
+            return rc;
+        }
+        if (strcmp(m, "POST") == 0) {
+            if (!require_admin(conn, ctx)) return 403;
+            AiJsonVal *body = web_read_json(conn, WEB_MAX_UPLOAD_DOC);
+            if (!body) return web_send_error(conn, 400, "Invalid JSON");
+            const char *fname = ai_json_obj_str(body, "filename");
+            const char *yaml = ai_json_obj_str(body, "content");
+            if (!fname || !web_valid_filename(fname) || !yaml) {
+                ai_json_free(body);
+                return web_send_error(conn, 400, "Valid filename and YAML content required");
+            }
+            char pdir[448], fpath[512];
+            ash_config_path("probes", pdir, sizeof(pdir));
+            ash_ensure_dir(pdir, 0700);
+            snprintf(fpath, sizeof(fpath), "%s/%s", pdir, fname);
+            FILE *f = fopen(fpath, "wb");
+            if (!f) { ai_json_free(body); return web_send_error(conn, 500, "Write failed"); }
+            fwrite(yaml, 1, strlen(yaml), f);
+            fclose(f);
+            sonar_yaml_reload();
+            ai_json_free(body);
+            web_auth_audit(&ctx->session, ctx->client_ip, "sonar.probe_upload", fname, "", 200);
+            return web_send_ok(conn, "Custom YAML probe uploaded");
+        }
+    }
+
+    return 0;
+}
+
+/* ==================== ARBITER ==================== */
+
+static int handle_arbiter(struct mg_connection *conn, const WebReqCtx *ctx) {
+    const char *m = ctx->method;
+    const char *u = ctx->uri;
+
+    if (strcmp(u, "/api/arbiter/rules") == 0) {
+        if (strcmp(m, "GET") == 0) {
+            ArbiterStats st; arbiter_get_stats(&st);
+            int n = arbiter_rule_count();
+            AiBuf b; ai_buf_init(&b);
+            ai_buf_append_str(&b, "{\"stats\":{");
+            int sf = 1;
+            web_jb_kv_bool(&b, &sf, "enabled", st.enabled);
+            web_jb_kv_bool(&b, &sf, "raw_ready", st.raw_ready);
+            web_jb_kv_bool(&b, &sf, "fw_ready", st.fw_ready);
+            web_jb_kv_uint(&b, &sf, "sinkholed", st.sinkholed);
+            web_jb_kv_uint(&b, &sf, "rst_sent", st.rst_sent);
+            web_jb_kv_uint(&b, &sf, "sent_total", st.sent_total);
+            ai_buf_append_str(&b, "},\"rules\":[");
+            for (int i = 0; i < n; i++) {
+                ArbiterRule r;
+                if (arbiter_get_rule(i, &r) != 0) continue;
+                if (i > 0) ai_buf_append_char(&b, ',');
+                ai_buf_append_char(&b, '{');
+                int f = 1;
+                web_jb_kv_int(&b, &f, "index", i);
+                web_jb_kv_str(&b, &f, "ip", r.ip);
+                web_jb_kv_str(&b, &f, "domain", r.domain);
+                web_jb_kv_int(&b, &f, "mode", r.mode);
+                web_jb_kv_bool(&b, &f, "enabled", r.enabled);
+                web_jb_kv_uint(&b, &f, "hits", r.hits);
+                ai_buf_append_char(&b, '}');
+            }
+            ai_buf_append_str(&b, "]}");
+            int rc = web_send_buf(conn, 200, &b);
+            ai_buf_free(&b);
+            return rc;
+        }
+        if (strcmp(m, "POST") == 0) {
+            if (!require_admin(conn, ctx)) return 403;
+            AiJsonVal *body = web_read_json(conn, 8192);
+            if (!body) return web_send_error(conn, 400, "Invalid JSON");
+            const char *ip = ai_json_obj_str(body, "ip");
+            const char *dom = ai_json_obj_str(body, "domain");
+            int mode = ai_json_obj_int(body, "mode", ARB_MODE_BOTH);
+            if (!dom || !dom[0]) { ai_json_free(body); return web_send_error(conn, 400, "domain is required"); }
+            int rc = arbiter_add_rule((ip && ip[0]) ? ip : "*", dom, mode);
+            if (rc >= 0 && !demo_is_active()) {
+                storage_save_arbiter_rule((ip && ip[0]) ? ip : "*", dom, mode);
+                arbiter_fw_prime((ip && ip[0]) ? ip : "*", dom);
+            }
+            ai_json_free(body);
+            web_auth_audit(&ctx->session, ctx->client_ip, "arbiter.rule_add", dom, ip ? ip : "*", rc >= 0 ? 200 : 400);
+            if (rc < 0) return web_send_error(conn, 400, "Failed to add block rule");
+            return web_send_ok(conn, "Domain block rule added");
+        }
+    }
+
+    if (strncmp(u, "/api/arbiter/rules/", 19) == 0 && strcmp(m, "DELETE") == 0) {
+        if (!require_admin(conn, ctx)) return 403;
+        int idx = atoi(u + 19);
+        ArbiterRule r;
+        if (arbiter_get_rule(idx, &r) == 0) {
+            arbiter_remove_rule(idx);
+            if (!demo_is_active()) {
+                storage_delete_arbiter_rule(r.ip, r.domain);
+                arbiter_fw_unblock_domain(r.ip, r.domain);
+            }
+            web_auth_audit(&ctx->session, ctx->client_ip, "arbiter.rule_del", r.domain, r.ip, 200);
+        }
+        return web_send_ok(conn, "Rule removed");
+    }
+
+    if (strcmp(u, "/api/arbiter/observations") == 0 && strcmp(m, "GET") == 0) {
+        ArbiterObs *obs = (ArbiterObs *)calloc(256, sizeof(*obs));
+        if (!obs) return web_send_error(conn, 500, "OOM");
+        int n = arbiter_observations(obs, 256);
+        AiBuf b; ai_buf_init(&b);
+        ai_buf_append_str(&b, "{\"observations\":[");
+        for (int i = 0; i < n; i++) {
+            if (i > 0) ai_buf_append_char(&b, ',');
+            ai_buf_append_char(&b, '{');
+            int f = 1;
+            web_jb_kv_str(&b, &f, "ip", obs[i].ip);
+            web_jb_kv_str(&b, &f, "domain", obs[i].domain);
+            web_jb_kv_int(&b, &f, "kind", obs[i].kind);
+            web_jb_kv_uint(&b, &f, "count", obs[i].count);
+            web_jb_kv_bool(&b, &f, "blocked", obs[i].blocked);
+            ai_buf_append_char(&b, '}');
+        }
+        ai_buf_append_str(&b, "]}");
+        free(obs);
+        int rc = web_send_buf(conn, 200, &b);
+        ai_buf_free(&b);
+        return rc;
+    }
+
+    if (strcmp(u, "/api/arbiter/ratelimits") == 0) {
+        if (strcmp(m, "GET") == 0) {
+            ArbiterRateLimitRule list[128];
+            int cnt = 0;
+            arbiter_ratelimit_list(list, 128, &cnt);
+            AiBuf b; ai_buf_init(&b);
+            ai_buf_append_str(&b, "{\"ratelimits\":[");
+            for (int i = 0; i < cnt; i++) {
+                if (i > 0) ai_buf_append_char(&b, ',');
+                ai_buf_append_char(&b, '{');
+                int f = 1;
+                web_jb_kv_str(&b, &f, "ip", list[i].target_ip);
+                web_jb_kv_int(&b, &f, "down_kbps", list[i].down_kbps);
+                web_jb_kv_int(&b, &f, "up_kbps", list[i].up_kbps);
+                web_jb_kv_bool(&b, &f, "applied", list[i].applied);
+                web_jb_kv_int(&b, &f, "error", list[i].error);
+                web_jb_kv_str(&b, &f, "error_text", arbiter_ratelimit_strerror(list[i].error));
+                ai_buf_append_char(&b, '}');
+            }
+            ai_buf_append_str(&b, "]}");
+            int rc = web_send_buf(conn, 200, &b);
+            ai_buf_free(&b);
+            return rc;
+        }
+        if (strcmp(m, "POST") == 0) {
+            if (!require_admin(conn, ctx)) return 403;
+            AiJsonVal *body = web_read_json(conn, 4096);
+            if (!body) return web_send_error(conn, 400, "Invalid JSON");
+            const char *ip = ai_json_obj_str(body, "ip");
+            int dn = ai_json_obj_int(body, "down_kbps", 0);
+            int up = ai_json_obj_int(body, "up_kbps", 0);
+            if (!ip || !ip[0]) { ai_json_free(body); return web_send_error(conn, 400, "ip is required"); }
+            int rc = arbiter_ratelimit_set(ip, dn, up);
+            if (rc == ARB_RL_OK && !demo_is_active()) storage_save_ratelimit(ip, (uint32_t)dn, (uint32_t)up);
+            ai_json_free(body);
+            char p[96]; snprintf(p, sizeof(p), "{\"down\":%d,\"up\":%d}", dn, up);
+            web_auth_audit(&ctx->session, ctx->client_ip, "arbiter.ratelimit_set", ip, p, rc == ARB_RL_OK ? 200 : 400);
+            if (rc != ARB_RL_OK) return web_send_error(conn, 400, arbiter_ratelimit_strerror(rc));
+            return web_send_ok(conn, "Rate limit applied");
+        }
+    }
+
+    if (strncmp(u, "/api/arbiter/ratelimits/", 24) == 0 && strcmp(m, "DELETE") == 0) {
+        if (!require_admin(conn, ctx)) return 403;
+        const char *ip = u + 24;
+        arbiter_ratelimit_remove(ip);
+        if (!demo_is_active()) storage_delete_ratelimit(ip);
+        web_auth_audit(&ctx->session, ctx->client_ip, "arbiter.ratelimit_del", ip, "", 200);
+        return web_send_ok(conn, "Rate limit removed");
+    }
+
+    if (strcmp(u, "/api/arbiter/backend") == 0) {
+        if (strcmp(m, "GET") == 0) {
+            AiBuf b; ai_buf_init(&b);
+            ai_buf_append_char(&b, '{');
+            int f = 1;
+            web_jb_kv_bool(&b, &f, "active", arbiter_backend_active());
+            web_jb_kv_str(&b, &f, "type", arbiter_backend_type_name(arbiter_backend_active_type()));
+            web_jb_kv_bool(&b, &f, "nft_available", arbiter_nft_available());
+            web_jb_kv_bool(&b, &f, "doh_block", arbiter_doh_block_get());
+            ai_buf_append_char(&b, '}');
+            int rc = web_send_buf(conn, 200, &b);
+            ai_buf_free(&b);
+            return rc;
+        }
+        if (strcmp(m, "PUT") == 0) {
+            if (!require_admin(conn, ctx)) return 403;
+            AiJsonVal *body = web_read_json(conn, 8192);
+            if (!body) return web_send_error(conn, 400, "Invalid JSON");
+            if (ai_json_obj_get(body, "doh_block")) {
+                int doh = ai_json_obj_bool(body, "doh_block", 0);
+                arbiter_doh_block_set(doh);
+                if (!demo_is_active()) arbiter_doh_block_apply(doh);
+            }
+            const char *btype = ai_json_obj_str(body, "type");
+            if (btype && btype[0]) {
+                ArbiterBackendConfig cfg;
+                memset(&cfg, 0, sizeof(cfg));
+                cfg.type = (ArbiterBackendType)arbiter_backend_parse_type(btype);
+                const char *s;
+                if ((s = ai_json_obj_str(body, "endpoint")) != NULL) snprintf(cfg.endpoint, sizeof(cfg.endpoint), "%s", s);
+                if ((s = ai_json_obj_str(body, "username")) != NULL) snprintf(cfg.username, sizeof(cfg.username), "%s", s);
+                if ((s = ai_json_obj_str(body, "password")) != NULL) snprintf(cfg.password, sizeof(cfg.password), "%s", s);
+                if ((s = ai_json_obj_str(body, "token")) != NULL) snprintf(cfg.token, sizeof(cfg.token), "%s", s);
+                cfg.tls_verify = ai_json_obj_bool(body, "tls_verify", 1);
+                cfg.timeout_ms = 2500;
+                arbiter_backend_configure(&cfg);
+            }
+            ai_json_free(body);
+            web_auth_audit(&ctx->session, ctx->client_ip, "arbiter.backend_update", btype ? btype : "doh", "", 200);
+            return web_send_ok(conn, "Arbiter backend updated");
+        }
+    }
+
+    return 0;
+}
+
+/* ==================== AEGIS (Sentinel) ==================== */
+
+static int handle_aegis(struct mg_connection *conn, const WebReqCtx *ctx) {
+    const char *m = ctx->method;
+    const char *u = ctx->uri;
+
+    if (strcmp(u, "/api/aegis/mode") == 0) {
+        if (strcmp(m, "GET") == 0) {
+            AegisStats st; aegis_get_stats(&st);
+            AiBuf b; ai_buf_init(&b);
+            ai_buf_append_char(&b, '{');
+            int f = 1;
+            web_jb_kv_int(&b, &f, "mode", (int)st.mode);
+            web_jb_kv_str(&b, &f, "mode_name", aegis_mode_name(st.mode));
+            web_jb_kv_int(&b, &f, "rule_count", st.rule_count);
+            web_jb_kv_int(&b, &f, "enabled_rules", st.enabled_rules);
+            web_jb_kv_int(&b, &f, "pending_count", st.pending_count);
+            web_jb_kv_int(&b, &f, "active_count", st.active_count);
+            web_jb_kv_int(&b, &f, "safelist_count", st.safelist_count);
+            web_jb_kv_uint(&b, &f, "total_triggers", (unsigned long long)st.total_triggers);
+            web_jb_kv_uint(&b, &f, "total_reverted", (unsigned long long)st.total_reverted);
+            ai_buf_append_char(&b, '}');
+            int rc = web_send_buf(conn, 200, &b);
+            ai_buf_free(&b);
+            return rc;
+        }
+        if (strcmp(m, "PUT") == 0) {
+            if (!require_admin(conn, ctx)) return 403;
+            AiJsonVal *body = web_read_json(conn, 4096);
+            if (!body) return web_send_error(conn, 400, "Invalid JSON");
+            int mode = ai_json_obj_int(body, "mode", (int)AEGIS_MODE_DRYRUN);
+            if (mode < 0 || mode > 3) { ai_json_free(body); return web_send_error(conn, 400, "mode must be 0..3"); }
+            aegis_set_mode((AegisMode)mode);
+            ai_json_free(body);
+            web_auth_audit(&ctx->session, ctx->client_ip, "aegis.mode_set", aegis_mode_name((AegisMode)mode), "", 200);
+            return web_send_ok(conn, "Sentinel mode updated");
+        }
+    }
+
+    if (strcmp(u, "/api/aegis/rules") == 0) {
+        if (strcmp(m, "GET") == 0) {
+            AegisRule rules[AEGIS_MAX_RULES];
+            int n = aegis_get_rules(rules, AEGIS_MAX_RULES);
+            AiBuf b; ai_buf_init(&b);
+            ai_buf_append_str(&b, "{\"rules\":[");
+            for (int i = 0; i < n; i++) {
+                if (i > 0) ai_buf_append_char(&b, ',');
+                ai_buf_append_char(&b, '{');
+                int f = 1;
+                web_jb_kv_int(&b, &f, "id", rules[i].id);
+                web_jb_kv_str(&b, &f, "name", rules[i].name);
+                web_jb_kv_bool(&b, &f, "enabled", rules[i].enabled);
+                web_jb_kv_int(&b, &f, "trigger", (int)rules[i].trigger);
+                web_jb_kv_str(&b, &f, "trigger_name", aegis_trigger_name(rules[i].trigger));
+                web_jb_kv_int(&b, &f, "min_sev", rules[i].min_sev);
+                web_jb_kv_int(&b, &f, "min_conf", rules[i].min_conf);
+                web_jb_kv_str(&b, &f, "pattern", rules[i].pattern);
+                web_jb_kv_uint(&b, &f, "actions", rules[i].actions);
+                web_jb_kv_int(&b, &f, "ttl_sec", rules[i].ttl_sec);
+                web_jb_kv_int(&b, &f, "cooldown_sec", rules[i].cooldown_sec);
+                web_jb_kv_uint(&b, &f, "trigger_count", rules[i].trigger_count);
+                ai_buf_append_char(&b, '}');
+            }
+            ai_buf_append_str(&b, "]}");
+            int rc = web_send_buf(conn, 200, &b);
+            ai_buf_free(&b);
+            return rc;
+        }
+        if (strcmp(m, "POST") == 0 || strcmp(m, "PUT") == 0) {
+            if (!require_admin(conn, ctx)) return 403;
+            AiJsonVal *body = web_read_json(conn, 8192);
+            if (!body) return web_send_error(conn, 400, "Invalid JSON");
+            AegisRule r;
+            memset(&r, 0, sizeof(r));
+            r.id = ai_json_obj_int(body, "id", 0);
+            const char *nm = ai_json_obj_str(body, "name");
+            snprintf(r.name, sizeof(r.name), "%s", (nm && nm[0]) ? nm : "Custom Rule");
+            r.enabled = ai_json_obj_bool(body, "enabled", 1);
+            r.trigger = (AegisTriggerKind)ai_json_obj_int(body, "trigger", 0);
+            r.min_sev = ai_json_obj_int(body, "min_sev", 3);
+            r.min_conf = ai_json_obj_int(body, "min_conf", 60);
+            const char *pat = ai_json_obj_str(body, "pattern");
+            if (pat) snprintf(r.pattern, sizeof(r.pattern), "%s", pat);
+            r.actions = (unsigned)ai_json_obj_int(body, "actions", (int)AEGIS_ACT_NOTIFY);
+            r.ttl_sec = ai_json_obj_int(body, "ttl_sec", 300);
+            r.cooldown_sec = ai_json_obj_int(body, "cooldown_sec", 60);
+            int id = aegis_upsert_rule(&r);
+            ai_json_free(body);
+            web_auth_audit(&ctx->session, ctx->client_ip, "aegis.rule_upsert", r.name, "", id > 0 ? 200 : 400);
+            return web_send_ok(conn, "Playbook rule saved");
+        }
+    }
+
+    if (strncmp(u, "/api/aegis/rules/", 17) == 0) {
+        int id = atoi(u + 17);
+        if (strcmp(m, "DELETE") == 0) {
+            if (!require_admin(conn, ctx)) return 403;
+            aegis_delete_rule(id);
+            web_auth_audit(&ctx->session, ctx->client_ip, "aegis.rule_del", u + 17, "", 200);
+            return web_send_ok(conn, "Playbook rule deleted");
+        }
+        if (strcmp(m, "POST") == 0) {
+            if (!require_admin(conn, ctx)) return 403;
+            aegis_toggle_rule(id);
+            return web_send_ok(conn, "Playbook rule toggled");
+        }
+    }
+
+    if (strcmp(u, "/api/aegis/events") == 0 && strcmp(m, "GET") == 0) {
+        AegisEvent *evs = (AegisEvent *)calloc(AEGIS_MAX_EVENTS, sizeof(*evs));
+        if (!evs) return web_send_error(conn, 500, "OOM");
+        int n = aegis_get_events(evs, AEGIS_MAX_EVENTS);
+        AiBuf b; ai_buf_init(&b);
+        ai_buf_append_str(&b, "{\"events\":[");
+        for (int i = 0; i < n; i++) {
+            if (i > 0) ai_buf_append_char(&b, ',');
+            ai_buf_append_char(&b, '{');
+            int f = 1;
+            web_jb_kv_int(&b, &f, "id", evs[i].id);
+            web_jb_kv_int(&b, &f, "created_ts", (long long)evs[i].created_ts);
+            web_jb_kv_int(&b, &f, "expires_ts", (long long)evs[i].expires_ts);
+            web_jb_kv_int(&b, &f, "status", (int)evs[i].status);
+            web_jb_kv_str(&b, &f, "status_name", aegis_status_name(evs[i].status));
+            web_jb_kv_str(&b, &f, "rule_name", evs[i].rule_name);
+            web_jb_kv_str(&b, &f, "target_ip", evs[i].target_ip);
+            web_jb_kv_str(&b, &f, "target_mac", evs[i].target_mac);
+            web_jb_kv_str(&b, &f, "domain", evs[i].domain);
+            web_jb_kv_str(&b, &f, "detail", evs[i].detail);
+            web_jb_kv_str(&b, &f, "outcome", evs[i].outcome);
+            web_jb_kv_uint(&b, &f, "actions", evs[i].actions);
+            ai_buf_append_char(&b, '}');
+        }
+        ai_buf_append_str(&b, "]}");
+        free(evs);
+        int rc = web_send_buf(conn, 200, &b);
+        ai_buf_free(&b);
+        return rc;
+    }
+
+    if (strncmp(u, "/api/aegis/events/", 18) == 0 && strcmp(m, "POST") == 0) {
+        if (!require_admin(conn, ctx)) return 403;
+        int id = atoi(u + 18);
+        const char *act = strchr(u + 18, '/');
+        if (act) {
+            act++;
+            if (strcmp(act, "approve") == 0) {
+                aegis_approve_event(id);
+                web_auth_audit(&ctx->session, ctx->client_ip, "aegis.approve", u + 18, "", 200);
+                return web_send_ok(conn, "Action approved");
+            }
+            if (strcmp(act, "reject") == 0) {
+                aegis_reject_event(id);
+                web_auth_audit(&ctx->session, ctx->client_ip, "aegis.reject", u + 18, "", 200);
+                return web_send_ok(conn, "Action rejected");
+            }
+            if (strcmp(act, "revert") == 0) {
+                aegis_revert_event(id);
+                web_auth_audit(&ctx->session, ctx->client_ip, "aegis.revert", u + 18, "", 200);
+                return web_send_ok(conn, "Action reverted");
+            }
+        }
+    }
+
+    if (strcmp(u, "/api/aegis/emergency-undo") == 0 && strcmp(m, "POST") == 0) {
+        if (!require_admin(conn, ctx)) return 403;
+        int n = aegis_revert_all_active();
+        web_auth_audit(&ctx->session, ctx->client_ip, "aegis.emergency_undo", "*", "", 200);
+        AiBuf b; ai_buf_init(&b);
+        ai_buf_appendf(&b, "{\"ok\":true,\"reverted\":%d}", n);
+        int rc = web_send_buf(conn, 200, &b);
+        ai_buf_free(&b);
+        return rc;
+    }
+
+    if (strcmp(u, "/api/aegis/safelist") == 0) {
+        if (strcmp(m, "GET") == 0) {
+            AegisSafeEntry list[AEGIS_MAX_SAFELIST];
+            int n = aegis_get_safelist(list, AEGIS_MAX_SAFELIST);
+            AiBuf b; ai_buf_init(&b);
+            ai_buf_append_str(&b, "{\"safelist\":[");
+            for (int i = 0; i < n; i++) {
+                if (i > 0) ai_buf_append_char(&b, ',');
+                ai_buf_append_char(&b, '{');
+                int f = 1;
+                web_jb_kv_int(&b, &f, "index", i);
+                web_jb_kv_str(&b, &f, "value", list[i].value);
+                web_jb_kv_str(&b, &f, "note", list[i].note);
+                ai_buf_append_char(&b, '}');
+            }
+            ai_buf_append_str(&b, "]}");
+            int rc = web_send_buf(conn, 200, &b);
+            ai_buf_free(&b);
+            return rc;
+        }
+        if (strcmp(m, "PUT") == 0 || strcmp(m, "POST") == 0) {
+            if (!require_admin(conn, ctx)) return 403;
+            AiJsonVal *body = web_read_json(conn, 4096);
+            if (!body) return web_send_error(conn, 400, "Invalid JSON");
+            const char *val = ai_json_obj_str(body, "value");
+            const char *note = ai_json_obj_str(body, "note");
+            if (val && val[0]) aegis_safelist_add(val, note ? note : "");
+            ai_json_free(body);
+            web_auth_audit(&ctx->session, ctx->client_ip, "aegis.safelist_add", val ? val : "", "", 200);
+            return web_send_ok(conn, "Added to safe devices");
+        }
+    }
+
+    if (strncmp(u, "/api/aegis/safelist/", 20) == 0 && strcmp(m, "DELETE") == 0) {
+        if (!require_admin(conn, ctx)) return 403;
+        aegis_safelist_remove(atoi(u + 20));
+        return web_send_ok(conn, "Removed from safe devices");
+    }
+
+    return 0;
+}
+
+/* ==================== DOSSIER ==================== */
+
+static DossierSnapshot *build_live_dossier(void) {
+    DossierSnapshot *snap = dossier_alloc_snapshot();
+    if (!snap) return NULL;
+    ScanResults scan;
+    engine_runtime_get_scan(&scan);
+    ScopeCaptureState cst;
+    scope_capture_get_state(&cst);
+    char mips[SCOPE_LIST_MAX][MAX_IP_LEN];
+    int mcnt = scope_list(mips, SCOPE_LIST_MAX);
+    dossier_build_snapshot(&scan, mips, mcnt, cst.capture_all, cst.active_ip, snap);
+    return snap;
+}
+
+static int handle_dossier(struct mg_connection *conn, const WebReqCtx *ctx) {
+    const char *m = ctx->method;
+    const char *u = ctx->uri;
+
+    if (strcmp(u, "/api/dossier/summary") == 0 && strcmp(m, "GET") == 0) {
+        DossierSnapshot *snap = build_live_dossier();
+        if (!snap) return web_send_error(conn, 500, "OOM");
+        AiBuf b; ai_buf_init(&b);
+        ai_buf_append_char(&b, '{');
+        int f = 1;
+        web_jb_kv_str(&b, &f, "posture_grade", snap->posture_letter);
+        web_jb_kv_int(&b, &f, "risk_avg", snap->risk_avg);
+        web_jb_kv_int(&b, &f, "risk_max", snap->risk_max);
+        web_jb_kv_int(&b, &f, "host_count", snap->host_count);
+        web_jb_kv_int(&b, &f, "cnt_critical", snap->cnt_critical);
+        web_jb_kv_int(&b, &f, "cnt_high", snap->cnt_high);
+        web_jb_kv_int(&b, &f, "cnt_medium", snap->cnt_medium);
+        web_jb_kv_int(&b, &f, "cnt_low", snap->cnt_low);
+        web_jb_kv_int(&b, &f, "cnt_clean", snap->cnt_clean);
+        web_jb_kv_int(&b, &f, "total_open_ports", snap->total_open_ports);
+        web_jb_kv_int(&b, &f, "total_vulns", snap->total_vulns);
+        web_jb_kv_int(&b, &f, "total_alerts", snap->total_alerts);
+        ai_buf_append_str(&b, ",\"hosts\":[");
+        for (int i = 0; i < snap->host_count; i++) {
+            const DossierHost *h = &snap->hosts[i];
+            if (i > 0) ai_buf_append_char(&b, ',');
+            ai_buf_append_char(&b, '{');
+            int hf = 1;
+            web_jb_kv_str(&b, &hf, "ip", h->ip);
+            web_jb_kv_str(&b, &hf, "mac", h->mac);
+            web_jb_kv_str(&b, &hf, "hostname", h->hostname);
+            web_jb_kv_str(&b, &hf, "vendor", h->vendor);
+            web_jb_kv_int(&b, &hf, "risk_total", h->risk_total);
+            web_jb_kv_str(&b, &hf, "risk_label", dossier_risk_label(h->risk_grade));
+            web_jb_kv_int(&b, &hf, "alert_total", h->alert_total);
+            web_jb_kv_int(&b, &hf, "open_ports", h->open_ports_total);
+            web_jb_kv_int(&b, &hf, "vuln_total", h->vuln_total);
+            web_jb_kv_str(&b, &hf, "analyst_tag", h->analyst_tag);
+            web_jb_kv_str(&b, &hf, "analyst_note", h->analyst_note);
+            ai_buf_append_char(&b, '}');
+        }
+        ai_buf_append_str(&b, "],\"recommendations\":[");
+        for (int i = 0; i < snap->rec_count; i++) {
+            if (i > 0) ai_buf_append_char(&b, ',');
+            ai_buf_append_char(&b, '{');
+            int rf = 1;
+            web_jb_kv_int(&b, &rf, "priority", snap->recs[i].priority);
+            web_jb_kv_str(&b, &rf, "category", snap->recs[i].category);
+            web_jb_kv_str(&b, &rf, "host_ip", snap->recs[i].host_ip);
+            web_jb_kv_str(&b, &rf, "title", snap->recs[i].title);
+            web_jb_kv_str(&b, &rf, "action", snap->recs[i].action);
+            ai_buf_append_char(&b, '}');
+        }
+        ai_buf_append_str(&b, "],\"timeline\":[");
+        int tlimit = snap->timeline_count > 60 ? 60 : snap->timeline_count;
+        for (int i = 0; i < tlimit; i++) {
+            if (i > 0) ai_buf_append_char(&b, ',');
+            ai_buf_append_char(&b, '{');
+            int tf = 1;
+            web_jb_kv_int(&b, &tf, "ts", (long long)snap->timeline[i].ts);
+            web_jb_kv_str(&b, &tf, "time_str", snap->timeline[i].time_str);
+            web_jb_kv_str(&b, &tf, "source", dossier_source_label(snap->timeline[i].source));
+            web_jb_kv_int(&b, &tf, "severity", snap->timeline[i].severity);
+            web_jb_kv_str(&b, &tf, "host_ip", snap->timeline[i].host_ip);
+            web_jb_kv_str(&b, &tf, "title", snap->timeline[i].title);
+            web_jb_kv_str(&b, &tf, "detail", snap->timeline[i].detail);
+            ai_buf_append_char(&b, '}');
+        }
+        ai_buf_append_str(&b, "]}");
+        dossier_free_snapshot(snap);
+        int rc = web_send_buf(conn, 200, &b);
+        ai_buf_free(&b);
+        return rc;
+    }
+
+    if (strcmp(u, "/api/dossier/checks") == 0 && strcmp(m, "GET") == 0) {
+        DossierSnapshot *snap = build_live_dossier();
+        if (!snap) return web_send_error(conn, 500, "OOM");
+        DossierComplianceRow rows[24];
+        int n = dossier_build_compliance(snap, rows, 24);
+        dossier_free_snapshot(snap);
+        AiBuf b; ai_buf_init(&b);
+        ai_buf_append_str(&b, "{\"checks\":[");
+        for (int i = 0; i < n; i++) {
+            if (i > 0) ai_buf_append_char(&b, ',');
+            ai_buf_append_char(&b, '{');
+            int f = 1;
+            web_jb_kv_int(&b, &f, "index", i + 1);
+            web_jb_kv_str(&b, &f, "domain", rows[i].domain);
+            web_jb_kv_str(&b, &f, "cis_v8", rows[i].cis_v8);
+            web_jb_kv_str(&b, &f, "iso_27001", rows[i].iso_27001);
+            web_jb_kv_str(&b, &f, "nis2_kvkk", rows[i].nis2_kvkk);
+            web_jb_kv_str(&b, &f, "status", rows[i].status);
+            web_jb_kv_str(&b, &f, "evidence", rows[i].evidence);
+            web_jb_kv_str(&b, &f, "remediation", rows[i].remediation);
+            ai_buf_append_char(&b, '}');
+        }
+        ai_buf_append_str(&b, "]}");
+        int rc = web_send_buf(conn, 200, &b);
+        ai_buf_free(&b);
+        return rc;
+    }
+
+    if (strcmp(u, "/api/dossier/trend") == 0 && strcmp(m, "GET") == 0) {
+        StorageRiskPoint pts[90];
+        int n = storage_load_risk_snapshots(pts, 90);
+        AiBuf b; ai_buf_init(&b);
+        ai_buf_append_str(&b, "{\"points\":[");
+        for (int i = 0; i < n; i++) {
+            if (i > 0) ai_buf_append_char(&b, ',');
+            ai_buf_append_char(&b, '{');
+            int f = 1;
+            web_jb_kv_int(&b, &f, "ts", (long long)pts[i].ts);
+            web_jb_kv_str(&b, &f, "grade", pts[i].grade);
+            web_jb_kv_dbl(&b, &f, "avg_score", pts[i].avg_score);
+            web_jb_kv_int(&b, &f, "crit_cves", pts[i].crit_cves);
+            web_jb_kv_int(&b, &f, "active_alerts", pts[i].active_alerts);
+            web_jb_kv_int(&b, &f, "host_count", pts[i].host_count);
+            ai_buf_append_char(&b, '}');
+        }
+        ai_buf_append_str(&b, "]}");
+        int rc = web_send_buf(conn, 200, &b);
+        ai_buf_free(&b);
+        return rc;
+    }
+
+    if (strncmp(u, "/api/dossier/notes/", 19) == 0 && strcmp(m, "PUT") == 0) {
+        const char *key = u + 19;
+        AiJsonVal *body = web_read_json(conn, 8192);
+        if (!body) return web_send_error(conn, 400, "Invalid JSON");
+        const char *tag = ai_json_obj_str(body, "tag");
+        const char *note = ai_json_obj_str(body, "note");
+        dossier_set_note(key, tag ? tag : "", note ? note : "");
+        ai_json_free(body);
+        web_auth_audit(&ctx->session, ctx->client_ip, "dossier.note_set", key, "", 200);
+        return web_send_ok(conn, "Device note saved");
+    }
+
+    if (strcmp(u, "/api/dossier/export") == 0 && strcmp(m, "POST") == 0) {
+        AiJsonVal *body = web_read_json(conn, 8192);
+        DossierExportOpts opts;
+        dossier_default_export_opts(&opts);
+        snprintf(opts.output_dir, sizeof(opts.output_dir), "/tmp");
+        const char *fmt = body ? ai_json_obj_str(body, "format") : "html";
+        const char *title = body ? ai_json_obj_str(body, "title") : NULL;
+        if (title && title[0]) snprintf(opts.title, sizeof(opts.title), "%s", title);
+
+        const char *ctype = "text/html; charset=utf-8";
+        const char *dl = "ashwire-report.html";
+        if (fmt && strcasecmp(fmt, "pdf") == 0) { opts.format = DOSSIER_FMT_PDF; ctype = "application/pdf"; dl = "ashwire-report.pdf"; }
+        else if (fmt && strcasecmp(fmt, "json") == 0) { opts.format = DOSSIER_FMT_JSON; ctype = "application/json"; dl = "ashwire-report.json"; }
+        else if (fmt && strcasecmp(fmt, "md") == 0) { opts.format = DOSSIER_FMT_MARKDOWN; ctype = "text/markdown"; dl = "ashwire-report.md"; }
+        else if (fmt && strcasecmp(fmt, "csv") == 0) { opts.format = DOSSIER_FMT_CSV; ctype = "text/csv"; dl = "ashwire-report.csv"; }
+        else if (fmt && strcasecmp(fmt, "sarif") == 0) { opts.format = DOSSIER_FMT_SARIF; ctype = "application/sarif+json"; dl = "ashwire-report.sarif.json"; }
+        else { opts.format = DOSSIER_FMT_HTML; }
+        if (body) ai_json_free(body);
+
+        DossierSnapshot *snap = build_live_dossier();
+        if (!snap) return web_send_error(conn, 500, "OOM");
+        char produced[512] = "", err[256] = "";
+        int rc = dossier_export_report(snap, &opts, produced, sizeof(produced), err, sizeof(err));
+        dossier_free_snapshot(snap);
+        web_auth_audit(&ctx->session, ctx->client_ip, "dossier.export", dl, "", rc == 0 ? 200 : 500);
+        if (rc != 0 || !produced[0])
+            return web_send_error(conn, 500, err[0] ? err : "Report export failed");
+        int sr = web_send_file_download(conn, produced, ctype, dl);
+        unlink(produced);
+        return sr;
+    }
+
+    return 0;
+}
+
+int web_api_handle_security(struct mg_connection *conn, const WebReqCtx *ctx) {
+    if (strncmp(ctx->uri, "/api/warden/", 12) == 0)  return handle_warden(conn, ctx);
+    if (strncmp(ctx->uri, "/api/siphon/", 12) == 0)  return handle_siphon(conn, ctx);
+    if (strncmp(ctx->uri, "/api/atlas/", 11) == 0)   return handle_atlas(conn, ctx);
+    if (strncmp(ctx->uri, "/api/sonar/", 11) == 0)   return handle_sonar(conn, ctx);
+    if (strncmp(ctx->uri, "/api/arbiter/", 13) == 0) return handle_arbiter(conn, ctx);
+    if (strncmp(ctx->uri, "/api/aegis/", 11) == 0)   return handle_aegis(conn, ctx);
+    if (strncmp(ctx->uri, "/api/dossier/", 13) == 0) return handle_dossier(conn, ctx);
+    return 0;
+}

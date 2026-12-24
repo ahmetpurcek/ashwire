@@ -1,0 +1,33 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" width="1024" height="1024" fill="none">
+  <defs>
+    <linearGradient id="bgDark" x1="0" y1="0" x2="128" y2="128" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#141418"/>
+      <stop offset="100%" stop-color="#0A0A0C"/>
+    </linearGradient>
+    <linearGradient id="borderGrad" x1="0" y1="0" x2="128" y2="128" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#F0343A" stop-opacity="0.55"/>
+      <stop offset="50%" stop-color="#524C48" stop-opacity="0.65"/>
+      <stop offset="100%" stop-color="#FAB024" stop-opacity="0.55"/>
+    </linearGradient>
+    <linearGradient id="awIconDark" x1="24" y1="90" x2="101" y2="38" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#ECE8E2"/>
+      <stop offset="48%" stop-color="#F0343A"/>
+      <stop offset="100%" stop-color="#FAB024"/>
+    </linearGradient>
+    <radialGradient id="iconGlow" cx="41" cy="75" r="10" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#F0343A" stop-opacity="0.55"/>
+      <stop offset="100%" stop-color="#F0343A" stop-opacity="0"/>
+    </radialGradient>
+  </defs>
+  <rect x="2" y="2" width="124" height="124" rx="26" fill="url(#bgDark)" stroke="url(#borderGrad)" stroke-width="2.5"/>
+  <g transform="translate(10, 24)">
+    <polyline points="14,66 31,14 48,66 61,28 74,66 91,14"
+              stroke="url(#awIconDark)" stroke-width="7.8"
+              stroke-linecap="round" stroke-linejoin="round"/>
+    <circle cx="31" cy="51" r="9.5" fill="url(#iconGlow)"/>
+    <circle cx="31" cy="51" r="4.8" fill="#F0343A"/>
+    <circle cx="31" cy="51" r="2.2" fill="#FAB024"/>
+    <circle cx="14" cy="66" r="3.6" fill="#ECE8E2"/>
+    <circle cx="91" cy="14" r="4.0" fill="#FAB024"/>
+  </g>
+</svg>

@@ -13,6 +13,8 @@
 #include "app_config.h"
 #include "scope_manager.h"
 #include "engine_runtime.h"
+#include "web_auth.h"
+#include "web_server.h"
 #include "oui_db.h"
 #include "storage.h"
 #include "license.h"
@@ -71,6 +73,12 @@ static void usage(const char *argv0) {
         "Engine options:\n"
         "  --config-dir <path>   Override config directory (default: /etc/ashwire or ~/.config/ashwire)\n"
         "  --data-dir <path>     Override data/DB directory (default: /var/lib/ashwire or ~/.local/share/ashwire)\n"
+        "  --port <N>            HTTPS Control Panel port (default: 8443)\n"
+        "  --http-port <N>       Optional HTTP->HTTPS 301 redirect port (default: 0 = off)\n"
+        "  --bind <ip>           HTTPS bind address (default: 0.0.0.0, use 127.0.0.1 for local-only)\n"
+        "  --web-dev             API/WebSocket only mode for frontend dev server proxy\n"
+        "  --no-web              Disable embedded HTTPS Control Panel\n"
+        "  --reset-admin <pass>  Reset/create admin password and exit cleanly\n"
         "\n"
         "Headless options:\n"
         "  --iface <name>        Capture interface (default: auto)\n"
@@ -364,13 +372,43 @@ static int cmd_update_db(int argc, char *argv[]);
 
 int main(int argc, char *argv[]) {
     int demo_mode = 0;
+    int web_port = 8443;
+    int web_http_port = 0;
+    int web_dev = 0;
+    int no_web = 0;
+    const char *web_bind = "0.0.0.0";
+    const char *reset_admin_pass = NULL;
+
     for (int i = 1; i < argc; i++) {
         if (!strcmp(argv[i], "--demo")) demo_mode = 1;
         else if (!strcmp(argv[i], "--config-dir") && i + 1 < argc) ash_set_config_dir(argv[++i]);
         else if (!strcmp(argv[i], "--data-dir") && i + 1 < argc) ash_set_data_dir(argv[++i]);
+        else if (!strcmp(argv[i], "--port") && i + 1 < argc) web_port = atoi(argv[++i]);
+        else if (!strcmp(argv[i], "--http-port") && i + 1 < argc) web_http_port = atoi(argv[++i]);
+        else if (!strcmp(argv[i], "--bind") && i + 1 < argc) web_bind = argv[++i];
+        else if (!strcmp(argv[i], "--web-dev")) web_dev = 1;
+        else if (!strcmp(argv[i], "--no-web")) no_web = 1;
+        else if (!strcmp(argv[i], "--reset-admin") && i + 1 < argc) reset_admin_pass = argv[++i];
     }
     if (demo_mode) demo_set_active(1);
     ash_config_init();
+
+    if (reset_admin_pass) {
+        if (storage_init() != 0) {
+            fprintf(stderr, "[AUTH] Failed to open SQLite storage.\n");
+            return 1;
+        }
+        web_auth_init();
+        char err[160] = "";
+        int rc = web_auth_reset_admin_password("admin", reset_admin_pass, err, sizeof(err));
+        storage_cleanup();
+        if (rc != 0) {
+            fprintf(stderr, "[AUTH] Reset failed: %s\n", err[0] ? err : "unknown error");
+            return 1;
+        }
+        printf("[AUTH] Admin password updated successfully.\n");
+        return 0;
+    }
 
     if (argc > 1 && (!strcmp(argv[1], "--help") || !strcmp(argv[1], "-h"))) {
         usage(argv[0]);
@@ -469,16 +507,37 @@ int main(int argc, char *argv[]) {
         scanner_start_auto_scan(15);
     }
 
+    /* Start embedded HTTPS + WebSocket Control Plane */
+    if (!no_web) {
+        WebServerConfig wcfg;
+        web_server_default_config(&wcfg);
+        wcfg.https_port = web_port > 0 ? web_port : 8443;
+        wcfg.http_redirect_port = web_http_port > 0 ? web_http_port : 0;
+        wcfg.web_dev_mode = web_dev;
+        snprintf(wcfg.bind_addr, sizeof(wcfg.bind_addr), "%s", web_bind);
+        if (web_server_start(&wcfg) == 0) {
+            WebServerInfo wsi;
+            web_server_get_info(&wsi);
+            printf("[WEB]      HTTPS Control Panel listening%s:\n", web_dev ? " (--web-dev API mode)" : "");
+            printf("           -> Local   : %s\n", wsi.local_url);
+            if (strcmp(wsi.bind_addr, "127.0.0.1") != 0)
+                printf("           -> Network : %s\n", wsi.network_url);
+        } else {
+            fprintf(stderr, "[WEB]      Failed to start HTTPS Control Panel on %s:%d\n", web_bind, web_port);
+        }
+    }
+
     printf("[ENGINE]   Core C11 engine running (Ctrl+C or SIGTERM to stop cleanly)\n");
     fflush(stdout);
 
     /* Main headless scheduler loop (500ms AEGIS + 2s maintenance + clean signal exit) */
     engine_runtime_run();
 
-    /* Guaranteed clean teardown: restore ARP, tear down firewall/tc rules, checkpoint SQLite */
+    /* Guaranteed clean teardown: stop web server, restore ARP, tear down firewall/tc, checkpoint SQLite */
     printf("\n[ENGINE]   Shutting down cleanly...\n");
     fflush(stdout);
 
+    web_server_stop();
     arp_spoof_stop();
     arbiter_cleanup();
     agent_server_cleanup();
