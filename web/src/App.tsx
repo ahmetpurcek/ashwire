@@ -181,7 +181,7 @@ export function App() {
   if (!me) {
     return (
       <div className="auth-screen">
-        <div style={{ display: 'flex', alignItems: 'center', gap: 12, color: 'var(--ink-muted)' }}>
+        <div className="app-boot-card">
           <BrandMark size={30} />
           <span className="mono">Connecting to Ashwire engine...</span>
         </div>
@@ -230,16 +230,21 @@ export function App() {
 
   return (
     <div className="app-shell">
-      <div className="mobile-backdrop" data-open={mobileOpen} onClick={() => setMobileOpen(false)} aria-hidden="true" />
+      <div
+        className="mobile-backdrop"
+        data-open={mobileOpen}
+        onClick={() => setMobileOpen(false)}
+        aria-hidden="true"
+      />
 
       {/* Left Brand Navigation Sidebar */}
       <aside className="nav-sidebar" data-open={mobileOpen}>
-        <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
+        <div className="nav-header">
           <button type="button" className="nav-brand" onClick={() => handleNavigate('dashboard')}>
-            <BrandMark size={30} />
+            <BrandMark size={28} />
             <div className="nav-brand-text">
-              <span className="nav-wordmark">ASHWIRE</span>
-              <span className="nav-tagline">v{status?.version || '2.0'} · LAN Defense</span>
+              <span className="nav-wordmark">Ashwire</span>
+              <span className="nav-tagline">v{status?.version || '2.0'} · LAN defense</span>
             </div>
           </button>
           <button
@@ -248,23 +253,25 @@ export function App() {
             onClick={() => setMobileOpen(false)}
             aria-label="Close navigation"
           >
-            <X size={15} />
+            <X size={16} strokeWidth={1.5} aria-hidden="true" />
           </button>
         </div>
 
         <nav className="nav-group" aria-label="Detection">
-          <span className="nav-group-label">Monitor &amp; Detect</span>
+          <span className="nav-group-label">Monitor &amp; detect</span>
           {monitorNav.map((item) => {
             const Icon = item.icon;
+            const active = page === item.key;
             return (
               <button
                 key={item.key}
                 type="button"
                 className="nav-link"
-                data-active={page === item.key}
+                data-active={active}
+                aria-current={active ? 'page' : undefined}
                 onClick={() => handleNavigate(item.key)}
               >
-                <Icon size={15} strokeWidth={1.6} />
+                <Icon size={16} strokeWidth={1.5} aria-hidden="true" />
                 <span>{item.label}</span>
                 {item.count !== undefined && <span className={`nav-count ${item.countTone || ''}`}>{item.count}</span>}
               </button>
@@ -273,18 +280,20 @@ export function App() {
         </nav>
 
         <nav className="nav-group" aria-label="Defense">
-          <span className="nav-group-label">Scan &amp; Respond</span>
+          <span className="nav-group-label">Scan &amp; respond</span>
           {controlNav.map((item) => {
             const Icon = item.icon;
+            const active = page === item.key;
             return (
               <button
                 key={item.key}
                 type="button"
                 className="nav-link"
-                data-active={page === item.key}
+                data-active={active}
+                aria-current={active ? 'page' : undefined}
                 onClick={() => handleNavigate(item.key)}
               >
-                <Icon size={15} strokeWidth={1.6} />
+                <Icon size={16} strokeWidth={1.5} aria-hidden="true" />
                 <span>{item.label}</span>
                 {item.count !== undefined && <span className={`nav-count ${item.countTone || ''}`}>{item.count}</span>}
               </button>
@@ -296,15 +305,17 @@ export function App() {
           <span className="nav-group-label">Operations</span>
           {opsNav.map((item) => {
             const Icon = item.icon;
+            const active = page === item.key;
             return (
               <button
                 key={item.key}
                 type="button"
                 className="nav-link"
-                data-active={page === item.key}
+                data-active={active}
+                aria-current={active ? 'page' : undefined}
                 onClick={() => handleNavigate(item.key)}
               >
-                <Icon size={15} strokeWidth={1.6} />
+                <Icon size={16} strokeWidth={1.5} aria-hidden="true" />
                 <span>{item.label}</span>
               </button>
             );
@@ -314,24 +325,22 @@ export function App() {
         <div className="nav-footer">
           <div className="engine-card">
             <div className="kv-row">
-              <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6, fontWeight: 500 }}>
-                <span className={`dot ${monitoring ? 'dot-signal' : wsLive ? 'dot-amber' : ''}`} />
+              <span className="engine-status-row">
+                <span className={`dot ${monitoring ? 'dot-signal' : wsLive ? 'dot-amber' : ''}`} aria-hidden="true" />
                 {monitoring ? 'Engine active' : 'Engine standby'}
               </span>
-              <span className="mono muted" style={{ fontSize: 10.5 }}>
-                up {formatUptime(status?.uptime_sec ?? 0)}
-              </span>
+              <span className="mono muted engine-uptime">up {formatUptime(status?.uptime_sec ?? 0)}</span>
             </div>
-            <div className="mono muted truncate" style={{ fontSize: 11 }}>
+            <div className="mono muted truncate engine-meta-line">
               {status?.local_iface || 'eth0'} · {status?.network_range || status?.lan_ip || 'LAN'}
             </div>
-            <div className="mono muted" style={{ fontSize: 10.5 }}>
+            <div className="mono muted engine-stats-line">
               {formatNum(status?.packets_processed ?? 0)} pkts · {status?.device_count ?? 0} hosts
             </div>
           </div>
 
-          <div className="kv-row" style={{ padding: '0 4px' }}>
-            <span className="mono secondary" style={{ fontSize: 11.5 }}>
+          <div className="kv-row nav-user-row">
+            <span className="mono secondary nav-user-name">
               {me.username}
               {me.role && me.role !== me.username ? ` · ${me.role}` : ''}
             </span>
@@ -342,7 +351,7 @@ export function App() {
               title="Sign out"
               aria-label="Sign out"
             >
-              <LogOut size={13} strokeWidth={1.6} />
+              <LogOut size={13} strokeWidth={1.6} aria-hidden="true" />
               Sign out
             </button>
           </div>
@@ -359,7 +368,7 @@ export function App() {
               onClick={() => setMobileOpen(true)}
               aria-label="Open navigation"
             >
-              <Menu size={16} />
+              <Menu size={16} aria-hidden="true" />
             </button>
             <span className="topbar-title">{PAGE_TITLES[page]}</span>
             <span className="topbar-meta">
@@ -374,52 +383,52 @@ export function App() {
           <div className="topbar-right">
             {isAdmin &&
               (status?.demo_mode ? (
-                <span className="pill pill-amber" style={{ height: 26 }}>
-                  <span className="dot dot-amber" />
+                <span className="pill pill-amber topbar-demo-pill">
+                  <span className="dot dot-amber" aria-hidden="true" />
                   Demo Live Feed
                 </span>
               ) : (
                 <button
                   type="button"
-                  className={`btn btn-sm ${capturing ? 'btn-ember' : 'btn-white'}`}
-                  style={{ height: 28, padding: '0 12px' }}
+                  className={`btn btn-sm topbar-action-btn ${capturing ? 'btn-ember' : 'btn-white'}`}
                   onClick={toggleMonitoring}
                 >
-                  {capturing ? <Square size={11} /> : <Play size={11} />}
+                  {capturing ? <Square size={11} aria-hidden="true" /> : <Play size={11} aria-hidden="true" />}
                   {capturing ? 'Stop Monitoring' : 'Start Monitoring'}
                 </button>
               ))}
 
             <button
               type="button"
-              className="btn btn-sm btn-amber"
-              style={{ height: 28 }}
+              className="btn btn-sm topbar-action-btn"
               onClick={() => setAiOpen(true)}
             >
-              <Bot size={13} strokeWidth={1.6} />
+              <Bot size={14} strokeWidth={1.5} aria-hidden="true" />
               AI Analyst
             </button>
 
-            <span className="hud-clock">
-              <span className="dot dot-amber" />
+            <span className="hud-clock" aria-label="Local console time">
+              <span className={`dot ${wsLive ? 'dot-primary' : 'dot-amber'}`} aria-hidden="true" />
               {clock}
             </span>
           </div>
         </header>
 
         <main className="page-viewport">
-          {page === 'dashboard' && <OverviewPage status={status} isAdmin={isAdmin} onNavigate={handleNavigate} />}
-          {page === 'atlas' && <AtlasPage status={status} isAdmin={isAdmin} onNavigate={handleNavigate} />}
-          {page === 'warden' && <WardenPage isAdmin={isAdmin} onNavigate={handleNavigate} onAskAi={handleAskAi} />}
-          {page === 'sensors' && <SensorsPage isAdmin={isAdmin} />}
-          {page === 'siphon' && <SiphonPage isAdmin={isAdmin} initialFilter={siphonFilter} />}
-          {page === 'sonar' && <SonarPage isAdmin={isAdmin} initialTarget={sonarTarget} />}
-          {page === 'arbiter' && <ArbiterPage isAdmin={isAdmin} />}
-          {page === 'aegis' && <SentinelPage isAdmin={isAdmin} />}
-          {page === 'dossier' && (
-            <ReportsPage initialTarget={dossierTarget} onNavigate={handleNavigate} onAskAi={handleAskAi} />
-          )}
-          {page === 'settings' && <SettingsPage status={status} isAdmin={isAdmin} />}
+          <div key={page} className="page-stage-view">
+            {page === 'dashboard' && <OverviewPage status={status} isAdmin={isAdmin} onNavigate={handleNavigate} />}
+            {page === 'atlas' && <AtlasPage status={status} isAdmin={isAdmin} onNavigate={handleNavigate} />}
+            {page === 'warden' && <WardenPage isAdmin={isAdmin} onNavigate={handleNavigate} onAskAi={handleAskAi} />}
+            {page === 'sensors' && <SensorsPage isAdmin={isAdmin} />}
+            {page === 'siphon' && <SiphonPage isAdmin={isAdmin} initialFilter={siphonFilter} />}
+            {page === 'sonar' && <SonarPage isAdmin={isAdmin} initialTarget={sonarTarget} />}
+            {page === 'arbiter' && <ArbiterPage isAdmin={isAdmin} />}
+            {page === 'aegis' && <SentinelPage isAdmin={isAdmin} />}
+            {page === 'dossier' && (
+              <ReportsPage initialTarget={dossierTarget} onNavigate={handleNavigate} onAskAi={handleAskAi} />
+            )}
+            {page === 'settings' && <SettingsPage status={status} isAdmin={isAdmin} />}
+          </div>
         </main>
       </div>
 

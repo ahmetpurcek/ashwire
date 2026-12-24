@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import * as Dialog from '@radix-ui/react-dialog';
 import { Bot, Download, Send, Square, X } from 'lucide-react';
 import { api } from '../lib/api';
@@ -45,6 +45,7 @@ export function AiDrawer({
   ]);
   const [input, setInput] = useState('');
   const [sending, setSending] = useState(false);
+  const listRef = useRef<HTMLDivElement | null>(null);
 
   const loadStatus = () => {
     api.get<AiStatus>('/api/ai/status').then(setStatus).catch(() => {});
@@ -60,6 +61,12 @@ export function AiDrawer({
       onConsumedPrompt?.();
     }
   }, [open, initialPrompt, onConsumedPrompt]);
+
+  useEffect(() => {
+    if (listRef.current) {
+      listRef.current.scrollTop = listRef.current.scrollHeight;
+    }
+  }, [messages, open]);
 
   async function sendPrompt(e: React.FormEvent) {
     e.preventDefault();
@@ -90,41 +97,33 @@ export function AiDrawer({
         <Dialog.Overlay className="dialog-overlay" />
         <Dialog.Content className="drawer-panel">
           <div className="panel-head">
-            <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-              <Bot size={16} strokeWidth={1.6} color="var(--amber)" />
+            <div className="drawer-head-title">
+              <Bot size={16} strokeWidth={1.6} className="drawer-bot-icon" aria-hidden="true" />
               <Dialog.Title asChild>
                 <span className="panel-title">AI Security Analyst</span>
               </Dialog.Title>
             </div>
             <Dialog.Close asChild>
               <button type="button" className="btn btn-ghost btn-icon" aria-label="Close AI">
-                <X size={15} />
+                <X size={15} aria-hidden="true" />
               </button>
             </Dialog.Close>
           </div>
+          <Dialog.Description className="sr-only">
+            Interactive AI security assistant for analyzing alerts, CVEs, hosts, and packet filters.
+          </Dialog.Description>
 
-          <div
-            style={{
-              padding: '9px 14px',
-              borderBottom: '1px solid var(--border-hairline)',
-              backgroundColor: '#0c0c10',
-              display: 'flex',
-              alignItems: 'center',
-              justifyContent: 'space-between',
-              gap: 8,
-              fontSize: 12,
-            }}
-          >
+          <div className="drawer-status-bar">
             <div>
-              <div style={{ fontWeight: 500 }}>
+              <div className="drawer-status-provider">
                 {status?.provider || 'Local AI'} {status?.model ? `· ${status.model}` : ''}
               </div>
-              <div className="muted" style={{ fontSize: 11.5 }}>
+              <div className="drawer-status-sub">
                 {status?.local_status || 'On-demand local inference or BYOK'}
               </div>
             </div>
             {isAdmin && (
-              <div style={{ display: 'flex', gap: 6 }}>
+              <div className="drawer-status-actions">
                 <button
                   type="button"
                   className="btn btn-sm"
@@ -138,7 +137,7 @@ export function AiDrawer({
                       .catch((err) => push(err.message, 'error'))
                   }
                 >
-                  <Download size={12} /> Model
+                  <Download size={12} aria-hidden="true" /> Model
                 </button>
                 <button
                   type="button"
@@ -153,46 +152,36 @@ export function AiDrawer({
                       .catch((err) => push(err.message, 'error'))
                   }
                 >
-                  <Square size={11} /> Stop
+                  <Square size={11} aria-hidden="true" /> Stop
                 </button>
               </div>
             )}
           </div>
 
-          <div style={{ flex: 1, overflowY: 'auto', padding: 14, display: 'flex', flexDirection: 'column', gap: 9 }}>
+          <div className="drawer-messages" ref={listRef}>
             {messages.map((m, idx) => (
-              <div
-                key={idx}
-                style={{
-                  alignSelf: m.role === 'user' ? 'flex-end' : 'flex-start',
-                  maxWidth: '90%',
-                  padding: '8px 11px',
-                  borderRadius: 'var(--radius-md)',
-                  backgroundColor: m.role === 'user' ? 'var(--amber-soft)' : 'var(--bg-surface-2)',
-                  border: `1px solid ${m.role === 'user' ? 'var(--amber-border)' : 'var(--border-hairline)'}`,
-                  fontSize: 12.5,
-                  lineHeight: 1.5,
-                  whiteSpace: 'pre-wrap',
-                }}
-              >
+              <div key={idx} className="drawer-bubble" data-role={m.role}>
                 {m.text}
               </div>
             ))}
           </div>
 
-          <form
-            onSubmit={sendPrompt}
-            style={{ padding: 12, borderTop: '1px solid var(--border-hairline)', display: 'flex', gap: 8 }}
-          >
+          <form onSubmit={sendPrompt} className="drawer-composer">
             <input
               className="input"
               value={input}
               onChange={(e) => setInput(e.target.value)}
-              placeholder="Ask about an alert, IP, CVE, or filter..."
+              placeholder="Ask about an alert, host, or filter"
+              aria-label="Ask AI Security Analyst"
               disabled={sending}
             />
-            <button type="submit" className="btn btn-white" disabled={sending || !input.trim()}>
-              <Send size={13} />
+            <button
+              type="submit"
+              className="btn btn-white"
+              disabled={sending || !input.trim()}
+              aria-label="Send prompt"
+            >
+              <Send size={14} strokeWidth={1.5} aria-hidden="true" />
             </button>
           </form>
         </Dialog.Content>

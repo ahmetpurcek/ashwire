@@ -26,24 +26,22 @@ export function ConfirmDialog({
     <Dialog.Root open={open} onOpenChange={onOpenChange}>
       <Dialog.Portal>
         <Dialog.Overlay className="dialog-overlay" />
-        <Dialog.Content className="dialog-content">
-          <div style={{ display: 'flex', alignItems: 'flex-start', justifyContent: 'space-between', gap: 12 }}>
-            <div style={{ display: 'flex', alignItems: 'center', gap: 9 }}>
-              {danger && <AlertTriangle size={17} strokeWidth={1.6} color="var(--ember)" />}
+        <Dialog.Content className="dialog-content" data-danger={danger}>
+          <div className="dialog-header">
+            <div className="dialog-title-row">
+              {danger && <AlertTriangle size={17} strokeWidth={1.6} className="dialog-danger-icon" aria-hidden="true" />}
               <Dialog.Title asChild>
                 <h2>{title}</h2>
               </Dialog.Title>
             </div>
             <Dialog.Close asChild>
               <button type="button" className="btn btn-ghost btn-icon" aria-label="Close">
-                <X size={15} />
+                <X size={15} aria-hidden="true" />
               </button>
             </Dialog.Close>
           </div>
           <Dialog.Description asChild>
-            <p className="secondary" style={{ fontSize: 13, lineHeight: 1.5 }}>
-              {description}
-            </p>
+            <p className="dialog-desc">{description}</p>
           </Dialog.Description>
           <div className="dialog-footer">
             <Dialog.Close asChild>

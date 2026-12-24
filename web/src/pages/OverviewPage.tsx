@@ -1,5 +1,19 @@
 import { useCallback, useEffect, useState } from 'react';
-import { Crosshair, Eye, EyeOff, Radio, RefreshCw, ShieldCheck, ShieldOff, X } from 'lucide-react';
+import {
+  ArrowRight,
+  Crosshair,
+  Eye,
+  EyeOff,
+  Globe,
+  Radar,
+  Radio,
+  RefreshCw,
+  Search,
+  ShieldCheck,
+  ShieldOff,
+  Sliders,
+  X,
+} from 'lucide-react';
 import { api } from '../lib/api';
 import { ashWs } from '../lib/ws';
 import { formatNum, severityClass, visibilityLabel } from '../lib/format';
@@ -137,137 +151,201 @@ export function OverviewPage({ status, isAdmin, onNavigate }: OverviewPageProps)
   const critCount = activeAlerts.filter((a) => a.severity.toUpperCase() === 'CRITICAL').length;
   const highCount = activeAlerts.filter((a) => a.severity.toUpperCase() === 'HIGH').length;
   const totalVis = Math.max(1, vis?.total_devices || allDevices.length || 1);
+  const visPercent = Math.min(100, Math.round(((vis?.monitored_devices ?? 0) / totalVis) * 100));
+  const displayCoverage = vis?.coverage_percent ?? visPercent;
+  const visHealthy = displayCoverage >= 70;
+  const hybridNdr =
+    (status?.agents_online ?? 0) > 0 || (status?.probes_online ?? 0) > 0 || Boolean(status?.netflow_running);
+
+  function onCellKeyDown(e: React.KeyboardEvent, dest: NavKey) {
+    if (e.key === 'Enter' || e.key === ' ') {
+      e.preventDefault();
+      onNavigate(dest);
+    }
+  }
 
   return (
-    <div style={{ display: 'flex', flexDirection: 'column', flex: 1, minHeight: 0, padding: '12px 16px', gap: 12 }}>
-      {/* Top 4 KPI Cards */}
-      <div className="grid-4">
-        <div className="kpi-card">
-          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+    <div className="dash-shell">
+      {/* Unified Clear Transparent Telemetry Bar — numbers and comparisons, zero decoration */}
+      <section className="dash-metrics-ribbon" aria-label="Network overview telemetry">
+        <div className="dash-metric-cell">
+          <div className="kpi-head">
             <span className="kpi-label">
-              <span className="dot dot-amber" /> Connected Devices
+              <span className="dot dot-amber" aria-hidden="true" /> Connected devices
             </span>
             {isAdmin && (
-              <button type="button" className="btn btn-sm" disabled={scanning} onClick={triggerScan}>
-                <RefreshCw size={11} />
-                {scanning ? 'Scanning...' : 'Scan LAN'}
+              <button type="button" className="btn btn-sm btn-ghost" disabled={scanning} onClick={triggerScan}>
+                <RefreshCw
+                  size={14}
+                  strokeWidth={1.5}
+                  className={scanning ? 'dash-icon-spin' : undefined}
+                  aria-hidden="true"
+                />
+                {scanning ? 'Scanning' : 'Scan LAN'}
               </button>
             )}
           </div>
           <span className="kpi-value">{allDevices.length}</span>
-          <span className="kpi-sub mono">
+          <span className="kpi-sub mono truncate">
             {watchedDevices.length} watched · {devicesResp?.local_iface || status?.local_iface || 'eth0'} (
             {devicesResp?.network_range || status?.network_range || 'LAN'})
           </span>
         </div>
 
-        <div className="kpi-card" style={{ cursor: 'pointer' }} onClick={() => onNavigate('warden')}>
-          <span className="kpi-label">
-            <span className={`dot ${activeAlerts.length > 0 ? 'dot-ember' : 'dot-signal'}`} /> Active Threats
-          </span>
-          <span
-            className="kpi-value"
-            style={{ color: activeAlerts.length > 0 ? 'var(--ember-bright)' : 'var(--signal)' }}
-          >
+        <div
+          className="dash-metric-cell dash-metric-cell-clickable"
+          role="button"
+          tabIndex={0}
+          onClick={() => onNavigate('warden')}
+          onKeyDown={(e) => onCellKeyDown(e, 'warden')}
+        >
+          <div className="kpi-head">
+            <span className="kpi-label">
+              <span
+                className={`dot ${activeAlerts.length > 0 ? 'dot-ember' : 'dot-signal'}`}
+                aria-hidden="true"
+              />
+              Active threats
+            </span>
+            <span className="kpi-action-cue" data-tone={activeAlerts.length > 0 ? 'crimson' : undefined}>
+              {activeAlerts.length > 0 ? 'Inspect' : 'Clear'}
+              <ArrowRight size={14} strokeWidth={1.5} aria-hidden="true" />
+            </span>
+          </div>
+          <span className={`kpi-value ${activeAlerts.length > 0 ? 'kpi-value-ember' : 'kpi-value-signal'}`}>
             {activeAlerts.length}
           </span>
-          <span className="kpi-sub">
-            {critCount} critical · {highCount} high · {formatNum(status?.packets_processed ?? 0)} pkts analyzed
-          </span>
+          <div className="kpi-inline-stats">
+            <span className="kpi-inline-stat" data-alert={critCount > 0}>
+              {critCount} critical
+            </span>
+            <span>·</span>
+            <span>{highCount} high</span>
+            <span>·</span>
+            <span>{formatNum(status?.packets_processed ?? 0)} pkts</span>
+          </div>
         </div>
 
-        <div className="kpi-card" style={{ cursor: 'pointer' }} onClick={() => onNavigate('sensors')}>
-          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+        <div
+          className="dash-metric-cell dash-metric-cell-clickable"
+          role="button"
+          tabIndex={0}
+          onClick={() => onNavigate('sensors')}
+          onKeyDown={(e) => onCellKeyDown(e, 'sensors')}
+        >
+          <div className="kpi-head">
             <span className="kpi-label">
-              <span className={`dot ${(vis?.coverage_percent ?? 0) >= 70 ? 'dot-signal' : 'dot-amber'}`} /> Visibility
-              Coverage
+              <span className={`dot ${visHealthy ? 'dot-signal' : 'dot-amber'}`} aria-hidden="true" />
+              Visibility coverage
             </span>
-            <span className="mono muted" style={{ fontSize: 11 }}>
+            <span className="kpi-action-cue">
               {vis?.monitored_devices ?? 0}/{vis?.total_devices ?? allDevices.length}
             </span>
           </div>
-          <span className="kpi-value">{vis?.coverage_percent ?? 0}%</span>
-          <div className="risk-bar-track" style={{ marginTop: 2 }}>
-            <div
-              className="risk-bar-fill"
-              style={{
-                width: `${Math.min(100, ((vis?.monitored_devices ?? 0) / totalVis) * 100)}%`,
-                background: (vis?.coverage_percent ?? 0) >= 70 ? 'var(--signal)' : 'var(--amber)',
-              }}
-            />
-          </div>
-        </div>
-
-        <div className="kpi-card" style={{ cursor: 'pointer' }} onClick={() => onNavigate('sensors')}>
-          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-            <span className="kpi-label">
-              <span className="dot dot-steel" /> Monitoring Sources
-            </span>
-            <span className="pill">Add Sensor →</span>
-          </div>
-          <span className="kpi-value" style={{ fontSize: 19, marginTop: 4 }}>
-            {(status?.agents_online ?? 0) > 0 || (status?.probes_online ?? 0) > 0 || status?.netflow_running
-              ? 'Hybrid NDR'
-              : 'Local only'}
-          </span>
+          <span className="kpi-value">{displayCoverage}%</span>
           <span className="kpi-sub">
-            Agents: {status?.agents_online ?? 0} · Router Flow: {status?.netflow_running ? 'On' : 'Off'} · Probes:{' '}
-            {status?.probes_online ?? 0}
+            {vis?.monitored_devices ?? 0} of {vis?.total_devices ?? allDevices.length} hosts monitored
           </span>
         </div>
-      </div>
 
-      {/* Main Full-Height Stretched Grid (fills 100% remaining viewport height — zero dead space!) */}
-      <div className="console-split console-split-dash" style={{ padding: 0 }}>
-        {/* Left Main Panel: Full-Height LAN Devices Inventory & Controls */}
-        <div className="panel panel-flush panel-grow" style={{ height: '100%' }}>
+        <div
+          className="dash-metric-cell dash-metric-cell-clickable"
+          role="button"
+          tabIndex={0}
+          onClick={() => onNavigate('sensors')}
+          onKeyDown={(e) => onCellKeyDown(e, 'sensors')}
+        >
+          <div className="kpi-head">
+            <span className="kpi-label">
+              <span className="dot dot-steel" aria-hidden="true" />
+              Monitoring sources
+            </span>
+            <span className="kpi-action-cue">
+              Add sensor <ArrowRight size={14} strokeWidth={1.5} aria-hidden="true" />
+            </span>
+          </div>
+          <span className="kpi-value kpi-value-compact">{hybridNdr ? 'Hybrid NDR' : 'Local only'}</span>
+          <div className="kpi-inline-stats">
+            <span className="kpi-inline-stat" data-active={(status?.agents_online ?? 0) > 0}>
+              Agents {status?.agents_online ?? 0}
+            </span>
+            <span>·</span>
+            <span className="kpi-inline-stat" data-active={Boolean(status?.netflow_running)}>
+              Flow {status?.netflow_running ? 'On' : 'Off'}
+            </span>
+            <span>·</span>
+            <span className="kpi-inline-stat" data-active={(status?.probes_online ?? 0) > 0}>
+              Probes {status?.probes_online ?? 0}
+            </span>
+          </div>
+        </div>
+      </section>
+
+      {/* Main Stretched 2-Column Workspace */}
+      <div className="console-split console-split-dash dash-split">
+        <div className="panel panel-flush panel-grow dash-devices-panel">
           <div className="panel-head">
-            <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
-              <span className="panel-title">Network Devices</span>
-              <div className="seg-group">
+            <div className="dash-panel-head-group">
+              <span className="panel-title">Network devices</span>
+              <div className="tab-strip" role="tablist" aria-label="Device filter">
                 <button
                   type="button"
-                  className="seg-btn"
-                  style={{ height: 24, fontSize: 11.5 }}
+                  role="tab"
+                  aria-selected={devFilter === 'all'}
+                  className="tab-strip-btn"
                   data-active={devFilter === 'all'}
                   onClick={() => setDevFilter('all')}
                 >
-                  All ({allDevices.length})
+                  All <span className="tab-strip-count">{allDevices.length}</span>
                 </button>
                 <button
                   type="button"
-                  className="seg-btn"
-                  style={{ height: 24, fontSize: 11.5 }}
+                  role="tab"
+                  aria-selected={devFilter === 'watched'}
+                  className="tab-strip-btn"
                   data-active={devFilter === 'watched'}
                   onClick={() => setDevFilter('watched')}
                 >
-                  Watched ({watchedDevices.length})
+                  Watched <span className="tab-strip-count">{watchedDevices.length}</span>
                 </button>
                 <button
                   type="button"
-                  className="seg-btn"
-                  style={{ height: 24, fontSize: 11.5 }}
+                  role="tab"
+                  aria-selected={devFilter === 'blocked'}
+                  className="tab-strip-btn"
                   data-active={devFilter === 'blocked'}
                   onClick={() => setDevFilter('blocked')}
                 >
-                  Blocked ({blockedList.length})
+                  Blocked <span className="tab-strip-count">{blockedList.length}</span>
                 </button>
               </div>
             </div>
 
-            <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
-              <input
-                className="input"
-                style={{ width: 190, height: 28 }}
-                placeholder="Search IP, name, MAC..."
-                value={search}
-                onChange={(e) => setSearch(e.target.value)}
-              />
+            <div className="dash-panel-tools">
+              <div className="dash-search-wrap">
+                <Search size={14} strokeWidth={1.5} className="dash-search-icon" aria-hidden="true" />
+                <input
+                  className="input dash-search-input"
+                  placeholder="Search hosts"
+                  aria-label="Search network devices"
+                  value={search}
+                  onChange={(e) => setSearch(e.target.value)}
+                />
+                {search && (
+                  <button
+                    type="button"
+                    className="dash-search-clear"
+                    onClick={() => setSearch('')}
+                    aria-label="Clear search"
+                  >
+                    <X size={14} strokeWidth={1.5} aria-hidden="true" />
+                  </button>
+                )}
+              </div>
               {isAdmin && (
                 <button
                   type="button"
-                  className="btn btn-sm btn-amber"
-                  style={{ height: 28 }}
+                  className="btn btn-sm dash-watch-all-btn"
                   onClick={() =>
                     api
                       .post('/api/scope/watchlist', { all: true })
@@ -278,21 +356,21 @@ export function OverviewPage({ status, isAdmin, onNavigate }: OverviewPageProps)
                       .catch((err) => push(err.message, 'error'))
                   }
                 >
-                  Watch All
+                  Watch all
                 </button>
               )}
             </div>
           </div>
 
           <div className="panel-scroll-body">
-            <table className="data-table">
+            <table className="data-table data-table-sticky">
               <thead>
                 <tr>
                   <th>Device &amp; IP</th>
                   <th>Vendor &amp; MAC</th>
                   <th>Visibility</th>
                   <th>Risk</th>
-                  <th className="cell-right">Direct Controls</th>
+                  <th className="cell-right">Controls</th>
                 </tr>
               </thead>
               <tbody>
@@ -301,7 +379,7 @@ export function OverviewPage({ status, isAdmin, onNavigate }: OverviewPageProps)
                     <td colSpan={5}>
                       <div className="empty-state">
                         <span className="empty-state-title">No devices match this filter</span>
-                        <span>Click Scan LAN to discover active hosts on your subnet.</span>
+                        <span>Run Scan LAN to discover active hosts on your subnet</span>
                       </div>
                     </td>
                   </tr>
@@ -309,69 +387,102 @@ export function OverviewPage({ status, isAdmin, onNavigate }: OverviewPageProps)
                   filteredDevices.map((d) => {
                     const v = visibilityLabel(d.visibility);
                     const protectedHost = d.is_gateway || d.is_local;
+                    const mitmActive = d.visibility === 'active_mitm';
+                    const riskPct = Math.min(100, Math.max(0, d.risk));
+                    const riskTone = d.risk >= 60 ? 'crimson' : d.risk >= 25 ? 'amber' : 'signal';
                     return (
-                      <tr key={d.ip} style={{ cursor: 'pointer' }} onClick={() => onNavigate('dossier', d.ip)}>
+                      <tr
+                        key={d.ip}
+                        className="dash-device-row"
+                        onClick={() => onNavigate('dossier', d.ip)}
+                      >
                         <td>
-                          <div style={{ display: 'flex', alignItems: 'center', gap: 7, flexWrap: 'wrap' }}>
+                          <div className="dash-device-ip-row">
                             <span
                               className={`dot ${
-                                d.arp_blocked ? 'dot-ember' : d.risk >= 60 ? 'dot-ember' : d.watched ? 'dot-amber' : 'dot-signal'
+                                d.arp_blocked
+                                  ? 'dot-ember'
+                                  : d.risk >= 60
+                                    ? 'dot-ember'
+                                    : d.watched
+                                      ? 'dot-amber'
+                                      : 'dot-signal'
                               }`}
+                              aria-hidden="true"
                             />
-                            <span className="mono" style={{ fontWeight: 600 }}>
-                              {d.ip}
-                            </span>
-                            {d.is_gateway && <span className="pill pill-amber">Router</span>}
-                            {d.is_local && <span className="pill pill-amber">This PC</span>}
+                            <span className="mono dash-device-ip">{d.ip}</span>
+                            {d.is_gateway && <span className="pill">Router</span>}
+                            {d.is_local && <span className="pill">This PC</span>}
                             {d.arp_blocked && <span className="pill pill-critical">Blocked</span>}
                           </div>
-                          <div className="muted truncate" style={{ fontSize: 11.5, paddingLeft: 14 }}>
+                          <div className="muted truncate dash-device-host">
                             {d.hostname || d.type || 'Unnamed host'}
                           </div>
                         </td>
-                        <td style={{ padding: '7px 9px' }}>
-                          <div className="secondary truncate" style={{ maxWidth: 145, fontSize: 12 }}>
-                            {d.vendor || 'Unknown'}
-                          </div>
-                          <div className="mono muted" style={{ fontSize: 10.5 }}>
-                            {d.mac || '—'}
-                          </div>
+                        <td className="dash-cell-compact">
+                          <div className="secondary truncate dash-vendor-name">{d.vendor || 'Unknown'}</div>
+                          <div className="mono muted dash-mac-text">{d.mac || '—'}</div>
                         </td>
-                        <td style={{ padding: '7px 8px' }}>
-                          <span className={`pill ${v.tone === 'badge-signal' ? 'pill-signal' : v.tone === 'badge-steel' ? 'pill-steel' : v.tone === 'badge-amber' ? 'pill-amber' : ''}`}>
+                        <td className="dash-cell-compact">
+                          <span
+                            className={`pill ${
+                              v.tone === 'badge-signal'
+                                ? 'pill-signal'
+                                : v.tone === 'badge-steel'
+                                  ? 'pill-steel'
+                                  : v.tone === 'badge-amber'
+                                    ? 'pill-amber'
+                                    : ''
+                            }`}
+                          >
                             {v.label}
                           </span>
                         </td>
-                        <td style={{ padding: '7px 8px' }}>
-                          <span className={`pill mono ${d.risk >= 60 ? 'pill-critical' : d.risk >= 25 ? 'pill-amber' : ''}`}>
-                            {d.risk}
-                          </span>
+                        <td className="dash-cell-compact">
+                          <div className="dash-risk-cell">
+                            <span className="dash-risk-num" data-tone={riskTone}>
+                              {d.risk}
+                            </span>
+                            <div className="risk-bar-track dash-risk-mini-track" aria-hidden="true">
+                              <div
+                                className="risk-bar-fill"
+                                data-tone={riskTone}
+                                style={{ width: `${Math.max(riskPct > 0 ? 8 : 0, riskPct)}%` }}
+                              />
+                            </div>
+                          </div>
                         </td>
-                        <td className="cell-right" style={{ padding: '7px 9px' }} onClick={(e) => e.stopPropagation()}>
-                          <div style={{ display: 'inline-flex', gap: 4 }}>
+                        <td className="cell-right dash-cell-compact" onClick={(e) => e.stopPropagation()}>
+                          <div className="dash-controls-inline">
                             <button
                               type="button"
-                              className="btn btn-sm"
+                              className="dash-row-action"
                               onClick={() => onNavigate('sonar', d.ip)}
                               title="Scan open ports & CVEs"
                             >
-                              <Crosshair size={12} />
+                              <Crosshair size={14} strokeWidth={1.5} aria-hidden="true" />
                               Scan
                             </button>
                             {isAdmin && (
                               <>
                                 <button
                                   type="button"
-                                  className={`btn btn-sm ${d.watched ? 'btn-amber' : ''}`}
+                                  className="dash-row-action"
+                                  data-active={d.watched ? 'amber' : undefined}
                                   onClick={() => toggleWatch(d)}
                                   title="Watch this host for IDS alerts and packet capture"
                                 >
-                                  {d.watched ? <Eye size={12} /> : <EyeOff size={12} />}
+                                  {d.watched ? (
+                                    <Eye size={14} strokeWidth={1.5} aria-hidden="true" />
+                                  ) : (
+                                    <EyeOff size={14} strokeWidth={1.5} aria-hidden="true" />
+                                  )}
                                   {d.watched ? 'Watched' : 'Watch'}
                                 </button>
                                 <button
                                   type="button"
-                                  className="btn btn-sm"
+                                  className="dash-row-action"
+                                  data-active={mitmActive ? 'amber' : undefined}
                                   disabled={protectedHost}
                                   title={
                                     protectedHost
@@ -382,16 +493,17 @@ export function OverviewPage({ status, isAdmin, onNavigate }: OverviewPageProps)
                                     setConfirmAction({
                                       device: d,
                                       kind: 'mitm',
-                                      next: d.visibility !== 'active_mitm',
+                                      next: !mitmActive,
                                     })
                                   }
                                 >
-                                  <Radio size={12} />
+                                  <Radio size={14} strokeWidth={1.5} aria-hidden="true" />
                                   MITM
                                 </button>
                                 <button
                                   type="button"
-                                  className={`btn btn-sm ${d.arp_blocked ? 'btn-white' : 'btn-ember'}`}
+                                  className="dash-row-action"
+                                  data-tone={d.arp_blocked ? 'restore' : 'danger'}
                                   disabled={protectedHost}
                                   title={
                                     protectedHost
@@ -406,7 +518,7 @@ export function OverviewPage({ status, isAdmin, onNavigate }: OverviewPageProps)
                                     })
                                   }
                                 >
-                                  <ShieldOff size={12} />
+                                  <ShieldOff size={14} strokeWidth={1.5} aria-hidden="true" />
                                   {d.arp_blocked ? 'Unblock' : 'Block'}
                                 </button>
                               </>
@@ -422,35 +534,36 @@ export function OverviewPage({ status, isAdmin, onNavigate }: OverviewPageProps)
           </div>
         </div>
 
-        {/* Right Column: Stretched Watchlist/Blocked + Recent Threats */}
+        {/* Right Column */}
         <div className="console-work">
-          {/* Top Right Panel: Watchlist / Blocked Devices */}
-          <div className="panel panel-flush" style={{ flex: '0 0 42%', minHeight: 220, display: 'flex', flexDirection: 'column' }}>
+          <div className="panel panel-flush dash-right-top">
             <div className="panel-head">
-              <div className="seg-group">
+              <div className="tab-strip" role="tablist" aria-label="Scope views">
                 <button
                   type="button"
-                  className="seg-btn"
-                  style={{ height: 24, fontSize: 11.5 }}
+                  role="tab"
+                  aria-selected={rightTopTab === 'watchlist'}
+                  className="tab-strip-btn"
                   data-active={rightTopTab === 'watchlist'}
                   onClick={() => setRightTopTab('watchlist')}
                 >
-                  Watchlist ({watchedDevices.length})
+                  Watchlist <span className="tab-strip-count">{watchedDevices.length}</span>
                 </button>
                 <button
                   type="button"
-                  className="seg-btn"
-                  style={{ height: 24, fontSize: 11.5 }}
+                  role="tab"
+                  aria-selected={rightTopTab === 'blocked'}
+                  className="tab-strip-btn"
                   data-active={rightTopTab === 'blocked'}
                   onClick={() => setRightTopTab('blocked')}
                 >
-                  Blocked Devices ({blockedList.length})
+                  Blocked <span className="tab-strip-count">{blockedList.length}</span>
                 </button>
               </div>
               {isAdmin && rightTopTab === 'watchlist' && watchedDevices.length > 0 && (
                 <button
                   type="button"
-                  className="btn btn-sm"
+                  className="btn btn-sm btn-ghost"
                   onClick={() =>
                     api
                       .del('/api/scope/watchlist/all')
@@ -466,27 +579,26 @@ export function OverviewPage({ status, isAdmin, onNavigate }: OverviewPageProps)
               )}
             </div>
 
-            <div className="panel-scroll-body" style={{ padding: 10, display: 'flex', flexDirection: 'column', gap: 6 }}>
+            <div className="panel-scroll-body dash-list-body">
               {rightTopTab === 'watchlist' ? (
                 watchedDevices.length === 0 ? (
-                  <div className="empty-state" style={{ margin: 'auto' }}>
-                    <Eye size={18} color="var(--amber)" />
+                  <div className="empty-state dash-empty-centered">
+                    <Eye size={16} strokeWidth={1.5} aria-hidden="true" />
                     <span className="empty-state-title">Watchlist is empty</span>
                     <span>
-                      Click <strong>Watch</strong> on any device (or <strong>Watch All</strong>) to focus packet capture and WARDEN threat detection on those hosts.
+                      Select Watch on any device or Watch all to focus capture and Warden alerts on those hosts
                     </span>
                   </div>
                 ) : (
                   watchedDevices.map((d) => (
-                    <div key={d.ip} className="rail-row" style={{ padding: '6px 9px' }}>
-                      <div style={{ display: 'flex', alignItems: 'center', gap: 8, minWidth: 0 }}>
-                        <span className={`dot ${d.risk >= 60 ? 'dot-ember' : 'dot-amber'}`} />
-                        <span className="mono" style={{ fontWeight: 600, fontSize: 12 }}>
-                          {d.ip}
-                        </span>
-                        <span className="mono muted truncate" style={{ fontSize: 11 }}>
-                          {d.hostname || d.mac}
-                        </span>
+                    <div key={d.ip} className="dash-flat-row">
+                      <div className="dash-watch-info">
+                        <span
+                          className={`dot ${d.risk >= 60 ? 'dot-ember' : 'dot-amber'}`}
+                          aria-hidden="true"
+                        />
+                        <span className="mono dash-watch-ip">{d.ip}</span>
+                        <span className="mono muted truncate dash-watch-host">{d.hostname || d.mac}</span>
                       </div>
                       {isAdmin && (
                         <button
@@ -495,17 +607,17 @@ export function OverviewPage({ status, isAdmin, onNavigate }: OverviewPageProps)
                           onClick={() => toggleWatch(d)}
                           aria-label={`Unwatch ${d.ip}`}
                         >
-                          <X size={12} />
+                          <X size={14} strokeWidth={1.5} aria-hidden="true" />
                         </button>
                       )}
                     </div>
                   ))
                 )
               ) : blockedList.length === 0 ? (
-                <div className="empty-state" style={{ margin: 'auto' }}>
-                  <ShieldCheck size={18} color="var(--signal)" />
+                <div className="empty-state dash-empty-centered">
+                  <ShieldCheck size={16} strokeWidth={1.5} aria-hidden="true" />
                   <span className="empty-state-title">No devices isolated</span>
-                  <span>Devices cut via ARP Black-Hole appear here with instant 1-click Unblock.</span>
+                  <span>Devices isolated via ARP Black-Hole appear here with 1-click Unblock</span>
                 </div>
               ) : (
                 blockedList.map((b) => {
@@ -524,12 +636,10 @@ export function OverviewPage({ status, isAdmin, onNavigate }: OverviewPageProps)
                     scope_mode: '',
                   };
                   return (
-                    <div key={b.ip} className="rail-row" data-blocked="true">
+                    <div key={b.ip} className="dash-flat-row">
                       <div>
-                        <div className="mono" style={{ color: 'var(--ember-bright)', fontWeight: 600 }}>
-                          {b.ip}
-                        </div>
-                        <div className="mono muted" style={{ fontSize: 11 }}>
+                        <div className="mono dash-blocked-ip">{b.ip}</div>
+                        <div className="mono muted dash-blocked-meta">
                           {b.mac || '—'} · Blocked {b.blocked_at || 'active'}
                         </div>
                       </div>
@@ -549,101 +659,128 @@ export function OverviewPage({ status, isAdmin, onNavigate }: OverviewPageProps)
             </div>
           </div>
 
-          {/* Bottom Right Panel: Recent Threats & Discovery Log (fills remaining height cleanly!) */}
           <div className="panel panel-flush panel-grow">
             <div className="panel-head">
-              <div className="seg-group">
+              <div className="tab-strip" role="tablist" aria-label="Threat and action views">
                 <button
                   type="button"
-                  className="seg-btn"
-                  style={{ height: 24, fontSize: 11.5 }}
+                  role="tab"
+                  aria-selected={rightBotTab === 'threats'}
+                  className="tab-strip-btn"
                   data-active={rightBotTab === 'threats'}
                   onClick={() => setRightBotTab('threats')}
                 >
-                  Recent Threats ({activeAlerts.length})
+                  Recent threats <span className="tab-strip-count">{activeAlerts.length}</span>
                 </button>
                 <button
                   type="button"
-                  className="seg-btn"
-                  style={{ height: 24, fontSize: 11.5 }}
+                  role="tab"
+                  aria-selected={rightBotTab === 'discovery'}
+                  className="tab-strip-btn"
                   data-active={rightBotTab === 'discovery'}
                   onClick={() => setRightBotTab('discovery')}
                 >
-                  Quick Actions
+                  Quick actions
                 </button>
               </div>
-              <button type="button" className="btn btn-sm" onClick={() => onNavigate('warden')}>
-                Open WARDEN →
+              <button type="button" className="btn btn-sm btn-ghost" onClick={() => onNavigate('warden')}>
+                Open Warden <ArrowRight size={14} strokeWidth={1.5} aria-hidden="true" />
               </button>
             </div>
 
-            <div className="panel-scroll-body" style={{ padding: 10, display: 'flex', flexDirection: 'column', gap: 7 }}>
+            <div className="panel-scroll-body dash-list-body">
               {rightBotTab === 'threats' ? (
                 activeAlerts.length === 0 ? (
-                  <div className="empty-state" style={{ margin: 'auto' }}>
-                    <ShieldCheck size={20} color="var(--signal)" />
+                  <div className="empty-state dash-empty-centered">
+                    <ShieldCheck size={16} strokeWidth={1.5} aria-hidden="true" />
                     <span className="empty-state-title">No active threats detected</span>
                     <span>
-                      Your subnet ({devicesResp?.network_range || status?.network_range || 'LAN'}) currently looks clean. Start Monitoring or deploy Endpoint Agents in <strong>Sensors</strong> for full visibility.
+                      Subnet {devicesResp?.network_range || status?.network_range || 'LAN'} is clear. Start monitoring
+                      or deploy endpoint agents in Sensors for deeper visibility.
                     </span>
-                    <div style={{ display: 'flex', gap: 8, marginTop: 6 }}>
-                      <button type="button" className="btn btn-sm btn-amber" onClick={() => onNavigate('sensors')}>
-                        Deploy 1-Click Agent
+                    <div className="dash-empty-actions">
+                      <button type="button" className="btn btn-sm btn-white" onClick={() => onNavigate('sensors')}>
+                        Deploy agent
                       </button>
                       <button type="button" className="btn btn-sm" onClick={() => onNavigate('atlas')}>
-                        Open 3D ATLAS
+                        Open 3D Atlas
                       </button>
                     </div>
                   </div>
                 ) : (
                   activeAlerts.slice(0, 12).map((a) => (
-                    <div
+                    <button
                       key={`${a.seq}-${a.index}`}
-                      className="threat-card"
+                      type="button"
+                      className="dash-threat-item"
                       data-sev={a.severity.toUpperCase()}
-                      style={{ cursor: 'pointer' }}
                       onClick={() => onNavigate('warden')}
                     >
-                      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
-                        <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+                      <div className="dash-threat-head">
+                        <div className="dash-threat-title-group">
                           <span className={`pill ${severityClass(a.severity)}`}>{a.severity}</span>
-                          <span style={{ fontWeight: 600, fontSize: 12.5 }}>{a.sig_name}</span>
+                          <span className="dash-threat-sig">{a.sig_name}</span>
                         </div>
-                        <span className="pill pill-amber">{TRIAGE_MAP[a.status] || 'New'}</span>
+                        <span className="dash-threat-triage">{TRIAGE_MAP[a.status] || 'New'}</span>
                       </div>
-                      <div className="mono muted" style={{ fontSize: 11.5 }}>
-                        <span style={{ color: 'var(--ember-bright)' }}>
-                          {a.src_ip}
-                          {a.src_port > 0 ? `:${a.src_port}` : ''} → {a.dst_ip}
-                          {a.dst_port > 0 ? `:${a.dst_port}` : ''}
-                        </span>
-                        {' · '}
-                        {a.description}
-                      </div>
-                    </div>
+                      <span className="dash-threat-route">
+                        {a.src_ip}
+                        {a.src_port > 0 ? `:${a.src_port}` : ''} → {a.dst_ip}
+                        {a.dst_port > 0 ? `:${a.dst_port}` : ''}
+                      </span>
+                      <span className="dash-threat-desc">{a.description}</span>
+                    </button>
                   ))
                 )
               ) : (
-                <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 8 }}>
-                  {[
-                    { title: '3D ATLAS Topology', desc: 'Inspect live connections, attack paths & GeoIP', nav: 'atlas' as NavKey },
-                    { title: 'SONAR CVE Scan', desc: 'Scan LAN hosts for open ports & known CVEs', nav: 'sonar' as NavKey },
-                    { title: 'ARBITER Policy', desc: 'Block domains & enforce tc/HTB speed caps', nav: 'arbiter' as NavKey },
-                    { title: '1-Click Sensors', desc: 'Install Windows/Linux agents or NetFlow', nav: 'sensors' as NavKey },
-                  ].map((qa) => (
-                    <button
-                      key={qa.title}
-                      type="button"
-                      className="panel"
-                      style={{ textAlign: 'left', cursor: 'pointer', backgroundColor: '#0d0d11' }}
-                      onClick={() => onNavigate(qa.nav)}
-                    >
-                      <span style={{ fontWeight: 600, fontSize: 12.5, color: 'var(--amber)' }}>{qa.title}</span>
-                      <span className="muted" style={{ fontSize: 11.5 }}>
-                        {qa.desc}
-                      </span>
-                    </button>
-                  ))}
+                <div className="dash-quick-list">
+                  {(
+                    [
+                      {
+                        title: '3D Atlas topology',
+                        desc: 'Inspect live connections, attack paths, and GeoIP',
+                        nav: 'atlas' as NavKey,
+                        icon: Globe,
+                      },
+                      {
+                        title: 'Sonar CVE scan',
+                        desc: 'Scan LAN hosts for open ports and known CVEs',
+                        nav: 'sonar' as NavKey,
+                        icon: Crosshair,
+                      },
+                      {
+                        title: 'Arbiter policy',
+                        desc: 'Block domains and enforce tc/HTB speed limits',
+                        nav: 'arbiter' as NavKey,
+                        icon: Sliders,
+                      },
+                      {
+                        title: '1-click sensors',
+                        desc: 'Install Windows/Linux agents or NetFlow',
+                        nav: 'sensors' as NavKey,
+                        icon: Radar,
+                      },
+                    ] as const
+                  ).map((qa) => {
+                    const Icon = qa.icon;
+                    return (
+                      <button
+                        key={qa.title}
+                        type="button"
+                        className="dash-quick-row"
+                        onClick={() => onNavigate(qa.nav)}
+                      >
+                        <div className="dash-quick-main">
+                          <Icon size={16} strokeWidth={1.5} className="dash-quick-icon" aria-hidden="true" />
+                          <div>
+                            <div className="dash-action-title">{qa.title}</div>
+                            <div className="dash-action-desc">{qa.desc}</div>
+                          </div>
+                        </div>
+                        <ArrowRight size={14} strokeWidth={1.5} color="var(--color-muted-foreground)" aria-hidden="true" />
+                      </button>
+                    );
+                  })}
                 </div>
               )}
             </div>
