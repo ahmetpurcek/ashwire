@@ -1,119 +1,221 @@
-/* Ashwire Top-HUD Command Console Shell */
-.console-shell {
-  display: flex;
-  flex-direction: column;
-  min-height: 100vh;
+/*
+ * Ashwire v2 — Modern Full-Viewport Web Control Panel Layout
+ * Uses a full-height (100vh) web application shell:
+ *   - Left fixed navigation sidebar (232px) with official Ashwire brand mark & live engine footer
+ *   - Top command bar (54px) with active section context, Start/Stop monitoring, Scan, AI Analyst
+ *   - Full-height stretched workspace (calc(100vh - 54px)) so pages NEVER leave dead void below
+ */
+
+.app-shell {
+  display: grid;
+  grid-template-columns: 232px minmax(0, 1fr);
+  height: 100vh;
+  width: 100vw;
+  overflow: hidden;
   background-color: var(--bg-void);
 }
 
-/* Primary Top HUD Navigation Bar (matches legacy Ashwire header) */
-.hud-bar {
-  position: sticky;
-  top: 0;
-  z-index: 30;
-  height: var(--hud-h);
+/* Left Navigation Sidebar */
+.nav-sidebar {
   display: flex;
-  align-items: stretch;
-  justify-content: space-between;
-  gap: 12px;
-  padding: 0 16px;
-  background-color: var(--bg-hud);
-  border-bottom: 1px solid var(--border-hairline);
+  flex-direction: column;
+  height: 100vh;
+  background-color: #0d0d11;
+  border-right: 1px solid var(--border-hairline);
+  padding: 12px 10px;
+  gap: 14px;
+  overflow-y: auto;
 }
 
-.hud-left {
+.nav-brand {
   display: flex;
-  align-items: center;
-  gap: 16px;
-  min-width: 0;
-  flex: 1;
-}
-
-.hud-brand {
-  display: inline-flex;
   align-items: center;
   gap: 10px;
-  padding-right: 16px;
-  border-right: 1px solid var(--border-hairline);
-  flex-shrink: 0;
-  cursor: pointer;
+  padding: 6px 8px 10px;
+  border-bottom: 1px solid var(--border-subtle);
   background: transparent;
   border-top: 0;
-  border-bottom: 0;
   border-left: 0;
+  border-right: 0;
+  width: 100%;
+  text-align: left;
 }
 
-.hud-wordmark {
-  font-size: 15px;
+.nav-brand-text {
+  display: flex;
+  flex-direction: column;
+  line-height: 1.15;
+}
+
+.nav-wordmark {
+  font-size: 14.5px;
   font-weight: 700;
   letter-spacing: 0.14em;
   color: var(--ink-primary);
 }
 
-.hud-nav {
-  display: flex;
-  align-items: stretch;
-  gap: 2px;
-  height: 100%;
-  overflow-x: auto;
-  scrollbar-width: none;
-}
-
-.hud-nav::-webkit-scrollbar {
-  display: none;
-}
-
-.hud-tab {
-  position: relative;
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  padding: 0 12px;
-  height: 100%;
-  border: 0;
-  background: transparent;
-  color: var(--ink-muted);
+.nav-tagline {
   font-family: var(--font-mono);
-  font-size: 12px;
+  font-size: 10px;
+  color: var(--ink-muted);
+  margin-top: 2px;
+}
+
+.nav-group {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.nav-group-label {
+  font-size: 11px;
   font-weight: 500;
-  letter-spacing: 0.05em;
-  white-space: nowrap;
-  transition: color var(--dur-fast) var(--ease);
+  color: var(--ink-faint);
+  padding: 2px 10px 4px;
 }
 
-.hud-tab:hover {
-  color: var(--ink-primary);
-}
-
-.hud-tab[data-active='true'] {
-  color: var(--ink-primary);
-  font-weight: 600;
-}
-
-.hud-tab[data-active='true']::after {
-  content: '';
-  position: absolute;
-  left: 8px;
-  right: 8px;
-  bottom: 0;
-  height: 2px;
-  background-color: var(--ember);
-}
-
-.hud-right {
+.nav-link {
+  position: relative;
   display: flex;
   align-items: center;
   gap: 10px;
-  flex-shrink: 0;
+  width: 100%;
+  padding: 8px 10px;
+  border: 0;
+  border-radius: var(--radius-md);
+  background: transparent;
+  color: var(--ink-secondary);
+  font-size: 13px;
+  font-weight: 500;
+  text-align: left;
+  transition: background-color var(--dur-fast) var(--ease), color var(--dur-fast) var(--ease);
 }
 
-.hud-monitor-pill {
+.nav-link:hover {
+  background-color: var(--bg-surface-2);
+  color: var(--ink-primary);
+}
+
+.nav-link[data-active='true'] {
+  background-color: rgba(240, 52, 58, 0.10);
+  color: var(--ink-primary);
+}
+
+.nav-link[data-active='true']::before {
+  content: '';
+  position: absolute;
+  left: 0;
+  top: 6px;
+  bottom: 6px;
+  width: 2.5px;
+  border-radius: 2px;
+  background: linear-gradient(180deg, #f0343a 0%, #fab024 100%);
+}
+
+.nav-link svg {
+  flex-shrink: 0;
+  color: var(--ink-muted);
+}
+
+.nav-link[data-active='true'] svg {
+  color: var(--amber);
+}
+
+.nav-count {
+  margin-left: auto;
+  font-family: var(--font-mono);
+  font-size: 11px;
+  padding: 1px 6px;
+  border-radius: var(--radius-pill);
+  background-color: var(--bg-surface-2);
+  color: var(--ink-secondary);
+  border: 1px solid var(--border-hairline);
+}
+
+.nav-count-ember {
+  background-color: var(--ember-soft);
+  border-color: var(--ember-border);
+  color: #ff6b70;
+}
+
+.nav-count-amber {
+  background-color: var(--amber-soft);
+  border-color: var(--amber-border);
+  color: var(--amber);
+}
+
+.nav-footer {
+  margin-top: auto;
+  padding-top: 10px;
+  border-top: 1px solid var(--border-subtle);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.engine-card {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  padding: 9px 10px;
+  border-radius: var(--radius-md);
+  background-color: var(--bg-panel);
+  border: 1px solid var(--border-hairline);
+  font-size: 11.5px;
+}
+
+/* Right Main Column (Topbar + Stretched Viewport Content) */
+.app-main {
+  display: flex;
+  flex-direction: column;
+  height: 100vh;
+  min-width: 0;
+  overflow: hidden;
+}
+
+.topbar {
+  height: 52px;
+  flex-shrink: 0;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 0 18px;
+  background-color: #0c0c10;
+  border-bottom: 1px solid var(--border-hairline);
+}
+
+.topbar-left {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  min-width: 0;
+}
+
+.topbar-title {
+  font-size: 14.5px;
+  font-weight: 600;
+  color: var(--ink-primary);
+  white-space: nowrap;
+}
+
+.topbar-meta {
   display: inline-flex;
   align-items: center;
-  gap: 6px;
-  font-size: 12px;
-  color: var(--ink-secondary);
+  gap: 8px;
+  font-family: var(--font-mono);
+  font-size: 11.5px;
+  color: var(--ink-muted);
+  padding-left: 12px;
+  border-left: 1px solid var(--border-subtle);
   white-space: nowrap;
+}
+
+.topbar-right {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-shrink: 0;
 }
 
 .hud-clock {
@@ -121,22 +223,22 @@
   align-items: center;
   gap: 6px;
   font-family: var(--font-mono);
-  font-size: 12px;
+  font-size: 11.5px;
   color: var(--ink-secondary);
-  padding-left: 8px;
-  border-left: 1px solid var(--border-subtle);
+  padding: 0 8px;
   font-variant-numeric: tabular-nums;
 }
 
-/* Sub-navigation ribbon (used in ARBITER, AEGIS, DOSSIER, SENSORS) */
+/* Sub-navigation ribbon (used in ARBITER, AEGIS, DOSSIER, SENSORS, SETTINGS, ATLAS) */
 .subnav-bar {
+  flex-shrink: 0;
   display: flex;
   align-items: center;
   justify-content: space-between;
   gap: 12px;
   padding: 0 18px;
-  height: 40px;
-  background-color: #0c0c10;
+  min-height: 40px;
+  background-color: #0e0e13;
   border-bottom: 1px solid var(--border-hairline);
   flex-wrap: wrap;
 }
@@ -145,7 +247,7 @@
   display: flex;
   align-items: stretch;
   gap: 4px;
-  height: 100%;
+  height: 40px;
 }
 
 .subnav-tab {
@@ -181,35 +283,42 @@
   background-color: var(--ember);
 }
 
-/* Main full-width console canvas */
-.console-main {
+/* Full-Viewport Page Container — STRETCHES to fill 100% height with zero bottom void! */
+.page-viewport {
   flex: 1;
+  min-height: 0;
   display: flex;
   flex-direction: column;
-  min-height: 0;
-  width: 100%;
+  overflow: hidden;
 }
 
-/* Iconic Ashwire 2-Column Split (Left Control/Device Rail + Right Workspace) */
+/* Full-Height Stretched 2-Column Split */
 .console-split {
+  flex: 1;
+  min-height: 0;
   display: grid;
-  grid-template-columns: 320px minmax(0, 1fr);
+  grid-template-columns: 316px minmax(0, 1fr);
   gap: 12px;
   padding: 12px 16px;
-  flex: 1;
-  min-height: calc(100vh - var(--hud-h));
-  align-items: start;
+  overflow: hidden;
 }
 
 .console-split-wide-left {
-  grid-template-columns: 340px minmax(0, 1fr);
+  grid-template-columns: 344px minmax(0, 1fr);
 }
 
 .console-split-atlas {
   grid-template-columns: minmax(0, 1fr) 330px;
 }
 
+.console-split-dash {
+  grid-template-columns: minmax(0, 1.62fr) minmax(340px, 1fr);
+}
+
+/* Left or Right Rail — ALWAYS stretches full height of viewport! */
 .console-rail {
+  height: 100%;
+  min-height: 0;
   background-color: var(--bg-panel);
   border: 1px solid var(--border-hairline);
   border-radius: var(--radius-lg);
@@ -217,46 +326,43 @@
   display: flex;
   flex-direction: column;
   gap: 10px;
-  position: sticky;
-  top: calc(var(--hud-h) + 12px);
-  max-height: calc(100vh - var(--hud-h) - 24px);
   overflow-y: auto;
 }
 
+/* Main Work Column — stretches full height, lets primary panels grow with flex: 1 */
 .console-work {
+  height: 100%;
+  min-height: 0;
+  min-width: 0;
   display: flex;
   flex-direction: column;
   gap: 12px;
-  min-width: 0;
+  overflow-y: auto;
 }
 
-/* Floating Right-Edge AI Tab (signature Ashwire element) */
-.ai-edge-tab {
-  position: fixed;
-  right: 0;
-  top: 50%;
-  transform: translateY(-50%);
-  z-index: 35;
+/* Scrollable full-page view (Settings / single-column tabs) */
+.page-scroll {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  padding: 14px 18px;
   display: flex;
   flex-direction: column;
-  align-items: center;
-  gap: 6px;
-  padding: 12px 7px;
-  background-color: var(--bg-surface-2);
-  border: 1px solid var(--border-strong);
-  border-right: 0;
-  border-radius: 8px 0 0 8px;
-  color: var(--ink-primary);
-  font-family: var(--font-mono);
-  font-size: 11px;
-  font-weight: 600;
-  box-shadow: -4px 0 18px rgba(0, 0, 0, 0.5);
-  transition: background-color var(--dur-fast) var(--ease), border-color var(--dur-fast) var(--ease);
+  gap: 14px;
 }
 
-.ai-edge-tab:hover {
-  background-color: var(--bg-surface-3);
-  border-color: var(--amber-border);
+/* Utility for a panel that fills remaining vertical space in flex column */
+.panel-grow {
+  flex: 1;
+  min-height: 220px;
+  display: flex;
+  flex-direction: column;
+}
+
+.panel-scroll-body {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
 }
 
 /* Responsive Grids */
@@ -264,12 +370,14 @@
   display: grid;
   grid-template-columns: repeat(4, minmax(0, 1fr));
   gap: 10px;
+  flex-shrink: 0;
 }
 
 .grid-3 {
   display: grid;
   grid-template-columns: repeat(3, minmax(0, 1fr));
   gap: 10px;
+  flex-shrink: 0;
 }
 
 .grid-2 {
@@ -278,26 +386,64 @@
   gap: 10px;
 }
 
-@media (max-width: 1180px) {
+.mobile-menu-btn,
+.mobile-menu-close,
+.mobile-backdrop {
+  display: none !important;
+}
+
+@media (max-width: 1160px) {
   .console-split,
   .console-split-wide-left,
-  .console-split-atlas {
+  .console-split-atlas,
+  .console-split-dash {
     grid-template-columns: minmax(0, 1fr);
+    overflow-y: auto;
   }
-  .console-rail {
-    position: static;
-    max-height: none;
+  .console-rail,
+  .console-work {
+    height: auto;
+    overflow: visible;
   }
   .grid-4 {
     grid-template-columns: repeat(2, minmax(0, 1fr));
   }
 }
 
-@media (max-width: 780px) {
+@media (max-width: 900px) {
+  .app-shell {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .mobile-menu-btn,
+  .mobile-menu-close {
+    display: inline-flex !important;
+  }
+  .mobile-backdrop[data-open='true'] {
+    display: block !important;
+    position: fixed;
+    inset: 0;
+    z-index: 44;
+    background: rgba(5, 5, 8, 0.72);
+    backdrop-filter: blur(2px);
+  }
+  .nav-sidebar {
+    position: fixed;
+    left: 0;
+    top: 0;
+    z-index: 45;
+    width: 248px;
+    transform: translateX(-100%);
+    transition: transform var(--dur-base) var(--ease);
+  }
+  .nav-sidebar[data-open='true'] {
+    transform: translateX(0);
+    box-shadow: var(--shadow-modal);
+  }
   .grid-3,
   .grid-2 {
     grid-template-columns: minmax(0, 1fr);
   }
+  .topbar-meta,
   .hud-clock {
     display: none;
   }

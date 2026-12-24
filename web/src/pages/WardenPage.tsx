@@ -493,7 +493,7 @@ export function WardenPage({
         </div>
 
         {/* Main Tabbed Table */}
-        <div className="panel panel-flush">
+        <div className="panel panel-flush panel-grow">
           <div className="panel-head">
             <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
               <div className="seg-group">
@@ -546,7 +546,7 @@ export function WardenPage({
           </div>
 
           {mainTab === 'alerts' && (
-            <div className="table-wrap" style={{ maxHeight: 360, overflowY: 'auto' }}>
+            <div className="table-wrap panel-scroll-body">
               <table className="data-table">
                 <thead>
                   <tr>
@@ -598,9 +598,11 @@ export function WardenPage({
                         </td>
                         <td
                           className="cell-right mono"
-                          style={{ color: a.score >= 85 ? 'var(--ember-bright)' : 'var(--amber)' }}
+                          style={{
+                            color: (a.score <= 1 ? a.score * 100 : a.score) >= 85 ? 'var(--ember-bright)' : 'var(--amber)',
+                          }}
                         >
-                          {Math.round(a.score)}%
+                          {Math.round(a.score <= 1 ? a.score * 100 : a.score)}%
                         </td>
                         <td className="cell-right mono muted">{a.confidence}%</td>
                         <td>
@@ -788,7 +790,9 @@ export function WardenPage({
                   {selected.direction === 'LATERAL' ? 'Internal' : selected.direction}
                 </span>
                 {selected.mitre_id && <span className="pill pill-amber mono">{selected.mitre_id}</span>}
-                <span className="pill pill-critical mono">Risk {Math.round(selected.score)}%</span>
+                <span className="pill pill-critical mono">
+                  Risk {Math.round(selected.score <= 1 ? selected.score * 100 : selected.score)}%
+                </span>
                 <span className="pill mono">Conf {selected.confidence}%</span>
               </div>
               <span className="mono muted" style={{ fontSize: 12 }}>

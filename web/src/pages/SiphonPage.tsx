@@ -1,8 +1,23 @@
-import React, { useCallback, useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
+import * as Dialog from '@radix-ui/react-dialog';
 import * as Switch from '@radix-ui/react-switch';
-import { ChevronDown, ChevronRight, Download, KeyRound, Sparkles, Upload } from 'lucide-react';
+import {
+  ChevronDown,
+  ChevronRight,
+  Circle,
+  Clock,
+  Download,
+  FileArchive,
+  FolderOpen,
+  KeyRound,
+  Play,
+  Sparkles,
+  Square,
+  Upload,
+  X,
+} from 'lucide-react';
 import { api } from '../lib/api';
-import { formatBytes, formatHexDump, formatNum, hexToAscii } from '../lib/format';
+import { formatBytes, formatNum, hexToAscii } from '../lib/format';
 import type { DeviceItem, DevicesResponse, SiphonPacketDetail, SiphonPacketSummary } from '../lib/types';
 import { useToast } from '../components/ToastContext';
 
@@ -12,6 +27,18 @@ interface PacketsResp {
   ring_total: number;
   matched: number;
   bpf?: string;
+  recording?: boolean;
+  record_bytes?: number;
+  record_path?: string;
+  arp_spoof_running?: boolean;
+  arp_spoof_targets?: number;
+  ipv4_fwd?: number;
+  ipv6_fwd?: number;
+  mirror_suspected?: boolean;
+  dai_warning?: boolean;
+  dai_text?: string;
+  own_mac?: string;
+  activity_slots?: string;
   packets: SiphonPacketSummary[];
   stats: {
     total: number;
@@ -83,8 +110,56 @@ function protoColor(p: string): string {
   return 'var(--ink-primary)';
 }
 
+function renderHighlightedHex(hex: string, hlOffset: number, hlLen: number): React.ReactNode {
+  const clean = (hex || '').replace(/\s+/g, '');
+  if (!clean) return <span className="muted">(no raw bytes)</span>;
+  const totalBytes = Math.floor(clean.length / 2);
+  const rows: React.ReactNode[] = [];
+
+  for (let off = 0; off < totalBytes; off += 16) {
+    const hexSpans: React.ReactNode[] = [];
+    const ascSpans: React.ReactNode[] = [];
+
+    for (let j = 0; j < 16; j++) {
+      const idx = off + j;
+      if (idx < totalBytes) {
+        const pair = clean.slice(idx * 2, idx * 2 + 2);
+        const code = parseInt(pair, 16);
+        const ch = code >= 32 && code <= 126 ? String.fromCharCode(code) : '.';
+        const isHl = hlOffset >= 0 && idx >= hlOffset && idx < hlOffset + hlLen;
+        hexSpans.push(
+          <span key={`h${j}`} className={isHl ? 'hex-mark' : undefined}>
+            {pair}
+          </span>,
+        );
+        hexSpans.push(j === 7 ? '  ' : ' ');
+        ascSpans.push(
+          <span key={`a${j}`} className={isHl ? 'hex-mark' : undefined}>
+            {ch}
+          </span>,
+        );
+      } else {
+        hexSpans.push(j === 7 ? '    ' : '   ');
+      }
+    }
+
+    rows.push(
+      <div key={off}>
+        <span className="muted">{off.toString(16).padStart(4, '0')}</span>
+        {'  '}
+        {hexSpans}
+        {'  '}
+        <span>{ascSpans}</span>
+      </div>,
+    );
+  }
+  return rows;
+}
+
 export function SiphonPage({ isAdmin, initialFilter = '' }: { isAdmin: boolean; initialFilter?: string }) {
   const { push } = useToast();
+  const tableWrapRef = useRef<HTMLDivElement | null>(null);
+
   const [view, setView] = useState<'packets' | 'conversations' | 'graph' | 'files' | 'stream'>('packets');
   const [devices, setDevices] = useState<DeviceItem[]>([]);
   const [selectedDevice, setSelectedDevice] = useState('');
@@ -92,22 +167,42 @@ export function SiphonPage({ isAdmin, initialFilter = '' }: { isAdmin: boolean; 
   const [protoChip, setProtoChip] = useState('ALL');
   const [timeFmt, setTimeFmt] = useState<'clock' | 'rel' | 'delta'>('clock');
   const [paused, setPaused] = useState(false);
+  const [autoScroll, setAutoScroll] = useState(false);
 
   const [filterInput, setFilterInput] = useState(initialFilter);
   const [appliedFilter, setAppliedFilter] = useState(initialFilter);
   const [advOpen, setAdvOpen] = useState(false);
   const [bpfInput, setBpfInput] = useState('');
 
+  // Live PCAP Disk Recording
+  const [recordPath, setRecordPath] = useState('/tmp/ashwire.pcap');
+
+  // Open File / Evidence Modal
+  const [openModal, setOpenModal] = useState(false);
+  const [uploadRunIds, setUploadRunIds] = useState(true);
+  const [evidenceFiles, setEvidenceFiles] = useState<string[]>([]);
+
   const [pktResp, setPktResp] = useState<PacketsResp | null>(null);
   const [detail, setDetail] = useState<SiphonPacketDetail | null>(null);
-  const [showHex, setShowHex] = useState(false);
-  const [expandedLayer, setExpandedLayer] = useState<number>(-1);
+  const [showHex, setShowHex] = useState(true);
+  const [expandedLayer, setExpandedLayer] = useState<number>(0);
 
+  // Conversations & Sort
+  const [convSort, setConvSort] = useState<0 | 1 | 2>(0);
   const [convs, setConvs] = useState<ConvResp['conversations']>([]);
+
+  // I/O Graph options
   const [ioGraph, setIoGraph] = useState<IoGraphResp | null>(null);
+  const [graphUnit, setGraphUnit] = useState<'pkts' | 'kb'>('pkts');
+  const [graphSeries, setGraphSeries] = useState({ total: true, tcp: true, udp: true, web: true, dns: true });
+
+  // Carved objects
   const [objects, setObjects] = useState<ObjectsResp['objects']>([]);
 
+  // Follow Stream
   const [streamReq, setStreamReq] = useState({ ip_a: '', port_a: '', ip_b: '', port_b: '' });
+  const [streamFmt, setStreamFmt] = useState<'ascii' | 'hex'>('ascii');
+  const [streamRaw, setStreamRaw] = useState(false);
   const [streamData, setStreamData] = useState<{
     decrypted: boolean;
     tls_info: string;
@@ -153,37 +248,86 @@ export function SiphonPage({ isAdmin, initialFilter = '' }: { isAdmin: boolean; 
       .then((res) => {
         setPktResp(res);
         if (res.bpf !== undefined && !bpfInput) setBpfInput(res.bpf);
+        if (res.record_path && res.recording) setRecordPath(res.record_path);
       })
       .catch(() => {});
   }, [composeFilter, paused, bpfInput]);
 
   useEffect(() => {
     loadPackets();
-    const t = window.setInterval(loadPackets, 3000);
+    const t = window.setInterval(loadPackets, 2800);
     return () => window.clearInterval(t);
   }, [loadPackets]);
 
   useEffect(() => {
-    if (view === 'conversations') {
-      api
-        .get<ConvResp>('/api/siphon/conversations?sort=0')
-        .then((r) => setConvs(r.conversations || []))
-        .catch(() => {});
+    if (autoScroll && tableWrapRef.current) {
+      tableWrapRef.current.scrollTop = tableWrapRef.current.scrollHeight;
     }
-    if (view === 'graph') {
-      api.get<IoGraphResp>('/api/siphon/iograph').then(setIoGraph).catch(() => {});
-    }
+  }, [pktResp?.packets, autoScroll]);
+
+  const loadConversations = useCallback(() => {
+    api
+      .get<ConvResp>(`/api/siphon/conversations?sort=${convSort}`)
+      .then((r) => setConvs(r.conversations || []))
+      .catch(() => {});
+  }, [convSort]);
+
+  useEffect(() => {
+    if (view === 'conversations') loadConversations();
+    if (view === 'graph') api.get<IoGraphResp>('/api/siphon/iograph').then(setIoGraph).catch(() => {});
     if (view === 'files') {
       api
         .get<ObjectsResp>('/api/siphon/objects')
         .then((r) => setObjects(r.objects || []))
         .catch(() => {});
     }
-  }, [view]);
+  }, [view, loadConversations]);
+
+  function openEvidenceDialog() {
+    setOpenModal(true);
+    api
+      .get<{ files: string[] }>('/api/siphon/evidence')
+      .then((r) => setEvidenceFiles(r.files || []))
+      .catch(() => setEvidenceFiles([]));
+  }
 
   function inspectPacket(num: number) {
-    setExpandedLayer(-1);
+    setExpandedLayer(0);
     api.get<SiphonPacketDetail>(`/api/siphon/packets/${num}`).then(setDetail).catch(() => {});
+  }
+
+  async function toggleLiveCapture() {
+    const active = (pktResp?.capture_mode ?? 0) > 0;
+    try {
+      if (active) {
+        await api.post('/api/siphon/stop', {});
+        push('Packet capture stopped');
+      } else {
+        await api.post('/api/siphon/start', selectedDevice ? { target_ip: selectedDevice } : {});
+        push(selectedDevice ? `Live capture started for ${selectedDevice}` : 'Live packet capture started');
+      }
+      loadPackets();
+    } catch (err) {
+      push(err instanceof Error ? err.message : 'Capture toggle failed', 'error');
+    }
+  }
+
+  async function toggleRecord() {
+    const rec = Boolean(pktResp?.recording);
+    try {
+      await api.post('/api/siphon/record', { start: !rec, path: recordPath.trim() || '/tmp/ashwire.pcap' });
+      push(rec ? 'PCAP recording saved' : `Recording packets to ${recordPath.trim() || '/tmp/ashwire.pcap'}`);
+      loadPackets();
+    } catch (err) {
+      push(err instanceof Error ? err.message : 'PCAP recording failed', 'error');
+    }
+  }
+
+  function appendTimestampPath() {
+    const d = new Date();
+    const pad = (n: number) => String(n).padStart(2, '0');
+    const stamp = `${d.getFullYear()}${pad(d.getMonth() + 1)}${pad(d.getDate())}_${pad(d.getHours())}${pad(d.getMinutes())}${pad(d.getSeconds())}`;
+    setRecordPath(`/tmp/ashwire_${stamp}.pcap`);
   }
 
   async function runAiFilter() {
@@ -206,15 +350,36 @@ export function SiphonPage({ isAdmin, initialFilter = '' }: { isAdmin: boolean; 
     try {
       const buf = await file.arrayBuffer();
       const res = await api.postRaw<{ packets: number; alerts: number; hosts: number }>(
-        '/api/siphon/pcap/upload?run_ids=1',
+        `/api/siphon/pcap/upload?run_ids=${uploadRunIds ? 1 : 0}`,
         buf,
       );
-      push(`PCAP loaded: ${res.packets} packets, ${res.alerts} alerts`);
+      push(
+        uploadRunIds
+          ? `PCAP replayed via WARDEN: ${res.packets} packets, ${res.alerts} alerts`
+          : `PCAP loaded into SIPHON: ${res.packets} packets`,
+      );
+      setOpenModal(false);
+      setView('packets');
       loadPackets();
     } catch (err) {
       push(err instanceof Error ? err.message : 'PCAP upload failed', 'error');
     } finally {
       e.target.value = '';
+    }
+  }
+
+  async function replayEvidence(filename: string, runIds: boolean) {
+    try {
+      const res = await api.post<{ packets: number; alerts: number }>('/api/siphon/evidence/replay', {
+        filename,
+        run_ids: runIds,
+      });
+      push(`${filename}: ${res.packets} packets${runIds ? `, ${res.alerts} IDS alerts` : ''}`);
+      setOpenModal(false);
+      setView('packets');
+      loadPackets();
+    } catch (err) {
+      push(err instanceof Error ? err.message : 'Evidence replay failed', 'error');
     }
   }
 
@@ -232,11 +397,11 @@ export function SiphonPage({ isAdmin, initialFilter = '' }: { isAdmin: boolean; 
     }
   }
 
-  async function loadStream(req = streamReq) {
+  async function loadStream(req = streamReq, forceRaw = streamRaw) {
     if (!req.ip_a || !req.port_a || !req.ip_b || !req.port_b) return;
     try {
-      const q = new URLSearchParams(req).toString();
-      const res = await api.get<NonNullable<typeof streamData>>(`/api/siphon/stream?${q}`);
+      const params = new URLSearchParams({ ...req, raw: forceRaw ? '1' : '0' });
+      const res = await api.get<NonNullable<typeof streamData>>(`/api/siphon/stream?${params.toString()}`);
       setStreamData(res);
     } catch (err) {
       push(err instanceof Error ? err.message : 'Follow stream failed', 'error');
@@ -247,13 +412,25 @@ export function SiphonPage({ isAdmin, initialFilter = '' }: { isAdmin: boolean; 
   const baseTs = pkts[0]?.ts || 0;
   const activeLayer = expandedLayer >= 0 ? detail?.layers[expandedLayer] : null;
   const capturing = (pktResp?.capture_mode ?? 0) > 0;
+  const recording = Boolean(pktResp?.recording);
 
-  // I/O Graph SVG
+  // Activity 12-slot array
+  const activityValues = (pktResp?.activity_slots || '')
+    .split(',')
+    .map((s) => Number(s) || 0)
+    .slice(0, 12);
+  while (activityValues.length < 12) activityValues.push(0);
+  const maxSlot = Math.max(1, ...activityValues);
+
+  // I/O Graph SVG calculation
   const buckets = ioGraph?.buckets || [];
-  const maxPkts = Math.max(1, ...buckets.map((b) => b.pkts));
+  const maxY = Math.max(
+    1,
+    ...buckets.map((b) => (graphUnit === 'kb' ? b.bytes / 1024 : b.pkts)),
+  );
   const chartW = 760,
-    chartH = 210,
-    padL = 42,
+    chartH = 220,
+    padL = 48,
     padR = 14,
     padT = 14,
     padB = 26;
@@ -263,25 +440,25 @@ export function SiphonPage({ isAdmin, initialFilter = '' }: { isAdmin: boolean; 
     buckets
       .map((b, i) => {
         const x = padL + (buckets.length <= 1 ? 0 : (i / (buckets.length - 1)) * plotW);
-        const y = padT + plotH - (fn(b) / maxPkts) * plotH;
+        const y = padT + plotH - (fn(b) / maxY) * plotH;
         return `${i === 0 ? 'M' : 'L'}${x.toFixed(1)},${y.toFixed(1)}`;
       })
       .join(' ');
 
   return (
     <div className="console-split">
-      {/* LEFT RAIL: Select Device + Capture Controls + PCAP + Protocol Mix (exact siphon.png) */}
+      {/* LEFT RAIL: Select Device + Capture/Mirror Health + PCAP Recorder + BPF/TLS + Protocol Mix + Activity */}
       <aside className="console-rail">
         <div className="panel-head-plain">
           <div>
             <div className="panel-title">SIPHON</div>
             <div className="muted" style={{ fontSize: 11.5 }}>
-              Packet Inspector — live device traffic
+              Packet Inspector &amp; Recorder
             </div>
           </div>
-          <span className="pill pill-amber">
-            <span className={`dot ${capturing ? 'dot-ember' : ''}`} />
-            {capturing ? 'Live Capture' : 'Idle'}
+          <span className={`pill ${capturing ? 'pill-amber' : ''}`}>
+            <span className={`dot ${capturing ? 'dot-amber' : ''}`} />
+            {capturing ? 'Live Capture' : 'Standby'}
           </span>
         </div>
 
@@ -289,11 +466,11 @@ export function SiphonPage({ isAdmin, initialFilter = '' }: { isAdmin: boolean; 
         <div style={{ display: 'flex', flexDirection: 'column', gap: 5 }}>
           <div className="panel-head-plain">
             <span className="field-label">Select Device</span>
-            <span className="mono" style={{ fontSize: 11.5, color: 'var(--amber)' }}>
+            <span className="mono" style={{ fontSize: 11, color: 'var(--amber)' }}>
               {selectedDevice || 'All devices'}
             </span>
           </div>
-          <div style={{ display: 'flex', flexDirection: 'column', gap: 3, maxHeight: 175, overflowY: 'auto' }}>
+          <div style={{ display: 'flex', flexDirection: 'column', gap: 3, maxHeight: 145, overflowY: 'auto' }}>
             <button
               type="button"
               className="rail-row"
@@ -328,15 +505,25 @@ export function SiphonPage({ isAdmin, initialFilter = '' }: { isAdmin: boolean; 
           </div>
         </div>
 
-        {/* Capture Controls */}
-        <div style={{ display: 'flex', flexDirection: 'column', gap: 8, paddingTop: 6, borderTop: '1px solid var(--border-subtle)' }}>
+        {/* Capture Controls + Gateway Mirror / ARP Spoof Health */}
+        <div style={{ display: 'flex', flexDirection: 'column', gap: 7, paddingTop: 6, borderTop: '1px solid var(--border-subtle)' }}>
           <div className="panel-head-plain">
             <span className="field-label">Capture Controls</span>
             <span className="mono" style={{ fontSize: 11, color: paused ? 'var(--ink-muted)' : 'var(--amber)' }}>
-              {paused ? 'paused' : 'live'}
+              {paused ? 'paused' : capturing ? 'capturing' : 'idle'}
             </span>
           </div>
-          <div style={{ display: 'flex', gap: 6 }}>
+          <div style={{ display: 'flex', gap: 5, flexWrap: 'wrap' }}>
+            {isAdmin && (
+              <button
+                type="button"
+                className={`btn btn-sm ${capturing ? 'btn-ember' : 'btn-white'}`}
+                onClick={toggleLiveCapture}
+              >
+                {capturing ? <Square size={10} /> : <Play size={10} />}
+                {capturing ? 'Stop' : 'Start'}
+              </button>
+            )}
             <button type="button" className={`btn btn-sm ${paused ? 'btn-amber' : ''}`} onClick={() => setPaused((v) => !v)}>
               {paused ? 'Resume' : 'Pause'}
             </button>
@@ -349,23 +536,91 @@ export function SiphonPage({ isAdmin, initialFilter = '' }: { isAdmin: boolean; 
                     .post('/api/siphon/clear')
                     .then(() => {
                       setDetail(null);
-                      push('Packet list cleared');
+                      push('Packet buffer cleared');
                       loadPackets();
                     })
                     .catch((err) => push(err.message, 'error'))
                 }
               >
-                Clear List
+                Clear
               </button>
             )}
           </div>
+
           <div className="kv-row">
             <span style={{ fontSize: 12, color: 'var(--ink-secondary)' }}>Hide background ARP noise</span>
             <Switch.Root className="switch-root" checked={hideArp} onCheckedChange={setHideArp}>
               <Switch.Thumb className="switch-thumb" />
             </Switch.Root>
           </div>
+
+          {/* Gateway Mirror / ARP Spoof Health Card */}
+          <div className={`callout ${pktResp?.dai_warning ? 'callout-danger' : ''}`} style={{ padding: '7px 9px', flexDirection: 'column', gap: 2 }}>
+            <div className="kv-row" style={{ width: '100%' }}>
+              <span style={{ fontSize: 11.5, fontWeight: 500, color: 'var(--ink-primary)' }}>
+                {pktResp?.mirror_suspected
+                  ? 'SPAN / Mirror Port'
+                  : pktResp?.arp_spoof_running
+                    ? 'Active MITM Relay'
+                    : capturing
+                      ? 'Passive Capture'
+                      : 'Capture Standby'}
+              </span>
+              <span className="mono" style={{ fontSize: 10.5, color: pktResp?.arp_spoof_running || pktResp?.mirror_suspected ? 'var(--amber)' : 'var(--ink-muted)' }}>
+                {pktResp?.arp_spoof_running
+                  ? `v4:${pktResp.ipv4_fwd ? 'On' : 'Off'} · ${pktResp.arp_spoof_targets ?? 0} tgt`
+                  : pktResp?.mirror_suspected
+                    ? 'L2 Mirror'
+                    : 'Local NIC'}
+              </span>
+            </div>
+            {pktResp?.dai_warning && pktResp.dai_text && (
+              <span style={{ fontSize: 11, color: '#ff8a8e' }}>DAI Warning: {pktResp.dai_text}</span>
+            )}
+          </div>
         </div>
+
+        {/* Save Capture (Live PCAP Disk Recorder) */}
+        {isAdmin && (
+          <div style={{ display: 'flex', flexDirection: 'column', gap: 6, paddingTop: 6, borderTop: '1px solid var(--border-subtle)' }}>
+            <div className="panel-head-plain">
+              <span className="field-label">Save Capture (PCAP)</span>
+              {recording && (
+                <span className="mono" style={{ fontSize: 11, color: 'var(--ember-bright)' }}>
+                  REC · {formatBytes(pktResp?.record_bytes ?? 0)}
+                </span>
+              )}
+            </div>
+            <div style={{ display: 'flex', gap: 5 }}>
+              <input
+                className="input mono"
+                style={{ fontSize: 11.5 }}
+                value={recordPath}
+                onChange={(e) => setRecordPath(e.target.value)}
+                disabled={recording}
+                placeholder="/tmp/ashwire.pcap"
+              />
+              <button
+                type="button"
+                className="btn btn-sm"
+                style={{ height: 32 }}
+                disabled={recording}
+                onClick={appendTimestampPath}
+                title="Generate timestamped filename"
+              >
+                <Clock size={12} />
+              </button>
+            </div>
+            <button
+              type="button"
+              className={`btn btn-sm ${recording ? 'btn-ember-solid' : 'btn-amber'}`}
+              onClick={toggleRecord}
+            >
+              <Circle size={10} fill="currentColor" />
+              {recording ? 'Stop Recording to Disk' : 'Record to File'}
+            </button>
+          </div>
+        )}
 
         {/* Advanced Capture (BPF + TLS Keylog) */}
         <div className="panel" style={{ padding: '7px 10px', gap: 7 }}>
@@ -404,18 +659,35 @@ export function SiphonPage({ isAdmin, initialFilter = '' }: { isAdmin: boolean; 
                   disabled={!isAdmin}
                 />
                 {isAdmin && (
-                  <button
-                    type="button"
-                    className="btn btn-sm btn-amber"
-                    onClick={() =>
-                      api
-                        .post('/api/siphon/bpf', { bpf: bpfInput.trim() })
-                        .then(() => push('Kernel BPF updated'))
-                        .catch((err) => push(err.message, 'error'))
-                    }
-                  >
-                    Set
-                  </button>
+                  <>
+                    <button
+                      type="button"
+                      className="btn btn-sm btn-amber"
+                      style={{ height: 32 }}
+                      onClick={() =>
+                        api
+                          .post('/api/siphon/bpf', { bpf: bpfInput.trim() })
+                          .then(() => push('Kernel BPF updated'))
+                          .catch((err) => push(err.message, 'error'))
+                      }
+                    >
+                      Set
+                    </button>
+                    <button
+                      type="button"
+                      className="btn btn-sm"
+                      style={{ height: 32 }}
+                      onClick={() => {
+                        setBpfInput('');
+                        api
+                          .post('/api/siphon/bpf', { bpf: '' })
+                          .then(() => push('Kernel BPF cleared'))
+                          .catch((err) => push(err.message, 'error'));
+                      }}
+                    >
+                      Clear
+                    </button>
+                  </>
                 )}
               </div>
               {isAdmin && (
@@ -429,15 +701,15 @@ export function SiphonPage({ isAdmin, initialFilter = '' }: { isAdmin: boolean; 
           )}
         </div>
 
-        {/* Protocol Mix (exact siphon.png 2x4 grid) */}
-        <div style={{ display: 'flex', flexDirection: 'column', gap: 6, paddingTop: 6, borderTop: '1px solid var(--border-subtle)' }}>
+        {/* Protocol Mix 2x4 Grid */}
+        <div style={{ display: 'flex', flexDirection: 'column', gap: 5, paddingTop: 6, borderTop: '1px solid var(--border-subtle)' }}>
           <div className="panel-head-plain">
             <span className="field-label">Protocol Mix</span>
             <span className="mono muted" style={{ fontSize: 11 }}>
               {formatNum(pktResp?.stats.total ?? 0)} total
             </span>
           </div>
-          <div className="grid-2" style={{ gap: '4px 12px', fontSize: 12 }}>
+          <div className="grid-2" style={{ gap: '3px 12px', fontSize: 12 }}>
             {[
               { name: 'TCP', val: pktResp?.stats.tcp ?? 0, dot: 'dot-ember' },
               { name: 'UDP', val: pktResp?.stats.udp ?? 0, dot: 'dot-amber' },
@@ -460,17 +732,31 @@ export function SiphonPage({ isAdmin, initialFilter = '' }: { isAdmin: boolean; 
             ))}
           </div>
         </div>
+
+        {/* Recent Activity 12-Slot Strip + Local MAC Footer */}
+        <div style={{ display: 'flex', flexDirection: 'column', gap: 5, marginTop: 'auto', paddingTop: 6, borderTop: '1px solid var(--border-subtle)' }}>
+          <div className="panel-head-plain">
+            <span className="field-label">Recent Activity</span>
+            <span className="mono muted" style={{ fontSize: 10.5 }}>
+              {pktResp?.own_mac || 'local NIC'}
+            </span>
+          </div>
+          <div className="activity-strip" title="Packet burst intensity across last 12 intervals">
+            {activityValues.map((v, i) => {
+              const lvl = v === 0 ? 0 : v / maxSlot > 0.75 ? 3 : v / maxSlot > 0.35 ? 2 : 1;
+              return <div key={i} className="activity-slot" data-level={lvl} />;
+            })}
+          </div>
+        </div>
       </aside>
 
       {/* RIGHT WORKSPACE */}
       <section className="console-work">
-        <div className="panel panel-flush">
+        <div className="panel panel-flush panel-grow">
           {/* Top Traffic Bar */}
           <div className="panel-head">
             <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-              <span className="panel-title mono">
-                TRAFFIC · {selectedDevice || 'ALL'}
-              </span>
+              <span className="panel-title mono">TRAFFIC · {selectedDevice || 'ALL'}</span>
               <span className="pill pill-amber mono">{formatNum(pktResp?.matched ?? pkts.length)} pkts</span>
             </div>
 
@@ -496,13 +782,17 @@ export function SiphonPage({ isAdmin, initialFilter = '' }: { isAdmin: boolean; 
                 <Download size={12} />
                 Export
               </a>
-              {isAdmin && (
-                <label className="btn btn-sm" style={{ cursor: 'pointer' }}>
-                  <Upload size={12} />
-                  Open File
-                  <input type="file" accept=".pcap,.pcapng,.cap" hidden onChange={handlePcapUpload} />
-                </label>
-              )}
+              <button type="button" className="btn btn-sm" onClick={openEvidenceDialog}>
+                <FolderOpen size={12} />
+                Open File
+              </button>
+              <button
+                type="button"
+                className={`btn btn-sm ${autoScroll ? 'btn-amber' : ''}`}
+                onClick={() => setAutoScroll((v) => !v)}
+              >
+                Auto-scroll
+              </button>
               <div className="seg-group">
                 {(['clock', 'rel', 'delta'] as const).map((tf) => (
                   <button
@@ -522,7 +812,7 @@ export function SiphonPage({ isAdmin, initialFilter = '' }: { isAdmin: boolean; 
 
           {/* Display Filter + 14 Quick Protocol Chips */}
           {view === 'packets' && (
-            <div style={{ padding: '10px 12px', display: 'flex', flexDirection: 'column', gap: 8, borderBottom: '1px solid var(--border-hairline)' }}>
+            <div style={{ padding: '9px 12px', display: 'flex', flexDirection: 'column', gap: 7, borderBottom: '1px solid var(--border-hairline)' }}>
               <form
                 onSubmit={(e) => {
                   e.preventDefault();
@@ -565,9 +855,9 @@ export function SiphonPage({ isAdmin, initialFilter = '' }: { isAdmin: boolean; 
             </div>
           )}
 
-          {/* View Body */}
+          {/* View 1: Packets Table */}
           {view === 'packets' && (
-            <div className="table-wrap" style={{ maxHeight: 330, overflowY: 'auto' }}>
+            <div ref={tableWrapRef} className="table-wrap panel-scroll-body">
               <table className="data-table mono" style={{ fontSize: 12 }}>
                 <thead>
                   <tr>
@@ -584,7 +874,10 @@ export function SiphonPage({ isAdmin, initialFilter = '' }: { isAdmin: boolean; 
                   {pkts.length === 0 ? (
                     <tr>
                       <td colSpan={7}>
-                        <div className="empty-state">No packets matching filter.</div>
+                        <div className="empty-state">
+                          <span className="empty-state-title">No packets matching filter</span>
+                          <span>Start live capture or open a saved PCAP / Evidence file to inspect packets.</span>
+                        </div>
                       </td>
                     </tr>
                   ) : (
@@ -623,71 +916,150 @@ export function SiphonPage({ isAdmin, initialFilter = '' }: { isAdmin: boolean; 
             </div>
           )}
 
+          {/* View 2: Conversations with Sort & Click-to-Filter */}
           {view === 'conversations' && (
-            <div className="table-wrap" style={{ maxHeight: 460, overflowY: 'auto' }}>
-              <table className="data-table mono" style={{ fontSize: 12 }}>
-                <thead>
-                  <tr>
-                    <th>Endpoint A ↔ Endpoint B</th>
-                    <th>Proto / App</th>
-                    <th>Port</th>
-                    <th className="cell-right">Packets</th>
-                    <th className="cell-right">Bytes</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {convs.map((c, i) => (
-                    <tr key={i}>
-                      <td>
-                        {c.ip_a} ↔ {c.ip_b}
-                      </td>
-                      <td style={{ color: 'var(--amber)' }}>
-                        {c.proto} · {c.top_app}
-                      </td>
-                      <td className="muted">{c.top_port || '—'}</td>
-                      <td className="cell-right">{formatNum(c.total_pkts)}</td>
-                      <td className="cell-right">{formatBytes(c.total_bytes)}</td>
-                    </tr>
+            <div style={{ display: 'flex', flexDirection: 'column', flex: 1, minHeight: 0 }}>
+              <div style={{ padding: '8px 12px', display: 'flex', alignItems: 'center', justifyContent: 'space-between', borderBottom: '1px solid var(--border-subtle)' }}>
+                <span className="muted" style={{ fontSize: 12 }}>
+                  Click any conversation to filter its packets in SIPHON
+                </span>
+                <div className="seg-group">
+                  {(
+                    [
+                      { id: 0, label: 'Sort: Bytes' },
+                      { id: 1, label: 'Packets' },
+                      { id: 2, label: 'Duration' },
+                    ] as const
+                  ).map((s) => (
+                    <button
+                      key={s.id}
+                      type="button"
+                      className="seg-btn"
+                      style={{ height: 24, fontSize: 11 }}
+                      data-active={convSort === s.id}
+                      onClick={() => setConvSort(s.id)}
+                    >
+                      {s.label}
+                    </button>
                   ))}
-                </tbody>
-              </table>
+                </div>
+              </div>
+              <div className="table-wrap panel-scroll-body">
+                <table className="data-table mono" style={{ fontSize: 12 }}>
+                  <thead>
+                    <tr>
+                      <th>Endpoint A ↔ Endpoint B</th>
+                      <th>Proto / App</th>
+                      <th>Port</th>
+                      <th className="cell-right">Packets</th>
+                      <th className="cell-right">Bytes</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {convs.length === 0 ? (
+                      <tr>
+                        <td colSpan={5}>
+                          <div className="empty-state">No conversations captured yet.</div>
+                        </td>
+                      </tr>
+                    ) : (
+                      convs.map((c, i) => (
+                        <tr
+                          key={i}
+                          style={{ cursor: 'pointer' }}
+                          onClick={() => {
+                            const f = `ip == ${c.ip_a} && ip == ${c.ip_b}`;
+                            setFilterInput(f);
+                            setAppliedFilter(f);
+                            setView('packets');
+                            push(`Filtered packets for ${c.ip_a} ↔ ${c.ip_b}`);
+                          }}
+                        >
+                          <td>
+                            {c.ip_a} ↔ {c.ip_b}
+                          </td>
+                          <td style={{ color: 'var(--amber)' }}>
+                            {c.proto} · {c.top_app}
+                          </td>
+                          <td className="muted">{c.top_port || '—'}</td>
+                          <td className="cell-right">{formatNum(c.total_pkts)}</td>
+                          <td className="cell-right">{formatBytes(c.total_bytes)}</td>
+                        </tr>
+                      ))
+                    )}
+                  </tbody>
+                </table>
+              </div>
             </div>
           )}
 
+          {/* View 3: Traffic I/O Graph with Packets/KB + Series Toggles */}
           {view === 'graph' && (
-            <div style={{ padding: 14 }}>
-              <div className="panel-head-plain" style={{ marginBottom: 8 }}>
+            <div style={{ padding: 14, display: 'flex', flexDirection: 'column', gap: 10, flex: 1 }}>
+              <div className="panel-head-plain">
                 <span className="panel-title">
                   Traffic I/O Graph ({formatNum(ioGraph?.total_pkts ?? 0)} pkts · {formatBytes(ioGraph?.total_bytes ?? 0)})
                 </span>
-                <div style={{ display: 'flex', gap: 12, fontSize: 11.5 }}>
-                  <span>
-                    <span className="dot" style={{ background: '#ECE8E2', marginRight: 5 }} /> Total
-                  </span>
-                  <span>
-                    <span className="dot dot-amber" style={{ marginRight: 5 }} /> TCP
-                  </span>
-                  <span>
-                    <span className="dot dot-steel" style={{ marginRight: 5 }} /> DNS
-                  </span>
+                <div style={{ display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap' }}>
+                  <div className="seg-group">
+                    <button type="button" className="seg-btn" style={{ height: 24, fontSize: 11 }} data-active={graphUnit === 'pkts'} onClick={() => setGraphUnit('pkts')}>
+                      Packets/s
+                    </button>
+                    <button type="button" className="seg-btn" style={{ height: 24, fontSize: 11 }} data-active={graphUnit === 'kb'} onClick={() => setGraphUnit('kb')}>
+                      KB/s
+                    </button>
+                  </div>
+                  {graphUnit === 'pkts' && (
+                    <div className="chip-group">
+                      {(
+                        [
+                          { k: 'total', label: 'Total', color: '#ECE8E2' },
+                          { k: 'tcp', label: 'TCP', color: '#FAB024' },
+                          { k: 'udp', label: 'UDP', color: '#FFE066' },
+                          { k: 'web', label: 'Web', color: '#F0343A' },
+                          { k: 'dns', label: 'DNS', color: '#7BA6D4' },
+                        ] as const
+                      ).map((s) => (
+                        <button
+                          key={s.k}
+                          type="button"
+                          className="chip"
+                          data-active={graphSeries[s.k]}
+                          onClick={() => setGraphSeries((prev) => ({ ...prev, [s.k]: !prev[s.k] }))}
+                        >
+                          <span className="dot" style={{ background: s.color, marginRight: 5 }} />
+                          {s.label}
+                        </button>
+                      ))}
+                    </div>
+                  )}
                 </div>
               </div>
               {buckets.length > 0 ? (
                 <svg viewBox={`0 0 ${chartW} ${chartH}`} style={{ width: '100%', height: 'auto', display: 'block' }}>
-                  {[0, 0.5, 1].map((fr) => {
+                  {[0, 0.25, 0.5, 0.75, 1].map((fr) => {
                     const y = padT + plotH * (1 - fr);
+                    const val = maxY * fr;
                     return (
                       <g key={fr}>
                         <line x1={padL} x2={chartW - padR} y1={y} y2={y} stroke="rgba(236,232,226,0.08)" />
                         <text x={padL - 6} y={y + 3} textAnchor="end" fill="#8A847E" fontSize="10" fontFamily="monospace">
-                          {Math.round(maxPkts * fr)}
+                          {graphUnit === 'kb' ? `${val.toFixed(1)}K` : Math.round(val)}
                         </text>
                       </g>
                     );
                   })}
-                  <path d={mkPath((b) => b.pkts)} fill="none" stroke="#ECE8E2" strokeWidth="1.6" />
-                  <path d={mkPath((b) => b.tcp)} fill="none" stroke="#FAB024" strokeWidth="1.3" />
-                  <path d={mkPath((b) => b.dns)} fill="none" stroke="#7BA6D4" strokeWidth="1.3" />
+                  {graphUnit === 'kb' ? (
+                    <path d={mkPath((b) => b.bytes / 1024)} fill="none" stroke="#FAB024" strokeWidth="1.8" />
+                  ) : (
+                    <>
+                      {graphSeries.total && <path d={mkPath((b) => b.pkts)} fill="none" stroke="#ECE8E2" strokeWidth="1.6" />}
+                      {graphSeries.tcp && <path d={mkPath((b) => b.tcp)} fill="none" stroke="#FAB024" strokeWidth="1.35" />}
+                      {graphSeries.udp && <path d={mkPath((b) => b.udp)} fill="none" stroke="#FFE066" strokeWidth="1.25" />}
+                      {graphSeries.web && <path d={mkPath((b) => b.web)} fill="none" stroke="#F0343A" strokeWidth="1.25" />}
+                      {graphSeries.dns && <path d={mkPath((b) => b.dns)} fill="none" stroke="#7BA6D4" strokeWidth="1.25" />}
+                    </>
+                  )}
                 </svg>
               ) : (
                 <div className="empty-state">No packets to chart yet.</div>
@@ -695,8 +1067,9 @@ export function SiphonPage({ isAdmin, initialFilter = '' }: { isAdmin: boolean; 
             </div>
           )}
 
+          {/* View 4: Carved Files */}
           {view === 'files' && (
-            <div className="table-wrap">
+            <div className="table-wrap panel-scroll-body">
               <table className="data-table">
                 <thead>
                   <tr>
@@ -738,40 +1111,75 @@ export function SiphonPage({ isAdmin, initialFilter = '' }: { isAdmin: boolean; 
             </div>
           )}
 
+          {/* View 5: Follow TCP/TLS Stream with ASCII/Hex & Decrypted/Raw */}
           {view === 'stream' && (
-            <div style={{ padding: 12, display: 'flex', flexDirection: 'column', gap: 10 }}>
-              <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
+            <div style={{ padding: 12, display: 'flex', flexDirection: 'column', gap: 10, flex: 1, overflowY: 'auto' }}>
+              <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap', alignItems: 'center' }}>
                 <input
                   className="input mono"
-                  style={{ width: 150 }}
+                  style={{ width: 145 }}
                   value={streamReq.ip_a}
                   onChange={(e) => setStreamReq({ ...streamReq, ip_a: e.target.value })}
                   placeholder="Client IP"
                 />
                 <input
                   className="input mono"
-                  style={{ width: 85 }}
+                  style={{ width: 78 }}
                   value={streamReq.port_a}
                   onChange={(e) => setStreamReq({ ...streamReq, port_a: e.target.value })}
                   placeholder="Port A"
                 />
                 <input
                   className="input mono"
-                  style={{ width: 150 }}
+                  style={{ width: 145 }}
                   value={streamReq.ip_b}
                   onChange={(e) => setStreamReq({ ...streamReq, ip_b: e.target.value })}
                   placeholder="Server IP"
                 />
                 <input
                   className="input mono"
-                  style={{ width: 85 }}
+                  style={{ width: 78 }}
                   value={streamReq.port_b}
                   onChange={(e) => setStreamReq({ ...streamReq, port_b: e.target.value })}
                   placeholder="Port B"
                 />
-                <button type="button" className="btn btn-amber" onClick={() => loadStream()}>
+                <button type="button" className="btn btn-amber" onClick={() => loadStream(streamReq, streamRaw)}>
                   Follow Stream
                 </button>
+                <div className="seg-group" style={{ marginLeft: 'auto' }}>
+                  <button type="button" className="seg-btn" style={{ height: 26 }} data-active={streamFmt === 'ascii'} onClick={() => setStreamFmt('ascii')}>
+                    ASCII
+                  </button>
+                  <button type="button" className="seg-btn" style={{ height: 26 }} data-active={streamFmt === 'hex'} onClick={() => setStreamFmt('hex')}>
+                    Hex
+                  </button>
+                </div>
+                <div className="seg-group">
+                  <button
+                    type="button"
+                    className="seg-btn"
+                    style={{ height: 26 }}
+                    data-active={!streamRaw}
+                    onClick={() => {
+                      setStreamRaw(false);
+                      if (streamReq.ip_a) loadStream(streamReq, false);
+                    }}
+                  >
+                    Decrypted
+                  </button>
+                  <button
+                    type="button"
+                    className="seg-btn"
+                    style={{ height: 26 }}
+                    data-active={streamRaw}
+                    onClick={() => {
+                      setStreamRaw(true);
+                      if (streamReq.ip_a) loadStream(streamReq, true);
+                    }}
+                  >
+                    Raw
+                  </button>
+                </div>
               </div>
               {streamData && (
                 <div className="grid-2">
@@ -780,13 +1188,21 @@ export function SiphonPage({ isAdmin, initialFilter = '' }: { isAdmin: boolean; 
                       Client → Server ({formatBytes(streamData.c2s_bytes)})
                       {streamData.decrypted && <span className="pill pill-signal" style={{ marginLeft: 8 }}>TLS Decrypted</span>}
                     </div>
-                    <pre className="hex-dump">{hexToAscii(streamData.c2s_hex) || '(empty)'}</pre>
+                    <pre className="hex-dump" style={{ maxHeight: 360, overflowY: 'auto' }}>
+                      {streamFmt === 'ascii'
+                        ? hexToAscii(streamData.c2s_hex) || '(empty)'
+                        : renderHighlightedHex(streamData.c2s_hex, -1, 0)}
+                    </pre>
                   </div>
                   <div>
                     <div className="field-label" style={{ marginBottom: 4 }}>
                       Server → Client ({formatBytes(streamData.s2c_bytes)})
                     </div>
-                    <pre className="hex-dump">{hexToAscii(streamData.s2c_hex) || '(empty)'}</pre>
+                    <pre className="hex-dump" style={{ maxHeight: 360, overflowY: 'auto' }}>
+                      {streamFmt === 'ascii'
+                        ? hexToAscii(streamData.s2c_hex) || '(empty)'
+                        : renderHighlightedHex(streamData.s2c_hex, -1, 0)}
+                    </pre>
                   </div>
                 </div>
               )}
@@ -794,15 +1210,20 @@ export function SiphonPage({ isAdmin, initialFilter = '' }: { isAdmin: boolean; 
           )}
         </div>
 
-        {/* Bottom Collapsible PDU Layer Inspector (exact siphon.png bottom panel!) */}
+        {/* Bottom Split Inspector: PDU Layer Tree (left) + Highlighted Hex/ASCII Dump (right) */}
         {view === 'packets' && detail && (
-          <div className="panel" style={{ gap: 8 }}>
+          <div className="panel" style={{ gap: 8, maxHeight: '42%', overflowY: 'auto' }}>
             <div className="panel-head-plain">
               <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
                 <span className="panel-title mono">Packet #{detail.num}</span>
                 <span className="pill pill-amber mono">{detail.protocol}</span>
                 <span className="pill mono">{detail.length} B</span>
                 {detail.ttl > 0 && <span className="pill mono">TTL {detail.ttl}</span>}
+                {detail.src_mac && (
+                  <span className="mono muted" style={{ fontSize: 11 }}>
+                    {detail.src_mac} → {detail.dst_mac}
+                  </span>
+                )}
               </div>
               <div style={{ display: 'flex', gap: 6 }}>
                 {detail.src_port &&
@@ -820,7 +1241,7 @@ export function SiphonPage({ isAdmin, initialFilter = '' }: { isAdmin: boolean; 
                         };
                         setStreamReq(req);
                         setView('stream');
-                        loadStream(req);
+                        loadStream(req, streamRaw);
                       }}
                     >
                       Follow Stream
@@ -831,7 +1252,7 @@ export function SiphonPage({ isAdmin, initialFilter = '' }: { isAdmin: boolean; 
                   className={`btn btn-sm ${showHex ? 'btn-amber' : ''}`}
                   onClick={() => setShowHex((v) => !v)}
                 >
-                  Raw Hex
+                  Hex Dump
                 </button>
                 <button
                   type="button"
@@ -847,63 +1268,150 @@ export function SiphonPage({ isAdmin, initialFilter = '' }: { isAdmin: boolean; 
               </div>
             </div>
 
-            <div style={{ display: 'flex', flexDirection: 'column', gap: 5 }}>
-              {detail.layers.map((lay, i) => {
-                const open = expandedLayer === i;
-                const layerColor =
-                  i === 0 ? 'var(--amber)' : i === 1 ? 'var(--ember-bright)' : i === 2 ? '#e6a055' : 'var(--amber)';
-                return (
-                  <div
-                    key={i}
-                    style={{
-                      borderRadius: 'var(--radius-sm)',
-                      backgroundColor: '#0c0c10',
-                      border: `1px solid ${open ? 'var(--amber-border)' : 'var(--border-subtle)'}`,
-                      padding: '6px 10px',
-                    }}
-                  >
-                    <button
-                      type="button"
-                      className="btn-ghost"
+            <div className={showHex ? 'siphon-inspector-split' : undefined}>
+              <div style={{ display: 'flex', flexDirection: 'column', gap: 5 }}>
+                {detail.layers.map((lay, i) => {
+                  const open = expandedLayer === i;
+                  const layerColor =
+                    i === 0 ? 'var(--amber)' : i === 1 ? 'var(--ember-bright)' : i === 2 ? '#e6a055' : 'var(--amber)';
+                  return (
+                    <div
+                      key={i}
                       style={{
-                        display: 'flex',
-                        justifyContent: 'space-between',
-                        width: '100%',
-                        border: 0,
-                        padding: 0,
-                        textAlign: 'left',
+                        borderRadius: 'var(--radius-sm)',
+                        backgroundColor: '#0c0c10',
+                        border: `1px solid ${open ? 'var(--amber-border)' : 'var(--border-subtle)'}`,
+                        padding: '6px 10px',
                       }}
-                      onClick={() => setExpandedLayer(open ? -1 : i)}
                     >
-                      <span className="mono" style={{ fontSize: 12, color: layerColor }}>
-                        {open ? '−' : '+'} {lay.name}: {lay.summary}
-                      </span>
-                      <span className="mono muted" style={{ fontSize: 11 }}>
-                        {lay.length}B
-                      </span>
-                    </button>
-                    {open && lay.fields && (
-                      <pre className="mono muted" style={{ margin: '6px 0 0 14px', fontSize: 11.5, whiteSpace: 'pre-wrap' }}>
-                        {lay.fields}
-                      </pre>
-                    )}
-                  </div>
-                );
-              })}
-            </div>
+                      <button
+                        type="button"
+                        className="btn-ghost"
+                        style={{
+                          display: 'flex',
+                          justifyContent: 'space-between',
+                          width: '100%',
+                          border: 0,
+                          padding: 0,
+                          textAlign: 'left',
+                        }}
+                        onClick={() => setExpandedLayer(open ? -1 : i)}
+                      >
+                        <span className="mono" style={{ fontSize: 12, color: layerColor }}>
+                          {open ? '−' : '+'} {lay.name}: {lay.summary}
+                        </span>
+                        <span className="mono muted" style={{ fontSize: 11 }}>
+                          off {lay.offset} · {lay.length}B
+                        </span>
+                      </button>
+                      {open && lay.fields && (
+                        <pre className="mono muted" style={{ margin: '6px 0 0 14px', fontSize: 11.5, whiteSpace: 'pre-wrap' }}>
+                          {lay.fields}
+                        </pre>
+                      )}
+                    </div>
+                  );
+                })}
+              </div>
 
-            {showHex && (
-              <pre className="hex-dump">
-                {formatHexDump(
-                  detail.raw_hex,
-                  activeLayer ? activeLayer.offset : -1,
-                  activeLayer ? activeLayer.length : 0,
-                )}
-              </pre>
-            )}
+              {showHex && (
+                <div className="hex-dump" style={{ maxHeight: 220, overflowY: 'auto' }}>
+                  {renderHighlightedHex(
+                    detail.raw_hex,
+                    activeLayer ? activeLayer.offset : -1,
+                    activeLayer ? activeLayer.length : 0,
+                  )}
+                </div>
+              )}
+            </div>
           </div>
         )}
       </section>
+
+      {/* Open PCAP / Saved Evidence Modal */}
+      <Dialog.Root open={openModal} onOpenChange={setOpenModal}>
+        <Dialog.Portal>
+          <Dialog.Overlay className="dialog-overlay" />
+          <Dialog.Content className="dialog-content">
+            <div className="panel-head-plain">
+              <Dialog.Title className="panel-title">
+                <FileArchive size={15} /> Open PCAP or Saved Evidence
+              </Dialog.Title>
+              <Dialog.Close asChild>
+                <button type="button" className="btn btn-ghost btn-icon">
+                  <X size={14} />
+                </button>
+              </Dialog.Close>
+            </div>
+
+            {isAdmin && (
+              <div className="panel" style={{ gap: 10 }}>
+                <div className="field-label">Upload Local Capture (.pcap / .pcapng / .cap)</div>
+                <div className="seg-group">
+                  <button
+                    type="button"
+                    className="seg-btn"
+                    data-active={!uploadRunIds}
+                    onClick={() => setUploadRunIds(false)}
+                  >
+                    Inspect only (SIPHON)
+                  </button>
+                  <button
+                    type="button"
+                    className="seg-btn"
+                    data-active={uploadRunIds}
+                    onClick={() => setUploadRunIds(true)}
+                  >
+                    Replay through WARDEN IDS
+                  </button>
+                </div>
+                <label className="btn btn-amber" style={{ cursor: 'pointer', justifyContent: 'center' }}>
+                  <Upload size={13} />
+                  Choose PCAP File to Upload
+                  <input type="file" accept=".pcap,.pcapng,.cap" hidden onChange={handlePcapUpload} />
+                </label>
+              </div>
+            )}
+
+            <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
+              <div className="panel-head-plain">
+                <span className="field-label">Saved Flight Recorder Evidence PCAPs</span>
+                <span className="mono muted" style={{ fontSize: 11 }}>
+                  {evidenceFiles.length} files
+                </span>
+              </div>
+              {evidenceFiles.length === 0 ? (
+                <div className="callout">No alert evidence PCAPs saved yet. Critical WARDEN alerts automatically capture evidence here.</div>
+              ) : (
+                <div style={{ display: 'flex', flexDirection: 'column', gap: 4, maxHeight: 210, overflowY: 'auto' }}>
+                  {evidenceFiles.map((fn) => (
+                    <div key={fn} className="rail-row" style={{ padding: '6px 9px' }}>
+                      <span className="mono truncate" style={{ fontSize: 12 }}>
+                        {fn}
+                      </span>
+                      <div style={{ display: 'flex', gap: 5, flexShrink: 0 }}>
+                        {isAdmin && (
+                          <>
+                            <button type="button" className="btn btn-sm" onClick={() => replayEvidence(fn, false)}>
+                              Inspect
+                            </button>
+                            <button type="button" className="btn btn-sm btn-amber" onClick={() => replayEvidence(fn, true)}>
+                              Replay IDS
+                            </button>
+                          </>
+                        )}
+                        <a className="btn btn-sm" href={`/api/siphon/evidence/${encodeURIComponent(fn)}`}>
+                          <Download size={11} />
+                        </a>
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
+          </Dialog.Content>
+        </Dialog.Portal>
+      </Dialog.Root>
     </div>
   );
 }

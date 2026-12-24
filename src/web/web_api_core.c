@@ -652,16 +652,19 @@ int web_api_handle_core(struct mg_connection *conn, const WebReqCtx *ctx) {
                 ai_json_free(body);
                 ScanResults scan;
                 engine_runtime_get_scan(&scan);
+                int ok = 1;
                 if (!demo_is_active()) {
                     if (enable) {
                         scope_add(ip);
                         scope_capture_start_for(ip, &scan);
+                        if (full_monitor_get_mode() == 0) ok = 0;
                     } else {
                         scope_capture_stop_all();
                     }
                 }
                 char p[64]; snprintf(p, sizeof(p), "{\"enable\":%s}", enable ? "true" : "false");
-                web_auth_audit(&ctx->session, ctx->client_ip, "device.mitm", ip, p, 200);
+                web_auth_audit(&ctx->session, ctx->client_ip, "device.mitm", ip, p, ok ? 200 : 500);
+                if (!ok) return web_send_error(conn, 500, "Active MITM capture requires root or CAP_NET_RAW (start ashwire with sudo)");
                 return web_send_ok(conn, enable ? "Active MITM capture started" : "Active MITM capture stopped");
             }
         }

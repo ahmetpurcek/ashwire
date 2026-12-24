@@ -98,7 +98,7 @@ export function SettingsPage({ status, isAdmin }: { status: SystemStatus | null;
   }, [loadAll]);
 
   return (
-    <div style={{ display: 'flex', flexDirection: 'column', flex: 1 }}>
+    <div style={{ display: 'flex', flexDirection: 'column', flex: 1, minHeight: 0 }}>
       <div className="subnav-bar">
         <div className="subnav-tabs">
           {[
@@ -126,16 +126,20 @@ export function SettingsPage({ status, isAdmin }: { status: SystemStatus | null;
         )}
       </div>
 
-      <div style={{ padding: '14px 16px', maxWidth: 1280, width: '100%' }}>
+      <div className="page-scroll" style={{ maxWidth: 1320, width: '100%' }}>
         {subTab === 'general' && (
           <div className="grid-2">
             <form
               className="panel"
               onSubmit={async (e) => {
                 e.preventDefault();
-                await api.put('/api/settings', settings);
-                await api.post('/api/system/retention', { keep_days: settings.retention_days });
-                push('Settings and retention saved');
+                try {
+                  await api.put('/api/settings', settings);
+                  await api.post('/api/system/retention', { keep_days: settings.retention_days });
+                  push('Settings and retention saved');
+                } catch (err) {
+                  push(err instanceof Error ? err.message : 'Failed to save settings', 'error');
+                }
               }}
             >
               <span className="panel-title">Engine &amp; Retention</span>
@@ -195,9 +199,13 @@ export function SettingsPage({ status, isAdmin }: { status: SystemStatus | null;
                 className="panel"
                 onSubmit={async (e) => {
                   e.preventDefault();
-                  await api.put('/api/ai/config', { api_key: aiKey.trim() });
-                  setAiKey('');
-                  push('AI provider key saved');
+                  try {
+                    await api.put('/api/ai/config', { api_key: aiKey.trim() });
+                    setAiKey('');
+                    push('AI provider key saved');
+                  } catch (err) {
+                    push(err instanceof Error ? err.message : 'Failed to save AI key', 'error');
+                  }
                 }}
               >
                 <span className="panel-title">AI Assistant (Local LLM / BYOK)</span>
@@ -233,10 +241,14 @@ export function SettingsPage({ status, isAdmin }: { status: SystemStatus | null;
                 onSubmit={async (e) => {
                   e.preventDefault();
                   if (!licKey.trim()) return;
-                  await api.post('/api/license', { key: licKey.trim() });
-                  setLicKey('');
-                  push('License activated');
-                  loadAll();
+                  try {
+                    await api.post('/api/license', { key: licKey.trim() });
+                    setLicKey('');
+                    push('License activated');
+                    loadAll();
+                  } catch (err) {
+                    push(err instanceof Error ? err.message : 'Invalid license key', 'error');
+                  }
                 }}
               >
                 <div className="panel-head-plain">
@@ -292,10 +304,14 @@ export function SettingsPage({ status, isAdmin }: { status: SystemStatus | null;
               className="panel"
               onSubmit={async (e) => {
                 e.preventDefault();
-                await api.post('/api/system/tls-cert', { cert_pem: certPem, key_pem: keyPem });
-                setCertPem('');
-                setKeyPem('');
-                push('Custom TLS certificate installed (restart ashwire to apply)');
+                try {
+                  await api.post('/api/system/tls-cert', { cert_pem: certPem, key_pem: keyPem });
+                  setCertPem('');
+                  setKeyPem('');
+                  push('Custom TLS certificate installed (restart ashwire to apply)');
+                } catch (err) {
+                  push(err instanceof Error ? err.message : 'TLS certificate validation failed', 'error');
+                }
               }}
             >
               <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
@@ -328,17 +344,21 @@ export function SettingsPage({ status, isAdmin }: { status: SystemStatus | null;
             className="panel"
             onSubmit={async (e) => {
               e.preventDefault();
-              await api.put('/api/notifications', {
-                ...notif,
-                ...(tgToken ? { tg_bot_token: tgToken } : {}),
-                ...(slackHook ? { slack_webhook: slackHook } : {}),
-                ...(discordHook ? { discord_webhook: discordHook } : {}),
-              });
-              setTgToken('');
-              setSlackHook('');
-              setDiscordHook('');
-              push('Notification channels saved');
-              loadAll();
+              try {
+                await api.put('/api/notifications', {
+                  ...notif,
+                  ...(tgToken ? { tg_bot_token: tgToken } : {}),
+                  ...(slackHook ? { slack_webhook: slackHook } : {}),
+                  ...(discordHook ? { discord_webhook: discordHook } : {}),
+                });
+                setTgToken('');
+                setSlackHook('');
+                setDiscordHook('');
+                push('Notification channels saved');
+                loadAll();
+              } catch (err) {
+                push(err instanceof Error ? err.message : 'Failed to save notifications', 'error');
+              }
             }}
           >
             <div className="panel-head-plain">
@@ -409,11 +429,15 @@ export function SettingsPage({ status, isAdmin }: { status: SystemStatus | null;
                   className="panel"
                   onSubmit={async (e) => {
                     e.preventDefault();
-                    await api.post('/api/users', { username: newUser.trim(), password: newPass, role: newRole });
-                    setNewUser('');
-                    setNewPass('');
-                    push('User created');
-                    loadAll();
+                    try {
+                      await api.post('/api/users', { username: newUser.trim(), password: newPass, role: newRole });
+                      setNewUser('');
+                      setNewPass('');
+                      push('User created');
+                      loadAll();
+                    } catch (err) {
+                      push(err instanceof Error ? err.message : 'Unable to create user', 'error');
+                    }
                   }}
                 >
                   <span className="panel-title">Create RBAC Account</span>

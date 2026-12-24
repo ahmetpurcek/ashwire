@@ -1,7 +1,25 @@
 import { useCallback, useEffect, useState } from 'react';
-import { Bot, LogOut, Settings } from 'lucide-react';
+import {
+  Activity,
+  Bot,
+  Crosshair,
+  FileBarChart2,
+  Globe,
+  LogOut,
+  Menu,
+  Play,
+  Radar,
+  Settings,
+  Shield,
+  ShieldAlert,
+  Sliders,
+  Square,
+  Waves,
+  X,
+} from 'lucide-react';
 import { api, setCsrfToken } from './lib/api';
 import { ashWs } from './lib/ws';
+import { formatNum, formatUptime } from './lib/format';
 import type { AuthMe, SystemStatus } from './lib/types';
 import { BrandMark } from './components/BrandMark';
 import { AuthGate } from './components/AuthGate';
@@ -30,14 +48,26 @@ export type NavKey =
   | 'dossier'
   | 'settings';
 
+const PAGE_TITLES: Record<NavKey, string> = {
+  dashboard: 'Dashboard',
+  atlas: 'ATLAS Topology',
+  warden: 'WARDEN Intrusion Detection',
+  siphon: 'SIPHON Packet Forensics',
+  sonar: 'SONAR Port & CVE Scanner',
+  arbiter: 'ARBITER Traffic Policy',
+  aegis: 'AEGIS Autonomous Response',
+  dossier: 'DOSSIER Security Reports',
+  sensors: 'Sensors & 1-Click Deployment',
+  settings: 'Settings & Security',
+};
+
 export function App() {
   const { push } = useToast();
   const [me, setMe] = useState<AuthMe | null>(null);
   const [status, setStatus] = useState<SystemStatus | null>(null);
   const [wsLive, setWsLive] = useState(false);
-  const [clock, setClock] = useState(() =>
-    new Date().toLocaleTimeString('en-GB', { hour12: false }),
-  );
+  const [clock, setClock] = useState(() => new Date().toLocaleTimeString('en-GB', { hour12: false }));
+  const [mobileOpen, setMobileOpen] = useState(false);
 
   const [page, setPage] = useState<NavKey>('dashboard');
   const [siphonFilter, setSiphonFilter] = useState('');
@@ -64,11 +94,18 @@ export function App() {
 
   useEffect(() => {
     loadAuth();
-    const ct = window.setInterval(() => {
-      setClock(new Date().toLocaleTimeString('en-GB', { hour12: false }));
-    }, 1000);
+    const ct = window.setInterval(() => setClock(new Date().toLocaleTimeString('en-GB', { hour12: false })), 1000);
     return () => window.clearInterval(ct);
   }, [loadAuth]);
+
+  useEffect(() => {
+    if (!mobileOpen) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setMobileOpen(false);
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [mobileOpen]);
 
   useEffect(() => {
     if (!me?.authenticated) {
@@ -111,6 +148,7 @@ export function App() {
     if (next === 'sonar' && param) setSonarTarget(param);
     if (next === 'dossier' && param) setDossierTarget(param);
     setPage(next);
+    setMobileOpen(false);
   }
 
   function handleAskAi(prompt?: string) {
@@ -122,10 +160,10 @@ export function App() {
     const active = (status?.capture_mode ?? 0) > 0;
     try {
       await api.post(active ? '/api/siphon/stop' : '/api/siphon/start', {});
-      push(active ? 'Packet monitoring stopped' : 'Packet monitoring started');
+      push(active ? 'Monitoring stopped' : 'Live packet monitoring started');
       loadStatus();
     } catch (err) {
-      push(err instanceof Error ? err.message : 'Unable to toggle capture', 'error');
+      push(err instanceof Error ? err.message : 'Unable to toggle monitoring', 'error');
     }
   }
 
@@ -144,7 +182,7 @@ export function App() {
     return (
       <div className="auth-screen">
         <div style={{ display: 'flex', alignItems: 'center', gap: 12, color: 'var(--ink-muted)' }}>
-          <BrandMark size={28} />
+          <BrandMark size={30} />
           <span className="mono">Connecting to Ashwire engine...</span>
         </div>
       </div>
@@ -156,136 +194,234 @@ export function App() {
   }
 
   const isAdmin = me.role === 'admin';
-  const monitoring = (status?.capture_mode ?? 0) > 0 || Boolean(status?.demo_mode);
+  const capturing = (status?.capture_mode ?? 0) > 0;
+  const monitoring = capturing || Boolean(status?.demo_mode);
 
-  const navTabs: Array<{ key: NavKey; label: string; dotTone?: 'ember' | 'amber' }> = [
-    { key: 'dashboard', label: 'DASHBOARD' },
-    { key: 'atlas', label: 'ATLAS' },
-    { key: 'warden', label: 'WARDEN', dotTone: (status?.total_alerts ?? 0) > 0 ? 'ember' : undefined },
-    { key: 'sensors', label: 'SENSORS' },
-    { key: 'siphon', label: 'SIPHON' },
-    { key: 'sonar', label: 'SONAR' },
-    { key: 'arbiter', label: 'ARBITER' },
+  const monitorNav: Array<{ key: NavKey; label: string; icon: typeof Activity; count?: number; countTone?: string }> = [
+    { key: 'dashboard', label: 'Dashboard', icon: Activity },
+    { key: 'atlas', label: 'ATLAS Topology', icon: Globe },
+    {
+      key: 'warden',
+      label: 'Warden IDS',
+      icon: ShieldAlert,
+      count: status?.total_alerts || undefined,
+      countTone: (status?.total_alerts ?? 0) > 0 ? 'nav-count-ember' : undefined,
+    },
+    { key: 'siphon', label: 'Siphon Forensics', icon: Waves },
+  ];
+
+  const controlNav: Array<{ key: NavKey; label: string; icon: typeof Activity; count?: number; countTone?: string }> = [
+    { key: 'sonar', label: 'Sonar Scanner', icon: Crosshair },
+    { key: 'arbiter', label: 'Arbiter Policy', icon: Sliders },
     {
       key: 'aegis',
-      label: 'AEGIS',
-      dotTone: (status?.aegis_pending ?? 0) > 0 || (status?.aegis_active ?? 0) > 0 ? 'amber' : undefined,
+      label: 'Aegis SOAR',
+      icon: Shield,
+      count: status?.aegis_pending || undefined,
+      countTone: (status?.aegis_pending ?? 0) > 0 ? 'nav-count-amber' : undefined,
     },
-    { key: 'dossier', label: 'DOSSIER' },
+  ];
+
+  const opsNav: Array<{ key: NavKey; label: string; icon: typeof Activity }> = [
+    { key: 'dossier', label: 'Dossier Reports', icon: FileBarChart2 },
+    { key: 'sensors', label: 'Sensors & Agents', icon: Radar },
+    { key: 'settings', label: 'Settings', icon: Settings },
   ];
 
   return (
-    <div className="console-shell">
-      <header className="hud-bar">
-        <div className="hud-left">
+    <div className="app-shell">
+      <div className="mobile-backdrop" data-open={mobileOpen} onClick={() => setMobileOpen(false)} aria-hidden="true" />
+
+      {/* Left Brand Navigation Sidebar */}
+      <aside className="nav-sidebar" data-open={mobileOpen}>
+        <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
+          <button type="button" className="nav-brand" onClick={() => handleNavigate('dashboard')}>
+            <BrandMark size={30} />
+            <div className="nav-brand-text">
+              <span className="nav-wordmark">ASHWIRE</span>
+              <span className="nav-tagline">v{status?.version || '2.0'} · LAN Defense</span>
+            </div>
+          </button>
           <button
             type="button"
-            className="hud-brand"
-            onClick={() => setPage('dashboard')}
-            title="Ashwire Network Defense Console"
+            className="btn btn-ghost btn-icon mobile-menu-close"
+            onClick={() => setMobileOpen(false)}
+            aria-label="Close navigation"
           >
-            <BrandMark size={28} />
-            <span className="hud-wordmark">ASHWIRE</span>
+            <X size={15} />
           </button>
-
-          <nav className="hud-nav" aria-label="Primary modules">
-            {navTabs.map((t) => (
-              <button
-                key={t.key}
-                type="button"
-                className="hud-tab"
-                data-active={page === t.key}
-                onClick={() => setPage(t.key)}
-              >
-                <span>{t.label}</span>
-                {t.dotTone && <span className={`dot dot-${t.dotTone}`} />}
-              </button>
-            ))}
-          </nav>
         </div>
 
-        <div className="hud-right">
-          <span className="hud-monitor-pill">
-            <span className={`dot ${monitoring ? 'dot-ember' : wsLive ? 'dot-signal' : ''}`} />
-            <span>{monitoring ? 'Monitoring' : 'Standby'}</span>
-          </span>
+        <nav className="nav-group" aria-label="Detection">
+          <span className="nav-group-label">Monitor &amp; Detect</span>
+          {monitorNav.map((item) => {
+            const Icon = item.icon;
+            return (
+              <button
+                key={item.key}
+                type="button"
+                className="nav-link"
+                data-active={page === item.key}
+                onClick={() => handleNavigate(item.key)}
+              >
+                <Icon size={15} strokeWidth={1.6} />
+                <span>{item.label}</span>
+                {item.count !== undefined && <span className={`nav-count ${item.countTone || ''}`}>{item.count}</span>}
+              </button>
+            );
+          })}
+        </nav>
 
-          {isAdmin && (
+        <nav className="nav-group" aria-label="Defense">
+          <span className="nav-group-label">Scan &amp; Respond</span>
+          {controlNav.map((item) => {
+            const Icon = item.icon;
+            return (
+              <button
+                key={item.key}
+                type="button"
+                className="nav-link"
+                data-active={page === item.key}
+                onClick={() => handleNavigate(item.key)}
+              >
+                <Icon size={15} strokeWidth={1.6} />
+                <span>{item.label}</span>
+                {item.count !== undefined && <span className={`nav-count ${item.countTone || ''}`}>{item.count}</span>}
+              </button>
+            );
+          })}
+        </nav>
+
+        <nav className="nav-group" aria-label="Operations">
+          <span className="nav-group-label">Operations</span>
+          {opsNav.map((item) => {
+            const Icon = item.icon;
+            return (
+              <button
+                key={item.key}
+                type="button"
+                className="nav-link"
+                data-active={page === item.key}
+                onClick={() => handleNavigate(item.key)}
+              >
+                <Icon size={15} strokeWidth={1.6} />
+                <span>{item.label}</span>
+              </button>
+            );
+          })}
+        </nav>
+
+        <div className="nav-footer">
+          <div className="engine-card">
+            <div className="kv-row">
+              <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6, fontWeight: 500 }}>
+                <span className={`dot ${monitoring ? 'dot-signal' : wsLive ? 'dot-amber' : ''}`} />
+                {monitoring ? 'Engine active' : 'Engine standby'}
+              </span>
+              <span className="mono muted" style={{ fontSize: 10.5 }}>
+                up {formatUptime(status?.uptime_sec ?? 0)}
+              </span>
+            </div>
+            <div className="mono muted truncate" style={{ fontSize: 11 }}>
+              {status?.local_iface || 'eth0'} · {status?.network_range || status?.lan_ip || 'LAN'}
+            </div>
+            <div className="mono muted" style={{ fontSize: 10.5 }}>
+              {formatNum(status?.packets_processed ?? 0)} pkts · {status?.device_count ?? 0} hosts
+            </div>
+          </div>
+
+          <div className="kv-row" style={{ padding: '0 4px' }}>
+            <span className="mono secondary" style={{ fontSize: 11.5 }}>
+              {me.username}
+              {me.role && me.role !== me.username ? ` · ${me.role}` : ''}
+            </span>
             <button
               type="button"
-              className={`btn btn-sm ${monitoring ? 'btn-ember' : 'btn-white'}`}
-              style={{ height: 28, padding: '0 14px' }}
-              onClick={toggleMonitoring}
+              className="btn btn-ghost btn-sm"
+              onClick={handleLogout}
+              title="Sign out"
+              aria-label="Sign out"
             >
-              {monitoring ? 'Stop' : 'Start'}
+              <LogOut size={13} strokeWidth={1.6} />
+              Sign out
             </button>
-          )}
-
-          <button
-            type="button"
-            className={`btn btn-sm ${page === 'settings' ? 'btn-amber' : ''}`}
-            style={{ height: 28 }}
-            onClick={() => setPage('settings')}
-          >
-            <Settings size={13} strokeWidth={1.6} />
-            Settings
-          </button>
-
-          <span className="hud-clock">
-            <span className="dot dot-amber" />
-            {clock}
-          </span>
-
-          <button
-            type="button"
-            className="btn btn-ghost btn-sm"
-            onClick={handleLogout}
-            title={`Signed in as ${me.username} (${me.role}) — Sign out`}
-            aria-label="Sign out"
-          >
-            <LogOut size={14} strokeWidth={1.6} />
-          </button>
+          </div>
         </div>
-      </header>
+      </aside>
 
-      <main className="console-main">
-        {page === 'dashboard' && (
-          <OverviewPage status={status} isAdmin={isAdmin} onNavigate={handleNavigate} />
-        )}
-        {page === 'atlas' && (
-          <AtlasPage status={status} onNavigate={handleNavigate} />
-        )}
-        {page === 'warden' && (
-          <WardenPage isAdmin={isAdmin} onNavigate={handleNavigate} onAskAi={handleAskAi} />
-        )}
-        {page === 'sensors' && <SensorsPage isAdmin={isAdmin} />}
-        {page === 'siphon' && (
-          <SiphonPage isAdmin={isAdmin} initialFilter={siphonFilter} />
-        )}
-        {page === 'sonar' && (
-          <SonarPage isAdmin={isAdmin} initialTarget={sonarTarget} />
-        )}
-        {page === 'arbiter' && <ArbiterPage isAdmin={isAdmin} />}
-        {page === 'aegis' && <SentinelPage isAdmin={isAdmin} />}
-        {page === 'dossier' && (
-          <ReportsPage
-            initialTarget={dossierTarget}
-            onNavigate={handleNavigate}
-            onAskAi={handleAskAi}
-          />
-        )}
-        {page === 'settings' && <SettingsPage status={status} isAdmin={isAdmin} />}
-      </main>
+      {/* Right Main Column */}
+      <div className="app-main">
+        <header className="topbar">
+          <div className="topbar-left">
+            <button
+              type="button"
+              className="btn btn-icon mobile-menu-btn"
+              onClick={() => setMobileOpen(true)}
+              aria-label="Open navigation"
+            >
+              <Menu size={16} />
+            </button>
+            <span className="topbar-title">{PAGE_TITLES[page]}</span>
+            <span className="topbar-meta">
+              <span>{status?.local_iface || 'eth0'}</span>
+              <span>·</span>
+              <span>{status?.network_range || 'LAN'}</span>
+              {status?.demo_mode && <span className="pill pill-amber">Demo</span>}
+              {status?.mitm_running && <span className="pill pill-amber">MITM Active</span>}
+            </span>
+          </div>
 
-      <button
-        type="button"
-        className="ai-edge-tab"
-        onClick={() => setAiOpen(true)}
-        title="Open AI Security Analyst"
-      >
-        <Bot size={14} strokeWidth={1.6} color="var(--amber)" />
-        <span>AI</span>
-      </button>
+          <div className="topbar-right">
+            {isAdmin &&
+              (status?.demo_mode ? (
+                <span className="pill pill-amber" style={{ height: 26 }}>
+                  <span className="dot dot-amber" />
+                  Demo Live Feed
+                </span>
+              ) : (
+                <button
+                  type="button"
+                  className={`btn btn-sm ${capturing ? 'btn-ember' : 'btn-white'}`}
+                  style={{ height: 28, padding: '0 12px' }}
+                  onClick={toggleMonitoring}
+                >
+                  {capturing ? <Square size={11} /> : <Play size={11} />}
+                  {capturing ? 'Stop Monitoring' : 'Start Monitoring'}
+                </button>
+              ))}
+
+            <button
+              type="button"
+              className="btn btn-sm btn-amber"
+              style={{ height: 28 }}
+              onClick={() => setAiOpen(true)}
+            >
+              <Bot size={13} strokeWidth={1.6} />
+              AI Analyst
+            </button>
+
+            <span className="hud-clock">
+              <span className="dot dot-amber" />
+              {clock}
+            </span>
+          </div>
+        </header>
+
+        <main className="page-viewport">
+          {page === 'dashboard' && <OverviewPage status={status} isAdmin={isAdmin} onNavigate={handleNavigate} />}
+          {page === 'atlas' && <AtlasPage status={status} isAdmin={isAdmin} onNavigate={handleNavigate} />}
+          {page === 'warden' && <WardenPage isAdmin={isAdmin} onNavigate={handleNavigate} onAskAi={handleAskAi} />}
+          {page === 'sensors' && <SensorsPage isAdmin={isAdmin} />}
+          {page === 'siphon' && <SiphonPage isAdmin={isAdmin} initialFilter={siphonFilter} />}
+          {page === 'sonar' && <SonarPage isAdmin={isAdmin} initialTarget={sonarTarget} />}
+          {page === 'arbiter' && <ArbiterPage isAdmin={isAdmin} />}
+          {page === 'aegis' && <SentinelPage isAdmin={isAdmin} />}
+          {page === 'dossier' && (
+            <ReportsPage initialTarget={dossierTarget} onNavigate={handleNavigate} onAskAi={handleAskAi} />
+          )}
+          {page === 'settings' && <SettingsPage status={status} isAdmin={isAdmin} />}
+        </main>
+      </div>
 
       <AiDrawer
         open={aiOpen}

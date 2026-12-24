@@ -111,24 +111,55 @@ export interface AtlasNode {
   ip: string;
   mac: string;
   label: string;
+  hostname?: string;
   vendor: string;
+  device_type?: string;
+  os_guess?: string;
   kind: number;
   is_gateway: boolean;
   is_local: boolean;
+  is_monitored?: boolean;
+  is_mitm_target?: boolean;
   is_blocked: boolean;
   is_rate_limited: boolean;
+  tx_bytes?: number;
+  rx_bytes?: number;
   bps_in: number;
   bps_out: number;
   pps: number;
+  dominant_proto?: string;
   attack_score: number;
   victim_score: number;
+  ids_flags?: number;
+  alert_count?: number;
+  max_sev?: number;
+  open_ports?: number;
+  vuln_count?: number;
+  crit_vulns?: number;
+  max_cvss?: number;
+  arb_rule_count?: number;
+  rl_down_kbps?: number;
+  rl_up_kbps?: number;
+  aegis_protected?: boolean;
+  aegis_active_count?: number;
+  aegis_pending_count?: number;
   country: string;
+  city?: string;
+  isp?: string;
+  asn?: string;
   org: string;
   domain: string;
+  ptr_host?: string;
+  service_hint?: string;
   risk_score: number;
+  peer_count?: number;
   x: number;
   y: number;
   z: number;
+  top_domains?: string[];
+  top_alerts?: string[];
+  open_port_list?: string[];
+  ext_lan_peers?: string[];
 }
 
 export interface AtlasEdge {
@@ -156,6 +187,9 @@ export interface AtlasGraphResponse {
     blocked_nodes: number;
     total_bps: number;
     total_pps: number;
+    mmdb_loaded?: boolean;
+    dbip_busy?: boolean;
+    dbip_msg?: string;
   };
   nodes: AtlasNode[];
   edges: AtlasEdge[];
@@ -275,6 +309,16 @@ export interface SiphonPacketDetail {
     fields: string;
   }>;
   raw_hex: string;
+}
+
+export interface SonarAuditFinding {
+  target_ip: string;
+  port: number;
+  id: string;
+  severity: string;
+  title: string;
+  evidence: string;
+  recommendation: string;
 }
 
 export interface SonarTargetSummary {

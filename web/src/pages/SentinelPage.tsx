@@ -36,6 +36,8 @@ export function SentinelPage({ isAdmin }: { isAdmin: boolean }) {
   const [rMinSev, setRMinSev] = useState(3);
   const [rMinConf, setRMinConf] = useState(60);
   const [rPattern, setRPattern] = useState('');
+  const [rTargetIp, setRTargetIp] = useState('');
+  const [rThreshold, setRThreshold] = useState('0');
   const [rActions, setRActions] = useState((1 << 2) | (1 << 6));
   const [rTtl, setRTtl] = useState(300);
   const [rCooldown, setRCooldown] = useState(90);
@@ -75,6 +77,8 @@ export function SentinelPage({ isAdmin }: { isAdmin: boolean }) {
     setRMinSev(3);
     setRMinConf(60);
     setRPattern('');
+    setRTargetIp('');
+    setRThreshold('0');
     setRActions((1 << 2) | (1 << 6));
     setRTtl(300);
     setRCooldown(90);
@@ -88,6 +92,8 @@ export function SentinelPage({ isAdmin }: { isAdmin: boolean }) {
     setRMinSev(r.min_sev);
     setRMinConf(r.min_conf);
     setRPattern(r.pattern || '');
+    setRTargetIp(r.target_ip || '');
+    setRThreshold(String(r.threshold_val || 0));
     setRActions(r.actions);
     setRTtl(r.ttl_sec);
     setRCooldown(r.cooldown_sec);
@@ -104,7 +110,12 @@ export function SentinelPage({ isAdmin }: { isAdmin: boolean }) {
         trigger: rTrigger,
         min_sev: rMinSev,
         min_conf: rMinConf,
+        threshold_val: Number(rThreshold) || 0,
         pattern: rPattern.trim(),
+        target_ip: rTargetIp.trim(),
+        action_domain: editingRule?.action_domain || '',
+        rl_down_kbps: editingRule?.rl_down_kbps || 0,
+        rl_up_kbps: editingRule?.rl_up_kbps || 0,
         actions: rActions,
         ttl_sec: rTtl,
         cooldown_sec: rCooldown,
@@ -136,7 +147,7 @@ export function SentinelPage({ isAdmin }: { isAdmin: boolean }) {
   const curMode = MODES.find((m) => m.id === (modeInfo?.mode ?? 2)) || MODES[2];
 
   return (
-    <div style={{ display: 'flex', flexDirection: 'column', flex: 1 }}>
+    <div style={{ display: 'flex', flexDirection: 'column', flex: 1, minHeight: 0 }}>
       {/* Subnav Ribbon (exact aegis.png) */}
       <div className="subnav-bar">
         <div className="subnav-tabs">
@@ -154,7 +165,7 @@ export function SentinelPage({ isAdmin }: { isAdmin: boolean }) {
 
       <div className="console-split">
         {/* LEFT RAIL: Response Mode + 2x2 KPIs + Quick Controls + Recent Activity (exact aegis.png) */}
-        <aside className="console-rail" style={{ top: 'calc(var(--hud-h) + 52px)' }}>
+        <aside className="console-rail">
           <div className="panel-head-plain">
             <div>
               <div className="panel-title">AEGIS</div>
@@ -312,7 +323,7 @@ export function SentinelPage({ isAdmin }: { isAdmin: boolean }) {
         {/* RIGHT WORKSPACE */}
         <section className="console-work">
           {subTab === 'rules' && (
-            <div className="panel" style={{ gap: 10 }}>
+            <div className="panel panel-grow" style={{ gap: 10 }}>
               <div className="panel-head-plain">
                 <span className="panel-title">Playbook Rules ({rules.length})</span>
                 {isAdmin && (
@@ -439,11 +450,11 @@ export function SentinelPage({ isAdmin }: { isAdmin: boolean }) {
           )}
 
           {subTab === 'activity' && (
-            <div className="panel panel-flush">
+            <div className="panel panel-flush panel-grow">
               <div className="panel-head">
                 <span className="panel-title">Approval Queue &amp; Active Responses ({events.length})</span>
               </div>
-              <div className="table-wrap">
+              <div className="table-wrap panel-scroll-body">
                 <table className="data-table">
                   <thead>
                     <tr>
@@ -543,7 +554,7 @@ export function SentinelPage({ isAdmin }: { isAdmin: boolean }) {
           )}
 
           {subTab === 'safelist' && (
-            <div className="panel" style={{ gap: 12 }}>
+            <div className="panel panel-grow" style={{ gap: 12 }}>
               <span className="panel-title">Protected Safe Devices</span>
               {isAdmin && (
                 <form
@@ -551,11 +562,15 @@ export function SentinelPage({ isAdmin }: { isAdmin: boolean }) {
                   onSubmit={async (e) => {
                     e.preventDefault();
                     if (!safeVal.trim()) return;
-                    await api.put('/api/aegis/safelist', { value: safeVal.trim(), note: safeNote.trim() });
-                    setSafeVal('');
-                    setSafeNote('');
-                    push('Added to Safe Devices');
-                    loadAll();
+                    try {
+                      await api.put('/api/aegis/safelist', { value: safeVal.trim(), note: safeNote.trim() });
+                      setSafeVal('');
+                      setSafeNote('');
+                      push('Added to Safe Devices');
+                      loadAll();
+                    } catch (err) {
+                      push(err instanceof Error ? err.message : 'Failed to protect device', 'error');
+                    }
                   }}
                 >
                   <input
@@ -651,10 +666,22 @@ export function SentinelPage({ isAdmin }: { isAdmin: boolean }) {
                   </select>
                 </div>
               </div>
-              <div className="field">
-                <label className="field-label">Pattern (signatures, domains, or ports)</label>
-                <input className="input mono" value={rPattern} onChange={(e) => setRPattern(e.target.value)} />
+              <div className="grid-2">
+                <div className="field">
+                  <label className="field-label">Pattern (signatures, domains, or ports)</label>
+                  <input className="input mono" value={rPattern} onChange={(e) => setRPattern(e.target.value)} />
+                </div>
+                <div className="field">
+                  <label className="field-label">Target IP (blank = Any)</label>
+                  <input className="input mono" value={rTargetIp} onChange={(e) => setRTargetIp(e.target.value)} placeholder="Any Device" />
+                </div>
               </div>
+              {(rTrigger === 3 || rTrigger === 4) && (
+                <div className="field">
+                  <label className="field-label">{rTrigger === 3 ? 'Min CVSS Threshold' : 'Traffic Spike (KB/s)'}</label>
+                  <input className="input mono" type="number" step="0.1" value={rThreshold} onChange={(e) => setRThreshold(e.target.value)} />
+                </div>
+              )}
               <div className="grid-3">
                 <div className="field">
                   <label className="field-label">Min Conf (%)</label>

@@ -149,7 +149,7 @@ export function ArbiterPage({ isAdmin }: { isAdmin: boolean }) {
   }
 
   return (
-    <div style={{ display: 'flex', flexDirection: 'column', flex: 1 }}>
+    <div style={{ display: 'flex', flexDirection: 'column', flex: 1, minHeight: 0 }}>
       {/* Sub-navigation Ribbon (exact arbiter.png) */}
       <div className="subnav-bar">
         <div className="subnav-tabs">
@@ -177,7 +177,7 @@ export function ArbiterPage({ isAdmin }: { isAdmin: boolean }) {
 
       <div className="console-split">
         {/* LEFT RAIL: ARBITER + Pause + Engine Telemetry + Select Devices with per-IP ban/cap badges */}
-        <aside className="console-rail" style={{ top: 'calc(var(--hud-h) + 52px)' }}>
+        <aside className="console-rail">
           <div className="panel-head-plain">
             <div>
               <div className="panel-title">ARBITER</div>
@@ -406,7 +406,7 @@ export function ArbiterPage({ isAdmin }: { isAdmin: boolean }) {
                 </div>
               </form>
 
-              <div className="panel">
+              <div className="panel panel-grow">
                 <div className="panel-head-plain">
                   <div className="panel-title">
                     Blocked Websites &amp; Rules
@@ -559,11 +559,11 @@ export function ArbiterPage({ isAdmin }: { isAdmin: boolean }) {
                 </form>
               )}
 
-              <div className="panel panel-flush">
+              <div className="panel panel-flush panel-grow">
                 <div className="panel-head">
                   <span className="panel-title">Active Bandwidth Caps ({limits.length})</span>
                 </div>
-                <div className="table-wrap">
+                <div className="table-wrap panel-scroll-body">
                   <table className="data-table mono">
                     <thead>
                       <tr>
@@ -614,11 +614,11 @@ export function ArbiterPage({ isAdmin }: { isAdmin: boolean }) {
           )}
 
           {subTab === 'visited' && (
-            <div className="panel panel-flush">
+            <div className="panel panel-flush panel-grow">
               <div className="panel-head">
                 <span className="panel-title">Observed Visited Websites ({obs.length})</span>
               </div>
-              <div className="table-wrap">
+              <div className="table-wrap panel-scroll-body">
                 <table className="data-table mono">
                   <thead>
                     <tr>

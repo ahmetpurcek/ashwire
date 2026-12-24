@@ -116,7 +116,7 @@ export function SensorsPage({ isAdmin }: { isAdmin: boolean }) {
       : `./ashwire-agent --server ${window.location.hostname}:${agentSrv?.port || 9444} --token ${agentSrv?.token || '<token>'}`;
 
   return (
-    <div style={{ display: 'flex', flexDirection: 'column', flex: 1 }}>
+    <div style={{ display: 'flex', flexDirection: 'column', flex: 1, minHeight: 0 }}>
       {/* Subnav Ribbon (exact sensors.png) */}
       <div className="subnav-bar">
         <div className="subnav-tabs">
@@ -134,7 +134,7 @@ export function SensorsPage({ isAdmin }: { isAdmin: boolean }) {
 
       {subTab === 'agents' && (
         <div className="console-split console-split-wide-left">
-          <aside className="console-rail" style={{ top: 'calc(var(--hud-h) + 52px)' }}>
+          <aside className="console-rail">
             <div className="panel-head-plain">
               <div>
                 <div className="panel-title">Device Agents</div>
@@ -253,7 +253,7 @@ export function SensorsPage({ isAdmin }: { isAdmin: boolean }) {
           </aside>
 
           <section className="console-work">
-            <div className="panel panel-flush" style={{ minHeight: 480 }}>
+            <div className="panel panel-flush panel-grow">
               <div className="panel-head">
                 <span className="panel-title">Connected Devices</span>
                 <span className="mono muted" style={{ fontSize: 11.5 }}>
@@ -312,7 +312,7 @@ export function SensorsPage({ isAdmin }: { isAdmin: boolean }) {
 
       {subTab === 'flows' && (
         <div className="console-split">
-          <aside className="console-rail" style={{ top: 'calc(var(--hud-h) + 52px)' }}>
+          <aside className="console-rail">
             <div className="panel-head-plain">
               <span className="panel-title">NetFlow / sFlow</span>
               <span className={`pill ${flows?.running ? 'pill-signal' : ''}`}>
@@ -394,7 +394,7 @@ export function SensorsPage({ isAdmin }: { isAdmin: boolean }) {
 
       {subTab === 'probes' && (
         <div className="console-split">
-          <aside className="console-rail" style={{ top: 'calc(var(--hud-h) + 52px)' }}>
+          <aside className="console-rail">
             <span className="panel-title">Add Remote 24/7 Probe</span>
             <p className="muted" style={{ fontSize: 12 }}>
               Connect standalone Linux `ashwire-probe` sensors over TLS + HMAC.
@@ -404,18 +404,22 @@ export function SensorsPage({ isAdmin }: { isAdmin: boolean }) {
               onSubmit={async (e) => {
                 e.preventDefault();
                 if (!pEndpoint.trim()) return;
-                await api.post('/api/sensors/probes', {
-                  name: pName.trim() || 'remote-probe',
-                  endpoint: pEndpoint.trim(),
-                  token: pToken.trim(),
-                  use_tcp: true,
-                  use_tls: true,
-                });
-                setPName('');
-                setPEndpoint('');
-                setPToken('');
-                push('Remote probe added');
-                loadAll();
+                try {
+                  await api.post('/api/sensors/probes', {
+                    name: pName.trim() || 'remote-probe',
+                    endpoint: pEndpoint.trim(),
+                    token: pToken.trim(),
+                    use_tcp: true,
+                    use_tls: true,
+                  });
+                  setPName('');
+                  setPEndpoint('');
+                  setPToken('');
+                  push('Remote probe added');
+                  loadAll();
+                } catch (err) {
+                  push(err instanceof Error ? err.message : 'Failed to add probe', 'error');
+                }
               }}
             >
               <input className="input" value={pName} onChange={(e) => setPName(e.target.value)} placeholder="Sensor name" />
@@ -436,7 +440,7 @@ export function SensorsPage({ isAdmin }: { isAdmin: boolean }) {
           </aside>
 
           <section className="console-work">
-            <div className="panel panel-flush">
+            <div className="panel panel-flush panel-grow">
               <div className="panel-head">
                 <span className="panel-title">Remote Probes ({probes.length})</span>
               </div>

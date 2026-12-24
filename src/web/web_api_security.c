@@ -10,7 +10,9 @@
 #include "arbiter_backend.h"
 #include "arbiter_ratelimit.h"
 #include "atlas.h"
+#include "audit_probe.h"
 #include "cve_db.h"
+#include "cve_nvd.h"
 #include "cve_update.h"
 #include "demo.h"
 #include "dossier.h"
@@ -33,12 +35,49 @@
 #include "warden_sig.h"
 
 #include <ctype.h>
+#include <dirent.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <strings.h>
 #include <time.h>
 #include <unistd.h>
+
+/* Async background jobs for GeoIP DB download & NVD/KEV CVE update */
+static volatile int g_web_dbip_busy = 0;
+static char         g_web_dbip_msg[160] = "";
+static volatile int g_web_cve_busy = 0;
+static char         g_web_cve_msg[192] = "";
+
+static void *web_dbip_worker(void *arg) {
+    (void)arg;
+    atlas_download_dbip_lite(g_web_dbip_msg, sizeof(g_web_dbip_msg));
+    g_web_dbip_busy = 0;
+    return NULL;
+}
+
+static void *web_cve_update_worker(void *arg) {
+    (void)arg;
+    char outp[512] = "";
+    ash_config_path("cve_nvd.tsv", outp, sizeof(outp));
+    CveUpdateStats st;
+    memset(&st, 0, sizeof(st));
+    char err[160] = "";
+    int rc = cve_update_run(CVE_NVD_DEFAULT_URL, CVE_KEV_DEFAULT_URL, CVE_EPSS_DEFAULT_URL,
+                            outp[0] ? outp : NULL, 3, 0, &st, err, sizeof(err));
+    if (rc == 0) {
+        cve_db_reload();
+        cve_nvd_reload();
+        portscan_recheck_vulns();
+        snprintf(g_web_cve_msg, sizeof(g_web_cve_msg),
+                 "Updated: %d rules (%d KEV, %d EPSS)", st.rules, st.kev_rules, st.epss_entries);
+    } else {
+        snprintf(g_web_cve_msg, sizeof(g_web_cve_msg),
+                 "Update failed: %.120s", err[0] ? err : "network/TLS error");
+    }
+    g_web_cve_busy = 0;
+    return NULL;
+}
 
 static int require_admin(struct mg_connection *conn, const WebReqCtx *ctx) {
     if (!ctx->is_admin) {
@@ -459,14 +498,30 @@ static int handle_siphon(struct mg_connection *conn, const WebReqCtx *ctx) {
         AiJsonVal *body = web_read_json(conn, 8192);
         const char *iface = body ? ai_json_obj_str(body, "iface") : NULL;
         const char *target = body ? ai_json_obj_str(body, "target_ip") : NULL;
+        int passive_only = body ? ai_json_obj_bool(body, "passive", 0) : 0;
         ScanResults scan;
         engine_runtime_get_scan(&scan);
+        int ok = 1;
         if (!demo_is_active()) {
-            if (target && target[0]) scope_capture_start_for(target, &scan);
-            else full_monitor_start((iface && iface[0]) ? iface : (scan.local_iface[0] ? scan.local_iface : NULL));
+            if (iface && iface[0]) snprintf(scan.local_iface, sizeof(scan.local_iface), "%s", iface);
+            if (target && target[0]) {
+                scope_add(target);
+                scope_capture_start_for(target, &scan);
+            } else if (passive_only) {
+                full_monitor_start(scan.local_iface[0] ? scan.local_iface : NULL);
+            } else {
+                if (scope_count() == 0 && scan.device_count > 0) {
+                    for (int i = 0; i < scan.device_count; i++) scope_add(scan.devices[i].ip);
+                }
+                if (scope_count() > 0) scope_capture_start_all(&scan);
+                else full_monitor_start(scan.local_iface[0] ? scan.local_iface : NULL);
+            }
+            if (full_monitor_get_mode() == 0) ok = 0;
         }
         if (body) ai_json_free(body);
-        web_auth_audit(&ctx->session, ctx->client_ip, "siphon.start", target ? target : "", "", 200);
+        web_auth_audit(&ctx->session, ctx->client_ip, "siphon.start", target ? target : "", "", ok ? 200 : 500);
+        if (!ok)
+            return web_send_error(conn, 500, "Live packet capture requires root or CAP_NET_RAW (start ashwire with sudo)");
         return web_send_ok(conn, "Packet capture started");
     }
 
@@ -482,6 +537,79 @@ static int handle_siphon(struct mg_connection *conn, const WebReqCtx *ctx) {
         full_monitor_clear();
         web_auth_audit(&ctx->session, ctx->client_ip, "siphon.clear", "", "", 200);
         return web_send_ok(conn, "Packet buffer cleared");
+    }
+
+    if (strcmp(u, "/api/siphon/record") == 0 && strcmp(m, "POST") == 0) {
+        if (!require_admin(conn, ctx)) return 403;
+        AiJsonVal *body = web_read_json(conn, 4096);
+        int start = body ? ai_json_obj_bool(body, "start", 1) : 1;
+        const char *path = body ? ai_json_obj_str(body, "path") : NULL;
+        int rc = 0;
+        if (start) {
+            const char *use_path = (path && path[0]) ? path : "/tmp/ashwire.pcap";
+            rc = full_monitor_pcap_record_start(use_path);
+        } else {
+            full_monitor_pcap_record_stop();
+        }
+        if (body) ai_json_free(body);
+        web_auth_audit(&ctx->session, ctx->client_ip, start ? "siphon.record_start" : "siphon.record_stop",
+                       path ? path : "", "", rc == 0 ? 200 : 500);
+        if (start && rc != 0) return web_send_error(conn, 500, "Failed to open PCAP file for recording");
+        return web_send_ok(conn, start ? "PCAP disk recording started" : "PCAP disk recording stopped");
+    }
+
+    if (strcmp(u, "/api/siphon/evidence") == 0 && strcmp(m, "GET") == 0) {
+        char edir[448];
+        if (ash_data_path("evidence", edir, sizeof(edir)) != 0)
+            snprintf(edir, sizeof(edir), "/tmp/ashwire/evidence");
+        AiBuf b; ai_buf_init(&b);
+        ai_buf_append_str(&b, "{\"files\":[");
+        DIR *d = opendir(edir);
+        int cnt = 0;
+        if (d) {
+            struct dirent *ent;
+            while ((ent = readdir(d)) != NULL && cnt < 64) {
+                if (ent->d_name[0] == '.') continue;
+                size_t nl = strlen(ent->d_name);
+                if ((nl > 5 && strcasecmp(ent->d_name + nl - 5, ".pcap") == 0) ||
+                    (nl > 7 && strcasecmp(ent->d_name + nl - 7, ".pcapng") == 0)) {
+                    if (cnt > 0) ai_buf_append_char(&b, ',');
+                    ai_buf_append_json_str(&b, ent->d_name);
+                    cnt++;
+                }
+            }
+            closedir(d);
+        }
+        ai_buf_append_str(&b, "]}");
+        int rc = web_send_buf(conn, 200, &b);
+        ai_buf_free(&b);
+        return rc;
+    }
+
+    if (strcmp(u, "/api/siphon/evidence/replay") == 0 && strcmp(m, "POST") == 0) {
+        if (!require_admin(conn, ctx)) return 403;
+        AiJsonVal *body = web_read_json(conn, 4096);
+        const char *fname = body ? ai_json_obj_str(body, "filename") : NULL;
+        int run_ids = body ? ai_json_obj_bool(body, "run_ids", 1) : 1;
+        if (!fname || !web_valid_filename(fname)) {
+            if (body) ai_json_free(body);
+            return web_send_error(conn, 400, "Valid evidence filename required");
+        }
+        char edir[448], full[512];
+        if (ash_data_path("evidence", edir, sizeof(edir)) != 0)
+            snprintf(edir, sizeof(edir), "/tmp/ashwire/evidence");
+        snprintf(full, sizeof(full), "%s/%s", edir, fname);
+        SiphonReplayStats st;
+        memset(&st, 0, sizeof(st));
+        int rc = siphon_replay_file_ex(full, 0, 1, run_ids, &st);
+        if (body) ai_json_free(body);
+        if (rc != 0) return web_send_error(conn, 400, st.err[0] ? st.err : "Evidence replay failed");
+        AiBuf b; ai_buf_init(&b);
+        ai_buf_appendf(&b, "{\"ok\":true,\"packets\":%llu,\"alerts\":%llu,\"hosts\":%d}",
+                       (unsigned long long)st.packets, (unsigned long long)st.alerts, st.hosts);
+        int sr = web_send_buf(conn, 200, &b);
+        ai_buf_free(&b);
+        return sr;
     }
 
     if (strcmp(u, "/api/siphon/bpf") == 0 && strcmp(m, "POST") == 0) {
@@ -555,10 +683,29 @@ static int handle_siphon(struct mg_connection *conn, const WebReqCtx *ctx) {
             }
             matched++;
         }
-        char bpf_cur[160] = "";
+        char bpf_cur[160] = "", rec_path[256] = "", own_mac[32] = "", act_slots[512] = "";
         full_monitor_get_bpf(bpf_cur, sizeof(bpf_cur));
+        full_monitor_pcap_record_path(rec_path, sizeof(rec_path));
+        full_monitor_own_mac(own_mac, sizeof(own_mac));
+        full_monitor_activity_slots(act_slots, sizeof(act_slots));
         ai_buf_appendf(&b, "],\"matched\":%d,\"bpf\":", matched);
         ai_buf_append_json_str(&b, bpf_cur);
+        ai_buf_appendf(&b, ",\"recording\":%s,\"record_bytes\":%llu,\"record_path\":",
+                       full_monitor_pcap_record_is_active() ? "true" : "false",
+                       full_monitor_pcap_record_bytes());
+        ai_buf_append_json_str(&b, rec_path);
+        ai_buf_appendf(&b, ",\"arp_spoof_running\":%s,\"arp_spoof_targets\":%d,\"ipv4_fwd\":%d,\"ipv6_fwd\":%d,\"mirror_suspected\":%s,\"dai_warning\":%s,\"dai_text\":",
+                       arp_spoof_is_running() ? "true" : "false",
+                       arp_spoof_get_target_count(),
+                       arp_spoof_ip_forward_status(),
+                       arp_spoof_ipv6_forward_status(),
+                       full_monitor_mirror_suspected() ? "true" : "false",
+                       arp_spoof_dai_warning() ? "true" : "false");
+        ai_buf_append_json_str(&b, arp_spoof_dai_warning_text() ? arp_spoof_dai_warning_text() : "");
+        ai_buf_append_str(&b, ",\"own_mac\":");
+        ai_buf_append_json_str(&b, own_mac);
+        ai_buf_append_str(&b, ",\"activity_slots\":");
+        ai_buf_append_json_str(&b, act_slots);
         ai_buf_appendf(&b, ",\"stats\":{\"total\":%d,\"tcp\":%d,\"udp\":%d,\"dns\":%d,\"tls\":%d,\"http\":%d,\"arp\":%d,\"icmp\":%d,\"dhcp\":%d}}",
                        fst.total, fst.tcp, fst.udp, fst.dns, fst.tls, fst.http, fst.arp, fst.icmp, fst.dhcp);
         free(pkts);
@@ -701,11 +848,12 @@ static int handle_siphon(struct mg_connection *conn, const WebReqCtx *ctx) {
         }
         free(pkts);
 
+        int force_raw = web_get_query_int(conn, "raw", 0);
         unsigned char *pc2s = NULL, *ps2c = NULL;
         size_t pc2s_len = 0, ps2c_len = 0;
         char dec_info[160] = "";
         int decrypted = 0;
-        if (tls_keylog_count() > 0 && c2s.len > 0) {
+        if (!force_raw && tls_keylog_count() > 0 && c2s.len > 0) {
             if (tls_decrypt_tcp_stream((const unsigned char *)c2s.data, c2s.len,
                                        (const unsigned char *)s2c.data, s2c.len,
                                        &pc2s, &pc2s_len, &ps2c, &ps2c_len,
@@ -889,6 +1037,9 @@ static int handle_atlas(struct mg_connection *conn, const WebReqCtx *ctx) {
         web_jb_kv_int(&b, &sf, "blocked_nodes", g->blocked_nodes);
         web_jb_kv_dbl(&b, &sf, "total_bps", g->total_bps);
         web_jb_kv_dbl(&b, &sf, "total_pps", g->total_pps);
+        web_jb_kv_bool(&b, &sf, "mmdb_loaded", atlas_geoip_mmdb_loaded());
+        web_jb_kv_bool(&b, &sf, "dbip_busy", g_web_dbip_busy ? 1 : 0);
+        web_jb_kv_str(&b, &sf, "dbip_msg", g_web_dbip_msg);
         ai_buf_append_str(&b, "},\"nodes\":[");
         for (int i = 0; i < g->node_count; i++) {
             const AtlasNode *n = &g->nodes[i];
@@ -900,25 +1051,72 @@ static int handle_atlas(struct mg_connection *conn, const WebReqCtx *ctx) {
             web_jb_kv_str(&b, &f, "ip", n->ip);
             web_jb_kv_str(&b, &f, "mac", n->mac);
             web_jb_kv_str(&b, &f, "label", n->label);
+            web_jb_kv_str(&b, &f, "hostname", n->hostname);
             web_jb_kv_str(&b, &f, "vendor", n->vendor);
+            web_jb_kv_str(&b, &f, "device_type", n->device_type);
+            web_jb_kv_str(&b, &f, "os_guess", n->os_guess);
             web_jb_kv_int(&b, &f, "kind", (int)n->kind);
             web_jb_kv_bool(&b, &f, "is_gateway", n->is_gateway);
             web_jb_kv_bool(&b, &f, "is_local", n->is_local);
+            web_jb_kv_bool(&b, &f, "is_monitored", n->is_monitored);
+            web_jb_kv_bool(&b, &f, "is_mitm_target", n->is_mitm_target);
             web_jb_kv_bool(&b, &f, "is_blocked", n->is_blocked);
             web_jb_kv_bool(&b, &f, "is_rate_limited", n->is_rate_limited);
+            web_jb_kv_uint(&b, &f, "tx_bytes", (unsigned long long)n->tx_bytes);
+            web_jb_kv_uint(&b, &f, "rx_bytes", (unsigned long long)n->rx_bytes);
             web_jb_kv_dbl(&b, &f, "bps_in", n->bps_in);
             web_jb_kv_dbl(&b, &f, "bps_out", n->bps_out);
             web_jb_kv_dbl(&b, &f, "pps", n->pps);
+            web_jb_kv_str(&b, &f, "dominant_proto", n->dominant_proto);
             web_jb_kv_uint(&b, &f, "attack_score", n->attack_score);
             web_jb_kv_uint(&b, &f, "victim_score", n->victim_score);
+            web_jb_kv_uint(&b, &f, "ids_flags", n->ids_flags);
+            web_jb_kv_int(&b, &f, "alert_count", n->alert_count);
+            web_jb_kv_int(&b, &f, "max_sev", n->max_sev);
+            web_jb_kv_int(&b, &f, "open_ports", n->open_ports);
+            web_jb_kv_int(&b, &f, "vuln_count", n->vuln_count);
+            web_jb_kv_int(&b, &f, "crit_vulns", n->crit_vulns);
+            web_jb_kv_dbl(&b, &f, "max_cvss", n->max_cvss);
+            web_jb_kv_int(&b, &f, "arb_rule_count", n->arb_rule_count);
+            web_jb_kv_int(&b, &f, "rl_down_kbps", n->rl_down_kbps);
+            web_jb_kv_int(&b, &f, "rl_up_kbps", n->rl_up_kbps);
+            web_jb_kv_bool(&b, &f, "aegis_protected", n->aegis_protected);
+            web_jb_kv_int(&b, &f, "aegis_active_count", n->aegis_active_count);
+            web_jb_kv_int(&b, &f, "aegis_pending_count", n->aegis_pending_count);
             web_jb_kv_str(&b, &f, "country", n->geo_country);
+            web_jb_kv_str(&b, &f, "city", n->geo_city);
+            web_jb_kv_str(&b, &f, "isp", n->geo_isp);
+            web_jb_kv_str(&b, &f, "asn", n->geo_asn);
             web_jb_kv_str(&b, &f, "org", n->org_name);
             web_jb_kv_str(&b, &f, "domain", n->resolved_domain);
+            web_jb_kv_str(&b, &f, "ptr_host", n->ptr_host);
+            web_jb_kv_str(&b, &f, "service_hint", n->service_hint);
             web_jb_kv_int(&b, &f, "risk_score", n->risk_score);
+            web_jb_kv_int(&b, &f, "peer_count", n->peer_count);
             web_jb_kv_dbl(&b, &f, "x", n->x);
             web_jb_kv_dbl(&b, &f, "y", n->y);
             web_jb_kv_dbl(&b, &f, "z", n->z);
-            ai_buf_append_char(&b, '}');
+            ai_buf_append_str(&b, ",\"top_domains\":[");
+            for (int d = 0; d < n->top_domain_count; d++) {
+                if (d > 0) ai_buf_append_char(&b, ',');
+                ai_buf_append_json_str(&b, n->top_domains[d]);
+            }
+            ai_buf_append_str(&b, "],\"top_alerts\":[");
+            for (int a = 0; a < n->top_alert_count; a++) {
+                if (a > 0) ai_buf_append_char(&b, ',');
+                ai_buf_append_json_str(&b, n->top_alerts[a]);
+            }
+            ai_buf_append_str(&b, "],\"open_port_list\":[");
+            for (int p = 0; p < n->open_port_list_n; p++) {
+                if (p > 0) ai_buf_append_char(&b, ',');
+                ai_buf_append_json_str(&b, n->open_port_list[p]);
+            }
+            ai_buf_append_str(&b, "],\"ext_lan_peers\":[");
+            for (int p = 0; p < n->ext_lan_peer_count; p++) {
+                if (p > 0) ai_buf_append_char(&b, ',');
+                ai_buf_append_json_str(&b, n->ext_lan_peers[p]);
+            }
+            ai_buf_append_str(&b, "]}");
         }
         ai_buf_append_str(&b, "],\"edges\":[");
         for (int i = 0; i < g->edge_count; i++) {
@@ -954,6 +1152,18 @@ static int handle_atlas(struct mg_connection *conn, const WebReqCtx *ctx) {
         int rc = web_send_buf(conn, 200, &b);
         ai_buf_free(&b);
         return rc;
+    }
+
+    if (strcmp(u, "/api/atlas/geoip-db/download") == 0 && strcmp(m, "POST") == 0) {
+        if (!require_admin(conn, ctx)) return 403;
+        if (!g_web_dbip_busy) {
+            g_web_dbip_busy = 1;
+            snprintf(g_web_dbip_msg, sizeof(g_web_dbip_msg), "Downloading DB-IP Lite MMDB...");
+            platform_thread_t t;
+            if (platform_thread_create(&t, web_dbip_worker, NULL) == 0) platform_thread_detach(t);
+            else g_web_dbip_busy = 0;
+        }
+        return web_send_ok(conn, "GeoIP database download started");
     }
 
     if (strncmp(u, "/api/atlas/geoip/", 17) == 0 && strcmp(m, "POST") == 0) {
@@ -1012,11 +1222,36 @@ static int handle_sonar(struct mg_connection *conn, const WebReqCtx *ctx) {
                 portscan_spec_top(&spec, 100);
             }
             portscan_set_active_audit(audit);
+            StealthConfig sc = STEALTH_CONFIG_DEFAULT;
+            sc.timing_template = ai_json_obj_int(body, "timing", 3);
+            if (sc.timing_template < 0) sc.timing_template = 0;
+            if (sc.timing_template > 5) sc.timing_template = 5;
+            if (ai_json_obj_get(body, "min_rate")) sc.min_rate = ai_json_obj_int(body, "min_rate", -1);
+            if (ai_json_obj_get(body, "max_rate")) sc.max_rate = ai_json_obj_int(body, "max_rate", -1);
+            if (ai_json_obj_get(body, "jitter")) sc.jitter_percent = ai_json_obj_int(body, "jitter", -1);
+            if (ai_json_obj_get(body, "retransmits")) sc.max_retransmits = ai_json_obj_int(body, "retransmits", -1);
+            if (ai_json_obj_get(body, "ttl_min")) sc.ttl_min = ai_json_obj_int(body, "ttl_min", 48);
+            if (ai_json_obj_get(body, "ttl_max")) sc.ttl_max = ai_json_obj_int(body, "ttl_max", 128);
+            if (ai_json_obj_get(body, "decoys")) {
+                int dc = ai_json_obj_int(body, "decoys", 0);
+                if (dc < 0) dc = 0;
+                if (dc > PS_MAX_DECOYS) dc = PS_MAX_DECOYS;
+                sc.decoy_count = dc;
+            }
+            sc.spoof_mac_enabled = ai_json_obj_bool(body, "mac_spoof", 0);
+            sc.fragment_ip = ai_json_obj_bool(body, "fragment_ip", 0);
+            sc.adaptive_timeout = ai_json_obj_bool(body, "adaptive_timeout", 1);
+            sc.service_detect = ai_json_obj_bool(body, "service_detect", 1);
+            int seq_mode = ai_json_obj_bool(body, "sequential", 0);
+            portscan_set_stealth(sc);
+
             const char *ptrs[64];
             for (int i = 0; i < tn; i++) ptrs[i] = expanded[i];
-            int rc = demo_is_active() ? 0 : portscan_start_multi(ptrs, tn, (PortScanType)scan_type, &spec, PS_MODE_PARALLEL);
+            int rc = demo_is_active() ? 0 : portscan_start_multi(ptrs, tn, (PortScanType)scan_type, &spec,
+                                                                 seq_mode ? PS_MODE_SEQUENTIAL : PS_MODE_PARALLEL);
             ai_json_free(body);
             web_auth_audit(&ctx->session, ctx->client_ip, "sonar.scan_start", target, "", rc == 0 ? 200 : 500);
+            if (rc != 0) return web_send_error(conn, 500, "Failed to start SONAR scan (already running or invalid options)");
             return web_send_ok(conn, "SONAR scan started");
         }
         if (strcmp(m, "DELETE") == 0) {
@@ -1103,9 +1338,17 @@ static int handle_sonar(struct mg_connection *conn, const WebReqCtx *ctx) {
         int n = portscan_get_all_results(sums, 64);
         CveDbInfo cinfo;
         cve_db_get_info(&cinfo);
+        CveNvdInfo ninfo;
+        cve_nvd_get_info(&ninfo);
         AiBuf b; ai_buf_init(&b);
-        ai_buf_appendf(&b, "{\"running\":%s,\"cve_rules\":%d,\"cve_user_rules\":%d,\"targets\":[",
-                       portscan_is_running() ? "true" : "false", cinfo.rule_count, cinfo.user_rule_count);
+        ai_buf_appendf(&b, "{\"running\":%s,\"cve_rules\":%d,\"cve_user_rules\":%d,\"nvd_rules\":%d,\"kev_count\":%d,\"audit_findings\":%d,\"cve_updating\":%s,\"cve_update_msg\":",
+                       portscan_is_running() ? "true" : "false",
+                       cinfo.rule_count, cinfo.user_rule_count,
+                       ninfo.rule_count, ninfo.kev_count,
+                       portscan_audit_count(),
+                       g_web_cve_busy ? "true" : "false");
+        ai_buf_append_json_str(&b, g_web_cve_msg);
+        ai_buf_append_str(&b, ",\"targets\":[");
         for (int i = 0; i < n; i++) {
             if (i > 0) ai_buf_append_char(&b, ',');
             ai_buf_append_char(&b, '{');
@@ -1147,24 +1390,64 @@ static int handle_sonar(struct mg_connection *conn, const WebReqCtx *ctx) {
         return sr;
     }
 
+    if (strcmp(u, "/api/sonar/findings") == 0 && strcmp(m, "GET") == 0) {
+        PortAuditReport reps[128];
+        int n = portscan_get_audit_reports(reps, 128);
+        AiBuf b; ai_buf_init(&b);
+        ai_buf_append_str(&b, "{\"findings\":[");
+        int emitted = 0;
+        for (int i = 0; i < n; i++) {
+            for (int j = 0; j < reps[i].finding_count; j++) {
+                const AuditFinding *af = &reps[i].findings[j];
+                if (emitted > 0) ai_buf_append_char(&b, ',');
+                ai_buf_append_char(&b, '{');
+                int f = 1;
+                web_jb_kv_str(&b, &f, "target_ip", reps[i].target_ip);
+                web_jb_kv_int(&b, &f, "port", reps[i].port);
+                web_jb_kv_str(&b, &f, "id", af->id);
+                web_jb_kv_str(&b, &f, "severity", af->severity);
+                web_jb_kv_str(&b, &f, "title", af->title);
+                web_jb_kv_str(&b, &f, "evidence", af->evidence);
+                web_jb_kv_str(&b, &f, "recommendation", af->recommendation);
+                ai_buf_append_char(&b, '}');
+                emitted++;
+            }
+        }
+        ai_buf_append_str(&b, "]}");
+        int rc = web_send_buf(conn, 200, &b);
+        ai_buf_free(&b);
+        return rc;
+    }
+
+    if (strcmp(u, "/api/sonar/probes/run") == 0 && strcmp(m, "POST") == 0) {
+        if (!require_admin(conn, ctx)) return 403;
+        int nf = sonar_yaml_run_all_targets(1200);
+        AiBuf b; ai_buf_init(&b);
+        ai_buf_appendf(&b, "{\"ok\":true,\"findings\":%d}", nf);
+        int rc = web_send_buf(conn, 200, &b);
+        ai_buf_free(&b);
+        return rc;
+    }
+
     if (strcmp(u, "/api/sonar/cve/reload") == 0 && strcmp(m, "POST") == 0) {
         if (!require_admin(conn, ctx)) return 403;
         cve_db_reload();
+        cve_nvd_reload();
         portscan_recheck_vulns();
         return web_send_ok(conn, "CVE database reloaded");
     }
 
     if (strcmp(u, "/api/sonar/cve/update") == 0 && strcmp(m, "POST") == 0) {
         if (!require_admin(conn, ctx)) return 403;
-        char outp[512] = "";
-        ash_config_path("cve_nvd.tsv", outp, sizeof(outp));
-        CveUpdateStats st;
-        char err[256] = "";
-        int rc = cve_update_run(NULL, NULL, NULL, outp[0] ? outp : NULL, 2, 0, &st, err, sizeof(err));
-        if (rc == 0) portscan_recheck_vulns();
-        web_auth_audit(&ctx->session, ctx->client_ip, "sonar.cve_update", "cve_nvd", "", rc == 0 ? 200 : 500);
-        if (rc != 0) return web_send_error(conn, 500, err[0] ? err : "CVE update failed");
-        return web_send_ok(conn, "CVE database updated");
+        if (!g_web_cve_busy) {
+            g_web_cve_busy = 1;
+            snprintf(g_web_cve_msg, sizeof(g_web_cve_msg), "Syncing NVD + CISA KEV + EPSS in background...");
+            platform_thread_t t;
+            if (platform_thread_create(&t, web_cve_update_worker, NULL) == 0) platform_thread_detach(t);
+            else g_web_cve_busy = 0;
+        }
+        web_auth_audit(&ctx->session, ctx->client_ip, "sonar.cve_update", "cve_nvd", "", 200);
+        return web_send_ok(conn, "NVD/KEV/EPSS update started in background");
     }
 
     if (strcmp(u, "/api/sonar/probes") == 0) {
@@ -1522,14 +1805,23 @@ static int handle_aegis(struct mg_connection *conn, const WebReqCtx *ctx) {
             r.trigger = (AegisTriggerKind)ai_json_obj_int(body, "trigger", 0);
             r.min_sev = ai_json_obj_int(body, "min_sev", 3);
             r.min_conf = ai_json_obj_int(body, "min_conf", 60);
+            const AiJsonVal *tv = ai_json_obj_get(body, "threshold_val");
+            r.threshold_val = (tv && tv->type == AI_JSON_NUMBER) ? (float)tv->u.num : 0.0f;
             const char *pat = ai_json_obj_str(body, "pattern");
             if (pat) snprintf(r.pattern, sizeof(r.pattern), "%s", pat);
+            const char *tip = ai_json_obj_str(body, "target_ip");
+            if (tip) snprintf(r.target_ip, sizeof(r.target_ip), "%s", tip);
+            const char *adom = ai_json_obj_str(body, "action_domain");
+            if (adom) snprintf(r.action_domain, sizeof(r.action_domain), "%s", adom);
+            r.rl_down_kbps = ai_json_obj_int(body, "rl_down_kbps", 0);
+            r.rl_up_kbps = ai_json_obj_int(body, "rl_up_kbps", 0);
             r.actions = (unsigned)ai_json_obj_int(body, "actions", (int)AEGIS_ACT_NOTIFY);
             r.ttl_sec = ai_json_obj_int(body, "ttl_sec", 300);
             r.cooldown_sec = ai_json_obj_int(body, "cooldown_sec", 60);
             int id = aegis_upsert_rule(&r);
             ai_json_free(body);
             web_auth_audit(&ctx->session, ctx->client_ip, "aegis.rule_upsert", r.name, "", id > 0 ? 200 : 400);
+            if (id <= 0) return web_send_error(conn, 400, "Unable to save playbook rule (table full or invalid rule)");
             return web_send_ok(conn, "Playbook rule saved");
         }
     }

@@ -123,7 +123,7 @@ export function ReportsPage({
   }
 
   return (
-    <div style={{ display: 'flex', flexDirection: 'column', flex: 1 }}>
+    <div style={{ display: 'flex', flexDirection: 'column', flex: 1, minHeight: 0 }}>
       {/* Subnav Ribbon (exact dossier.png!) */}
       <div className="subnav-bar">
         <div className="subnav-tabs">
@@ -159,7 +159,7 @@ export function ReportsPage({
       {subTab === 'devices' && (
         <div className="console-split">
           {/* LEFT RAIL: Network Devices sorted by Risk/IP/Alerts/Ports */}
-          <aside className="console-rail" style={{ top: 'calc(var(--hud-h) + 52px)' }}>
+          <aside className="console-rail">
             <div className="panel-head-plain">
               <span className="panel-title">Network Devices</span>
               <span className="mono muted" style={{ fontSize: 11.5 }}>
@@ -241,8 +241,8 @@ export function ReportsPage({
             {activeHost ? (
               <>
                 <div className="panel" style={{ gap: 12 }}>
-                  <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', gap: 12, flexWrap: 'wrap' }}>
-                    <div style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
+                  <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', gap: 12 }}>
+                    <div style={{ display: 'flex', flexDirection: 'column', gap: 4, minWidth: 0, flex: 1 }}>
                       <div style={{ display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap' }}>
                         <span className="dot dot-ember" />
                         <span className="mono" style={{ fontSize: 18, fontWeight: 700 }}>
@@ -399,9 +399,18 @@ export function ReportsPage({
                       <button
                         type="button"
                         className="btn btn-ghost"
-                        onClick={() => {
+                        title="Clear device label & notes"
+                        onClick={async () => {
                           setTagDraft('');
                           setNoteDraft('');
+                          const key = activeHost.mac || activeHost.ip;
+                          try {
+                            await api.put(`/api/dossier/notes/${encodeURIComponent(key)}`, { tag: '', note: '' });
+                            push('Cleared device label & notes');
+                            loadAll();
+                          } catch (err) {
+                            push(err instanceof Error ? err.message : 'Clear failed', 'error');
+                          }
                         }}
                       >
                         <X size={13} />
@@ -411,7 +420,7 @@ export function ReportsPage({
                 </div>
 
                 {/* Open Ports & Known Vulnerabilities (SONAR) */}
-                <div className="panel" style={{ gap: 10 }}>
+                <div className="panel panel-grow" style={{ gap: 10 }}>
                   <div className="panel-head-plain">
                     <span className="panel-title">Open Ports &amp; Known Vulnerabilities (SONAR)</span>
                     <span className="mono muted" style={{ fontSize: 11.5 }}>
@@ -485,7 +494,7 @@ export function ReportsPage({
       )}
 
       {subTab === 'timeline' && (
-        <div style={{ padding: '12px 16px' }}>
+        <div className="page-scroll">
           <div className="panel panel-flush">
             <div className="panel-head">
               <span className="panel-title">Unified Incident Timeline ({summary?.timeline.length ?? 0})</span>
@@ -526,7 +535,7 @@ export function ReportsPage({
       )}
 
       {subTab === 'history' && (
-        <div style={{ padding: '12px 16px' }}>
+        <div className="page-scroll">
           <div className="panel panel-flush">
             <div className="panel-head">
               <span className="panel-title">Historical Risk Posture Trend</span>
@@ -562,7 +571,7 @@ export function ReportsPage({
       )}
 
       {subTab === 'checks' && (
-        <div style={{ padding: '12px 16px' }}>
+        <div className="page-scroll">
           <div className="panel panel-flush">
             <div className="panel-head">
               <span className="panel-title">CIS v8 / ISO 27001 / NIS2 / KVKK Security Checks ({checks.length})</span>
@@ -605,7 +614,7 @@ export function ReportsPage({
       )}
 
       {subTab === 'export' && (
-        <div style={{ padding: '12px 16px', maxWidth: 820 }}>
+        <div className="page-scroll" style={{ maxWidth: 860 }}>
           <div className="panel">
             <span className="panel-title">Export Full Network Security Report</span>
             <p className="secondary" style={{ fontSize: 12.5 }}>

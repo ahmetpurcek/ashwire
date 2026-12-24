@@ -38,23 +38,27 @@
 | | `GET /api/warden/traffic-log` | Auth | Zeek-style live meta-logs (`type=flows\|dns\|tls\|http\|smb`, `q=...`) |
 | | `POST /api/warden/intel/sync` | Admin | Trigger async Threat Intel feed sync |
 | | `GET/POST /api/warden/rules` | Auth/Admin | Suricata rule/TI stats & custom `.rules` upload |
-| **SIPHON Forensics** | `POST /api/siphon/start` / `stop` / `clear` | Admin | Control live packet capture & reset ring buffer |
-| | `GET /api/siphon/packets` | Auth | Paginated packets with server-side `filter` expression |
+| **SIPHON Forensics** | `POST /api/siphon/start` / `stop` / `clear` | Admin | Control live packet capture (`target_ip`, `passive`, `iface`) & reset ring buffer |
+| | `POST /api/siphon/record` | Admin | Start/stop live PCAP recording to disk (`start`, `path`) |
+| | `GET /api/siphon/packets` | Auth | Paginated packets, mirror/MITM/DAI health, recording state & 12-slot activity |
 | | `GET /api/siphon/packets/:num` | Auth | Full PDU layer tree & raw hex dump |
-| | `GET /api/siphon/stream` | Auth | Follow TCP Stream (`ip_a`, `port_a`, `ip_b`, `port_b`) + TLS decrypt |
+| | `GET /api/siphon/stream` | Auth | Follow TCP Stream (`ip_a`, `port_a`, `ip_b`, `port_b`, `raw=0\|1`) + TLS decrypt |
 | | `POST /api/siphon/keylog` | Admin | Upload `SSLKEYLOGFILE` for TLS 1.2/1.3 decryption |
 | | `GET /api/siphon/conversations` | Auth | Endpoint conversations sorted by bytes/packets/duration |
 | | `GET /api/siphon/iograph` | Auth | Time-bucketed protocol I/O graph series |
 | | `GET /api/siphon/objects[/:idx/download]` | Auth | Carved HTTP/SMB2 files + safe forced-attachment download |
-| | `POST /api/siphon/pcap/upload` | Admin | Upload & replay offline `.pcap`/`.pcapng` (max 100 MB) |
+| | `POST /api/siphon/pcap/upload` | Admin | Upload & replay offline `.pcap`/`.pcapng` (`run_ids=0\|1`, max 100 MB) |
+| | `GET /api/siphon/evidence` · `POST .../replay` | Auth/Admin | List & replay saved Flight Recorder evidence PCAPs |
 | | `GET /api/siphon/evidence/:file` | Auth | Download Flight Recorder evidence PCAP |
-| **ATLAS Topology** | `GET /api/atlas/graph` | Auth | Nodes, edges, traffic rates, attack paths (`external=0\|1`, `layout=0\|1\|2`) |
+| **ATLAS Topology** | `GET /api/atlas/graph` | Auth | Full 3D topology, telemetry, cross-module posture, attack paths & GeoIP DB state |
+| | `POST /api/atlas/geoip-db/download` | Admin | Async download/update of offline DB-IP Lite MMDB |
 | | `POST /api/atlas/geoip/:ip` | Auth | Lookup/request GeoIP + ASN enrichment |
-| **SONAR Scanner** | `POST/DELETE /api/sonar/scan` | Admin | Start/stop multi-target port/OS/CVE scan |
-| | `GET /api/sonar/results` | Auth | Summary list or per-target details (`?ip=...`) |
+| **SONAR Scanner** | `POST/DELETE /api/sonar/scan` | Admin | Start/stop multi-target port/OS/CVE scan with full `StealthConfig` (`timing`, rates, jitter, TTL, decoys, MAC spoof, frag) |
+| | `GET /api/sonar/results` | Auth | Summary list (with NVD/KEV/audit/CVE update state) or per-target details (`?ip=...`) |
+| | `GET /api/sonar/findings` | Auth | Active misconfiguration & custom YAML audit findings (SMB/TLS/Redis/HTTP) |
 | | `POST /api/sonar/import` | Admin | Import Nmap XML / Masscan / Nessus scan |
-| | `POST /api/sonar/cve/update` | Admin | Sync NVD/KEV/EPSS CVE database |
-| | `GET/POST /api/sonar/probes` | Auth/Admin | List & upload custom YAML audit probes |
+| | `POST /api/sonar/cve/update` · `reload` | Admin | Async NVD/KEV/EPSS background sync & reload |
+| | `GET/POST /api/sonar/probes` · `POST .../run` | Auth/Admin | List, upload, and execute custom YAML audit probes |
 | **ARBITER Policy** | `GET/POST/DELETE /api/arbiter/rules[/:idx]` | Auth/Admin | Per-IP / per-domain DNS+RST+iptables blocking rules |
 | | `GET /api/arbiter/observations` | Auth | Observed visited domains per host |
 | | `GET/POST/DELETE /api/arbiter/ratelimits[/:ip]` | Auth/Admin | Kernel `tc/HTB` download/upload bandwidth caps |
