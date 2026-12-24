@@ -1,75 +1,77 @@
 import React, { useCallback, useEffect, useState } from 'react';
-import * as Tabs from '@radix-ui/react-tabs';
-import { Crosshair, Database, Play, Square, Upload } from 'lucide-react';
+import * as Switch from '@radix-ui/react-switch';
+import { ChevronDown, ChevronRight, Upload } from 'lucide-react';
 import { api } from '../lib/api';
 import { severityClass } from '../lib/format';
-import type { SonarTargetDetail, SonarTargetSummary } from '../lib/types';
+import type { DeviceItem, DevicesResponse, SonarTargetDetail, SonarTargetSummary } from '../lib/types';
 import { useToast } from '../components/ToastContext';
 
 const SCAN_MODES = [
-  { id: 0, name: 'TCP Connect', desc: 'Standard OS socket handshake — reliable, no raw privileges required' },
-  { id: 1, name: 'SYN Stealth', desc: 'Half-open raw SYN scan — fast and quiet on local LANs' },
-  { id: 2, name: 'FIN Scan', desc: 'Sends FIN flag to test stateless firewall responses' },
-  { id: 3, name: 'NULL Scan', desc: 'Sends TCP packet with zero flags set' },
-  { id: 4, name: 'Xmas Scan', desc: 'Sets FIN, PSH, URG flags to probe RFC-793 TCP stacks' },
-  { id: 5, name: 'ACK Firewall', desc: 'Maps stateful vs. stateless packet filter rules' },
-  { id: 6, name: 'Window Scan', desc: 'Examines TCP window sizes to distinguish open/closed ports' },
-  { id: 7, name: 'Maimon Scan', desc: 'FIN/ACK probe useful against BSD-derived network stacks' },
-  { id: 8, name: 'UDP Scan', desc: 'Probes UDP services such as DNS (53), SNMP (161), and NTP (123)' },
-  { id: 9, name: 'Fast Top 100', desc: 'High-speed sweep of the 100 most commonly exposed services' },
-  { id: 10, name: 'Full 1-65535', desc: 'Complete TCP port coverage for deep compliance audits' },
+  { id: 0, label: 'TCP Connect' },
+  { id: 1, label: 'TCP SYN Stealth' },
+  { id: 2, label: 'TCP FIN' },
+  { id: 3, label: 'TCP NULL' },
+  { id: 4, label: 'TCP Xmas' },
+  { id: 5, label: 'TCP ACK' },
+  { id: 6, label: 'TCP Window' },
+  { id: 7, label: 'TCP Maimon' },
+  { id: 8, label: 'UDP Scan' },
+  { id: 9, label: 'IP Protocol' },
 ];
 
 export function SonarPage({ isAdmin, initialTarget = '' }: { isAdmin: boolean; initialTarget?: string }) {
   const { push } = useToast();
-  const [tab, setTab] = useState('scan');
-  const [targets, setTargets] = useState(initialTarget || '192.168.1.1');
-  const [ports, setPorts] = useState('top100');
-  const [scanType, setScanType] = useState(0);
-  const [activeAudit, setActiveAudit] = useState(true);
+  const [devices, setDevices] = useState<DeviceItem[]>([]);
+  const [checkedIps, setCheckedIps] = useState<string[]>(initialTarget ? [initialTarget] : []);
+  const [extraTargets, setExtraTargets] = useState('');
+  const [portPreset, setPortPreset] = useState<'top100' | 'common' | 'custom' | 'all'>('top100');
+  const [customPorts, setCustomPorts] = useState('22,80,443,445,3306,5432,6379,8080');
+  const [checkMisconfig, setCheckMisconfig] = useState(true);
+  const [advOpen, setAdvOpen] = useState(false);
+  const [scanType, setScanType] = useState(1);
 
   const [running, setRunning] = useState(false);
+  const [cveCount, setCveCount] = useState({ rules: 0, user: 0 });
   const [summaries, setSummaries] = useState<SonarTargetSummary[]>([]);
-  const [selectedIp, setSelectedIp] = useState('');
+  const [selectedIp, setSelectedIp] = useState(initialTarget || '');
   const [detail, setDetail] = useState<SonarTargetDetail | null>(null);
+  const [selectedPort, setSelectedPort] = useState<number>(0);
+  const [vulnOnly, setVulnOnly] = useState(false);
 
-  const [probes, setProbes] = useState<
-    Array<{ id: string; name: string; severity: string; protocol: string; path: string; source_file: string }>
-  >([]);
-  const [probeFile, setProbeFile] = useState('custom-probe.yaml');
-  const [probeYaml, setProbeYaml] = useState('');
+  const [probesOpen, setProbesOpen] = useState(false);
+  const [probes, setProbes] = useState<Array<{ id: string; name: string; severity: string; protocol: string; path: string }>>([]);
 
   useEffect(() => {
-    if (initialTarget) setTargets(initialTarget);
-  }, [initialTarget]);
-
-  const loadResults = useCallback(() => {
     api
-      .get<{ running: boolean; targets: SonarTargetSummary[] }>('/api/sonar/results')
-      .then((r) => {
-        setRunning(r.running);
-        setSummaries(r.targets || []);
-        if (!selectedIp && r.targets?.length) {
-          setSelectedIp(r.targets[0].target_ip);
-        }
-      })
+      .get<DevicesResponse>('/api/devices')
+      .then((r) => setDevices(r.devices || []))
       .catch(() => {});
-  }, [selectedIp]);
-
-  const loadDetail = useCallback((ip: string) => {
-    if (!ip) return;
-    api
-      .get<SonarTargetDetail>(`/api/sonar/results?ip=${encodeURIComponent(ip)}`)
-      .then(setDetail)
-      .catch(() => {});
-  }, []);
-
-  const loadProbes = useCallback(() => {
     api
       .get<{ probes: typeof probes }>('/api/sonar/probes')
       .then((r) => setProbes(r.probes || []))
       .catch(() => {});
   }, []);
+
+  useEffect(() => {
+    if (initialTarget) {
+      setCheckedIps([initialTarget]);
+      setSelectedIp(initialTarget);
+    }
+  }, [initialTarget]);
+
+  const loadResults = useCallback(() => {
+    api
+      .get<{ running: boolean; cve_rules?: number; cve_user_rules?: number; targets: SonarTargetSummary[] }>(
+        '/api/sonar/results',
+      )
+      .then((r) => {
+        setRunning(r.running);
+        setCveCount({ rules: r.cve_rules ?? 0, user: r.cve_user_rules ?? 0 });
+        setSummaries(r.targets || []);
+        if (!selectedIp && r.targets?.length) setSelectedIp(r.targets[0].target_ip);
+      })
+      .catch(() => {});
+  }, [selectedIp]);
 
   useEffect(() => {
     loadResults();
@@ -78,30 +80,40 @@ export function SonarPage({ isAdmin, initialTarget = '' }: { isAdmin: boolean; i
   }, [loadResults]);
 
   useEffect(() => {
-    if (selectedIp) loadDetail(selectedIp);
-  }, [selectedIp, loadDetail]);
+    if (!selectedIp) return;
+    api
+      .get<SonarTargetDetail>(`/api/sonar/results?ip=${encodeURIComponent(selectedIp)}`)
+      .then((d) => {
+        setDetail(d);
+        if (d.ports.length > 0) setSelectedPort(d.ports[0].port);
+      })
+      .catch(() => {});
+  }, [selectedIp]);
 
-  useEffect(() => {
-    if (tab === 'probes') loadProbes();
-  }, [tab, loadProbes]);
-
-  async function startScan(e: React.FormEvent) {
-    e.preventDefault();
+  async function startScan() {
+    const allTargets = [...checkedIps, ...extraTargets.split(',').map((s) => s.trim()).filter(Boolean)].join(',');
+    if (!allTargets) {
+      push('Select at least one device or enter a target IP', 'error');
+      return;
+    }
+    const ports =
+      portPreset === 'top100'
+        ? 'top100'
+        : portPreset === 'common'
+          ? '21,22,23,25,53,80,110,139,143,443,445,554,1883,3000,3306,3389,5432,5900,6379,8080,8443'
+          : portPreset === 'all'
+            ? '1-65535'
+            : customPorts.trim() || 'top100';
     try {
-      await api.post('/api/sonar/scan', {
-        targets: targets.trim(),
-        ports: ports.trim() || 'top100',
-        type: scanType,
-        audit: activeAudit,
-      });
-      push(`SONAR scan started for ${targets.trim()}`);
+      await api.post('/api/sonar/scan', { targets: allTargets, ports, type: scanType, audit: checkMisconfig });
+      push(`SONAR scan started for ${allTargets}`);
       loadResults();
     } catch (err) {
-      push(err instanceof Error ? err.message : 'Scan failed to start', 'error');
+      push(err instanceof Error ? err.message : 'Scan failed', 'error');
     }
   }
 
-  async function importScanFile(e: React.ChangeEvent<HTMLInputElement>) {
+  async function importFile(e: React.ChangeEvent<HTMLInputElement>) {
     const file = e.target.files?.[0];
     if (!file) return;
     try {
@@ -120,368 +132,437 @@ export function SonarPage({ isAdmin, initialTarget = '' }: { isAdmin: boolean; i
     }
   }
 
-  const chosenMode = SCAN_MODES.find((m) => m.id === scanType) || SCAN_MODES[0];
+  const visiblePorts = (detail?.ports || []).filter((p) => (!vulnOnly ? true : p.vulns.length > 0));
+  const activePortObj = visiblePorts.find((p) => p.port === selectedPort) || visiblePorts[0] || null;
 
   return (
-    <>
-      <div className="page-header">
-        <div className="page-header-copy">
-          <h1>Sonar port &amp; CVE scanner</h1>
-          <p className="page-subtitle">
-            Scan local hosts for open services, OS fingerprints, CVEs (with CISA KEV &amp; EPSS scoring), or import Nmap/Masscan/Nessus reports.
-          </p>
+    <div className="console-split">
+      {/* LEFT RAIL: Devices to Scan + Ports + Advanced + Start/Stop (exact sonar.png) */}
+      <aside className="console-rail">
+        <div className="panel-head-plain">
+          <div>
+            <div className="panel-title">SONAR</div>
+            <div className="muted" style={{ fontSize: 11.5 }}>
+              Port &amp; Vulnerability Scanner
+            </div>
+          </div>
+          <span className="pill pill-amber">
+            <span className="dot dot-amber" />
+            {running ? 'Scanning' : 'Ready'}
+          </span>
         </div>
-        <div className="page-actions">
-          {isAdmin && (
-            <>
-              <label className="btn" style={{ cursor: 'pointer' }}>
-                <Upload size={14} strokeWidth={1.5} />
-                Import Nmap / Nessus
-                <input type="file" accept=".xml,.json,.nessus,.gnmap" hidden onChange={importScanFile} />
-              </label>
+
+        <div style={{ display: 'flex', flexDirection: 'column', gap: 5 }}>
+          <div className="panel-head-plain">
+            <span className="field-label">Devices to Scan</span>
+            <span className="mono muted" style={{ fontSize: 11 }}>
+              {checkedIps.length} selected
+            </span>
+          </div>
+          <div style={{ display: 'flex', flexDirection: 'column', gap: 3, maxHeight: 220, overflowY: 'auto' }}>
+            {devices.map((d) => {
+              const checked = checkedIps.includes(d.ip);
+              return (
+                <label key={d.ip} className="rail-row" style={{ cursor: 'pointer', padding: '5px 8px' }}>
+                  <span style={{ display: 'inline-flex', alignItems: 'center', gap: 8 }}>
+                    <input
+                      type="checkbox"
+                      checked={checked}
+                      onChange={(e) =>
+                        setCheckedIps((prev) =>
+                          e.target.checked ? [...prev, d.ip] : prev.filter((x) => x !== d.ip),
+                        )
+                      }
+                    />
+                    <span className="mono" style={{ fontSize: 12 }}>
+                      {d.ip}
+                    </span>
+                  </span>
+                  <span className="muted truncate" style={{ fontSize: 11, maxWidth: 110 }}>
+                    {d.hostname || d.vendor}
+                  </span>
+                </label>
+              );
+            })}
+          </div>
+          <input
+            className="input mono"
+            value={extraTargets}
+            onChange={(e) => setExtraTargets(e.target.value)}
+            placeholder="Extra targets: 10.0.0.5, 10.0.0.0/24"
+          />
+        </div>
+
+        <div style={{ display: 'flex', flexDirection: 'column', gap: 7, paddingTop: 6, borderTop: '1px solid var(--border-subtle)' }}>
+          <div className="panel-head-plain">
+            <span className="field-label">Ports to Check</span>
+            <span className="mono muted" style={{ fontSize: 11 }}>
+              {portPreset === 'top100' ? 'fast · top 100' : portPreset}
+            </span>
+          </div>
+          <div className="seg-group" style={{ width: '100%' }}>
+            {(
+              [
+                { id: 'top100', label: 'Top 100' },
+                { id: 'common', label: 'Common' },
+                { id: 'custom', label: 'Custom' },
+                { id: 'all', label: 'All' },
+              ] as const
+            ).map((p) => (
               <button
+                key={p.id}
                 type="button"
-                className="btn"
-                onClick={() =>
-                  api
-                    .post('/api/sonar/cve/update')
-                    .then(() => push('CVE database updated and findings rechecked'))
-                    .catch((err) => push(err.message, 'error'))
-                }
+                className="seg-btn"
+                style={{ flex: 1 }}
+                data-active={portPreset === p.id}
+                onClick={() => setPortPreset(p.id)}
               >
-                <Database size={14} strokeWidth={1.5} />
-                Update CVE DB
+                {p.label}
               </button>
-            </>
+            ))}
+          </div>
+          {portPreset === 'custom' && (
+            <input
+              className="input mono"
+              value={customPorts}
+              onChange={(e) => setCustomPorts(e.target.value)}
+              placeholder="22,80,443,8000-8100"
+            />
+          )}
+
+          <div className="kv-row" style={{ paddingTop: 2 }}>
+            <span style={{ fontSize: 12, color: 'var(--ink-secondary)' }}>Check misconfigurations (SMB/TLS/Redis)</span>
+            <Switch.Root className="switch-root" checked={checkMisconfig} onCheckedChange={setCheckMisconfig}>
+              <Switch.Thumb className="switch-thumb" />
+            </Switch.Root>
+          </div>
+        </div>
+
+        <div className="panel" style={{ padding: '7px 10px', gap: 7 }}>
+          <button
+            type="button"
+            className="btn-ghost"
+            style={{
+              display: 'flex',
+              justifyContent: 'space-between',
+              alignItems: 'center',
+              width: '100%',
+              border: 0,
+              padding: 0,
+              fontSize: 12,
+              fontWeight: 500,
+            }}
+            onClick={() => setAdvOpen((v) => !v)}
+          >
+            <span style={{ display: 'inline-flex', alignItems: 'center', gap: 5 }}>
+              {advOpen ? <ChevronDown size={13} /> : <ChevronRight size={13} />}
+              Advanced Scan Options
+            </span>
+            <span className="mono muted" style={{ fontSize: 11 }}>
+              {SCAN_MODES.find((m) => m.id === scanType)?.label}
+            </span>
+          </button>
+          {advOpen && (
+            <select
+              className="select"
+              value={scanType}
+              onChange={(e) => setScanType(Number(e.target.value))}
+            >
+              {SCAN_MODES.map((m) => (
+                <option key={m.id} value={m.id}>
+                  {m.label}
+                </option>
+              ))}
+            </select>
           )}
         </div>
-      </div>
 
-      <Tabs.Root value={tab} onValueChange={setTab}>
-        <Tabs.List className="tabs-list">
-          <Tabs.Trigger className="tabs-trigger" value="scan">
-            Scanner &amp; results
-          </Tabs.Trigger>
-          <Tabs.Trigger className="tabs-trigger" value="probes">
-            Custom YAML probes
-          </Tabs.Trigger>
-        </Tabs.List>
+        {isAdmin && (
+          <div style={{ display: 'flex', gap: 8, marginTop: 'auto', paddingTop: 8 }}>
+            <button
+              type="button"
+              className="btn btn-white btn-lg"
+              style={{ flex: 1 }}
+              disabled={running}
+              onClick={startScan}
+            >
+              {running ? 'Scanning...' : 'Start Scan'}
+            </button>
+            <button
+              type="button"
+              className="btn btn-lg"
+              disabled={!running}
+              onClick={() =>
+                api
+                  .del('/api/sonar/scan')
+                  .then(() => {
+                    push('Scan stopped');
+                    loadResults();
+                  })
+                  .catch((err) => push(err.message, 'error'))
+              }
+            >
+              Stop
+            </button>
+          </div>
+        )}
+      </aside>
 
-        <Tabs.Content value="scan" style={{ marginTop: 16, display: 'flex', flexDirection: 'column', gap: 14 }}>
-          <form className="card" onSubmit={startScan}>
-            <div className="form-row">
-              <div className="field" style={{ flex: '1.2 1 220px' }}>
-                <label className="field-label" htmlFor="sn-target">
-                  Target IP, CIDR, or comma-separated list
-                </label>
-                <input
-                  id="sn-target"
-                  className="input mono"
-                  value={targets}
-                  onChange={(e) => setTargets(e.target.value)}
-                  placeholder="192.168.1.10, 192.168.1.0/24"
-                  disabled={!isAdmin}
-                />
-              </div>
-              <div className="field" style={{ flex: '0.8 1 160px' }}>
-                <label className="field-label" htmlFor="sn-ports">
-                  Ports
-                </label>
-                <input
-                  id="sn-ports"
-                  className="input mono"
-                  value={ports}
-                  onChange={(e) => setPorts(e.target.value)}
-                  placeholder="top100 or 22,80,443,8000-8100"
-                  disabled={!isAdmin}
-                />
-              </div>
-              <div className="field" style={{ flex: '1 1 200px' }}>
-                <label className="field-label" htmlFor="sn-mode">
-                  Scan technique
-                </label>
-                <select
-                  id="sn-mode"
-                  className="select"
-                  value={scanType}
-                  onChange={(e) => setScanType(Number(e.target.value))}
-                  disabled={!isAdmin}
-                >
-                  {SCAN_MODES.map((m) => (
-                    <option key={m.id} value={m.id}>
-                      {m.name}
-                    </option>
-                  ))}
-                </select>
-              </div>
+      {/* RIGHT WORKSPACE: Scan Results + Detailed Port Table + CVE Remediation Drawer */}
+      <section className="console-work">
+        {/* Scan Results Summary Strip */}
+        <div className="panel" style={{ gap: 8 }}>
+          <div className="panel-head-plain">
+            <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+              <span className="panel-title">Scan Results</span>
+              <span className="muted mono" style={{ fontSize: 11.5 }}>
+                {summaries.length} targets
+              </span>
+            </div>
+            <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
+              <span className="mono muted" style={{ fontSize: 11.5 }}>
+                CVE DB: {cveCount.rules} + {cveCount.user} NVD
+              </span>
               {isAdmin && (
-                <div style={{ display: 'flex', gap: 8 }}>
-                  <button type="submit" className="btn btn-primary" disabled={running}>
-                    <Play size={14} strokeWidth={1.5} />
-                    {running ? 'Scanning...' : 'Start scan'}
+                <>
+                  <label className="btn btn-sm" style={{ cursor: 'pointer' }}>
+                    <Upload size={12} />
+                    Import
+                    <input type="file" accept=".xml,.json,.nessus,.gnmap" hidden onChange={importFile} />
+                  </label>
+                  <button type="button" className="btn btn-sm" onClick={() => setProbesOpen((v) => !v)}>
+                    Custom Checks ({probes.length})
                   </button>
-                  {running && (
-                    <button
-                      type="button"
-                      className="btn btn-danger-ghost"
-                      onClick={() =>
-                        api
-                          .del('/api/sonar/scan')
-                          .then(() => {
-                            push('Scan stopped');
-                            loadResults();
-                          })
-                          .catch((err) => push(err.message, 'error'))
-                      }
-                    >
-                      <Square size={13} strokeWidth={1.5} />
-                      Stop
-                    </button>
-                  )}
-                </div>
+                  <button
+                    type="button"
+                    className="btn btn-sm"
+                    onClick={() =>
+                      api
+                        .post('/api/sonar/cve/update')
+                        .then(() => {
+                          push('CVE database updated');
+                          loadResults();
+                        })
+                        .catch((err) => push(err.message, 'error'))
+                    }
+                  >
+                    Update CVEs
+                  </button>
+                  <button
+                    type="button"
+                    className="btn btn-sm"
+                    onClick={() =>
+                      api
+                        .post('/api/sonar/cve/reload')
+                        .then(() => {
+                          push('CVE DB reloaded');
+                          loadResults();
+                        })
+                        .catch((err) => push(err.message, 'error'))
+                    }
+                  >
+                    Reload DB
+                  </button>
+                </>
               )}
             </div>
-            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: 10 }}>
-              <span className="field-hint">
-                <strong>{chosenMode.name}:</strong> {chosenMode.desc}.
+          </div>
+
+          {probesOpen && (
+            <div className="callout" style={{ flexDirection: 'column', gap: 4 }}>
+              <strong>Loaded Custom YAML Probes ({probes.length})</strong>
+              <span className="mono muted">
+                {probes.map((p) => `${p.id} (${p.severity})`).join(' · ') || 'No custom YAML probes loaded.'}
               </span>
-              <label style={{ display: 'inline-flex', alignItems: 'center', gap: 8, fontSize: 12.5, color: 'var(--ink-secondary)' }}>
-                <input
-                  type="checkbox"
-                  checked={activeAudit}
-                  onChange={(e) => setActiveAudit(e.target.checked)}
-                  disabled={!isAdmin}
-                />
-                Run active service banner &amp; YAML vulnerability probes
-              </label>
             </div>
-          </form>
+          )}
 
-          <div className="grid-split">
-            <div className="card card-flush">
-              <div className="card-head">
-                <h2>Scanned hosts</h2>
-                <span className="badge mono">{summaries.length}</span>
-              </div>
-              <div className="table-wrap">
-                <table className="data-table">
-                  <thead>
-                    <tr>
-                      <th>Target IP</th>
-                      <th>Type</th>
-                      <th>Open ports</th>
-                      <th>CVEs</th>
-                      <th>Max CVSS</th>
-                    </tr>
-                  </thead>
-                  <tbody>
-                    {summaries.length === 0 ? (
-                      <tr>
-                        <td colSpan={5}>
-                          <div className="empty-state">
-                            <Crosshair size={18} strokeWidth={1.5} />
-                            <span className="empty-state-title">No scan results yet</span>
-                            <span>Start a scan above or import an existing Nmap XML report.</span>
-                          </div>
-                        </td>
-                      </tr>
-                    ) : (
-                      summaries.map((s) => (
-                        <tr
-                          key={s.target_ip}
-                          data-selected={selectedIp === s.target_ip}
-                          style={{ cursor: 'pointer' }}
-                          onClick={() => setSelectedIp(s.target_ip)}
-                        >
-                          <td className="mono">{s.target_ip}</td>
-                          <td className="secondary">{s.scan_type}</td>
-                          <td className="mono">{s.open_count}</td>
-                          <td>
-                            <span className={`badge mono ${s.crit_vulns > 0 ? 'badge-critical' : s.total_vulns > 0 ? 'badge-high' : ''}`}>
-                              {s.total_vulns} {s.crit_vulns > 0 ? `(${s.crit_vulns} crit)` : ''}
-                            </span>
-                          </td>
-                          <td className="mono">{s.max_cvss > 0 ? s.max_cvss.toFixed(1) : '—'}</td>
-                        </tr>
-                      ))
+          <div style={{ display: 'flex', flexDirection: 'column', gap: 6, maxHeight: 185, overflowY: 'auto' }}>
+            {summaries.map((s) => {
+              const pct =
+                s.total_target_ports > 0 ? Math.min(100, (s.total_scanned / s.total_target_ports) * 100) : 100;
+              return (
+                <button
+                  key={s.target_ip}
+                  type="button"
+                  className="rail-row"
+                  data-selected={selectedIp === s.target_ip}
+                  style={{ flexDirection: 'column', alignItems: 'stretch', gap: 5, textAlign: 'left' }}
+                  onClick={() => setSelectedIp(s.target_ip)}
+                >
+                  <div style={{ display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap' }}>
+                    <span className="mono" style={{ fontWeight: 600, minWidth: 110 }}>
+                      {s.target_ip}
+                    </span>
+                    <span className="mono" style={{ color: 'var(--amber)', fontSize: 12 }}>
+                      {s.open_count} open
+                    </span>
+                    {s.total_vulns > 0 && (
+                      <span className="pill pill-critical mono">
+                        {s.total_vulns} CVE · CVSS {s.max_cvss.toFixed(1)}
+                      </span>
                     )}
-                  </tbody>
-                </table>
-              </div>
-            </div>
-
-            <div className="card">
-              {detail ? (
-                <>
-                  <div className="card-head-plain">
-                    <div>
-                      <h2 className="mono">{detail.target_ip}</h2>
-                      <p className="muted" style={{ fontSize: 12.5 }}>
-                        OS guess: {detail.os_guess || 'Unknown'} ({detail.os_confidence}% confidence)
-                      </p>
-                    </div>
-                    <span className={`badge mono ${detail.max_cvss >= 7 ? 'badge-critical' : ''}`}>
-                      CVSS {detail.max_cvss.toFixed(1)}
+                    {s.crit_vulns > 0 && <span className="pill pill-critical mono">{s.crit_vulns} CRIT</span>}
+                    <span className="mono muted" style={{ fontSize: 11, marginLeft: 'auto' }}>
+                      {s.is_scanning ? 'scanning...' : 'completed'}
                     </span>
                   </div>
-
-                  <div style={{ display: 'flex', flexDirection: 'column', gap: 10, maxHeight: 460, overflowY: 'auto' }}>
-                    {detail.ports.map((p) => (
-                      <div
-                        key={p.port}
-                        className="card"
-                        style={{ padding: 12, backgroundColor: 'var(--bg-surface-2)', gap: 8 }}
-                      >
-                        <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
-                          <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-                            <span className="ip-chip">:{p.port}</span>
-                            <span style={{ fontWeight: 500 }}>{p.service || 'unknown'}</span>
-                            {p.is_ssl && <span className="badge badge-signal">TLS</span>}
-                          </div>
-                          <span className="mono muted" style={{ fontSize: 12 }}>
-                            {p.product} {p.version}
-                          </span>
-                        </div>
-                        {p.info && <div className="muted" style={{ fontSize: 12 }}>{p.info}</div>}
-                        {p.vulns.length > 0 && (
-                          <div style={{ display: 'flex', flexDirection: 'column', gap: 6, marginTop: 2 }}>
-                            {p.vulns.map((v, vi) => (
-                              <div
-                                key={vi}
-                                style={{
-                                  padding: '7px 10px',
-                                  borderRadius: 'var(--radius-sm)',
-                                  backgroundColor: 'var(--bg-surface)',
-                                  border: '1px solid var(--border-hairline)',
-                                  fontSize: 12,
-                                }}
-                              >
-                                <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
-                                  <span className="mono" style={{ fontWeight: 500 }}>
-                                    {v.cve}
-                                  </span>
-                                  <span className={`badge ${severityClass(v.severity)}`}>
-                                    {v.severity} · {v.cvss.toFixed(1)}
-                                  </span>
-                                  {v.kev && <span className="badge badge-critical">CISA KEV</span>}
-                                  {v.epss > 0 && (
-                                    <span className="mono muted">EPSS {(v.epss * 100).toFixed(1)}%</span>
-                                  )}
-                                </div>
-                                {v.summary && <div className="secondary" style={{ marginTop: 4 }}>{v.summary}</div>}
-                              </div>
-                            ))}
-                          </div>
-                        )}
-                      </div>
-                    ))}
+                  <div className="risk-bar-track" style={{ height: 3 }}>
+                    <div className="risk-bar-fill" style={{ width: `${pct}%`, background: 'var(--amber)' }} />
                   </div>
-                </>
-              ) : (
-                <div className="empty-state">
-                  <span className="empty-state-title">Select a host to view open ports and CVEs</span>
-                </div>
-              )}
-            </div>
+                </button>
+              );
+            })}
           </div>
-        </Tabs.Content>
+        </div>
 
-        <Tabs.Content value="probes" style={{ marginTop: 16 }}>
-          <div className="grid-2">
-            <div className="card card-flush">
-              <div className="card-head">
-                <h2>Loaded YAML audit probes</h2>
-                <span className="badge mono">{probes.length}</span>
+        {/* Selected Target Ports Table */}
+        {detail && (
+          <div className="panel panel-flush">
+            <div className="panel-head">
+              <div style={{ display: 'flex', flexDirection: 'column', gap: 3 }}>
+                <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+                  <span className="panel-title mono">{detail.target_ip}</span>
+                  {detail.os_guess && (
+                    <span className="pill pill-amber">
+                      OS: {detail.os_guess} ({detail.os_confidence}%)
+                    </span>
+                  )}
+                  <span className="pill pill-critical mono">
+                    {detail.total_vulns} CVE · max {detail.max_cvss.toFixed(1)}
+                  </span>
+                </div>
+                <div className="mono muted" style={{ fontSize: 11 }}>
+                  open {detail.open_count} · closed {detail.closed_count ?? 0} · filtered {detail.filtered_count ?? 0} ·
+                  scanned {detail.total_scanned ?? 0}/{detail.total_target_ports ?? 0}
+                  {detail.scan_time_sec ? ` · ${detail.scan_time_sec.toFixed(1)}s` : ''}
+                  {detail.actual_pps ? ` · ${Math.round(detail.actual_pps)} pps` : ''}
+                </div>
               </div>
-              <div className="table-wrap">
-                <table className="data-table">
-                  <thead>
-                    <tr>
-                      <th>ID / Name</th>
-                      <th>Severity</th>
-                      <th>Protocol / Path</th>
-                    </tr>
-                  </thead>
-                  <tbody>
-                    {probes.length === 0 ? (
-                      <tr>
-                        <td colSpan={3}>
-                          <div className="empty-state">
-                            <span className="empty-state-title">No custom YAML probes loaded</span>
-                          </div>
-                        </td>
-                      </tr>
-                    ) : (
-                      probes.map((pr) => (
-                        <tr key={pr.id}>
-                          <td>
-                            <div style={{ fontWeight: 500 }}>{pr.name}</div>
-                            <div className="mono muted" style={{ fontSize: 11.5 }}>
-                              {pr.id}
-                            </div>
-                          </td>
-                          <td>
-                            <span className={`badge ${severityClass(pr.severity)}`}>{pr.severity}</span>
-                          </td>
-                          <td className="mono muted" style={{ fontSize: 12 }}>
-                            {pr.protocol} {pr.path}
-                          </td>
-                        </tr>
-                      ))
-                    )}
-                  </tbody>
-                </table>
-              </div>
-            </div>
 
-            <form
-              className="card"
-              onSubmit={async (e) => {
-                e.preventDefault();
-                if (!probeYaml.trim()) return;
-                try {
-                  await api.post('/api/sonar/probes', { filename: probeFile.trim(), content: probeYaml });
-                  push('Custom YAML probe uploaded');
-                  setProbeYaml('');
-                  loadProbes();
-                } catch (err) {
-                  push(err instanceof Error ? err.message : 'Upload failed', 'error');
-                }
-              }}
-            >
-              <h2>Add custom YAML probe</h2>
-              <p className="muted" style={{ fontSize: 12.5 }}>
-                Write Nuclei-style lightweight checks executed during active service audits.
-              </p>
-              <div className="field">
-                <label className="field-label">Filename</label>
-                <input
-                  className="input mono"
-                  value={probeFile}
-                  onChange={(e) => setProbeFile(e.target.value)}
-                  disabled={!isAdmin}
-                />
-              </div>
-              <div className="field">
-                <label className="field-label">YAML template</label>
-                <textarea
-                  className="textarea mono"
-                  value={probeYaml}
-                  onChange={(e) => setProbeYaml(e.target.value)}
-                  placeholder={'id: exposed-env\nname: Exposed .env file\nseverity: HIGH\nprotocol: http\npath: /.env\nmatch: DB_PASSWORD='}
-                  disabled={!isAdmin}
-                />
-              </div>
-              <div>
-                <button type="submit" className="btn btn-primary" disabled={!isAdmin || !probeYaml.trim()}>
-                  <Upload size={14} strokeWidth={1.5} />
-                  Upload probe
+              <div className="seg-group">
+                <button type="button" className="seg-btn" data-active={!vulnOnly} onClick={() => setVulnOnly(false)}>
+                  All Ports ({detail.ports.length})
+                </button>
+                <button type="button" className="seg-btn" data-active={vulnOnly} onClick={() => setVulnOnly(true)}>
+                  Vulnerable Only ({detail.ports.filter((p) => p.vulns.length > 0).length})
                 </button>
               </div>
-            </form>
+            </div>
+
+            <div className="table-wrap" style={{ maxHeight: 250, overflowY: 'auto' }}>
+              <table className="data-table mono" style={{ fontSize: 12 }}>
+                <thead>
+                  <tr>
+                    <th>PORT</th>
+                    <th>SERVICE</th>
+                    <th>VERSION</th>
+                    <th>CVE / CVSS</th>
+                    <th>STATE</th>
+                    <th>METHOD</th>
+                    <th>RTT</th>
+                    <th>TTL</th>
+                    <th>BANNER / INFO</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {visiblePorts.map((p) => {
+                    const topCve = p.vulns[0];
+                    return (
+                      <tr
+                        key={p.port}
+                        data-selected={activePortObj?.port === p.port}
+                        style={{ cursor: 'pointer' }}
+                        onClick={() => setSelectedPort(p.port)}
+                      >
+                        <td style={{ fontWeight: 600 }}>{p.port}</td>
+                        <td>{p.service}</td>
+                        <td style={{ color: 'var(--amber)' }}>
+                          {p.product} {p.version}
+                        </td>
+                        <td>
+                          {topCve ? (
+                            <span className="pill pill-critical">
+                              {topCve.cvss.toFixed(1)} · {topCve.cve}
+                              {p.vulns.length > 1 ? ` +${p.vulns.length - 1}` : ''}
+                            </span>
+                          ) : (
+                            <span className="muted">-</span>
+                          )}
+                        </td>
+                        <td style={{ color: p.status === 'open' ? 'var(--amber)' : 'var(--ink-muted)' }}>{p.status}</td>
+                        <td className="muted">{p.method || 'raw-ip'}</td>
+                        <td className="muted">{p.rtt_ms ? p.rtt_ms.toFixed(1) : '-'}</td>
+                        <td className="muted">{p.ttl || '-'}</td>
+                        <td className="secondary truncate" style={{ maxWidth: 280 }}>
+                          {p.banner || p.info || '—'}
+                        </td>
+                      </tr>
+                    );
+                  })}
+                </tbody>
+              </table>
+            </div>
           </div>
-        </Tabs.Content>
-      </Tabs.Root>
-    </>
+        )}
+
+        {/* Bottom Selected Port CVE & Remediation Drawer (exact sonar.png bottom!) */}
+        {activePortObj && (
+          <div className="panel" style={{ gap: 8 }}>
+            <div className="panel-head-plain">
+              <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+                <span className="mono" style={{ fontWeight: 600 }}>
+                  {activePortObj.port}/tcp · {activePortObj.service} · {activePortObj.status}
+                </span>
+                {activePortObj.version_confidence ? (
+                  <span className="pill mono">conf {activePortObj.version_confidence}%</span>
+                ) : null}
+                {activePortObj.vulns.length > 0 && (
+                  <span className="pill pill-critical mono">
+                    {activePortObj.vulns.length} CVE · max CVSS{' '}
+                    {Math.max(...activePortObj.vulns.map((v) => v.cvss)).toFixed(1)}
+                  </span>
+                )}
+              </div>
+              <span className="mono muted" style={{ fontSize: 11.5 }}>
+                {activePortObj.product} {activePortObj.version} {activePortObj.banner ? `· ${activePortObj.banner}` : ''}
+              </span>
+            </div>
+
+            {activePortObj.vulns.length === 0 ? (
+              <div className="muted" style={{ fontSize: 12 }}>
+                No known CVEs matched this service banner.
+              </div>
+            ) : (
+              <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
+                {activePortObj.vulns.map((v, idx) => (
+                  <div key={idx} style={{ display: 'flex', flexDirection: 'column', gap: 3, fontSize: 12 }}>
+                    <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
+                      <span className={`pill ${severityClass(v.severity)}`}>{v.severity}</span>
+                      <span className="pill pill-critical mono">CVSS {v.cvss.toFixed(1)}</span>
+                      {v.kev && <span className="pill pill-critical">CISA KEV</span>}
+                      {v.epss > 0 && <span className="pill pill-amber mono">EPSS {(v.epss * 100).toFixed(0)}%</span>}
+                      {v.match_confidence && v.match_confidence < 70 && (
+                        <span className="pill pill-amber">BACKPORT?</span>
+                      )}
+                      <span className="mono" style={{ fontWeight: 600 }}>
+                        {v.cve}
+                      </span>
+                      {v.affected_range && <span className="mono muted">[{v.affected_range}]</span>}
+                      <span className="secondary">{v.summary}</span>
+                    </div>
+                    {v.recommendation && (
+                      <div style={{ color: 'var(--amber)', fontSize: 11.5 }}>
+                        Fix: {v.recommendation}
+                      </div>
+                    )}
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
+        )}
+      </section>
+    </div>
   );
 }

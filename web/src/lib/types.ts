@@ -73,8 +73,14 @@ export interface DeviceItem {
   risk: number;
   watched: boolean;
   arp_blocked: boolean;
-  visibility: 'full_dpi_span' | 'endpoint_agent' | 'router_flow' | 'active_mitm' | 'arp_only' | string;
+  visibility: string;
   scope_mode: string;
+}
+
+export interface BlockedDeviceEntry {
+  ip: string;
+  mac: string;
+  blocked_at: string;
 }
 
 export interface DevicesResponse {
@@ -82,6 +88,8 @@ export interface DevicesResponse {
   gateway_ip: string;
   local_iface: string;
   network_range: string;
+  arp_block_ready?: boolean;
+  blocked_devices?: BlockedDeviceEntry[];
   devices: DeviceItem[];
 }
 
@@ -177,12 +185,14 @@ export interface WardenAlert {
   note: string;
   description: string;
   evidence_pcap: string;
+  evidence_bits?: number;
+  fp_reason?: string;
 }
 
 export interface WardenAlertsResponse {
   alerts: WardenAlert[];
   total: number;
-  stats: { packets: number; alerts: number; suppressed: number };
+  stats: { packets: number; alerts: number; suppressed: number; rules?: number };
 }
 
 export interface WardenSuppressRule {
@@ -204,6 +214,8 @@ export interface WardenRiskyResponse {
     status: string;
     sent_pkts: number;
     recv_pkts: number;
+    unique_ips?: number;
+    unique_ports?: number;
   }>;
   incidents: Array<{
     attacker_ip: string;
@@ -283,6 +295,13 @@ export interface SonarTargetDetail {
   os_guess: string;
   os_confidence: number;
   open_count: number;
+  closed_count?: number;
+  filtered_count?: number;
+  open_filtered_count?: number;
+  total_scanned?: number;
+  total_target_ports?: number;
+  scan_time_sec?: number;
+  actual_pps?: number;
   total_vulns: number;
   max_cvss: number;
   is_scanning: boolean;
@@ -293,6 +312,11 @@ export interface SonarTargetDetail {
     product: string;
     version: string;
     info: string;
+    banner?: string;
+    rtt_ms?: number;
+    ttl?: number;
+    method?: string;
+    version_confidence?: number;
     is_ssl: boolean;
     vulns: Array<{
       cve: string;
@@ -300,7 +324,10 @@ export interface SonarTargetDetail {
       cvss: number;
       kev: boolean;
       epss: number;
+      match_confidence?: number;
+      affected_range?: string;
       summary: string;
+      recommendation?: string;
     }>;
   }>;
 }
@@ -339,8 +366,11 @@ export interface AegisModeInfo {
   pending_count: number;
   active_count: number;
   safelist_count: number;
+  baseline_count?: number;
   total_triggers: number;
+  total_applied?: number;
   total_reverted: number;
+  total_expired?: number;
 }
 
 export interface AegisRule {
@@ -351,7 +381,12 @@ export interface AegisRule {
   trigger_name: string;
   min_sev: number;
   min_conf: number;
+  threshold_val?: number;
   pattern: string;
+  target_ip?: string;
+  action_domain?: string;
+  rl_down_kbps?: number;
+  rl_up_kbps?: number;
   actions: number;
   ttl_sec: number;
   cooldown_sec: number;
@@ -373,6 +408,53 @@ export interface AegisEvent {
   actions: number;
 }
 
+export interface DossierHostItem {
+  ip: string;
+  mac: string;
+  hostname: string;
+  vendor: string;
+  device_type?: string;
+  os_guess?: string;
+  discovered_at?: number;
+  last_seen?: number;
+  bps_in?: number;
+  bps_out?: number;
+  is_gateway?: boolean;
+  is_local?: boolean;
+  is_arp_blocked?: boolean;
+  risk_warden?: number;
+  risk_sonar?: number;
+  risk_arbiter?: number;
+  risk_aegis?: number;
+  risk_total: number;
+  risk_label: string;
+  risk_reasons?: string;
+  alert_total: number;
+  open_ports: number;
+  vuln_total: number;
+  max_cvss?: number;
+  analyst_tag: string;
+  analyst_note: string;
+  ports?: Array<{
+    port: number;
+    service: string;
+    product: string;
+    version: string;
+    info: string;
+    is_ssl: boolean;
+  }>;
+  cves?: Array<{
+    port: number;
+    cve_id: string;
+    severity: string;
+    cvss: number;
+    description: string;
+    recommendation: string;
+    kev: boolean;
+    epss: number;
+  }>;
+}
+
 export interface DossierSummary {
   posture_grade: string;
   risk_avg: number;
@@ -386,19 +468,7 @@ export interface DossierSummary {
   total_open_ports: number;
   total_vulns: number;
   total_alerts: number;
-  hosts: Array<{
-    ip: string;
-    mac: string;
-    hostname: string;
-    vendor: string;
-    risk_total: number;
-    risk_label: string;
-    alert_total: number;
-    open_ports: number;
-    vuln_total: number;
-    analyst_tag: string;
-    analyst_note: string;
-  }>;
+  hosts: DossierHostItem[];
   recommendations: Array<{
     priority: number;
     category: string;

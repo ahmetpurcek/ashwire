@@ -26,17 +26,21 @@ export function AiDrawer({
   open,
   onOpenChange,
   isAdmin,
+  initialPrompt = '',
+  onConsumedPrompt,
 }: {
   open: boolean;
   onOpenChange: (v: boolean) => void;
   isAdmin: boolean;
+  initialPrompt?: string;
+  onConsumedPrompt?: () => void;
 }) {
   const { push } = useToast();
   const [status, setStatus] = useState<AiStatus | null>(null);
   const [messages, setMessages] = useState<ChatEntry[]>([
     {
       role: 'assistant',
-      text: 'Ask about an alert, IP address, CVE finding, or describe a packet filter in plain English.',
+      text: 'Ask about any WARDEN alert, SONAR CVE, host risk profile, or describe a SIPHON packet filter in plain English.',
     },
   ]);
   const [input, setInput] = useState('');
@@ -50,6 +54,13 @@ export function AiDrawer({
     if (open) loadStatus();
   }, [open]);
 
+  useEffect(() => {
+    if (open && initialPrompt) {
+      setInput(initialPrompt);
+      onConsumedPrompt?.();
+    }
+  }, [open, initialPrompt, onConsumedPrompt]);
+
   async function sendPrompt(e: React.FormEvent) {
     e.preventDefault();
     const prompt = input.trim();
@@ -61,7 +72,7 @@ export function AiDrawer({
       const res = await api.post<{ ok: boolean; reply: string }>('/api/ai/chat', { message: prompt });
       setMessages((prev) => [
         ...prev,
-        { role: 'assistant', text: res.reply || 'No response returned. Configure a local model or API key in Settings.' },
+        { role: 'assistant', text: res.reply || 'Configure a local model or API key in Settings.' },
       ]);
     } catch (err) {
       setMessages((prev) => [
@@ -78,25 +89,25 @@ export function AiDrawer({
       <Dialog.Portal>
         <Dialog.Overlay className="dialog-overlay" />
         <Dialog.Content className="drawer-panel">
-          <div className="card-head">
+          <div className="panel-head">
             <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-              <Bot size={16} strokeWidth={1.5} />
+              <Bot size={16} strokeWidth={1.6} color="var(--amber)" />
               <Dialog.Title asChild>
-                <h2>AI Assistant</h2>
+                <span className="panel-title">AI Security Analyst</span>
               </Dialog.Title>
             </div>
             <Dialog.Close asChild>
-              <button type="button" className="btn btn-ghost btn-icon" aria-label="Close AI Assistant">
-                <X size={16} strokeWidth={1.5} />
+              <button type="button" className="btn btn-ghost btn-icon" aria-label="Close AI">
+                <X size={15} />
               </button>
             </Dialog.Close>
           </div>
 
           <div
             style={{
-              padding: '10px 16px',
+              padding: '9px 14px',
               borderBottom: '1px solid var(--border-hairline)',
-              backgroundColor: 'var(--bg-surface-2)',
+              backgroundColor: '#0c0c10',
               display: 'flex',
               alignItems: 'center',
               justifyContent: 'space-between',
@@ -105,72 +116,61 @@ export function AiDrawer({
             }}
           >
             <div>
-              <div style={{ color: 'var(--ink-primary)', fontWeight: 500 }}>
+              <div style={{ fontWeight: 500 }}>
                 {status?.provider || 'Local AI'} {status?.model ? `· ${status.model}` : ''}
               </div>
-              <div className="muted">{status?.local_status || 'On-demand local inference or BYOK'}</div>
+              <div className="muted" style={{ fontSize: 11.5 }}>
+                {status?.local_status || 'On-demand local inference or BYOK'}
+              </div>
             </div>
             {isAdmin && (
               <div style={{ display: 'flex', gap: 6 }}>
                 <button
                   type="button"
                   className="btn btn-sm"
-                  onClick={() => {
+                  onClick={() =>
                     api
                       .post('/api/ai/local/download')
                       .then(() => {
-                        push('Local model download started');
+                        push('Local AI download started');
                         loadStatus();
                       })
-                      .catch((err) => push(err.message, 'error'));
-                  }}
-                  title="Download local GGUF model"
+                      .catch((err) => push(err.message, 'error'))
+                  }
                 >
-                  <Download size={13} strokeWidth={1.5} />
-                  Model
+                  <Download size={12} /> Model
                 </button>
                 <button
                   type="button"
                   className="btn btn-sm"
-                  onClick={() => {
+                  onClick={() =>
                     api
                       .post('/api/ai/local/stop')
                       .then(() => {
                         push('Local AI unloaded (0 MB RAM)');
                         loadStatus();
                       })
-                      .catch((err) => push(err.message, 'error'));
-                  }}
-                  title="Unload local model from memory"
+                      .catch((err) => push(err.message, 'error'))
+                  }
                 >
-                  <Square size={12} strokeWidth={1.5} />
-                  Stop
+                  <Square size={11} /> Stop
                 </button>
               </div>
             )}
           </div>
 
-          <div
-            style={{
-              flex: 1,
-              overflowY: 'auto',
-              padding: 16,
-              display: 'flex',
-              flexDirection: 'column',
-              gap: 10,
-            }}
-          >
+          <div style={{ flex: 1, overflowY: 'auto', padding: 14, display: 'flex', flexDirection: 'column', gap: 9 }}>
             {messages.map((m, idx) => (
               <div
                 key={idx}
                 style={{
                   alignSelf: m.role === 'user' ? 'flex-end' : 'flex-start',
-                  maxWidth: '88%',
-                  padding: '9px 12px',
+                  maxWidth: '90%',
+                  padding: '8px 11px',
                   borderRadius: 'var(--radius-md)',
-                  backgroundColor: m.role === 'user' ? 'var(--bg-surface-3)' : 'var(--bg-surface-2)',
-                  border: '1px solid var(--border-hairline)',
-                  fontSize: 13,
+                  backgroundColor: m.role === 'user' ? 'var(--amber-soft)' : 'var(--bg-surface-2)',
+                  border: `1px solid ${m.role === 'user' ? 'var(--amber-border)' : 'var(--border-hairline)'}`,
+                  fontSize: 12.5,
                   lineHeight: 1.5,
                   whiteSpace: 'pre-wrap',
                 }}
@@ -182,22 +182,17 @@ export function AiDrawer({
 
           <form
             onSubmit={sendPrompt}
-            style={{
-              padding: 12,
-              borderTop: '1px solid var(--border-hairline)',
-              display: 'flex',
-              gap: 8,
-            }}
+            style={{ padding: 12, borderTop: '1px solid var(--border-hairline)', display: 'flex', gap: 8 }}
           >
             <input
               className="input"
               value={input}
               onChange={(e) => setInput(e.target.value)}
-              placeholder="Explain alert, check host risk, or draft filter..."
+              placeholder="Ask about an alert, IP, CVE, or filter..."
               disabled={sending}
             />
-            <button type="submit" className="btn btn-primary" disabled={sending || !input.trim()}>
-              <Send size={14} strokeWidth={1.5} />
+            <button type="submit" className="btn btn-white" disabled={sending || !input.trim()}>
+              <Send size={13} />
             </button>
           </form>
         </Dialog.Content>

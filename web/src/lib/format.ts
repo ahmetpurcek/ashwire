@@ -88,10 +88,63 @@ export function hexToAscii(hex: string): string {
 
 export function severityClass(sev: string): string {
   const s = (sev || '').toLowerCase();
-  if (s.includes('crit')) return 'badge-critical';
-  if (s.includes('high') || s.includes('med')) return 'badge-high';
-  if (s.includes('low') || s.includes('pass') || s.includes('clean')) return 'badge-signal';
-  return 'badge-steel';
+  if (s.includes('crit') || s.includes('fail') || s.includes('block')) return 'pill-critical';
+  if (s.includes('high') || s.includes('med') || s.includes('warn') || s.includes('susp')) return 'pill-high';
+  if (s.includes('low') || s.includes('pass') || s.includes('clean') || s.includes('ok')) return 'pill-signal';
+  return 'pill-steel';
+}
+
+export function decodeIdsFlags(flags: number): string[] {
+  const out: string[] = [];
+  if (flags & (1 << 4)) out.push('Malware');
+  if (flags & (1 << 5)) out.push('ARP Spoof');
+  if (flags & (1 << 7)) out.push('C2');
+  if (flags & (1 << 3)) out.push('Flood');
+  if (flags & (1 << 2)) out.push('Brute');
+  if (flags & (1 << 0)) out.push('Port Scan');
+  if (flags & (1 << 6)) out.push('DNS');
+  if (flags & (1 << 1)) out.push('Sweep');
+  if (flags & (1 << 8)) out.push('Creds');
+  if (flags & (1 << 9)) out.push('DHCP');
+  return out;
+}
+
+export function decodeEvidenceBits(bits: number): string[] {
+  const out: string[] = [];
+  if (bits & (1 << 2)) out.push('REPEATED');
+  if (bits & (1 << 0)) out.push('THRESHOLD');
+  if (bits & (1 << 4)) out.push('PAYLOAD');
+  if (bits & (1 << 3)) out.push('MULTI-PORT');
+  if (bits & (1 << 1)) out.push('HANDSHAKE');
+  if (bits & (1 << 5)) out.push('EXTERNAL');
+  if (bits & (1 << 6)) out.push('KNOWN-BAD-PORT');
+  return out;
+}
+
+export function decodeAegisActions(mask: number, rlDown?: number, rlUp?: number): Array<{ label: string; tone: string }> {
+  const out: Array<{ label: string; tone: string }> = [];
+  if (mask & (1 << 2)) out.push({ label: 'Isolate Device', tone: 'pill-critical' });
+  if (mask & (1 << 4)) out.push({ label: 'Block Domain', tone: 'pill-critical' });
+  if (mask & (1 << 3)) {
+    const cap =
+      rlDown || rlUp
+        ? `Speed Cap ${((rlDown || 0) / 1000).toFixed(1)}/${((rlUp || 0) / 1000).toFixed(1)}M`
+        : 'Speed Cap';
+    out.push({ label: cap, tone: 'pill-high' });
+  }
+  if (mask & (1 << 1)) out.push({ label: 'Watch', tone: 'pill-amber' });
+  if (mask & (1 << 5)) out.push({ label: 'Port Scan', tone: 'pill-amber' });
+  if (mask & (1 << 6)) out.push({ label: 'Save Packets', tone: 'pill-amber' });
+  if (mask & (1 << 0)) out.push({ label: 'Notify', tone: '' });
+  if (mask & (1 << 7)) out.push({ label: 'Webhook', tone: 'pill-steel' });
+  return out;
+}
+
+export function formatDuration(sec: number): string {
+  if (!sec || sec <= 0) return 'Permanent';
+  if (sec < 60) return `${sec}s`;
+  if (sec < 3600) return `${Math.round(sec / 60)}m`;
+  return `${(sec / 3600).toFixed(1)}h`;
 }
 
 export function visibilityLabel(vis: string): { label: string; tone: string } {

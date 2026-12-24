@@ -28,20 +28,20 @@ export function ConfirmDialog({
         <Dialog.Overlay className="dialog-overlay" />
         <Dialog.Content className="dialog-content">
           <div style={{ display: 'flex', alignItems: 'flex-start', justifyContent: 'space-between', gap: 12 }}>
-            <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
-              {danger && <AlertTriangle size={18} strokeWidth={1.6} color="var(--ember)" />}
+            <div style={{ display: 'flex', alignItems: 'center', gap: 9 }}>
+              {danger && <AlertTriangle size={17} strokeWidth={1.6} color="var(--ember)" />}
               <Dialog.Title asChild>
                 <h2>{title}</h2>
               </Dialog.Title>
             </div>
             <Dialog.Close asChild>
               <button type="button" className="btn btn-ghost btn-icon" aria-label="Close">
-                <X size={16} strokeWidth={1.5} />
+                <X size={15} />
               </button>
             </Dialog.Close>
           </div>
           <Dialog.Description asChild>
-            <p className="secondary" style={{ fontSize: 13.5, lineHeight: 1.5 }}>
+            <p className="secondary" style={{ fontSize: 13, lineHeight: 1.5 }}>
               {description}
             </p>
           </Dialog.Description>
@@ -53,7 +53,7 @@ export function ConfirmDialog({
             </Dialog.Close>
             <button
               type="button"
-              className={`btn ${danger ? 'btn-danger' : 'btn-primary'}`}
+              className={`btn ${danger ? 'btn-ember-solid' : 'btn-white'}`}
               disabled={busy}
               onClick={onConfirm}
             >

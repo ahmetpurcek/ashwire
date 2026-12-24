@@ -1,52 +1,58 @@
 import React, { useCallback, useEffect, useState } from 'react';
-import * as Tabs from '@radix-ui/react-tabs';
-import * as Switch from '@radix-ui/react-switch';
-import { Check, OctagonX, Plus, RotateCcw, Shield, Trash2, X } from 'lucide-react';
+import * as Dialog from '@radix-ui/react-dialog';
+import { Check, Plus, RotateCcw, X } from 'lucide-react';
 import { api } from '../lib/api';
 import { ashWs } from '../lib/ws';
-import { formatUnixTime } from '../lib/format';
+import { decodeAegisActions, formatDuration, formatUnixTime } from '../lib/format';
 import type { AegisEvent, AegisModeInfo, AegisRule } from '../lib/types';
 import { ConfirmDialog } from '../components/ConfirmDialog';
 import { useToast } from '../components/ToastContext';
 
 const MODES = [
-  { id: 0, title: 'Off', desc: 'Playbooks paused. Alerts are logged only.' },
-  { id: 1, title: 'Simulate', desc: 'Dry-run mode. Shows what Sentinel would block without touching traffic.' },
-  { id: 2, title: 'Ask me', desc: 'Recommended. Queues automated responses here for 1-click approval.' },
-  { id: 3, title: 'Auto', desc: 'Executes quarantine or rate-limits automatically with TTL auto-revert.' },
+  { id: 0, label: 'Off', desc: 'Playbooks paused — alerts logged only.' },
+  { id: 1, label: 'Simulate', desc: 'Dry-run mode — logs simulated responses without acting.' },
+  { id: 2, label: 'Ask Me', desc: 'Waits for your 1-click approval before acting.' },
+  { id: 3, label: 'Auto', desc: 'Applies playbooks immediately with TTL auto-revert.' },
 ];
+
+const SEV_NAMES = ['', 'LOW+', 'MEDIUM+', 'HIGH+', 'CRITICAL'];
 
 export function SentinelPage({ isAdmin }: { isAdmin: boolean }) {
   const { push } = useToast();
-  const [tab, setTab] = useState('events');
+  const [subTab, setSubTab] = useState<'rules' | 'activity' | 'safelist'>('rules');
   const [modeInfo, setModeInfo] = useState<AegisModeInfo | null>(null);
-  const [events, setEvents] = useState<AegisEvent[]>([]);
   const [rules, setRules] = useState<AegisRule[]>([]);
+  const [events, setEvents] = useState<AegisEvent[]>([]);
   const [safelist, setSafelist] = useState<Array<{ index: number; value: string; note: string }>>([]);
 
-  const [undoConfirm, setUndoConfirm] = useState(false);
+  const [undoOpen, setUndoOpen] = useState(false);
   const [undoBusy, setUndoBusy] = useState(false);
 
-  // New rule state
+  // Rule modal
+  const [ruleModalOpen, setRuleModalOpen] = useState(false);
+  const [editingRule, setEditingRule] = useState<AegisRule | null>(null);
   const [rName, setRName] = useState('');
-  const [rPattern, setRPattern] = useState('');
+  const [rTrigger, setRTrigger] = useState(0);
   const [rMinSev, setRMinSev] = useState(3);
+  const [rMinConf, setRMinConf] = useState(60);
+  const [rPattern, setRPattern] = useState('');
+  const [rActions, setRActions] = useState((1 << 2) | (1 << 6));
   const [rTtl, setRTtl] = useState(300);
-  const [rActions, setRActions] = useState(1 | 2); // notify + arp block default
+  const [rCooldown, setRCooldown] = useState(90);
 
-  // New safelist entry
+  // Safelist form
   const [safeVal, setSafeVal] = useState('');
   const [safeNote, setSafeNote] = useState('');
 
   const loadAll = useCallback(() => {
     api.get<AegisModeInfo>('/api/aegis/mode').then(setModeInfo).catch(() => {});
     api
-      .get<{ events: AegisEvent[] }>('/api/aegis/events')
-      .then((r) => setEvents(r.events || []))
-      .catch(() => {});
-    api
       .get<{ rules: AegisRule[] }>('/api/aegis/rules')
       .then((r) => setRules(r.rules || []))
+      .catch(() => {});
+    api
+      .get<{ events: AegisEvent[] }>('/api/aegis/events')
+      .then((r) => setEvents(r.events || []))
       .catch(() => {});
     api
       .get<{ safelist: typeof safelist }>('/api/aegis/safelist')
@@ -62,216 +68,433 @@ export function SentinelPage({ isAdmin }: { isAdmin: boolean }) {
     return unsub;
   }, [loadAll]);
 
-  async function setMode(mode: number) {
-    try {
-      await api.put('/api/aegis/mode', { mode });
-      push(`Sentinel mode set to ${MODES[mode].title}`);
-      loadAll();
-    } catch (err) {
-      push(err instanceof Error ? err.message : 'Mode update failed', 'error');
-    }
+  function openNewRule() {
+    setEditingRule(null);
+    setRName('');
+    setRTrigger(0);
+    setRMinSev(3);
+    setRMinConf(60);
+    setRPattern('');
+    setRActions((1 << 2) | (1 << 6));
+    setRTtl(300);
+    setRCooldown(90);
+    setRuleModalOpen(true);
   }
 
-  async function runEmergencyUndo() {
-    setUndoBusy(true);
-    try {
-      const res = await api.post<{ reverted: number }>('/api/aegis/emergency-undo');
-      push(`Emergency undo complete — reverted ${res.reverted} active actions`);
-      setUndoConfirm(false);
-      loadAll();
-    } catch (err) {
-      push(err instanceof Error ? err.message : 'Emergency undo failed', 'error');
-    } finally {
-      setUndoBusy(false);
-    }
+  function openEditRule(r: AegisRule) {
+    setEditingRule(r);
+    setRName(r.name);
+    setRTrigger(r.trigger);
+    setRMinSev(r.min_sev);
+    setRMinConf(r.min_conf);
+    setRPattern(r.pattern || '');
+    setRActions(r.actions);
+    setRTtl(r.ttl_sec);
+    setRCooldown(r.cooldown_sec);
+    setRuleModalOpen(true);
   }
 
-  async function createRule(e: React.FormEvent) {
+  async function saveRuleModal(e: React.FormEvent) {
     e.preventDefault();
-    if (!rName.trim()) return;
     try {
       await api.post('/api/aegis/rules', {
-        name: rName.trim(),
-        pattern: rPattern.trim(),
+        id: editingRule?.id || 0,
+        name: rName.trim() || 'Custom Playbook',
+        enabled: editingRule ? editingRule.enabled : true,
+        trigger: rTrigger,
         min_sev: rMinSev,
-        min_conf: 60,
+        min_conf: rMinConf,
+        pattern: rPattern.trim(),
         actions: rActions,
         ttl_sec: rTtl,
-        cooldown_sec: 60,
-        enabled: true,
+        cooldown_sec: rCooldown,
       });
-      push(`Saved playbook rule "${rName.trim()}"`);
-      setRName('');
-      setRPattern('');
+      push('Playbook saved');
+      setRuleModalOpen(false);
       loadAll();
     } catch (err) {
-      push(err instanceof Error ? err.message : 'Failed to save rule', 'error');
+      push(err instanceof Error ? err.message : 'Save failed', 'error');
     }
   }
 
-  async function addSafeDevice(e: React.FormEvent) {
-    e.preventDefault();
-    if (!safeVal.trim()) return;
-    try {
-      await api.put('/api/aegis/safelist', { value: safeVal.trim(), note: safeNote.trim() });
-      push(`Added ${safeVal.trim()} to safe devices`);
-      setSafeVal('');
-      setSafeNote('');
-      loadAll();
-    } catch (err) {
-      push(err instanceof Error ? err.message : 'Failed to add safe device', 'error');
+  function formatWhen(r: AegisRule): string {
+    if (r.trigger === 0) {
+      return `WARDEN · ${SEV_NAMES[r.min_sev] || 'HIGH+'} · Conf >= ${r.min_conf}%${r.pattern ? ` · ${r.pattern}` : ''}`;
     }
+    if (r.trigger === 1) return 'New MAC joins LAN';
+    if (r.trigger === 2) return `Domain / SNI matches ${r.pattern || '*'}`;
+    if (r.trigger === 3) {
+      return `SONAR · CVSS >= ${(r.threshold_val || 8.0).toFixed(1)}${r.pattern ? ` or Ports: ${r.pattern}` : ''}`;
+    }
+    if (r.trigger === 4) {
+      const kb = r.threshold_val || 4096;
+      return `Traffic >= ${Math.round(kb)} KB/s (${(kb / 1024).toFixed(1)} MB/s)`;
+    }
+    return r.trigger_name;
   }
+
+  const curMode = MODES.find((m) => m.id === (modeInfo?.mode ?? 2)) || MODES[2];
 
   return (
-    <>
-      <div className="page-header">
-        <div className="page-header-copy">
-          <h1>Sentinel automated response (AEGIS)</h1>
-          <p className="page-subtitle">
-            Playbook-driven quarantine, rate-limiting, and approval workflows with automatic TTL expiry and a 1-click emergency brake.
-          </p>
-        </div>
-        <div className="page-actions">
-          {isAdmin && (
-            <button type="button" className="btn btn-danger" onClick={() => setUndoConfirm(true)}>
-              <OctagonX size={15} strokeWidth={1.6} />
-              Undo all active actions ({modeInfo?.active_count ?? 0})
-            </button>
-          )}
+    <div style={{ display: 'flex', flexDirection: 'column', flex: 1 }}>
+      {/* Subnav Ribbon (exact aegis.png) */}
+      <div className="subnav-bar">
+        <div className="subnav-tabs">
+          <button type="button" className="subnav-tab" data-active={subTab === 'rules'} onClick={() => setSubTab('rules')}>
+            Playbook Rules
+          </button>
+          <button type="button" className="subnav-tab" data-active={subTab === 'activity'} onClick={() => setSubTab('activity')}>
+            Activity &amp; Approvals ({modeInfo?.pending_count ?? 0})
+          </button>
+          <button type="button" className="subnav-tab" data-active={subTab === 'safelist'} onClick={() => setSubTab('safelist')}>
+            Safe Devices
+          </button>
         </div>
       </div>
 
-      {/* 4-Mode Selector */}
-      <div className="grid-4">
-        {MODES.map((m) => {
-          const active = modeInfo?.mode === m.id;
-          return (
-            <button
-              key={m.id}
-              type="button"
-              className="card"
-              disabled={!isAdmin}
-              style={{
-                textAlign: 'left',
-                cursor: isAdmin ? 'pointer' : 'default',
-                borderColor: active ? (m.id === 3 ? 'var(--ember-border)' : 'var(--border-focus)') : 'var(--border-hairline)',
-                backgroundColor: active ? 'var(--bg-surface-2)' : 'var(--bg-surface)',
-              }}
-              onClick={() => setMode(m.id)}
-            >
-              <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', width: '100%' }}>
-                <span style={{ fontWeight: 500, fontSize: 14 }}>{m.title}</span>
-                <span
-                  className={`dot ${
-                    active ? (m.id === 3 ? 'dot-ember' : m.id === 2 ? 'dot-signal' : 'dot-amber') : ''
-                  }`}
-                />
+      <div className="console-split">
+        {/* LEFT RAIL: Response Mode + 2x2 KPIs + Quick Controls + Recent Activity (exact aegis.png) */}
+        <aside className="console-rail" style={{ top: 'calc(var(--hud-h) + 52px)' }}>
+          <div className="panel-head-plain">
+            <div>
+              <div className="panel-title">AEGIS</div>
+              <div className="muted" style={{ fontSize: 11.5 }}>
+                Automatic Threat Response
               </div>
-              <p className="muted" style={{ fontSize: 12 }}>
-                {m.desc}
-              </p>
-            </button>
-          );
-        })}
-      </div>
+            </div>
+            <span className="mono" style={{ fontSize: 11.5, color: 'var(--amber)', fontWeight: 600 }}>
+              {curMode.label.toUpperCase()}
+            </span>
+          </div>
 
-      <Tabs.Root value={tab} onValueChange={setTab}>
-        <Tabs.List className="tabs-list">
-          <Tabs.Trigger className="tabs-trigger" value="events">
-            Approval queue &amp; events
-            {(modeInfo?.pending_count ?? 0) > 0 && (
-              <span className="nav-badge nav-badge-warn">{modeInfo!.pending_count}</span>
-            )}
-          </Tabs.Trigger>
-          <Tabs.Trigger className="tabs-trigger" value="rules">
-            Playbook rules
-            <span className="nav-badge">{rules.length}</span>
-          </Tabs.Trigger>
-          <Tabs.Trigger className="tabs-trigger" value="safelist">
-            Safe devices
-            <span className="nav-badge">{safelist.length}</span>
-          </Tabs.Trigger>
-        </Tabs.List>
+          <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
+            <span className="field-label">Response Mode</span>
+            <div className="seg-group" style={{ width: '100%' }}>
+              {MODES.map((m) => (
+                <button
+                  key={m.id}
+                  type="button"
+                  className="seg-btn"
+                  style={{ flex: 1, padding: '0 6px' }}
+                  disabled={!isAdmin}
+                  data-active={modeInfo?.mode === m.id}
+                  onClick={() =>
+                    api
+                      .put('/api/aegis/mode', { mode: m.id })
+                      .then(() => {
+                        push(`AEGIS mode set to ${m.label}`);
+                        loadAll();
+                      })
+                      .catch((err) => push(err.message, 'error'))
+                  }
+                >
+                  {m.label}
+                </button>
+              ))}
+            </div>
+            <div className="callout" style={{ padding: '7px 10px', fontSize: 11.5 }}>
+              <span className="dot dot-amber" style={{ marginTop: 4 }} />
+              <span>{curMode.desc}</span>
+            </div>
+          </div>
 
-        <Tabs.Content value="events" style={{ marginTop: 16 }}>
-          <div className="card card-flush">
-            <div className="card-head">
-              <h2>Response queue &amp; active quarantines</h2>
-              <span className="muted mono" style={{ fontSize: 12 }}>
-                {modeInfo?.total_triggers ?? 0} triggers · {modeInfo?.total_reverted ?? 0} reverted
+          <div className="grid-2" style={{ gap: 8 }}>
+            <div className="kpi-card" style={{ padding: '9px 10px' }}>
+              <span className="kpi-label">Enabled Rules</span>
+              <span className="kpi-value" style={{ fontSize: 18 }}>
+                {modeInfo?.enabled_rules ?? 0} / {modeInfo?.rule_count ?? 0}
+              </span>
+              <span className="kpi-sub">active playbooks</span>
+            </div>
+            <div className="kpi-card" style={{ padding: '9px 10px' }}>
+              <span className="kpi-label">
+                <span className="dot dot-amber" /> Pending
+              </span>
+              <span className="kpi-value" style={{ fontSize: 18, color: 'var(--amber)' }}>
+                {modeInfo?.pending_count ?? 0}
+              </span>
+              <span className="kpi-sub">awaiting approval</span>
+            </div>
+            <div className="kpi-card" style={{ padding: '9px 10px' }}>
+              <span className="kpi-label">
+                <span className="dot dot-ember" /> Active Actions
+              </span>
+              <span className="kpi-value" style={{ fontSize: 18, color: 'var(--ember-bright)' }}>
+                {modeInfo?.active_count ?? 0}
+              </span>
+              <span className="kpi-sub">can be undone</span>
+            </div>
+            <div className="kpi-card" style={{ padding: '9px 10px' }}>
+              <span className="kpi-label">Triggers</span>
+              <span className="kpi-value" style={{ fontSize: 18, color: 'var(--amber)' }}>
+                {modeInfo?.total_triggers ?? 0}
+              </span>
+              <span className="kpi-sub">
+                {modeInfo?.total_applied ?? 0} applied · {modeInfo?.total_reverted ?? 0} undone
               </span>
             </div>
-            <div className="table-wrap">
-              <table className="data-table">
-                <thead>
-                  <tr>
-                    <th>Time</th>
-                    <th>Status</th>
-                    <th>Rule &amp; reason</th>
-                    <th>Target</th>
-                    {isAdmin && <th className="cell-right">Action</th>}
-                  </tr>
-                </thead>
-                <tbody>
-                  {events.length === 0 ? (
-                    <tr>
-                      <td colSpan={isAdmin ? 5 : 4}>
-                        <div className="empty-state">
-                          <Shield size={18} strokeWidth={1.5} />
-                          <span className="empty-state-title">No Sentinel response events yet</span>
-                          <span>When a playbook matches a Warden alert, it appears here for approval or tracking.</span>
+          </div>
+
+          {isAdmin && (
+            <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
+              <span className="field-label">Quick Controls</span>
+              <button type="button" className="btn btn-sm" style={{ alignSelf: 'flex-start' }} onClick={() => setUndoOpen(true)}>
+                Undo All Active Actions
+              </button>
+              <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
+                <button
+                  type="button"
+                  className="btn btn-sm"
+                  onClick={() =>
+                    api
+                      .post('/api/aegis/safelist/trust-current')
+                      .then(() => {
+                        push('Current LAN devices trusted in baseline');
+                        loadAll();
+                      })
+                      .catch((err) => push(err.message, 'error'))
+                  }
+                >
+                  Trust Current Devices ({modeInfo?.baseline_count ?? 0})
+                </button>
+                <button
+                  type="button"
+                  className="btn btn-sm"
+                  onClick={() =>
+                    api
+                      .post('/api/aegis/rules/reset')
+                      .then(() => {
+                        push('Default playbooks restored');
+                        loadAll();
+                      })
+                      .catch((err) => push(err.message, 'error'))
+                  }
+                >
+                  Reset Defaults
+                </button>
+              </div>
+            </div>
+          )}
+
+          {/* RECENT ACTIVITY live feed in left rail (exact aegis.png bottom-left!) */}
+          <div style={{ display: 'flex', flexDirection: 'column', gap: 6, paddingTop: 6, borderTop: '1px solid var(--border-subtle)' }}>
+            <div className="panel-head-plain">
+              <span className="field-label">RECENT ACTIVITY</span>
+              <span className="muted" style={{ fontSize: 11 }}>
+                latest
+              </span>
+            </div>
+            <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
+              {events.slice(0, 6).map((ev) => {
+                const st = (ev.status_name || '').toUpperCase();
+                const tone = st.includes('ACTIVE') ? 'var(--ember-bright)' : st.includes('PEND') ? 'var(--amber)' : 'var(--ink-muted)';
+                return (
+                  <div
+                    key={ev.id}
+                    style={{ fontSize: 11.5, cursor: 'pointer' }}
+                    onClick={() => setSubTab('activity')}
+                  >
+                    <div className="truncate">
+                      <span className="dot dot-amber" style={{ width: 5, height: 5, marginRight: 6 }} />
+                      <span className="mono muted">{new Date(ev.created_ts * 1000).toLocaleTimeString('en-GB', { hour12: false })}</span>{' '}
+                      <span style={{ color: 'var(--ink-primary)' }}>{ev.rule_name}</span>
+                    </div>
+                    <div className="mono" style={{ paddingLeft: 12, fontSize: 11, color: tone }}>
+                      {ev.target_ip || ev.domain} · {st}
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          </div>
+        </aside>
+
+        {/* RIGHT WORKSPACE */}
+        <section className="console-work">
+          {subTab === 'rules' && (
+            <div className="panel" style={{ gap: 10 }}>
+              <div className="panel-head-plain">
+                <span className="panel-title">Playbook Rules ({rules.length})</span>
+                {isAdmin && (
+                  <div style={{ display: 'flex', gap: 8 }}>
+                    <button
+                      type="button"
+                      className="btn"
+                      onClick={() =>
+                        api
+                          .post('/api/aegis/save')
+                          .then(() => push('Playbooks saved to config'))
+                          .catch((err) => push(err.message, 'error'))
+                      }
+                    >
+                      Save
+                    </button>
+                    <button type="button" className="btn btn-white" onClick={openNewRule}>
+                      <Plus size={13} />
+                      New Rule
+                    </button>
+                  </div>
+                )}
+              </div>
+
+              <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
+                {rules.map((r) => {
+                  const acts = decodeAegisActions(r.actions, r.rl_down_kbps, r.rl_up_kbps);
+                  return (
+                    <div
+                      key={r.id}
+                      className="panel"
+                      style={{
+                        backgroundColor: '#0c0c10',
+                        padding: '11px 14px',
+                        gap: 8,
+                        opacity: r.enabled ? 1 : 0.65,
+                      }}
+                    >
+                      <div className="panel-head-plain">
+                        <span style={{ fontWeight: 600, fontSize: 13.5 }}>{r.name}</span>
+                        <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
+                          <span className="pill">{r.target_ip || 'Any Device'}</span>
+                          <span className="pill pill-amber mono">x{r.trigger_count}</span>
+                          {isAdmin && (
+                            <>
+                              <button
+                                type="button"
+                                className={`btn btn-sm ${r.enabled ? 'btn-amber' : ''}`}
+                                onClick={() =>
+                                  api
+                                    .post(`/api/aegis/rules/${r.id}`)
+                                    .then(() => loadAll())
+                                    .catch((err) => push(err.message, 'error'))
+                                }
+                              >
+                                {r.enabled && <span className="dot dot-amber" style={{ width: 5, height: 5 }} />}
+                                {r.enabled ? 'On' : 'Off'}
+                              </button>
+                              <button
+                                type="button"
+                                className="btn btn-sm"
+                                onClick={() =>
+                                  api
+                                    .post(`/api/aegis/rules/${r.id}/test`)
+                                    .then(() => {
+                                      push(`Simulated "${r.name}" (dry-run)`);
+                                      loadAll();
+                                    })
+                                    .catch((err) => push(err.message, 'error'))
+                                }
+                              >
+                                Test
+                              </button>
+                              <button type="button" className="btn btn-sm" onClick={() => openEditRule(r)}>
+                                Edit
+                              </button>
+                              <button
+                                type="button"
+                                className="btn btn-sm btn-ghost"
+                                onClick={() =>
+                                  api
+                                    .del(`/api/aegis/rules/${r.id}`)
+                                    .then(() => {
+                                      push('Playbook deleted');
+                                      loadAll();
+                                    })
+                                    .catch((err) => push(err.message, 'error'))
+                                }
+                              >
+                                Delete
+                              </button>
+                            </>
+                          )}
                         </div>
-                      </td>
+                      </div>
+
+                      <div style={{ fontSize: 12 }}>
+                        <span className="mono" style={{ color: 'var(--amber)', marginRight: 10 }}>
+                          When:
+                        </span>
+                        <span className="secondary">{formatWhen(r)}</span>
+                      </div>
+
+                      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 8 }}>
+                        <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
+                          <span className="mono" style={{ color: 'var(--amber)', marginRight: 6, fontSize: 12 }}>
+                            Do:
+                          </span>
+                          {acts.map((a) => (
+                            <span key={a.label} className={`pill ${a.tone}`}>
+                              {a.label}
+                            </span>
+                          ))}
+                        </div>
+                        <span className="mono muted" style={{ fontSize: 11.5 }}>
+                          Duration: {formatDuration(r.ttl_sec)} · Cooldown: {r.cooldown_sec}s
+                        </span>
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            </div>
+          )}
+
+          {subTab === 'activity' && (
+            <div className="panel panel-flush">
+              <div className="panel-head">
+                <span className="panel-title">Approval Queue &amp; Active Responses ({events.length})</span>
+              </div>
+              <div className="table-wrap">
+                <table className="data-table">
+                  <thead>
+                    <tr>
+                      <th>Time</th>
+                      <th>Status</th>
+                      <th>Playbook &amp; Detail</th>
+                      <th>Target</th>
+                      {isAdmin && <th className="cell-right">Action</th>}
                     </tr>
-                  ) : (
-                    events.map((ev) => {
-                      const stLower = (ev.status_name || '').toLowerCase();
-                      const isPending = stLower.includes('pend');
-                      const isActive = stLower.includes('active');
+                  </thead>
+                  <tbody>
+                    {events.map((ev) => {
+                      const s = (ev.status_name || '').toLowerCase();
+                      const isPend = s.includes('pend');
+                      const isAct = s.includes('active');
                       return (
                         <tr key={ev.id}>
-                          <td className="mono muted" style={{ fontSize: 12 }}>
+                          <td className="mono muted" style={{ fontSize: 11.5 }}>
                             {formatUnixTime(ev.created_ts)}
                           </td>
                           <td>
-                            <span
-                              className={`badge ${
-                                isActive ? 'badge-critical' : isPending ? 'badge-high' : 'badge-steel'
-                              }`}
-                            >
+                            <span className={`pill ${isAct ? 'pill-critical' : isPend ? 'pill-amber' : ''}`}>
                               {ev.status_name}
                             </span>
                           </td>
                           <td>
                             <div style={{ fontWeight: 500 }}>{ev.rule_name}</div>
-                            <div className="muted" style={{ fontSize: 12 }}>
+                            <div className="muted" style={{ fontSize: 11.5 }}>
                               {ev.detail || ev.outcome}
                             </div>
                           </td>
-                          <td className="mono" style={{ fontSize: 12 }}>
-                            {ev.target_ip || ev.domain || '—'}
-                          </td>
+                          <td className="mono">{ev.target_ip || ev.domain || '—'}</td>
                           {isAdmin && (
                             <td className="cell-right">
                               <div style={{ display: 'inline-flex', gap: 6 }}>
-                                {isPending && (
+                                {isPend && (
                                   <>
                                     <button
                                       type="button"
-                                      className="btn btn-sm btn-signal-ghost"
+                                      className="btn btn-sm btn-signal"
                                       onClick={() =>
                                         api
                                           .post(`/api/aegis/events/${ev.id}/approve`)
                                           .then(() => {
-                                            push('Response approved');
+                                            push('Approved');
                                             loadAll();
                                           })
                                           .catch((err) => push(err.message, 'error'))
                                       }
                                     >
-                                      <Check size={13} strokeWidth={1.5} />
-                                      Approve
+                                      <Check size={12} /> Approve
                                     </button>
                                     <button
                                       type="button"
@@ -280,33 +503,31 @@ export function SentinelPage({ isAdmin }: { isAdmin: boolean }) {
                                         api
                                           .post(`/api/aegis/events/${ev.id}/reject`)
                                           .then(() => {
-                                            push('Response rejected');
+                                            push('Rejected');
                                             loadAll();
                                           })
                                           .catch((err) => push(err.message, 'error'))
                                       }
                                     >
-                                      <X size={13} strokeWidth={1.5} />
-                                      Reject
+                                      <X size={12} /> Reject
                                     </button>
                                   </>
                                 )}
-                                {isActive && (
+                                {isAct && (
                                   <button
                                     type="button"
-                                    className="btn btn-sm btn-danger-ghost"
+                                    className="btn btn-sm btn-ember"
                                     onClick={() =>
                                       api
                                         .post(`/api/aegis/events/${ev.id}/revert`)
                                         .then(() => {
-                                          push('Active quarantine reverted');
+                                          push('Reverted');
                                           loadAll();
                                         })
                                         .catch((err) => push(err.message, 'error'))
                                     }
                                   >
-                                    <RotateCcw size={13} strokeWidth={1.5} />
-                                    Revert
+                                    <RotateCcw size={12} /> Revert
                                   </button>
                                 )}
                               </div>
@@ -314,202 +535,59 @@ export function SentinelPage({ isAdmin }: { isAdmin: boolean }) {
                           )}
                         </tr>
                       );
-                    })
-                  )}
-                </tbody>
-              </table>
+                    })}
+                  </tbody>
+                </table>
+              </div>
             </div>
-          </div>
-        </Tabs.Content>
-
-        <Tabs.Content value="rules" style={{ marginTop: 16, display: 'flex', flexDirection: 'column', gap: 14 }}>
-          {isAdmin && (
-            <form className="card" onSubmit={createRule}>
-              <h2>Create playbook rule</h2>
-              <div className="form-row">
-                <div className="field" style={{ flex: '1 1 200px' }}>
-                  <label className="field-label">Rule name</label>
-                  <input
-                    className="input"
-                    value={rName}
-                    onChange={(e) => setRName(e.target.value)}
-                    placeholder="Isolate Ransomware SMB burst"
-                  />
-                </div>
-                <div className="field" style={{ flex: '1 1 180px' }}>
-                  <label className="field-label">Signature substring (optional)</label>
-                  <input
-                    className="input mono"
-                    value={rPattern}
-                    onChange={(e) => setRPattern(e.target.value)}
-                    placeholder="e.g. SMB, Port Scan, C2"
-                  />
-                </div>
-                <div className="field" style={{ width: 140 }}>
-                  <label className="field-label">Min severity</label>
-                  <select className="select" value={rMinSev} onChange={(e) => setRMinSev(Number(e.target.value))}>
-                    <option value={1}>Low (1+)</option>
-                    <option value={2}>Medium (2+)</option>
-                    <option value={3}>High (3+)</option>
-                    <option value={4}>Critical (4)</option>
-                  </select>
-                </div>
-                <div className="field" style={{ width: 130 }}>
-                  <label className="field-label">Auto-revert (sec)</label>
-                  <input
-                    className="input mono"
-                    type="number"
-                    min="30"
-                    value={rTtl}
-                    onChange={(e) => setRTtl(Number(e.target.value))}
-                  />
-                </div>
-                <button type="submit" className="btn btn-primary" disabled={!rName.trim()}>
-                  <Plus size={14} strokeWidth={1.5} />
-                  Add rule
-                </button>
-              </div>
-              <div style={{ display: 'flex', gap: 16, flexWrap: 'wrap', fontSize: 12.5, color: 'var(--ink-secondary)' }}>
-                {[
-                  { bit: 1, label: 'Notify operator' },
-                  { bit: 2, label: 'ARP Black-Hole host' },
-                  { bit: 4, label: 'Domain block' },
-                  { bit: 8, label: 'Bandwidth throttle' },
-                ].map((a) => (
-                  <label key={a.bit} style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
-                    <input
-                      type="checkbox"
-                      checked={(rActions & a.bit) !== 0}
-                      onChange={(e) => setRActions((prev) => (e.target.checked ? prev | a.bit : prev & ~a.bit))}
-                    />
-                    {a.label}
-                  </label>
-                ))}
-              </div>
-            </form>
           )}
 
-          <div className="card card-flush">
-            <div className="table-wrap">
-              <table className="data-table">
-                <thead>
-                  <tr>
-                    <th>Enabled</th>
-                    <th>Playbook</th>
-                    <th>Trigger / Pattern</th>
-                    <th>TTL</th>
-                    <th className="cell-right">Triggers</th>
-                    {isAdmin && <th className="cell-right">Delete</th>}
-                  </tr>
-                </thead>
-                <tbody>
-                  {rules.map((r) => (
-                    <tr key={r.id}>
-                      <td>
-                        <Switch.Root
-                          className="switch-root"
-                          checked={r.enabled}
-                          disabled={!isAdmin}
-                          onCheckedChange={() =>
-                            api
-                              .post(`/api/aegis/rules/${r.id}`)
-                              .then(() => loadAll())
-                              .catch((err) => push(err.message, 'error'))
-                          }
-                        >
-                          <Switch.Thumb className="switch-thumb" />
-                        </Switch.Root>
-                      </td>
-                      <td style={{ fontWeight: 500 }}>{r.name}</td>
-                      <td className="secondary">
-                        {r.trigger_name} {r.pattern ? `· "${r.pattern}"` : ''}
-                      </td>
-                      <td className="mono muted">{r.ttl_sec}s</td>
-                      <td className="cell-right mono">{r.trigger_count}</td>
-                      {isAdmin && (
-                        <td className="cell-right">
-                          <button
-                            type="button"
-                            className="btn btn-sm btn-danger-ghost"
-                            onClick={() =>
-                              api
-                                .del(`/api/aegis/rules/${r.id}`)
-                                .then(() => {
-                                  push('Rule deleted');
-                                  loadAll();
-                                })
-                                .catch((err) => push(err.message, 'error'))
-                            }
-                          >
-                            <Trash2 size={13} strokeWidth={1.5} />
-                          </button>
-                        </td>
-                      )}
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
-            </div>
-          </div>
-        </Tabs.Content>
-
-        <Tabs.Content value="safelist" style={{ marginTop: 16, display: 'flex', flexDirection: 'column', gap: 14 }}>
-          <div className="callout">
-            <span>
-              Your local host and default gateway are permanently protected by the C engine and can never be quarantined. Add critical servers, domain controllers, or admin laptops below.
-            </span>
-          </div>
-
-          {isAdmin && (
-            <form className="card" onSubmit={addSafeDevice}>
-              <div className="form-row">
-                <div className="field" style={{ width: 220 }}>
-                  <label className="field-label">IP address or MAC</label>
+          {subTab === 'safelist' && (
+            <div className="panel" style={{ gap: 12 }}>
+              <span className="panel-title">Protected Safe Devices</span>
+              {isAdmin && (
+                <form
+                  style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}
+                  onSubmit={async (e) => {
+                    e.preventDefault();
+                    if (!safeVal.trim()) return;
+                    await api.put('/api/aegis/safelist', { value: safeVal.trim(), note: safeNote.trim() });
+                    setSafeVal('');
+                    setSafeNote('');
+                    push('Added to Safe Devices');
+                    loadAll();
+                  }}
+                >
                   <input
                     className="input mono"
+                    style={{ width: 200 }}
                     value={safeVal}
                     onChange={(e) => setSafeVal(e.target.value)}
-                    placeholder="192.168.1.10"
+                    placeholder="IP or MAC"
                   />
-                </div>
-                <div className="field" style={{ flex: '1 1 240px' }}>
-                  <label className="field-label">Note</label>
                   <input
                     className="input"
+                    style={{ flex: 1, minWidth: 200 }}
                     value={safeNote}
                     onChange={(e) => setSafeNote(e.target.value)}
-                    placeholder="e.g. Primary NAS / Admin workstation"
+                    placeholder="Reason / device label"
                   />
-                </div>
-                <button type="submit" className="btn btn-primary" disabled={!safeVal.trim()}>
-                  <Plus size={14} strokeWidth={1.5} />
-                  Protect device
-                </button>
-              </div>
-            </form>
-          )}
-
-          <div className="card card-flush">
-            <div className="table-wrap">
-              <table className="data-table">
-                <thead>
-                  <tr>
-                    <th>Protected IP / MAC</th>
-                    <th>Note</th>
-                    {isAdmin && <th className="cell-right">Remove</th>}
-                  </tr>
-                </thead>
-                <tbody>
-                  {safelist.length === 0 ? (
+                  <button type="submit" className="btn btn-white" disabled={!safeVal.trim()}>
+                    Protect Device
+                  </button>
+                </form>
+              )}
+              <div className="table-wrap">
+                <table className="data-table">
+                  <thead>
                     <tr>
-                      <td colSpan={isAdmin ? 3 : 2}>
-                        <div className="empty-state">
-                          <span className="empty-state-title">No extra safe devices added</span>
-                        </div>
-                      </td>
+                      <th>Protected IP / MAC</th>
+                      <th>Note</th>
+                      {isAdmin && <th className="cell-right">Remove</th>}
                     </tr>
-                  ) : (
-                    safelist.map((s) => (
+                  </thead>
+                  <tbody>
+                    {safelist.map((s) => (
                       <tr key={s.index}>
                         <td className="mono">{s.value}</td>
                         <td className="secondary">{s.note || '—'}</td>
@@ -517,7 +595,7 @@ export function SentinelPage({ isAdmin }: { isAdmin: boolean }) {
                           <td className="cell-right">
                             <button
                               type="button"
-                              className="btn btn-sm btn-danger-ghost"
+                              className="btn btn-sm btn-ember"
                               onClick={() =>
                                 api
                                   .del(`/api/aegis/safelist/${s.index}`)
@@ -530,25 +608,124 @@ export function SentinelPage({ isAdmin }: { isAdmin: boolean }) {
                           </td>
                         )}
                       </tr>
-                    ))
-                  )}
-                </tbody>
-              </table>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
             </div>
-          </div>
-        </Tabs.Content>
-      </Tabs.Root>
+          )}
+        </section>
+      </div>
+
+      {/* Create/Edit Rule Modal */}
+      <Dialog.Root open={ruleModalOpen} onOpenChange={setRuleModalOpen}>
+        <Dialog.Portal>
+          <Dialog.Overlay className="dialog-overlay" />
+          <Dialog.Content className="dialog-content">
+            <Dialog.Title asChild>
+              <h2>{editingRule ? `Edit Playbook: ${editingRule.name}` : 'New AEGIS Playbook Rule'}</h2>
+            </Dialog.Title>
+            <form onSubmit={saveRuleModal} style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
+              <div className="field">
+                <label className="field-label">Rule Name</label>
+                <input className="input" value={rName} onChange={(e) => setRName(e.target.value)} required />
+              </div>
+              <div className="grid-2">
+                <div className="field">
+                  <label className="field-label">Trigger Source</label>
+                  <select className="select" value={rTrigger} onChange={(e) => setRTrigger(Number(e.target.value))}>
+                    <option value={0}>WARDEN IDS Alert</option>
+                    <option value={1}>New MAC Joins LAN</option>
+                    <option value={2}>Domain / SNI Match</option>
+                    <option value={3}>SONAR Critical CVE / Port</option>
+                    <option value={4}>Traffic Spike</option>
+                  </select>
+                </div>
+                <div className="field">
+                  <label className="field-label">Min Severity</label>
+                  <select className="select" value={rMinSev} onChange={(e) => setRMinSev(Number(e.target.value))}>
+                    <option value={1}>Low+</option>
+                    <option value={2}>Medium+</option>
+                    <option value={3}>High+</option>
+                    <option value={4}>Critical</option>
+                  </select>
+                </div>
+              </div>
+              <div className="field">
+                <label className="field-label">Pattern (signatures, domains, or ports)</label>
+                <input className="input mono" value={rPattern} onChange={(e) => setRPattern(e.target.value)} />
+              </div>
+              <div className="grid-3">
+                <div className="field">
+                  <label className="field-label">Min Conf (%)</label>
+                  <input className="input mono" type="number" value={rMinConf} onChange={(e) => setRMinConf(Number(e.target.value))} />
+                </div>
+                <div className="field">
+                  <label className="field-label">Duration (sec, 0=Perm)</label>
+                  <input className="input mono" type="number" value={rTtl} onChange={(e) => setRTtl(Number(e.target.value))} />
+                </div>
+                <div className="field">
+                  <label className="field-label">Cooldown (sec)</label>
+                  <input className="input mono" type="number" value={rCooldown} onChange={(e) => setRCooldown(Number(e.target.value))} />
+                </div>
+              </div>
+              <div style={{ display: 'flex', gap: 12, flexWrap: 'wrap', fontSize: 12 }}>
+                {[
+                  { bit: 1 << 2, label: 'Isolate Device' },
+                  { bit: 1 << 4, label: 'Block Domain' },
+                  { bit: 1 << 3, label: 'Speed Cap' },
+                  { bit: 1 << 1, label: 'Watch' },
+                  { bit: 1 << 5, label: 'Port Scan' },
+                  { bit: 1 << 6, label: 'Save Packets' },
+                  { bit: 1 << 0, label: 'Notify' },
+                ].map((a) => (
+                  <label key={a.bit} style={{ display: 'inline-flex', alignItems: 'center', gap: 5 }}>
+                    <input
+                      type="checkbox"
+                      checked={(rActions & a.bit) !== 0}
+                      onChange={(e) => setRActions((p) => (e.target.checked ? p | a.bit : p & ~a.bit))}
+                    />
+                    {a.label}
+                  </label>
+                ))}
+              </div>
+              <div className="dialog-footer">
+                <Dialog.Close asChild>
+                  <button type="button" className="btn">
+                    Cancel
+                  </button>
+                </Dialog.Close>
+                <button type="submit" className="btn btn-white">
+                  Save Playbook
+                </button>
+              </div>
+            </form>
+          </Dialog.Content>
+        </Dialog.Portal>
+      </Dialog.Root>
 
       <ConfirmDialog
-        open={undoConfirm}
-        onOpenChange={setUndoConfirm}
+        open={undoOpen}
+        onOpenChange={setUndoOpen}
         danger
         busy={undoBusy}
-        title="Revert all active Sentinel actions?"
-        description="This immediately releases every active ARP quarantine, domain block, and bandwidth cap applied by Sentinel."
-        confirmLabel="Undo all actions"
-        onConfirm={runEmergencyUndo}
+        title="Undo all active AEGIS actions?"
+        description="Immediately reverts every active ARP quarantine, domain block, and bandwidth limit triggered by AEGIS."
+        confirmLabel="Undo All Actions"
+        onConfirm={async () => {
+          setUndoBusy(true);
+          try {
+            const r = await api.post<{ reverted: number }>('/api/aegis/emergency-undo');
+            push(`Reverted ${r.reverted} active actions`);
+            setUndoOpen(false);
+            loadAll();
+          } catch (err) {
+            push(err instanceof Error ? err.message : 'Undo failed', 'error');
+          } finally {
+            setUndoBusy(false);
+          }
+        }}
       />
-    </>
+    </div>
   );
 }

@@ -1,47 +1,33 @@
 import { useCallback, useEffect, useState } from 'react';
-import {
-  Activity,
-  Bot,
-  Crosshair,
-  FileBarChart2,
-  LogOut,
-  Menu,
-  OctagonX,
-  Radar,
-  Settings,
-  Shield,
-  ShieldAlert,
-  Sliders,
-  Waves,
-  X,
-} from 'lucide-react';
+import { Bot, LogOut, Settings } from 'lucide-react';
 import { api, setCsrfToken } from './lib/api';
 import { ashWs } from './lib/ws';
-import { formatUptime } from './lib/format';
 import type { AuthMe, SystemStatus } from './lib/types';
 import { BrandMark } from './components/BrandMark';
 import { AuthGate } from './components/AuthGate';
 import { AiDrawer } from './components/AiDrawer';
 import { useToast } from './components/ToastContext';
 import { OverviewPage } from './pages/OverviewPage';
+import { AtlasPage } from './pages/AtlasPage';
 import { WardenPage } from './pages/WardenPage';
+import { SensorsPage } from './pages/SensorsPage';
 import { SiphonPage } from './pages/SiphonPage';
 import { SonarPage } from './pages/SonarPage';
 import { ArbiterPage } from './pages/ArbiterPage';
 import { SentinelPage } from './pages/SentinelPage';
 import { ReportsPage } from './pages/ReportsPage';
-import { SensorsPage } from './pages/SensorsPage';
 import { SettingsPage } from './pages/SettingsPage';
 
-type NavKey =
-  | 'overview'
+export type NavKey =
+  | 'dashboard'
+  | 'atlas'
   | 'warden'
+  | 'sensors'
   | 'siphon'
   | 'sonar'
   | 'arbiter'
-  | 'sentinel'
-  | 'reports'
-  | 'sensors'
+  | 'aegis'
+  | 'dossier'
   | 'settings';
 
 export function App() {
@@ -49,12 +35,16 @@ export function App() {
   const [me, setMe] = useState<AuthMe | null>(null);
   const [status, setStatus] = useState<SystemStatus | null>(null);
   const [wsLive, setWsLive] = useState(false);
+  const [clock, setClock] = useState(() =>
+    new Date().toLocaleTimeString('en-GB', { hour12: false }),
+  );
 
-  const [page, setPage] = useState<NavKey>('overview');
+  const [page, setPage] = useState<NavKey>('dashboard');
   const [siphonFilter, setSiphonFilter] = useState('');
   const [sonarTarget, setSonarTarget] = useState('');
+  const [dossierTarget, setDossierTarget] = useState('');
   const [aiOpen, setAiOpen] = useState(false);
-  const [mobileNavOpen, setMobileNavOpen] = useState(false);
+  const [aiSeedPrompt, setAiSeedPrompt] = useState('');
 
   const loadAuth = useCallback(() => {
     api
@@ -74,16 +64,11 @@ export function App() {
 
   useEffect(() => {
     loadAuth();
+    const ct = window.setInterval(() => {
+      setClock(new Date().toLocaleTimeString('en-GB', { hour12: false }));
+    }, 1000);
+    return () => window.clearInterval(ct);
   }, [loadAuth]);
-
-  useEffect(() => {
-    if (!mobileNavOpen) return;
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') setMobileNavOpen(false);
-    };
-    window.addEventListener('keydown', onKey);
-    return () => window.removeEventListener('keydown', onKey);
-  }, [mobileNavOpen]);
 
   useEffect(() => {
     if (!me?.authenticated) {
@@ -107,12 +92,13 @@ export function App() {
                 netflow_running: Boolean(ev.data.netflow_running),
                 aegis_pending: ev.data.aegis_pending ?? prev.aegis_pending,
                 aegis_active: ev.data.aegis_active ?? prev.aegis_active,
+                capture_mode: ev.data.capture_mode ?? prev.capture_mode,
               }
             : prev,
         );
       }
     });
-    const t = window.setInterval(loadStatus, 10000);
+    const t = window.setInterval(loadStatus, 8000);
     return () => {
       window.clearInterval(t);
       unsubStatus();
@@ -120,12 +106,27 @@ export function App() {
     };
   }, [me?.authenticated, loadStatus]);
 
-  function handleNavigate(next: string, param?: string) {
-    const key = next as NavKey;
-    if (key === 'siphon' && param) setSiphonFilter(param);
-    if (key === 'sonar' && param) setSonarTarget(param);
-    setPage(key);
-    setMobileNavOpen(false);
+  function handleNavigate(next: NavKey, param?: string) {
+    if (next === 'siphon' && param) setSiphonFilter(param);
+    if (next === 'sonar' && param) setSonarTarget(param);
+    if (next === 'dossier' && param) setDossierTarget(param);
+    setPage(next);
+  }
+
+  function handleAskAi(prompt?: string) {
+    if (prompt) setAiSeedPrompt(prompt);
+    setAiOpen(true);
+  }
+
+  async function toggleMonitoring() {
+    const active = (status?.capture_mode ?? 0) > 0;
+    try {
+      await api.post(active ? '/api/siphon/stop' : '/api/siphon/start', {});
+      push(active ? 'Packet monitoring stopped' : 'Packet monitoring started');
+      loadStatus();
+    } catch (err) {
+      push(err instanceof Error ? err.message : 'Unable to toggle capture', 'error');
+    }
   }
 
   async function handleLogout() {
@@ -142,9 +143,9 @@ export function App() {
   if (!me) {
     return (
       <div className="auth-screen">
-        <div style={{ display: 'flex', alignItems: 'center', gap: 10, color: 'var(--ink-muted)' }}>
-          <BrandMark size={22} />
-          <span>Connecting to Ashwire engine...</span>
+        <div style={{ display: 'flex', alignItems: 'center', gap: 12, color: 'var(--ink-muted)' }}>
+          <BrandMark size={28} />
+          <span className="mono">Connecting to Ashwire engine...</span>
         </div>
       </div>
     );
@@ -155,183 +156,144 @@ export function App() {
   }
 
   const isAdmin = me.role === 'admin';
+  const monitoring = (status?.capture_mode ?? 0) > 0 || Boolean(status?.demo_mode);
 
-  const primaryNav: Array<{ key: NavKey; label: string; icon: typeof Activity; badge?: number; badgeTone?: string }> = [
-    { key: 'overview', label: 'Overview', icon: Activity },
+  const navTabs: Array<{ key: NavKey; label: string; dotTone?: 'ember' | 'amber' }> = [
+    { key: 'dashboard', label: 'DASHBOARD' },
+    { key: 'atlas', label: 'ATLAS' },
+    { key: 'warden', label: 'WARDEN', dotTone: (status?.total_alerts ?? 0) > 0 ? 'ember' : undefined },
+    { key: 'sensors', label: 'SENSORS' },
+    { key: 'siphon', label: 'SIPHON' },
+    { key: 'sonar', label: 'SONAR' },
+    { key: 'arbiter', label: 'ARBITER' },
     {
-      key: 'warden',
-      label: 'Warden IDS',
-      icon: ShieldAlert,
-      badge: status?.total_alerts || undefined,
-      badgeTone: (status?.total_alerts ?? 0) > 0 ? 'nav-badge-alert' : undefined,
+      key: 'aegis',
+      label: 'AEGIS',
+      dotTone: (status?.aegis_pending ?? 0) > 0 || (status?.aegis_active ?? 0) > 0 ? 'amber' : undefined,
     },
-    { key: 'siphon', label: 'Siphon Forensics', icon: Waves },
-    { key: 'sonar', label: 'Sonar Scanner', icon: Crosshair },
-    { key: 'arbiter', label: 'Arbiter Policy', icon: Sliders },
-    {
-      key: 'sentinel',
-      label: 'Sentinel SOAR',
-      icon: Shield,
-      badge: status?.aegis_pending || undefined,
-      badgeTone: (status?.aegis_pending ?? 0) > 0 ? 'nav-badge-warn' : undefined,
-    },
-  ];
-
-  const opsNav: Array<{ key: NavKey; label: string; icon: typeof Activity }> = [
-    { key: 'reports', label: 'Reports & Compliance', icon: FileBarChart2 },
-    { key: 'sensors', label: 'Sensors & Agents', icon: Radar },
-    { key: 'settings', label: 'Settings', icon: Settings },
+    { key: 'dossier', label: 'DOSSIER' },
   ];
 
   return (
-    <div className="app-shell">
-      <div
-        className="sidebar-backdrop"
-        data-open={mobileNavOpen}
-        onClick={() => setMobileNavOpen(false)}
-        aria-hidden="true"
-      />
-      <aside className="sidebar" data-open={mobileNavOpen}>
-        <div className="sidebar-brand">
-          <BrandMark size={22} />
-          <span className="sidebar-brand-title">Ashwire</span>
-          <span className="sidebar-brand-ver">v{status?.version || '2.0'}</span>
+    <div className="console-shell">
+      <header className="hud-bar">
+        <div className="hud-left">
           <button
             type="button"
-            className="btn btn-ghost btn-icon mobile-nav-close"
-            onClick={() => setMobileNavOpen(false)}
-            aria-label="Close navigation"
+            className="hud-brand"
+            onClick={() => setPage('dashboard')}
+            title="Ashwire Network Defense Console"
           >
-            <X size={16} strokeWidth={1.5} />
+            <BrandMark size={28} />
+            <span className="hud-wordmark">ASHWIRE</span>
           </button>
+
+          <nav className="hud-nav" aria-label="Primary modules">
+            {navTabs.map((t) => (
+              <button
+                key={t.key}
+                type="button"
+                className="hud-tab"
+                data-active={page === t.key}
+                onClick={() => setPage(t.key)}
+              >
+                <span>{t.label}</span>
+                {t.dotTone && <span className={`dot dot-${t.dotTone}`} />}
+              </button>
+            ))}
+          </nav>
         </div>
 
-        <nav className="nav-section" aria-label="Defense modules">
-          <span className="nav-section-label">Defense</span>
-          {primaryNav.map((item) => {
-            const Icon = item.icon;
-            return (
-              <button
-                key={item.key}
-                type="button"
-                className="nav-item"
-                data-active={page === item.key}
-                onClick={() => handleNavigate(item.key)}
-              >
-                <Icon size={16} strokeWidth={1.5} />
-                <span>{item.label}</span>
-                {item.badge !== undefined && (
-                  <span className={`nav-badge ${item.badgeTone || ''}`}>{item.badge}</span>
-                )}
-              </button>
-            );
-          })}
-        </nav>
+        <div className="hud-right">
+          <span className="hud-monitor-pill">
+            <span className={`dot ${monitoring ? 'dot-ember' : wsLive ? 'dot-signal' : ''}`} />
+            <span>{monitoring ? 'Monitoring' : 'Standby'}</span>
+          </span>
 
-        <nav className="nav-section" aria-label="Operations">
-          <span className="nav-section-label">Operations</span>
-          {opsNav.map((item) => {
-            const Icon = item.icon;
-            return (
-              <button
-                key={item.key}
-                type="button"
-                className="nav-item"
-                data-active={page === item.key}
-                onClick={() => handleNavigate(item.key)}
-              >
-                <Icon size={16} strokeWidth={1.5} />
-                <span>{item.label}</span>
-              </button>
-            );
-          })}
-        </nav>
-
-        <div className="sidebar-footer">
-          <div className="engine-strip">
-            <span className={`dot ${wsLive ? 'dot-signal' : 'dot-amber'}`} />
-            <div style={{ minWidth: 0, flex: 1 }}>
-              <div className="truncate" style={{ color: 'var(--ink-primary)', fontWeight: 500 }}>
-                {wsLive ? 'Engine live' : 'Reconnecting'}
-              </div>
-              <div className="mono muted truncate" style={{ fontSize: 11 }}>
-                {status?.lan_ip || 'local'} · up {formatUptime(status?.uptime_sec ?? 0)}
-              </div>
-            </div>
-          </div>
-        </div>
-      </aside>
-
-      <div className="workspace">
-        <header className="topbar">
-          <div className="topbar-left">
+          {isAdmin && (
             <button
               type="button"
-              className="btn btn-icon mobile-nav-toggle"
-              onClick={() => setMobileNavOpen((v) => !v)}
-              aria-label="Toggle navigation"
+              className={`btn btn-sm ${monitoring ? 'btn-ember' : 'btn-white'}`}
+              style={{ height: 28, padding: '0 14px' }}
+              onClick={toggleMonitoring}
             >
-              <Menu size={16} strokeWidth={1.5} />
+              {monitoring ? 'Stop' : 'Start'}
             </button>
-            <span className="mono muted" style={{ fontSize: 12, whiteSpace: 'nowrap' }}>
-              {status?.local_iface || 'eth0'} · {status?.network_range || 'LAN'}
-            </span>
-            {status?.demo_mode && <span className="badge badge-amber">Demo mode</span>}
-            {status?.mitm_running && <span className="badge badge-amber">Active MITM</span>}
-          </div>
-
-          <div className="topbar-right">
-            {isAdmin && page !== 'sentinel' && (status?.aegis_active ?? 0) > 0 && (
-              <button
-                type="button"
-                className="btn btn-danger btn-sm"
-                onClick={() => {
-                  api
-                    .post<{ reverted: number }>('/api/aegis/emergency-undo')
-                    .then((r) => {
-                      push(`Emergency undo reverted ${r.reverted} active actions`);
-                      loadStatus();
-                    })
-                    .catch((err) => push(err.message, 'error'));
-                }}
-              >
-                <OctagonX size={13} strokeWidth={1.6} />
-                Undo active ({status!.aegis_active})
-              </button>
-            )}
-
-            <button type="button" className="btn btn-sm" onClick={() => setAiOpen(true)}>
-              <Bot size={14} strokeWidth={1.5} />
-              AI Assistant
-            </button>
-
-            <span className="badge mono">
-              {me.username}
-              {me.role && me.role !== me.username ? ` · ${me.role}` : ''}
-            </span>
-
-            <button type="button" className="btn btn-ghost btn-sm" onClick={handleLogout} title="Sign out">
-              <LogOut size={14} strokeWidth={1.5} />
-            </button>
-          </div>
-        </header>
-
-        <main className="page-content">
-          {page === 'overview' && (
-            <OverviewPage status={status} isAdmin={isAdmin} onNavigate={handleNavigate} />
           )}
-          {page === 'warden' && <WardenPage isAdmin={isAdmin} />}
-          {page === 'siphon' && <SiphonPage isAdmin={isAdmin} initialFilter={siphonFilter} />}
-          {page === 'sonar' && <SonarPage isAdmin={isAdmin} initialTarget={sonarTarget} />}
-          {page === 'arbiter' && <ArbiterPage isAdmin={isAdmin} />}
-          {page === 'sentinel' && <SentinelPage isAdmin={isAdmin} />}
-          {page === 'reports' && <ReportsPage />}
-          {page === 'sensors' && <SensorsPage isAdmin={isAdmin} />}
-          {page === 'settings' && <SettingsPage status={status} isAdmin={isAdmin} />}
-        </main>
-      </div>
 
-      <AiDrawer open={aiOpen} onOpenChange={setAiOpen} isAdmin={isAdmin} />
+          <button
+            type="button"
+            className={`btn btn-sm ${page === 'settings' ? 'btn-amber' : ''}`}
+            style={{ height: 28 }}
+            onClick={() => setPage('settings')}
+          >
+            <Settings size={13} strokeWidth={1.6} />
+            Settings
+          </button>
+
+          <span className="hud-clock">
+            <span className="dot dot-amber" />
+            {clock}
+          </span>
+
+          <button
+            type="button"
+            className="btn btn-ghost btn-sm"
+            onClick={handleLogout}
+            title={`Signed in as ${me.username} (${me.role}) — Sign out`}
+            aria-label="Sign out"
+          >
+            <LogOut size={14} strokeWidth={1.6} />
+          </button>
+        </div>
+      </header>
+
+      <main className="console-main">
+        {page === 'dashboard' && (
+          <OverviewPage status={status} isAdmin={isAdmin} onNavigate={handleNavigate} />
+        )}
+        {page === 'atlas' && (
+          <AtlasPage status={status} onNavigate={handleNavigate} />
+        )}
+        {page === 'warden' && (
+          <WardenPage isAdmin={isAdmin} onNavigate={handleNavigate} onAskAi={handleAskAi} />
+        )}
+        {page === 'sensors' && <SensorsPage isAdmin={isAdmin} />}
+        {page === 'siphon' && (
+          <SiphonPage isAdmin={isAdmin} initialFilter={siphonFilter} />
+        )}
+        {page === 'sonar' && (
+          <SonarPage isAdmin={isAdmin} initialTarget={sonarTarget} />
+        )}
+        {page === 'arbiter' && <ArbiterPage isAdmin={isAdmin} />}
+        {page === 'aegis' && <SentinelPage isAdmin={isAdmin} />}
+        {page === 'dossier' && (
+          <ReportsPage
+            initialTarget={dossierTarget}
+            onNavigate={handleNavigate}
+            onAskAi={handleAskAi}
+          />
+        )}
+        {page === 'settings' && <SettingsPage status={status} isAdmin={isAdmin} />}
+      </main>
+
+      <button
+        type="button"
+        className="ai-edge-tab"
+        onClick={() => setAiOpen(true)}
+        title="Open AI Security Analyst"
+      >
+        <Bot size={14} strokeWidth={1.6} color="var(--amber)" />
+        <span>AI</span>
+      </button>
+
+      <AiDrawer
+        open={aiOpen}
+        onOpenChange={setAiOpen}
+        isAdmin={isAdmin}
+        initialPrompt={aiSeedPrompt}
+        onConsumedPrompt={() => setAiSeedPrompt('')}
+      />
     </div>
   );
 }

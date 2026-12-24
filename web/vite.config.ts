@@ -1,6 +1,9 @@
 import { defineConfig } from 'vite';
 import react from '@vitejs/plugin-react';
 
+const apiTarget = process.env.ASHWIRE_API_URL || 'https://127.0.0.1:8443';
+const wsTarget = apiTarget.replace(/^http/, 'ws');
+
 export default defineConfig({
   plugins: [react()],
   server: {
@@ -8,17 +11,17 @@ export default defineConfig({
     port: 5173,
     proxy: {
       '/api': {
-        target: 'https://127.0.0.1:8443',
+        target: apiTarget,
         changeOrigin: true,
         secure: false,
       },
       '/bootstrap': {
-        target: 'https://127.0.0.1:8443',
+        target: apiTarget,
         changeOrigin: true,
         secure: false,
       },
       '/ws': {
-        target: 'wss://127.0.0.1:8443',
+        target: wsTarget,
         ws: true,
         secure: false,
       },

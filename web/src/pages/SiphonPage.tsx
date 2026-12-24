@@ -1,9 +1,9 @@
 import React, { useCallback, useEffect, useState } from 'react';
-import * as Tabs from '@radix-ui/react-tabs';
-import { Download, KeyRound, Play, Sparkles, Square, Trash2, Upload } from 'lucide-react';
+import * as Switch from '@radix-ui/react-switch';
+import { ChevronDown, ChevronRight, Download, KeyRound, Sparkles, Upload } from 'lucide-react';
 import { api } from '../lib/api';
 import { formatBytes, formatHexDump, formatNum, hexToAscii } from '../lib/format';
-import type { SiphonPacketDetail, SiphonPacketSummary } from '../lib/types';
+import type { DeviceItem, DevicesResponse, SiphonPacketDetail, SiphonPacketSummary } from '../lib/types';
 import { useToast } from '../components/ToastContext';
 
 interface PacketsResp {
@@ -11,8 +11,19 @@ interface PacketsResp {
   capture_mode: number;
   ring_total: number;
   matched: number;
+  bpf?: string;
   packets: SiphonPacketSummary[];
-  stats: { total: number; tcp: number; udp: number; dns: number; arp: number; icmp: number };
+  stats: {
+    total: number;
+    tcp: number;
+    udp: number;
+    dns: number;
+    tls?: number;
+    http?: number;
+    arp: number;
+    icmp: number;
+    dhcp?: number;
+  };
 }
 
 interface IoGraphResp {
@@ -47,15 +58,50 @@ interface ObjectsResp {
   }>;
 }
 
+const PROTO_CHIPS = [
+  'ALL',
+  'TCP',
+  'UDP',
+  'DNS',
+  'HTTP',
+  'TLS',
+  'QUIC',
+  'ARP',
+  'ICMP',
+  '!ARP',
+  'SMB2',
+  'KRB',
+  'MQTT',
+  'MODBUS',
+];
+
+function protoColor(p: string): string {
+  const u = (p || '').toUpperCase();
+  if (u === 'HTTP' || u === 'TLS' || u === 'HTTPS') return 'var(--amber)';
+  if (u === 'DNS' || u === 'UDP') return '#7BA6D4';
+  if (u === 'ICMP' || u === 'ARP') return '#FF6B70';
+  return 'var(--ink-primary)';
+}
+
 export function SiphonPage({ isAdmin, initialFilter = '' }: { isAdmin: boolean; initialFilter?: string }) {
   const { push } = useToast();
-  const [tab, setTab] = useState('packets');
+  const [view, setView] = useState<'packets' | 'conversations' | 'graph' | 'files' | 'stream'>('packets');
+  const [devices, setDevices] = useState<DeviceItem[]>([]);
+  const [selectedDevice, setSelectedDevice] = useState('');
+  const [hideArp, setHideArp] = useState(true);
+  const [protoChip, setProtoChip] = useState('ALL');
+  const [timeFmt, setTimeFmt] = useState<'clock' | 'rel' | 'delta'>('clock');
+  const [paused, setPaused] = useState(false);
+
   const [filterInput, setFilterInput] = useState(initialFilter);
   const [appliedFilter, setAppliedFilter] = useState(initialFilter);
-  const [nlPrompt, setNlPrompt] = useState('');
+  const [advOpen, setAdvOpen] = useState(false);
+  const [bpfInput, setBpfInput] = useState('');
+
   const [pktResp, setPktResp] = useState<PacketsResp | null>(null);
   const [detail, setDetail] = useState<SiphonPacketDetail | null>(null);
-  const [activeLayerIdx, setActiveLayerIdx] = useState(-1);
+  const [showHex, setShowHex] = useState(false);
+  const [expandedLayer, setExpandedLayer] = useState<number>(-1);
 
   const [convs, setConvs] = useState<ConvResp['conversations']>([]);
   const [ioGraph, setIoGraph] = useState<IoGraphResp | null>(null);
@@ -72,71 +118,85 @@ export function SiphonPage({ isAdmin, initialFilter = '' }: { isAdmin: boolean; 
   } | null>(null);
 
   useEffect(() => {
+    api
+      .get<DevicesResponse>('/api/devices')
+      .then((r) => setDevices(r.devices || []))
+      .catch(() => {});
+  }, []);
+
+  useEffect(() => {
     if (initialFilter) {
       setFilterInput(initialFilter);
       setAppliedFilter(initialFilter);
     }
   }, [initialFilter]);
 
-  const loadPackets = useCallback(() => {
-    const params = new URLSearchParams({ limit: '120' });
-    if (appliedFilter.trim()) params.set('filter', appliedFilter.trim());
-    api.get<PacketsResp>(`/api/siphon/packets?${params.toString()}`).then(setPktResp).catch(() => {});
-  }, [appliedFilter]);
+  const composeFilter = useCallback(() => {
+    const parts: string[] = [];
+    if (selectedDevice) parts.push(`ip == ${selectedDevice}`);
+    if (hideArp && protoChip !== 'ARP') parts.push('!arp');
+    if (protoChip !== 'ALL') {
+      if (protoChip === '!ARP') parts.push('!arp');
+      else parts.push(protoChip.toLowerCase());
+    }
+    if (appliedFilter.trim()) parts.push(`(${appliedFilter.trim()})`);
+    return parts.join(' && ');
+  }, [selectedDevice, hideArp, protoChip, appliedFilter]);
 
-  const loadPacketDetail = useCallback((num: number) => {
-    setActiveLayerIdx(-1);
-    api.get<SiphonPacketDetail>(`/api/siphon/packets/${num}`).then(setDetail).catch(() => {});
-  }, []);
+  const loadPackets = useCallback(() => {
+    if (paused) return;
+    const expr = composeFilter();
+    const params = new URLSearchParams({ limit: '160' });
+    if (expr) params.set('filter', expr);
+    api
+      .get<PacketsResp>(`/api/siphon/packets?${params.toString()}`)
+      .then((res) => {
+        setPktResp(res);
+        if (res.bpf !== undefined && !bpfInput) setBpfInput(res.bpf);
+      })
+      .catch(() => {});
+  }, [composeFilter, paused, bpfInput]);
 
   useEffect(() => {
     loadPackets();
-    const id = window.setInterval(loadPackets, 4000);
-    return () => window.clearInterval(id);
+    const t = window.setInterval(loadPackets, 3000);
+    return () => window.clearInterval(t);
   }, [loadPackets]);
 
   useEffect(() => {
-    if (tab === 'conversations') {
+    if (view === 'conversations') {
       api
         .get<ConvResp>('/api/siphon/conversations?sort=0')
         .then((r) => setConvs(r.conversations || []))
         .catch(() => {});
     }
-    if (tab === 'iograph') {
+    if (view === 'graph') {
       api.get<IoGraphResp>('/api/siphon/iograph').then(setIoGraph).catch(() => {});
     }
-    if (tab === 'objects') {
+    if (view === 'files') {
       api
         .get<ObjectsResp>('/api/siphon/objects')
         .then((r) => setObjects(r.objects || []))
         .catch(() => {});
     }
-  }, [tab]);
+  }, [view]);
 
-  async function translateNaturalFilter() {
-    if (!nlPrompt.trim()) return;
+  function inspectPacket(num: number) {
+    setExpandedLayer(-1);
+    api.get<SiphonPacketDetail>(`/api/siphon/packets/${num}`).then(setDetail).catch(() => {});
+  }
+
+  async function runAiFilter() {
+    if (!filterInput.trim()) return;
     try {
-      const res = await api.post<{ ok: boolean; filter: string }>('/api/ai/chat', { nl_filter: nlPrompt.trim() });
+      const res = await api.post<{ ok: boolean; filter: string }>('/api/ai/chat', { nl_filter: filterInput.trim() });
       if (res.filter) {
         setFilterInput(res.filter);
         setAppliedFilter(res.filter);
-        push(`Filter generated: ${res.filter}`);
+        push(`AI Filter: ${res.filter}`);
       }
     } catch (err) {
-      push(err instanceof Error ? err.message : 'Unable to generate filter', 'error');
-    }
-  }
-
-  async function loadStream(e?: React.FormEvent) {
-    if (e) e.preventDefault();
-    const { ip_a, port_a, ip_b, port_b } = streamReq;
-    if (!ip_a || !port_a || !ip_b || !port_b) return;
-    try {
-      const q = new URLSearchParams({ ip_a, port_a, ip_b, port_b }).toString();
-      const res = await api.get<NonNullable<typeof streamData>>(`/api/siphon/stream?${q}`);
-      setStreamData(res);
-    } catch (err) {
-      push(err instanceof Error ? err.message : 'Stream reconstruction failed', 'error');
+      push(err instanceof Error ? err.message : 'AI filter failed', 'error');
     }
   }
 
@@ -149,7 +209,7 @@ export function SiphonPage({ isAdmin, initialFilter = '' }: { isAdmin: boolean; 
         '/api/siphon/pcap/upload?run_ids=1',
         buf,
       );
-      push(`PCAP replayed: ${res.packets} packets, ${res.alerts} alerts across ${res.hosts} hosts`);
+      push(`PCAP loaded: ${res.packets} packets, ${res.alerts} alerts`);
       loadPackets();
     } catch (err) {
       push(err instanceof Error ? err.message : 'PCAP upload failed', 'error');
@@ -164,7 +224,7 @@ export function SiphonPage({ isAdmin, initialFilter = '' }: { isAdmin: boolean; 
     try {
       const text = await file.text();
       const res = await api.postRaw<{ entries_loaded: number }>('/api/siphon/keylog', text, 'text/plain');
-      push(`Loaded ${res.entries_loaded} TLS keylog entries`);
+      push(`Loaded ${res.entries_loaded} TLS session keys`);
     } catch (err) {
       push(err instanceof Error ? err.message : 'Keylog upload failed', 'error');
     } finally {
@@ -172,527 +232,470 @@ export function SiphonPage({ isAdmin, initialFilter = '' }: { isAdmin: boolean; 
     }
   }
 
-  const activeLayer = activeLayerIdx >= 0 ? detail?.layers[activeLayerIdx] : null;
+  async function loadStream(req = streamReq) {
+    if (!req.ip_a || !req.port_a || !req.ip_b || !req.port_b) return;
+    try {
+      const q = new URLSearchParams(req).toString();
+      const res = await api.get<NonNullable<typeof streamData>>(`/api/siphon/stream?${q}`);
+      setStreamData(res);
+    } catch (err) {
+      push(err instanceof Error ? err.message : 'Follow stream failed', 'error');
+    }
+  }
+
+  const pkts = pktResp?.packets || [];
+  const baseTs = pkts[0]?.ts || 0;
+  const activeLayer = expandedLayer >= 0 ? detail?.layers[expandedLayer] : null;
   const capturing = (pktResp?.capture_mode ?? 0) > 0;
 
-  // Compute SVG chart path for I/O Graph
+  // I/O Graph SVG
   const buckets = ioGraph?.buckets || [];
   const maxPkts = Math.max(1, ...buckets.map((b) => b.pkts));
-  const chartW = 780;
-  const chartH = 220;
-  const padL = 44;
-  const padR = 16;
-  const padT = 16;
-  const padB = 28;
-  const plotW = chartW - padL - padR;
-  const plotH = chartH - padT - padB;
-  const linePath = (getter: (b: IoGraphResp['buckets'][number]) => number) =>
+  const chartW = 760,
+    chartH = 210,
+    padL = 42,
+    padR = 14,
+    padT = 14,
+    padB = 26;
+  const plotW = chartW - padL - padR,
+    plotH = chartH - padT - padB;
+  const mkPath = (fn: (b: IoGraphResp['buckets'][number]) => number) =>
     buckets
       .map((b, i) => {
         const x = padL + (buckets.length <= 1 ? 0 : (i / (buckets.length - 1)) * plotW);
-        const y = padT + plotH - (getter(b) / maxPkts) * plotH;
+        const y = padT + plotH - (fn(b) / maxPkts) * plotH;
         return `${i === 0 ? 'M' : 'L'}${x.toFixed(1)},${y.toFixed(1)}`;
       })
       .join(' ');
 
   return (
-    <>
-      <div className="page-header">
-        <div className="page-header-copy">
-          <h1>Siphon packet forensics</h1>
-          <p className="page-subtitle">
-            Live packet capture, Wireshark-style display filters, protocol dissection, TCP stream decryption, and offline PCAP analysis.
-          </p>
-        </div>
-        <div className="page-actions">
-          <span className="badge mono">
-            <span className={`dot ${capturing ? 'dot-signal' : ''}`} />
-            {capturing ? 'Capturing' : 'Idle'} · {formatNum(pktResp?.ring_total ?? 0)} in buffer
+    <div className="console-split">
+      {/* LEFT RAIL: Select Device + Capture Controls + PCAP + Protocol Mix (exact siphon.png) */}
+      <aside className="console-rail">
+        <div className="panel-head-plain">
+          <div>
+            <div className="panel-title">SIPHON</div>
+            <div className="muted" style={{ fontSize: 11.5 }}>
+              Packet Inspector — live device traffic
+            </div>
+          </div>
+          <span className="pill pill-amber">
+            <span className={`dot ${capturing ? 'dot-ember' : ''}`} />
+            {capturing ? 'Live Capture' : 'Idle'}
           </span>
-          {isAdmin && (
-            <>
+        </div>
+
+        {/* Select Device */}
+        <div style={{ display: 'flex', flexDirection: 'column', gap: 5 }}>
+          <div className="panel-head-plain">
+            <span className="field-label">Select Device</span>
+            <span className="mono" style={{ fontSize: 11.5, color: 'var(--amber)' }}>
+              {selectedDevice || 'All devices'}
+            </span>
+          </div>
+          <div style={{ display: 'flex', flexDirection: 'column', gap: 3, maxHeight: 175, overflowY: 'auto' }}>
+            <button
+              type="button"
+              className="rail-row"
+              data-selected={selectedDevice === ''}
+              style={{ padding: '5px 9px', textAlign: 'left' }}
+              onClick={() => setSelectedDevice('')}
+            >
+              <span style={{ display: 'inline-flex', alignItems: 'center', gap: 7, fontSize: 12 }}>
+                <span className="dot dot-amber" /> All LAN devices
+              </span>
+            </button>
+            {devices.map((d) => (
               <button
+                key={d.ip}
                 type="button"
-                className="btn btn-primary"
-                onClick={() =>
-                  api
-                    .post('/api/siphon/start', {})
-                    .then(() => {
-                      push('Live capture started');
-                      loadPackets();
-                    })
-                    .catch((err) => push(err.message, 'error'))
-                }
+                className="rail-row"
+                data-selected={selectedDevice === d.ip}
+                style={{ padding: '5px 9px', textAlign: 'left' }}
+                onClick={() => setSelectedDevice(d.ip)}
               >
-                <Play size={14} strokeWidth={1.5} />
-                Start capture
+                <span style={{ display: 'inline-flex', alignItems: 'center', gap: 7 }}>
+                  <span className={`dot ${d.arp_blocked || d.risk >= 60 ? 'dot-ember' : 'dot-amber'}`} />
+                  <span className="mono" style={{ fontSize: 12 }}>
+                    {d.ip}
+                  </span>
+                </span>
+                <span className="muted truncate" style={{ fontSize: 11, maxWidth: 95 }}>
+                  {d.hostname}
+                </span>
               </button>
+            ))}
+          </div>
+        </div>
+
+        {/* Capture Controls */}
+        <div style={{ display: 'flex', flexDirection: 'column', gap: 8, paddingTop: 6, borderTop: '1px solid var(--border-subtle)' }}>
+          <div className="panel-head-plain">
+            <span className="field-label">Capture Controls</span>
+            <span className="mono" style={{ fontSize: 11, color: paused ? 'var(--ink-muted)' : 'var(--amber)' }}>
+              {paused ? 'paused' : 'live'}
+            </span>
+          </div>
+          <div style={{ display: 'flex', gap: 6 }}>
+            <button type="button" className={`btn btn-sm ${paused ? 'btn-amber' : ''}`} onClick={() => setPaused((v) => !v)}>
+              {paused ? 'Resume' : 'Pause'}
+            </button>
+            {isAdmin && (
               <button
                 type="button"
-                className="btn"
-                onClick={() =>
-                  api
-                    .post('/api/siphon/stop')
-                    .then(() => {
-                      push('Capture stopped');
-                      loadPackets();
-                    })
-                    .catch((err) => push(err.message, 'error'))
-                }
-              >
-                <Square size={13} strokeWidth={1.5} />
-                Stop
-              </button>
-              <button
-                type="button"
-                className="btn"
+                className="btn btn-sm"
                 onClick={() =>
                   api
                     .post('/api/siphon/clear')
                     .then(() => {
-                      push('Packet buffer cleared');
                       setDetail(null);
+                      push('Packet list cleared');
                       loadPackets();
                     })
                     .catch((err) => push(err.message, 'error'))
                 }
               >
-                <Trash2 size={14} strokeWidth={1.5} />
-                Clear
+                Clear List
               </button>
-              <label className="btn" style={{ cursor: 'pointer' }}>
-                <Upload size={14} strokeWidth={1.5} />
-                Upload PCAP
-                <input type="file" accept=".pcap,.pcapng,.cap" hidden onChange={handlePcapUpload} />
-              </label>
-            </>
+            )}
+          </div>
+          <div className="kv-row">
+            <span style={{ fontSize: 12, color: 'var(--ink-secondary)' }}>Hide background ARP noise</span>
+            <Switch.Root className="switch-root" checked={hideArp} onCheckedChange={setHideArp}>
+              <Switch.Thumb className="switch-thumb" />
+            </Switch.Root>
+          </div>
+        </div>
+
+        {/* Advanced Capture (BPF + TLS Keylog) */}
+        <div className="panel" style={{ padding: '7px 10px', gap: 7 }}>
+          <button
+            type="button"
+            className="btn-ghost"
+            style={{
+              display: 'flex',
+              justifyContent: 'space-between',
+              alignItems: 'center',
+              width: '100%',
+              border: 0,
+              padding: 0,
+              fontSize: 12,
+              fontWeight: 500,
+            }}
+            onClick={() => setAdvOpen((v) => !v)}
+          >
+            <span style={{ display: 'inline-flex', alignItems: 'center', gap: 5 }}>
+              {advOpen ? <ChevronDown size={13} /> : <ChevronRight size={13} />}
+              Advanced Capture
+            </span>
+            <span className="mono muted" style={{ fontSize: 10.5 }}>
+              BPF · TLS Decrypt
+            </span>
+          </button>
+
+          {advOpen && (
+            <div style={{ display: 'flex', flexDirection: 'column', gap: 7, paddingTop: 6, borderTop: '1px solid var(--border-subtle)' }}>
+              <div style={{ display: 'flex', gap: 5 }}>
+                <input
+                  className="input mono"
+                  value={bpfInput}
+                  onChange={(e) => setBpfInput(e.target.value)}
+                  placeholder="BPF kernel filter (e.g. port 443)"
+                  disabled={!isAdmin}
+                />
+                {isAdmin && (
+                  <button
+                    type="button"
+                    className="btn btn-sm btn-amber"
+                    onClick={() =>
+                      api
+                        .post('/api/siphon/bpf', { bpf: bpfInput.trim() })
+                        .then(() => push('Kernel BPF updated'))
+                        .catch((err) => push(err.message, 'error'))
+                    }
+                  >
+                    Set
+                  </button>
+                )}
+              </div>
+              {isAdmin && (
+                <label className="btn btn-sm" style={{ cursor: 'pointer', justifyContent: 'center' }}>
+                  <KeyRound size={12} />
+                  Upload SSLKEYLOGFILE
+                  <input type="file" hidden onChange={handleKeylogUpload} />
+                </label>
+              )}
+            </div>
           )}
         </div>
-      </div>
 
-      <Tabs.Root value={tab} onValueChange={setTab}>
-        <Tabs.List className="tabs-list">
-          <Tabs.Trigger className="tabs-trigger" value="packets">
-            Live packets
-          </Tabs.Trigger>
-          <Tabs.Trigger className="tabs-trigger" value="iograph">
-            I/O graph
-          </Tabs.Trigger>
-          <Tabs.Trigger className="tabs-trigger" value="conversations">
-            Conversations
-          </Tabs.Trigger>
-          <Tabs.Trigger className="tabs-trigger" value="stream">
-            Follow stream &amp; TLS
-          </Tabs.Trigger>
-          <Tabs.Trigger className="tabs-trigger" value="objects">
-            Carved files
-          </Tabs.Trigger>
-        </Tabs.List>
+        {/* Protocol Mix (exact siphon.png 2x4 grid) */}
+        <div style={{ display: 'flex', flexDirection: 'column', gap: 6, paddingTop: 6, borderTop: '1px solid var(--border-subtle)' }}>
+          <div className="panel-head-plain">
+            <span className="field-label">Protocol Mix</span>
+            <span className="mono muted" style={{ fontSize: 11 }}>
+              {formatNum(pktResp?.stats.total ?? 0)} total
+            </span>
+          </div>
+          <div className="grid-2" style={{ gap: '4px 12px', fontSize: 12 }}>
+            {[
+              { name: 'TCP', val: pktResp?.stats.tcp ?? 0, dot: 'dot-ember' },
+              { name: 'UDP', val: pktResp?.stats.udp ?? 0, dot: 'dot-amber' },
+              { name: 'DNS', val: pktResp?.stats.dns ?? 0, dot: 'dot-steel' },
+              { name: 'TLS', val: pktResp?.stats.tls ?? 0, dot: 'dot-amber' },
+              { name: 'HTTP', val: pktResp?.stats.http ?? 0, dot: 'dot-amber' },
+              { name: 'ARP', val: pktResp?.stats.arp ?? 0, dot: 'dot-ember' },
+              { name: 'ICMP', val: pktResp?.stats.icmp ?? 0, dot: 'dot-ember' },
+              { name: 'DHCP', val: pktResp?.stats.dhcp ?? 0, dot: '' },
+            ].map((pm) => (
+              <div key={pm.name} className="kv-row">
+                <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6, fontSize: 11.5 }}>
+                  <span className={`dot ${pm.dot}`} />
+                  {pm.name}
+                </span>
+                <span className="mono" style={{ color: pm.val > 0 ? 'var(--amber)' : 'var(--ink-faint)', fontSize: 11.5 }}>
+                  {formatNum(pm.val)}
+                </span>
+              </div>
+            ))}
+          </div>
+        </div>
+      </aside>
 
-        <Tabs.Content value="packets" style={{ marginTop: 16, display: 'flex', flexDirection: 'column', gap: 14 }}>
-          <div className="card">
-            <div className="grid-2" style={{ gap: 12 }}>
+      {/* RIGHT WORKSPACE */}
+      <section className="console-work">
+        <div className="panel panel-flush">
+          {/* Top Traffic Bar */}
+          <div className="panel-head">
+            <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+              <span className="panel-title mono">
+                TRAFFIC · {selectedDevice || 'ALL'}
+              </span>
+              <span className="pill pill-amber mono">{formatNum(pktResp?.matched ?? pkts.length)} pkts</span>
+            </div>
+
+            <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
+              <div className="seg-group">
+                <button type="button" className="seg-btn" data-active={view === 'packets'} onClick={() => setView('packets')}>
+                  Packets
+                </button>
+                <button type="button" className="seg-btn" data-active={view === 'conversations'} onClick={() => setView('conversations')}>
+                  Conversations
+                </button>
+                <button type="button" className="seg-btn" data-active={view === 'graph'} onClick={() => setView('graph')}>
+                  Traffic Graph
+                </button>
+                <button type="button" className="seg-btn" data-active={view === 'files'} onClick={() => setView('files')}>
+                  Files
+                </button>
+                <button type="button" className="seg-btn" data-active={view === 'stream'} onClick={() => setView('stream')}>
+                  Stream
+                </button>
+              </div>
+              <a className="btn btn-sm" href="/api/siphon/export">
+                <Download size={12} />
+                Export
+              </a>
+              {isAdmin && (
+                <label className="btn btn-sm" style={{ cursor: 'pointer' }}>
+                  <Upload size={12} />
+                  Open File
+                  <input type="file" accept=".pcap,.pcapng,.cap" hidden onChange={handlePcapUpload} />
+                </label>
+              )}
+              <div className="seg-group">
+                {(['clock', 'rel', 'delta'] as const).map((tf) => (
+                  <button
+                    key={tf}
+                    type="button"
+                    className="seg-btn"
+                    style={{ height: 24, padding: '0 7px', fontSize: 11 }}
+                    data-active={timeFmt === tf}
+                    onClick={() => setTimeFmt(tf)}
+                  >
+                    {tf === 'clock' ? 'Clock' : tf === 'rel' ? 'Rel' : 'Delta'}
+                  </button>
+                ))}
+              </div>
+            </div>
+          </div>
+
+          {/* Display Filter + 14 Quick Protocol Chips */}
+          {view === 'packets' && (
+            <div style={{ padding: '10px 12px', display: 'flex', flexDirection: 'column', gap: 8, borderBottom: '1px solid var(--border-hairline)' }}>
               <form
                 onSubmit={(e) => {
                   e.preventDefault();
                   setAppliedFilter(filterInput);
                 }}
-                className="field"
+                style={{ display: 'flex', alignItems: 'center', gap: 8 }}
               >
-                <label className="field-label" htmlFor="s-flt">
-                  Display filter (BPF / Wireshark syntax)
-                </label>
-                <div style={{ display: 'flex', gap: 8 }}>
-                  <input
-                    id="s-flt"
-                    className="input mono"
-                    value={filterInput}
-                    onChange={(e) => setFilterInput(e.target.value)}
-                    placeholder="e.g. tcp && dst.port == 443 || dns"
-                    style={{
-                      borderColor: pktResp && !pktResp.filter_valid ? 'var(--ember)' : undefined,
-                    }}
-                  />
-                  <button type="submit" className="btn btn-primary">
-                    Apply
-                  </button>
-                  {appliedFilter && (
-                    <button
-                      type="button"
-                      className="btn"
-                      onClick={() => {
-                        setFilterInput('');
-                        setAppliedFilter('');
-                      }}
-                    >
-                      Reset
-                    </button>
-                  )}
-                </div>
-                <span className="field-hint">
-                  Matched {pktResp?.matched ?? 0} packets · TCP {pktResp?.stats.tcp ?? 0} · UDP {pktResp?.stats.udp ?? 0} · DNS{' '}
-                  {pktResp?.stats.dns ?? 0}
+                <span className="muted" style={{ fontSize: 12, whiteSpace: 'nowrap' }}>
+                  Filter:
                 </span>
+                <input
+                  className="input mono"
+                  value={filterInput}
+                  onChange={(e) => setFilterInput(e.target.value)}
+                  placeholder="e.g. !arp and tcp.port == 443 · or type plain English & click AI FILTER"
+                  style={{ borderColor: pktResp && !pktResp.filter_valid ? 'var(--ember)' : undefined }}
+                />
+                <button type="submit" className="btn btn-sm btn-amber" style={{ height: 32 }}>
+                  Apply
+                </button>
+                <button type="button" className="btn btn-sm" style={{ height: 32 }} onClick={runAiFilter}>
+                  <Sparkles size={12} />
+                  AI FILTER
+                </button>
               </form>
 
-              <div className="field">
-                <label className="field-label" htmlFor="s-nl">
-                  Plain-English filter helper
-                </label>
-                <div style={{ display: 'flex', gap: 8 }}>
-                  <input
-                    id="s-nl"
-                    className="input"
-                    value={nlPrompt}
-                    onChange={(e) => setNlPrompt(e.target.value)}
-                    placeholder="e.g. show DNS queries from 192.168.1.50"
-                  />
-                  <button type="button" className="btn" onClick={translateNaturalFilter}>
-                    <Sparkles size={14} strokeWidth={1.5} />
-                    Convert
+              <div className="chip-group">
+                {PROTO_CHIPS.map((c) => (
+                  <button
+                    key={c}
+                    type="button"
+                    className="chip"
+                    data-active={protoChip === c}
+                    onClick={() => setProtoChip(c)}
+                  >
+                    {c}
                   </button>
-                </div>
-                <span className="field-hint">Converts plain descriptions into display filter expressions.</span>
-              </div>
-            </div>
-          </div>
-
-          <div className="card card-flush">
-            <div className="table-wrap" style={{ maxHeight: 330, overflowY: 'auto' }}>
-              <table className="data-table">
-                <thead>
-                  <tr>
-                    <th>#</th>
-                    <th>Protocol</th>
-                    <th>Source</th>
-                    <th>Destination</th>
-                    <th>Len</th>
-                    <th>Info / Domain</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {(pktResp?.packets || []).length === 0 ? (
-                    <tr>
-                      <td colSpan={6}>
-                        <div className="empty-state">
-                          <span className="empty-state-title">No packets in buffer</span>
-                          <span>Start capture or upload a .pcap file to inspect packets.</span>
-                        </div>
-                      </td>
-                    </tr>
-                  ) : (
-                    (pktResp?.packets || []).map((p) => (
-                      <tr
-                        key={p.num}
-                        data-selected={detail?.num === p.num}
-                        style={{ cursor: 'pointer' }}
-                        onClick={() => loadPacketDetail(p.num)}
-                      >
-                        <td className="mono muted">{p.num}</td>
-                        <td>
-                          <span className="badge mono">{p.protocol}</span>
-                        </td>
-                        <td className="mono" style={{ fontSize: 12 }}>
-                          {p.src_ip}
-                          {p.src_port ? `:${p.src_port}` : ''}
-                        </td>
-                        <td className="mono" style={{ fontSize: 12 }}>
-                          {p.dst_ip}
-                          {p.dst_port ? `:${p.dst_port}` : ''}
-                        </td>
-                        <td className="mono muted">{p.length}</td>
-                        <td className="secondary truncate" style={{ maxWidth: 360 }}>
-                          {p.domain ? `[${p.domain}] ` : ''}
-                          {p.info}
-                        </td>
-                      </tr>
-                    ))
-                  )}
-                </tbody>
-              </table>
-            </div>
-          </div>
-
-          {/* Synchronized PDU Layer Tree + Raw Hex Inspector */}
-          <div className="grid-2">
-            <div className="card">
-              <div className="card-head-plain">
-                <h2>Protocol layers {detail ? `— Packet #${detail.num}` : ''}</h2>
-                {detail &&
-                  detail.src_port &&
-                  detail.dst_port &&
-                  !['UDP', 'DNS', 'ICMP', 'ARP', 'DHCP', 'NTP', 'QUIC'].includes(detail.protocol.toUpperCase()) && (
-                    <button
-                      type="button"
-                      className="btn btn-sm"
-                      onClick={() => {
-                        setStreamReq({
-                          ip_a: detail.src_ip,
-                          port_a: detail.src_port,
-                          ip_b: detail.dst_ip,
-                          port_b: detail.dst_port,
-                        });
-                        setTab('stream');
-                      }}
-                    >
-                      Follow TCP stream
-                    </button>
-                  )}
-              </div>
-              {detail ? (
-                <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
-                  {detail.layers.map((lay, i) => (
-                    <button
-                      key={i}
-                      type="button"
-                      className="card"
-                      style={{
-                        textAlign: 'left',
-                        padding: '10px 12px',
-                        gap: 4,
-                        backgroundColor: activeLayerIdx === i ? 'var(--bg-surface-3)' : 'var(--bg-surface-2)',
-                        borderColor: activeLayerIdx === i ? 'var(--border-focus)' : 'var(--border-hairline)',
-                      }}
-                      onClick={() => setActiveLayerIdx(activeLayerIdx === i ? -1 : i)}
-                    >
-                      <div style={{ display: 'flex', justifyContent: 'space-between', width: '100%' }}>
-                        <span style={{ fontWeight: 500, fontSize: 13 }}>{lay.name}</span>
-                        <span className="mono muted" style={{ fontSize: 11.5 }}>
-                          offset {lay.offset} · {lay.length} B
-                        </span>
-                      </div>
-                      <span className="secondary" style={{ fontSize: 12 }}>
-                        {lay.summary}
-                      </span>
-                      {lay.fields && (
-                        <pre
-                          className="mono muted"
-                          style={{ margin: '4px 0 0', fontSize: 11.5, whiteSpace: 'pre-wrap' }}
-                        >
-                          {lay.fields}
-                        </pre>
-                      )}
-                    </button>
-                  ))}
-                </div>
-              ) : (
-                <div className="empty-state">
-                  <span className="empty-state-title">Select a packet above</span>
-                  <span>Click any layer to highlight its exact byte range in the hex inspector.</span>
-                </div>
-              )}
-            </div>
-
-            <div className="card">
-              <div className="card-head-plain">
-                <h2>Hex &amp; ASCII bytes</h2>
-                {activeLayer && (
-                  <span className="badge mono">
-                    [{activeLayer.offset}..{activeLayer.offset + activeLayer.length}] highlighted
-                  </span>
-                )}
-              </div>
-              <pre className="hex-dump">
-                {detail
-                  ? formatHexDump(detail.raw_hex, activeLayer ? activeLayer.offset : -1, activeLayer ? activeLayer.length : 0)
-                  : 'Select a packet to inspect raw Ethernet / IP / transport payload bytes.'}
-              </pre>
-            </div>
-          </div>
-        </Tabs.Content>
-
-        <Tabs.Content value="iograph" style={{ marginTop: 16 }}>
-          <div className="card">
-            <div className="card-head-plain">
-              <div>
-                <h2>Protocol I/O traffic graph</h2>
-                <p className="muted" style={{ fontSize: 12.5 }}>
-                  Time-bucketed packet throughput ({ioGraph?.total_pkts ?? 0} packets · {formatBytes(ioGraph?.total_bytes ?? 0)}).
-                </p>
-              </div>
-              <div style={{ display: 'flex', gap: 14, fontSize: 12 }} className="secondary">
-                <span>
-                  <span className="dot" style={{ background: '#ECE8E2', marginRight: 6 }} />
-                  Total
-                </span>
-                <span>
-                  <span className="dot dot-steel" style={{ marginRight: 6 }} />
-                  TCP
-                </span>
-                <span>
-                  <span className="dot dot-amber" style={{ marginRight: 6 }} />
-                  DNS
-                </span>
-              </div>
-            </div>
-
-            {buckets.length === 0 ? (
-              <div className="empty-state">
-                <span className="empty-state-title">No packet buckets available yet</span>
-              </div>
-            ) : (
-              <svg viewBox={`0 0 ${chartW} ${chartH}`} style={{ width: '100%', height: 'auto', display: 'block' }}>
-                {[0, 0.25, 0.5, 0.75, 1].map((frac) => {
-                  const y = padT + plotH * (1 - frac);
-                  return (
-                    <g key={frac}>
-                      <line
-                        x1={padL}
-                        x2={chartW - padR}
-                        y1={y}
-                        y2={y}
-                        stroke="rgba(236,232,226,0.08)"
-                        strokeWidth="1"
-                      />
-                      <text
-                        x={padL - 8}
-                        y={y + 4}
-                        textAnchor="end"
-                        fill="#8A847E"
-                        fontSize="10"
-                        fontFamily="JetBrains Mono, monospace"
-                      >
-                        {Math.round(maxPkts * frac)}
-                      </text>
-                    </g>
-                  );
-                })}
-                <path d={linePath((b) => b.pkts)} fill="none" stroke="#ECE8E2" strokeWidth="1.7" />
-                <path d={linePath((b) => b.tcp)} fill="none" stroke="#7BA6D4" strokeWidth="1.3" />
-                <path d={linePath((b) => b.dns)} fill="none" stroke="#FAB024" strokeWidth="1.3" />
-              </svg>
-            )}
-          </div>
-        </Tabs.Content>
-
-        <Tabs.Content value="conversations" style={{ marginTop: 16 }}>
-          <div className="card card-flush">
-            <div className="card-head">
-              <h2>Top endpoint conversations</h2>
-              <span className="badge mono">{convs.length}</span>
-            </div>
-            <div className="table-wrap">
-              <table className="data-table">
-                <thead>
-                  <tr>
-                    <th>Endpoint A ↔ Endpoint B</th>
-                    <th>Protocol / App</th>
-                    <th>Port</th>
-                    <th className="cell-right">Packets</th>
-                    <th className="cell-right">Volume</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {convs.length === 0 ? (
-                    <tr>
-                      <td colSpan={5}>
-                        <div className="empty-state">
-                          <span className="empty-state-title">No conversations recorded yet</span>
-                        </div>
-                      </td>
-                    </tr>
-                  ) : (
-                    convs.map((c, idx) => (
-                      <tr key={idx}>
-                        <td className="mono" style={{ fontSize: 12 }}>
-                          {c.ip_a} ↔ {c.ip_b}
-                        </td>
-                        <td>
-                          <span className="badge mono">{c.proto}</span>{' '}
-                          <span className="secondary" style={{ marginLeft: 4 }}>
-                            {c.top_app}
-                          </span>
-                        </td>
-                        <td className="mono muted">{c.top_port || '—'}</td>
-                        <td className="cell-right mono">{formatNum(c.total_pkts)}</td>
-                        <td className="cell-right mono">{formatBytes(c.total_bytes)}</td>
-                      </tr>
-                    ))
-                  )}
-                </tbody>
-              </table>
-            </div>
-          </div>
-        </Tabs.Content>
-
-        <Tabs.Content value="stream" style={{ marginTop: 16, display: 'flex', flexDirection: 'column', gap: 14 }}>
-          <div className="card">
-            <form onSubmit={loadStream} className="form-row">
-              <div className="field" style={{ flex: '1 1 160px' }}>
-                <label className="field-label">Client IP</label>
-                <input
-                  className="input mono"
-                  value={streamReq.ip_a}
-                  onChange={(e) => setStreamReq({ ...streamReq, ip_a: e.target.value })}
-                  placeholder="192.168.1.50"
-                />
-              </div>
-              <div className="field" style={{ width: 100 }}>
-                <label className="field-label">Port A</label>
-                <input
-                  className="input mono"
-                  value={streamReq.port_a}
-                  onChange={(e) => setStreamReq({ ...streamReq, port_a: e.target.value })}
-                  placeholder="54321"
-                />
-              </div>
-              <div className="field" style={{ flex: '1 1 160px' }}>
-                <label className="field-label">Server IP</label>
-                <input
-                  className="input mono"
-                  value={streamReq.ip_b}
-                  onChange={(e) => setStreamReq({ ...streamReq, ip_b: e.target.value })}
-                  placeholder="192.168.1.10"
-                />
-              </div>
-              <div className="field" style={{ width: 100 }}>
-                <label className="field-label">Port B</label>
-                <input
-                  className="input mono"
-                  value={streamReq.port_b}
-                  onChange={(e) => setStreamReq({ ...streamReq, port_b: e.target.value })}
-                  placeholder="443"
-                />
-              </div>
-              <button type="submit" className="btn btn-primary">
-                Reconstruct stream
-              </button>
-              {isAdmin && (
-                <label className="btn" style={{ cursor: 'pointer' }}>
-                  <KeyRound size={14} strokeWidth={1.5} />
-                  Upload SSLKEYLOGFILE
-                  <input type="file" hidden onChange={handleKeylogUpload} />
-                </label>
-              )}
-            </form>
-          </div>
-
-          {streamData && (
-            <div className="grid-2">
-              <div className="card">
-                <div className="card-head-plain">
-                  <h3>Client → Server ({formatBytes(streamData.c2s_bytes)})</h3>
-                  {streamData.decrypted && <span className="badge badge-signal">TLS decrypted</span>}
-                </div>
-                <pre className="hex-dump">{hexToAscii(streamData.c2s_hex) || '(empty)'}</pre>
-              </div>
-              <div className="card">
-                <div className="card-head-plain">
-                  <h3>Server → Client ({formatBytes(streamData.s2c_bytes)})</h3>
-                  {streamData.tls_info && <span className="muted" style={{ fontSize: 12 }}>{streamData.tls_info}</span>}
-                </div>
-                <pre className="hex-dump">{hexToAscii(streamData.s2c_hex) || '(empty)'}</pre>
+                ))}
               </div>
             </div>
           )}
-        </Tabs.Content>
 
-        <Tabs.Content value="objects" style={{ marginTop: 16 }}>
-          <div className="card card-flush">
-            <div className="card-head">
-              <h2>Carved HTTP &amp; SMB2 files</h2>
-              <span className="badge mono">{objects.length}</span>
+          {/* View Body */}
+          {view === 'packets' && (
+            <div className="table-wrap" style={{ maxHeight: 330, overflowY: 'auto' }}>
+              <table className="data-table mono" style={{ fontSize: 12 }}>
+                <thead>
+                  <tr>
+                    <th>NO</th>
+                    <th>TIME</th>
+                    <th>SOURCE</th>
+                    <th>DESTINATION</th>
+                    <th>PROTO</th>
+                    <th>LEN</th>
+                    <th>INFO</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {pkts.length === 0 ? (
+                    <tr>
+                      <td colSpan={7}>
+                        <div className="empty-state">No packets matching filter.</div>
+                      </td>
+                    </tr>
+                  ) : (
+                    pkts.map((p, idx) => {
+                      const prevTs = idx > 0 ? pkts[idx - 1].ts : p.ts;
+                      const timeStr =
+                        timeFmt === 'rel'
+                          ? `${(p.ts - baseTs).toFixed(3)}s`
+                          : timeFmt === 'delta'
+                            ? `+${(p.ts - prevTs).toFixed(3)}s`
+                            : p.ts > 1e9
+                              ? new Date(p.ts * 1000).toLocaleTimeString('en-GB', { hour12: false })
+                              : `${p.ts.toFixed(2)}s`;
+                      return (
+                        <tr
+                          key={p.num}
+                          data-selected={detail?.num === p.num}
+                          style={{ cursor: 'pointer' }}
+                          onClick={() => inspectPacket(p.num)}
+                        >
+                          <td className="muted">{p.num}</td>
+                          <td className="muted">{timeStr}</td>
+                          <td>{p.src_ip}</td>
+                          <td>{p.dst_ip}</td>
+                          <td style={{ color: protoColor(p.protocol), fontWeight: 600 }}>{p.protocol}</td>
+                          <td className="muted">{p.length}</td>
+                          <td className="secondary truncate" style={{ maxWidth: 440 }}>
+                            {p.info} {p.domain ? `[Host: ${p.domain}]` : ''}
+                          </td>
+                        </tr>
+                      );
+                    })
+                  )}
+                </tbody>
+              </table>
             </div>
+          )}
+
+          {view === 'conversations' && (
+            <div className="table-wrap" style={{ maxHeight: 460, overflowY: 'auto' }}>
+              <table className="data-table mono" style={{ fontSize: 12 }}>
+                <thead>
+                  <tr>
+                    <th>Endpoint A ↔ Endpoint B</th>
+                    <th>Proto / App</th>
+                    <th>Port</th>
+                    <th className="cell-right">Packets</th>
+                    <th className="cell-right">Bytes</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {convs.map((c, i) => (
+                    <tr key={i}>
+                      <td>
+                        {c.ip_a} ↔ {c.ip_b}
+                      </td>
+                      <td style={{ color: 'var(--amber)' }}>
+                        {c.proto} · {c.top_app}
+                      </td>
+                      <td className="muted">{c.top_port || '—'}</td>
+                      <td className="cell-right">{formatNum(c.total_pkts)}</td>
+                      <td className="cell-right">{formatBytes(c.total_bytes)}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          )}
+
+          {view === 'graph' && (
+            <div style={{ padding: 14 }}>
+              <div className="panel-head-plain" style={{ marginBottom: 8 }}>
+                <span className="panel-title">
+                  Traffic I/O Graph ({formatNum(ioGraph?.total_pkts ?? 0)} pkts · {formatBytes(ioGraph?.total_bytes ?? 0)})
+                </span>
+                <div style={{ display: 'flex', gap: 12, fontSize: 11.5 }}>
+                  <span>
+                    <span className="dot" style={{ background: '#ECE8E2', marginRight: 5 }} /> Total
+                  </span>
+                  <span>
+                    <span className="dot dot-amber" style={{ marginRight: 5 }} /> TCP
+                  </span>
+                  <span>
+                    <span className="dot dot-steel" style={{ marginRight: 5 }} /> DNS
+                  </span>
+                </div>
+              </div>
+              {buckets.length > 0 ? (
+                <svg viewBox={`0 0 ${chartW} ${chartH}`} style={{ width: '100%', height: 'auto', display: 'block' }}>
+                  {[0, 0.5, 1].map((fr) => {
+                    const y = padT + plotH * (1 - fr);
+                    return (
+                      <g key={fr}>
+                        <line x1={padL} x2={chartW - padR} y1={y} y2={y} stroke="rgba(236,232,226,0.08)" />
+                        <text x={padL - 6} y={y + 3} textAnchor="end" fill="#8A847E" fontSize="10" fontFamily="monospace">
+                          {Math.round(maxPkts * fr)}
+                        </text>
+                      </g>
+                    );
+                  })}
+                  <path d={mkPath((b) => b.pkts)} fill="none" stroke="#ECE8E2" strokeWidth="1.6" />
+                  <path d={mkPath((b) => b.tcp)} fill="none" stroke="#FAB024" strokeWidth="1.3" />
+                  <path d={mkPath((b) => b.dns)} fill="none" stroke="#7BA6D4" strokeWidth="1.3" />
+                </svg>
+              ) : (
+                <div className="empty-state">No packets to chart yet.</div>
+              )}
+            </div>
+          )}
+
+          {view === 'files' && (
             <div className="table-wrap">
               <table className="data-table">
                 <thead>
@@ -708,10 +711,7 @@ export function SiphonPage({ isAdmin, initialFilter = '' }: { isAdmin: boolean; 
                   {objects.length === 0 ? (
                     <tr>
                       <td colSpan={5}>
-                        <div className="empty-state">
-                          <span className="empty-state-title">No files carved from current buffer</span>
-                          <span>HTTP and SMB2 file transfers appear here automatically for safe offline download.</span>
-                        </div>
+                        <div className="empty-state">No HTTP/SMB2 files carved from current capture buffer.</div>
                       </td>
                     </tr>
                   ) : (
@@ -719,16 +719,15 @@ export function SiphonPage({ isAdmin, initialFilter = '' }: { isAdmin: boolean; 
                       <tr key={o.index}>
                         <td className="mono">{o.filename}</td>
                         <td>
-                          <span className="badge">{o.protocol}</span>
+                          <span className="pill pill-amber">{o.protocol}</span>
                         </td>
-                        <td className="mono" style={{ fontSize: 12 }}>
+                        <td className="mono">
                           {o.src_ip} → {o.dst_ip}
                         </td>
                         <td className="cell-right mono">{formatBytes(o.size)}</td>
                         <td className="cell-right">
                           <a className="btn btn-sm" href={`/api/siphon/objects/${o.index}/download`}>
-                            <Download size={13} strokeWidth={1.5} />
-                            Save file
+                            Save
                           </a>
                         </td>
                       </tr>
@@ -737,9 +736,174 @@ export function SiphonPage({ isAdmin, initialFilter = '' }: { isAdmin: boolean; 
                 </tbody>
               </table>
             </div>
+          )}
+
+          {view === 'stream' && (
+            <div style={{ padding: 12, display: 'flex', flexDirection: 'column', gap: 10 }}>
+              <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
+                <input
+                  className="input mono"
+                  style={{ width: 150 }}
+                  value={streamReq.ip_a}
+                  onChange={(e) => setStreamReq({ ...streamReq, ip_a: e.target.value })}
+                  placeholder="Client IP"
+                />
+                <input
+                  className="input mono"
+                  style={{ width: 85 }}
+                  value={streamReq.port_a}
+                  onChange={(e) => setStreamReq({ ...streamReq, port_a: e.target.value })}
+                  placeholder="Port A"
+                />
+                <input
+                  className="input mono"
+                  style={{ width: 150 }}
+                  value={streamReq.ip_b}
+                  onChange={(e) => setStreamReq({ ...streamReq, ip_b: e.target.value })}
+                  placeholder="Server IP"
+                />
+                <input
+                  className="input mono"
+                  style={{ width: 85 }}
+                  value={streamReq.port_b}
+                  onChange={(e) => setStreamReq({ ...streamReq, port_b: e.target.value })}
+                  placeholder="Port B"
+                />
+                <button type="button" className="btn btn-amber" onClick={() => loadStream()}>
+                  Follow Stream
+                </button>
+              </div>
+              {streamData && (
+                <div className="grid-2">
+                  <div>
+                    <div className="field-label" style={{ marginBottom: 4 }}>
+                      Client → Server ({formatBytes(streamData.c2s_bytes)})
+                      {streamData.decrypted && <span className="pill pill-signal" style={{ marginLeft: 8 }}>TLS Decrypted</span>}
+                    </div>
+                    <pre className="hex-dump">{hexToAscii(streamData.c2s_hex) || '(empty)'}</pre>
+                  </div>
+                  <div>
+                    <div className="field-label" style={{ marginBottom: 4 }}>
+                      Server → Client ({formatBytes(streamData.s2c_bytes)})
+                    </div>
+                    <pre className="hex-dump">{hexToAscii(streamData.s2c_hex) || '(empty)'}</pre>
+                  </div>
+                </div>
+              )}
+            </div>
+          )}
+        </div>
+
+        {/* Bottom Collapsible PDU Layer Inspector (exact siphon.png bottom panel!) */}
+        {view === 'packets' && detail && (
+          <div className="panel" style={{ gap: 8 }}>
+            <div className="panel-head-plain">
+              <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+                <span className="panel-title mono">Packet #{detail.num}</span>
+                <span className="pill pill-amber mono">{detail.protocol}</span>
+                <span className="pill mono">{detail.length} B</span>
+                {detail.ttl > 0 && <span className="pill mono">TTL {detail.ttl}</span>}
+              </div>
+              <div style={{ display: 'flex', gap: 6 }}>
+                {detail.src_port &&
+                  detail.dst_port &&
+                  !['UDP', 'DNS', 'ICMP', 'ARP'].includes(detail.protocol.toUpperCase()) && (
+                    <button
+                      type="button"
+                      className="btn btn-sm"
+                      onClick={() => {
+                        const req = {
+                          ip_a: detail.src_ip,
+                          port_a: detail.src_port,
+                          ip_b: detail.dst_ip,
+                          port_b: detail.dst_port,
+                        };
+                        setStreamReq(req);
+                        setView('stream');
+                        loadStream(req);
+                      }}
+                    >
+                      Follow Stream
+                    </button>
+                  )}
+                <button
+                  type="button"
+                  className={`btn btn-sm ${showHex ? 'btn-amber' : ''}`}
+                  onClick={() => setShowHex((v) => !v)}
+                >
+                  Raw Hex
+                </button>
+                <button
+                  type="button"
+                  className="btn btn-sm"
+                  onClick={() => {
+                    const f = `ip == ${detail.src_ip} && ip == ${detail.dst_ip}`;
+                    setFilterInput(f);
+                    setAppliedFilter(f);
+                  }}
+                >
+                  Filter Connection
+                </button>
+              </div>
+            </div>
+
+            <div style={{ display: 'flex', flexDirection: 'column', gap: 5 }}>
+              {detail.layers.map((lay, i) => {
+                const open = expandedLayer === i;
+                const layerColor =
+                  i === 0 ? 'var(--amber)' : i === 1 ? 'var(--ember-bright)' : i === 2 ? '#e6a055' : 'var(--amber)';
+                return (
+                  <div
+                    key={i}
+                    style={{
+                      borderRadius: 'var(--radius-sm)',
+                      backgroundColor: '#0c0c10',
+                      border: `1px solid ${open ? 'var(--amber-border)' : 'var(--border-subtle)'}`,
+                      padding: '6px 10px',
+                    }}
+                  >
+                    <button
+                      type="button"
+                      className="btn-ghost"
+                      style={{
+                        display: 'flex',
+                        justifyContent: 'space-between',
+                        width: '100%',
+                        border: 0,
+                        padding: 0,
+                        textAlign: 'left',
+                      }}
+                      onClick={() => setExpandedLayer(open ? -1 : i)}
+                    >
+                      <span className="mono" style={{ fontSize: 12, color: layerColor }}>
+                        {open ? '−' : '+'} {lay.name}: {lay.summary}
+                      </span>
+                      <span className="mono muted" style={{ fontSize: 11 }}>
+                        {lay.length}B
+                      </span>
+                    </button>
+                    {open && lay.fields && (
+                      <pre className="mono muted" style={{ margin: '6px 0 0 14px', fontSize: 11.5, whiteSpace: 'pre-wrap' }}>
+                        {lay.fields}
+                      </pre>
+                    )}
+                  </div>
+                );
+              })}
+            </div>
+
+            {showHex && (
+              <pre className="hex-dump">
+                {formatHexDump(
+                  detail.raw_hex,
+                  activeLayer ? activeLayer.offset : -1,
+                  activeLayer ? activeLayer.length : 0,
+                )}
+              </pre>
+            )}
           </div>
-        </Tabs.Content>
-      </Tabs.Root>
-    </>
+        )}
+      </section>
+    </div>
   );
 }

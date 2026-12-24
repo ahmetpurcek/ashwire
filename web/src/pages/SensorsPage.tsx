@@ -1,6 +1,5 @@
 import React, { useCallback, useEffect, useState } from 'react';
-import * as Tabs from '@radix-ui/react-tabs';
-import { Copy, Download, KeyRound, Play, Plus, Server, Square, Trash2 } from 'lucide-react';
+import { Copy, Download, Plus, Trash2 } from 'lucide-react';
 import { api } from '../lib/api';
 import { copyToClipboard, formatNum, formatUnixTime } from '../lib/format';
 import type { BootstrapTokenResp } from '../lib/types';
@@ -58,11 +57,13 @@ interface ProbeItem {
 
 export function SensorsPage({ isAdmin }: { isAdmin: boolean }) {
   const { push } = useToast();
-  const [tab, setTab] = useState('bootstrap');
+  const [subTab, setSubTab] = useState<'agents' | 'flows' | 'probes'>('agents');
+  const [osTab, setOsTab] = useState<'linux' | 'windows' | 'macos'>('linux');
 
   const [agentSrv, setAgentSrv] = useState<AgentServerInfo | null>(null);
   const [agents, setAgents] = useState<AgentHost[]>([]);
   const [agentPort, setAgentPort] = useState('9444');
+  const [agentSecret, setAgentSecret] = useState('');
   const [bootToken, setBootToken] = useState<BootstrapTokenResp | null>(null);
 
   const [flows, setFlows] = useState<FlowStats | null>(null);
@@ -96,204 +97,142 @@ export function SensorsPage({ isAdmin }: { isAdmin: boolean }) {
     loadAll();
   }, [loadAll]);
 
-  async function mintBootstrapToken() {
+  async function mintBootstrap() {
     try {
       const res = await api.post<BootstrapTokenResp>('/api/bootstrap/token', { max_uses: 10 });
       setBootToken(res);
-      push('Generated 15-minute enrollment token and 1-click install commands');
+      push('Generated 15-minute 1-click install token');
     } catch (err) {
       push(err instanceof Error ? err.message : 'Failed to generate token', 'error');
     }
   }
 
-  async function addProbe(e: React.FormEvent) {
-    e.preventDefault();
-    if (!pEndpoint.trim()) return;
-    try {
-      await api.post('/api/sensors/probes', {
-        name: pName.trim() || 'remote-probe',
-        endpoint: pEndpoint.trim(),
-        token: pToken.trim(),
-        use_tcp: true,
-        use_tls: true,
-      });
-      push('Remote probe added');
-      setPName('');
-      setPEndpoint('');
-      setPToken('');
-      loadAll();
-    } catch (err) {
-      push(err instanceof Error ? err.message : 'Failed to add probe', 'error');
-    }
-  }
+  const quickCmd = bootToken
+    ? osTab === 'windows'
+      ? bootToken.windows_cmd
+      : bootToken.linux_cmd
+    : osTab === 'windows'
+      ? `ashwire-agent.exe --server ${window.location.hostname}:${agentSrv?.port || 9444} --token ${agentSrv?.token || '<token>'}`
+      : `./ashwire-agent --server ${window.location.hostname}:${agentSrv?.port || 9444} --token ${agentSrv?.token || '<token>'}`;
 
   return (
-    <>
-      <div className="page-header">
-        <div className="page-header-copy">
-          <h1>Sensors &amp; 1-click deployment</h1>
-          <p className="page-subtitle">
-            Deploy standalone Windows/macOS/Linux endpoint agents without compilers, collect router NetFlow/sFlow telemetry, and connect 24/7 remote probes.
-          </p>
-        </div>
-        <div className="page-actions">
-          {isAdmin && !bootToken && (
-            <button type="button" className="btn btn-primary" onClick={mintBootstrapToken}>
-              <KeyRound size={14} strokeWidth={1.5} />
-              Generate 1-click install link
-            </button>
-          )}
+    <div style={{ display: 'flex', flexDirection: 'column', flex: 1 }}>
+      {/* Subnav Ribbon (exact sensors.png) */}
+      <div className="subnav-bar">
+        <div className="subnav-tabs">
+          <button type="button" className="subnav-tab" data-active={subTab === 'agents'} onClick={() => setSubTab('agents')}>
+            Device Agents
+          </button>
+          <button type="button" className="subnav-tab" data-active={subTab === 'flows'} onClick={() => setSubTab('flows')}>
+            Router Flows
+          </button>
+          <button type="button" className="subnav-tab" data-active={subTab === 'probes'} onClick={() => setSubTab('probes')}>
+            Remote Probes
+          </button>
         </div>
       </div>
 
-      <Tabs.Root value={tab} onValueChange={setTab}>
-        <Tabs.List className="tabs-list">
-          <Tabs.Trigger className="tabs-trigger" value="bootstrap">
-            1-click installer &amp; agents ({agents.length})
-          </Tabs.Trigger>
-          <Tabs.Trigger className="tabs-trigger" value="flows">
-            Router NetFlow / sFlow
-          </Tabs.Trigger>
-          <Tabs.Trigger className="tabs-trigger" value="probes">
-            Remote 24/7 probes ({probes.length})
-          </Tabs.Trigger>
-        </Tabs.List>
-
-        <Tabs.Content value="bootstrap" style={{ marginTop: 16, display: 'flex', flexDirection: 'column', gap: 14 }}>
-          <div className="grid-2">
-            <div className="card">
-              <div className="card-head-plain">
-                <div>
-                  <h2>Endpoint Agent listener (TLS 1.3 + HMAC)</h2>
-                  <p className="muted" style={{ fontSize: 12.5 }}>
-                    Receives process-level sockets, DNS, and alerts from Windows, macOS, and Linux agents.
-                  </p>
+      {subTab === 'agents' && (
+        <div className="console-split console-split-wide-left">
+          <aside className="console-rail" style={{ top: 'calc(var(--hud-h) + 52px)' }}>
+            <div className="panel-head-plain">
+              <div>
+                <div className="panel-title">Device Agents</div>
+                <div className="muted" style={{ fontSize: 11.5 }}>
+                  Install a lightweight agent on PCs for direct monitoring.
                 </div>
-                <span className={`badge ${agentSrv?.running ? 'badge-signal' : ''}`}>
-                  <span className={`dot ${agentSrv?.running ? 'dot-signal' : ''}`} />
-                  {agentSrv?.running ? `Listening :${agentSrv.port}` : 'Stopped'}
-                </span>
               </div>
-
-              <div className="kv-row">
-                <span className="kv-label">Connected / total agents</span>
-                <span className="kv-val mono">
-                  {agentSrv?.connected_agents ?? 0} / {agentSrv?.total_agents ?? 0}
-                </span>
-              </div>
-              <div className="kv-row">
-                <span className="kv-label">Events received</span>
-                <span className="kv-val mono">{formatNum(agentSrv?.events_rx ?? 0)}</span>
-              </div>
-              {agentSrv?.cert_fp && (
-                <div className="kv-row">
-                  <span className="kv-label">TLS certificate pin</span>
-                  <span className="kv-val mono truncate" style={{ maxWidth: 260 }}>
-                    {agentSrv.cert_fp}
-                  </span>
-                </div>
-              )}
-
-              {isAdmin && (
-                <div className="form-row" style={{ marginTop: 4 }}>
-                  <div className="field" style={{ width: 120 }}>
-                    <label className="field-label">TCP Port</label>
-                    <input
-                      className="input mono"
-                      value={agentPort}
-                      onChange={(e) => setAgentPort(e.target.value)}
-                    />
-                  </div>
-                  <button
-                    type="button"
-                    className={`btn ${agentSrv?.running ? '' : 'btn-primary'}`}
-                    onClick={() =>
-                      api
-                        .post('/api/sensors/agent-server', {
-                          start: !agentSrv?.running,
-                          port: Number(agentPort) || 9444,
-                        })
-                        .then(() => {
-                          push(agentSrv?.running ? 'Agent listener stopped' : 'Agent listener started');
-                          loadAll();
-                        })
-                        .catch((err) => push(err.message, 'error'))
-                    }
-                  >
-                    {agentSrv?.running ? <Square size={13} strokeWidth={1.5} /> : <Play size={14} strokeWidth={1.5} />}
-                    {agentSrv?.running ? 'Stop listener' : 'Start listener'}
-                  </button>
-                </div>
-              )}
+              <span className={`pill ${agentSrv?.running ? 'pill-signal' : ''}`}>
+                {agentSrv?.running ? 'Running' : 'Stopped'}
+              </span>
             </div>
 
-            <div className="card">
-              <div className="card-head-plain">
-                <h2>1-click self-hosted deployment</h2>
-                {isAdmin && bootToken && (
-                  <button type="button" className="btn btn-sm" onClick={mintBootstrapToken}>
-                    Rotate 15-min token
-                  </button>
-                )}
+            <div style={{ display: 'flex', gap: 8 }}>
+              <div className="field" style={{ width: 90 }}>
+                <label className="field-label">Port</label>
+                <input className="input mono" value={agentPort} onChange={(e) => setAgentPort(e.target.value)} />
               </div>
-              <p className="muted" style={{ fontSize: 12.5 }}>
-                Run one command on any target computer. Ashwire automatically downloads the prebuilt binary, verifies its SHA-256 hash, writes the server pin, and starts reporting.
-              </p>
+              <div className="field" style={{ flex: 1 }}>
+                <label className="field-label">Secret</label>
+                <input
+                  className="input mono"
+                  value={agentSecret}
+                  onChange={(e) => setAgentSecret(e.target.value)}
+                  placeholder="auto-generated"
+                />
+              </div>
+            </div>
 
-              {bootToken ? (
-                <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
-                  <div>
-                    <span className="field-label">Windows PowerShell (no compiler needed)</span>
-                    <div className="code-block" style={{ marginTop: 4 }}>
-                      <pre>{bootToken.windows_cmd}</pre>
-                      <button
-                        type="button"
-                        className="btn btn-sm"
-                        onClick={async () => {
-                          await copyToClipboard(bootToken.windows_cmd);
-                          push('Copied Windows PowerShell command');
-                        }}
-                      >
-                        <Copy size={13} strokeWidth={1.5} />
-                      </button>
-                    </div>
-                  </div>
-                  <div>
-                    <span className="field-label">Linux / macOS Agent</span>
-                    <div className="code-block" style={{ marginTop: 4 }}>
-                      <pre>{bootToken.linux_cmd}</pre>
-                      <button
-                        type="button"
-                        className="btn btn-sm"
-                        onClick={async () => {
-                          await copyToClipboard(bootToken.linux_cmd);
-                          push('Copied Linux/macOS agent command');
-                        }}
-                      >
-                        <Copy size={13} strokeWidth={1.5} />
-                      </button>
-                    </div>
-                  </div>
-                  <div>
-                    <span className="field-label">Linux 24/7 Remote Probe</span>
-                    <div className="code-block" style={{ marginTop: 4 }}>
-                      <pre>{bootToken.probe_cmd}</pre>
-                      <button
-                        type="button"
-                        className="btn btn-sm"
-                        onClick={async () => {
-                          await copyToClipboard(bootToken.probe_cmd);
-                          push('Copied probe install command');
-                        }}
-                      >
-                        <Copy size={13} strokeWidth={1.5} />
-                      </button>
-                    </div>
-                  </div>
-                  <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8, paddingTop: 4 }}>
+            {isAdmin && (
+              <div style={{ display: 'flex', gap: 8 }}>
+                <button
+                  type="button"
+                  className={`btn ${agentSrv?.running ? 'btn-ember' : 'btn-white'}`}
+                  onClick={() =>
+                    api
+                      .post('/api/sensors/agent-server', {
+                        start: !agentSrv?.running,
+                        port: Number(agentPort) || 9444,
+                        token: agentSecret.trim() || undefined,
+                      })
+                      .then(() => {
+                        push(agentSrv?.running ? 'Listener stopped' : 'Listener started');
+                        loadAll();
+                      })
+                      .catch((err) => push(err.message, 'error'))
+                  }
+                >
+                  {agentSrv?.running ? 'Stop Listener' : 'Start Listener'}
+                </button>
+                <button type="button" className="btn btn-amber" onClick={mintBootstrap}>
+                  1-Click Installer Link
+                </button>
+              </div>
+            )}
+
+            <div style={{ display: 'flex', flexDirection: 'column', gap: 8, paddingTop: 8, borderTop: '1px solid var(--border-subtle)' }}>
+              <div className="panel-head-plain">
+                <span className="field-label">Quick Install Command</span>
+                <span className="muted" style={{ fontSize: 11 }}>
+                  Pick OS
+                </span>
+              </div>
+              <div className="seg-group">
+                {(['linux', 'windows', 'macos'] as const).map((os) => (
+                  <button
+                    key={os}
+                    type="button"
+                    className="seg-btn"
+                    data-active={osTab === os}
+                    onClick={() => setOsTab(os)}
+                  >
+                    {os === 'linux' ? 'Linux' : os === 'windows' ? 'Windows' : 'macOS'}
+                  </button>
+                ))}
+              </div>
+              <div className="code-block">
+                <pre>{quickCmd}</pre>
+              </div>
+              <button
+                type="button"
+                className="btn"
+                style={{ alignSelf: 'flex-start' }}
+                onClick={async () => {
+                  await copyToClipboard(quickCmd);
+                  push('Install command copied');
+                }}
+              >
+                <Copy size={13} />
+                Copy Command
+              </button>
+
+              {bootToken && (
+                <div style={{ display: 'flex', flexDirection: 'column', gap: 6, paddingTop: 6, borderTop: '1px solid var(--border-subtle)' }}>
+                  <span className="field-label">Direct Binary Downloads (SHA-256 verified)</span>
+                  <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
                     {[
-                      { id: 'windows-setup', label: 'Windows Setup .exe' },
-                      { id: 'windows', label: 'Windows Portable .exe' },
+                      { id: 'windows-setup', label: 'Win Setup .exe' },
+                      { id: 'windows', label: 'Win Portable' },
                       { id: 'linux', label: 'Linux Agent' },
                       { id: 'linux-headless', label: 'Linux Headless' },
                       { id: 'probe', label: 'Linux Probe' },
@@ -303,226 +242,223 @@ export function SensorsPage({ isAdmin }: { isAdmin: boolean }) {
                         className="btn btn-sm"
                         href={`/bootstrap/download/${dl.id}?token=${encodeURIComponent(bootToken.token)}`}
                       >
-                        <Download size={12} strokeWidth={1.5} />
+                        <Download size={11} />
                         {dl.label}
                       </a>
                     ))}
                   </div>
                 </div>
-              ) : (
-                <div className="callout">
-                  <span>
-                    Click <strong>Generate 1-click install link</strong> to mint a temporary 15-minute enrollment token and copyable install commands.
-                  </span>
-                </div>
               )}
             </div>
-          </div>
+          </aside>
 
-          <div className="card card-flush">
-            <div className="card-head">
-              <h2>Connected endpoint agents</h2>
-              <span className="badge mono">{agents.length}</span>
-            </div>
-            <div className="table-wrap">
-              <table className="data-table">
-                <thead>
-                  <tr>
-                    <th>Host</th>
-                    <th>OS</th>
-                    <th>IP / MAC</th>
-                    <th>Sockets / Listening</th>
-                    <th>Events</th>
-                    <th>Last seen</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {agents.length === 0 ? (
+          <section className="console-work">
+            <div className="panel panel-flush" style={{ minHeight: 480 }}>
+              <div className="panel-head">
+                <span className="panel-title">Connected Devices</span>
+                <span className="mono muted" style={{ fontSize: 11.5 }}>
+                  {agentSrv?.connected_agents ?? 0} online
+                </span>
+              </div>
+              <div className="table-wrap">
+                <table className="data-table">
+                  <thead>
                     <tr>
-                      <td colSpan={6}>
-                        <div className="empty-state">
-                          <Server size={18} strokeWidth={1.5} />
-                          <span className="empty-state-title">No endpoint agents connected yet</span>
-                        </div>
-                      </td>
+                      <th>Device &amp; OS</th>
+                      <th>IP Address</th>
+                      <th>MAC Address</th>
+                      <th>Activity</th>
+                      <th className="cell-right">Alerts</th>
                     </tr>
-                  ) : (
-                    agents.map((a, i) => (
-                      <tr key={i}>
-                        <td>
-                          <span className={`dot ${a.connected ? 'dot-signal' : ''}`} style={{ marginRight: 8 }} />
-                          <span style={{ fontWeight: 500 }}>{a.hostname}</span>
-                        </td>
-                        <td className="secondary">{a.os}</td>
-                        <td className="mono" style={{ fontSize: 12 }}>
-                          {a.ip}
-                        </td>
-                        <td className="mono">
-                          {a.active_conns} / {a.listen_ports}
-                        </td>
-                        <td className="mono">{formatNum(a.events_rx)}</td>
-                        <td className="mono muted" style={{ fontSize: 12 }}>
-                          {formatUnixTime(a.last_seen)}
+                  </thead>
+                  <tbody>
+                    {agents.length === 0 ? (
+                      <tr>
+                        <td colSpan={5}>
+                          <div className="empty-state" style={{ alignItems: 'flex-start', textAlign: 'left', padding: 24 }}>
+                            <span className="empty-state-title">No device agents connected yet</span>
+                            <span>
+                              1. Click Start Listener on the left. 2. Generate a 1-Click Installer Link or copy the command and run it on any PC you want to monitor.
+                            </span>
+                          </div>
                         </td>
                       </tr>
-                    ))
-                  )}
-                </tbody>
-              </table>
-            </div>
-          </div>
-        </Tabs.Content>
-
-        <Tabs.Content value="flows" style={{ marginTop: 16, display: 'flex', flexDirection: 'column', gap: 14 }}>
-          <div className="card">
-            <div className="card-head-plain">
-              <div>
-                <h2>UDP NetFlow v5/v9, IPFIX &amp; sFlow collector</h2>
-                <p className="muted" style={{ fontSize: 12.5 }}>
-                  Passive whole-LAN visibility without ARP spoofing or endpoint installs — point your router here.
-                </p>
+                    ) : (
+                      agents.map((a, i) => (
+                        <tr key={i}>
+                          <td>
+                            <span className={`dot ${a.connected ? 'dot-signal' : ''}`} style={{ marginRight: 8 }} />
+                            <strong>{a.hostname}</strong>{' '}
+                            <span className="muted" style={{ fontSize: 11.5 }}>
+                              ({a.os})
+                            </span>
+                          </td>
+                          <td className="mono">{a.ip}</td>
+                          <td className="mono muted">{a.mac || '—'}</td>
+                          <td className="mono muted" style={{ fontSize: 11.5 }}>
+                            {a.active_conns} conns · {formatNum(a.events_rx)} ev · {formatUnixTime(a.last_seen)}
+                          </td>
+                          <td className="cell-right mono">{a.alerts_raised}</td>
+                        </tr>
+                      ))
+                    )}
+                  </tbody>
+                </table>
               </div>
-              <span className={`badge ${flows?.running ? 'badge-signal' : ''}`}>
-                <span className={`dot ${flows?.running ? 'dot-signal' : ''}`} />
-                {flows?.running ? 'Collecting' : 'Stopped'}
+            </div>
+          </section>
+        </div>
+      )}
+
+      {subTab === 'flows' && (
+        <div className="console-split">
+          <aside className="console-rail" style={{ top: 'calc(var(--hud-h) + 52px)' }}>
+            <div className="panel-head-plain">
+              <span className="panel-title">NetFlow / sFlow</span>
+              <span className={`pill ${flows?.running ? 'pill-signal' : ''}`}>
+                {flows?.running ? 'Running' : 'Stopped'}
               </span>
             </div>
-
+            <p className="muted" style={{ fontSize: 12 }}>
+              Passive whole-LAN visibility via router flow export (NetFlow v5/v9, IPFIX, sFlow).
+            </p>
+            <div className="grid-2">
+              <div className="field">
+                <label className="field-label">NetFlow UDP</label>
+                <input className="input mono" value={nfPort} onChange={(e) => setNfPort(e.target.value)} />
+              </div>
+              <div className="field">
+                <label className="field-label">sFlow UDP</label>
+                <input className="input mono" value={sfPort} onChange={(e) => setSfPort(e.target.value)} />
+              </div>
+            </div>
             {isAdmin && (
-              <div className="form-row">
-                <div className="field" style={{ width: 150 }}>
-                  <label className="field-label">NetFlow / IPFIX UDP</label>
-                  <input className="input mono" value={nfPort} onChange={(e) => setNfPort(e.target.value)} />
+              <button
+                type="button"
+                className={`btn ${flows?.running ? 'btn-ember' : 'btn-white'}`}
+                onClick={() =>
+                  api
+                    .post('/api/sensors/flows', {
+                      start: !flows?.running,
+                      netflow_port: Number(nfPort) || 2055,
+                      sflow_port: Number(sfPort) || 6343,
+                    })
+                    .then(() => {
+                      push(flows?.running ? 'Flow collector stopped' : 'Flow collector started');
+                      loadAll();
+                    })
+                    .catch((err) => push(err.message, 'error'))
+                }
+              >
+                {flows?.running ? 'Stop Collector' : 'Start Collector'}
+              </button>
+            )}
+            <div className="kv-row">
+              <span className="kv-label">Flows v5 / v9 / IPFIX / sFlow</span>
+              <span className="kv-val mono">
+                {flows?.flows_v5 ?? 0} / {flows?.flows_v9 ?? 0} / {flows?.flows_ipfix ?? 0} / {flows?.flows_sflow ?? 0}
+              </span>
+            </div>
+            <div className="kv-row">
+              <span className="kv-label">Observed Hosts</span>
+              <span className="kv-val mono">{flows?.observed_hosts ?? 0}</span>
+            </div>
+          </aside>
+
+          <section className="console-work">
+            <div className="grid-2">
+              {snippets.map((s) => (
+                <div key={s.vendor} className="panel">
+                  <div className="panel-head-plain">
+                    <span className="panel-title">{s.vendor}</span>
+                    <button
+                      type="button"
+                      className="btn btn-sm"
+                      onClick={async () => {
+                        await copyToClipboard(s.config);
+                        push(`Copied ${s.vendor} snippet`);
+                      }}
+                    >
+                      <Copy size={12} /> Copy
+                    </button>
+                  </div>
+                  <div className="code-block">
+                    <pre>{s.config}</pre>
+                  </div>
                 </div>
-                <div className="field" style={{ width: 150 }}>
-                  <label className="field-label">sFlow UDP</label>
-                  <input className="input mono" value={sfPort} onChange={(e) => setSfPort(e.target.value)} />
+              ))}
+            </div>
+          </section>
+        </div>
+      )}
+
+      {subTab === 'probes' && (
+        <div className="console-split">
+          <aside className="console-rail" style={{ top: 'calc(var(--hud-h) + 52px)' }}>
+            <span className="panel-title">Add Remote 24/7 Probe</span>
+            <p className="muted" style={{ fontSize: 12 }}>
+              Connect standalone Linux `ashwire-probe` sensors over TLS + HMAC.
+            </p>
+            <form
+              style={{ display: 'flex', flexDirection: 'column', gap: 8 }}
+              onSubmit={async (e) => {
+                e.preventDefault();
+                if (!pEndpoint.trim()) return;
+                await api.post('/api/sensors/probes', {
+                  name: pName.trim() || 'remote-probe',
+                  endpoint: pEndpoint.trim(),
+                  token: pToken.trim(),
+                  use_tcp: true,
+                  use_tls: true,
+                });
+                setPName('');
+                setPEndpoint('');
+                setPToken('');
+                push('Remote probe added');
+                loadAll();
+              }}
+            >
+              <input className="input" value={pName} onChange={(e) => setPName(e.target.value)} placeholder="Sensor name" />
+              <input className="input mono" value={pEndpoint} onChange={(e) => setPEndpoint(e.target.value)} placeholder="10.0.2.5:9443" />
+              <input className="input mono" value={pToken} onChange={(e) => setPToken(e.target.value)} placeholder="Auth token" />
+              <button type="submit" className="btn btn-white" disabled={!isAdmin || !pEndpoint.trim()}>
+                <Plus size={13} /> Add Probe
+              </button>
+            </form>
+            {bootToken && (
+              <div style={{ display: 'flex', flexDirection: 'column', gap: 6, paddingTop: 8, borderTop: '1px solid var(--border-subtle)' }}>
+                <span className="field-label">1-Click Probe Install</span>
+                <div className="code-block">
+                  <pre>{bootToken.probe_cmd}</pre>
                 </div>
-                <button
-                  type="button"
-                  className={`btn ${flows?.running ? '' : 'btn-primary'}`}
-                  onClick={() =>
-                    api
-                      .post('/api/sensors/flows', {
-                        start: !flows?.running,
-                        netflow_port: Number(nfPort) || 2055,
-                        sflow_port: Number(sfPort) || 6343,
-                      })
-                      .then(() => {
-                        push(flows?.running ? 'Flow collector stopped' : 'Flow collector started');
-                        loadAll();
-                      })
-                      .catch((err) => push(err.message, 'error'))
-                  }
-                >
-                  {flows?.running ? 'Stop collector' : 'Start collector'}
-                </button>
               </div>
             )}
+          </aside>
 
-            <div style={{ display: 'flex', gap: 16, flexWrap: 'wrap', fontSize: 12.5 }} className="mono secondary">
-              <span>v5: {flows?.flows_v5 ?? 0}</span>
-              <span>v9: {flows?.flows_v9 ?? 0}</span>
-              <span>IPFIX: {flows?.flows_ipfix ?? 0}</span>
-              <span>sFlow: {flows?.flows_sflow ?? 0}</span>
-              <span>Observed hosts: {flows?.observed_hosts ?? 0}</span>
-            </div>
-          </div>
-
-          <div className="grid-2">
-            {snippets.map((s) => (
-              <div key={s.vendor} className="card">
-                <div className="card-head-plain">
-                  <h3>{s.vendor}</h3>
-                  <button
-                    type="button"
-                    className="btn btn-sm"
-                    onClick={async () => {
-                      await copyToClipboard(s.config);
-                      push(`Copied ${s.vendor} snippet`);
-                    }}
-                  >
-                    <Copy size={13} strokeWidth={1.5} />
-                    Copy
-                  </button>
-                </div>
-                <div className="code-block">
-                  <pre>{s.config}</pre>
-                </div>
+          <section className="console-work">
+            <div className="panel panel-flush">
+              <div className="panel-head">
+                <span className="panel-title">Remote Probes ({probes.length})</span>
               </div>
-            ))}
-          </div>
-        </Tabs.Content>
-
-        <Tabs.Content value="probes" style={{ marginTop: 16, display: 'flex', flexDirection: 'column', gap: 14 }}>
-          {isAdmin && (
-            <form className="card" onSubmit={addProbe}>
-              <h2>Connect remote ashwire-probe sensor</h2>
-              <div className="form-row">
-                <div className="field" style={{ width: 180 }}>
-                  <label className="field-label">Sensor name</label>
-                  <input
-                    className="input"
-                    value={pName}
-                    onChange={(e) => setPName(e.target.value)}
-                    placeholder="branch-office-span"
-                  />
-                </div>
-                <div className="field" style={{ flex: '1 1 220px' }}>
-                  <label className="field-label">Endpoint (host:port)</label>
-                  <input
-                    className="input mono"
-                    value={pEndpoint}
-                    onChange={(e) => setPEndpoint(e.target.value)}
-                    placeholder="10.0.2.5:9443"
-                  />
-                </div>
-                <div className="field" style={{ flex: '1 1 180px' }}>
-                  <label className="field-label">Auth token</label>
-                  <input
-                    className="input mono"
-                    value={pToken}
-                    onChange={(e) => setPToken(e.target.value)}
-                    placeholder="shared secret"
-                  />
-                </div>
-                <button type="submit" className="btn btn-primary" disabled={!pEndpoint.trim()}>
-                  <Plus size={14} strokeWidth={1.5} />
-                  Add probe
-                </button>
-              </div>
-            </form>
-          )}
-
-          <div className="card card-flush">
-            <div className="table-wrap">
-              <table className="data-table">
-                <thead>
-                  <tr>
-                    <th>Name</th>
-                    <th>Endpoint</th>
-                    <th>Status</th>
-                    <th className="cell-right">Remote packets</th>
-                    <th className="cell-right">Remote alerts</th>
-                    {isAdmin && <th className="cell-right">Remove</th>}
-                  </tr>
-                </thead>
-                <tbody>
-                  {probes.length === 0 ? (
+              <div className="table-wrap">
+                <table className="data-table">
+                  <thead>
                     <tr>
-                      <td colSpan={isAdmin ? 6 : 5}>
-                        <div className="empty-state">
-                          <span className="empty-state-title">No remote probes configured</span>
-                        </div>
-                      </td>
+                      <th>Name</th>
+                      <th>Endpoint</th>
+                      <th>Status</th>
+                      <th className="cell-right">Packets</th>
+                      <th className="cell-right">Alerts</th>
+                      {isAdmin && <th className="cell-right">Remove</th>}
                     </tr>
-                  ) : (
-                    probes.map((p) => (
+                  </thead>
+                  <tbody>
+                    {probes.map((p) => (
                       <tr key={p.id}>
                         <td style={{ fontWeight: 500 }}>{p.name}</td>
                         <td className="mono">{p.endpoint}</td>
                         <td>
-                          <span className={`badge ${p.connected ? 'badge-signal' : ''}`}>
+                          <span className={`pill ${p.connected ? 'pill-signal' : ''}`}>
                             {p.connected ? 'Connected' : p.status || 'Offline'}
                           </span>
                         </td>
@@ -532,7 +468,7 @@ export function SensorsPage({ isAdmin }: { isAdmin: boolean }) {
                           <td className="cell-right">
                             <button
                               type="button"
-                              className="btn btn-sm btn-danger-ghost"
+                              className="btn btn-sm btn-ember"
                               onClick={() =>
                                 api
                                   .del(`/api/sensors/probes/${p.id}`)
@@ -543,19 +479,19 @@ export function SensorsPage({ isAdmin }: { isAdmin: boolean }) {
                                   .catch((err) => push(err.message, 'error'))
                               }
                             >
-                              <Trash2 size={13} strokeWidth={1.5} />
+                              <Trash2 size={12} />
                             </button>
                           </td>
                         )}
                       </tr>
-                    ))
-                  )}
-                </tbody>
-              </table>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
             </div>
-          </div>
-        </Tabs.Content>
-      </Tabs.Root>
-    </>
+          </section>
+        </div>
+      )}
+    </div>
   );
 }

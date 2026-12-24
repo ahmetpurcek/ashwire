@@ -1,53 +1,49 @@
 import { useCallback, useEffect, useState } from 'react';
-import { Eye, EyeOff, Radio, RefreshCw, ShieldAlert, ShieldOff, Crosshair } from 'lucide-react';
+import { RefreshCw, X } from 'lucide-react';
 import { api } from '../lib/api';
 import { ashWs } from '../lib/ws';
-import { formatBps, formatNum, visibilityLabel } from '../lib/format';
-import type { AtlasGraphResponse, DeviceItem, DevicesResponse, SystemStatus, VisibilitySummary } from '../lib/types';
-import { AtlasCanvas } from '../components/AtlasCanvas';
+import { severityClass } from '../lib/format';
+import type { NavKey } from '../App';
+import type { DeviceItem, DevicesResponse, SystemStatus, WardenAlert, WardenAlertsResponse } from '../lib/types';
 import { ConfirmDialog } from '../components/ConfirmDialog';
 import { useToast } from '../components/ToastContext';
 
 interface OverviewPageProps {
   status: SystemStatus | null;
   isAdmin: boolean;
-  onNavigate: (page: string, param?: string) => void;
+  onNavigate: (page: NavKey, param?: string) => void;
 }
+
+const TRIAGE_MAP = ['New', 'Reviewing', 'Confirmed', 'False Alarm'];
 
 export function OverviewPage({ status, isAdmin, onNavigate }: OverviewPageProps) {
   const { push } = useToast();
   const [devicesResp, setDevicesResp] = useState<DevicesResponse | null>(null);
-  const [vis, setVis] = useState<VisibilitySummary | null>(null);
-  const [graph, setGraph] = useState<AtlasGraphResponse | null>(null);
-  const [layout, setLayout] = useState(0);
-  const [showExternal, setShowExternal] = useState(true);
-  const [scanning, setScanning] = useState(false);
+  const [alertsResp, setAlertsResp] = useState<WardenAlertsResponse | null>(null);
   const [search, setSearch] = useState('');
+  const [bottomTab, setBottomTab] = useState<'threats' | 'discovery'>('threats');
+  const [scanCount, setScanCount] = useState(1);
+  const [scanning, setScanning] = useState(false);
 
-  const [confirmTarget, setConfirmTarget] = useState<{
-    device: DeviceItem;
-    kind: 'arp-block' | 'mitm';
-    nextValue: boolean;
-  } | null>(null);
-  const [actionBusy, setActionBusy] = useState(false);
+  const [confirmBlock, setConfirmBlock] = useState<{ device: DeviceItem; block: boolean } | null>(null);
+  const [blockBusy, setBlockBusy] = useState(false);
 
   const loadAll = useCallback(() => {
     api.get<DevicesResponse>('/api/devices').then(setDevicesResp).catch(() => {});
-    api.get<VisibilitySummary>('/api/visibility/summary').then(setVis).catch(() => {});
-    api
-      .get<AtlasGraphResponse>(`/api/atlas/graph?external=${showExternal ? 1 : 0}&layout=${layout}`)
-      .then(setGraph)
-      .catch(() => {});
-  }, [layout, showExternal]);
+    api.get<WardenAlertsResponse>('/api/warden/alerts?limit=40').then(setAlertsResp).catch(() => {});
+  }, []);
 
   useEffect(() => {
     loadAll();
-    const timer = window.setInterval(loadAll, 5000);
+    const t = window.setInterval(() => {
+      loadAll();
+      setScanCount((c) => c + 1);
+    }, 15000);
     const unsub = ashWs.subscribe((ev) => {
-      if (ev.type === 'devices_updated') loadAll();
+      if (ev.type === 'devices_updated' || ev.type === 'alerts_updated') loadAll();
     });
     return () => {
-      window.clearInterval(timer);
+      window.clearInterval(t);
       unsub();
     };
   }, [loadAll]);
@@ -57,8 +53,8 @@ export function OverviewPage({ status, isAdmin, onNavigate }: OverviewPageProps)
     try {
       const res = await api.post<DevicesResponse>('/api/devices/scan', {});
       setDevicesResp(res);
-      push(`Discovery complete — ${res.devices.length} devices visible`);
-      loadAll();
+      setScanCount((c) => c + 1);
+      push(`Discovery complete — ${res.devices.length} devices found`);
     } catch (err) {
       push(err instanceof Error ? err.message : 'Scan failed', 'error');
     } finally {
@@ -66,46 +62,63 @@ export function OverviewPage({ status, isAdmin, onNavigate }: OverviewPageProps)
     }
   }
 
-  async function toggleWatchlist(d: DeviceItem) {
+  async function toggleWatch(d: DeviceItem) {
     try {
       if (d.watched) {
         await api.del(`/api/scope/watchlist/${encodeURIComponent(d.ip)}`);
-        push(`Removed ${d.ip} from watchlist`);
       } else {
         await api.post('/api/scope/watchlist', { ip: d.ip });
-        push(`Added ${d.ip} to watchlist`);
       }
       loadAll();
     } catch (err) {
-      push(err instanceof Error ? err.message : 'Failed to update watchlist', 'error');
+      push(err instanceof Error ? err.message : 'Watchlist update failed', 'error');
     }
   }
 
-  async function confirmActiveAction() {
-    if (!confirmTarget) return;
-    setActionBusy(true);
+  async function watchAll() {
     try {
-      const { device, kind, nextValue } = confirmTarget;
-      if (kind === 'arp-block') {
-        await api.post(`/api/devices/${encodeURIComponent(device.ip)}/arp-block`, {
-          block: nextValue,
-          mac: device.mac,
-        });
-        push(nextValue ? `Isolated ${device.ip} via ARP black-hole` : `Restored ${device.ip} network access`);
-      } else {
-        await api.post(`/api/devices/${encodeURIComponent(device.ip)}/mitm`, { enable: nextValue });
-        push(nextValue ? `Active MITM capture started for ${device.ip}` : 'Active MITM capture stopped');
-      }
-      setConfirmTarget(null);
+      await api.post('/api/scope/watchlist', { all: true });
+      push('All LAN devices added to Watchlist');
       loadAll();
     } catch (err) {
-      push(err instanceof Error ? err.message : 'Action failed', 'error');
-    } finally {
-      setActionBusy(false);
+      push(err instanceof Error ? err.message : 'Failed', 'error');
     }
   }
 
-  const devices = (devicesResp?.devices || []).filter((d) => {
+  async function clearWatchlist() {
+    try {
+      await api.del('/api/scope/watchlist/all');
+      push('Watchlist cleared');
+      loadAll();
+    } catch (err) {
+      push(err instanceof Error ? err.message : 'Failed', 'error');
+    }
+  }
+
+  async function executeBlock() {
+    if (!confirmBlock) return;
+    setBlockBusy(true);
+    try {
+      await api.post(`/api/devices/${encodeURIComponent(confirmBlock.device.ip)}/arp-block`, {
+        block: confirmBlock.block,
+        mac: confirmBlock.device.mac,
+      });
+      push(
+        confirmBlock.block
+          ? `Isolated ${confirmBlock.device.ip} from LAN (ARP Black-Hole)`
+          : `Unblocked ${confirmBlock.device.ip}`,
+      );
+      setConfirmBlock(null);
+      loadAll();
+    } catch (err) {
+      push(err instanceof Error ? err.message : 'ARP Block action failed', 'error');
+    } finally {
+      setBlockBusy(false);
+    }
+  }
+
+  const allDevices = devicesResp?.devices || [];
+  const filteredDevices = allDevices.filter((d) => {
     const q = search.trim().toLowerCase();
     if (!q) return true;
     return (
@@ -116,412 +129,467 @@ export function OverviewPage({ status, isAdmin, onNavigate }: OverviewPageProps)
     );
   });
 
-  const totalVis = Math.max(1, vis?.total_devices || 0);
+  const watchedDevices = allDevices.filter((d) => d.watched);
+  const blockedList =
+    devicesResp?.blocked_devices && devicesResp.blocked_devices.length > 0
+      ? devicesResp.blocked_devices
+      : allDevices
+          .filter((d) => d.arp_blocked)
+          .map((d) => ({ ip: d.ip, mac: d.mac, blocked_at: 'Active' }));
+
+  const alerts: WardenAlert[] = alertsResp?.alerts || [];
+  const activeAlerts = alerts.filter((a) => a.status !== 3);
+  const critCount = activeAlerts.filter((a) => a.severity.toUpperCase() === 'CRITICAL').length;
+  const highCount = activeAlerts.filter((a) => a.severity.toUpperCase() === 'HIGH').length;
+
+  const sourcesLabel =
+    (status?.agents_online ?? 0) > 0 || (status?.probes_online ?? 0) > 0 || status?.netflow_running
+      ? 'Hybrid NDR'
+      : 'Local only';
 
   return (
-    <>
-      <div className="page-header">
-        <div className="page-header-copy">
-          <h1>Network overview</h1>
-          <p className="page-subtitle">
-            Live LAN topology, honest visibility coverage, and direct device controls on{' '}
-            <span className="mono">{devicesResp?.network_range || status?.network_range || 'local subnet'}</span>.
-          </p>
-        </div>
-        <div className="page-actions">
-          <button type="button" className="btn" onClick={() => onNavigate('sensors')}>
-            Add agent or router flow
-          </button>
-          {isAdmin && (
-            <button type="button" className="btn btn-primary" disabled={scanning} onClick={triggerScan}>
-              <RefreshCw size={14} strokeWidth={1.5} />
-              {scanning ? 'Scanning LAN...' : 'Scan devices'}
-            </button>
-          )}
-        </div>
-      </div>
-
-      {/* 4 compact stat cards */}
-      <div className="grid-4">
-        <div className="stat-card">
-          <span className="stat-label">
-            <span>Discovered devices</span>
-            <span className="dot dot-signal" />
-          </span>
-          <span className="stat-value">{status?.device_count ?? devicesResp?.devices.length ?? 0}</span>
-          <span className="stat-meta">
-            {status?.watchlist_count ?? 0} on watchlist · iface {status?.local_iface || 'auto'}
-          </span>
-        </div>
-
-        <div className="stat-card">
-          <span className="stat-label">
-            <span>IDS alerts</span>
-            <span className={`dot ${(status?.total_alerts ?? 0) > 0 ? 'dot-ember' : 'dot-signal'}`} />
-          </span>
-          <span className="stat-value">{formatNum(status?.total_alerts ?? 0)}</span>
-          <span className="stat-meta">{formatNum(status?.packets_processed ?? 0)} packets analyzed</span>
-        </div>
-
-        <div className="stat-card">
-          <span className="stat-label">
-            <span>Visibility coverage</span>
-            <span className={`dot ${(vis?.coverage_percent ?? 0) >= 70 ? 'dot-signal' : 'dot-amber'}`} />
-          </span>
-          <span className="stat-value">{vis?.coverage_percent ?? 0}%</span>
-          <span className="stat-meta">
-            {vis?.monitored_devices ?? 0} deep monitored · {vis?.unmonitored_devices ?? 0} ARP only
-          </span>
-        </div>
-
-        <div className="stat-card">
-          <span className="stat-label">
-            <span>Active sensors</span>
-            <span className="dot dot-steel" />
-          </span>
-          <span className="stat-value">
-            {(status?.agents_online ?? 0) + (status?.probes_online ?? 0) + (status?.netflow_running ? 1 : 0)}
-          </span>
-          <span className="stat-meta">
-            {status?.agents_online ?? 0} agents · {status?.probes_online ?? 0} probes ·{' '}
-            {status?.netflow_running ? 'NetFlow on' : 'NetFlow off'}
-          </span>
-        </div>
-      </div>
-
-      {/* Visibility Coverage Breakdown */}
-      <div className="card">
-        <div className="card-head-plain">
+    <div className="console-split console-split-wide-left">
+      {/* LEFT RAIL: Network Devices */}
+      <aside className="console-rail">
+        <div className="panel-head-plain">
           <div>
-            <h2>Visibility coverage</h2>
-            <p className="muted" style={{ fontSize: 12.5 }}>
-              Shows how deeply Ashwire sees each host. Devices marked ARP discovery only have no deep traffic visibility yet.
-            </p>
+            <div className="panel-title">Network Devices</div>
+            <div className="muted num" style={{ fontSize: 11.5, marginTop: 2 }}>
+              {allDevices.length} found · {watchedDevices.length} watched
+            </div>
           </div>
-          <span className="mono" style={{ fontSize: 13, color: 'var(--ink-secondary)', whiteSpace: 'nowrap' }}>
-            {vis?.monitored_devices ?? 0} / {vis?.total_devices ?? 0} covered
+          <span className="pill pill-amber">
+            <span className="dot dot-amber" />
+            Live
           </span>
         </div>
 
-        <div className="seg-bar" role="img" aria-label="Visibility breakdown">
-          {(vis?.full_dpi_span ?? 0) > 0 && (
-            <div
-              className="seg-bar-item"
-              style={{ width: `${((vis!.full_dpi_span / totalVis) * 100).toFixed(1)}%`, background: 'var(--signal)' }}
-              title={`Mirror / SPAN DPI: ${vis!.full_dpi_span}`}
-            />
-          )}
-          {(vis?.endpoint_agent ?? 0) > 0 && (
-            <div
-              className="seg-bar-item"
-              style={{ width: `${((vis!.endpoint_agent / totalVis) * 100).toFixed(1)}%`, background: '#49b885' }}
-              title={`Endpoint Agent: ${vis!.endpoint_agent}`}
-            />
-          )}
-          {(vis?.router_flow ?? 0) > 0 && (
-            <div
-              className="seg-bar-item"
-              style={{ width: `${((vis!.router_flow / totalVis) * 100).toFixed(1)}%`, background: 'var(--steel)' }}
-              title={`Router NetFlow/sFlow: ${vis!.router_flow}`}
-            />
-          )}
-          {(vis?.active_mitm ?? 0) > 0 && (
-            <div
-              className="seg-bar-item"
-              style={{ width: `${((vis!.active_mitm / totalVis) * 100).toFixed(1)}%`, background: 'var(--amber)' }}
-              title={`Active MITM: ${vis!.active_mitm}`}
-            />
-          )}
-          {(vis?.arp_only ?? 0) > 0 && (
-            <div
-              className="seg-bar-item"
-              style={{ width: `${((vis!.arp_only / totalVis) * 100).toFixed(1)}%`, background: '#3a3a42' }}
-              title={`ARP Discovery Only: ${vis!.arp_only}`}
-            />
-          )}
-        </div>
-
-        <div style={{ display: 'flex', flexWrap: 'wrap', gap: 16, fontSize: 12.5, color: 'var(--ink-secondary)' }}>
-          <span className="num">
-            <span className="dot dot-signal" style={{ marginRight: 6 }} />
-            Mirror / SPAN DPI: <strong>{vis?.full_dpi_span ?? 0}</strong>
-          </span>
-          <span className="num">
-            <span className="dot" style={{ background: '#49b885', marginRight: 6 }} />
-            Endpoint Agent: <strong>{vis?.endpoint_agent ?? 0}</strong>
-          </span>
-          <span className="num">
-            <span className="dot dot-steel" style={{ marginRight: 6 }} />
-            Router Flow: <strong>{vis?.router_flow ?? 0}</strong>
-          </span>
-          <span className="num">
-            <span className="dot dot-amber" style={{ marginRight: 6 }} />
-            Active MITM: <strong>{vis?.active_mitm ?? 0}</strong>
-          </span>
-          <span className="num">
-            <span className="dot" style={{ background: '#52525c', marginRight: 6 }} />
-            ARP discovery only: <strong>{vis?.arp_only ?? 0}</strong>
-          </span>
-        </div>
-      </div>
-
-      {/* Live ATLAS Topology */}
-      <div className="card">
-        <div className="card-head-plain">
-          <div>
-            <h2>Live topology (ATLAS)</h2>
-            <p className="muted" style={{ fontSize: 12.5 }}>
-              Click any node to inspect GeoIP, throughput, and threat scores. Drag to pan, scroll to zoom.
-            </p>
-          </div>
-          <div
-            style={{ display: 'flex', alignItems: 'center', gap: 12, fontSize: 12.5, whiteSpace: 'nowrap' }}
-            className="mono muted"
-          >
-            <span>{graph?.summary.lan_count ?? 0} LAN</span>
-            <span>{graph?.summary.ext_count ?? 0} ext</span>
-            <span>{formatBps(graph?.summary.total_bps ?? 0)}</span>
-          </div>
-        </div>
-
-        <AtlasCanvas
-          graph={graph}
-          layout={layout}
-          showExternal={showExternal}
-          onChangeLayout={setLayout}
-          onToggleExternal={() => setShowExternal((v) => !v)}
-          onJumpToIp={(ip) => onNavigate('siphon', `ip == ${ip}`)}
+        <input
+          className="input"
+          placeholder="Search IP, name, or vendor..."
+          value={search}
+          onChange={(e) => setSearch(e.target.value)}
         />
 
-        {(graph?.attack_paths.length ?? 0) > 0 && (
-          <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
-            <span className="field-label">Active attack paths</span>
-            {graph!.attack_paths.map((ap, i) => {
-              const hopsStr = ap.hops.join(' → ');
-              const cleanSummary = ap.summary.replace(/^[\d.]+\s*->\s*[\d.]+\s*/, '');
-              return (
-                <div key={i} className="callout callout-danger" style={{ padding: '8px 12px', alignItems: 'center' }}>
-                  <ShieldAlert size={15} strokeWidth={1.5} style={{ flexShrink: 0 }} />
-                  <span className="mono" style={{ fontSize: 12, whiteSpace: 'nowrap' }}>
-                    {hopsStr}
-                  </span>
-                  <span className="secondary" style={{ marginLeft: 'auto', fontSize: 12 }}>
-                    {cleanSummary || ap.summary} · score {ap.max_score.toFixed(0)}
-                  </span>
-                </div>
-              );
-            })}
-          </div>
-        )}
-      </div>
+        <div
+          style={{
+            display: 'flex',
+            justifyContent: 'space-between',
+            fontSize: 11,
+            color: 'var(--ink-muted)',
+            padding: '0 4px',
+          }}
+        >
+          <span>Device</span>
+          <span>Watch · Block</span>
+        </div>
 
-      {/* LAN Devices Table with directly visible, clearly explained controls */}
-      <div className="card card-flush">
-        <div className="card-head">
-          <div>
-            <h2>LAN devices</h2>
-            <p className="muted" style={{ fontSize: 12.5 }}>
-              Watchlist focuses alerts; ARP Black-Hole cuts a host from the LAN; Active MITM redirects a single host&apos;s traffic for packet inspection when no agent or mirror port exists.
-            </p>
+        <div style={{ display: 'flex', flexDirection: 'column', gap: 5 }}>
+          {filteredDevices.map((d) => {
+            const protectedHost = d.is_gateway || d.is_local;
+            return (
+              <div
+                key={d.ip}
+                className="rail-row"
+                data-blocked={d.arp_blocked}
+                style={{ cursor: 'pointer' }}
+                onClick={() => onNavigate('dossier', d.ip)}
+              >
+                <div style={{ minWidth: 0, flex: 1 }}>
+                  <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
+                    <span className={`dot ${d.arp_blocked ? 'dot-ember' : 'dot-amber'}`} />
+                    <span
+                      className="mono"
+                      style={{
+                        fontSize: 12.5,
+                        fontWeight: 600,
+                        color: d.arp_blocked ? 'var(--ember-bright)' : 'var(--ink-primary)',
+                      }}
+                    >
+                      {d.ip}
+                    </span>
+                    {d.is_gateway && <span className="pill pill-amber">Router</span>}
+                    {d.is_local && <span className="pill pill-amber">This PC</span>}
+                    {d.arp_blocked && <span className="pill pill-critical">Blocked</span>}
+                    {!d.is_gateway && !d.is_local && !d.arp_blocked && d.watched && (
+                      <span className="pill pill-amber">Watched</span>
+                    )}
+                  </div>
+                  <div className="mono muted truncate" style={{ fontSize: 11, marginTop: 2 }}>
+                    {d.hostname || d.vendor || 'host'} · {d.mac || '—'}
+                  </div>
+                </div>
+
+                {isAdmin && (
+                  <div
+                    style={{ display: 'inline-flex', gap: 4, flexShrink: 0 }}
+                    onClick={(e) => e.stopPropagation()}
+                  >
+                    <button
+                      type="button"
+                      className={`btn btn-sm ${d.watched ? 'btn-amber' : ''}`}
+                      onClick={() => toggleWatch(d)}
+                      title="Toggle Watchlist monitoring for this host"
+                    >
+                      {d.watched && <span className="dot dot-amber" style={{ width: 5, height: 5 }} />}
+                      Watch
+                    </button>
+                    <button
+                      type="button"
+                      className={`btn btn-sm ${d.arp_blocked ? 'btn-ember' : ''}`}
+                      disabled={protectedHost}
+                      title={
+                        protectedHost
+                          ? 'Router and local PC are protected'
+                          : d.arp_blocked
+                            ? 'Restore LAN access'
+                            : 'Isolate device via ARP Black-Hole'
+                      }
+                      onClick={() => setConfirmBlock({ device: d, block: !d.arp_blocked })}
+                    >
+                      {d.arp_blocked ? 'Unblock' : 'Block'}
+                    </button>
+                  </div>
+                )}
+              </div>
+            );
+          })}
+        </div>
+
+        <div
+          style={{
+            marginTop: 'auto',
+            paddingTop: 8,
+            borderTop: '1px solid var(--border-subtle)',
+            display: 'flex',
+            justifyContent: 'space-between',
+            alignItems: 'center',
+            fontSize: 11,
+            color: 'var(--ink-muted)',
+          }}
+        >
+          <span>Auto-refresh every 15s</span>
+          <span className="mono">Scan #{scanCount}</span>
+        </div>
+      </aside>
+
+      {/* RIGHT WORKSPACE */}
+      <section className="console-work">
+        {/* Top 3 KPI cards */}
+        <div className="grid-3">
+          <div className="kpi-card">
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start' }}>
+              <div>
+                <div className="kpi-label">
+                  <span className="dot" style={{ background: 'var(--ink-secondary)' }} />
+                  Connected Devices
+                </div>
+                <div className="kpi-value" style={{ marginTop: 4 }}>
+                  {allDevices.length}
+                </div>
+              </div>
+              {isAdmin && (
+                <button
+                  type="button"
+                  className="btn btn-sm"
+                  disabled={scanning}
+                  onClick={triggerScan}
+                >
+                  <RefreshCw size={12} strokeWidth={1.6} />
+                  {scanning ? 'Scanning...' : 'Network Setup'}
+                </button>
+              )}
+            </div>
+            <div className="kpi-sub mono">
+              {devicesResp?.local_iface || status?.local_iface || 'eth0'} ·{' '}
+              {devicesResp?.network_range || status?.network_range || 'LAN'}
+            </div>
           </div>
-          <div style={{ width: 220 }}>
-            <input
-              className="input"
-              placeholder="Filter IP, host, MAC..."
-              value={search}
-              onChange={(e) => setSearch(e.target.value)}
-            />
+
+          <div
+            className="kpi-card"
+            style={{ cursor: 'pointer' }}
+            onClick={() => onNavigate('warden')}
+          >
+            <div className="kpi-label">
+              <span className="dot dot-ember" />
+              Active Threats
+            </div>
+            <div className="kpi-value" style={{ color: activeAlerts.length > 0 ? 'var(--ember-bright)' : undefined, marginTop: 4 }}>
+              {activeAlerts.length}
+            </div>
+            <div className="kpi-sub">
+              {critCount} critical · {highCount} high — click to review
+            </div>
+          </div>
+
+          <div
+            className="kpi-card"
+            style={{ cursor: 'pointer' }}
+            onClick={() => onNavigate('sensors')}
+          >
+            <div className="kpi-label">
+              <span className="dot" style={{ background: 'var(--ink-secondary)' }} />
+              Monitoring Sources
+            </div>
+            <div className="kpi-value" style={{ fontSize: 20, marginTop: 6 }}>
+              {sourcesLabel}
+            </div>
+            <div className="kpi-sub">
+              Agents: {status?.agents_online ?? 0} · Router Flow: {status?.netflow_running ? 'On' : 'Off'} · Probes:{' '}
+              {status?.probes_online ?? 0}
+            </div>
           </div>
         </div>
 
-        <div className="table-wrap">
-          <table className="data-table">
-            <thead>
-              <tr>
-                <th>Device</th>
-                <th>IP &amp; MAC</th>
-                <th>Vendor</th>
-                <th>Visibility</th>
-                <th>Risk</th>
-                <th className="cell-right">Direct controls</th>
-              </tr>
-            </thead>
-            <tbody>
-              {devices.length === 0 ? (
-                <tr>
-                  <td colSpan={6}>
-                    <div className="empty-state">
-                      <span className="empty-state-title">No devices match this filter</span>
-                      <span>Click Scan devices to discover hosts on your subnet.</span>
-                    </div>
-                  </td>
-                </tr>
+        {/* Middle Row: Watchlist + Blocked Devices */}
+        <div className="grid-2">
+          <div className="panel" style={{ minHeight: 215 }}>
+            <div className="panel-head-plain">
+              <div className="panel-title">
+                Watchlist
+                <span className="pill pill-amber mono">{watchedDevices.length}</span>
+              </div>
+              {isAdmin && (
+                <div style={{ display: 'flex', gap: 6 }}>
+                  <button type="button" className="btn btn-sm" onClick={watchAll}>
+                    Watch All
+                  </button>
+                  <button type="button" className="btn btn-sm" onClick={clearWatchlist}>
+                    Clear
+                  </button>
+                </div>
+              )}
+            </div>
+
+            <div style={{ display: 'flex', flexDirection: 'column', gap: 5, maxHeight: 165, overflowY: 'auto' }}>
+              {watchedDevices.length === 0 ? (
+                <div className="empty-state" style={{ padding: 16 }}>
+                  No devices on watchlist — click Watch All to inspect LAN hosts.
+                </div>
               ) : (
-                devices.map((d) => {
-                  const v = visibilityLabel(d.visibility);
-                  const protectedHost = d.is_gateway || d.is_local;
-                  return (
-                    <tr key={d.ip}>
-                      <td>
-                        <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-                          <span
-                            className={`dot ${
-                              d.arp_blocked ? 'dot-amber' : d.risk >= 60 ? 'dot-ember' : 'dot-signal'
-                            }`}
-                          />
-                          <div>
-                            <div style={{ fontWeight: 500 }}>
-                              {d.hostname || d.type || 'Unnamed host'}
-                              {d.is_gateway && (
-                                <span className="badge badge-steel" style={{ marginLeft: 8 }}>
-                                  Gateway
-                                </span>
-                              )}
-                              {d.is_local && (
-                                <span className="badge badge-signal" style={{ marginLeft: 8 }}>
-                                  This host
-                                </span>
-                              )}
-                            </div>
-                            {d.arp_blocked && (
-                              <span style={{ fontSize: 11.5, color: 'var(--amber)' }}>Isolated by ARP Black-Hole</span>
-                            )}
-                          </div>
-                        </div>
-                      </td>
-                      <td>
-                        <div className="mono" style={{ fontSize: 12.5 }}>
-                          {d.ip}
-                        </div>
-                        <div className="mono muted" style={{ fontSize: 11.5 }}>
-                          {d.mac || '—'}
-                        </div>
-                      </td>
-                      <td className="secondary">{d.vendor || 'Unknown'}</td>
-                      <td>
-                        <span className={`badge ${v.tone}`}>{v.label}</span>
-                      </td>
-                      <td>
-                        <span
-                          className={`badge mono ${
-                            d.risk >= 70 ? 'badge-critical' : d.risk >= 40 ? 'badge-high' : ''
-                          }`}
+                watchedDevices.map((d) => (
+                  <div key={d.ip} className="rail-row" style={{ padding: '5px 9px' }}>
+                    <div style={{ display: 'flex', alignItems: 'center', gap: 8, minWidth: 0 }}>
+                      <span className={`dot ${d.risk >= 60 ? 'dot-ember' : 'dot-amber'}`} />
+                      <span className="mono" style={{ fontSize: 12.5, fontWeight: 500 }}>
+                        {d.ip}
+                      </span>
+                      <span className="mono muted truncate" style={{ fontSize: 11.5 }}>
+                        {d.mac}
+                      </span>
+                    </div>
+                    <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+                      <span className="pill pill-amber">Watched</span>
+                      {isAdmin && (
+                        <button
+                          type="button"
+                          className="btn btn-ghost btn-sm"
+                          style={{ padding: '0 4px' }}
+                          onClick={() => toggleWatch(d)}
+                          aria-label={`Remove ${d.ip} from watchlist`}
                         >
-                          {d.risk}
-                        </span>
-                      </td>
-                      <td className="cell-right">
-                        <div style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
-                          <button
-                            type="button"
-                            className="btn btn-sm"
-                            onClick={() => onNavigate('sonar', d.ip)}
-                            title="Scan open ports and CVEs on this device"
-                          >
-                            <Crosshair size={13} strokeWidth={1.5} />
-                            Scan
-                          </button>
+                          <X size={12} strokeWidth={1.6} />
+                        </button>
+                      )}
+                    </div>
+                  </div>
+                ))
+              )}
+            </div>
 
-                          {isAdmin && (
-                            <>
-                              <button
-                                type="button"
-                                className={`btn btn-sm ${d.watched ? 'btn-primary' : ''}`}
-                                onClick={() => toggleWatchlist(d)}
-                                title="Include this host in your priority watchlist"
-                              >
-                                {d.watched ? <Eye size={13} strokeWidth={1.5} /> : <EyeOff size={13} strokeWidth={1.5} />}
-                                {d.watched ? 'Watched' : 'Watch'}
-                              </button>
+            <div className="muted" style={{ fontSize: 11.5, marginTop: 'auto' }}>
+              Active: packet capture &amp; threat alerts watch these devices.
+            </div>
+          </div>
 
-                              <button
-                                type="button"
-                                className="btn btn-sm"
-                                disabled={protectedHost}
-                                title={
-                                  protectedHost
-                                    ? 'Gateway and local host are protected from active MITM'
-                                    : 'Redirect this host through Ashwire via ARP for live packet capture'
-                                }
-                                onClick={() =>
-                                  setConfirmTarget({
-                                    device: d,
-                                    kind: 'mitm',
-                                    nextValue: d.visibility !== 'active_mitm',
-                                  })
-                                }
-                              >
-                                <Radio size={13} strokeWidth={1.5} />
-                                {d.visibility === 'active_mitm' ? 'Stop MITM' : 'MITM'}
-                              </button>
+          <div className="panel" style={{ minHeight: 215 }}>
+            <div className="panel-head-plain">
+              <div className="panel-title">
+                Blocked Devices
+                <span className={`pill mono ${blockedList.length > 0 ? 'pill-critical' : ''}`}>
+                  {blockedList.length}
+                </span>
+              </div>
+              <span className="pill pill-amber">
+                <span className="dot dot-amber" />
+                {devicesResp?.arp_block_ready === false && !status?.demo_mode ? 'Root needed' : 'Ready'}
+              </span>
+            </div>
 
-                              <button
-                                type="button"
-                                className={`btn btn-sm ${d.arp_blocked ? 'btn-primary' : 'btn-danger-ghost'}`}
-                                disabled={protectedHost}
-                                title={
-                                  protectedHost
-                                    ? 'Gateway and local host cannot be isolated'
-                                    : 'Cut network access immediately using ARP Black-Hole isolation'
-                                }
-                                onClick={() =>
-                                  setConfirmTarget({
-                                    device: d,
-                                    kind: 'arp-block',
-                                    nextValue: !d.arp_blocked,
-                                  })
-                                }
-                              >
-                                <ShieldOff size={13} strokeWidth={1.5} />
-                                {d.arp_blocked ? 'Unblock' : 'ARP Block'}
-                              </button>
-                            </>
-                          )}
+            <div style={{ display: 'flex', flexDirection: 'column', gap: 6, maxHeight: 165, overflowY: 'auto' }}>
+              {blockedList.length === 0 ? (
+                <div className="empty-state" style={{ padding: 16 }}>
+                  No devices currently isolated.
+                </div>
+              ) : (
+                blockedList.map((b) => {
+                  const dev = allDevices.find((x) => x.ip === b.ip) || {
+                    ip: b.ip,
+                    mac: b.mac,
+                    hostname: '',
+                    vendor: '',
+                    type: '',
+                    is_gateway: false,
+                    is_local: false,
+                    risk: 0,
+                    watched: false,
+                    arp_blocked: true,
+                    visibility: '',
+                    scope_mode: '',
+                  };
+                  return (
+                    <div key={b.ip} className="rail-row" data-blocked="true" style={{ padding: '8px 10px' }}>
+                      <div>
+                        <div style={{ display: 'flex', alignItems: 'center', gap: 7 }}>
+                          <span className="dot dot-ember" />
+                          <span className="mono" style={{ color: 'var(--ember-bright)', fontWeight: 600 }}>
+                            {b.ip}
+                          </span>
                         </div>
-                      </td>
-                    </tr>
+                        <div className="mono muted" style={{ fontSize: 11.5, marginTop: 2 }}>
+                          {b.mac || '—'} · Blocked {b.blocked_at ? `at ${b.blocked_at}` : 'active'}
+                        </div>
+                      </div>
+                      {isAdmin && (
+                        <button
+                          type="button"
+                          className="btn btn-sm"
+                          onClick={() => setConfirmBlock({ device: dev, block: false })}
+                        >
+                          Unblock
+                        </button>
+                      )}
+                    </div>
                   );
                 })
               )}
-            </tbody>
-          </table>
+            </div>
+
+            <div className="muted" style={{ fontSize: 11.5, marginTop: 'auto' }}>
+              Isolated devices lose LAN access until you unblock them.
+            </div>
+          </div>
         </div>
-      </div>
+
+        {/* Bottom Panel: Recent Threats | Discovery Log */}
+        <div className="panel panel-flush">
+          <div className="panel-head">
+            <div className="seg-group">
+              <button
+                type="button"
+                className="seg-btn"
+                data-active={bottomTab === 'threats'}
+                onClick={() => setBottomTab('threats')}
+              >
+                Recent Threats ({activeAlerts.length})
+              </button>
+              <button
+                type="button"
+                className="seg-btn"
+                data-active={bottomTab === 'discovery'}
+                onClick={() => setBottomTab('discovery')}
+              >
+                Discovery Log ({allDevices.length})
+              </button>
+            </div>
+            <button type="button" className="btn btn-sm" onClick={() => onNavigate('warden')}>
+              Open in WARDEN
+            </button>
+          </div>
+
+          {bottomTab === 'threats' ? (
+            <div style={{ padding: 12, display: 'flex', flexDirection: 'column', gap: 7 }}>
+              {activeAlerts.length === 0 ? (
+                <div className="empty-state">No active threats detected on the network.</div>
+              ) : (
+                activeAlerts.slice(0, 10).map((a) => (
+                  <div
+                    key={`${a.seq}-${a.index}`}
+                    className="threat-card"
+                    data-sev={a.severity.toUpperCase()}
+                    style={{ cursor: 'pointer' }}
+                    onClick={() => onNavigate('warden')}
+                  >
+                    <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8, flexWrap: 'wrap' }}>
+                      <div style={{ display: 'flex', alignItems: 'center', gap: 7 }}>
+                        <span className={`pill ${severityClass(a.severity)}`}>{a.severity}</span>
+                        <span className={`pill ${a.direction === 'OUTBOUND' ? 'pill-critical' : 'pill-amber'}`}>
+                          {a.direction === 'LATERAL' ? 'Internal' : a.direction}
+                        </span>
+                        <span style={{ fontWeight: 600, fontSize: 13 }}>{a.sig_name}</span>
+                      </div>
+                      <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+                        <span className="mono muted" style={{ fontSize: 11.5 }}>
+                          {a.timestamp}
+                        </span>
+                        <span className="pill pill-amber">{TRIAGE_MAP[a.status] || 'New'}</span>
+                      </div>
+                    </div>
+                    <div className="mono secondary" style={{ fontSize: 11.5 }}>
+                      <span style={{ color: 'var(--ember-bright)' }}>
+                        {a.src_ip}
+                        {a.src_port > 0 ? `:${a.src_port}` : ''} -&gt; {a.dst_ip}
+                        {a.dst_port > 0 ? `:${a.dst_port}` : ''}
+                      </span>
+                      {' · '}
+                      <span className="muted">{a.description}</span>
+                    </div>
+                  </div>
+                ))
+              )}
+            </div>
+          ) : (
+            <div className="table-wrap">
+              <table className="data-table">
+                <thead>
+                  <tr>
+                    <th>IP Address</th>
+                    <th>Hostname</th>
+                    <th>MAC</th>
+                    <th>Vendor</th>
+                    <th>Visibility</th>
+                    <th className="cell-right">Risk</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {allDevices.map((d) => (
+                    <tr key={d.ip} style={{ cursor: 'pointer' }} onClick={() => onNavigate('dossier', d.ip)}>
+                      <td className="mono">{d.ip}</td>
+                      <td>{d.hostname || '—'}</td>
+                      <td className="mono muted">{d.mac || '—'}</td>
+                      <td className="secondary">{d.vendor || 'Unknown'}</td>
+                      <td>
+                        <span className="pill">{d.visibility}</span>
+                      </td>
+                      <td className="cell-right mono">{d.risk}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          )}
+        </div>
+      </section>
 
       <ConfirmDialog
-        open={!!confirmTarget}
-        onOpenChange={(o) => !o && setConfirmTarget(null)}
-        danger={confirmTarget?.kind === 'arp-block' && confirmTarget.nextValue}
-        busy={actionBusy}
+        open={!!confirmBlock}
+        onOpenChange={(o) => !o && setConfirmBlock(null)}
+        danger={Boolean(confirmBlock?.block)}
+        busy={blockBusy}
         title={
-          confirmTarget?.kind === 'arp-block'
-            ? confirmTarget.nextValue
-              ? `Isolate ${confirmTarget.device.ip} with ARP Black-Hole?`
-              : `Restore network access for ${confirmTarget.device.ip}?`
-            : confirmTarget?.nextValue
-              ? `Start Active MITM capture on ${confirmTarget.device.ip}?`
-              : `Stop Active MITM capture?`
+          confirmBlock?.block
+            ? `Isolate ${confirmBlock.device.ip} from LAN?`
+            : `Unblock ${confirmBlock?.device.ip}?`
         }
         description={
-          confirmTarget?.kind === 'arp-block'
-            ? confirmTarget.nextValue
-              ? 'This sends spoofed ARP replies to drop all LAN and internet traffic for this host until you unblock it. Use this to quarantine a compromised machine immediately.'
-              : 'Ashwire will stop ARP black-hole frames and restore normal ARP cache resolution for this host.'
-            : confirmTarget?.nextValue
-              ? 'Active MITM routes traffic between this single host and the gateway through Ashwire for deep packet inspection. Prefer an Endpoint Agent or Switch Mirror Port on production networks.'
-              : 'Stops active ARP redirection and restores direct host-to-gateway forwarding.'
+          confirmBlock?.block
+            ? 'ARP Black-Hole cuts all LAN and internet connectivity for this device immediately until you click Unblock.'
+            : 'Restores normal ARP cache resolution and LAN connectivity for this host.'
         }
-        confirmLabel={
-          confirmTarget?.kind === 'arp-block'
-            ? confirmTarget.nextValue
-              ? 'Isolate device'
-              : 'Restore access'
-            : confirmTarget?.nextValue
-              ? 'Start MITM capture'
-              : 'Stop MITM'
-        }
-        onConfirm={confirmActiveAction}
+        confirmLabel={confirmBlock?.block ? 'Isolate Device' : 'Unblock'}
+        onConfirm={executeBlock}
       />
-    </>
+    </div>
   );
 }

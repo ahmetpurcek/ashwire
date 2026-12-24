@@ -59,14 +59,8 @@ export function AuthGate({ me, onAuthenticated }: AuthGateProps) {
   async function handleCompleteSetup(e: React.FormEvent) {
     e.preventDefault();
     setError('');
-    if (password.length < 8) {
-      setError('Admin password must be at least 8 characters.');
-      return;
-    }
-    if (password !== confirmPassword) {
-      setError('Passwords do not match.');
-      return;
-    }
+    if (password.length < 8) return setError('Admin password must be at least 8 characters.');
+    if (password !== confirmPassword) return setError('Passwords do not match.');
     setBusy(true);
     try {
       const res = await api.post<{ ok: boolean; csrf_token?: string }>('/api/setup/init', {
@@ -89,164 +83,103 @@ export function AuthGate({ me, onAuthenticated }: AuthGateProps) {
       <div className="auth-screen">
         <div className="auth-card" style={{ width: 'min(520px, 100%)' }}>
           <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
-            <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
-              <BrandMark size={26} />
+            <div style={{ display: 'flex', alignItems: 'center', gap: 12 }}>
+              <BrandMark size={38} />
               <div>
-                <h1 style={{ fontSize: 18 }}>Ashwire initial setup</h1>
-                <p className="muted" style={{ fontSize: 12.5 }}>
-                  Step {step} of 3 — Local network defense console
+                <div className="hud-wordmark" style={{ fontSize: 18 }}>
+                  ASHWIRE
+                </div>
+                <p className="muted" style={{ fontSize: 12 }}>
+                  Initial setup · Step {step} of 3
                 </p>
               </div>
             </div>
-            <span className="badge mono">v2.0</span>
-          </div>
-
-          <div className="seg-bar" aria-hidden="true">
-            <div className="seg-bar-item" style={{ width: '33.3%', background: step >= 1 ? 'var(--ink-primary)' : 'var(--bg-surface-3)' }} />
-            <div className="seg-bar-item" style={{ width: '33.3%', background: step >= 2 ? 'var(--ink-primary)' : 'var(--bg-surface-3)' }} />
-            <div className="seg-bar-item" style={{ width: '33.3%', background: step >= 3 ? 'var(--ink-primary)' : 'var(--bg-surface-3)' }} />
+            <span className="pill pill-amber mono">v2.0</span>
           </div>
 
           {error && <div className="callout callout-danger">{error}</div>}
 
           {step === 1 && (
-            <div style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
-              <p className="secondary" style={{ fontSize: 13 }}>
-                Create the primary administrator account. All network controls and active response actions are protected by this account.
-              </p>
+            <div style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
               <div className="field">
-                <label className="field-label" htmlFor="setup-user">
-                  Admin username
-                </label>
-                <input
-                  id="setup-user"
-                  className="input"
-                  value={username}
-                  onChange={(e) => setUsername(e.target.value)}
-                  autoComplete="username"
-                  required
-                />
+                <label className="field-label">Admin username</label>
+                <input className="input" value={username} onChange={(e) => setUsername(e.target.value)} required />
               </div>
               <div className="field">
-                <label className="field-label" htmlFor="setup-pass">
-                  Password (minimum 8 characters)
-                </label>
-                <input
-                  id="setup-pass"
-                  type="password"
-                  className="input"
-                  value={password}
-                  onChange={(e) => setPassword(e.target.value)}
-                  autoComplete="new-password"
-                  placeholder="Enter a strong local password"
-                  required
-                />
+                <label className="field-label">Password (min 8 chars)</label>
+                <input type="password" className="input" value={password} onChange={(e) => setPassword(e.target.value)} required />
               </div>
               <div className="field">
-                <label className="field-label" htmlFor="setup-pass2">
-                  Confirm password
-                </label>
-                <input
-                  id="setup-pass2"
-                  type="password"
-                  className="input"
-                  value={confirmPassword}
-                  onChange={(e) => setConfirmPassword(e.target.value)}
-                  autoComplete="new-password"
-                  placeholder="Re-enter password"
-                  required
-                />
+                <label className="field-label">Confirm password</label>
+                <input type="password" className="input" value={confirmPassword} onChange={(e) => setConfirmPassword(e.target.value)} required />
               </div>
-              <div style={{ display: 'flex', justifyContent: 'flex-end', marginTop: 4 }}>
-                <button
-                  type="button"
-                  className="btn btn-primary btn-lg"
-                  onClick={() => {
-                    setError('');
-                    if (password.length < 8) return setError('Password must be at least 8 characters.');
-                    if (password !== confirmPassword) return setError('Passwords do not match.');
-                    setStep(2);
-                  }}
-                >
-                  Continue
-                </button>
-              </div>
+              <button
+                type="button"
+                className="btn btn-white btn-lg"
+                onClick={() => {
+                  setError('');
+                  if (password.length < 8) return setError('Password must be at least 8 characters.');
+                  if (password !== confirmPassword) return setError('Passwords do not match.');
+                  setStep(2);
+                }}
+              >
+                Continue
+              </button>
             </div>
           )}
 
           {step === 2 && (
-            <div style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
-              <p className="secondary" style={{ fontSize: 13 }}>
-                Select the Linux network interface Ashwire monitors. Passive-first mode keeps your LAN untouched until you opt in to active tools.
-              </p>
+            <div style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
               <div className="field">
-                <label className="field-label" htmlFor="setup-iface">
-                  Network interface
-                </label>
-                <select
-                  id="setup-iface"
-                  className="select mono"
-                  value={captureIface}
-                  onChange={(e) => setCaptureIface(e.target.value)}
-                >
+                <label className="field-label">Network interface</label>
+                <select className="select mono" value={captureIface} onChange={(e) => setCaptureIface(e.target.value)}>
                   {(setupInfo?.interfaces || []).map((i) => (
                     <option key={i.name} value={i.name}>
-                      {i.name} — {i.ip || 'no IP'} ({i.kind}) {i.is_default ? '[default]' : ''}
+                      {i.name} — {i.ip || 'no IP'} ({i.kind})
                     </option>
                   ))}
-                  {(!setupInfo || setupInfo.interfaces.length === 0) && (
-                    <option value="">Auto-detect default interface</option>
-                  )}
+                  {(!setupInfo || setupInfo.interfaces.length === 0) && <option value="">Auto-detect</option>}
                 </select>
               </div>
-              <div className="field">
-                <span className="field-label">Capture posture</span>
-                <div className="grid-2" style={{ gap: 10 }}>
-                  <button
-                    type="button"
-                    className="card"
-                    style={{
-                      textAlign: 'left',
-                      padding: 12,
-                      borderColor: captureMode === 'passive' ? 'var(--border-focus)' : 'var(--border-hairline)',
-                      backgroundColor: captureMode === 'passive' ? 'var(--bg-surface-2)' : 'var(--bg-surface)',
-                    }}
-                    onClick={() => setCaptureMode('passive')}
-                  >
-                    <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-                      <ShieldCheck size={16} strokeWidth={1.5} color="var(--signal)" />
-                      <span style={{ fontWeight: 500, fontSize: 13 }}>Passive first (recommended)</span>
-                    </div>
-                    <p className="muted" style={{ fontSize: 12 }}>
-                      Zero ARP disruption. Combine with Agents or Router Flows for full visibility.
-                    </p>
-                  </button>
-                  <button
-                    type="button"
-                    className="card"
-                    style={{
-                      textAlign: 'left',
-                      padding: 12,
-                      borderColor: captureMode === 'mirror' ? 'var(--border-focus)' : 'var(--border-hairline)',
-                      backgroundColor: captureMode === 'mirror' ? 'var(--bg-surface-2)' : 'var(--bg-surface)',
-                    }}
-                    onClick={() => setCaptureMode('mirror')}
-                  >
-                    <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-                      <Radio size={16} strokeWidth={1.5} color="var(--steel)" />
-                      <span style={{ fontWeight: 500, fontSize: 13 }}>SPAN / Mirror port</span>
-                    </div>
-                    <p className="muted" style={{ fontSize: 12 }}>
-                      Connected to a managed switch mirror port or network TAP for full LAN DPI.
-                    </p>
-                  </button>
-                </div>
+              <div className="grid-2">
+                <button
+                  type="button"
+                  className="panel"
+                  style={{
+                    textAlign: 'left',
+                    borderColor: captureMode === 'passive' ? 'var(--amber-border)' : 'var(--border-hairline)',
+                  }}
+                  onClick={() => setCaptureMode('passive')}
+                >
+                  <div style={{ display: 'flex', alignItems: 'center', gap: 6, fontWeight: 600, fontSize: 12.5 }}>
+                    <ShieldCheck size={14} color="var(--signal)" /> Passive First
+                  </div>
+                  <span className="muted" style={{ fontSize: 11.5 }}>
+                    Zero ARP disruption; pair with Agents or NetFlow.
+                  </span>
+                </button>
+                <button
+                  type="button"
+                  className="panel"
+                  style={{
+                    textAlign: 'left',
+                    borderColor: captureMode === 'mirror' ? 'var(--amber-border)' : 'var(--border-hairline)',
+                  }}
+                  onClick={() => setCaptureMode('mirror')}
+                >
+                  <div style={{ display: 'flex', alignItems: 'center', gap: 6, fontWeight: 600, fontSize: 12.5 }}>
+                    <Radio size={14} color="var(--amber)" /> SPAN / Mirror
+                  </div>
+                  <span className="muted" style={{ fontSize: 11.5 }}>
+                    Connected to switch mirror port / TAP.
+                  </span>
+                </button>
               </div>
-              <div style={{ display: 'flex', justifyContent: 'space-between', marginTop: 4 }}>
+              <div style={{ display: 'flex', justifyContent: 'space-between' }}>
                 <button type="button" className="btn" onClick={() => setStep(1)}>
                   Back
                 </button>
-                <button type="button" className="btn btn-primary btn-lg" onClick={() => setStep(3)}>
+                <button type="button" className="btn btn-white" onClick={() => setStep(3)}>
                   Continue
                 </button>
               </div>
@@ -254,40 +187,23 @@ export function AuthGate({ me, onAuthenticated }: AuthGateProps) {
           )}
 
           {step === 3 && (
-            <form onSubmit={handleCompleteSetup} style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
-              <p className="secondary" style={{ fontSize: 13 }}>
-                Ready to unlock the console. After signing in, open the <strong>Sensors</strong> page to deploy 1-click Windows/Linux agents or copy NetFlow configs for your router.
-              </p>
-              <div className="card" style={{ padding: 12, backgroundColor: 'var(--bg-surface-2)', gap: 8 }}>
-                <div className="kv-row">
-                  <span className="kv-label">Admin account</span>
-                  <span className="kv-val mono">{username}</span>
-                </div>
-                <div className="kv-row">
-                  <span className="kv-label">Interface</span>
-                  <span className="kv-val mono">{captureIface || 'auto'}</span>
-                </div>
-                <div className="kv-row">
-                  <span className="kv-label">Posture</span>
-                  <span className="kv-val">{captureMode === 'mirror' ? 'SPAN / Mirror port' : 'Passive first'}</span>
-                </div>
-              </div>
+            <form onSubmit={handleCompleteSetup} style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
               <div className="callout">
-                <Download size={15} strokeWidth={1.5} style={{ flexShrink: 0, marginTop: 2 }} />
+                <Download size={14} />
                 <span>
-                  To remove browser certificate warnings on LAN devices, install the local{' '}
-                  <a href="/api/system/ca.crt" style={{ textDecoration: 'underline' }}>
-                    Ashwire Root CA certificate
-                  </a>
-                  .
+                  Download the local{' '}
+                  <a href="/api/system/ca.crt" style={{ color: 'var(--amber)', textDecoration: 'underline' }}>
+                    Ashwire Root CA
+                  </a>{' '}
+                  to remove browser TLS warnings on LAN devices.
                 </span>
               </div>
-              <div style={{ display: 'flex', justifyContent: 'space-between', marginTop: 4 }}>
+              <div style={{ display: 'flex', justifyContent: 'space-between' }}>
                 <button type="button" className="btn" onClick={() => setStep(2)}>
                   Back
                 </button>
-                <button type="submit" className="btn btn-primary btn-lg" disabled={busy}>
-                  {busy ? 'Finishing setup...' : 'Create admin & open console'}
+                <button type="submit" className="btn btn-white btn-lg" disabled={busy}>
+                  {busy ? 'Creating admin...' : 'Finish & Open Console'}
                 </button>
               </div>
             </form>
@@ -301,21 +217,23 @@ export function AuthGate({ me, onAuthenticated }: AuthGateProps) {
     <div className="auth-screen">
       <form className="auth-card" onSubmit={handleLogin}>
         <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
-          <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
-            <BrandMark size={26} />
+          <div style={{ display: 'flex', alignItems: 'center', gap: 12 }}>
+            <BrandMark size={40} />
             <div>
-              <h1 style={{ fontSize: 18 }}>Ashwire</h1>
-              <p className="muted" style={{ fontSize: 12.5 }}>
-                Local network defense console
+              <div className="hud-wordmark" style={{ fontSize: 20 }}>
+                ASHWIRE
+              </div>
+              <p className="muted mono" style={{ fontSize: 11, letterSpacing: '0.06em' }}>
+                LINUX LAN SECURITY CONSOLE
               </p>
             </div>
           </div>
-          {me.demo_mode && <span className="badge badge-amber">Demo mode</span>}
+          {me.demo_mode && <span className="pill pill-amber">Demo mode</span>}
         </div>
 
         {me.demo_mode && (
-          <div className="callout">
-            <Lock size={15} strokeWidth={1.5} style={{ flexShrink: 0, marginTop: 2 }} />
+          <div className="callout callout-amber">
+            <Lock size={14} style={{ flexShrink: 0, marginTop: 2 }} />
             <span>
               Demo dataset active. Sign in with <code className="mono">admin</code> / <code className="mono">ashwire-demo</code>.
             </span>
@@ -350,18 +268,18 @@ export function AuthGate({ me, onAuthenticated }: AuthGateProps) {
             value={password}
             onChange={(e) => setPassword(e.target.value)}
             autoComplete="current-password"
-            placeholder={me.demo_mode ? 'ashwire-demo' : 'Enter your password'}
+            placeholder={me.demo_mode ? 'ashwire-demo' : 'Enter password'}
             required
           />
         </div>
 
-        <button type="submit" className="btn btn-primary btn-lg" disabled={busy} style={{ width: '100%' }}>
+        <button type="submit" className="btn btn-white btn-lg" disabled={busy} style={{ width: '100%' }}>
           {busy ? 'Signing in...' : 'Sign in'}
         </button>
 
-        <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', fontSize: 12 }} className="muted">
+        <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', fontSize: 11.5 }} className="muted">
           <span>TLS 1.3 encrypted local session</span>
-          <a href="/api/system/ca.crt" style={{ color: 'var(--ink-secondary)', textDecoration: 'underline' }}>
+          <a href="/api/system/ca.crt" style={{ color: 'var(--amber)', textDecoration: 'underline' }}>
             Download Root CA
           </a>
         </div>

@@ -303,6 +303,8 @@ static int handle_devices_list(struct mg_connection *conn) {
     ScanResults scan;
     engine_runtime_get_scan(&scan);
     int mirror = full_monitor_mirror_suspected();
+    ArpBlockSnapshot bsnap;
+    arp_block_get_snapshot(&bsnap);
 
     AiBuf b;
     ai_buf_init(&b);
@@ -314,7 +316,17 @@ static int handle_devices_list(struct mg_connection *conn) {
     ai_buf_append_json_str(&b, scan.local_iface);
     ai_buf_append_str(&b, ",\"network_range\":");
     ai_buf_append_json_str(&b, scan.network_range);
-    ai_buf_append_str(&b, ",\"devices\":[");
+    ai_buf_appendf(&b, ",\"arp_block_ready\":%s,\"blocked_devices\":[", bsnap.engine_ok ? "true" : "false");
+    for (int i = 0; i < bsnap.count; i++) {
+        if (i > 0) ai_buf_append_char(&b, ',');
+        ai_buf_append_char(&b, '{');
+        int bf = 1;
+        web_jb_kv_str(&b, &bf, "ip", bsnap.entries[i].ip);
+        web_jb_kv_str(&b, &bf, "mac", bsnap.entries[i].mac);
+        web_jb_kv_str(&b, &bf, "blocked_at", bsnap.entries[i].blocked_at);
+        ai_buf_append_char(&b, '}');
+    }
+    ai_buf_append_str(&b, "],\"devices\":[");
 
     for (int i = 0; i < scan.device_count; i++) {
         const Device *d = &scan.devices[i];
