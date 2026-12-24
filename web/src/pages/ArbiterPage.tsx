@@ -1,6 +1,6 @@
 import React, { useCallback, useEffect, useState } from 'react';
 import * as Switch from '@radix-ui/react-switch';
-import { ChevronDown, ChevronRight, Trash2 } from 'lucide-react';
+import { ChevronDown, ChevronRight, Search, Trash2, X } from 'lucide-react';
 import { api } from '../lib/api';
 import { formatNum } from '../lib/format';
 import type { ArbiterObservation, ArbiterRateLimit, ArbiterRule, DeviceItem, DevicesResponse } from '../lib/types';
@@ -126,7 +126,11 @@ export function ArbiterPage({ isAdmin }: { isAdmin: boolean }) {
     }
   }
 
-  const filteredDevs = devices.filter((d) => d.ip.includes(devSearch.trim()) || d.hostname.toLowerCase().includes(devSearch.trim().toLowerCase()));
+  const filteredDevs = devices.filter(
+    (d) =>
+      d.ip.includes(devSearch.trim()) ||
+      d.hostname.toLowerCase().includes(devSearch.trim().toLowerCase()),
+  );
   const filteredRules = rules.filter(
     (r) =>
       !ruleSearch.trim() ||
@@ -149,44 +153,47 @@ export function ArbiterPage({ isAdmin }: { isAdmin: boolean }) {
   }
 
   return (
-    <div style={{ display: 'flex', flexDirection: 'column', flex: 1, minHeight: 0 }}>
-      {/* Sub-navigation Ribbon (exact arbiter.png) */}
+    <div className="aegis-shell">
+      {/* Sub-navigation Ribbon */}
       <div className="subnav-bar">
-        <div className="subnav-tabs">
-          {[
-            { id: 'block', label: 'Block Websites' },
-            { id: 'limits', label: 'Speed Limits' },
-            { id: 'visited', label: 'Visited Sites' },
-            { id: 'router', label: 'Router & DNS' },
-          ].map((t) => (
+        <div className="subnav-tabs" role="tablist" aria-label="Arbiter sections">
+          {(
+            [
+              { id: 'block', label: 'Block websites', count: rules.length },
+              { id: 'limits', label: 'Speed limits', count: limits.length },
+              { id: 'visited', label: 'Visited sites', count: obs.length },
+              { id: 'router', label: 'Router & DNS' },
+            ] as const
+          ).map((t) => (
             <button
               key={t.id}
               type="button"
+              role="tab"
+              aria-selected={subTab === t.id}
               className="subnav-tab"
               data-active={subTab === t.id}
-              onClick={() => setSubTab(t.id as typeof subTab)}
+              onClick={() => setSubTab(t.id)}
             >
               {t.label}
+              {'count' in t && <span className="tab-strip-count">{t.count}</span>}
             </button>
           ))}
         </div>
-        <span className="mono muted" style={{ fontSize: 11.5 }}>
+        <span className="mono muted arbiter-subnav-stats">
           {formatNum(stats.sinkholed)} DNS blocked · {formatNum(stats.rst_sent)} TCP RSTs
         </span>
       </div>
 
       <div className="console-split">
-        {/* LEFT RAIL: ARBITER + Pause + Engine Telemetry + Select Devices with per-IP ban/cap badges */}
+        {/* LEFT RAIL: Status + Pause + Telemetry + Device Selector */}
         <aside className="console-rail">
           <div className="panel-head-plain">
             <div>
-              <div className="panel-title">ARBITER</div>
-              <div className="muted" style={{ fontSize: 11.5 }}>
-                Website Blocking &amp; Speed Limits
-              </div>
+              <div className="panel-title">Arbiter policy</div>
+              <div className="warden-rail-sub">Website blocking &amp; speed limits</div>
             </div>
-            <span className="pill pill-amber">
-              <span className={`dot ${stats.enabled ? 'dot-ember' : ''}`} />
+            <span className="arbiter-status-badge" data-active={stats.enabled}>
+              <span className={`dot ${stats.enabled ? 'dot-ember' : ''}`} aria-hidden="true" />
               {stats.enabled ? 'Active' : 'Paused'}
             </span>
           </div>
@@ -194,8 +201,7 @@ export function ArbiterPage({ isAdmin }: { isAdmin: boolean }) {
           {isAdmin && (
             <button
               type="button"
-              className="btn"
-              style={{ alignSelf: 'flex-start' }}
+              className={`btn btn-sm arbiter-pause-btn ${stats.enabled ? '' : 'btn-amber'}`}
               onClick={() =>
                 api
                   .post('/api/arbiter/toggle', { enabled: !stats.enabled })
@@ -206,41 +212,36 @@ export function ArbiterPage({ isAdmin }: { isAdmin: boolean }) {
                   .catch((err) => push(err.message, 'error'))
               }
             >
-              {stats.enabled ? 'Pause Blocking' : 'Resume Blocking'}
+              {stats.enabled ? 'Pause blocking' : 'Resume blocking'}
             </button>
           )}
 
-          <div className="panel" style={{ padding: '7px 10px', gap: 6 }}>
+          {/* Collapsible Engine Telemetry (hairline section — no nested panel box) */}
+          <div className="warden-section">
             <button
               type="button"
-              className="btn-ghost"
-              style={{
-                display: 'flex',
-                justifyContent: 'space-between',
-                width: '100%',
-                border: 0,
-                padding: 0,
-                fontSize: 12,
-                fontWeight: 500,
-              }}
+              className="warden-feeds-toggle"
+              aria-expanded={telemetryOpen}
               onClick={() => setTelemetryOpen((v) => !v)}
             >
-              <span style={{ display: 'inline-flex', alignItems: 'center', gap: 5 }}>
-                {telemetryOpen ? <ChevronDown size={13} /> : <ChevronRight size={13} />}
-                Engine Telemetry
+              <span className="warden-feeds-label">
+                {telemetryOpen ? (
+                  <ChevronDown size={14} strokeWidth={1.5} aria-hidden="true" />
+                ) : (
+                  <ChevronRight size={14} strokeWidth={1.5} aria-hidden="true" />
+                )}
+                Engine telemetry
               </span>
-              <span className="mono muted" style={{ fontSize: 11 }}>
-                {rules.length} active rules
-              </span>
+              <span className="mono warden-feeds-meta">{rules.length} active rules</span>
             </button>
             {telemetryOpen && (
-              <div style={{ display: 'flex', flexDirection: 'column', gap: 4, fontSize: 11.5, paddingTop: 4, borderTop: '1px solid var(--border-subtle)' }}>
+              <div className="warden-feeds-body">
                 <div className="kv-row">
-                  <span className="kv-label">Raw Injector</span>
+                  <span className="kv-label">Raw injector</span>
                   <span className="kv-val">{stats.raw_ready ? 'Ready' : 'Standby'}</span>
                 </div>
                 <div className="kv-row">
-                  <span className="kv-label">Firewall Layer</span>
+                  <span className="kv-label">Firewall layer</span>
                   <span className="kv-val">{stats.fw_ready ? 'Active' : 'Inactive'}</span>
                 </div>
                 <div className="kv-row">
@@ -251,40 +252,57 @@ export function ArbiterPage({ isAdmin }: { isAdmin: boolean }) {
             )}
           </div>
 
-          <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
+          {/* Device Multi-Select */}
+          <div className="warden-section arbiter-dev-section">
             <div className="panel-head-plain">
-              <span className="field-label">Select Devices</span>
-              <span className="mono muted" style={{ fontSize: 11 }}>
+              <span className="field-label">Select devices</span>
+              <span className="mono muted warden-feeds-meta">
                 {selectedIps.length} of {devices.length} selected
               </span>
             </div>
-            <input
-              className="input mono"
-              placeholder="Search IP..."
-              value={devSearch}
-              onChange={(e) => setDevSearch(e.target.value)}
-            />
-            <div style={{ display: 'flex', gap: 6 }}>
+
+            <div className="dash-search-wrap warden-filter-search">
+              <Search size={14} strokeWidth={1.5} className="dash-search-icon" aria-hidden="true" />
+              <input
+                className="input mono"
+                placeholder="Search IP or host"
+                aria-label="Search devices"
+                value={devSearch}
+                onChange={(e) => setDevSearch(e.target.value)}
+              />
+              {devSearch && (
+                <button
+                  type="button"
+                  className="dash-search-clear"
+                  onClick={() => setDevSearch('')}
+                  aria-label="Clear device search"
+                >
+                  <X size={14} strokeWidth={1.5} aria-hidden="true" />
+                </button>
+              )}
+            </div>
+
+            <div className="aegis-quick-row">
               <button
                 type="button"
                 className="btn btn-sm"
                 onClick={() => setSelectedIps(filteredDevs.map((d) => d.ip))}
               >
-                Select All
+                Select all
               </button>
               <button type="button" className="btn btn-sm" onClick={() => setSelectedIps([])}>
                 Clear
               </button>
             </div>
 
-            <div style={{ display: 'flex', flexDirection: 'column', gap: 3, maxHeight: 340, overflowY: 'auto' }}>
+            <div className="arbiter-dev-list">
               {filteredDevs.map((d) => {
                 const banCount = rules.filter((r) => r.ip === d.ip).length;
                 const rl = limits.find((l) => l.ip === d.ip);
                 const checked = selectedIps.includes(d.ip);
                 return (
-                  <label key={d.ip} className="rail-row" style={{ cursor: 'pointer', padding: '5px 8px' }}>
-                    <span style={{ display: 'inline-flex', alignItems: 'center', gap: 8 }}>
+                  <label key={d.ip} className="arbiter-dev-row" data-checked={checked}>
+                    <span className="arbiter-dev-left">
                       <input
                         type="checkbox"
                         checked={checked}
@@ -294,11 +312,9 @@ export function ArbiterPage({ isAdmin }: { isAdmin: boolean }) {
                           )
                         }
                       />
-                      <span className="mono" style={{ fontSize: 12 }}>
-                        {d.ip}
-                      </span>
+                      <span className="mono arbiter-dev-ip truncate">{d.ip}</span>
                     </span>
-                    <span style={{ display: 'inline-flex', gap: 4 }}>
+                    <span className="arbiter-dev-badges">
                       {banCount > 0 && <span className="pill pill-critical mono">{banCount} ban</span>}
                       {rl && rl.down_kbps > 0 && (
                         <span className="pill pill-amber mono">{formatCapBadge(rl.down_kbps)}</span>
@@ -310,9 +326,7 @@ export function ArbiterPage({ isAdmin }: { isAdmin: boolean }) {
             </div>
           </div>
 
-          <div className="muted" style={{ fontSize: 11, marginTop: 'auto' }}>
-            Scope: Dashboard Watchlist
-          </div>
+          <div className="muted arbiter-scope-note">Scope: Dashboard watchlist</div>
         </aside>
 
         {/* RIGHT WORKSPACE */}
@@ -321,22 +335,23 @@ export function ArbiterPage({ isAdmin }: { isAdmin: boolean }) {
             <>
               <form className="panel" onSubmit={addBlock}>
                 <div className="panel-head-plain">
-                  <span className="panel-title">Block a Website or Domain</span>
-                  <span className="muted" style={{ fontSize: 11.5 }}>
+                  <span className="panel-title">Block a website or domain</span>
+                  <span className="muted warden-feeds-meta">
                     {selectedIps.length > 0
                       ? `Targeting ${selectedIps.length} checked device(s)`
-                      : 'Check devices on the left first (or leave unchecked for all *)'}
+                      : 'Check devices on the left (or leave unchecked for all *)'}
                   </span>
                 </div>
-                <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-                  <span className="muted" style={{ fontSize: 12, whiteSpace: 'nowrap' }}>
-                    Website / Rule:
-                  </span>
+                <div className="arbiter-block-row">
+                  <label className="muted arbiter-block-label" htmlFor="arbiter-domain-input">
+                    Website / rule
+                  </label>
                   <input
+                    id="arbiter-domain-input"
                     className="input mono"
                     value={domainInput}
                     onChange={(e) => setDomainInput(e.target.value)}
-                    placeholder="e.g. instagram.com, *.youtube.com, *tiktok*"
+                    placeholder="instagram.com, *.youtube.com, *tiktok*"
                     disabled={!isAdmin}
                   />
                   <button type="submit" className="btn btn-amber" disabled={!isAdmin || !domainInput.trim()}>
@@ -344,35 +359,32 @@ export function ArbiterPage({ isAdmin }: { isAdmin: boolean }) {
                   </button>
                 </div>
 
-                <div style={{ paddingTop: 4, borderTop: '1px solid var(--border-subtle)' }}>
+                <div className="arbiter-method-wrap">
                   <button
                     type="button"
-                    className="btn-ghost"
-                    style={{
-                      display: 'flex',
-                      justifyContent: 'space-between',
-                      width: '100%',
-                      border: 0,
-                      padding: 0,
-                      fontSize: 12,
-                    }}
+                    className="warden-feeds-toggle"
+                    aria-expanded={methodOpen}
                     onClick={() => setMethodOpen((v) => !v)}
                   >
-                    <span style={{ display: 'inline-flex', alignItems: 'center', gap: 5 }}>
-                      {methodOpen ? <ChevronDown size={13} /> : <ChevronRight size={13} />}
-                      Blocking Method &amp; Sinkhole IP
+                    <span className="warden-feeds-label">
+                      {methodOpen ? (
+                        <ChevronDown size={14} strokeWidth={1.5} aria-hidden="true" />
+                      ) : (
+                        <ChevronRight size={14} strokeWidth={1.5} aria-hidden="true" />
+                      )}
+                      Blocking method &amp; sinkhole IP
                     </span>
-                    <span className="mono muted" style={{ fontSize: 11.5 }}>
+                    <span className="mono warden-feeds-meta">
                       {BLOCK_MODES.find((m) => m.id === mode)?.label} · {sinkholeIp}
                     </span>
                   </button>
                   {methodOpen && (
-                    <div style={{ display: 'flex', gap: 10, marginTop: 8, flexWrap: 'wrap' }}>
+                    <div className="arbiter-method-fields">
                       <select
-                        className="select"
-                        style={{ maxWidth: 260 }}
+                        className="select arbiter-mode-select"
                         value={mode}
                         onChange={(e) => setMode(Number(e.target.value))}
+                        aria-label="Blocking method"
                       >
                         {BLOCK_MODES.map((m) => (
                           <option key={m.id} value={m.id}>
@@ -381,11 +393,11 @@ export function ArbiterPage({ isAdmin }: { isAdmin: boolean }) {
                         ))}
                       </select>
                       <input
-                        className="input mono"
-                        style={{ width: 150 }}
+                        className="input mono arbiter-sinkhole-input"
                         value={sinkholeIp}
                         onChange={(e) => setSinkholeIp(e.target.value)}
                         placeholder="0.0.0.0"
+                        aria-label="Sinkhole IP"
                       />
                       {isAdmin && (
                         <button
@@ -398,7 +410,7 @@ export function ArbiterPage({ isAdmin }: { isAdmin: boolean }) {
                               .catch((err) => push(err.message, 'error'))
                           }
                         >
-                          Save Sinkhole IP
+                          Save sinkhole IP
                         </button>
                       )}
                     </div>
@@ -406,133 +418,146 @@ export function ArbiterPage({ isAdmin }: { isAdmin: boolean }) {
                 </div>
               </form>
 
-              <div className="panel panel-grow">
-                <div className="panel-head-plain">
-                  <div className="panel-title">
-                    Blocked Websites &amp; Rules
-                    <span className="pill pill-critical mono">{rules.length}</span>
-                  </div>
-                  <div style={{ display: 'flex', gap: 6 }}>
-                    <div className="seg-group">
+              <div className="panel panel-flush panel-grow">
+                <div className="panel-head">
+                  <div className="dash-panel-head-group">
+                    <span className="panel-title">Blocked websites &amp; rules ({rules.length})</span>
+                    <div className="tab-strip" role="tablist" aria-label="Group rules">
                       <button
                         type="button"
-                        className="seg-btn"
+                        role="tab"
+                        aria-selected={groupBy === 'website'}
+                        className="tab-strip-btn"
                         data-active={groupBy === 'website'}
                         onClick={() => setGroupBy('website')}
                       >
-                        By Website
+                        By website
                       </button>
                       <button
                         type="button"
-                        className="seg-btn"
+                        role="tab"
+                        aria-selected={groupBy === 'device'}
+                        className="tab-strip-btn"
                         data-active={groupBy === 'device'}
                         onClick={() => setGroupBy('device')}
                       >
-                        By Device
+                        By device
                       </button>
                     </div>
-                    {isAdmin && (
+                  </div>
+                  {isAdmin && (
+                    <button
+                      type="button"
+                      className="btn btn-sm btn-ember"
+                      onClick={() =>
+                        api
+                          .del('/api/arbiter/rules/all')
+                          .then(() => {
+                            push('All domain rules cleared');
+                            loadAll();
+                          })
+                          .catch((err) => push(err.message, 'error'))
+                      }
+                    >
+                      Clear all
+                    </button>
+                  )}
+                </div>
+
+                <div className="arbiter-rules-search-bar">
+                  <div className="dash-search-wrap warden-filter-search">
+                    <Search size={14} strokeWidth={1.5} className="dash-search-icon" aria-hidden="true" />
+                    <input
+                      className="input"
+                      placeholder="Search blocked domains or IPs"
+                      aria-label="Search blocked domains"
+                      value={ruleSearch}
+                      onChange={(e) => setRuleSearch(e.target.value)}
+                    />
+                    {ruleSearch && (
                       <button
                         type="button"
-                        className="btn btn-sm"
-                        onClick={() =>
-                          api
-                            .del('/api/arbiter/rules/all')
-                            .then(() => {
-                              push('All domain rules cleared');
-                              loadAll();
-                            })
-                            .catch((err) => push(err.message, 'error'))
-                        }
+                        className="dash-search-clear"
+                        onClick={() => setRuleSearch('')}
+                        aria-label="Clear rule search"
                       >
-                        Clear All
+                        <X size={14} strokeWidth={1.5} aria-hidden="true" />
                       </button>
                     )}
                   </div>
                 </div>
 
-                <input
-                  className="input"
-                  placeholder="Search blocked domains..."
-                  value={ruleSearch}
-                  onChange={(e) => setRuleSearch(e.target.value)}
-                />
-
-                <div style={{ display: 'flex', flexDirection: 'column', gap: 5 }}>
-                  {Array.from(grouped.entries()).map(([key, items]) => {
-                    const totalHits = items.reduce((acc, it) => acc + it.hits, 0);
-                    const open = expandedKey === key;
-                    return (
-                      <div
-                        key={key}
-                        style={{
-                          borderRadius: 'var(--radius-md)',
-                          backgroundColor: '#0c0c10',
-                          border: '1px solid var(--border-subtle)',
-                          overflow: 'hidden',
-                        }}
-                      >
-                        <button
-                          type="button"
-                          className="btn-ghost"
-                          style={{
-                            display: 'flex',
-                            justifyContent: 'space-between',
-                            alignItems: 'center',
-                            width: '100%',
-                            padding: '8px 12px',
-                            border: 0,
-                          }}
-                          onClick={() => setExpandedKey(open ? '' : key)}
-                        >
-                          <span className="mono" style={{ display: 'inline-flex', alignItems: 'center', gap: 6, fontSize: 12.5 }}>
-                            {open ? <ChevronDown size={13} /> : <ChevronRight size={13} />}
-                            {key}
-                          </span>
-                          <span style={{ display: 'inline-flex', gap: 6 }}>
-                            <span className="pill pill-amber mono">{formatNum(totalHits)} hits</span>
-                            <span className="pill mono">
-                              {items.length} {groupBy === 'website' ? 'IP' : 'rules'}
+                <div className="panel-scroll-body arbiter-groups-list">
+                  {grouped.size === 0 ? (
+                    <div className="empty-state">No blocked domains match the current filter</div>
+                  ) : (
+                    Array.from(grouped.entries()).map(([key, items]) => {
+                      const totalHits = items.reduce((acc, it) => acc + it.hits, 0);
+                      const open = expandedKey === key;
+                      return (
+                        <div key={key} className="arbiter-group-item">
+                          <button
+                            type="button"
+                            className="arbiter-group-toggle"
+                            aria-expanded={open}
+                            onClick={() => setExpandedKey(open ? '' : key)}
+                          >
+                            <span className="mono arbiter-group-key truncate">
+                              {open ? (
+                                <ChevronDown size={14} strokeWidth={1.5} aria-hidden="true" />
+                              ) : (
+                                <ChevronRight size={14} strokeWidth={1.5} aria-hidden="true" />
+                              )}
+                              {key}
                             </span>
-                          </span>
-                        </button>
-                        {open && (
-                          <div style={{ padding: '6px 12px 10px 28px', display: 'flex', flexDirection: 'column', gap: 5, borderTop: '1px solid var(--border-subtle)' }}>
-                            {items.map((r) => (
-                              <div key={r.index} className="kv-row">
-                                <span className="mono" style={{ fontSize: 12 }}>
-                                  {groupBy === 'website' ? r.ip : r.domain}{' '}
-                                  <span className="muted">({BLOCK_MODES.find((m) => m.id === r.mode)?.label || 'Both'})</span>
-                                </span>
-                                <div style={{ display: 'inline-flex', alignItems: 'center', gap: 8 }}>
-                                  <span className="mono muted" style={{ fontSize: 11.5 }}>
-                                    {formatNum(r.hits)} hits
+                            <span className="arbiter-group-badges">
+                              <span className="pill pill-amber mono">{formatNum(totalHits)} hits</span>
+                              <span className="pill mono">
+                                {items.length} {groupBy === 'website' ? 'IP' : 'rules'}
+                              </span>
+                            </span>
+                          </button>
+                          {open && (
+                            <div className="arbiter-group-children">
+                              {items.map((r) => (
+                                <div key={r.index} className="kv-row">
+                                  <span className="mono arbiter-child-rule">
+                                    {groupBy === 'website' ? r.ip : r.domain}{' '}
+                                    <span className="muted">
+                                      ({BLOCK_MODES.find((m) => m.id === r.mode)?.label || 'Both'})
+                                    </span>
                                   </span>
-                                  {isAdmin && (
-                                    <button
-                                      type="button"
-                                      className="btn btn-sm btn-ember"
-                                      onClick={() =>
-                                        api
-                                          .del(`/api/arbiter/rules/${r.index}`)
-                                          .then(() => {
-                                            push(`Removed rule for ${r.domain}`);
-                                            loadAll();
-                                          })
-                                          .catch((err) => push(err.message, 'error'))
-                                      }
-                                    >
-                                      <Trash2 size={12} />
-                                    </button>
-                                  )}
+                                  <div className="arbiter-child-right">
+                                    <span className="mono muted warden-feeds-meta">
+                                      {formatNum(r.hits)} hits
+                                    </span>
+                                    {isAdmin && (
+                                      <button
+                                        type="button"
+                                        className="btn btn-sm btn-ember"
+                                        aria-label={`Remove rule for ${r.domain}`}
+                                        onClick={() =>
+                                          api
+                                            .del(`/api/arbiter/rules/${r.index}`)
+                                            .then(() => {
+                                              push(`Removed rule for ${r.domain}`);
+                                              loadAll();
+                                            })
+                                            .catch((err) => push(err.message, 'error'))
+                                        }
+                                      >
+                                        <Trash2 size={14} strokeWidth={1.5} aria-hidden="true" />
+                                      </button>
+                                    )}
+                                  </div>
                                 </div>
-                              </div>
-                            ))}
-                          </div>
-                        )}
-                      </div>
-                    );
-                  })}
+                              ))}
+                            </div>
+                          )}
+                        </div>
+                      );
+                    })
+                  )}
                 </div>
               </div>
             </>
@@ -542,18 +567,34 @@ export function ArbiterPage({ isAdmin }: { isAdmin: boolean }) {
             <>
               {isAdmin && (
                 <form className="panel" onSubmit={applyRateLimit}>
-                  <span className="panel-title">Apply Kernel Speed Limit (tc/HTB) to Checked Devices</span>
-                  <div style={{ display: 'flex', gap: 10, alignItems: 'flex-end', flexWrap: 'wrap' }}>
-                    <div className="field" style={{ width: 170 }}>
-                      <label className="field-label">Download Cap (Kbps)</label>
-                      <input className="input mono" type="number" value={rlDown} onChange={(e) => setRlDown(e.target.value)} />
+                  <span className="panel-title">Apply kernel speed limit (tc/HTB) to checked devices</span>
+                  <div className="arbiter-limits-form-row">
+                    <div className="field arbiter-cap-field">
+                      <label className="field-label" htmlFor="arbiter-rl-down">
+                        Download cap (Kbps)
+                      </label>
+                      <input
+                        id="arbiter-rl-down"
+                        className="input mono"
+                        type="number"
+                        value={rlDown}
+                        onChange={(e) => setRlDown(e.target.value)}
+                      />
                     </div>
-                    <div className="field" style={{ width: 170 }}>
-                      <label className="field-label">Upload Cap (Kbps)</label>
-                      <input className="input mono" type="number" value={rlUp} onChange={(e) => setRlUp(e.target.value)} />
+                    <div className="field arbiter-cap-field">
+                      <label className="field-label" htmlFor="arbiter-rl-up">
+                        Upload cap (Kbps)
+                      </label>
+                      <input
+                        id="arbiter-rl-up"
+                        className="input mono"
+                        type="number"
+                        value={rlUp}
+                        onChange={(e) => setRlUp(e.target.value)}
+                      />
                     </div>
                     <button type="submit" className="btn btn-white">
-                      Apply to {selectedIps.length} Device(s)
+                      Apply to {selectedIps.length} device(s)
                     </button>
                   </div>
                 </form>
@@ -561,51 +602,61 @@ export function ArbiterPage({ isAdmin }: { isAdmin: boolean }) {
 
               <div className="panel panel-flush panel-grow">
                 <div className="panel-head">
-                  <span className="panel-title">Active Bandwidth Caps ({limits.length})</span>
+                  <span className="panel-title">Active bandwidth caps ({limits.length})</span>
                 </div>
                 <div className="table-wrap panel-scroll-body">
-                  <table className="data-table mono">
+                  <table className="data-table data-table-sticky mono">
                     <thead>
                       <tr>
                         <th>Device IP</th>
                         <th>Download</th>
                         <th>Upload</th>
-                        <th>Kernel Status</th>
+                        <th>Kernel status</th>
                         {isAdmin && <th className="cell-right">Action</th>}
                       </tr>
                     </thead>
                     <tbody>
-                      {limits.map((l) => (
-                        <tr key={l.ip}>
-                          <td>{l.ip}</td>
-                          <td style={{ color: 'var(--amber)' }}>{l.down_kbps > 0 ? `${l.down_kbps} Kbps` : 'Unlimited'}</td>
-                          <td>{l.up_kbps > 0 ? `${l.up_kbps} Kbps` : 'Unlimited'}</td>
-                          <td>
-                            <span className={`pill ${l.applied ? 'pill-signal' : 'pill-amber'}`}>
-                              {l.applied ? 'Applied' : l.error_text || 'Pending'}
-                            </span>
+                      {limits.length === 0 ? (
+                        <tr>
+                          <td colSpan={isAdmin ? 5 : 4}>
+                            <div className="empty-state">No active bandwidth caps</div>
                           </td>
-                          {isAdmin && (
-                            <td className="cell-right">
-                              <button
-                                type="button"
-                                className="btn btn-sm btn-ember"
-                                onClick={() =>
-                                  api
-                                    .del(`/api/arbiter/ratelimits/${encodeURIComponent(l.ip)}`)
-                                    .then(() => {
-                                      push(`Removed speed cap for ${l.ip}`);
-                                      loadAll();
-                                    })
-                                    .catch((err) => push(err.message, 'error'))
-                                }
-                              >
-                                Remove
-                              </button>
-                            </td>
-                          )}
                         </tr>
-                      ))}
+                      ) : (
+                        limits.map((l) => (
+                          <tr key={l.ip}>
+                            <td>{l.ip}</td>
+                            <td className="arbiter-cap-down">
+                              {l.down_kbps > 0 ? `${l.down_kbps} Kbps` : 'Unlimited'}
+                            </td>
+                            <td>{l.up_kbps > 0 ? `${l.up_kbps} Kbps` : 'Unlimited'}</td>
+                            <td>
+                              <span className={`pill ${l.applied ? 'pill-signal' : 'pill-amber'}`}>
+                                {l.applied ? 'Applied' : l.error_text || 'Pending'}
+                              </span>
+                            </td>
+                            {isAdmin && (
+                              <td className="cell-right">
+                                <button
+                                  type="button"
+                                  className="btn btn-sm btn-ember"
+                                  onClick={() =>
+                                    api
+                                      .del(`/api/arbiter/ratelimits/${encodeURIComponent(l.ip)}`)
+                                      .then(() => {
+                                        push(`Removed speed cap for ${l.ip}`);
+                                        loadAll();
+                                      })
+                                      .catch((err) => push(err.message, 'error'))
+                                  }
+                                >
+                                  Remove
+                                </button>
+                              </td>
+                            )}
+                          </tr>
+                        ))
+                      )}
                     </tbody>
                   </table>
                 </div>
@@ -616,10 +667,10 @@ export function ArbiterPage({ isAdmin }: { isAdmin: boolean }) {
           {subTab === 'visited' && (
             <div className="panel panel-flush panel-grow">
               <div className="panel-head">
-                <span className="panel-title">Observed Visited Websites ({obs.length})</span>
+                <span className="panel-title">Observed visited websites ({obs.length})</span>
               </div>
               <div className="table-wrap panel-scroll-body">
-                <table className="data-table mono">
+                <table className="data-table data-table-sticky mono">
                   <thead>
                     <tr>
                       <th>Device IP</th>
@@ -630,39 +681,47 @@ export function ArbiterPage({ isAdmin }: { isAdmin: boolean }) {
                     </tr>
                   </thead>
                   <tbody>
-                    {obs.map((o, i) => (
-                      <tr key={i}>
-                        <td>{o.ip}</td>
-                        <td>{o.domain}</td>
-                        <td className="cell-right">{formatNum(o.count)}</td>
-                        <td>
-                          <span className={`pill ${o.blocked ? 'pill-critical' : ''}`}>
-                            {o.blocked ? 'Blocked' : 'Allowed'}
-                          </span>
+                    {obs.length === 0 ? (
+                      <tr>
+                        <td colSpan={isAdmin ? 5 : 4}>
+                          <div className="empty-state">No website observations recorded yet</div>
                         </td>
-                        {isAdmin && (
-                          <td className="cell-right">
-                            {!o.blocked && (
-                              <button
-                                type="button"
-                                className="btn btn-sm btn-ember"
-                                onClick={() =>
-                                  api
-                                    .post('/api/arbiter/rules', { ip: o.ip, domain: o.domain, mode: 3 })
-                                    .then(() => {
-                                      push(`Blocked ${o.domain} for ${o.ip}`);
-                                      loadAll();
-                                    })
-                                    .catch((err) => push(err.message, 'error'))
-                                }
-                              >
-                                Block
-                              </button>
-                            )}
-                          </td>
-                        )}
                       </tr>
-                    ))}
+                    ) : (
+                      obs.map((o, i) => (
+                        <tr key={i}>
+                          <td>{o.ip}</td>
+                          <td>{o.domain}</td>
+                          <td className="cell-right">{formatNum(o.count)}</td>
+                          <td>
+                            <span className={`pill ${o.blocked ? 'pill-critical' : ''}`}>
+                              {o.blocked ? 'Blocked' : 'Allowed'}
+                            </span>
+                          </td>
+                          {isAdmin && (
+                            <td className="cell-right">
+                              {!o.blocked && (
+                                <button
+                                  type="button"
+                                  className="btn btn-sm btn-ember"
+                                  onClick={() =>
+                                    api
+                                      .post('/api/arbiter/rules', { ip: o.ip, domain: o.domain, mode: 3 })
+                                      .then(() => {
+                                        push(`Blocked ${o.domain} for ${o.ip}`);
+                                        loadAll();
+                                      })
+                                      .catch((err) => push(err.message, 'error'))
+                                  }
+                                >
+                                  Block
+                                </button>
+                              )}
+                            </td>
+                          )}
+                        </tr>
+                      ))
+                    )}
                   </tbody>
                 </table>
               </div>
@@ -672,19 +731,19 @@ export function ArbiterPage({ isAdmin }: { isAdmin: boolean }) {
           {subTab === 'router' && (
             <div className="grid-2">
               <div className="panel">
-                <span className="panel-title">Local Firewall &amp; Encrypted DNS (DoH/DoT)</span>
+                <span className="panel-title">Local firewall &amp; encrypted DNS (DoH/DoT)</span>
                 <div className="kv-row">
-                  <span className="kv-label">Active Backend</span>
+                  <span className="kv-label">Active backend</span>
                   <span className="kv-val mono">{backend.type}</span>
                 </div>
                 <div className="kv-row">
                   <span className="kv-label">Linux nftables</span>
                   <span className="kv-val">{backend.nft_available ? 'Available' : 'iptables fallback'}</span>
                 </div>
-                <div className="kv-row" style={{ paddingTop: 8, borderTop: '1px solid var(--border-subtle)' }}>
+                <div className="kv-row arbiter-doh-row">
                   <div>
-                    <div style={{ fontWeight: 500, fontSize: 12.5 }}>Block DoH / DoT Bypass (IPv4 &amp; IPv6)</div>
-                    <div className="muted" style={{ fontSize: 11.5 }}>
+                    <div className="arbiter-doh-title">Block DoH / DoT bypass (IPv4 &amp; IPv6)</div>
+                    <div className="muted arbiter-doh-desc">
                       Stops browsers from bypassing rules via DNS-over-HTTPS or port 853.
                     </div>
                   </div>
@@ -727,8 +786,14 @@ export function ArbiterPage({ isAdmin }: { isAdmin: boolean }) {
                   }
                 }}
               >
-                <span className="panel-title">Gateway Router API Integration</span>
-                <select className="select" value={bType} onChange={(e) => setBType(e.target.value)} disabled={!isAdmin}>
+                <span className="panel-title">Gateway router API integration</span>
+                <select
+                  className="select"
+                  value={bType}
+                  onChange={(e) => setBType(e.target.value)}
+                  aria-label="Router backend type"
+                  disabled={!isAdmin}
+                >
                   <option value="local">Local Linux Firewall (iptables / nftables)</option>
                   <option value="opnsense">OPNsense REST API</option>
                   <option value="pfsense">pfSense REST API</option>
@@ -738,16 +803,41 @@ export function ArbiterPage({ isAdmin }: { isAdmin: boolean }) {
                 </select>
                 {bType !== 'local' && (
                   <>
-                    <input className="input mono" value={bEndpoint} onChange={(e) => setBEndpoint(e.target.value)} placeholder="https://192.168.1.1" />
+                    <input
+                      className="input mono"
+                      value={bEndpoint}
+                      onChange={(e) => setBEndpoint(e.target.value)}
+                      placeholder="https://192.168.1.1"
+                      aria-label="Router API endpoint"
+                    />
                     <div className="grid-2">
-                      <input className="input" value={bUser} onChange={(e) => setBUser(e.target.value)} placeholder="Username / Key" />
-                      <input type="password" className="input" value={bPass} onChange={(e) => setBPass(e.target.value)} placeholder="Password / Secret" />
+                      <input
+                        className="input"
+                        value={bUser}
+                        onChange={(e) => setBUser(e.target.value)}
+                        placeholder="Username / Key"
+                        aria-label="Router API username"
+                      />
+                      <input
+                        type="password"
+                        className="input"
+                        value={bPass}
+                        onChange={(e) => setBPass(e.target.value)}
+                        placeholder="Password / Secret"
+                        aria-label="Router API password"
+                      />
                     </div>
-                    <input className="input mono" value={bToken} onChange={(e) => setBToken(e.target.value)} placeholder="API Token (optional)" />
+                    <input
+                      className="input mono"
+                      value={bToken}
+                      onChange={(e) => setBToken(e.target.value)}
+                      placeholder="API Token (optional)"
+                      aria-label="Router API token"
+                    />
                   </>
                 )}
                 <button type="submit" className="btn btn-white" disabled={!isAdmin}>
-                  Save Router Backend
+                  Save router backend
                 </button>
               </form>
             </div>

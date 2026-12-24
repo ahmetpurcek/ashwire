@@ -988,10 +988,10 @@ export function AtlasPage({ status, isAdmin, onNavigate }: AtlasPageProps) {
   );
 
   return (
-    <div style={{ display: 'flex', flexDirection: 'column', flex: 1, minHeight: 0 }}>
+    <div className="atlas-shell">
       {/* ATLAS Top Control Strip */}
-      <div className="subnav-bar" style={{ height: 'auto', padding: '7px 16px', gap: 8 }}>
-        <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
+      <div className="subnav-bar atlas-controls-bar">
+        <div className="atlas-controls-left">
           <div className="seg-group">
             <button type="button" className="seg-btn" data-active={viewMode === '3d'} onClick={() => setViewMode('3d')}>
               3D View
@@ -1049,8 +1049,7 @@ export function AtlasPage({ status, isAdmin, onNavigate }: AtlasPageProps) {
           {isAdmin ? (
             <button
               type="button"
-              className={`btn btn-sm ${graph?.summary.mmdb_loaded ? 'btn-amber' : ''}`}
-              style={{ height: 28 }}
+              className={`btn btn-sm atlas-geo-btn ${graph?.summary.mmdb_loaded ? 'btn-amber' : ''}`}
               disabled={Boolean(graph?.summary.dbip_busy)}
               onClick={downloadGeoDb}
               title={graph?.summary.dbip_msg || 'Click to download or update offline DB-IP Lite GeoIP MMDB'}
@@ -1069,13 +1068,13 @@ export function AtlasPage({ status, isAdmin, onNavigate }: AtlasPageProps) {
           )}
         </div>
 
-        <span className="mono muted" style={{ fontSize: 11.5, whiteSpace: 'nowrap' }}>
+        <span className="mono muted atlas-controls-summary">
           {graph?.summary.lan_count ?? 0} hosts · {graph?.summary.ext_count ?? 0} ext ·{' '}
           {formatBps(graph?.summary.total_bps ?? 0)}
         </span>
       </div>
 
-      {/* Main Split: Real WebGL 3D Stage + 3-Mode Right Inspector */}
+      {/* Main Split: Real WebGL 3D Stage + 4-Mode Right Inspector */}
       <div className="console-split console-split-atlas">
         <div ref={stageRef} className="atlas-stage-3d">
           <canvas
@@ -1104,8 +1103,8 @@ export function AtlasPage({ status, isAdmin, onNavigate }: AtlasPageProps) {
           {/* Hover HUD Card (instant raycast inspection without clicking) */}
           {hovered && (
             <div className="atlas-floating-card">
-              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 6 }}>
-                <span className="mono" style={{ fontWeight: 600, color: 'var(--ink-primary)' }}>
+              <div className="atlas-hover-head">
+                <span className="mono atlas-hover-title">
                   {isWanNode(hovered) ? 'INTERNET / WAN' : hovered.ip}
                 </span>
                 <span className={`pill ${isThreatNode(hovered) ? 'pill-critical' : 'pill-amber'}`}>
@@ -1135,43 +1134,28 @@ export function AtlasPage({ status, isAdmin, onNavigate }: AtlasPageProps) {
           )}
 
           {graph?.summary.dbip_msg && (
-            <div
-              style={{
-                position: 'absolute',
-                top: 12,
-                right: 12,
-                zIndex: 6,
-                padding: '5px 10px',
-                borderRadius: 'var(--radius-sm)',
-                background: 'rgba(12,12,16,0.9)',
-                border: '1px solid var(--amber-border)',
-                fontSize: 11,
-                color: 'var(--amber)',
-              }}
-            >
-              {graph.summary.dbip_msg}
-            </div>
+            <div className="atlas-dbip-badge">{graph.summary.dbip_msg}</div>
           )}
 
           <div className="atlas-legend-bar">
-            <span>
-              <span className="dot dot-amber" style={{ marginRight: 5 }} />
+            <span className="atlas-legend-item">
+              <span className="dot dot-amber" />
               TCP / Router
             </span>
-            <span>
-              <span className="dot" style={{ background: '#FFE066', marginRight: 5 }} />
+            <span className="atlas-legend-item">
+              <span className="dot dot-warm" />
               UDP
             </span>
-            <span>
-              <span className="dot dot-steel" style={{ marginRight: 5 }} />
+            <span className="atlas-legend-item">
+              <span className="dot dot-steel" />
               Web / DNS / Ext
             </span>
-            <span>
-              <span className="dot" style={{ background: '#ECE8E2', marginRight: 5 }} />
+            <span className="atlas-legend-item">
+              <span className="dot dot-ash" />
               This PC / ARP
             </span>
-            <span>
-              <span className="dot dot-ember" style={{ marginRight: 5 }} />
+            <span className="atlas-legend-item">
+              <span className="dot dot-ember" />
               Threat / Blocked
             </span>
           </div>
@@ -1181,81 +1165,71 @@ export function AtlasPage({ status, isAdmin, onNavigate }: AtlasPageProps) {
           </div>
         </div>
 
-        {/* Right Panel: 3-Mode ATLAS Inspector (Overview / LAN Node / WAN / External Node) */}
+        {/* Right Panel: 4-Mode ATLAS Inspector (Overview / WAN Globe / External Node / LAN Node) */}
         <aside className="console-rail">
           {!selected ? (
             /* MODE 1: OVERVIEW */
             <>
               <div className="panel-head-plain">
                 <span className="panel-title">ATLAS · Overview</span>
-                <span className="mono" style={{ fontSize: 11.5, color: 'var(--amber)' }}>
-                  WebGL 3D
-                </span>
+                <span className="mono atlas-webgl-tag">WebGL 3D</span>
               </div>
 
-              <div className="grid-2" style={{ gap: 8 }}>
-                <div className="kpi-card" style={{ padding: '8px 10px' }}>
+              <div className="grid-2 atlas-kpi-grid">
+                <div className="kpi-card atlas-kpi-card">
                   <span className="kpi-label">Devices</span>
-                  <span className="kpi-value" style={{ fontSize: 20 }}>
-                    {graph?.summary.lan_count ?? 0}
-                  </span>
+                  <span className="kpi-value atlas-kpi-num">{graph?.summary.lan_count ?? 0}</span>
                   <span className="kpi-sub mono">{status?.network_range || 'LAN'}</span>
                 </div>
-                <div className="kpi-card" style={{ padding: '8px 10px' }}>
+                <div className="kpi-card atlas-kpi-card">
                   <span className="kpi-label">Threats</span>
-                  <span className="kpi-value" style={{ fontSize: 20, color: 'var(--ember-bright)' }}>
+                  <span className="kpi-value atlas-kpi-num atlas-kpi-ember">
                     {graph?.summary.threat_nodes ?? 0}
                   </span>
                   <span className="kpi-sub">alerts / CVEs</span>
                 </div>
-                <div className="kpi-card" style={{ padding: '8px 10px' }}>
+                <div className="kpi-card atlas-kpi-card">
                   <span className="kpi-label">Blocked</span>
-                  <span className="kpi-value" style={{ fontSize: 20, color: 'var(--ember-bright)' }}>
+                  <span className="kpi-value atlas-kpi-num atlas-kpi-ember">
                     {graph?.summary.blocked_nodes ?? 0}
                   </span>
                   <span className="kpi-sub">isolated / rules</span>
                 </div>
-                <div className="kpi-card" style={{ padding: '8px 10px' }}>
+                <div className="kpi-card atlas-kpi-card">
                   <span className="kpi-label">Live Traffic</span>
-                  <span className="kpi-value" style={{ fontSize: 16, color: 'var(--amber)' }}>
+                  <span className="kpi-value atlas-kpi-rate">
                     {formatBps(graph?.summary.total_bps ?? 0)}
                   </span>
                   <span className="kpi-sub mono">{formatNum(Math.round(graph?.summary.total_pps ?? 0))} pps</span>
                 </div>
               </div>
 
-              <div className="panel" style={{ padding: 10, gap: 5 }}>
+              <div className="panel atlas-detail-panel">
                 <div className="panel-head-plain">
                   <span className="field-label">Network Details</span>
-                  <span className="mono muted" style={{ fontSize: 11 }}>
-                    {status?.local_iface || 'eth0'}
-                  </span>
+                  <span className="mono muted atlas-meta-xs">{status?.local_iface || 'eth0'}</span>
                 </div>
                 <div className="kv-row">
                   <span className="kv-label">Router</span>
-                  <span className="kv-val mono" style={{ color: 'var(--amber)' }}>
-                    {status?.gateway_ip || '—'}
-                  </span>
+                  <span className="kv-val mono atlas-val-amber">{status?.gateway_ip || '—'}</span>
                 </div>
                 <div className="kv-row">
                   <span className="kv-label">This PC</span>
-                  <span className="kv-val mono" style={{ color: 'var(--amber)' }}>
-                    {status?.lan_ip || '—'}
-                  </span>
+                  <span className="kv-val mono atlas-val-amber">{status?.lan_ip || '—'}</span>
                 </div>
                 <div className="kv-row">
                   <span className="kv-label">Active Links</span>
-                  <span className="kv-val mono muted" style={{ fontSize: 11.5 }}>
+                  <span className="kv-val mono muted atlas-meta-sm">
                     {graph?.edges.length ?? 0} edges · {graph?.summary.ext_count ?? 0} external
                   </span>
                 </div>
               </div>
 
               {(graph?.attack_paths.length ?? 0) > 0 && (
-                <div style={{ display: 'flex', flexDirection: 'column', gap: 5 }}>
+                <div className="atlas-section">
                   <div className="panel-head-plain">
                     <span className="field-label">Attack Paths</span>
-                    <span className="mono" style={{ fontSize: 11, color: 'var(--ember-bright)' }}>
+                    <span className="mono atlas-meta-xs atlas-val-ember">
                       {graph!.attack_paths.length} active
                     </span>
                   </div>
@@ -1263,28 +1237,23 @@ export function AtlasPage({ status, isAdmin, onNavigate }: AtlasPageProps) {
                     <button
                       key={i}
                       type="button"
-                      className="callout callout-danger"
-                      style={{ flexDirection: 'column', gap: 2, padding: '7px 10px', textAlign: 'left', cursor: 'pointer' }}
+                      className="callout callout-danger atlas-attack-btn"
                       onClick={() => {
                         const target = allNodes.find((n) => n.ip === ap.hops[0]);
                         if (target) flyToNode(target);
                       }}
                     >
-                      <span className="mono" style={{ fontSize: 11.5, color: 'var(--ink-primary)' }}>
-                        {ap.hops.join(' → ')}
-                      </span>
-                      <span className="truncate" style={{ fontSize: 11, maxWidth: '100%' }}>
-                        {ap.summary}
-                      </span>
+                      <span className="mono atlas-attack-hops">{ap.hops.join(' → ')}</span>
+                      <span className="truncate atlas-attack-summary">{ap.summary}</span>
                     </button>
                   ))}
                 </div>
               )}
 
-              <div style={{ display: 'flex', flexDirection: 'column', gap: 6, flex: 1, minHeight: 0 }}>
+              <div className="atlas-section-grow">
                 <div className="panel-head-plain">
                   <span className="field-label">Map Devices</span>
-                  <span className="mono muted" style={{ fontSize: 11 }}>
+                  <span className="mono muted atlas-meta-xs">
                     {mapNodes.length}/{allNodes.length}
                   </span>
                 </div>
@@ -1315,41 +1284,32 @@ export function AtlasPage({ status, isAdmin, onNavigate }: AtlasPageProps) {
                   value={search}
                   onChange={(e) => setSearch(e.target.value)}
                 />
-                <div style={{ display: 'flex', flexDirection: 'column', gap: 4, flex: 1, minHeight: 120, overflowY: 'auto' }}>
+                <div className="atlas-nodes-scroll">
                   {mapNodes.map((n) => (
                     <button
                       key={n.id}
                       type="button"
-                      className="rail-row"
-                      style={{ width: '100%', textAlign: 'left', padding: '6px 9px' }}
+                      className="rail-row atlas-node-row"
                       onClick={() => flyToNode(n)}
                     >
-                      <div style={{ display: 'flex', alignItems: 'center', gap: 6, minWidth: 0 }}>
+                      <div className="atlas-node-main">
                         <span
                           className={`dot ${
                             n.is_local
-                              ? ''
+                              ? 'dot-ash'
                               : isThreatNode(n) || n.is_blocked
                                 ? 'dot-ember'
                                 : isExtNode(n)
                                   ? 'dot-steel'
                                   : 'dot-amber'
                           }`}
-                          style={n.is_local ? { background: '#ECE8E2' } : undefined}
                         />
-                        <span className="mono truncate" style={{ fontSize: 11.5 }}>
+                        <span className="mono truncate atlas-meta-sm">
                           {isWanNode(n) ? 'INTERNET / WAN' : n.ip}
                           {n.domain || n.hostname ? ` · ${n.domain || n.hostname}` : ''}
                         </span>
                       </div>
-                      <span
-                        className="mono"
-                        style={{
-                          fontSize: 11,
-                          color: isThreatNode(n) ? 'var(--ember-bright)' : 'var(--ink-muted)',
-                          flexShrink: 0,
-                        }}
-                      >
+                      <span className="mono atlas-node-metric" data-threat={isThreatNode(n)}>
                         {n.is_local
                           ? 'This PC'
                           : n.risk_score > 0
@@ -1365,7 +1325,7 @@ export function AtlasPage({ status, isAdmin, onNavigate }: AtlasPageProps) {
             /* MODE 2: WAN GLOBE INSPECTOR */
             <>
               <div className="panel-head-plain">
-                <button type="button" className="btn btn-sm btn-ghost" onClick={() => setSelectedId(null)}>
+                <button type="button" className="btn btn-sm" onClick={() => setSelectedId(null)}>
                   <ArrowLeft size={13} /> Overview
                 </button>
                 <span className="pill pill-amber">
@@ -1373,7 +1333,7 @@ export function AtlasPage({ status, isAdmin, onNavigate }: AtlasPageProps) {
                 </span>
               </div>
 
-              <div className="panel" style={{ padding: 10, gap: 6 }}>
+              <div className="panel atlas-detail-panel">
                 <div className="panel-title">INTERNET / WAN Gateway</div>
                 <div className="kv-row">
                   <span className="kv-label">External Destinations</span>
@@ -1381,16 +1341,16 @@ export function AtlasPage({ status, isAdmin, onNavigate }: AtlasPageProps) {
                 </div>
                 <div className="kv-row">
                   <span className="kv-label">Aggregate Throughput</span>
-                  <span className="kv-val mono" style={{ color: 'var(--amber)' }}>
+                  <span className="kv-val mono atlas-val-amber">
                     {formatBps(graph?.summary.total_bps ?? 0)}
                   </span>
                 </div>
               </div>
 
-              <div style={{ display: 'flex', flexDirection: 'column', gap: 5 }}>
+              <div className="atlas-section">
                 <span className="field-label">Top External Destinations</span>
                 {wanTopExternal.length === 0 ? (
-                  <div className="muted" style={{ fontSize: 12 }}>
+                  <div className="muted atlas-empty-hint">
                     Enable &quot;External Sites&quot; or generate traffic to see external destinations.
                   </div>
                 ) : (
@@ -1398,19 +1358,16 @@ export function AtlasPage({ status, isAdmin, onNavigate }: AtlasPageProps) {
                     <button
                       key={ext.id}
                       type="button"
-                      className="rail-row"
-                      style={{ padding: '6px 9px', textAlign: 'left' }}
+                      className="rail-row atlas-node-row"
                       onClick={() => flyToNode(ext)}
                     >
-                      <div style={{ minWidth: 0 }}>
-                        <div className="mono truncate" style={{ fontSize: 11.5 }}>
-                          {ext.domain || ext.ip}
-                        </div>
-                        <div className="muted truncate" style={{ fontSize: 10.5 }}>
+                      <div className="atlas-node-stack">
+                        <div className="mono truncate atlas-meta-sm">{ext.domain || ext.ip}</div>
+                        <div className="muted truncate atlas-node-sub">
                           {ext.country || '—'} · {ext.org || ext.ip}
                         </div>
                       </div>
-                      <span className="mono" style={{ fontSize: 11, color: 'var(--amber)', flexShrink: 0 }}>
+                      <span className="mono atlas-node-metric-amber">
                         {formatBps(ext.bps_in + ext.bps_out)}
                       </span>
                     </button>
@@ -1418,22 +1375,19 @@ export function AtlasPage({ status, isAdmin, onNavigate }: AtlasPageProps) {
                 )}
               </div>
 
-              <div style={{ display: 'flex', flexDirection: 'column', gap: 5 }}>
+              <div className="atlas-section">
                 <span className="field-label">Top Outbound LAN Hosts</span>
                 {wanTopLan.map((h) => (
                   <button
                     key={h.id}
                     type="button"
-                    className="rail-row"
-                    style={{ padding: '6px 9px', textAlign: 'left' }}
+                    className="rail-row atlas-node-row"
                     onClick={() => flyToNode(h)}
                   >
-                    <span className="mono truncate" style={{ fontSize: 11.5 }}>
+                    <span className="mono truncate atlas-meta-sm">
                       {h.ip} {h.hostname ? `· ${h.hostname}` : ''}
                     </span>
-                    <span className="mono muted" style={{ fontSize: 11 }}>
-                      {formatBps(h.bps_out)}
-                    </span>
+                    <span className="mono atlas-node-metric">{formatBps(h.bps_out)}</span>
                   </button>
                 ))}
               </div>
@@ -1442,22 +1396,20 @@ export function AtlasPage({ status, isAdmin, onNavigate }: AtlasPageProps) {
             /* MODE 3: EXTERNAL NODE INSPECTOR */
             <>
               <div className="panel-head-plain">
-                <button type="button" className="btn btn-sm btn-ghost" onClick={() => setSelectedId(null)}>
+                <button type="button" className="btn btn-sm" onClick={() => setSelectedId(null)}>
                   <ArrowLeft size={13} /> Overview
                 </button>
                 <span className="pill pill-steel">External</span>
               </div>
 
-              <div className="panel" style={{ padding: 10, gap: 6 }}>
-                <div className="mono" style={{ fontWeight: 700, fontSize: 14 }}>
-                  {selected.domain || selected.ip}
-                </div>
-                <div className="mono muted" style={{ fontSize: 11.5 }}>
+              <div className="panel atlas-detail-panel">
+                <div className="mono atlas-inspector-title">{selected.domain || selected.ip}</div>
+                <div className="mono muted atlas-meta-sm">
                   {selected.ip} {selected.ptr_host ? `· PTR ${selected.ptr_host}` : ''}
                 </div>
                 <div className="kv-row">
                   <span className="kv-label">Organization</span>
-                  <span className="kv-val truncate" style={{ maxWidth: 165 }}>
+                  <span className="kv-val truncate atlas-val-trunc">
                     {geoInfo?.org || selected.org || selected.isp || '—'}
                   </span>
                 </div>
@@ -1480,38 +1432,33 @@ export function AtlasPage({ status, isAdmin, onNavigate }: AtlasPageProps) {
                 )}
                 <div className="kv-row">
                   <span className="kv-label">Live Rate</span>
-                  <span className="kv-val mono" style={{ color: 'var(--amber)' }}>
+                  <span className="kv-val mono atlas-val-amber">
                     {formatBps(selected.bps_in + selected.bps_out)}
                   </span>
                 </div>
               </div>
 
               {(selected.ext_lan_peers?.length ?? 0) > 0 && (
-                <div className="panel" style={{ padding: 10, gap: 5 }}>
+                <div className="panel atlas-detail-panel">
                   <span className="field-label">Connected LAN Devices</span>
                   {selected.ext_lan_peers!.map((pip) => (
                     <button
                       key={pip}
                       type="button"
-                      className="rail-row"
-                      style={{ padding: '5px 8px' }}
+                      className="rail-row atlas-peer-row"
                       onClick={() => {
                         const target = allNodes.find((n) => n.ip === pip);
                         if (target) flyToNode(target);
                       }}
                     >
-                      <span className="mono" style={{ fontSize: 11.5 }}>
-                        {pip}
-                      </span>
-                      <span className="muted" style={{ fontSize: 11 }}>
-                        Focus
-                      </span>
+                      <span className="mono atlas-meta-sm">{pip}</span>
+                      <span className="muted atlas-meta-xs">Focus</span>
                     </button>
                   ))}
                 </div>
               )}
 
-              <div style={{ display: 'flex', flexDirection: 'column', gap: 6, marginTop: 'auto' }}>
+              <div className="atlas-actions-stack">
                 <button
                   type="button"
                   className="btn btn-sm"
@@ -1550,7 +1497,7 @@ export function AtlasPage({ status, isAdmin, onNavigate }: AtlasPageProps) {
             /* MODE 4: LAN NODE FULL INSPECTOR */
             <>
               <div className="panel-head-plain">
-                <button type="button" className="btn btn-sm btn-ghost" onClick={() => setSelectedId(null)}>
+                <button type="button" className="btn btn-sm" onClick={() => setSelectedId(null)}>
                   <ArrowLeft size={13} /> Overview
                 </button>
                 <span className={`pill ${isThreatNode(selected) || selected.is_blocked ? 'pill-critical' : 'pill-amber'}`}>
@@ -1558,46 +1505,38 @@ export function AtlasPage({ status, isAdmin, onNavigate }: AtlasPageProps) {
                 </span>
               </div>
 
-              <div className="panel" style={{ padding: 10, gap: 5 }}>
-                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-                  <span className="mono" style={{ fontWeight: 700, fontSize: 14.5 }}>
-                    {selected.ip}
-                  </span>
+              <div className="panel atlas-detail-panel">
+                <div className="panel-head-plain">
+                  <span className="mono atlas-inspector-title">{selected.ip}</span>
                   <span className={`pill mono ${selected.risk_score >= 60 ? 'pill-critical' : 'pill-amber'}`}>
                     Risk {selected.risk_score}
                   </span>
                 </div>
-                <div className="mono muted" style={{ fontSize: 11 }}>
-                  {selected.mac || '—'}
-                </div>
+                <div className="mono muted atlas-meta-xs">{selected.mac || '—'}</div>
                 <div className="kv-row">
                   <span className="kv-label">Hostname</span>
-                  <span className="kv-val truncate" style={{ maxWidth: 165 }}>
+                  <span className="kv-val truncate atlas-val-trunc">
                     {selected.hostname || selected.label || '—'}
                   </span>
                 </div>
                 <div className="kv-row">
                   <span className="kv-label">Vendor</span>
-                  <span className="kv-val truncate" style={{ maxWidth: 165 }}>
-                    {selected.vendor || '—'}
-                  </span>
+                  <span className="kv-val truncate atlas-val-trunc">{selected.vendor || '—'}</span>
                 </div>
                 {selected.os_guess && (
                   <div className="kv-row">
                     <span className="kv-label">OS Guess</span>
-                    <span className="kv-val truncate" style={{ maxWidth: 165 }}>
-                      {selected.os_guess}
-                    </span>
+                    <span className="kv-val truncate atlas-val-trunc">{selected.os_guess}</span>
                   </div>
                 )}
               </div>
 
               {/* Traffic & Protocol Summary */}
-              <div className="panel" style={{ padding: 10, gap: 5 }}>
+              <div className="panel atlas-detail-panel">
                 <span className="field-label">Live Telemetry</span>
                 <div className="kv-row">
                   <span className="kv-label">In / Out Rate</span>
-                  <span className="kv-val mono" style={{ color: 'var(--amber)' }}>
+                  <span className="kv-val mono atlas-val-amber">
                     {formatBps(selected.bps_in)} / {formatBps(selected.bps_out)}
                   </span>
                 </div>
@@ -1616,11 +1555,13 @@ export function AtlasPage({ status, isAdmin, onNavigate }: AtlasPageProps) {
               </div>
 
               {/* Cross-Module Posture (WARDEN / SONAR / ARBITER / AEGIS) */}
-              <div className="panel" style={{ padding: 10, gap: 5 }}>
+              <div className="panel atlas-detail-panel">
                 <span className="field-label">Security Posture</span>
                 <div className="kv-row">
                   <span className="kv-label">WARDEN Alerts</span>
-                  <span className="kv-val mono" style={{ color: (selected.alert_count ?? 0) > 0 ? 'var(--ember-bright)' : undefined }}>
+                  <span
+                    className={`kv-val mono ${(selected.alert_count ?? 0) > 0 ? 'atlas-val-ember' : ''}`}
+                  >
                     {selected.alert_count ?? 0} (Atk {selected.attack_score} / Vic {selected.victim_score})
                   </span>
                 </div>
@@ -1651,12 +1592,12 @@ export function AtlasPage({ status, isAdmin, onNavigate }: AtlasPageProps) {
               </div>
 
               {(selected.top_alerts?.length ?? 0) > 0 && (
-                <div className="callout callout-danger" style={{ flexDirection: 'column', gap: 3, padding: '7px 9px' }}>
-                  <strong style={{ display: 'inline-flex', alignItems: 'center', gap: 5, fontSize: 11.5 }}>
+                <div className="callout callout-danger atlas-alerts-card">
+                  <strong className="atlas-alerts-head">
                     <ShieldAlert size={12} /> Recent Alerts
                   </strong>
                   {selected.top_alerts!.map((al, i) => (
-                    <span key={i} className="mono truncate" style={{ fontSize: 11, maxWidth: '100%' }}>
+                    <span key={i} className="mono truncate atlas-alert-line">
                       • {al}
                     </span>
                   ))}
@@ -1664,7 +1605,7 @@ export function AtlasPage({ status, isAdmin, onNavigate }: AtlasPageProps) {
               )}
 
               {(selected.open_port_list?.length ?? 0) > 0 && (
-                <div style={{ display: 'flex', flexWrap: 'wrap', gap: 4 }}>
+                <div className="atlas-ports-wrap">
                   {selected.open_port_list!.map((p, i) => (
                     <span key={i} className="pill mono">
                       {p}
@@ -1674,9 +1615,9 @@ export function AtlasPage({ status, isAdmin, onNavigate }: AtlasPageProps) {
               )}
 
               {/* Working Cross-Module Action Buttons */}
-              <div style={{ display: 'flex', flexDirection: 'column', gap: 6, marginTop: 'auto', paddingTop: 6 }}>
+              <div className="atlas-actions-stack">
                 {isAdmin && !selected.is_local && (
-                  <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr 1fr', gap: 5 }}>
+                  <div className="atlas-actions-grid">
                     <button
                       type="button"
                       className={`btn btn-sm ${selected.is_monitored ? 'btn-amber' : ''}`}
@@ -1707,7 +1648,7 @@ export function AtlasPage({ status, isAdmin, onNavigate }: AtlasPageProps) {
                   </div>
                 )}
 
-                <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr 1fr', gap: 5 }}>
+                <div className="atlas-actions-grid">
                   <button
                     type="button"
                     className="btn btn-sm"

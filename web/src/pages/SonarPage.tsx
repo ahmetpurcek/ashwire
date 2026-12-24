@@ -4,7 +4,13 @@ import * as Switch from '@radix-ui/react-switch';
 import { ChevronDown, ChevronRight, FileCode2, Play, Plus, ShieldAlert, Upload, X } from 'lucide-react';
 import { api } from '../lib/api';
 import { severityClass } from '../lib/format';
-import type { DeviceItem, DevicesResponse, SonarAuditFinding, SonarTargetDetail, SonarTargetSummary } from '../lib/types';
+import type {
+  DeviceItem,
+  DevicesResponse,
+  SonarAuditFinding,
+  SonarTargetDetail,
+  SonarTargetSummary,
+} from '../lib/types';
 import { useToast } from '../components/ToastContext';
 
 const SCAN_MODES = [
@@ -85,7 +91,9 @@ export function SonarPage({ isAdmin, initialTarget = '' }: { isAdmin: boolean; i
 
   // Custom YAML Probes Modal
   const [probesOpen, setProbesOpen] = useState(false);
-  const [probes, setProbes] = useState<Array<{ id: string; name: string; severity: string; protocol: string; path: string; source_file?: string }>>([]);
+  const [probes, setProbes] = useState<
+    Array<{ id: string; name: string; severity: string; protocol: string; path: string; source_file?: string }>
+  >([]);
   const [probeFile, setProbeFile] = useState('custom_check.yaml');
   const [probeYaml, setProbeYaml] = useState(SAMPLE_YAML);
   const [showProbeEditor, setShowProbeEditor] = useState(false);
@@ -166,13 +174,16 @@ export function SonarPage({ isAdmin, initialTarget = '' }: { isAdmin: boolean; i
 
   useEffect(() => {
     loadResults();
-    const t = window.setInterval(() => {
-      loadResults();
-      if (running) {
-        loadTargetDetail();
-        loadFindings();
-      }
-    }, running ? 1800 : 3500);
+    const t = window.setInterval(
+      () => {
+        loadResults();
+        if (running) {
+          loadTargetDetail();
+          loadFindings();
+        }
+      },
+      running ? 1800 : 3500,
+    );
     return () => window.clearInterval(t);
   }, [loadResults, loadTargetDetail, loadFindings, running]);
 
@@ -181,7 +192,13 @@ export function SonarPage({ isAdmin, initialTarget = '' }: { isAdmin: boolean; i
   }, [selectedIp, loadTargetDetail]);
 
   async function startScan() {
-    const allTargets = [...checkedIps, ...extraTargets.split(',').map((s) => s.trim()).filter(Boolean)].join(',');
+    const allTargets = [
+      ...checkedIps,
+      ...extraTargets
+        .split(',')
+        .map((s) => s.trim())
+        .filter(Boolean),
+    ].join(',');
     if (!allTargets) {
       push('Select at least one device or enter a target IP', 'error');
       return;
@@ -272,58 +289,45 @@ export function SonarPage({ isAdmin, initialTarget = '' }: { isAdmin: boolean; i
     }
   }
 
-  const targetFindings = selectedIp
-    ? findings.filter((f) => f.target_ip === selectedIp)
-    : findings;
+  const targetFindings = selectedIp ? findings.filter((f) => f.target_ip === selectedIp) : findings;
   const visiblePorts = (detail?.ports || []).filter((p) => (detailTab === 'vuln' ? p.vulns.length > 0 : true));
   const activePortObj = visiblePorts.find((p) => p.port === selectedPort) || visiblePorts[0] || null;
+  const vulnPortCount = detail?.ports.filter((p) => p.vulns.length > 0).length ?? 0;
 
   return (
     <div className="console-split">
-      {/* LEFT RAIL: Devices + Ports + Audit/Service + Full StealthConfig + Start/Stop */}
+      {/* LEFT RAIL: Targets + Ports + Audit/Service + StealthConfig + Start/Stop */}
       <aside className="console-rail">
         <div className="panel-head-plain">
           <div>
-            <div className="panel-title">SONAR</div>
-            <div className="muted" style={{ fontSize: 11.5 }}>
-              Port, Audit &amp; CVE Scanner
-            </div>
+            <div className="panel-title">Sonar scanner</div>
+            <div className="warden-rail-sub">Port, audit &amp; CVE scanner</div>
           </div>
-          <span className={`pill ${running ? 'pill-amber' : ''}`}>
-            <span className={`dot ${running ? 'dot-amber' : ''}`} />
+          <span className="sonar-status-badge" data-running={running}>
+            <span className={`dot ${running ? 'dot-amber' : 'dot-signal'}`} aria-hidden="true" />
             {running ? 'Scanning' : 'Ready'}
           </span>
         </div>
 
         {/* Devices to Scan */}
-        <div style={{ display: 'flex', flexDirection: 'column', gap: 5 }}>
+        <div className="warden-section">
           <div className="panel-head-plain">
-            <span className="field-label">Devices to Scan ({checkedIps.length})</span>
-            <div style={{ display: 'flex', gap: 4 }}>
-              <button
-                type="button"
-                className="btn btn-sm btn-ghost"
-                style={{ height: 20, padding: '0 6px', fontSize: 10.5 }}
-                onClick={() => setCheckedIps(devices.map((d) => d.ip))}
-              >
+            <span className="field-label">Devices to scan ({checkedIps.length})</span>
+            <div className="aegis-quick-row">
+              <button type="button" className="btn btn-sm" onClick={() => setCheckedIps(devices.map((d) => d.ip))}>
                 All
               </button>
-              <button
-                type="button"
-                className="btn btn-sm btn-ghost"
-                style={{ height: 20, padding: '0 6px', fontSize: 10.5 }}
-                onClick={() => setCheckedIps([])}
-              >
+              <button type="button" className="btn btn-sm" onClick={() => setCheckedIps([])}>
                 Clear
               </button>
             </div>
           </div>
-          <div style={{ display: 'flex', flexDirection: 'column', gap: 3, maxHeight: 165, overflowY: 'auto' }}>
+          <div className="sonar-dev-list">
             {devices.map((d) => {
               const checked = checkedIps.includes(d.ip);
               return (
-                <label key={d.ip} className="rail-row" style={{ cursor: 'pointer', padding: '5px 8px' }}>
-                  <span style={{ display: 'inline-flex', alignItems: 'center', gap: 8 }}>
+                <label key={d.ip} className="arbiter-dev-row" data-checked={checked}>
+                  <span className="arbiter-dev-left">
                     <input
                       type="checkbox"
                       checked={checked}
@@ -333,30 +337,29 @@ export function SonarPage({ isAdmin, initialTarget = '' }: { isAdmin: boolean; i
                         )
                       }
                     />
-                    <span className="mono" style={{ fontSize: 12 }}>
-                      {d.ip}
-                    </span>
+                    <span className="mono arbiter-dev-ip">{d.ip}</span>
                   </span>
-                  <span className="muted truncate" style={{ fontSize: 11, maxWidth: 105 }}>
-                    {d.hostname || d.vendor}
-                  </span>
+                  <span className="muted truncate sonar-dev-host">{d.hostname || d.vendor}</span>
                 </label>
               );
             })}
           </div>
-          <input
-            className="input mono"
-            value={extraTargets}
-            onChange={(e) => setExtraTargets(e.target.value)}
-            placeholder="Extra targets: 10.0.0.5, 10.0.0.0/24"
-          />
+          <div className="sonar-extra-wrap">
+            <input
+              className="input mono sonar-extra-input"
+              value={extraTargets}
+              onChange={(e) => setExtraTargets(e.target.value)}
+              placeholder="Extra targets: 10.0.0.5, 10.0.0.0/24"
+              aria-label="Extra target IPs or CIDRs"
+            />
+          </div>
         </div>
 
         {/* Ports to Check */}
-        <div style={{ display: 'flex', flexDirection: 'column', gap: 7, paddingTop: 6, borderTop: '1px solid var(--border-subtle)' }}>
+        <div className="warden-section">
           <div className="panel-head-plain">
-            <span className="field-label">Ports to Check</span>
-            <span className="mono muted" style={{ fontSize: 11 }}>
+            <span className="field-label">Ports to check</span>
+            <span className="mono muted warden-feeds-meta">
               {portPreset === 'top100'
                 ? 'fast · top 100'
                 : portPreset === 'range'
@@ -364,7 +367,7 @@ export function SonarPage({ isAdmin, initialTarget = '' }: { isAdmin: boolean; i
                   : portPreset}
             </span>
           </div>
-          <div className="seg-group" style={{ width: '100%' }}>
+          <div className="sonar-preset-grid" role="group" aria-label="Port preset">
             {(
               [
                 { id: 'top100', label: 'Top 100' },
@@ -376,8 +379,7 @@ export function SonarPage({ isAdmin, initialTarget = '' }: { isAdmin: boolean; i
               <button
                 key={p.id}
                 type="button"
-                className="seg-btn"
-                style={{ flex: 1, padding: '0 6px', fontSize: 11.5 }}
+                className="aegis-mode-btn"
                 data-active={portPreset === p.id}
                 onClick={() => setPortPreset(p.id)}
               >
@@ -386,7 +388,7 @@ export function SonarPage({ isAdmin, initialTarget = '' }: { isAdmin: boolean; i
             ))}
           </div>
           {portPreset === 'range' && (
-            <div className="grid-2" style={{ gap: 6 }}>
+            <div className="grid-2">
               <input
                 className="input mono"
                 type="number"
@@ -395,6 +397,7 @@ export function SonarPage({ isAdmin, initialTarget = '' }: { isAdmin: boolean; i
                 value={rangeStart}
                 onChange={(e) => setRangeStart(e.target.value)}
                 placeholder="Start"
+                aria-label="Port range start"
               />
               <input
                 className="input mono"
@@ -404,6 +407,7 @@ export function SonarPage({ isAdmin, initialTarget = '' }: { isAdmin: boolean; i
                 value={rangeEnd}
                 onChange={(e) => setRangeEnd(e.target.value)}
                 placeholder="End"
+                aria-label="Port range end"
               />
             </div>
           )}
@@ -413,17 +417,18 @@ export function SonarPage({ isAdmin, initialTarget = '' }: { isAdmin: boolean; i
               value={customPorts}
               onChange={(e) => setCustomPorts(e.target.value)}
               placeholder="22,80,443,8000-8100"
+              aria-label="Custom port list"
             />
           )}
 
-          <div className="kv-row" style={{ paddingTop: 2 }}>
-            <span style={{ fontSize: 12, color: 'var(--ink-secondary)' }}>Check misconfigurations (SMB/TLS/Redis)</span>
+          <div className="warden-switch-row">
+            <span>Check misconfigurations (SMB/TLS/Redis)</span>
             <Switch.Root className="switch-root" checked={checkMisconfig} onCheckedChange={setCheckMisconfig}>
               <Switch.Thumb className="switch-thumb" />
             </Switch.Root>
           </div>
-          <div className="kv-row">
-            <span style={{ fontSize: 12, color: 'var(--ink-secondary)' }}>Service / version banner detection</span>
+          <div className="warden-switch-row">
+            <span>Service / version banner detection</span>
             <Switch.Root className="switch-root" checked={serviceDetect} onCheckedChange={setServiceDetect}>
               <Switch.Thumb className="switch-thumb" />
             </Switch.Root>
@@ -431,36 +436,38 @@ export function SonarPage({ isAdmin, initialTarget = '' }: { isAdmin: boolean; i
         </div>
 
         {/* Full StealthConfig Advanced Options */}
-        <div className="panel" style={{ padding: '7px 10px', gap: 7 }}>
+        <div className="panel sonar-adv-panel">
           <button
             type="button"
-            className="btn-ghost"
-            style={{
-              display: 'flex',
-              justifyContent: 'space-between',
-              alignItems: 'center',
-              width: '100%',
-              border: 0,
-              padding: 0,
-              fontSize: 12,
-              fontWeight: 500,
-            }}
+            className="warden-feeds-toggle"
+            aria-expanded={advOpen}
             onClick={() => setAdvOpen((v) => !v)}
           >
-            <span style={{ display: 'inline-flex', alignItems: 'center', gap: 5 }}>
-              {advOpen ? <ChevronDown size={13} /> : <ChevronRight size={13} />}
+            <span className="warden-feeds-label">
+              {advOpen ? (
+                <ChevronDown size={14} strokeWidth={1.5} aria-hidden="true" />
+              ) : (
+                <ChevronRight size={14} strokeWidth={1.5} aria-hidden="true" />
+              )}
               Advanced Scan Options
             </span>
-            <span className="mono muted" style={{ fontSize: 10.5 }}>
+            <span className="mono warden-feeds-meta">
               {TIMING_LABELS[timing]} · {SCAN_MODES.find((m) => m.id === scanType)?.label.split(' ')[1] || 'TCP'}
             </span>
           </button>
 
           {advOpen && (
-            <div style={{ display: 'flex', flexDirection: 'column', gap: 8, paddingTop: 6, borderTop: '1px solid var(--border-subtle)' }}>
+            <div className="sonar-adv-body">
               <div className="field">
-                <span className="field-label">Scan Technique</span>
-                <select className="select" value={scanType} onChange={(e) => setScanType(Number(e.target.value))}>
+                <label className="field-label" htmlFor="sonar-scan-tech">
+                  Scan Technique
+                </label>
+                <select
+                  id="sonar-scan-tech"
+                  className="select"
+                  value={scanType}
+                  onChange={(e) => setScanType(Number(e.target.value))}
+                >
                   {SCAN_MODES.map((m) => (
                     <option key={m.id} value={m.id}>
                       {m.label}
@@ -471,13 +478,12 @@ export function SonarPage({ isAdmin, initialTarget = '' }: { isAdmin: boolean; i
 
               <div className="field">
                 <span className="field-label">Timing Template</span>
-                <div className="seg-group" style={{ width: '100%' }}>
+                <div className="seg-group sonar-adv-seg">
                   {TIMING_LABELS.map((lbl, idx) => (
                     <button
                       key={lbl}
                       type="button"
-                      className="seg-btn mono"
-                      style={{ flex: 1, height: 24, padding: 0, fontSize: 11 }}
+                      className="seg-btn mono sonar-adv-seg-btn"
                       data-active={timing === idx}
                       onClick={() => setTiming(idx)}
                     >
@@ -487,11 +493,10 @@ export function SonarPage({ isAdmin, initialTarget = '' }: { isAdmin: boolean; i
                 </div>
               </div>
 
-              <div className="seg-group" style={{ width: '100%' }}>
+              <div className="seg-group sonar-adv-seg">
                 <button
                   type="button"
-                  className="seg-btn"
-                  style={{ flex: 1, height: 24, fontSize: 11 }}
+                  className="seg-btn sonar-adv-seg-btn"
                   data-active={!sequential}
                   onClick={() => setSequential(false)}
                 >
@@ -499,8 +504,7 @@ export function SonarPage({ isAdmin, initialTarget = '' }: { isAdmin: boolean; i
                 </button>
                 <button
                   type="button"
-                  className="seg-btn"
-                  style={{ flex: 1, height: 24, fontSize: 11 }}
+                  className="seg-btn sonar-adv-seg-btn"
                   data-active={sequential}
                   onClick={() => setSequential(true)}
                 >
@@ -508,50 +512,92 @@ export function SonarPage({ isAdmin, initialTarget = '' }: { isAdmin: boolean; i
                 </button>
               </div>
 
-              <div className="grid-2" style={{ gap: 6 }}>
+              <div className="sonar-adv-grid">
                 <div className="field">
                   <span className="field-hint">Min PPS</span>
-                  <input className="input mono" value={minRate} onChange={(e) => setMinRate(e.target.value)} placeholder="auto" />
+                  <input
+                    className="input mono"
+                    value={minRate}
+                    onChange={(e) => setMinRate(e.target.value)}
+                    placeholder="auto"
+                    aria-label="Minimum packets per second"
+                  />
                 </div>
                 <div className="field">
                   <span className="field-hint">Max PPS</span>
-                  <input className="input mono" value={maxRate} onChange={(e) => setMaxRate(e.target.value)} placeholder="auto" />
+                  <input
+                    className="input mono"
+                    value={maxRate}
+                    onChange={(e) => setMaxRate(e.target.value)}
+                    placeholder="auto"
+                    aria-label="Maximum packets per second"
+                  />
                 </div>
                 <div className="field">
                   <span className="field-hint">Jitter %</span>
-                  <input className="input mono" value={jitter} onChange={(e) => setJitter(e.target.value)} placeholder="0..100" />
+                  <input
+                    className="input mono"
+                    value={jitter}
+                    onChange={(e) => setJitter(e.target.value)}
+                    placeholder="0..100"
+                    aria-label="Jitter percentage"
+                  />
                 </div>
                 <div className="field">
                   <span className="field-hint">Retransmits</span>
-                  <input className="input mono" value={retransmits} onChange={(e) => setRetransmits(e.target.value)} placeholder="auto" />
+                  <input
+                    className="input mono"
+                    value={retransmits}
+                    onChange={(e) => setRetransmits(e.target.value)}
+                    placeholder="auto"
+                    aria-label="Retransmits"
+                  />
                 </div>
                 <div className="field">
                   <span className="field-hint">TTL Min / Max</span>
-                  <div style={{ display: 'flex', gap: 4 }}>
-                    <input className="input mono" value={ttlMin} onChange={(e) => setTtlMin(e.target.value)} />
-                    <input className="input mono" value={ttlMax} onChange={(e) => setTtlMax(e.target.value)} />
+                  <div className="sonar-ttl-pair">
+                    <input
+                      className="input mono"
+                      value={ttlMin}
+                      onChange={(e) => setTtlMin(e.target.value)}
+                      aria-label="TTL min"
+                    />
+                    <input
+                      className="input mono"
+                      value={ttlMax}
+                      onChange={(e) => setTtlMax(e.target.value)}
+                      aria-label="TTL max"
+                    />
                   </div>
                 </div>
                 <div className="field">
                   <span className="field-hint">Decoys (0–16)</span>
-                  <input className="input mono" type="number" min={0} max={16} value={decoys} onChange={(e) => setDecoys(e.target.value)} />
+                  <input
+                    className="input mono"
+                    type="number"
+                    min={0}
+                    max={16}
+                    value={decoys}
+                    onChange={(e) => setDecoys(e.target.value)}
+                    aria-label="Decoy count"
+                  />
                 </div>
               </div>
 
-              <div className="kv-row">
-                <span style={{ fontSize: 11.5, color: 'var(--ink-secondary)' }}>MAC Spoof</span>
+              <div className="warden-switch-row">
+                <span>MAC Spoof</span>
                 <Switch.Root className="switch-root" checked={macSpoof} onCheckedChange={setMacSpoof}>
                   <Switch.Thumb className="switch-thumb" />
                 </Switch.Root>
               </div>
-              <div className="kv-row">
-                <span style={{ fontSize: 11.5, color: 'var(--ink-secondary)' }}>IP Fragmentation</span>
+              <div className="warden-switch-row">
+                <span>IP Fragmentation</span>
                 <Switch.Root className="switch-root" checked={fragmentIp} onCheckedChange={setFragmentIp}>
                   <Switch.Thumb className="switch-thumb" />
                 </Switch.Root>
               </div>
-              <div className="kv-row">
-                <span style={{ fontSize: 11.5, color: 'var(--ink-secondary)' }}>Adaptive Timeout</span>
+              <div className="warden-switch-row">
+                <span>Adaptive Timeout</span>
                 <Switch.Root className="switch-root" checked={adaptiveTimeout} onCheckedChange={setAdaptiveTimeout}>
                   <Switch.Thumb className="switch-thumb" />
                 </Switch.Root>
@@ -561,19 +607,18 @@ export function SonarPage({ isAdmin, initialTarget = '' }: { isAdmin: boolean; i
         </div>
 
         {isAdmin && (
-          <div style={{ display: 'flex', gap: 8, marginTop: 'auto', paddingTop: 8 }}>
+          <div className="sonar-rail-actions">
             <button
               type="button"
-              className="btn btn-white btn-lg"
-              style={{ flex: 1 }}
+              className="btn btn-white btn-lg sonar-start-btn"
               disabled={running}
               onClick={startScan}
             >
-              {running ? 'Scanning...' : 'Start Scan'}
+              {running ? 'Scanning...' : 'Start scan'}
             </button>
             <button
               type="button"
-              className="btn btn-lg"
+              className={`btn btn-lg ${running ? 'btn-ember' : ''}`}
               disabled={!running}
               onClick={() =>
                 api
@@ -593,28 +638,28 @@ export function SonarPage({ isAdmin, initialTarget = '' }: { isAdmin: boolean; i
 
       {/* RIGHT WORKSPACE: Scan Results + Ports / Audit Findings Table + CVE Remediation Drawer */}
       <section className="console-work">
-        <div className="panel" style={{ gap: 8 }}>
-          <div className="panel-head-plain">
-            <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-              <span className="panel-title">Scan Results</span>
-              <span className="muted mono" style={{ fontSize: 11.5 }}>
+        <div className="panel panel-flush">
+          <div className="panel-head">
+            <div className="sonar-results-head-left">
+              <span className="panel-title">Scan results</span>
+              <span className="muted mono warden-feeds-meta">
                 {summaries.length} targets · {cveInfo.auditCount || findings.length} audit findings
               </span>
             </div>
-            <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
-              <span className="mono muted" style={{ fontSize: 11.5 }}>
+            <div className="sonar-results-tools">
+              <span className="mono muted warden-feeds-meta">
                 CVE DB: {cveInfo.rules + cveInfo.user} + {cveInfo.nvd} NVD ({cveInfo.kev} KEV)
               </span>
               {isAdmin && (
                 <>
-                  <label className="btn btn-sm" style={{ cursor: 'pointer' }}>
-                    <Upload size={12} />
+                  <label className="btn btn-sm sonar-import-label">
+                    <Upload size={14} strokeWidth={1.5} aria-hidden="true" />
                     Import
                     <input type="file" accept=".xml,.json,.nessus,.gnmap" hidden onChange={importFile} />
                   </label>
                   <button type="button" className="btn btn-sm" onClick={() => setProbesOpen(true)}>
-                    <FileCode2 size={12} />
-                    Custom Checks ({probes.length})
+                    <FileCode2 size={14} strokeWidth={1.5} aria-hidden="true" />
+                    Custom checks ({probes.length})
                   </button>
                   <button
                     type="button"
@@ -653,17 +698,11 @@ export function SonarPage({ isAdmin, initialTarget = '' }: { isAdmin: boolean; i
             </div>
           </div>
 
-          {cveInfo.updateMsg && (
-            <div className="callout callout-amber" style={{ padding: '6px 10px' }}>
-              <span className="mono" style={{ fontSize: 11.5 }}>
-                {cveInfo.updateMsg}
-              </span>
-            </div>
-          )}
+          {cveInfo.updateMsg && <div className="mono sonar-update-bar">{cveInfo.updateMsg}</div>}
 
-          <div style={{ display: 'flex', flexDirection: 'column', gap: 6, maxHeight: 168, overflowY: 'auto' }}>
+          <div className="sonar-targets-list">
             {summaries.length === 0 ? (
-              <div className="muted" style={{ fontSize: 12, padding: '6px 2px' }}>
+              <div className="muted sonar-targets-empty">
                 No scanned targets yet. Choose devices on the left or import an Nmap / Masscan / Nessus scan.
               </div>
             ) : (
@@ -674,30 +713,25 @@ export function SonarPage({ isAdmin, initialTarget = '' }: { isAdmin: boolean; i
                   <button
                     key={s.target_ip}
                     type="button"
-                    className="rail-row"
+                    className="sonar-target-row"
                     data-selected={selectedIp === s.target_ip}
-                    style={{ flexDirection: 'column', alignItems: 'stretch', gap: 5, textAlign: 'left' }}
                     onClick={() => setSelectedIp(s.target_ip)}
                   >
-                    <div style={{ display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap' }}>
-                      <span className="mono" style={{ fontWeight: 600, minWidth: 110 }}>
-                        {s.target_ip}
-                      </span>
-                      <span className="mono" style={{ color: 'var(--amber)', fontSize: 12 }}>
-                        {s.open_count} open
-                      </span>
+                    <div className="sonar-target-top">
+                      <span className="mono sonar-target-ip">{s.target_ip}</span>
+                      <span className="mono sonar-target-open">{s.open_count} open</span>
                       {s.total_vulns > 0 && (
                         <span className="pill pill-critical mono">
                           {s.total_vulns} CVE · CVSS {s.max_cvss.toFixed(1)}
                         </span>
                       )}
                       {s.crit_vulns > 0 && <span className="pill pill-critical mono">{s.crit_vulns} CRIT</span>}
-                      <span className="mono muted" style={{ fontSize: 11, marginLeft: 'auto' }}>
+                      <span className="mono muted sonar-target-meta">
                         {s.is_scanning ? `scanning ${Math.round(pct)}%` : s.scan_type}
                       </span>
                     </div>
-                    <div className="risk-bar-track" style={{ height: 3 }}>
-                      <div className="risk-bar-fill" style={{ width: `${pct}%`, background: 'var(--amber)' }} />
+                    <div className="risk-bar-track sonar-progress-track">
+                      <div className="risk-bar-fill" data-tone="amber" style={{ width: `${pct}%` }} />
                     </div>
                   </button>
                 );
@@ -710,9 +744,9 @@ export function SonarPage({ isAdmin, initialTarget = '' }: { isAdmin: boolean; i
         {detail || detailTab === 'findings' ? (
           <div className="panel panel-flush panel-grow">
             <div className="panel-head">
-              <div style={{ display: 'flex', flexDirection: 'column', gap: 3 }}>
-                <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
-                  <span className="panel-title mono">{detail?.target_ip || 'All Targets'}</span>
+              <div className="sonar-detail-head">
+                <div className="sonar-detail-title-row">
+                  <span className="panel-title mono">{detail?.target_ip || 'All targets'}</span>
                   {detail?.os_guess && (
                     <span className="pill pill-amber">
                       OS: {detail.os_guess} ({detail.os_confidence}%)
@@ -725,45 +759,61 @@ export function SonarPage({ isAdmin, initialTarget = '' }: { isAdmin: boolean; i
                   )}
                 </div>
                 {detail && (
-                  <div className="mono muted" style={{ fontSize: 11 }}>
-                    open {detail.open_count} · closed {detail.closed_count ?? 0} · filtered {detail.filtered_count ?? 0} ·
-                    scanned {detail.total_scanned ?? 0}/{detail.total_target_ports ?? 0}
+                  <div className="mono muted sonar-detail-stats">
+                    open {detail.open_count} · closed {detail.closed_count ?? 0} · filtered{' '}
+                    {detail.filtered_count ?? 0} · scanned {detail.total_scanned ?? 0}/{detail.total_target_ports ?? 0}
                     {detail.scan_time_sec ? ` · ${detail.scan_time_sec.toFixed(1)}s` : ''}
                     {detail.actual_pps ? ` · ${Math.round(detail.actual_pps)} pps` : ''}
                   </div>
                 )}
               </div>
 
-              <div className="seg-group">
-                <button type="button" className="seg-btn" data-active={detailTab === 'all'} onClick={() => setDetailTab('all')}>
-                  All Ports ({detail?.ports.length ?? 0})
-                </button>
-                <button type="button" className="seg-btn" data-active={detailTab === 'vuln'} onClick={() => setDetailTab('vuln')}>
-                  Vulnerable ({detail?.ports.filter((p) => p.vulns.length > 0).length ?? 0})
+              <div className="tab-strip" role="tablist" aria-label="Target detail view">
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected={detailTab === 'all'}
+                  className="tab-strip-btn"
+                  data-active={detailTab === 'all'}
+                  onClick={() => setDetailTab('all')}
+                >
+                  All ports <span className="tab-strip-count">{detail?.ports.length ?? 0}</span>
                 </button>
                 <button
                   type="button"
-                  className="seg-btn"
+                  role="tab"
+                  aria-selected={detailTab === 'vuln'}
+                  className="tab-strip-btn"
+                  data-active={detailTab === 'vuln'}
+                  onClick={() => setDetailTab('vuln')}
+                >
+                  Vulnerable <span className="tab-strip-count">{vulnPortCount}</span>
+                </button>
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected={detailTab === 'findings'}
+                  className="tab-strip-btn"
                   data-active={detailTab === 'findings'}
                   onClick={() => {
                     setDetailTab('findings');
                     loadFindings();
                   }}
                 >
-                  <ShieldAlert size={12} style={{ marginRight: 4 }} />
-                  Findings ({targetFindings.length})
+                  <ShieldAlert size={14} strokeWidth={1.5} aria-hidden="true" />
+                  Findings <span className="tab-strip-count">{targetFindings.length}</span>
                 </button>
               </div>
             </div>
 
             {detailTab === 'findings' ? (
               <div className="table-wrap panel-scroll-body">
-                <table className="data-table" style={{ fontSize: 12 }}>
+                <table className="data-table data-table-sticky sonar-table-dense">
                   <thead>
                     <tr>
                       <th>Severity</th>
                       <th>Target : Port</th>
-                      <th>Check / Title</th>
+                      <th>Check / title</th>
                       <th>Evidence</th>
                       <th>Remediation</th>
                     </tr>
@@ -775,7 +825,8 @@ export function SonarPage({ isAdmin, initialTarget = '' }: { isAdmin: boolean; i
                           <div className="empty-state">
                             <span className="empty-state-title">No misconfiguration findings yet</span>
                             <span>
-                              Enable &quot;Check misconfigurations&quot; before scanning, or run Custom YAML Probes from the Custom Checks button.
+                              Enable &quot;Check misconfigurations&quot; before scanning, or run Custom YAML probes from
+                              Custom checks.
                             </span>
                           </div>
                         </td>
@@ -790,13 +841,11 @@ export function SonarPage({ isAdmin, initialTarget = '' }: { isAdmin: boolean; i
                             {f.target_ip}:{f.port}
                           </td>
                           <td>
-                            <div style={{ fontWeight: 600 }}>{f.title}</div>
-                            <div className="mono muted" style={{ fontSize: 10.5 }}>
-                              {f.id}
-                            </div>
+                            <div className="warden-threat-name">{f.title}</div>
+                            <div className="mono muted sonar-finding-id">{f.id}</div>
                           </td>
                           <td className="mono secondary">{f.evidence || '—'}</td>
-                          <td style={{ color: 'var(--amber)', fontSize: 11.5 }}>{f.recommendation || '—'}</td>
+                          <td className="sonar-remediation-cell">{f.recommendation || '—'}</td>
                         </tr>
                       ))
                     )}
@@ -805,25 +854,25 @@ export function SonarPage({ isAdmin, initialTarget = '' }: { isAdmin: boolean; i
               </div>
             ) : (
               <div className="table-wrap panel-scroll-body">
-                <table className="data-table mono" style={{ fontSize: 12 }}>
+                <table className="data-table data-table-sticky mono sonar-table-dense">
                   <thead>
                     <tr>
-                      <th>PORT</th>
-                      <th>SERVICE</th>
-                      <th>VERSION</th>
+                      <th>Port</th>
+                      <th>Service</th>
+                      <th>Version</th>
                       <th>CVE / CVSS</th>
-                      <th>STATE</th>
-                      <th>METHOD</th>
+                      <th>State</th>
+                      <th>Method</th>
                       <th>RTT</th>
                       <th>TTL</th>
-                      <th>BANNER / INFO</th>
+                      <th>Banner / info</th>
                     </tr>
                   </thead>
                   <tbody>
                     {visiblePorts.length === 0 ? (
                       <tr>
                         <td colSpan={9}>
-                          <div className="empty-state">No ports match this filter.</div>
+                          <div className="empty-state">No ports match this filter</div>
                         </td>
                       </tr>
                     ) : (
@@ -832,13 +881,13 @@ export function SonarPage({ isAdmin, initialTarget = '' }: { isAdmin: boolean; i
                         return (
                           <tr
                             key={p.port}
+                            className="sonar-port-row"
                             data-selected={activePortObj?.port === p.port}
-                            style={{ cursor: 'pointer' }}
                             onClick={() => setSelectedPort(p.port)}
                           >
-                            <td style={{ fontWeight: 600 }}>{p.port}</td>
+                            <td className="sonar-port-num">{p.port}</td>
                             <td>{p.service}</td>
-                            <td style={{ color: 'var(--amber)' }}>
+                            <td className="sonar-port-ver">
                               {p.product} {p.version}
                             </td>
                             <td>
@@ -848,16 +897,16 @@ export function SonarPage({ isAdmin, initialTarget = '' }: { isAdmin: boolean; i
                                   {p.vulns.length > 1 ? ` +${p.vulns.length - 1}` : ''}
                                 </span>
                               ) : (
-                                <span className="muted">-</span>
+                                <span className="muted">—</span>
                               )}
                             </td>
-                            <td style={{ color: p.status === 'open' ? 'var(--amber)' : 'var(--ink-muted)' }}>{p.status}</td>
-                            <td className="muted">{p.method || 'raw-ip'}</td>
-                            <td className="muted">{p.rtt_ms ? p.rtt_ms.toFixed(1) : '-'}</td>
-                            <td className="muted">{p.ttl || '-'}</td>
-                            <td className="secondary truncate" style={{ maxWidth: 280 }}>
-                              {p.banner || p.info || '—'}
+                            <td className="sonar-port-state" data-open={p.status === 'open'}>
+                              {p.status}
                             </td>
+                            <td className="muted">{p.method || 'raw-ip'}</td>
+                            <td className="muted">{p.rtt_ms ? p.rtt_ms.toFixed(1) : '—'}</td>
+                            <td className="muted">{p.ttl || '—'}</td>
+                            <td className="secondary truncate sonar-banner-cell">{p.banner || p.info || '—'}</td>
                           </tr>
                         );
                       })
@@ -869,19 +918,22 @@ export function SonarPage({ isAdmin, initialTarget = '' }: { isAdmin: boolean; i
           </div>
         ) : (
           <div className="panel panel-grow">
-            <div className="empty-state" style={{ margin: 'auto' }}>
+            <div className="empty-state dash-empty-centered">
               <span className="empty-state-title">No target scanned yet</span>
-              <span>Select one or more LAN devices on the left and click Start Scan to inspect open ports, OS fingerprints, misconfigurations, and matched CVEs.</span>
+              <span>
+                Select one or more LAN devices on the left and click Start scan to inspect open ports, OS fingerprints,
+                misconfigurations, and matched CVEs.
+              </span>
             </div>
           </div>
         )}
 
         {/* Bottom Selected Port CVE & Remediation Drawer */}
         {detailTab !== 'findings' && activePortObj && (
-          <div className="panel" style={{ gap: 8 }}>
+          <div className="panel sonar-cve-panel">
             <div className="panel-head-plain">
-              <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
-                <span className="mono" style={{ fontWeight: 600 }}>
+              <div className="sonar-cve-head-left">
+                <span className="mono sonar-cve-port-label">
                   {activePortObj.port}/tcp · {activePortObj.service} · {activePortObj.status}
                 </span>
                 {activePortObj.version_confidence ? (
@@ -894,20 +946,19 @@ export function SonarPage({ isAdmin, initialTarget = '' }: { isAdmin: boolean; i
                   </span>
                 )}
               </div>
-              <span className="mono muted" style={{ fontSize: 11.5 }}>
-                {activePortObj.product} {activePortObj.version} {activePortObj.banner ? `· ${activePortObj.banner}` : ''}
+              <span className="mono muted warden-feeds-meta">
+                {activePortObj.product} {activePortObj.version}{' '}
+                {activePortObj.banner ? `· ${activePortObj.banner}` : ''}
               </span>
             </div>
 
             {activePortObj.vulns.length === 0 ? (
-              <div className="muted" style={{ fontSize: 12 }}>
-                No known CVEs matched this service banner.
-              </div>
+              <div className="muted warden-feeds-meta">No known CVEs matched this service banner</div>
             ) : (
-              <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
+              <div className="sonar-cve-list">
                 {activePortObj.vulns.map((v, idx) => (
-                  <div key={idx} style={{ display: 'flex', flexDirection: 'column', gap: 3, fontSize: 12 }}>
-                    <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
+                  <div key={idx} className="sonar-cve-item">
+                    <div className="sonar-cve-top">
                       <span className={`pill ${severityClass(v.severity)}`}>{v.severity}</span>
                       <span className="pill pill-critical mono">CVSS {v.cvss.toFixed(1)}</span>
                       {v.kev && <span className="pill pill-critical">CISA KEV</span>}
@@ -915,17 +966,11 @@ export function SonarPage({ isAdmin, initialTarget = '' }: { isAdmin: boolean; i
                       {v.match_confidence && v.match_confidence < 70 && (
                         <span className="pill pill-amber">BACKPORT?</span>
                       )}
-                      <span className="mono" style={{ fontWeight: 600 }}>
-                        {v.cve}
-                      </span>
+                      <span className="mono sonar-cve-id">{v.cve}</span>
                       {v.affected_range && <span className="mono muted">[{v.affected_range}]</span>}
                       <span className="secondary">{v.summary}</span>
                     </div>
-                    {v.recommendation && (
-                      <div style={{ color: 'var(--amber)', fontSize: 11.5 }}>
-                        Fix: {v.recommendation}
-                      </div>
-                    )}
+                    {v.recommendation && <div className="sonar-cve-fix">Fix: {v.recommendation}</div>}
                   </div>
                 ))}
               </div>
@@ -934,47 +979,51 @@ export function SonarPage({ isAdmin, initialTarget = '' }: { isAdmin: boolean; i
         )}
       </section>
 
-      {/* Custom YAML Checks Modal (List + Run Now + Upload New Probe Editor) */}
+      {/* Custom YAML Checks Modal */}
       <Dialog.Root open={probesOpen} onOpenChange={setProbesOpen}>
         <Dialog.Portal>
           <Dialog.Overlay className="dialog-overlay" />
-          <Dialog.Content className="dialog-content" style={{ width: 'min(680px, calc(100vw - 32px))' }}>
-            <div className="panel-head-plain">
-              <Dialog.Title className="panel-title">
-                <FileCode2 size={15} /> Custom YAML Checks ({probes.length})
+          <Dialog.Content className="dialog-content dialog-wide">
+            <div className="dialog-header">
+              <Dialog.Title asChild>
+                <span className="panel-title">
+                  <FileCode2 size={16} strokeWidth={1.5} aria-hidden="true" /> Custom YAML checks ({probes.length})
+                </span>
               </Dialog.Title>
               <Dialog.Close asChild>
-                <button type="button" className="btn btn-ghost btn-icon">
-                  <X size={14} />
+                <button type="button" className="btn btn-ghost btn-icon" aria-label="Close">
+                  <X size={16} strokeWidth={1.5} aria-hidden="true" />
                 </button>
               </Dialog.Close>
             </div>
+            <Dialog.Description className="sr-only">
+              Run custom YAML security audit probes or upload new YAML check definitions.
+            </Dialog.Description>
 
-            <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
+            <div className="warden-actions-row">
               <button
                 type="button"
                 className="btn btn-amber"
                 disabled={runningProbes}
                 onClick={runYamlProbesNow}
               >
-                <Play size={12} />
-                {runningProbes ? 'Running YAML Probes...' : 'Run YAML Probes Now'}
+                <Play size={14} strokeWidth={1.5} aria-hidden="true" />
+                {runningProbes ? 'Running YAML probes...' : 'Run YAML probes now'}
               </button>
-              <button
-                type="button"
-                className="btn"
-                onClick={() => setShowProbeEditor((v) => !v)}
-              >
-                <Plus size={12} />
-                {showProbeEditor ? 'Hide YAML Editor' : 'Upload New YAML Probe'}
+              <button type="button" className="btn" onClick={() => setShowProbeEditor((v) => !v)}>
+                <Plus size={14} strokeWidth={1.5} aria-hidden="true" />
+                {showProbeEditor ? 'Hide YAML editor' : 'Upload new YAML probe'}
               </button>
             </div>
 
             {showProbeEditor && (
-              <form onSubmit={saveYamlProbe} className="panel" style={{ gap: 8 }}>
+              <form onSubmit={saveYamlProbe} className="sonar-probe-editor">
                 <div className="field">
-                  <span className="field-label">Filename (.yaml)</span>
+                  <label className="field-label" htmlFor="sonar-probe-file">
+                    Filename (.yaml)
+                  </label>
                   <input
+                    id="sonar-probe-file"
                     className="input mono"
                     value={probeFile}
                     onChange={(e) => setProbeFile(e.target.value)}
@@ -983,41 +1032,43 @@ export function SonarPage({ isAdmin, initialTarget = '' }: { isAdmin: boolean; i
                   />
                 </div>
                 <div className="field">
-                  <span className="field-label">YAML Probe Definition</span>
+                  <label className="field-label" htmlFor="sonar-probe-yaml">
+                    YAML probe definition
+                  </label>
                   <textarea
-                    className="textarea mono"
-                    style={{ minHeight: 150, fontSize: 11.5 }}
+                    id="sonar-probe-yaml"
+                    className="textarea mono sonar-probe-textarea"
                     value={probeYaml}
                     onChange={(e) => setProbeYaml(e.target.value)}
                     required
                   />
                 </div>
-                <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 6 }}>
+                <div className="sonar-probe-editor-actions">
                   <button type="button" className="btn btn-sm" onClick={() => setShowProbeEditor(false)}>
                     Cancel
                   </button>
                   <button type="submit" className="btn btn-sm btn-white">
-                    Save &amp; Reload Probe
+                    Save &amp; reload probe
                   </button>
                 </div>
               </form>
             )}
 
-            <div className="table-wrap" style={{ maxHeight: 280, overflowY: 'auto' }}>
-              <table className="data-table" style={{ fontSize: 12 }}>
+            <div className="table-wrap sonar-probes-table-wrap">
+              <table className="data-table data-table-sticky sonar-table-dense">
                 <thead>
                   <tr>
                     <th>ID</th>
                     <th>Name</th>
                     <th>Severity</th>
-                    <th>Proto / Path</th>
+                    <th>Proto / path</th>
                   </tr>
                 </thead>
                 <tbody>
                   {probes.length === 0 ? (
                     <tr>
                       <td colSpan={4}>
-                        <div className="empty-state">No YAML probes loaded yet.</div>
+                        <div className="empty-state">No YAML probes loaded yet</div>
                       </td>
                     </tr>
                   ) : (

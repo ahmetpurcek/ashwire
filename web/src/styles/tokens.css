@@ -83,43 +83,140 @@
      ========================================================================== */
   --glass-bg: linear-gradient(
     155deg,
-    rgba(255, 255, 255, 0.055) 0%,
-    rgba(255, 255, 255, 0.015) 48%,
+    rgba(255, 255, 255, 0.068) 0%,
+    rgba(255, 255, 255, 0.02) 46%,
     rgba(0, 0, 0, 0.14) 100%
   );
   --glass-bg-card: linear-gradient(
     150deg,
-    rgba(255, 255, 255, 0.075) 0%,
-    rgba(255, 255, 255, 0.02) 44%,
+    rgba(255, 255, 255, 0.088) 0%,
+    rgba(255, 255, 255, 0.024) 44%,
     rgba(0, 0, 0, 0.16) 100%
+  );
+  --glass-bg-item: linear-gradient(
+    158deg,
+    rgba(255, 255, 255, 0.058) 0%,
+    rgba(255, 255, 255, 0.016) 52%,
+    rgba(0, 0, 0, 0.12) 100%
+  );
+  --glass-bg-item-hover: linear-gradient(
+    158deg,
+    rgba(255, 255, 255, 0.095) 0%,
+    rgba(255, 255, 255, 0.032) 52%,
+    rgba(0, 0, 0, 0.08) 100%
+  );
+  --glass-bg-btn: linear-gradient(
+    180deg,
+    rgba(255, 255, 255, 0.095) 0%,
+    rgba(255, 255, 255, 0.032) 52%,
+    rgba(0, 0, 0, 0.14) 100%
+  );
+  --glass-bg-btn-hover: linear-gradient(
+    180deg,
+    rgba(255, 255, 255, 0.15) 0%,
+    rgba(255, 255, 255, 0.055) 54%,
+    rgba(0, 0, 0, 0.1) 100%
+  );
+  --glass-bg-btn-amber: linear-gradient(
+    180deg,
+    rgba(250, 176, 36, 0.22) 0%,
+    rgba(250, 176, 36, 0.11) 56%,
+    rgba(250, 176, 36, 0.06) 100%
+  );
+  --glass-bg-btn-amber-hover: linear-gradient(
+    180deg,
+    rgba(250, 176, 36, 0.32) 0%,
+    rgba(250, 176, 36, 0.18) 56%,
+    rgba(250, 176, 36, 0.1) 100%
+  );
+  --glass-bg-btn-ember: linear-gradient(
+    180deg,
+    rgba(240, 52, 58, 0.22) 0%,
+    rgba(240, 52, 58, 0.11) 56%,
+    rgba(240, 52, 58, 0.06) 100%
+  );
+  --glass-bg-btn-ember-hover: linear-gradient(
+    180deg,
+    rgba(240, 52, 58, 0.34) 0%,
+    rgba(240, 52, 58, 0.19) 56%,
+    rgba(240, 52, 58, 0.1) 100%
+  );
+  --glass-bg-btn-signal: linear-gradient(
+    180deg,
+    rgba(38, 214, 126, 0.2) 0%,
+    rgba(38, 214, 126, 0.1) 56%,
+    rgba(38, 214, 126, 0.05) 100%
+  );
+  --glass-bg-btn-signal-hover: linear-gradient(
+    180deg,
+    rgba(38, 214, 126, 0.3) 0%,
+    rgba(38, 214, 126, 0.17) 56%,
+    rgba(38, 214, 126, 0.09) 100%
+  );
+  --glass-bg-btn-white: linear-gradient(180deg, #f7f4ef 0%, #e4dfd8 100%);
+  --glass-bg-btn-white-hover: linear-gradient(180deg, #ffffff 0%, #eeebe5 100%);
+  --glass-bg-btn-ember-solid: linear-gradient(180deg, #ff565b 0%, #f0343a 100%);
+  --glass-bg-btn-ember-solid-hover: linear-gradient(180deg, #ff6b70 0%, #ff565b 100%);
+  --glass-bg-input: linear-gradient(
+    180deg,
+    rgba(0, 0, 0, 0.22) 0%,
+    rgba(255, 255, 255, 0.038) 100%
+  );
+  --glass-bg-thead: linear-gradient(
+    180deg,
+    rgba(24, 24, 34, 0.86) 0%,
+    rgba(10, 10, 16, 0.82) 100%
+  );
+  --glass-bg-overlay: linear-gradient(
+    155deg,
+    rgba(26, 26, 36, 0.9) 0%,
+    rgba(12, 12, 18, 0.86) 52%,
+    rgba(6, 6, 10, 0.92) 100%
   );
   --glass-bg-solid: rgba(16, 16, 22, 0.24);
   --glass-bg-strong: rgba(10, 10, 15, 0.9);
-  --glass-bg-subtle: rgba(255, 255, 255, 0.035);
-  --glass-bg-hover: rgba(255, 255, 255, 0.075);
+  --glass-bg-subtle: rgba(255, 255, 255, 0.04);
+  --glass-bg-hover: rgba(255, 255, 255, 0.085);
   --glass-bg-deep: rgba(6, 6, 10, 0.34);
   --glass-bg-scrim: rgba(2, 2, 5, 0.72);
 
   /* Crisp Optical Glass Rim & Specular Edge Refraction */
-  --glass-border: rgba(255, 255, 255, 0.09);
-  --glass-border-hairline: rgba(255, 255, 255, 0.13);
-  --glass-border-strong: rgba(255, 255, 255, 0.22);
+  --glass-border: rgba(255, 255, 255, 0.1);
+  --glass-border-hairline: rgba(255, 255, 255, 0.15);
+  --glass-border-strong: rgba(255, 255, 255, 0.26);
   --glass-specular:
-    inset 0 1px 0 rgba(255, 255, 255, 0.18),
-    inset 1px 0 0 rgba(255, 255, 255, 0.06);
+    inset 0 1px 0 rgba(255, 255, 255, 0.22),
+    inset 1px 0 0 rgba(255, 255, 255, 0.08);
+  --glass-specular-subtle:
+    inset 0 1px 0 rgba(255, 255, 255, 0.15),
+    inset 1px 0 0 rgba(255, 255, 255, 0.05);
   --glass-specular-strong:
-    inset 0 1px 0 rgba(255, 255, 255, 0.28),
-    inset 1px 0 0 rgba(255, 255, 255, 0.1);
+    inset 0 1px 0 rgba(255, 255, 255, 0.32),
+    inset 1px 0 0 rgba(255, 255, 255, 0.12);
   --glass-edge-top: linear-gradient(
     90deg,
     transparent 0%,
-    rgba(255, 255, 255, 0.26) 28%,
-    rgba(255, 255, 255, 0.14) 72%,
+    rgba(255, 255, 255, 0.32) 28%,
+    rgba(255, 255, 255, 0.16) 72%,
     transparent 100%
   );
 
   /* 3D Perspective & Clean Neutral Elevation Shadows */
   --perspective-stage: 1200px;
+  --shadow-btn:
+    0 2px 8px rgba(0, 0, 0, 0.36),
+    inset 0 1px 0 rgba(255, 255, 255, 0.22),
+    inset 0 -1px 0 rgba(0, 0, 0, 0.24);
+  --shadow-btn-hover:
+    0 6px 16px rgba(0, 0, 0, 0.48),
+    inset 0 1px 0 rgba(255, 255, 255, 0.3),
+    inset 0 -1px 0 rgba(0, 0, 0, 0.2);
+  --shadow-item:
+    0 4px 12px rgba(0, 0, 0, 0.3),
+    var(--glass-specular-subtle);
+  --shadow-item-hover:
+    0 8px 20px rgba(0, 0, 0, 0.44),
+    var(--glass-specular);
   --shadow-sm: 0 4px 16px rgba(0, 0, 0, 0.4), var(--glass-specular);
   --shadow-md: 0 14px 36px rgba(0, 0, 0, 0.54), 0 2px 8px rgba(0, 0, 0, 0.36), var(--glass-specular);
   --shadow-lg: 0 20px 52px rgba(0, 0, 0, 0.68), 0 0 0 1px var(--glass-border-strong), var(--glass-specular-strong);

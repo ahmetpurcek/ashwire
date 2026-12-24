@@ -362,8 +362,15 @@ export function OverviewPage({ status, isAdmin, onNavigate }: OverviewPageProps)
             </div>
           </div>
 
-          <div className="panel-scroll-body">
-            <table className="data-table data-table-sticky">
+          <div className="table-wrap panel-scroll-body">
+            <table className="data-table data-table-sticky dash-devices-table">
+              <colgroup>
+                <col className="dash-col-device" />
+                <col className="dash-col-vendor" />
+                <col className="dash-col-vis" />
+                <col className="dash-col-risk" />
+                <col className="dash-col-controls" />
+              </colgroup>
               <thead>
                 <tr>
                   <th>Device &amp; IP</th>
@@ -425,7 +432,7 @@ export function OverviewPage({ status, isAdmin, onNavigate }: OverviewPageProps)
                         </td>
                         <td className="dash-cell-compact">
                           <span
-                            className={`pill ${
+                            className={`pill dash-vis-pill ${
                               v.tone === 'badge-signal'
                                 ? 'pill-signal'
                                 : v.tone === 'badge-steel'
@@ -434,6 +441,7 @@ export function OverviewPage({ status, isAdmin, onNavigate }: OverviewPageProps)
                                     ? 'pill-amber'
                                     : ''
                             }`}
+                            title={v.label}
                           >
                             {v.label}
                           </span>
@@ -452,11 +460,12 @@ export function OverviewPage({ status, isAdmin, onNavigate }: OverviewPageProps)
                             </div>
                           </div>
                         </td>
-                        <td className="cell-right dash-cell-compact" onClick={(e) => e.stopPropagation()}>
+                        <td className="cell-right dash-cell-controls" onClick={(e) => e.stopPropagation()}>
                           <div className="dash-controls-inline">
                             <button
                               type="button"
                               className="dash-row-action"
+                              data-act="scan"
                               onClick={() => onNavigate('sonar', d.ip)}
                               title="Scan open ports & CVEs"
                             >
@@ -468,6 +477,7 @@ export function OverviewPage({ status, isAdmin, onNavigate }: OverviewPageProps)
                                 <button
                                   type="button"
                                   className="dash-row-action"
+                                  data-act="watch"
                                   data-active={d.watched ? 'amber' : undefined}
                                   onClick={() => toggleWatch(d)}
                                   title="Watch this host for IDS alerts and packet capture"
@@ -482,6 +492,7 @@ export function OverviewPage({ status, isAdmin, onNavigate }: OverviewPageProps)
                                 <button
                                   type="button"
                                   className="dash-row-action"
+                                  data-act="mitm"
                                   data-active={mitmActive ? 'amber' : undefined}
                                   disabled={protectedHost}
                                   title={
@@ -503,6 +514,7 @@ export function OverviewPage({ status, isAdmin, onNavigate }: OverviewPageProps)
                                 <button
                                   type="button"
                                   className="dash-row-action"
+                                  data-act="block"
                                   data-tone={d.arp_blocked ? 'restore' : 'danger'}
                                   disabled={protectedHost}
                                   title={

@@ -102,12 +102,12 @@ const PROTO_CHIPS = [
   'MODBUS',
 ];
 
-function protoColor(p: string): string {
+function protoTone(p: string): 'amber' | 'info' | 'crimson' | 'default' {
   const u = (p || '').toUpperCase();
-  if (u === 'HTTP' || u === 'TLS' || u === 'HTTPS') return 'var(--amber)';
-  if (u === 'DNS' || u === 'UDP') return '#7BA6D4';
-  if (u === 'ICMP' || u === 'ARP') return '#FF6B70';
-  return 'var(--ink-primary)';
+  if (u === 'HTTP' || u === 'TLS' || u === 'HTTPS') return 'amber';
+  if (u === 'DNS' || u === 'UDP') return 'info';
+  if (u === 'ICMP' || u === 'ARP') return 'crimson';
+  return 'default';
 }
 
 function renderHighlightedHex(hex: string, hlOffset: number, hlLen: number): React.ReactNode {
@@ -452,9 +452,7 @@ export function SiphonPage({ isAdmin, initialFilter = '' }: { isAdmin: boolean; 
         <div className="panel-head-plain">
           <div>
             <div className="panel-title">SIPHON</div>
-            <div className="muted" style={{ fontSize: 11.5 }}>
-              Packet Inspector &amp; Recorder
-            </div>
+            <div className="muted siphon-rail-sub">Packet Inspector &amp; Recorder</div>
           </div>
           <span className={`pill ${capturing ? 'pill-amber' : ''}`}>
             <span className={`dot ${capturing ? 'dot-amber' : ''}`} />
@@ -463,22 +461,19 @@ export function SiphonPage({ isAdmin, initialFilter = '' }: { isAdmin: boolean; 
         </div>
 
         {/* Select Device */}
-        <div style={{ display: 'flex', flexDirection: 'column', gap: 5 }}>
+        <div className="siphon-section siphon-dev-section">
           <div className="panel-head-plain">
             <span className="field-label">Select Device</span>
-            <span className="mono" style={{ fontSize: 11, color: 'var(--amber)' }}>
-              {selectedDevice || 'All devices'}
-            </span>
+            <span className="mono siphon-sel-label">{selectedDevice || 'All devices'}</span>
           </div>
-          <div style={{ display: 'flex', flexDirection: 'column', gap: 3, maxHeight: 145, overflowY: 'auto' }}>
+          <div className="siphon-dev-list">
             <button
               type="button"
-              className="rail-row"
+              className="rail-row siphon-dev-row"
               data-selected={selectedDevice === ''}
-              style={{ padding: '5px 9px', textAlign: 'left' }}
               onClick={() => setSelectedDevice('')}
             >
-              <span style={{ display: 'inline-flex', alignItems: 'center', gap: 7, fontSize: 12 }}>
+              <span className="siphon-dev-main">
                 <span className="dot dot-amber" /> All LAN devices
               </span>
             </button>
@@ -486,34 +481,29 @@ export function SiphonPage({ isAdmin, initialFilter = '' }: { isAdmin: boolean; 
               <button
                 key={d.ip}
                 type="button"
-                className="rail-row"
+                className="rail-row siphon-dev-row"
                 data-selected={selectedDevice === d.ip}
-                style={{ padding: '5px 9px', textAlign: 'left' }}
                 onClick={() => setSelectedDevice(d.ip)}
               >
-                <span style={{ display: 'inline-flex', alignItems: 'center', gap: 7 }}>
+                <span className="siphon-dev-main">
                   <span className={`dot ${d.arp_blocked || d.risk >= 60 ? 'dot-ember' : 'dot-amber'}`} />
-                  <span className="mono" style={{ fontSize: 12 }}>
-                    {d.ip}
-                  </span>
+                  <span className="mono">{d.ip}</span>
                 </span>
-                <span className="muted truncate" style={{ fontSize: 11, maxWidth: 95 }}>
-                  {d.hostname}
-                </span>
+                <span className="muted truncate siphon-dev-host">{d.hostname}</span>
               </button>
             ))}
           </div>
         </div>
 
         {/* Capture Controls + Gateway Mirror / ARP Spoof Health */}
-        <div style={{ display: 'flex', flexDirection: 'column', gap: 7, paddingTop: 6, borderTop: '1px solid var(--border-subtle)' }}>
+        <div className="siphon-section">
           <div className="panel-head-plain">
             <span className="field-label">Capture Controls</span>
-            <span className="mono" style={{ fontSize: 11, color: paused ? 'var(--ink-muted)' : 'var(--amber)' }}>
+            <span className="mono siphon-capture-state" data-paused={paused}>
               {paused ? 'paused' : capturing ? 'capturing' : 'idle'}
             </span>
           </div>
-          <div style={{ display: 'flex', gap: 5, flexWrap: 'wrap' }}>
+          <div className="siphon-btn-row">
             {isAdmin && (
               <button
                 type="button"
@@ -548,16 +538,16 @@ export function SiphonPage({ isAdmin, initialFilter = '' }: { isAdmin: boolean; 
           </div>
 
           <div className="kv-row">
-            <span style={{ fontSize: 12, color: 'var(--ink-secondary)' }}>Hide background ARP noise</span>
+            <span className="siphon-switch-label">Hide background ARP noise</span>
             <Switch.Root className="switch-root" checked={hideArp} onCheckedChange={setHideArp}>
               <Switch.Thumb className="switch-thumb" />
             </Switch.Root>
           </div>
 
           {/* Gateway Mirror / ARP Spoof Health Card */}
-          <div className={`callout ${pktResp?.dai_warning ? 'callout-danger' : ''}`} style={{ padding: '7px 9px', flexDirection: 'column', gap: 2 }}>
-            <div className="kv-row" style={{ width: '100%' }}>
-              <span style={{ fontSize: 11.5, fontWeight: 500, color: 'var(--ink-primary)' }}>
+          <div className={`callout siphon-health-card ${pktResp?.dai_warning ? 'callout-danger' : ''}`}>
+            <div className="kv-row siphon-health-row">
+              <span className="siphon-health-title">
                 {pktResp?.mirror_suspected
                   ? 'SPAN / Mirror Port'
                   : pktResp?.arp_spoof_running
@@ -566,7 +556,10 @@ export function SiphonPage({ isAdmin, initialFilter = '' }: { isAdmin: boolean; 
                       ? 'Passive Capture'
                       : 'Capture Standby'}
               </span>
-              <span className="mono" style={{ fontSize: 10.5, color: pktResp?.arp_spoof_running || pktResp?.mirror_suspected ? 'var(--amber)' : 'var(--ink-muted)' }}>
+              <span
+                className="mono siphon-health-meta"
+                data-active={Boolean(pktResp?.arp_spoof_running || pktResp?.mirror_suspected)}
+              >
                 {pktResp?.arp_spoof_running
                   ? `v4:${pktResp.ipv4_fwd ? 'On' : 'Off'} · ${pktResp.arp_spoof_targets ?? 0} tgt`
                   : pktResp?.mirror_suspected
@@ -575,26 +568,25 @@ export function SiphonPage({ isAdmin, initialFilter = '' }: { isAdmin: boolean; 
               </span>
             </div>
             {pktResp?.dai_warning && pktResp.dai_text && (
-              <span style={{ fontSize: 11, color: '#ff8a8e' }}>DAI Warning: {pktResp.dai_text}</span>
+              <span className="siphon-dai-warn">DAI Warning: {pktResp.dai_text}</span>
             )}
           </div>
         </div>
 
         {/* Save Capture (Live PCAP Disk Recorder) */}
         {isAdmin && (
-          <div style={{ display: 'flex', flexDirection: 'column', gap: 6, paddingTop: 6, borderTop: '1px solid var(--border-subtle)' }}>
+          <div className="siphon-section">
             <div className="panel-head-plain">
               <span className="field-label">Save Capture (PCAP)</span>
               {recording && (
-                <span className="mono" style={{ fontSize: 11, color: 'var(--ember-bright)' }}>
+                <span className="mono siphon-rec-badge">
                   REC · {formatBytes(pktResp?.record_bytes ?? 0)}
                 </span>
               )}
             </div>
-            <div style={{ display: 'flex', gap: 5 }}>
+            <div className="siphon-input-row">
               <input
-                className="input mono"
-                style={{ fontSize: 11.5 }}
+                className="input mono siphon-compact-input"
                 value={recordPath}
                 onChange={(e) => setRecordPath(e.target.value)}
                 disabled={recording}
@@ -602,8 +594,7 @@ export function SiphonPage({ isAdmin, initialFilter = '' }: { isAdmin: boolean; 
               />
               <button
                 type="button"
-                className="btn btn-sm"
-                style={{ height: 32 }}
+                className="btn btn-sm siphon-icon-btn"
                 disabled={recording}
                 onClick={appendTimestampPath}
                 title="Generate timestamped filename"
@@ -623,36 +614,20 @@ export function SiphonPage({ isAdmin, initialFilter = '' }: { isAdmin: boolean; 
         )}
 
         {/* Advanced Capture (BPF + TLS Keylog) */}
-        <div className="panel" style={{ padding: '7px 10px', gap: 7 }}>
-          <button
-            type="button"
-            className="btn-ghost"
-            style={{
-              display: 'flex',
-              justifyContent: 'space-between',
-              alignItems: 'center',
-              width: '100%',
-              border: 0,
-              padding: 0,
-              fontSize: 12,
-              fontWeight: 500,
-            }}
-            onClick={() => setAdvOpen((v) => !v)}
-          >
-            <span style={{ display: 'inline-flex', alignItems: 'center', gap: 5 }}>
+        <div className="panel siphon-adv-panel">
+          <button type="button" className="siphon-adv-toggle" onClick={() => setAdvOpen((v) => !v)}>
+            <span className="siphon-adv-label">
               {advOpen ? <ChevronDown size={13} /> : <ChevronRight size={13} />}
               Advanced Capture
             </span>
-            <span className="mono muted" style={{ fontSize: 10.5 }}>
-              BPF · TLS Decrypt
-            </span>
+            <span className="mono muted siphon-adv-meta">BPF · TLS Decrypt</span>
           </button>
 
           {advOpen && (
-            <div style={{ display: 'flex', flexDirection: 'column', gap: 7, paddingTop: 6, borderTop: '1px solid var(--border-subtle)' }}>
-              <div style={{ display: 'flex', gap: 5 }}>
+            <div className="siphon-adv-body">
+              <div className="siphon-input-row">
                 <input
-                  className="input mono"
+                  className="input mono siphon-compact-input"
                   value={bpfInput}
                   onChange={(e) => setBpfInput(e.target.value)}
                   placeholder="BPF kernel filter (e.g. port 443)"
@@ -662,8 +637,7 @@ export function SiphonPage({ isAdmin, initialFilter = '' }: { isAdmin: boolean; 
                   <>
                     <button
                       type="button"
-                      className="btn btn-sm btn-amber"
-                      style={{ height: 32 }}
+                      className="btn btn-sm btn-amber siphon-icon-btn"
                       onClick={() =>
                         api
                           .post('/api/siphon/bpf', { bpf: bpfInput.trim() })
@@ -675,8 +649,7 @@ export function SiphonPage({ isAdmin, initialFilter = '' }: { isAdmin: boolean; 
                     </button>
                     <button
                       type="button"
-                      className="btn btn-sm"
-                      style={{ height: 32 }}
+                      className="btn btn-sm siphon-icon-btn"
                       onClick={() => {
                         setBpfInput('');
                         api
@@ -691,7 +664,7 @@ export function SiphonPage({ isAdmin, initialFilter = '' }: { isAdmin: boolean; 
                 )}
               </div>
               {isAdmin && (
-                <label className="btn btn-sm" style={{ cursor: 'pointer', justifyContent: 'center' }}>
+                <label className="btn btn-sm siphon-upload-btn">
                   <KeyRound size={12} />
                   Upload SSLKEYLOGFILE
                   <input type="file" hidden onChange={handleKeylogUpload} />
@@ -702,14 +675,14 @@ export function SiphonPage({ isAdmin, initialFilter = '' }: { isAdmin: boolean; 
         </div>
 
         {/* Protocol Mix 2x4 Grid */}
-        <div style={{ display: 'flex', flexDirection: 'column', gap: 5, paddingTop: 6, borderTop: '1px solid var(--border-subtle)' }}>
+        <div className="siphon-section">
           <div className="panel-head-plain">
             <span className="field-label">Protocol Mix</span>
-            <span className="mono muted" style={{ fontSize: 11 }}>
+            <span className="mono muted siphon-adv-meta">
               {formatNum(pktResp?.stats.total ?? 0)} total
             </span>
           </div>
-          <div className="grid-2" style={{ gap: '3px 12px', fontSize: 12 }}>
+          <div className="siphon-proto-grid">
             {[
               { name: 'TCP', val: pktResp?.stats.tcp ?? 0, dot: 'dot-ember' },
               { name: 'UDP', val: pktResp?.stats.udp ?? 0, dot: 'dot-amber' },
@@ -720,12 +693,12 @@ export function SiphonPage({ isAdmin, initialFilter = '' }: { isAdmin: boolean; 
               { name: 'ICMP', val: pktResp?.stats.icmp ?? 0, dot: 'dot-ember' },
               { name: 'DHCP', val: pktResp?.stats.dhcp ?? 0, dot: '' },
             ].map((pm) => (
-              <div key={pm.name} className="kv-row">
-                <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6, fontSize: 11.5 }}>
+              <div key={pm.name} className="kv-row siphon-proto-cell">
+                <span className="siphon-proto-name">
                   <span className={`dot ${pm.dot}`} />
                   {pm.name}
                 </span>
-                <span className="mono" style={{ color: pm.val > 0 ? 'var(--amber)' : 'var(--ink-faint)', fontSize: 11.5 }}>
+                <span className="mono siphon-proto-count" data-nonzero={pm.val > 0}>
                   {formatNum(pm.val)}
                 </span>
               </div>
@@ -734,12 +707,10 @@ export function SiphonPage({ isAdmin, initialFilter = '' }: { isAdmin: boolean; 
         </div>
 
         {/* Recent Activity 12-Slot Strip + Local MAC Footer */}
-        <div style={{ display: 'flex', flexDirection: 'column', gap: 5, marginTop: 'auto', paddingTop: 6, borderTop: '1px solid var(--border-subtle)' }}>
+        <div className="siphon-section siphon-section-foot">
           <div className="panel-head-plain">
             <span className="field-label">Recent Activity</span>
-            <span className="mono muted" style={{ fontSize: 10.5 }}>
-              {pktResp?.own_mac || 'local NIC'}
-            </span>
+            <span className="mono muted siphon-adv-meta">{pktResp?.own_mac || 'local NIC'}</span>
           </div>
           <div className="activity-strip" title="Packet burst intensity across last 12 intervals">
             {activityValues.map((v, i) => {
@@ -755,12 +726,12 @@ export function SiphonPage({ isAdmin, initialFilter = '' }: { isAdmin: boolean; 
         <div className="panel panel-flush panel-grow">
           {/* Top Traffic Bar */}
           <div className="panel-head">
-            <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+            <div className="siphon-head-group">
               <span className="panel-title mono">TRAFFIC · {selectedDevice || 'ALL'}</span>
               <span className="pill pill-amber mono">{formatNum(pktResp?.matched ?? pkts.length)} pkts</span>
             </div>
 
-            <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
+            <div className="siphon-head-tools">
               <div className="seg-group">
                 <button type="button" className="seg-btn" data-active={view === 'packets'} onClick={() => setView('packets')}>
                   Packets
@@ -798,8 +769,7 @@ export function SiphonPage({ isAdmin, initialFilter = '' }: { isAdmin: boolean; 
                   <button
                     key={tf}
                     type="button"
-                    className="seg-btn"
-                    style={{ height: 24, padding: '0 7px', fontSize: 11 }}
+                    className="seg-btn siphon-seg-compact"
                     data-active={timeFmt === tf}
                     onClick={() => setTimeFmt(tf)}
                   >
@@ -812,28 +782,26 @@ export function SiphonPage({ isAdmin, initialFilter = '' }: { isAdmin: boolean; 
 
           {/* Display Filter + 14 Quick Protocol Chips */}
           {view === 'packets' && (
-            <div style={{ padding: '9px 12px', display: 'flex', flexDirection: 'column', gap: 7, borderBottom: '1px solid var(--border-hairline)' }}>
+            <div className="siphon-filter-bar">
               <form
                 onSubmit={(e) => {
                   e.preventDefault();
                   setAppliedFilter(filterInput);
                 }}
-                style={{ display: 'flex', alignItems: 'center', gap: 8 }}
+                className="siphon-filter-form"
               >
-                <span className="muted" style={{ fontSize: 12, whiteSpace: 'nowrap' }}>
-                  Filter:
-                </span>
+                <span className="muted siphon-filter-label">Filter:</span>
                 <input
-                  className="input mono"
+                  className="input mono siphon-compact-input siphon-filter-input"
+                  data-invalid={Boolean(pktResp && !pktResp.filter_valid)}
                   value={filterInput}
                   onChange={(e) => setFilterInput(e.target.value)}
                   placeholder="e.g. !arp and tcp.port == 443 · or type plain English & click AI FILTER"
-                  style={{ borderColor: pktResp && !pktResp.filter_valid ? 'var(--ember)' : undefined }}
                 />
-                <button type="submit" className="btn btn-sm btn-amber" style={{ height: 32 }}>
+                <button type="submit" className="btn btn-sm btn-amber siphon-icon-btn">
                   Apply
                 </button>
-                <button type="button" className="btn btn-sm" style={{ height: 32 }} onClick={runAiFilter}>
+                <button type="button" className="btn btn-sm siphon-icon-btn" onClick={runAiFilter}>
                   <Sparkles size={12} />
                   AI FILTER
                 </button>
@@ -858,7 +826,7 @@ export function SiphonPage({ isAdmin, initialFilter = '' }: { isAdmin: boolean; 
           {/* View 1: Packets Table */}
           {view === 'packets' && (
             <div ref={tableWrapRef} className="table-wrap panel-scroll-body">
-              <table className="data-table mono" style={{ fontSize: 12 }}>
+              <table className="data-table data-table-sticky mono siphon-table">
                 <thead>
                   <tr>
                     <th>NO</th>
@@ -894,17 +862,19 @@ export function SiphonPage({ isAdmin, initialFilter = '' }: { isAdmin: boolean; 
                       return (
                         <tr
                           key={p.num}
+                          className="siphon-clickable-row"
                           data-selected={detail?.num === p.num}
-                          style={{ cursor: 'pointer' }}
                           onClick={() => inspectPacket(p.num)}
                         >
                           <td className="muted">{p.num}</td>
                           <td className="muted">{timeStr}</td>
                           <td>{p.src_ip}</td>
                           <td>{p.dst_ip}</td>
-                          <td style={{ color: protoColor(p.protocol), fontWeight: 600 }}>{p.protocol}</td>
+                          <td className="siphon-proto-badge" data-tone={protoTone(p.protocol)}>
+                            {p.protocol}
+                          </td>
                           <td className="muted">{p.length}</td>
-                          <td className="secondary truncate" style={{ maxWidth: 440 }}>
+                          <td className="secondary truncate siphon-info-cell">
                             {p.info} {p.domain ? `[Host: ${p.domain}]` : ''}
                           </td>
                         </tr>
@@ -918,9 +888,9 @@ export function SiphonPage({ isAdmin, initialFilter = '' }: { isAdmin: boolean; 
 
           {/* View 2: Conversations with Sort & Click-to-Filter */}
           {view === 'conversations' && (
-            <div style={{ display: 'flex', flexDirection: 'column', flex: 1, minHeight: 0 }}>
-              <div style={{ padding: '8px 12px', display: 'flex', alignItems: 'center', justifyContent: 'space-between', borderBottom: '1px solid var(--border-subtle)' }}>
-                <span className="muted" style={{ fontSize: 12 }}>
+            <div className="siphon-conv-wrap">
+              <div className="siphon-conv-bar">
+                <span className="muted siphon-conv-hint">
                   Click any conversation to filter its packets in SIPHON
                 </span>
                 <div className="seg-group">
@@ -934,8 +904,7 @@ export function SiphonPage({ isAdmin, initialFilter = '' }: { isAdmin: boolean; 
                     <button
                       key={s.id}
                       type="button"
-                      className="seg-btn"
-                      style={{ height: 24, fontSize: 11 }}
+                      className="seg-btn siphon-seg-compact"
                       data-active={convSort === s.id}
                       onClick={() => setConvSort(s.id)}
                     >
@@ -945,7 +914,7 @@ export function SiphonPage({ isAdmin, initialFilter = '' }: { isAdmin: boolean; 
                 </div>
               </div>
               <div className="table-wrap panel-scroll-body">
-                <table className="data-table mono" style={{ fontSize: 12 }}>
+                <table className="data-table data-table-sticky mono siphon-table">
                   <thead>
                     <tr>
                       <th>Endpoint A ↔ Endpoint B</th>
@@ -966,7 +935,7 @@ export function SiphonPage({ isAdmin, initialFilter = '' }: { isAdmin: boolean; 
                       convs.map((c, i) => (
                         <tr
                           key={i}
-                          style={{ cursor: 'pointer' }}
+                          className="siphon-clickable-row"
                           onClick={() => {
                             const f = `ip == ${c.ip_a} && ip == ${c.ip_b}`;
                             setFilterInput(f);
@@ -978,7 +947,7 @@ export function SiphonPage({ isAdmin, initialFilter = '' }: { isAdmin: boolean; 
                           <td>
                             {c.ip_a} ↔ {c.ip_b}
                           </td>
-                          <td style={{ color: 'var(--amber)' }}>
+                          <td className="siphon-conv-app">
                             {c.proto} · {c.top_app}
                           </td>
                           <td className="muted">{c.top_port || '—'}</td>
@@ -995,17 +964,27 @@ export function SiphonPage({ isAdmin, initialFilter = '' }: { isAdmin: boolean; 
 
           {/* View 3: Traffic I/O Graph with Packets/KB + Series Toggles */}
           {view === 'graph' && (
-            <div style={{ padding: 14, display: 'flex', flexDirection: 'column', gap: 10, flex: 1 }}>
+            <div className="siphon-graph-wrap">
               <div className="panel-head-plain">
                 <span className="panel-title">
                   Traffic I/O Graph ({formatNum(ioGraph?.total_pkts ?? 0)} pkts · {formatBytes(ioGraph?.total_bytes ?? 0)})
                 </span>
-                <div style={{ display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap' }}>
+                <div className="siphon-graph-controls">
                   <div className="seg-group">
-                    <button type="button" className="seg-btn" style={{ height: 24, fontSize: 11 }} data-active={graphUnit === 'pkts'} onClick={() => setGraphUnit('pkts')}>
+                    <button
+                      type="button"
+                      className="seg-btn siphon-seg-compact"
+                      data-active={graphUnit === 'pkts'}
+                      onClick={() => setGraphUnit('pkts')}
+                    >
                       Packets/s
                     </button>
-                    <button type="button" className="seg-btn" style={{ height: 24, fontSize: 11 }} data-active={graphUnit === 'kb'} onClick={() => setGraphUnit('kb')}>
+                    <button
+                      type="button"
+                      className="seg-btn siphon-seg-compact"
+                      data-active={graphUnit === 'kb'}
+                      onClick={() => setGraphUnit('kb')}
+                    >
                       KB/s
                     </button>
                   </div>
@@ -1013,11 +992,11 @@ export function SiphonPage({ isAdmin, initialFilter = '' }: { isAdmin: boolean; 
                     <div className="chip-group">
                       {(
                         [
-                          { k: 'total', label: 'Total', color: '#ECE8E2' },
-                          { k: 'tcp', label: 'TCP', color: '#FAB024' },
-                          { k: 'udp', label: 'UDP', color: '#FFE066' },
-                          { k: 'web', label: 'Web', color: '#F0343A' },
-                          { k: 'dns', label: 'DNS', color: '#7BA6D4' },
+                          { k: 'total', label: 'Total' },
+                          { k: 'tcp', label: 'TCP' },
+                          { k: 'udp', label: 'UDP' },
+                          { k: 'web', label: 'Web' },
+                          { k: 'dns', label: 'DNS' },
                         ] as const
                       ).map((s) => (
                         <button
@@ -1027,7 +1006,7 @@ export function SiphonPage({ isAdmin, initialFilter = '' }: { isAdmin: boolean; 
                           data-active={graphSeries[s.k]}
                           onClick={() => setGraphSeries((prev) => ({ ...prev, [s.k]: !prev[s.k] }))}
                         >
-                          <span className="dot" style={{ background: s.color, marginRight: 5 }} />
+                          <span className="dot siphon-series-dot" data-series={s.k} />
                           {s.label}
                         </button>
                       ))}
@@ -1036,31 +1015,33 @@ export function SiphonPage({ isAdmin, initialFilter = '' }: { isAdmin: boolean; 
                 </div>
               </div>
               {buckets.length > 0 ? (
-                <svg viewBox={`0 0 ${chartW} ${chartH}`} style={{ width: '100%', height: 'auto', display: 'block' }}>
-                  {[0, 0.25, 0.5, 0.75, 1].map((fr) => {
-                    const y = padT + plotH * (1 - fr);
-                    const val = maxY * fr;
-                    return (
-                      <g key={fr}>
-                        <line x1={padL} x2={chartW - padR} y1={y} y2={y} stroke="rgba(236,232,226,0.08)" />
-                        <text x={padL - 6} y={y + 3} textAnchor="end" fill="#8A847E" fontSize="10" fontFamily="monospace">
-                          {graphUnit === 'kb' ? `${val.toFixed(1)}K` : Math.round(val)}
-                        </text>
-                      </g>
-                    );
-                  })}
-                  {graphUnit === 'kb' ? (
-                    <path d={mkPath((b) => b.bytes / 1024)} fill="none" stroke="#FAB024" strokeWidth="1.8" />
-                  ) : (
-                    <>
-                      {graphSeries.total && <path d={mkPath((b) => b.pkts)} fill="none" stroke="#ECE8E2" strokeWidth="1.6" />}
-                      {graphSeries.tcp && <path d={mkPath((b) => b.tcp)} fill="none" stroke="#FAB024" strokeWidth="1.35" />}
-                      {graphSeries.udp && <path d={mkPath((b) => b.udp)} fill="none" stroke="#FFE066" strokeWidth="1.25" />}
-                      {graphSeries.web && <path d={mkPath((b) => b.web)} fill="none" stroke="#F0343A" strokeWidth="1.25" />}
-                      {graphSeries.dns && <path d={mkPath((b) => b.dns)} fill="none" stroke="#7BA6D4" strokeWidth="1.25" />}
-                    </>
-                  )}
-                </svg>
+                <div className="siphon-graph-stage">
+                  <svg viewBox={`0 0 ${chartW} ${chartH}`} className="siphon-graph-svg">
+                    {[0, 0.25, 0.5, 0.75, 1].map((fr) => {
+                      const y = padT + plotH * (1 - fr);
+                      const val = maxY * fr;
+                      return (
+                        <g key={fr}>
+                          <line x1={padL} x2={chartW - padR} y1={y} y2={y} className="siphon-graph-gridline" />
+                          <text x={padL - 6} y={y + 3} textAnchor="end" className="siphon-graph-axis-label">
+                            {graphUnit === 'kb' ? `${val.toFixed(1)}K` : Math.round(val)}
+                          </text>
+                        </g>
+                      );
+                    })}
+                    {graphUnit === 'kb' ? (
+                      <path d={mkPath((b) => b.bytes / 1024)} className="siphon-graph-line" data-series="kb" />
+                    ) : (
+                      <>
+                        {graphSeries.total && <path d={mkPath((b) => b.pkts)} className="siphon-graph-line" data-series="total" />}
+                        {graphSeries.tcp && <path d={mkPath((b) => b.tcp)} className="siphon-graph-line" data-series="tcp" />}
+                        {graphSeries.udp && <path d={mkPath((b) => b.udp)} className="siphon-graph-line" data-series="udp" />}
+                        {graphSeries.web && <path d={mkPath((b) => b.web)} className="siphon-graph-line" data-series="web" />}
+                        {graphSeries.dns && <path d={mkPath((b) => b.dns)} className="siphon-graph-line" data-series="dns" />}
+                      </>
+                    )}
+                  </svg>
+                </div>
               ) : (
                 <div className="empty-state">No packets to chart yet.</div>
               )}
@@ -1070,7 +1051,7 @@ export function SiphonPage({ isAdmin, initialFilter = '' }: { isAdmin: boolean; 
           {/* View 4: Carved Files */}
           {view === 'files' && (
             <div className="table-wrap panel-scroll-body">
-              <table className="data-table">
+              <table className="data-table data-table-sticky">
                 <thead>
                   <tr>
                     <th>Filename</th>
@@ -1113,32 +1094,28 @@ export function SiphonPage({ isAdmin, initialFilter = '' }: { isAdmin: boolean; 
 
           {/* View 5: Follow TCP/TLS Stream with ASCII/Hex & Decrypted/Raw */}
           {view === 'stream' && (
-            <div style={{ padding: 12, display: 'flex', flexDirection: 'column', gap: 10, flex: 1, overflowY: 'auto' }}>
-              <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap', alignItems: 'center' }}>
+            <div className="siphon-stream-wrap">
+              <div className="siphon-stream-bar">
                 <input
-                  className="input mono"
-                  style={{ width: 145 }}
+                  className="input mono siphon-stream-ip"
                   value={streamReq.ip_a}
                   onChange={(e) => setStreamReq({ ...streamReq, ip_a: e.target.value })}
                   placeholder="Client IP"
                 />
                 <input
-                  className="input mono"
-                  style={{ width: 78 }}
+                  className="input mono siphon-stream-port"
                   value={streamReq.port_a}
                   onChange={(e) => setStreamReq({ ...streamReq, port_a: e.target.value })}
                   placeholder="Port A"
                 />
                 <input
-                  className="input mono"
-                  style={{ width: 145 }}
+                  className="input mono siphon-stream-ip"
                   value={streamReq.ip_b}
                   onChange={(e) => setStreamReq({ ...streamReq, ip_b: e.target.value })}
                   placeholder="Server IP"
                 />
                 <input
-                  className="input mono"
-                  style={{ width: 78 }}
+                  className="input mono siphon-stream-port"
                   value={streamReq.port_b}
                   onChange={(e) => setStreamReq({ ...streamReq, port_b: e.target.value })}
                   placeholder="Port B"
@@ -1146,19 +1123,28 @@ export function SiphonPage({ isAdmin, initialFilter = '' }: { isAdmin: boolean; 
                 <button type="button" className="btn btn-amber" onClick={() => loadStream(streamReq, streamRaw)}>
                   Follow Stream
                 </button>
-                <div className="seg-group" style={{ marginLeft: 'auto' }}>
-                  <button type="button" className="seg-btn" style={{ height: 26 }} data-active={streamFmt === 'ascii'} onClick={() => setStreamFmt('ascii')}>
+                <div className="seg-group siphon-stream-fmt">
+                  <button
+                    type="button"
+                    className="seg-btn siphon-seg-mid"
+                    data-active={streamFmt === 'ascii'}
+                    onClick={() => setStreamFmt('ascii')}
+                  >
                     ASCII
                   </button>
-                  <button type="button" className="seg-btn" style={{ height: 26 }} data-active={streamFmt === 'hex'} onClick={() => setStreamFmt('hex')}>
+                  <button
+                    type="button"
+                    className="seg-btn siphon-seg-mid"
+                    data-active={streamFmt === 'hex'}
+                    onClick={() => setStreamFmt('hex')}
+                  >
                     Hex
                   </button>
                 </div>
                 <div className="seg-group">
                   <button
                     type="button"
-                    className="seg-btn"
-                    style={{ height: 26 }}
+                    className="seg-btn siphon-seg-mid"
                     data-active={!streamRaw}
                     onClick={() => {
                       setStreamRaw(false);
@@ -1169,8 +1155,7 @@ export function SiphonPage({ isAdmin, initialFilter = '' }: { isAdmin: boolean; 
                   </button>
                   <button
                     type="button"
-                    className="seg-btn"
-                    style={{ height: 26 }}
+                    className="seg-btn siphon-seg-mid"
                     data-active={streamRaw}
                     onClick={() => {
                       setStreamRaw(true);
@@ -1184,21 +1169,21 @@ export function SiphonPage({ isAdmin, initialFilter = '' }: { isAdmin: boolean; 
               {streamData && (
                 <div className="grid-2">
                   <div>
-                    <div className="field-label" style={{ marginBottom: 4 }}>
-                      Client → Server ({formatBytes(streamData.c2s_bytes)})
-                      {streamData.decrypted && <span className="pill pill-signal" style={{ marginLeft: 8 }}>TLS Decrypted</span>}
+                    <div className="field-label siphon-stream-head">
+                      <span>Client → Server ({formatBytes(streamData.c2s_bytes)})</span>
+                      {streamData.decrypted && <span className="pill pill-signal">TLS Decrypted</span>}
                     </div>
-                    <pre className="hex-dump" style={{ maxHeight: 360, overflowY: 'auto' }}>
+                    <pre className="hex-dump siphon-stream-dump">
                       {streamFmt === 'ascii'
                         ? hexToAscii(streamData.c2s_hex) || '(empty)'
                         : renderHighlightedHex(streamData.c2s_hex, -1, 0)}
                     </pre>
                   </div>
                   <div>
-                    <div className="field-label" style={{ marginBottom: 4 }}>
-                      Server → Client ({formatBytes(streamData.s2c_bytes)})
+                    <div className="field-label siphon-stream-head">
+                      <span>Server → Client ({formatBytes(streamData.s2c_bytes)})</span>
                     </div>
-                    <pre className="hex-dump" style={{ maxHeight: 360, overflowY: 'auto' }}>
+                    <pre className="hex-dump siphon-stream-dump">
                       {streamFmt === 'ascii'
                         ? hexToAscii(streamData.s2c_hex) || '(empty)'
                         : renderHighlightedHex(streamData.s2c_hex, -1, 0)}
@@ -1212,20 +1197,20 @@ export function SiphonPage({ isAdmin, initialFilter = '' }: { isAdmin: boolean; 
 
         {/* Bottom Split Inspector: PDU Layer Tree (left) + Highlighted Hex/ASCII Dump (right) */}
         {view === 'packets' && detail && (
-          <div className="panel" style={{ gap: 8, maxHeight: '42%', overflowY: 'auto' }}>
+          <div className="panel siphon-inspector">
             <div className="panel-head-plain">
-              <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+              <div className="siphon-head-group">
                 <span className="panel-title mono">Packet #{detail.num}</span>
                 <span className="pill pill-amber mono">{detail.protocol}</span>
                 <span className="pill mono">{detail.length} B</span>
                 {detail.ttl > 0 && <span className="pill mono">TTL {detail.ttl}</span>}
                 {detail.src_mac && (
-                  <span className="mono muted" style={{ fontSize: 11 }}>
+                  <span className="mono muted siphon-mac-meta">
                     {detail.src_mac} → {detail.dst_mac}
                   </span>
                 )}
               </div>
-              <div style={{ display: 'flex', gap: 6 }}>
+              <div className="siphon-btn-row">
                 {detail.src_port &&
                   detail.dst_port &&
                   !['UDP', 'DNS', 'ICMP', 'ARP'].includes(detail.protocol.toUpperCase()) && (
@@ -1269,45 +1254,26 @@ export function SiphonPage({ isAdmin, initialFilter = '' }: { isAdmin: boolean; 
             </div>
 
             <div className={showHex ? 'siphon-inspector-split' : undefined}>
-              <div style={{ display: 'flex', flexDirection: 'column', gap: 5 }}>
+              <div className="siphon-layers-list">
                 {detail.layers.map((lay, i) => {
                   const open = expandedLayer === i;
-                  const layerColor =
-                    i === 0 ? 'var(--amber)' : i === 1 ? 'var(--ember-bright)' : i === 2 ? '#e6a055' : 'var(--amber)';
+                  const layerTone = i === 1 ? 'crimson' : i === 2 ? 'warm' : 'amber';
                   return (
-                    <div
-                      key={i}
-                      style={{
-                        borderRadius: 'var(--radius-sm)',
-                        backgroundColor: '#0c0c10',
-                        border: `1px solid ${open ? 'var(--amber-border)' : 'var(--border-subtle)'}`,
-                        padding: '6px 10px',
-                      }}
-                    >
+                    <div key={i} className="siphon-layer-card" data-open={open}>
                       <button
                         type="button"
-                        className="btn-ghost"
-                        style={{
-                          display: 'flex',
-                          justifyContent: 'space-between',
-                          width: '100%',
-                          border: 0,
-                          padding: 0,
-                          textAlign: 'left',
-                        }}
+                        className="siphon-layer-toggle"
                         onClick={() => setExpandedLayer(open ? -1 : i)}
                       >
-                        <span className="mono" style={{ fontSize: 12, color: layerColor }}>
+                        <span className="mono siphon-layer-name" data-tone={layerTone}>
                           {open ? '−' : '+'} {lay.name}: {lay.summary}
                         </span>
-                        <span className="mono muted" style={{ fontSize: 11 }}>
+                        <span className="mono muted siphon-layer-meta">
                           off {lay.offset} · {lay.length}B
                         </span>
                       </button>
                       {open && lay.fields && (
-                        <pre className="mono muted" style={{ margin: '6px 0 0 14px', fontSize: 11.5, whiteSpace: 'pre-wrap' }}>
-                          {lay.fields}
-                        </pre>
+                        <pre className="mono muted siphon-layer-fields">{lay.fields}</pre>
                       )}
                     </div>
                   );
@@ -1315,7 +1281,7 @@ export function SiphonPage({ isAdmin, initialFilter = '' }: { isAdmin: boolean; 
               </div>
 
               {showHex && (
-                <div className="hex-dump" style={{ maxHeight: 220, overflowY: 'auto' }}>
+                <div className="hex-dump siphon-hex-scroll">
                   {renderHighlightedHex(
                     detail.raw_hex,
                     activeLayer ? activeLayer.offset : -1,
@@ -1345,7 +1311,7 @@ export function SiphonPage({ isAdmin, initialFilter = '' }: { isAdmin: boolean; 
             </div>
 
             {isAdmin && (
-              <div className="panel" style={{ gap: 10 }}>
+              <div className="panel siphon-upload-card">
                 <div className="field-label">Upload Local Capture (.pcap / .pcapng / .cap)</div>
                 <div className="seg-group">
                   <button
@@ -1365,7 +1331,7 @@ export function SiphonPage({ isAdmin, initialFilter = '' }: { isAdmin: boolean; 
                     Replay through WARDEN IDS
                   </button>
                 </div>
-                <label className="btn btn-amber" style={{ cursor: 'pointer', justifyContent: 'center' }}>
+                <label className="btn btn-amber siphon-upload-btn">
                   <Upload size={13} />
                   Choose PCAP File to Upload
                   <input type="file" accept=".pcap,.pcapng,.cap" hidden onChange={handlePcapUpload} />
@@ -1373,23 +1339,19 @@ export function SiphonPage({ isAdmin, initialFilter = '' }: { isAdmin: boolean; 
               </div>
             )}
 
-            <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
+            <div className="siphon-evidence-section">
               <div className="panel-head-plain">
                 <span className="field-label">Saved Flight Recorder Evidence PCAPs</span>
-                <span className="mono muted" style={{ fontSize: 11 }}>
-                  {evidenceFiles.length} files
-                </span>
+                <span className="mono muted siphon-evidence-count">{evidenceFiles.length} files</span>
               </div>
               {evidenceFiles.length === 0 ? (
                 <div className="callout">No alert evidence PCAPs saved yet. Critical WARDEN alerts automatically capture evidence here.</div>
               ) : (
-                <div style={{ display: 'flex', flexDirection: 'column', gap: 4, maxHeight: 210, overflowY: 'auto' }}>
+                <div className="siphon-evidence-list">
                   {evidenceFiles.map((fn) => (
-                    <div key={fn} className="rail-row" style={{ padding: '6px 9px' }}>
-                      <span className="mono truncate" style={{ fontSize: 12 }}>
-                        {fn}
-                      </span>
-                      <div style={{ display: 'flex', gap: 5, flexShrink: 0 }}>
+                    <div key={fn} className="rail-row siphon-evidence-row">
+                      <span className="mono truncate siphon-evidence-name">{fn}</span>
+                      <div className="siphon-evidence-actions">
                         {isAdmin && (
                           <>
                             <button type="button" className="btn btn-sm" onClick={() => replayEvidence(fn, false)}>

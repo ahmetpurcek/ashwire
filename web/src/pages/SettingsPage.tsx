@@ -97,8 +97,16 @@ export function SettingsPage({ status, isAdmin }: { status: SystemStatus | null;
     loadAll();
   }, [loadAll]);
 
+  const notifToggles: Array<{ key: 'enabled' | 'trig_crit_high' | 'trig_new_mac' | 'trig_aegis' | 'jsonl_enabled'; label: string }> = [
+    { key: 'enabled', label: 'Master notifications enabled' },
+    { key: 'trig_crit_high', label: 'Critical & High WARDEN alerts' },
+    { key: 'trig_new_mac', label: 'New unknown MAC on LAN' },
+    { key: 'trig_aegis', label: 'AEGIS automated actions' },
+    { key: 'jsonl_enabled', label: 'Local SIEM JSONL export' },
+  ];
+
   return (
-    <div style={{ display: 'flex', flexDirection: 'column', flex: 1, minHeight: 0 }}>
+    <div className="settings-shell">
       <div className="subnav-bar">
         <div className="subnav-tabs">
           {[
@@ -126,7 +134,7 @@ export function SettingsPage({ status, isAdmin }: { status: SystemStatus | null;
         )}
       </div>
 
-      <div className="page-scroll" style={{ maxWidth: 1320, width: '100%' }}>
+      <div className="page-scroll settings-scroll">
         {subTab === 'general' && (
           <div className="grid-2">
             <form
@@ -167,8 +175,8 @@ export function SettingsPage({ status, isAdmin }: { status: SystemStatus | null;
                   <option value="mirror">SPAN / Mirror Port Full DPI</option>
                 </select>
               </div>
-              <div className="kv-row">
-                <span style={{ fontSize: 12.5 }}>Online GeoIP / ASN lookup fallback</span>
+              <div className="kv-row settings-switch-row">
+                <span>Online GeoIP / ASN lookup fallback</span>
                 <Switch.Root
                   className="switch-root"
                   checked={settings.geoip_online}
@@ -178,8 +186,8 @@ export function SettingsPage({ status, isAdmin }: { status: SystemStatus | null;
                   <Switch.Thumb className="switch-thumb" />
                 </Switch.Root>
               </div>
-              <div className="kv-row">
-                <span style={{ fontSize: 12.5 }}>Restore Arbiter rules on startup</span>
+              <div className="kv-row settings-switch-row">
+                <span>Restore Arbiter rules on startup</span>
                 <Switch.Root
                   className="switch-root"
                   checked={settings.arbiter_restore_on_start}
@@ -189,12 +197,12 @@ export function SettingsPage({ status, isAdmin }: { status: SystemStatus | null;
                   <Switch.Thumb className="switch-thumb" />
                 </Switch.Root>
               </div>
-              <button type="submit" className="btn btn-white" style={{ alignSelf: 'flex-start' }} disabled={!isAdmin}>
+              <button type="submit" className="btn btn-white settings-submit-btn" disabled={!isAdmin}>
                 Save Settings
               </button>
             </form>
 
-            <div style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
+            <div className="settings-stack">
               <form
                 className="panel"
                 onSubmit={async (e) => {
@@ -217,7 +225,7 @@ export function SettingsPage({ status, isAdmin }: { status: SystemStatus | null;
                   placeholder="Optional BYOK API key..."
                   disabled={!isAdmin}
                 />
-                <div style={{ display: 'flex', gap: 8 }}>
+                <div className="settings-btn-row">
                   <button type="submit" className="btn btn-white" disabled={!isAdmin}>
                     Save Key
                   </button>
@@ -257,11 +265,11 @@ export function SettingsPage({ status, isAdmin }: { status: SystemStatus | null;
                     <Key size={11} /> {license.tier || 'Community'}
                   </span>
                 </div>
-                <p className="muted" style={{ fontSize: 12 }}>
+                <p className="muted settings-desc">
                   {license.status || 'Offline Ed25519 signature verification.'}
                 </p>
                 {isAdmin && (
-                  <div style={{ display: 'flex', gap: 8 }}>
+                  <div className="settings-inline-row">
                     <input className="input mono" value={licKey} onChange={(e) => setLicKey(e.target.value)} placeholder="License key..." />
                     <button type="submit" className="btn btn-white" disabled={!licKey.trim()}>
                       Activate
@@ -276,26 +284,28 @@ export function SettingsPage({ status, isAdmin }: { status: SystemStatus | null;
         {subTab === 'tls' && (
           <div className="grid-2">
             <div className="panel">
-              <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-                <ShieldCheck size={16} color="var(--amber)" />
+              <div className="settings-title-row">
+                <ShieldCheck size={16} className="settings-icon-amber" />
                 <span className="panel-title">Local Ashwire Root CA</span>
               </div>
-              <p className="secondary" style={{ fontSize: 12.5 }}>
+              <p className="secondary settings-desc-md">
                 Install the local Root CA once on LAN workstations to trust HTTPS with zero browser warnings.
               </p>
-              <div className="kv-row">
-                <span className="kv-label">Endpoint</span>
-                <span className="kv-val mono">
-                  https://{status?.lan_ip || '127.0.0.1'}:{status?.https_port || 8443}
-                </span>
+              <div className="settings-info-box">
+                <div className="kv-row">
+                  <span className="kv-label">Endpoint</span>
+                  <span className="kv-val mono">
+                    https://{status?.lan_ip || '127.0.0.1'}:{status?.https_port || 8443}
+                  </span>
+                </div>
+                <div className="kv-row">
+                  <span className="kv-label">SHA-256 Pin</span>
+                  <span className="kv-val mono truncate settings-fp-val">
+                    {status?.cert_fp || '—'}
+                  </span>
+                </div>
               </div>
-              <div className="kv-row">
-                <span className="kv-label">SHA-256 Pin</span>
-                <span className="kv-val mono truncate" style={{ maxWidth: 260 }}>
-                  {status?.cert_fp || '—'}
-                </span>
-              </div>
-              <a className="btn btn-white" style={{ alignSelf: 'flex-start' }} href="/api/system/ca.crt">
+              <a className="btn btn-white settings-submit-btn" href="/api/system/ca.crt">
                 <Download size={13} /> Download ashwire-root-ca.crt
               </a>
             </div>
@@ -314,7 +324,7 @@ export function SettingsPage({ status, isAdmin }: { status: SystemStatus | null;
                 }
               }}
             >
-              <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+              <div className="settings-title-row">
                 <Lock size={15} />
                 <span className="panel-title">Custom PEM Certificate</span>
               </div>
@@ -332,7 +342,7 @@ export function SettingsPage({ status, isAdmin }: { status: SystemStatus | null;
                 placeholder="-----BEGIN PRIVATE KEY-----"
                 disabled={!isAdmin}
               />
-              <button type="submit" className="btn btn-white" style={{ alignSelf: 'flex-start' }} disabled={!isAdmin || !certPem.trim() || !keyPem.trim()}>
+              <button type="submit" className="btn btn-white settings-submit-btn" disabled={!isAdmin || !certPem.trim() || !keyPem.trim()}>
                 Validate &amp; Install
               </button>
             </form>
@@ -368,7 +378,7 @@ export function SettingsPage({ status, isAdmin }: { status: SystemStatus | null;
               {isAdmin && (
                 <button
                   type="button"
-                  className="btn btn-sm"
+                  className="btn btn-sm btn-amber"
                   onClick={() =>
                     api
                       .post<{ status: string }>('/api/notifications/test')
@@ -380,20 +390,14 @@ export function SettingsPage({ status, isAdmin }: { status: SystemStatus | null;
                 </button>
               )}
             </div>
-            <div className="grid-2" style={{ gap: 16 }}>
-              <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
-                {[
-                  { key: 'enabled', label: 'Master notifications enabled' },
-                  { key: 'trig_crit_high', label: 'Critical & High WARDEN alerts' },
-                  { key: 'trig_new_mac', label: 'New unknown MAC on LAN' },
-                  { key: 'trig_aegis', label: 'AEGIS automated actions' },
-                  { key: 'jsonl_enabled', label: 'Local SIEM JSONL export' },
-                ].map((item) => (
-                  <div key={item.key} className="kv-row">
-                    <span style={{ fontSize: 12.5 }}>{item.label}</span>
+            <div className="grid-2 settings-notif-grid">
+              <div className="settings-col-stack">
+                {notifToggles.map((item) => (
+                  <div key={item.key} className="kv-row settings-switch-row">
+                    <span>{item.label}</span>
                     <Switch.Root
                       className="switch-root"
-                      checked={Boolean((notif as any)[item.key])}
+                      checked={Boolean(notif[item.key])}
                       disabled={!isAdmin}
                       onCheckedChange={(v) => setNotif({ ...notif, [item.key]: v })}
                     >
@@ -402,27 +406,27 @@ export function SettingsPage({ status, isAdmin }: { status: SystemStatus | null;
                   </div>
                 ))}
               </div>
-              <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
+              <div className="settings-col-stack">
                 <div className="grid-2">
                   <input type="password" className="input mono" value={tgToken} onChange={(e) => setTgToken(e.target.value)} placeholder="Telegram bot token" />
                   <input className="input mono" value={notif.tg_chat_id} onChange={(e) => setNotif({ ...notif, tg_chat_id: e.target.value, tg_enabled: !!e.target.value })} placeholder="Telegram chat ID" />
                 </div>
                 <input type="password" className="input mono" value={slackHook} onChange={(e) => setSlackHook(e.target.value)} placeholder="Slack webhook URL" />
                 <input type="password" className="input mono" value={discordHook} onChange={(e) => setDiscordHook(e.target.value)} placeholder="Discord webhook URL" />
-                <div style={{ display: 'flex', gap: 8 }}>
+                <div className="settings-inline-row">
                   <input className="input mono" value={notif.syslog_host} onChange={(e) => setNotif({ ...notif, syslog_host: e.target.value, syslog_enabled: !!e.target.value })} placeholder="Syslog host" />
-                  <input className="input mono" style={{ width: 90 }} type="number" value={notif.syslog_port || 514} onChange={(e) => setNotif({ ...notif, syslog_port: Number(e.target.value) })} />
+                  <input className="input mono settings-syslog-port" type="number" value={notif.syslog_port || 514} onChange={(e) => setNotif({ ...notif, syslog_port: Number(e.target.value) })} />
                 </div>
               </div>
             </div>
-            <button type="submit" className="btn btn-white" style={{ alignSelf: 'flex-start' }} disabled={!isAdmin}>
+            <button type="submit" className="btn btn-white settings-submit-btn" disabled={!isAdmin}>
               Save Notifications
             </button>
           </form>
         )}
 
         {subTab === 'access' && (
-          <div style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
+          <div className="settings-stack">
             {isAdmin && (
               <div className="grid-2">
                 <form
@@ -449,7 +453,7 @@ export function SettingsPage({ status, isAdmin }: { status: SystemStatus | null;
                       <option value="admin">Admin (full control)</option>
                     </select>
                   </div>
-                  <button type="submit" className="btn btn-white" style={{ alignSelf: 'flex-start' }}>
+                  <button type="submit" className="btn btn-white settings-submit-btn">
                     <UserPlus size={13} /> Add User
                   </button>
                 </form>
@@ -459,7 +463,7 @@ export function SettingsPage({ status, isAdmin }: { status: SystemStatus | null;
                     <span className="panel-title">Accounts ({users.length})</span>
                   </div>
                   <div className="table-wrap">
-                    <table className="data-table">
+                    <table className="data-table data-table-sticky">
                       <thead>
                         <tr>
                           <th>Username</th>
@@ -474,7 +478,7 @@ export function SettingsPage({ status, isAdmin }: { status: SystemStatus | null;
                             <td>
                               <span className={`pill ${u.role === 'admin' ? 'pill-amber' : 'pill-steel'}`}>{u.role}</span>
                             </td>
-                            <td className="mono muted" style={{ fontSize: 11.5 }}>
+                            <td className="mono muted settings-meta-sm">
                               {formatUnixTime(u.created_at)}
                             </td>
                           </tr>
@@ -490,8 +494,8 @@ export function SettingsPage({ status, isAdmin }: { status: SystemStatus | null;
               <div className="panel-head">
                 <span className="panel-title">Immutable Audit Log</span>
               </div>
-              <div className="table-wrap" style={{ maxHeight: 380, overflowY: 'auto' }}>
-                <table className="data-table mono" style={{ fontSize: 12 }}>
+              <div className="table-wrap settings-audit-wrap">
+                <table className="data-table data-table-sticky mono settings-audit-table">
                   <thead>
                     <tr>
                       <th>Time</th>
@@ -508,7 +512,7 @@ export function SettingsPage({ status, isAdmin }: { status: SystemStatus | null;
                         <td className="muted">{formatUnixTime(a.ts)}</td>
                         <td>{a.username}</td>
                         <td className="muted">{a.client_ip}</td>
-                        <td style={{ color: 'var(--amber)' }}>{a.action}</td>
+                        <td className="settings-action-cell">{a.action}</td>
                         <td className="secondary">{a.target || '—'}</td>
                         <td className="cell-right">
                           {a.result_code > 0 ? (

@@ -9,10 +9,10 @@ import { ConfirmDialog } from '../components/ConfirmDialog';
 import { useToast } from '../components/ToastContext';
 
 const MODES = [
-  { id: 0, label: 'Off', desc: 'Playbooks paused — alerts logged only.' },
-  { id: 1, label: 'Simulate', desc: 'Dry-run mode — logs simulated responses without acting.' },
-  { id: 2, label: 'Ask Me', desc: 'Waits for your 1-click approval before acting.' },
-  { id: 3, label: 'Auto', desc: 'Applies playbooks immediately with TTL auto-revert.' },
+  { id: 0, label: 'Off', desc: 'Playbooks paused — alerts logged only' },
+  { id: 1, label: 'Simulate', desc: 'Dry-run mode — logs simulated responses without acting' },
+  { id: 2, label: 'Ask Me', desc: 'Waits for 1-click approval before applying containment' },
+  { id: 3, label: 'Auto', desc: 'Applies playbooks immediately with TTL auto-revert' },
 ];
 
 const SEV_NAMES = ['', 'LOW+', 'MEDIUM+', 'HIGH+', 'CRITICAL'];
@@ -147,48 +147,71 @@ export function SentinelPage({ isAdmin }: { isAdmin: boolean }) {
   const curMode = MODES.find((m) => m.id === (modeInfo?.mode ?? 2)) || MODES[2];
 
   return (
-    <div style={{ display: 'flex', flexDirection: 'column', flex: 1, minHeight: 0 }}>
-      {/* Subnav Ribbon (exact aegis.png) */}
+    <div className="aegis-shell">
+      {/* Subnav Ribbon */}
       <div className="subnav-bar">
-        <div className="subnav-tabs">
-          <button type="button" className="subnav-tab" data-active={subTab === 'rules'} onClick={() => setSubTab('rules')}>
-            Playbook Rules
+        <div className="subnav-tabs" role="tablist" aria-label="Aegis sections">
+          <button
+            type="button"
+            role="tab"
+            aria-selected={subTab === 'rules'}
+            className="subnav-tab"
+            data-active={subTab === 'rules'}
+            onClick={() => setSubTab('rules')}
+          >
+            Playbook rules <span className="tab-strip-count">{rules.length}</span>
           </button>
-          <button type="button" className="subnav-tab" data-active={subTab === 'activity'} onClick={() => setSubTab('activity')}>
-            Activity &amp; Approvals ({modeInfo?.pending_count ?? 0})
+          <button
+            type="button"
+            role="tab"
+            aria-selected={subTab === 'activity'}
+            className="subnav-tab"
+            data-active={subTab === 'activity'}
+            onClick={() => setSubTab('activity')}
+          >
+            Activity &amp; approvals <span className="tab-strip-count">{modeInfo?.pending_count ?? 0}</span>
           </button>
-          <button type="button" className="subnav-tab" data-active={subTab === 'safelist'} onClick={() => setSubTab('safelist')}>
-            Safe Devices
+          <button
+            type="button"
+            role="tab"
+            aria-selected={subTab === 'safelist'}
+            className="subnav-tab"
+            data-active={subTab === 'safelist'}
+            onClick={() => setSubTab('safelist')}
+          >
+            Safe devices <span className="tab-strip-count">{safelist.length}</span>
           </button>
         </div>
       </div>
 
       <div className="console-split">
-        {/* LEFT RAIL: Response Mode + 2x2 KPIs + Quick Controls + Recent Activity (exact aegis.png) */}
+        {/* LEFT RAIL: Response Mode + Hairline Stats Grid + Quick Controls + Recent Activity */}
         <aside className="console-rail">
           <div className="panel-head-plain">
             <div>
-              <div className="panel-title">AEGIS</div>
-              <div className="muted" style={{ fontSize: 11.5 }}>
-                Automatic Threat Response
-              </div>
+              <div className="panel-title">Aegis SOAR</div>
+              <div className="warden-rail-sub">Autonomous threat response</div>
             </div>
-            <span className="mono" style={{ fontSize: 11.5, color: 'var(--amber)', fontWeight: 600 }}>
-              {curMode.label.toUpperCase()}
+            <span className="aegis-mode-badge" data-mode={curMode.id}>
+              <span
+                className={`dot ${curMode.id === 3 ? 'dot-ember' : curMode.id === 0 ? '' : 'dot-amber'}`}
+                aria-hidden="true"
+              />
+              {curMode.label}
             </span>
           </div>
 
-          <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
-            <span className="field-label">Response Mode</span>
-            <div className="seg-group" style={{ width: '100%' }}>
+          <div className="warden-section">
+            <span className="field-label">Response mode</span>
+            <div className="aegis-mode-strip" role="group" aria-label="Aegis response mode">
               {MODES.map((m) => (
                 <button
                   key={m.id}
                   type="button"
-                  className="seg-btn"
-                  style={{ flex: 1, padding: '0 6px' }}
+                  className="aegis-mode-btn"
                   disabled={!isAdmin}
                   data-active={modeInfo?.mode === m.id}
+                  data-mode={m.id}
                   onClick={() =>
                     api
                       .put('/api/aegis/mode', { mode: m.id })
@@ -203,56 +226,58 @@ export function SentinelPage({ isAdmin }: { isAdmin: boolean }) {
                 </button>
               ))}
             </div>
-            <div className="callout" style={{ padding: '7px 10px', fontSize: 11.5 }}>
-              <span className="dot dot-amber" style={{ marginTop: 4 }} />
+            <div className="aegis-mode-desc">
+              <span className="dot dot-amber" aria-hidden="true" />
               <span>{curMode.desc}</span>
             </div>
           </div>
 
-          <div className="grid-2" style={{ gap: 8 }}>
-            <div className="kpi-card" style={{ padding: '9px 10px' }}>
-              <span className="kpi-label">Enabled Rules</span>
-              <span className="kpi-value" style={{ fontSize: 18 }}>
-                {modeInfo?.enabled_rules ?? 0} / {modeInfo?.rule_count ?? 0}
+          {/* Open 2x2 Hairline Stats Grid (no 4 nested card boxes) */}
+          <div className="aegis-stats-grid">
+            <div className="aegis-stat-cell">
+              <span className="aegis-stat-label">Enabled rules</span>
+              <span className="aegis-stat-val">
+                {modeInfo?.enabled_rules ?? 0}/{modeInfo?.rule_count ?? 0}
               </span>
-              <span className="kpi-sub">active playbooks</span>
+              <span className="aegis-stat-sub">active playbooks</span>
             </div>
-            <div className="kpi-card" style={{ padding: '9px 10px' }}>
-              <span className="kpi-label">
-                <span className="dot dot-amber" /> Pending
+            <div className="aegis-stat-cell">
+              <span className="aegis-stat-label">
+                <span className="dot dot-amber" aria-hidden="true" /> Pending
               </span>
-              <span className="kpi-value" style={{ fontSize: 18, color: 'var(--amber)' }}>
+              <span className="aegis-stat-val" data-tone="amber">
                 {modeInfo?.pending_count ?? 0}
               </span>
-              <span className="kpi-sub">awaiting approval</span>
+              <span className="aegis-stat-sub">awaiting approval</span>
             </div>
-            <div className="kpi-card" style={{ padding: '9px 10px' }}>
-              <span className="kpi-label">
-                <span className="dot dot-ember" /> Active Actions
+            <div className="aegis-stat-cell">
+              <span className="aegis-stat-label">
+                <span className="dot dot-ember" aria-hidden="true" /> Active actions
               </span>
-              <span className="kpi-value" style={{ fontSize: 18, color: 'var(--ember-bright)' }}>
+              <span className="aegis-stat-val" data-tone="crimson">
                 {modeInfo?.active_count ?? 0}
               </span>
-              <span className="kpi-sub">can be undone</span>
+              <span className="aegis-stat-sub">can be undone</span>
             </div>
-            <div className="kpi-card" style={{ padding: '9px 10px' }}>
-              <span className="kpi-label">Triggers</span>
-              <span className="kpi-value" style={{ fontSize: 18, color: 'var(--amber)' }}>
+            <div className="aegis-stat-cell">
+              <span className="aegis-stat-label">Triggers</span>
+              <span className="aegis-stat-val" data-tone="amber">
                 {modeInfo?.total_triggers ?? 0}
               </span>
-              <span className="kpi-sub">
+              <span className="aegis-stat-sub">
                 {modeInfo?.total_applied ?? 0} applied · {modeInfo?.total_reverted ?? 0} undone
               </span>
             </div>
           </div>
 
           {isAdmin && (
-            <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
-              <span className="field-label">Quick Controls</span>
-              <button type="button" className="btn btn-sm" style={{ alignSelf: 'flex-start' }} onClick={() => setUndoOpen(true)}>
-                Undo All Active Actions
-              </button>
-              <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
+            <div className="aegis-quick-controls">
+              <span className="field-label">Quick controls</span>
+              <div className="aegis-quick-row">
+                <button type="button" className="btn btn-sm btn-ember" onClick={() => setUndoOpen(true)}>
+                  <RotateCcw size={14} strokeWidth={1.5} aria-hidden="true" />
+                  Undo all active
+                </button>
                 <button
                   type="button"
                   className="btn btn-sm"
@@ -266,11 +291,11 @@ export function SentinelPage({ isAdmin }: { isAdmin: boolean }) {
                       .catch((err) => push(err.message, 'error'))
                   }
                 >
-                  Trust Current Devices ({modeInfo?.baseline_count ?? 0})
+                  Trust current ({modeInfo?.baseline_count ?? 0})
                 </button>
                 <button
                   type="button"
-                  className="btn btn-sm"
+                  className="btn btn-sm btn-ghost"
                   onClick={() =>
                     api
                       .post('/api/aegis/rules/reset')
@@ -281,41 +306,49 @@ export function SentinelPage({ isAdmin }: { isAdmin: boolean }) {
                       .catch((err) => push(err.message, 'error'))
                   }
                 >
-                  Reset Defaults
+                  Reset defaults
                 </button>
               </div>
             </div>
           )}
 
-          {/* RECENT ACTIVITY live feed in left rail (exact aegis.png bottom-left!) */}
-          <div style={{ display: 'flex', flexDirection: 'column', gap: 6, paddingTop: 6, borderTop: '1px solid var(--border-subtle)' }}>
+          {/* Recent Activity Feed */}
+          <div className="warden-section">
             <div className="panel-head-plain">
-              <span className="field-label">RECENT ACTIVITY</span>
-              <span className="muted" style={{ fontSize: 11 }}>
-                latest
-              </span>
+              <span className="field-label">Recent activity</span>
+              <span className="mono muted warden-feeds-meta">Latest</span>
             </div>
-            <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
-              {events.slice(0, 6).map((ev) => {
-                const st = (ev.status_name || '').toUpperCase();
-                const tone = st.includes('ACTIVE') ? 'var(--ember-bright)' : st.includes('PEND') ? 'var(--amber)' : 'var(--ink-muted)';
-                return (
-                  <div
-                    key={ev.id}
-                    style={{ fontSize: 11.5, cursor: 'pointer' }}
-                    onClick={() => setSubTab('activity')}
-                  >
-                    <div className="truncate">
-                      <span className="dot dot-amber" style={{ width: 5, height: 5, marginRight: 6 }} />
-                      <span className="mono muted">{new Date(ev.created_ts * 1000).toLocaleTimeString('en-GB', { hour12: false })}</span>{' '}
-                      <span style={{ color: 'var(--ink-primary)' }}>{ev.rule_name}</span>
-                    </div>
-                    <div className="mono" style={{ paddingLeft: 12, fontSize: 11, color: tone }}>
-                      {ev.target_ip || ev.domain} · {st}
-                    </div>
-                  </div>
-                );
-              })}
+            <div className="aegis-activity-list">
+              {events.length === 0 ? (
+                <span className="muted warden-feeds-meta">No response events recorded yet</span>
+              ) : (
+                events.slice(0, 6).map((ev) => {
+                  const st = (ev.status_name || '').toUpperCase();
+                  const tone = st.includes('ACTIVE') ? 'crimson' : st.includes('PEND') ? 'amber' : undefined;
+                  return (
+                    <button
+                      key={ev.id}
+                      type="button"
+                      className="aegis-activity-item"
+                      onClick={() => setSubTab('activity')}
+                    >
+                      <div className="aegis-activity-head truncate">
+                        <span
+                          className={`dot ${tone === 'crimson' ? 'dot-ember' : 'dot-amber'}`}
+                          aria-hidden="true"
+                        />
+                        <span className="mono muted">
+                          {new Date(ev.created_ts * 1000).toLocaleTimeString('en-GB', { hour12: false })}
+                        </span>
+                        <span className="aegis-activity-name truncate">{ev.rule_name}</span>
+                      </div>
+                      <div className="mono aegis-activity-meta truncate" data-tone={tone}>
+                        {ev.target_ip || ev.domain || 'LAN'} · {st}
+                      </div>
+                    </button>
+                  );
+                })
+              )}
             </div>
           </div>
         </aside>
@@ -323,14 +356,14 @@ export function SentinelPage({ isAdmin }: { isAdmin: boolean }) {
         {/* RIGHT WORKSPACE */}
         <section className="console-work">
           {subTab === 'rules' && (
-            <div className="panel panel-grow" style={{ gap: 10 }}>
-              <div className="panel-head-plain">
-                <span className="panel-title">Playbook Rules ({rules.length})</span>
+            <div className="panel panel-flush panel-grow">
+              <div className="panel-head">
+                <span className="panel-title">Playbook rules ({rules.length})</span>
                 {isAdmin && (
-                  <div style={{ display: 'flex', gap: 8 }}>
+                  <div className="warden-actions-row">
                     <button
                       type="button"
-                      className="btn"
+                      className="btn btn-sm"
                       onClick={() =>
                         api
                           .post('/api/aegis/save')
@@ -340,111 +373,102 @@ export function SentinelPage({ isAdmin }: { isAdmin: boolean }) {
                     >
                       Save
                     </button>
-                    <button type="button" className="btn btn-white" onClick={openNewRule}>
-                      <Plus size={13} />
-                      New Rule
+                    <button type="button" className="btn btn-sm btn-white" onClick={openNewRule}>
+                      <Plus size={14} strokeWidth={1.5} aria-hidden="true" />
+                      New rule
                     </button>
                   </div>
                 )}
               </div>
 
-              <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
-                {rules.map((r) => {
-                  const acts = decodeAegisActions(r.actions, r.rl_down_kbps, r.rl_up_kbps);
-                  return (
-                    <div
-                      key={r.id}
-                      className="panel"
-                      style={{
-                        backgroundColor: '#0c0c10',
-                        padding: '11px 14px',
-                        gap: 8,
-                        opacity: r.enabled ? 1 : 0.65,
-                      }}
-                    >
-                      <div className="panel-head-plain">
-                        <span style={{ fontWeight: 600, fontSize: 13.5 }}>{r.name}</span>
-                        <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
-                          <span className="pill">{r.target_ip || 'Any Device'}</span>
-                          <span className="pill pill-amber mono">x{r.trigger_count}</span>
-                          {isAdmin && (
-                            <>
-                              <button
-                                type="button"
-                                className={`btn btn-sm ${r.enabled ? 'btn-amber' : ''}`}
-                                onClick={() =>
-                                  api
-                                    .post(`/api/aegis/rules/${r.id}`)
-                                    .then(() => loadAll())
-                                    .catch((err) => push(err.message, 'error'))
-                                }
-                              >
-                                {r.enabled && <span className="dot dot-amber" style={{ width: 5, height: 5 }} />}
-                                {r.enabled ? 'On' : 'Off'}
-                              </button>
-                              <button
-                                type="button"
-                                className="btn btn-sm"
-                                onClick={() =>
-                                  api
-                                    .post(`/api/aegis/rules/${r.id}/test`)
-                                    .then(() => {
-                                      push(`Simulated "${r.name}" (dry-run)`);
-                                      loadAll();
-                                    })
-                                    .catch((err) => push(err.message, 'error'))
-                                }
-                              >
-                                Test
-                              </button>
-                              <button type="button" className="btn btn-sm" onClick={() => openEditRule(r)}>
-                                Edit
-                              </button>
-                              <button
-                                type="button"
-                                className="btn btn-sm btn-ghost"
-                                onClick={() =>
-                                  api
-                                    .del(`/api/aegis/rules/${r.id}`)
-                                    .then(() => {
-                                      push('Playbook deleted');
-                                      loadAll();
-                                    })
-                                    .catch((err) => push(err.message, 'error'))
-                                }
-                              >
-                                Delete
-                              </button>
-                            </>
-                          )}
+              <div className="panel-scroll-body aegis-rules-list">
+                {rules.length === 0 ? (
+                  <div className="empty-state">No playbook rules configured</div>
+                ) : (
+                  rules.map((r) => {
+                    const acts = decodeAegisActions(r.actions, r.rl_down_kbps, r.rl_up_kbps);
+                    return (
+                      <div key={r.id} className="aegis-rule-row" data-enabled={r.enabled}>
+                        <div className="panel-head-plain">
+                          <span className="aegis-rule-title">{r.name}</span>
+                          <div className="aegis-rule-controls">
+                            <span className="aegis-rule-target">{r.target_ip || 'Any device'}</span>
+                            <span className="pill pill-amber mono">x{r.trigger_count}</span>
+                            {isAdmin && (
+                              <>
+                                <button
+                                  type="button"
+                                  className={`btn btn-sm ${r.enabled ? 'btn-amber' : ''}`}
+                                  onClick={() =>
+                                    api
+                                      .post(`/api/aegis/rules/${r.id}`)
+                                      .then(() => loadAll())
+                                      .catch((err) => push(err.message, 'error'))
+                                  }
+                                >
+                                  {r.enabled && <span className="dot dot-amber" aria-hidden="true" />}
+                                  {r.enabled ? 'On' : 'Off'}
+                                </button>
+                                <button
+                                  type="button"
+                                  className="btn btn-sm"
+                                  onClick={() =>
+                                    api
+                                      .post(`/api/aegis/rules/${r.id}/test`)
+                                      .then(() => {
+                                        push(`Simulated "${r.name}" (dry-run)`);
+                                        loadAll();
+                                      })
+                                      .catch((err) => push(err.message, 'error'))
+                                  }
+                                >
+                                  Test
+                                </button>
+                                <button type="button" className="btn btn-sm" onClick={() => openEditRule(r)}>
+                                  Edit
+                                </button>
+                                <button
+                                  type="button"
+                                  className="btn btn-sm btn-ember"
+                                  onClick={() =>
+                                    api
+                                      .del(`/api/aegis/rules/${r.id}`)
+                                      .then(() => {
+                                        push('Playbook deleted');
+                                        loadAll();
+                                      })
+                                      .catch((err) => push(err.message, 'error'))
+                                  }
+                                >
+                                  Delete
+                                </button>
+                              </>
+                            )}
+                          </div>
                         </div>
-                      </div>
 
-                      <div style={{ fontSize: 12 }}>
-                        <span className="mono" style={{ color: 'var(--amber)', marginRight: 10 }}>
-                          When:
-                        </span>
-                        <span className="secondary">{formatWhen(r)}</span>
-                      </div>
+                        <div className="aegis-rule-line">
+                          <span className="aegis-rule-key">When</span>
+                          <span className="secondary">{formatWhen(r)}</span>
+                        </div>
 
-                      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 8 }}>
-                        <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
-                          <span className="mono" style={{ color: 'var(--amber)', marginRight: 6, fontSize: 12 }}>
-                            Do:
+                        <div className="aegis-rule-bottom">
+                          <div className="aegis-rule-actions">
+                            <span className="aegis-rule-key">Do</span>
+                            {acts.map((a) => (
+                              <span key={a.label} className={`pill ${a.tone}`}>
+                                {a.label}
+                              </span>
+                            ))}
+                          </div>
+                          <span className="mono muted aegis-rule-timing">
+                            Duration {formatDuration(r.ttl_sec)} · Cooldown {r.cooldown_sec}s
                           </span>
-                          {acts.map((a) => (
-                            <span key={a.label} className={`pill ${a.tone}`}>
-                              {a.label}
-                            </span>
-                          ))}
                         </div>
-                        <span className="mono muted" style={{ fontSize: 11.5 }}>
-                          Duration: {formatDuration(r.ttl_sec)} · Cooldown: {r.cooldown_sec}s
-                        </span>
                       </div>
-                    </div>
-                  );
-                })}
+                    );
+                  })
+                )}
               </div>
             </div>
           )}
@@ -452,101 +476,105 @@ export function SentinelPage({ isAdmin }: { isAdmin: boolean }) {
           {subTab === 'activity' && (
             <div className="panel panel-flush panel-grow">
               <div className="panel-head">
-                <span className="panel-title">Approval Queue &amp; Active Responses ({events.length})</span>
+                <span className="panel-title">Approval queue &amp; active responses ({events.length})</span>
               </div>
               <div className="table-wrap panel-scroll-body">
-                <table className="data-table">
+                <table className="data-table data-table-sticky">
                   <thead>
                     <tr>
                       <th>Time</th>
                       <th>Status</th>
-                      <th>Playbook &amp; Detail</th>
+                      <th>Playbook &amp; detail</th>
                       <th>Target</th>
                       {isAdmin && <th className="cell-right">Action</th>}
                     </tr>
                   </thead>
                   <tbody>
-                    {events.map((ev) => {
-                      const s = (ev.status_name || '').toLowerCase();
-                      const isPend = s.includes('pend');
-                      const isAct = s.includes('active');
-                      return (
-                        <tr key={ev.id}>
-                          <td className="mono muted" style={{ fontSize: 11.5 }}>
-                            {formatUnixTime(ev.created_ts)}
-                          </td>
-                          <td>
-                            <span className={`pill ${isAct ? 'pill-critical' : isPend ? 'pill-amber' : ''}`}>
-                              {ev.status_name}
-                            </span>
-                          </td>
-                          <td>
-                            <div style={{ fontWeight: 500 }}>{ev.rule_name}</div>
-                            <div className="muted" style={{ fontSize: 11.5 }}>
-                              {ev.detail || ev.outcome}
-                            </div>
-                          </td>
-                          <td className="mono">{ev.target_ip || ev.domain || '—'}</td>
-                          {isAdmin && (
-                            <td className="cell-right">
-                              <div style={{ display: 'inline-flex', gap: 6 }}>
-                                {isPend && (
-                                  <>
-                                    <button
-                                      type="button"
-                                      className="btn btn-sm btn-signal"
-                                      onClick={() =>
-                                        api
-                                          .post(`/api/aegis/events/${ev.id}/approve`)
-                                          .then(() => {
-                                            push('Approved');
-                                            loadAll();
-                                          })
-                                          .catch((err) => push(err.message, 'error'))
-                                      }
-                                    >
-                                      <Check size={12} /> Approve
-                                    </button>
-                                    <button
-                                      type="button"
-                                      className="btn btn-sm"
-                                      onClick={() =>
-                                        api
-                                          .post(`/api/aegis/events/${ev.id}/reject`)
-                                          .then(() => {
-                                            push('Rejected');
-                                            loadAll();
-                                          })
-                                          .catch((err) => push(err.message, 'error'))
-                                      }
-                                    >
-                                      <X size={12} /> Reject
-                                    </button>
-                                  </>
-                                )}
-                                {isAct && (
-                                  <button
-                                    type="button"
-                                    className="btn btn-sm btn-ember"
-                                    onClick={() =>
-                                      api
-                                        .post(`/api/aegis/events/${ev.id}/revert`)
-                                        .then(() => {
-                                          push('Reverted');
-                                          loadAll();
-                                        })
-                                        .catch((err) => push(err.message, 'error'))
-                                    }
-                                  >
-                                    <RotateCcw size={12} /> Revert
-                                  </button>
-                                )}
-                              </div>
+                    {events.length === 0 ? (
+                      <tr>
+                        <td colSpan={isAdmin ? 5 : 4}>
+                          <div className="empty-state">No response events in queue</div>
+                        </td>
+                      </tr>
+                    ) : (
+                      events.map((ev) => {
+                        const s = (ev.status_name || '').toLowerCase();
+                        const isPend = s.includes('pend');
+                        const isAct = s.includes('active');
+                        return (
+                          <tr key={ev.id}>
+                            <td className="mono muted warden-nowrap-meta">{formatUnixTime(ev.created_ts)}</td>
+                            <td>
+                              <span className={`pill ${isAct ? 'pill-critical' : isPend ? 'pill-amber' : ''}`}>
+                                {ev.status_name}
+                              </span>
                             </td>
-                          )}
-                        </tr>
-                      );
-                    })}
+                            <td>
+                              <div className="warden-threat-name">{ev.rule_name}</div>
+                              <div className="muted aegis-event-detail">{ev.detail || ev.outcome}</div>
+                            </td>
+                            <td className="mono">{ev.target_ip || ev.domain || '—'}</td>
+                            {isAdmin && (
+                              <td className="cell-right">
+                                <div className="dash-controls-inline">
+                                  {isPend && (
+                                    <>
+                                      <button
+                                        type="button"
+                                        className="btn btn-sm btn-signal"
+                                        onClick={() =>
+                                          api
+                                            .post(`/api/aegis/events/${ev.id}/approve`)
+                                            .then(() => {
+                                              push('Approved');
+                                              loadAll();
+                                            })
+                                            .catch((err) => push(err.message, 'error'))
+                                        }
+                                      >
+                                        <Check size={14} strokeWidth={1.5} aria-hidden="true" /> Approve
+                                      </button>
+                                      <button
+                                        type="button"
+                                        className="btn btn-sm"
+                                        onClick={() =>
+                                          api
+                                            .post(`/api/aegis/events/${ev.id}/reject`)
+                                            .then(() => {
+                                              push('Rejected');
+                                              loadAll();
+                                            })
+                                            .catch((err) => push(err.message, 'error'))
+                                        }
+                                      >
+                                        <X size={14} strokeWidth={1.5} aria-hidden="true" /> Reject
+                                      </button>
+                                    </>
+                                  )}
+                                  {isAct && (
+                                    <button
+                                      type="button"
+                                      className="btn btn-sm btn-ember"
+                                      onClick={() =>
+                                        api
+                                          .post(`/api/aegis/events/${ev.id}/revert`)
+                                          .then(() => {
+                                            push('Reverted');
+                                            loadAll();
+                                          })
+                                          .catch((err) => push(err.message, 'error'))
+                                      }
+                                    >
+                                      <RotateCcw size={14} strokeWidth={1.5} aria-hidden="true" /> Revert
+                                    </button>
+                                  )}
+                                </div>
+                              </td>
+                            )}
+                          </tr>
+                        );
+                      })
+                    )}
                   </tbody>
                 </table>
               </div>
@@ -554,11 +582,13 @@ export function SentinelPage({ isAdmin }: { isAdmin: boolean }) {
           )}
 
           {subTab === 'safelist' && (
-            <div className="panel panel-grow" style={{ gap: 12 }}>
-              <span className="panel-title">Protected Safe Devices</span>
+            <div className="panel panel-flush panel-grow">
+              <div className="panel-head">
+                <span className="panel-title">Protected safe devices ({safelist.length})</span>
+              </div>
               {isAdmin && (
                 <form
-                  style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}
+                  className="aegis-safelist-form"
                   onSubmit={async (e) => {
                     e.preventDefault();
                     if (!safeVal.trim()) return;
@@ -574,26 +604,26 @@ export function SentinelPage({ isAdmin }: { isAdmin: boolean }) {
                   }}
                 >
                   <input
-                    className="input mono"
-                    style={{ width: 200 }}
+                    className="input mono aegis-safe-ip"
                     value={safeVal}
                     onChange={(e) => setSafeVal(e.target.value)}
                     placeholder="IP or MAC"
+                    aria-label="IP or MAC address"
                   />
                   <input
-                    className="input"
-                    style={{ flex: 1, minWidth: 200 }}
+                    className="input aegis-safe-note"
                     value={safeNote}
                     onChange={(e) => setSafeNote(e.target.value)}
-                    placeholder="Reason / device label"
+                    placeholder="Reason or device label"
+                    aria-label="Safe device note"
                   />
                   <button type="submit" className="btn btn-white" disabled={!safeVal.trim()}>
-                    Protect Device
+                    Protect device
                   </button>
                 </form>
               )}
-              <div className="table-wrap">
-                <table className="data-table">
+              <div className="table-wrap panel-scroll-body">
+                <table className="data-table data-table-sticky">
                   <thead>
                     <tr>
                       <th>Protected IP / MAC</th>
@@ -602,28 +632,36 @@ export function SentinelPage({ isAdmin }: { isAdmin: boolean }) {
                     </tr>
                   </thead>
                   <tbody>
-                    {safelist.map((s) => (
-                      <tr key={s.index}>
-                        <td className="mono">{s.value}</td>
-                        <td className="secondary">{s.note || '—'}</td>
-                        {isAdmin && (
-                          <td className="cell-right">
-                            <button
-                              type="button"
-                              className="btn btn-sm btn-ember"
-                              onClick={() =>
-                                api
-                                  .del(`/api/aegis/safelist/${s.index}`)
-                                  .then(() => loadAll())
-                                  .catch((err) => push(err.message, 'error'))
-                              }
-                            >
-                              Remove
-                            </button>
-                          </td>
-                        )}
+                    {safelist.length === 0 ? (
+                      <tr>
+                        <td colSpan={isAdmin ? 3 : 2}>
+                          <div className="empty-state">No protected devices in safelist</div>
+                        </td>
                       </tr>
-                    ))}
+                    ) : (
+                      safelist.map((s) => (
+                        <tr key={s.index}>
+                          <td className="mono">{s.value}</td>
+                          <td className="secondary">{s.note || '—'}</td>
+                          {isAdmin && (
+                            <td className="cell-right">
+                              <button
+                                type="button"
+                                className="btn btn-sm btn-ember"
+                                onClick={() =>
+                                  api
+                                    .del(`/api/aegis/safelist/${s.index}`)
+                                    .then(() => loadAll())
+                                    .catch((err) => push(err.message, 'error'))
+                                }
+                              >
+                                Remove
+                              </button>
+                            </td>
+                          )}
+                        </tr>
+                      ))
+                    )}
                   </tbody>
                 </table>
               </div>
@@ -637,18 +675,43 @@ export function SentinelPage({ isAdmin }: { isAdmin: boolean }) {
         <Dialog.Portal>
           <Dialog.Overlay className="dialog-overlay" />
           <Dialog.Content className="dialog-content">
-            <Dialog.Title asChild>
-              <h2>{editingRule ? `Edit Playbook: ${editingRule.name}` : 'New AEGIS Playbook Rule'}</h2>
-            </Dialog.Title>
-            <form onSubmit={saveRuleModal} style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
+            <div className="dialog-header">
+              <Dialog.Title asChild>
+                <h2>{editingRule ? `Edit playbook: ${editingRule.name}` : 'New Aegis playbook rule'}</h2>
+              </Dialog.Title>
+              <Dialog.Close asChild>
+                <button type="button" className="btn btn-ghost btn-icon" aria-label="Close">
+                  <X size={16} strokeWidth={1.5} aria-hidden="true" />
+                </button>
+              </Dialog.Close>
+            </div>
+            <Dialog.Description className="sr-only">
+              Configure trigger conditions, thresholds, actions, duration, and cooldown for an Aegis playbook rule.
+            </Dialog.Description>
+            <form onSubmit={saveRuleModal} className="aegis-modal-form">
               <div className="field">
-                <label className="field-label">Rule Name</label>
-                <input className="input" value={rName} onChange={(e) => setRName(e.target.value)} required />
+                <label className="field-label" htmlFor="aegis-rule-name">
+                  Rule name
+                </label>
+                <input
+                  id="aegis-rule-name"
+                  className="input"
+                  value={rName}
+                  onChange={(e) => setRName(e.target.value)}
+                  required
+                />
               </div>
               <div className="grid-2">
                 <div className="field">
-                  <label className="field-label">Trigger Source</label>
-                  <select className="select" value={rTrigger} onChange={(e) => setRTrigger(Number(e.target.value))}>
+                  <label className="field-label" htmlFor="aegis-rule-trigger">
+                    Trigger source
+                  </label>
+                  <select
+                    id="aegis-rule-trigger"
+                    className="select"
+                    value={rTrigger}
+                    onChange={(e) => setRTrigger(Number(e.target.value))}
+                  >
                     <option value={0}>WARDEN IDS Alert</option>
                     <option value={1}>New MAC Joins LAN</option>
                     <option value={2}>Domain / SNI Match</option>
@@ -657,8 +720,15 @@ export function SentinelPage({ isAdmin }: { isAdmin: boolean }) {
                   </select>
                 </div>
                 <div className="field">
-                  <label className="field-label">Min Severity</label>
-                  <select className="select" value={rMinSev} onChange={(e) => setRMinSev(Number(e.target.value))}>
+                  <label className="field-label" htmlFor="aegis-rule-sev">
+                    Min severity
+                  </label>
+                  <select
+                    id="aegis-rule-sev"
+                    className="select"
+                    value={rMinSev}
+                    onChange={(e) => setRMinSev(Number(e.target.value))}
+                  >
                     <option value={1}>Low+</option>
                     <option value={2}>Medium+</option>
                     <option value={3}>High+</option>
@@ -668,35 +738,83 @@ export function SentinelPage({ isAdmin }: { isAdmin: boolean }) {
               </div>
               <div className="grid-2">
                 <div className="field">
-                  <label className="field-label">Pattern (signatures, domains, or ports)</label>
-                  <input className="input mono" value={rPattern} onChange={(e) => setRPattern(e.target.value)} />
+                  <label className="field-label" htmlFor="aegis-rule-pattern">
+                    Pattern (signatures, domains, or ports)
+                  </label>
+                  <input
+                    id="aegis-rule-pattern"
+                    className="input mono"
+                    value={rPattern}
+                    onChange={(e) => setRPattern(e.target.value)}
+                  />
                 </div>
                 <div className="field">
-                  <label className="field-label">Target IP (blank = Any)</label>
-                  <input className="input mono" value={rTargetIp} onChange={(e) => setRTargetIp(e.target.value)} placeholder="Any Device" />
+                  <label className="field-label" htmlFor="aegis-rule-target">
+                    Target IP (blank = Any)
+                  </label>
+                  <input
+                    id="aegis-rule-target"
+                    className="input mono"
+                    value={rTargetIp}
+                    onChange={(e) => setRTargetIp(e.target.value)}
+                    placeholder="Any device"
+                  />
                 </div>
               </div>
               {(rTrigger === 3 || rTrigger === 4) && (
                 <div className="field">
-                  <label className="field-label">{rTrigger === 3 ? 'Min CVSS Threshold' : 'Traffic Spike (KB/s)'}</label>
-                  <input className="input mono" type="number" step="0.1" value={rThreshold} onChange={(e) => setRThreshold(e.target.value)} />
+                  <label className="field-label" htmlFor="aegis-rule-threshold">
+                    {rTrigger === 3 ? 'Min CVSS threshold' : 'Traffic spike (KB/s)'}
+                  </label>
+                  <input
+                    id="aegis-rule-threshold"
+                    className="input mono"
+                    type="number"
+                    step="0.1"
+                    value={rThreshold}
+                    onChange={(e) => setRThreshold(e.target.value)}
+                  />
                 </div>
               )}
               <div className="grid-3">
                 <div className="field">
-                  <label className="field-label">Min Conf (%)</label>
-                  <input className="input mono" type="number" value={rMinConf} onChange={(e) => setRMinConf(Number(e.target.value))} />
+                  <label className="field-label" htmlFor="aegis-rule-conf">
+                    Min conf (%)
+                  </label>
+                  <input
+                    id="aegis-rule-conf"
+                    className="input mono"
+                    type="number"
+                    value={rMinConf}
+                    onChange={(e) => setRMinConf(Number(e.target.value))}
+                  />
                 </div>
                 <div className="field">
-                  <label className="field-label">Duration (sec, 0=Perm)</label>
-                  <input className="input mono" type="number" value={rTtl} onChange={(e) => setRTtl(Number(e.target.value))} />
+                  <label className="field-label" htmlFor="aegis-rule-ttl">
+                    Duration (sec, 0=Perm)
+                  </label>
+                  <input
+                    id="aegis-rule-ttl"
+                    className="input mono"
+                    type="number"
+                    value={rTtl}
+                    onChange={(e) => setRTtl(Number(e.target.value))}
+                  />
                 </div>
                 <div className="field">
-                  <label className="field-label">Cooldown (sec)</label>
-                  <input className="input mono" type="number" value={rCooldown} onChange={(e) => setRCooldown(Number(e.target.value))} />
+                  <label className="field-label" htmlFor="aegis-rule-cd">
+                    Cooldown (sec)
+                  </label>
+                  <input
+                    id="aegis-rule-cd"
+                    className="input mono"
+                    type="number"
+                    value={rCooldown}
+                    onChange={(e) => setRCooldown(Number(e.target.value))}
+                  />
                 </div>
               </div>
-              <div style={{ display: 'flex', gap: 12, flexWrap: 'wrap', fontSize: 12 }}>
+              <div className="aegis-action-checks">
                 {[
                   { bit: 1 << 2, label: 'Isolate Device' },
                   { bit: 1 << 4, label: 'Block Domain' },
@@ -706,7 +824,7 @@ export function SentinelPage({ isAdmin }: { isAdmin: boolean }) {
                   { bit: 1 << 6, label: 'Save Packets' },
                   { bit: 1 << 0, label: 'Notify' },
                 ].map((a) => (
-                  <label key={a.bit} style={{ display: 'inline-flex', alignItems: 'center', gap: 5 }}>
+                  <label key={a.bit} className="aegis-check-label">
                     <input
                       type="checkbox"
                       checked={(rActions & a.bit) !== 0}
@@ -723,7 +841,7 @@ export function SentinelPage({ isAdmin }: { isAdmin: boolean }) {
                   </button>
                 </Dialog.Close>
                 <button type="submit" className="btn btn-white">
-                  Save Playbook
+                  Save playbook
                 </button>
               </div>
             </form>
