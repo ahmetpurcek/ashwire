@@ -48,8 +48,8 @@ windows: $(OUT_DIR)
 # Windows x64 1-Click NSIS Setup.exe
 windows-installer: windows
 	LC_ALL=C $(MAKENSIS) -V2 \
-		-DOUTFILE="$(CURDIR)/$(OUT_DIR)/AshwireAgentSetup-$(VERSION)-win64.exe" \
-		-DAGENT_EXE="$(CURDIR)/$(OUT_DIR)/ashwire-agent.exe" \
+		-DOUTFILE="$(abspath $(OUT_DIR))/AshwireAgentSetup-$(VERSION)-win64.exe" \
+		-DAGENT_EXE="$(abspath $(OUT_DIR))/ashwire-agent.exe" \
 		-DAGENT_ICO="$(CURDIR)/ui/ashwire_agent.ico" \
 		packaging/windows/ashwire-agent.nsi
 

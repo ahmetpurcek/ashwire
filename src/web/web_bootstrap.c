@@ -215,7 +215,7 @@ int web_bootstrap_handle(struct mg_connection *conn) {
 
     if (strcmp(uri, "/bootstrap/install.ps1") == 0) {
         char win_path[512] = "", win_sha[65] = "";
-        static const char *wc[] = { "ashwire-agent-2.0.0-win64-portable.exe", "ashwire-agent.exe" };
+        static const char *wc[] = { "AshwireAgentSetup.exe", "AshwireAgentSetup-2.0.0-win64.exe" };
         if (find_binary_asset(wc, 2, win_path, sizeof(win_path)) == 0)
             sha256_file_hex(win_path, win_sha);
 
@@ -229,25 +229,24 @@ int web_bootstrap_handle(struct mg_connection *conn) {
             "$Pin = '%s'\n"
             "$ExpectedSha = '%s'\n"
             "if ($Token -eq '<START_AGENT_SERVER_FIRST>') { throw 'Start the Device Agent listener in Ashwire Sensors & Agents first.' }\n"
-            "$InstallDir = Join-Path $env:LOCALAPPDATA 'AshwireAgent'\n"
-            "$ConfigDir  = Join-Path $env:APPDATA 'AshwireAgent'\n"
-            "New-Item -ItemType Directory -Force -Path $InstallDir, $ConfigDir | Out-Null\n"
-            "$ExePath = Join-Path $InstallDir 'ashwire-agent.exe'\n"
-            "$DlUrl = \"$ServerUrl/bootstrap/download/windows?token=%s\"\n"
-            "Write-Host '[Ashwire] Downloading Windows Endpoint Agent...' -ForegroundColor Cyan\n"
+            "$ConfigDir = Join-Path $env:APPDATA 'AshwireAgent'\n"
+            "New-Item -ItemType Directory -Force -Path $ConfigDir | Out-Null\n"
+            "$SetupPath = Join-Path $env:TEMP 'AshwireAgentSetup.exe'\n"
+            "$DlUrl = \"$ServerUrl/bootstrap/download/windows-setup?token=%s\"\n"
+            "Write-Host '[Ashwire] Downloading Windows Endpoint Agent installer...' -ForegroundColor Cyan\n"
             "if (Get-Command curl.exe -ErrorAction SilentlyContinue) {\n"
-            "  & curl.exe -kfsSL $DlUrl -o $ExePath\n"
-            "  if ($LASTEXITCODE -ne 0) { throw 'Failed to download Windows agent binary from Ashwire server.' }\n"
+            "  & curl.exe -kfsSL $DlUrl -o $SetupPath\n"
+            "  if ($LASTEXITCODE -ne 0) { throw 'Failed to download Windows agent installer from Ashwire server.' }\n"
             "} elseif ($PSVersionTable.PSVersion.Major -ge 6) {\n"
-            "  Invoke-WebRequest -SkipCertificateCheck -Uri $DlUrl -OutFile $ExePath\n"
+            "  Invoke-WebRequest -SkipCertificateCheck -Uri $DlUrl -OutFile $SetupPath\n"
             "} else {\n"
             "  [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12\n"
             "  [Net.ServicePointManager]::ServerCertificateValidationCallback = { $true }\n"
-            "  Invoke-WebRequest -UseBasicParsing -Uri $DlUrl -OutFile $ExePath\n"
+            "  Invoke-WebRequest -UseBasicParsing -Uri $DlUrl -OutFile $SetupPath\n"
             "}\n"
             "if ($ExpectedSha) {\n"
-            "  $ActualSha = (Get-FileHash -Algorithm SHA256 $ExePath).Hash.ToLower()\n"
-            "  if ($ActualSha -ne $ExpectedSha) { Remove-Item -Force $ExePath; throw 'SHA-256 verification failed' }\n"
+            "  $ActualSha = (Get-FileHash -Algorithm SHA256 $SetupPath).Hash.ToLower()\n"
+            "  if ($ActualSha -ne $ExpectedSha) { Remove-Item -Force $SetupPath; throw 'SHA-256 verification failed' }\n"
             "}\n"
             "$Cfg = @\"\n"
             "server=$AgentServer\n"
@@ -256,8 +255,13 @@ int web_bootstrap_handle(struct mg_connection *conn) {
             "auto_connect=1\n"
             "\"@\n"
             "Set-Content -Path (Join-Path $ConfigDir 'agent.conf') -Value $Cfg -Encoding ASCII\n"
-            "& $ExePath --autostart-on | Out-Null\n"
-            "Start-Process -FilePath $ExePath -ArgumentList '--tray'\n"
+            "Start-Process -FilePath $SetupPath -ArgumentList '/S' -Wait\n"
+            "Remove-Item -Force $SetupPath -ErrorAction SilentlyContinue\n"
+            "$ExePath = Join-Path (Join-Path $env:LOCALAPPDATA 'Ashwire Agent') 'ashwire-agent.exe'\n"
+            "if (Test-Path $ExePath) {\n"
+            "  & $ExePath --autostart-on | Out-Null\n"
+            "  Start-Process -FilePath $ExePath -ArgumentList '--tray'\n"
+            "}\n"
             "Write-Host '[Ashwire] Endpoint Agent installed and running in System Tray.' -ForegroundColor Green\n",
             lan_ip, web_port, lan_ip, agent_port, secret, pin, win_sha, tok);
         int rc = send_text_script(conn, "text/plain; charset=utf-8", b.data ? b.data : "");
@@ -266,11 +270,9 @@ int web_bootstrap_handle(struct mg_connection *conn) {
     }
 
     if (strcmp(uri, "/bootstrap/install.sh") == 0) {
-        char lin_path[512] = "", lin_sha[65] = "", hl_path[512] = "", hl_sha[65] = "";
-        static const char *lc[] = { "ashwire-agent-2.0.0-linux-x64", "ashwire-agent" };
-        static const char *hc[] = { "ashwire-agent-headless-2.0.0-linux-x64", "ashwire-agent-headless" };
-        if (find_binary_asset(lc, 2, lin_path, sizeof(lin_path)) == 0) sha256_file_hex(lin_path, lin_sha);
-        if (find_binary_asset(hc, 2, hl_path, sizeof(hl_path)) == 0) sha256_file_hex(hl_path, hl_sha);
+        char lin_path[512] = "", lin_sha[65] = "";
+        static const char *lc[] = { "ashwire-agent", "ashwire-agent-2.0.0-linux-x64", "ashwire-agent-headless" };
+        if (find_binary_asset(lc, 3, lin_path, sizeof(lin_path)) == 0) sha256_file_hex(lin_path, lin_sha);
 
         AiBuf b;
         ai_buf_init(&b);
@@ -281,17 +283,14 @@ int web_bootstrap_handle(struct mg_connection *conn) {
             "AGENT_SERVER='%s:%d'\n"
             "SECRET='%s'\n"
             "PIN='%s'\n"
-            "SHA_TRAY='%s'\n"
-            "SHA_HEADLESS='%s'\n"
+            "EXPECT='%s'\n"
             "if [ \"$(id -u)\" -ne 0 ]; then echo '[Ashwire] Please run with sudo (e.g. ... | sudo sh)' >&2; exit 1; fi\n"
             "if [ \"$SECRET\" = '<START_AGENT_SERVER_FIRST>' ]; then echo '[Ashwire] Start the Device Agent listener in Ashwire first.' >&2; exit 1; fi\n"
             "command -v curl >/dev/null 2>&1 || { echo '[Ashwire] curl is required.' >&2; exit 1; }\n"
             "OS=$(uname -s | tr '[:upper:]' '[:lower:]')\n"
             "echo '[Ashwire] Installing Endpoint Agent for' \"$OS\" '...'\n"
             "if [ \"$OS\" = 'linux' ]; then\n"
-            "  DL='linux-headless'; EXPECT=\"$SHA_HEADLESS\"\n"
-            "  if [ -n \"${DISPLAY:-}\" ] && [ -n \"$SHA_TRAY\" ]; then DL='linux'; EXPECT=\"$SHA_TRAY\"; fi\n"
-            "  curl -kfsSL \"$SERVER_URL/bootstrap/download/$DL?token=%s\" -o /usr/local/bin/ashwire-agent\n"
+            "  curl -kfsSL \"$SERVER_URL/bootstrap/download/linux?token=%s\" -o /usr/local/bin/ashwire-agent\n"
             "  if [ -n \"$EXPECT\" ] && command -v sha256sum >/dev/null 2>&1; then\n"
             "    ACTUAL=$(sha256sum /usr/local/bin/ashwire-agent | awk '{print $1}')\n"
             "    if [ \"$ACTUAL\" != \"$EXPECT\" ]; then rm -f /usr/local/bin/ashwire-agent; echo 'SHA-256 mismatch' >&2; exit 1; fi\n"
@@ -311,7 +310,7 @@ int web_bootstrap_handle(struct mg_connection *conn) {
             "else\n"
             "  echo '[Ashwire] Download macOS installer from' \"$SERVER_URL/bootstrap/download/macos?token=%s\"\n"
             "fi\n",
-            lan_ip, web_port, lan_ip, agent_port, secret, pin, lin_sha, hl_sha, tok, tok);
+            lan_ip, web_port, lan_ip, agent_port, secret, pin, lin_sha, tok, tok);
         int rc = send_text_script(conn, "text/x-shellscript; charset=utf-8", b.data ? b.data : "");
         ai_buf_free(&b);
         return rc;
@@ -319,7 +318,7 @@ int web_bootstrap_handle(struct mg_connection *conn) {
 
     if (strcmp(uri, "/bootstrap/install-probe.sh") == 0) {
         char prb_path[512] = "", prb_sha[65] = "";
-        static const char *pc[] = { "ashwire-probe-2.0.0-linux-x64", "ashwire-probe" };
+        static const char *pc[] = { "ashwire-probe", "ashwire-probe-2.0.0-linux-x64" };
         if (find_binary_asset(pc, 2, prb_path, sizeof(prb_path)) == 0) sha256_file_hex(prb_path, prb_sha);
 
         AiBuf b;
@@ -351,24 +350,18 @@ int web_bootstrap_handle(struct mg_connection *conn) {
         char filepath[512] = "";
         const char *dl_name = "ashwire-binary";
 
-        if (strcmp(plat, "windows") == 0) {
-            static const char *c[] = { "ashwire-agent-2.0.0-win64-portable.exe", "ashwire-agent.exe" };
-            if (find_binary_asset(c, 2, filepath, sizeof(filepath)) == 0) dl_name = "ashwire-agent.exe";
-        } else if (strcmp(plat, "windows-setup") == 0) {
-            static const char *c[] = { "AshwireAgentSetup-2.0.0-win64.exe", "AshwireAgentSetup.exe" };
-            if (find_binary_asset(c, 2, filepath, sizeof(filepath)) == 0) dl_name = "AshwireAgentSetup.exe";
-        } else if (strcmp(plat, "linux") == 0) {
-            static const char *c[] = { "ashwire-agent-2.0.0-linux-x64", "ashwire-agent" };
-            if (find_binary_asset(c, 2, filepath, sizeof(filepath)) == 0) dl_name = "ashwire-agent";
-        } else if (strcmp(plat, "linux-headless") == 0) {
-            static const char *c[] = { "ashwire-agent-headless-2.0.0-linux-x64", "ashwire-agent-headless" };
-            if (find_binary_asset(c, 2, filepath, sizeof(filepath)) == 0) dl_name = "ashwire-agent-headless";
+        if (strcmp(plat, "windows") == 0 || strcmp(plat, "windows-setup") == 0) {
+            static const char *c[] = { "AshwireAgentSetup.exe", "AshwireAgentSetup-2.0.0-win64.exe", "ashwire-agent.exe" };
+            if (find_binary_asset(c, 3, filepath, sizeof(filepath)) == 0) dl_name = "AshwireAgentSetup.exe";
+        } else if (strcmp(plat, "linux") == 0 || strcmp(plat, "linux-headless") == 0) {
+            static const char *c[] = { "ashwire-agent", "ashwire-agent-2.0.0-linux-x64", "ashwire-agent-headless" };
+            if (find_binary_asset(c, 3, filepath, sizeof(filepath)) == 0) dl_name = "ashwire-agent";
         } else if (strcmp(plat, "probe") == 0) {
-            static const char *c[] = { "ashwire-probe-2.0.0-linux-x64", "ashwire-probe" };
+            static const char *c[] = { "ashwire-probe", "ashwire-probe-2.0.0-linux-x64" };
             if (find_binary_asset(c, 2, filepath, sizeof(filepath)) == 0) dl_name = "ashwire-probe";
         } else if (strcmp(plat, "macos") == 0) {
-            static const char *c[] = { "AshwireAgent-2.0.0-macos-arm64.dmg", "ashwire-agent-2.0.0-macos" };
-            if (find_binary_asset(c, 2, filepath, sizeof(filepath)) == 0) dl_name = "AshwireAgent.dmg";
+            static const char *c[] = { "AshwireAgent.dmg", "AshwireAgent-2.0.0-macos-arm64.dmg", "ashwire-agent-macos" };
+            if (find_binary_asset(c, 3, filepath, sizeof(filepath)) == 0) dl_name = "AshwireAgent.dmg";
         } else {
             return web_send_error(conn, 404, "Unknown platform");
         }

@@ -228,10 +228,8 @@ export function SensorsPage({ isAdmin }: { isAdmin: boolean }) {
                   <span className="field-label">Direct Binary Downloads (SHA-256 verified)</span>
                   <div className="sensors-dl-row">
                     {[
-                      { id: 'windows-setup', label: 'Win Setup .exe' },
-                      { id: 'windows', label: 'Win Portable' },
+                      { id: 'windows-setup', label: 'Windows Agent (.exe)' },
                       { id: 'linux', label: 'Linux Agent' },
-                      { id: 'linux-headless', label: 'Linux Headless' },
                       { id: 'probe', label: 'Linux Probe' },
                     ].map((dl) => (
                       <a

@@ -11,7 +11,7 @@
 <p align="center">
   <img src="https://img.shields.io/badge/Engine-C11-555555?style=flat-square" alt="C11" />
   <img src="https://img.shields.io/badge/Web%20Console-React%2019%20%2B%20TypeScript%20%2B%20Three.js-F0343A?style=flat-square" alt="React 19 + TypeScript + Three.js" />
-  <img src="https://img.shields.io/badge/Platform-Linux%20(Debian%20%2F%20Ubuntu%20%2F%20Kali%20%2F%20Arch)-E63946?style=flat-square" alt="Linux" />
+  <img src="https://img.shields.io/badge/Platform-Linux%20(Engine)%20%7C%20Windows%20%26%20Linux%20(Agent)-E63946?style=flat-square" alt="Platform" />
   <img src="https://img.shields.io/badge/Capture-libpcap%20%2B%20OpenSSL-2A9D8F?style=flat-square" alt="libpcap" />
   <img src="https://img.shields.io/badge/Storage-SQLite3%20WAL-3B82F6?style=flat-square" alt="SQLite3" />
 </p>
@@ -26,7 +26,7 @@
 
 ## Web Console Showcase
 
-The React 19 + TypeScript + Three.js Web Console (`web/`) is gzip-embedded directly into the single C11 `ashwire` binary — no Nginx, Node.js runtime, or reverse proxy is needed in production.
+The React 19 + TypeScript + Three.js Web Console (`web/`) is gzip-embedded directly into `build/ashwire` — no Nginx, Node.js runtime, or reverse proxy is needed at runtime.
 
 | | |
 | :---: | :---: |
@@ -36,7 +36,7 @@ The React 19 + TypeScript + Three.js Web Console (`web/`) is gzip-embedded direc
 
 ### Modules
 
-| Module | What it does |
+| Module | Capabilities |
 | :--- | :--- |
 | **Dashboard** | Live host discovery, visibility coverage, watchlist &amp; ARP isolation controls, recent threats |
 | **ATLAS Topology** | 3D / Top-Down WebGL topology (`Orbit`, `Layers`, `Physics`), attack paths &amp; offline GeoIP |
@@ -51,9 +51,9 @@ The React 19 + TypeScript + Three.js Web Console (`web/`) is gzip-embedded direc
 
 ---
 
-## Installation & Quick Start (3 Steps)
+## Quick Start (Linux)
 
-### Step 1 — Install System Dependencies
+### 1. Install Dependencies
 
 **Debian / Ubuntu / Kali:**
 ```bash
@@ -67,91 +67,54 @@ sudo apt update && sudo apt install -y \
 sudo pacman -S --needed base-devel cmake pkgconf libpcap openssl sqlite iproute2 nftables libcap python nodejs npm
 ```
 
-### Step 2 — Build Ashwire (Web Console + C11 Engine)
+*(Optional for building the Windows `.exe` agent installer on Linux: `sudo apt install -y mingw-w64 nsis`.)*
+
+### 2. Build Everything (1 Command)
 
 ```bash
-./scripts/build_engine.sh
+./scripts/build.sh
 ```
 
-This single script builds the embedded Web Console (`web/dist`), compiles `build/ashwire`, and creates the `.deb` package and `.tar.gz` archive in `dist/`.
+Produces clean, zero-clutter outputs:
+- **`build/ashwire`** — Main Linux engine + embedded HTTPS Web Console
+- **`dist/AshwireAgentSetup.exe`** — 1-click Windows Endpoint Agent installer
+- **`dist/ashwire-agent`** — Linux Endpoint Agent
+- **`dist/ashwire-probe`** — Linux 24/7 Remote DPI Probe
 
-### Step 3 — Run Ashwire
+### 3. Run the Web Console
 
-Choose one mode and open **`https://127.0.0.1:8443`** in your browser:
+Open **`https://127.0.0.1:8443`** after starting one of:
 
-- **Demo Mode (zero root, zero network I/O — sign in with `admin` / `ashwire-demo`):**
-  ```bash
-  ./build/ashwire --demo
-  ```
-- **Live LAN Mode (foreground):**
-  ```bash
-  sudo ./build/ashwire
-  ```
-- **24/7 `systemd` Service (Debian / Ubuntu / Kali):**
-  ```bash
-  sudo apt install ./dist/ashwire_2.0.0_amd64.deb
-  sudo systemctl enable --now ashwire
-  ```
+```bash
+# Demo mode (no root, synthetic 12-host dataset — login: admin / ashwire-demo)
+./build/ashwire --demo
 
-> **Tip (non-root live capture):** Run `sudo setcap cap_net_raw,cap_net_admin=eip ./build/ashwire` once to launch `./build/ashwire` without `sudo`.
+# Live LAN monitoring
+sudo ./build/ashwire
+```
+
+> **Tip:** To run live LAN capture without `sudo`, grant capabilities once:
+> `sudo setcap cap_net_raw,cap_net_admin=eip ./build/ashwire`
 
 ---
 
-## Optional Components
+## Deploying Agents & Probes
 
-Each component is completely independent and optional.
-
-### Endpoint Agents (Linux / Windows / macOS)
-```bash
-./scripts/build_agent.sh linux           # Linux Desktop Tray + .deb (requires libx11-dev)
-./scripts/build_agent.sh headless        # Linux Headless Server Agent (zero X11/D-Bus)
-./scripts/build_agent.sh windows         # Windows x64 Portable .exe + Setup.exe (MinGW + NSIS)
-./scripts/build_agent.sh windows-docker  # Windows x64 build via Docker (no host MinGW)
-./scripts/build_agent.sh all             # Build all supported targets for current host
-```
-
-### 24/7 Remote DPI Probe (Linux)
-```bash
-./scripts/build_probe.sh
-```
-
-### Build All Release Packages (`dist/` + `SHA256SUMS.txt` + `manifest.json`)
-```bash
-./scripts/package_dist.sh
-```
-
-### Optional Local AI Sidecar (`ashwire-llm`)
-```bash
-./scripts/build_llm_sidecar.sh
-```
+- **Windows PCs:** Double-click **`dist/AshwireAgentSetup.exe`**, or use **Sensors &amp; Agents → 1-Click Installer Link** in the Web Console to copy a single PowerShell command.
+- **Linux Hosts:** Run **`dist/ashwire-agent`** or copy the 1-click command from **Sensors &amp; Agents**.
+- **Remote Linux Gateways:** Run **`dist/ashwire-probe`** for 24/7 remote packet &amp; IDS streaming over TLS 1.3.
 
 ---
 
-## Development & CLI Reference
+## CLI & Dev Reference
 
-### Web Console Hot-Reload Development
 ```bash
-# Terminal 1 — Backend API in demo mode
+# Offline PCAP forensics & CLI scanning
+./build/ashwire --pcap capture.pcap --out report.html
+./build/ashwire --scan 192.168.1.0/24 --ports top100 --json
+./build/ashwire --discover --iface eth0 --json
+
+# Frontend hot-reload development (http://127.0.0.1:5173)
 ./build/ashwire --demo --bind 127.0.0.1 --port 8443
-
-# Terminal 2 — Vite dev server (http://127.0.0.1:5173)
-cd web && npm install && npm run dev
-```
-
-### Running Tests
-```bash
-cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=ON
-cmake --build build -j"$(nproc)"
-ctest --test-dir build --output-on-failure
-```
-
-### Useful CLI Commands
-```bash
-ashwire --list-ifaces --json
-ashwire --discover --iface eth0 --json
-ashwire --headless --iface eth0 --scope-cidr 192.168.1.0/24 --out alerts.jsonl
-ashwire --pcap capture.pcap --out report.html
-ashwire --follow capture.pcap --flow 10.0.0.5:51234-93.184.216.34:443
-ashwire --scan 192.168.1.0/24 --ports top100 --json
-ashwire --update-db
+cd web && npm run dev
 ```
