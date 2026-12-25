@@ -15,10 +15,12 @@
 #define WEB_MAX_UPLOAD_PCAP (100u * 1024u * 1024u)
 #define WEB_MAX_UPLOAD_DOC  (10u * 1024u * 1024u)
 
-/* Common HTTP security headers included in every response */
+/* Common HTTP security headers included in every response.
+ * Note: HSTS is intentionally omitted for self-signed local LAN IP certs so
+ * browsers on other LAN devices can accept the local certificate before
+ * installing ashwire-root-ca.crt. */
 #define WEB_SEC_HEADERS \
-    "Strict-Transport-Security: max-age=31536000; includeSubDomains\r\n" \
-    "Content-Security-Policy: default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; connect-src 'self' wss: https:; font-src 'self' data:; frame-ancestors 'none'\r\n" \
+    "Content-Security-Policy: default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; img-src 'self' data: blob:; connect-src 'self' wss: https:; font-src 'self' data: https://fonts.gstatic.com; frame-ancestors 'none'\r\n" \
     "X-Frame-Options: DENY\r\n" \
     "X-Content-Type-Options: nosniff\r\n" \
     "Referrer-Policy: no-referrer\r\n" \

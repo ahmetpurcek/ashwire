@@ -162,11 +162,18 @@ static int write_leaf_bundle(const char *server_pem_path, X509 *ca_cert, EVP_PKE
                                -1, -1, 0);
     X509_set_issuer_name(cert, X509_get_subject_name(ca_cert));
 
-    char san[256];
-    if (lan_ip && lan_ip[0] && strcmp(lan_ip, "127.0.0.1") != 0) {
-        snprintf(san, sizeof(san), "DNS:localhost,IP:127.0.0.1,IP:%s", lan_ip);
-    } else {
-        snprintf(san, sizeof(san), "DNS:localhost,IP:127.0.0.1");
+    char san[512];
+    size_t pos = (size_t)snprintf(san, sizeof(san), "DNS:localhost,IP:127.0.0.1");
+    if (lan_ip && lan_ip[0] && strcmp(lan_ip, "127.0.0.1") != 0 && pos < sizeof(san)) {
+        pos += (size_t)snprintf(san + pos, sizeof(san) - pos, ",IP:%s", lan_ip);
+    }
+    PlatformIface ifaces[16];
+    int nif = platform_list_interfaces(ifaces, 16);
+    for (int i = 0; i < nif && pos + 24 < sizeof(san); i++) {
+        if (!ifaces[i].ip[0] || strcmp(ifaces[i].ip, "127.0.0.1") == 0) continue;
+        if (lan_ip && strcmp(ifaces[i].ip, lan_ip) == 0) continue;
+        if (strstr(san, ifaces[i].ip) != NULL) continue;
+        pos += (size_t)snprintf(san + pos, sizeof(san) - pos, ",IP:%s", ifaces[i].ip);
     }
 
     add_ext(cert, ca_cert, NID_basic_constraints, "critical,CA:FALSE");

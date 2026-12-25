@@ -39,14 +39,14 @@ packaging/arch/pkg/
 packaging/arch/src/
 packaging/arch/*.tar.*
 
-# ===== Fuzzing outputs (keep fuzz/*.c sources tracked) =====
-fuzz/corpus/
-fuzz/crash-*
-fuzz/leak-*
-fuzz/timeout-*
-fuzz/oom-*
-fuzz/fuzz_*
-!fuzz/*.c
+# ===== Fuzzing outputs (keep tests/fuzz/*.c sources tracked) =====
+tests/fuzz/corpus/
+tests/fuzz/crash-*
+tests/fuzz/leak-*
+tests/fuzz/timeout-*
+tests/fuzz/oom-*
+tests/fuzz/fuzz_*
+!tests/fuzz/*.c
 
 # ===== Runtime data, SQLite WAL, PCAPs, logs & local secrets =====
 *.db

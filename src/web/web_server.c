@@ -8,19 +8,85 @@
 #include "web_internal.h"
 #include "web_tls.h"
 #include "web_ws.h"
+#include "demo.h"
 #include "platform.h"
 
 #include <ctype.h>
+#include <fcntl.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <strings.h>
 #include <sys/stat.h>
+#include <sys/wait.h>
+#include <unistd.h>
 
 static struct mg_context *g_mg_ctx = NULL;
 static WebServerInfo      g_ws_info;
 static platform_mutex_t   g_srv_lock;
 static int                g_srv_lock_init = 0;
+static int                g_fw_opened_port = 0;
+
+/* Safe fork/exec helper (zero shell invocation) to allow LAN access to the
+ * embedded HTTPS port through host iptables when Ashwire runs as root. */
+static int fw_run_quiet(const char *const argv[]) {
+    pid_t pid = fork();
+    if (pid < 0) return -1;
+    if (pid == 0) {
+        int dn = open("/dev/null", O_RDWR);
+        if (dn >= 0) {
+            dup2(dn, STDIN_FILENO);
+            dup2(dn, STDOUT_FILENO);
+            dup2(dn, STDERR_FILENO);
+            if (dn > 2) close(dn);
+        }
+        execv(argv[0], (char *const *)argv);
+        _exit(127);
+    }
+    int st = 0;
+    if (waitpid(pid, &st, 0) < 0) return -1;
+    return (WIFEXITED(st) && WEXITSTATUS(st) == 0) ? 0 : -1;
+}
+
+static const char *find_iptables_bin(void) {
+    static const char *cands[] = { "/usr/sbin/iptables", "/sbin/iptables", "/usr/bin/iptables" };
+    for (unsigned i = 0; i < sizeof(cands) / sizeof(cands[0]); i++) {
+        if (access(cands[i], X_OK) == 0) return cands[i];
+    }
+    return NULL;
+}
+
+static void web_fw_open_port(int port) {
+    if (port <= 0 || port > 65535 || geteuid() != 0 || demo_is_active()) return;
+    const char *ipt = find_iptables_bin();
+    if (!ipt) return;
+    char pstr[16];
+    snprintf(pstr, sizeof(pstr), "%d", port);
+    const char *chk[] = { ipt, "-C", "INPUT", "-p", "tcp", "--dport", pstr,
+                          "-m", "comment", "--comment", "ashwire-web", "-j", "ACCEPT", NULL };
+    if (fw_run_quiet(chk) == 0) {
+        g_fw_opened_port = port;
+        return;
+    }
+    const char *ins[] = { ipt, "-I", "INPUT", "1", "-p", "tcp", "--dport", pstr,
+                          "-m", "comment", "--comment", "ashwire-web", "-j", "ACCEPT", NULL };
+    if (fw_run_quiet(ins) == 0) {
+        g_fw_opened_port = port;
+    }
+}
+
+static void web_fw_close_port(void) {
+    int port = g_fw_opened_port;
+    g_fw_opened_port = 0;
+    if (port <= 0 || geteuid() != 0) return;
+    const char *ipt = find_iptables_bin();
+    if (!ipt) return;
+    char pstr[16];
+    snprintf(pstr, sizeof(pstr), "%d", port);
+    const char *del[] = { ipt, "-D", "INPUT", "-p", "tcp", "--dport", pstr,
+                          "-m", "comment", "--comment", "ashwire-web", "-j", "ACCEPT", NULL };
+    fw_run_quiet(del);
+}
 
 static void srv_lock_ensure(void) {
     if (!g_srv_lock_init) {
@@ -288,8 +354,7 @@ static int serve_embedded_asset(struct mg_connection *conn, const WebEmbeddedAss
               "Content-Type: %s\r\n"
               "%s"
               "Content-Length: %zu\r\n"
-              "Strict-Transport-Security: max-age=31536000; includeSubDomains\r\n"
-              "Content-Security-Policy: default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; connect-src 'self' wss: https:; font-src 'self' data:; frame-ancestors 'none'\r\n"
+              "Content-Security-Policy: default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; img-src 'self' data: blob:; connect-src 'self' wss: https:; font-src 'self' data: https://fonts.gstatic.com; frame-ancestors 'none'\r\n"
               "X-Frame-Options: DENY\r\n"
               "X-Content-Type-Options: nosniff\r\n"
               "Referrer-Policy: no-referrer\r\n"
@@ -457,9 +522,9 @@ int web_server_start(const WebServerConfig *cfg) {
     char listen_spec[256];
     if (strcmp(c.bind_addr, "0.0.0.0") == 0) {
         if (c.http_redirect_port > 0 && c.http_redirect_port <= 65535 && c.http_redirect_port != c.https_port)
-            snprintf(listen_spec, sizeof(listen_spec), "%dr,%ds", c.http_redirect_port, c.https_port);
+            snprintf(listen_spec, sizeof(listen_spec), "0.0.0.0:%dr,0.0.0.0:%ds", c.http_redirect_port, c.https_port);
         else
-            snprintf(listen_spec, sizeof(listen_spec), "%ds", c.https_port);
+            snprintf(listen_spec, sizeof(listen_spec), "0.0.0.0:%ds", c.https_port);
     } else {
         if (c.http_redirect_port > 0 && c.http_redirect_port <= 65535 && c.http_redirect_port != c.https_port)
             snprintf(listen_spec, sizeof(listen_spec), "%s:%dr,%s:%ds", c.bind_addr, c.http_redirect_port, c.bind_addr, c.https_port);
@@ -473,9 +538,10 @@ int web_server_start(const WebServerConfig *cfg) {
         "listening_ports", listen_spec,
         "ssl_certificate", tinfo.server_pem_path,
         "ssl_protocol_version", "4", /* TLS 1.2+ / TLS 1.3 */
-        "num_threads", "8",
+        "num_threads", "16",
         "request_timeout_ms", "15000",
         "enable_keep_alive", "yes",
+        "tcp_nodelay", "1",
         NULL
     };
 
@@ -508,11 +574,16 @@ int web_server_start(const WebServerConfig *cfg) {
     snprintf(g_ws_info.local_url, sizeof(g_ws_info.local_url), "https://127.0.0.1:%d", c.https_port);
     snprintf(g_ws_info.network_url, sizeof(g_ws_info.network_url), "https://%s:%d", c.lan_ip, c.https_port);
     platform_mutex_unlock(&g_srv_lock);
+
+    if (strcmp(c.bind_addr, "127.0.0.1") != 0 && strcmp(c.bind_addr, "::1") != 0) {
+        web_fw_open_port(c.https_port);
+    }
     return 0;
 }
 
 void web_server_stop(void) {
     srv_lock_ensure();
+    web_fw_close_port();
     struct mg_context *ctx = NULL;
     platform_mutex_lock(&g_srv_lock);
     ctx = g_mg_ctx;

@@ -59,40 +59,52 @@ set(ASHWIRE_CORE_SOURCES
     src/core/license.c
     src/core/demo.c
 
-    # network
-    src/network/arp_scanner.c
-    src/network/arp_block.c
-    src/network/passive_discovery.c
-    src/network/siphon.c
-    src/network/siphon_replay.c
-    src/network/siphon_stats.c
-    src/network/tcp_stream.c
-    src/network/object_export.c
-    src/network/tls_decrypt.c
-    src/network/flight_rec.c
-    src/network/filter_engine.c
-    src/network/quic_sni.c
-    src/network/warden.c
-    src/network/warden_sig.c
-    src/network/behavior.c
-    src/network/threat_intel.c
-    src/network/telemetry_log.c
-    src/network/flow_collector.c
-    src/network/agent_server.c
-    src/network/raw_inject.c
-    src/network/arbiter.c
-    src/network/arbiter_ratelimit.c
-    src/network/arbiter_backend.c
-    src/network/atlas.c
-    src/network/atlas_mmdb.c
-    src/network/aegis.c
-    src/network/dossier.c
-    src/network/notifier.c
-    src/network/ai_json.c
-    src/network/ai_analyst.c
-    src/network/ai_llm.c
-    src/network/ai_tools.c
-    src/network/probe_client.c
+    # discovery
+    src/discovery/arp_scanner.c
+    src/discovery/arp_block.c
+    src/discovery/passive_discovery.c
+    src/discovery/raw_inject.c
+
+    # siphon (packet capture & forensics)
+    src/siphon/siphon.c
+    src/siphon/siphon_replay.c
+    src/siphon/siphon_stats.c
+    src/siphon/tcp_stream.c
+    src/siphon/object_export.c
+    src/siphon/tls_decrypt.c
+    src/siphon/flight_rec.c
+    src/siphon/filter_engine.c
+    src/siphon/quic_sni.c
+
+    # warden (IDS, anomaly & threat intel)
+    src/warden/warden.c
+    src/warden/warden_sig.c
+    src/warden/behavior.c
+    src/warden/threat_intel.c
+    src/warden/telemetry_log.c
+
+    # policy (arbiter, aegis SOAR & notifications)
+    src/policy/arbiter.c
+    src/policy/arbiter_ratelimit.c
+    src/policy/arbiter_backend.c
+    src/policy/aegis.c
+    src/policy/notifier.c
+
+    # intel (topology & dossier reports)
+    src/intel/atlas.c
+    src/intel/atlas_mmdb.c
+    src/intel/dossier.c
+
+    # sensors (agents, flows & remote probes)
+    src/sensors/agent_server.c
+    src/sensors/flow_collector.c
+    src/sensors/probe_client.c
+
+    # ai (analyst, JSON, local LLM & action tools)
+    src/ai/ai_json.c
+    src/ai/ai_analyst.c
+    src/ai/ai_llm.c
+    src/ai/ai_tools.c
 
     # sonar
     src/sonar/sonar.c
@@ -109,8 +121,14 @@ add_library(ashwire_core STATIC ${ASHWIRE_CORE_SOURCES})
 target_include_directories(ashwire_core PUBLIC
     ${CMAKE_CURRENT_SOURCE_DIR}/include
     ${CMAKE_CURRENT_SOURCE_DIR}/include/core
-    ${CMAKE_CURRENT_SOURCE_DIR}/include/network
+    ${CMAKE_CURRENT_SOURCE_DIR}/include/discovery
+    ${CMAKE_CURRENT_SOURCE_DIR}/include/siphon
+    ${CMAKE_CURRENT_SOURCE_DIR}/include/warden
     ${CMAKE_CURRENT_SOURCE_DIR}/include/sonar
+    ${CMAKE_CURRENT_SOURCE_DIR}/include/policy
+    ${CMAKE_CURRENT_SOURCE_DIR}/include/intel
+    ${CMAKE_CURRENT_SOURCE_DIR}/include/sensors
+    ${CMAKE_CURRENT_SOURCE_DIR}/include/ai
 )
 target_compile_definitions(ashwire_core PUBLIC
     _GNU_SOURCE
@@ -216,7 +234,7 @@ endif()
 if(ASHWIRE_BUILD_FUZZERS)
     if(CMAKE_C_COMPILER_ID MATCHES "Clang")
         add_executable(ashwire-fuzz-cve
-            fuzz/fuzz_cve_db.c
+            tests/fuzz/fuzz_cve_db.c
             src/sonar/cve_db.c
             src/sonar/cve_nvd.c
             src/core/app_config.c

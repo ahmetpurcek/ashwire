@@ -26,39 +26,39 @@ set(PROBE_CORE_SOURCES
     ${ASHWIRE_ROOT}/src/core/oui_db.c
     ${ASHWIRE_ROOT}/src/core/storage.c
     ${ASHWIRE_ROOT}/src/core/demo.c
-    ${ASHWIRE_ROOT}/src/network/arp_scanner.c
-    ${ASHWIRE_ROOT}/src/network/arp_block.c
-    ${ASHWIRE_ROOT}/src/network/passive_discovery.c
-    ${ASHWIRE_ROOT}/src/network/siphon.c
-    ${ASHWIRE_ROOT}/src/network/siphon_replay.c
-    ${ASHWIRE_ROOT}/src/network/siphon_stats.c
-    ${ASHWIRE_ROOT}/src/network/tcp_stream.c
-    ${ASHWIRE_ROOT}/src/network/object_export.c
-    ${ASHWIRE_ROOT}/src/network/tls_decrypt.c
-    ${ASHWIRE_ROOT}/src/network/flight_rec.c
-    ${ASHWIRE_ROOT}/src/network/filter_engine.c
-    ${ASHWIRE_ROOT}/src/network/quic_sni.c
-    ${ASHWIRE_ROOT}/src/network/warden.c
-    ${ASHWIRE_ROOT}/src/network/warden_sig.c
-    ${ASHWIRE_ROOT}/src/network/behavior.c
-    ${ASHWIRE_ROOT}/src/network/threat_intel.c
-    ${ASHWIRE_ROOT}/src/network/telemetry_log.c
-    ${ASHWIRE_ROOT}/src/network/flow_collector.c
-    ${ASHWIRE_ROOT}/src/network/agent_server.c
-    ${ASHWIRE_ROOT}/src/network/raw_inject.c
-    ${ASHWIRE_ROOT}/src/network/arbiter.c
-    ${ASHWIRE_ROOT}/src/network/arbiter_ratelimit.c
-    ${ASHWIRE_ROOT}/src/network/arbiter_backend.c
-    ${ASHWIRE_ROOT}/src/network/atlas.c
-    ${ASHWIRE_ROOT}/src/network/atlas_mmdb.c
-    ${ASHWIRE_ROOT}/src/network/aegis.c
-    ${ASHWIRE_ROOT}/src/network/dossier.c
-    ${ASHWIRE_ROOT}/src/network/notifier.c
-    ${ASHWIRE_ROOT}/src/network/ai_json.c
-    ${ASHWIRE_ROOT}/src/network/ai_analyst.c
-    ${ASHWIRE_ROOT}/src/network/ai_llm.c
-    ${ASHWIRE_ROOT}/src/network/ai_tools.c
-    ${ASHWIRE_ROOT}/src/network/probe_client.c
+    ${ASHWIRE_ROOT}/src/discovery/arp_scanner.c
+    ${ASHWIRE_ROOT}/src/discovery/arp_block.c
+    ${ASHWIRE_ROOT}/src/discovery/passive_discovery.c
+    ${ASHWIRE_ROOT}/src/discovery/raw_inject.c
+    ${ASHWIRE_ROOT}/src/siphon/siphon.c
+    ${ASHWIRE_ROOT}/src/siphon/siphon_replay.c
+    ${ASHWIRE_ROOT}/src/siphon/siphon_stats.c
+    ${ASHWIRE_ROOT}/src/siphon/tcp_stream.c
+    ${ASHWIRE_ROOT}/src/siphon/object_export.c
+    ${ASHWIRE_ROOT}/src/siphon/tls_decrypt.c
+    ${ASHWIRE_ROOT}/src/siphon/flight_rec.c
+    ${ASHWIRE_ROOT}/src/siphon/filter_engine.c
+    ${ASHWIRE_ROOT}/src/siphon/quic_sni.c
+    ${ASHWIRE_ROOT}/src/warden/warden.c
+    ${ASHWIRE_ROOT}/src/warden/warden_sig.c
+    ${ASHWIRE_ROOT}/src/warden/behavior.c
+    ${ASHWIRE_ROOT}/src/warden/threat_intel.c
+    ${ASHWIRE_ROOT}/src/warden/telemetry_log.c
+    ${ASHWIRE_ROOT}/src/policy/arbiter.c
+    ${ASHWIRE_ROOT}/src/policy/arbiter_ratelimit.c
+    ${ASHWIRE_ROOT}/src/policy/arbiter_backend.c
+    ${ASHWIRE_ROOT}/src/policy/aegis.c
+    ${ASHWIRE_ROOT}/src/policy/notifier.c
+    ${ASHWIRE_ROOT}/src/intel/atlas.c
+    ${ASHWIRE_ROOT}/src/intel/atlas_mmdb.c
+    ${ASHWIRE_ROOT}/src/intel/dossier.c
+    ${ASHWIRE_ROOT}/src/sensors/agent_server.c
+    ${ASHWIRE_ROOT}/src/sensors/flow_collector.c
+    ${ASHWIRE_ROOT}/src/sensors/probe_client.c
+    ${ASHWIRE_ROOT}/src/ai/ai_json.c
+    ${ASHWIRE_ROOT}/src/ai/ai_analyst.c
+    ${ASHWIRE_ROOT}/src/ai/ai_llm.c
+    ${ASHWIRE_ROOT}/src/ai/ai_tools.c
     ${ASHWIRE_ROOT}/src/sonar/sonar.c
     ${ASHWIRE_ROOT}/src/sonar/service_probe.c
     ${ASHWIRE_ROOT}/src/sonar/cve_db.c
@@ -73,8 +73,14 @@ add_executable(ashwire-probe ${PROBE_CORE_SOURCES})
 target_include_directories(ashwire-probe PRIVATE
     ${ASHWIRE_ROOT}/include
     ${ASHWIRE_ROOT}/include/core
-    ${ASHWIRE_ROOT}/include/network
+    ${ASHWIRE_ROOT}/include/discovery
+    ${ASHWIRE_ROOT}/include/siphon
+    ${ASHWIRE_ROOT}/include/warden
     ${ASHWIRE_ROOT}/include/sonar
+    ${ASHWIRE_ROOT}/include/policy
+    ${ASHWIRE_ROOT}/include/intel
+    ${ASHWIRE_ROOT}/include/sensors
+    ${ASHWIRE_ROOT}/include/ai
 )
 target_compile_definitions(ashwire-probe PRIVATE
     _GNU_SOURCE
