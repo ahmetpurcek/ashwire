@@ -50,6 +50,8 @@ typedef struct {
     int      ti_hit;
     char     source[24];
     char     process_name[48];
+    char     answers[128];
+    uint32_t min_ttl;
 } TelDnsEntry;
 
 typedef struct {
@@ -62,6 +64,8 @@ typedef struct {
     char     ja3[40];
     char     ja4[48];
     char     ja3s[40];
+    char     ja4s[48];
+    char     ja4x[48];
     char     cert_note[96];
     int      ti_hit;
 } TelTlsEntry;
@@ -76,6 +80,7 @@ typedef struct {
     char     host[96];
     char     uri[160];
     char     user_agent[96];
+    char     ja4h[64];
     int      status_code;
 } TelHttpEntry;
 
@@ -120,18 +125,35 @@ void telemetry_record_dns(const char *src_ip, const char *dst_ip,
                           const char *rcode, int is_response,
                           int dga_suspect, int ti_hit,
                           const char *source, const char *process_name);
+void telemetry_record_dns_ex(const char *src_ip, const char *dst_ip,
+                             const char *query, const char *qtype,
+                             const char *rcode, int is_response,
+                             int dga_suspect, int ti_hit,
+                             const char *source, const char *process_name,
+                             const char *answers, uint32_t min_ttl);
 
 void telemetry_record_tls(const char *src_ip, const char *dst_ip,
                           uint16_t dst_port, uint8_t direction,
                           const char *sni, const char *ja3,
                           const char *ja4, const char *ja3s,
                           const char *cert_note, int ti_hit);
+void telemetry_record_tls_ex(const char *src_ip, const char *dst_ip,
+                             uint16_t dst_port, uint8_t direction,
+                             const char *sni, const char *ja3,
+                             const char *ja4, const char *ja3s,
+                             const char *ja4s, const char *ja4x,
+                             const char *cert_note, int ti_hit);
 
 void telemetry_record_http(const char *src_ip, const char *dst_ip,
                            uint16_t dst_port, uint8_t direction,
                            const char *method, const char *host,
                            const char *uri, const char *user_agent,
                            int status_code);
+void telemetry_record_http_ex(const char *src_ip, const char *dst_ip,
+                              uint16_t dst_port, uint8_t direction,
+                              const char *method, const char *host,
+                              const char *uri, const char *user_agent,
+                              const char *ja4h, int status_code);
 
 void telemetry_record_smb(const char *src_ip, const char *dst_ip,
                           uint16_t dst_port, uint8_t direction,

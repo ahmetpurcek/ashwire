@@ -580,8 +580,8 @@ static void test_web_auth_and_api_hardening(void) {
     const char *rule_json =
         "{\"filename\":\"faz0_custom.rules\","
         "\"content\":\"alert tcp any any -> any any (msg:\\\"Faz0 Live AC Rule\\\"; content:\\\"FAZ0_AC_LIVE_MAGIC\\\"; sid:990100; rev:1;)\\n"
-        "alert tcp any any -> any any (msg:\\\"NoAlert Helper\\\"; content:\\\"HELPER\\\"; flowbits:set,foo; flowbits:noalert; sid:990101; rev:1;)\\n"
-        "alert tcp any any -> any any (msg:\\\"Bsize Rule\\\"; content:\\\"BSIZE\\\"; bsize:5; sid:990102; rev:1;)\\n\"}";
+        "alert tcp any any -> any any (msg:\\\"Luajit Helper\\\"; content:\\\"HELPER\\\"; luajit:helper.lua; sid:990101; rev:1;)\\n"
+        "alert tcp any any -> any any (msg:\\\"Dataset Rule\\\"; content:\\\"DSET\\\"; dataset:isset,badlist; sid:990102; rev:1;)\\n\"}";
     assert(https_req(port, "POST", "/api/warden/rules", s_ad.sid, s_ad.csrf_token,
                      rule_json, &st, body, sizeof(body)) == 0);
     assert(st == 200);

@@ -50,6 +50,9 @@ interface PacketsResp {
     arp: number;
     icmp: number;
     dhcp?: number;
+    pcap_recv?: number;
+    pcap_drop?: number;
+    pcap_ifdrop?: number;
   };
 }
 
@@ -670,7 +673,7 @@ export function SiphonPage({ isAdmin, initialFilter = '' }: { isAdmin: boolean; 
                   className="input mono siphon-compact-input"
                   value={bpfInput}
                   onChange={(e) => setBpfInput(e.target.value)}
-                  placeholder="BPF kernel filter (e.g. port 443)"
+                  placeholder="View/Record BPF (WARDEN IDS unfiltered)"
                   disabled={!isAdmin}
                 />
                 {isAdmin && (
@@ -681,7 +684,7 @@ export function SiphonPage({ isAdmin, initialFilter = '' }: { isAdmin: boolean; 
                       onClick={() =>
                         api
                           .post('/api/siphon/bpf', { bpf: bpfInput.trim() })
-                          .then(() => push('Kernel BPF updated'))
+                          .then(() => push('View/Record BPF updated (IDS unfiltered)'))
                           .catch((err) => push(err.message, 'error'))
                       }
                     >
@@ -694,7 +697,7 @@ export function SiphonPage({ isAdmin, initialFilter = '' }: { isAdmin: boolean; 
                         setBpfInput('');
                         api
                           .post('/api/siphon/bpf', { bpf: '' })
-                          .then(() => push('Kernel BPF cleared'))
+                          .then(() => push('View/Record BPF cleared'))
                           .catch((err) => push(err.message, 'error'));
                       }}
                     >
@@ -720,6 +723,21 @@ export function SiphonPage({ isAdmin, initialFilter = '' }: { isAdmin: boolean; 
             <span className="field-label">Protocol Mix</span>
             <span className="mono muted siphon-adv-meta">
               {formatNum(pktResp?.stats.total ?? 0)} total
+              {(pktResp?.stats.pcap_recv ?? 0) > 0 && (
+                <>
+                  {' · '}
+                  <span
+                    style={
+                      (pktResp?.stats.pcap_drop ?? 0) + (pktResp?.stats.pcap_ifdrop ?? 0) > 0
+                        ? { color: 'var(--ember)' }
+                        : undefined
+                    }
+                    title={`Kernel recv: ${pktResp?.stats.pcap_recv ?? 0}, kernel drop: ${pktResp?.stats.pcap_drop ?? 0}, NIC drop: ${pktResp?.stats.pcap_ifdrop ?? 0}`}
+                  >
+                    {formatNum((pktResp?.stats.pcap_drop ?? 0) + (pktResp?.stats.pcap_ifdrop ?? 0))} drops
+                  </span>
+                </>
+              )}
             </span>
           </div>
           <div className="siphon-proto-grid">
@@ -1210,7 +1228,9 @@ export function SiphonPage({ isAdmin, initialFilter = '' }: { isAdmin: boolean; 
                   <div>
                     <div className="field-label siphon-stream-head">
                       <span>Client → Server ({formatBytes(streamData.c2s_bytes)})</span>
-                      {streamData.decrypted && <span className="pill pill-signal">TLS Decrypted</span>}
+                      {streamData.decrypted && (
+                        <span className="pill pill-signal">TLS Decrypted · WARDEN Inspected</span>
+                      )}
                     </div>
                     <pre className="hex-dump siphon-stream-dump">
                       {streamFmt === 'ascii'

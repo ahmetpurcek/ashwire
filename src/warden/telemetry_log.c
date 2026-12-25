@@ -190,11 +190,12 @@ void telemetry_record_flow(const char *src_ip, uint16_t src_port,
     platform_mutex_unlock(&g_tel_lock);
 }
 
-void telemetry_record_dns(const char *src_ip, const char *dst_ip,
-                          const char *query, const char *qtype,
-                          const char *rcode, int is_response,
-                          int dga_suspect, int ti_hit,
-                          const char *source, const char *process_name) {
+void telemetry_record_dns_ex(const char *src_ip, const char *dst_ip,
+                             const char *query, const char *qtype,
+                             const char *rcode, int is_response,
+                             int dga_suspect, int ti_hit,
+                             const char *source, const char *process_name,
+                             const char *answers, uint32_t min_ttl) {
     if (!query || !query[0]) return;
     tel_lock_ensure();
     platform_mutex_lock(&g_tel_lock);
@@ -217,6 +218,9 @@ void telemetry_record_dns(const char *src_ip, const char *dst_ip,
     snprintf(e->source, sizeof(e->source), "%.23s", (source && source[0]) ? source : "local");
     if (process_name && process_name[0])
         snprintf(e->process_name, sizeof(e->process_name), "%.47s", process_name);
+    if (answers && answers[0])
+        snprintf(e->answers, sizeof(e->answers), "%.127s", answers);
+    e->min_ttl = min_ttl;
 
     g_dns_head = (g_dns_head + 1) % TEL_CAP_DNS;
     if (g_dns_count < TEL_CAP_DNS) g_dns_count++;
@@ -224,12 +228,23 @@ void telemetry_record_dns(const char *src_ip, const char *dst_ip,
     platform_mutex_unlock(&g_tel_lock);
 }
 
-void telemetry_record_tls(const char *src_ip, const char *dst_ip,
-                          uint16_t dst_port, uint8_t direction,
-                          const char *sni, const char *ja3,
-                          const char *ja4, const char *ja3s,
-                          const char *cert_note, int ti_hit) {
-    if ((!sni || !sni[0]) && (!ja3 || !ja3[0]) && (!ja3s || !ja3s[0])) return;
+void telemetry_record_dns(const char *src_ip, const char *dst_ip,
+                          const char *query, const char *qtype,
+                          const char *rcode, int is_response,
+                          int dga_suspect, int ti_hit,
+                          const char *source, const char *process_name) {
+    telemetry_record_dns_ex(src_ip, dst_ip, query, qtype, rcode, is_response,
+                            dga_suspect, ti_hit, source, process_name, NULL, 0);
+}
+
+void telemetry_record_tls_ex(const char *src_ip, const char *dst_ip,
+                             uint16_t dst_port, uint8_t direction,
+                             const char *sni, const char *ja3,
+                             const char *ja4, const char *ja3s,
+                             const char *ja4s, const char *ja4x,
+                             const char *cert_note, int ti_hit) {
+    if ((!sni || !sni[0]) && (!ja3 || !ja3[0]) && (!ja3s || !ja3s[0]) &&
+        (!ja4 || !ja4[0]) && (!ja4s || !ja4s[0]) && (!ja4x || !ja4x[0])) return;
     tel_lock_ensure();
     platform_mutex_lock(&g_tel_lock);
     tel_alloc_locked();
@@ -246,6 +261,8 @@ void telemetry_record_tls(const char *src_ip, const char *dst_ip,
     if (ja3) snprintf(e->ja3, sizeof(e->ja3), "%.39s", ja3);
     if (ja4) snprintf(e->ja4, sizeof(e->ja4), "%.47s", ja4);
     if (ja3s) snprintf(e->ja3s, sizeof(e->ja3s), "%.39s", ja3s);
+    if (ja4s) snprintf(e->ja4s, sizeof(e->ja4s), "%.47s", ja4s);
+    if (ja4x) snprintf(e->ja4x, sizeof(e->ja4x), "%.47s", ja4x);
     if (cert_note) snprintf(e->cert_note, sizeof(e->cert_note), "%.95s", cert_note);
     e->ti_hit = ti_hit ? 1 : 0;
 
@@ -255,11 +272,20 @@ void telemetry_record_tls(const char *src_ip, const char *dst_ip,
     platform_mutex_unlock(&g_tel_lock);
 }
 
-void telemetry_record_http(const char *src_ip, const char *dst_ip,
-                           uint16_t dst_port, uint8_t direction,
-                           const char *method, const char *host,
-                           const char *uri, const char *user_agent,
-                           int status_code) {
+void telemetry_record_tls(const char *src_ip, const char *dst_ip,
+                          uint16_t dst_port, uint8_t direction,
+                          const char *sni, const char *ja3,
+                          const char *ja4, const char *ja3s,
+                          const char *cert_note, int ti_hit) {
+    telemetry_record_tls_ex(src_ip, dst_ip, dst_port, direction, sni, ja3,
+                            ja4, ja3s, NULL, NULL, cert_note, ti_hit);
+}
+
+void telemetry_record_http_ex(const char *src_ip, const char *dst_ip,
+                              uint16_t dst_port, uint8_t direction,
+                              const char *method, const char *host,
+                              const char *uri, const char *user_agent,
+                              const char *ja4h, int status_code) {
     if ((!method || !method[0]) && (!uri || !uri[0]) && status_code <= 0) return;
     tel_lock_ensure();
     platform_mutex_lock(&g_tel_lock);
@@ -277,12 +303,22 @@ void telemetry_record_http(const char *src_ip, const char *dst_ip,
     if (host) snprintf(e->host, sizeof(e->host), "%.95s", host);
     if (uri) snprintf(e->uri, sizeof(e->uri), "%.159s", uri);
     if (user_agent) snprintf(e->user_agent, sizeof(e->user_agent), "%.95s", user_agent);
+    if (ja4h) snprintf(e->ja4h, sizeof(e->ja4h), "%.63s", ja4h);
     e->status_code = status_code;
 
     g_http_head = (g_http_head + 1) % TEL_CAP_HTTP;
     if (g_http_count < TEL_CAP_HTTP) g_http_count++;
     g_http_total++;
     platform_mutex_unlock(&g_tel_lock);
+}
+
+void telemetry_record_http(const char *src_ip, const char *dst_ip,
+                           uint16_t dst_port, uint8_t direction,
+                           const char *method, const char *host,
+                           const char *uri, const char *user_agent,
+                           int status_code) {
+    telemetry_record_http_ex(src_ip, dst_ip, dst_port, direction, method,
+                             host, uri, user_agent, NULL, status_code);
 }
 
 void telemetry_record_smb(const char *src_ip, const char *dst_ip,

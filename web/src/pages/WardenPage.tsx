@@ -65,9 +65,23 @@ export function WardenPage({
     null,
   );
 
-  // Rules upload
+  // Rules upload & Suricata Rule Manager
   const [ruleFile, setRuleFile] = useState('custom.rules');
   const [ruleBody, setRuleBody] = useState('');
+  const [ruleSearch, setRuleSearch] = useState('');
+  const [extRules, setExtRules] = useState<{
+    total: number;
+    rules: Array<{
+      sid: number;
+      sig: string;
+      severity: string;
+      mitre_id: string;
+      enabled: boolean;
+      hits: number;
+    }>;
+  }>({ total: 0, rules: [] });
+  const [drySample, setDrySample] = useState('GET /admin.php?id=1234 HTTP/1.1\r\nHost: evil.test\r\n\r\n');
+  const [dryResult, setDryResult] = useState<string | null>(null);
 
   // Behavioral Baseline & Slow-Scan Window Tuning
   const [tuning, setTuning] = useState<{
@@ -133,6 +147,19 @@ export function WardenPage({
       .then(setLogData)
       .catch(() => {});
   }, [logKind, logQ]);
+
+  const loadExtRules = useCallback(() => {
+    const params = new URLSearchParams({ limit: '100' });
+    if (ruleSearch.trim()) params.set('q', ruleSearch.trim());
+    api
+      .get<typeof extRules>(`/api/warden/rules/list?${params.toString()}`)
+      .then((res) => setExtRules({ total: res.total ?? 0, rules: res.rules || [] }))
+      .catch(() => {});
+  }, [ruleSearch]);
+
+  useEffect(() => {
+    if (mainTab === 'muted') loadExtRules();
+  }, [mainTab, loadExtRules]);
 
   useEffect(() => {
     loadAlerts();
@@ -210,7 +237,7 @@ export function WardenPage({
     }
   }
 
-  const totalRules = alertsResp?.stats.rules ?? (22 + (rulesInfo?.ext_rules_loaded ?? 0));
+  const totalRules = alertsResp?.stats.rules ?? (26 + (rulesInfo?.ext_rules_loaded ?? 0));
   const riskyCount = (risky?.hosts || []).filter((h) => h.attack_score >= 15 || h.victim_score >= 15).length;
 
   return (
@@ -729,7 +756,7 @@ export function WardenPage({
                     className="input"
                     value={logQ}
                     onChange={(e) => setLogQ(e.target.value)}
-                    placeholder="Filter IP, domain, SNI, JA3"
+                    placeholder="Filter IP, domain, SNI, JA4, JA4S, JA4H, HASSH"
                     aria-label="Filter traffic logs"
                   />
                   <button type="button" className="btn" onClick={loadLogs} aria-label="Run log filter">
@@ -759,14 +786,42 @@ export function WardenPage({
                           {row.dst_port ? `:${row.dst_port}` : ''}
                         </td>
                         <td className="mono secondary">
-                          {row.query ||
-                            row.sni ||
-                            (row.method ? `${row.method} ${row.host}${row.uri}` : row.detail || row.source)}
+                          {logKind === 'dns' ? (
+                            <>
+                              {row.query}
+                              {row.answers ? <span className="muted"> → {row.answers}</span> : null}
+                              {row.dga_suspect ? <span className="pill pill-ember" style={{ marginLeft: 6 }}>DGA</span> : null}
+                            </>
+                          ) : logKind === 'tls' ? (
+                            <>
+                              {row.sni || '(no SNI)'}
+                              {row.cert_note ? <span className="muted"> · {row.cert_note}</span> : null}
+                            </>
+                          ) : logKind === 'http' ? (
+                            `${row.method || ''} ${row.host || ''}${row.uri || ''}`
+                          ) : (
+                            row.detail || row.source || ''
+                          )}
                         </td>
                         <td className="cell-right mono muted">
-                          {row.bytes
-                            ? `${row.packets} pkts · ${formatBytes(row.bytes)}`
-                            : row.ja4 || row.qtype || row.service || ''}
+                          {logKind === 'flows'
+                            ? `${row.packets ?? 0} pkts · ${formatBytes(row.bytes ?? 0)}`
+                            : logKind === 'dns'
+                              ? `${row.qtype || 'A'} · ${row.rcode || 'QUERY'}${row.min_ttl ? ` · TTL ${row.min_ttl}s` : ''}`
+                              : logKind === 'tls'
+                                ? [
+                                    row.ja4 ? `JA4:${row.ja4}` : '',
+                                    row.ja4s ? `JA4S:${row.ja4s}` : '',
+                                    row.ja4x ? `JA4X:${row.ja4x}` : '',
+                                    !row.ja4 && !row.ja4s && !row.ja4x && row.ja3s ? `JA3S:${row.ja3s}` : '',
+                                  ]
+                                    .filter(Boolean)
+                                    .join(' · ')
+                                : logKind === 'http'
+                                  ? row.ja4h
+                                    ? `JA4H:${row.ja4h}`
+                                    : ''
+                                  : row.service || ''}
                         </td>
                       </tr>
                     ))}
@@ -834,6 +889,7 @@ export function WardenPage({
                     );
                     setRuleBody('');
                     loadSide();
+                    loadExtRules();
                     loadAlerts();
                   } catch (err) {
                     push(err instanceof Error ? err.message : 'Upload failed', 'error');
@@ -860,7 +916,125 @@ export function WardenPage({
                   <Upload size={14} strokeWidth={1.5} aria-hidden="true" />
                   Upload &amp; reload rules
                 </button>
+                <div style={{ marginTop: 10, display: 'flex', flexDirection: 'column', gap: 6 }}>
+                  <span className="panel-title">Dry-run rule tester</span>
+                  <input
+                    className="input mono"
+                    value={drySample}
+                    onChange={(e) => setDrySample(e.target.value)}
+                    placeholder="Sample payload to test against first rule line"
+                    aria-label="Dry-run sample payload"
+                    disabled={!isAdmin}
+                  />
+                  <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+                    <button
+                      type="button"
+                      className="btn btn-sm"
+                      disabled={!isAdmin || !ruleBody.trim()}
+                      onClick={async () => {
+                        const firstRule = ruleBody
+                          .split('\n')
+                          .map((l) => l.trim())
+                          .find((l) => l && !l.startsWith('#'));
+                        if (!firstRule) return;
+                        try {
+                          const res = await api.post<{ matched: boolean }>('/api/warden/rules/test', {
+                            rule: firstRule,
+                            sample: drySample,
+                          });
+                          setDryResult(res.matched ? 'MATCHED' : 'NO MATCH');
+                        } catch (err) {
+                          setDryResult(err instanceof Error ? `ERROR: ${err.message}` : 'ERROR');
+                        }
+                      }}
+                    >
+                      Dry-run test
+                    </button>
+                    {dryResult && <span className="mono muted">{dryResult}</span>}
+                  </div>
+                </div>
               </form>
+            </div>
+          )}
+
+          {mainTab === 'muted' && (
+            <div style={{ marginTop: 12 }}>
+              <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: 8 }}>
+                <span className="panel-title">Suricata rule manager ({extRules.total} loaded)</span>
+                <input
+                  className="input mono"
+                  style={{ maxWidth: 260 }}
+                  value={ruleSearch}
+                  onChange={(e) => setRuleSearch(e.target.value)}
+                  placeholder="Filter by SID, signature, MITRE..."
+                  aria-label="Search Suricata rules"
+                />
+              </div>
+              <div className="table-wrap panel-scroll-body" style={{ maxHeight: 260 }}>
+                <table className="data-table data-table-sticky">
+                  <thead>
+                    <tr>
+                      <th>SID</th>
+                      <th>Signature</th>
+                      <th>Severity</th>
+                      <th>MITRE</th>
+                      <th className="cell-right">Hits</th>
+                      <th className="cell-right">State</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {extRules.rules.map((r) => (
+                      <tr key={r.sid} style={{ opacity: r.enabled ? 1 : 0.55 }}>
+                        <td className="mono">{r.sid}</td>
+                        <td className="mono">{r.sig}</td>
+                        <td>
+                          <select
+                            className="input mono"
+                            style={{ padding: '2px 6px', fontSize: 11 }}
+                            value={r.severity}
+                            disabled={!isAdmin}
+                            aria-label={`Severity for SID ${r.sid}`}
+                            onChange={(e) =>
+                              api
+                                .patch(`/api/warden/rules/${r.sid}`, { severity: e.target.value })
+                                .then(() => {
+                                  push(`SID ${r.sid} severity updated`);
+                                  loadExtRules();
+                                })
+                                .catch((err) => push(err.message, 'error'))
+                            }
+                          >
+                            <option value="CRITICAL">CRITICAL</option>
+                            <option value="HIGH">HIGH</option>
+                            <option value="MEDIUM">MEDIUM</option>
+                            <option value="LOW">LOW</option>
+                          </select>
+                        </td>
+                        <td className="mono muted">{r.mitre_id || '-'}</td>
+                        <td className="cell-right mono">{r.hits}</td>
+                        <td className="cell-right">
+                          <button
+                            type="button"
+                            className={`btn btn-sm ${r.enabled ? '' : 'btn-ember'}`}
+                            disabled={!isAdmin}
+                            onClick={() =>
+                              api
+                                .patch(`/api/warden/rules/${r.sid}`, { enabled: !r.enabled })
+                                .then(() => {
+                                  push(`SID ${r.sid} ${r.enabled ? 'disabled' : 'enabled'}`);
+                                  loadExtRules();
+                                })
+                                .catch((err) => push(err.message, 'error'))
+                            }
+                          >
+                            {r.enabled ? 'Enabled' : 'Disabled'}
+                          </button>
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
             </div>
           )}
 

@@ -396,6 +396,8 @@ static int handle_warden(struct mg_connection *conn, const WebReqCtx *ctx) {
                 web_jb_kv_str(&b, &f, "query", arr[i].query);
                 web_jb_kv_str(&b, &f, "qtype", arr[i].qtype);
                 web_jb_kv_str(&b, &f, "rcode", arr[i].rcode);
+                web_jb_kv_str(&b, &f, "answers", arr[i].answers);
+                web_jb_kv_int(&b, &f, "min_ttl", (long long)arr[i].min_ttl);
                 web_jb_kv_bool(&b, &f, "dga_suspect", arr[i].dga_suspect);
                 web_jb_kv_bool(&b, &f, "ti_hit", arr[i].ti_hit);
                 web_jb_kv_str(&b, &f, "process_name", arr[i].process_name);
@@ -416,6 +418,10 @@ static int handle_warden(struct mg_connection *conn, const WebReqCtx *ctx) {
                 web_jb_kv_str(&b, &f, "sni", arr[i].sni);
                 web_jb_kv_str(&b, &f, "ja3", arr[i].ja3);
                 web_jb_kv_str(&b, &f, "ja4", arr[i].ja4);
+                web_jb_kv_str(&b, &f, "ja3s", arr[i].ja3s);
+                web_jb_kv_str(&b, &f, "ja4s", arr[i].ja4s);
+                web_jb_kv_str(&b, &f, "ja4x", arr[i].ja4x);
+                web_jb_kv_str(&b, &f, "cert_note", arr[i].cert_note);
                 web_jb_kv_bool(&b, &f, "ti_hit", arr[i].ti_hit);
                 ai_buf_append_char(&b, '}');
             }
@@ -433,6 +439,7 @@ static int handle_warden(struct mg_connection *conn, const WebReqCtx *ctx) {
                 web_jb_kv_str(&b, &f, "method", arr[i].method);
                 web_jb_kv_str(&b, &f, "host", arr[i].host);
                 web_jb_kv_str(&b, &f, "uri", arr[i].uri);
+                web_jb_kv_str(&b, &f, "ja4h", arr[i].ja4h);
                 web_jb_kv_int(&b, &f, "status_code", arr[i].status_code);
                 ai_buf_append_char(&b, '}');
             }
@@ -487,6 +494,86 @@ static int handle_warden(struct mg_connection *conn, const WebReqCtx *ctx) {
         threat_intel_sync_async();
         web_auth_audit(&ctx->session, ctx->client_ip, "warden.intel_sync", "feeds", "", 200);
         return web_send_ok(conn, "Threat intelligence sync started");
+    }
+
+    if (strcmp(u, "/api/warden/rules/list") == 0 && strcmp(m, "GET") == 0) {
+        char q[128] = "";
+        web_get_query_param(conn, "q", q, sizeof(q));
+        int offset = web_get_query_int(conn, "offset", 0);
+        int limit  = web_get_query_int(conn, "limit", 100);
+        if (limit < 1) limit = 1;
+        if (limit > 500) limit = 500;
+        WsRuleSummary *rows = (WsRuleSummary *)calloc((size_t)limit, sizeof(WsRuleSummary));
+        if (!rows) return web_send_error(conn, 500, "Out of memory");
+        int total = 0;
+        int n = wardensig_ext_rule_list(rows, limit, offset, q[0] ? q : NULL, &total);
+        AiBuf b; ai_buf_init(&b);
+        ai_buf_appendf(&b, "{\"total\":%d,\"offset\":%d,\"limit\":%d,\"rules\":[", total, offset, limit);
+        for (int i = 0; i < n; i++) {
+            if (i) ai_buf_append_char(&b, ',');
+            ai_buf_append_char(&b, '{');
+            int f = 1;
+            web_jb_kv_int(&b, &f, "sid", (long long)rows[i].sid);
+            web_jb_kv_str(&b, &f, "sig", rows[i].sig);
+            web_jb_kv_str(&b, &f, "severity", rows[i].sev);
+            web_jb_kv_str(&b, &f, "mitre_tactic", rows[i].mitre_tactic);
+            web_jb_kv_str(&b, &f, "mitre_id", rows[i].mitre_id);
+            web_jb_kv_bool(&b, &f, "enabled", rows[i].enabled);
+            web_jb_kv_int(&b, &f, "hits", (long long)rows[i].hits);
+            ai_buf_append_char(&b, '}');
+        }
+        ai_buf_append_str(&b, "]}");
+        free(rows);
+        int rc = web_send_buf(conn, 200, &b);
+        ai_buf_free(&b);
+        return rc;
+    }
+
+    if (strncmp(u, "/api/warden/rules/", 18) == 0 && strcmp(u, "/api/warden/rules/test") != 0 &&
+        (strcmp(m, "PATCH") == 0 || strcmp(m, "PUT") == 0)) {
+        if (!require_admin(conn, ctx)) return 403;
+        uint32_t sid = (uint32_t)strtoul(u + 18, NULL, 10);
+        if (sid == 0) return web_send_error(conn, 400, "Valid numeric SID required");
+        AiJsonVal *body = web_read_json(conn, 4096);
+        if (!body) return web_send_error(conn, 400, "Invalid JSON");
+        int rc_op = 0;
+        const AiJsonVal *en = ai_json_obj_get(body, "enabled");
+        if (en && en->type == AI_JSON_BOOL) {
+            if (wardensig_ext_rule_set_enabled(sid, en->u.b ? 1 : 0) != 0) rc_op = -1;
+        }
+        const char *sev = ai_json_obj_str(body, "severity");
+        if (sev && sev[0]) {
+            if (wardensig_ext_rule_set_severity(sid, sev) != 0) rc_op = -1;
+        }
+        ai_json_free(body);
+        if (rc_op != 0) return web_send_error(conn, 404, "SID not found");
+        web_auth_audit(&ctx->session, ctx->client_ip, "warden.rule_update", u + 18, "", 200);
+        return web_send_json(conn, 200, "{\"ok\":true}");
+    }
+
+    if (strcmp(u, "/api/warden/rules/test") == 0 && strcmp(m, "POST") == 0) {
+        if (!require_admin(conn, ctx)) return 403;
+        AiJsonVal *body = web_read_json(conn, WEB_MAX_UPLOAD_DOC);
+        if (!body) return web_send_error(conn, 400, "Invalid JSON");
+        const char *rule_line = ai_json_obj_str(body, "rule");
+        const char *sample = ai_json_obj_str(body, "sample");
+        int sport = (int)ai_json_obj_int(body, "src_port", 54321);
+        int dport = (int)ai_json_obj_int(body, "dst_port", 80);
+        int proto = (int)ai_json_obj_int(body, "proto", 6);
+        int matched = 0;
+        char err[160] = "";
+        int rc_dry = wardensig_ext_rule_test_dryrun(
+            rule_line, (const uint8_t *)(sample ? sample : ""),
+            sample ? (int)strlen(sample) : 0,
+            (uint16_t)sport, (uint16_t)dport, (uint8_t)proto,
+            &matched, err, sizeof(err));
+        ai_json_free(body);
+        if (rc_dry != 0) return web_send_error(conn, 400, err[0] ? err : "Rule parse error");
+        AiBuf b; ai_buf_init(&b);
+        ai_buf_appendf(&b, "{\"ok\":true,\"matched\":%s}", matched ? "true" : "false");
+        int rc = web_send_buf(conn, 200, &b);
+        ai_buf_free(&b);
+        return rc;
     }
 
     if (strcmp(u, "/api/warden/rules") == 0) {
@@ -993,8 +1080,9 @@ static int handle_siphon(struct mg_connection *conn, const WebReqCtx *ctx) {
         ai_buf_append_json_str(&b, own_mac);
         ai_buf_append_str(&b, ",\"activity_slots\":");
         ai_buf_append_json_str(&b, act_slots);
-        ai_buf_appendf(&b, ",\"stats\":{\"total\":%d,\"tcp\":%d,\"udp\":%d,\"dns\":%d,\"tls\":%d,\"http\":%d,\"arp\":%d,\"icmp\":%d,\"dhcp\":%d}}",
-                       fst.total, fst.tcp, fst.udp, fst.dns, fst.tls, fst.http, fst.arp, fst.icmp, fst.dhcp);
+        ai_buf_appendf(&b, ",\"stats\":{\"total\":%d,\"tcp\":%d,\"udp\":%d,\"dns\":%d,\"tls\":%d,\"http\":%d,\"arp\":%d,\"icmp\":%d,\"dhcp\":%d,\"pcap_recv\":%llu,\"pcap_drop\":%llu,\"pcap_ifdrop\":%llu}}",
+                       fst.total, fst.tcp, fst.udp, fst.dns, fst.tls, fst.http, fst.arp, fst.icmp, fst.dhcp,
+                       fst.pcap_recv, fst.pcap_drop, fst.pcap_ifdrop);
         free(pkts);
         int rc = web_send_buf(conn, 200, &b);
         ai_buf_free(&b);
@@ -1123,31 +1211,107 @@ static int handle_siphon(struct mg_connection *conn, const WebReqCtx *ctx) {
         AiBuf c2s, s2c;
         ai_buf_init(&c2s);
         ai_buf_init(&s2c);
+        /* Faz 1: Sequence-ordered TCP stream reassembly (deduplicates retransmits
+         * and fixes out-of-order segments before Follow Stream & TLS decryption). */
+        typedef struct {
+            uint32_t seq;
+            int      pkt_idx;
+            int      pay_off;
+            int      pay_len;
+        } StreamSeg;
+        StreamSeg *c_segs = got > 0 ? (StreamSeg *)calloc((size_t)got, sizeof(StreamSeg)) : NULL;
+        StreamSeg *s_segs = got > 0 ? (StreamSeg *)calloc((size_t)got, sizeof(StreamSeg)) : NULL;
+        int cn = 0, sn = 0;
+
         for (int i = 0; i < got; i++) {
             int sp = atoi(pkts[i].src_port), dp = atoi(pkts[i].dst_port);
-            AiBuf *dst_buf = NULL;
+            int dir = 0;
             if (strcmp(pkts[i].src_ip, ipa) == 0 && sp == pa &&
                 strcmp(pkts[i].dst_ip, ipb) == 0 && dp == pb) {
-                dst_buf = &c2s;
+                dir = 1;
             } else if (strcmp(pkts[i].src_ip, ipb) == 0 && sp == pb &&
                        strcmp(pkts[i].dst_ip, ipa) == 0 && dp == pa) {
-                dst_buf = &s2c;
+                dir = 2;
             }
-            if (!dst_buf || pkts[i].raw_len <= 0) continue;
-            /* Extract TCP payload only (skip Ethernet/IP/TCP headers) so Follow Stream
-             * and TLS decryption receive clean application-layer bytes. */
-            int pay_off = -1;
+            if (!dir || pkts[i].raw_len <= 0) continue;
+            int tcp_off = -1, pay_off = -1;
             for (int li = 0; li < pkts[i].layer_count && li < MAX_LAYERS; li++) {
                 if (pkts[i].layers[li].type == LAYER_TCP) {
-                    pay_off = pkts[i].layers[li].offset + pkts[i].layers[li].length;
+                    tcp_off = pkts[i].layers[li].offset;
+                    pay_off = tcp_off + pkts[i].layers[li].length;
                     break;
                 }
             }
-            if (pay_off >= 0 && pay_off < pkts[i].raw_len) {
-                ai_buf_append(dst_buf, (const char *)(pkts[i].raw_data + pay_off),
-                              (size_t)(pkts[i].raw_len - pay_off));
+            if (tcp_off < 0 || pay_off < 0 || pay_off >= pkts[i].raw_len ||
+                tcp_off + 8 > pkts[i].raw_len) continue;
+            const uint8_t *th = pkts[i].raw_data + tcp_off;
+            uint32_t seq = ((uint32_t)th[4] << 24) | ((uint32_t)th[5] << 16) |
+                           ((uint32_t)th[6] << 8)  | (uint32_t)th[7];
+            int plen = pkts[i].raw_len - pay_off;
+            /* Clamp Ethernet trailing padding via IPv4 total_len when present */
+            for (int li = 0; li < pkts[i].layer_count && li < MAX_LAYERS; li++) {
+                if (pkts[i].layers[li].type == LAYER_IPV4 &&
+                    pkts[i].layers[li].offset + 4 <= pkts[i].raw_len) {
+                    const uint8_t *iph = pkts[i].raw_data + pkts[i].layers[li].offset;
+                    int tot = (iph[2] << 8) | iph[3];
+                    int ip_end = pkts[i].layers[li].offset + tot;
+                    if (ip_end >= pay_off && ip_end - pay_off < plen)
+                        plen = ip_end - pay_off;
+                    break;
+                }
+            }
+            if (plen <= 0) continue;
+            StreamSeg *arr = (dir == 1) ? c_segs : s_segs;
+            int *cnt = (dir == 1) ? &cn : &sn;
+            if (arr) {
+                arr[*cnt].seq = seq;
+                arr[*cnt].pkt_idx = i;
+                arr[*cnt].pay_off = pay_off;
+                arr[*cnt].pay_len = plen;
+                (*cnt)++;
             }
         }
+
+        /* Insertion sort by relative TCP seq (handles 32-bit wrap via signed diff) */
+        for (int pass = 0; pass < 2; pass++) {
+            StreamSeg *arr = (pass == 0) ? c_segs : s_segs;
+            int cnt = (pass == 0) ? cn : sn;
+            AiBuf *dst_buf = (pass == 0) ? &c2s : &s2c;
+            if (!arr || cnt <= 0) continue;
+            for (int i = 1; i < cnt; i++) {
+                StreamSeg key = arr[i];
+                int j = i - 1;
+                while (j >= 0 && (int32_t)(arr[j].seq - key.seq) > 0) {
+                    arr[j + 1] = arr[j];
+                    j--;
+                }
+                arr[j + 1] = key;
+            }
+            uint32_t next_seq = arr[0].seq;
+            int first_seg = 1;
+            for (int i = 0; i < cnt; i++) {
+                const uint8_t *seg_p = pkts[arr[i].pkt_idx].raw_data + arr[i].pay_off;
+                int seg_len = arr[i].pay_len;
+                if (first_seg) {
+                    ai_buf_append(dst_buf, (const char *)seg_p, (size_t)seg_len);
+                    next_seq = arr[i].seq + (uint32_t)seg_len;
+                    first_seg = 0;
+                } else {
+                    int32_t diff = (int32_t)(arr[i].seq - next_seq);
+                    if (diff < 0) {
+                        int skip = -diff;
+                        if (skip >= seg_len) continue; /* duplicate retransmit */
+                        ai_buf_append(dst_buf, (const char *)(seg_p + skip), (size_t)(seg_len - skip));
+                        next_seq += (uint32_t)(seg_len - skip);
+                    } else {
+                        ai_buf_append(dst_buf, (const char *)seg_p, (size_t)seg_len);
+                        next_seq = arr[i].seq + (uint32_t)seg_len;
+                    }
+                }
+            }
+        }
+        free(c_segs);
+        free(s_segs);
         free(pkts);
 
         int force_raw = web_get_query_int(conn, "raw", 0);
@@ -1161,6 +1325,13 @@ static int handle_siphon(struct mg_connection *conn, const WebReqCtx *ctx) {
                                        &pc2s, &pc2s_len, &ps2c, &ps2c_len,
                                        dec_info, sizeof(dec_info)) == 0) {
                 decrypted = 1;
+                /* Faz 1: Bridge decrypted TLS 1.3/1.2 plaintext directly into WARDEN IDS */
+                if (pc2s && pc2s_len > 0)
+                    ids_process_decrypted_payload(ipa, ipb, (uint16_t)pa, (uint16_t)pb,
+                                                  1, pc2s, (int)(pc2s_len > 16384 ? 16384 : pc2s_len));
+                if (ps2c && ps2c_len > 0)
+                    ids_process_decrypted_payload(ipb, ipa, (uint16_t)pb, (uint16_t)pa,
+                                                  0, ps2c, (int)(ps2c_len > 16384 ? 16384 : ps2c_len));
             }
         }
 

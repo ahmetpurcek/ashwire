@@ -28,6 +28,10 @@
 #define FR_MAX_PENDING 32
 #define FR_PENDING_MAX_BYTES (16u * 1024u * 1024u)
 
+#ifndef DLT_LINUX_SLL2
+#define DLT_LINUX_SLL2 276
+#endif
+
 typedef struct {
     uint32_t magic;
     uint32_t caplen;
@@ -49,7 +53,9 @@ typedef struct {
 typedef struct {
     int active;
     uint64_t seq;
+    int is_ipv6;
     uint32_t ipa, ipb;
+    uint8_t ip6a[16], ip6b[16];
     char ip_a[46];
     char ip_b[46];
     double t_alert;
@@ -206,7 +212,7 @@ static void fr_write_locked(const unsigned char *frame, const FRRec *rec,
 /* ---------- kare eslestirme ---------- */
 
 static int fr_frame_matches(const unsigned char *frame, int caplen, int dlt,
-                            uint32_t a, uint32_t b) {
+                            const FRPending *p) {
     int off;
     uint16_t et;
     if (dlt == DLT_EN10MB) {
@@ -217,6 +223,10 @@ static int fr_frame_matches(const unsigned char *frame, int caplen, int dlt,
         if (caplen < 16) return 0;
         et = (uint16_t)((frame[14] << 8) | frame[15]);
         off = 16;
+    } else if (dlt == DLT_LINUX_SLL2) {
+        if (caplen < 20) return 0;
+        et = (uint16_t)((frame[0] << 8) | frame[1]);
+        off = 20;
     } else {
         return 0;
     }
@@ -225,23 +235,31 @@ static int fr_frame_matches(const unsigned char *frame, int caplen, int dlt,
         et = (uint16_t)((frame[off + 2] << 8) | frame[off + 3]);
         off += 4;
     }
-    if (et == 0x0800) {
+    if (!p->is_ipv6 && et == 0x0800) {
         if (off + 20 > caplen) return 0;
         const unsigned char *ip = frame + off;
         uint32_t s = ((uint32_t)ip[12] << 24) | ((uint32_t)ip[13] << 16) |
                      ((uint32_t)ip[14] << 8) | ip[15];
         uint32_t d = ((uint32_t)ip[16] << 24) | ((uint32_t)ip[17] << 16) |
                      ((uint32_t)ip[18] << 8) | ip[19];
-        return (s == a || s == b || d == a || d == b);
+        return (s == p->ipa || s == p->ipb || d == p->ipa || d == p->ipb);
     }
-    if (et == 0x0806) {
+    if (!p->is_ipv6 && et == 0x0806) {
         if (off + 28 > caplen) return 0;
         const unsigned char *ar = frame + off;
         uint32_t s = ((uint32_t)ar[14] << 24) | ((uint32_t)ar[15] << 16) |
                      ((uint32_t)ar[16] << 8) | ar[17];
         uint32_t t = ((uint32_t)ar[24] << 24) | ((uint32_t)ar[25] << 16) |
                      ((uint32_t)ar[26] << 8) | ar[27];
-        return (s == a || s == b || t == a || t == b);
+        return (s == p->ipa || s == p->ipb || t == p->ipa || t == p->ipb);
+    }
+    if (p->is_ipv6 && et == 0x86DD) {
+        if (off + 40 > caplen) return 0;
+        const unsigned char *ip6 = frame + off;
+        const unsigned char *s = ip6 + 8;
+        const unsigned char *d = ip6 + 24;
+        return (memcmp(s, p->ip6a, 16) == 0 || memcmp(s, p->ip6b, 16) == 0 ||
+                memcmp(d, p->ip6a, 16) == 0 || memcmp(d, p->ip6b, 16) == 0);
     }
     return 0;
 }
@@ -432,6 +450,7 @@ void flight_rec_cleanup(void) {
     }
     fr_flush_all_pending();   /* bekleyen tum kanitlari simdi muhurle */
 
+    g_fr_inited = 0;
     platform_mutex_lock(&g_fr_lock);
     for (int i = 0; i < FR_MAX_PENDING; i++) {
         if (g_fr_pending[i].active) fr_pending_free(&g_fr_pending[i]);
@@ -440,7 +459,6 @@ void flight_rec_cleanup(void) {
     g_fr_buf = NULL;
     platform_mutex_unlock(&g_fr_lock);
     platform_mutex_destroy(&g_fr_lock);
-    g_fr_inited = 0;
 }
 
 int flight_rec_active(void) {
@@ -516,7 +534,7 @@ void flight_rec_push(const unsigned char *frame, int caplen, int orig_len,
         FRPending *p = &g_fr_pending[i];
         if (!p->active) continue;
         if (ts <= p->t_alert || ts > p->t_end) continue;
-        if (!fr_frame_matches(frame, caplen, dlt, p->ipa, p->ipb)) continue;
+        if (!fr_frame_matches(frame, caplen, dlt, p)) continue;
         if (!fr_pending_append(p, frame, caplen, rec.origlen, ts, dlt, 0))
             p->truncated = 1;
     }
@@ -531,9 +549,18 @@ void flight_rec_on_alert(const IdsGuiAlert *a, uint64_t seq, void *user) {
         return;
     if (!a->src_ip[0] || !a->dst_ip[0]) return;
 
+    int is_v6 = 0;
     uint32_t ipa = fr_ip4_host(a->src_ip);
     uint32_t ipb = fr_ip4_host(a->dst_ip);
-    if (ipa == 0 || ipb == 0) return;
+    uint8_t ip6a[16] = {0}, ip6b[16] = {0};
+    if (ipa == 0 || ipb == 0) {
+        if (inet_pton(AF_INET6, a->src_ip, ip6a) == 1 &&
+            inet_pton(AF_INET6, a->dst_ip, ip6b) == 1) {
+            is_v6 = 1;
+        } else {
+            return;
+        }
+    }
 
     double now = fr_now();
     platform_mutex_lock(&g_fr_lock);
@@ -565,8 +592,13 @@ void flight_rec_on_alert(const IdsGuiAlert *a, uint64_t seq, void *user) {
     memset(p, 0, sizeof(*p));
     p->active = 1;
     p->seq = seq;
+    p->is_ipv6 = is_v6;
     p->ipa = ipa;
     p->ipb = ipb;
+    if (is_v6) {
+        memcpy(p->ip6a, ip6a, 16);
+        memcpy(p->ip6b, ip6b, 16);
+    }
     snprintf(p->ip_a, sizeof(p->ip_a), "%s", a->src_ip);
     snprintf(p->ip_b, sizeof(p->ip_b), "%s", a->dst_ip);
     p->t_alert = now;
@@ -595,7 +627,7 @@ void flight_rec_on_alert(const IdsGuiAlert *a, uint64_t seq, void *user) {
         /* Include the triggering packet even with minor libpcap vs CLOCK_REALTIME skew */
         if (rec.ts >= t_start && rec.ts <= now + 0.05 &&
             fr_frame_matches(g_fr_buf + off + FR_HDR, (int)rec.caplen,
-                             rec.dlt, ipa, ipb)) {
+                             rec.dlt, p)) {
             if (!fr_pending_append(p, g_fr_buf + off + FR_HDR,
                                    (int)rec.caplen, (int)rec.origlen,
                                    rec.ts, rec.dlt, 1))

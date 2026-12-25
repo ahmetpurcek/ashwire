@@ -43,6 +43,7 @@ endfunction()
 # --- Core Engine Dependencies (headless Linux C11 stack only) ---
 find_package(PkgConfig REQUIRED)
 pkg_check_modules(PCAP REQUIRED IMPORTED_TARGET libpcap)
+pkg_check_modules(PCRE2 IMPORTED_TARGET libpcre2-8)
 find_package(OpenSSL)
 find_package(Threads REQUIRED)
 
@@ -79,6 +80,8 @@ set(ASHWIRE_CORE_SOURCES
     # warden (IDS, anomaly & threat intel)
     src/warden/warden.c
     src/warden/warden_sig.c
+    src/warden/warden_defrag.c
+    src/warden/warden_stream.c
     src/warden/behavior.c
     src/warden/threat_intel.c
     src/warden/telemetry_log.c
@@ -144,6 +147,14 @@ target_link_libraries(ashwire_core PUBLIC
     ${CMAKE_DL_LIBS}
 )
 
+if(PCRE2_FOUND)
+    target_compile_definitions(ashwire_core PUBLIC HAVE_PCRE2 PCRE2_CODE_UNIT_WIDTH=8)
+    target_link_libraries(ashwire_core PUBLIC PkgConfig::PCRE2)
+    message(STATUS "PCRE2 found: JIT-accelerated Suricata pcre matching enabled")
+else()
+    message(STATUS "PCRE2 not found: using built-in PCRE-to-ERE Suricata regex engine")
+endif()
+
 if(OpenSSL_FOUND)
     target_compile_definitions(ashwire_core PUBLIC HAVE_OPENSSL)
     target_link_libraries(ashwire_core PUBLIC OpenSSL::Crypto)
@@ -168,6 +179,14 @@ target_compile_definitions(ashwire_civetweb PRIVATE
     NO_FILES
 )
 target_compile_options(ashwire_civetweb PRIVATE -w)
+if(PCRE2_FOUND)
+    target_compile_definitions(ashwire_core PUBLIC HAVE_PCRE2 PCRE2_CODE_UNIT_WIDTH=8)
+    target_link_libraries(ashwire_core PUBLIC PkgConfig::PCRE2)
+    message(STATUS "PCRE2 found: JIT-accelerated Suricata pcre matching enabled")
+else()
+    message(STATUS "PCRE2 not found: using built-in PCRE-to-ERE Suricata regex engine")
+endif()
+
 if(OpenSSL_FOUND)
     target_link_libraries(ashwire_civetweb PUBLIC OpenSSL::SSL OpenSSL::Crypto)
 endif()
@@ -275,11 +294,12 @@ if(BUILD_TESTING)
         test_engine_v2
         test_web_plane
         test_faz0_security
+        test_faz1_warden_v4
     )
     foreach(t ${ASHWIRE_TESTS})
         add_executable(${t} tests/${t}.c)
         target_compile_options(${t} PRIVATE -UNDEBUG)
-        if(t STREQUAL "test_web_plane" OR t STREQUAL "test_faz0_security")
+        if(t STREQUAL "test_web_plane" OR t STREQUAL "test_faz0_security" OR t STREQUAL "test_faz1_warden_v4")
             target_link_libraries(${t} PRIVATE ashwire_web ashwire_core)
         else()
             target_link_libraries(${t} PRIVATE ashwire_core)

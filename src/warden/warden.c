@@ -6,6 +6,9 @@
  */
 
 #include "warden.h"
+#include "warden_defrag.h"
+#include "warden_stream.h"
+#include "quic_sni.h"
 #include "app_config.h"
 #include "storage.h"
 #include "notifier.h"
@@ -15,20 +18,36 @@
 #include "behavior.h"
 #include "sonar.h"
 #include <arpa/inet.h>
+#include <math.h>
 #include <stdio.h>
 #include <string.h>
 #include <stdlib.h>
 #include <stdint.h>
 
+#ifndef DLT_EN10MB
+#define DLT_EN10MB     1
+#endif
+#ifndef DLT_LINUX_SLL
+#define DLT_LINUX_SLL  113
+#endif
+#ifndef DLT_LINUX_SLL2
+#define DLT_LINUX_SLL2 276
+#endif
+
 /* ==================================================================
  *   PAKET PARSE — raw_data üzerinden bağımsız minimal parser
  *   (dissector'a bağımlılık yok, hızlı ve güvenilir)
+ *   WARDEN v4: DLT_EN10MB/SLL/SLL2, VLAN/MPLS/PPPoE/GRE/VXLAN/Geneve/
+ *   IP-in-IP decapsulation, IPv4 & IPv6 defragmentation, ICMPv6 & DHCPv6.
  * ================================================================== */
 
 typedef struct {
     int      is_ipv4;
+    int      is_ipv6;
     int      is_arp;
     int      is_icmp;
+    int      is_icmpv6;
+    int      is_dhcpv6;
     int      is_tcp;
     int      is_udp;
     int      is_dns;
@@ -36,16 +55,29 @@ typedef struct {
     int      is_multicast;
     uint32_t src_ip;
     uint32_t dst_ip;
+    uint8_t  src_ip6[16];
+    uint8_t  dst_ip6[16];
+    char     src_ip_str[46];
+    char     dst_ip_str[46];
     uint16_t src_port;
     uint16_t dst_port;
+    uint32_t tcp_seq;
     uint8_t  tcp_flags;
+    int      tcp_established;
+    int      tunnel_depth;
+    int      ip_frag_overlap;
+    int      ip_frag_incomplete;
+    uint8_t  icmpv6_type;
+    uint16_t icmpv6_ra_lifetime;
+    uint8_t  icmpv6_target[16];
+    uint8_t  dhcpv6_msgtype;
     int      arp_opcode;
     uint8_t  arp_sender_mac[6];
     uint32_t arp_sender_ip;
     uint8_t  src_mac[6];
     uint8_t  dst_mac[6];
     uint32_t arp_target_ip;   /* ARP hedef IP (cerceve byte 38-41) */
-    const uint8_t *payload;   /* TCP/UDP L4 yuku (raw_data icinde) */
+    const uint8_t *payload;   /* TCP/UDP L4 yuku (raw_data veya defrag_buf icinde) */
     int      payload_len;
 
     /* SOC v3: DNS/metadata ayristirma */
@@ -55,6 +87,11 @@ typedef struct {
     uint8_t  dns_rcode;         /* DNS RCODE (0=NOERROR, 3=NXDOMAIN...) */
     char     dns_qname[256];    /* ilk sorunun adi */
     int      dns_qname_len;     /* qname'in tukettigi bayt */
+    char     dns_answers[128];  /* Faz 1: cozulmus A/AAAA/CNAME yanitlari */
+    uint32_t dns_ans_ips[8];    /* Faz 1: yanittaki IPv4 A kayitlari (host order) */
+    int      dns_ans_ip_count;
+    uint32_t dns_min_ttl;       /* Faz 1: yanit kayitlarindaki en dusuk TTL */
+    int      dns_txt_bytes;     /* Faz 1: TXT/NULL/CNAME yanit bayt toplami */
     uint32_t mdns_ans_ip;       /* mDNS yaniti A-kaydi IP'si */
     char     nbns_name[64];     /* NetBIOS adi (NBNS sorgusu) */
     int      dhcp_op;           /* 1=REQUEST 2=REPLY */
@@ -68,34 +105,156 @@ typedef struct {
 
 static int ids_dns_name(const uint8_t *d, int dlen, int off, char *out, int outlen);
 static void ids_decode_nbns(const uint8_t *in, int inlen, char *out, int outlen);
+static void ids_ip_to_str(uint32_t ip, char *buf, int len);
 
-static void ids_parse_pkt(const PacketRecord *pkt, const uint8_t *r, int len,
-                          IdsPktInfo *pi) {
+static void ids_parse_dns_msg(const uint8_t *pay, int paylen, IdsPktInfo *pi) {
+    if (!pay || paylen < 12) return;
+    pi->dns_qdcount = (uint16_t)((pay[4] << 8) | pay[5]);
+    uint16_t ancount = (uint16_t)((pay[6] << 8) | pay[7]);
+    pi->dns_is_response = (pay[2] & 0x80) != 0;
+    pi->dns_rcode = pay[3] & 0x0F;
+    pi->is_dns = (pi->dns_qdcount > 0 || ancount > 0);
+    int off = 12;
+    for (int qi = 0; qi < pi->dns_qdcount && qi < 8 && off < paylen; qi++) {
+        int q = ids_dns_name(pay, paylen, off,
+                             qi == 0 ? pi->dns_qname : NULL,
+                             qi == 0 ? (int)sizeof(pi->dns_qname) : 0);
+        if (q <= 0) { off = paylen; break; }
+        if (qi == 0) {
+            pi->dns_qname_len = q;
+            if (off + q + 2 <= paylen)
+                pi->dns_qtype = (uint16_t)((pay[off + q] << 8) | pay[off + q + 1]);
+        }
+        off += q + 4; /* QTYPE + QCLASS */
+    }
+    /* Parse Answer RRs for responses (A, AAAA, CNAME, TXT, NULL) */
+    if (pi->dns_is_response && ancount > 0 && off < paylen) {
+        size_t au = 0;
+        pi->dns_answers[0] = '\0';
+        pi->dns_min_ttl = 0xFFFFFFFFu;
+        int lim = ancount < 16 ? ancount : 16;
+        for (int ai = 0; ai < lim && off < paylen; ai++) {
+            int nlen = ids_dns_name(pay, paylen, off, NULL, 0);
+            if (nlen <= 0 || off + nlen + 10 > paylen) break;
+            off += nlen;
+            uint16_t rtype = (uint16_t)((pay[off] << 8) | pay[off + 1]);
+            uint32_t ttl   = ((uint32_t)pay[off + 4] << 24) | ((uint32_t)pay[off + 5] << 16) |
+                             ((uint32_t)pay[off + 6] << 8)  | (uint32_t)pay[off + 7];
+            uint16_t rdlen = (uint16_t)((pay[off + 8] << 8) | pay[off + 9]);
+            off += 10;
+            if (off + rdlen > paylen) break;
+            if (ttl < pi->dns_min_ttl) pi->dns_min_ttl = ttl;
+            if (rtype == 1 && rdlen == 4) {
+                uint32_t ip = ((uint32_t)pay[off] << 24) | ((uint32_t)pay[off + 1] << 16) |
+                              ((uint32_t)pay[off + 2] << 8) | (uint32_t)pay[off + 3];
+                if (pi->dns_ans_ip_count < 8)
+                    pi->dns_ans_ips[pi->dns_ans_ip_count++] = ip;
+                char s[24];
+                ids_ip_to_str(ip, s, (int)sizeof(s));
+                if (au + strlen(s) + 2 < sizeof(pi->dns_answers)) {
+                    int w = snprintf(pi->dns_answers + au, sizeof(pi->dns_answers) - au,
+                                     "%s%s", au ? "," : "", s);
+                    if (w > 0) au += (size_t)w;
+                }
+            } else if (rtype == 28 && rdlen == 16) {
+                char s6[46];
+                if (inet_ntop(AF_INET6, pay + off, s6, sizeof(s6)) &&
+                    au + strlen(s6) + 2 < sizeof(pi->dns_answers)) {
+                    int w = snprintf(pi->dns_answers + au, sizeof(pi->dns_answers) - au,
+                                     "%s%s", au ? "," : "", s6);
+                    if (w > 0) au += (size_t)w;
+                }
+            } else if (rtype == 16 || rtype == 10) {
+                /* TXT (16) or NULL (10) response payload size (DNS tunneling signal) */
+                pi->dns_txt_bytes += rdlen;
+            } else if (rtype == 5) {
+                char cn[128] = {0};
+                if (ids_dns_name(pay, paylen, off, cn, (int)sizeof(cn)) > 0 && cn[0] &&
+                    au + strlen(cn) + 2 < sizeof(pi->dns_answers)) {
+                    int w = snprintf(pi->dns_answers + au, sizeof(pi->dns_answers) - au,
+                                     "%s%s", au ? "," : "", cn);
+                    if (w > 0) au += (size_t)w;
+                }
+            }
+            off += rdlen;
+        }
+        if (pi->dns_min_ttl == 0xFFFFFFFFu) pi->dns_min_ttl = 0;
+    }
+}
+
+static void ids_parse_pkt_dlt(int dlt, const PacketRecord *pkt,
+                              const uint8_t *r, int len,
+                              IdsPktInfo *pi,
+                              uint8_t *defrag_buf, int defrag_cap) {
     (void)pkt;
     memset(pi, 0, sizeof(*pi));
-
     if (!r || len < 14) return;
 
-    /* Ethernet */
-    memcpy(pi->dst_mac, r, 6);
-    memcpy(pi->src_mac, r + 6, 6);
-    uint16_t etype = (r[12] << 8) | r[13];
+    uint16_t etype = 0;
+    int l3off = 0;
 
-    int all_ff = 1;
-    for (int i = 0; i < 6; i++) if (r[i] != 0xFF) { all_ff = 0; break; }
-    pi->is_broadcast = all_ff;
-    pi->is_multicast = (r[0] & 1) && !all_ff;
+    if (dlt == DLT_LINUX_SLL) {
+        if (len < 16) return;
+        uint16_t halen = (uint16_t)((r[4] << 8) | r[5]);
+        if (halen == 6) memcpy(pi->src_mac, r + 6, 6);
+        uint16_t pkttype = (uint16_t)((r[0] << 8) | r[1]);
+        pi->is_broadcast = (pkttype == 1);
+        pi->is_multicast = (pkttype == 2);
+        etype = (uint16_t)((r[14] << 8) | r[15]);
+        l3off = 16;
+    } else if (dlt == DLT_LINUX_SLL2) {
+        if (len < 20) return;
+        etype = (uint16_t)((r[0] << 8) | r[1]);
+        uint8_t pkttype = r[10];
+        uint8_t halen = r[11];
+        if (halen == 6) memcpy(pi->src_mac, r + 12, 6);
+        pi->is_broadcast = (pkttype == 1);
+        pi->is_multicast = (pkttype == 2);
+        l3off = 20;
+    } else {
+        /* Default DLT_EN10MB (Ethernet) */
+        memcpy(pi->dst_mac, r, 6);
+        memcpy(pi->src_mac, r + 6, 6);
+        etype = (uint16_t)((r[12] << 8) | r[13]);
+        int all_ff = 1;
+        for (int i = 0; i < 6; i++) if (r[i] != 0xFF) { all_ff = 0; break; }
+        pi->is_broadcast = all_ff;
+        pi->is_multicast = (r[0] & 1) && !all_ff;
+        l3off = 14;
+    }
 
-    /* Sprint 2.1: 802.1Q / 802.1ad (QinQ) etiketlerini atla. SPAN/mirror
-     * trafiginde VLAN etiketli karelerde ethertype 0x8100/0x88A8 olur;
-     * eski kod bu kareleri "IPv4 degil" diye tamamen atliyordu. En fazla
-     * 3 etiket (dis -> ic) cozulur; L3 bu ofsetten baslar. */
-    int l3off = 14;
-    for (int v = 0; v < 3 &&
-         (etype == 0x8100 || etype == 0x88A8 || etype == 0x9100); v++) {
-        if (l3off + 4 > len) return;
-        etype = (uint16_t)((r[l3off + 2] << 8) | r[l3off + 3]);
-        l3off += 4;
+    /* L2 encapsulation peel: 802.1Q/802.1ad VLAN, MPLS, PPPoE Session */
+    for (int v = 0; v < 4; v++) {
+        if (etype == 0x8100 || etype == 0x88A8 || etype == 0x9100) {
+            if (l3off + 4 > len) return;
+            etype = (uint16_t)((r[l3off + 2] << 8) | r[l3off + 3]);
+            l3off += 4;
+        } else if (etype == 0x8847 || etype == 0x8848) {
+            /* MPLS label stack (4 bytes each until BoS bit set) */
+            int bos = 0, labels = 0;
+            while (!bos && labels < 8 && l3off + 4 <= len) {
+                bos = (r[l3off + 2] & 0x01) != 0;
+                l3off += 4;
+                labels++;
+            }
+            if (!bos || l3off >= len) return;
+            pi->tunnel_depth++;
+            uint8_t ver = (uint8_t)(r[l3off] >> 4);
+            if (ver == 4) etype = 0x0800;
+            else if (ver == 6) etype = 0x86DD;
+            else return;
+        } else if (etype == 0x8864) {
+            /* PPPoE Session: 6B PPPoE + 2B PPP protocol */
+            if (l3off + 8 > len) return;
+            uint16_t ppp = (uint16_t)((r[l3off + 6] << 8) | r[l3off + 7]);
+            l3off += 8;
+            pi->tunnel_depth++;
+            if (ppp == 0x0021) etype = 0x0800;
+            else if (ppp == 0x0057) etype = 0x86DD;
+            else return;
+        } else {
+            break;
+        }
     }
 
     if (etype == 0x0806) {
@@ -109,56 +268,267 @@ static void ids_parse_pkt(const PacketRecord *pkt, const uint8_t *r, int len,
                             (uint32_t)a[16] << 8 | a[17];
         pi->arp_target_ip = (uint32_t)a[24] << 24 | (uint32_t)a[25] << 16 |
                             (uint32_t)a[26] << 8 | a[27];
+        ids_ip_to_str(pi->arp_sender_ip, pi->src_ip_str, (int)sizeof(pi->src_ip_str));
+        ids_ip_to_str(pi->arp_target_ip, pi->dst_ip_str, (int)sizeof(pi->dst_ip_str));
         return;
     }
 
-    if (etype != 0x0800) return; /* IPv6 ve diğerleri şimdilik atlanır */
-    pi->is_ipv4 = 1;
-    if (l3off + 20 > len) return;
+    const uint8_t *cur = r + l3off;
+    int cur_len = len - l3off;
+    time_t now_ts = time(NULL);
+    uint8_t proto = 0;
+    const uint8_t *l4 = NULL;
+    int l4len = 0;
 
-    const uint8_t *ip = r + l3off;
-    int ihl = (ip[0] & 0x0F) * 4;
-    if (ihl < 20 || l3off + ihl + 4 > len) return;
+    /* L3 + Tunnel decapsulation loop (IP-in-IP, GRE, VXLAN, Geneve; max 3 layers) */
+    for (int layer = 0; layer < 4; layer++) {
+        pi->is_ipv4 = 0;
+        pi->is_ipv6 = 0;
+        proto = 0;
+        l4 = NULL;
+        l4len = 0;
 
-    pi->src_ip = (uint32_t)ip[12] << 24 | (uint32_t)ip[13] << 16 |
-                 (uint32_t)ip[14] << 8 | ip[15];
-    pi->dst_ip = (uint32_t)ip[16] << 24 | (uint32_t)ip[17] << 16 |
-                 (uint32_t)ip[18] << 8 | ip[19];
+        if (etype == 0x0800) {
+            if (cur_len < 20) return;
+            const uint8_t *ip = cur;
+            int ihl = (ip[0] & 0x0F) * 4;
+            if ((ip[0] >> 4) != 4 || ihl < 20 || ihl > cur_len) return;
+            int ip_tot = (ip[2] << 8) | ip[3];
+            int ip_len = cur_len;
+            if (ip_tot >= ihl && ip_tot < ip_len) ip_len = ip_tot;
 
-    uint8_t proto = ip[9];
-    const uint8_t *l4 = ip + ihl;
-    int l4len = len - (l3off + ihl);
+            /* IPv4 Defragmentation */
+            uint16_t frag_field = (uint16_t)((ip[6] << 8) | ip[7]);
+            if (defrag_buf && defrag_cap >= 64 &&
+                ((frag_field & 0x2000u) || (frag_field & 0x1FFFu))) {
+                int dlen = 0, ovl = 0;
+                int drc = warden_defrag_ipv4(ip, ip_len, now_ts,
+                                             defrag_buf, defrag_cap, &dlen, &ovl);
+                if (ovl) {
+                    pi->ip_frag_overlap = 1;
+                    pi->is_ipv4 = 1;
+                    pi->src_ip = (uint32_t)ip[12] << 24 | (uint32_t)ip[13] << 16 |
+                                 (uint32_t)ip[14] << 8 | ip[15];
+                    pi->dst_ip = (uint32_t)ip[16] << 24 | (uint32_t)ip[17] << 16 |
+                                 (uint32_t)ip[18] << 8 | ip[19];
+                    ids_ip_to_str(pi->src_ip, pi->src_ip_str, (int)sizeof(pi->src_ip_str));
+                    ids_ip_to_str(pi->dst_ip, pi->dst_ip_str, (int)sizeof(pi->dst_ip_str));
+                }
+                if (drc == WD_INCOMPLETE || drc == WD_ERROR) {
+                    pi->ip_frag_incomplete = 1;
+                    return;
+                }
+                if (drc == WD_REASSEMBLED && dlen >= 20) {
+                    ip = defrag_buf;
+                    ip_len = dlen;
+                    ihl = (ip[0] & 0x0F) * 4;
+                    if (ihl < 20 || ihl > ip_len) return;
+                }
+            }
+
+            if (ihl + 4 > ip_len) return;
+            pi->is_ipv4 = 1;
+            pi->src_ip = (uint32_t)ip[12] << 24 | (uint32_t)ip[13] << 16 |
+                         (uint32_t)ip[14] << 8 | ip[15];
+            pi->dst_ip = (uint32_t)ip[16] << 24 | (uint32_t)ip[17] << 16 |
+                         (uint32_t)ip[18] << 8 | ip[19];
+            ids_ip_to_str(pi->src_ip, pi->src_ip_str, (int)sizeof(pi->src_ip_str));
+            ids_ip_to_str(pi->dst_ip, pi->dst_ip_str, (int)sizeof(pi->dst_ip_str));
+            proto = ip[9];
+            l4 = ip + ihl;
+            l4len = ip_len - ihl;
+        } else if (etype == 0x86DD) {
+            if (cur_len < 40) return;
+            const uint8_t *ip6 = cur;
+            if ((ip6[0] >> 4) != 6) return;
+            int ip6_plen = (ip6[4] << 8) | ip6[5];
+            int ip6_len = cur_len;
+            if (40 + ip6_plen <= ip6_len) ip6_len = 40 + ip6_plen;
+
+            uint8_t nh = ip6[6];
+            int off = 40;
+            int reassembled_once = 0;
+            for (int ext = 0; ext < 8 && off < ip6_len; ext++) {
+                if (nh == 0 || nh == 43 || nh == 60) {
+                    if (off + 2 > ip6_len) return;
+                    nh = ip6[off];
+                    int elen = ((int)ip6[off + 1] + 1) * 8;
+                    if (off + elen > ip6_len) return;
+                    off += elen;
+                } else if (nh == 51) {
+                    /* Authentication Header */
+                    if (off + 2 > ip6_len) return;
+                    nh = ip6[off];
+                    int elen = ((int)ip6[off + 1] + 2) * 4;
+                    if (off + elen > ip6_len) return;
+                    off += elen;
+                } else if (nh == 44) {
+                    /* IPv6 Fragment Extension Header */
+                    if (off + 8 > ip6_len) return;
+                    if (defrag_buf && defrag_cap >= 64 && !reassembled_once) {
+                        int dlen = 0, ovl = 0;
+                        int drc = warden_defrag_ipv6(ip6, ip6_len, off, now_ts,
+                                                     defrag_buf, defrag_cap, &dlen, &ovl);
+                        if (ovl) {
+                            pi->ip_frag_overlap = 1;
+                            pi->is_ipv6 = 1;
+                            memcpy(pi->src_ip6, ip6 + 8, 16);
+                            memcpy(pi->dst_ip6, ip6 + 24, 16);
+                            inet_ntop(AF_INET6, pi->src_ip6, pi->src_ip_str, sizeof(pi->src_ip_str));
+                            inet_ntop(AF_INET6, pi->dst_ip6, pi->dst_ip_str, sizeof(pi->dst_ip_str));
+                        }
+                        if (drc == WD_INCOMPLETE || drc == WD_ERROR) {
+                            pi->ip_frag_incomplete = 1;
+                            return;
+                        }
+                        if (drc == WD_REASSEMBLED && dlen >= 40) {
+                            ip6 = defrag_buf;
+                            ip6_len = dlen;
+                            nh = ip6[6];
+                            off = 40;
+                            reassembled_once = 1;
+                            continue;
+                        }
+                    }
+                    /* Unfragmented (offset=0, M=0) or defrag unavailable */
+                    nh = ip6[off];
+                    off += 8;
+                } else {
+                    break;
+                }
+            }
+
+            pi->is_ipv6 = 1;
+            pi->src_ip = 0;
+            pi->dst_ip = 0;
+            memcpy(pi->src_ip6, ip6 + 8, 16);
+            memcpy(pi->dst_ip6, ip6 + 24, 16);
+            inet_ntop(AF_INET6, pi->src_ip6, pi->src_ip_str, sizeof(pi->src_ip_str));
+            inet_ntop(AF_INET6, pi->dst_ip6, pi->dst_ip_str, sizeof(pi->dst_ip_str));
+            proto = nh;
+            l4 = ip6 + off;
+            l4len = ip6_len - off;
+        } else {
+            return;
+        }
+
+        /* Check for L3/L4 tunnels (only up to 3 decapsulation layers) */
+        if (pi->tunnel_depth < 3) {
+            if (proto == 4 && l4len >= 20) {
+                /* IPv4-in-IP */
+                etype = 0x0800; cur = l4; cur_len = l4len;
+                pi->tunnel_depth++;
+                continue;
+            }
+            if (proto == 41 && l4len >= 40) {
+                /* IPv6-in-IP */
+                etype = 0x86DD; cur = l4; cur_len = l4len;
+                pi->tunnel_depth++;
+                continue;
+            }
+            if (proto == 47 && l4len >= 4) {
+                /* GRE */
+                uint8_t flags = l4[0];
+                uint16_t gproto = (uint16_t)((l4[2] << 8) | l4[3]);
+                int ghdr = 4 + ((flags & 0x80) ? 4 : 0) +
+                               ((flags & 0x20) ? 4 : 0) +
+                               ((flags & 0x10) ? 4 : 0);
+                if (ghdr < l4len) {
+                    const uint8_t *inner = l4 + ghdr;
+                    int ilen = l4len - ghdr;
+                    if (gproto == 0x0800 || gproto == 0x86DD) {
+                        etype = gproto; cur = inner; cur_len = ilen;
+                        pi->tunnel_depth++;
+                        continue;
+                    } else if (gproto == 0x6558 && ilen >= 14) {
+                        /* Transparent Ethernet Bridging */
+                        uint16_t ie = (uint16_t)((inner[12] << 8) | inner[13]);
+                        int ioff = 14;
+                        if ((ie == 0x8100 || ie == 0x88A8) && ioff + 4 <= ilen) {
+                            ie = (uint16_t)((inner[ioff + 2] << 8) | inner[ioff + 3]);
+                            ioff += 4;
+                        }
+                        if (ie == 0x0800 || ie == 0x86DD) {
+                            etype = ie; cur = inner + ioff; cur_len = ilen - ioff;
+                            pi->tunnel_depth++;
+                            continue;
+                        }
+                    }
+                }
+            }
+            if (proto == 17 && l4len >= 16) {
+                uint16_t udst = (uint16_t)((l4[2] << 8) | l4[3]);
+                if (udst == 4789 && l4len >= 8 + 8 + 14 && (l4[8] & 0x08)) {
+                    /* VXLAN: 8B UDP + 8B VXLAN + inner Ethernet */
+                    const uint8_t *eth = l4 + 16;
+                    int elen = l4len - 16;
+                    uint16_t ie = (uint16_t)((eth[12] << 8) | eth[13]);
+                    int ioff = 14;
+                    if ((ie == 0x8100 || ie == 0x88A8) && ioff + 4 <= elen) {
+                        ie = (uint16_t)((eth[ioff + 2] << 8) | eth[ioff + 3]);
+                        ioff += 4;
+                    }
+                    if (ie == 0x0800 || ie == 0x86DD) {
+                        etype = ie; cur = eth + ioff; cur_len = elen - ioff;
+                        pi->tunnel_depth++;
+                        continue;
+                    }
+                } else if (udst == 6081 && l4len >= 16) {
+                    /* Geneve: 8B UDP + 8B Geneve + opt_len*4 */
+                    int opt_len = (int)(l4[8] & 0x3F) * 4;
+                    uint16_t gp = (uint16_t)((l4[10] << 8) | l4[11]);
+                    int goff = 16 + opt_len;
+                    if (goff < l4len) {
+                        const uint8_t *inner = l4 + goff;
+                        int ilen = l4len - goff;
+                        if (gp == 0x0800 || gp == 0x86DD) {
+                            etype = gp; cur = inner; cur_len = ilen;
+                            pi->tunnel_depth++;
+                            continue;
+                        } else if (gp == 0x6558 && ilen >= 14) {
+                            uint16_t ie = (uint16_t)((inner[12] << 8) | inner[13]);
+                            int ioff = 14;
+                            if (ie == 0x0800 || ie == 0x86DD) {
+                                etype = ie; cur = inner + ioff; cur_len = ilen - ioff;
+                                pi->tunnel_depth++;
+                                continue;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        break;
+    }
 
     if (proto == 6 && l4len >= 20) {
         pi->is_tcp = 1;
-        pi->src_port = (l4[0] << 8) | l4[1];
-        pi->dst_port = (l4[2] << 8) | l4[3];
+        pi->src_port = (uint16_t)((l4[0] << 8) | l4[1]);
+        pi->dst_port = (uint16_t)((l4[2] << 8) | l4[3]);
+        pi->tcp_seq  = ((uint32_t)l4[4] << 24) | ((uint32_t)l4[5] << 16) |
+                       ((uint32_t)l4[6] << 8)  | (uint32_t)l4[7];
         pi->tcp_flags = l4[13] & 0x3F;
         int doff = (l4[12] >> 4) * 4;
         if (doff >= 20 && l4len > doff) {
             pi->payload = l4 + doff;
             pi->payload_len = l4len - doff;
+            /* DNS over TCP (RFC 1035): 2-byte length prefix followed by DNS message */
+            if ((pi->dst_port == 53 || pi->src_port == 53) && pi->payload_len >= 14) {
+                int dlen = (pi->payload[0] << 8) | pi->payload[1];
+                if (dlen >= 12 && dlen + 2 <= pi->payload_len)
+                    ids_parse_dns_msg(pi->payload + 2, dlen, pi);
+            }
         }
     } else if (proto == 17 && l4len >= 8) {
         pi->is_udp = 1;
-        pi->src_port = (l4[0] << 8) | l4[1];
-        pi->dst_port = (l4[2] << 8) | l4[3];
+        pi->src_port = (uint16_t)((l4[0] << 8) | l4[1]);
+        pi->dst_port = (uint16_t)((l4[2] << 8) | l4[3]);
         const uint8_t *pay = l4 + 8;
         int paylen = l4len - 8;
 
         /* DNS (53): 12 baytlık başlık — sorgu VE yanıt (QR + RCODE + QNAME + QTYPE) */
         if ((pi->dst_port == 53 || pi->src_port == 53) && paylen >= 12) {
-            pi->dns_qdcount = (uint16_t)((pay[4] << 8) | pay[5]);
-            pi->dns_is_response = (pay[2] & 0x80) != 0;
-            pi->dns_rcode = pay[3] & 0x0F;
-            pi->is_dns = (pi->dns_qdcount > 0);
-            int q = ids_dns_name(pay, paylen, 12, pi->dns_qname,
-                                 (int)sizeof(pi->dns_qname));
-            if (q > 0) {
-                pi->dns_qname_len = q;
-                if (12 + q + 2 <= paylen)
-                    pi->dns_qtype = (uint16_t)((pay[12 + q] << 8) | pay[12 + q + 1]);
-            }
+            ids_parse_dns_msg(pay, paylen, pi);
         }
         /* mDNS (5353): yanıt A-kaydı — soruları atla, C0 işaretçili yanıtı çöz */
         if (pi->dst_port == 5353 && paylen >= 12) {
@@ -183,8 +553,8 @@ static void ids_parse_pkt(const PacketRecord *pkt, const uint8_t *r, int len,
                 }
             }
         }
-        /* DHCP (67/68): sihirli cookie 0x63825363, opsiyon 12 = hostname */
-        if ((pi->dst_port == 67 || pi->dst_port == 68) && paylen >= 240) {
+        /* DHCPv4 (67/68): sihirli cookie 0x63825363, opsiyon 12 = hostname */
+        if (pi->is_ipv4 && (pi->dst_port == 67 || pi->dst_port == 68) && paylen >= 240) {
             if (pay[236] == 0x63 && pay[237] == 0x82 &&
                 pay[238] == 0x53 && pay[239] == 0x63) {
                 pi->dhcp_op = pay[0];
@@ -203,8 +573,6 @@ static void ids_parse_pkt(const PacketRecord *pkt, const uint8_t *r, int len,
                         memcpy(pi->dhcp_hostname, pay + o + 2, ol);
                         pi->dhcp_hostname[ol] = '\0';
                     }
-                    /* Evil twin/rogue DHCP: mesaj tipi, sunucu kimligi ve
-                     * dagitilan ag gecidi (ilk router) ayristirilir. */
                     if (opt == 53 && ol == 1) {
                         pi->dhcp_msgtype = pay[o + 2];
                     } else if (opt == 54 && ol == 4) {
@@ -222,6 +590,13 @@ static void ids_parse_pkt(const PacketRecord *pkt, const uint8_t *r, int len,
                 }
             }
         }
+        /* DHCPv6 (546/547): 1-byte msg-type + 3-byte transaction-id */
+        if (pi->is_ipv6 && (pi->src_port == 547 || pi->dst_port == 546 ||
+                            pi->src_port == 546 || pi->dst_port == 547) &&
+            paylen >= 4) {
+            pi->is_dhcpv6 = 1;
+            pi->dhcpv6_msgtype = pay[0];
+        }
         /* NBNS (137): ad sorgusu (0x20), 32 bayt kodlanmış ad @pay[13] */
         if (pi->dst_port == 137 && paylen >= 45) {
             if (pay[12] == 0x20) {
@@ -235,6 +610,16 @@ static void ids_parse_pkt(const PacketRecord *pkt, const uint8_t *r, int len,
         }
     } else if (proto == 1 && l4len >= 4) {
         pi->is_icmp = 1;
+    } else if (proto == 58 && l4len >= 4) {
+        pi->is_icmpv6 = 1;
+        pi->icmpv6_type = l4[0];
+        if (pi->icmpv6_type == 134 && l4len >= 16) {
+            /* ICMPv6 Router Advertisement: router lifetime at offset 6..7 */
+            pi->icmpv6_ra_lifetime = (uint16_t)((l4[6] << 8) | l4[7]);
+        } else if (pi->icmpv6_type == 136 && l4len >= 24) {
+            /* ICMPv6 Neighbor Advertisement: target IPv6 at offset 8..23 */
+            memcpy(pi->icmpv6_target, l4 + 8, 16);
+        }
     }
 }
 
@@ -244,26 +629,42 @@ static void ids_ip_to_str(uint32_t ip, char *buf, int len) {
              (ip >> 8) & 0xFF, ip & 0xFF);
 }
 
-/* DNS isim cozucu: label uzunlugu + dize. C0 isaretcisi -1 dondurur;
- * NULL out ile yalnizca tuketilen bayt sayisi hesaplanir. */
+/* DNS isim cozucu (Faz 1): RFC 1035 0xC0 sikistirma isaretcilerini en fazla
+ * 8 atlamayla dongu korumali cozer. Donus degeri: off noktasindan tuketilen
+ * ham tel bayt sayisi (isaretciye gelindiyse 2 bayt dahil). */
 static int ids_dns_name(const uint8_t *d, int dlen, int off, char *out, int outlen) {
-    int o = off, w = 0;
+    if (!d || off < 0 || off >= dlen) return -1;
+    int o = off, w = 0, jumped = 0, consumed = 0, jumps = 0;
+    int seen_ptrs[8];
     while (o < dlen) {
         uint8_t l = d[o];
-        if (l == 0) { o++; break; }
-        if (l & 0xC0) return -1;              /* sikistirma isaretcisi */
+        if (l == 0) {
+            if (!jumped) consumed = (o - off) + 1;
+            break;
+        }
+        if ((l & 0xC0) == 0xC0) {
+            if (o + 1 >= dlen) return -1;
+            int ptr = ((int)(l & 0x3F) << 8) | d[o + 1];
+            if (ptr >= dlen || ptr == o) return -1;
+            for (int j = 0; j < jumps; j++) if (seen_ptrs[j] == ptr) return -1;
+            if (jumps >= 8) return -1;
+            seen_ptrs[jumps++] = ptr;
+            if (!jumped) { consumed = (o - off) + 2; jumped = 1; }
+            o = ptr;
+            continue;
+        }
+        if (l & 0xC0) return -1;
         o++;
         if (o + l > dlen) return -1;
+        if (out && w > 0 && w + 1 < outlen) out[w++] = '.';
         for (int i = 0; i < l; i++) {
             if (out && w + 1 < outlen) out[w++] = (char)d[o + i];
         }
         o += l;
-        if (o < dlen && d[o] != 0) {
-            if (out && w + 1 < outlen) out[w++] = '.';
-        }
     }
-    if (out && w < outlen) out[w] = '\0';
-    return o - off;
+    if (!jumped && consumed == 0) consumed = o - off;
+    if (out && outlen > 0) out[w < outlen ? w : outlen - 1] = '\0';
+    return consumed > 0 ? consumed : -1;
 }
 
 /* NetBIOS 'A' kodlu ad cozucu: her karakter 2 bayt (nibble+'A').
@@ -815,7 +1216,16 @@ void ids_lookup_mitre(const char *sig_name, char *tactic_out, size_t tsz,
         { "mDNS Poison",    "Credential Access",   "T1557.001" },
         { "ARP Spoof",      "Credential Access",   "T1557.002" },
         { "ARP IP",         "Credential Access",   "T1557.002" },
+        { "Router Adv",     "Credential Access",   "T1557.002" },
+        { "NDP",            "Credential Access",   "T1557.002" },
+        { "DHCPv6",         "Credential Access",   "T1557"     },
         { "Rogue DHCP",     "Credential Access",   "T1557"     },
+        { "Fragment Overlap","Defense Evasion",    "T1027"     },
+        { "Segment Overlap", "Defense Evasion",    "T1027"     },
+        { "Fast-Flux",      "Command and Control", "T1568.001" },
+        { "HASSH",          "Command and Control", "T1071"     },
+        { "JA4SSH",         "Command and Control", "T1572"     },
+        { "DNS-over-HTTPS", "Command and Control", "T1071.004" },
         { "Credential",     "Credential Access",   "T1552.001" },
         { "Cleartext",      "Credential Access",   "T1040"     },
         { "Brute",          "Credential Access",   "T1110"     },
@@ -1011,6 +1421,43 @@ static void ids_apply_sonar_risk_boost(const char *target_ip, char *sev_buf, siz
     }
 }
 
+static uint32_t ids_fnv1a_16(const uint8_t b[16]) {
+    uint32_t h = 2166136261u;
+    int nz = 0;
+    for (int i = 0; i < 16; i++) {
+        if (b[i]) nz = 1;
+        h ^= b[i];
+        h *= 16777619u;
+    }
+    return nz ? (h ? h : 1u) : 0u;
+}
+
+static void ids_pi_endpoints_str(const IdsPktInfo *pi,
+                                 char *att_s, size_t asz,
+                                 char *vic_s, size_t vsz,
+                                 uint32_t *att_u32, uint32_t *vic_u32) {
+    if (pi->is_ipv6) {
+        if (pi->src_ip_str[0]) snprintf(att_s, asz, "%s", pi->src_ip_str);
+        else inet_ntop(AF_INET6, pi->src_ip6, att_s, (socklen_t)asz);
+        if (pi->dst_ip_str[0]) snprintf(vic_s, vsz, "%s", pi->dst_ip_str);
+        else inet_ntop(AF_INET6, pi->dst_ip6, vic_s, (socklen_t)vsz);
+        if (att_u32) *att_u32 = ids_fnv1a_16(pi->src_ip6);
+        if (vic_u32) *vic_u32 = ids_fnv1a_16(pi->dst_ip6);
+    } else if (pi->is_arp) {
+        uint32_t att = pi->arp_sender_ip, vic = pi->arp_target_ip;
+        ids_ip_to_str(att, att_s, (int)asz);
+        ids_ip_to_str(vic, vic_s, (int)vsz);
+        if (att_u32) *att_u32 = att;
+        if (vic_u32) *vic_u32 = vic;
+    } else {
+        uint32_t att = pi->src_ip, vic = pi->dst_ip;
+        ids_ip_to_str(att, att_s, (int)asz);
+        ids_ip_to_str(vic, vic_s, (int)vsz);
+        if (att_u32) *att_u32 = att;
+        if (vic_u32) *vic_u32 = vic;
+    }
+}
+
 /* Uyarı üretim çekirdeği. ev_bits==0 veren çağrılar (eski API türevleri)
  * güven 100 kabul edilir ve şiddet düşürülmez; yeni kural blokları kanıt
  * bitlerini vererek güven mekanizmasını aktifleştirir. */
@@ -1020,18 +1467,12 @@ static int ids_raise_alert_ev(const char *sig, const char *sev, double score,
     if (!g_ids.running) return -1;
     platform_mutex_lock(&g_ids_lock);
 
-    /* LAN katmanı saldırgan/kurban: ARP'de src/dst IP alanları 0 kalır,
-     * ham çerçevedeki sender/target IP'leri kullanılır. */
-    uint32_t att = pi->src_ip, vic = pi->dst_ip;
-    if (pi->is_arp) {
-        att = pi->arp_sender_ip;
-        vic = pi->arp_target_ip;
-    }
+    /* LAN katmanı saldırgan/kurban: ARP ve IPv6 dahil tum adres turleri */
+    uint32_t att = 0, vic = 0;
+    char att_s[46], vic_s[46];
+    ids_pi_endpoints_str(pi, att_s, sizeof(att_s), vic_s, sizeof(vic_s), &att, &vic);
 
     /* Persistent False-Positive Suppression check */
-    char att_s[46], vic_s[46];
-    ids_ip_to_str(att, att_s, sizeof(att_s));
-    ids_ip_to_str(vic, vic_s, sizeof(vic_s));
     if (ids_is_suppressed_locked(sig, att_s, vic_s, desc)) {
         g_ids.suppressed_fps++;
         platform_mutex_unlock(&g_ids_lock);
@@ -1070,8 +1511,8 @@ static int ids_raise_alert_ev(const char *sig, const char *sev, double score,
     uint64_t my_seq = ++g_alert_seq;
     a->alert_seq = my_seq;
     strncpy(a->sig_name, sig, sizeof(a->sig_name) - 1);
-    ids_ip_to_str(att, a->src_ip, sizeof(a->src_ip));
-    ids_ip_to_str(vic, a->dst_ip, sizeof(a->dst_ip));
+    snprintf(a->src_ip, sizeof(a->src_ip), "%s", att_s);
+    snprintf(a->dst_ip, sizeof(a->dst_ip), "%s", vic_s);
     a->src_port = pi->src_port;
     a->dst_port = pi->dst_port;
     a->score = score;
@@ -1085,7 +1526,9 @@ static int ids_raise_alert_ev(const char *sig, const char *sev, double score,
     a->evidence_bits = ev_bits;
     strncpy(a->fp_reason, fp_reason,
             sizeof(a->fp_reason) - 1);
-    a->direction = ids_classify_direction_u32(att, vic, pi->is_arp);
+    a->direction = pi->is_ipv6
+        ? ids_classify_direction_str(att_s, vic_s)
+        : ids_classify_direction_u32(att, vic, pi->is_arp);
     if (g_ext_mitre_id[0]) {
         snprintf(a->mitre_tactic, sizeof(a->mitre_tactic), "%s",
                  g_ext_mitre_tactic[0] ? g_ext_mitre_tactic : "Initial Access");
@@ -1107,9 +1550,8 @@ static int ids_raise_alert_ev(const char *sig, const char *sev, double score,
 
     g_ids.total_alerts++;
 
-    /* LAN katmanı: uyarı kaynak/hedef host skorlarına işlenir (indirilmiş
-     * şiddetle). */
-    {
+    /* LAN katmanı: IPv4 host skorları ve olay korelasyonu */
+    if (!pi->is_ipv6) {
         uint32_t pts = ids_sev_points(out_sev);
         uint32_t fl  = ids_sig_flags(sig);
         ids_host_credit(att, pts, fl);
@@ -1167,6 +1609,11 @@ static int ids_raise_alert(const char *sig, const char *sev, double score,
  * cercevedeki sender/target IP'leri (pi->src_ip/dst_ip ARP'de 0 kalir). */
 static void ids_alert_endpoints(const IdsPktInfo *pi, uint32_t *att,
                                 uint32_t *vic) {
+    if (pi->is_ipv6) {
+        *att = ids_fnv1a_16(pi->src_ip6);
+        *vic = ids_fnv1a_16(pi->dst_ip6);
+        return;
+    }
     *att = pi->src_ip;
     *vic = pi->dst_ip;
     if (pi->is_arp) {
@@ -1196,11 +1643,8 @@ static void ids_dedup_release(const char *sig, uint32_t att, uint32_t vic) {
 static int ids_aggregate_alert(const char *sig, const IdsPktInfo *pi,
                                const char *desc, uint8_t ev_bits, uint8_t conf) {
     if (!sig || !desc) return 0;
-    uint32_t att, vic;
-    ids_alert_endpoints(pi, &att, &vic);
     char satt[46], svic[46];
-    ids_ip_to_str(att, satt, sizeof(satt));
-    ids_ip_to_str(vic, svic, sizeof(svic));
+    ids_pi_endpoints_str(pi, satt, sizeof(satt), svic, sizeof(svic), NULL, NULL);
     /* Satirlar ids_raise_alert_ev() icinde pi->src_ip/pi->dst_ip ile
      * doldurulur; ARP'de bu iki alan 0.0.0.0 kalir ve ikinci gecis farkli
      * ARP saldirganlarini karistirirdi -> ARP icin tek gecis. */
@@ -1382,9 +1826,117 @@ typedef struct {
     int      dns_pending_tunnel;   /* tunel sezgiseli tuttu */
     int      dns_long_label_count; /* [D5] 60 sn pencerede uzun label sayisi */
     time_t   dns_long_label_window;/* [D5] uzun label penceresi baslangici */
+    uint32_t dns_resp_count;       /* Faz 1: alinan toplam DNS yaniti */
+    uint32_t dns_nxdomain_count;   /* Faz 1: alinan NXDOMAIN yanit sayisi */
+    int      dns_nx_alerted;       /* Faz 1: NXDOMAIN firtinasi uyarildi */
+    int      dns_tunnel_hits;      /* Faz 1: 60 sn pencerede yuksek entropi / TXT hit */
+    time_t   dns_tunnel_win;       /* Faz 1: tunel pencere baslangici */
     time_t   last_seen;
     int      active;
 } IdsHost;
+
+/* ---- Faz 1: Shannon Entropy + Fast-Flux C2 Tracker ---- */
+static double ids_label_shannon_entropy(const char *s, int len) {
+    if (!s || len <= 0) return 0.0;
+    int freq[256] = {0};
+    for (int i = 0; i < len; i++) {
+        unsigned char c = (unsigned char)s[i];
+        if (c >= 'A' && c <= 'Z') c = (unsigned char)(c + 32);
+        freq[c]++;
+    }
+    double ent = 0.0;
+    for (int i = 0; i < 256; i++) {
+        if (freq[i] > 0) {
+            double p = (double)freq[i] / (double)len;
+            ent -= p * log2(p);
+        }
+    }
+    return ent;
+}
+
+#define IDS_FF_MAX    64
+#define IDS_FF_WINDOW 600
+#define IDS_FF_IPS    12
+typedef struct {
+    char     domain[128];
+    uint32_t ips[IDS_FF_IPS];
+    int      ip_count;
+    uint32_t min_ttl;
+    time_t   first_seen;
+    time_t   last_seen;
+    time_t   last_alert;
+    int      active;
+} IdsFastFlux;
+
+static IdsFastFlux g_fastflux[IDS_FF_MAX];
+
+static void ids_registrable_domain(const char *qname, char *out, int outsz);
+static int  ids_domain_trusted(const char *reg);
+
+static void ids_fastflux_observe(const IdsPktInfo *pi) {
+    if (!pi || !pi->dns_is_response || !pi->dns_qname[0] || pi->dns_ans_ip_count <= 0) return;
+    char reg[128];
+    ids_registrable_domain(pi->dns_qname, reg, (int)sizeof(reg));
+    if (!reg[0] || ids_domain_trusted(reg)) return;
+    /* Ignore local/noise domains */
+    if (strstr(reg, ".local") || strstr(reg, ".arpa") || strstr(reg, ".lan")) return;
+
+    time_t now = time(NULL);
+    int slot = -1, free_i = -1, old_i = 0;
+    for (int i = 0; i < IDS_FF_MAX; i++) {
+        if (g_fastflux[i].active && now - g_fastflux[i].first_seen > IDS_FF_WINDOW)
+            g_fastflux[i].active = 0;
+        if (g_fastflux[i].active && strcasecmp(g_fastflux[i].domain, reg) == 0) {
+            slot = i; break;
+        }
+        if (!g_fastflux[i].active && free_i < 0) free_i = i;
+        if (g_fastflux[i].last_seen < g_fastflux[old_i].last_seen) old_i = i;
+    }
+    if (slot < 0) {
+        slot = (free_i >= 0) ? free_i : old_i;
+        memset(&g_fastflux[slot], 0, sizeof(IdsFastFlux));
+        g_fastflux[slot].active = 1;
+        snprintf(g_fastflux[slot].domain, sizeof(g_fastflux[slot].domain), "%s", reg);
+        g_fastflux[slot].first_seen = now;
+        g_fastflux[slot].min_ttl = 0xFFFFFFFFu;
+    }
+    IdsFastFlux *ff = &g_fastflux[slot];
+    ff->last_seen = now;
+    if (pi->dns_min_ttl < ff->min_ttl) ff->min_ttl = pi->dns_min_ttl;
+    for (int k = 0; k < pi->dns_ans_ip_count; k++) {
+        uint32_t ip = pi->dns_ans_ips[k];
+        if (!ip || wardensig_ip_is_private(ip)) continue;
+        int dup = 0;
+        for (int j = 0; j < ff->ip_count; j++) if (ff->ips[j] == ip) { dup = 1; break; }
+        if (!dup && ff->ip_count < IDS_FF_IPS) ff->ips[ff->ip_count++] = ip;
+    }
+    if (ff->ip_count >= 6 && ff->min_ttl <= 300 &&
+        (ff->last_alert == 0 || now - ff->last_alert >= IDS_ALERT_COOLDOWN * 5)) {
+        ff->last_alert = now;
+        char desc[192];
+        snprintf(desc, sizeof(desc),
+                 "Fast-Flux C2 domain %s resolved to %d distinct external IPs "
+                 "with low TTL (%us) within %ds",
+                 ff->domain, ff->ip_count, (unsigned)ff->min_ttl,
+                 (int)(now - ff->first_seen));
+        ids_raise_alert_ev("Fast-Flux C2 Domain Detected", "HIGH",
+                           SCORE_YUKSEK, pi, desc,
+                           IDS_EV_REPEATED | IDS_EV_PAYLOAD_MATCH);
+    }
+}
+
+static int ids_is_known_doh_host(const char *sni) {
+    if (!sni || !sni[0]) return 0;
+    static const char *k_doh[] = {
+        "dns.google", "cloudflare-dns.com", "mozilla.cloudflare-dns.com",
+        "dns.quad9.net", "doh.opendns.com", "dns.nextdns.io",
+        "doh.cleanbrowsing.org", "dns.adguard-dns.com", "doh.dns.sb"
+    };
+    for (unsigned i = 0; i < sizeof(k_doh) / sizeof(k_doh[0]); i++) {
+        if (strcasecmp(sni, k_doh[i]) == 0) return 1;
+    }
+    return 0;
+}
 
 /* Sprint 2: dahili host kapasitesi heap'te buyutuldu (GUI snapshot
  * struct'i IDS_MAX_HOSTS=128 ile sabit kaldi; API uyumlulugu korunur). */
@@ -1808,64 +2360,109 @@ static void ids_flow_update(const IdsPktInfo *pi, const PacketRecord *pkt) {
         if (pi->dst_port == 137 && pi->nbns_name[0] && sh)
             ids_hostname_learn(pi->src_ip, pi->nbns_name);
 
-        /* DNS sorgusu (kapsamdaki kaynak): DGA sayaci + tunel sezgiseli.
-         * Gurultu filtresi: PTR (.arpa), mDNS (.local) ve yerel adlar hic
-         * sayilmaz; ayni sitenin alt alanlari tek SLD sayilir; sayaca
-         * yalnizca rastgele gorunumlu SLD'ler girer. */
-        if (pi->dst_port == 53 && !pi->dns_is_response && pi->dns_qdcount > 0 &&
-            pi->dns_qname[0] && sh) {
-            const char *qn = pi->dns_qname;
-            int noise = (strchr(qn, '.') == NULL);
-            for (size_t i = 0;
-                 i < sizeof(k_dns_noise_sfx) / sizeof(k_dns_noise_sfx[0]);
-                 i++) {
-                if (strstr(qn, k_dns_noise_sfx[i])) { noise = 1; break; }
-            }
-            if (!noise) {
-                char reg[256];
-                time_t now = time(NULL);
-                ids_registrable_domain(qn, reg, (int)sizeof(reg));
-                sh->dns_qcount++;
-                /* Guvenilir saglayici (CDN/bulut): DGA/tunel
-                 * sayaci beslenmez; qcount yalnizca istatistik icin artar. */
-                if (!ids_domain_trusted(reg)) {
-                    int dup = 0;
-                    for (int i = 0; i < (int)sh->dns_dcount && i < 40; i++) {
-                        if (strcmp(sh->dns_domains[i], reg) == 0) { dup = 1; break; }
-                    }
-                    if (!dup && sh->dns_dcount < 40 && ids_sld_suspicious(reg)) {
-                        strncpy(sh->dns_domains[sh->dns_dcount], reg,
-                                sizeof(sh->dns_domains[0]) - 1);
-                        sh->dns_dcount++;
-                    }
-
-                    /* Tunel + uzun-label sezgiseli: ilk label >= MIN karakter,
-                     * hem rakam hem harf, tire yok. Tunel uyarisi tek seferlik;
-                     * uzun-label sayaci DGA_LONG_LABEL_WIN suresi boyunca birikir. */
-                    const char *p = qn;
-                    int l = 0;
-                    while (*p && *p != '.') { l++; p++; }
-                    int digits = 0, letters = 0, hyph = 0;
-                    for (int k = 0; k < l; k++) {
-                        char c = qn[k];
-                        if (c >= '0' && c <= '9') digits++;
-                        else if ((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z')) letters++;
-                        else if (c == '-') hyph++;
-                    }
-                    if (l >= DGA_LONG_LABEL_MIN && digits > 0 && letters > 0 &&
-                        hyph == 0) {
-                        if (!sh->dns_pending_tunnel) sh->dns_pending_tunnel = 1;
-                        if (sh->dns_long_label_window == 0)
-                            sh->dns_long_label_window = now;
-                        if (now - sh->dns_long_label_window > DGA_LONG_LABEL_WIN) {
-                            sh->dns_long_label_window = now;
-                            sh->dns_long_label_count = 0;
+        /* DNS sorgusu VE yaniti (UDP/53 veya TCP/53): DGA (SLD + NXDOMAIN orani),
+         * Shannon entropi + TXT boyutu DNS tunelleme, ve Fast-Flux C2 analizi. */
+        if ((pi->dst_port == 53 || pi->src_port == 53) && pi->is_dns) {
+            time_t now = time(NULL);
+            if (pi->dns_is_response) {
+                /* Response -> credit destination client host */
+                IdsHost *ch = ids_ip_in_scope(pi->dst_ip)
+                                  ? ids_host_get_or_create(pi->dst_ip) : NULL;
+                if (ch) {
+                    ch->dns_resp_count++;
+                    if (pi->dns_rcode == 3) ch->dns_nxdomain_count++;
+                    if (pi->dns_txt_bytes >= 180) {
+                        if (ch->dns_tunnel_win == 0 || now - ch->dns_tunnel_win > 60) {
+                            ch->dns_tunnel_win = now;
+                            ch->dns_tunnel_hits = 0;
                         }
-                        sh->dns_long_label_count++;
+                        ch->dns_tunnel_hits++;
+                        if (ch->dns_tunnel_hits >= 3) ch->dns_pending_tunnel = 1;
+                    }
+                    if (!ch->dns_nx_alerted && ch->dns_nxdomain_count >= 15 &&
+                        ch->dns_nxdomain_count * 100 >= ch->dns_resp_count * 60) {
+                        ch->dns_nx_alerted = 1;
+                        ch->flags |= IDS_F_DNS;
+                        ch->attack_score += 20;
+                        if (ch->attack_score > 100) ch->attack_score = 100;
+                        IdsPktInfo npi = *pi;
+                        npi.src_ip = pi->dst_ip;
+                        npi.dst_ip = pi->src_ip;
+                        char ndesc[160];
+                        snprintf(ndesc, sizeof(ndesc),
+                                 "High NXDOMAIN ratio: %u/%u DNS responses (%.0f%%) - DGA C2 storm",
+                                 ch->dns_nxdomain_count, ch->dns_resp_count,
+                                 100.0 * (double)ch->dns_nxdomain_count / (double)ch->dns_resp_count);
+                        ids_raise_alert_ev("Suspected DGA (NXDOMAIN Storm)", "CRITICAL",
+                                           SCORE_KRITIK, &npi, ndesc,
+                                           IDS_EV_REPEATED | IDS_EV_THRESHOLD_MET);
+                    }
+                }
+                if (pi->dns_ans_ip_count > 0) ids_fastflux_observe(pi);
+            } else if (pi->dns_qdcount > 0 && pi->dns_qname[0] && sh) {
+                const char *qn = pi->dns_qname;
+                int noise = (strchr(qn, '.') == NULL);
+                for (size_t i = 0;
+                     i < sizeof(k_dns_noise_sfx) / sizeof(k_dns_noise_sfx[0]);
+                     i++) {
+                    if (strstr(qn, k_dns_noise_sfx[i])) { noise = 1; break; }
+                }
+                if (!noise) {
+                    char reg[256];
+                    ids_registrable_domain(qn, reg, (int)sizeof(reg));
+                    sh->dns_qcount++;
+                    if (!ids_domain_trusted(reg)) {
+                        int dup = 0;
+                        for (int i = 0; i < (int)sh->dns_dcount && i < 40; i++) {
+                            if (strcmp(sh->dns_domains[i], reg) == 0) { dup = 1; break; }
+                        }
+                        if (!dup && sh->dns_dcount < 40 && ids_sld_suspicious(reg)) {
+                            strncpy(sh->dns_domains[sh->dns_dcount], reg,
+                                    sizeof(sh->dns_domains[0]) - 1);
+                            sh->dns_dcount++;
+                        }
+
+                        /* Faz 1: Shannon-entropy DNS tunneling (requires >=24B high-entropy
+                         * leftmost label repeated >=3x in 60s -> eliminates 1-packet vercel/CDN FPs!) */
+                        const char *p = qn;
+                        int l = 0;
+                        while (*p && *p != '.') { l++; p++; }
+                        int digits = 0, letters = 0, hyph = 0;
+                        for (int k = 0; k < l; k++) {
+                            char c = qn[k];
+                            if (c >= '0' && c <= '9') digits++;
+                            else if ((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z')) letters++;
+                            else if (c == '-') hyph++;
+                        }
+                        if (l >= DGA_LONG_LABEL_MIN && digits > 0 && letters > 0 && hyph == 0) {
+                            if (sh->dns_long_label_window == 0 ||
+                                now - sh->dns_long_label_window > DGA_LONG_LABEL_WIN) {
+                                sh->dns_long_label_window = now;
+                                sh->dns_long_label_count = 0;
+                            }
+                            sh->dns_long_label_count++;
+                        }
+                        if (l >= 24 && digits > 0 && letters > 0) {
+                            double ent = ids_label_shannon_entropy(qn, l);
+                            if (ent >= 3.6) {
+                                if (sh->dns_tunnel_win == 0 || now - sh->dns_tunnel_win > 60) {
+                                    sh->dns_tunnel_win = now;
+                                    sh->dns_tunnel_hits = 0;
+                                }
+                                sh->dns_tunnel_hits++;
+                                if (sh->dns_tunnel_hits >= 3 && !sh->dns_pending_tunnel)
+                                    sh->dns_pending_tunnel = 1;
+                            }
+                        }
                     }
                 }
             }
         }
+    }
+    /* DNS over TCP/53 responses & queries */
+    if (pi->is_tcp && pi->is_dns && (pi->dst_port == 53 || pi->src_port == 53)) {
+        if (pi->dns_is_response && pi->dns_ans_ip_count > 0)
+            ids_fastflux_observe(pi);
     }
 }
 
@@ -2497,23 +3094,6 @@ static const IdsSig g_sigs[] = {
 };
 #define IDS_SIG_COUNT (int)(sizeof(g_sigs) / sizeof(g_sigs[0]))
 
-static int ids_mem_ci_find_pos(const uint8_t *hay, int hlen, const char *needle) {
-    int nlen = (int)strlen(needle);
-    if (nlen == 0 || nlen > hlen) return -1;
-    for (int i = 0; i + nlen <= hlen; i++) {
-        int j = 0;
-        for (; j < nlen; j++) {
-            char a = (char)hay[i + j];
-            char b = needle[j];
-            if (a >= 'A' && a <= 'Z') a = (char)(a + 32);
-            if (b >= 'A' && b <= 'Z') b = (char)(b + 32);
-            if (a != b) break;
-        }
-        if (j == nlen) return i;
-    }
-    return -1;
-}
-
 /* FP DUZELTMESI: yapisal karakterle ('-' gibi) baslayan imzalar icin sol
  * sinir kontrolu. "Accept-Encoding: gzip" baslikindaki "-Enc" dizisi,
  * "-enc" (PowerShell EncodedCommand) imzasiyla buyuk/kucuk harf duyarsiz
@@ -2534,10 +3114,6 @@ static int ids_sig_left_boundary_ok(const uint8_t *p, int pos, const char *needl
                       (prev >= 'A' && prev <= 'Z') ||
                       (prev >= 'a' && prev <= 'z'));
     return !prev_alnum;
-}
-
-static int ids_mem_ci_find(const uint8_t *hay, int hlen, const char *needle) {
-    return ids_mem_ci_find_pos(hay, hlen, needle) >= 0;
 }
 
 static int ids_mem_has_run(const uint8_t *p, int n, uint8_t byte, int min_run) {
@@ -2598,12 +3174,18 @@ static void ids_excerpt(const uint8_t *p, int n, char *out, int outlen) {
 static void ids_build_pkt_view(const IdsPktInfo *pi, const uint8_t *p, int scan,
                                int is_request, const char *sni, WsPktView *pv) {
     memset(pv, 0, sizeof(*pv));
-    pv->proto = pi->is_tcp ? 6 : (pi->is_udp ? 17 : (pi->is_icmp ? 1 : 0));
+    pv->proto = pi->is_tcp ? 6 : (pi->is_udp ? 17 : (pi->is_icmp ? 1 : (pi->is_icmpv6 ? 58 : 0)));
     pv->src_ip = pi->src_ip;
     pv->dst_ip = pi->dst_ip;
+    pv->is_ipv6 = pi->is_ipv6;
+    if (pi->is_ipv6) {
+        pv->src_ip6 = pi->src_ip6;
+        pv->dst_ip6 = pi->dst_ip6;
+    }
     pv->src_port = pi->src_port;
     pv->dst_port = pi->dst_port;
     pv->tcp_flags = pi->tcp_flags;
+    pv->established = pi->tcp_established ? 1 : 0;
     pv->is_request = is_request;
     pv->payload = p;
     pv->payload_len = scan;
@@ -2696,12 +3278,14 @@ static void ids_ext_engine_init(void) {
     wardensig_responder_reset();
     wardensig_exfil_reset();
     wardensig_kerberos_reset();
+    wardensig_ja4ssh_reset();
+    wardensig_flowbits_reset();
     extn = wardensig_ext_rule_count();
     wardensig_unlock();
-    g_ids.rule_count = 22 + extn;
+    g_ids.rule_count = 26 + extn;
 }
 
-static void ids_check_payload(const IdsPktInfo *pi) {
+static void ids_check_payload_ex(const IdsPktInfo *pi, int bypass_tls_skip) {
     const uint8_t *p = pi->payload;
     int n = pi->payload_len;
     int scan, is_request;
@@ -2711,20 +3295,32 @@ static void ids_check_payload(const IdsPktInfo *pi) {
     IdsTracker *tr;
 
     if (!p || n <= 0) return;
-    /* TLS portlari: icerik sifreli oldugu icin imza
-     * aramasi yalnizca yanlis pozitif uretir (sifreli baytlar desen
-     * taklit edebilir). */
-    if (ids_port_is_tls(pi->src_port) || ids_port_is_tls(pi->dst_port)) return;
+    /* WARDEN v4: Only skip TLS ports when payload genuinely starts with a TLS
+     * record header (0x14..0x17 0x03) — cleartext C2/HTTP hiding on 443/8443
+     * is now inspected instead of blindly bypassed! */
+    if (!bypass_tls_skip &&
+        (ids_port_is_tls(pi->src_port) || ids_port_is_tls(pi->dst_port))) {
+        if (n >= 2 && p[0] >= 0x14 && p[0] <= 0x17 && p[1] == 0x03)
+            return;
+    }
     scan = n < IDS_PAYLOAD_SCAN ? n : IDS_PAYLOAD_SCAN;
 
-    /* IsteK yonu: kaynak port >= 1024 ise istemci istegi kabul et.
-     * Servis yanitlarinda (sport < 1024, orn. 80/443/53) yalnizca
-     * request_only olmayan imzalar aranir. */
+    /* Direction detection: default src_port >= 1024, overridden by explicit
+     * HTTP request verb or HTTP/1.x|HTTP/2 response line (prevents FPs on
+     * high-port HTTP servers like 3000/8000/8080!). */
     is_request = (pi->src_port >= 1024);
+    if (n >= 7 && (memcmp(p, "HTTP/1.", 7) == 0 || memcmp(p, "HTTP/2 ", 7) == 0)) {
+        is_request = 0;
+    } else if (n >= 4 && (memcmp(p, "GET ", 4) == 0 || memcmp(p, "POST ", 5) == 0 ||
+                          memcmp(p, "PUT ", 4) == 0 || memcmp(p, "HEAD ", 5) == 0 ||
+                          memcmp(p, "DELETE ", 7) == 0 || memcmp(p, "PATCH ", 6) == 0 ||
+                          memcmp(p, "OPTIONS ", 8) == 0)) {
+        is_request = 1;
+    }
 
     /* Yuksek entropili (sifreli/komprese) akis: L7 imzasi
      * ve sled aramasi anlamsizdir; rastgele baytlar yanlis eslesme yapar. */
-    if (ids_payload_likely_encrypted(p, n)) return;
+    if (!bypass_tls_skip && ids_payload_likely_encrypted(p, n)) return;
 
     /* Sprint 2: tam payload, Aho-Corasick coklu desen (yerlesik + harici) */
     ids_payload_sig_scan(pi, p, scan, is_request, 0);
@@ -2741,7 +3337,8 @@ static void ids_check_payload(const IdsPktInfo *pi) {
             uint32_t sid = 0;
             if (wardensig_ext_rule_get(midxs[mi], &sig, &sev, &sc, NULL) != 0) continue;
             wardensig_ext_rule_get_meta(midxs[mi], &sid, &mtac, &mid);
-            snprintf(k2, sizeof(k2), "XM|%d|%u", midxs[mi], pi->src_ip);
+            snprintf(k2, sizeof(k2), "XM|%d|%u", midxs[mi],
+                     pi->is_ipv6 ? ids_fnv1a_16(pi->src_ip6) : pi->src_ip);
             tr = ids_tracker_get(k2);
             if (!tr) continue;
             ids_tracker_bump(tr, 0);
@@ -2757,9 +3354,9 @@ static void ids_check_payload(const IdsPktInfo *pi) {
         }
     }
 
-    /* HTTP normalizasyonu: URL-decode + path sikistirma + kucuk harf.
-     * Orijinal tampon ile eslesmeyen gizlenmis payload'lari yakalar. */
-    if (scan > 0) {
+    /* HTTP normalizasyonu: yalnizca URL/path/encoded icerik goruldugunde calisir */
+    if (scan > 0 && (memchr(p, '%', (size_t)scan) || memchr(p, '/', (size_t)scan) ||
+                     memchr(p, '\\', (size_t)scan) || memchr(p, '+', (size_t)scan))) {
         int ncap = scan * 4 + 32;
         if (ncap > 49152) ncap = 49152;
         char *nbuf = (char *)malloc((size_t)ncap);
@@ -2772,21 +3369,12 @@ static void ids_check_payload(const IdsPktInfo *pi) {
         }
     }
 
-    /* Shellcode sled'leri: NOP (0x90) / INT3 (0xCC) serileri.
-     *  Esik normalde 16; binary protokol portlarinda 32
-     * (SMB/DB akislarinda 0x90/0xCC rastgele dolgu olarak gorulebilir). */
-    /* FP DUZELTMESI: yanit yonu (src_port < 1024) icerikleri — CDN/binary
-     * indirmelerde (or. Fastly 199.232.x:80, dosya icindeki 0xCC fonksiyon
-     * dolgusu) >=16 ardIsIk 0xCC KRITIK "Shellcode (INT3-sled)" FP
-     * uretiyordu (gercek trafikle dogrulandi). Yanit yonunde esik ikiye
-     * katlanir (32; binary-proto esigiyla ayni); istek yonunde 16 kalir
-     * (istek tasimali gercek shellcode TP'si korunur). Yanit yonundeki
-     * buyuk sled TP'si (>=32) hala tetiklenir. */
     int sl_edge = (!is_request ||
                    ids_port_is_binary_proto(pi->src_port) ||
                    ids_port_is_binary_proto(pi->dst_port)) ? 32 : 16;
+    uint32_t src_key = pi->is_ipv6 ? ids_fnv1a_16(pi->src_ip6) : pi->src_ip;
     if (ids_mem_has_run(p, n, 0x90, sl_edge)) {
-        snprintf(k2, sizeof(k2), "G|NOP|%u", pi->src_ip);
+        snprintf(k2, sizeof(k2), "G|NOP|%u", src_key);
         tr = ids_tracker_get(k2);
         if (tr) {
             ids_tracker_bump(tr, 0);
@@ -2800,7 +3388,7 @@ static void ids_check_payload(const IdsPktInfo *pi) {
         }
     }
     if (ids_mem_has_run(p, n, 0xCC, sl_edge)) {
-        snprintf(k2, sizeof(k2), "G|INT3|%u", pi->src_ip);
+        snprintf(k2, sizeof(k2), "G|INT3|%u", src_key);
         tr = ids_tracker_get(k2);
         if (tr) {
             ids_tracker_bump(tr, 0);
@@ -2813,6 +3401,10 @@ static void ids_check_payload(const IdsPktInfo *pi) {
             }
         }
     }
+}
+
+static void ids_check_payload(const IdsPktInfo *pi) {
+    ids_check_payload_ex(pi, 0);
 }
 
 /* ==================================================================
@@ -2833,7 +3425,19 @@ static void ids_ext_check(const IdsPktInfo *pi, const PacketRecord *pkt) {
     /* --- Telemetry Meta-Log: Flow + HTTP + SMB/SSH/RDP/Kerberos --- */
     char sip_s[46] = {0}, dip_s[46] = {0};
     uint8_t pdir = IDS_DIR_UNKNOWN;
-    if (pi->is_ipv4) {
+    if (pi->is_ipv6) {
+        if (pi->src_ip_str[0]) snprintf(sip_s, sizeof(sip_s), "%s", pi->src_ip_str);
+        else inet_ntop(AF_INET6, pi->src_ip6, sip_s, sizeof(sip_s));
+        if (pi->dst_ip_str[0]) snprintf(dip_s, sizeof(dip_s), "%s", pi->dst_ip_str);
+        else inet_ntop(AF_INET6, pi->dst_ip6, dip_s, sizeof(dip_s));
+        pdir = ids_classify_direction_str(sip_s, dip_s);
+        uint8_t pr = pi->is_tcp ? 6 : (pi->is_udp ? 17 : (pi->is_icmpv6 ? 58 : 0));
+        telemetry_record_flow(sip_s, pi->src_port, dip_s, pi->dst_port, pr, pdir,
+                              1, (uint64_t)(pkt && pkt->length > 0 ? pkt->length : pi->payload_len + 60),
+                              "local", NULL, 0, NULL,
+                              (pi->is_tcp && (pi->tcp_flags & 0x02) && !(pi->tcp_flags & 0x10)) ? "SYN" : "ESTAB",
+                              0);
+    } else if (pi->is_ipv4) {
         ids_ip_to_str(pi->src_ip, sip_s, sizeof(sip_s));
         ids_ip_to_str(pi->dst_ip, dip_s, sizeof(dip_s));
         pdir = ids_classify_direction_u32(pi->src_ip, pi->dst_ip, 0);
@@ -2884,8 +3488,21 @@ static void ids_ext_check(const IdsPktInfo *pi, const PacketRecord *pkt) {
                     if (ualen >= sizeof(ua)) ualen = sizeof(ua) - 1;
                     memcpy(ua, ual, ualen);
                 }
-                telemetry_record_http(sip_s, dip_s, pi->dst_port, pdir,
-                                      meth, host, uri, ua, 0);
+                char ja4h[64] = {0};
+                wardensig_http_ja4h(pi->payload, pi->payload_len, ja4h, sizeof(ja4h));
+                telemetry_record_http_ex(sip_s, dip_s, pi->dst_port, pdir,
+                                         meth, host, uri, ua, ja4h, 0);
+                /* DoH over HTTP/cleartext or decrypted TLS detection */
+                if ((strstr(uri, "/dns-query") != NULL &&
+                     (strcasestr(htmp, "application/dns-message") != NULL ||
+                      strstr(uri, "dns=") != NULL))) {
+                    char ddesc[192];
+                    snprintf(ddesc, sizeof(ddesc),
+                             "DNS-over-HTTPS (DoH) request to %s%s (JA4H=%s)",
+                             host[0] ? host : dip_s, uri, ja4h[0] ? ja4h : "-");
+                    ids_raise_alert_ev("DNS-over-HTTPS (DoH) Evasion Traffic", "MEDIUM",
+                                       SCORE_ORTA, pi, ddesc, IDS_EV_PAYLOAD_MATCH);
+                }
             }
         }
 
@@ -2937,12 +3554,15 @@ static void ids_ext_check(const IdsPktInfo *pi, const PacketRecord *pkt) {
         }
     }
 
-    /* --- TLS ClientHello: JA3 / JA4 / SNI --- */
+    /* --- TLS ClientHello: JA3 / JA4 / SNI + DoH + QUIC v1/v2 ML-KEM --- */
     char sni[128] = {0};
+    char ja3[64] = {0}, ja4[64] = {0};
+    char cert_subj[128] = {0}, cert_iss[128] = {0}, cert_fp[72] = {0};
+    char ssh_hassh[40] = {0};
+
     if (pi->is_tcp && pi->payload && pi->payload_len >= 6 &&
         pi->payload[0] == 0x16 && pi->payload[1] == 0x03 &&
         pi->payload[5] == 0x01) {
-        char ja3[64] = {0}, ja4[64] = {0};
         if (wardensig_tls_clienthello(pi->payload, pi->payload_len,
                                       ja3, sizeof(ja3), ja4, sizeof(ja4),
                                       sni, sizeof(sni)) > 0) {
@@ -2977,8 +3597,9 @@ static void ids_ext_check(const IdsPktInfo *pi, const PacketRecord *pkt) {
                                     SCORE_KRITIK, pi, desc);
                 }
             }
+            const char *note = badname ? badname : (ids_is_known_doh_host(sni) ? "DoH Resolver" : "");
             telemetry_record_tls(sip_s, dip_s, pi->dst_port, pdir,
-                                 sni, ja3, ja4, "", badname ? badname : "", tls_ti);
+                                 sni, ja3, ja4, "", note, tls_ti);
             if (!ids_is_self_control_plane(pi->dst_ip, pi->dst_port) &&
                 (wardensig_beacon_observe(pi->src_ip, pi->dst_ip, pi->dst_port,
                                           ts, desc, sizeof(desc)) ||
@@ -2992,51 +3613,143 @@ static void ids_ext_check(const IdsPktInfo *pi, const PacketRecord *pkt) {
         }
     }
 
-    /* --- TLS ServerHello: JA3S (C2 Server Fingerprint) --- */
+    /* --- QUIC v1/v2 Initial (UDP/443, UDP/8443): Multi-packet ML-KEM SNI + QUIC JA4 --- */
+    if (pi->is_udp && pi->payload && pi->payload_len >= 40 &&
+        (pi->dst_port == 443 || pi->src_port == 443 ||
+         pi->dst_port == 8443 || pi->src_port == 8443)) {
+        if (quic_initial_inspect(pi->payload, pi->payload_len,
+                                 sni, (int)sizeof(sni),
+                                 ja4, (int)sizeof(ja4))) {
+            int q_ti = 0;
+            if (sni[0] && wardensig_ioc_check_domain(sni, hit, sizeof(hit))) {
+                q_ti = 1;
+                snprintf(desc, sizeof(desc), "IOC Match (QUIC Domain): %s | %s (JA4=%s)",
+                         hit, sni, ja4[0] ? ja4 : "-");
+                ids_raise_alert("IOC Match (Domain)", "CRITICAL", SCORE_KRITIK, pi, desc);
+            } else if (sni[0]) {
+                char ti_src[48] = {0}, ti_lbl[64] = {0};
+                if (threat_intel_check_domain(sni, ti_src, sizeof(ti_src), ti_lbl, sizeof(ti_lbl))) {
+                    q_ti = 1;
+                    snprintf(desc, sizeof(desc), "[%s] %s | QUIC SNI=%s JA4=%s",
+                             ti_src, ti_lbl, sni, ja4[0] ? ja4 : "-");
+                    ids_raise_alert("Threat Intel Domain Match", "CRITICAL", SCORE_KRITIK, pi, desc);
+                }
+            }
+            const char *qnote = ids_is_known_doh_host(sni) ? "QUIC DoH Resolver" : "QUIC Initial";
+            telemetry_record_tls(sip_s, dip_s, pi->dst_port, pdir,
+                                 sni, "", ja4, "", qnote, q_ti);
+            if (ja4[0])
+                behavior_observe_flow(sip_s, dip_s, pi->dst_port, 17, pdir,
+                                      (uint64_t)(pi->payload_len + 28), NULL, ja4);
+        }
+    }
+
+    /* --- TLS ServerHello: JA3S + JA4S (C2 Server Fingerprint) --- */
     if (pi->is_tcp && pi->payload && pi->payload_len >= 44 &&
         pi->payload[0] == 0x16 && pi->payload[1] == 0x03 &&
         pi->payload[5] == 0x02) {
-        char ja3s[64] = {0};
-        if (wardensig_tls_serverhello(pi->payload, pi->payload_len,
-                                      ja3s, sizeof(ja3s)) > 0 && ja3s[0]) {
+        char ja3s[64] = {0}, ja4s[64] = {0};
+        if (wardensig_tls_serverhello_ex(pi->payload, pi->payload_len, 0,
+                                         ja3s, sizeof(ja3s),
+                                         ja4s, sizeof(ja4s)) > 0 && (ja3s[0] || ja4s[0])) {
             const char *badname = NULL;
             int s_ti = 0;
-            if (wardensig_ja3s_known_bad(ja3s, &badname)) {
+            if (ja3s[0] && wardensig_ja3s_known_bad(ja3s, &badname)) {
                 s_ti = 1;
-                /* JA3S alone has low entropy on standard port 443; escalate to
-                 * HIGH/CRITICAL only when corroborated by TI IP hit or non-443 port. */
                 char ti_s[32] = {0}, ti_l[48] = {0};
                 int ip_corrob = threat_intel_check_ip(htonl(pi->src_ip), ti_s, sizeof(ti_s),
                                                       ti_l, sizeof(ti_l));
                 int non_std_port = (pi->src_port != 443 && pi->src_port != 8443);
                 if (ip_corrob) {
-                    snprintf(desc, sizeof(desc), "JA3S=%s (%s) + TI IP hit (%s)",
-                             ja3s, badname ? badname : "C2 server",
+                    snprintf(desc, sizeof(desc), "JA3S=%s JA4S=%s (%s) + TI IP hit (%s)",
+                             ja3s, ja4s, badname ? badname : "C2 server",
                              ti_l[0] ? ti_l : ti_s);
                     ids_raise_alert("Malicious TLS Server Fingerprint (JA3S)",
                                     "CRITICAL", SCORE_KRITIK, pi, desc);
                 } else if (non_std_port) {
-                    snprintf(desc, sizeof(desc), "JA3S=%s (%s) on non-standard port %u",
-                             ja3s, badname ? badname : "C2 server", (unsigned)pi->src_port);
+                    snprintf(desc, sizeof(desc), "JA3S=%s JA4S=%s (%s) on non-standard port %u",
+                             ja3s, ja4s, badname ? badname : "C2 server", (unsigned)pi->src_port);
                     ids_raise_alert("Suspicious TLS Server Fingerprint (JA3S)",
                                     "HIGH", SCORE_YUKSEK, pi, desc);
                 } else {
-                    snprintf(desc, sizeof(desc), "JA3S=%s (%s) — TLS server fingerprint match (verify destination)",
-                             ja3s, badname ? badname : "known C2 profile");
+                    snprintf(desc, sizeof(desc), "JA3S=%s JA4S=%s (%s) — TLS server fingerprint match",
+                             ja3s, ja4s, badname ? badname : "known C2 profile");
                     ids_raise_alert("Suspicious TLS Server Fingerprint (JA3S)",
                                     "MEDIUM", SCORE_ORTA, pi, desc);
                 }
             }
-            telemetry_record_tls(sip_s, dip_s, pi->src_port, pdir,
-                                 "", "", "", ja3s, badname ? badname : "ServerHello", s_ti);
+            telemetry_record_tls_ex(sip_s, dip_s, pi->src_port, pdir,
+                                    "", "", "", ja3s, ja4s, "",
+                                    badname ? badname : "ServerHello", s_ti);
         }
     }
 
-    /* --- Suricata Meta-Buffer Rules (tls.sni / dns.query) --- */
-    if (sni[0] || pi->dns_qname[0]) {
+    /* --- TLS Certificate: JA4X + Subject/Issuer/SHA256 Fingerprint --- */
+    if (pi->is_tcp && pi->payload && pi->payload_len >= 20 &&
+        pi->payload[0] == 0x16 && pi->payload[1] == 0x03 &&
+        (pi->payload[5] == 0x0B || pi->payload[5] == 0x02)) {
+        char ja4x[48] = {0};
+        if (wardensig_tls_cert_ja4x(pi->payload, pi->payload_len,
+                                    ja4x, sizeof(ja4x),
+                                    cert_subj, sizeof(cert_subj),
+                                    cert_iss, sizeof(cert_iss),
+                                    cert_fp, sizeof(cert_fp)) > 0) {
+            telemetry_record_tls_ex(sip_s, dip_s, pi->src_port, pdir,
+                                    cert_subj, "", "", "", "", ja4x,
+                                    cert_iss[0] ? cert_iss : "Certificate", 0);
+        }
+    }
+
+    /* --- SSH HASSH / HASSH-Server + JA4SSH behavioral profiling --- */
+    if (pi->is_tcp && (pi->dst_port == 22 || pi->src_port == 22)) {
+        int is_srv = (pi->src_port == 22);
+        if (pi->payload && pi->payload_len >= 30 &&
+            wardensig_ssh_hassh(pi->payload, pi->payload_len, is_srv,
+                                ssh_hassh, sizeof(ssh_hassh)) > 0) {
+            const char *hbad = NULL;
+            char hdet[128];
+            snprintf(hdet, sizeof(hdet), "%s=%s", is_srv ? "HASSH-S" : "HASSH", ssh_hassh);
+            telemetry_record_smb(sip_s, dip_s, is_srv ? pi->src_port : pi->dst_port,
+                                 pdir, "SSH", hdet);
+            if (!is_srv && wardensig_hassh_known_bad(ssh_hassh, &hbad)) {
+                snprintf(desc, sizeof(desc), "HASSH=%s (%s) -> %s:%u",
+                         ssh_hassh, hbad ? hbad : "offensive tool",
+                         dip_s, (unsigned)pi->dst_port);
+                ids_raise_alert_ev("Malicious SSH Client Fingerprint (HASSH)", "HIGH",
+                                   SCORE_YUKSEK, pi, desc, IDS_EV_PAYLOAD_MATCH);
+            }
+        }
+        if (pi->is_ipv4) {
+            int is_ack_only = (pi->payload_len == 0 && (pi->tcp_flags & 0x10) &&
+                               !(pi->tcp_flags & 0x07));
+            char j4s[64] = {0}, jrole[48] = {0};
+            if (wardensig_ja4ssh_observe(pi->src_ip, pi->dst_ip, pi->src_port, pi->dst_port,
+                                         !is_srv, pi->payload_len, is_ack_only,
+                                         j4s, sizeof(j4s), jrole, sizeof(jrole))) {
+                char jdet[128];
+                snprintf(jdet, sizeof(jdet), "JA4SSH=%s (%s)", j4s, jrole);
+                telemetry_record_smb(sip_s, dip_s, 22, pdir, "SSH", jdet);
+                if (strstr(jrole, "Reverse")) {
+                    ids_raise_alert_ev("Suspicious SSH Reverse Tunnel (JA4SSH)", "HIGH",
+                                       SCORE_YUKSEK, pi, jdet,
+                                       IDS_EV_REPEATED | IDS_EV_THRESHOLD_MET);
+                }
+            }
+        }
+    }
+
+    /* --- Suricata Meta-Buffer Rules (tls.sni / dns.query / ja3 / ja4 / cert / hassh) --- */
+    if (sni[0] || pi->dns_qname[0] || ja3[0] || ja4[0] ||
+        cert_subj[0] || cert_iss[0] || cert_fp[0] || ssh_hassh[0]) {
         WsPktView pv;
         ids_build_pkt_view(pi, pi->payload, pi->payload_len,
                            pi->src_port >= 1024, sni, &pv);
+        if (ja3[0])       pv.ja3 = ja3;
+        if (ja4[0])       pv.ja4 = ja4;
+        if (cert_subj[0]) pv.tls_cert_subject = cert_subj;
+        if (cert_iss[0])  pv.tls_cert_issuer  = cert_iss;
+        if (cert_fp[0])   pv.tls_cert_fp      = cert_fp;
+        if (ssh_hassh[0]) pv.ssh_hassh        = ssh_hassh;
         int midxs[8];
         int mn = wardensig_ext_rule_scan_meta(&pv, midxs, 8);
         for (int i = 0; i < mn; i++) {
@@ -3045,8 +3758,12 @@ static void ids_ext_check(const IdsPktInfo *pi, const PacketRecord *pkt) {
             uint32_t sid = 0;
             if (wardensig_ext_rule_get(midxs[i], &sig, &sev, &sc, NULL) != 0) continue;
             wardensig_ext_rule_get_meta(midxs[i], &sid, &mtac, &mid);
+            const char *ctx_val = sni[0] ? sni :
+                                  (pi->dns_qname[0] ? pi->dns_qname :
+                                   (ja4[0] ? ja4 : (ja3[0] ? ja3 :
+                                    (ssh_hassh[0] ? ssh_hassh : cert_subj))));
             snprintf(desc, sizeof(desc), "Suricata SID:%u (%s) | %s",
-                     sid, sni[0] ? sni : pi->dns_qname, sig ? sig : "rule");
+                     sid, ctx_val && ctx_val[0] ? ctx_val : "meta", sig ? sig : "rule");
             if (mid && mid[0]) {
                 snprintf(g_ext_mitre_tactic, sizeof(g_ext_mitre_tactic), "%s", mtac ? mtac : "");
                 snprintf(g_ext_mitre_id, sizeof(g_ext_mitre_id), "%s", mid);
@@ -3102,8 +3819,9 @@ static void ids_ext_check(const IdsPktInfo *pi, const PacketRecord *pkt) {
                 default: rcode_s = "ERR"; break;
             }
         }
-        telemetry_record_dns(sip_s, dip_s, pi->dns_qname, qtype_s, rcode_s,
-                             pi->dns_is_response, 0, dns_ti, "local", NULL);
+        telemetry_record_dns_ex(sip_s, dip_s, pi->dns_qname, qtype_s, rcode_s,
+                                pi->dns_is_response, 0, dns_ti, "local", NULL,
+                                pi->dns_answers, pi->dns_min_ttl);
     }
     if (pkt && pkt->app_domain[0]) {
         char ti_src[48] = {0}, ti_lbl[64] = {0};
@@ -4777,20 +5495,236 @@ static void ids_check_rules(const IdsPktInfo *pi) {
 }
 
 /* ==================================================================
- *   IZLEME KAPSAMI (scope) — scope_manager.c izleme listesinin motor kopyasi.
- *   Bos kapsam = hicbir paket islenmez; dolu kapsam = yalniz listedeki
- *   IP'lere ait paketler islenir (IPv4 src/dst, ARP sender/target).
+ *   WARDEN v4: IPv6 SECURITY DETECTORS (Rogue RA, NDP Spoof, DHCPv6,
+ *   IPv6 Port Scan, IPv6 L7/Creds)
  * ================================================================== */
-#define IDS_SCOPE_IP_STR 16
-static char g_scope_ips[IDS_SCOPE_MAX][IDS_SCOPE_IP_STR];
-static int  g_scope_count = 0;
-static int  g_scope_allow_all = 0;   /* Sprint 3: replay icin kapsam muafiyeti */
+#define IDS_RA6_MAX    8
+#define IDS_NDP6_MAX   64
+#define IDS_DHCP6_MAX  8
+#define IDS_V6_TTL     900
 
-static int ids_scope_has(uint32_t ip) {
-    char s[IDS_SCOPE_IP_STR];
-    ids_ip_to_str(ip, s, sizeof(s));
-    for (int i = 0; i < g_scope_count; i++)
-        if (strcmp(g_scope_ips[i], s) == 0) return 1;
+typedef struct {
+    uint8_t ip6[16];
+    uint8_t mac[6];
+    time_t  last_seen;
+    int     active;
+} IdsV6Binding;
+
+static IdsV6Binding g_ra6_routers[IDS_RA6_MAX];
+static int g_ra6_count = 0;
+
+static IdsV6Binding g_ndp6_bindings[IDS_NDP6_MAX];
+static int g_ndp6_count = 0;
+
+static IdsV6Binding g_dhcp6_srv[IDS_DHCP6_MAX];
+static int g_dhcp6_count = 0;
+
+static int ids_ip6_is_zero(const uint8_t ip6[16]) {
+    for (int i = 0; i < 16; i++) if (ip6[i] != 0) return 0;
+    return 1;
+}
+
+static void ids_check_ipv6_rules(const IdsPktInfo *pi) {
+    time_t now = time(NULL);
+    char desc[192], key[96];
+
+    /* 1. Rogue IPv6 Router Advertisement (ICMPv6 type 134) */
+    if (pi->is_icmpv6 && pi->icmpv6_type == 134) {
+        int rogue_gw = (g_gateway_mac_valid && !ids_mac_zero(pi->src_mac) &&
+                        memcmp(pi->src_mac, g_gateway_mac, 6) != 0 &&
+                        memcmp(pi->src_mac, g_local_mac, 6) != 0);
+        int idx = -1, active = 0;
+        for (int i = 0; i < g_ra6_count; i++) {
+            if (!g_ra6_routers[i].active) continue;
+            if (now - g_ra6_routers[i].last_seen > IDS_V6_TTL) {
+                g_ra6_routers[i].active = 0;
+                continue;
+            }
+            active++;
+            if (memcmp(g_ra6_routers[i].ip6, pi->src_ip6, 16) == 0 &&
+                memcmp(g_ra6_routers[i].mac, pi->src_mac, 6) == 0)
+                idx = i;
+        }
+        if (idx < 0) {
+            IdsV6Binding *b = (g_ra6_count < IDS_RA6_MAX)
+                                  ? &g_ra6_routers[g_ra6_count++]
+                                  : &g_ra6_routers[0];
+            memset(b, 0, sizeof(*b));
+            memcpy(b->ip6, pi->src_ip6, 16);
+            memcpy(b->mac, pi->src_mac, 6);
+            b->last_seen = now;
+            b->active = 1;
+            active++;
+        } else {
+            g_ra6_routers[idx].last_seen = now;
+        }
+
+        if (rogue_gw || (active >= 2 && pi->icmpv6_ra_lifetime > 0)) {
+            snprintf(desc, sizeof(desc),
+                     "Rogue IPv6 Router Advertisement from %s "
+                     "(MAC %02x:%02x:%02x:%02x:%02x:%02x, lifetime=%us) - MITM6/SLAAC hijack",
+                     pi->src_ip_str,
+                     pi->src_mac[0], pi->src_mac[1], pi->src_mac[2],
+                     pi->src_mac[3], pi->src_mac[4], pi->src_mac[5],
+                     (unsigned)pi->icmpv6_ra_lifetime);
+            ids_raise_alert_ev("Rogue IPv6 Router Advertisement", "CRITICAL",
+                               SCORE_KRITIK, pi, desc,
+                               IDS_EV_PAYLOAD_MATCH | IDS_EV_THRESHOLD_MET);
+        }
+    }
+
+    /* 2. IPv6 NDP Neighbor Advertisement Spoofing (ICMPv6 type 136) */
+    if (pi->is_icmpv6 && pi->icmpv6_type == 136 &&
+        !ids_ip6_is_zero(pi->icmpv6_target) && !ids_mac_zero(pi->src_mac)) {
+        int found = -1;
+        for (int i = 0; i < g_ndp6_count; i++) {
+            if (!g_ndp6_bindings[i].active) continue;
+            if (now - g_ndp6_bindings[i].last_seen > IDS_V6_TTL) {
+                g_ndp6_bindings[i].active = 0;
+                continue;
+            }
+            if (memcmp(g_ndp6_bindings[i].ip6, pi->icmpv6_target, 16) == 0) {
+                found = i;
+                break;
+            }
+        }
+        if (found >= 0) {
+            IdsV6Binding *b = &g_ndp6_bindings[found];
+            b->last_seen = now;
+            if (memcmp(b->mac, pi->src_mac, 6) != 0) {
+                char tgt_s[46];
+                inet_ntop(AF_INET6, pi->icmpv6_target, tgt_s, sizeof(tgt_s));
+                snprintf(desc, sizeof(desc),
+                         "IPv6 NDP Neighbor Advertisement for %s changed MAC "
+                         "%02x:%02x:%02x:%02x:%02x:%02x -> %02x:%02x:%02x:%02x:%02x:%02x",
+                         tgt_s,
+                         b->mac[0], b->mac[1], b->mac[2], b->mac[3], b->mac[4], b->mac[5],
+                         pi->src_mac[0], pi->src_mac[1], pi->src_mac[2],
+                         pi->src_mac[3], pi->src_mac[4], pi->src_mac[5]);
+                ids_raise_alert_ev("IPv6 NDP Spoofing (NA MAC Change)", "CRITICAL",
+                                   SCORE_KRITIK, pi, desc,
+                                   IDS_EV_PAYLOAD_MATCH | IDS_EV_REPEATED);
+                memcpy(b->mac, pi->src_mac, 6);
+            }
+        } else {
+            IdsV6Binding *b = NULL;
+            if (g_ndp6_count < IDS_NDP6_MAX) {
+                b = &g_ndp6_bindings[g_ndp6_count++];
+            } else {
+                b = &g_ndp6_bindings[0];
+                for (int i = 1; i < IDS_NDP6_MAX; i++)
+                    if (g_ndp6_bindings[i].last_seen < b->last_seen)
+                        b = &g_ndp6_bindings[i];
+            }
+            memset(b, 0, sizeof(*b));
+            memcpy(b->ip6, pi->icmpv6_target, 16);
+            memcpy(b->mac, pi->src_mac, 6);
+            b->last_seen = now;
+            b->active = 1;
+        }
+    }
+
+    /* 3. Rogue DHCPv6 Server (Advertise=2 / Reply=7 from UDP/547) */
+    if (pi->is_dhcpv6 && (pi->dhcpv6_msgtype == 2 || pi->dhcpv6_msgtype == 7)) {
+        int idx = -1, active = 0, mac_changed = 0;
+        for (int i = 0; i < g_dhcp6_count; i++) {
+            if (!g_dhcp6_srv[i].active) continue;
+            if (now - g_dhcp6_srv[i].last_seen > IDS_V6_TTL) {
+                g_dhcp6_srv[i].active = 0;
+                continue;
+            }
+            active++;
+            if (memcmp(g_dhcp6_srv[i].ip6, pi->src_ip6, 16) == 0) {
+                idx = i;
+                if (!ids_mac_zero(g_dhcp6_srv[i].mac) && !ids_mac_zero(pi->src_mac) &&
+                    memcmp(g_dhcp6_srv[i].mac, pi->src_mac, 6) != 0)
+                    mac_changed = 1;
+            }
+        }
+        if (idx < 0) {
+            IdsV6Binding *b = (g_dhcp6_count < IDS_DHCP6_MAX)
+                                  ? &g_dhcp6_srv[g_dhcp6_count++]
+                                  : &g_dhcp6_srv[0];
+            memset(b, 0, sizeof(*b));
+            memcpy(b->ip6, pi->src_ip6, 16);
+            memcpy(b->mac, pi->src_mac, 6);
+            b->last_seen = now;
+            b->active = 1;
+            active++;
+        } else {
+            g_dhcp6_srv[idx].last_seen = now;
+            if (mac_changed) memcpy(g_dhcp6_srv[idx].mac, pi->src_mac, 6);
+        }
+        int gw_mismatch = (g_gateway_mac_valid && !ids_mac_zero(pi->src_mac) &&
+                           memcmp(pi->src_mac, g_gateway_mac, 6) != 0 &&
+                           memcmp(pi->src_mac, g_local_mac, 6) != 0);
+        if (active >= 2 || mac_changed || gw_mismatch) {
+            snprintf(desc, sizeof(desc),
+                     "Rogue DHCPv6 Server (%s, msg=%u, MAC %02x:%02x:%02x:%02x:%02x:%02x) "
+                     "- suspected mitm6 DNS takeover",
+                     pi->src_ip_str, (unsigned)pi->dhcpv6_msgtype,
+                     pi->src_mac[0], pi->src_mac[1], pi->src_mac[2],
+                     pi->src_mac[3], pi->src_mac[4], pi->src_mac[5]);
+            ids_raise_alert_ev("Rogue DHCPv6 Server", "CRITICAL",
+                               SCORE_KRITIK, pi, desc,
+                               IDS_EV_PAYLOAD_MATCH | IDS_EV_THRESHOLD_MET);
+        }
+    }
+
+    /* 4. IPv6 TCP SYN Port Scan */
+    if (pi->is_tcp && (pi->tcp_flags & 0x02) && !(pi->tcp_flags & 0x10)) {
+        double am = ids_adaptive_multiplier();
+        snprintf(key, sizeof(key), "S6|%s", pi->src_ip_str);
+        IdsTracker *t = ids_tracker_get(key);
+        if (t) {
+            ids_tracker_bump_port(t, pi->dst_port);
+            if (t->count >= (uint32_t)(20 * am) && ids_tracker_unique(t) >= 8) {
+                snprintf(desc, sizeof(desc),
+                         "%s -> IPv6 SYN scan across %u distinct ports (%u pkts)",
+                         pi->src_ip_str, ids_tracker_unique(t), t->count);
+                ids_raise_or_update("IPv6 TCP SYN Port Scan", "HIGH",
+                                    SCORE_YUKSEK, pi, desc,
+                                    IDS_EV_THRESHOLD_MET | IDS_EV_MULTI_PORT, t);
+            }
+        }
+    }
+
+    /* 5. IPv6 cleartext credentials + L7 payload / Suricata scan */
+    ids_check_cleartext_creds(pi);
+    ids_check_payload(pi);
+}
+
+/* ==================================================================
+ *   IZLEME KAPSAMI (scope) — binary IPv4 + IPv6 scope matching
+ *   (no per-packet snprintf/strcmp overhead).
+ * ================================================================== */
+static uint32_t g_scope_v4[IDS_SCOPE_MAX];
+static int      g_scope_v4_count = 0;
+static uint8_t  g_scope_v6[IDS_SCOPE_MAX][16];
+static int      g_scope_v6_count = 0;
+static int      g_scope_allow_all = 0;   /* Sprint 3: replay icin kapsam muafiyeti */
+
+static int ids_scope_has_v4(uint32_t ip) {
+    if (!ip) return 0;
+    for (int i = 0; i < g_scope_v4_count; i++)
+        if (g_scope_v4[i] == ip) return 1;
+    return 0;
+}
+
+static int ids_scope_has_v6(const uint8_t ip6[16]) {
+    for (int i = 0; i < g_scope_v6_count; i++)
+        if (memcmp(g_scope_v6[i], ip6, 16) == 0) return 1;
+    return 0;
+}
+
+static int ids_ip6_is_local(const uint8_t ip6[16]) {
+    /* fe80::/10 link-local, fc00::/7 ULA, ff02::/16 link-local multicast, ::1 */
+    if (ip6[0] == 0xFE && (ip6[1] & 0xC0) == 0x80) return 1;
+    if ((ip6[0] & 0xFE) == 0xFC) return 1;
+    if (ip6[0] == 0xFF && ip6[1] == 0x02) return 1;
+    int loop = 1;
+    for (int i = 0; i < 15; i++) if (ip6[i] != 0) { loop = 0; break; }
+    if (loop && ip6[15] == 1) return 1;
     return 0;
 }
 
@@ -4799,11 +5733,25 @@ static int ids_scope_allows(const IdsPktInfo *pi) {
     platform_mutex_lock(&g_ids_lock);
     if (g_scope_allow_all) {
         ok = 1;
-    } else if (g_scope_count > 0) {
-        if (ids_scope_has(pi->src_ip) || ids_scope_has(pi->dst_ip)) ok = 1;
-        else if (pi->is_arp &&
-                 (ids_scope_has(pi->arp_sender_ip) ||
-                  ids_scope_has(pi->arp_target_ip))) ok = 1;
+    } else if (g_scope_v4_count > 0 || g_scope_v6_count > 0) {
+        if (pi->is_ipv4 &&
+            (ids_scope_has_v4(pi->src_ip) || ids_scope_has_v4(pi->dst_ip))) {
+            ok = 1;
+        } else if (pi->is_arp &&
+                   (ids_scope_has_v4(pi->arp_sender_ip) ||
+                    ids_scope_has_v4(pi->arp_target_ip))) {
+            ok = 1;
+        } else if (pi->is_ipv6) {
+            if (ids_scope_has_v6(pi->src_ip6) || ids_scope_has_v6(pi->dst_ip6)) {
+                ok = 1;
+            } else if (g_scope_v4_count > 0 &&
+                       (pi->is_icmpv6 || pi->is_dhcpv6 ||
+                        ids_ip6_is_local(pi->src_ip6) || ids_ip6_is_local(pi->dst_ip6))) {
+                /* When LAN monitoring is active via IPv4 scope, never blind
+                 * LAN-local IPv6 traffic (Rogue RA / NDP Spoof / DHCPv6). */
+                ok = 1;
+            }
+        }
     }
     platform_mutex_unlock(&g_ids_lock);
     return ok;
@@ -4811,18 +5759,22 @@ static int ids_scope_allows(const IdsPktInfo *pi) {
 
 void ids_scope_set(const char *ips[], int n) {
     platform_mutex_lock(&g_ids_lock);
-    g_scope_count = 0;
-    memset(g_scope_ips, 0, sizeof(g_scope_ips));
+    g_scope_v4_count = 0;
+    g_scope_v6_count = 0;
+    memset(g_scope_v4, 0, sizeof(g_scope_v4));
+    memset(g_scope_v6, 0, sizeof(g_scope_v6));
     if (ips && n > 0) {
-        for (int i = 0; i < n && g_scope_count < IDS_SCOPE_MAX; i++) {
+        for (int i = 0; i < n; i++) {
             if (!ips[i] || !ips[i][0]) continue;
-            unsigned a = 0, b = 0, c = 0, d = 0;
-            if (sscanf(ips[i], "%u.%u.%u.%u", &a, &b, &c, &d) == 4 &&
-                a <= 255 && b <= 255 && c <= 255 && d <= 255) {
-                strncpy(g_scope_ips[g_scope_count], ips[i],
-                        IDS_SCOPE_IP_STR - 1);
-                g_scope_ips[g_scope_count][IDS_SCOPE_IP_STR - 1] = '\0';
-                g_scope_count++;
+            struct in_addr a4;
+            struct in6_addr a6;
+            if (inet_pton(AF_INET, ips[i], &a4) == 1) {
+                if (g_scope_v4_count < IDS_SCOPE_MAX)
+                    g_scope_v4[g_scope_v4_count++] = ntohl(a4.s_addr);
+            } else if (inet_pton(AF_INET6, ips[i], &a6) == 1) {
+                if (g_scope_v6_count < IDS_SCOPE_MAX) {
+                    memcpy(g_scope_v6[g_scope_v6_count++], a6.s6_addr, 16);
+                }
             }
         }
     }
@@ -4831,8 +5783,10 @@ void ids_scope_set(const char *ips[], int n) {
 
 void ids_scope_clear(void) {
     platform_mutex_lock(&g_ids_lock);
-    g_scope_count = 0;
-    memset(g_scope_ips, 0, sizeof(g_scope_ips));
+    g_scope_v4_count = 0;
+    g_scope_v6_count = 0;
+    memset(g_scope_v4, 0, sizeof(g_scope_v4));
+    memset(g_scope_v6, 0, sizeof(g_scope_v6));
     g_scope_allow_all = 0;
     platform_mutex_unlock(&g_ids_lock);
 }
@@ -4893,12 +5847,24 @@ void ids_init(void) {
     g_ids.active_flows = 0;
     g_ids.host_count = 0;
     g_ids.running = 1;
-    g_ids.rule_count = 22;   /* +2: duz metin kimlik bilgisi, DHCP/evil twin */
+    g_ids.rule_count = 26;   /* +4: IPv6 RA/NDP/DHCPv6/Scan + Defrag/Stream evasion */
     /* Izleme kapsami varsayilan: BOS = hicbir sey izlenmez. GUI listesi
      * bos oldugu surece IDS pasif kalir. */
-    g_scope_count = 0;
+    g_scope_v4_count = 0;
+    g_scope_v6_count = 0;
     g_scope_allow_all = 0;
-    memset(g_scope_ips, 0, sizeof(g_scope_ips));
+    memset(g_scope_v4, 0, sizeof(g_scope_v4));
+    memset(g_scope_v6, 0, sizeof(g_scope_v6));
+    memset(g_ra6_routers, 0, sizeof(g_ra6_routers));
+    g_ra6_count = 0;
+    memset(g_ndp6_bindings, 0, sizeof(g_ndp6_bindings));
+    g_ndp6_count = 0;
+    memset(g_dhcp6_srv, 0, sizeof(g_dhcp6_srv));
+    g_dhcp6_count = 0;
+    memset(g_fastflux, 0, sizeof(g_fastflux));
+    warden_defrag_init();
+    warden_stream_init();
+    quic_sni_reset();
     g_ids_initialized = 1;
     ids_ext_engine_init();
     ids_suppress_reload();
@@ -4948,7 +5914,12 @@ void ids_cleanup(void) {
     wardensig_responder_reset();
     wardensig_exfil_reset();
     wardensig_kerberos_reset();
+    wardensig_ja4ssh_reset();
+    wardensig_flowbits_reset();
     wardensig_unlock();
+    warden_defrag_cleanup();
+    warden_stream_cleanup();
+    quic_sni_reset();
     platform_mutex_destroy(&g_ids_lock);
     g_ids_initialized = 0;
 }
@@ -4997,7 +5968,7 @@ int ids_rules_reload(void) {
     wardensig_rules_reload();
     ids_ext_rebuild_ac();
     wardensig_ioc_reload();
-    g_ids.rule_count = 22 + wardensig_ext_rule_count();
+    g_ids.rule_count = 26 + wardensig_ext_rule_count();
     wardensig_unlock();
     int rc = g_ids.rule_count;
     platform_mutex_unlock(&g_ids_lock);
@@ -5049,53 +6020,165 @@ static void ids_check_local_scan(const IdsPktInfo *pi) {
     }
 }
 
-/* Sprint 2.1: tam kare (caplen) ile besleme — pkt->raw_data 512 B'ye
- * kirpildigi icin buyuk HTTP POST ve uzun TLS ClientHello (JA3/JA4)
- * kaciyordu. siphon.c pcap_cb tam caplen'i buraya verir. */
-void ids_process_packet_raw(const PacketRecord *pkt, const uint8_t *raw, int raw_len) {
+/* WARDEN v4: DLT-aware packet pipeline with IP defrag, tunnels, IPv6, and live TCP stream reassembly */
+void ids_process_packet_dlt(int dlt, const PacketRecord *pkt,
+                            const uint8_t *raw, int raw_len) {
     if (!g_ids.running || !pkt || !raw || raw_len < 14) return;
 
+    uint8_t defrag_buf[WD_MAX_PKT_SIZE];
     IdsPktInfo pi;
-    ids_parse_pkt(pkt, raw, raw_len, &pi);
-    if (!pi.is_ipv4 && !pi.is_arp) return;
+    ids_parse_pkt_dlt(dlt, pkt, raw, raw_len, &pi, defrag_buf, (int)sizeof(defrag_buf));
+
+    if (pi.ip_frag_overlap && ids_scope_allows(&pi)) {
+        char desc[160];
+        snprintf(desc, sizeof(desc),
+                 "Conflicting overlapping IP fragments from %s -> %s (evasion attempt)",
+                 pi.src_ip_str[0] ? pi.src_ip_str : "?",
+                 pi.dst_ip_str[0] ? pi.dst_ip_str : "?");
+        ids_raise_alert_ev("IP Fragment Overlap Evasion Attempt", "HIGH",
+                           SCORE_YUKSEK, &pi, desc, IDS_EV_PAYLOAD_MATCH);
+    }
+    if (pi.ip_frag_incomplete) return;
+    if (!pi.is_ipv4 && !pi.is_ipv6 && !pi.is_arp) return;
 
     /* IZLEME KAPSAMI: bos liste = izleme kapali (hicbir paket islenmez);
      * dolu liste = yalnizca listedeki IP'lere ait paketler geciyor. */
     if (!ids_scope_allows(&pi)) return;
 
-    /* LAN katmanı: kendi ürettiğimiz trafik dahil TÜM trafiği akış
-     * tablosuna işle — Tehdit Haritası ağ geneli görüşe dayanır. */
-    ids_flow_update(&pi, pkt);
-    ids_flow_analysis();
+    /* LAN katmanı: IPv4/ARP akış ve host tablosu */
+    if (pi.is_ipv4 || pi.is_arp) {
+        ids_flow_update(&pi, pkt);
+        ids_flow_analysis();
+    }
 
     int self_pkt = ids_is_self_originated(&pi);
 
-    /* Self SYN-ACK istisnasi: kendi dinleyicimizin SYN-ACK cevaplari self
-     * filtresine takilip synack_seen kaniti toplanamiyor, uyari dakikalar
-     * sonra karsi taraftan veri gelince cikiyordu. SYN-ACK'ler self olsa bile
-     * dinleme motoruna beslenir. */
-    if (self_pkt && pi.is_tcp && ((pi.tcp_flags & 0x12) == 0x12))
+    /* Self SYN-ACK istisnasi */
+    if (self_pkt && pi.is_ipv4 && pi.is_tcp && ((pi.tcp_flags & 0x12) == 0x12))
         ids_malport_feed(&pi);
 
-    /* Kendi urettigimiz trafik genel kurallari tetiklemesin: otomatik
-     * ARP/ping taramasi ve fallback sentetik cerceveler alarm tablosunu
-     * dolduruyordu; ama disariya yaptigimiz taramalar da tespit edilsin —
-     * self trafikte yalnizca ids_check_local_scan() calisir. */
     if (self_pkt) {
-        ids_check_local_scan(&pi);
+        if (pi.is_ipv4) ids_check_local_scan(&pi);
         return;
     }
 
     g_ids.total_pkts_processed++;
-    ids_learn_binding(&pi);
-    ids_check_rules(&pi);
-    ids_ext_check(&pi, pkt);
+
+    /* Live Stateful TCP Stream Reassembly (IPv4 & IPv6) */
+    uint8_t stream_buf[WST_WIN_SIZE];
+    int stream_ready = 0, stream_len = 0, tcp_estab = 0, tcp_overlap = 0;
+    if (pi.is_tcp && (pi.is_ipv4 || pi.is_ipv6)) {
+        uint8_t src16[16], dst16[16];
+        memset(src16, 0, sizeof(src16));
+        memset(dst16, 0, sizeof(dst16));
+        if (pi.is_ipv6) {
+            memcpy(src16, pi.src_ip6, 16);
+            memcpy(dst16, pi.dst_ip6, 16);
+        } else {
+            uint32_t s_be = htonl(pi.src_ip);
+            uint32_t d_be = htonl(pi.dst_ip);
+            memcpy(src16, &s_be, 4);
+            memcpy(dst16, &d_be, 4);
+        }
+        stream_ready = warden_stream_feed(pi.is_ipv6, src16, dst16,
+                                          pi.src_port, pi.dst_port,
+                                          pi.tcp_seq, pi.tcp_flags,
+                                          pi.payload, pi.payload_len,
+                                          time(NULL),
+                                          stream_buf, (int)sizeof(stream_buf),
+                                          &stream_len, &tcp_estab, &tcp_overlap);
+        pi.tcp_established = tcp_estab;
+        if (tcp_overlap) {
+            char desc[192];
+            snprintf(desc, sizeof(desc),
+                     "Conflicting overlapping TCP segments on %s:%u -> %s:%u (chaff/evasion)",
+                     pi.src_ip_str, (unsigned)pi.src_port,
+                     pi.dst_ip_str, (unsigned)pi.dst_port);
+            ids_raise_alert_ev("TCP Segment Overlap Evasion Attempt", "HIGH",
+                               SCORE_YUKSEK, &pi, desc, IDS_EV_PAYLOAD_MATCH);
+        }
+    }
+
+    if (pi.is_ipv6) {
+        ids_check_ipv6_rules(&pi);
+        ids_ext_check(&pi, pkt);
+    } else {
+        ids_learn_binding(&pi);
+        ids_check_rules(&pi);
+        ids_ext_check(&pi, pkt);
+    }
+
+    /* Multi-segment / out-of-order reassembled TCP payload inspection:
+     * catches split SQLi/XSS/C2/cleartext creds AND multi-segment TLS ML-KEM
+     * ClientHello / Server Certificate handshakes across TCP segments! */
+    if (stream_ready && stream_len > 0 &&
+        (stream_len > pi.payload_len ||
+         (pi.payload && stream_len == pi.payload_len &&
+          memcmp(stream_buf, pi.payload, (size_t)stream_len) != 0))) {
+        IdsPktInfo spi = pi;
+        spi.payload = stream_buf;
+        spi.payload_len = stream_len;
+        ids_check_cleartext_creds(&spi);
+        ids_check_payload(&spi);
+        if (stream_len > pi.payload_len && stream_len >= 9 &&
+            stream_buf[0] == 0x16 && stream_buf[1] == 0x03) {
+            ids_ext_check(&spi, pkt);
+        }
+    }
+
     g_ids.active_trackers = g_tracker_count;
+}
+
+void ids_process_packet_raw(const PacketRecord *pkt, const uint8_t *raw, int raw_len) {
+    ids_process_packet_dlt(DLT_EN10MB, pkt, raw, raw_len);
 }
 
 void ids_process_packet(const PacketRecord *pkt) {
     if (!pkt) return;
-    ids_process_packet_raw(pkt, pkt->raw_data, pkt->raw_len);
+    ids_process_packet_dlt(DLT_EN10MB, pkt, pkt->raw_data, pkt->raw_len);
+}
+
+/* WARDEN v4: Inspect decrypted TLS 1.3/1.2 application-layer plaintext */
+void ids_process_decrypted_payload(const char *src_ip, const char *dst_ip,
+                                   uint16_t src_port, uint16_t dst_port,
+                                   int is_client_to_server,
+                                   const uint8_t *payload, int payload_len) {
+    if (!g_ids.running || !payload || payload_len <= 0) return;
+    IdsPktInfo pi;
+    memset(&pi, 0, sizeof(pi));
+    pi.is_tcp = 1;
+    pi.tcp_flags = 0x18; /* PSH+ACK */
+    pi.tcp_established = 1;
+    pi.src_port = is_client_to_server ? (src_port >= 1024 ? src_port : 54321) : src_port;
+    pi.dst_port = dst_port;
+    pi.payload = payload;
+    pi.payload_len = payload_len;
+
+    struct in_addr sa4, da4;
+    struct in6_addr sa6, da6;
+    if (src_ip && dst_ip &&
+        inet_pton(AF_INET, src_ip, &sa4) == 1 &&
+        inet_pton(AF_INET, dst_ip, &da4) == 1) {
+        pi.is_ipv4 = 1;
+        pi.src_ip = ntohl(sa4.s_addr);
+        pi.dst_ip = ntohl(da4.s_addr);
+        snprintf(pi.src_ip_str, sizeof(pi.src_ip_str), "%s", src_ip);
+        snprintf(pi.dst_ip_str, sizeof(pi.dst_ip_str), "%s", dst_ip);
+    } else if (src_ip && dst_ip &&
+               inet_pton(AF_INET6, src_ip, &sa6) == 1 &&
+               inet_pton(AF_INET6, dst_ip, &da6) == 1) {
+        pi.is_ipv6 = 1;
+        memcpy(pi.src_ip6, sa6.s6_addr, 16);
+        memcpy(pi.dst_ip6, da6.s6_addr, 16);
+        snprintf(pi.src_ip_str, sizeof(pi.src_ip_str), "%s", src_ip);
+        snprintf(pi.dst_ip_str, sizeof(pi.dst_ip_str), "%s", dst_ip);
+    } else {
+        return;
+    }
+
+    ids_check_cleartext_creds(&pi);
+    ids_check_payload_ex(&pi, 1);
+    ids_ext_check(&pi, NULL);
 }
 
 int ids_get_alerts_snapshot(IdsGuiAlert *out, int max_count) {

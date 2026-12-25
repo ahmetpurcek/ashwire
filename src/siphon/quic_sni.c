@@ -17,18 +17,56 @@
  * arbiter motoru ICMP fallback'e duser.
  */
 #include "quic_sni.h"
+#include "warden_sig.h"
 
+#include <pthread.h>
+#include <stdint.h>
 #include <string.h>
+#include <time.h>
 
 #ifdef HAVE_OPENSSL
 #include <openssl/evp.h>
 #include <openssl/hmac.h>
 
 /* RFC 9001 v1 Initial salt: 38762cf7f55934b34d179ae6a4c80cadccbb7f0a */
-static const unsigned char QUIC_SALT[20] = {
+static const unsigned char QUIC_V1_SALT[20] = {
     0x38, 0x76, 0x2c, 0xf7, 0xf5, 0x59, 0x34, 0xb3, 0x4d, 0x17,
     0x9a, 0xe6, 0xa4, 0xc8, 0x0c, 0xad, 0xcc, 0xbb, 0x7f, 0x0a
 };
+
+/* RFC 9369 v2 Initial salt: 0dede3def700a6db819381be6e269dcbf9bd2ed9 */
+static const unsigned char QUIC_V2_SALT[20] = {
+    0x0d, 0xed, 0xe3, 0xde, 0xf7, 0x00, 0xa6, 0xdb, 0x81, 0x93,
+    0x81, 0xbe, 0x6e, 0x26, 0x9d, 0xcb, 0xf9, 0xbd, 0x2e, 0xd9
+};
+
+#define QUIC_VER_V1 0x00000001u
+#define QUIC_VER_V2 0x6b3343cfu
+
+/* Multi-packet QUIC Initial CRYPTO reassembly cache (handles Chrome/Firefox
+ * post-quantum ML-KEM ClientHellos split across 2+ UDP Initial packets). */
+#define QUIC_REASM_SLOTS 32
+#define QUIC_REASM_BUF   4096
+#define QUIC_REASM_TTL   15
+
+typedef struct {
+    int           active;
+    unsigned char dcid[20];
+    int           dcid_len;
+    time_t        last_seen;
+    unsigned char data[QUIC_REASM_BUF];
+    unsigned char mask[QUIC_REASM_BUF / 8];
+    int           max_end;
+} QuicCryptoReasm;
+
+static QuicCryptoReasm g_quic_reasm[QUIC_REASM_SLOTS];
+static pthread_mutex_t g_quic_lock = PTHREAD_MUTEX_INITIALIZER;
+
+void quic_sni_reset(void) {
+    pthread_mutex_lock(&g_quic_lock);
+    memset(g_quic_reasm, 0, sizeof(g_quic_reasm));
+    pthread_mutex_unlock(&g_quic_lock);
+}
 
 int quic_sni_available(void) { return 1; }
 
@@ -74,18 +112,19 @@ static int expand_label(const unsigned char *secret, int secret_len,
     return hkdf_expand(secret, secret_len, info, p, out, out_len);
 }
 
-/* DCID + yon ("client in"/"server in") -> key(16)/iv(12)/hp(16) */
-static int quic_derive(const unsigned char *dcid, int dcid_len, const char *dir,
+/* DCID + version (v1/v2) + yon ("client in"/"server in") -> key(16)/iv(12)/hp(16) */
+static int quic_derive(const unsigned char *dcid, int dcid_len, int is_v2, const char *dir,
                        unsigned char key[16], unsigned char iv[12], unsigned char hp[16]) {
+    const unsigned char *salt = is_v2 ? QUIC_V2_SALT : QUIC_V1_SALT;
     unsigned char prk[32];
     unsigned int prk_len = 0;
-    if (!HMAC(EVP_sha256(), QUIC_SALT, (int)sizeof(QUIC_SALT), dcid, dcid_len, prk, &prk_len))
+    if (!HMAC(EVP_sha256(), salt, 20, dcid, dcid_len, prk, &prk_len))
         return -1;
     unsigned char secret[32];
     if (expand_label(prk, (int)prk_len, dir, secret, 32) != 0) return -1;
-    if (expand_label(secret, 32, "quic key", key, 16) != 0) return -1;
-    if (expand_label(secret, 32, "quic iv", iv, 12) != 0) return -1;
-    if (expand_label(secret, 32, "quic hp", hp, 16) != 0) return -1;
+    if (expand_label(secret, 32, is_v2 ? "quicv2 key" : "quic key", key, 16) != 0) return -1;
+    if (expand_label(secret, 32, is_v2 ? "quicv2 iv"  : "quic iv",  iv,  12) != 0) return -1;
+    if (expand_label(secret, 32, is_v2 ? "quicv2 hp"  : "quic hp",  hp,  16) != 0) return -1;
     return 0;
 }
 
@@ -173,9 +212,95 @@ static int parse_sni(const unsigned char *d, int len, char *out, int out_len) {
     return 0;
 }
 
-/* Cozulen yukteki QUIC frame'lerini tara; CRYPTO -> ClientHello -> SNI */
-static int scan_frames(const unsigned char *pt, int len, char *out, int out_len) {
+/* Feed a CRYPTO frame chunk (offset, data, len) into the per-DCID reassembler.
+ * Returns contiguous assembled length from offset 0 into out_buf (up to out_cap). */
+static int quic_crypto_reassemble(const unsigned char *dcid, int dcid_len,
+                                  unsigned long long off,
+                                  const unsigned char *chunk, int clen,
+                                  unsigned char *out_buf, int out_cap) {
+    if (!dcid || dcid_len <= 0 || dcid_len > 20 || !chunk || clen <= 0) return 0;
+    if (off >= (unsigned long long)QUIC_REASM_BUF) return 0;
+    int ioff = (int)off;
+    int take = clen;
+    if (ioff + take > QUIC_REASM_BUF) take = QUIC_REASM_BUF - ioff;
+    if (take <= 0) return 0;
+
+    time_t now = time(NULL);
+    int contig = 0;
+    pthread_mutex_lock(&g_quic_lock);
+    int slot = -1, free_i = -1, old_i = 0;
+    for (int i = 0; i < QUIC_REASM_SLOTS; i++) {
+        if (g_quic_reasm[i].active && now - g_quic_reasm[i].last_seen > QUIC_REASM_TTL)
+            g_quic_reasm[i].active = 0;
+        if (g_quic_reasm[i].active && g_quic_reasm[i].dcid_len == dcid_len &&
+            memcmp(g_quic_reasm[i].dcid, dcid, (size_t)dcid_len) == 0) {
+            slot = i; break;
+        }
+        if (!g_quic_reasm[i].active && free_i < 0) free_i = i;
+        if (g_quic_reasm[i].last_seen < g_quic_reasm[old_i].last_seen) old_i = i;
+    }
+    if (slot < 0) {
+        slot = (free_i >= 0) ? free_i : old_i;
+        memset(&g_quic_reasm[slot], 0, sizeof(QuicCryptoReasm));
+        g_quic_reasm[slot].active = 1;
+        g_quic_reasm[slot].dcid_len = dcid_len;
+        memcpy(g_quic_reasm[slot].dcid, dcid, (size_t)dcid_len);
+    }
+    QuicCryptoReasm *s = &g_quic_reasm[slot];
+    s->last_seen = now;
+    memcpy(s->data + ioff, chunk, (size_t)take);
+    for (int i = ioff; i < ioff + take; i++)
+        s->mask[i >> 3] |= (unsigned char)(1u << (i & 7));
+    if (ioff + take > s->max_end) s->max_end = ioff + take;
+
+    while (contig < s->max_end && (s->mask[contig >> 3] & (1u << (contig & 7))))
+        contig++;
+    int copy_n = contig < out_cap ? contig : out_cap;
+    if (copy_n > 0) memcpy(out_buf, s->data, (size_t)copy_n);
+    /* Free slot once full ClientHello is assembled */
+    if (copy_n >= 4 && s->data[0] == 0x01) {
+        int chlen = (s->data[1] << 16) | (s->data[2] << 8) | s->data[3];
+        if (chlen > 0 && 4 + chlen <= copy_n) s->active = 0;
+    }
+    pthread_mutex_unlock(&g_quic_lock);
+    return copy_n;
+}
+
+static int inspect_clienthello(const unsigned char *buf, int len,
+                               char *sni_out, int sni_len,
+                               char *ja4_out, int ja4_len) {
+    if (!buf || len < 4 || buf[0] != 0x01) return 0;
+    int got_ja4 = 0, got_sni = 0;
+    if (ja4_out && ja4_len >= 40) {
+        char tmp_sni[128] = {0};
+        if (wardensig_tls_clienthello_ex(buf, len, 1, NULL, 0,
+                                         ja4_out, (size_t)ja4_len,
+                                         tmp_sni, sizeof(tmp_sni)) > 0) {
+            if (ja4_out[0]) got_ja4 = 1;
+            if (tmp_sni[0] && sni_out && sni_len > 1) {
+                size_t sl = strlen(tmp_sni);
+                if ((int)sl >= sni_len) sl = (size_t)(sni_len - 1);
+                memcpy(sni_out, tmp_sni, sl);
+                sni_out[sl] = '\0';
+                got_sni = 1;
+            }
+        }
+    }
+    if (!got_sni && sni_out && sni_len > 1) {
+        if (parse_sni(buf, len, sni_out, sni_len)) got_sni = 1;
+    }
+    return got_sni || got_ja4;
+}
+
+/* Cozulen yukteki QUIC frame'lerini tara; CRYPTO -> ClientHello (single or multi-packet) -> SNI + JA4 */
+static int scan_frames(const unsigned char *dcid, int dcid_len,
+                       const unsigned char *pt, int len,
+                       char *sni_out, int sni_len,
+                       char *ja4_out, int ja4_len) {
     int p = 0;
+    int saw_crypto = 0;
+    unsigned char assembled[QUIC_REASM_BUF];
+    int assembled_len = 0;
     while (p < len) {
         unsigned char t = pt[p];
         if (t == 0x00 || t == 0x01) { p++; continue; }   /* PADDING / PING */
@@ -183,23 +308,46 @@ static int scan_frames(const unsigned char *pt, int len, char *out, int out_len)
             int u;
             unsigned long long off, ln;
             p++;
-            if (qv_decode(pt + p, len - p, &u, &off) < 0) return 0;
+            if (qv_decode(pt + p, len - p, &u, &off) < 0) break;
             p += u;
-            if (qv_decode(pt + p, len - p, &u, &ln) < 0) return 0;
+            if (qv_decode(pt + p, len - p, &u, &ln) < 0) break;
             p += u;
-            if (ln > (unsigned long long)(len - p)) return 0;
-            if (parse_sni(pt + p, (int)ln, out, out_len)) return 1;
+            if (ln > (unsigned long long)(len - p)) break;
+            saw_crypto = 1;
+            if (off == 0 && ln >= 4 && pt[p] == 0x01) {
+                int chlen = (pt[p + 1] << 16) | (pt[p + 2] << 8) | pt[p + 3];
+                if (chlen > 0 && (unsigned long long)(4 + chlen) <= ln) {
+                    /* Fast path: complete ClientHello in a single packet */
+                    if (inspect_clienthello(pt + p, (int)ln, sni_out, sni_len, ja4_out, ja4_len))
+                        return 1;
+                }
+            }
+            /* Multi-packet ML-KEM ClientHello reassembly */
+            assembled_len = quic_crypto_reassemble(dcid, dcid_len, off,
+                                                   pt + p, (int)ln,
+                                                   assembled, (int)sizeof(assembled));
             p += (int)ln;
             continue;
         }
-        break;   /* ACK vb. karmasik frame: birak */
+        break;   /* ACK vb. karmasik frame */
+    }
+    if (saw_crypto && assembled_len >= 4 && assembled[0] == 0x01) {
+        int chlen = (assembled[1] << 16) | (assembled[2] << 8) | assembled[3];
+        /* Inspect once full ClientHello is reassembled, or extract SNI if already present */
+        if (chlen > 0 && 4 + chlen <= assembled_len) {
+            if (inspect_clienthello(assembled, 4 + chlen, sni_out, sni_len, ja4_out, ja4_len))
+                return 1;
+        } else if (sni_out && sni_len > 1 && parse_sni(assembled, assembled_len, sni_out, sni_len)) {
+            return 1;
+        }
     }
     /* Yedek: dogrudan ClientHello imzasi ara */
     for (int i = 0; i + 4 <= len; i++) {
         if (pt[i] == 0x01) {
             int hl = (pt[i + 1] << 16) | (pt[i + 2] << 8) | pt[i + 3];
             if (hl > 0 && hl < 4096 && i + 4 + hl <= len) {
-                if (parse_sni(pt + i, 4 + hl, out, out_len)) return 1;
+                if (inspect_clienthello(pt + i, 4 + hl, sni_out, sni_len, ja4_out, ja4_len))
+                    return 1;
             }
         }
     }
@@ -209,9 +357,10 @@ static int scan_frames(const unsigned char *pt, int len, char *out, int out_len)
 /* Tek yonu (client/server) cozmeyi dene */
 static int try_side(const unsigned char *data, int len, int pn_offset,
                     unsigned long long plen, const unsigned char *dcid, int dcid_len,
-                    const char *dir, char *out, int out_len) {
+                    int is_v2, const char *dir,
+                    char *sni_out, int sni_len, char *ja4_out, int ja4_len) {
     unsigned char key[16], iv[12], hp[16];
-    if (quic_derive(dcid, dcid_len, dir, key, iv, hp) != 0) return 0;
+    if (quic_derive(dcid, dcid_len, is_v2, dir, key, iv, hp) != 0) return 0;
 
     /* sample = pn_offset + 4 .. +20 */
     if (pn_offset + 4 + 16 > len) return 0;
@@ -232,13 +381,15 @@ static int try_side(const unsigned char *data, int len, int pn_offset,
     int ct_off = pn_offset + pnlen;
     int ct_len = (int)plen - pnlen - 16;   /* tag 16 bayt */
     if (ct_len < 1 || ct_len > 4096) return 0;
-    if (ct_off + ct_len > len) return 0;
+    if (ct_off + ct_len + 16 > len) return 0;
 
-    unsigned char aad[64];
+    unsigned char aad[512];
     int aad_len = pn_offset + pnlen;
     if (aad_len > (int)sizeof(aad)) return 0;
     memcpy(aad, data, (size_t)aad_len);
     aad[0] = b0;
+    for (int i = 0; i < pnlen; i++)
+        aad[pn_offset + i] = (unsigned char)(data[pn_offset + i] ^ mask[1 + i]);
 
     unsigned char nonce[12];
     memcpy(nonce, iv, 12);
@@ -248,34 +399,54 @@ static int try_side(const unsigned char *data, int len, int pn_offset,
     unsigned char pt[4096];
     EVP_CIPHER_CTX *ctx = EVP_CIPHER_CTX_new();
     if (!ctx) return 0;
-    int ok = 0, outl = 0, pt_len = 0;
+    int ok = 0, outl = 0, fl = 0, pt_len = 0;
     if (EVP_DecryptInit_ex(ctx, EVP_aes_128_gcm(), NULL, NULL, NULL) == 1 &&
         EVP_CIPHER_CTX_ctrl(ctx, EVP_CTRL_GCM_SET_IVLEN, 12, NULL) == 1 &&
         EVP_DecryptInit_ex(ctx, NULL, NULL, key, nonce) == 1 &&
         EVP_DecryptUpdate(ctx, NULL, &outl, aad, aad_len) == 1 &&
         EVP_DecryptUpdate(ctx, pt, &outl, data + ct_off, ct_len) == 1) {
         pt_len = outl;
-        ok = 1;
+        /* Verify GCM tag so garbage/wrong-direction packets don't poison CRYPTO reassembly */
+        if (EVP_CIPHER_CTX_ctrl(ctx, EVP_CTRL_GCM_SET_TAG, 16,
+                                (void *)(data + ct_off + ct_len)) == 1 &&
+            EVP_DecryptFinal_ex(ctx, pt + outl, &fl) == 1) {
+            pt_len += fl;
+            ok = 1;
+        }
     }
     EVP_CIPHER_CTX_free(ctx);
-    if (!ok) return 0;   /* tag dogrulanmaz; sadece cozum */
+    if (!ok) return 0;
 
-    return scan_frames(pt, pt_len, out, out_len);
+    return scan_frames(dcid, dcid_len, pt, pt_len, sni_out, sni_len, ja4_out, ja4_len);
 }
 
-int quic_sni_extract(const unsigned char *data, int len, char *out, int out_len) {
-    if (!data || !out || out_len <= 1 || len < 40) return 0;
-    out[0] = '\0';
+int quic_initial_inspect(const unsigned char *data, int len,
+                         char *sni_out, int sni_len,
+                         char *ja4_out, int ja4_len) {
+    if (sni_out && sni_len > 0) sni_out[0] = '\0';
+    if (ja4_out && ja4_len > 0) ja4_out[0] = '\0';
+    if (!data || len < 40) return 0;
 
-    if (!(data[0] & 0x80)) return 0;                 /* long header degil */
-    if (((data[0] >> 4) & 0x03) != 0x00) return 0;   /* Initial degil */
-    /* fixed bit = 1 beklenir */
-    if (!(data[0] & 0x40)) return 0;
+    if (!(data[0] & 0x80)) return 0;   /* long header degil */
+    if (!(data[0] & 0x40)) return 0;   /* fixed bit = 1 */
+
+    uint32_t ver = ((uint32_t)data[1] << 24) | ((uint32_t)data[2] << 16) |
+                   ((uint32_t)data[3] << 8)  | (uint32_t)data[4];
+    int pkt_type = (data[0] >> 4) & 0x03;
+    int is_v2 = 0;
+    if (ver == QUIC_VER_V1) {
+        if (pkt_type != 0x00) return 0;   /* v1 Initial = 0b00 */
+    } else if (ver == QUIC_VER_V2) {
+        if (pkt_type != 0x01) return 0;   /* RFC 9369 v2 Initial = 0b01 */
+        is_v2 = 1;
+    } else {
+        return 0;
+    }
 
     int p = 5;   /* byte0 + version(4) */
     if (p >= len) return 0;
     int dcid_len = data[p++];
-    if (dcid_len < 8 || dcid_len > 20 || p + dcid_len > len) return 0;
+    if (dcid_len < 1 || dcid_len > 20 || p + dcid_len > len) return 0;
     const unsigned char *dcid = data + p;
     p += dcid_len;
 
@@ -296,19 +467,35 @@ int quic_sni_extract(const unsigned char *data, int len, char *out, int out_len)
     p += u;
     int pn_offset = p;
     if (pn_offset >= len) return 0;
-    if (plen > (unsigned long long)(len - pn_offset)) return 0;   /* kesik yakalama */
+    if (plen > (unsigned long long)(len - pn_offset)) return 0;
 
-    /* Once istemci yonu (giden ClientHello), sonra sunucu yonu */
-    if (try_side(data, len, pn_offset, plen, dcid, dcid_len, "client in", out, out_len))
+    if (try_side(data, len, pn_offset, plen, dcid, dcid_len, is_v2, "client in",
+                 sni_out, sni_len, ja4_out, ja4_len))
         return 1;
-    if (try_side(data, len, pn_offset, plen, dcid, dcid_len, "server in", out, out_len))
+    if (try_side(data, len, pn_offset, plen, dcid, dcid_len, is_v2, "server in",
+                 sni_out, sni_len, ja4_out, ja4_len))
         return 1;
     return 0;
 }
 
+int quic_sni_extract(const unsigned char *data, int len, char *out, int out_len) {
+    if (!out || out_len <= 1) return 0;
+    return quic_initial_inspect(data, len, out, out_len, NULL, 0);
+}
+
 #else  /* !HAVE_OPENSSL */
 
+void quic_sni_reset(void) {}
 int quic_sni_available(void) { return 0; }
+
+int quic_initial_inspect(const unsigned char *data, int len,
+                         char *sni_out, int sni_len,
+                         char *ja4_out, int ja4_len) {
+    (void)data; (void)len;
+    if (sni_out && sni_len > 0) sni_out[0] = '\0';
+    if (ja4_out && ja4_len > 0) ja4_out[0] = '\0';
+    return 0;
+}
 
 int quic_sni_extract(const unsigned char *data, int len, char *out, int out_len) {
     (void)data; (void)len; (void)out; (void)out_len;

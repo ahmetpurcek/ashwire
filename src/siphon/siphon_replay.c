@@ -9,6 +9,10 @@
 #include <stdio.h>
 #include <string.h>
 
+#ifndef DLT_LINUX_SLL2
+#define DLT_LINUX_SLL2 276
+#endif
+
 int siphon_replay_file_ex(const char *path, int max_packets, int use_scope_all,
                           int run_ids, SiphonReplayStats *st) {
     if (!st) return -1;
@@ -27,9 +31,9 @@ int siphon_replay_file_ex(const char *path, int max_packets, int use_scope_all,
     }
 
     int dlt = pcap_datalink(h);
-    if (dlt != DLT_EN10MB && dlt != DLT_LINUX_SLL) {
+    if (dlt != DLT_EN10MB && dlt != DLT_LINUX_SLL && dlt != DLT_LINUX_SLL2) {
         snprintf(st->err, sizeof(st->err),
-                 "Desteklenmeyen datalink tipi: %d (Ethernet/SLL bekleniyor)", dlt);
+                 "Desteklenmeyen datalink tipi: %d (Ethernet/SLL/SLL2 bekleniyor)", dlt);
         pcap_close(h);
         return -1;
     }
@@ -52,9 +56,9 @@ int siphon_replay_file_ex(const char *path, int max_packets, int use_scope_all,
             continue;
 
         /* WARDEN: yalnizca acikca offline IDS replay istendiginde (run_ids=1) beslenir;
-         * kanit PCAP'ini SIPHON'da salt-okunur acmak canli WARDEN'i tetiklemez. */
-        if (run_ids && dlt == DLT_EN10MB)
-            ids_process_packet_raw(&pkt, data, (int)hdr->caplen);
+         * Ethernet, Linux SLL ve SLL2 ("any") hepsi desteklenir. */
+        if (run_ids && (dlt == DLT_EN10MB || dlt == DLT_LINUX_SLL || dlt == DLT_LINUX_SLL2))
+            ids_process_packet_dlt(dlt, &pkt, data, (int)hdr->caplen);
 
         if (run_ids)
             atlas_ingest_packet(&pkt);

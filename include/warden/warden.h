@@ -178,6 +178,13 @@ void ids_process_packet(const PacketRecord *pkt);
 /* Sprint 2.1: tam kare (caplen) ile besleme — 512 B kirpmasi yok.
  * raw: Ethernet cercevesi (VLAN etiketli olabilir), raw_len: caplen. */
 void ids_process_packet_raw(const PacketRecord *pkt, const uint8_t *raw, int raw_len);
+/* Faz 1: Datalink-bilincli besleme (DLT_EN10MB=1, DLT_LINUX_SLL=113, DLT_LINUX_SLL2=276) */
+void ids_process_packet_dlt(int dlt, const PacketRecord *pkt, const uint8_t *raw, int raw_len);
+/* Faz 1: Cozulmus TLS 1.3/1.2 uygulama verisini WARDEN imza/L7 motoruna besle */
+void ids_process_decrypted_payload(const char *src_ip, const char *dst_ip,
+                                   uint16_t src_port, uint16_t dst_port,
+                                   int is_client_to_server,
+                                   const uint8_t *payload, int payload_len);
 
 /* GUI snapshot: son IDS_MAX_GUI_ALERTS uyarıyı düz diziye kopyalar */
 int  ids_get_alerts_snapshot(IdsGuiAlert *out, int max_count);

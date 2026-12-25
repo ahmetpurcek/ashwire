@@ -100,8 +100,8 @@ static void test_suricata_engine(void) {
 
     /* Unsupported semantic modifier must be safely skipped, NOT loaded half-broken */
     const char *r_skip =
-        "alert tcp any any -> any any (msg:\"Unsupported byte_test\"; "
-        "content:\"GET\"; byte_test:4,>,100,0; sid:2099003;)";
+        "alert tcp any any -> any any (msg:\"Unsupported luajit\"; "
+        "content:\"GET\"; luajit:unsupported.lua; sid:2099003;)";
     assert(wardensig_rules_parse_line(r_skip) < 0);
     assert(wardensig_ext_rule_count() == 2);
     assert(wardensig_ext_rule_skipped_count() == 1);

@@ -12,6 +12,10 @@
 
 #define TS_MAX_STORED_BYTES (64u * 1024u * 1024u)
 
+#ifndef DLT_LINUX_SLL2
+#define DLT_LINUX_SLL2 276
+#endif
+
 typedef struct {
     uint32_t seq;
     uint32_t len;
@@ -131,10 +135,10 @@ static int ts_reassemble(TsDir *d, size_t max_bytes, unsigned char **out,
     return 0;
 }
 
-/* Ethernet / SLL -> IPv4 + L4 ofset (VLAN etiketleri soyulur). */
+/* Ethernet / SLL / SLL2 -> IPv4 + L4 ofset + IP payload sonu (Ethernet padding haric). */
 static int ts_parse_frame(int dlt, const unsigned char *data, int caplen,
                           uint32_t *src_ip, uint32_t *dst_ip, int *proto,
-                          int *l4off) {
+                          int *l4off, int *ip_end) {
     int off;
     uint16_t et;
     if (dlt == DLT_EN10MB) {
@@ -145,6 +149,10 @@ static int ts_parse_frame(int dlt, const unsigned char *data, int caplen,
         if (caplen < 16) return 0;
         et = (uint16_t)((data[14] << 8) | data[15]);
         off = 16;
+    } else if (dlt == DLT_LINUX_SLL2) {
+        if (caplen < 20) return 0;
+        et = (uint16_t)((data[0] << 8) | data[1]);
+        off = 20;
     } else {
         return 0;
     }
@@ -158,13 +166,17 @@ static int ts_parse_frame(int dlt, const unsigned char *data, int caplen,
     const unsigned char *ip = data + off;
     if ((ip[0] >> 4) != 4) return 0;
     int ihl = (ip[0] & 0x0F) * 4;
+    int tot = (ip[2] << 8) | ip[3];
     if (ihl < 20 || off + ihl > caplen) return 0;
+    int end = caplen;
+    if (tot >= ihl && off + tot < end) end = off + tot;
     *src_ip = ((uint32_t)ip[12] << 24) | ((uint32_t)ip[13] << 16) |
               ((uint32_t)ip[14] << 8) | ip[15];
     *dst_ip = ((uint32_t)ip[16] << 24) | ((uint32_t)ip[17] << 16) |
               ((uint32_t)ip[18] << 8) | ip[19];
     *proto = ip[9];
     *l4off = off + ihl;
+    *ip_end = end;
     return 1;
 }
 
@@ -200,7 +212,7 @@ int tcp_stream_follow_pcap(const char *pcap_path,
         return -1;
     }
     int dlt = pcap_datalink(h);
-    if (dlt != DLT_EN10MB && dlt != DLT_LINUX_SLL) {
+    if (dlt != DLT_EN10MB && dlt != DLT_LINUX_SLL && dlt != DLT_LINUX_SLL2) {
         if (err) snprintf(err, errsz, "Unsupported datalink type: %d", dlt);
         pcap_close(h);
         return -1;
@@ -214,11 +226,11 @@ int tcp_stream_follow_pcap(const char *pcap_path,
     int r;
     while ((r = pcap_next_ex(h, &hdr, &data)) == 1) {
         uint32_t sip, dip;
-        int proto, l4off;
-        if (!ts_parse_frame(dlt, data, (int)hdr->caplen, &sip, &dip, &proto, &l4off))
+        int proto, l4off, ip_end;
+        if (!ts_parse_frame(dlt, data, (int)hdr->caplen, &sip, &dip, &proto, &l4off, &ip_end))
             continue;
         if (proto != 6) continue;
-        if (l4off + 20 > (int)hdr->caplen) continue;
+        if (l4off + 20 > ip_end) continue;
         const unsigned char *tcp = data + l4off;
         int sport = (tcp[0] << 8) | tcp[1];
         int dport = (tcp[2] << 8) | tcp[3];
@@ -230,13 +242,13 @@ int tcp_stream_follow_pcap(const char *pcap_path,
         uint32_t seq = ((uint32_t)tcp[4] << 24) | ((uint32_t)tcp[5] << 16) |
                        ((uint32_t)tcp[6] << 8) | tcp[7];
         int thl = ((tcp[12] >> 4) & 0x0F) * 4;
-        if (thl < 20 || l4off + thl > (int)hdr->caplen) continue;
+        if (thl < 20 || l4off + thl > ip_end) continue;
         unsigned char flags = tcp[13];
         if ((flags & 0x02) && !(flags & 0x10)) {
             dirs[dir].has_syn = 1;
             dirs[dir].syn_seq = seq;
         }
-        int plen = (int)hdr->caplen - (l4off + thl);
+        int plen = ip_end - (l4off + thl);
         if (plen <= 0) continue;
         dirs[dir].pkts++;
         dirs[dir].bytes_seen += (uint64_t)plen;

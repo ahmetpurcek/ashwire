@@ -33,10 +33,15 @@
 #include <net/ethernet.h>
 #include <fcntl.h>
 #include <net/if.h>
+#include <poll.h>
 #include <sys/stat.h>
 #include <sys/wait.h>
 #include <errno.h>
 #include <unistd.h>
+
+#ifndef DLT_LINUX_SLL2
+#define DLT_LINUX_SLL2 276
+#endif
 
 
 static int initialized = 0;
@@ -61,6 +66,11 @@ static int packet_count = 0;    /* packets currently in ring (max g_pkt_buf_cap)
 static int total_captured = 0;  /* cumulative packets captured (stats) */
 static char g_bpf_expr[256] = "";
 static int  g_bpf_dirty = 0;
+/* Userspace view/record BPF program: keeps kernel pcap_t 100% unfiltered so
+ * WARDEN, Flight Recorder, ATLAS, and ARBITER are NEVER blinded by SIPHON filters. */
+static struct bpf_program g_view_bpf;
+static int  g_view_bpf_active = 0;
+static int  g_view_bpf_dlt = -1;
 
 static int pkt_buf_ensure_locked(void) {
     if (packet_buffer) return 0;
@@ -297,6 +307,56 @@ static void dissect_linux_sll(PacketRecord *pkt, const u_char *data, int caplen)
         default:
             strncpy(pkt->protocol, "SLL", sizeof(pkt->protocol) - 1);
             snprintf(pkt->info, sizeof(pkt->info), "SLL type 0x%04x", eth_type);
+            break;
+    }
+}
+
+/* ---------- Linux SLL2 (DLT_LINUX_SLL2 = 276, 20 bytes) ----------
+ *   [0-1]   Protocol (EtherType)
+ *   [2-3]   Reserved
+ *   [4-7]   Interface index
+ *   [8-9]   ARPHRD type
+ *   [10]    Packet type (0=to us, 4=outgoing)
+ *   [11]    Link-layer address length
+ *   [12-19] Link-layer address (8 bytes)
+ */
+static void dissect_linux_sll2(PacketRecord *pkt, const u_char *data, int caplen) {
+    if (caplen < 20) return;
+
+    int eth_type = (data[0] << 8) | data[1];
+    int pkt_type = data[10];
+    int addr_len = data[11];
+
+    if (addr_len >= 6) {
+        snprintf(pkt->src_mac, sizeof(pkt->src_mac), "%02x:%02x:%02x:%02x:%02x:%02x",
+                 data[12], data[13], data[14], data[15], data[16], data[17]);
+    }
+    if (pkt_type == 0) {
+        strncpy(pkt->dst_mac, "(us)", sizeof(pkt->dst_mac) - 1);
+    } else if (pkt_type == 4) {
+        strncpy(pkt->dst_mac, pkt->src_mac, sizeof(pkt->dst_mac) - 1);
+        strncpy(pkt->src_mac, "(us)", sizeof(pkt->src_mac) - 1);
+    }
+
+    int off = 20;
+    char vlan_fields[256];
+    dissect_vlan_chain(pkt, data, caplen, off, &eth_type, &off,
+                       vlan_fields, sizeof(vlan_fields));
+
+    char summary[128];
+    snprintf(summary, sizeof(summary), "Linux SLL2 type=%d ethertype=0x%04x%s",
+             pkt_type, eth_type, pkt->vlan_count ? " (VLAN)" : "");
+    add_layer(pkt, LAYER_ETHERNET, "Linux Cooked Capture v2", summary, 0, off,
+              "Packet Type: %d\nAddress Length: %d\nEtherType: 0x%04x\n%s",
+              pkt_type, addr_len, eth_type, vlan_fields);
+
+    switch (eth_type) {
+        case 0x0800: dissect_ipv4(pkt, data + off, caplen - off, off); break;
+        case 0x0806: dissect_arp(pkt, data + off, caplen - off, off); break;
+        case 0x86dd: dissect_ipv6(pkt, data + off, caplen - off, off); break;
+        default:
+            strncpy(pkt->protocol, "SLL2", sizeof(pkt->protocol) - 1);
+            snprintf(pkt->info, sizeof(pkt->info), "SLL2 type 0x%04x", eth_type);
             break;
     }
 }
@@ -1942,6 +2002,8 @@ int full_monitor_dissect_frame(int datalink_type, const unsigned char *data,
     out->length = caplen;
     if (datalink_type == DLT_LINUX_SLL)
         dissect_linux_sll(out, data, caplen);
+    else if (datalink_type == DLT_LINUX_SLL2)
+        dissect_linux_sll2(out, data, caplen);
     else
         dissect_ethernet(out, data, caplen);
     if (out->protocol[0] == '\0') {
@@ -1974,6 +2036,8 @@ int full_monitor_feed_frame(int datalink_type, const unsigned char *data,
 
     if (datalink_type == DLT_LINUX_SLL)
         dissect_linux_sll(&pkt, data, caplen);
+    else if (datalink_type == DLT_LINUX_SLL2)
+        dissect_linux_sll2(&pkt, data, caplen);
     else
         dissect_ethernet(&pkt, data, caplen);
     if (pkt.protocol[0] == '\0') {
@@ -2129,6 +2193,11 @@ void full_monitor_cleanup(void) {
         g_dump_lock_init = 0;
     }
     platform_mutex_lock(&global_lock);
+    if (g_view_bpf_active) {
+        pcap_freecode(&g_view_bpf);
+        g_view_bpf_active = 0;
+        g_view_bpf_dlt = -1;
+    }
     free(packet_buffer);
     packet_buffer = NULL;
     packet_count = 0;
@@ -2161,6 +2230,8 @@ static void handle_packet(const struct pcap_pkthdr *header, const u_char *packet
     /* Başla: datalink tipine göre dissect (SADECE 1 kere!) */
     if (g_datalink_type == DLT_LINUX_SLL) {
         dissect_linux_sll(&pkt, packet, header->caplen);
+    } else if (g_datalink_type == DLT_LINUX_SLL2) {
+        dissect_linux_sll2(&pkt, packet, header->caplen);
     } else {
         dissect_ethernet(&pkt, packet, header->caplen);
     }
@@ -2170,12 +2241,7 @@ static void handle_packet(const struct pcap_pkthdr *header, const u_char *packet
     /* Kendi karelerimizi ayirt et (kaynak MAC = bizim MAC). */
     int own_src = own_src_mac(&pkt);
 
-    /* IDS besleme: ham veri yalnizca Ethernet datalink'te guvenilir.
-     * Kendi karelerimiz genel kurallara sokulmaz (ids_is_self_originated),
-     * ANCAK kendi tarama trafigimiz (L| yerel tarama) tespit edilmelidir.
-     * Bu yuzden kaynagi gercekten biz olan (kaynak IP = kendi IP) TX
-     * kareleri de IDS'e beslenir; MITM relay kopyalari (src MAC bizim ama
-     * src IP kurban) haric tutulur -> cift sayim ve yanlis alarm olusmaz. */
+    /* IDS besleme: Ethernet, SLL ve SLL2 ("any") datalink'lerinin tamami desteklenir. */
     int own_local_out = own_src && g_own_ip_monitor_valid &&
                         pkt.src_ip[0] &&
                         strcmp(pkt.src_ip, g_own_ip_monitor) == 0;
@@ -2187,12 +2253,19 @@ static void handle_packet(const struct pcap_pkthdr *header, const u_char *packet
                         pkt.timestamp, g_datalink_type);
     }
 
-    if (g_datalink_type == DLT_EN10MB && (!own_src || own_local_out)) {
-        /* Sprint 2.1: tam kare (caplen) — pkt.raw_data 512 B'ye kirpiliyordu,
-         * buyuk HTTP POST / uzun TLS ClientHello WARDEN'a eksik gidiyordu. */
-        ids_process_packet_raw(&pkt, packet, (int)header->caplen);
+    if ((g_datalink_type == DLT_EN10MB || g_datalink_type == DLT_LINUX_SLL ||
+         g_datalink_type == DLT_LINUX_SLL2) && (!own_src || own_local_out)) {
+        ids_process_packet_dlt(g_datalink_type, &pkt, packet, (int)header->caplen);
         atlas_ingest_packet(&pkt);
     }
+
+    /* Userspace SIPHON view/record BPF check (never blocks WARDEN/FlightRec/ATLAS/ARBITER!) */
+    int view_match = 1;
+    platform_mutex_lock(&global_lock);
+    if (g_view_bpf_active && g_view_bpf_dlt == g_datalink_type) {
+        view_match = pcap_offline_filter(&g_view_bpf, header, packet) != 0;
+    }
+    platform_mutex_unlock(&global_lock);
 
     /* SPAN/mirror algilama + cihaz aktivitesi + ARP spoof watchdog + PCAP
      * kaydi yalnizca bize AIT OLMAYAN kareler icin: MITM ile ilerlettigimiz
@@ -2201,7 +2274,7 @@ static void handle_packet(const struct pcap_pkthdr *header, const u_char *packet
         mirror_note_frame(&pkt);
         act_note(&pkt);
         arp_spoof_note_seen(&pkt);   /* iceride calisma durumu kontrol edilir */
-        pcap_dump_record(header, packet);
+        if (view_match) pcap_dump_record(header, packet);
         /* Arbiter: kurban (bize ait olmayan) trafigini gozle ve kural
          * varsa DNS sinkhole / TCP RST ile uygula. */
         arbiter_observe(&pkt);
@@ -2220,10 +2293,8 @@ static void handle_packet(const struct pcap_pkthdr *header, const u_char *packet
     }
 
     /* MITM relay kopyalari (kaynak MAC bizim ama kaynak IP kurban) GUI
-     * ring'ine girmez: bunlar gercek yeni paket degil, bizim ilerlettigimiz
-     * kopyalardir. Sayac (total_captured) da artmaz -> paket numaralari
-     * surekli kalir ve listede fazla/sahte paket gorunmez. */
-    if (own_src && !own_local_out) return;
+     * ring'ine girmez. View BPF filtresi eslesmiyorsa yalnizca SIPHON ring'i atlanir. */
+    if ((own_src && !own_local_out) || !view_match) return;
 
     /* Buffer'a ekle (thread-safe) */
     platform_mutex_lock(&global_lock);
@@ -2644,22 +2715,67 @@ static void *monitor_thread(void *arg) {
 
         fprintf(stderr, "[FULL_MONITOR] Capture started (datalink=%d)\n", dlt);
 
+        int pcap_fd = pcap_get_selectable_fd(handle);
+        time_t last_stat_ts = 0;
+
         while (running) {
             if (g_bpf_dirty) {
                 char bpf_copy[256] = "";
                 platform_mutex_lock(&global_lock);
                 snprintf(bpf_copy, sizeof(bpf_copy), "%s", g_bpf_expr);
                 g_bpf_dirty = 0;
+                if (g_view_bpf_active) {
+                    pcap_freecode(&g_view_bpf);
+                    g_view_bpf_active = 0;
+                    g_view_bpf_dlt = -1;
+                }
                 platform_mutex_unlock(&global_lock);
-                struct bpf_program fp;
-                if (pcap_compile(handle, &fp, bpf_copy, 1, PCAP_NETMASK_UNKNOWN) == 0) {
-                    pcap_setfilter(handle, &fp);
-                    pcap_freecode(&fp);
+                /* Compile SIPHON view BPF in userspace ONLY — never filter kernel pcap_t
+                 * so WARDEN IDS / Flight Recorder / ATLAS / ARBITER see 100% of traffic! */
+                if (bpf_copy[0]) {
+                    pcap_t *dead = pcap_open_dead(dlt, 65535);
+                    if (dead) {
+                        struct bpf_program fp;
+                        if (pcap_compile(dead, &fp, bpf_copy, 1, PCAP_NETMASK_UNKNOWN) == 0) {
+                            platform_mutex_lock(&global_lock);
+                            g_view_bpf = fp;
+                            g_view_bpf_active = 1;
+                            g_view_bpf_dlt = dlt;
+                            platform_mutex_unlock(&global_lock);
+                        }
+                        pcap_close(dead);
+                    }
                 }
             }
+
+            /* Periodically collect real kernel drop telemetry via pcap_stats() */
+            time_t now_s = time(NULL);
+            if (now_s != last_stat_ts) {
+                last_stat_ts = now_s;
+                struct pcap_stat ps;
+                if (pcap_stats(handle, &ps) == 0) {
+                    platform_mutex_lock(&global_lock);
+                    stats.pcap_recv   = (unsigned long long)ps.ps_recv;
+                    stats.pcap_drop   = (unsigned long long)ps.ps_drop;
+                    stats.pcap_ifdrop = (unsigned long long)ps.ps_ifdrop;
+                    platform_mutex_unlock(&global_lock);
+                }
+            }
+
             int ret = pcap_dispatch(handle, 100, pcap_cb, NULL);
-            if (ret == 0) platform_sleep_ms(5);
-            else if (ret < 0 && ret != PCAP_ERROR_BREAK) platform_sleep_ms(50);
+            if (ret == 0) {
+                if (pcap_fd >= 0) {
+                    struct pollfd pfd;
+                    pfd.fd = pcap_fd;
+                    pfd.events = POLLIN;
+                    pfd.revents = 0;
+                    (void)poll(&pfd, 1, 50);
+                } else {
+                    platform_sleep_ms(5);
+                }
+            } else if (ret < 0 && ret != PCAP_ERROR_BREAK) {
+                platform_sleep_ms(50);
+            }
         }
         pcap_close(handle);
         pcap_handle = NULL;

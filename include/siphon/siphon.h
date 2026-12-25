@@ -102,6 +102,9 @@ typedef struct {
     int tls;
     int dhcp;
     int mdns;
+    unsigned long long pcap_recv;
+    unsigned long long pcap_drop;
+    unsigned long long pcap_ifdrop;
 } FullStats;
 
 void full_monitor_init(void);

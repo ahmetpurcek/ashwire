@@ -16,6 +16,16 @@
  * harfli SNI yazilir, aksi halde 0. */
 int quic_sni_extract(const unsigned char *data, int len, char *out, int out_len);
 
+/* Faz 1: QUIC v1 & v2 (RFC 9369) + multi-packet ML-KEM CRYPTO reassembly.
+ * Extracts lowercase SNI and FoxIO QUIC JA4 ("q13...") into sni_out / ja4_out.
+ * Returns 1 if SNI or JA4 was extracted, 0 otherwise. */
+int quic_initial_inspect(const unsigned char *data, int len,
+                         char *sni_out, int sni_len,
+                         char *ja4_out, int ja4_len);
+
+/* Clear multi-packet QUIC CRYPTO reassembly cache (lifecycle / test reset). */
+void quic_sni_reset(void);
+
 /* OpenSSL destegi derlenmis mi? 0 = yok. */
 int quic_sni_available(void);
 
