@@ -32,6 +32,7 @@ static AgentConfig g_mac_cfg;
     (void)note;
     [NSApp setActivationPolicy:NSApplicationActivationPolicyAccessory];
     agent_core_init();
+    agent_config_defaults(&g_mac_cfg);
     int hasSaved = (agent_config_load(&g_mac_cfg) == 0);
 
     self.statusItem = [[NSStatusBar systemStatusBar] statusItemWithLength:NSVariableStatusItemLength];
@@ -153,8 +154,17 @@ static AgentConfig g_mac_cfg;
 - (void)showPanel {
     if (self.statusItem.button && self.statusItem.button.window) {
         NSRect btnRect = self.statusItem.button.window.frame;
-        CGFloat x = NSMidX(btnRect) - self.panel.frame.size.width / 2.0;
-        CGFloat y = NSMinY(btnRect) - self.panel.frame.size.height - 6.0;
+        CGFloat w = self.panel.frame.size.width;
+        CGFloat h = self.panel.frame.size.height;
+        CGFloat x = NSMidX(btnRect) - w / 2.0;
+        CGFloat y = NSMinY(btnRect) - h - 6.0;
+        NSScreen *scr = self.statusItem.button.window.screen ?: [NSScreen mainScreen];
+        if (scr) {
+            NSRect vf = scr.visibleFrame;
+            if (x + w > NSMaxX(vf) - 8.0) x = NSMaxX(vf) - w - 8.0;
+            if (x < NSMinX(vf) + 8.0) x = NSMinX(vf) + 8.0;
+            if (y < NSMinY(vf) + 8.0) y = NSMinY(vf) + 8.0;
+        }
         [self.panel setFrameOrigin:NSMakePoint(x, y)];
     } else {
         [self.panel center];
@@ -246,6 +256,11 @@ static AgentConfig g_mac_cfg;
         self.statusBadge.textColor = [NSColor systemRedColor];
         if (self.statusItem.button) self.statusItem.button.title = @"! AW";
         self.footerLabel.stringValue = [NSString stringWithUTF8String:st.message];
+    } else if (st.state == AGENT_STATE_CONN_ERROR) {
+        self.statusBadge.stringValue = @"● RETRYING";
+        self.statusBadge.textColor = [NSColor systemOrangeColor];
+        if (self.statusItem.button) self.statusItem.button.title = @"! AW";
+        self.footerLabel.stringValue = [NSString stringWithUTF8String:st.message[0] ? st.message : "Connection failed"];
     } else {
         self.statusBadge.stringValue = @"DISCONNECTED";
         self.statusBadge.textColor = [NSColor secondaryLabelColor];

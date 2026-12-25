@@ -11,7 +11,7 @@
 <p align="center">
   <img src="https://img.shields.io/badge/Engine-C11-555555?style=flat-square" alt="C11" />
   <img src="https://img.shields.io/badge/Web%20Console-React%2019%20%2B%20TypeScript%20%2B%20Three.js-F0343A?style=flat-square" alt="React 19 + TypeScript + Three.js" />
-  <img src="https://img.shields.io/badge/Platform-Linux%20(Engine)%20%7C%20Windows%20%26%20Linux%20(Agent)-E63946?style=flat-square" alt="Platform" />
+  <img src="https://img.shields.io/badge/Platform-Linux%20(Engine)%20%7C%20Windows%2C%20macOS%20%26%20Linux%20(Agent)-E63946?style=flat-square" alt="Platform" />
   <img src="https://img.shields.io/badge/Capture-libpcap%20%2B%20OpenSSL-2A9D8F?style=flat-square" alt="libpcap" />
   <img src="https://img.shields.io/badge/Storage-SQLite3%20WAL-3B82F6?style=flat-square" alt="SQLite3" />
 </p>
@@ -51,9 +51,11 @@ The React 19 + TypeScript + Three.js Web Console (`web/`) is gzip-embedded direc
 
 ---
 
-## Quick Start (Linux)
+## 1. Main Application (Linux — Engine & Web Console)
 
-### 1. Install Dependencies
+Build and run **only** the main Ashwire engine (`build/ashwire`). You do **not** need MinGW, NSIS, or any agent/probe builds for this.
+
+### Install Dependencies
 
 **Debian / Ubuntu / Kali:**
 ```bash
@@ -67,23 +69,13 @@ sudo apt update && sudo apt install -y \
 sudo pacman -S --needed base-devel cmake pkgconf libpcap openssl sqlite iproute2 nftables libcap python nodejs npm
 ```
 
-*(Optional for building the Windows `.exe` agent installer on Linux: `sudo apt install -y mingw-w64 nsis`.)*
-
-### 2. Build Everything (1 Command)
+### Build & Run
 
 ```bash
 ./scripts/build.sh
 ```
 
-Produces clean, zero-clutter outputs:
-- **`build/ashwire`** — Main Linux engine + embedded HTTPS Web Console
-- **`dist/AshwireAgentSetup.exe`** — 1-click Windows Endpoint Agent installer
-- **`dist/ashwire-agent`** — Linux Endpoint Agent
-- **`dist/ashwire-probe`** — Linux 24/7 Remote DPI Probe
-
-### 3. Run the Web Console
-
-Open **`https://127.0.0.1:8443`** after starting one of:
+Then start Ashwire and open **`https://127.0.0.1:8443`**:
 
 ```bash
 # Demo mode (no root, synthetic 12-host dataset — login: admin / ashwire-demo)
@@ -98,11 +90,32 @@ sudo ./build/ashwire
 
 ---
 
-## Deploying Agents & Probes
+## 2. Endpoint Agents & Remote Probe (Ready-to-Run in `dist/`)
 
-- **Windows PCs:** Double-click **`dist/AshwireAgentSetup.exe`**, or use **Sensors &amp; Agents → 1-Click Installer Link** in the Web Console to copy a single PowerShell command.
-- **Linux Hosts:** Run **`dist/ashwire-agent`** or copy the 1-click command from **Sensors &amp; Agents**.
-- **Remote Linux Gateways:** Run **`dist/ashwire-probe`** for 24/7 remote packet &amp; IDS streaming over TLS 1.3.
+Pre-built standalone files live in `dist/` — client machines do **not** need to compile anything.
+
+### Windows PCs (Endpoint Agent)
+- Download **`dist/AshwireAgentSetup.exe`** and double-click to install (or paste the 1-line PowerShell installer from **Sensors & Agents** in the Web Console).
+
+### macOS (Endpoint Agent)
+- Download **`dist/AshwireAgent.dmg`**, open it, and drag **Ashwire Agent** to **Applications** (or paste the 1-line macOS installer from **Sensors & Agents** in the Web Console).
+- *(To generate/update `dist/AshwireAgent.dmg` without a Mac, run the **Build macOS Agent (.dmg)** workflow in GitHub Actions — it builds on `macos-latest` and commits directly to `dist/AshwireAgent.dmg`.)*
+
+### Linux Hosts (Endpoint Agent)
+- Download and run **`dist/ashwire-agent`** (or use the 1-line command from **Sensors & Agents** in the Web Console).
+
+### Remote Linux Gateways (24/7 DPI Probe)
+- Download and run **`dist/ashwire-probe`** on a gateway/Raspberry Pi for 24/7 TLS 1.3 telemetry streaming.
+
+### Rebuilding `dist/` (Maintainers)
+```bash
+./scripts/build.sh              # Main app only (Linux) -> build/ashwire
+./scripts/build.sh agent-win    # Windows installer (Linux + mingw-w64 nsis) -> dist/AshwireAgentSetup.exe
+./scripts/build.sh agent-macos  # macOS .dmg (on macOS, or via GitHub Actions) -> dist/AshwireAgent.dmg
+./scripts/build.sh agent-linux  # Linux agent -> dist/ashwire-agent
+./scripts/build.sh probe        # Linux probe -> dist/ashwire-probe
+./scripts/build.sh all          # Rebuild all Linux + Windows targets at once
+```
 
 ---
 

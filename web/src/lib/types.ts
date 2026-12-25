@@ -548,5 +548,6 @@ export interface BootstrapTokenResp {
   max_uses: number;
   windows_cmd: string;
   linux_cmd: string;
+  macos_cmd?: string;
   probe_cmd: string;
 }

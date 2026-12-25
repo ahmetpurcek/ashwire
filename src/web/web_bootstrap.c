@@ -269,6 +269,75 @@ int web_bootstrap_handle(struct mg_connection *conn) {
         return rc;
     }
 
+    if (strcmp(uri, "/bootstrap/install-macos.sh") == 0) {
+        char mac_path[512] = "", mac_sha[65] = "";
+        static const char *mc[] = { "AshwireAgent.dmg", "AshwireAgent-2.0.0-macos-arm64.dmg", "ashwire-agent-macos" };
+        int is_dmg = 1;
+        if (find_binary_asset(mc, 3, mac_path, sizeof(mac_path)) == 0) {
+            sha256_file_hex(mac_path, mac_sha);
+            size_t mpl = strlen(mac_path);
+            is_dmg = (mpl >= 4 && strcmp(mac_path + mpl - 4, ".dmg") == 0);
+        }
+
+        AiBuf b;
+        ai_buf_init(&b);
+        ai_buf_appendf(&b,
+            "#!/usr/bin/env sh\n"
+            "set -eu\n"
+            "SERVER_URL='https://%s:%d'\n"
+            "AGENT_SERVER='%s:%d'\n"
+            "SECRET='%s'\n"
+            "PIN='%s'\n"
+            "EXPECT='%s'\n"
+            "IS_DMG='%d'\n"
+            "if [ \"$SECRET\" = '<START_AGENT_SERVER_FIRST>' ]; then echo '[Ashwire] Start the Device Agent listener in Ashwire first.' >&2; exit 1; fi\n"
+            "CFG_DIR=\"$HOME/Library/Application Support/Ashwire\"\n"
+            "mkdir -p \"$CFG_DIR\"\n"
+            "printf 'server=%%s\\ntoken=%%s\\npin=%%s\\nauto_connect=1\\n' \"$AGENT_SERVER\" \"$SECRET\" \"$PIN\" > \"$CFG_DIR/agent.conf\"\n"
+            "chmod 0600 \"$CFG_DIR/agent.conf\"\n"
+            "TMP_DIR=$(mktemp -d /tmp/ashwire-mac.XXXXXX)\n"
+            "trap 'rm -rf \"$TMP_DIR\"' EXIT\n"
+            "if [ \"$IS_DMG\" = '1' ]; then\n"
+            "  DMG=\"$TMP_DIR/AshwireAgent.dmg\"\n"
+            "  echo '[Ashwire] Downloading macOS Endpoint Agent (.dmg)...'\n"
+            "  curl -kfsSL \"$SERVER_URL/bootstrap/download/macos?token=%s\" -o \"$DMG\"\n"
+            "  if [ -n \"$EXPECT\" ] && command -v shasum >/dev/null 2>&1; then\n"
+            "    ACTUAL=$(shasum -a 256 \"$DMG\" | awk '{print $1}')\n"
+            "    if [ \"$ACTUAL\" != \"$EXPECT\" ]; then echo 'SHA-256 mismatch' >&2; exit 1; fi\n"
+            "  fi\n"
+            "  MNT=\"$TMP_DIR/mnt\"\n"
+            "  mkdir -p \"$MNT\"\n"
+            "  hdiutil attach \"$DMG\" -nobrowse -quiet -mountpoint \"$MNT\"\n"
+            "  APP_DIR='/Applications'\n"
+            "  [ -w \"$APP_DIR\" ] || { APP_DIR=\"$HOME/Applications\"; mkdir -p \"$APP_DIR\"; }\n"
+            "  rm -rf \"$APP_DIR/AshwireAgent.app\"\n"
+            "  cp -R \"$MNT/AshwireAgent.app\" \"$APP_DIR/AshwireAgent.app\"\n"
+            "  hdiutil detach \"$MNT\" -quiet || true\n"
+            "  xattr -dr com.apple.quarantine \"$APP_DIR/AshwireAgent.app\" 2>/dev/null || true\n"
+            "  \"$APP_DIR/AshwireAgent.app/Contents/MacOS/ashwire-agent\" --autostart-on >/dev/null 2>&1 || true\n"
+            "  open -a \"$APP_DIR/AshwireAgent.app\" --args --tray\n"
+            "  echo \"[Ashwire] Installed to $APP_DIR/AshwireAgent.app and running in Menu Bar.\"\n"
+            "else\n"
+            "  BIN_DIR=\"$HOME/.local/bin\"\n"
+            "  mkdir -p \"$BIN_DIR\"\n"
+            "  echo '[Ashwire] Downloading macOS Endpoint Agent...'\n"
+            "  curl -kfsSL \"$SERVER_URL/bootstrap/download/macos?token=%s\" -o \"$BIN_DIR/ashwire-agent\"\n"
+            "  if [ -n \"$EXPECT\" ] && command -v shasum >/dev/null 2>&1; then\n"
+            "    ACTUAL=$(shasum -a 256 \"$BIN_DIR/ashwire-agent\" | awk '{print $1}')\n"
+            "    if [ \"$ACTUAL\" != \"$EXPECT\" ]; then rm -f \"$BIN_DIR/ashwire-agent\"; echo 'SHA-256 mismatch' >&2; exit 1; fi\n"
+            "  fi\n"
+            "  chmod 0755 \"$BIN_DIR/ashwire-agent\"\n"
+            "  xattr -d com.apple.quarantine \"$BIN_DIR/ashwire-agent\" 2>/dev/null || true\n"
+            "  \"$BIN_DIR/ashwire-agent\" --autostart-on >/dev/null 2>&1 || true\n"
+            "  nohup \"$BIN_DIR/ashwire-agent\" --tray >/dev/null 2>&1 &\n"
+            "  echo \"[Ashwire] Installed to $BIN_DIR/ashwire-agent and running in Menu Bar.\"\n"
+            "fi\n",
+            lan_ip, web_port, lan_ip, agent_port, secret, pin, mac_sha, is_dmg, tok, tok);
+        int rc = send_text_script(conn, "text/x-shellscript; charset=utf-8", b.data ? b.data : "");
+        ai_buf_free(&b);
+        return rc;
+    }
+
     if (strcmp(uri, "/bootstrap/install.sh") == 0) {
         char lin_path[512] = "", lin_sha[65] = "";
         static const char *lc[] = { "ashwire-agent", "ashwire-agent-2.0.0-linux-x64", "ashwire-agent-headless" };
@@ -308,7 +377,7 @@ int web_bootstrap_handle(struct mg_connection *conn) {
             "  fi\n"
             "  echo '[Ashwire] Linux Endpoint Agent installed and running.'\n"
             "else\n"
-            "  echo '[Ashwire] Download macOS installer from' \"$SERVER_URL/bootstrap/download/macos?token=%s\"\n"
+            "  curl -kfsSL \"$SERVER_URL/bootstrap/install-macos.sh?token=%s\" | sh\n"
             "fi\n",
             lan_ip, web_port, lan_ip, agent_port, secret, pin, lin_sha, tok, tok);
         int rc = send_text_script(conn, "text/x-shellscript; charset=utf-8", b.data ? b.data : "");
@@ -361,7 +430,12 @@ int web_bootstrap_handle(struct mg_connection *conn) {
             if (find_binary_asset(c, 2, filepath, sizeof(filepath)) == 0) dl_name = "ashwire-probe";
         } else if (strcmp(plat, "macos") == 0) {
             static const char *c[] = { "AshwireAgent.dmg", "AshwireAgent-2.0.0-macos-arm64.dmg", "ashwire-agent-macos" };
-            if (find_binary_asset(c, 3, filepath, sizeof(filepath)) == 0) dl_name = "AshwireAgent.dmg";
+            if (find_binary_asset(c, 3, filepath, sizeof(filepath)) == 0) {
+                size_t fl = strlen(filepath);
+                dl_name = (fl >= 4 && strcmp(filepath + fl - 4, ".dmg") == 0)
+                              ? "AshwireAgent.dmg"
+                              : "ashwire-agent-macos";
+            }
         } else {
             return web_send_error(conn, 404, "Unknown platform");
         }

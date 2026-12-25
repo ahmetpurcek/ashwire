@@ -1,0 +1,50 @@
+name: Build macOS Agent (.dmg)
+
+on:
+  workflow_dispatch:
+    inputs:
+      commit_to_dist:
+        description: "Commit dist/AshwireAgent.dmg back to this branch"
+        type: boolean
+        default: true
+  push:
+    paths:
+      - "agent/**"
+      - ".github/workflows/build-macos-agent.yml"
+
+permissions:
+  contents: write
+
+jobs:
+  build-macos-dmg:
+    runs-on: macos-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install OpenSSL 3
+        run: brew install openssl@3
+
+      - name: Build AshwireAgent.dmg
+        run: |
+          make -C agent macos-dmg OUT_DIR="$RUNNER_TEMP/agent-macos"
+          mkdir -p dist
+          install -m 0644 "$RUNNER_TEMP/agent-macos/AshwireAgent.dmg" dist/AshwireAgent.dmg
+          ls -lh dist/AshwireAgent.dmg
+
+      - name: Upload AshwireAgent.dmg artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: AshwireAgent-macos-dmg
+          path: dist/AshwireAgent.dmg
+
+      - name: Commit dist/AshwireAgent.dmg to repository
+        if: ${{ github.event_name == 'workflow_dispatch' && inputs.commit_to_dist }}
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add dist/AshwireAgent.dmg
+          if ! git diff --cached --quiet; then
+            git commit -m "chore(dist): update macOS AshwireAgent.dmg"
+            git push
+          fi

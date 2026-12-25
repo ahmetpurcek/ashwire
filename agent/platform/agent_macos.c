@@ -143,8 +143,11 @@ int agent_autostart_set(int enabled) {
         return 0;
     }
     char exe[512] = "/Applications/AshwireAgent.app/Contents/MacOS/ashwire-agent";
+    char resolved[512] = {0};
     uint32_t esz = (uint32_t)sizeof(exe);
-    _NSGetExecutablePath(exe, &esz);
+    if (_NSGetExecutablePath(exe, &esz) == 0 && realpath(exe, resolved) != NULL) {
+        snprintf(exe, sizeof(exe), "%s", resolved);
+    }
     FILE *f = fopen(p, "w");
     if (!f) return -1;
     fprintf(f,
@@ -285,7 +288,11 @@ AgentTlsConn *agent_tls_connect(const char *host, const char *port,
         SSL_free(ssl); SSL_CTX_free(ctx); close(fd); return NULL;
     }
     if (expected_pin_hex && expected_pin_hex[0]) {
+#if OPENSSL_VERSION_NUMBER >= 0x30000000L
+        X509 *cert = SSL_get1_peer_certificate(ssl);
+#else
         X509 *cert = SSL_get_peer_certificate(ssl);
+#endif
         char got[65] = {0}, want[96] = {0};
         norm_hex(expected_pin_hex, want, sizeof(want));
         if (cert) {

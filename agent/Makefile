@@ -11,7 +11,7 @@ MINGW_CC      ?= x86_64-w64-mingw32-gcc
 MINGW_WINDRES ?= x86_64-w64-mingw32-windres
 MAKENSIS      ?= makensis
 
-.PHONY: all linux headless windows windows-installer macos clean
+.PHONY: all linux headless windows windows-installer macos macos-dmg clean
 
 all: linux
 
@@ -53,7 +53,7 @@ windows-installer: windows
 		-DAGENT_ICO="$(CURDIR)/ui/ashwire_agent.ico" \
 		packaging/windows/ashwire-agent.nsi
 
-# macOS native Cocoa Menu Bar binary
+# macOS native Cocoa Menu Bar binary (static OpenSSL 3 — zero Homebrew runtime dependency)
 macos: $(OUT_DIR)
 	OPENSSL_PREFIX=$$(brew --prefix openssl@3); \
 	clang -O2 -Wall -Wextra -Wno-unused-parameter -fobjc-arc $(INC) -I"$$OPENSSL_PREFIX/include" \
@@ -61,6 +61,19 @@ macos: $(OUT_DIR)
 		"$$OPENSSL_PREFIX/lib/libssl.a" "$$OPENSSL_PREFIX/lib/libcrypto.a" \
 		-framework Cocoa -lpthread \
 		-o $(OUT_DIR)/ashwire-agent-macos
+
+# macOS 1-click drag-to-Applications .dmg bundle (ad-hoc signed for Apple Silicon)
+macos-dmg: macos
+	rm -rf "$(OUT_DIR)/dmg-stage" "$(OUT_DIR)/AshwireAgent.app" "$(OUT_DIR)/AshwireAgent.dmg"
+	mkdir -p "$(OUT_DIR)/AshwireAgent.app/Contents/MacOS" "$(OUT_DIR)/AshwireAgent.app/Contents/Resources"
+	cp packaging/macos/Info.plist "$(OUT_DIR)/AshwireAgent.app/Contents/Info.plist"
+	install -m 0755 "$(OUT_DIR)/ashwire-agent-macos" "$(OUT_DIR)/AshwireAgent.app/Contents/MacOS/ashwire-agent"
+	codesign --force --deep --sign - "$(OUT_DIR)/AshwireAgent.app"
+	mkdir -p "$(OUT_DIR)/dmg-stage"
+	cp -R "$(OUT_DIR)/AshwireAgent.app" "$(OUT_DIR)/dmg-stage/AshwireAgent.app"
+	ln -s /Applications "$(OUT_DIR)/dmg-stage/Applications"
+	hdiutil create -volname "Ashwire Agent" -srcfolder "$(OUT_DIR)/dmg-stage" -ov -format UDZO "$(OUT_DIR)/AshwireAgent.dmg"
+	rm -rf "$(OUT_DIR)/dmg-stage"
 
 clean:
 	rm -rf $(OUT_DIR)

@@ -860,11 +860,12 @@ int web_api_handle_core(struct mg_connection *conn, const WebReqCtx *ctx) {
         web_server_get_info(&wsi);
         const char *host = wsi.lan_ip[0] ? wsi.lan_ip : "127.0.0.1";
         int port = wsi.https_port > 0 ? wsi.https_port : 8443;
-        char ps1[512], sh[384], prb[384];
+        char ps1[512], sh[384], mac[384], prb[384];
         snprintf(ps1, sizeof(ps1),
                  "curl.exe -kfsSL \"https://%s:%d/bootstrap/install.ps1?token=%s\" | powershell -NoProfile -ExecutionPolicy Bypass -Command -",
                  host, port, bt.token);
         snprintf(sh, sizeof(sh), "curl -kfsSL 'https://%s:%d/bootstrap/install.sh?token=%s' | sudo sh", host, port, bt.token);
+        snprintf(mac, sizeof(mac), "curl -kfsSL 'https://%s:%d/bootstrap/install-macos.sh?token=%s' | sh", host, port, bt.token);
         snprintf(prb, sizeof(prb), "curl -kfsSL 'https://%s:%d/bootstrap/install-probe.sh?token=%s' | sudo sh", host, port, bt.token);
         web_auth_audit(&ctx->session, ctx->client_ip, "bootstrap.token_create", "", "", 200);
 
@@ -876,6 +877,7 @@ int web_api_handle_core(struct mg_connection *conn, const WebReqCtx *ctx) {
         web_jb_kv_int(&b, &f, "max_uses", bt.max_uses);
         web_jb_kv_str(&b, &f, "windows_cmd", ps1);
         web_jb_kv_str(&b, &f, "linux_cmd", sh);
+        web_jb_kv_str(&b, &f, "macos_cmd", mac);
         web_jb_kv_str(&b, &f, "probe_cmd", prb);
         ai_buf_append_char(&b, '}');
         int rc = web_send_buf(conn, 200, &b);

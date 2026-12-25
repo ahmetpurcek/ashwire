@@ -110,10 +110,14 @@ export function SensorsPage({ isAdmin }: { isAdmin: boolean }) {
   const quickCmd = bootToken
     ? osTab === 'windows'
       ? bootToken.windows_cmd
-      : bootToken.linux_cmd
+      : osTab === 'macos'
+        ? bootToken.macos_cmd || bootToken.linux_cmd
+        : bootToken.linux_cmd
     : osTab === 'windows'
       ? `ashwire-agent.exe --server ${window.location.hostname}:${agentSrv?.port || 9444} --token ${agentSrv?.token || '<token>'}`
-      : `./ashwire-agent --server ${window.location.hostname}:${agentSrv?.port || 9444} --token ${agentSrv?.token || '<token>'}`;
+      : osTab === 'macos'
+        ? `open -a AshwireAgent --args --server ${window.location.hostname}:${agentSrv?.port || 9444} --token ${agentSrv?.token || '<token>'}`
+        : `./ashwire-agent --server ${window.location.hostname}:${agentSrv?.port || 9444} --token ${agentSrv?.token || '<token>'}`;
 
   return (
     <div className="sensors-shell">
@@ -229,6 +233,7 @@ export function SensorsPage({ isAdmin }: { isAdmin: boolean }) {
                   <div className="sensors-dl-row">
                     {[
                       { id: 'windows-setup', label: 'Windows Agent (.exe)' },
+                      { id: 'macos', label: 'macOS Agent (.dmg)' },
                       { id: 'linux', label: 'Linux Agent' },
                       { id: 'probe', label: 'Linux Probe' },
                     ].map((dl) => (
