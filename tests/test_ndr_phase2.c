@@ -356,6 +356,7 @@ static void send_mock_agent_attack(int port, const char *token) {
 static void test_agent_e2e_and_zero_spoof(void) {
     printf("[3/4] Testing real ./build/ashwire-agent <-> agent_server TLS 1.3 + HMAC-SHA256 + Process Attribution...\n");
     const char *cands[] = {
+        "./dist/ashwire-agent",
         "./agent/build/ashwire-agent",
         "./agent/build/ashwire-agent-headless",
         "./build/agent/ashwire-agent",
@@ -367,7 +368,7 @@ static void test_agent_e2e_and_zero_spoof(void) {
         if (access(cands[i], X_OK) == 0) { agent_bin = cands[i]; break; }
     }
     if (!agent_bin) {
-        printf("    SKIP (standalone agent/ not built yet — run ./scripts/build_agent.sh to enable E2E)\n");
+        printf("    SKIP (standalone agent/ not built yet — run ./scripts/build.sh agent-linux to enable E2E)\n");
         return;
     }
 

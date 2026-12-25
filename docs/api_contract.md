@@ -81,7 +81,8 @@
 | | `GET/POST/DELETE /api/sensors/probes[/:id]` | Auth/Admin | Manage up to 16 remote 24/7 `ashwire-probe` sensors |
 | | `POST /api/bootstrap/token` | Admin | Mint short-lived (15 min) enrollment token + 1-line install commands |
 | | `GET /bootstrap/install.ps1?token=...` | Token | Dynamic Windows PowerShell 1-click agent installer |
-| | `GET /bootstrap/install.sh?token=...` | Token | Dynamic Linux/macOS 1-click agent installer |
+| | `GET /bootstrap/install-macos.sh?token=...` | Token | Dynamic macOS 1-click `.dmg` / Menu Bar agent installer |
+| | `GET /bootstrap/install.sh?token=...` | Token | Dynamic Linux 1-click agent installer |
 | | `GET /bootstrap/install-probe.sh?token=...` | Token | Dynamic Linux 24/7 probe installer |
 | | `GET /bootstrap/download/:plat?token=...` | Token | Download prebuilt binary (`windows`, `windows-setup`, `linux`, `linux-headless`, `probe`, `macos`) |
 | **AI & Settings** | `GET /api/ai/status` · `PUT /api/ai/config` · `POST /api/ai/test` | Auth/Admin | Built-in local LLM & BYOK provider status/config |

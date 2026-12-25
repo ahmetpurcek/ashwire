@@ -42,36 +42,6 @@ export function formatUnixTime(ts: number): string {
   });
 }
 
-export function formatHexDump(hex: string, highlightStart = -1, highlightLen = 0): string {
-  if (!hex) return '(no payload bytes)';
-  const bytes: number[] = [];
-  for (let i = 0; i + 1 < hex.length; i += 2) {
-    bytes.push(parseInt(hex.slice(i, i + 2), 16));
-  }
-  const lines: string[] = [];
-  for (let off = 0; off < bytes.length; off += 16) {
-    const addr = off.toString(16).padStart(4, '0');
-    const hexPart: string[] = [];
-    let ascii = '';
-    for (let j = 0; j < 16; j++) {
-      const idx = off + j;
-      if (idx < bytes.length) {
-        const b = bytes[idx];
-        const mark = highlightStart >= 0 && idx >= highlightStart && idx < highlightStart + highlightLen;
-        const pair = b.toString(16).padStart(2, '0');
-        hexPart.push(mark ? `[${pair}]` : pair);
-        ascii += b >= 32 && b <= 126 ? String.fromCharCode(b) : '.';
-      } else {
-        hexPart.push('  ');
-        ascii += ' ';
-      }
-      if (j === 7) hexPart.push('');
-    }
-    lines.push(`${addr}  ${hexPart.join(' ')}   ${ascii}`);
-  }
-  return lines.join('\n');
-}
-
 export function hexToAscii(hex: string): string {
   if (!hex) return '';
   let out = '';

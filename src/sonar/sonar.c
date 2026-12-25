@@ -24,7 +24,6 @@
 #include "audit_probe.h"
 #include "storage.h"
 #include "notifier.h"
-#include "utils.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>

@@ -9,7 +9,6 @@
  *   3) Offline / diagnostic CLI subcommands (--discover, --pcap, --follow, --scan, ...).
  */
 #include "platform.h"
-#include "utils.h"
 #include "app_config.h"
 #include "scope_manager.h"
 #include "engine_runtime.h"
