@@ -153,6 +153,15 @@ void behavior_set_params(int learning_sec, int min_samples, uint64_t min_exfil_b
     platform_mutex_unlock(&g_beh_lock);
 }
 
+void behavior_get_params(int *learning_sec, int *min_samples, uint64_t *min_exfil_bytes) {
+    beh_lock_ensure();
+    platform_mutex_lock(&g_beh_lock);
+    if (learning_sec) *learning_sec = g_learning_sec;
+    if (min_samples) *min_samples = g_min_samples;
+    if (min_exfil_bytes) *min_exfil_bytes = g_min_exfil_b;
+    platform_mutex_unlock(&g_beh_lock);
+}
+
 static void beh_emit_alert(const char *sig, const char *sev, double score,
                            const char *src_ip, const char *dst_ip, uint16_t dport,
                            uint8_t dir, const char *tactic, const char *mitre_id,

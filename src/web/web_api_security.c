@@ -11,6 +11,7 @@
 #include "arbiter_ratelimit.h"
 #include "atlas.h"
 #include "audit_probe.h"
+#include "behavior.h"
 #include "cve_db.h"
 #include "cve_nvd.h"
 #include "cve_update.h"
@@ -18,6 +19,7 @@
 #include "dossier.h"
 #include "engine_runtime.h"
 #include "filter_engine.h"
+#include "flight_rec.h"
 #include "object_export.h"
 #include "scope_manager.h"
 #include "siphon.h"
@@ -484,6 +486,68 @@ static int handle_warden(struct mg_connection *conn, const WebReqCtx *ctx) {
         }
     }
 
+    if (strcmp(u, "/api/warden/tuning") == 0) {
+        if (strcmp(m, "GET") == 0) {
+            BehaviorStats bst;
+            behavior_get_stats(&bst);
+            int learn_sec = 86400, min_samp = 5;
+            uint64_t min_exfil_b = 10ULL * 1024ULL * 1024ULL;
+            behavior_get_params(&learn_sec, &min_samp, &min_exfil_b);
+
+            int idle_gap = 0, max_win = 0, min_span = 0, long_thr = 0;
+            ids_get_scan_window_params(&idle_gap, &max_win, &min_span, &long_thr);
+
+            AiBuf b; ai_buf_init(&b);
+            ai_buf_appendf(&b,
+                "{\"behavior\":{\"ready\":%s,\"profiled_hosts\":%d,\"learned_edges\":%d,"
+                "\"anomalies_raised\":%llu,\"learning_sec\":%d,\"min_samples\":%d,\"min_exfil_mb\":%llu},"
+                "\"scan_window\":{\"idle_gap_sec\":%d,\"max_window_sec\":%d,\"min_span_sec\":%d,\"long_unique_thr\":%d}}",
+                bst.ready ? "true" : "false",
+                bst.profiled_hosts, bst.learned_edges,
+                (unsigned long long)bst.anomalies_raised,
+                learn_sec, min_samp,
+                (unsigned long long)(min_exfil_b / (1024ULL * 1024ULL)),
+                idle_gap, max_win, min_span, long_thr);
+            int rc = web_send_buf(conn, 200, &b);
+            ai_buf_free(&b);
+            return rc;
+        }
+        if (strcmp(m, "PUT") == 0) {
+            if (!require_admin(conn, ctx)) return 403;
+            AiJsonVal *body = web_read_json(conn, 8192);
+            if (!body) return web_send_error(conn, 400, "Invalid JSON");
+
+            const AiJsonVal *beh = ai_json_obj_get(body, "behavior");
+            if (beh && beh->type == AI_JSON_OBJECT) {
+                int lsec = ai_json_obj_int(beh, "learning_sec", -1);
+                int msmp = ai_json_obj_int(beh, "min_samples", 0);
+                int exmb = ai_json_obj_int(beh, "min_exfil_mb", 0);
+                if (lsec > 604800) lsec = 604800;
+                if (msmp > 500) msmp = 500;
+                uint64_t exb = exmb > 0 ? (uint64_t)exmb * 1024ULL * 1024ULL : 0ULL;
+                behavior_set_params(lsec, msmp, exb);
+            }
+            const AiJsonVal *sw = ai_json_obj_get(body, "scan_window");
+            if (sw && sw->type == AI_JSON_OBJECT) {
+                int ig = ai_json_obj_int(sw, "idle_gap_sec", 0);
+                int mw = ai_json_obj_int(sw, "max_window_sec", 0);
+                int ms = ai_json_obj_int(sw, "min_span_sec", 0);
+                int lt = ai_json_obj_int(sw, "long_unique_thr", 0);
+                ids_set_scan_window_params(ig, mw, ms, lt);
+            }
+            ai_json_free(body);
+            web_auth_audit(&ctx->session, ctx->client_ip, "warden.tuning_update", "warden", "", 200);
+            return web_send_ok(conn, "Detection tuning updated");
+        }
+    }
+
+    if (strcmp(u, "/api/warden/behavior/reset") == 0 && strcmp(m, "POST") == 0) {
+        if (!require_admin(conn, ctx)) return 403;
+        behavior_reset();
+        web_auth_audit(&ctx->session, ctx->client_ip, "warden.behavior_reset", "behavior", "", 200);
+        return web_send_ok(conn, "Behavioral baseline reset");
+    }
+
     return 0;
 }
 
@@ -581,6 +645,54 @@ static int handle_siphon(struct mg_connection *conn, const WebReqCtx *ctx) {
             closedir(d);
         }
         ai_buf_append_str(&b, "]}");
+        int rc = web_send_buf(conn, 200, &b);
+        ai_buf_free(&b);
+        return rc;
+    }
+
+    if (strcmp(u, "/api/siphon/flight-recorder") == 0) {
+        if (strcmp(m, "GET") == 0) {
+            int pre_s = FLIGHT_REC_PRE_SECS, post_s = FLIGHT_REC_POST_SECS;
+            flight_rec_get_window_sec(&pre_s, &post_s);
+            const char *last_p = flight_rec_last_evidence_path();
+            AiBuf b; ai_buf_init(&b);
+            ai_buf_append_char(&b, '{');
+            int f = 1;
+            web_jb_kv_bool(&b, &f, "active", flight_rec_active());
+            web_jb_kv_int(&b, &f, "pre_sec", pre_s);
+            web_jb_kv_int(&b, &f, "post_sec", post_s);
+            web_jb_kv_int(&b, &f, "evidence_count", flight_rec_evidence_count());
+            web_jb_kv_int(&b, &f, "pending_count", flight_rec_pending_count());
+            web_jb_kv_str(&b, &f, "last_evidence_path", last_p ? last_p : "");
+            ai_buf_append_char(&b, '}');
+            int rc = web_send_buf(conn, 200, &b);
+            ai_buf_free(&b);
+            return rc;
+        }
+        if (strcmp(m, "PUT") == 0) {
+            if (!require_admin(conn, ctx)) return 403;
+            AiJsonVal *body = web_read_json(conn, 4096);
+            if (!body) return web_send_error(conn, 400, "Invalid JSON");
+            int pre_s = ai_json_obj_int(body, "pre_sec", FLIGHT_REC_PRE_SECS);
+            int post_s = ai_json_obj_int(body, "post_sec", FLIGHT_REC_POST_SECS);
+            ai_json_free(body);
+            if (pre_s < 5 || pre_s > 60 || post_s < 5 || post_s > 300)
+                return web_send_error(conn, 400, "Window must be pre: 5..60s, post: 5..300s");
+            flight_rec_set_window_sec(pre_s, post_s);
+            ash_settings_set_int("flight_rec_pre_sec", pre_s);
+            ash_settings_set_int("flight_rec_post_sec", post_s);
+            web_auth_audit(&ctx->session, ctx->client_ip, "siphon.flight_rec_config", "flight_rec", "", 200);
+            return web_send_ok(conn, "Flight Recorder window updated");
+        }
+    }
+
+    if (strcmp(u, "/api/siphon/flight-recorder/flush") == 0 && strcmp(m, "POST") == 0) {
+        if (!require_admin(conn, ctx)) return 403;
+        int flushed = flight_rec_flush_pending();
+        web_auth_audit(&ctx->session, ctx->client_ip, "siphon.flight_rec_flush", "flight_rec", "", 200);
+        AiBuf b; ai_buf_init(&b);
+        ai_buf_appendf(&b, "{\"ok\":true,\"flushed\":%d,\"message\":\"Flushed %d pending evidence capture(s)\"}",
+                       flushed, flushed);
         int rc = web_send_buf(conn, 200, &b);
         ai_buf_free(&b);
         return rc;
@@ -1893,6 +2005,35 @@ static int handle_aegis(struct mg_connection *conn, const WebReqCtx *ctx) {
         }
         ai_buf_append_str(&b, "]}");
         free(evs);
+        int rc = web_send_buf(conn, 200, &b);
+        ai_buf_free(&b);
+        return rc;
+    }
+
+    if (strcmp(u, "/api/aegis/events") == 0 && strcmp(m, "DELETE") == 0) {
+        if (!require_admin(conn, ctx)) return 403;
+        aegis_clear_history();
+        web_auth_audit(&ctx->session, ctx->client_ip, "aegis.clear_history", "*", "", 200);
+        return web_send_ok(conn, "AEGIS event history cleared");
+    }
+
+    if (strcmp(u, "/api/aegis/events/approve-all") == 0 && strcmp(m, "POST") == 0) {
+        if (!require_admin(conn, ctx)) return 403;
+        int n = aegis_approve_all_pending();
+        web_auth_audit(&ctx->session, ctx->client_ip, "aegis.approve_all", "*", "", 200);
+        AiBuf b; ai_buf_init(&b);
+        ai_buf_appendf(&b, "{\"ok\":true,\"count\":%d,\"message\":\"Approved %d pending action(s)\"}", n, n);
+        int rc = web_send_buf(conn, 200, &b);
+        ai_buf_free(&b);
+        return rc;
+    }
+
+    if (strcmp(u, "/api/aegis/events/reject-all") == 0 && strcmp(m, "POST") == 0) {
+        if (!require_admin(conn, ctx)) return 403;
+        int n = aegis_reject_all_pending();
+        web_auth_audit(&ctx->session, ctx->client_ip, "aegis.reject_all", "*", "", 200);
+        AiBuf b; ai_buf_init(&b);
+        ai_buf_appendf(&b, "{\"ok\":true,\"count\":%d,\"message\":\"Rejected %d pending action(s)\"}", n, n);
         int rc = web_send_buf(conn, 200, &b);
         ai_buf_free(&b);
         return rc;

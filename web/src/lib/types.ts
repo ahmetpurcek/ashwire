@@ -75,6 +75,9 @@ export interface DeviceItem {
   arp_blocked: boolean;
   visibility: string;
   scope_mode: string;
+  passive_sources?: string;
+  passive_os_hint?: string;
+  passive_services?: string;
 }
 
 export interface BlockedDeviceEntry {

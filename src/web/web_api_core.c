@@ -12,6 +12,7 @@
 #include "agent_server.h"
 #include "ai_analyst.h"
 #include "ai_llm.h"
+#include "ai_tools.h"
 #include "app_config.h"
 #include "arp_block.h"
 #include "arp_scanner.h"
@@ -20,6 +21,7 @@
 #include "flow_collector.h"
 #include "license.h"
 #include "notifier.h"
+#include "passive_discovery.h"
 #include "platform.h"
 #include "probe_client.h"
 #include "scope_manager.h"
@@ -30,10 +32,58 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <strings.h>
 #include <time.h>
 #include <unistd.h>
 
 static time_t g_api_boot_ts = 0;
+
+/* Thread-local AI action navigation capture for POST /api/ai/execute-action */
+static _Thread_local char g_tls_ai_nav_tab[32];
+static _Thread_local char g_tls_ai_nav_param[256];
+
+static void web_ai_map_tab(const char *tab, char *out, size_t out_sz) {
+    if (!tab || !tab[0]) { out[0] = '\0'; return; }
+    if (strcasecmp(tab, "SIPHON") == 0) snprintf(out, out_sz, "siphon");
+    else if (strcasecmp(tab, "SONAR") == 0) snprintf(out, out_sz, "sonar");
+    else if (strcasecmp(tab, "ARBITER") == 0) snprintf(out, out_sz, "arbiter");
+    else if (strcasecmp(tab, "AEGIS") == 0 || strcasecmp(tab, "SENTINEL") == 0) snprintf(out, out_sz, "aegis");
+    else if (strcasecmp(tab, "DOSSIER") == 0 || strcasecmp(tab, "REPORTS") == 0) snprintf(out, out_sz, "dossier");
+    else if (strcasecmp(tab, "WARDEN") == 0) snprintf(out, out_sz, "warden");
+    else if (strcasecmp(tab, "ATLAS") == 0) snprintf(out, out_sz, "atlas");
+    else if (strcasecmp(tab, "SENSORS") == 0) snprintf(out, out_sz, "sensors");
+    else if (strcasecmp(tab, "SETTINGS") == 0) snprintf(out, out_sz, "settings");
+    else snprintf(out, out_sz, "dashboard");
+}
+
+static void web_ai_hook_siphon_filter(const char *expr) {
+    snprintf(g_tls_ai_nav_tab, sizeof(g_tls_ai_nav_tab), "siphon");
+    snprintf(g_tls_ai_nav_param, sizeof(g_tls_ai_nav_param), "%.255s", expr ? expr : "");
+}
+
+static void web_ai_hook_focus_host(const char *tab_name, const char *ip) {
+    web_ai_map_tab(tab_name, g_tls_ai_nav_tab, sizeof(g_tls_ai_nav_tab));
+    snprintf(g_tls_ai_nav_param, sizeof(g_tls_ai_nav_param), "%.255s", ip ? ip : "");
+}
+
+typedef struct {
+    char actions[4][1024];
+    int  action_count;
+    char tools[8][128];
+    int  tool_count;
+} WebAiChatCollector;
+
+static void web_ai_on_action(const char *action_json, void *ud) {
+    WebAiChatCollector *col = (WebAiChatCollector *)ud;
+    if (!col || !action_json || !action_json[0] || col->action_count >= 4) return;
+    snprintf(col->actions[col->action_count++], sizeof(col->actions[0]), "%s", action_json);
+}
+
+static void web_ai_on_tool_status(const char *status_text, void *ud) {
+    WebAiChatCollector *col = (WebAiChatCollector *)ud;
+    if (!col || !status_text || !status_text[0] || col->tool_count >= 8) return;
+    snprintf(col->tools[col->tool_count++], sizeof(col->tools[0]), "%s", status_text);
+}
 
 static int require_admin(struct mg_connection *conn, const WebReqCtx *ctx) {
     if (!ctx->is_admin) {
@@ -328,8 +378,22 @@ static int handle_devices_list(struct mg_connection *conn) {
     }
     ai_buf_append_str(&b, "],\"devices\":[");
 
+    PassiveHost *ph = (PassiveHost *)calloc(256, sizeof(*ph));
+    int pn = ph ? passive_discovery_snapshot(ph, 256) : 0;
+
     for (int i = 0; i < scan.device_count; i++) {
         const Device *d = &scan.devices[i];
+        const PassiveHost *pm = NULL;
+        for (int j = 0; j < pn; j++) {
+            if ((ph[j].ip[0] && strcmp(ph[j].ip, d->ip) == 0) ||
+                (ph[j].mac[0] && d->mac[0] && strcasecmp(ph[j].mac, d->mac) == 0)) {
+                pm = &ph[j];
+                break;
+            }
+        }
+        char psrc[96] = "";
+        if (pm && pm->sources) passive_discovery_sources_string(pm->sources, psrc, (int)sizeof(psrc));
+
         if (i > 0) ai_buf_append_char(&b, ',');
         ai_buf_append_char(&b, '{');
         int f = 1;
@@ -345,8 +409,12 @@ static int handle_devices_list(struct mg_connection *conn) {
         web_jb_kv_bool(&b, &f, "arp_blocked", arp_block_is_blocked(d->ip));
         web_jb_kv_str(&b, &f, "visibility", device_visibility_source(d, mirror));
         web_jb_kv_str(&b, &f, "scope_mode", scope_host_mode_label(scope_host_mode(d->ip)));
+        web_jb_kv_str(&b, &f, "passive_sources", psrc);
+        web_jb_kv_str(&b, &f, "passive_os_hint", pm ? pm->os_hint : "");
+        web_jb_kv_str(&b, &f, "passive_services", pm ? pm->services : "");
         ai_buf_append_char(&b, '}');
     }
+    free(ph);
     ai_buf_append_str(&b, "]}");
     int rc = web_send_buf(conn, 200, &b);
     ai_buf_free(&b);
@@ -473,6 +541,30 @@ int web_api_handle_core(struct mg_connection *conn, const WebReqCtx *ctx) {
         int rc = web_send_buf(conn, 200, &b);
         ai_buf_free(&b);
         return rc;
+    }
+
+    if (strcmp(u, "/api/system/iface") == 0 && strcmp(m, "PUT") == 0) {
+        if (!require_admin(conn, ctx)) return 403;
+        AiJsonVal *body = web_read_json(conn, 4096);
+        if (!body) return web_send_error(conn, 400, "Invalid JSON");
+        const char *iface = ai_json_obj_str(body, "iface");
+        if (!iface || !iface[0] || !platform_iface_is_valid(iface)) {
+            ai_json_free(body);
+            return web_send_error(conn, 400, "Valid network interface name required");
+        }
+        char ifcopy[64];
+        snprintf(ifcopy, sizeof(ifcopy), "%s", iface);
+        ai_json_free(body);
+
+        ash_settings_set("capture_iface", ifcopy);
+        scanner_set_interface(ifcopy);
+        full_monitor_set_interface(ifcopy);
+        if (!demo_is_active() && full_monitor_get_mode() > 0) {
+            scope_capture_stop_all();
+            full_monitor_start(ifcopy);
+        }
+        web_auth_audit(&ctx->session, ctx->client_ip, "system.iface_switch", ifcopy, "", 200);
+        return web_send_ok(conn, "Capture interface switched");
     }
 
     if (strcmp(u, "/api/system/ca.crt") == 0 && strcmp(m, "GET") == 0) {
@@ -897,7 +989,12 @@ int web_api_handle_core(struct mg_connection *conn, const WebReqCtx *ctx) {
         web_jb_kv_str(&b, &f, "model", cfg.model);
         web_jb_kv_bool(&b, &f, "has_api_key", cfg.api_key[0] != '\0');
         web_jb_kv_int(&b, &f, "local_state", (int)lst.state);
+        web_jb_kv_bool(&b, &f, "engine_found", lst.engine_found);
+        web_jb_kv_bool(&b, &f, "model_present", lst.model_present);
+        web_jb_kv_int(&b, &f, "ram_mb", lst.ram_mb);
+        web_jb_kv_bool(&b, &f, "has_gpu", lst.has_gpu);
         web_jb_kv_str(&b, &f, "local_profile", lst.profile_name);
+        web_jb_kv_str(&b, &f, "model_file", lst.model_file);
         web_jb_kv_uint(&b, &f, "local_est_mb", (unsigned long long)lst.model_est_mb);
         web_jb_kv_uint(&b, &f, "dl_bytes", (unsigned long long)lst.dl_bytes);
         web_jb_kv_uint(&b, &f, "dl_total", (unsigned long long)lst.dl_total);
@@ -946,6 +1043,69 @@ int web_api_handle_core(struct mg_connection *conn, const WebReqCtx *ctx) {
         return web_send_ok(conn, "Local AI stopped (0 MB RAM)");
     }
 
+    if (strcmp(u, "/api/ai/local/cancel") == 0 && strcmp(m, "POST") == 0) {
+        if (!require_admin(conn, ctx)) return 403;
+        ai_llm_cancel_download();
+        web_auth_audit(&ctx->session, ctx->client_ip, "ai.local_cancel", "ai_llm", "", 200);
+        return web_send_ok(conn, "Local AI download cancelled");
+    }
+
+    if (strcmp(u, "/api/ai/local/model") == 0 && strcmp(m, "DELETE") == 0) {
+        if (!require_admin(conn, ctx)) return 403;
+        int rc = ai_llm_remove_model();
+        web_auth_audit(&ctx->session, ctx->client_ip, "ai.local_model_remove", "ai_llm", "", rc == 0 ? 200 : 400);
+        if (rc != 0) return web_send_error(conn, 400, "No local model file found to remove");
+        return web_send_ok(conn, "Local AI model removed from disk");
+    }
+
+    if (strcmp(u, "/api/ai/execute-action") == 0 && strcmp(m, "POST") == 0) {
+        AiJsonVal *body = web_read_json(conn, 16384);
+        if (!body) return web_send_error(conn, 400, "Invalid JSON");
+        const AiJsonVal *act = ai_json_obj_get(body, "action");
+        const AiJsonVal *target_obj = (act && act->type == AI_JSON_OBJECT) ? act : body;
+        const char *atype = ai_json_obj_str(target_obj, "action_type");
+        if (!atype || !atype[0]) {
+            ai_json_free(body);
+            return web_send_error(conn, 400, "action_type is required");
+        }
+        int is_readonly = (strcmp(atype, "focus_host") == 0 || strcmp(atype, "apply_siphon_filter") == 0);
+        if (!is_readonly && !require_admin(conn, ctx)) {
+            ai_json_free(body);
+            return 403;
+        }
+        AiBuf ab;
+        ai_buf_init(&ab);
+        ai_json_stringify(target_obj, &ab);
+        char atype_copy[48];
+        snprintf(atype_copy, sizeof(atype_copy), "%s", atype);
+        ai_json_free(body);
+
+        g_tls_ai_nav_tab[0] = '\0';
+        g_tls_ai_nav_param[0] = '\0';
+        AiActionUiHooks hooks;
+        memset(&hooks, 0, sizeof(hooks));
+        hooks.on_siphon_filter = web_ai_hook_siphon_filter;
+        hooks.on_focus_host = web_ai_hook_focus_host;
+
+        char msg[256] = "";
+        int rc = ai_tools_execute_action(ab.data ? ab.data : "", &hooks, msg, sizeof(msg));
+        ai_buf_free(&ab);
+        web_auth_audit(&ctx->session, ctx->client_ip, "ai.execute_action", atype_copy, "", rc == 0 ? 200 : 400);
+
+        AiBuf out;
+        ai_buf_init(&out);
+        ai_buf_append_char(&out, '{');
+        int f = 1;
+        web_jb_kv_bool(&out, &f, "ok", rc == 0);
+        web_jb_kv_str(&out, &f, "message", msg);
+        if (g_tls_ai_nav_tab[0]) web_jb_kv_str(&out, &f, "navigate_tab", g_tls_ai_nav_tab);
+        if (g_tls_ai_nav_param[0]) web_jb_kv_str(&out, &f, "navigate_param", g_tls_ai_nav_param);
+        ai_buf_append_char(&out, '}');
+        int sr = web_send_buf(conn, rc == 0 ? 200 : 400, &out);
+        ai_buf_free(&out);
+        return sr;
+    }
+
     if (strcmp(u, "/api/ai/chat") == 0 && strcmp(m, "POST") == 0) {
         AiJsonVal *body = web_read_json(conn, 65536);
         if (!body) return web_send_error(conn, 400, "Invalid JSON");
@@ -967,21 +1127,67 @@ int web_api_handle_core(struct mg_connection *conn, const WebReqCtx *ctx) {
             ai_json_free(body);
             return web_send_error(conn, 400, "message is required");
         }
+        const char *active_tab = ai_json_obj_str(body, "active_tab");
+        const char *selected_ip = ai_json_obj_str(body, "selected_ip");
+        char sys_prompt[2048];
+        ai_tools_build_system_prompt(active_tab ? active_tab : "DASHBOARD",
+                                     selected_ip ? selected_ip : "",
+                                     NULL, sys_prompt, sizeof(sys_prompt));
+
+        AiChatMsg hist[13];
+        int hcnt = 0;
+        const AiJsonVal *harr = ai_json_obj_get(body, "history");
+        if (harr && harr->type == AI_JSON_ARRAY) {
+            int n = (int)ai_json_arr_len(harr);
+            int start = n > 12 ? n - 12 : 0;
+            for (int i = start; i < n && hcnt < 12; i++) {
+                const AiJsonVal *it = ai_json_arr_get(harr, (size_t)i);
+                const char *role = ai_json_obj_str(it, "role");
+                const char *text = ai_json_obj_str(it, "text");
+                if (!role || !text || !text[0]) continue;
+                if (strcmp(role, "user") != 0 && strcmp(role, "assistant") != 0) continue;
+                memset(&hist[hcnt], 0, sizeof(hist[hcnt]));
+                snprintf(hist[hcnt].role, sizeof(hist[hcnt].role), "%s", role);
+                hist[hcnt].content = (char *)text;
+                hcnt++;
+            }
+        }
+        memset(&hist[hcnt], 0, sizeof(hist[hcnt]));
+        snprintf(hist[hcnt].role, sizeof(hist[hcnt].role), "user");
+        hist[hcnt].content = (char *)prompt;
+        hcnt++;
+
         char *reply = (char *)calloc(1, 16384);
         if (!reply) { ai_json_free(body); return web_send_error(conn, 500, "OOM"); }
-        AiChatMsg msg;
-        memset(&msg, 0, sizeof(msg));
-        snprintf(msg.role, sizeof(msg.role), "user");
-        msg.content = (char *)prompt;
+
+        WebAiChatCollector col;
+        memset(&col, 0, sizeof(col));
+        AiStreamCallbacks cb;
+        memset(&cb, 0, sizeof(cb));
+        cb.on_action = web_ai_on_action;
+        cb.on_tool_status = web_ai_on_tool_status;
+        cb.ud = &col;
+
         uint64_t req_id = ai_analyst_next_req_id();
-        int rc = ai_analyst_chat_stream(req_id, NULL, &msg, 1, NULL, reply, 16384);
+        int rc = ai_analyst_chat_stream(req_id, sys_prompt, hist, hcnt, &cb, reply, 16384);
         ai_json_free(body);
+
         AiBuf b; ai_buf_init(&b);
         ai_buf_append_char(&b, '{');
         int f = 1;
         web_jb_kv_bool(&b, &f, "ok", rc == 0);
         web_jb_kv_str(&b, &f, "reply", reply);
-        ai_buf_append_char(&b, '}');
+        ai_buf_append_str(&b, ",\"actions\":[");
+        for (int i = 0; i < col.action_count; i++) {
+            if (i > 0) ai_buf_append_char(&b, ',');
+            ai_buf_append_str(&b, col.actions[i]);
+        }
+        ai_buf_append_str(&b, "],\"tools\":[");
+        for (int i = 0; i < col.tool_count; i++) {
+            if (i > 0) ai_buf_append_char(&b, ',');
+            ai_buf_append_json_str(&b, col.tools[i]);
+        }
+        ai_buf_append_str(&b, "]}");
         free(reply);
         int sr = web_send_buf(conn, 200, &b);
         ai_buf_free(&b);
@@ -997,9 +1203,16 @@ int web_api_handle_core(struct mg_connection *conn, const WebReqCtx *ctx) {
             web_jb_kv_int(&b, &f, "retention_days", ash_settings_get_int("retention_days", 90));
             web_jb_kv_bool(&b, &f, "geoip_online", ash_settings_get_int("geoip_online", 0));
             web_jb_kv_bool(&b, &f, "arbiter_restore_on_start", ash_settings_get_int("arbiter_restore_on_start", 0));
-            char cm[32] = "passive";
+            char cm[32] = "passive", cif[64] = "";
             ash_settings_get("capture_mode", cm, sizeof(cm));
+            ash_settings_get("capture_iface", cif, sizeof(cif));
+            if (!cif[0]) {
+                ScanResults scan;
+                engine_runtime_get_scan(&scan);
+                snprintf(cif, sizeof(cif), "%s", scan.local_iface);
+            }
             web_jb_kv_str(&b, &f, "capture_mode", cm[0] ? cm : "passive");
+            web_jb_kv_str(&b, &f, "capture_iface", cif);
             ai_buf_append_char(&b, '}');
             int rc = web_send_buf(conn, 200, &b);
             ai_buf_free(&b);

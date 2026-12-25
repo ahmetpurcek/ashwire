@@ -181,6 +181,13 @@ export function SiphonPage({ isAdmin, initialFilter = '' }: { isAdmin: boolean; 
   const [openModal, setOpenModal] = useState(false);
   const [uploadRunIds, setUploadRunIds] = useState(true);
   const [evidenceFiles, setEvidenceFiles] = useState<string[]>([]);
+  const [flightRec, setFlightRec] = useState<{
+    active: boolean;
+    pre_sec: number;
+    post_sec: number;
+    evidence_count: number;
+    pending_count: number;
+  }>({ active: false, pre_sec: 30, post_sec: 60, evidence_count: 0, pending_count: 0 });
 
   const [pktResp, setPktResp] = useState<PacketsResp | null>(null);
   const [detail, setDetail] = useState<SiphonPacketDetail | null>(null);
@@ -283,12 +290,20 @@ export function SiphonPage({ isAdmin, initialFilter = '' }: { isAdmin: boolean; 
     }
   }, [view, loadConversations]);
 
-  function openEvidenceDialog() {
-    setOpenModal(true);
+  function loadEvidenceAndFlightRec() {
     api
       .get<{ files: string[] }>('/api/siphon/evidence')
       .then((r) => setEvidenceFiles(r.files || []))
       .catch(() => setEvidenceFiles([]));
+    api
+      .get<typeof flightRec>('/api/siphon/flight-recorder')
+      .then((r) => setFlightRec(r))
+      .catch(() => {});
+  }
+
+  function openEvidenceDialog() {
+    setOpenModal(true);
+    loadEvidenceAndFlightRec();
   }
 
   function inspectPacket(num: number) {
@@ -1338,6 +1353,78 @@ export function SiphonPage({ isAdmin, initialFilter = '' }: { isAdmin: boolean; 
                 </label>
               </div>
             )}
+
+            <div className="panel siphon-flight-card">
+              <div className="panel-head-plain">
+                <span className="field-label">Rolling Flight Recorder Window</span>
+                <span className={`pill ${flightRec.active ? 'pill-signal' : ''}`}>
+                  {flightRec.active ? 'Active' : 'Standby'} · {flightRec.pending_count} pending
+                </span>
+              </div>
+              <div className="siphon-flight-row">
+                <label className="siphon-flight-field">
+                  <span className="muted">Pre (s)</span>
+                  <input
+                    type="number"
+                    min={5}
+                    max={60}
+                    className="input mono siphon-flight-num"
+                    value={flightRec.pre_sec}
+                    onChange={(e) => setFlightRec({ ...flightRec, pre_sec: Number(e.target.value) })}
+                    disabled={!isAdmin}
+                  />
+                </label>
+                <label className="siphon-flight-field">
+                  <span className="muted">Post (s)</span>
+                  <input
+                    type="number"
+                    min={5}
+                    max={300}
+                    className="input mono siphon-flight-num"
+                    value={flightRec.post_sec}
+                    onChange={(e) => setFlightRec({ ...flightRec, post_sec: Number(e.target.value) })}
+                    disabled={!isAdmin}
+                  />
+                </label>
+                {isAdmin && (
+                  <div className="siphon-flight-btns">
+                    <button
+                      type="button"
+                      className="btn btn-sm btn-white"
+                      onClick={() =>
+                        api
+                          .put('/api/siphon/flight-recorder', {
+                            pre_sec: flightRec.pre_sec,
+                            post_sec: flightRec.post_sec,
+                          })
+                          .then(() => {
+                            push(`Flight Recorder window set to ${flightRec.pre_sec}s / ${flightRec.post_sec}s`);
+                            loadEvidenceAndFlightRec();
+                          })
+                          .catch((err) => push(err.message, 'error'))
+                      }
+                    >
+                      Save
+                    </button>
+                    <button
+                      type="button"
+                      className="btn btn-sm btn-amber"
+                      onClick={() =>
+                        api
+                          .post<{ flushed: number; message?: string }>('/api/siphon/flight-recorder/flush')
+                          .then((r) => {
+                            push(r.message || `Flushed ${r.flushed} capture(s)`);
+                            loadEvidenceAndFlightRec();
+                          })
+                          .catch((err) => push(err.message, 'error'))
+                      }
+                    >
+                      Flush Now
+                    </button>
+                  </div>
+                )}
+              </div>
+            </div>
 
             <div className="siphon-evidence-section">
               <div className="panel-head-plain">

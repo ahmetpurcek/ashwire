@@ -436,6 +436,8 @@ export function App() {
         open={aiOpen}
         onOpenChange={setAiOpen}
         isAdmin={isAdmin}
+        activeTab={page}
+        onNavigate={handleNavigate}
         initialPrompt={aiSeedPrompt}
         onConsumedPrompt={() => setAiSeedPrompt('')}
       />

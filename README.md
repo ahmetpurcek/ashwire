@@ -5,18 +5,19 @@
 <h1 align="center">Ashwire</h1>
 
 <p align="center">
-  <strong>Native C11 Local Network Defense Engine &amp; Embedded HTTPS Web Console — IDS, Packet Forensics, 3D Topology, Port/CVE Scanner, Traffic Policy &amp; SOAR.</strong>
+  <strong>Self-Hosted Local Network Intrusion Detection (IDS) &amp; Security Control Panel</strong><br/>
+  Run one lightweight Linux engine from the terminal, open the built-in HTTPS web console, and monitor, inspect, and defend every device on your network.
 </p>
 
 <p align="center">
-  <img src="https://img.shields.io/badge/Engine-C11-555555?style=flat-square" alt="C11" />
+  <img src="https://img.shields.io/badge/Core%20Engine-C11-555555?style=flat-square" alt="C11" />
   <img src="https://img.shields.io/badge/Web%20Console-React%2019%20%2B%20TypeScript%20%2B%20Three.js-F0343A?style=flat-square" alt="React 19 + TypeScript + Three.js" />
-  <img src="https://img.shields.io/badge/Platform-Linux%20(Engine)%20%7C%20Windows%2C%20macOS%20%26%20Linux%20(Agent)-E63946?style=flat-square" alt="Platform" />
-  <img src="https://img.shields.io/badge/Capture-libpcap%20%2B%20OpenSSL-2A9D8F?style=flat-square" alt="libpcap" />
-  <img src="https://img.shields.io/badge/Storage-SQLite3%20WAL-3B82F6?style=flat-square" alt="SQLite3" />
+  <img src="https://img.shields.io/badge/Engine-Linux-2A9D8F?style=flat-square" alt="Linux Engine" />
+  <img src="https://img.shields.io/badge/Agents-Windows%20%7C%20macOS%20%7C%20Linux-E63946?style=flat-square" alt="Agents" />
+  <img src="https://img.shields.io/badge/Storage-SQLite3%20(Local)-3B82F6?style=flat-square" alt="SQLite3" />
 </p>
 
-> **Authorized use only.** Use Ashwire only on networks and devices you own or have explicit written permission to test.
+> **Authorized use only.** Use Ashwire only on networks and devices you own or have explicit permission to monitor and test.
 
 <p align="center">
   <img src="docs/screenshots/dashboard.png" alt="Ashwire Web Console — Dashboard" width="100%" />
@@ -24,36 +25,88 @@
 
 ---
 
-## Web Console Showcase
+## What Is Ashwire?
 
-The React 19 + TypeScript + Three.js Web Console (`web/`) is gzip-embedded directly into `build/ashwire` — no Nginx, Node.js runtime, or reverse proxy is needed at runtime.
+Ashwire's primary goal is to provide an **advanced, easy-to-use Intrusion Detection System (IDS) panel** powered by **WARDEN** — running completely locally on your own network with zero cloud dependency.
 
-| | |
-| :---: | :---: |
-| <img src="docs/screenshots/atlas.png" alt="ATLAS 3D WebGL Topology" /><br/>**ATLAS 3D Topology** — WebGL 3D LAN/WAN map, live packet pulses, attack paths &amp; offline GeoIP | <img src="docs/screenshots/warden.png" alt="WARDEN Intrusion Detection" /><br/>**WARDEN IDS** — Real-time Suricata &amp; anomaly alerts, risky hosts &amp; triage inspector |
-| <img src="docs/screenshots/siphon.png" alt="SIPHON Packet Forensics" /><br/>**SIPHON Forensics** — Live L2–L7 packet capture, BPF/AI filters, PDU tree, Hex dump &amp; TLS decrypt | <img src="docs/screenshots/sonar.png" alt="SONAR Port & CVE Scanner" /><br/>**SONAR Scanner** — 11 scan modes (`T0–T5`), OS/banner detection, NVD/KEV/EPSS CVEs &amp; YAML probes |
-| <img src="docs/screenshots/dossier.png" alt="DOSSIER 360° Security Reports" /><br/>**DOSSIER Reports** — 360° host risk breakdown, CIS/ISO27001/NIS2/KVKK checks &amp; PDF/HTML/SARIF export | <img src="docs/screenshots/login.png" alt="Ashwire 3D Particle Sign-In Console" /><br/>**Encrypted Local Auth** — TLS 1.3 local console, interactive 3D particle cloud, 3-step setup &amp; Root CA |
-
-### Modules
-
-| Module | Capabilities |
-| :--- | :--- |
-| **Dashboard** | Live host discovery, visibility coverage, watchlist &amp; ARP isolation controls, recent threats |
-| **ATLAS Topology** | 3D / Top-Down WebGL topology (`Orbit`, `Layers`, `Physics`), attack paths &amp; offline GeoIP |
-| **Warden IDS** | Suricata signatures, IN/OUT/LATERAL tagging, MITRE ATT&amp;CK, JA3/JA4 &amp; mute rules |
-| **Siphon Forensics** | Live capture &amp; PCAP recorder (`Packets`, `Conversations`, `Graph`, `Files`, `Stream`) |
-| **Sonar Scanner** | Port &amp; CVE scanner, Nmap/Masscan/Nessus import, CVE DB updater &amp; custom YAML probes |
-| **Arbiter Policy** | Website/domain blocking (DNS/RST/QUIC/Sinkhole), `tc/HTB` speed limits &amp; DoH/DoT controls |
-| **Aegis SOAR** | 4 response modes (`Monitor`, `Suggest`, `Approve`, `Auto`), playbooks, safe-list &amp; rollback |
-| **Dossier Reports** | 360° per-host risk score, timeline, trend history, compliance checks &amp; multi-format export |
-| **Sensors &amp; Agents** | TLS 1.3 endpoint agent server (1-click installers), NetFlow/sFlow collector &amp; remote probes |
-| **Settings &amp; Security** | SQLite backup/retention, local LLM / BYOK AI, Root CA / custom PEM, webhooks &amp; RBAC audit log |
+You start the **Ashwire** core engine from a Linux terminal (`./build/ashwire`). That single binary runs the packet inspection engine and hosts a built-in **HTTPS Web Control Panel** directly in your browser — no Nginx, Docker stack, external database, or cloud account required.
 
 ---
 
-## 1. Main Application (Linux — Engine & Web Console)
+## How It Works
 
-Build and run **only** the main Ashwire engine (`build/ashwire`). You do **not** need MinGW, NSIS, or any agent/probe builds for this.
+A local network always has two kinds of devices: computers you can install software on (Windows, macOS, Linux) and devices you cannot (phones, smart TVs, cameras, printers, IoT). Ashwire combines three visibility methods so no device on your LAN goes unmonitored:
+
+```text
+  ┌─────────────────────────────────────────────────────────────────────┐
+  │                       YOUR LOCAL NETWORK (LAN)                      │
+  │                                                                     │
+  │   Windows / macOS / Linux PCs   Routers / Gateways   Phones & IoT   │
+  │      [ Ashwire Agent ]          [ Ashwire Probe ]    [ ARP Spoof /  │
+  │    (process & conn logs)        (24/7 sensor feed)    Mirror Port ] │
+  └──────────────┬─────────────────────────┬────────────────────┬───────┘
+                 │ encrypted TLS           │ encrypted TLS      │ live packets
+                 ▼                         ▼                    ▼
+  ┌─────────────────────────────────────────────────────────────────────┐
+  │                 ASHWIRE CORE ENGINE (Linux Terminal)                │
+  │                                                                     │
+  │   Packet Capture & Dissection  ──►  WARDEN IDS (Core Detection)     │
+  │   (ARP, DNS, HTTP, TLS, SMB…)       Signatures · Threat Feeds       │
+  │                                     Behavioral Anomalies · Scoring  │
+  └───────────────────────────────┬─────────────────────────────────────┘
+                                  │ built-in HTTPS & WebSocket
+                                  ▼
+  ┌─────────────────────────────────────────────────────────────────────┐
+  │                    EMBEDDED WEB CONTROL PANEL                       │
+  │                                                                     │
+  │   WARDEN IDS · Dashboard · ATLAS 3D · SIPHON Forensics · SONAR      │
+  │   ARBITER Policy · AEGIS Response · DOSSIER Reports · AI Analyst    │
+  └─────────────────────────────────────────────────────────────────────┘
+```
+
+### 1. Collecting Traffic & Device Activity
+- **Endpoint Agents (Windows, macOS, Linux):** Install a tiny background app on PCs and servers. It runs quietly in the system tray / menu bar and streams live network connections and process information straight to Ashwire over an encrypted connection.
+- **24/7 Remote Probes (Linux / Raspberry Pi / Gateways):** Deploy `ashwire-probe` on a gateway or dedicated sensor machine to continuously capture traffic and stream alerts/packets back to the main console.
+- **ARP-Based Traffic Capture (Unmanaged Devices):** For devices where you cannot install an agent (phones, IoT, printers, smart TVs), Ashwire can pull their traffic through the engine using selective **ARP spoofing** — or read traffic passively from a switch mirror/SPAN port and router flow exports.
+
+### 2. Core Detection with WARDEN IDS
+All captured packets and agent reports flow into the C11 engine, where **WARDEN** inspects traffic in real time:
+- Detects attacks and suspicious patterns using built-in + custom Suricata-style rules and threat intelligence feeds (port scans, ARP spoofing, brute force, lateral movement, malicious domains/IPs, suspicious DNS/TLS traffic).
+- Learns normal host behavior over time to flag anomalies such as unusual upload spikes, new internal lateral connections, and periodic C2 callbacks.
+- Scores risky hosts, links related alerts into incidents, lets you mute false positives, and lets you tune behavioral and slow-scan detection thresholds directly from the UI.
+
+### 3. Connected Security & Response Modules
+Built directly around WARDEN and the live capture engine, Ashwire includes a full set of tools in the same web console:
+
+| Module | What It Does |
+| :--- | :--- |
+| **WARDEN IDS** *(Core)* | Real-time intrusion alerts, risky host ranking, triage notes, false-positive mute rules, custom rule uploads, and behavioral/scan tuning. |
+| **Dashboard** | Live overview of all devices on the LAN, how each device is being monitored (Agent, Probe, Mirror, ARP), quick Watch/MITM/Block controls, and recent threats. |
+| **ATLAS 3D Topology** | Interactive 3D map of your local and external traffic showing live packet flows, attack paths, and offline GeoIP locations. |
+| **SIPHON Forensics** | Live packet inspector (Wireshark-style view in the browser) with protocol filters, stream following, PCAP recording, file carving, and a rolling **Flight Recorder** that automatically saves packets before and after critical alerts. |
+| **SONAR Scanner** | Scans LAN devices for open ports, running services, misconfigurations, and known vulnerabilities (CVEs), plus Nmap/Masscan/Nessus report import. |
+| **ARBITER Policy** | Blocks unwanted websites/domains per device or across the LAN and enforces per-device download/upload speed limits. |
+| **AEGIS Response** | Turns WARDEN alerts into guided or automatic actions (isolate a device, block a domain, limit speed, record traffic) with safe-device protection, bulk approve/reject, and one-click undo. |
+| **DOSSIER Reports** | 360° security report card per device with risk breakdown, trend history, compliance checks, and PDF/HTML/JSON/CSV/SARIF export. |
+| **Sensors & Agents** | Manage connected Windows/macOS/Linux agents, remote probes, router flow collectors, and generate 1-click install commands. |
+| **AI Security Analyst** | Built-in assistant (works with a local on-demand model or your own API key) that queries live/historical network data, translates plain text into packet filters, and proposes one-click actions for your approval. |
+| **Settings & Security** | Switch capture network interfaces on the fly, manage user roles (Admin / Analyst), configure Telegram/Slack/Discord/Syslog alerts, download the local Root CA, and back up the SQLite database. |
+
+---
+
+## Web Console Showcase
+
+| | |
+| :---: | :---: |
+| <img src="docs/screenshots/warden.png" alt="WARDEN Intrusion Detection" /><br/>**WARDEN IDS** — Real-time alerts, risky devices, triage inspector &amp; detection tuning | <img src="docs/screenshots/atlas.png" alt="ATLAS 3D Topology" /><br/>**ATLAS 3D Topology** — Interactive 3D network map, live traffic flows &amp; attack paths |
+| <img src="docs/screenshots/siphon.png" alt="SIPHON Packet Forensics" /><br/>**SIPHON Forensics** — Live packet capture, layer inspector, Hex dump &amp; Flight Recorder | <img src="docs/screenshots/sonar.png" alt="SONAR Port & CVE Scanner" /><br/>**SONAR Scanner** — Open ports, service detection, CVEs &amp; audit checks |
+| <img src="docs/screenshots/dossier.png" alt="DOSSIER Security Reports" /><br/>**DOSSIER Reports** — Host risk scorecards, compliance checks &amp; PDF/HTML/SARIF export | <img src="docs/screenshots/login.png" alt="Ashwire Sign-In Console" /><br/>**Local HTTPS Console** — Encrypted sign-in, interactive 3D particle core &amp; first-run setup |
+
+---
+
+## 1. Installing & Running the Main Engine (Linux)
+
+The main Ashwire engine runs on Linux and embeds the entire Web Console inside a single executable (`build/ashwire`). You do **not** need Windows tools or agent builds just to run the main app.
 
 ### Install Dependencies
 
@@ -69,65 +122,78 @@ sudo apt update && sudo apt install -y \
 sudo pacman -S --needed base-devel cmake pkgconf libpcap openssl sqlite iproute2 nftables libcap python nodejs npm
 ```
 
-### Build & Run
+### Build & Start
 
 ```bash
 ./scripts/build.sh
 ```
 
-Then start Ashwire and open **`https://127.0.0.1:8443`**:
+Start Ashwire from your terminal and open **`https://127.0.0.1:8443`** in your browser:
 
 ```bash
-# Demo mode (no root, synthetic 12-host dataset — login: admin / ashwire-demo)
+# Try it right away in Demo Mode (no root required — login: admin / ashwire-demo)
 ./build/ashwire --demo
 
-# Live LAN monitoring
+# Live LAN monitoring (requires root or network capture capabilities)
 sudo ./build/ashwire
 ```
 
-> **Tip:** To run live LAN capture without `sudo`, grant capabilities once:
-> `sudo setcap cap_net_raw,cap_net_admin=eip ./build/ashwire`
+> **Tip (run without `sudo`):** Grant capture capabilities once so you can launch `./build/ashwire` as a normal user:
+> ```bash
+> sudo setcap cap_net_raw,cap_net_admin=eip ./build/ashwire
+> ```
 
 ---
 
-## 2. Endpoint Agents & Remote Probe (Ready-to-Run in `dist/`)
+## 2. Installing Agents & Probes (`dist/`)
 
-Pre-built standalone files live in `dist/` — client machines do **not** need to compile anything.
+Ready-to-run standalone files live in [`dist/`](dist/) — client machines do **not** need to clone the repo or compile anything.
+
+You can either download the file directly from `dist/` or open **Sensors & Agents** in the Ashwire Web Console to copy a pre-configured **1-Click Installer** command with your server address and token already filled in.
 
 ### Windows PCs (Endpoint Agent)
-- Download **`dist/AshwireAgentSetup.exe`** and double-click to install (or paste the 1-line PowerShell installer from **Sensors & Agents** in the Web Console).
+- Download and double-click **`dist/AshwireAgentSetup.exe`** (installs quietly and runs in the System Tray), **or** paste the 1-line PowerShell installer from **Sensors & Agents** in the Web Console.
 
 ### macOS (Endpoint Agent)
-- Download **`dist/AshwireAgent.dmg`**, open it, and drag **Ashwire Agent** to **Applications** (or paste the 1-line macOS installer from **Sensors & Agents** in the Web Console).
-- *(To generate/update `dist/AshwireAgent.dmg` without a Mac, run the **Build macOS Agent (.dmg)** workflow in GitHub Actions — it builds on `macos-latest` and commits directly to `dist/AshwireAgent.dmg`.)*
+- Download **`dist/AshwireAgent.dmg`**, open it, and drag **Ashwire Agent** to **Applications** (runs in the Menu Bar), **or** paste the 1-line macOS installer from **Sensors & Agents** in the Web Console.
+- *(Maintainers without a Mac can generate/update `dist/AshwireAgent.dmg` via **Actions → Build macOS Agent (.dmg)** in GitHub Actions.)*
 
 ### Linux Hosts (Endpoint Agent)
-- Download and run **`dist/ashwire-agent`** (or use the 1-line command from **Sensors & Agents** in the Web Console).
+- Download and run **`dist/ashwire-agent`**, **or** paste the 1-line Linux installer from **Sensors & Agents** in the Web Console.
 
-### Remote Linux Gateways (24/7 DPI Probe)
-- Download and run **`dist/ashwire-probe`** on a gateway/Raspberry Pi for 24/7 TLS 1.3 telemetry streaming.
-
-### Rebuilding `dist/` (Maintainers)
-```bash
-./scripts/build.sh              # Main app only (Linux) -> build/ashwire
-./scripts/build.sh agent-win    # Windows installer (Linux + mingw-w64 nsis) -> dist/AshwireAgentSetup.exe
-./scripts/build.sh agent-macos  # macOS .dmg (on macOS, or via GitHub Actions) -> dist/AshwireAgent.dmg
-./scripts/build.sh agent-linux  # Linux agent -> dist/ashwire-agent
-./scripts/build.sh probe        # Linux probe -> dist/ashwire-probe
-./scripts/build.sh all          # Rebuild all Linux + Windows targets at once
-```
+### Remote Linux Gateways / Raspberry Pi (24/7 Probe)
+- Download and run **`dist/ashwire-probe`** on a gateway or dedicated Linux host to stream live packets and IDS telemetry to your main Ashwire console.
 
 ---
 
-## CLI & Dev Reference
+## 3. CLI, Offline Analysis & Maintainer Reference
+
+Ashwire can also run offline forensics or scans directly from the terminal:
 
 ```bash
-# Offline PCAP forensics & CLI scanning
+# Analyze a saved PCAP file offline and generate an HTML report
 ./build/ashwire --pcap capture.pcap --out report.html
+
+# Quick port scan from CLI
 ./build/ashwire --scan 192.168.1.0/24 --ports top100 --json
+
+# Discover devices on an interface
 ./build/ashwire --discover --iface eth0 --json
 
-# Frontend hot-reload development (http://127.0.0.1:5173)
+# Frontend hot-reload during development (http://127.0.0.1:5173)
 ./build/ashwire --demo --bind 127.0.0.1 --port 8443
 cd web && npm run dev
 ```
+
+### Rebuilding Individual Targets (Maintainers)
+
+```bash
+./scripts/build.sh              # Main Linux engine only -> build/ashwire
+./scripts/build.sh agent-win    # Windows installer (needs mingw-w64 nsis) -> dist/AshwireAgentSetup.exe
+./scripts/build.sh agent-macos  # macOS .dmg (run on macOS, or via GitHub Actions) -> dist/AshwireAgent.dmg
+./scripts/build.sh agent-linux  # Linux agent -> dist/ashwire-agent
+./scripts/build.sh probe        # Linux 24/7 probe -> dist/ashwire-probe
+./scripts/build.sh all          # Rebuild all Linux + Windows targets at once
+```
+
+For the full REST API and WebSocket specification, see [`docs/api_contract.md`](docs/api_contract.md).

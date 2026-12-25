@@ -422,8 +422,23 @@ export function OverviewPage({ status, isAdmin, onNavigate }: OverviewPageProps)
                             {d.is_local && <span className="pill">This PC</span>}
                             {d.arp_blocked && <span className="pill pill-critical">Blocked</span>}
                           </div>
-                          <div className="muted truncate dash-device-host">
+                          <div
+                            className="muted truncate dash-device-host"
+                            title={
+                              [
+                                d.hostname || d.type || 'Unnamed host',
+                                d.passive_os_hint ? `OS: ${d.passive_os_hint}` : '',
+                                d.passive_sources ? `Discovery: ${d.passive_sources}` : '',
+                                d.passive_services ? `Services: ${d.passive_services}` : '',
+                              ]
+                                .filter(Boolean)
+                                .join(' · ')
+                            }
+                          >
                             {d.hostname || d.type || 'Unnamed host'}
+                            {d.passive_sources ? (
+                              <span className="mono dash-passive-src"> · {d.passive_sources}</span>
+                            ) : null}
                           </div>
                         </td>
                         <td className="dash-cell-compact">

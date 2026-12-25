@@ -11,6 +11,18 @@ interface SettingsState {
   geoip_online: boolean;
   arbiter_restore_on_start: boolean;
   capture_mode: string;
+  capture_iface?: string;
+}
+
+interface IfaceOption {
+  name: string;
+  ip: string;
+  mac: string;
+  cidr: string;
+  kind: string;
+  operstate: string;
+  is_up: boolean;
+  is_default: boolean;
 }
 
 interface NotifierState {
@@ -61,7 +73,10 @@ export function SettingsPage({ status, isAdmin }: { status: SystemStatus | null;
     geoip_online: false,
     arbiter_restore_on_start: false,
     capture_mode: 'passive',
+    capture_iface: '',
   });
+  const [ifaces, setIfaces] = useState<IfaceOption[]>([]);
+  const [selectedIface, setSelectedIface] = useState('');
   const [notif, setNotif] = useState<NotifierState | null>(null);
   const [tgToken, setTgToken] = useState('');
   const [slackHook, setSlackHook] = useState('');
@@ -78,7 +93,21 @@ export function SettingsPage({ status, isAdmin }: { status: SystemStatus | null;
   const [licKey, setLicKey] = useState('');
 
   const loadAll = useCallback(() => {
-    api.get<SettingsState>('/api/settings').then(setSettings).catch(() => {});
+    api
+      .get<SettingsState>('/api/settings')
+      .then((s) => {
+        setSettings(s);
+        if (s.capture_iface) setSelectedIface(s.capture_iface);
+      })
+      .catch(() => {});
+    api
+      .get<{ interfaces: IfaceOption[] }>('/api/system/ifaces')
+      .then((r) => {
+        const list = r.interfaces || [];
+        setIfaces(list);
+        setSelectedIface((prev) => prev || list.find((x) => x.is_default)?.name || list[0]?.name || '');
+      })
+      .catch(() => {});
     api.get<NotifierState>('/api/notifications').then(setNotif).catch(() => {});
     api
       .get<{ items: AuditEntry[] }>('/api/audit-log?limit=80')
@@ -162,6 +191,44 @@ export function SettingsPage({ status, isAdmin }: { status: SystemStatus | null;
                   onChange={(e) => setSettings({ ...settings, retention_days: Number(e.target.value) })}
                   disabled={!isAdmin}
                 />
+              </div>
+              <div className="field">
+                <label className="field-label">Capture Interface</label>
+                <div className="settings-inline-row">
+                  <select
+                    className="select mono"
+                    value={selectedIface}
+                    onChange={(e) => setSelectedIface(e.target.value)}
+                    disabled={!isAdmin || ifaces.length === 0}
+                  >
+                    {ifaces.length === 0 && (
+                      <option value={selectedIface || status?.local_iface || 'eth0'}>
+                        {selectedIface || status?.local_iface || 'eth0'}
+                      </option>
+                    )}
+                    {ifaces.map((ifc) => (
+                      <option key={ifc.name} value={ifc.name}>
+                        {ifc.name} ({ifc.ip || 'no IP'} · {ifc.kind || 'nic'} · {ifc.is_up ? 'up' : 'down'})
+                      </option>
+                    ))}
+                  </select>
+                  <button
+                    type="button"
+                    className="btn btn-sm"
+                    disabled={!isAdmin || !selectedIface}
+                    onClick={() =>
+                      api
+                        .put('/api/system/iface', { iface: selectedIface })
+                        .then(() => {
+                          push(`Capture interface switched to ${selectedIface}`);
+                          loadAll();
+                        })
+                        .catch((err) => push(err.message, 'error'))
+                    }
+                  >
+                    Apply NIC
+                  </button>
+                </div>
               </div>
               <div className="field">
                 <label className="field-label">Capture Posture</label>

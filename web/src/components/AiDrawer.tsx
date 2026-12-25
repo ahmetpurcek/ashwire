@@ -1,7 +1,9 @@
 import React, { useEffect, useRef, useState } from 'react';
 import * as Dialog from '@radix-ui/react-dialog';
-import { Bot, Download, Send, Square, X } from 'lucide-react';
+import { Bot, Check, Download, Play, Send, Square, Trash2, X } from 'lucide-react';
 import { api } from '../lib/api';
+import { formatBytes } from '../lib/format';
+import type { NavKey } from '../App';
 import { useToast } from './ToastContext';
 
 interface AiStatus {
@@ -10,28 +12,48 @@ interface AiStatus {
   model: string;
   has_api_key: boolean;
   local_state: number;
+  engine_found?: boolean;
+  model_present?: boolean;
+  ram_mb?: number;
+  has_gpu?: boolean;
   local_profile: string;
+  model_file?: string;
   local_est_mb: number;
   dl_bytes: number;
   dl_total: number;
   local_status: string;
 }
 
+interface AiActionProposal {
+  action_type: string;
+  title: string;
+  summary?: string;
+  target_ip?: string;
+  value: string;
+  extra?: string;
+}
+
 interface ChatEntry {
   role: 'user' | 'assistant';
   text: string;
+  tools?: string[];
+  actions?: AiActionProposal[];
 }
 
 export function AiDrawer({
   open,
   onOpenChange,
   isAdmin,
+  activeTab = 'dashboard',
+  onNavigate,
   initialPrompt = '',
   onConsumedPrompt,
 }: {
   open: boolean;
   onOpenChange: (v: boolean) => void;
   isAdmin: boolean;
+  activeTab?: NavKey;
+  onNavigate?: (tab: NavKey, param?: string) => void;
   initialPrompt?: string;
   onConsumedPrompt?: () => void;
 }) {
@@ -45,6 +67,8 @@ export function AiDrawer({
   ]);
   const [input, setInput] = useState('');
   const [sending, setSending] = useState(false);
+  const [appliedKeys, setAppliedKeys] = useState<Record<string, boolean>>({});
+  const [applyingKey, setApplyingKey] = useState('');
   const listRef = useRef<HTMLDivElement | null>(null);
 
   const loadStatus = () => {
@@ -54,6 +78,13 @@ export function AiDrawer({
   useEffect(() => {
     if (open) loadStatus();
   }, [open]);
+
+  useEffect(() => {
+    if (!open) return;
+    if (status?.local_state !== 1 && status?.local_state !== 3) return;
+    const t = window.setInterval(loadStatus, 1500);
+    return () => window.clearInterval(t);
+  }, [open, status?.local_state]);
 
   useEffect(() => {
     if (open && initialPrompt) {
@@ -73,13 +104,30 @@ export function AiDrawer({
     const prompt = input.trim();
     if (!prompt || sending) return;
     setInput('');
+    const history = messages
+      .slice(-10)
+      .map((m) => ({ role: m.role, text: m.text }));
     setMessages((prev) => [...prev, { role: 'user', text: prompt }]);
     setSending(true);
     try {
-      const res = await api.post<{ ok: boolean; reply: string }>('/api/ai/chat', { message: prompt });
+      const res = await api.post<{
+        ok: boolean;
+        reply: string;
+        actions?: AiActionProposal[];
+        tools?: string[];
+      }>('/api/ai/chat', {
+        message: prompt,
+        active_tab: activeTab.toUpperCase(),
+        history,
+      });
       setMessages((prev) => [
         ...prev,
-        { role: 'assistant', text: res.reply || 'Configure a local model or API key in Settings.' },
+        {
+          role: 'assistant',
+          text: res.reply || 'Configure a local model or API key in Settings.',
+          tools: res.tools && res.tools.length > 0 ? res.tools : undefined,
+          actions: res.actions && res.actions.length > 0 ? res.actions : undefined,
+        },
       ]);
     } catch (err) {
       setMessages((prev) => [
@@ -90,6 +138,34 @@ export function AiDrawer({
       setSending(false);
     }
   }
+
+  async function executeAction(key: string, action: AiActionProposal) {
+    if (applyingKey) return;
+    setApplyingKey(key);
+    try {
+      const res = await api.post<{
+        ok: boolean;
+        message: string;
+        navigate_tab?: NavKey;
+        navigate_param?: string;
+      }>('/api/ai/execute-action', { action });
+      setAppliedKeys((prev) => ({ ...prev, [key]: true }));
+      push(res.message || `Applied ${action.title}`);
+      if (res.navigate_tab && onNavigate) {
+        onNavigate(res.navigate_tab, res.navigate_param);
+      }
+    } catch (err) {
+      push(err instanceof Error ? err.message : 'Failed to execute action', 'error');
+    } finally {
+      setApplyingKey('');
+    }
+  }
+
+  const isDownloading = status?.local_state === 1;
+  const dlPct =
+    isDownloading && status?.dl_total && status.dl_total > 0
+      ? Math.min(100, Math.round((status.dl_bytes / status.dl_total) * 100))
+      : 0;
 
   return (
     <Dialog.Root open={open} onOpenChange={onOpenChange}>
@@ -114,46 +190,91 @@ export function AiDrawer({
           </Dialog.Description>
 
           <div className="drawer-status-bar">
-            <div>
+            <div className="drawer-status-info">
               <div className="drawer-status-provider">
                 {status?.provider || 'Local AI'} {status?.model ? `· ${status.model}` : ''}
               </div>
               <div className="drawer-status-sub">
-                {status?.local_status || 'On-demand local inference or BYOK'}
+                {isDownloading
+                  ? `Downloading ${formatBytes(status?.dl_bytes || 0)}${
+                      status?.dl_total ? ` / ${formatBytes(status.dl_total)} (${dlPct}%)` : ''
+                    }`
+                  : status?.local_status || 'On-demand local inference or BYOK'}
               </div>
             </div>
             {isAdmin && (
               <div className="drawer-status-actions">
-                <button
-                  type="button"
-                  className="btn btn-sm"
-                  onClick={() =>
-                    api
-                      .post('/api/ai/local/download')
-                      .then(() => {
-                        push('Local AI download started');
-                        loadStatus();
-                      })
-                      .catch((err) => push(err.message, 'error'))
-                  }
-                >
-                  <Download size={12} aria-hidden="true" /> Model
-                </button>
-                <button
-                  type="button"
-                  className="btn btn-sm"
-                  onClick={() =>
-                    api
-                      .post('/api/ai/local/stop')
-                      .then(() => {
-                        push('Local AI unloaded (0 MB RAM)');
-                        loadStatus();
-                      })
-                      .catch((err) => push(err.message, 'error'))
-                  }
-                >
-                  <Square size={11} aria-hidden="true" /> Stop
-                </button>
+                {isDownloading ? (
+                  <button
+                    type="button"
+                    className="btn btn-sm btn-ember"
+                    onClick={() =>
+                      api
+                        .post('/api/ai/local/cancel')
+                        .then(() => {
+                          push('Local model download cancelled');
+                          loadStatus();
+                        })
+                        .catch((err) => push(err.message, 'error'))
+                    }
+                  >
+                    <X size={12} aria-hidden="true" /> Cancel
+                  </button>
+                ) : (
+                  <>
+                    {!status?.model_present && (
+                      <button
+                        type="button"
+                        className="btn btn-sm"
+                        onClick={() =>
+                          api
+                            .post('/api/ai/local/download')
+                            .then(() => {
+                              push('Local AI download started');
+                              loadStatus();
+                            })
+                            .catch((err) => push(err.message, 'error'))
+                        }
+                      >
+                        <Download size={12} aria-hidden="true" /> Model
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      className="btn btn-sm"
+                      onClick={() =>
+                        api
+                          .post('/api/ai/local/stop')
+                          .then(() => {
+                            push('Local AI unloaded (0 MB RAM)');
+                            loadStatus();
+                          })
+                          .catch((err) => push(err.message, 'error'))
+                      }
+                    >
+                      <Square size={11} aria-hidden="true" /> Stop
+                    </button>
+                    {status?.model_present && (
+                      <button
+                        type="button"
+                        className="btn btn-sm btn-ember"
+                        title="Remove local GGUF model from disk"
+                        aria-label="Delete local model"
+                        onClick={() =>
+                          api
+                            .del('/api/ai/local/model')
+                            .then(() => {
+                              push('Local AI model deleted from disk');
+                              loadStatus();
+                            })
+                            .catch((err) => push(err.message, 'error'))
+                        }
+                      >
+                        <Trash2 size={11} aria-hidden="true" />
+                      </button>
+                    )}
+                  </>
+                )}
               </div>
             )}
           </div>
@@ -161,7 +282,59 @@ export function AiDrawer({
           <div className="drawer-messages" ref={listRef}>
             {messages.map((m, idx) => (
               <div key={idx} className="drawer-bubble" data-role={m.role}>
-                {m.text}
+                {m.tools && m.tools.length > 0 && (
+                  <div className="drawer-tools-list">
+                    {m.tools.map((t, ti) => (
+                      <span key={ti} className="pill mono drawer-tool-pill">
+                        {t}
+                      </span>
+                    ))}
+                  </div>
+                )}
+                <div>{m.text}</div>
+                {m.actions && m.actions.length > 0 && (
+                  <div className="drawer-actions-stack">
+                    {m.actions.map((act, ai) => {
+                      const aKey = `${idx}-${ai}`;
+                      const done = Boolean(appliedKeys[aKey]);
+                      const readonlyAct =
+                        act.action_type === 'focus_host' || act.action_type === 'apply_siphon_filter';
+                      const canApply = isAdmin || readonlyAct;
+                      return (
+                        <div key={aKey} className="drawer-action-card">
+                          <div className="drawer-action-head">
+                            <span className="drawer-action-title">{act.title || act.action_type}</span>
+                            <span className="pill pill-amber mono">{act.action_type}</span>
+                          </div>
+                          {act.summary && <div className="drawer-action-summary">{act.summary}</div>}
+                          <div className="drawer-action-meta mono">
+                            {act.target_ip ? `${act.target_ip} · ` : ''}
+                            {act.value}
+                          </div>
+                          <div className="drawer-action-foot">
+                            <button
+                              type="button"
+                              className={`btn btn-sm ${done ? 'btn-signal' : 'btn-white'}`}
+                              disabled={!canApply || done || applyingKey === aKey}
+                              onClick={() => executeAction(aKey, act)}
+                            >
+                              {done ? (
+                                <>
+                                  <Check size={12} aria-hidden="true" /> Applied
+                                </>
+                              ) : (
+                                <>
+                                  <Play size={11} aria-hidden="true" />
+                                  {applyingKey === aKey ? 'Applying...' : 'Apply Action'}
+                                </>
+                              )}
+                            </button>
+                          </div>
+                        </div>
+                      );
+                    })}
+                  </div>
+                )}
               </div>
             ))}
           </div>

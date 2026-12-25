@@ -36,6 +36,7 @@ void flight_rec_on_alert(const IdsGuiAlert *alert, uint64_t seq, void *user);
 
 /* Pencere ayarlari (varsayilan 30/60; testler icin kisaltilabilir). */
 void flight_rec_set_window_sec(int pre_sec, int post_sec);
+void flight_rec_get_window_sec(int *pre_sec, int *post_sec);
 void flight_rec_set_evidence_cb(flight_evidence_cb_t cb, void *user);
 
 const char *flight_rec_last_evidence_path(void);

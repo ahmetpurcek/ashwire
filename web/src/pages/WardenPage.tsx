@@ -69,6 +69,25 @@ export function WardenPage({
   const [ruleFile, setRuleFile] = useState('custom.rules');
   const [ruleBody, setRuleBody] = useState('');
 
+  // Behavioral Baseline & Slow-Scan Window Tuning
+  const [tuning, setTuning] = useState<{
+    behavior: {
+      ready: boolean;
+      profiled_hosts: number;
+      learned_edges: number;
+      anomalies_raised: number;
+      learning_sec: number;
+      min_samples: number;
+      min_exfil_mb: number;
+    };
+    scan_window: {
+      idle_gap_sec: number;
+      max_window_sec: number;
+      min_span_sec: number;
+      long_unique_thr: number;
+    };
+  } | null>(null);
+
   const loadAlerts = useCallback(() => {
     const params = new URLSearchParams({ limit: '200' });
     if (severity) params.set('severity', severity);
@@ -97,6 +116,10 @@ export function WardenPage({
     api
       .get<{ rules: WardenSuppressRule[] }>('/api/warden/suppress')
       .then((r) => setSuppressRules(r.rules || []))
+      .catch(() => {});
+    api
+      .get<NonNullable<typeof tuning>>('/api/warden/tuning')
+      .then(setTuning)
       .catch(() => {});
   }, []);
 
@@ -829,6 +852,166 @@ export function WardenPage({
                 </button>
               </form>
             </div>
+          )}
+
+          {mainTab === 'muted' && tuning && (
+            <form
+              className="warden-tuning-bar"
+              onSubmit={async (e) => {
+                e.preventDefault();
+                try {
+                  await api.put('/api/warden/tuning', {
+                    behavior: {
+                      learning_sec: tuning.behavior.learning_sec,
+                      min_samples: tuning.behavior.min_samples,
+                      min_exfil_mb: tuning.behavior.min_exfil_mb,
+                    },
+                    scan_window: tuning.scan_window,
+                  });
+                  push('Behavioral & slow-scan detection tuning saved');
+                  loadSide();
+                } catch (err) {
+                  push(err instanceof Error ? err.message : 'Failed to save tuning', 'error');
+                }
+              }}
+            >
+              <div className="panel-head-plain">
+                <div>
+                  <span className="panel-title">Behavioral Baseline &amp; Slow-Scan Tuning</span>
+                  <div className="muted warden-tuning-sub mono">
+                    {tuning.behavior.profiled_hosts} profiled hosts · {tuning.behavior.learned_edges} lateral edges ·{' '}
+                    {tuning.behavior.anomalies_raised} anomalies
+                  </div>
+                </div>
+                {isAdmin && (
+                  <div className="warden-tuning-actions">
+                    <button
+                      type="button"
+                      className="btn btn-sm btn-ghost"
+                      onClick={() =>
+                        api
+                          .post('/api/warden/behavior/reset')
+                          .then(() => {
+                            push('Behavioral baseline reset');
+                            loadSide();
+                          })
+                          .catch((err) => push(err.message, 'error'))
+                      }
+                    >
+                      Reset baseline
+                    </button>
+                    <button type="submit" className="btn btn-sm btn-white">
+                      Save tuning
+                    </button>
+                  </div>
+                )}
+              </div>
+
+              <div className="warden-tuning-grid">
+                <label className="field">
+                  <span className="field-label">Learning window (h)</span>
+                  <input
+                    type="number"
+                    min={0}
+                    max={168}
+                    className="input mono"
+                    value={Math.round(tuning.behavior.learning_sec / 3600)}
+                    onChange={(e) =>
+                      setTuning({
+                        ...tuning,
+                        behavior: { ...tuning.behavior, learning_sec: Math.max(0, Number(e.target.value)) * 3600 },
+                      })
+                    }
+                    disabled={!isAdmin}
+                  />
+                </label>
+                <label className="field">
+                  <span className="field-label">Baseline min samples</span>
+                  <input
+                    type="number"
+                    min={1}
+                    max={500}
+                    className="input mono"
+                    value={tuning.behavior.min_samples}
+                    onChange={(e) =>
+                      setTuning({
+                        ...tuning,
+                        behavior: { ...tuning.behavior, min_samples: Number(e.target.value) },
+                      })
+                    }
+                    disabled={!isAdmin}
+                  />
+                </label>
+                <label className="field">
+                  <span className="field-label">Exfil floor (MB)</span>
+                  <input
+                    type="number"
+                    min={1}
+                    max={10240}
+                    className="input mono"
+                    value={tuning.behavior.min_exfil_mb}
+                    onChange={(e) =>
+                      setTuning({
+                        ...tuning,
+                        behavior: { ...tuning.behavior, min_exfil_mb: Number(e.target.value) },
+                      })
+                    }
+                    disabled={!isAdmin}
+                  />
+                </label>
+                <label className="field">
+                  <span className="field-label">Slow-scan idle gap (s)</span>
+                  <input
+                    type="number"
+                    min={5}
+                    max={3600}
+                    className="input mono"
+                    value={tuning.scan_window.idle_gap_sec}
+                    onChange={(e) =>
+                      setTuning({
+                        ...tuning,
+                        scan_window: { ...tuning.scan_window, idle_gap_sec: Number(e.target.value) },
+                      })
+                    }
+                    disabled={!isAdmin}
+                  />
+                </label>
+                <label className="field">
+                  <span className="field-label">Slow-scan max window (s)</span>
+                  <input
+                    type="number"
+                    min={30}
+                    max={86400}
+                    className="input mono"
+                    value={tuning.scan_window.max_window_sec}
+                    onChange={(e) =>
+                      setTuning({
+                        ...tuning,
+                        scan_window: { ...tuning.scan_window, max_window_sec: Number(e.target.value) },
+                      })
+                    }
+                    disabled={!isAdmin}
+                  />
+                </label>
+                <label className="field">
+                  <span className="field-label">Unique ports threshold</span>
+                  <input
+                    type="number"
+                    min={3}
+                    max={500}
+                    className="input mono"
+                    value={tuning.scan_window.long_unique_thr}
+                    onChange={(e) =>
+                      setTuning({
+                        ...tuning,
+                        scan_window: { ...tuning.scan_window, long_unique_thr: Number(e.target.value) },
+                      })
+                    }
+                    disabled={!isAdmin}
+                  />
+                </label>
+              </div>
+            </form>
           )}
         </div>
 

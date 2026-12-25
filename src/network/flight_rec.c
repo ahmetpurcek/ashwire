@@ -448,8 +448,17 @@ int flight_rec_active(void) {
 }
 
 void flight_rec_set_window_sec(int pre_sec, int post_sec) {
+    if (g_fr_inited) platform_mutex_lock(&g_fr_lock);
     if (pre_sec >= 0) g_fr_pre_sec = pre_sec;
     if (post_sec >= 0) g_fr_post_sec = post_sec;
+    if (g_fr_inited) platform_mutex_unlock(&g_fr_lock);
+}
+
+void flight_rec_get_window_sec(int *pre_sec, int *post_sec) {
+    if (g_fr_inited) platform_mutex_lock(&g_fr_lock);
+    if (pre_sec) *pre_sec = g_fr_pre_sec;
+    if (post_sec) *post_sec = g_fr_post_sec;
+    if (g_fr_inited) platform_mutex_unlock(&g_fr_lock);
 }
 
 void flight_rec_set_evidence_cb(flight_evidence_cb_t cb, void *user) {

@@ -1,6 +1,6 @@
 import React, { useCallback, useEffect, useState } from 'react';
 import * as Dialog from '@radix-ui/react-dialog';
-import { Check, Plus, RotateCcw, X } from 'lucide-react';
+import { Check, Plus, RotateCcw, Trash2, X } from 'lucide-react';
 import { api } from '../lib/api';
 import { ashWs } from '../lib/ws';
 import { decodeAegisActions, formatDuration, formatUnixTime } from '../lib/format';
@@ -477,6 +477,61 @@ export function SentinelPage({ isAdmin }: { isAdmin: boolean }) {
             <div className="panel panel-flush panel-grow">
               <div className="panel-head">
                 <span className="panel-title">Approval queue &amp; active responses ({events.length})</span>
+                {isAdmin && (
+                  <div className="aegis-bulk-actions">
+                    {(modeInfo?.pending_count ?? 0) > 0 && (
+                      <>
+                        <button
+                          type="button"
+                          className="btn btn-sm btn-signal"
+                          onClick={() =>
+                            api
+                              .post<{ message?: string }>('/api/aegis/events/approve-all')
+                              .then((r) => {
+                                push(r.message || 'Approved all pending actions');
+                                loadAll();
+                              })
+                              .catch((err) => push(err.message, 'error'))
+                          }
+                        >
+                          <Check size={13} strokeWidth={1.5} aria-hidden="true" /> Approve all
+                        </button>
+                        <button
+                          type="button"
+                          className="btn btn-sm"
+                          onClick={() =>
+                            api
+                              .post<{ message?: string }>('/api/aegis/events/reject-all')
+                              .then((r) => {
+                                push(r.message || 'Rejected all pending actions');
+                                loadAll();
+                              })
+                              .catch((err) => push(err.message, 'error'))
+                          }
+                        >
+                          <X size={13} strokeWidth={1.5} aria-hidden="true" /> Reject all
+                        </button>
+                      </>
+                    )}
+                    {events.length > 0 && (
+                      <button
+                        type="button"
+                        className="btn btn-sm btn-ghost"
+                        onClick={() =>
+                          api
+                            .del('/api/aegis/events')
+                            .then(() => {
+                              push('Event history cleared');
+                              loadAll();
+                            })
+                            .catch((err) => push(err.message, 'error'))
+                        }
+                      >
+                        <Trash2 size={13} strokeWidth={1.5} aria-hidden="true" /> Clear history
+                      </button>
+                    )}
+                  </div>
+                )}
               </div>
               <div className="table-wrap panel-scroll-body">
                 <table className="data-table data-table-sticky">

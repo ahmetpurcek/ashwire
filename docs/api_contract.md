@@ -19,7 +19,7 @@
 | | `GET /api/auth/me` | Public | Current session user, role, `csrf_token`, `setup_required` |
 | | `GET/POST /api/users` | Admin | List & create RBAC accounts (`admin` / `analyst`) |
 | **System** | `GET /api/system/status` | Auth | Engine health, uptime, counters, TLS fingerprint, `demo_mode` |
-| | `GET /api/system/ifaces` | Auth | Detected Linux network interfaces |
+| | `GET /api/system/ifaces` · `PUT /api/system/iface` | Auth/Admin | List Linux network interfaces & switch active capture NIC at runtime |
 | | `GET /api/system/ca.crt` | Public | Download local Ashwire Root CA certificate |
 | | `POST /api/system/tls-cert` | Admin | Validate & install custom PEM cert + private key |
 | | `GET /api/system/backup` | Admin | Download live SQLite `VACUUM INTO` backup |
@@ -38,6 +38,7 @@
 | | `GET /api/warden/traffic-log` | Auth | Zeek-style live meta-logs (`type=flows\|dns\|tls\|http\|smb`, `q=...`) |
 | | `POST /api/warden/intel/sync` | Admin | Trigger async Threat Intel feed sync |
 | | `GET/POST /api/warden/rules` | Auth/Admin | Suricata rule/TI stats & custom `.rules` upload |
+| | `GET/PUT /api/warden/tuning` · `POST /api/warden/behavior/reset` | Auth/Admin | Behavioral baseline stats/thresholds & slow port-scan window tuning |
 | **SIPHON Forensics** | `POST /api/siphon/start` / `stop` / `clear` | Admin | Control live packet capture (`target_ip`, `passive`, `iface`) & reset ring buffer |
 | | `POST /api/siphon/record` | Admin | Start/stop live PCAP recording to disk (`start`, `path`) |
 | | `GET /api/siphon/packets` | Auth | Paginated packets, mirror/MITM/DAI health, recording state & 12-slot activity |
@@ -49,6 +50,7 @@
 | | `GET /api/siphon/objects[/:idx/download]` | Auth | Carved HTTP/SMB2 files + safe forced-attachment download |
 | | `POST /api/siphon/pcap/upload` | Admin | Upload & replay offline `.pcap`/`.pcapng` (`run_ids=0\|1`, max 100 MB) |
 | | `GET /api/siphon/evidence` · `POST .../replay` | Auth/Admin | List & replay saved Flight Recorder evidence PCAPs |
+| | `GET/PUT /api/siphon/flight-recorder` · `POST .../flush` | Auth/Admin | Configure rolling pre/post evidence window & flush pending captures |
 | | `GET /api/siphon/evidence/:file` | Auth | Download Flight Recorder evidence PCAP |
 | **ATLAS Topology** | `GET /api/atlas/graph` | Auth | Full 3D topology, telemetry, cross-module posture, attack paths & GeoIP DB state |
 | | `POST /api/atlas/geoip-db/download` | Admin | Async download/update of offline DB-IP Lite MMDB |
@@ -65,7 +67,8 @@
 | | `GET/PUT /api/arbiter/backend` | Auth/Admin | Firewall/5 Router APIs + IPv4/IPv6 DoH/DoT blocker |
 | **Sentinel (AEGIS)** | `GET/PUT /api/aegis/mode` | Auth/Admin | SOAR mode (`0=Off`, `1=Simulate`, `2=Approval`, `3=Auto`) & stats |
 | | `GET/POST/PUT/DELETE /api/aegis/rules[/:id]` | Auth/Admin | Manage automated response playbooks |
-| | `GET /api/aegis/events` | Auth | Pending approvals, active quarantines & history |
+| | `GET/DELETE /api/aegis/events` | Auth/Admin | List approvals/active quarantines/history or clear event history |
+| | `POST /api/aegis/events/{approve-all\|reject-all}` | Admin | Bulk approve or reject all pending SOAR actions |
 | | `POST /api/aegis/events/:id/{approve\|reject\|revert}` | Admin | Act on SOAR approval/active event |
 | | `POST /api/aegis/emergency-undo` | Admin | 1-click emergency brake reverting all active actions |
 | | `GET/PUT/DELETE /api/aegis/safelist[/:idx]` | Auth/Admin | Protected devices whitelist |
@@ -86,8 +89,8 @@
 | | `GET /bootstrap/install-probe.sh?token=...` | Token | Dynamic Linux 24/7 probe installer |
 | | `GET /bootstrap/download/:plat?token=...` | Token | Download prebuilt binary (`windows`, `windows-setup`, `linux`, `linux-headless`, `probe`, `macos`) |
 | **AI & Settings** | `GET /api/ai/status` · `PUT /api/ai/config` · `POST /api/ai/test` | Auth/Admin | Built-in local LLM & BYOK provider status/config |
-| | `POST /api/ai/local/download` · `stop` | Admin | Download local GGUF model or unload immediately (0 MB RAM) |
-| | `POST /api/ai/chat` | Auth | Chat assistant & NL-to-SIPHON display filter (`nl_filter`) |
+| | `POST /api/ai/local/download` · `cancel` · `stop` · `DELETE .../model` | Admin | Download, cancel, unload (0 MB RAM), or delete local GGUF model |
+| | `POST /api/ai/chat` · `POST /api/ai/execute-action` | Auth/Admin | Context-aware chat with tool calling, 1-click action proposals & NL-to-SIPHON filter |
 | | `GET/PUT /api/settings` | Auth/Admin | Retention, GeoIP online, Arbiter restore, capture mode |
 | | `GET/PUT /api/notifications` · `POST .../test` | Auth/Admin | Telegram, Slack, Discord, Webhook, Syslog, JSONL |
 | | `GET/POST /api/license` | Auth/Admin | Offline Ed25519 license status & activation |

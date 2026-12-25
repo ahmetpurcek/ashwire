@@ -30,6 +30,7 @@ void behavior_reset(void);
 
 /* Calibration hooks (production default: learning_sec=86400, min_samples=5, exfil_floor=10MB) */
 void behavior_set_params(int learning_sec, int min_samples, uint64_t min_exfil_bytes);
+void behavior_get_params(int *learning_sec, int *min_samples, uint64_t *min_exfil_bytes);
 
 /* Feed any observed flow (local pcap, NetFlow/IPFIX, endpoint agent) */
 void behavior_observe_flow(const char *src_ip, const char *dst_ip,

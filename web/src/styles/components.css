@@ -999,10 +999,73 @@
   color: var(--color-muted-foreground);
 }
 
+.drawer-status-info {
+  min-width: 0;
+}
+
 .drawer-status-actions {
   display: flex;
-  gap: 8px;
+  gap: 6px;
   flex-shrink: 0;
+}
+
+.drawer-tools-list {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  margin-bottom: 6px;
+}
+
+.drawer-tool-pill {
+  font-size: 10px;
+}
+
+.drawer-actions-stack {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin-top: 10px;
+}
+
+.drawer-action-card {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 10px 12px;
+  border-radius: var(--radius-md);
+  background: var(--glass-bg-card);
+  border: 1px solid var(--glass-border);
+  box-shadow: var(--shadow-item);
+}
+
+.drawer-action-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.drawer-action-title {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--color-foreground);
+}
+
+.drawer-action-summary {
+  font-size: 12px;
+  color: var(--color-secondary-foreground);
+}
+
+.drawer-action-meta {
+  font-size: 11px;
+  color: var(--color-muted-foreground);
+  word-break: break-all;
+}
+
+.drawer-action-foot {
+  display: flex;
+  justify-content: flex-end;
+  padding-top: 2px;
 }
 
 .drawer-messages {
@@ -5231,6 +5294,85 @@
 .settings-action-cell {
   color: var(--color-accent-warm);
 }
+
+/* Warden Behavioral & Slow-Scan Tuning */
+.warden-tuning-bar {
+  padding: 14px 16px;
+  border-top: 1px solid var(--glass-border-hairline);
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  flex-shrink: 0;
+}
+
+.warden-tuning-sub {
+  font-size: 11px;
+  margin-top: 2px;
+}
+
+.warden-tuning-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.warden-tuning-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 10px 12px;
+}
+
+@media (max-width: 900px) {
+  .warden-tuning-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+
+/* Aegis Bulk Actions */
+.aegis-bulk-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+/* Siphon Flight Recorder Window Card */
+.siphon-flight-card {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.siphon-flight-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.siphon-flight-field {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
+}
+
+.siphon-flight-num {
+  width: 76px;
+}
+
+.siphon-flight-btns {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin-left: auto;
+}
+
+/* Dashboard Passive Discovery Source Tag */
+.dash-passive-src {
+  font-size: 10px;
+  color: var(--color-muted-foreground);
+}
+
 
 
 
