@@ -17,10 +17,10 @@
 #include <openssl/rand.h>
 #endif
 
-#define BF_SLOTS 64
+#define BF_SLOTS 128
 
 typedef struct {
-    char   ip[MAX_IP_LEN];
+    char   key[112]; /* "ip|user" or "ip|*" */
     int    failures;
     time_t lock_until;
     time_t last_fail;
@@ -63,11 +63,12 @@ static int random_hex(size_t nbytes, char *out) {
     if (nbytes > sizeof(buf)) return -1;
 #ifdef HAVE_OPENSSL
     if (RAND_bytes(buf, (int)nbytes) != 1) return -1;
-#else
-    for (size_t i = 0; i < nbytes; i++) buf[i] = (unsigned char)(rand() & 0xFF);
-#endif
     bytes_to_hex(buf, nbytes, out);
     return 0;
+#else
+    (void)out;
+    return -1; /* Fail closed without CSPRNG */
+#endif
 }
 
 static int pbkdf2_hash_password(const char *password, const char *salt_hex, char hash_hex[65]) {
@@ -80,11 +81,12 @@ static int pbkdf2_hash_password(const char *password, const char *salt_hex, char
                           salt, slen, WEB_AUTH_PBKDF2_ITERS,
                           EVP_sha256(), sizeof(dk), dk) != 1)
         return -1;
-#else
-    memset(dk, 0, sizeof(dk));
-#endif
     bytes_to_hex(dk, sizeof(dk), hash_hex);
     return 0;
+#else
+    (void)password; (void)dk; (void)hash_hex;
+    return -1; /* Fail closed without OpenSSL PBKDF2 */
+#endif
 }
 
 static int const_time_streq(const char *a, const char *b) {
@@ -142,7 +144,11 @@ int web_auth_create_user(const char *username, const char *password,
         if (err_out && err_sz) snprintf(err_out, err_sz, "Password must be 8-128 characters");
         return -1;
     }
-    const char *r = (role && strcmp(role, "analyst") == 0) ? "analyst" : "admin";
+    if (!role || (strcmp(role, "admin") != 0 && strcmp(role, "analyst") != 0)) {
+        if (err_out && err_sz) snprintf(err_out, err_sz, "Role must be 'admin' or 'analyst'");
+        return -1;
+    }
+    const char *r = role;
 
     char salt_hex[65], hash_hex[65];
     if (random_hex(16, salt_hex) != 0 || pbkdf2_hash_password(password, salt_hex, hash_hex) != 0) {
@@ -183,56 +189,81 @@ int web_auth_reset_admin_password(const char *username, const char *new_password
     return 0;
 }
 
-static int bf_check_locked(const char *ip, int *retry_after_sec) {
-    if (!ip || !ip[0]) return 0;
-    auth_lock_ensure();
-    time_t now = time(NULL);
-    platform_mutex_lock(&g_auth_lock);
+static void bf_make_key(const char *ip, const char *user, char *out, size_t sz) {
+    snprintf(out, sz, "%.45s|%.60s",
+             (ip && ip[0]) ? ip : "unknown",
+             (user && user[0]) ? user : "*");
+}
+
+static int bf_check_key_locked(const char *key, time_t now, int *retry_after_sec) {
     for (int i = 0; i < BF_SLOTS; i++) {
-        if (g_bf[i].ip[0] && strcmp(g_bf[i].ip, ip) == 0) {
+        if (g_bf[i].key[0] && strcmp(g_bf[i].key, key) == 0) {
             if (g_bf[i].lock_until > now) {
                 if (retry_after_sec) *retry_after_sec = (int)(g_bf[i].lock_until - now);
-                platform_mutex_unlock(&g_auth_lock);
                 return 1;
             }
             break;
         }
     }
-    platform_mutex_unlock(&g_auth_lock);
     return 0;
 }
 
-static void bf_record_fail(const char *ip) {
-    if (!ip || !ip[0]) return;
+static int bf_check_locked(const char *ip, const char *user, int *retry_after_sec) {
+    if (!ip || !ip[0]) return 0;
     auth_lock_ensure();
     time_t now = time(NULL);
+    char k_pair[112], k_ip[112];
+    bf_make_key(ip, user, k_pair, sizeof(k_pair));
+    bf_make_key(ip, "*", k_ip, sizeof(k_ip));
     platform_mutex_lock(&g_auth_lock);
+    int locked = bf_check_key_locked(k_pair, now, retry_after_sec) ||
+                 bf_check_key_locked(k_ip, now, retry_after_sec);
+    platform_mutex_unlock(&g_auth_lock);
+    return locked;
+}
+
+static void bf_record_key_locked(const char *key, time_t now, int t1, int t2, int t3) {
     int slot = -1, oldest = 0;
     for (int i = 0; i < BF_SLOTS; i++) {
-        if (g_bf[i].ip[0] && strcmp(g_bf[i].ip, ip) == 0) { slot = i; break; }
-        if (!g_bf[i].ip[0] && slot < 0) slot = i;
+        if (g_bf[i].key[0] && strcmp(g_bf[i].key, key) == 0) { slot = i; break; }
+        if (!g_bf[i].key[0] && slot < 0) slot = i;
         if (g_bf[i].last_fail < g_bf[oldest].last_fail) oldest = i;
     }
     if (slot < 0) slot = oldest;
-    if (strcmp(g_bf[slot].ip, ip) != 0) {
+    if (strcmp(g_bf[slot].key, key) != 0) {
         memset(&g_bf[slot], 0, sizeof(g_bf[slot]));
-        snprintf(g_bf[slot].ip, sizeof(g_bf[slot].ip), "%s", ip);
+        snprintf(g_bf[slot].key, sizeof(g_bf[slot].key), "%s", key);
     }
     if (now - g_bf[slot].last_fail > 900) g_bf[slot].failures = 0;
     g_bf[slot].failures++;
     g_bf[slot].last_fail = now;
-    if (g_bf[slot].failures >= 15) g_bf[slot].lock_until = now + 300;
-    else if (g_bf[slot].failures >= 10) g_bf[slot].lock_until = now + 120;
-    else if (g_bf[slot].failures >= 5) g_bf[slot].lock_until = now + 30;
+    if (g_bf[slot].failures >= t3) g_bf[slot].lock_until = now + 300;
+    else if (g_bf[slot].failures >= t2) g_bf[slot].lock_until = now + 120;
+    else if (g_bf[slot].failures >= t1) g_bf[slot].lock_until = now + 30;
+}
+
+static void bf_record_fail(const char *ip, const char *user) {
+    if (!ip || !ip[0]) return;
+    auth_lock_ensure();
+    time_t now = time(NULL);
+    char k_pair[112], k_ip[112];
+    bf_make_key(ip, user, k_pair, sizeof(k_pair));
+    bf_make_key(ip, "*", k_ip, sizeof(k_ip));
+    platform_mutex_lock(&g_auth_lock);
+    if (user && user[0]) bf_record_key_locked(k_pair, now, 5, 10, 15);
+    /* Aggregate per-IP bucket prevents username-spraying and is never cleared by another account login */
+    bf_record_key_locked(k_ip, now, 15, 30, 45);
     platform_mutex_unlock(&g_auth_lock);
 }
 
-static void bf_clear(const char *ip) {
-    if (!ip || !ip[0]) return;
+static void bf_clear_pair(const char *ip, const char *user) {
+    if (!ip || !ip[0] || !user || !user[0]) return;
     auth_lock_ensure();
+    char k_pair[112];
+    bf_make_key(ip, user, k_pair, sizeof(k_pair));
     platform_mutex_lock(&g_auth_lock);
     for (int i = 0; i < BF_SLOTS; i++) {
-        if (g_bf[i].ip[0] && strcmp(g_bf[i].ip, ip) == 0) {
+        if (g_bf[i].key[0] && strcmp(g_bf[i].key, k_pair) == 0) {
             memset(&g_bf[i], 0, sizeof(g_bf[i]));
             break;
         }
@@ -244,12 +275,12 @@ int web_auth_login(const char *username, const char *password, const char *clien
                    StorageWebSession *out_session, int *retry_after_sec) {
     if (retry_after_sec) *retry_after_sec = 0;
     const char *ip = (client_ip && client_ip[0]) ? client_ip : "unknown";
-    if (bf_check_locked(ip, retry_after_sec)) {
+    if (bf_check_locked(ip, username, retry_after_sec)) {
         storage_audit_append(username ? username : "unknown", ip, "auth.locked_out", ip, "", 429);
         return -2;
     }
     if (!username || !password || !username[0] || !password[0]) {
-        bf_record_fail(ip);
+        bf_record_fail(ip, username);
         return -1;
     }
 
@@ -258,7 +289,7 @@ int web_auth_login(const char *username, const char *password, const char *clien
         /* Constant-work dummy hash to mitigate user enumeration timing */
         char dummy[65];
         pbkdf2_hash_password(password, "00112233445566778899aabbccddeeff", dummy);
-        bf_record_fail(ip);
+        bf_record_fail(ip, username);
         storage_audit_append(username, ip, "auth.login_failed", username, "", 401);
         return -1;
     }
@@ -266,12 +297,12 @@ int web_auth_login(const char *username, const char *password, const char *clien
     char calc[65];
     if (pbkdf2_hash_password(password, u.pass_salt, calc) != 0 ||
         !const_time_streq(calc, u.pass_hash)) {
-        bf_record_fail(ip);
+        bf_record_fail(ip, username);
         storage_audit_append(username, ip, "auth.login_failed", username, "", 401);
         return -1;
     }
 
-    bf_clear(ip);
+    bf_clear_pair(ip, username);
     time_t now = time(NULL);
     StorageWebSession s;
     memset(&s, 0, sizeof(s));

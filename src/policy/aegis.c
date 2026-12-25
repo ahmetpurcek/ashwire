@@ -14,6 +14,7 @@
 #include "arbiter_ratelimit.h"
 #include "arp_block.h"
 #include "atlas.h"
+#include "notifier.h"
 
 #include <arpa/inet.h>
 #include <ctype.h>
@@ -68,6 +69,7 @@ static uint64_t            g_ag_stat_triggers = 0;
 static uint64_t            g_ag_stat_applied  = 0;
 static uint64_t            g_ag_stat_reverted = 0;
 static uint64_t            g_ag_stat_expired  = 0;
+static uint64_t            g_ag_last_alert_seq = 0;
 
 static char                g_ag_cfg_path[256] = "";
 static char                g_ag_gw_ip[MAX_IP_LEN] = "";
@@ -494,6 +496,12 @@ int aegis_dispatch_webhook(const AegisEvent *ev, char *err_out, size_t err_sz) {
         return -1;
     }
 
+    if (strpbrk(host, "\r\n ") || strpbrk(path, "\r\n ")) {
+        close(fd);
+        if (err_out && err_sz) snprintf(err_out, err_sz, "invalid webhook URL characters");
+        return -1;
+    }
+
     char req[2304];
     int req_len = snprintf(req, sizeof(req),
         "POST %s HTTP/1.1\r\n"
@@ -503,12 +511,21 @@ int aegis_dispatch_webhook(const AegisEvent *ev, char *err_out, size_t err_sz) {
         "Content-Length: %zu\r\n"
         "Connection: close\r\n\r\n%s",
         path, host, port, strlen(body), body);
+    if (req_len <= 0 || (size_t)req_len >= sizeof(req)) {
+        close(fd);
+        if (err_out && err_sz) snprintf(err_out, err_sz, "webhook request truncated");
+        return -1;
+    }
 
     char resp[512] = "";
     ssize_t rn = -1;
     if (use_tls) {
 #ifdef HAVE_OPENSSL
         SSL_CTX *ctx = SSL_CTX_new(TLS_client_method());
+        if (ctx) {
+            SSL_CTX_set_default_verify_paths(ctx);
+            SSL_CTX_set_verify(ctx, SSL_VERIFY_PEER, NULL);
+        }
         SSL *ssl = ctx ? SSL_new(ctx) : NULL;
         if (!ssl) {
             if (ctx) SSL_CTX_free(ctx);
@@ -517,12 +534,18 @@ int aegis_dispatch_webhook(const AegisEvent *ev, char *err_out, size_t err_sz) {
             return -1;
         }
         SSL_set_tlsext_host_name(ssl, host);
+        struct in_addr ip4_chk;
+        struct in6_addr ip6_chk;
+        if (inet_pton(AF_INET, host, &ip4_chk) == 1 || inet_pton(AF_INET6, host, &ip6_chk) == 1)
+            X509_VERIFY_PARAM_set1_ip_asc(SSL_get0_param(ssl), host);
+        else
+            SSL_set1_host(ssl, host);
         SSL_set_fd(ssl, fd);
-        if (SSL_connect(ssl) != 1) {
+        if (SSL_connect(ssl) != 1 || SSL_get_verify_result(ssl) != X509_V_OK) {
             SSL_free(ssl);
             SSL_CTX_free(ctx);
             close(fd);
-            if (err_out && err_sz) snprintf(err_out, err_sz, "TLS handshake failed");
+            if (err_out && err_sz) snprintf(err_out, err_sz, "TLS handshake/verify failed");
             return -1;
         }
         int wn = SSL_write(ssl, req, req_len);
@@ -656,8 +679,11 @@ static void ag_execute_actions_unlocked(AegisEvent *ev) {
         }
     }
 
-    /* 7. Sadece bildirim */
-    if ((ev->actions & AEGIS_ACT_NOTIFY) && !applied) {
+    /* 7. Bildirim (Slack / Discord / Telegram / Email / Log notifier) */
+    if (ev->actions & AEGIS_ACT_NOTIFY) {
+        notifier_emit(NOTIF_EVT_AEGIS, "HIGH", ev->rule_name,
+                      ev->target_ip, ev->domain[0] ? ev->domain : "-",
+                      ev->detail);
         applied |= AEGIS_ACT_NOTIFY;
         ag_append_txt(out, sizeof(out), "Notified");
     }
@@ -722,6 +748,7 @@ void aegis_init(void) {
 
     platform_mutex_lock(&g_ag_lock);
     g_ag_mode = AEGIS_MODE_DRYRUN;
+    g_ag_last_alert_seq = 0;
     ag_load_defaults_locked();
     platform_mutex_unlock(&g_ag_lock);
 
@@ -916,6 +943,8 @@ int aegis_upsert_rule(const AegisRule *rule) {
                 uint32_t old_cnt = g_ag_rules[i].trigger_count;
                 double old_ts = g_ag_rules[i].last_triggered;
                 g_ag_rules[i] = *rule;
+                if (g_ag_rules[i].actions == 0) g_ag_rules[i].actions = AEGIS_ACT_NOTIFY;
+                if (g_ag_rules[i].cooldown_sec <= 0) g_ag_rules[i].cooldown_sec = 60;
                 g_ag_rules[i].trigger_count = old_cnt;
                 g_ag_rules[i].last_triggered = old_ts;
                 res_id = rule->id;
@@ -1268,13 +1297,25 @@ void aegis_tick(const ScanResults *scan) {
         }
     }
 
-    /* 4A. WARDEN IDS Alarmlari */
+    /* 4A. WARDEN IDS Alarmlari (yalnizca yeni canli alarmlar; SQLite'dan geri yuklenenler & ACK/FP atlanir) */
     if (need_ids) {
         static IdsGuiAlert alerts[IDS_MAX_GUI_ALERTS];
         int an = ids_get_alerts_snapshot(alerts, IDS_MAX_GUI_ALERTS);
+        uint64_t restored_floor = ids_restored_max_seq();
+        platform_mutex_lock(&g_ag_lock);
+        if (g_ag_last_alert_seq < restored_floor) g_ag_last_alert_seq = restored_floor;
+        uint64_t wm = g_ag_last_alert_seq;
+        platform_mutex_unlock(&g_ag_lock);
+
+        uint64_t max_seen = wm;
         for (int a = 0; a < an; a++) {
             const IdsGuiAlert *al = &alerts[a];
-            if (al->status == IDS_ALERT_STATUS_FALSEPOS) continue;
+            if (al->alert_seq > 0) {
+                if (al->alert_seq <= wm) continue;
+                if (al->alert_seq > max_seen) max_seen = al->alert_seq;
+            }
+            if (al->status == IDS_ALERT_STATUS_FALSEPOS ||
+                al->status == IDS_ALERT_STATUS_ACK) continue;
             int sev = ag_sev_rank(al->severity);
             const char *offender = al->src_ip[0] ? al->src_ip : al->dst_ip;
             if (!offender || !offender[0]) continue;
@@ -1297,6 +1338,11 @@ void aegis_tick(const ScanResults *scan) {
                          al->dst_ip[0] ? al->dst_ip : "-", al->dst_port);
                 ag_fire_candidate(&rules[r], offender, mac, "", det, gw_ip, local_ip, now_mono);
             }
+        }
+        if (max_seen > wm) {
+            platform_mutex_lock(&g_ag_lock);
+            if (max_seen > g_ag_last_alert_seq) g_ag_last_alert_seq = max_seen;
+            platform_mutex_unlock(&g_ag_lock);
         }
     }
 
@@ -1439,11 +1485,25 @@ int aegis_approve_event(int event_id) {
     if (!g_ag_inited || event_id <= 0) return 0;
     AegisEvent ev;
     int found = 0;
+    int blocked_safe = 0;
     int rule_ttl = 0;
 
     platform_mutex_lock(&g_ag_lock);
     for (int i = 0; i < g_ag_event_n; i++) {
         if (g_ag_events[i].id == event_id && g_ag_events[i].status == AEGIS_EV_PENDING) {
+            unsigned restrictive = AEGIS_ACT_ARP_BLOCK | AEGIS_ACT_RATE_LIMIT | AEGIS_ACT_ARBITER_BLK;
+            if ((g_ag_events[i].actions & restrictive) &&
+                ag_is_protected_locked(g_ag_events[i].target_ip, g_ag_events[i].target_mac,
+                                       g_ag_gw_ip, g_ag_local_ip)) {
+                g_ag_events[i].status = AEGIS_EV_BLOCKED_SAFE;
+                snprintf(g_ag_events[i].outcome, sizeof(g_ag_events[i].outcome),
+                         "Protected by safelist / gateway / local guard");
+                blocked_safe = 1;
+                break;
+            }
+            /* Claim event atomically before releasing lock to prevent concurrent double-approval */
+            g_ag_events[i].status = AEGIS_EV_ACTIVE;
+            snprintf(g_ag_events[i].outcome, sizeof(g_ag_events[i].outcome), "Executing...");
             ev = g_ag_events[i];
             found = 1;
             for (int r = 0; r < g_ag_rule_n; r++) {
@@ -1453,7 +1513,7 @@ int aegis_approve_event(int event_id) {
         }
     }
     platform_mutex_unlock(&g_ag_lock);
-    if (!found) return 0;
+    if (blocked_safe || !found) return 0;
 
     ag_execute_actions_unlocked(&ev);
     if (ev.status == AEGIS_EV_ACTIVE && rule_ttl > 0) {

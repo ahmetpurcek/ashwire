@@ -15,6 +15,7 @@
 #include "scope_manager.h"
 #include "aegis.h"
 #include "arbiter.h"
+#include "arbiter_backend.h"
 #include "arp_block.h"
 #include "arp_scanner.h"
 #include "atlas.h"
@@ -131,6 +132,18 @@ static void test_engine_runtime_demo(void) {
     ScanResults snap;
     engine_runtime_get_scan(&snap);
     assert(snap.device_count > 0);
+
+    /* Verify engine_runtime propagated network context into ARBITER and wildcard priming works */
+    assert(arbiter_raw_ready() == 1);
+    assert(arbiter_backend_parse_type("local") == ARB_BACKEND_AUTO);
+    assert(arbiter_add_rule("10.42.0.55", "blocked-test.example", ARB_MODE_BOTH) >= 0);
+    assert(arbiter_has_host_policy("10.42.0.55") == 1);
+    assert(arbiter_has_host_policy("10.42.0.99") == 0);
+    assert(arbiter_add_rule("*", "wildcard-test.example", ARB_MODE_BOTH) >= 0);
+    ArbiterStats ast;
+    arbiter_get_stats(&ast);
+    assert(ast.fw_ready == 1);
+    assert(ast.fw_dns_rules > 0);
 
     scope_cleanup();
     aegis_cleanup();

@@ -559,10 +559,18 @@ static int ti_http_get(const char *url, char **out_buf, size_t *out_len) {
             ctx = SSL_CTX_new(TLS_client_method());
             if (!ctx) { free(raw); close(fd); return -1; }
             SSL_CTX_set_default_verify_paths(ctx);
+            SSL_CTX_set_verify(ctx, SSL_VERIFY_PEER, NULL);
             ssl = SSL_new(ctx);
+            if (!ssl) { SSL_CTX_free(ctx); free(raw); close(fd); return -1; }
             SSL_set_tlsext_host_name(ssl, host);
+            struct in_addr ip4_chk;
+            struct in6_addr ip6_chk;
+            if (inet_pton(AF_INET, host, &ip4_chk) == 1 || inet_pton(AF_INET6, host, &ip6_chk) == 1)
+                X509_VERIFY_PARAM_set1_ip_asc(SSL_get0_param(ssl), host);
+            else
+                SSL_set1_host(ssl, host);
             SSL_set_fd(ssl, fd);
-            if (SSL_connect(ssl) != 1) {
+            if (SSL_connect(ssl) != 1 || SSL_get_verify_result(ssl) != X509_V_OK) {
                 SSL_free(ssl); SSL_CTX_free(ctx); free(raw); close(fd); return -1;
             }
             if (SSL_write(ssl, req, rlen) <= 0) ok = 0;

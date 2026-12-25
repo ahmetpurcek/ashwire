@@ -448,7 +448,7 @@ static int fc_parse_sflow5(const char *exporter, const uint8_t *buf, size_t len)
             /* Standard (1) or Expanded (3) Flow Sample */
             size_t sp = (sfmt == 1) ? 32 : 44;
             if (sp > slen) continue;
-            uint32_t rate = rd32(sd + 8);
+            uint32_t rate = rd32(sd + ((sfmt == 3) ? 12 : 8));
             if (rate == 0) rate = 1;
             uint32_t num_recs = rd32(sd + sp - 4);
             for (uint32_t r = 0; r < num_recs && sp + 8 <= slen; r++) {
@@ -463,7 +463,7 @@ static int fc_parse_sflow5(const char *exporter, const uint8_t *buf, size_t len)
                     uint32_t hproto = rd32(rd + 0);
                     uint32_t flen   = rd32(rd + 4);
                     uint32_t hlen   = rd32(rd + 12);
-                    if (hproto != 1 || 16 + hlen > rlen || hlen < 34) continue;
+                    if (hproto != 1 || hlen < 34 || hlen > rlen - 16u) continue;
                     const uint8_t *eth = rd + 16;
                     uint16_t et = rd16(eth + 12);
                     size_t l3 = 14;

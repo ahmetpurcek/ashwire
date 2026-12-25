@@ -8,7 +8,7 @@
  *
  *   Mantıksal operatörler:  and / && ,  or / || ,  ! / not (terim öneki)
  *   Karşılaştırma:          ==   !=   contains   >   >=   <   <=
- *   Parantez DESTEKLENMEZ.
+ *   Parantez:               ( ... ) desteklenir.
  *
  *   Alanlar:
  *     ip / ip.addr            Kaynak veya hedef IP

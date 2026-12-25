@@ -128,6 +128,7 @@ void arbiter_clear_rules(void);
 int  arbiter_rule_count(void);
 int  arbiter_get_rule(int index, ArbiterRule *out);
 int  arbiter_find_rule(const char *ip, const char *domain);
+int  arbiter_has_host_policy(const char *ip);
 
 /* ---- Eslesme (kural bul; out'a kopyalar) ---- */
 int  arbiter_match(const char *ip, const char *domain, ArbiterRule *out);

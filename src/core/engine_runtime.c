@@ -4,6 +4,7 @@
 #include "engine_runtime.h"
 #include "aegis.h"
 #include "agent_server.h"
+#include "ai_llm.h"
 #include "arbiter.h"
 #include "arp_block.h"
 #include "arp_scanner.h"
@@ -17,6 +18,7 @@
 #include <stdio.h>
 #include <string.h>
 #include <time.h>
+#include <unistd.h>
 
 static volatile sig_atomic_t g_rt_stop = 0;
 static volatile int          g_rt_running = 0;
@@ -69,6 +71,45 @@ void engine_runtime_init(int demo_mode) {
     aegis_set_watchlist_hooks(scope_has, rt_aegis_watchlist_set_cb);
 }
 
+static int rt_parse_mac(const char *s, unsigned char out[6]) {
+    if (!s || strlen(s) < 17) return -1;
+    unsigned int b[6];
+    if (sscanf(s, "%x:%x:%x:%x:%x:%x",
+               &b[0], &b[1], &b[2], &b[3], &b[4], &b[5]) != 6)
+        return -1;
+    for (int i = 0; i < 6; i++) out[i] = (unsigned char)(b[i] & 0xFFu);
+    return 0;
+}
+
+static void rt_sync_contexts(const ScanResults *snap) {
+    if (!snap) return;
+    ids_set_mac_context(snap->local_mac, snap->gateway_mac,
+                        snap->gateway_ip, snap->local_ip);
+    if (snap->network_range[0])
+        ids_set_network_range(snap->network_range);
+
+    arp_block_set_context(snap->local_iface, snap->local_mac,
+                          snap->gateway_ip, snap->gateway_mac,
+                          snap->local_ip);
+
+    /* Keep ARBITER network context continuously synced even before SIPHON
+     * opens pcap — required for tc/HTB rate limits, raw DNS/RST injection,
+     * and iptables/nftables enforcement. */
+    if (snap->local_iface[0])
+        arbiter_set_iface(snap->local_iface);
+    if (snap->local_ip[0])
+        arbiter_set_own_ip(snap->local_ip);
+    unsigned char mac[6];
+    if (rt_parse_mac(snap->local_mac, mac) == 0)
+        arbiter_set_own_mac(mac);
+    if (rt_parse_mac(snap->gateway_mac, mac) == 0)
+        arbiter_set_gateway_mac(mac);
+    if (!demo_is_active() && snap->local_iface[0] &&
+        !arbiter_fw_active() && geteuid() == 0) {
+        arbiter_fw_init();
+    }
+}
+
 void engine_runtime_setup_demo(void) {
     if (!demo_is_active()) return;
 
@@ -87,11 +128,7 @@ void engine_runtime_setup_demo(void) {
     scope_sync_engines();
     scope_capture_set_demo_state(snap.local_iface);
 
-    ids_set_mac_context(snap.local_mac, snap.gateway_mac,
-                        snap.gateway_ip, snap.local_ip);
-    arp_block_set_context(snap.local_iface, snap.local_mac,
-                          snap.gateway_ip, snap.gateway_mac,
-                          snap.local_ip);
+    rt_sync_contexts(&snap);
     aegis_refresh_baseline(&snap);
     g_last_maint_ts = rt_monotonic_sec();
     g_last_aegis_ts = g_last_maint_ts;
@@ -135,11 +172,8 @@ void engine_runtime_tick(double now_sec) {
                 scope_capture_start_for(saved_ip, &snap);
         }
 
-        ids_set_mac_context(snap.local_mac, snap.gateway_mac,
-                            snap.gateway_ip, snap.local_ip);
-        arp_block_set_context(snap.local_iface, snap.local_mac,
-                              snap.gateway_ip, snap.gateway_mac,
-                              snap.local_ip);
+        rt_sync_contexts(&snap);
+        ai_llm_tick();
 
         /* Hybrid auto-watchlist: automatically register connected endpoint
          * agent IPs into monitored scope (Zero-Spoof). */
@@ -153,7 +187,8 @@ void engine_runtime_tick(double now_sec) {
             Device mondevs[MAX_DEVICES];
             int mcnt = 0;
             for (int i = 0; i < snap.device_count && mcnt < MAX_DEVICES; i++) {
-                if (scope_host_needs_arp_spoof(snap.devices[i].ip))
+                const char *dip = snap.devices[i].ip;
+                if (scope_host_needs_arp_spoof(dip) || arbiter_has_host_policy(dip))
                     mondevs[mcnt++] = snap.devices[i];
             }
             arp_spoof_sync_targets(mondevs, mcnt, snap.gateway_ip, snap.local_ip);

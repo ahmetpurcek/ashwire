@@ -95,14 +95,16 @@ static int mmdb_ctrl(const AtlasMmdb *db, size_t off, MmdbCtrl *c) {
     return 0;
 }
 
-static int mmdb_read_str(const AtlasMmdb *db, size_t *off, char *out, size_t outsz) {
+static int mmdb_read_str_depth(const AtlasMmdb *db, size_t *off, char *out,
+                               size_t outsz, int depth) {
+    if (depth > MMDB_MAX_DEPTH) return -1;
     MmdbCtrl c;
     if (!off || mmdb_ctrl(db, *off, &c) != 0) return -1;
     if (c.is_ptr) {
         *off = c.next;
         size_t target = db->data_base + c.ptr;
         if (target >= db->len) return -1;
-        return mmdb_read_str(db, &target, out, outsz);
+        return mmdb_read_str_depth(db, &target, out, outsz, depth + 1);
     }
     if (c.type != 2 || c.size > db->len - c.next) return -1;
     if (out && outsz) {
@@ -112,6 +114,10 @@ static int mmdb_read_str(const AtlasMmdb *db, size_t *off, char *out, size_t out
     }
     *off = c.next + c.size;
     return 0;
+}
+
+static int mmdb_read_str(const AtlasMmdb *db, size_t *off, char *out, size_t outsz) {
+    return mmdb_read_str_depth(db, off, out, outsz, 0);
 }
 
 static int mmdb_walk(const AtlasMmdb *db, size_t *off, int depth,

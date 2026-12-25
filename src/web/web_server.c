@@ -145,23 +145,25 @@ char *web_read_body(struct mg_connection *conn, size_t max_bytes, size_t *out_le
     size_t cap = (ri && ri->content_length > 0 && (size_t)ri->content_length < 65536)
                      ? (size_t)ri->content_length + 1
                      : 4096;
+    if (cap > max_bytes + 2) cap = max_bytes + 2;
     char *buf = (char *)malloc(cap);
     if (!buf) return NULL;
     size_t len = 0;
     for (;;) {
-        if (len + 4096 + 1 > cap) {
+        if (cap - len - 1 < 1024 && cap < max_bytes + 2) {
             size_t ncap = cap * 2;
-            if (ncap > max_bytes + 1) ncap = max_bytes + 1;
-            if (ncap <= cap) {
-                free(buf);
-                return NULL;
-            }
+            if (ncap > max_bytes + 2) ncap = max_bytes + 2;
             char *nb = (char *)realloc(buf, ncap);
             if (!nb) { free(buf); return NULL; }
             buf = nb;
             cap = ncap;
         }
-        int n = mg_read(conn, buf + len, cap - len - 1);
+        size_t to_read = cap - len - 1;
+        if (to_read == 0) {
+            free(buf);
+            return NULL;
+        }
+        int n = mg_read(conn, buf + len, to_read);
         if (n <= 0) break;
         len += (size_t)n;
         if (len > max_bytes) {

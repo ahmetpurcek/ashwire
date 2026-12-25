@@ -535,6 +535,16 @@ static void *probe_slot_thread(void *arg) {
 #else
                 auth_fatal = 1;
 #endif
+            } else if (use_tcp) {
+                /* Remote TCP/TLS sensors MUST authenticate via challenge-response */
+                auth_fatal = 1;
+                platform_mutex_lock(&g_plock);
+                sl->connected = 0;
+                sl->state = PROBE_STATE_AUTH_FAILED;
+                snprintf(sl->status, sizeof(sl->status),
+                         "Authentication failed (remote sensor skipped challenge)");
+                push_log_locked(sl->name, "AUTH FAILED — remote TCP/TLS sensor sent no challenge");
+                platform_mutex_unlock(&g_plock);
             } else {
                 /* Open local unix socket sent status/event directly */
                 ingest_probe_line(sl, first);

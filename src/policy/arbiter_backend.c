@@ -351,10 +351,32 @@ int arbiter_doh_block_apply(int enable) {
 
 static ArbiterBackendConfig g_cfg;
 static int g_cfg_active = 0;
+static platform_mutex_t g_cfg_lock;
+static int g_cfg_lock_init = 0;
+
+static void ab_cfg_lock(void) {
+    if (!g_cfg_lock_init) {
+        platform_mutex_init(&g_cfg_lock);
+        g_cfg_lock_init = 1;
+    }
+    platform_mutex_lock(&g_cfg_lock);
+}
+
+static void ab_cfg_unlock(void) {
+    platform_mutex_unlock(&g_cfg_lock);
+}
+
+static int ab_has_ctl(const char *s) {
+    if (!s) return 0;
+    for (const unsigned char *p = (const unsigned char *)s; *p; p++) {
+        if (*p < 0x20 || *p == 0x7f) return 1;
+    }
+    return 0;
+}
 
 int arbiter_backend_parse_type(const char *name) {
     if (!name) return -1;
-    if (!strcasecmp(name, "auto")) return ARB_BACKEND_AUTO;
+    if (!strcasecmp(name, "auto") || !strcasecmp(name, "local")) return ARB_BACKEND_AUTO;
     if (!strcasecmp(name, "iptables")) return ARB_BACKEND_IPTABLES;
     if (!strcasecmp(name, "nftables") || !strcasecmp(name, "nft"))
         return ARB_BACKEND_NFTABLES;
@@ -390,7 +412,17 @@ int arbiter_backend_configure(const ArbiterBackendConfig *cfg) {
     if (!cfg) return -1;
     int t = (int)cfg->type;
     if (t < ARB_BACKEND_AUTO || t > ARB_BACKEND_UNIFI) return -1;
-    if (t > ARB_BACKEND_NFTABLES && !cfg->endpoint[0]) return -1;
+    if (t <= ARB_BACKEND_NFTABLES) {
+        ab_cfg_lock();
+        memset(&g_cfg, 0, sizeof(g_cfg));
+        g_cfg.type = cfg->type;
+        g_cfg_active = 0;
+        ab_cfg_unlock();
+        return 0;
+    }
+    if (!cfg->endpoint[0]) return -1;
+    if (ab_has_ctl(cfg->token) || ab_has_ctl(cfg->username) || ab_has_ctl(cfg->password))
+        return -1;
     if (cfg->endpoint[0]) {
         size_t el = strlen(cfg->endpoint);
         if (el >= sizeof(g_cfg.endpoint)) return -1;
@@ -399,6 +431,7 @@ int arbiter_backend_configure(const ArbiterBackendConfig *cfg) {
             if (c <= 0x20 || c == 0x7f || c == '"' || c == '\'') return -1;
         }
     }
+    ab_cfg_lock();
     memset(&g_cfg, 0, sizeof(g_cfg));
     g_cfg.type = cfg->type;
     ab_copy(g_cfg.endpoint, sizeof(g_cfg.endpoint), cfg->endpoint);
@@ -408,6 +441,7 @@ int arbiter_backend_configure(const ArbiterBackendConfig *cfg) {
     g_cfg.tls_verify = cfg->tls_verify;
     g_cfg.timeout_ms = cfg->timeout_ms > 0 ? cfg->timeout_ms : 2500;
     g_cfg_active = 1;
+    ab_cfg_unlock();
     return 0;
 }
 
@@ -442,15 +476,25 @@ int arbiter_backend_configure_env(void) {
     return 0;
 }
 
-int arbiter_backend_active(void) { return g_cfg_active; }
+int arbiter_backend_active(void) {
+    ab_cfg_lock();
+    int a = g_cfg_active;
+    ab_cfg_unlock();
+    return a;
+}
 
 ArbiterBackendType arbiter_backend_active_type(void) {
-    return g_cfg_active ? g_cfg.type : ARB_BACKEND_AUTO;
+    ab_cfg_lock();
+    ArbiterBackendType t = g_cfg_active ? g_cfg.type : ARB_BACKEND_AUTO;
+    ab_cfg_unlock();
+    return t;
 }
 
 void arbiter_backend_cleanup(void) {
+    ab_cfg_lock();
     memset(&g_cfg, 0, sizeof(g_cfg));
     g_cfg_active = 0;
+    ab_cfg_unlock();
 }
 
 /* ---- Kucuk HTTP/HTTPS istemcisi + Base64 ---- */
@@ -577,7 +621,16 @@ static int ab_http_req(const ArbiterBackendConfig *cfg, const char *method,
         if (!ssl) { SSL_CTX_free(ctx); close(fd); return -1; }
         SSL_set_fd(ssl, fd);
         SSL_set_tlsext_host_name(ssl, host);
-        if (SSL_connect(ssl) != 1) {
+        if (cfg->tls_verify) {
+            struct in_addr ip4_chk;
+            struct in6_addr ip6_chk;
+            if (inet_pton(AF_INET, host, &ip4_chk) == 1 || inet_pton(AF_INET6, host, &ip6_chk) == 1)
+                X509_VERIFY_PARAM_set1_ip_asc(SSL_get0_param(ssl), host);
+            else
+                SSL_set1_host(ssl, host);
+        }
+        if (SSL_connect(ssl) != 1 ||
+            (cfg->tls_verify && SSL_get_verify_result(ssl) != X509_V_OK)) {
             SSL_free(ssl); SSL_CTX_free(ctx); close(fd);
             return -1;
         }
@@ -713,13 +766,13 @@ static int ab_extract_json_id(const char *resp, const char *key, char *out, size
 }
 
 /* UniFi Controller login -> Cookie + X-Csrf-Token */
-static int ab_unifi_login(char *hdrs_out, size_t hdrs_sz) {
+static int ab_unifi_login(const ArbiterBackendConfig *cfg, char *hdrs_out, size_t hdrs_sz) {
     char u[128], p[128], body[320], resp[4096] = {0};
-    ab_json_escape(g_cfg.username, u, sizeof(u));
-    ab_json_escape(g_cfg.password, p, sizeof(p));
+    ab_json_escape(cfg->username, u, sizeof(u));
+    ab_json_escape(cfg->password, p, sizeof(p));
     snprintf(body, sizeof(body), "{\"username\":\"%s\",\"password\":\"%s\"}", u, p);
-    if (ab_http_req(&g_cfg, "POST", "/api/auth/login", NULL, body, resp, sizeof(resp)) != 0 &&
-        ab_http_req(&g_cfg, "POST", "/api/login", NULL, body, resp, sizeof(resp)) != 0)
+    if (ab_http_req(cfg, "POST", "/api/auth/login", NULL, body, resp, sizeof(resp)) != 0 &&
+        ab_http_req(cfg, "POST", "/api/login", NULL, body, resp, sizeof(resp)) != 0)
         return -1;
     char cookie[512] = {0}, csrf[256] = {0};
     ab_extract_hdr(resp, "Set-Cookie", cookie, sizeof(cookie));
@@ -736,8 +789,8 @@ static int ab_unifi_login(char *hdrs_out, size_t hdrs_sz) {
 }
 
 /* Full protocol-accurate router drivers: block + commit/reconfigure/reload */
-static int ab_driver_block(const char *victim, const char *ip,
-                           const char *domain) {
+static int ab_driver_block(const ArbiterBackendConfig *cfg, const char *victim,
+                           const char *ip, const char *domain) {
     if (!arbiter_validate_ipv4(ip)) return -1;
     if (victim && strcmp(victim, "*") != 0 && !arbiter_validate_ipv4(victim))
         return -1;
@@ -746,58 +799,60 @@ static int ab_driver_block(const char *victim, const char *ip,
     ab_json_escape(victim ? victim : "*", dv, sizeof(dv));
     ab_json_escape(domain ? domain : "ashwire", dd, sizeof(dd));
 
-    switch (g_cfg.type) {
+    switch (cfg->type) {
     case ARB_BACKEND_MIKROTIK:
         snprintf(body, sizeof(body),
                  "{\"list\":\"ashwire_sb\",\"address\":\"%s\",\"comment\":\"%s:%s\"}",
                  ip, dv, dd);
-        return ab_http_req(&g_cfg, "POST", "/rest/ip/firewall/address-list/add",
+        return ab_http_req(cfg, "POST", "/rest/ip/firewall/address-list/add",
                            NULL, body, NULL, 0);
 
     case ARB_BACKEND_OPNSENSE:
         snprintf(body, sizeof(body),
                  "{\"address\":\"%s\",\"description\":\"%s:%s\"}", ip, dv, dd);
-        if (ab_http_req(&g_cfg, "POST", "/api/firewall/alias_util/add/ashwire_sb",
+        if (ab_http_req(cfg, "POST", "/api/firewall/alias_util/add/ashwire_sb",
                         NULL, body, NULL, 0) != 0)
             return -1;
-        return ab_http_req(&g_cfg, "POST", "/api/firewall/alias/reconfigure",
+        return ab_http_req(cfg, "POST", "/api/firewall/alias/reconfigure",
                            NULL, "{}", NULL, 0);
 
     case ARB_BACKEND_PFSENSE:
         snprintf(body, sizeof(body),
                  "{\"alias\":\"ashwire_sb\",\"address\":\"%s\",\"detail\":\"%s:%s\"}",
                  ip, dv, dd);
-        if (ab_http_req(&g_cfg, "POST", "/api/v2/firewall/alias_util/add",
+        if (ab_http_req(cfg, "POST", "/api/v2/firewall/alias_util/add",
                         NULL, body, NULL, 0) != 0)
             return -1;
-        return ab_http_req(&g_cfg, "POST", "/api/v2/firewall/apply",
+        return ab_http_req(cfg, "POST", "/api/v2/firewall/apply",
                            NULL, "{}", NULL, 0);
 
     case ARB_BACKEND_OPENWRT: {
+        char tok_esc[256];
+        ab_json_escape(cfg->token, tok_esc, sizeof(tok_esc));
         snprintf(body, sizeof(body),
                  "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"call\",\"params\":[\"%s\",\"uci\",\"add\","
                  "{\"config\":\"firewall\",\"type\":\"rule\",\"name\":\"ashwire_%s\",\"values\":"
                  "{\"name\":\"ashwire_sb\",\"src\":\"lan\",\"dest\":\"wan\",\"dest_ip\":\"%s\",\"target\":\"DROP\"}}]}",
-                 g_cfg.token, ip, ip);
-        if (ab_http_req(&g_cfg, "POST", "/ubus", NULL, body, NULL, 0) != 0) return -1;
+                 tok_esc, ip, ip);
+        if (ab_http_req(cfg, "POST", "/ubus", NULL, body, NULL, 0) != 0) return -1;
         snprintf(body, sizeof(body),
                  "{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"call\",\"params\":[\"%s\",\"uci\",\"commit\",{\"config\":\"firewall\"}]}",
-                 g_cfg.token);
-        if (ab_http_req(&g_cfg, "POST", "/ubus", NULL, body, NULL, 0) != 0) return -1;
+                 tok_esc);
+        if (ab_http_req(cfg, "POST", "/ubus", NULL, body, NULL, 0) != 0) return -1;
         snprintf(body, sizeof(body),
                  "{\"jsonrpc\":\"2.0\",\"id\":3,\"method\":\"call\",\"params\":[\"%s\",\"service\",\"event\",{\"type\":\"config.change\",\"data\":{\"package\":\"firewall\"}}]}",
-                 g_cfg.token);
-        return ab_http_req(&g_cfg, "POST", "/ubus", NULL, body, NULL, 0);
+                 tok_esc);
+        return ab_http_req(cfg, "POST", "/ubus", NULL, body, NULL, 0);
     }
 
     case ARB_BACKEND_UNIFI: {
         char hdrs[1024] = {0};
-        if (ab_unifi_login(hdrs, sizeof(hdrs)) != 0) return -1;
+        if (ab_unifi_login(cfg, hdrs, sizeof(hdrs)) != 0) return -1;
         snprintf(body, sizeof(body),
                  "{\"name\":\"ashwire_sb_%s\",\"action\":\"drop\",\"ruleset\":\"LAN_OUT\","
                  "\"src_address\":\"%s\",\"dst_address\":\"%s\",\"enabled\":true}",
                  ip, dv, ip);
-        return ab_http_req(&g_cfg, "POST", "/proxy/network/api/s/default/rest/firewallrule",
+        return ab_http_req(cfg, "POST", "/proxy/network/api/s/default/rest/firewallrule",
                            hdrs, body, NULL, 0);
     }
     default:
@@ -807,70 +862,82 @@ static int ab_driver_block(const char *victim, const char *ip,
 
 int arbiter_backend_block_ip(const char *victim, const char *ip,
                              const char *domain) {
-    if (!g_cfg_active) return -1;
-    if (g_cfg.type <= ARB_BACKEND_NFTABLES) return -1;
-    return ab_driver_block(victim, ip, domain);
+    ArbiterBackendConfig cfg_copy;
+    ab_cfg_lock();
+    int active = g_cfg_active;
+    cfg_copy = g_cfg;
+    ab_cfg_unlock();
+    if (!active || cfg_copy.type <= ARB_BACKEND_NFTABLES) return -1;
+    return ab_driver_block(&cfg_copy, victim, ip, domain);
 }
 
 int arbiter_backend_unblock_ip(const char *victim, const char *ip) {
     (void)victim;
-    if (!g_cfg_active || !arbiter_validate_ipv4(ip)) return -1;
-    if (g_cfg.type <= ARB_BACKEND_NFTABLES) return -1;
+    if (!arbiter_validate_ipv4(ip)) return -1;
+    ArbiterBackendConfig cfg_copy;
+    ab_cfg_lock();
+    int active = g_cfg_active;
+    cfg_copy = g_cfg;
+    ab_cfg_unlock();
+    if (!active || cfg_copy.type <= ARB_BACKEND_NFTABLES) return -1;
 
     char body[1024], resp[4096] = {0};
-    switch (g_cfg.type) {
+    switch (cfg_copy.type) {
     case ARB_BACKEND_MIKROTIK: {
         char qpath[256];
         snprintf(qpath, sizeof(qpath), "/rest/ip/firewall/address-list?list=ashwire_sb&address=%s", ip);
-        if (ab_http_req(&g_cfg, "GET", qpath, NULL, NULL, resp, sizeof(resp)) != 0) return -1;
+        if (ab_http_req(&cfg_copy, "GET", qpath, NULL, NULL, resp, sizeof(resp)) != 0) return -1;
         char rid[64] = {0};
         if (!ab_extract_json_id(resp, ".id", rid, sizeof(rid))) return -1;
         char dpath[256];
         snprintf(dpath, sizeof(dpath), "/rest/ip/firewall/address-list/%s", rid);
-        return ab_http_req(&g_cfg, "DELETE", dpath, NULL, NULL, NULL, 0);
+        return ab_http_req(&cfg_copy, "DELETE", dpath, NULL, NULL, NULL, 0);
     }
     case ARB_BACKEND_OPNSENSE:
         snprintf(body, sizeof(body), "{\"address\":\"%s\"}", ip);
-        if (ab_http_req(&g_cfg, "POST", "/api/firewall/alias_util/delete/ashwire_sb",
+        if (ab_http_req(&cfg_copy, "POST", "/api/firewall/alias_util/delete/ashwire_sb",
                         NULL, body, NULL, 0) != 0)
             return -1;
-        return ab_http_req(&g_cfg, "POST", "/api/firewall/alias/reconfigure",
+        return ab_http_req(&cfg_copy, "POST", "/api/firewall/alias/reconfigure",
                            NULL, "{}", NULL, 0);
 
     case ARB_BACKEND_PFSENSE:
         snprintf(body, sizeof(body), "{\"alias\":\"ashwire_sb\",\"address\":\"%s\"}", ip);
-        if (ab_http_req(&g_cfg, "DELETE", "/api/v2/firewall/alias_util/delete",
+        if (ab_http_req(&cfg_copy, "DELETE", "/api/v2/firewall/alias_util/delete",
                         NULL, body, NULL, 0) != 0)
             return -1;
-        return ab_http_req(&g_cfg, "POST", "/api/v2/firewall/apply",
+        return ab_http_req(&cfg_copy, "POST", "/api/v2/firewall/apply",
                            NULL, "{}", NULL, 0);
 
-    case ARB_BACKEND_OPENWRT:
+    case ARB_BACKEND_OPENWRT: {
+        char tok_esc[256];
+        ab_json_escape(cfg_copy.token, tok_esc, sizeof(tok_esc));
         snprintf(body, sizeof(body),
                  "{\"jsonrpc\":\"2.0\",\"id\":4,\"method\":\"call\",\"params\":[\"%s\",\"uci\",\"delete\","
                  "{\"config\":\"firewall\",\"section\":\"ashwire_%s\"}]}",
-                 g_cfg.token, ip);
-        if (ab_http_req(&g_cfg, "POST", "/ubus", NULL, body, NULL, 0) != 0) return -1;
+                 tok_esc, ip);
+        if (ab_http_req(&cfg_copy, "POST", "/ubus", NULL, body, NULL, 0) != 0) return -1;
         snprintf(body, sizeof(body),
                  "{\"jsonrpc\":\"2.0\",\"id\":5,\"method\":\"call\",\"params\":[\"%s\",\"uci\",\"commit\",{\"config\":\"firewall\"}]}",
-                 g_cfg.token);
-        if (ab_http_req(&g_cfg, "POST", "/ubus", NULL, body, NULL, 0) != 0) return -1;
+                 tok_esc);
+        if (ab_http_req(&cfg_copy, "POST", "/ubus", NULL, body, NULL, 0) != 0) return -1;
         snprintf(body, sizeof(body),
                  "{\"jsonrpc\":\"2.0\",\"id\":6,\"method\":\"call\",\"params\":[\"%s\",\"service\",\"event\",{\"type\":\"config.change\",\"data\":{\"package\":\"firewall\"}}]}",
-                 g_cfg.token);
-        return ab_http_req(&g_cfg, "POST", "/ubus", NULL, body, NULL, 0);
+                 tok_esc);
+        return ab_http_req(&cfg_copy, "POST", "/ubus", NULL, body, NULL, 0);
+    }
 
     case ARB_BACKEND_UNIFI: {
         char hdrs[1024] = {0};
-        if (ab_unifi_login(hdrs, sizeof(hdrs)) != 0) return -1;
-        if (ab_http_req(&g_cfg, "GET", "/proxy/network/api/s/default/rest/firewallrule",
+        if (ab_unifi_login(&cfg_copy, hdrs, sizeof(hdrs)) != 0) return -1;
+        if (ab_http_req(&cfg_copy, "GET", "/proxy/network/api/s/default/rest/firewallrule",
                         hdrs, NULL, resp, sizeof(resp)) != 0)
             return -1;
         char rid[64] = {0};
         if (!ab_extract_json_id(resp, "_id", rid, sizeof(rid))) return -1;
         char dpath[256];
         snprintf(dpath, sizeof(dpath), "/proxy/network/api/s/default/rest/firewallrule/%s", rid);
-        return ab_http_req(&g_cfg, "DELETE", dpath, hdrs, NULL, NULL, 0);
+        return ab_http_req(&cfg_copy, "DELETE", dpath, hdrs, NULL, NULL, 0);
     }
     default:
         return -1;

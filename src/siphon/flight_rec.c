@@ -592,7 +592,8 @@ void flight_rec_on_alert(const IdsGuiAlert *a, uint64_t seq, void *user) {
         if (pos + sz > g_fr_head) break;
         /* Kayit govdesi buffer sonunu asmamali (bozuk ring'e karsi). */
         if ((uint64_t)off + sz > (uint64_t)g_fr_cap) break;
-        if (rec.ts >= t_start && rec.ts <= now &&
+        /* Include the triggering packet even with minor libpcap vs CLOCK_REALTIME skew */
+        if (rec.ts >= t_start && rec.ts <= now + 0.05 &&
             fr_frame_matches(g_fr_buf + off + FR_HDR, (int)rec.caplen,
                              rec.dlt, ipa, ipb)) {
             if (!fr_pending_append(p, g_fr_buf + off + FR_HDR,

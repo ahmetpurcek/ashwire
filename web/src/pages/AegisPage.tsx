@@ -17,7 +17,7 @@ const MODES = [
 
 const SEV_NAMES = ['', 'LOW+', 'MEDIUM+', 'HIGH+', 'CRITICAL'];
 
-export function SentinelPage({ isAdmin }: { isAdmin: boolean }) {
+export function AegisPage({ isAdmin }: { isAdmin: boolean }) {
   const { push } = useToast();
   const [subTab, setSubTab] = useState<'rules' | 'activity' | 'safelist'>('rules');
   const [modeInfo, setModeInfo] = useState<AegisModeInfo | null>(null);

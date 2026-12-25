@@ -274,11 +274,12 @@ if(BUILD_TESTING)
         test_phase4_features
         test_engine_v2
         test_web_plane
+        test_faz0_security
     )
     foreach(t ${ASHWIRE_TESTS})
         add_executable(${t} tests/${t}.c)
         target_compile_options(${t} PRIVATE -UNDEBUG)
-        if(t STREQUAL "test_web_plane")
+        if(t STREQUAL "test_web_plane" OR t STREQUAL "test_faz0_security")
             target_link_libraries(${t} PRIVATE ashwire_web ashwire_core)
         else()
             target_link_libraries(${t} PRIVATE ashwire_core)

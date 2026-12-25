@@ -559,10 +559,11 @@ static void tool_get_policies_state(char *out, size_t sz) {
     ai_buf_append_str(&b, "{\"arbiter_rules\":[");
     int rc = arbiter_rule_count();
     if (rc > 20) rc = 20;
+    int emitted = 0;
     for (int i = 0; i < rc; i++) {
         ArbiterRule r;
-        if (!arbiter_get_rule(i, &r)) continue;
-        if (i > 0) ai_buf_append_char(&b, ',');
+        if (arbiter_get_rule(i, &r) != 0) continue;
+        if (emitted++ > 0) ai_buf_append_char(&b, ',');
         ai_buf_append_str(&b, "{\"ip\":");
         ai_buf_append_json_str(&b, r.ip);
         ai_buf_append_str(&b, ",\"domain\":");

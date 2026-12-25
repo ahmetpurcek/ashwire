@@ -25,8 +25,10 @@
 #include <ctype.h>
 #include <errno.h>
 #include <fcntl.h>
+#include <grp.h>
 #include <math.h>
 #include <pwd.h>
+#include <signal.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -1337,12 +1339,13 @@ static int dos_export_html(FILE *fp, const DossierSnapshot *snap,
             "<text x=\"52\" y=\"67\" text-anchor=\"middle\" fill=\"#8a847e\" font-size=\"10\">/ 100 RISK</text>"
             "</svg><div><div style=\"font-size:11px;color:var(--dim);text-transform:uppercase\">%s</div>"
             "<div style=\"font-size:26px;font-weight:800;color:%s\">%s</div>"
-            "<div style=\"font-size:12px;color:var(--sec)\">%s</div></div></div></div>\n",
+            "<div style=\"font-size:12px;color:var(--sec)\">",
             gauge_col, circ, dash, gauge_val,
             single ? "HOST RISK LEVEL" : "NETWORK POSTURE",
             gauge_col,
-            single ? dossier_risk_label(single->risk_grade) : snap->posture_letter,
-            single ? single->device_type : (snap->mitm_active ? "Active MITM Monitoring" : "Passive Analysis"));
+            single ? dossier_risk_label(single->risk_grade) : snap->posture_letter);
+    dos_fputs_html(fp, single ? single->device_type : (snap->mitm_active ? "Active MITM Monitoring" : "Passive Analysis"));
+    fputs("</div></div></div></div>\n", fp);
 
     /* Executive Summary */
     fputs("<div class=\"sec\"><h2>Executive Summary</h2><p style=\"margin:0;color:var(--sec)\">", fp);
@@ -1577,8 +1580,10 @@ static int dos_export_html(FILE *fp, const DossierSnapshot *snap,
                 fputs("<table style=\"margin-top:8px\"><thead><tr><th>CVE</th><th>CVSS</th><th>Port</th><th>Description &amp; Remediation</th></tr></thead><tbody>", fp);
                 for (int c = 0; c < h->cve_count; c++) {
                     const DossierCve *dc = &h->cves[c];
-                    fprintf(fp, "<tr><td class=\"mono\"><b>%s</b></td><td><span class=\"pill %s\">%.1f</span></td><td class=\"mono\">%d</td><td>",
-                            dc->cve_id, dos_sev_css(dos_sev_rank(dc->severity)), dc->cvss, dc->port);
+                    fputs("<tr><td class=\"mono\"><b>", fp);
+                    dos_fputs_html(fp, dc->cve_id);
+                    fprintf(fp, "</b></td><td><span class=\"pill %s\">%.1f</span></td><td class=\"mono\">%d</td><td>",
+                            dos_sev_css(dos_sev_rank(dc->severity)), dc->cvss, dc->port);
                     dos_fputs_html(fp, dc->description);
                     if (dc->recommendation[0]) {
                         fputs("<br><span style=\"color:var(--grn)\"><b>Remediation:</b> ", fp);
@@ -1598,11 +1603,14 @@ static int dos_export_html(FILE *fp, const DossierSnapshot *snap,
                 fputs("<table><thead><tr><th>Time</th><th>Severity</th><th>Signature</th><th>Peer IP</th><th>Conf</th><th>Description</th></tr></thead><tbody>", fp);
                 for (int a = 0; a < h->alert_count; a++) {
                     const DossierAlert *da = &h->alerts[a];
-                    fprintf(fp, "<tr><td class=\"mono\">%s</td><td><span class=\"pill %s\">%s</span></td><td><b>",
-                            da->timestamp[0] ? da->timestamp : "-", dos_sev_css(da->sev_rank), dossier_sev_label(da->sev_rank));
+                    fputs("<tr><td class=\"mono\">", fp);
+                    dos_fputs_html(fp, da->timestamp[0] ? da->timestamp : "-");
+                    fprintf(fp, "</td><td><span class=\"pill %s\">%s</span></td><td><b>",
+                            dos_sev_css(da->sev_rank), dossier_sev_label(da->sev_rank));
                     dos_fputs_html(fp, da->sig_name);
-                    fprintf(fp, "</b></td><td class=\"mono\">%s %s</td><td>%u%%</td><td>",
-                            da->is_attacker ? "→" : "←", da->other_ip, (unsigned)da->confidence);
+                    fprintf(fp, "</b></td><td class=\"mono\">%s ", da->is_attacker ? "→" : "←");
+                    dos_fputs_html(fp, da->other_ip);
+                    fprintf(fp, "</td><td>%u%%</td><td>", (unsigned)da->confidence);
                     dos_fputs_html(fp, da->description);
                     fputs("</td></tr>\n", fp);
                 }
@@ -1660,8 +1668,12 @@ static int dos_export_html(FILE *fp, const DossierSnapshot *snap,
             const DossierRec *r = &snap->recs[i];
             if (single && strcmp(r->host_ip, single->ip) != 0 && strcmp(r->host_ip, "*") != 0) continue;
             shown++;
-            fprintf(fp, "<tr><td><span class=\"pill %s\">%s</span></td><td>%s</td><td class=\"mono\">%s</td><td><b>",
-                    dos_sev_css(r->priority), dossier_sev_label(r->priority), r->category, r->host_ip);
+            fprintf(fp, "<tr><td><span class=\"pill %s\">%s</span></td><td>",
+                    dos_sev_css(r->priority), dossier_sev_label(r->priority));
+            dos_fputs_html(fp, r->category);
+            fputs("</td><td class=\"mono\">", fp);
+            dos_fputs_html(fp, r->host_ip);
+            fputs("</td><td><b>", fp);
             dos_fputs_html(fp, r->title);
             fputs("</b><br><span style=\"color:var(--sec)\">", fp);
             dos_fputs_html(fp, r->action);
@@ -1690,10 +1702,12 @@ static int dos_export_html(FILE *fp, const DossierSnapshot *snap,
             if (single && strcmp(ev->host_ip, single->ip) != 0) continue;
             shown++;
             const char *sl = dossier_source_label(ev->source);
-            fprintf(fp, "<tr data-s=\"%s\"><td class=\"mono\">%s</td><td><b>%s</b></td>"
-                        "<td><span class=\"pill %s\">%s</span></td><td class=\"mono\">%s</td><td><b>",
-                    sl, ev->time_str, sl, dos_sev_css(ev->severity),
-                    dossier_sev_label(ev->severity), ev->host_ip);
+            fprintf(fp, "<tr data-s=\"%s\"><td class=\"mono\">", sl);
+            dos_fputs_html(fp, ev->time_str);
+            fprintf(fp, "</td><td><b>%s</b></td><td><span class=\"pill %s\">%s</span></td><td class=\"mono\">",
+                    sl, dos_sev_css(ev->severity), dossier_sev_label(ev->severity));
+            dos_fputs_html(fp, ev->host_ip);
+            fputs("</td><td><b>", fp);
             dos_fputs_html(fp, ev->title);
             fputs("</b></td><td style=\"color:var(--sec)\">", fp);
             dos_fputs_html(fp, ev->detail);
@@ -2430,14 +2444,42 @@ static int dos_exec_pdf_tool(char *const argv[]) {
             dup2(dn, STDERR_FILENO);
             if (dn > 2) close(dn);
         }
+        /* Close inherited file descriptors (sockets, SQLite DBs, pipes) */
+        long maxfd = sysconf(_SC_OPEN_MAX);
+        if (maxfd <= 0 || maxfd > 4096) maxfd = 4096;
+        for (int fd = 3; fd < (int)maxfd; fd++) close(fd);
+
+        /* Drop root privileges before running external PDF/browser renderer */
+        if (geteuid() == 0) {
+            uid_t drop_u = 65534;
+            gid_t drop_g = 65534;
+            const char *su = getenv("SUDO_UID");
+            const char *sg = getenv("SUDO_GID");
+            if (su && sg && su[0] && sg[0]) {
+                unsigned long u = strtoul(su, NULL, 10);
+                unsigned long g = strtoul(sg, NULL, 10);
+                if (u > 0) { drop_u = (uid_t)u; drop_g = (gid_t)g; }
+            }
+            if (setgroups(0, NULL) != 0 || setgid(drop_g) != 0 || setuid(drop_u) != 0)
+                _exit(126);
+        }
         execvp(argv[0], argv);
         _exit(127);
     }
+    /* Bound external renderer runtime to 30 seconds so a wedged tool cannot stall Ashwire */
     int st = 0;
-    while (waitpid(pid, &st, 0) < 0) {
-        if (errno != EINTR) return -1;
+    for (int i = 0; i < 300; i++) {
+        pid_t w = waitpid(pid, &st, WNOHANG);
+        if (w == pid) return (WIFEXITED(st) && WEXITSTATUS(st) == 0) ? 0 : -1;
+        if (w < 0) {
+            if (errno == EINTR) continue;
+            return -1;
+        }
+        usleep(100000);
     }
-    return (WIFEXITED(st) && WEXITSTATUS(st) == 0) ? 0 : -1;
+    kill(pid, SIGKILL);
+    while (waitpid(pid, &st, 0) < 0 && errno == EINTR) {}
+    return -1;
 }
 
 static void pdf_esc_text(const char *in, char *out, size_t sz) {
@@ -2463,13 +2505,14 @@ static int dos_write_native_pdf(const char *pdf_path, const DossierSnapshot *sna
     pdf_esc_text(opts->company[0] ? opts->company : "Ashwire SOC", t2, sizeof(t2));
     pdf_esc_text(opts->classification[0] ? opts->classification : "CONFIDENTIAL", t3, sizeof(t3));
 
-    sp += (size_t)snprintf(stream + sp, sizeof(stream) - sp,
+    int nw = snprintf(stream + sp, sizeof(stream) - sp,
         "BT /F1 16 Tf 48 760 Td (%s) Tj /F1 10 Tf 0 -20 Td (%s | %s) Tj "
         "0 -22 Td (Network: %s | Grade: %s | Hosts: %d | Alerts: %d | CVEs: %d [%d crit]) Tj ",
         t1, t2, t3,
         snap->network_range[0] ? snap->network_range : "LAN",
         snap->posture_letter, snap->host_count, snap->total_alerts,
         snap->total_vulns, snap->total_crit_vulns);
+    if (nw > 0) sp += ((size_t)nw < sizeof(stream) - sp) ? (size_t)nw : (sizeof(stream) - 1 - sp);
 
     int maxh = single ? 1 : (snap->host_count < 24 ? snap->host_count : 24);
     for (int i = 0; i < maxh && sp + 200 < sizeof(stream); i++) {
@@ -2479,9 +2522,14 @@ static int dos_write_native_pdf(const char *pdf_path, const DossierSnapshot *sna
                  h->ip, h->hostname[0] ? h->hostname : h->device_type,
                  h->risk_total, h->open_ports_total, h->vuln_total, h->alert_total);
         pdf_esc_text(line, esc, sizeof(esc));
-        sp += (size_t)snprintf(stream + sp, sizeof(stream) - sp, "0 -15 Td (%s) Tj ", esc);
+        nw = snprintf(stream + sp, sizeof(stream) - sp, "0 -15 Td (%s) Tj ", esc);
+        if (nw > 0 && sp + (size_t)nw < sizeof(stream)) sp += (size_t)nw;
+        else break;
     }
-    sp += (size_t)snprintf(stream + sp, sizeof(stream) - sp, "ET\n");
+    if (sp + 4 < sizeof(stream)) {
+        nw = snprintf(stream + sp, sizeof(stream) - sp, "ET\n");
+        if (nw > 0 && sp + (size_t)nw < sizeof(stream)) sp += (size_t)nw;
+    }
 
     long off[6];
     fputs("%PDF-1.4\n", f);
@@ -2575,32 +2623,47 @@ int dossier_export_report(const DossierSnapshot *snap,
     snprintf(full, sizeof(full), "%.255s/%.127s", dir, fname);
 
     if (opts->format == DOSSIER_FMT_PDF) {
-        char tmp_html[420];
-        snprintf(tmp_html, sizeof(tmp_html), "%s.tmp.html", full);
-        FILE *hfp = fopen(tmp_html, "w");
+        char tmp_html[440];
+        snprintf(tmp_html, sizeof(tmp_html), "%.380s.XXXXXX.html", full);
+        int hfd = mkstemps(tmp_html, 5);
+        if (hfd < 0) {
+            if (err_out) snprintf(err_out, err_sz, "Failed to create secure temp HTML: %s", strerror(errno));
+            return -1;
+        }
+        /* Allow privilege-dropped PDF renderer child to read the temp HTML */
+        if (geteuid() == 0) {
+            dos_fix_owner(tmp_html);
+            if (fchmod(hfd, 0644) != 0) { /* best effort */ }
+        }
+        FILE *hfp = fdopen(hfd, "w");
         if (!hfp) {
-            if (err_out) snprintf(err_out, err_sz, "Failed to write temp HTML: %s", strerror(errno));
+            close(hfd);
+            unlink(tmp_html);
+            if (err_out) snprintf(err_out, err_sz, "Failed to open temp HTML stream: %s", strerror(errno));
             return -1;
         }
         dos_export_html(hfp, snap, opts, single);
         fclose(hfp);
 
         int pdf_ok = -1;
-        if (access("/usr/bin/weasyprint", X_OK) == 0) {
-            char *av[] = {"/usr/bin/weasyprint", tmp_html, full, NULL};
-            pdf_ok = dos_exec_pdf_tool(av);
-        }
-        if (pdf_ok != 0 && access("/usr/bin/wkhtmltopdf", X_OK) == 0) {
-            char *av[] = {"/usr/bin/wkhtmltopdf", "--quiet", tmp_html, full, NULL};
-            pdf_ok = dos_exec_pdf_tool(av);
-        }
-        if (pdf_ok != 0 && access("/usr/bin/chromium", X_OK) == 0) {
-            char pdf_arg[460], url_arg[460];
-            snprintf(pdf_arg, sizeof(pdf_arg), "--print-to-pdf=%s", full);
-            snprintf(url_arg, sizeof(url_arg), "file://%s", tmp_html);
-            char *av[] = {"/usr/bin/chromium", "--headless", "--disable-gpu",
-                          "--no-sandbox", pdf_arg, url_arg, NULL};
-            pdf_ok = dos_exec_pdf_tool(av);
+        /* Guard against leading '-' argument injection into external CLI tools */
+        if (full[0] != '-' && tmp_html[0] != '-') {
+            if (access("/usr/bin/weasyprint", X_OK) == 0) {
+                char *av[] = {"/usr/bin/weasyprint", tmp_html, full, NULL};
+                pdf_ok = dos_exec_pdf_tool(av);
+            }
+            if (pdf_ok != 0 && access("/usr/bin/wkhtmltopdf", X_OK) == 0) {
+                char *av[] = {"/usr/bin/wkhtmltopdf", "--quiet", tmp_html, full, NULL};
+                pdf_ok = dos_exec_pdf_tool(av);
+            }
+            if (pdf_ok != 0 && access("/usr/bin/chromium", X_OK) == 0) {
+                char pdf_arg[460], url_arg[460];
+                snprintf(pdf_arg, sizeof(pdf_arg), "--print-to-pdf=%s", full);
+                snprintf(url_arg, sizeof(url_arg), "file://%s", tmp_html);
+                char *av[] = {"/usr/bin/chromium", "--headless", "--disable-gpu",
+                              pdf_arg, url_arg, NULL};
+                pdf_ok = dos_exec_pdf_tool(av);
+            }
         }
         unlink(tmp_html);
         if (pdf_ok != 0) {

@@ -349,6 +349,7 @@ static int http_fetch_depth(const char *url, int depth, char **out,
         if (!ssl) { SSL_CTX_free(ctx); close(fd); snprintf(err, errsz, "failed to create SSL"); return -1; }
         SSL_set_fd(ssl, fd);
         SSL_set_tlsext_host_name(ssl, host);
+        SSL_set1_host(ssl, host);
         if (SSL_connect(ssl) != 1) {
             unsigned long e = ERR_get_error();
             char eb[128] = {0};
@@ -401,6 +402,10 @@ static int http_fetch_depth(const char *url, int depth, char **out,
         if (n <= 0) break;
         if (gb_append(&rb, chunk, (size_t)n) != 0) {
             free(rb.p);
+#ifdef HAVE_OPENSSL
+            if (ssl) { SSL_free(ssl); SSL_CTX_free(ctx); }
+#endif
+            close(fd);
             snprintf(err, errsz, "response too large");
             return -1;
         }
@@ -1318,7 +1323,7 @@ static int is_remote_url(const char *s) {
 static void make_page_url(const char *base, int start, char *out, size_t n) {
     const char *si = strstr(base, "startIndex=");
     if (si) {
-        size_t pre = (size_t)(si - base);
+        size_t pre = (size_t)(si - base) + strlen("startIndex=");
         const char *num = si + strlen("startIndex=");
         const char *numend = num;
         while (*numend >= '0' && *numend <= '9') numend++;

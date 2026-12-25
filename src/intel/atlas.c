@@ -685,34 +685,41 @@ static void at_mmdb_load_once(void) {
 
 static int at_fetch_geoip_offline(const char *ip, AtGeoEntry *out) {
     if (!out || !ip) return -1;
+    char country[40] = "", city[40] = "", isp[64] = "", asn[64] = "";
+    int mmdb_ok = 0;
+    platform_mutex_lock(&g_at_lock);
     if (g_at_mmdb) {
-        char country[40] = "", city[40] = "", isp[64] = "", asn[64] = "";
-        if (atlas_mmdb_lookup(g_at_mmdb, ip, country, sizeof(country),
-                              city, sizeof(city), isp, sizeof(isp),
-                              asn, sizeof(asn)) == 0) {
-            snprintf(out->country, sizeof(out->country), "%.39s", country);
-            snprintf(out->city, sizeof(out->city), "%.39s", city);
-            snprintf(out->isp, sizeof(out->isp), "%.63s", isp);
-            snprintf(out->asn, sizeof(out->asn), "%.63s", asn);
-            if (isp[0]) snprintf(out->org, sizeof(out->org), "%.47s", isp);
-            /* Enrich org/ASN from built-in table if country-only DB-IP Lite was used */
-            if (!out->org[0] || !out->asn[0]) {
-                AtGeoEntry bi;
-                memset(&bi, 0, sizeof(bi));
-                if (at_fetch_geoip_builtin(ip, &bi) == 0) {
-                    if (!out->org[0]) snprintf(out->org, sizeof(out->org), "%.47s", bi.org);
-                    if (!out->asn[0]) snprintf(out->asn, sizeof(out->asn), "%.63s", bi.asn);
-                    if (!out->city[0]) snprintf(out->city, sizeof(out->city), "%.39s", bi.city);
-                }
+        mmdb_ok = (atlas_mmdb_lookup(g_at_mmdb, ip, country, sizeof(country),
+                                     city, sizeof(city), isp, sizeof(isp),
+                                     asn, sizeof(asn)) == 0);
+    }
+    platform_mutex_unlock(&g_at_lock);
+    if (mmdb_ok) {
+        snprintf(out->country, sizeof(out->country), "%.39s", country);
+        snprintf(out->city, sizeof(out->city), "%.39s", city);
+        snprintf(out->isp, sizeof(out->isp), "%.63s", isp);
+        snprintf(out->asn, sizeof(out->asn), "%.63s", asn);
+        if (isp[0]) snprintf(out->org, sizeof(out->org), "%.47s", isp);
+        /* Enrich org/ASN from built-in table if country-only DB-IP Lite was used */
+        if (!out->org[0] || !out->asn[0]) {
+            AtGeoEntry bi;
+            memset(&bi, 0, sizeof(bi));
+            if (at_fetch_geoip_builtin(ip, &bi) == 0) {
+                if (!out->org[0]) snprintf(out->org, sizeof(out->org), "%.47s", bi.org);
+                if (!out->asn[0]) snprintf(out->asn, sizeof(out->asn), "%.63s", bi.asn);
+                if (!out->city[0]) snprintf(out->city, sizeof(out->city), "%.39s", bi.city);
             }
-            return 0;
         }
+        return 0;
     }
     return at_fetch_geoip_builtin(ip, out);
 }
 
 int atlas_geoip_mmdb_loaded(void) {
-    return g_at_mmdb ? 1 : 0;
+    platform_mutex_lock(&g_at_lock);
+    int ok = g_at_mmdb ? 1 : 0;
+    platform_mutex_unlock(&g_at_lock);
+    return ok;
 }
 
 int atlas_geoip_lookup_offline(const char *ip, char *country, size_t csz,
@@ -781,7 +788,8 @@ static int at_https_download_file_depth(const char *host, const char *path,
     if (!ssl) { SSL_CTX_free(ctx); close(fd); return -1; }
     SSL_set_fd(ssl, fd);
     SSL_set_tlsext_host_name(ssl, host);
-    if (SSL_connect(ssl) != 1) {
+    SSL_set1_host(ssl, host);
+    if (SSL_connect(ssl) != 1 || SSL_get_verify_result(ssl) != X509_V_OK) {
         SSL_free(ssl); SSL_CTX_free(ctx); close(fd);
         return -1;
     }

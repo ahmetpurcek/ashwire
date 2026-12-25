@@ -59,6 +59,8 @@ export function SensorsPage({ isAdmin }: { isAdmin: boolean }) {
   const { push } = useToast();
   const [subTab, setSubTab] = useState<'agents' | 'flows' | 'probes'>('agents');
   const [osTab, setOsTab] = useState<'linux' | 'windows' | 'macos'>('linux');
+  const [cmdMode, setCmdMode] = useState<'manual' | 'oneclick'>('manual');
+  const [lanIp, setLanIp] = useState('');
 
   const [agentSrv, setAgentSrv] = useState<AgentServerInfo | null>(null);
   const [agents, setAgents] = useState<AgentHost[]>([]);
@@ -77,6 +79,12 @@ export function SensorsPage({ isAdmin }: { isAdmin: boolean }) {
   const [pToken, setPToken] = useState('');
 
   const loadAll = useCallback(() => {
+    api
+      .get<{ lan_ip?: string }>('/api/system/status')
+      .then((s) => {
+        if (s.lan_ip) setLanIp(s.lan_ip);
+      })
+      .catch(() => {});
     api.get<AgentServerInfo>('/api/sensors/agent-server').then(setAgentSrv).catch(() => {});
     api
       .get<{ agents: AgentHost[] }>('/api/sensors/agents')
@@ -101,23 +109,31 @@ export function SensorsPage({ isAdmin }: { isAdmin: boolean }) {
     try {
       const res = await api.post<BootstrapTokenResp>('/api/bootstrap/token', { max_uses: 10 });
       setBootToken(res);
+      setCmdMode('oneclick');
       push('Generated 15-minute 1-click install token');
     } catch (err) {
       push(err instanceof Error ? err.message : 'Failed to generate token', 'error');
     }
   }
 
-  const quickCmd = bootToken
+  const serverHost = lanIp || window.location.hostname;
+  const serverAddr = `${serverHost}:${agentSrv?.port || 9444}`;
+  const manualCmd =
+    osTab === 'windows'
+      ? `ashwire-agent.exe --server ${serverAddr} --token ${agentSrv?.token || '<token>'}`
+      : osTab === 'macos'
+        ? `open -a AshwireAgent --args --server ${serverAddr} --token ${agentSrv?.token || '<token>'}`
+        : `./ashwire-agent --server ${serverAddr} --token ${agentSrv?.token || '<token>'}`;
+
+  const oneClickCmd = bootToken
     ? osTab === 'windows'
       ? bootToken.windows_cmd
       : osTab === 'macos'
         ? bootToken.macos_cmd || bootToken.linux_cmd
         : bootToken.linux_cmd
-    : osTab === 'windows'
-      ? `ashwire-agent.exe --server ${window.location.hostname}:${agentSrv?.port || 9444} --token ${agentSrv?.token || '<token>'}`
-      : osTab === 'macos'
-        ? `open -a AshwireAgent --args --server ${window.location.hostname}:${agentSrv?.port || 9444} --token ${agentSrv?.token || '<token>'}`
-        : `./ashwire-agent --server ${window.location.hostname}:${agentSrv?.port || 9444} --token ${agentSrv?.token || '<token>'}`;
+    : '';
+
+  const quickCmd = cmdMode === 'oneclick' && oneClickCmd ? oneClickCmd : manualCmd;
 
   return (
     <div className="sensors-shell">
@@ -195,9 +211,61 @@ export function SensorsPage({ isAdmin }: { isAdmin: boolean }) {
             )}
 
             <div className="sensors-section">
+              {agentSrv?.token && (
+                <div className="settings-info-box">
+                  <div className="kv-row">
+                    <span className="kv-label">Agent Server</span>
+                    <button
+                      type="button"
+                      className="btn btn-ghost btn-sm mono"
+                      title="Copy server address for Agent GUI"
+                      onClick={async () => {
+                        await copyToClipboard(serverAddr);
+                        push(`Copied ${serverAddr}`);
+                      }}
+                    >
+                      {serverAddr} <Copy size={11} />
+                    </button>
+                  </div>
+                  <div className="kv-row">
+                    <span className="kv-label">Secret Token</span>
+                    <button
+                      type="button"
+                      className="btn btn-ghost btn-sm mono"
+                      title="Copy secret token for Agent GUI"
+                      onClick={async () => {
+                        await copyToClipboard(agentSrv.token);
+                        push('Secret token copied');
+                      }}
+                    >
+                      {agentSrv.token} <Copy size={11} />
+                    </button>
+                  </div>
+                </div>
+              )}
+
               <div className="panel-head-plain">
                 <span className="field-label">Quick Install Command</span>
-                <span className="muted sensors-meta-xs">Pick OS</span>
+                <div className="seg-group">
+                  <button
+                    type="button"
+                    className="seg-btn"
+                    data-active={cmdMode === 'manual'}
+                    onClick={() => setCmdMode('manual')}
+                  >
+                    Manual CLI
+                  </button>
+                  <button
+                    type="button"
+                    className="seg-btn"
+                    data-active={cmdMode === 'oneclick'}
+                    disabled={!bootToken}
+                    title={bootToken ? 'Show 1-click installer command' : 'Click 1-Click Installer Link above first'}
+                    onClick={() => setCmdMode('oneclick')}
+                  >
+                    1-Click
+                  </button>
+                </div>
               </div>
               <div className="seg-group">
                 {(['linux', 'windows', 'macos'] as const).map((os) => (

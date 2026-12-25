@@ -10,7 +10,6 @@
 
 /* ========== Sabitler ========== */
 #define MAX_DEVICES     4096
-#define MAX_VENDOR_DB   50000
 #define SCAN_INTERVAL   15       /* saniye */
 #define DEVICE_TIMEOUT  120      /* saniye — bu süre sonra kaybolur */
 

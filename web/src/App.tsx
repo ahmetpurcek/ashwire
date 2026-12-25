@@ -32,7 +32,7 @@ import { SensorsPage } from './pages/SensorsPage';
 import { SiphonPage } from './pages/SiphonPage';
 import { SonarPage } from './pages/SonarPage';
 import { ArbiterPage } from './pages/ArbiterPage';
-import { SentinelPage } from './pages/SentinelPage';
+import { AegisPage } from './pages/AegisPage';
 import { ReportsPage } from './pages/ReportsPage';
 import { SettingsPage } from './pages/SettingsPage';
 
@@ -423,7 +423,7 @@ export function App() {
             {page === 'siphon' && <SiphonPage isAdmin={isAdmin} initialFilter={siphonFilter} />}
             {page === 'sonar' && <SonarPage isAdmin={isAdmin} initialTarget={sonarTarget} />}
             {page === 'arbiter' && <ArbiterPage isAdmin={isAdmin} />}
-            {page === 'aegis' && <SentinelPage isAdmin={isAdmin} />}
+            {page === 'aegis' && <AegisPage isAdmin={isAdmin} />}
             {page === 'dossier' && (
               <ReportsPage initialTarget={dossierTarget} onNavigate={handleNavigate} onAskAi={handleAskAi} />
             )}

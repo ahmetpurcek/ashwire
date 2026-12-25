@@ -350,12 +350,13 @@ int wardensig_ac_build(void) {
 
     for (int i = 0; i < g_pat_count; i++) {
         int node = 0;
+        int failed = 0;
         for (int k = 0; k < g_pat[i].len; k++) {
             int nx = ac_add_child(node, (unsigned char)g_pat[i].needle[k]);
-            if (nx < 0) break;
+            if (nx < 0) { failed = 1; break; }
             node = nx;
         }
-        if (g_out_count < WARDENSIG_MAX_PATTERNS) {
+        if (!failed && g_out_count < WARDENSIG_MAX_PATTERNS) {
             int oi = g_out_count++;
             g_outs[oi].pat = i;
             g_outs[oi].next = g_nodes[node].out;
@@ -959,18 +960,25 @@ static int ws_parse_rule_line(const char *src_line) {
                 }
                 r.mitre_tactic[i] = '\0';
             }
+        } else if (!strncmp(tok, "flowbits:", 9)) {
+            /* flowbits:noalert helper rules and isset/isnotset dependencies must NOT fire standalone */
+            if (strstr(tok + 9, "noalert") || strstr(tok + 9, "isset") ||
+                strstr(tok + 9, "isnotset")) {
+                unsupported = 1;
+                break;
+            }
         } else if (!strncmp(tok, "rev:", 4) || !strncmp(tok, "reference:", 10) ||
                    !strncmp(tok, "priority:", 9) || !strncmp(tok, "threshold:", 10) ||
                    !strncmp(tok, "detection_filter:", 17) || !strcasecmp(tok, "fast_pattern") ||
                    !strncmp(tok, "fast_pattern:", 13) || !strcasecmp(tok, "startswith") ||
-                   !strcasecmp(tok, "endswith") || !strcasecmp(tok, "bsize:") ||
-                   !strncmp(tok, "flowbits:", 9) || !strncmp(tok, "tag:", 4)) {
+                   !strcasecmp(tok, "endswith") || !strncmp(tok, "tag:", 4)) {
             /* Metadata / non-breaking hints; ignore safely */
             if (!strcasecmp(tok, "startswith") && last_content >= 0) {
                 r.contents[last_content].offset = 0;
                 r.contents[last_content].depth = r.contents[last_content].len;
             }
-        } else if (!strncmp(tok, "byte_test:", 10) || !strncmp(tok, "byte_jump:", 10) ||
+        } else if (!strncmp(tok, "bsize:", 6) ||
+                   !strncmp(tok, "byte_test:", 10) || !strncmp(tok, "byte_jump:", 10) ||
                    !strncmp(tok, "byte_extract:", 13) || !strncmp(tok, "isdataat:", 9) ||
                    !strncmp(tok, "dsize:", 6) || !strncmp(tok, "urilen:", 7) ||
                    !strncmp(tok, "file_data", 9) || !strncmp(tok, "dataset:", 8) ||
@@ -1796,17 +1804,23 @@ int wardensig_tls_clienthello(const uint8_t *p, int len,
         else if (legacy_ver == 0x0301) ver = "10";
         char ac[3] = "00";
         if (alpn0[0]) {
-            unsigned char a0 = (unsigned char)tolower((unsigned char)alpn0[0]);
-            unsigned char a1 = alpn0[1] ? (unsigned char)tolower((unsigned char)alpn0[1]) : (unsigned char)'0';
-            if (!isalnum(a0)) a0 = '0';
-            if (!isalnum(a1)) a1 = '0';
-            ac[0] = (char)a0; ac[1] = (char)a1;
+            /* FoxIO JA4 spec: first and LAST character of first ALPN value */
+            size_t al = strlen(alpn0);
+            unsigned char a0 = (unsigned char)alpn0[0];
+            unsigned char a1 = (unsigned char)alpn0[al - 1];
+            if (!isalnum(a0) || !isalnum(a1)) {
+                static const char hx[] = "0123456789abcdef";
+                ac[0] = hx[(a0 >> 4) & 0x0F];
+                ac[1] = hx[a1 & 0x0F];
+            } else {
+                ac[0] = (char)a0;
+                ac[1] = (char)a1;
+            }
         }
-        int en2 = 0;
-        for (int i = 0; i < en; i++)
-            if (exttypes[i] != 0x0010) en2++;
+        /* FoxIO JA4 spec: JA4_a extension count includes SNI (0x0000) and ALPN (0x0010),
+         * while JA4_c excludes both. */
+        int en2 = en > 99 ? 99 : en;
         int cn2 = cn > 99 ? 99 : cn;
-        if (en2 > 99) en2 = 99;
         char ja4a[32];
         snprintf(ja4a, sizeof(ja4a), "t%s%s%02d%02d%c%c", ver,
                  (sni && sni[0]) ? "d" : "i", cn2, en2, ac[0], ac[1]);
@@ -2193,6 +2207,15 @@ static void ws_cert_san(const uint8_t *p, int len, char *first_dns,
             if (tag != 0x04) return;
             const uint8_t *g = p + voff;
             int gl = vlen, go = 0;
+            /* Unwrap RFC 5280 GeneralNames outer DER SEQUENCE (0x30) inside OCTET STRING */
+            {
+                int st, sv, svl, snx;
+                if (ws_der_at(g, gl, 0, &st, &sv, &svl, &snx) == 0 && st == 0x30) {
+                    g = g + sv;
+                    gl = svl;
+                    go = 0;
+                }
+            }
             while (go + 2 <= gl) {
                 int gt, gv, gvl, gnext;
                 if (ws_der_at(g, gl, go, &gt, &gv, &gvl, &gnext) != 0) break;
@@ -2231,9 +2254,32 @@ int wardensig_tls_cert_anomaly(const uint8_t *payload, int len,
                                char *desc, size_t desclen) {
     if (desc && desclen) desc[0] = 0;
     if (!payload || len < 9) return 0;
-    if (payload[0] != 0x16 || payload[5] != 0x0B) return 0;  /* Certificate */
-    int body = 9;
-    if (body + 6 > len) return 0;
+    if (payload[0] != 0x16) return 0;
+
+    /* Locate Certificate (0x0B) handshake message across coalesced TLS records / messages */
+    int body = -1;
+    int rpos = 0;
+    while (rpos + 5 <= len && payload[rpos] == 0x16) {
+        int rlen = (payload[rpos + 3] << 8) | payload[rpos + 4];
+        int rend = rpos + 5 + rlen;
+        if (rend > len) rend = len;
+        int hpos = rpos + 5;
+        while (hpos + 4 <= rend) {
+            uint8_t htype = payload[hpos];
+            int hlen = (payload[hpos + 1] << 16) | (payload[hpos + 2] << 8) |
+                       payload[hpos + 3];
+            if (htype == 0x0B) {
+                body = hpos + 4;
+                break;
+            }
+            if (hlen < 0 || hpos + 4 + hlen > rend) break;
+            hpos += 4 + hlen;
+        }
+        if (body >= 0) break;
+        if (rlen <= 0 || rpos + 5 + rlen > len) break;
+        rpos += 5 + rlen;
+    }
+    if (body < 0 || body + 6 > len) return 0;
     int certlen = (payload[body + 3] << 16) | (payload[body + 4] << 8) |
                   payload[body + 5];
     if (certlen <= 0) return 0;
@@ -2410,7 +2456,8 @@ int wardensig_exfil_observe(uint32_t src_ip, uint32_t dst_ip, int payload_len,
         e->src = key_src;
         e->dst = key_dst;
         e->first = ts;
-        e->last_alert = (keep_alert > ts) ? keep_alert : 0;
+        e->last_alert = (keep_alert > 0.0 && ts >= keep_alert &&
+                         ts - keep_alert < WS_EXF_COOLDOWN) ? keep_alert : 0.0;
     }
     e->last = ts;
     if (outbound) e->out_bytes += (uint64_t)payload_len;
@@ -2474,6 +2521,12 @@ int wardensig_kerberos_observe(uint32_t src_ip, uint32_t dst_ip,
                                const uint8_t *payload, int len, double ts,
                                int *kind, char *desc, size_t desclen) {
     if (!payload || len < 8 || ts <= 0.0) return 0;
+    /* Kerberos over TCP (RFC 4120 s7.2.2) prepends a 4-byte big-endian record length */
+    if (len >= 12 && payload[0] == 0x00 &&
+        (payload[4] == 0x6C || payload[4] == 0x6B)) {
+        payload += 4;
+        len -= 4;
+    }
     uint8_t atag = payload[0];
     int is_tgs = (atag == 0x6C);      /* TGS-REQ (APPLICATION 12) */
     int is_asrep = (atag == 0x6B);    /* AS-REP (APPLICATION 11) */
@@ -2500,8 +2553,10 @@ int wardensig_kerberos_observe(uint32_t src_ip, uint32_t dst_ip,
         k->used = 1;
         k->client = client;
         k->first = ts;
-        k->last_alert_tgs = (lat > ts) ? lat : 0;
-        k->last_alert_asrep = (laa > ts) ? laa : 0;
+        k->last_alert_tgs = (lat > 0.0 && ts >= lat &&
+                             ts - lat < WS_KRB_COOLDOWN) ? lat : 0.0;
+        k->last_alert_asrep = (laa > 0.0 && ts >= laa &&
+                               ts - laa < WS_KRB_COOLDOWN) ? laa : 0.0;
     }
     k->last = ts;
     if (is_tgs) {

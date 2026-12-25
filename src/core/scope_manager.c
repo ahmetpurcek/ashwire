@@ -234,17 +234,21 @@ int scope_capture_start_all(const ScanResults *scan) {
         Device spoof_devs[MAX_DEVICES];
         int scnt = 0;
         for (int i = 0; i < scan->device_count && scnt < MAX_DEVICES; i++) {
-            if (scope_host_needs_arp_spoof(scan->devices[i].ip))
+            const char *dip = scan->devices[i].ip;
+            if (scope_host_needs_arp_spoof(dip) || arbiter_has_host_policy(dip))
                 spoof_devs[scnt++] = scan->devices[i];
         }
-        arp_spoof_sync_targets(spoof_devs, scnt, scan->gateway_ip, scan->local_ip);
-        if (scnt > 0)
+        /* Start multi-target spoof FIRST (arp_spoof_start_all resets target count),
+         * then populate targets so the first poison cycle has all hosts immediately. */
+        if (scnt > 0) {
             arp_spoof_start_all(scan->gateway_ip, scan->local_iface);
+            arp_spoof_sync_targets(spoof_devs, scnt, scan->gateway_ip, scan->local_ip);
+        }
     }
     return 0;
 }
 
-int scope_capture_start_for(const char *ip, const ScanResults *scan) {
+static int scope_capture_start_single_impl(const char *ip, const ScanResults *scan, int force_mitm) {
     if (!ip || !ip[0] || !scan) return -1;
 
     scope_capture_stop_all();
@@ -258,8 +262,10 @@ int scope_capture_start_for(const char *ip, const ScanResults *scan) {
 
     full_monitor_start(scan->local_iface[0] ? scan->local_iface : NULL);
 
-    int is_local = (strcmp(ip, scan->local_ip) == 0);
-    int allow_spoof = (!is_local && scope_host_needs_arp_spoof(ip));
+    int is_local = (scan->local_ip[0] && strcmp(ip, scan->local_ip) == 0);
+    int is_gw    = (scan->gateway_ip[0] && strcmp(ip, scan->gateway_ip) == 0);
+    int allow_spoof = (!is_local && !is_gw &&
+                       (force_mitm || scope_host_needs_arp_spoof(ip) || arbiter_has_host_policy(ip)));
     if (allow_spoof && scan->gateway_ip[0] && scan->local_iface[0]) {
         arp_spoof_sync_partners(scan->devices, scan->device_count,
                                 ip, scan->local_ip, scan->gateway_ip);
@@ -270,6 +276,14 @@ int scope_capture_start_for(const char *ip, const ScanResults *scan) {
         arp_spoof_set_full_mitm(0);
     }
     return 0;
+}
+
+int scope_capture_start_for(const char *ip, const ScanResults *scan) {
+    return scope_capture_start_single_impl(ip, scan, 0);
+}
+
+int scope_capture_start_mitm_for(const char *ip, const ScanResults *scan) {
+    return scope_capture_start_single_impl(ip, scan, 1);
 }
 
 void scope_capture_set_demo_state(const char *iface) {

@@ -27,6 +27,7 @@ typedef struct {
 void behavior_init(void);
 void behavior_cleanup(void);
 void behavior_reset(void);
+void behavior_reset_persistent(void);
 
 /* Calibration hooks (production default: learning_sec=86400, min_samples=5, exfil_floor=10MB) */
 void behavior_set_params(int learning_sec, int min_samples, uint64_t min_exfil_bytes);

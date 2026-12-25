@@ -165,6 +165,7 @@ void     ids_register_alert_cb(ids_alert_cb_t cb, void *user);
  * tekli callback'i ezmez; en fazla 4 ek listener. 0 = eklendi, -1 = dolu. */
 int      ids_add_alert_listener(ids_alert_cb_t cb, void *user);
 uint64_t ids_alert_seq(void);
+uint64_t ids_restored_max_seq(void);
 /* Harici kural + IOC dosyalarini yeniden yukler; guncel kural sayisini doner */
 int      ids_rules_reload(void);
 
@@ -181,9 +182,11 @@ void ids_process_packet_raw(const PacketRecord *pkt, const uint8_t *raw, int raw
 /* GUI snapshot: son IDS_MAX_GUI_ALERTS uyarıyı düz diziye kopyalar */
 int  ids_get_alerts_snapshot(IdsGuiAlert *out, int max_count);
 void ids_clear_alerts(void);
+void ids_purge_alerts(void);
 
-/* Tek bir uyariyi dizinden sil (GUI satir bazli silme; 1=basarili) */
+/* Tek bir uyariyi dizinden veya seq ile sil (1=basarili) */
 int  ids_remove_alert(int index);
+int  ids_remove_alert_by_seq(uint64_t seq);
 
 /* MAC/IP bağlamı: ARP zehirlenmesi tespiti ve self-origin uyari
  * bastirmasi icin gateway/kendi MAC ve yerel IP bilgisi */
@@ -234,6 +237,8 @@ typedef struct {
 int  ids_get_incidents_snapshot(IdsIncident *out, int max_count);
 int  ids_set_alert_status(int index, int status);
 int  ids_set_alert_note(int index, const char *note);
+int  ids_set_alert_status_by_seq(uint64_t seq, int status);
+int  ids_set_alert_note_by_seq(uint64_t seq, const char *note);
 /* Restore persisted recent alerts from SQLite on startup without duplicating rows */
 int  ids_restore_from_storage(int days_back);
 
@@ -287,7 +292,7 @@ void ids_demo_set_stats(uint64_t pkts, uint64_t alerts, int trackers,
                         uint32_t active_flows, uint32_t host_count,
                         uint64_t suppressed_fps);
 
-#endif /* NETWORK_IDS_H */
+#endif /* WARDEN_H */
 
 
 

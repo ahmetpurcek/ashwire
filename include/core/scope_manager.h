@@ -1,9 +1,8 @@
 /*
  * scope_manager.h — Thread-Safe Watchlist Scope & Capture Orchestrator
  *
- * Extracted from the legacy GUI layer into the pure C11 core engine so that
- * terminal/daemon mode, AEGIS SOAR, CLI, and future Web API share a single
- * authoritative, mutex-protected watchlist and capture controller.
+ * Pure C11 core engine watchlist and capture controller shared by
+ * terminal/daemon mode, AEGIS SOAR, CLI, and the embedded Web API.
  *
  * Zero-Spoof rule:
  *   Hosts monitored via ashwire-agent or Router NetFlow/IPFIX/sFlow are
@@ -55,6 +54,7 @@ void          scope_sync_engines(void);
 /* Capture & selective ARP-MITM orchestration */
 int           scope_capture_start_all(const ScanResults *scan);
 int           scope_capture_start_for(const char *ip, const ScanResults *scan);
+int           scope_capture_start_mitm_for(const char *ip, const ScanResults *scan);
 void          scope_capture_stop_all(void);
 void          scope_capture_set_demo_state(const char *iface);
 void          scope_capture_get_state(ScopeCaptureState *out);

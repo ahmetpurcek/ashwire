@@ -45,7 +45,7 @@ int  flow_collector_has_host(const char *ip);
 
 void flow_collector_get_stats(FlowCollectorStats *out);
 
-/* Copy-paste NetFlow/IPFIX/sFlow router configuration snippets (extracted from legacy GUI) */
+/* Copy-paste NetFlow/IPFIX/sFlow router configuration snippets */
 typedef enum {
     FC_ROUTER_OPNSENSE = 0,
     FC_ROUTER_PFSENSE  = 1,

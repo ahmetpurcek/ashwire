@@ -14,6 +14,7 @@
 #include <arpa/inet.h>
 #include <ctype.h>
 #include <errno.h>
+#include <fcntl.h>
 #include <netdb.h>
 #include <netinet/in.h>
 #include <signal.h>
@@ -25,6 +26,7 @@
 #include <sys/socket.h>
 #include <sys/stat.h>
 #include <sys/time.h>
+#include <sys/wait.h>
 #include <unistd.h>
 
 #ifdef HAVE_OPENSSL
@@ -37,13 +39,19 @@
 #include <openssl/x509.h>
 #endif
 
-#define AS_MAX_BASELINE_PORTS 64
+#define AS_MAX_BASELINE_PORTS 512
 
 typedef struct {
-    AgentHostInfo info;
-    uint16_t      known_listen[AS_MAX_BASELINE_PORTS];
-    int           known_listen_n;
-    int           baseline_done;
+    uint16_t port;
+    uint8_t  proto;
+} AgentListenKey;
+
+typedef struct {
+    AgentHostInfo  info;
+    AgentListenKey known_listen[AS_MAX_BASELINE_PORTS];
+    int            known_listen_n;
+    int            baseline_ticks;
+    int            baseline_done;
 } AgentSlot;
 
 typedef struct {
@@ -56,6 +64,7 @@ static int               g_as_lock_init = 0;
 static volatile int      g_as_run = 0;
 static int               g_as_fd = -1;
 static int               g_as_port = 9444;
+static int               g_as_fw_port = 0;
 static platform_thread_t g_as_thr;
 static int               g_as_thr_live = 0;
 static char              g_as_token[128] = "";
@@ -74,6 +83,59 @@ static void as_lock_ensure(void) {
         platform_mutex_init(&g_as_lock);
         g_as_lock_init = 1;
     }
+}
+
+static int as_fw_run_quiet(const char *const argv[]) {
+    pid_t pid = fork();
+    if (pid < 0) return -1;
+    if (pid == 0) {
+        int dn = open("/dev/null", O_RDWR);
+        if (dn >= 0) {
+            dup2(dn, STDIN_FILENO);
+            dup2(dn, STDOUT_FILENO);
+            dup2(dn, STDERR_FILENO);
+            if (dn > 2) close(dn);
+        }
+        execv(argv[0], (char *const *)argv);
+        _exit(127);
+    }
+    int st = 0;
+    if (waitpid(pid, &st, 0) < 0) return -1;
+    return (WIFEXITED(st) && WEXITSTATUS(st) == 0) ? 0 : -1;
+}
+
+static const char *as_find_iptables(void) {
+    static const char *cands[] = { "/usr/sbin/iptables", "/sbin/iptables", "/usr/bin/iptables" };
+    for (unsigned i = 0; i < sizeof(cands) / sizeof(cands[0]); i++)
+        if (access(cands[i], X_OK) == 0) return cands[i];
+    return NULL;
+}
+
+static void as_fw_open_port(int port) {
+    if (port <= 0 || port > 65535 || geteuid() != 0) return;
+    const char *ipt = as_find_iptables();
+    if (!ipt) return;
+    char pstr[16];
+    snprintf(pstr, sizeof(pstr), "%d", port);
+    const char *chk[] = { ipt, "-C", "INPUT", "-p", "tcp", "--dport", pstr,
+                          "-m", "comment", "--comment", "ashwire-agent", "-j", "ACCEPT", NULL };
+    if (as_fw_run_quiet(chk) == 0) { g_as_fw_port = port; return; }
+    const char *ins[] = { ipt, "-I", "INPUT", "1", "-p", "tcp", "--dport", pstr,
+                          "-m", "comment", "--comment", "ashwire-agent", "-j", "ACCEPT", NULL };
+    if (as_fw_run_quiet(ins) == 0) g_as_fw_port = port;
+}
+
+static void as_fw_close_port(void) {
+    int port = g_as_fw_port;
+    g_as_fw_port = 0;
+    if (port <= 0 || geteuid() != 0) return;
+    const char *ipt = as_find_iptables();
+    if (!ipt) return;
+    char pstr[16];
+    snprintf(pstr, sizeof(pstr), "%d", port);
+    const char *del[] = { ipt, "-D", "INPUT", "-p", "tcp", "--dport", pstr,
+                          "-m", "comment", "--comment", "ashwire-agent", "-j", "ACCEPT", NULL };
+    as_fw_run_quiet(del);
 }
 
 static int as_json_str(const char *json, const char *key, char *out, size_t outsz) {
@@ -170,20 +232,21 @@ static int as_readline(int fd, void *ssl_ptr, char *out, size_t outsz, volatile 
 
 static int as_is_suspicious_proc(const char *proc, const char *exe) {
     if (exe && exe[0]) {
-        if (strstr(exe, "/tmp/") || strstr(exe, "/dev/shm/") ||
-            strcasestr(exe, "\\temp\\") || strcasestr(exe, "\\appdata\\local\\temp"))
+        if (strstr(exe, "/tmp/") || strstr(exe, "/dev/shm/") || strstr(exe, "/var/tmp/") ||
+            strcasestr(exe, "\\temp\\") || strcasestr(exe, "\\appdata\\local\\temp\\") ||
+            strcasestr(exe, "\\users\\public\\"))
             return 1;
     }
     if (!proc || !proc[0]) return 0;
     static const char *lolbins[] = {
-        "powershell", "pwsh", "cmd.exe", "mshta", "wscript", "cscript",
+        "powershell", "pwsh", "cmd.exe", "cmd", "mshta", "wscript", "cscript",
         "certutil", "bitsadmin", "rundll32", "regsvr32", "nc", "ncat",
-        "netcat", "socat"
+        "netcat", "socat", "chisel", "ligolo", "frpc", "frps", "meterpreter"
     };
     for (unsigned i = 0; i < sizeof(lolbins) / sizeof(lolbins[0]); i++) {
+        size_t ll = strlen(lolbins[i]);
         if (strcasecmp(proc, lolbins[i]) == 0 ||
-            (strncasecmp(proc, lolbins[i], strlen(lolbins[i])) == 0 &&
-             proc[strlen(lolbins[i])] == '.'))
+            (strncasecmp(proc, lolbins[i], ll) == 0 && proc[ll] == '.'))
             return 1;
     }
     return 0;
@@ -193,6 +256,37 @@ static int as_is_high_risk_listen_port(uint16_t port) {
     static const uint16_t bad[] = { 4444, 4445, 1337, 31337, 5555, 6666, 6667, 9001, 12345 };
     for (unsigned i = 0; i < sizeof(bad) / sizeof(bad[0]); i++)
         if (port == bad[i]) return 1;
+    return 0;
+}
+
+static int as_is_loopback_ip(const char *ip) {
+    if (!ip || !ip[0]) return 0;
+    return (strncmp(ip, "127.", 4) == 0 || strcmp(ip, "::1") == 0);
+}
+
+static int as_is_os_discovery_udp_port(uint16_t port) {
+    return (port == 67 || port == 68 || port == 137 || port == 138 ||
+            port == 1900 || port == 3702 || port == 5353 || port == 5355);
+}
+
+/* Windows OS services (svchost, lsass, services, spoolsv, System, etc.) allocate
+ * ephemeral RPC/DCOM TCP ports in 49152-65535. Only trust verified System32/SysWOW64
+ * binaries (and never LOLBins, which are already flagged by as_is_suspicious_proc). */
+static int as_is_trusted_win_rpc_service(const char *proc, const char *exe) {
+    if (proc && strcasecmp(proc, "System") == 0) return 1;
+    if (!exe || !exe[0]) return 0;
+    if (strncasecmp(exe, "C:\\Windows\\System32\\", 20) != 0 &&
+        strncasecmp(exe, "C:\\Windows\\SysWOW64\\", 20) != 0)
+        return 0;
+    static const char *win_sys[] = {
+        "svchost.exe", "lsass.exe", "services.exe", "wininit.exe",
+        "spoolsv.exe", "smss.exe", "csrss.exe", "lsm.exe",
+        "dasHost.exe", "RuntimeBroker.exe", "SearchIndexer.exe"
+    };
+    if (!proc || !proc[0]) return 0;
+    for (unsigned i = 0; i < sizeof(win_sys) / sizeof(win_sys[0]); i++) {
+        if (strcasecmp(proc, win_sys[i]) == 0) return 1;
+    }
     return 0;
 }
 
@@ -356,8 +450,9 @@ static void as_handle_event(int slot_idx, const char *line) {
             platform_mutex_unlock(&g_as_lock);
         }
     } else if (strcmp(type, "listen") == 0) {
-        char proc[64] = {0}, user[32] = {0}, exe[160] = {0};
+        char bind_ip[46] = {0}, proc[64] = {0}, user[32] = {0}, exe[160] = {0};
         double port = 0, proto = 6, pid = 0;
+        as_json_str(line, "ip", bind_ip, sizeof(bind_ip));
         as_json_str(line, "proc", proc, sizeof(proc));
         as_json_str(line, "user", user, sizeof(user));
         as_json_str(line, "exe", exe, sizeof(exe));
@@ -365,20 +460,46 @@ static void as_handle_event(int slot_idx, const char *line) {
         as_json_num(line, "proto", &proto);
         as_json_num(line, "pid", &pid);
         uint16_t lp = (uint16_t)port;
+        uint8_t lproto = ((int)proto == 17) ? 17 : 6;
         if (lp == 0) return;
 
         int is_new_after_base = 0;
         int risky = as_is_high_risk_listen_port(lp) || as_is_suspicious_proc(proc, exe);
+        int is_ephemeral = (lp >= 49152);
+        int is_loopback = as_is_loopback_ip(bind_ip);
+
+        /* Suppress noisy non-risky client/IPC/OS-RPC sockets while NEVER suppressing
+         * risky processes (LOLBins/shells/temp-path binaries), backdoor ports, or
+         * non-System32 network-exposed TCP listeners (even on ephemeral ports). */
+        int suppress_benign_noise = 0;
+        if (!risky) {
+            if (lproto == 17 && (is_ephemeral || as_is_os_discovery_udp_port(lp)))
+                suppress_benign_noise = 1;
+            else if (is_loopback)
+                suppress_benign_noise = 1;
+            else if (lproto == 6 && is_ephemeral && as_is_trusted_win_rpc_service(proc, exe))
+                suppress_benign_noise = 1;
+        }
+
         platform_mutex_lock(&g_as_lock);
         if (slot_idx >= 0 && slot_idx < AGENT_MAX_HOSTS) {
             AgentSlot *s = &g_as_agents[slot_idx];
             int known = 0;
-            for (int i = 0; i < s->known_listen_n; i++)
-                if (s->known_listen[i] == lp) { known = 1; break; }
+            for (int i = 0; i < s->known_listen_n; i++) {
+                if (s->known_listen[i].port == lp && s->known_listen[i].proto == lproto) {
+                    known = 1;
+                    break;
+                }
+            }
             if (!known) {
-                if (s->known_listen_n < AS_MAX_BASELINE_PORTS)
-                    s->known_listen[s->known_listen_n++] = lp;
-                if (s->baseline_done) is_new_after_base = 1;
+                /* Don't let transient ephemeral UDP client sockets exhaust baseline slots */
+                if (!suppress_benign_noise && s->known_listen_n < AS_MAX_BASELINE_PORTS) {
+                    s->known_listen[s->known_listen_n].port = lp;
+                    s->known_listen[s->known_listen_n].proto = lproto;
+                    s->known_listen_n++;
+                }
+                if (s->baseline_done && !suppress_benign_noise)
+                    is_new_after_base = 1;
             }
             s->info.listen_ports = (uint32_t)s->known_listen_n;
         }
@@ -395,7 +516,7 @@ static void as_handle_event(int slot_idx, const char *line) {
             al.dst_port = lp;
             al.score = risky ? 0.90 : 0.65;
             snprintf(al.severity, sizeof(al.severity), "%s", risky ? "HIGH" : "MEDIUM");
-            al.confidence = 92;
+            al.confidence = risky ? 94 : 88;
             al.direction = IDS_DIR_LATERAL;
             snprintf(al.mitre_tactic, sizeof(al.mitre_tactic), "Command and Control");
             snprintf(al.mitre_id, sizeof(al.mitre_id), "T1571");
@@ -404,9 +525,11 @@ static void as_handle_event(int slot_idx, const char *line) {
             al.process_pid = (uint32_t)pid;
             snprintf(al.username, sizeof(al.username), "%.31s", user);
             snprintf(al.description, sizeof(al.description),
-                     "Host %s opened %s/%u via %s (pid=%u user=%s)",
-                     host, ((int)proto == 17) ? "UDP" : "TCP", lp,
-                     proc[0] ? proc : "?", (unsigned)pid, user[0] ? user : "?");
+                     "Host %s opened %s %s:%u via %s (pid=%u user=%s%s%.48s)",
+                     host, (lproto == 17) ? "UDP" : "TCP",
+                     bind_ip[0] ? bind_ip : "0.0.0.0", lp,
+                     proc[0] ? proc : "?", (unsigned)pid, user[0] ? user : "?",
+                     exe[0] ? " exe=" : "", exe[0] ? exe : "");
             ids_ingest_remote_alert(&al);
             platform_mutex_lock(&g_as_lock);
             g_as_alerts++;
@@ -474,7 +597,8 @@ static void as_handle_event(int slot_idx, const char *line) {
             snprintf(cur_os, sizeof(cur_os), "%s", ai->os);
             snprintf(cur_ip, sizeof(cur_ip), "%s", ai->ip);
             snprintf(cur_mac, sizeof(cur_mac), "%s", ai->mac);
-            g_as_agents[slot_idx].baseline_done = 1;
+            if (++g_as_agents[slot_idx].baseline_ticks >= 3)
+                g_as_agents[slot_idx].baseline_done = 1;
         }
         platform_mutex_unlock(&g_as_lock);
         if (identity_changed)
@@ -772,12 +896,15 @@ int agent_server_start(const char *bind_ip, int port, const char *token) {
     if (platform_thread_create(&g_as_thr, as_accept_thread, NULL) == 0)
         g_as_thr_live = 1;
     platform_mutex_unlock(&g_as_lock);
+    if (!bind_ip || !bind_ip[0] || (strcmp(bind_ip, "127.0.0.1") != 0 && strcmp(bind_ip, "::1") != 0))
+        as_fw_open_port(port);
     return 0;
 #endif
 }
 
 void agent_server_stop(void) {
     g_as_run = 0;
+    as_fw_close_port();
     if (g_as_fd >= 0) { shutdown(g_as_fd, SHUT_RDWR); close(g_as_fd); g_as_fd = -1; }
     if (g_as_thr_live) {
         platform_thread_join(g_as_thr);

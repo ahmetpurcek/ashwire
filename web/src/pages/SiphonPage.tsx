@@ -173,6 +173,7 @@ export function SiphonPage({ isAdmin, initialFilter = '' }: { isAdmin: boolean; 
   const [appliedFilter, setAppliedFilter] = useState(initialFilter);
   const [advOpen, setAdvOpen] = useState(false);
   const [bpfInput, setBpfInput] = useState('');
+  const bpfLoadedRef = useRef(false);
 
   // Live PCAP Disk Recording
   const [recordPath, setRecordPath] = useState('/tmp/ashwire.pcap');
@@ -220,10 +221,14 @@ export function SiphonPage({ isAdmin, initialFilter = '' }: { isAdmin: boolean; 
   } | null>(null);
 
   useEffect(() => {
-    api
-      .get<DevicesResponse>('/api/devices')
-      .then((r) => setDevices(r.devices || []))
-      .catch(() => {});
+    const fetchDevs = () =>
+      api
+        .get<DevicesResponse>('/api/devices')
+        .then((r) => setDevices(r.devices || []))
+        .catch(() => {});
+    fetchDevs();
+    const dt = window.setInterval(fetchDevs, 10000);
+    return () => window.clearInterval(dt);
   }, []);
 
   useEffect(() => {
@@ -254,11 +259,14 @@ export function SiphonPage({ isAdmin, initialFilter = '' }: { isAdmin: boolean; 
       .get<PacketsResp>(`/api/siphon/packets?${params.toString()}`)
       .then((res) => {
         setPktResp(res);
-        if (res.bpf !== undefined && !bpfInput) setBpfInput(res.bpf);
+        if (res.bpf !== undefined && !bpfLoadedRef.current) {
+          bpfLoadedRef.current = true;
+          setBpfInput(res.bpf);
+        }
         if (res.record_path && res.recording) setRecordPath(res.record_path);
       })
       .catch(() => {});
-  }, [composeFilter, paused, bpfInput]);
+  }, [composeFilter, paused]);
 
   useEffect(() => {
     loadPackets();
@@ -280,15 +288,21 @@ export function SiphonPage({ isAdmin, initialFilter = '' }: { isAdmin: boolean; 
   }, [convSort]);
 
   useEffect(() => {
-    if (view === 'conversations') loadConversations();
-    if (view === 'graph') api.get<IoGraphResp>('/api/siphon/iograph').then(setIoGraph).catch(() => {});
-    if (view === 'files') {
-      api
-        .get<ObjectsResp>('/api/siphon/objects')
-        .then((r) => setObjects(r.objects || []))
-        .catch(() => {});
-    }
-  }, [view, loadConversations]);
+    const refreshView = () => {
+      if (view === 'conversations') loadConversations();
+      if (view === 'graph') api.get<IoGraphResp>('/api/siphon/iograph').then(setIoGraph).catch(() => {});
+      if (view === 'files') {
+        api
+          .get<ObjectsResp>('/api/siphon/objects')
+          .then((r) => setObjects(r.objects || []))
+          .catch(() => {});
+      }
+    };
+    refreshView();
+    if (paused || view === 'packets' || view === 'stream') return;
+    const vt = window.setInterval(refreshView, 4000);
+    return () => window.clearInterval(vt);
+  }, [view, paused, loadConversations]);
 
   function loadEvidenceAndFlightRec() {
     api
@@ -429,13 +443,24 @@ export function SiphonPage({ isAdmin, initialFilter = '' }: { isAdmin: boolean; 
   const capturing = (pktResp?.capture_mode ?? 0) > 0;
   const recording = Boolean(pktResp?.recording);
 
-  // Activity 12-slot array
-  const activityValues = (pktResp?.activity_slots || '')
+  // Activity 12-slot array: backend returns comma-separated "ip|mac|proto" entries (newest first)
+  const rawSlots = (pktResp?.activity_slots || '')
     .split(',')
-    .map((s) => Number(s) || 0)
+    .map((s) => s.trim())
+    .filter(Boolean)
     .slice(0, 12);
-  while (activityValues.length < 12) activityValues.push(0);
-  const maxSlot = Math.max(1, ...activityValues);
+  const activitySlots = Array.from({ length: 12 }, (_, idx) => {
+    const entry = rawSlots[idx];
+    if (!entry) return { level: 0, title: 'Idle' };
+    if (entry.includes('|')) {
+      const [sip, , proto] = entry.split('|');
+      const p = (proto || '').toUpperCase();
+      const level = p === 'TLS' || p === 'HTTP' || p === 'QUIC' ? 3 : p === 'DNS' || p === 'TCP' ? 2 : 1;
+      return { level, title: `${sip || '-'} · ${proto || 'PKT'}` };
+    }
+    const n = Number(entry) || 0;
+    return { level: n <= 0 ? 0 : n > 20 ? 3 : n > 5 ? 2 : 1, title: `${n} pkts` };
+  });
 
   // I/O Graph SVG calculation
   const buckets = ioGraph?.buckets || [];
@@ -727,11 +752,10 @@ export function SiphonPage({ isAdmin, initialFilter = '' }: { isAdmin: boolean; 
             <span className="field-label">Recent Activity</span>
             <span className="mono muted siphon-adv-meta">{pktResp?.own_mac || 'local NIC'}</span>
           </div>
-          <div className="activity-strip" title="Packet burst intensity across last 12 intervals">
-            {activityValues.map((v, i) => {
-              const lvl = v === 0 ? 0 : v / maxSlot > 0.75 ? 3 : v / maxSlot > 0.35 ? 2 : 1;
-              return <div key={i} className="activity-slot" data-level={lvl} />;
-            })}
+          <div className="activity-strip" title="Recent captured packet activity (newest left)">
+            {activitySlots.map((slot, i) => (
+              <div key={i} className="activity-slot" data-level={slot.level} title={slot.title} />
+            ))}
           </div>
         </div>
       </aside>

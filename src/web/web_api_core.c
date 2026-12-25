@@ -14,6 +14,7 @@
 #include "ai_llm.h"
 #include "ai_tools.h"
 #include "app_config.h"
+#include "arbiter.h"
 #include "arp_block.h"
 #include "arp_scanner.h"
 #include "demo.h"
@@ -558,6 +559,7 @@ int web_api_handle_core(struct mg_connection *conn, const WebReqCtx *ctx) {
 
         ash_settings_set("capture_iface", ifcopy);
         scanner_set_interface(ifcopy);
+        arbiter_set_iface(ifcopy);
         full_monitor_set_interface(ifcopy);
         if (!demo_is_active() && full_monitor_get_mode() > 0) {
             scope_capture_stop_all();
@@ -748,7 +750,9 @@ int web_api_handle_core(struct mg_connection *conn, const WebReqCtx *ctx) {
                 if (!demo_is_active()) {
                     if (enable) {
                         scope_add(ip);
-                        scope_capture_start_for(ip, &scan);
+                        scope_capture_start_mitm_for(ip, &scan);
+                        for (int w = 0; w < 150 && full_monitor_get_mode() == 0; w++)
+                            platform_sleep_ms(10);
                         if (full_monitor_get_mode() == 0) ok = 0;
                     } else {
                         scope_capture_stop_all();

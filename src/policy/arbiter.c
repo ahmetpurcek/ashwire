@@ -236,9 +236,23 @@ int arbiter_raw_ready(void) {
 
 void arbiter_set_enabled(int on) {
     if (!dc_inited) arbiter_init();
+    int was = dc_enabled;
     dc_enabled = on ? 1 : 0;
     /* Arbiter kapatilinca cekirdek kurallarini da kaldir: net erisim geri gelsin */
-    if (!dc_enabled) arbiter_fw_clear();
+    if (!dc_enabled) {
+        arbiter_fw_clear();
+    } else if (!was) {
+        /* Yeniden acilinca mevcut aktif kurallari cekirdege geri yukle */
+        ArbiterRule copy[ARB_MAX_RULES];
+        int n = 0;
+        platform_mutex_lock(&dc_lock);
+        for (int i = 0; i < dc_rule_count && n < ARB_MAX_RULES; i++) {
+            if (dc_rules[i].enabled) copy[n++] = dc_rules[i];
+        }
+        platform_mutex_unlock(&dc_lock);
+        for (int i = 0; i < n; i++)
+            arbiter_fw_prime(copy[i].ip, copy[i].domain);
+    }
 }
 int arbiter_is_enabled(void) {
     if (!dc_inited) return 0;
@@ -502,6 +516,24 @@ int arbiter_find_rule(const char *ip, const char *domain) {
     }
     platform_mutex_unlock(&dc_lock);
     return res;
+}
+
+int arbiter_has_host_policy(const char *ip) {
+    if (!dc_inited || !ip || !ip[0]) return 0;
+    if (dc_enabled) {
+        platform_mutex_lock(&dc_lock);
+        for (int i = 0; i < dc_rule_count; i++) {
+            if (dc_rules[i].enabled && strcmp(dc_rules[i].ip, ip) == 0) {
+                platform_mutex_unlock(&dc_lock);
+                return 1;
+            }
+        }
+        platform_mutex_unlock(&dc_lock);
+    }
+    ArbiterRateLimitRule rl;
+    if (arbiter_ratelimit_get(ip, &rl) && rl.enabled && (rl.down_kbps > 0 || rl.up_kbps > 0))
+        return 1;
+    return 0;
 }
 
 /* ==================================================================
@@ -1113,6 +1145,17 @@ int arbiter_fw_block_ip(const char *victim, const char *ip,
                 dc_exec(roll);
             }
         }
+    } else {
+        char *a[] = {(char*)bin, "-A", ARB_FW_CHAIN, "-d", (char*)ip, "-j", "DROP", NULL};
+        if (dc_exec(a) == 0) {
+            char *b[] = {(char*)bin, "-A", ARB_FW_CHAIN, "-s", (char*)ip, "-j", "DROP", NULL};
+            if (dc_exec(b) == 0) {
+                ipt_ok = 0;
+            } else {
+                char *roll[] = {(char*)bin, "-D", ARB_FW_CHAIN, "-d", (char*)ip, "-j", "DROP", NULL};
+                dc_exec(roll);
+            }
+        }
     }
 
     /* Ekleme: native nftables ve yapilandirilmissa router API ayrica denenir;
@@ -1176,10 +1219,10 @@ static int dc_dns_hexpattern(const char *domain, char *out, size_t outsz) {
 int arbiter_fw_block_dns(const char *victim, const char *domain,
                             const char *owner_ip, const char *owner_domain) {
     if (!victim || !victim[0] || !domain || !domain[0]) return -1;
-    if (!arbiter_validate_ipv4(victim)) return -1;
+    int is_wild = (strcmp(victim, "*") == 0);
+    if (!is_wild && !arbiter_validate_ipv4(victim)) return -1;
     if (!arbiter_validate_domain(domain)) return -1;
     if (strcmp(domain, "*") == 0) return -1;   /* joker: string eslesmesi yok */
-    if (strcmp(victim, "*") == 0) return -1;   /* kaynak-bazli kural gerekir */
     if (!dc_inited) arbiter_init();
     const char *bin = dc_ipt_path();
 
@@ -1204,10 +1247,19 @@ int arbiter_fw_block_dns(const char *victim, const char *domain,
     const char *protos[] = { "udp", "tcp" };
     int ok = 0;
     for (int i = 0; i < 2; i++) {
-        char *a[] = {(char*)bin, "-A", ARB_FW_CHAIN, "-s", (char*)victim, "-p", (char*)protos[i],
-                     "--dport", "53", "-m", "string", "--hex-string", pat,
-                     "--algo", "bm", "-j", "DROP", NULL};
-        if (dc_exec(a) == 0) ok = i + 1;
+        int rc;
+        if (is_wild) {
+            char *a[] = {(char*)bin, "-A", ARB_FW_CHAIN, "-p", (char*)protos[i],
+                         "--dport", "53", "-m", "string", "--hex-string", pat,
+                         "--algo", "bm", "-j", "DROP", NULL};
+            rc = dc_exec(a);
+        } else {
+            char *a[] = {(char*)bin, "-A", ARB_FW_CHAIN, "-s", (char*)victim, "-p", (char*)protos[i],
+                         "--dport", "53", "-m", "string", "--hex-string", pat,
+                         "--algo", "bm", "-j", "DROP", NULL};
+            rc = dc_exec(a);
+        }
+        if (rc == 0) ok = i + 1;
     }
     if (!ok) { platform_mutex_unlock(&dc_fw_lock); return -1; }
 
@@ -1227,24 +1279,39 @@ static void dc_fw_del_at(int i) {
     }
     const char *bin = dc_ipt_path();
     DecFwEnt *e = &dc_fw[i];
+    int is_wild = (strcmp(e->victim, "*") == 0);
     if (e->kind == ARB_FW_KIND_IP) {
         if (arbiter_nft_available()) arbiter_nft_unblock_ip(e->victim, e->arg);
         if (arbiter_backend_active()) arbiter_backend_unblock_ip(e->victim, e->arg);
-        char *a[] = {(char*)bin, "-D", ARB_FW_CHAIN, "-s", e->victim, "-d", e->arg,
-                     "-j", "DROP", NULL};
-        dc_exec(a);
-        char *b[] = {(char*)bin, "-D", ARB_FW_CHAIN, "-s", e->arg, "-d", e->victim,
-                     "-j", "DROP", NULL};
-        dc_exec(b);
+        if (is_wild) {
+            char *a[] = {(char*)bin, "-D", ARB_FW_CHAIN, "-d", e->arg, "-j", "DROP", NULL};
+            dc_exec(a);
+            char *b[] = {(char*)bin, "-D", ARB_FW_CHAIN, "-s", e->arg, "-j", "DROP", NULL};
+            dc_exec(b);
+        } else {
+            char *a[] = {(char*)bin, "-D", ARB_FW_CHAIN, "-s", e->victim, "-d", e->arg,
+                         "-j", "DROP", NULL};
+            dc_exec(a);
+            char *b[] = {(char*)bin, "-D", ARB_FW_CHAIN, "-s", e->arg, "-d", e->victim,
+                         "-j", "DROP", NULL};
+            dc_exec(b);
+        }
     } else {
         const char *protos[] = { "udp", "tcp" };
         char pat[1024];
         if (dc_dns_hexpattern(e->arg, pat, sizeof(pat)) != 0) pat[0] = '\0';
         for (int j = 0; j < 2 && pat[0]; j++) {
-            char *a[] = {(char*)bin, "-D", ARB_FW_CHAIN, "-s", e->victim, "-p", (char*)protos[j],
-                         "--dport", "53", "-m", "string", "--hex-string", pat,
-                         "--algo", "bm", "-j", "DROP", NULL};
-            dc_exec(a);
+            if (is_wild) {
+                char *a[] = {(char*)bin, "-D", ARB_FW_CHAIN, "-p", (char*)protos[j],
+                             "--dport", "53", "-m", "string", "--hex-string", pat,
+                             "--algo", "bm", "-j", "DROP", NULL};
+                dc_exec(a);
+            } else {
+                char *a[] = {(char*)bin, "-D", ARB_FW_CHAIN, "-s", e->victim, "-p", (char*)protos[j],
+                             "--dport", "53", "-m", "string", "--hex-string", pat,
+                             "--algo", "bm", "-j", "DROP", NULL};
+                dc_exec(a);
+            }
         }
     }
     for (int k = i; k < dc_fw_count - 1; k++) dc_fw[k] = dc_fw[k + 1];
@@ -1283,7 +1350,7 @@ void arbiter_fw_clear(void) {
  * Boyle durumlarda gozlem yolu somut kurban gordukce kurallari kurar. */
 void arbiter_fw_prime(const char *owner_ip, const char *domain) {
     if (!dc_inited) arbiter_init();
-    if (!owner_ip || !owner_ip[0] || strcmp(owner_ip, "*") == 0) return;
+    if (!owner_ip || !owner_ip[0]) owner_ip = "*";
     if (!domain || !domain[0] || strcmp(domain, "*") == 0) return;
     if (demo_is_active()) {
         const char *base = domain;

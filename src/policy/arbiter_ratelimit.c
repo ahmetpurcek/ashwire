@@ -210,15 +210,6 @@ static void dc_ipt_mark_del_all(const char *bin, const char *chain,
     }
 }
 
-/* Mark kuralini tekille: once varsa sil, sonra ekle (onceki calismadan
- * kalan yetim kural varsa cift kayit olusmaz). */
-static int dc_ipt_mark_set(const char *bin, const char *chain,
-                           const char *dir_flag, const char *iface,
-                           const char *ip_flag, const char *ip, unsigned mark) {
-    dc_ipt_mark_del_all(bin, chain, dir_flag, iface, ip_flag, ip, mark);
-    return dc_ipt_mark(bin, 1, chain, dir_flag, iface, ip_flag, ip, mark);
-}
-
 /* ==================================================================
  *   Kok qdisc / ifb hatti
  * ================================================================== */
@@ -229,11 +220,16 @@ static int dc_rl_ensure_root(const char *tc, const char *iface) {
     if (dc_exec_out(show, out, sizeof(out)) != 0) return -1;
 
     if (!strstr(out, "htb 1:")) {
-        /* Kok qdisc yoksa kur. Baska bir aracin qdisc'i varsa "add" hata
-         * verir; bu durumda sessizce uzerine YAZILMAZ, hata dondurulur. */
-        if (dc_tc_cmd(tc, "qdisc", "add", iface, "root", "handle", "1:",
-                      "htb", NULL) != 0)
+        /* Modern Linux interfaces (wlan0/eth0) already carry a default kernel
+         * root qdisc (mq / fq_codel / noqueue / pfifo_fast), so 'add' returns
+         * EEXIST. Use 'replace' with a high-speed default class 1:9999 so
+         * non-throttled hosts remain completely unrestricted. */
+        if (dc_tc_cmd(tc, "qdisc", "replace", iface, "root", "handle", "1:",
+                      "htb", "default", "9999", NULL) != 0)
             return -1;
+        dc_tc_cmd(tc, "class", "replace", iface, "parent", "1:",
+                  "classid", "1:9999", "htb", "rate", "1000mbit", "ceil",
+                  "1000mbit", NULL);
         dc_rl_own_root = 1;
     }
     return 0;
@@ -291,13 +287,16 @@ static int dc_rl_ensure_ifb(const char *tc, const char *iface) {
         return -1;
     dc_rl_have_redirect = 1;
 
-    /* ifb0 kok htb (yoksa) */
+    /* ifb0 kok htb (yoksa) — default 9999 sinirsiz sinifa gider */
     char *show2[] = {(char *)tc, "qdisc", "show", "dev", (char *)ARB_RL_IFB, NULL};
     if (dc_exec_out(show2, out, sizeof(out)) != 0) return -1;
     if (!strstr(out, "htb 2:")) {
-        if (dc_tc_cmd(tc, "qdisc", "add", ARB_RL_IFB, "root", "handle", "2:",
-                      "htb", NULL) != 0)
+        if (dc_tc_cmd(tc, "qdisc", "replace", ARB_RL_IFB, "root", "handle", "2:",
+                      "htb", "default", "9999", NULL) != 0)
             return -1;
+        dc_tc_cmd(tc, "class", "replace", ARB_RL_IFB, "parent", "2:",
+                  "classid", "2:9999", "htb", "rate", "1000mbit", "ceil",
+                  "1000mbit", NULL);
         dc_rl_own_ifb_root = 1;
     }
 
@@ -355,33 +354,36 @@ static int dc_rl_kernel_apply(const char *tc, const char *ipt,
         return ARB_RL_OK;
     }
     unsigned slot = r->mark & 0xFFFFu;
-    char cls_lan[32], cls_ifb[32], rate[32], mstr[16];
+    char cls_lan[32], cls_ifb[32], rate[32], mstr[16], prio[16], ip_cidr[40];
 
     snprintf(mstr, sizeof(mstr), "0x%08x", r->mark);
     snprintf(cls_lan, sizeof(cls_lan), "1:%u", slot);
     snprintf(cls_ifb, sizeof(cls_ifb), "2:%u", slot);
+    snprintf(prio, sizeof(prio), "%u", slot);
+    snprintf(ip_cidr, sizeof(ip_cidr), "%s/32", r->target_ip);
 
-    /* --- Indirme: LAN kok htb + class + fw filtresi + mangle mark --- */
-    if (dc_rl_ensure_root(tc, iface) != 0) return ARB_RL_ERR_TC;
+    /* --- Indirme (istenmisse): LAN kok htb + class + L3 u32 dst IP filtresi --- */
+    if (r->down_kbps > 0) {
+        if (dc_rl_ensure_root(tc, iface) != 0) return ARB_RL_ERR_TC;
 
-    snprintf(rate, sizeof(rate), "%dkbit", r->down_kbps);
-    if (dc_tc_cmd(tc, "class", "replace", iface, "parent", "1:",
-                  "classid", cls_lan, "htb", "rate", rate, "ceil", rate,
-                  NULL) != 0)
-        return ARB_RL_ERR_TC;
+        snprintf(rate, sizeof(rate), "%dkbit", r->down_kbps);
+        if (dc_tc_cmd(tc, "class", "replace", iface, "parent", "1:",
+                      "classid", cls_lan, "htb", "rate", rate, "ceil", rate,
+                      NULL) != 0)
+            return ARB_RL_ERR_TC;
 
-    if (dc_ipt_mark_set(ipt, "POSTROUTING", "-o", iface, "-d", r->target_ip,
-                        r->mark) != 0)
-        return ARB_RL_ERR_IPTABLES;
+        dc_tc_cmd(tc, "filter", "del", iface, "parent", "1:", "prio", prio, NULL);
+        if (dc_tc_cmd(tc, "filter", "add", iface, "parent", "1:", "protocol",
+                      "ip", "prio", prio, "u32", "match", "ip", "dst", ip_cidr,
+                      "flowid", cls_lan, NULL) != 0)
+            return ARB_RL_ERR_TC;
+        r->down_eff_kbps = r->down_kbps;
+    }
 
-    dc_tc_cmd(tc, "filter", "del", iface, "parent", "1:", "handle", mstr,
-              "fw", NULL);
-    if (dc_tc_cmd(tc, "filter", "add", iface, "parent", "1:", "protocol",
-                  "all", "handle", mstr, "fw", "flowid", cls_lan, NULL) != 0)
-        return ARB_RL_ERR_TC;
-    r->down_eff_kbps = r->down_kbps;
-
-    /* --- Yukleme (istenmisse): ifb0 hatti --- */
+    /* --- Yukleme (istenmisse): ifb0 hatti + L3 u32 src IP filtresi ---
+     * NOT: tc ingress, netfilter PREROUTING'den ONCE calistigi icin ifb0
+     * uzerinde iptables MARK henuz 0'dir; dogrudan u32 ip src eslesmesi
+     * deterministik olarak hem yerel hem MITM yonlendirilen trafigi yakalar. */
     if (r->up_kbps > 0) {
         if (dc_rl_ensure_ifb(tc, iface) != 0) return ARB_RL_ERR_IFB;
 
@@ -391,18 +393,15 @@ static int dc_rl_kernel_apply(const char *tc, const char *ipt,
                       NULL) != 0)
             return ARB_RL_ERR_IFB;
 
-        if (dc_ipt_mark_set(ipt, "PREROUTING", "-i", iface, "-s",
-                            r->target_ip, r->mark) != 0)
-            return ARB_RL_ERR_IPTABLES;
-
-        dc_tc_cmd(tc, "filter", "del", ARB_RL_IFB, "parent", "2:", "handle",
-                  mstr, "fw", NULL);
+        dc_tc_cmd(tc, "filter", "del", ARB_RL_IFB, "parent", "2:", "prio", prio, NULL);
         if (dc_tc_cmd(tc, "filter", "add", ARB_RL_IFB, "parent", "2:",
-                      "protocol", "all", "handle", mstr, "fw", "flowid",
-                      cls_ifb, NULL) != 0)
+                      "protocol", "ip", "prio", prio, "u32", "match", "ip", "src",
+                      ip_cidr, "flowid", cls_ifb, NULL) != 0)
             return ARB_RL_ERR_IFB;
         r->up_eff_kbps = r->up_kbps;
     }
+    (void)ipt;
+    (void)mstr;
     return ARB_RL_OK;
 }
 
@@ -418,10 +417,11 @@ static void dc_rl_kernel_clear(const char *tc, const char *ipt,
     }
 
     unsigned slot = r->mark & 0xFFFFu;
-    char cls_lan[32], cls_ifb[32], mstr[16];
+    char cls_lan[32], cls_ifb[32], mstr[16], prio[16];
     snprintf(mstr, sizeof(mstr), "0x%08x", r->mark);
     snprintf(cls_lan, sizeof(cls_lan), "1:%u", slot);
     snprintf(cls_ifb, sizeof(cls_ifb), "2:%u", slot);
+    snprintf(prio, sizeof(prio), "%u", slot);
 
     if (ipt && iface && iface[0]) {
         dc_ipt_mark_del_all(ipt, "POSTROUTING", "-o", iface, "-d",
@@ -432,11 +432,14 @@ static void dc_rl_kernel_clear(const char *tc, const char *ipt,
     }
 
     if (tc && iface && iface[0]) {
+        dc_tc_cmd(tc, "filter", "del", iface, "parent", "1:", "prio", prio, NULL);
         dc_tc_cmd(tc, "filter", "del", iface, "parent", "1:", "handle", mstr,
                   "fw", NULL);
         dc_tc_cmd(tc, "class", "del", iface, "parent", "1:", "classid",
                   cls_lan, NULL);
         if (r->up_kbps > 0) {
+            dc_tc_cmd(tc, "filter", "del", ARB_RL_IFB, "parent", "2:", "prio",
+                      prio, NULL);
             dc_tc_cmd(tc, "filter", "del", ARB_RL_IFB, "parent", "2:",
                       "handle", mstr, "fw", NULL);
             dc_tc_cmd(tc, "class", "del", ARB_RL_IFB, "parent", "2:",
@@ -580,8 +583,6 @@ int arbiter_ratelimit_set(const char *ip, int down_kbps, int up_kbps) {
         rc = ARB_RL_ERR_IFACE;
     } else if (!tc) {
         rc = ARB_RL_ERR_TC;
-    } else if (!ipt || access(ipt, X_OK) != 0) {
-        rc = ARB_RL_ERR_IPTABLES;
     } else {
         rc = dc_rl_kernel_apply(tc, ipt, iface, r);
         if (rc == ARB_RL_OK) {

@@ -345,7 +345,37 @@ static void send_mock_agent_attack(int port, const char *token) {
     const char *e2 = "{\"type\":\"conn\",\"src\":\"192.168.1.125\",\"sport\":51235,\"dst\":\"198.51.100.200\",\"dport\":443,\"proto\":6,\"state\":\"ESTAB\",\"proc\":\"svchost_drop.exe\",\"pid\":7711,\"user\":\"ahmet\",\"exe\":\"C:\\\\Users\\\\ahmet\\\\AppData\\\\Local\\\\Temp\\\\svchost_drop.exe\"}\n";
     assert(SSL_write(ssl, e1, (int)strlen(e1)) > 0);
     assert(SSL_write(ssl, e2, (int)strlen(e2)) > 0);
-    platform_sleep_ms(150);
+
+    /* Complete 3-heartbeat baseline warmup */
+    const char *hb = "{\"type\":\"heartbeat\",\"host\":\"win-fin-01\",\"ip\":\"192.168.1.125\",\"conns\":2,\"listeners\":1}\n";
+    for (int i = 0; i < 3; i++) assert(SSL_write(ssl, hb, (int)strlen(hb)) > 0);
+
+    /* Benign noise that MUST NOT trigger false-positive listening port alerts:
+     * 1) Ephemeral UDP client socket (Chrome QUIC)
+     * 2) Loopback-only IDE IPC socket
+     * 3) Verified Windows System32 RPC ephemeral TCP socket
+     * 4) mDNS discovery UDP socket */
+    const char *fp1 = "{\"type\":\"listen\",\"ip\":\"0.0.0.0\",\"port\":54857,\"proto\":17,\"proc\":\"chrome.exe\",\"pid\":2100,\"user\":\"ahmet\",\"exe\":\"C:\\\\Program Files\\\\Google\\\\Chrome\\\\Application\\\\chrome.exe\"}\n";
+    const char *fp2 = "{\"type\":\"listen\",\"ip\":\"127.0.0.1\",\"port\":53867,\"proto\":6,\"proc\":\"Code.exe\",\"pid\":2200,\"user\":\"ahmet\",\"exe\":\"C:\\\\Users\\\\ahmet\\\\AppData\\\\Local\\\\Programs\\\\Microsoft VS Code\\\\Code.exe\"}\n";
+    const char *fp3 = "{\"type\":\"listen\",\"ip\":\"0.0.0.0\",\"port\":50000,\"proto\":6,\"proc\":\"svchost.exe\",\"pid\":880,\"user\":\"SYSTEM\",\"exe\":\"C:\\\\Windows\\\\System32\\\\svchost.exe\"}\n";
+    const char *fp4 = "{\"type\":\"listen\",\"ip\":\"0.0.0.0\",\"port\":5353,\"proto\":17,\"proc\":\"chrome.exe\",\"pid\":2100,\"user\":\"ahmet\",\"exe\":\"C:\\\\Program Files\\\\Google\\\\Chrome\\\\Application\\\\chrome.exe\"}\n";
+    assert(SSL_write(ssl, fp1, (int)strlen(fp1)) > 0);
+    assert(SSL_write(ssl, fp2, (int)strlen(fp2)) > 0);
+    assert(SSL_write(ssl, fp3, (int)strlen(fp3)) > 0);
+    assert(SSL_write(ssl, fp4, (int)strlen(fp4)) > 0);
+
+    /* True positives that MUST STILL trigger alerts:
+     * 1) nc.exe listening even on ephemeral UDP + 127.0.0.1 -> HIGH Suspicious Listener
+     * 2) Temp-folder binary listening on ephemeral TCP -> HIGH Suspicious Listener
+     * 3) Unknown non-System32 binary opening network-exposed TCP ephemeral port -> MEDIUM New Listening Port */
+    const char *tp1 = "{\"type\":\"listen\",\"ip\":\"127.0.0.1\",\"port\":54859,\"proto\":17,\"proc\":\"nc.exe\",\"pid\":9001,\"user\":\"ahmet\",\"exe\":\"C:\\\\Tools\\\\nc.exe\"}\n";
+    const char *tp2 = "{\"type\":\"listen\",\"ip\":\"0.0.0.0\",\"port\":56659,\"proto\":6,\"proc\":\"drop.exe\",\"pid\":9002,\"user\":\"ahmet\",\"exe\":\"C:\\\\Users\\\\ahmet\\\\AppData\\\\Local\\\\Temp\\\\drop.exe\"}\n";
+    const char *tp3 = "{\"type\":\"listen\",\"ip\":\"0.0.0.0\",\"port\":58836,\"proto\":6,\"proc\":\"evil.exe\",\"pid\":9003,\"user\":\"ahmet\",\"exe\":\"C:\\\\Users\\\\ahmet\\\\evil.exe\"}\n";
+    assert(SSL_write(ssl, tp1, (int)strlen(tp1)) > 0);
+    assert(SSL_write(ssl, tp2, (int)strlen(tp2)) > 0);
+    assert(SSL_write(ssl, tp3, (int)strlen(tp3)) > 0);
+
+    platform_sleep_ms(200);
     SSL_shutdown(ssl); SSL_free(ssl); SSL_CTX_free(ctx); close(fd);
 #else
     (void)port; (void)token;
@@ -442,6 +472,8 @@ static void test_agent_e2e_and_zero_spoof(void) {
     IdsGuiAlert snap[32];
     int aln = ids_get_alerts_snapshot(snap, 32);
     int saw_lolbin = 0, saw_agent_ti = 0;
+    int saw_tp_nc = 0, saw_tp_temp = 0, saw_tp_evil = 0;
+    int saw_fp_noise = 0;
     for (int i = 0; i < aln; i++) {
         if (strcmp(snap[i].sig_name, "Suspicious Process Outbound") == 0 &&
             strcmp(snap[i].process_name, "powershell.exe") == 0 &&
@@ -451,8 +483,22 @@ static void test_agent_e2e_and_zero_spoof(void) {
             strcmp(snap[i].process_name, "svchost_drop.exe") == 0 &&
             snap[i].process_pid == 7711)
             saw_agent_ti = 1;
+        if (strcmp(snap[i].sig_name, "Suspicious Listener (Agent)") == 0 &&
+            snap[i].dst_port == 54859 && strcmp(snap[i].process_name, "nc.exe") == 0)
+            saw_tp_nc = 1;
+        if (strcmp(snap[i].sig_name, "Suspicious Listener (Agent)") == 0 &&
+            snap[i].dst_port == 56659 && strcmp(snap[i].process_name, "drop.exe") == 0)
+            saw_tp_temp = 1;
+        if (strcmp(snap[i].sig_name, "New Listening Port (Agent)") == 0 &&
+            snap[i].dst_port == 58836 && strcmp(snap[i].process_name, "evil.exe") == 0)
+            saw_tp_evil = 1;
+        if (snap[i].dst_port == 54857 || snap[i].dst_port == 53867 ||
+            snap[i].dst_port == 50000 || snap[i].dst_port == 5353)
+            saw_fp_noise = 1;
     }
     assert(saw_lolbin && saw_agent_ti);
+    assert(saw_tp_nc && saw_tp_temp && saw_tp_evil);
+    assert(saw_fp_noise == 0);
 
     TelFlowEntry ag_flows[32];
     assert(telemetry_get_flows("proc:powershell.exe", ag_flows, 32) >= 1);

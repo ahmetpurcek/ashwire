@@ -168,7 +168,11 @@ static int handle_warden(struct mg_connection *conn, const WebReqCtx *ctx) {
                 web_jb_kv_int(&b, &f, "status", a->status);
                 web_jb_kv_str(&b, &f, "note", a->note);
                 web_jb_kv_str(&b, &f, "description", a->description);
-                web_jb_kv_str(&b, &f, "evidence_pcap", a->evidence_pcap);
+                {
+                    const char *ev_base = strrchr(a->evidence_pcap, '/');
+                    web_jb_kv_str(&b, &f, "evidence_pcap",
+                                  ev_base ? ev_base + 1 : a->evidence_pcap);
+                }
                 web_jb_kv_uint(&b, &f, "evidence_bits", a->evidence_bits);
                 web_jb_kv_str(&b, &f, "fp_reason", a->fp_reason);
                 ai_buf_append_char(&b, '}');
@@ -189,29 +193,59 @@ static int handle_warden(struct mg_connection *conn, const WebReqCtx *ctx) {
 
     if (strcmp(u, "/api/warden/alerts") == 0 && strcmp(m, "DELETE") == 0) {
         if (!require_admin(conn, ctx)) return 403;
-        ids_clear_alerts();
+        ids_purge_alerts();
         web_auth_audit(&ctx->session, ctx->client_ip, "warden.alerts_clear", "*", "", 200);
         return web_send_ok(conn, "Alerts cleared");
     }
 
     if (strncmp(u, "/api/warden/alerts/", 19) == 0 && strcmp(m, "DELETE") == 0) {
         if (!require_admin(conn, ctx)) return 403;
-        int idx = atoi(u + 19);
-        ids_remove_alert(idx);
-        web_auth_audit(&ctx->session, ctx->client_ip, "warden.alert_delete", u + 19, "", 200);
+        const char *id_str = u + 19;
+        char *ep = NULL;
+        unsigned long long raw_id = strtoull(id_str, &ep, 10);
+        if (!id_str[0] || !ep || *ep != '\0')
+            return web_send_error(conn, 400, "Invalid alert ID");
+        char by[16] = "";
+        web_get_query_param(conn, "by", by, sizeof(by));
+        int ok = (strcmp(by, "seq") == 0)
+                     ? ids_remove_alert_by_seq((uint64_t)raw_id)
+                     : ids_remove_alert((int)raw_id);
+        web_auth_audit(&ctx->session, ctx->client_ip, "warden.alert_delete", id_str, "", ok ? 200 : 404);
+        if (!ok) return web_send_error(conn, 404, "Alert not found");
         return web_send_ok(conn, "Alert deleted");
     }
 
     if (strncmp(u, "/api/warden/alerts/", 19) == 0 && strcmp(m, "PATCH") == 0) {
-        int idx = atoi(u + 19);
+        const char *id_str = u + 19;
+        char *ep = NULL;
+        unsigned long long raw_id = strtoull(id_str, &ep, 10);
+        if (!id_str[0] || !ep || *ep != '\0')
+            return web_send_error(conn, 400, "Invalid alert ID");
         AiJsonVal *body = web_read_json(conn, 8192);
         if (!body) return web_send_error(conn, 400, "Invalid JSON");
-        if (ai_json_obj_get(body, "status"))
-            ids_set_alert_status(idx, ai_json_obj_int(body, "status", 0));
+        char by[16] = "";
+        web_get_query_param(conn, "by", by, sizeof(by));
+        int use_seq = (strcmp(by, "seq") == 0);
+        int updated = 0;
+        int bad_status = 0;
+        if (ai_json_obj_get(body, "status")) {
+            int st_val = ai_json_obj_int(body, "status", -1);
+            if (st_val < IDS_ALERT_STATUS_NEW || st_val > IDS_ALERT_STATUS_FALSEPOS) {
+                bad_status = 1;
+            } else {
+                updated |= use_seq ? ids_set_alert_status_by_seq((uint64_t)raw_id, st_val)
+                                   : ids_set_alert_status((int)raw_id, st_val);
+            }
+        }
         const char *note = ai_json_obj_str(body, "note");
-        if (note) ids_set_alert_note(idx, note);
+        if (!bad_status && note) {
+            updated |= use_seq ? ids_set_alert_note_by_seq((uint64_t)raw_id, note)
+                               : ids_set_alert_note((int)raw_id, note);
+        }
         ai_json_free(body);
-        web_auth_audit(&ctx->session, ctx->client_ip, "warden.alert_triage", u + 19, "", 200);
+        if (bad_status) return web_send_error(conn, 400, "Invalid triage status (must be 0..3)");
+        web_auth_audit(&ctx->session, ctx->client_ip, "warden.alert_triage", id_str, "", updated ? 200 : 404);
+        if (!updated) return web_send_error(conn, 404, "Alert not found");
         return web_send_ok(conn, "Alert updated");
     }
 
@@ -239,24 +273,41 @@ static int handle_warden(struct mg_connection *conn, const WebReqCtx *ctx) {
             return rc;
         }
         if (strcmp(m, "POST") == 0) {
+            if (!require_admin(conn, ctx)) return 403;
             AiJsonVal *body = web_read_json(conn, 4096);
             if (!body) return web_send_error(conn, 400, "Invalid JSON");
             const char *sig = ai_json_obj_str(body, "sig_pattern");
             const char *hip = ai_json_obj_str(body, "host_ip");
             const char *ext = ai_json_obj_str(body, "extra");
             const char *rsn = ai_json_obj_str(body, "reason");
+            int has_sig = (sig && sig[0] != '\0');
+            int has_hip = (hip && hip[0] != '\0');
+            int has_ext = (ext && ext[0] != '\0');
+            if (!has_sig && !has_hip && !has_ext) {
+                ai_json_free(body);
+                return web_send_error(conn, 400, "At least one match field (sig_pattern, host_ip, or extra) is required");
+            }
             long long id = ids_suppress_add(sig ? sig : "", hip ? hip : "", ext ? ext : "", rsn ? rsn : "");
             ai_json_free(body);
             web_auth_audit(&ctx->session, ctx->client_ip, "warden.suppress_add", sig ? sig : "", "", id > 0 ? 200 : 400);
             if (id <= 0) return web_send_error(conn, 400, "Failed to add suppression rule");
-            return web_send_ok(conn, "Suppression rule added");
+            AiBuf b; ai_buf_init(&b);
+            ai_buf_appendf(&b, "{\"ok\":true,\"id\":%lld,\"message\":\"Suppression rule added\"}", id);
+            int rc = web_send_buf(conn, 200, &b);
+            ai_buf_free(&b);
+            return rc;
         }
     }
 
     if (strncmp(u, "/api/warden/suppress/", 21) == 0 && strcmp(m, "DELETE") == 0) {
-        long long id = strtoll(u + 21, NULL, 10);
-        ids_suppress_remove(id);
-        web_auth_audit(&ctx->session, ctx->client_ip, "warden.suppress_del", u + 21, "", 200);
+        if (!require_admin(conn, ctx)) return 403;
+        char *ep = NULL;
+        long long id = strtoll(u + 21, &ep, 10);
+        if (!ep || *ep != '\0' || id <= 0)
+            return web_send_error(conn, 400, "Invalid suppression rule ID");
+        int rc = ids_suppress_remove(id);
+        web_auth_audit(&ctx->session, ctx->client_ip, "warden.suppress_del", u + 21, "", rc == 0 ? 200 : 404);
+        if (rc != 0) return web_send_error(conn, 404, "Suppression rule not found");
         return web_send_ok(conn, "Suppression removed");
     }
 
@@ -464,25 +515,102 @@ static int handle_warden(struct mg_connection *conn, const WebReqCtx *ctx) {
             if (!body) return web_send_error(conn, 400, "Invalid JSON");
             const char *fname = ai_json_obj_str(body, "filename");
             const char *content = ai_json_obj_str(body, "content");
-            if (!fname || !web_valid_filename(fname) || !content) {
+            if (!fname || !web_valid_filename(fname) || !content || !content[0]) {
                 ai_json_free(body);
-                return web_send_error(conn, 400, "Valid filename and rules content required");
+                return web_send_error(conn, 400, "Valid filename and non-empty rules content required");
             }
-            char rdir[448], fpath[512];
+            /* Validate allowed rule file extensions */
+            size_t flen = strlen(fname);
+            int ext_ok = (flen > 6 && strcasecmp(fname + flen - 6, ".rules") == 0) ||
+                         (flen > 4 && strcasecmp(fname + flen - 4, ".rls") == 0) ||
+                         (flen > 4 && strcasecmp(fname + flen - 4, ".txt") == 0) ||
+                         (flen > 5 && strcasecmp(fname + flen - 5, ".conf") == 0);
+            if (!ext_ok) {
+                ai_json_free(body);
+                return web_send_error(conn, 400, "Rule filename must end with .rules, .rls, .txt, or .conf");
+            }
+            /* Line-by-line dry-run syntax validation before persisting */
+            int valid_lines = 0;
+            int line_no = 0;
+            int first_err_line = 0;
+            char first_err_msg[128] = "";
+            const char *lp = content;
+            while (*lp) {
+                line_no++;
+                const char *nl = strchr(lp, '\n');
+                size_t llen = nl ? (size_t)(nl - lp) : strlen(lp);
+                const char *s = lp;
+                const char *e = lp + llen;
+                while (s < e && (*s == ' ' || *s == '\t' || *s == '\r')) s++;
+                while (e > s && (e[-1] == ' ' || e[-1] == '\t' || e[-1] == '\r')) e--;
+                if (s < e && *s != '#') {
+                    size_t slen = (size_t)(e - s);
+                    int act_ok = (slen > 6 && strncasecmp(s, "alert ", 6) == 0) ||
+                                 (slen > 5 && strncasecmp(s, "drop ", 5) == 0) ||
+                                 (slen > 7 && strncasecmp(s, "reject ", 7) == 0) ||
+                                 (slen > 5 && strncasecmp(s, "pass ", 5) == 0);
+                    const char *op = memchr(s, '(', slen);
+                    const char *cp = (op && e[-1] == ')') ? (e - 1) : NULL;
+                    if (!act_ok) {
+                        if (!first_err_line) {
+                            first_err_line = line_no;
+                            snprintf(first_err_msg, sizeof(first_err_msg),
+                                     "Syntax error on line %d: expected alert/drop/reject/pass action", line_no);
+                        }
+                    } else if (!op || !cp || cp <= op + 1) {
+                        if (!first_err_line) {
+                            first_err_line = line_no;
+                            snprintf(first_err_msg, sizeof(first_err_msg),
+                                     "Syntax error on line %d: missing rule options block (...)", line_no);
+                        }
+                    } else {
+                        valid_lines++;
+                    }
+                }
+                if (!nl) break;
+                lp = nl + 1;
+            }
+            if (first_err_line > 0 || valid_lines == 0) {
+                ai_json_free(body);
+                return web_send_error(conn, 400,
+                    first_err_msg[0] ? first_err_msg
+                                     : "No valid Suricata rule lines found (expected alert/drop/reject/pass)");
+            }
+            char rdir[448], fpath[512], tmppath[528];
             if (ash_config_path("rules", rdir, sizeof(rdir)) != 0) {
                 ai_json_free(body);
                 return web_send_error(conn, 500, "Config dir unavailable");
             }
             ash_ensure_dir(rdir, 0700);
             snprintf(fpath, sizeof(fpath), "%s/%s", rdir, fname);
-            FILE *f = fopen(fpath, "wb");
+            snprintf(tmppath, sizeof(tmppath), "%s/.%s.tmp", rdir, fname);
+            FILE *f = fopen(tmppath, "wb");
             if (!f) { ai_json_free(body); return web_send_error(conn, 500, "Write failed"); }
-            fwrite(content, 1, strlen(content), f);
+            size_t clen = strlen(content);
+            int w_ok = (fwrite(content, 1, clen, f) == clen);
             fclose(f);
-            wardensig_rules_reload();
+            if (!w_ok || rename(tmppath, fpath) != 0) {
+                unlink(tmppath);
+                ai_json_free(body);
+                return web_send_error(conn, 500, "Failed saving rule file");
+            }
+            /* Rebuild Aho-Corasick automaton + update g_ids.rule_count atomically */
+            int total_rules = ids_rules_reload();
+            int ext_loaded  = wardensig_ext_rule_count();
+            int ext_skipped = wardensig_ext_rule_skipped_count();
+            char fname_copy[128];
+            snprintf(fname_copy, sizeof(fname_copy), "%s", fname);
             ai_json_free(body);
-            web_auth_audit(&ctx->session, ctx->client_ip, "warden.rules_upload", fname, "", 200);
-            return web_send_ok(conn, "Suricata rules uploaded and reloaded");
+            web_auth_audit(&ctx->session, ctx->client_ip, "warden.rules_upload", fname_copy, "", 200);
+            AiBuf b; ai_buf_init(&b);
+            ai_buf_append_str(&b, "{\"ok\":true,\"filename\":");
+            ai_buf_append_json_str(&b, fname_copy);
+            ai_buf_appendf(&b, ",\"ext_rules_loaded\":%d,\"ext_rules_skipped\":%d,\"total_rules\":%d,"
+                           "\"message\":\"Suricata rules uploaded and Aho-Corasick reloaded\"}",
+                           ext_loaded, ext_skipped, total_rules);
+            int rc = web_send_buf(conn, 200, &b);
+            ai_buf_free(&b);
+            return rc;
         }
     }
 
@@ -524,8 +652,12 @@ static int handle_warden(struct mg_connection *conn, const WebReqCtx *ctx) {
                 int exmb = ai_json_obj_int(beh, "min_exfil_mb", 0);
                 if (lsec > 604800) lsec = 604800;
                 if (msmp > 500) msmp = 500;
+                if (exmb > 10240) exmb = 10240;
                 uint64_t exb = exmb > 0 ? (uint64_t)exmb * 1024ULL * 1024ULL : 0ULL;
                 behavior_set_params(lsec, msmp, exb);
+                if (lsec >= 0) ash_settings_set_int("warden.beh_learning_sec", lsec);
+                if (msmp > 0)  ash_settings_set_int("warden.beh_min_samples", msmp);
+                if (exmb > 0)  ash_settings_set_int("warden.beh_min_exfil_mb", exmb);
             }
             const AiJsonVal *sw = ai_json_obj_get(body, "scan_window");
             if (sw && sw->type == AI_JSON_OBJECT) {
@@ -533,7 +665,15 @@ static int handle_warden(struct mg_connection *conn, const WebReqCtx *ctx) {
                 int mw = ai_json_obj_int(sw, "max_window_sec", 0);
                 int ms = ai_json_obj_int(sw, "min_span_sec", 0);
                 int lt = ai_json_obj_int(sw, "long_unique_thr", 0);
+                if (ig > 0) { if (ig < 5) ig = 5; if (ig > 3600) ig = 3600; }
+                if (mw > 0) { if (mw < 30) mw = 30; if (mw > 86400) mw = 86400; }
+                if (ms > 0) { if (ms < 1) ms = 1; if (ms > 3600) ms = 3600; }
+                if (lt > 0) { if (lt < 3) lt = 3; if (lt > 500) lt = 500; }
                 ids_set_scan_window_params(ig, mw, ms, lt);
+                if (ig > 0) ash_settings_set_int("warden.scan_idle_gap", ig);
+                if (mw > 0) ash_settings_set_int("warden.scan_max_window", mw);
+                if (ms > 0) ash_settings_set_int("warden.scan_min_span", ms);
+                if (lt > 0) ash_settings_set_int("warden.scan_long_thr", lt);
             }
             ai_json_free(body);
             web_auth_audit(&ctx->session, ctx->client_ip, "warden.tuning_update", "warden", "", 200);
@@ -543,7 +683,7 @@ static int handle_warden(struct mg_connection *conn, const WebReqCtx *ctx) {
 
     if (strcmp(u, "/api/warden/behavior/reset") == 0 && strcmp(m, "POST") == 0) {
         if (!require_admin(conn, ctx)) return 403;
-        behavior_reset();
+        behavior_reset_persistent();
         web_auth_audit(&ctx->session, ctx->client_ip, "warden.behavior_reset", "behavior", "", 200);
         return web_send_ok(conn, "Behavioral baseline reset");
     }
@@ -566,11 +706,13 @@ static int handle_siphon(struct mg_connection *conn, const WebReqCtx *ctx) {
         ScanResults scan;
         engine_runtime_get_scan(&scan);
         int ok = 1;
+        int cap_mode = 2;
         if (!demo_is_active()) {
             if (iface && iface[0]) snprintf(scan.local_iface, sizeof(scan.local_iface), "%s", iface);
+            if (!scan.local_iface[0]) platform_get_default_interface(scan.local_iface, sizeof(scan.local_iface));
             if (target && target[0]) {
                 scope_add(target);
-                scope_capture_start_for(target, &scan);
+                scope_capture_start_mitm_for(target, &scan);
             } else if (passive_only) {
                 full_monitor_start(scan.local_iface[0] ? scan.local_iface : NULL);
             } else {
@@ -580,13 +722,19 @@ static int handle_siphon(struct mg_connection *conn, const WebReqCtx *ctx) {
                 if (scope_count() > 0) scope_capture_start_all(&scan);
                 else full_monitor_start(scan.local_iface[0] ? scan.local_iface : NULL);
             }
-            if (full_monitor_get_mode() == 0) ok = 0;
+            /* monitor_thread opens pcap asynchronously; wait up to 1.5s for it to initialize */
+            for (int w = 0; w < 150 && full_monitor_get_mode() == 0; w++)
+                platform_sleep_ms(10);
+            cap_mode = full_monitor_get_mode();
+            if (cap_mode == 0) ok = 0;
         }
         if (body) ai_json_free(body);
         web_auth_audit(&ctx->session, ctx->client_ip, "siphon.start", target ? target : "", "", ok ? 200 : 500);
         if (!ok)
             return web_send_error(conn, 500, "Live packet capture requires root or CAP_NET_RAW (start ashwire with sudo)");
-        return web_send_ok(conn, "Packet capture started");
+        return web_send_ok(conn, cap_mode == 1
+            ? "Capture started in /proc/net fallback mode (run with sudo for full pcap/MITM)"
+            : "Packet capture started");
     }
 
     if (strcmp(u, "/api/siphon/stop") == 0 && strcmp(m, "POST") == 0) {
@@ -609,15 +757,27 @@ static int handle_siphon(struct mg_connection *conn, const WebReqCtx *ctx) {
         int start = body ? ai_json_obj_bool(body, "start", 1) : 1;
         const char *path = body ? ai_json_obj_str(body, "path") : NULL;
         int rc = 0;
+        char full_path[512] = "";
         if (start) {
-            const char *use_path = (path && path[0]) ? path : "/tmp/ashwire.pcap";
-            rc = full_monitor_pcap_record_start(use_path);
+            const char *fname = (path && path[0]) ? path : "ashwire_capture.pcap";
+            if (!web_valid_filename(fname)) {
+                if (body) ai_json_free(body);
+                web_auth_audit(&ctx->session, ctx->client_ip, "siphon.record_start",
+                               path ? path : "", "rejected path", 400);
+                return web_send_error(conn, 400, "Invalid capture filename (basename only, no path separators)");
+            }
+            char cdir[400];
+            if (ash_data_path("captures", cdir, sizeof(cdir)) != 0)
+                snprintf(cdir, sizeof(cdir), "/tmp/ashwire/captures");
+            ash_ensure_dir(cdir, 0700);
+            snprintf(full_path, sizeof(full_path), "%s/%s", cdir, fname);
+            rc = full_monitor_pcap_record_start(full_path);
         } else {
             full_monitor_pcap_record_stop();
         }
         if (body) ai_json_free(body);
         web_auth_audit(&ctx->session, ctx->client_ip, start ? "siphon.record_start" : "siphon.record_stop",
-                       path ? path : "", "", rc == 0 ? 200 : 500);
+                       full_path[0] ? full_path : "", "", rc == 0 ? 200 : 500);
         if (start && rc != 0) return web_send_error(conn, 500, "Failed to open PCAP file for recording");
         return web_send_ok(conn, start ? "PCAP disk recording started" : "PCAP disk recording stopped");
     }
@@ -688,8 +848,12 @@ static int handle_siphon(struct mg_connection *conn, const WebReqCtx *ctx) {
 
     if (strcmp(u, "/api/siphon/flight-recorder/flush") == 0 && strcmp(m, "POST") == 0) {
         if (!require_admin(conn, ctx)) return 403;
-        int flushed = flight_rec_flush_pending();
-        web_auth_audit(&ctx->session, ctx->client_ip, "siphon.flight_rec_flush", "flight_rec", "", 200);
+        int before = flight_rec_pending_count();
+        int rc_fl = flight_rec_flush_pending();
+        int after = flight_rec_pending_count();
+        int flushed = (rc_fl == 0 && before > after) ? (before - after) : 0;
+        web_auth_audit(&ctx->session, ctx->client_ip, "siphon.flight_rec_flush", "flight_rec", "", rc_fl == 0 ? 200 : 500);
+        if (rc_fl != 0) return web_send_error(conn, 500, "Flight Recorder is not active");
         AiBuf b; ai_buf_init(&b);
         ai_buf_appendf(&b, "{\"ok\":true,\"flushed\":%d,\"message\":\"Flushed %d pending evidence capture(s)\"}",
                        flushed, flushed);
@@ -745,7 +909,7 @@ static int handle_siphon(struct mg_connection *conn, const WebReqCtx *ctx) {
         snprintf(tmp, sizeof(tmp), "/tmp/ashwire_siphon_%ld.pcap", (long)time(NULL));
         int rc = siphon_export_pcap(tmp, pkts, got, err, sizeof(err));
         free(pkts);
-        if (rc != 0) return web_send_error(conn, 500, err[0] ? err : "PCAP export failed");
+        if (rc <= 0) return web_send_error(conn, 500, err[0] ? err : "PCAP export failed");
         int sr = web_send_file_download(conn, tmp, "application/vnd.tcpdump.pcap", "ashwire-capture.pcap");
         unlink(tmp);
         return sr;
@@ -772,29 +936,40 @@ static int handle_siphon(struct mg_connection *conn, const WebReqCtx *ctx) {
         AiBuf b; ai_buf_init(&b);
         ai_buf_appendf(&b, "{\"filter_valid\":%s,\"capture_mode\":%d,\"ring_total\":%d,\"packets\":[",
                        valid_expr ? "true" : "false", full_monitor_get_mode(), total_in_ring);
-        int matched = 0, emitted = 0;
+        int *match_idx = got > 0 ? (int *)malloc((size_t)got * sizeof(int)) : NULL;
+        int matched = 0;
         for (int i = 0; i < got; i++) {
             if (expr[0] && valid_expr && !filter_engine_packet_matches(&pkts[i], expr)) continue;
-            if (matched >= offset && emitted < limit) {
-                if (emitted > 0) ai_buf_append_char(&b, ',');
-                ai_buf_append_char(&b, '{');
-                int f = 1;
-                web_jb_kv_int(&b, &f, "num", pkts[i].packet_number);
-                web_jb_kv_dbl(&b, &f, "ts", pkts[i].timestamp);
-                web_jb_kv_str(&b, &f, "src_ip", pkts[i].src_ip);
-                web_jb_kv_str(&b, &f, "src_port", pkts[i].src_port);
-                web_jb_kv_str(&b, &f, "dst_ip", pkts[i].dst_ip);
-                web_jb_kv_str(&b, &f, "dst_port", pkts[i].dst_port);
-                web_jb_kv_str(&b, &f, "protocol", pkts[i].protocol);
-                web_jb_kv_int(&b, &f, "length", pkts[i].length);
-                web_jb_kv_str(&b, &f, "flags", pkts[i].flags);
-                web_jb_kv_str(&b, &f, "domain", pkts[i].app_domain);
-                web_jb_kv_str(&b, &f, "info", pkts[i].info);
-                ai_buf_append_char(&b, '}');
-                emitted++;
-            }
+            if (match_idx) match_idx[matched] = i;
             matched++;
         }
+        /* Return the NEWEST `limit` matching packets (offset=0 => tail of ring),
+         * kept in chronological order so live capture streams continuously. */
+        int end_pos = matched - offset;
+        if (end_pos < 0) end_pos = 0;
+        int start_pos = end_pos - limit;
+        if (start_pos < 0) start_pos = 0;
+        int emitted = 0;
+        for (int m_i = start_pos; match_idx && m_i < end_pos; m_i++) {
+            int i = match_idx[m_i];
+            if (emitted > 0) ai_buf_append_char(&b, ',');
+            ai_buf_append_char(&b, '{');
+            int f = 1;
+            web_jb_kv_int(&b, &f, "num", pkts[i].packet_number);
+            web_jb_kv_dbl(&b, &f, "ts", pkts[i].timestamp);
+            web_jb_kv_str(&b, &f, "src_ip", pkts[i].src_ip);
+            web_jb_kv_str(&b, &f, "src_port", pkts[i].src_port);
+            web_jb_kv_str(&b, &f, "dst_ip", pkts[i].dst_ip);
+            web_jb_kv_str(&b, &f, "dst_port", pkts[i].dst_port);
+            web_jb_kv_str(&b, &f, "protocol", pkts[i].protocol);
+            web_jb_kv_int(&b, &f, "length", pkts[i].length);
+            web_jb_kv_str(&b, &f, "flags", pkts[i].flags);
+            web_jb_kv_str(&b, &f, "domain", pkts[i].app_domain);
+            web_jb_kv_str(&b, &f, "info", pkts[i].info);
+            ai_buf_append_char(&b, '}');
+            emitted++;
+        }
+        free(match_idx);
         char bpf_cur[160] = "", rec_path[256] = "", own_mac[32] = "", act_slots[512] = "";
         full_monitor_get_bpf(bpf_cur, sizeof(bpf_cur));
         full_monitor_pcap_record_path(rec_path, sizeof(rec_path));
@@ -950,12 +1125,27 @@ static int handle_siphon(struct mg_connection *conn, const WebReqCtx *ctx) {
         ai_buf_init(&s2c);
         for (int i = 0; i < got; i++) {
             int sp = atoi(pkts[i].src_port), dp = atoi(pkts[i].dst_port);
+            AiBuf *dst_buf = NULL;
             if (strcmp(pkts[i].src_ip, ipa) == 0 && sp == pa &&
                 strcmp(pkts[i].dst_ip, ipb) == 0 && dp == pb) {
-                if (pkts[i].raw_len > 0) ai_buf_append(&c2s, pkts[i].raw_data, (size_t)pkts[i].raw_len);
+                dst_buf = &c2s;
             } else if (strcmp(pkts[i].src_ip, ipb) == 0 && sp == pb &&
                        strcmp(pkts[i].dst_ip, ipa) == 0 && dp == pa) {
-                if (pkts[i].raw_len > 0) ai_buf_append(&s2c, pkts[i].raw_data, (size_t)pkts[i].raw_len);
+                dst_buf = &s2c;
+            }
+            if (!dst_buf || pkts[i].raw_len <= 0) continue;
+            /* Extract TCP payload only (skip Ethernet/IP/TCP headers) so Follow Stream
+             * and TLS decryption receive clean application-layer bytes. */
+            int pay_off = -1;
+            for (int li = 0; li < pkts[i].layer_count && li < MAX_LAYERS; li++) {
+                if (pkts[i].layers[li].type == LAYER_TCP) {
+                    pay_off = pkts[i].layers[li].offset + pkts[i].layers[li].length;
+                    break;
+                }
+            }
+            if (pay_off >= 0 && pay_off < pkts[i].raw_len) {
+                ai_buf_append(dst_buf, (const char *)(pkts[i].raw_data + pay_off),
+                              (size_t)(pkts[i].raw_len - pay_off));
             }
         }
         free(pkts);
@@ -1629,6 +1819,8 @@ static int handle_arbiter(struct mg_connection *conn, const WebReqCtx *ctx) {
             web_jb_kv_bool(&b, &sf, "enabled", st.enabled);
             web_jb_kv_bool(&b, &sf, "raw_ready", st.raw_ready);
             web_jb_kv_bool(&b, &sf, "fw_ready", st.fw_ready);
+            web_jb_kv_bool(&b, &sf, "mitm_running", arp_spoof_is_running());
+            web_jb_kv_int(&b, &sf, "capture_mode", full_monitor_get_mode());
             web_jb_kv_uint(&b, &sf, "sinkholed", st.sinkholed);
             web_jb_kv_uint(&b, &sf, "rst_sent", st.rst_sent);
             web_jb_kv_uint(&b, &sf, "sent_total", st.sent_total);
@@ -1661,13 +1853,38 @@ static int handle_arbiter(struct mg_connection *conn, const WebReqCtx *ctx) {
             const char *dom = ai_json_obj_str(body, "domain");
             int mode = ai_json_obj_int(body, "mode", ARB_MODE_BOTH);
             if (!dom || !dom[0]) { ai_json_free(body); return web_send_error(conn, 400, "domain is required"); }
-            int rc = arbiter_add_rule((ip && ip[0]) ? ip : "*", dom, mode);
-            if (rc >= 0 && !demo_is_active()) {
-                storage_save_arbiter_rule((ip && ip[0]) ? ip : "*", dom, mode);
-                arbiter_fw_prime((ip && ip[0]) ? ip : "*", dom);
+            const char *use_ip = (ip && ip[0]) ? ip : "*";
+
+            /* Ensure Arbiter has network interface context before adding rule */
+            ScanResults scan;
+            engine_runtime_get_scan(&scan);
+            if (!demo_is_active()) {
+                if (!scan.local_iface[0]) platform_get_default_interface(scan.local_iface, sizeof(scan.local_iface));
+                if (scan.local_iface[0]) arbiter_set_iface(scan.local_iface);
+                if (scan.local_ip[0]) arbiter_set_own_ip(scan.local_ip);
             }
+
+            /* arbiter_add_rule() handles priming iptables/nftables and SQLite persistence */
+            int rc = arbiter_add_rule(use_ip, dom, mode);
+
+            /* Live enforcement bridge: remote LAN hosts need traffic routed via this
+             * engine (MITM or SPAN) for DNS sinkhole / TCP RST / FORWARD DROP to act. */
+            if (rc >= 0 && !demo_is_active() && !arbiter_backend_active()) {
+                int is_remote = (strcmp(use_ip, "*") != 0 &&
+                                 (!scan.local_ip[0] || strcmp(use_ip, scan.local_ip) != 0) &&
+                                 (!scan.gateway_ip[0] || strcmp(use_ip, scan.gateway_ip) != 0));
+                if (is_remote) {
+                    scope_add(use_ip);
+                    if (!arp_spoof_is_running() && !full_monitor_mirror_suspected()) {
+                        scope_capture_start_all(&scan);
+                    }
+                } else if (full_monitor_get_mode() == 0 && scan.local_iface[0]) {
+                    full_monitor_start(scan.local_iface);
+                }
+            }
+
             ai_json_free(body);
-            web_auth_audit(&ctx->session, ctx->client_ip, "arbiter.rule_add", dom, ip ? ip : "*", rc >= 0 ? 200 : 400);
+            web_auth_audit(&ctx->session, ctx->client_ip, "arbiter.rule_add", dom, use_ip, rc >= 0 ? 200 : 400);
             if (rc < 0) return web_send_error(conn, 400, "Failed to add block rule");
             return web_send_ok(conn, "Domain block rule added");
         }
@@ -1698,10 +1915,6 @@ static int handle_arbiter(struct mg_connection *conn, const WebReqCtx *ctx) {
         ArbiterRule r;
         if (arbiter_get_rule(idx, &r) == 0) {
             arbiter_remove_rule(idx);
-            if (!demo_is_active()) {
-                storage_delete_arbiter_rule(r.ip, r.domain);
-                arbiter_fw_unblock_domain(r.ip, r.domain);
-            }
             web_auth_audit(&ctx->session, ctx->client_ip, "arbiter.rule_del", r.domain, r.ip, 200);
         }
         return web_send_ok(conn, "Rule removed");
@@ -1763,8 +1976,27 @@ static int handle_arbiter(struct mg_connection *conn, const WebReqCtx *ctx) {
             int dn = ai_json_obj_int(body, "down_kbps", 0);
             int up = ai_json_obj_int(body, "up_kbps", 0);
             if (!ip || !ip[0]) { ai_json_free(body); return web_send_error(conn, 400, "ip is required"); }
+
+            ScanResults scan;
+            engine_runtime_get_scan(&scan);
+            if (!demo_is_active()) {
+                if (!scan.local_iface[0]) platform_get_default_interface(scan.local_iface, sizeof(scan.local_iface));
+                if (scan.local_iface[0]) arbiter_set_iface(scan.local_iface);
+                if (scan.local_ip[0]) arbiter_set_own_ip(scan.local_ip);
+            }
+
             int rc = arbiter_ratelimit_set(ip, dn, up);
-            if (rc == ARB_RL_OK && !demo_is_active()) storage_save_ratelimit(ip, (uint32_t)dn, (uint32_t)up);
+            if (rc == ARB_RL_OK && !demo_is_active()) {
+                storage_save_ratelimit(ip, (uint32_t)dn, (uint32_t)up);
+                int is_remote = ((!scan.local_ip[0] || strcmp(ip, scan.local_ip) != 0) &&
+                                 (!scan.gateway_ip[0] || strcmp(ip, scan.gateway_ip) != 0));
+                if (is_remote && (dn > 0 || up > 0)) {
+                    scope_add(ip);
+                    if (!arp_spoof_is_running() && !full_monitor_mirror_suspected()) {
+                        scope_capture_start_all(&scan);
+                    }
+                }
+            }
             ai_json_free(body);
             char p[96]; snprintf(p, sizeof(p), "{\"down\":%d,\"up\":%d}", dn, up);
             web_auth_audit(&ctx->session, ctx->client_ip, "arbiter.ratelimit_set", ip, p, rc == ARB_RL_OK ? 200 : 400);
@@ -1800,27 +2032,37 @@ static int handle_arbiter(struct mg_connection *conn, const WebReqCtx *ctx) {
             if (!require_admin(conn, ctx)) return 403;
             AiJsonVal *body = web_read_json(conn, 8192);
             if (!body) return web_send_error(conn, 400, "Invalid JSON");
+            int doh_err = 0;
             if (ai_json_obj_get(body, "doh_block")) {
                 int doh = ai_json_obj_bool(body, "doh_block", 0);
                 arbiter_doh_block_set(doh);
-                if (!demo_is_active()) arbiter_doh_block_apply(doh);
+                if (!demo_is_active() && arbiter_doh_block_apply(doh) != 0) doh_err = 1;
             }
             const char *btype = ai_json_obj_str(body, "type");
+            int cfg_err = 0;
             if (btype && btype[0]) {
-                ArbiterBackendConfig cfg;
-                memset(&cfg, 0, sizeof(cfg));
-                cfg.type = (ArbiterBackendType)arbiter_backend_parse_type(btype);
-                const char *s;
-                if ((s = ai_json_obj_str(body, "endpoint")) != NULL) snprintf(cfg.endpoint, sizeof(cfg.endpoint), "%s", s);
-                if ((s = ai_json_obj_str(body, "username")) != NULL) snprintf(cfg.username, sizeof(cfg.username), "%s", s);
-                if ((s = ai_json_obj_str(body, "password")) != NULL) snprintf(cfg.password, sizeof(cfg.password), "%s", s);
-                if ((s = ai_json_obj_str(body, "token")) != NULL) snprintf(cfg.token, sizeof(cfg.token), "%s", s);
-                cfg.tls_verify = ai_json_obj_bool(body, "tls_verify", 1);
-                cfg.timeout_ms = 2500;
-                arbiter_backend_configure(&cfg);
+                int parsed = arbiter_backend_parse_type(btype);
+                if (parsed < 0) {
+                    cfg_err = 1;
+                } else {
+                    ArbiterBackendConfig cfg;
+                    memset(&cfg, 0, sizeof(cfg));
+                    cfg.type = (ArbiterBackendType)parsed;
+                    const char *s;
+                    if ((s = ai_json_obj_str(body, "endpoint")) != NULL) snprintf(cfg.endpoint, sizeof(cfg.endpoint), "%s", s);
+                    if ((s = ai_json_obj_str(body, "username")) != NULL) snprintf(cfg.username, sizeof(cfg.username), "%s", s);
+                    if ((s = ai_json_obj_str(body, "password")) != NULL) snprintf(cfg.password, sizeof(cfg.password), "%s", s);
+                    if ((s = ai_json_obj_str(body, "token")) != NULL) snprintf(cfg.token, sizeof(cfg.token), "%s", s);
+                    cfg.tls_verify = ai_json_obj_bool(body, "tls_verify", 1);
+                    cfg.timeout_ms = 2500;
+                    if (arbiter_backend_configure(&cfg) != 0) cfg_err = 1;
+                }
             }
             ai_json_free(body);
-            web_auth_audit(&ctx->session, ctx->client_ip, "arbiter.backend_update", btype ? btype : "doh", "", 200);
+            web_auth_audit(&ctx->session, ctx->client_ip, "arbiter.backend_update", btype ? btype : "doh", "",
+                           (cfg_err || doh_err) ? 400 : 200);
+            if (cfg_err) return web_send_error(conn, 400, "Invalid router backend type or endpoint URL");
+            if (doh_err) return web_send_error(conn, 500, "Failed to apply DoH/DoT firewall rules (root required)");
             return web_send_ok(conn, "Arbiter backend updated");
         }
     }
@@ -1828,7 +2070,7 @@ static int handle_arbiter(struct mg_connection *conn, const WebReqCtx *ctx) {
     return 0;
 }
 
-/* ==================== AEGIS (Sentinel) ==================== */
+/* ==================== AEGIS SOAR ==================== */
 
 static int handle_aegis(struct mg_connection *conn, const WebReqCtx *ctx) {
     const char *m = ctx->method;
@@ -1866,7 +2108,7 @@ static int handle_aegis(struct mg_connection *conn, const WebReqCtx *ctx) {
             aegis_set_mode((AegisMode)mode);
             ai_json_free(body);
             web_auth_audit(&ctx->session, ctx->client_ip, "aegis.mode_set", aegis_mode_name((AegisMode)mode), "", 200);
-            return web_send_ok(conn, "Sentinel mode updated");
+            return web_send_ok(conn, "AEGIS mode updated");
         }
     }
 

@@ -148,7 +148,7 @@ export function WardenPage({
 
   useEffect(() => {
     if (selected) setNoteDraft(selected.note || '');
-  }, [selected?.index]);
+  }, [selected?.seq, selected?.index]);
 
   useEffect(() => {
     if (mainTab === 'traffic') loadLogs();
@@ -162,9 +162,13 @@ export function WardenPage({
   const medN = rawAlerts.filter((a) => a.severity.toUpperCase() === 'MEDIUM').length;
   const lowN = rawAlerts.filter((a) => a.severity.toUpperCase() === 'LOW').length;
 
-  async function updateAlert(idx: number, patch: { status?: number; note?: string }) {
+  function alertApiPath(a: Pick<WardenAlert, 'index' | 'seq'>) {
+    return a.seq > 0 ? `/api/warden/alerts/${a.seq}?by=seq` : `/api/warden/alerts/${a.index}`;
+  }
+
+  async function updateAlert(a: Pick<WardenAlert, 'index' | 'seq'>, patch: { status?: number; note?: string }) {
     try {
-      await api.patch(`/api/warden/alerts/${idx}`, patch);
+      await api.patch(alertApiPath(a), patch);
       push('Alert updated');
       loadAlerts();
     } catch (err) {
@@ -172,9 +176,9 @@ export function WardenPage({
     }
   }
 
-  async function deleteAlert(idx: number) {
+  async function deleteAlert(a: Pick<WardenAlert, 'index' | 'seq'>) {
     try {
-      await api.del(`/api/warden/alerts/${idx}`);
+      await api.del(alertApiPath(a));
       push('Alert deleted');
       setSelected(null);
       loadAlerts();
@@ -206,7 +210,7 @@ export function WardenPage({
     }
   }
 
-  const totalRules = (alertsResp?.stats.rules ?? 0) + (rulesInfo?.ext_rules_loaded ?? 0);
+  const totalRules = alertsResp?.stats.rules ?? (22 + (rulesInfo?.ext_rules_loaded ?? 0));
   const riskyCount = (risky?.hosts || []).filter((h) => h.attack_score >= 15 || h.victim_score >= 15).length;
 
   return (
@@ -685,7 +689,7 @@ export function WardenPage({
                               <button
                                 type="button"
                                 className="btn btn-ghost btn-sm warden-row-delete"
-                                onClick={() => deleteAlert(a.index)}
+                                onClick={() => deleteAlert(a)}
                                 aria-label="Delete alert"
                               >
                                 <X size={14} strokeWidth={1.5} aria-hidden="true" />
@@ -821,10 +825,16 @@ export function WardenPage({
                   e.preventDefault();
                   if (!ruleBody.trim()) return;
                   try {
-                    await api.post('/api/warden/rules', { filename: ruleFile.trim(), content: ruleBody });
-                    push('Suricata rules uploaded & reloaded');
+                    const res = await api.post<{ ext_rules_loaded?: number; ext_rules_skipped?: number }>(
+                      '/api/warden/rules',
+                      { filename: ruleFile.trim(), content: ruleBody },
+                    );
+                    push(
+                      `Suricata rules reloaded (${res.ext_rules_loaded ?? 0} loaded, ${res.ext_rules_skipped ?? 0} skipped)`,
+                    );
                     setRuleBody('');
                     loadSide();
+                    loadAlerts();
                   } catch (err) {
                     push(err instanceof Error ? err.message : 'Upload failed', 'error');
                   }
@@ -1066,10 +1076,12 @@ export function WardenPage({
                   {selected.evidence_pcap ? (
                     <a
                       className="btn btn-sm btn-amber"
-                      href={`/api/siphon/evidence/${encodeURIComponent(selected.evidence_pcap)}`}
+                      href={`/api/siphon/evidence/${encodeURIComponent(
+                        selected.evidence_pcap.split('/').pop() || selected.evidence_pcap,
+                      )}`}
                     >
                       <Download size={14} strokeWidth={1.5} aria-hidden="true" />
-                      Download {selected.evidence_pcap}
+                      Download {selected.evidence_pcap.split('/').pop() || selected.evidence_pcap}
                     </a>
                   ) : (
                     <span className="muted">No packet capture attached to this alert</span>
@@ -1090,7 +1102,7 @@ export function WardenPage({
                   <button
                     type="button"
                     className="btn"
-                    onClick={() => updateAlert(selected.index, { note: noteDraft })}
+                    onClick={() => updateAlert(selected, { note: noteDraft })}
                   >
                     Save
                   </button>
@@ -1133,7 +1145,7 @@ export function WardenPage({
                       aria-selected={selected.status === st.id}
                       className="tab-strip-btn"
                       data-active={selected.status === st.id}
-                      onClick={() => updateAlert(selected.index, { status: st.id })}
+                      onClick={() => updateAlert(selected, { status: st.id })}
                     >
                       {st.label}
                     </button>
@@ -1167,7 +1179,7 @@ export function WardenPage({
                   <button
                     type="button"
                     className="btn btn-sm btn-ember"
-                    onClick={() => deleteAlert(selected.index)}
+                    onClick={() => deleteAlert(selected)}
                   >
                     Delete
                   </button>

@@ -3,7 +3,7 @@
  *
  * Bellek ayırmaz (malloc yok); tüm işlem yığın (stack) üzerinde yürür.
  * İfade küçük harfe çevrilip parçalanır; karşılaştırmalar büyük/küçük
- * harf duyarsızdır. Ayrıntılı sözdizimi: include/filter_engine.h
+ * harf duyarsızdır. Ayrıntılı sözdizimi: include/siphon/filter_engine.h
  */
 #include "filter_engine.h"
 
@@ -12,7 +12,6 @@
 #include <string.h>
 
 #define FX_MAX_EXPR    512    /* en uzun ifade */
-#define FX_MAX_TERMS   24     /* en fazla terim (and/or ayrımı) */
 #define FX_MAX_VALUE   96     /* tek bir değerin en uzun hali */
 #define FX_MAX_FIELD   48     /* alan adı uzunluğu */
 
@@ -43,10 +42,6 @@ typedef struct {
     int negated;                   /* '!' veya 'not ' öneki */
     char value[FX_MAX_VALUE + 1];  /* küçük harfe çevrilmiş */
 } FxTerm;
-
-/* AND/OR ayraç tipleri */
-#define FX_SEP_AND 1
-#define FX_SEP_OR  2
 
 /* ---------------- basit string yardımcıları ---------------- */
 
@@ -195,7 +190,7 @@ static const char *fx_layer_tok(int idx, PduLayerType t) {
         case LAYER_VNC:      return (idx == 0) ? "vnc" : NULL;
         case LAYER_DATA:     return (idx == 0) ? "data" : NULL;
         case LAYER_SMB2:     return (idx == 0) ? "smb2" : (idx == 1) ? "smb" : NULL;
-        case LAYER_KERBEROS: return (idx == 0) ? "kerberos" : (idx == 1) ? "krb5" : NULL;
+        case LAYER_KERBEROS: return (idx == 0) ? "kerberos" : (idx == 1) ? "krb" : NULL;
         case LAYER_MQTT:     return (idx == 0) ? "mqtt" : NULL;
         case LAYER_MODBUS:   return (idx == 0) ? "modbus" : NULL;
         default:             return (idx == 0) ? "unknown" : NULL;

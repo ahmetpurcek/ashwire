@@ -36,10 +36,14 @@ typedef struct {
 
 typedef struct {
     int                    used;
+    int                    closing;
+    int                    writing;
     struct mg_connection  *conn;
     unsigned               subs;
     uint64_t               last_seq;
     uint64_t               dropped;
+    char                   sid[160];
+    time_t                 last_auth_check;
 } WsClient;
 
 static platform_mutex_t  g_ws_lock;
@@ -86,8 +90,21 @@ static unsigned parse_channel_name(const char *name) {
     return 0;
 }
 
+static int ws_origin_ok(const struct mg_connection *conn) {
+    const char *origin = mg_get_header(conn, "Origin");
+    if (!origin || !origin[0]) return 1; /* non-browser / same-origin client */
+    const char *host = mg_get_header(conn, "Host");
+    if (!host || !host[0]) return 0;
+    const char *p = strstr(origin, "://");
+    p = p ? (p + 3) : origin;
+    size_t hlen = strlen(host);
+    if (strncasecmp(p, host, hlen) != 0) return 0;
+    return (p[hlen] == '\0' || p[hlen] == '/');
+}
+
 int web_ws_connect_cb(const struct mg_connection *conn, void *cbdata) {
     (void)cbdata;
+    if (!ws_origin_ok(conn)) return 1; /* reject cross-site WS upgrade */
     /* Require authenticated session cookie on WebSocket upgrade */
     char sid[160] = "";
     if (web_get_cookie((struct mg_connection *)conn, "ashwire_sid", sid, sizeof(sid)) != 0)
@@ -100,29 +117,44 @@ int web_ws_connect_cb(const struct mg_connection *conn, void *cbdata) {
 
 void web_ws_ready_cb(struct mg_connection *conn, void *cbdata) {
     (void)cbdata;
+    char sid[160] = "";
+    web_get_cookie(conn, "ashwire_sid", sid, sizeof(sid));
     ws_lock_ensure();
+    int added = 0;
     platform_mutex_lock(&g_ws_lock);
     for (int i = 0; i < WS_MAX_CLIENTS; i++) {
         if (!g_clients[i].used) {
+            memset(&g_clients[i], 0, sizeof(g_clients[i]));
             g_clients[i].used = 1;
             g_clients[i].conn = conn;
             g_clients[i].subs = WS_CH_ALERTS | WS_CH_DEVICES | WS_CH_AEGIS_EVENTS | WS_CH_SYSTEM_METRICS;
             g_clients[i].last_seq = g_ring_seq;
             g_clients[i].dropped = 0;
+            snprintf(g_clients[i].sid, sizeof(g_clients[i].sid), "%.159s", sid);
+            g_clients[i].last_auth_check = time(NULL);
+            added = 1;
             break;
         }
     }
     platform_mutex_unlock(&g_ws_lock);
 
-    const char *hello = "{\"type\":\"connected\",\"channels\":[\"alerts\",\"devices\",\"aegis_events\",\"system_metrics\"]}";
-    mg_websocket_write(conn, MG_WEBSOCKET_OPCODE_TEXT, hello, strlen(hello));
+    mg_lock_connection(conn);
+    if (!added) {
+        mg_websocket_write(conn, MG_WEBSOCKET_OPCODE_CONNECTION_CLOSE, "", 0);
+    } else {
+        const char *hello = "{\"type\":\"connected\",\"channels\":[\"alerts\",\"devices\",\"aegis_events\",\"system_metrics\"]}";
+        mg_websocket_write(conn, MG_WEBSOCKET_OPCODE_TEXT, hello, strlen(hello));
+    }
+    mg_unlock_connection(conn);
 }
 
 int web_ws_data_cb(struct mg_connection *conn, int bits, char *data, size_t len, void *cbdata) {
     (void)cbdata;
     if ((bits & 0x0F) == MG_WEBSOCKET_OPCODE_CONNECTION_CLOSE) return 0;
     if ((bits & 0x0F) == MG_WEBSOCKET_OPCODE_PING) {
+        mg_lock_connection(conn);
         mg_websocket_write(conn, MG_WEBSOCKET_OPCODE_PONG, data, len);
+        mg_unlock_connection(conn);
         return 1;
     }
     if ((bits & 0x0F) != MG_WEBSOCKET_OPCODE_TEXT || len == 0 || len > 4096) return 1;
@@ -156,7 +188,9 @@ int web_ws_data_cb(struct mg_connection *conn, int bits, char *data, size_t len,
         platform_mutex_unlock(&g_ws_lock);
     } else if (op && strcmp(op, "ping") == 0) {
         const char *pong = "{\"type\":\"pong\"}";
+        mg_lock_connection(conn);
         mg_websocket_write(conn, MG_WEBSOCKET_OPCODE_TEXT, pong, strlen(pong));
+        mg_unlock_connection(conn);
     }
 
     ai_json_free(root);
@@ -167,12 +201,21 @@ void web_ws_close_cb(const struct mg_connection *conn, void *cbdata) {
     (void)cbdata;
     ws_lock_ensure();
     platform_mutex_lock(&g_ws_lock);
+    int idx = -1;
     for (int i = 0; i < WS_MAX_CLIENTS; i++) {
         if (g_clients[i].used && g_clients[i].conn == conn) {
-            memset(&g_clients[i], 0, sizeof(g_clients[i]));
+            g_clients[i].closing = 1;
+            idx = i;
             break;
         }
     }
+    /* Wait briefly for any in-flight broadcaster write on this conn to finish before CivetWeb frees conn */
+    while (idx >= 0 && g_clients[idx].writing) {
+        platform_mutex_unlock(&g_ws_lock);
+        platform_sleep_ms(2);
+        platform_mutex_lock(&g_ws_lock);
+    }
+    if (idx >= 0) memset(&g_clients[idx], 0, sizeof(g_clients[idx]));
     platform_mutex_unlock(&g_ws_lock);
 }
 
@@ -241,7 +284,7 @@ static void *ws_broadcaster_fn(void *arg) {
             web_ws_publish(WS_CH_ALERTS, "alerts_updated", p);
         }
 
-        /* 2) AEGIS / Sentinel event delta */
+        /* 2) AEGIS event delta */
         if (active_mask & WS_CH_AEGIS_EVENTS) {
             AegisStats ags;
             aegis_get_stats(&ags);
@@ -314,15 +357,23 @@ static void *ws_broadcaster_fn(void *arg) {
         }
 
         /* Flush coalesced batch per subscribed client */
+        time_t now_ts = time(NULL);
         for (int ci = 0; ci < WS_MAX_CLIENTS; ci++) {
             struct mg_connection *conn = NULL;
             AiBuf batch;
             ai_buf_init(&batch);
             uint64_t dropped_now = 0;
             int count = 0;
+            int need_auth_check = 0;
+            char sid_copy[160] = "";
 
             platform_mutex_lock(&g_ws_lock);
-            if (g_clients[ci].used && g_clients[ci].conn) {
+            if (g_clients[ci].used && !g_clients[ci].closing && g_clients[ci].conn) {
+                if (now_ts - g_clients[ci].last_auth_check >= 15) {
+                    need_auth_check = 1;
+                    g_clients[ci].last_auth_check = now_ts;
+                    snprintf(sid_copy, sizeof(sid_copy), "%.159s", g_clients[ci].sid);
+                }
                 uint64_t latest = g_ring_seq;
                 uint64_t start = g_clients[ci].last_seq + 1;
                 if (latest >= start) {
@@ -333,7 +384,6 @@ static void *ws_broadcaster_fn(void *arg) {
                         g_total_dropped += dropped_now;
                         start = new_start;
                     }
-                    conn = g_clients[ci].conn;
                     ai_buf_append_str(&batch, "{\"type\":\"batch\",\"events\":[");
                     for (uint64_t s = start; s <= latest; s++) {
                         WsEvent *ev = &g_ring[s % WS_RING_CAP];
@@ -355,11 +405,38 @@ static void *ws_broadcaster_fn(void *arg) {
                     ai_buf_append_char(&batch, '}');
                     g_clients[ci].last_seq = latest;
                 }
+                if (need_auth_check || ((count > 0 || dropped_now > 0) && batch.data && batch.len > 0)) {
+                    conn = g_clients[ci].conn;
+                    g_clients[ci].writing = 1;
+                }
             }
             platform_mutex_unlock(&g_ws_lock);
 
-            if (conn && (count > 0 || dropped_now > 0) && batch.data && batch.len > 0) {
-                mg_websocket_write(conn, MG_WEBSOCKET_OPCODE_TEXT, batch.data, batch.len);
+            int revoke = 0;
+            if (conn && need_auth_check) {
+                StorageWebSession sess;
+                if (!sid_copy[0] || web_auth_verify_session(sid_copy, &sess) != 0)
+                    revoke = 1;
+            }
+            int write_failed = 0;
+            if (conn) {
+                mg_lock_connection(conn);
+                if (revoke) {
+                    mg_websocket_write(conn, MG_WEBSOCKET_OPCODE_CONNECTION_CLOSE, "", 0);
+                    write_failed = 1;
+                } else if ((count > 0 || dropped_now > 0) && batch.data && batch.len > 0) {
+                    int wn = mg_websocket_write(conn, MG_WEBSOCKET_OPCODE_TEXT, batch.data, batch.len);
+                    if (wn <= 0) write_failed = 1;
+                }
+                mg_unlock_connection(conn);
+
+                platform_mutex_lock(&g_ws_lock);
+                g_clients[ci].writing = 0;
+                if (write_failed) {
+                    g_clients[ci].closing = 1;
+                    g_clients[ci].subs = 0;
+                }
+                platform_mutex_unlock(&g_ws_lock);
             }
             ai_buf_free(&batch);
         }

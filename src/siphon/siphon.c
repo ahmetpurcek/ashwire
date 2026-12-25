@@ -330,11 +330,13 @@ static void dissect_ipv4(PacketRecord *pkt, const u_char *data, int len, int bas
 
     int next_off = base_off + ihl;
     int remaining = len - ihl;
+    int ip_pay = (total_len >= ihl) ? (total_len - ihl) : remaining;
+    if (ip_pay > remaining) ip_pay = remaining;
 
     switch (proto) {
-        case 1:  dissect_icmp(pkt, data + ihl, remaining, next_off); break;
-        case 6:  dissect_tcp(pkt, data + ihl, remaining, next_off, total_len - ihl); break;
-        case 17: dissect_udp(pkt, data + ihl, remaining, next_off); break;
+        case 1:  dissect_icmp(pkt, data + ihl, ip_pay, next_off); break;
+        case 6:  dissect_tcp(pkt, data + ihl, ip_pay, next_off, ip_pay); break;
+        case 17: dissect_udp(pkt, data + ihl, ip_pay, next_off); break;
         default:
             strncpy(pkt->protocol, "IPv4", sizeof(pkt->protocol) - 1);
             snprintf(pkt->info, sizeof(pkt->info), "Protocol %d (%s)", proto, ip_proto_name(proto));
@@ -618,17 +620,23 @@ static void dissect_tcp(PacketRecord *pkt, const u_char *data, int len, int base
     if (len < 20) return;
     int sport = (data[0] << 8) | data[1];
     int dport = (data[2] << 8) | data[3];
-    int seq = (data[4] << 24) | (data[5] << 16) | (data[6] << 8) | data[7];
-    int ack = (data[8] << 24) | (data[9] << 16) | (data[10] << 8) | data[11];
+    unsigned int seq = ((unsigned int)data[4] << 24) | ((unsigned int)data[5] << 16) |
+                       ((unsigned int)data[6] << 8) | (unsigned int)data[7];
+    unsigned int ack = ((unsigned int)data[8] << 24) | ((unsigned int)data[9] << 16) |
+                       ((unsigned int)data[10] << 8) | (unsigned int)data[11];
     int off_flags = (data[12] << 8) | data[13];
     int hdr_len = ((off_flags >> 12) & 0xF) * 4;
+    if (hdr_len < 20 || hdr_len > len) return;
     int flags = off_flags & 0x3F;
     int window = (data[14] << 8) | data[15];
+    int avail_payload = len - hdr_len;
     int payload_len = ip_payload_len - hdr_len;
+    if (payload_len < 0) payload_len = 0;
+    if (payload_len > avail_payload) payload_len = avail_payload;
 
     /* Arbiter / RST enjeksiyonu icin ham TCP alanlarini sakla */
-    pkt->tcp_seq   = (unsigned int)seq;
-    pkt->tcp_ack   = (unsigned int)ack;
+    pkt->tcp_seq   = seq;
+    pkt->tcp_ack   = ack;
     pkt->tcp_flags = (unsigned char)flags;
 
     snprintf(pkt->src_port, sizeof(pkt->src_port), "%d", sport);
@@ -644,13 +652,13 @@ static void dissect_tcp(PacketRecord *pkt, const u_char *data, int len, int base
     if (flags & 0x20) strncat(fbuf, "URG ", sizeof(fbuf) - strlen(fbuf) - 1);
 
     strncpy(pkt->protocol, "TCP", sizeof(pkt->protocol) - 1);
-    snprintf(pkt->info, sizeof(pkt->info), "%d → %d [%s] Seq=%d Ack=%d Win=%d Len=%d",
-             sport, dport, fbuf, seq, ack, window, payload_len > 0 ? payload_len : 0);
+    snprintf(pkt->info, sizeof(pkt->info), "%d → %d [%s] Seq=%u Ack=%u Win=%d Len=%d",
+             sport, dport, fbuf, seq, ack, window, payload_len);
     strncpy(pkt->flags, fbuf, sizeof(pkt->flags) - 1);
 
     add_layer(pkt, LAYER_TCP, "Transmission Control Protocol", pkt->info, base_off, hdr_len,
               "Source Port: %d (%s)\nDestination Port: %d (%s)\n"
-              "Sequence Number: %d\nAcknowledgment Number: %d\n"
+              "Sequence Number: %u\nAcknowledgment Number: %u\n"
               "Header Length: %d bytes\nFlags: 0x%02x (%s)\nWindow: %d",
               sport, svc_name(sport), dport, svc_name(dport),
               seq, ack, hdr_len, flags, fbuf, window);
@@ -723,7 +731,10 @@ static void dissect_udp(PacketRecord *pkt, const u_char *data, int len, int base
     __sync_fetch_and_add(&stats.udp, 1);
 
     /* Application layer */
+    int avail_payload = len - 8;
     int payload_len = ulen - 8;
+    if (payload_len < 0) payload_len = 0;
+    if (payload_len > avail_payload) payload_len = avail_payload;
     int app_off = base_off + 8;
     const u_char *app = data + 8;
 
@@ -1616,7 +1627,7 @@ static void dissect_mqtt(PacketRecord *pkt, const u_char *data, int len, int bas
         }
     } else if (type == 1 && pos + 2 <= len) {
         int plen = (data[pos] << 8) | data[pos + 1];
-        if (plen >= 4 && pos + 2 + plen <= len &&
+        if (plen >= 4 && pos + 2 + plen <= len && pos + 6 < len &&
             memcmp(data + pos + 2, "MQTT", 4) == 0) {
             int lvl = data[pos + 6];
             int p = pos + 2 + plen + 4;   /* client id uzunlugu */
@@ -2168,6 +2179,14 @@ static void handle_packet(const struct pcap_pkthdr *header, const u_char *packet
     int own_local_out = own_src && g_own_ip_monitor_valid &&
                         pkt.src_ip[0] &&
                         strcmp(pkt.src_ip, g_own_ip_monitor) == 0;
+
+    /* Push frame into Flight Recorder ring BEFORE WARDEN evaluates it so the
+     * exact triggering packet is always included in the sealed evidence PCAP. */
+    if (!own_src || own_local_out) {
+        flight_rec_push(packet, (int)header->caplen, (int)header->len,
+                        pkt.timestamp, g_datalink_type);
+    }
+
     if (g_datalink_type == DLT_EN10MB && (!own_src || own_local_out)) {
         /* Sprint 2.1: tam kare (caplen) — pkt.raw_data 512 B'ye kirpiliyordu,
          * buyuk HTTP POST / uzun TLS ClientHello WARDEN'a eksik gidiyordu. */
@@ -2182,9 +2201,6 @@ static void handle_packet(const struct pcap_pkthdr *header, const u_char *packet
         mirror_note_frame(&pkt);
         act_note(&pkt);
         arp_spoof_note_seen(&pkt);   /* iceride calisma durumu kontrol edilir */
-        /* Sprint 3: rolling flight recorder ring'ine ham kare */
-        flight_rec_push(packet, (int)header->caplen, (int)header->len,
-                        pkt.timestamp, g_datalink_type);
         pcap_dump_record(header, packet);
         /* Arbiter: kurban (bize ait olmayan) trafigini gozle ve kural
          * varsa DNS sinkhole / TCP RST ile uygula. */
@@ -4335,6 +4351,7 @@ int arp_spoof_get_target_count(void) {
 void arp_spoof_sync_partners(const Device *devices, int count,
                              const char *target_ip, const char *local_ip,
                              const char *gateway_ip) {
+    spoof_lock_ensure_init();
     platform_mutex_lock(&g_spoof_lock);
     g_spoof_partner_count = 0;
     memset(g_spoof_partners, 0, sizeof(g_spoof_partners));

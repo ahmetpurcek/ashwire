@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import * as Switch from '@radix-ui/react-switch';
 import { ChevronDown, ChevronRight, Search, Trash2, X } from 'lucide-react';
 import { api } from '../lib/api';
@@ -24,10 +24,14 @@ export function ArbiterPage({ isAdmin }: { isAdmin: boolean }) {
     enabled: true,
     raw_ready: false,
     fw_ready: false,
+    mitm_running: false,
+    capture_mode: 0,
     sinkholed: 0,
     rst_sent: 0,
     sinkhole_ip: '0.0.0.0',
   });
+  const sinkholeSyncedRef = useRef(false);
+  const backendSyncedRef = useRef(false);
   const [rules, setRules] = useState<ArbiterRule[]>([]);
   const [obs, setObs] = useState<ArbiterObservation[]>([]);
   const [limits, setLimits] = useState<ArbiterRateLimit[]>([]);
@@ -63,7 +67,10 @@ export function ArbiterPage({ isAdmin }: { isAdmin: boolean }) {
       .get<{ stats: typeof stats; rules: ArbiterRule[] }>('/api/arbiter/rules')
       .then((r) => {
         setStats(r.stats);
-        if (r.stats.sinkhole_ip) setSinkholeIp(r.stats.sinkhole_ip);
+        if (r.stats.sinkhole_ip && !sinkholeSyncedRef.current) {
+          sinkholeSyncedRef.current = true;
+          setSinkholeIp(r.stats.sinkhole_ip);
+        }
         setRules(r.rules || []);
       })
       .catch(() => {});
@@ -79,13 +86,19 @@ export function ArbiterPage({ isAdmin }: { isAdmin: boolean }) {
       .get<typeof backend>('/api/arbiter/backend')
       .then((b) => {
         setBackend(b);
-        if (b.type) setBType(b.type.toLowerCase());
+        if (b.type && !backendSyncedRef.current) {
+          backendSyncedRef.current = true;
+          const t = b.type.toLowerCase();
+          setBType(t === 'auto' || t === 'iptables' || t === 'nftables' ? 'local' : t);
+        }
       })
       .catch(() => {});
   }, []);
 
   useEffect(() => {
     loadAll();
+    const timer = window.setInterval(loadAll, 3500);
+    return () => window.clearInterval(timer);
   }, [loadAll]);
 
   async function addBlock(e: React.FormEvent) {
@@ -243,6 +256,12 @@ export function ArbiterPage({ isAdmin }: { isAdmin: boolean }) {
                 <div className="kv-row">
                   <span className="kv-label">Firewall layer</span>
                   <span className="kv-val">{stats.fw_ready ? 'Active' : 'Inactive'}</span>
+                </div>
+                <div className="kv-row">
+                  <span className="kv-label">Traffic path</span>
+                  <span className="kv-val">
+                    {stats.mitm_running ? 'Active MITM' : stats.capture_mode > 0 ? 'Local Capture' : 'Standby'}
+                  </span>
                 </div>
                 <div className="kv-row">
                   <span className="kv-label">Sinkhole IP</span>

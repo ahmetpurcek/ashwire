@@ -65,7 +65,7 @@
 | | `GET /api/arbiter/observations` | Auth | Observed visited domains per host |
 | | `GET/POST/DELETE /api/arbiter/ratelimits[/:ip]` | Auth/Admin | Kernel `tc/HTB` download/upload bandwidth caps |
 | | `GET/PUT /api/arbiter/backend` | Auth/Admin | Firewall/5 Router APIs + IPv4/IPv6 DoH/DoT blocker |
-| **Sentinel (AEGIS)** | `GET/PUT /api/aegis/mode` | Auth/Admin | SOAR mode (`0=Off`, `1=Simulate`, `2=Approval`, `3=Auto`) & stats |
+| **AEGIS SOAR** | `GET/PUT /api/aegis/mode` | Auth/Admin | SOAR mode (`0=Off`, `1=Simulate`, `2=Approval`, `3=Auto`) & stats |
 | | `GET/POST/PUT/DELETE /api/aegis/rules[/:id]` | Auth/Admin | Manage automated response playbooks |
 | | `GET/DELETE /api/aegis/events` | Auth/Admin | List approvals/active quarantines/history or clear event history |
 | | `POST /api/aegis/events/{approve-all\|reject-all}` | Admin | Bulk approve or reject all pending SOAR actions |

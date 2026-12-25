@@ -484,6 +484,16 @@ int main(int argc, char *argv[]) {
         ids_restore_from_storage(30);
     }
 
+    if (!demo_mode) {
+        char def_if[MAX_IFACE_LEN] = "";
+        ash_settings_get("capture_iface", def_if, sizeof(def_if));
+        if (!def_if[0]) platform_get_default_interface(def_if, sizeof(def_if));
+        if (def_if[0]) {
+            scanner_set_interface(def_if);
+            arbiter_set_iface(def_if);
+        }
+    }
+
     if (!demo_mode && storage_is_ready() &&
         ash_settings_get_int("arbiter_restore_on_start", 0) != 0) {
         StorageArbiterRule saved[64];

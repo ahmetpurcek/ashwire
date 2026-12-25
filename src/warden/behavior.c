@@ -135,6 +135,11 @@ void behavior_reset(void) {
     platform_mutex_unlock(&g_beh_lock);
 }
 
+void behavior_reset_persistent(void) {
+    behavior_reset();
+    if (storage_is_ready()) storage_clear_behavior();
+}
+
 void behavior_cleanup(void) {
     if (!g_beh_lock_init) return;
     platform_mutex_lock(&g_beh_lock);

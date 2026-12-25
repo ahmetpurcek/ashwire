@@ -30,9 +30,6 @@ typedef enum {
     AI_PROVIDER_UNKNOWN    = 7  /* Unrecognized non-empty key prefix */
 } AiProvider;
 
-/* Legacy alias kept during transition */
-#define AI_PROVIDER_OLLAMA AI_PROVIDER_BUILTIN
-
 typedef struct {
     int        enabled;        /* default 1 (ready out-of-the-box) */
     AiProvider provider;       /* auto-detected from api_key */

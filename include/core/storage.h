@@ -155,6 +155,9 @@ int  storage_save_alert_ex(time_t ts, const char *sig_name, const char *src_ip,
                            const char *username);
 int  storage_update_alert_triage(const char *sig_name, const char *src_ip,
                                  int status, const char *analyst_note);
+int  storage_update_alert_triage_ex(const char *sig_name, const char *src_ip,
+                                    const char *dst_ip, int status,
+                                    const char *analyst_note);
 int  storage_update_alert_evidence(const char *sig_name, const char *src_ip,
                                    const char *dst_ip, const char *evidence_pcap);
 int  storage_delete_alert(const char *sig_name, const char *src_ip, const char *dst_ip);
@@ -218,6 +221,7 @@ int  storage_save_behavior_profile(const StorageBehProfile *p);
 int  storage_load_behavior_profiles(StorageBehProfile *out, int max);
 int  storage_save_behavior_edge(const char *host_ip, const char *peer_ip, int dst_port, time_t first_seen);
 int  storage_load_behavior_edges(StorageBehEdge *out, int max);
+int  storage_clear_behavior(void);
 
 long long storage_add_suppression(const char *sig_pattern, const char *host_ip,
                                   const char *extra, const char *reason);

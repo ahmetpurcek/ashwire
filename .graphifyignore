@@ -1,0 +1,26 @@
+# Ashwire — Graphify Ignore Rules
+# Exclude agent skills, vendored third-party code, build artifacts, and static datasets
+# so the knowledge graph reflects 100% pure Ashwire architecture.
+
+# Agent skills, design references & brand sources
+.agents/
+design-system/
+brand/
+
+# Vendored third-party libraries (CivetWeb)
+third_party/
+
+# Build outputs, release binaries & frontend bundles
+build/
+dist/
+web/node_modules/
+web/dist/
+
+# Graphify outputs
+graphify-out/
+
+# Large static lookup tables & binary screenshots
+assets/oui.tsv
+assets/cve_db.tsv
+assets/cve_nvd_sample.tsv
+docs/screenshots/

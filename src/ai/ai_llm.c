@@ -20,6 +20,7 @@
 #include <dirent.h>
 #include <errno.h>
 #include <fcntl.h>
+#include <grp.h>
 #include <netdb.h>
 #include <netinet/in.h>
 #include <poll.h>
@@ -36,6 +37,7 @@
 #include <unistd.h>
 
 #ifdef HAVE_OPENSSL
+#include <openssl/evp.h>
 #include <openssl/ssl.h>
 #include <openssl/x509v3.h>
 #endif
@@ -452,12 +454,46 @@ static void *llm_supervisor_thread(void *arg) {
             if (logfd > 2) close(logfd);
         }
 
+        /* Close all inherited FDs > 2 (sockets, SQLite DBs, pipes) before exec */
+        long maxfd = sysconf(_SC_OPEN_MAX);
+        if (maxfd <= 0 || maxfd > 4096) maxfd = 4096;
+        for (int fd = 3; fd < (int)maxfd; fd++) close(fd);
+
+        /* Drop root privileges if running under sudo or owning user is non-root */
+        if (geteuid() == 0) {
+            uid_t drop_u = 0;
+            gid_t drop_g = 0;
+            const char *su = getenv("SUDO_UID");
+            const char *sg = getenv("SUDO_GID");
+            if (su && sg && su[0] && sg[0]) {
+                unsigned long u = strtoul(su, NULL, 10);
+                unsigned long g = strtoul(sg, NULL, 10);
+                if (u > 0) { drop_u = (uid_t)u; drop_g = (gid_t)g; }
+            }
+            if (drop_u == 0) {
+                struct stat bst;
+                if (stat(bin, &bst) == 0 && bst.st_uid > 0) {
+                    drop_u = bst.st_uid;
+                    drop_g = bst.st_gid;
+                }
+            }
+            if (drop_u > 0) {
+                if (logp[0]) {
+                    if (chown(logp, drop_u, drop_g) != 0) { /* best effort */ }
+                }
+                if (setgroups(0, NULL) != 0 || setgid(drop_g) != 0 || setuid(drop_u) != 0)
+                    _exit(126);
+            }
+        }
+
+        /* Pass API key via environment variable so it is not leaked in /proc/<pid>/cmdline */
+        setenv("LLAMA_API_KEY", tok, 1);
+
         char *argv[] = {
             bin,
             "--host", "127.0.0.1",
             "--port", port_s,
             "--model", mpath,
-            "--api-key", tok,
             "--ctx-size", ctx_s,
             "--threads", thr_s,
             "--jinja",
@@ -863,17 +899,128 @@ static int https_download_file(const char *start_url, const char *dest_path,
 #endif
 }
 
+static int tar_entry_is_safe(const char *line) {
+    if (!line || !line[0]) return 1;
+    if (line[0] == '/') return 0; /* reject absolute paths */
+    const char *p = line;
+    while (*p) {
+        if (p[0] == '.' && p[1] == '.' && (p[2] == '/' || p[2] == '\0'))
+            return 0; /* reject path traversal component */
+        const char *sl = strchr(p, '/');
+        if (!sl) break;
+        p = sl + 1;
+    }
+    return 1;
+}
+
+static int validate_tar_gz_entries(const char *tar_path) {
+    int pfd[2];
+    if (pipe(pfd) != 0) return -1;
+    pid_t pid = fork();
+    if (pid < 0) { close(pfd[0]); close(pfd[1]); return -1; }
+    if (pid == 0) {
+        close(pfd[0]);
+        dup2(pfd[1], STDOUT_FILENO);
+        close(pfd[1]);
+        int devnull = open("/dev/null", O_RDWR);
+        if (devnull >= 0) {
+            dup2(devnull, STDIN_FILENO);
+            dup2(devnull, STDERR_FILENO);
+            if (devnull > 2) close(devnull);
+        }
+        long maxfd = sysconf(_SC_OPEN_MAX);
+        if (maxfd <= 0 || maxfd > 4096) maxfd = 4096;
+        for (int fd = 3; fd < (int)maxfd; fd++) close(fd);
+        char *argv[] = { "tar", "-tzf", (char *)tar_path, NULL };
+        execvp("tar", argv);
+        _exit(127);
+    }
+    close(pfd[1]);
+    FILE *fp = fdopen(pfd[0], "r");
+    int safe = 1;
+    if (fp) {
+        char line[1024];
+        while (fgets(line, sizeof(line), fp)) {
+            size_t l = strlen(line);
+            while (l > 0 && (line[l - 1] == '\n' || line[l - 1] == '\r')) line[--l] = '\0';
+            if (!tar_entry_is_safe(line)) { safe = 0; break; }
+        }
+        fclose(fp);
+    } else {
+        close(pfd[0]);
+        safe = 0;
+    }
+    int st = 0;
+    if (waitpid(pid, &st, 0) != pid) return -1;
+    if (!safe || !WIFEXITED(st) || WEXITSTATUS(st) != 0) return -1;
+    return 0;
+}
+
+static int verify_file_sha256(const char *path, const char *expected_hex) {
+    if (!expected_hex || !expected_hex[0]) return 0; /* no pin configured */
+    if (strlen(expected_hex) != 64) return -1;
+#ifdef HAVE_OPENSSL
+    FILE *f = fopen(path, "rb");
+    if (!f) return -1;
+    EVP_MD_CTX *md = EVP_MD_CTX_new();
+    if (!md) { fclose(f); return -1; }
+    int ok = (EVP_DigestInit_ex(md, EVP_sha256(), NULL) == 1);
+    unsigned char buf[16384];
+    size_t n;
+    while (ok && (n = fread(buf, 1, sizeof(buf), f)) > 0) {
+        if (EVP_DigestUpdate(md, buf, n) != 1) ok = 0;
+    }
+    fclose(f);
+    unsigned char digest[32];
+    unsigned int dlen = 0;
+    if (ok && EVP_DigestFinal_ex(md, digest, &dlen) == 1 && dlen == 32) {
+        static const char hx[] = "0123456789abcdef";
+        char got[65];
+        for (int i = 0; i < 32; i++) {
+            got[i * 2] = hx[digest[i] >> 4];
+            got[i * 2 + 1] = hx[digest[i] & 0x0F];
+        }
+        got[64] = '\0';
+        ok = (strcasecmp(got, expected_hex) == 0);
+    } else {
+        ok = 0;
+    }
+    EVP_MD_CTX_free(md);
+    return ok ? 0 : -1;
+#else
+    (void)path;
+    return -1;
+#endif
+}
+
+static int file_has_elf_magic(const char *path) {
+    FILE *f = fopen(path, "rb");
+    if (!f) return 0;
+    unsigned char m[4] = {0};
+    size_t n = fread(m, 1, 4, f);
+    fclose(f);
+    return (n == 4 && m[0] == 0x7F && m[1] == 'E' && m[2] == 'L' && m[3] == 'F');
+}
+
 static int extract_tar_gz(const char *tar_path, const char *dest_dir) {
+    if (validate_tar_gz_entries(tar_path) != 0) return -1;
     pid_t pid = fork();
     if (pid < 0) return -1;
     if (pid == 0) {
         int devnull = open("/dev/null", O_RDWR);
         if (devnull >= 0) {
+            dup2(devnull, STDIN_FILENO);
             dup2(devnull, STDOUT_FILENO);
             dup2(devnull, STDERR_FILENO);
             if (devnull > 2) close(devnull);
         }
-        char *argv[] = { "tar", "-xzf", (char *)tar_path, "-C", (char *)dest_dir, NULL };
+        long maxfd = sysconf(_SC_OPEN_MAX);
+        if (maxfd <= 0 || maxfd > 4096) maxfd = 4096;
+        for (int fd = 3; fd < (int)maxfd; fd++) close(fd);
+        char *argv[] = {
+            "tar", "-xzf", (char *)tar_path, "-C", (char *)dest_dir,
+            "--no-same-owner", "--no-same-permissions", NULL
+        };
         execvp("tar", argv);
         _exit(127);
     }
@@ -919,6 +1066,10 @@ static void *llm_download_thread(void *arg) {
         snprintf(tgz, sizeof(tgz), "%s/llama-engine.tar.gz", llm_dir);
         if (https_download_file(AI_LLM_ENGINE_URL_X64, tgz, 1024ULL * 1024, err, sizeof(err)) != 0) {
             ok = 0;
+        } else if (verify_file_sha256(tgz, getenv("ASHWIRE_LLM_ENGINE_SHA256")) != 0) {
+            unlink(tgz);
+            snprintf(err, sizeof(err), "AI engine SHA-256 verification failed");
+            ok = 0;
         } else {
             platform_mutex_lock(&g_llm_lock);
             snprintf(g_status_msg, sizeof(g_status_msg), "Extracting AI engine...");
@@ -929,11 +1080,13 @@ static void *llm_download_thread(void *arg) {
                 snprintf(err, sizeof(err), "Failed extracting AI engine archive (tar)");
                 ok = 0;
             } else {
+                char bin_chk[512] = "";
                 platform_mutex_lock(&g_llm_lock);
                 int found = find_llm_binary(g_bin_path, sizeof(g_bin_path));
+                if (found) snprintf(bin_chk, sizeof(bin_chk), "%s", g_bin_path);
                 platform_mutex_unlock(&g_llm_lock);
-                if (!found) {
-                    snprintf(err, sizeof(err), "llama-server binary not found after extraction");
+                if (!found || !file_has_elf_magic(bin_chk)) {
+                    snprintf(err, sizeof(err), "Valid llama-server ELF binary not found after extraction");
                     ok = 0;
                 }
             }
