@@ -858,10 +858,14 @@ int web_api_handle_core(struct mg_connection *conn, const WebReqCtx *ctx) {
             return web_send_error(conn, 500, "Failed to create enrollment token");
         WebServerInfo wsi;
         web_server_get_info(&wsi);
-        char ps1[384], sh[384], prb[384];
-        snprintf(ps1, sizeof(ps1), "irm https://%s:%d/bootstrap/install.ps1?token=%s | iex", wsi.lan_ip, wsi.https_port, bt.token);
-        snprintf(sh, sizeof(sh), "curl -kfsSL 'https://%s:%d/bootstrap/install.sh?token=%s' | sudo sh", wsi.lan_ip, wsi.https_port, bt.token);
-        snprintf(prb, sizeof(prb), "curl -kfsSL 'https://%s:%d/bootstrap/install-probe.sh?token=%s' | sudo sh", wsi.lan_ip, wsi.https_port, bt.token);
+        const char *host = wsi.lan_ip[0] ? wsi.lan_ip : "127.0.0.1";
+        int port = wsi.https_port > 0 ? wsi.https_port : 8443;
+        char ps1[512], sh[384], prb[384];
+        snprintf(ps1, sizeof(ps1),
+                 "curl.exe -kfsSL \"https://%s:%d/bootstrap/install.ps1?token=%s\" | powershell -NoProfile -ExecutionPolicy Bypass -Command -",
+                 host, port, bt.token);
+        snprintf(sh, sizeof(sh), "curl -kfsSL 'https://%s:%d/bootstrap/install.sh?token=%s' | sudo sh", host, port, bt.token);
+        snprintf(prb, sizeof(prb), "curl -kfsSL 'https://%s:%d/bootstrap/install-probe.sh?token=%s' | sudo sh", host, port, bt.token);
         web_auth_audit(&ctx->session, ctx->client_ip, "bootstrap.token_create", "", "", 200);
 
         AiBuf b; ai_buf_init(&b);

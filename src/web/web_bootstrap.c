@@ -228,19 +228,23 @@ int web_bootstrap_handle(struct mg_connection *conn) {
             "$Token = '%s'\n"
             "$Pin = '%s'\n"
             "$ExpectedSha = '%s'\n"
+            "if ($Token -eq '<START_AGENT_SERVER_FIRST>') { throw 'Start the Device Agent listener in Ashwire Sensors & Agents first.' }\n"
             "$InstallDir = Join-Path $env:LOCALAPPDATA 'AshwireAgent'\n"
             "$ConfigDir  = Join-Path $env:APPDATA 'AshwireAgent'\n"
             "New-Item -ItemType Directory -Force -Path $InstallDir, $ConfigDir | Out-Null\n"
             "$ExePath = Join-Path $InstallDir 'ashwire-agent.exe'\n"
+            "$DlUrl = \"$ServerUrl/bootstrap/download/windows?token=%s\"\n"
             "Write-Host '[Ashwire] Downloading Windows Endpoint Agent...' -ForegroundColor Cyan\n"
-            "add-type @\"\n"
-            "using System.Net; using System.Security.Cryptography.X509Certificates;\n"
-            "public class AshTrustAll : ICertificatePolicy {\n"
-            "  public bool CheckValidationResult(ServicePoint sp, X509Certificate c, WebRequest r, int p) { return true; }\n"
+            "if (Get-Command curl.exe -ErrorAction SilentlyContinue) {\n"
+            "  & curl.exe -kfsSL $DlUrl -o $ExePath\n"
+            "  if ($LASTEXITCODE -ne 0) { throw 'Failed to download Windows agent binary from Ashwire server.' }\n"
+            "} elseif ($PSVersionTable.PSVersion.Major -ge 6) {\n"
+            "  Invoke-WebRequest -SkipCertificateCheck -Uri $DlUrl -OutFile $ExePath\n"
+            "} else {\n"
+            "  [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12\n"
+            "  [Net.ServicePointManager]::ServerCertificateValidationCallback = { $true }\n"
+            "  Invoke-WebRequest -UseBasicParsing -Uri $DlUrl -OutFile $ExePath\n"
             "}\n"
-            "\"@\n"
-            "[System.Net.ServicePointManager]::CertificatePolicy = New-Object AshTrustAll\n"
-            "Invoke-WebRequest -Uri \"$ServerUrl/bootstrap/download/windows?token=%s\" -OutFile $ExePath\n"
             "if ($ExpectedSha) {\n"
             "  $ActualSha = (Get-FileHash -Algorithm SHA256 $ExePath).Hash.ToLower()\n"
             "  if ($ActualSha -ne $ExpectedSha) { Remove-Item -Force $ExePath; throw 'SHA-256 verification failed' }\n"
@@ -279,11 +283,14 @@ int web_bootstrap_handle(struct mg_connection *conn) {
             "PIN='%s'\n"
             "SHA_TRAY='%s'\n"
             "SHA_HEADLESS='%s'\n"
+            "if [ \"$(id -u)\" -ne 0 ]; then echo '[Ashwire] Please run with sudo (e.g. ... | sudo sh)' >&2; exit 1; fi\n"
+            "if [ \"$SECRET\" = '<START_AGENT_SERVER_FIRST>' ]; then echo '[Ashwire] Start the Device Agent listener in Ashwire first.' >&2; exit 1; fi\n"
+            "command -v curl >/dev/null 2>&1 || { echo '[Ashwire] curl is required.' >&2; exit 1; }\n"
             "OS=$(uname -s | tr '[:upper:]' '[:lower:]')\n"
             "echo '[Ashwire] Installing Endpoint Agent for' \"$OS\" '...'\n"
             "if [ \"$OS\" = 'linux' ]; then\n"
             "  DL='linux-headless'; EXPECT=\"$SHA_HEADLESS\"\n"
-            "  if [ -n \"${DISPLAY:-}\" ]; then DL='linux'; EXPECT=\"$SHA_TRAY\"; fi\n"
+            "  if [ -n \"${DISPLAY:-}\" ] && [ -n \"$SHA_TRAY\" ]; then DL='linux'; EXPECT=\"$SHA_TRAY\"; fi\n"
             "  curl -kfsSL \"$SERVER_URL/bootstrap/download/$DL?token=%s\" -o /usr/local/bin/ashwire-agent\n"
             "  if [ -n \"$EXPECT\" ] && command -v sha256sum >/dev/null 2>&1; then\n"
             "    ACTUAL=$(sha256sum /usr/local/bin/ashwire-agent | awk '{print $1}')\n"
@@ -296,7 +303,7 @@ int web_bootstrap_handle(struct mg_connection *conn) {
             "  if command -v systemctl >/dev/null 2>&1 && [ -d /run/systemd/system ]; then\n"
             "    cat > /etc/systemd/system/ashwire-agent.service <<EOF\n"
             "[Unit]\nDescription=Ashwire Endpoint Agent\nAfter=network-online.target\n"
-            "[Service]\nType=simple\nExecStart=/usr/local/bin/ashwire-agent --headless --server $AGENT_SERVER --token $SECRET\nRestart=always\nRestartSec=5\n"
+            "[Service]\nType=simple\nExecStart=/usr/local/bin/ashwire-agent --headless --server \"$AGENT_SERVER\" --token \"$SECRET\"\nRestart=always\nRestartSec=5\n"
             "[Install]\nWantedBy=multi-user.target\nEOF\n"
             "    systemctl daemon-reload && systemctl enable --now ashwire-agent.service\n"
             "  fi\n"
@@ -311,18 +318,29 @@ int web_bootstrap_handle(struct mg_connection *conn) {
     }
 
     if (strcmp(uri, "/bootstrap/install-probe.sh") == 0) {
+        char prb_path[512] = "", prb_sha[65] = "";
+        static const char *pc[] = { "ashwire-probe-2.0.0-linux-x64", "ashwire-probe" };
+        if (find_binary_asset(pc, 2, prb_path, sizeof(prb_path)) == 0) sha256_file_hex(prb_path, prb_sha);
+
         AiBuf b;
         ai_buf_init(&b);
         ai_buf_appendf(&b,
             "#!/usr/bin/env sh\n"
             "set -eu\n"
             "SERVER_URL='https://%s:%d'\n"
+            "EXPECT='%s'\n"
+            "if [ \"$(id -u)\" -ne 0 ]; then echo '[Ashwire] Please run with sudo (e.g. ... | sudo sh)' >&2; exit 1; fi\n"
+            "command -v curl >/dev/null 2>&1 || { echo '[Ashwire] curl is required.' >&2; exit 1; }\n"
             "echo '[Ashwire] Installing 24/7 Headless DPI Probe...'\n"
             "curl -kfsSL \"$SERVER_URL/bootstrap/download/probe?token=%s\" -o /usr/local/bin/ashwire-probe\n"
+            "if [ -n \"$EXPECT\" ] && command -v sha256sum >/dev/null 2>&1; then\n"
+            "  ACTUAL=$(sha256sum /usr/local/bin/ashwire-probe | awk '{print $1}')\n"
+            "  if [ \"$ACTUAL\" != \"$EXPECT\" ]; then rm -f /usr/local/bin/ashwire-probe; echo 'SHA-256 mismatch' >&2; exit 1; fi\n"
+            "fi\n"
             "chmod 0755 /usr/local/bin/ashwire-probe\n"
             "command -v setcap >/dev/null 2>&1 && setcap cap_net_raw,cap_net_admin=eip /usr/local/bin/ashwire-probe || true\n"
             "echo '[Ashwire] Probe installed at /usr/local/bin/ashwire-probe.'\n",
-            lan_ip, web_port, tok);
+            lan_ip, web_port, prb_sha, tok);
         int rc = send_text_script(conn, "text/x-shellscript; charset=utf-8", b.data ? b.data : "");
         ai_buf_free(&b);
         return rc;

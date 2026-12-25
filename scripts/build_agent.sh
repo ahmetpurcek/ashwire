@@ -18,6 +18,10 @@ DIST_DIR="${ROOT_DIR}/dist"
 mkdir -p "${DIST_DIR}"
 
 build_linux() {
+    if ! (pkg-config --exists x11 2>/dev/null || [ -f /usr/include/X11/Xlib.h ]); then
+        echo "[agent] libx11-dev not installed; skipping Linux Desktop Tray Agent (install libx11-dev or use 'headless')."
+        return 0
+    fi
     echo "[agent] Building Linux Desktop Tray Agent..."
     make -C "${AGENT_DIR}" linux VERSION="${VERSION}"
     cp -f "${BUILD_DIR}/ashwire-agent" "${DIST_DIR}/ashwire-agent-${VERSION}-linux-x64"

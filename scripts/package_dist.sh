@@ -24,12 +24,13 @@ bash "${ROOT_DIR}/scripts/build_agent.sh" all "${VERSION}"
 echo "=== [4/4] Generating SHA256SUMS.txt & manifest.json ==="
 (
     cd "${DIST_DIR}"
-    sha256sum * > SHA256SUMS.txt
+    find . -maxdepth 1 -type f ! -name 'SHA256SUMS.txt' ! -name 'manifest.json' -printf '%P\n' | sort | xargs -r sha256sum > SHA256SUMS.txt
 
     {
         printf '{\n  "version": "%s",\n  "artifacts": [\n' "${VERSION}"
         first=1
         while read -r hash fname; do
+            [ -z "${fname:-}" ] && continue
             [ "${fname}" = "SHA256SUMS.txt" ] && continue
             [ "${fname}" = "manifest.json" ] && continue
             size=$(stat -c%s "${fname}" 2>/dev/null || wc -c < "${fname}")

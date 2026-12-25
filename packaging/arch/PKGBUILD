@@ -13,12 +13,13 @@ optdepends=(
   'iptables-nft: ARBITER kernel DROP chain'
   'weasyprint: high-fidelity PDF report export from DOSSIER'
 )
-makedepends=('cmake' 'gcc' 'pkgconf')
+makedepends=('cmake' 'gcc' 'pkgconf' 'python' 'nodejs' 'npm')
 source=("$pkgname-$pkgver.tar.gz::$url/downloads/src/$pkgname-$pkgver.tar.gz")
 sha256sums=('SKIP')
 
 build() {
   cd "$srcdir/$pkgname-$pkgver"
+  (cd web && npm ci && npm run build)
   cmake -B build \
     -DCMAKE_BUILD_TYPE=Release \
     -DCMAKE_INSTALL_PREFIX=/usr \

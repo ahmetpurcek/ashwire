@@ -12,10 +12,15 @@ VERSION="${1:-2.0.0}"
 
 mkdir -p "${DIST_DIR}"
 
+if ! command -v cmake >/dev/null 2>&1; then
+    echo "[probe] ERROR: cmake not found." >&2
+    exit 1
+fi
+
 echo "[probe] Configuring & building standalone ashwire-probe..."
 cmake -S "${PROBE_DIR}" -B "${BUILD_DIR}" \
     -DCMAKE_BUILD_TYPE=Release \
-    -DCMAKE_INSTALL_PREFIX=/usr >/dev/null
+    -DCMAKE_INSTALL_PREFIX=/usr
 cmake --build "${BUILD_DIR}" -j"$(nproc)" --target ashwire-probe
 
 cp -f "${BUILD_DIR}/ashwire-probe" "${DIST_DIR}/ashwire-probe-${VERSION}-linux-x64"
@@ -63,7 +68,7 @@ fi
 exit 0
 EOF
     chmod 0755 "${PSTAGE}/DEBIAN/postinst" "${PSTAGE}/DEBIAN/prerm"
-    dpkg-deb --build --root-owner-group "${PSTAGE}" "${DIST_DIR}/ashwire-probe_${VERSION}_amd64.deb" >/dev/null
+    dpkg-deb --build --root-owner-group "${PSTAGE}" "${DIST_DIR}/ashwire-probe_${VERSION}_amd64.deb"
 fi
 
 echo "[probe] Done:"
