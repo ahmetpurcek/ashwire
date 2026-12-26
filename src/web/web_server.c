@@ -378,6 +378,13 @@ static int is_public_api(const char *method, const char *uri) {
     if (strcmp(uri, "/api/setup/status") == 0 && strcmp(method, "GET") == 0) return 1;
     if (strcmp(uri, "/api/setup/init") == 0 && strcmp(method, "POST") == 0) return 1;
     if (strcmp(uri, "/api/system/ca.crt") == 0 && strcmp(method, "GET") == 0) return 1;
+    if (strcmp(uri, "/api/sensors/pki/ca.crt") == 0 && strcmp(method, "GET") == 0) return 1;
+    return 0;
+}
+
+/* Endpoints that authenticate via their own one-time cryptographic token when no session cookie is present */
+static int is_token_auth_api(const char *method, const char *uri) {
+    if (strcmp(uri, "/api/sensors/pki/enroll") == 0 && strcmp(method, "POST") == 0) return 1;
     return 0;
 }
 
@@ -430,9 +437,10 @@ static int api_dispatch_cb(struct mg_connection *conn, void *cbdata) {
 
     if (!is_public_api(ctx.method, ctx.uri)) {
         if (!ctx.authenticated) {
-            return web_send_error(conn, 401, "Authentication required");
-        }
-        if (is_mutating_method(ctx.method)) {
+            if (!is_token_auth_api(ctx.method, ctx.uri)) {
+                return web_send_error(conn, 401, "Authentication required");
+            }
+        } else if (is_mutating_method(ctx.method)) {
             if (!check_origin_same_host(conn)) {
                 return web_send_error(conn, 403, "Origin mismatch");
             }

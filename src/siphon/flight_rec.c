@@ -637,3 +637,121 @@ void flight_rec_on_alert(const IdsGuiAlert *a, uint64_t seq, void *user) {
     }
     platform_mutex_unlock(&g_fr_lock);
 }
+
+int flight_rec_dump_ondemand(const char *filter_ip, int window_sec,
+                             const char *out_path, uint32_t *pkts_out) {
+    if (pkts_out) *pkts_out = 0;
+    if (!out_path || !out_path[0]) return -1;
+    if (window_sec <= 0 || window_sec > 300) window_sec = FLIGHT_REC_PRE_SECS;
+
+    int use_filter = (filter_ip && filter_ip[0] && strcmp(filter_ip, "*") != 0);
+    FRPending tmp;
+    memset(&tmp, 0, sizeof(tmp));
+    if (use_filter) {
+        struct in_addr a4;
+        struct in6_addr a6;
+        if (inet_pton(AF_INET, filter_ip, &a4) == 1) {
+            tmp.ipa = ntohl(a4.s_addr);
+            tmp.ipb = tmp.ipa;
+        } else if (inet_pton(AF_INET6, filter_ip, &a6) == 1) {
+            tmp.is_ipv6 = 1;
+            memcpy(tmp.ip6a, &a6, 16);
+            memcpy(tmp.ip6b, &a6, 16);
+        } else {
+            return -1;
+        }
+    }
+
+    double now = fr_now();
+
+    platform_mutex_lock(&g_fr_lock);
+    if (!g_fr_inited || !g_fr_buf) {
+        platform_mutex_unlock(&g_fr_lock);
+        return -1;
+    }
+
+    /* Anchor to newest frame timestamp when replaying historical PCAPs (--replay) */
+    double max_ts = 0.0;
+    uint64_t scan = g_fr_tail;
+    while (scan < g_fr_head) {
+        size_t off = (size_t)(scan % g_fr_cap);
+        if (g_fr_cap - off < (size_t)FR_HDR) break;
+        FRRec rec;
+        memcpy(&rec, g_fr_buf + off, sizeof(rec));
+        if (rec.magic == FR_MAGIC_PAD) {
+            uint64_t sz = rec.caplen;
+            if (sz == 0 || scan + sz > g_fr_head) break;
+            scan += sz;
+            continue;
+        }
+        if (rec.magic != FR_MAGIC) break;
+        uint64_t sz = (uint64_t)FR_HDR + rec.caplen;
+        if (scan + sz > g_fr_head || (uint64_t)off + sz > (uint64_t)g_fr_cap) break;
+        if (rec.ts > max_ts) max_ts = rec.ts;
+        scan += sz;
+    }
+    double ref_ts = (max_ts > 0.0 && (now - max_ts) > (double)window_sec) ? max_ts : now;
+    double t_start = ref_ts - (double)window_sec;
+
+    uint64_t pos = g_fr_tail;
+    while (pos < g_fr_head) {
+        size_t off = (size_t)(pos % g_fr_cap);
+        if (g_fr_cap - off < (size_t)FR_HDR) break;
+        FRRec rec;
+        memcpy(&rec, g_fr_buf + off, sizeof(rec));
+        if (rec.magic == FR_MAGIC_PAD) {
+            uint64_t sz = rec.caplen;
+            if (sz == 0 || pos + sz > g_fr_head) break;
+            pos += sz;
+            continue;
+        }
+        if (rec.magic != FR_MAGIC) break;
+        uint64_t sz = (uint64_t)FR_HDR + rec.caplen;
+        if (pos + sz > g_fr_head || (uint64_t)off + sz > (uint64_t)g_fr_cap) break;
+        if (rec.ts >= t_start && rec.ts <= ref_ts + 0.5) {
+            if (!use_filter || fr_frame_matches(g_fr_buf + off + FR_HDR,
+                                                (int)rec.caplen, rec.dlt, &tmp)) {
+                if (!fr_pending_append(&tmp, g_fr_buf + off + FR_HDR,
+                                       (int)rec.caplen, (int)rec.origlen,
+                                       rec.ts, rec.dlt, 1))
+                    break;
+            }
+        }
+        pos += sz;
+    }
+    platform_mutex_unlock(&g_fr_lock);
+
+    if (tmp.npre == 0) {
+        fr_pending_free(&tmp);
+        return -1;
+    }
+
+    int dlt = tmp.pre[0].dlt;
+    pcap_t *dead = pcap_open_dead(dlt, 262144);
+    if (!dead) { fr_pending_free(&tmp); return -1; }
+    pcap_dumper_t *d = pcap_dump_open(dead, out_path);
+    if (!d) { pcap_close(dead); fr_pending_free(&tmp); return -1; }
+
+    uint32_t written = 0;
+    for (size_t i = 0; i < tmp.npre; i++) {
+        if (tmp.pre[i].dlt != dlt) continue;
+        struct pcap_pkthdr h;
+        memset(&h, 0, sizeof(h));
+        h.ts.tv_sec = (time_t)tmp.pre[i].ts;
+        h.ts.tv_usec = (suseconds_t)((tmp.pre[i].ts - (double)h.ts.tv_sec) * 1000000.0);
+        h.caplen = (bpf_u_int32)tmp.pre[i].caplen;
+        h.len = (bpf_u_int32)tmp.pre[i].origlen;
+        pcap_dump((u_char *)d, &h, tmp.pre[i].data);
+        written++;
+    }
+    pcap_dump_close(d);
+    pcap_close(dead);
+    fr_pending_free(&tmp);
+
+    if (written == 0) {
+        unlink(out_path);
+        return -1;
+    }
+    if (pkts_out) *pkts_out = written;
+    return 0;
+}

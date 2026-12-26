@@ -2933,6 +2933,28 @@ int ids_get_host_threat_snapshot(IdsHostThreatSnapshot *out) {
     return n;
 }
 
+int ids_get_flows_snapshot(IdsFlowSnapshot *out, int max_count) {
+    if (!out || max_count <= 0) return 0;
+    platform_mutex_lock(&g_ids_lock);
+    int n = 0;
+    for (int i = 0; i < IDS_MAX_FLOWS && n < max_count; i++) {
+        const IdsFlow *f = &g_flows[i];
+        if (!f->active || !f->src_ip || !f->dst_ip) continue;
+        IdsFlowSnapshot *s = &out[n++];
+        memset(s, 0, sizeof(*s));
+        ids_ip_to_str(f->src_ip, s->src_ip, sizeof(s->src_ip));
+        ids_ip_to_str(f->dst_ip, s->dst_ip, sizeof(s->dst_ip));
+        s->src_port   = f->src_port;
+        s->dst_port   = f->dst_port;
+        s->proto      = f->proto;
+        s->pkt_count  = f->pkt_count;
+        s->byte_count = f->byte_count;
+        s->last_seen  = f->last_seen;
+    }
+    platform_mutex_unlock(&g_ids_lock);
+    return n;
+}
+
 void ids_clear_host_data(void) {
     platform_mutex_lock(&g_ids_lock);
     memset(g_flows, 0, sizeof(g_flows));

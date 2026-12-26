@@ -7,18 +7,21 @@
  * DOSSIER, SQLite, and Notifier).
  */
 #include "probe_client.h"
+#include "app_config.h"
 #include "warden.h"
 #include "platform.h"
 
 #include <ctype.h>
 #include <errno.h>
 #include <netdb.h>
+#include <pthread.h>
 #include <signal.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <strings.h>
 #include <sys/socket.h>
+#include <sys/stat.h>
 #include <sys/time.h>
 #include <sys/un.h>
 #include <unistd.h>
@@ -55,6 +58,20 @@ typedef struct {
     time_t            last_rx_ts;
     int               reconnect_attempts;
     char              status[128];
+    /* Faz 3: On-demand remote Flight Recorder PCAP pull channel (single-thread SSL I/O) */
+    pthread_mutex_t   pcap_mu;
+    pthread_cond_t    pcap_cv;
+    int               pcap_sync_init;
+    char              pcap_tx_cmd[256];
+    int               pcap_tx_pending;
+    char              pcap_req_id[32];
+    int               pcap_pending;
+    int               pcap_done;
+    int               pcap_ok;
+    char              pcap_path[512];
+    char              pcap_err[128];
+    uint32_t          pcap_pkts;
+    uint64_t          pcap_bytes;
 } ProbeSlot;
 
 static ProbeSlot        g_slots[PROBE_MAX_SENSORS];
@@ -305,6 +322,79 @@ static void ingest_probe_line(ProbeSlot *sl, const char *line) {
                  sl->remote_flows, sl->remote_hosts);
         push_log_locked(sl->name, sline);
         platform_mutex_unlock(&g_plock);
+        return;
+    } else if (strcmp(type, "pcap_data") == 0 || strcmp(type, "pcap_err") == 0) {
+        char req_id[64] = "";
+        json_get_str(line, "req_id", req_id, sizeof(req_id));
+        if (!sl->pcap_sync_init) return;
+        pthread_mutex_lock(&sl->pcap_mu);
+        if (sl->pcap_pending && (!sl->pcap_req_id[0] || strcmp(sl->pcap_req_id, req_id) == 0)) {
+            if (strcmp(type, "pcap_err") == 0) {
+                json_get_str(line, "reason", sl->pcap_err, sizeof(sl->pcap_err));
+                sl->pcap_ok = 0;
+                sl->pcap_done = 1;
+            } else {
+                double pkts = 0, bytes = 0;
+                json_get_num(line, "packets", &pkts);
+                json_get_num(line, "bytes", &bytes);
+                const char *bp = strstr(line, "\"b64\":\"");
+                if (bp) {
+                    bp += 7;
+                    const char *be = strchr(bp, '"');
+                    size_t blen = be ? (size_t)(be - bp) : 0;
+                    uint8_t *raw = (blen > 0) ? (uint8_t *)malloc((blen * 3) / 4 + 4) : NULL;
+                    if (raw) {
+                        static const int8_t dmap[256] = {
+                            ['A']=0,['B']=1,['C']=2,['D']=3,['E']=4,['F']=5,['G']=6,['H']=7,
+                            ['I']=8,['J']=9,['K']=10,['L']=11,['M']=12,['N']=13,['O']=14,['P']=15,
+                            ['Q']=16,['R']=17,['S']=18,['T']=19,['U']=20,['V']=21,['W']=22,['X']=23,
+                            ['Y']=24,['Z']=25,['a']=26,['b']=27,['c']=28,['d']=29,['e']=30,['f']=31,
+                            ['g']=32,['h']=33,['i']=34,['j']=35,['k']=36,['l']=37,['m']=38,['n']=39,
+                            ['o']=40,['p']=41,['q']=42,['r']=43,['s']=44,['t']=45,['u']=46,['v']=47,
+                            ['w']=48,['x']=49,['y']=50,['z']=51,['0']=52,['1']=53,['2']=54,['3']=55,
+                            ['4']=56,['5']=57,['6']=58,['7']=59,['8']=60,['9']=61,['+']=62,['/']=63
+                        };
+                        size_t rlen = 0;
+                        uint32_t acc = 0;
+                        int bits = 0;
+                        for (size_t i = 0; i < blen; i++) {
+                            unsigned char ch = (unsigned char)bp[i];
+                            if (ch == '=') break;
+                            if (!isalnum(ch) && ch != '+' && ch != '/') continue;
+                            acc = (acc << 6) | (uint32_t)dmap[ch];
+                            bits += 6;
+                            if (bits >= 8) {
+                                bits -= 8;
+                                raw[rlen++] = (uint8_t)((acc >> bits) & 0xFFu);
+                            }
+                        }
+                        char evdir[400] = "";
+                        if (ash_data_path("evidence", evdir, sizeof(evdir)) != 0)
+                            snprintf(evdir, sizeof(evdir), "/tmp/ashwire/evidence");
+                        ash_ensure_dir(evdir, 0700);
+                        snprintf(sl->pcap_path, sizeof(sl->pcap_path),
+                                 "%s/probe_%d_%lld.pcap", evdir, sl->id, (long long)time(NULL));
+                        FILE *wf = fopen(sl->pcap_path, "wb");
+                        if (wf && rlen > 0 && fwrite(raw, 1, rlen, wf) == rlen) {
+                            fclose(wf);
+                            chmod(sl->pcap_path, 0600);
+                            sl->pcap_pkts = (uint32_t)pkts;
+                            sl->pcap_bytes = (uint64_t)rlen;
+                            sl->pcap_ok = 1;
+                            sl->pcap_done = 1;
+                        } else {
+                            if (wf) fclose(wf);
+                            snprintf(sl->pcap_err, sizeof(sl->pcap_err), "Failed to save PCAP");
+                            sl->pcap_ok = 0;
+                            sl->pcap_done = 1;
+                        }
+                        free(raw);
+                    }
+                }
+            }
+            pthread_cond_signal(&sl->pcap_cv);
+        }
+        pthread_mutex_unlock(&sl->pcap_mu);
         return;
     }
 
@@ -576,14 +666,47 @@ static void *probe_slot_thread(void *arg) {
                      conn.is_tls ? "TLS 1.3" : "Socket", ep);
             platform_mutex_unlock(&g_plock);
 
-            char buf[2048];
-            char acc[2048];
+            char buf[4096];
+            size_t acap = 8192;
+            char *acc = (char *)malloc(acap);
             size_t alen = 0;
-            while (sl->run) {
+            while (sl->run && acc) {
+                /* Flush any queued on-demand PCAP pull command exclusively on this I/O thread */
+                if (sl->pcap_sync_init) {
+                    char tx_cmd[256] = "";
+                    int has_tx = 0;
+                    pthread_mutex_lock(&sl->pcap_mu);
+                    if (sl->pcap_tx_pending) {
+                        snprintf(tx_cmd, sizeof(tx_cmd), "%s", sl->pcap_tx_cmd);
+                        sl->pcap_tx_pending = 0;
+                        has_tx = 1;
+                    }
+                    pthread_mutex_unlock(&sl->pcap_mu);
+                    if (has_tx && pconn_send_all(&conn, tx_cmd, strlen(tx_cmd)) != 0)
+                        break;
+                }
+
+                int readable = 0;
+#ifdef HAVE_OPENSSL
+                if (conn.is_tls && conn.ssl && SSL_pending(conn.ssl) > 0) readable = 1;
+#endif
+                if (!readable) {
+                    fd_set rfds;
+                    FD_ZERO(&rfds);
+                    FD_SET(conn.fd, &rfds);
+                    struct timeval tv = {0, 80000}; /* 80 ms poll so TX commands dispatch promptly */
+                    int sr = select(conn.fd + 1, &rfds, NULL, NULL, &tv);
+                    if (sr < 0) {
+                        if (errno == EINTR) continue;
+                        break;
+                    }
+                    if (sr == 0) continue;
+                }
+
                 ssize_t n = pconn_recv(&conn, buf, sizeof(buf) - 1);
                 if (n < 0) {
                     if (errno == EAGAIN || errno == EWOULDBLOCK || errno == EINTR) {
-                        platform_sleep_ms(40);
+                        platform_sleep_ms(20);
                         continue;
                     }
                     break;
@@ -596,10 +719,28 @@ static void *probe_slot_thread(void *arg) {
                             ingest_probe_line(sl, acc);
                             alen = 0;
                         }
-                    } else if (alen + 1 < sizeof(acc)) {
-                        acc[alen++] = buf[i];
+                    } else {
+                        if (alen + 2 >= acap && acap < 4 * 1024 * 1024) {
+                            size_t ncap = acap * 2;
+                            if (ncap > 4 * 1024 * 1024) ncap = 4 * 1024 * 1024;
+                            char *nacc = (char *)realloc(acc, ncap);
+                            if (nacc) { acc = nacc; acap = ncap; }
+                        }
+                        if (alen + 1 < acap) acc[alen++] = buf[i];
                     }
                 }
+            }
+            free(acc);
+            /* Wake any pending PCAP pull waiter on disconnect */
+            if (sl->pcap_sync_init) {
+                pthread_mutex_lock(&sl->pcap_mu);
+                if (sl->pcap_pending && !sl->pcap_done) {
+                    snprintf(sl->pcap_err, sizeof(sl->pcap_err), "Probe disconnected");
+                    sl->pcap_ok = 0;
+                    sl->pcap_done = 1;
+                    pthread_cond_signal(&sl->pcap_cv);
+                }
+                pthread_mutex_unlock(&sl->pcap_mu);
             }
         }
 
@@ -692,6 +833,9 @@ int probe_client_add_sensor(const char *name, int use_tcp, const char *endpoint,
     if (cert_pin && cert_pin[0]) snprintf(sl->cert_pin, sizeof(sl->cert_pin), "%.95s", cert_pin);
     sl->state = PROBE_STATE_CONNECTING;
     snprintf(sl->status, sizeof(sl->status), "Connecting to %.70s...", endpoint);
+    pthread_mutex_init(&sl->pcap_mu, NULL);
+    pthread_cond_init(&sl->pcap_cv, NULL);
+    sl->pcap_sync_init = 1;
     sl->run = 1;
     int id = sl->id;
     if (platform_thread_create(&sl->th, probe_slot_thread, sl) == 0) {
@@ -763,6 +907,67 @@ int probe_client_get_sensors(ProbeSensorInfo *out, int max) {
     }
     platform_mutex_unlock(&g_plock);
     return n;
+}
+
+int probe_client_request_pcap(int sensor_id, const char *target_ip, int window_sec,
+                              char *out_path, size_t out_sz,
+                              uint32_t *pkts_out, uint64_t *bytes_out) {
+    if (out_path && out_sz) out_path[0] = '\0';
+    if (pkts_out) *pkts_out = 0;
+    if (bytes_out) *bytes_out = 0;
+    if (window_sec <= 0 || window_sec > 300) window_sec = 30;
+    plock_ensure();
+
+    int idx = -1;
+    platform_mutex_lock(&g_plock);
+    for (int i = 0; i < PROBE_MAX_SENSORS; i++) {
+        if (g_slots[i].in_use && g_slots[i].id == sensor_id && g_slots[i].connected) {
+            idx = i;
+            break;
+        }
+    }
+    platform_mutex_unlock(&g_plock);
+    if (idx < 0 || !g_slots[idx].pcap_sync_init) return -1;
+
+    ProbeSlot *sl = &g_slots[idx];
+    char req_id[32];
+    snprintf(req_id, sizeof(req_id), "r%d_%lld", sensor_id, (long long)time(NULL));
+    char cmd[256];
+    snprintf(cmd, sizeof(cmd),
+             "{\"type\":\"pcap_pull\",\"req_id\":\"%s\",\"ip\":\"%.45s\",\"window_sec\":%d}\n",
+             req_id, (target_ip && target_ip[0]) ? target_ip : "", window_sec);
+
+    pthread_mutex_lock(&sl->pcap_mu);
+    if (sl->pcap_pending) {
+        pthread_mutex_unlock(&sl->pcap_mu);
+        return -1; /* Another PCAP pull already in flight on this probe */
+    }
+    sl->pcap_pending = 1;
+    sl->pcap_done = 0;
+    sl->pcap_ok = 0;
+    sl->pcap_path[0] = '\0';
+    sl->pcap_err[0] = '\0';
+    snprintf(sl->pcap_req_id, sizeof(sl->pcap_req_id), "%s", req_id);
+    snprintf(sl->pcap_tx_cmd, sizeof(sl->pcap_tx_cmd), "%s", cmd);
+    sl->pcap_tx_pending = 1;
+
+    struct timespec ts;
+    clock_gettime(CLOCK_REALTIME, &ts);
+    ts.tv_sec += 8;
+    while (!sl->pcap_done) {
+        if (pthread_cond_timedwait(&sl->pcap_cv, &sl->pcap_mu, &ts) == ETIMEDOUT)
+            break;
+    }
+    int ok = (sl->pcap_done && sl->pcap_ok);
+    if (ok) {
+        if (out_path && out_sz) snprintf(out_path, out_sz, "%s", sl->pcap_path);
+        if (pkts_out) *pkts_out = sl->pcap_pkts;
+        if (bytes_out) *bytes_out = sl->pcap_bytes;
+    }
+    sl->pcap_pending = 0;
+    sl->pcap_tx_pending = 0;
+    pthread_mutex_unlock(&sl->pcap_mu);
+    return ok ? 0 : -1;
 }
 
 void probe_client_disconnect(void) {

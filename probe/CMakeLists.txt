@@ -41,6 +41,8 @@ set(PROBE_CORE_SOURCES
     ${ASHWIRE_ROOT}/src/siphon/quic_sni.c
     ${ASHWIRE_ROOT}/src/warden/warden.c
     ${ASHWIRE_ROOT}/src/warden/warden_sig.c
+    ${ASHWIRE_ROOT}/src/warden/warden_defrag.c
+    ${ASHWIRE_ROOT}/src/warden/warden_stream.c
     ${ASHWIRE_ROOT}/src/warden/behavior.c
     ${ASHWIRE_ROOT}/src/warden/threat_intel.c
     ${ASHWIRE_ROOT}/src/warden/telemetry_log.c
@@ -52,6 +54,7 @@ set(PROBE_CORE_SOURCES
     ${ASHWIRE_ROOT}/src/intel/atlas.c
     ${ASHWIRE_ROOT}/src/intel/atlas_mmdb.c
     ${ASHWIRE_ROOT}/src/intel/dossier.c
+    ${ASHWIRE_ROOT}/src/sensors/sensor_ca.c
     ${ASHWIRE_ROOT}/src/sensors/agent_server.c
     ${ASHWIRE_ROOT}/src/sensors/flow_collector.c
     ${ASHWIRE_ROOT}/src/sensors/probe_client.c

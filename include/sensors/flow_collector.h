@@ -17,13 +17,16 @@ typedef struct {
     int      netflow_port;
     int      sflow_port;
     uint64_t datagrams_rx;
+    uint64_t dropped_unauthorized;
     uint64_t flows_v5;
     uint64_t flows_v9;
     uint64_t flows_ipfix;
     uint64_t flows_sflow;
+    uint64_t flows_ipv6;
     uint64_t alerts_raised;
     int      template_count;
     int      observed_hosts;
+    int      allowlist_count;
     time_t   last_rx_ts;
     char     last_exporter[46];
     char     status[128];
@@ -32,9 +35,16 @@ typedef struct {
 void flow_collector_init(void);
 void flow_collector_cleanup(void);
 
-/* Start/stop UDP listeners (pass 0 for either port to disable it; default 2055 / 6343) */
+/* Start/stop dual-stack IPv4+IPv6 UDP listeners (pass 0 to disable either port; default 2055 / 6343) */
 int  flow_collector_start(int netflow_port, int sflow_port);
 void flow_collector_stop(void);
+
+/* Faz 3: Authorized exporter IP / CIDR allowlist (IPv4 & IPv6). Empty = accept all. */
+int  flow_collector_allowlist_add(const char *ip_or_cidr);
+int  flow_collector_allowlist_remove(const char *ip_or_cidr);
+int  flow_collector_allowlist_list(char out[][64], int max);
+void flow_collector_allowlist_clear(void);
+int  flow_collector_exporter_allowed(const char *exporter_ip);
 
 /* Direct datagram ingestion (used by UDP loop and unit tests). Returns flows parsed. */
 int  flow_collector_ingest_datagram(int is_sflow, const char *exporter_ip,

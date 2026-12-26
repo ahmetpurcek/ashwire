@@ -10,6 +10,7 @@
 #include "warden.h"
 #include "siphon.h"
 #include "siphon_replay.h"
+#include "flight_rec.h"
 
 #include <arpa/inet.h>
 #include <errno.h>
@@ -377,27 +378,196 @@ static void *probe_accept_thread(void *arg) {
     return NULL;
 }
 
+/* ---------- Faz 3: Real 5-Tuple Delta Flow Export + On-Demand Remote PCAP Pull ---------- */
+#define PROBE_MAX_FLOW_DELTAS 256
+#define PROBE_MAX_PCAP_BYTES  (2 * 1024 * 1024)
+
+typedef struct {
+    int      used;
+    char     src_ip[46];
+    char     dst_ip[46];
+    uint16_t src_port;
+    uint16_t dst_port;
+    uint8_t  proto;
+    uint64_t last_pkts;
+    uint64_t last_bytes;
+    time_t   last_seen;
+} ProbeFlowDelta;
+
+static ProbeFlowDelta g_flow_deltas[PROBE_MAX_FLOW_DELTAS];
+
 static void probe_broadcast_flows(void) {
-    IdsHostThreatSnapshot snap;
-    if (ids_get_host_threat_snapshot(&snap) <= 0) return;
+    IdsFlowSnapshot snaps[128];
+    int n = ids_get_flows_snapshot(snaps, 128);
+    if (n <= 0) return;
     char sname[64];
     probe_json_escape(g_sensor_name, sname, sizeof(sname));
-    int lim = snap.count < 24 ? snap.count : 24;
-    for (int i = 0; i < lim; i++) {
-        const IdsHostThreat *h = &snap.hosts[i];
-        if (!h->ip[0]) continue;
-        const char *peer = h->top_victim_ip[0] ? h->top_victim_ip
-                         : (h->top_attacker_ip[0] ? h->top_attacker_ip : NULL);
-        if (!peer || !peer[0]) continue;
-        char fline[384];
+    time_t now = time(NULL);
+
+    for (int i = 0; i < n; i++) {
+        const IdsFlowSnapshot *f = &snaps[i];
+        int slot = -1, empty = -1, oldest = 0;
+        for (int k = 0; k < PROBE_MAX_FLOW_DELTAS; k++) {
+            ProbeFlowDelta *d = &g_flow_deltas[k];
+            if (d->used && d->src_port == f->src_port && d->dst_port == f->dst_port &&
+                d->proto == f->proto &&
+                strcmp(d->src_ip, f->src_ip) == 0 && strcmp(d->dst_ip, f->dst_ip) == 0) {
+                slot = k;
+                break;
+            }
+            if (!d->used && empty < 0) empty = k;
+            if (d->used && g_flow_deltas[oldest].used && d->last_seen < g_flow_deltas[oldest].last_seen)
+                oldest = k;
+        }
+        uint64_t dp = f->pkt_count, db = f->byte_count;
+        if (slot >= 0) {
+            ProbeFlowDelta *d = &g_flow_deltas[slot];
+            dp = (f->pkt_count >= d->last_pkts) ? (f->pkt_count - d->last_pkts) : f->pkt_count;
+            db = (f->byte_count >= d->last_bytes) ? (f->byte_count - d->last_bytes) : f->byte_count;
+            d->last_pkts  = f->pkt_count;
+            d->last_bytes = f->byte_count;
+            d->last_seen  = now;
+        } else {
+            int idx = (empty >= 0) ? empty : oldest;
+            ProbeFlowDelta *d = &g_flow_deltas[idx];
+            memset(d, 0, sizeof(*d));
+            d->used = 1;
+            snprintf(d->src_ip, sizeof(d->src_ip), "%.45s", f->src_ip);
+            snprintf(d->dst_ip, sizeof(d->dst_ip), "%.45s", f->dst_ip);
+            d->src_port   = f->src_port;
+            d->dst_port   = f->dst_port;
+            d->proto      = f->proto;
+            d->last_pkts  = f->pkt_count;
+            d->last_bytes = f->byte_count;
+            d->last_seen  = now;
+        }
+        if (dp == 0 && db == 0) continue;
+        char fline[512];
         snprintf(fline, sizeof(fline),
                  "{\"type\":\"flow\",\"sensor\":\"%s\",\"src\":\"%s\",\"dst\":\"%s\","
-                 "\"sport\":0,\"dport\":0,\"proto\":6,\"packets\":%llu,\"bytes\":%llu}\n",
-                 sname, h->ip, peer,
-                 (unsigned long long)(h->total_sent + h->total_recv),
-                 (unsigned long long)((h->total_sent + h->total_recv) * 256ULL));
+                 "\"sport\":%u,\"dport\":%u,\"proto\":%u,\"packets\":%llu,\"bytes\":%llu}\n",
+                 sname, f->src_ip, f->dst_ip,
+                 (unsigned)f->src_port, (unsigned)f->dst_port, (unsigned)f->proto,
+                 (unsigned long long)dp, (unsigned long long)db);
         probe_broadcast(fline);
     }
+}
+
+static size_t probe_b64_encode(const uint8_t *in, size_t len, char *out) {
+    static const char tbl[] = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    size_t o = 0;
+    for (size_t i = 0; i < len; i += 3) {
+        uint32_t v = ((uint32_t)in[i] << 16);
+        if (i + 1 < len) v |= ((uint32_t)in[i + 1] << 8);
+        if (i + 2 < len) v |= (uint32_t)in[i + 2];
+        out[o++] = tbl[(v >> 18) & 0x3Fu];
+        out[o++] = tbl[(v >> 12) & 0x3Fu];
+        out[o++] = (i + 1 < len) ? tbl[(v >> 6) & 0x3Fu] : '=';
+        out[o++] = (i + 2 < len) ? tbl[v & 0x3Fu] : '=';
+    }
+    out[o] = '\0';
+    return o;
+}
+
+static int probe_json_extract_str(const char *json, const char *key, char *out, size_t outsz) {
+    if (!json || !key || !out || outsz == 0) return 0;
+    out[0] = '\0';
+    char pat[64];
+    snprintf(pat, sizeof(pat), "\"%s\":\"", key);
+    const char *p = strstr(json, pat);
+    if (!p) return 0;
+    p += strlen(pat);
+    size_t o = 0;
+    while (*p && *p != '"' && o + 1 < outsz) out[o++] = *p++;
+    out[o] = '\0';
+    return 1;
+}
+
+static void probe_handle_cmd_locked(int idx, const char *line) {
+    if (!line || !strstr(line, "\"pcap_pull\"")) return;
+    char req_id[64] = "", ip[46] = "";
+    probe_json_extract_str(line, "req_id", req_id, sizeof(req_id));
+    probe_json_extract_str(line, "ip", ip, sizeof(ip));
+    int win = 30;
+    const char *wp = strstr(line, "\"window_sec\":");
+    if (wp) {
+        int v = atoi(wp + 13);
+        if (v > 0 && v <= 300) win = v;
+    }
+
+    char tmp_path[128];
+    snprintf(tmp_path, sizeof(tmp_path), "/tmp/ashwire_probe_pull_%u_%lld.pcap",
+             (unsigned)getpid(), (long long)time(NULL));
+    uint32_t pkts = 0;
+    if (flight_rec_dump_ondemand(ip[0] ? ip : NULL, win, tmp_path, &pkts) != 0) {
+        char errl[256];
+        snprintf(errl, sizeof(errl),
+                 "{\"type\":\"pcap_err\",\"req_id\":\"%s\",\"reason\":\"No matching packets in Flight Recorder\"}\n",
+                 req_id);
+        probe_send_locked(idx, errl);
+        return;
+    }
+
+    FILE *f = fopen(tmp_path, "rb");
+    if (!f) {
+        unlink(tmp_path);
+        return;
+    }
+    fseek(f, 0, SEEK_END);
+    long sz = ftell(f);
+    fseek(f, 0, SEEK_SET);
+    if (sz <= 0 || sz > PROBE_MAX_PCAP_BYTES) {
+        fclose(f);
+        unlink(tmp_path);
+        char errl[256];
+        snprintf(errl, sizeof(errl),
+                 "{\"type\":\"pcap_err\",\"req_id\":\"%s\",\"reason\":\"PCAP exceeds 2MB transfer cap\"}\n",
+                 req_id);
+        probe_send_locked(idx, errl);
+        return;
+    }
+
+    uint8_t *raw = (uint8_t *)malloc((size_t)sz);
+    size_t b64_cap = ((size_t)sz + 3) * 4 / 3 + 256;
+    char *msg = (char *)malloc(b64_cap);
+    if (raw && msg && fread(raw, 1, (size_t)sz, f) == (size_t)sz) {
+        int hdr_len = snprintf(msg, b64_cap,
+                               "{\"type\":\"pcap_data\",\"req_id\":\"%s\",\"packets\":%u,\"bytes\":%ld,\"b64\":\"",
+                               req_id, (unsigned)pkts, sz);
+        size_t b64_len = probe_b64_encode(raw, (size_t)sz, msg + hdr_len);
+        memcpy(msg + hdr_len + b64_len, "\"}\n", 4);
+        if (probe_send_locked(idx, msg) != 0) probe_close_locked(idx);
+    }
+    free(raw);
+    free(msg);
+    fclose(f);
+    unlink(tmp_path);
+}
+
+static void probe_poll_client_cmds(void) {
+    pthread_mutex_lock(&g_clients_mu);
+    for (int i = 0; i < PROBE_MAX_CLIENTS; i++) {
+        if (!g_clients[i].used || g_clients[i].fd < 0) continue;
+        fd_set rfds;
+        FD_ZERO(&rfds);
+        FD_SET(g_clients[i].fd, &rfds);
+        struct timeval tv = {0, 0};
+        int ready = (select(g_clients[i].fd + 1, &rfds, NULL, NULL, &tv) > 0);
+#ifdef HAVE_OPENSSL
+        if (!ready && g_clients[i].is_tls && g_clients[i].ssl && SSL_pending(g_clients[i].ssl) > 0)
+            ready = 1;
+#endif
+        if (!ready) continue;
+        char cmd[512];
+        int r = probe_raw_readline(g_clients[i].fd, g_clients[i].is_tls, g_clients[i].ssl,
+                                   cmd, sizeof(cmd));
+        if (r <= 0) {
+            probe_close_locked(i);
+        } else {
+            probe_handle_cmd_locked(i, cmd);
+        }
+    }
+    pthread_mutex_unlock(&g_clients_mu);
 }
 
 static void *probe_status_thread(void *arg) {
@@ -405,9 +575,10 @@ static void *probe_status_thread(void *arg) {
     int ticks = 0;
     int interval = g_status_interval > 0 ? g_status_interval : 5;
     while (!g_stop) {
-        platform_sleep_ms(250);
+        probe_poll_client_cmds();
+        platform_sleep_ms(50);
         ticks++;
-        if (ticks >= interval * 4) {
+        if (ticks >= interval * 20) {
             ticks = 0;
             char line[1024];
             probe_status_line(line, sizeof(line));
@@ -619,6 +790,7 @@ int main(int argc, char *argv[]) {
     full_monitor_set_ring_capacity(512);
     full_monitor_init();
     ids_init();
+    flight_rec_init();
     ids_register_alert_cb(probe_alert_cb, NULL);
 
     if (scope_arg && scope_arg[0]) {
@@ -814,6 +986,7 @@ int main(int argc, char *argv[]) {
 #endif
     full_monitor_stop();
     full_monitor_cleanup();
+    flight_rec_cleanup();
     ids_cleanup();
     platform_cleanup();
     return 0;

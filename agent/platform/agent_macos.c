@@ -191,14 +191,43 @@ int agent_collect_conns(AgentConn *out, int max) {
         int fdn = proc_pidinfo(pid, PROC_PIDLISTFDS, 0, fds, fdb) / (int)sizeof(struct proc_fdinfo);
 
         char exe[PROC_PIDPATHINFO_MAXSIZE] = {0};
-        char proc[64] = {0}, user[32] = {0};
+        char proc[64] = {0}, pproc[64] = {0}, user[32] = {0}, sha256[65] = {0};
+        uint32_t ppid = 0;
         struct proc_bsdinfo bsd;
         if (proc_pidinfo(pid, PROC_PIDTBSDINFO, 0, &bsd, sizeof(bsd)) == (int)sizeof(bsd)) {
             snprintf(proc, sizeof(proc), "%.63s", bsd.pbi_name[0] ? bsd.pbi_name : bsd.pbi_comm);
+            ppid = (uint32_t)bsd.pbi_ppid;
             struct passwd *pw = getpwuid(bsd.pbi_uid);
             if (pw && pw->pw_name) snprintf(user, sizeof(user), "%.31s", pw->pw_name);
+            if (ppid > 0) {
+                struct proc_bsdinfo pbsd;
+                if (proc_pidinfo((int)ppid, PROC_PIDTBSDINFO, 0, &pbsd, sizeof(pbsd)) == (int)sizeof(pbsd))
+                    snprintf(pproc, sizeof(pproc), "%.63s", pbsd.pbi_name[0] ? pbsd.pbi_name : pbsd.pbi_comm);
+            }
         }
         proc_pidpath(pid, exe, sizeof(exe));
+        if (exe[0]) {
+            struct stat st;
+            if (stat(exe, &st) == 0 && S_ISREG(st.st_mode) && st.st_size > 0 && st.st_size <= 64 * 1024 * 1024) {
+                FILE *hf = fopen(exe, "rb");
+                if (hf) {
+                    EVP_MD_CTX *mc = EVP_MD_CTX_new();
+                    if (mc && EVP_DigestInit_ex(mc, EVP_sha256(), NULL) == 1) {
+                        unsigned char hbuf[16384];
+                        size_t hr;
+                        while ((hr = fread(hbuf, 1, sizeof(hbuf), hf)) > 0) EVP_DigestUpdate(mc, hbuf, hr);
+                        unsigned char md[32]; unsigned int mdlen = 0;
+                        if (EVP_DigestFinal_ex(mc, md, &mdlen) == 1 && mdlen == 32) {
+                            static const char hx[] = "0123456789abcdef";
+                            for (int b = 0; b < 32; b++) { sha256[b*2]=hx[md[b]>>4]; sha256[b*2+1]=hx[md[b]&0x0F]; }
+                            sha256[64] = '\0';
+                        }
+                    }
+                    if (mc) EVP_MD_CTX_free(mc);
+                    fclose(hf);
+                }
+            }
+        }
 
         for (int fi = 0; fi < fdn && n < max; fi++) {
             if (fds[fi].proc_fdtype != PROX_FDTYPE_SOCKET) continue;
@@ -229,9 +258,12 @@ int agent_collect_conns(AgentConn *out, int max) {
             c->is_listen = (uint8_t)(is_listen ? 1 : 0);
             snprintf(c->state, sizeof(c->state), "%s", is_listen ? "LISTEN" : (is_tcp ? "ESTAB" : "UDP"));
             c->pid = (uint32_t)pid;
+            c->ppid = ppid;
             snprintf(c->proc, sizeof(c->proc), "%s", proc);
+            snprintf(c->pproc, sizeof(c->pproc), "%s", pproc);
             snprintf(c->user, sizeof(c->user), "%s", user);
             snprintf(c->exe, sizeof(c->exe), "%.191s", exe);
+            snprintf(c->sha256, sizeof(c->sha256), "%s", sha256);
             n++;
         }
         free(fds);
@@ -255,9 +287,12 @@ static void norm_hex(const char *in, char *out, size_t sz) {
     out[o] = '\0';
 }
 
-AgentTlsConn *agent_tls_connect(const char *host, const char *port,
-                                const char *expected_pin_hex,
-                                char *err_out, size_t err_sz) {
+AgentTlsConn *agent_tls_connect_mtls(const char *host, const char *port,
+                                     const char *expected_pin_hex,
+                                     const char *client_cert_path,
+                                     const char *client_key_path,
+                                     const char *ca_cert_path,
+                                     char *err_out, size_t err_sz) {
     struct addrinfo hints, *res = NULL;
     memset(&hints, 0, sizeof(hints));
     hints.ai_family = AF_UNSPEC;
@@ -281,10 +316,25 @@ AgentTlsConn *agent_tls_connect(const char *host, const char *port,
     SSL_CTX *ctx = SSL_CTX_new(TLS_client_method());
     if (!ctx) { close(fd); return NULL; }
     SSL_CTX_set_min_proto_version(ctx, TLS1_2_VERSION);
+    if (client_cert_path && client_cert_path[0] && client_key_path && client_key_path[0]) {
+        if (SSL_CTX_use_certificate_file(ctx, client_cert_path, SSL_FILETYPE_PEM) != 1 ||
+            SSL_CTX_use_PrivateKey_file(ctx, client_key_path, SSL_FILETYPE_PEM) != 1 ||
+            SSL_CTX_check_private_key(ctx) != 1) {
+            if (err_out) snprintf(err_out, err_sz, "Failed to load mTLS client cert/key");
+            SSL_CTX_free(ctx); close(fd); return NULL;
+        }
+    }
+    if (ca_cert_path && ca_cert_path[0]) {
+        if (SSL_CTX_load_verify_locations(ctx, ca_cert_path, NULL) != 1) {
+            if (err_out) snprintf(err_out, err_sz, "Failed to load Local CA cert");
+            SSL_CTX_free(ctx); close(fd); return NULL;
+        }
+        SSL_CTX_set_verify(ctx, SSL_VERIFY_PEER, NULL);
+    }
     SSL *ssl = SSL_new(ctx);
     SSL_set_fd(ssl, fd);
     if (SSL_connect(ssl) != 1) {
-        if (err_out) snprintf(err_out, err_sz, "TLS handshake failed");
+        if (err_out) snprintf(err_out, err_sz, "TLS/mTLS handshake failed");
         SSL_free(ssl); SSL_CTX_free(ctx); close(fd); return NULL;
     }
     if (expected_pin_hex && expected_pin_hex[0]) {
@@ -354,4 +404,23 @@ int agent_hmac_sha256_hex(const char *key, const char *msg, char out_hex[65]) {
     }
     out_hex[64] = '\0';
     return 0;
+}
+
+const char *agent_telemetry_mode(void) { return "libproc+macos"; }
+void agent_kernel_events_start(void) {}
+void agent_kernel_events_stop(void) {}
+int  agent_collect_execs(AgentExecItem *out, int max) { (void)out; (void)max; return 0; }
+int  agent_spool_path(char *out, size_t sz) {
+    char cfg[512];
+    if (agent_config_path(cfg, sizeof(cfg)) != 0) return -1;
+    char *sep = strrchr(cfg, '/');
+    if (!sep) return -1;
+    *sep = '\0';
+    snprintf(out, sz, "%s/agent_spool.jsonl", cfg);
+    return 0;
+}
+AgentTlsConn *agent_tls_connect(const char *host, const char *port,
+                                const char *expected_pin_hex,
+                                char *err_out, size_t err_sz) {
+    return agent_tls_connect_mtls(host, port, expected_pin_hex, NULL, NULL, NULL, err_out, err_sz);
 }

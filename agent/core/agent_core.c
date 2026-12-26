@@ -76,15 +76,19 @@ static int json_get_str(const char *json, const char *key, char *out, size_t out
     return 1;
 }
 
-static int conn_in_list(const AgentConn *list, int n, const AgentConn *c) {
+static const AgentConn *find_prev_conn(const AgentConn *list, int n, const AgentConn *c) {
     for (int i = 0; i < n; i++) {
         if (list[i].proto == c->proto && list[i].is_listen == c->is_listen &&
             list[i].src_port == c->src_port && list[i].dst_port == c->dst_port &&
             list[i].pid == c->pid &&
             strcmp(list[i].dst_ip, c->dst_ip) == 0)
-            return 1;
+            return &list[i];
     }
-    return 0;
+    return NULL;
+}
+
+static int conn_in_list(const AgentConn *list, int n, const AgentConn *c) {
+    return find_prev_conn(list, n, c) != NULL;
 }
 
 static int dns_in_list(const AgentDnsItem *list, int n, const char *q) {
@@ -170,6 +174,12 @@ int agent_config_load(AgentConfig *cfg) {
             snprintf(cfg->token, sizeof(cfg->token), "%.127s", v);
         else if (strcmp(k, "pin") == 0)
             snprintf(cfg->pin, sizeof(cfg->pin), "%.95s", v);
+        else if (strcmp(k, "client_cert") == 0)
+            snprintf(cfg->client_cert, sizeof(cfg->client_cert), "%.255s", v);
+        else if (strcmp(k, "client_key") == 0)
+            snprintf(cfg->client_key, sizeof(cfg->client_key), "%.255s", v);
+        else if (strcmp(k, "ca_cert") == 0)
+            snprintf(cfg->ca_cert, sizeof(cfg->ca_cert), "%.255s", v);
         else if (strcmp(k, "interval_ms") == 0) {
             int iv = atoi(v);
             if (iv >= 200 && iv <= 60000) cfg->interval_ms = iv;
@@ -179,7 +189,7 @@ int agent_config_load(AgentConfig *cfg) {
     }
     fclose(f);
     agent_config_refresh_identity(cfg);
-    return (cfg->server[0] && cfg->token[0]) ? 0 : -1;
+    return (cfg->server[0] && (cfg->token[0] || (cfg->client_cert[0] && cfg->client_key[0]))) ? 0 : -1;
 }
 
 int agent_config_save(const AgentConfig *cfg) {
@@ -190,8 +200,11 @@ int agent_config_save(const AgentConfig *cfg) {
     if (!f) return -1;
     fprintf(f, "# Ashwire Endpoint Agent Configuration\n");
     fprintf(f, "server=%s\n", cfg->server);
-    fprintf(f, "token=%s\n", cfg->token);
+    if (cfg->token[0]) fprintf(f, "token=%s\n", cfg->token);
     if (cfg->pin[0]) fprintf(f, "pin=%s\n", cfg->pin);
+    if (cfg->client_cert[0]) fprintf(f, "client_cert=%s\n", cfg->client_cert);
+    if (cfg->client_key[0])  fprintf(f, "client_key=%s\n", cfg->client_key);
+    if (cfg->ca_cert[0])     fprintf(f, "ca_cert=%s\n", cfg->ca_cert);
     fprintf(f, "interval_ms=%d\n", cfg->interval_ms >= 200 ? cfg->interval_ms : 1000);
     fprintf(f, "auto_connect=%d\n", cfg->auto_connect ? 1 : 0);
     fclose(f);
@@ -201,15 +214,161 @@ int agent_config_save(const AgentConfig *cfg) {
     return 0;
 }
 
+/* ---------- Local Store-and-Forward Disk Ring Buffer (Offline Resilience) ---------- */
+#define AGENT_SPOOL_MAX_BYTES (2 * 1024 * 1024)
+
+static void agent_spool_append(const char *line) {
+    if (!line || !line[0]) return;
+    char spath[512];
+    if (agent_spool_path(spath, sizeof(spath)) != 0) return;
+    struct stat st;
+    if (stat(spath, &st) == 0 && st.st_size >= AGENT_SPOOL_MAX_BYTES) {
+        /* Keep newest half when ring hits 2 MB cap */
+        FILE *rf = fopen(spath, "r");
+        if (rf) {
+            fseek(rf, st.st_size / 2, SEEK_SET);
+            char discard[2048];
+            if (fgets(discard, sizeof(discard), rf)) { /* align to newline */ }
+            char tmp[544];
+            snprintf(tmp, sizeof(tmp), "%s.trim", spath);
+            FILE *wf = fopen(tmp, "w");
+            if (wf) {
+                char buf[4096];
+                size_t nr;
+                while ((nr = fread(buf, 1, sizeof(buf), rf)) > 0) fwrite(buf, 1, nr, wf);
+                fclose(wf);
+#ifndef _WIN32
+                chmod(tmp, 0600);
+#endif
+                rename(tmp, spath);
+            }
+            fclose(rf);
+        }
+    }
+    FILE *f = fopen(spath, "a");
+    if (!f) return;
+    fputs(line, f);
+    fclose(f);
+#ifndef _WIN32
+    chmod(spath, 0600);
+#endif
+}
+
+static int agent_spool_drain(AgentTlsConn *conn, uint64_t *sent_out) {
+    char spath[512];
+    if (agent_spool_path(spath, sizeof(spath)) != 0) return 0;
+    FILE *f = fopen(spath, "r");
+    if (!f) return 0;
+    char line[2048];
+    int ok = 0;
+    int any_sent = 0;
+    FILE *rem = NULL;
+    char rpath[544] = "";
+    while (fgets(line, sizeof(line), f)) {
+        if (!line[0] || line[0] == '\n') continue;
+        if (ok == 0) {
+            if (agent_tls_send_all(conn, line, strlen(line)) != 0) {
+                ok = -1;
+                if (any_sent) {
+                    snprintf(rpath, sizeof(rpath), "%s.rem", spath);
+                    rem = fopen(rpath, "w");
+                    if (rem) fputs(line, rem);
+                } else {
+                    break;
+                }
+            } else {
+                any_sent = 1;
+                if (sent_out) (*sent_out)++;
+            }
+        } else if (rem) {
+            fputs(line, rem);
+        }
+    }
+    fclose(f);
+    if (rem) {
+        fclose(rem);
+#ifndef _WIN32
+        chmod(rpath, 0600);
+#endif
+        rename(rpath, spath);
+    } else if (ok == 0) {
+        remove(spath);
+    }
+    return ok;
+}
+
+static void agent_spool_offline_snapshot(AgentConn *prev_conns, int *prev_n,
+                                         AgentConn *cur_conns, AgentExecItem *cur_execs) {
+    int en = agent_collect_execs(cur_execs, AGENT_MAX_EXECS);
+    for (int i = 0; i < en; i++) {
+        char pe[128], ppe[128], ue[64], ee[384], ce[512], msg[1536];
+        json_esc(cur_execs[i].proc, pe, sizeof(pe));
+        json_esc(cur_execs[i].pproc, ppe, sizeof(ppe));
+        json_esc(cur_execs[i].user, ue, sizeof(ue));
+        json_esc(cur_execs[i].exe, ee, sizeof(ee));
+        json_esc(cur_execs[i].cmdline, ce, sizeof(ce));
+        snprintf(msg, sizeof(msg),
+                 "{\"type\":\"exec\",\"pid\":%u,\"ppid\":%u,\"proc\":\"%s\",\"pproc\":\"%s\","
+                 "\"user\":\"%s\",\"exe\":\"%s\",\"cmdline\":\"%s\",\"sha256\":\"%s\"}\n",
+                 (unsigned)cur_execs[i].pid, (unsigned)cur_execs[i].ppid,
+                 pe, ppe, ue, ee, ce, cur_execs[i].sha256);
+        agent_spool_append(msg);
+    }
+
+    int cn = agent_collect_conns(cur_conns, AGENT_MAX_CONNS);
+    for (int i = 0; i < cn; i++) {
+        if (prev_conns && prev_n && conn_in_list(prev_conns, *prev_n, &cur_conns[i])) continue;
+        char pe[128], ppe[128], ue[64], ee[384], ce[512], msg[2048];
+        json_esc(cur_conns[i].proc, pe, sizeof(pe));
+        json_esc(cur_conns[i].pproc, ppe, sizeof(ppe));
+        json_esc(cur_conns[i].user, ue, sizeof(ue));
+        json_esc(cur_conns[i].exe, ee, sizeof(ee));
+        json_esc(cur_conns[i].cmdline, ce, sizeof(ce));
+        if (cur_conns[i].is_listen) {
+            snprintf(msg, sizeof(msg),
+                     "{\"type\":\"listen\",\"ip\":\"%s\",\"port\":%u,\"proto\":%u,"
+                     "\"proc\":\"%s\",\"pproc\":\"%s\",\"pid\":%u,\"ppid\":%u,"
+                     "\"user\":\"%s\",\"exe\":\"%s\",\"cmdline\":\"%s\",\"sha256\":\"%s\"}\n",
+                     cur_conns[i].src_ip, (unsigned)cur_conns[i].src_port,
+                     (unsigned)cur_conns[i].proto, pe, ppe,
+                     (unsigned)cur_conns[i].pid, (unsigned)cur_conns[i].ppid,
+                     ue, ee, ce, cur_conns[i].sha256);
+        } else {
+            snprintf(msg, sizeof(msg),
+                     "{\"type\":\"conn\",\"src\":\"%s\",\"sport\":%u,\"dst\":\"%s\",\"dport\":%u,"
+                     "\"proto\":%u,\"state\":\"%s\",\"proc\":\"%s\",\"pproc\":\"%s\","
+                     "\"pid\":%u,\"ppid\":%u,\"user\":\"%s\",\"exe\":\"%s\","
+                     "\"cmdline\":\"%s\",\"sha256\":\"%s\","
+                     "\"tx_bytes\":%llu,\"rx_bytes\":%llu,\"tx_pkts\":%llu,\"rx_pkts\":%llu}\n",
+                     cur_conns[i].src_ip, (unsigned)cur_conns[i].src_port,
+                     cur_conns[i].dst_ip, (unsigned)cur_conns[i].dst_port,
+                     (unsigned)cur_conns[i].proto, cur_conns[i].state,
+                     pe, ppe, (unsigned)cur_conns[i].pid, (unsigned)cur_conns[i].ppid,
+                     ue, ee, ce, cur_conns[i].sha256,
+                     (unsigned long long)cur_conns[i].tx_bytes,
+                     (unsigned long long)cur_conns[i].rx_bytes,
+                     (unsigned long long)cur_conns[i].tx_pkts,
+                     (unsigned long long)cur_conns[i].rx_pkts);
+        }
+        agent_spool_append(msg);
+    }
+    if (prev_conns && prev_n && cn > 0) {
+        memcpy(prev_conns, cur_conns, (size_t)cn * sizeof(AgentConn));
+        *prev_n = cn;
+    }
+}
+
 /* Core telemetry loop shared between async UI worker and blocking CLI mode */
 static int run_session_loop(AgentConfig cfg, int duration_sec, int stop_on_auth_err) {
-    if (!cfg.server[0] || !cfg.token[0]) {
-        status_set(AGENT_STATE_CONN_ERROR, "Server address and token are required");
+    int has_mtls = (cfg.client_cert[0] && cfg.client_key[0]);
+    if (!cfg.server[0] || (!cfg.token[0] && !has_mtls)) {
+        status_set(AGENT_STATE_CONN_ERROR, "Server address and token (or mTLS cert+key) are required");
         return 1;
     }
     if (cfg.interval_ms < 200) cfg.interval_ms = 200;
 
     agent_config_refresh_identity(&cfg);
+    agent_kernel_events_start();
 
     char host[192] = {0}, port[16] = "9444";
     parse_server_host_port(cfg.server, host, sizeof(host), port, sizeof(port));
@@ -228,8 +387,10 @@ static int run_session_loop(AgentConfig cfg, int duration_sec, int stop_on_auth_
     AgentConn *cur_conns  = (AgentConn *)calloc(AGENT_MAX_CONNS, sizeof(AgentConn));
     AgentDnsItem *prev_dns = (AgentDnsItem *)calloc(AGENT_MAX_DNS, sizeof(AgentDnsItem));
     AgentDnsItem *cur_dns  = (AgentDnsItem *)calloc(AGENT_MAX_DNS, sizeof(AgentDnsItem));
-    if (!prev_conns || !cur_conns || !prev_dns || !cur_dns) {
-        free(prev_conns); free(cur_conns); free(prev_dns); free(cur_dns);
+    AgentExecItem *cur_execs = (AgentExecItem *)calloc(AGENT_MAX_EXECS, sizeof(AgentExecItem));
+    if (!prev_conns || !cur_conns || !prev_dns || !cur_dns || !cur_execs) {
+        free(prev_conns); free(cur_conns); free(prev_dns); free(cur_dns); free(cur_execs);
+        agent_kernel_events_stop();
         status_set(AGENT_STATE_CONN_ERROR, "Out of memory");
         return 1;
     }
@@ -237,6 +398,7 @@ static int run_session_loop(AgentConfig cfg, int duration_sec, int stop_on_auth_
     time_t start_ts = time(NULL);
     int backoff_ms = 1000;
     int exit_rc = 0;
+    int offline_prev_n = 0;
 
     while (!g_stop_req) {
         if (duration_sec > 0 && (time(NULL) - start_ts) >= duration_sec) break;
@@ -253,13 +415,18 @@ static int run_session_loop(AgentConfig cfg, int duration_sec, int stop_on_auth_
         status_set(AGENT_STATE_CONNECTING, msgbuf);
 
         char err[128] = {0};
-        AgentTlsConn *conn = agent_tls_connect(host, port, cfg.pin[0] ? cfg.pin : NULL,
-                                               err, sizeof(err));
+        AgentTlsConn *conn = agent_tls_connect_mtls(host, port,
+                                                    cfg.pin[0] ? cfg.pin : NULL,
+                                                    cfg.client_cert[0] ? cfg.client_cert : NULL,
+                                                    cfg.client_key[0] ? cfg.client_key : NULL,
+                                                    cfg.ca_cert[0] ? cfg.ca_cert : NULL,
+                                                    err, sizeof(err));
         if (!conn) {
-            snprintf(msgbuf, sizeof(msgbuf), "Unable to reach %s:%s (%s)",
+            snprintf(msgbuf, sizeof(msgbuf), "Unable to reach %s:%s (%s) — spooling locally",
                      host, port, err[0] ? err : "network error");
             status_set(AGENT_STATE_CONN_ERROR, msgbuf);
             if (!cfg.quiet) fprintf(stderr, "[AGENT] %s (retry in %dms)\n", msgbuf, backoff_ms);
+            agent_spool_offline_snapshot(prev_conns, &offline_prev_n, cur_conns, cur_execs);
             for (int w = 0; w < backoff_ms && !g_stop_req; w += 100) {
                 if (duration_sec > 0 && (time(NULL) - start_ts) >= duration_sec) break;
                 agent_sleep_ms(100);
@@ -268,7 +435,7 @@ static int run_session_loop(AgentConfig cfg, int duration_sec, int stop_on_auth_
             continue;
         }
 
-        /* Challenge-Response HMAC-SHA256 Auth */
+        /* Challenge-Response HMAC-SHA256 + mTLS Auth */
         char line[1024] = {0};
         char type[32] = {0}, nonce[96] = {0};
         if (agent_tls_readline(conn, line, sizeof(line)) <= 0 ||
@@ -282,77 +449,154 @@ static int run_session_loop(AgentConfig cfg, int duration_sec, int stop_on_auth_
         }
 
         char hmac_hex[65] = {0};
-        if (agent_hmac_sha256_hex(cfg.token, nonce, hmac_hex) != 0) {
-            agent_tls_close(conn);
-            status_set(AGENT_STATE_CONN_ERROR, "Crypto HMAC error");
-            exit_rc = 1;
-            break;
+        if (cfg.token[0]) {
+            if (agent_hmac_sha256_hex(cfg.token, nonce, hmac_hex) != 0) {
+                agent_tls_close(conn);
+                status_set(AGENT_STATE_CONN_ERROR, "Crypto HMAC error");
+                exit_rc = 1;
+                break;
+            }
         }
 
-        char h_esc[96], ip_esc[96], mac_esc[48], auth_msg[640];
+        char h_esc[96], ip_esc[96], mac_esc[48], auth_msg[768];
         json_esc(cfg.hostname, h_esc, sizeof(h_esc));
         json_esc(cfg.ip, ip_esc, sizeof(ip_esc));
         json_esc(cfg.mac, mac_esc, sizeof(mac_esc));
         snprintf(auth_msg, sizeof(auth_msg),
                  "{\"type\":\"auth\",\"hmac\":\"%s\",\"host\":\"%s\",\"os\":\"%s\","
-                 "\"ip\":\"%s\",\"mac\":\"%s\"}\n",
-                 hmac_hex, h_esc, agent_os_name(), ip_esc, mac_esc);
+                 "\"ip\":\"%s\",\"mac\":\"%s\",\"mode\":\"%s\"}\n",
+                 hmac_hex, h_esc, agent_os_name(), ip_esc, mac_esc, agent_telemetry_mode());
 
         if (agent_tls_send_all(conn, auth_msg, strlen(auth_msg)) != 0 ||
             agent_tls_readline(conn, line, sizeof(line)) <= 0 ||
             !json_get_str(line, "type", type, sizeof(type)) ||
             strcmp(type, "auth_ok") != 0) {
             agent_tls_close(conn);
-            status_set(AGENT_STATE_AUTH_ERROR, "Authentication rejected — check Secret Token");
-            if (!cfg.quiet) fprintf(stderr, "[AGENT] Authentication rejected by %s (check --token)\n", cfg.server);
+            status_set(AGENT_STATE_AUTH_ERROR, "Authentication rejected — check Secret Token or mTLS cert");
+            if (!cfg.quiet) fprintf(stderr, "[AGENT] Authentication rejected by %s\n", cfg.server);
             exit_rc = 3;
             if (stop_on_auth_err) break;
             break;
         }
 
         backoff_ms = 1000;
-        snprintf(msgbuf, sizeof(msgbuf), "Connected to %s:%s", host, port);
+        snprintf(msgbuf, sizeof(msgbuf), "Connected to %s:%s (%s)", host, port, agent_telemetry_mode());
         status_set(AGENT_STATE_CONNECTED, msgbuf);
         if (!cfg.quiet)
-            fprintf(stderr, "[AGENT] Connected to %s (host=%s os=%s ip=%s mac=%s)\n",
-                    cfg.server, cfg.hostname, agent_os_name(), cfg.ip,
+            fprintf(stderr, "[AGENT] Connected to %s (host=%s os=%s mode=%s ip=%s mac=%s)\n",
+                    cfg.server, cfg.hostname, agent_os_name(), agent_telemetry_mode(), cfg.ip,
                     cfg.mac[0] ? cfg.mac : "none");
+
+        /* Replay any offline-spooled events before streaming live events */
+        uint64_t replayed = 0;
+        if (agent_spool_drain(conn, &replayed) == 0 && replayed > 0) {
+            ag_mutex_lock(&g_lock);
+            g_status.events_sent += replayed;
+            ag_mutex_unlock(&g_lock);
+        }
 
         int prev_n = 0, prev_dn = 0;
         int hb_tick = 0;
         while (!g_stop_req) {
             if (duration_sec > 0 && (time(NULL) - start_ts) >= duration_sec) break;
-            int n = agent_collect_conns(cur_conns, AGENT_MAX_CONNS);
-            int live_conns = 0, listen_cnt = 0;
             int send_err = 0;
             uint64_t sent_batch = 0;
+
+            /* 1. Drain zero-miss kernel execve / process creation events */
+            int en = agent_collect_execs(cur_execs, AGENT_MAX_EXECS);
+            for (int i = 0; i < en; i++) {
+                char pe[128], ppe[128], ue[64], ee[384], ce[512], msg[1536];
+                json_esc(cur_execs[i].proc, pe, sizeof(pe));
+                json_esc(cur_execs[i].pproc, ppe, sizeof(ppe));
+                json_esc(cur_execs[i].user, ue, sizeof(ue));
+                json_esc(cur_execs[i].exe, ee, sizeof(ee));
+                json_esc(cur_execs[i].cmdline, ce, sizeof(ce));
+                snprintf(msg, sizeof(msg),
+                         "{\"type\":\"exec\",\"pid\":%u,\"ppid\":%u,\"proc\":\"%s\",\"pproc\":\"%s\","
+                         "\"user\":\"%s\",\"exe\":\"%s\",\"cmdline\":\"%s\",\"sha256\":\"%s\"}\n",
+                         (unsigned)cur_execs[i].pid, (unsigned)cur_execs[i].ppid,
+                         pe, ppe, ue, ee, ce, cur_execs[i].sha256);
+                if (agent_tls_send_all(conn, msg, strlen(msg)) != 0) {
+                    agent_spool_append(msg);
+                    send_err = 1;
+                    break;
+                }
+                sent_batch++;
+            }
+            if (send_err) break;
+
+            /* 2. Collect connections/listeners with PPID, cmdline, SHA-256 & kernel TX/RX stats */
+            int n = agent_collect_conns(cur_conns, AGENT_MAX_CONNS);
+            int live_conns = 0, listen_cnt = 0;
 
             for (int i = 0; i < n; i++) {
                 if (cur_conns[i].is_listen) listen_cnt++;
                 else live_conns++;
-                if (conn_in_list(prev_conns, prev_n, &cur_conns[i])) continue;
+                uint64_t emit_tx = cur_conns[i].tx_bytes;
+                uint64_t emit_rx = cur_conns[i].rx_bytes;
+                uint64_t emit_tp = cur_conns[i].tx_pkts;
+                uint64_t emit_rp = cur_conns[i].rx_pkts;
+                const AgentConn *prev = find_prev_conn(prev_conns, prev_n, &cur_conns[i]);
+                if (prev) {
+                    if (cur_conns[i].is_listen) continue;
+                    /* Emit real delta bytes on long-lived TCP sockets whenever >= 64 KB transferred */
+                    uint64_t dtx = (cur_conns[i].tx_bytes > prev->tx_bytes)
+                                       ? (cur_conns[i].tx_bytes - prev->tx_bytes) : 0;
+                    uint64_t drx = (cur_conns[i].rx_bytes > prev->rx_bytes)
+                                       ? (cur_conns[i].rx_bytes - prev->rx_bytes) : 0;
+                    if (dtx < 65536ULL && drx < 65536ULL) {
+                        /* Carry previous baseline forward so small drips accumulate to 64 KB */
+                        cur_conns[i].tx_bytes = prev->tx_bytes;
+                        cur_conns[i].rx_bytes = prev->rx_bytes;
+                        cur_conns[i].tx_pkts  = prev->tx_pkts;
+                        cur_conns[i].rx_pkts  = prev->rx_pkts;
+                        continue;
+                    }
+                    emit_tx = dtx;
+                    emit_rx = drx;
+                    emit_tp = (cur_conns[i].tx_pkts > prev->tx_pkts)
+                                  ? (cur_conns[i].tx_pkts - prev->tx_pkts) : 0;
+                    emit_rp = (cur_conns[i].rx_pkts > prev->rx_pkts)
+                                  ? (cur_conns[i].rx_pkts - prev->rx_pkts) : 0;
+                }
 
-                char pe[128], ue[64], ee[384], msg[1024];
+                char pe[128], ppe[128], ue[64], ee[384], ce[512], msg[2048];
                 json_esc(cur_conns[i].proc, pe, sizeof(pe));
+                json_esc(cur_conns[i].pproc, ppe, sizeof(ppe));
                 json_esc(cur_conns[i].user, ue, sizeof(ue));
                 json_esc(cur_conns[i].exe, ee, sizeof(ee));
+                json_esc(cur_conns[i].cmdline, ce, sizeof(ce));
                 if (cur_conns[i].is_listen) {
                     snprintf(msg, sizeof(msg),
                              "{\"type\":\"listen\",\"ip\":\"%s\",\"port\":%u,\"proto\":%u,"
-                             "\"proc\":\"%s\",\"pid\":%u,\"user\":\"%s\",\"exe\":\"%s\"}\n",
+                             "\"proc\":\"%s\",\"pproc\":\"%s\",\"pid\":%u,\"ppid\":%u,"
+                             "\"user\":\"%s\",\"exe\":\"%s\",\"cmdline\":\"%s\",\"sha256\":\"%s\"}\n",
                              cur_conns[i].src_ip, (unsigned)cur_conns[i].src_port,
-                             (unsigned)cur_conns[i].proto, pe, (unsigned)cur_conns[i].pid, ue, ee);
+                             (unsigned)cur_conns[i].proto, pe, ppe,
+                             (unsigned)cur_conns[i].pid, (unsigned)cur_conns[i].ppid,
+                             ue, ee, ce, cur_conns[i].sha256);
                 } else {
                     snprintf(msg, sizeof(msg),
                              "{\"type\":\"conn\",\"src\":\"%s\",\"sport\":%u,\"dst\":\"%s\",\"dport\":%u,"
-                             "\"proto\":%u,\"state\":\"%s\",\"proc\":\"%s\",\"pid\":%u,"
-                             "\"user\":\"%s\",\"exe\":\"%s\"}\n",
+                             "\"proto\":%u,\"state\":\"%s\",\"proc\":\"%s\",\"pproc\":\"%s\","
+                             "\"pid\":%u,\"ppid\":%u,\"user\":\"%s\",\"exe\":\"%s\","
+                             "\"cmdline\":\"%s\",\"sha256\":\"%s\","
+                             "\"tx_bytes\":%llu,\"rx_bytes\":%llu,\"tx_pkts\":%llu,\"rx_pkts\":%llu}\n",
                              cur_conns[i].src_ip, (unsigned)cur_conns[i].src_port,
                              cur_conns[i].dst_ip, (unsigned)cur_conns[i].dst_port,
                              (unsigned)cur_conns[i].proto, cur_conns[i].state,
-                             pe, (unsigned)cur_conns[i].pid, ue, ee);
+                             pe, ppe, (unsigned)cur_conns[i].pid, (unsigned)cur_conns[i].ppid,
+                             ue, ee, ce, cur_conns[i].sha256,
+                             (unsigned long long)emit_tx,
+                             (unsigned long long)emit_rx,
+                             (unsigned long long)emit_tp,
+                             (unsigned long long)emit_rp);
                 }
-                if (agent_tls_send_all(conn, msg, strlen(msg)) != 0) { send_err = 1; break; }
+                if (agent_tls_send_all(conn, msg, strlen(msg)) != 0) {
+                    agent_spool_append(msg);
+                    send_err = 1;
+                    break;
+                }
                 sent_batch++;
             }
             if (send_err) break;
@@ -364,12 +608,15 @@ static int run_session_loop(AgentConfig cfg, int duration_sec, int stop_on_auth_
                 json_esc(cur_dns[i].query, qe, sizeof(qe));
                 json_esc(cur_dns[i].proc, pe, sizeof(pe));
                 snprintf(msg, sizeof(msg), "{\"type\":\"dns\",\"query\":\"%s\",\"proc\":\"%s\"}\n", qe, pe);
-                if (agent_tls_send_all(conn, msg, strlen(msg)) != 0) { send_err = 1; break; }
+                if (agent_tls_send_all(conn, msg, strlen(msg)) != 0) {
+                    agent_spool_append(msg);
+                    send_err = 1;
+                    break;
+                }
                 sent_batch++;
             }
             if (send_err) break;
 
-            /* Refresh dynamic IP/MAC/hostname every ~15 heartbeats in case DHCP/Wi-Fi changed */
             if (++hb_tick >= 15) {
                 hb_tick = 0;
                 agent_config_refresh_identity(&cfg);
@@ -378,11 +625,11 @@ static int run_session_loop(AgentConfig cfg, int duration_sec, int stop_on_auth_
                 json_esc(cfg.mac, mac_esc, sizeof(mac_esc));
             }
 
-            char hb[384];
+            char hb[448];
             snprintf(hb, sizeof(hb),
                      "{\"type\":\"heartbeat\",\"host\":\"%s\",\"ip\":\"%s\",\"mac\":\"%s\","
-                     "\"conns\":%d,\"listeners\":%d}\n",
-                     h_esc, ip_esc, mac_esc, live_conns, listen_cnt);
+                     "\"mode\":\"%s\",\"conns\":%d,\"listeners\":%d}\n",
+                     h_esc, ip_esc, mac_esc, agent_telemetry_mode(), live_conns, listen_cnt);
             if (agent_tls_send_all(conn, hb, strlen(hb)) != 0) break;
             sent_batch++;
 
@@ -410,7 +657,8 @@ static int run_session_loop(AgentConfig cfg, int duration_sec, int stop_on_auth_
             status_set(AGENT_STATE_CONNECTING, "Connection lost — reconnecting...");
     }
 
-    free(prev_conns); free(cur_conns); free(prev_dns); free(cur_dns);
+    agent_kernel_events_stop();
+    free(prev_conns); free(cur_conns); free(prev_dns); free(cur_dns); free(cur_execs);
     if (exit_rc != 3 && g_stop_req)
         status_set(AGENT_STATE_DISCONNECTED, "Disconnected");
     return exit_rc;
@@ -454,7 +702,7 @@ void agent_core_cleanup(void) {
 }
 
 int agent_core_start(const AgentConfig *cfg) {
-    if (!cfg || !cfg->server[0] || !cfg->token[0]) return -1;
+    if (!cfg || !cfg->server[0] || (!cfg->token[0] && (!cfg->client_cert[0] || !cfg->client_key[0]))) return -1;
     agent_core_stop();
     lock_ensure();
     g_active_cfg = *cfg;

@@ -71,6 +71,12 @@ int  probe_client_remove_sensor(int sensor_id);
 int  probe_client_disconnect_sensor(int sensor_id);
 int  probe_client_get_sensors(ProbeSensorInfo *out, int max);
 
+/* Faz 3: On-demand remote Flight Recorder PCAP pull from a connected ashwire-probe.
+ * Saves decoded PCAP into <ASHWIRE_DATA_DIR>/evidence/probe_<id>_<ts>.pcap and returns 0 on success. */
+int  probe_client_request_pcap(int sensor_id, const char *target_ip, int window_sec,
+                               char *out_path, size_t out_sz,
+                               uint32_t *pkts_out, uint64_t *bytes_out);
+
 /* Legacy / single-sensor convenience wrappers (slot 0) */
 int  probe_client_connect(int use_tcp, const char *endpoint);
 int  probe_client_connect_ex(const char *name, int use_tcp, const char *endpoint,

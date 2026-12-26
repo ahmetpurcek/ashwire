@@ -8,13 +8,22 @@
 #include <dirent.h>
 #include <errno.h>
 #include <ifaddrs.h>
+#include <linux/cn_proc.h>
+#include <linux/connector.h>
+#include <linux/inet_diag.h>
+#include <linux/netlink.h>
+#include <linux/rtnetlink.h>
+#include <linux/sock_diag.h>
+#include <linux/tcp.h>
 #include <netdb.h>
 #include <netinet/in.h>
+#include <pthread.h>
 #include <pwd.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <strings.h>
+#include <sys/select.h>
 #include <sys/socket.h>
 #include <sys/stat.h>
 #include <sys/time.h>
@@ -25,7 +34,17 @@
 #include <openssl/ssl.h>
 #include <openssl/x509.h>
 
+static volatile int g_cn_proc_active = 0;
+static volatile int g_sock_diag_ok   = 0;
+
 const char *agent_os_name(void) { return "linux"; }
+
+const char *agent_telemetry_mode(void) {
+    if (g_cn_proc_active && g_sock_diag_ok) return "kernel+sock_diag";
+    if (g_cn_proc_active) return "kernel+proc";
+    if (g_sock_diag_ok)   return "sock_diag+proc";
+    return "proc";
+}
 
 void agent_sleep_ms(int ms) {
     if (ms > 0) usleep((useconds_t)ms * 1000u);
@@ -134,6 +153,22 @@ int agent_config_path(char *out, size_t sz) {
     return 0;
 }
 
+int agent_spool_path(char *out, size_t sz) {
+    if (!out || sz < 32) return -1;
+    const char *xdg = getenv("XDG_CONFIG_HOME");
+    const char *home = getenv("HOME");
+    char dir[448];
+    if (xdg && xdg[0])
+        snprintf(dir, sizeof(dir), "%s/ashwire", xdg);
+    else if (home && home[0])
+        snprintf(dir, sizeof(dir), "%s/.config/ashwire", home);
+    else
+        snprintf(dir, sizeof(dir), "/tmp/ashwire-agent");
+    linux_mkdir_p(dir);
+    snprintf(out, sz, "%s/agent_spool.jsonl", dir);
+    return 0;
+}
+
 static int linux_autostart_path(char *out, size_t sz) {
     const char *xdg = getenv("XDG_CONFIG_HOME");
     const char *home = getenv("HOME");
@@ -181,20 +216,95 @@ int agent_autostart_set(int enabled) {
     return 0;
 }
 
+/* ---------- Cached Binary SHA-256 + Full Process Tree & Cmdline ---------- */
+#define HASH_CACHE_CAP 256
+
+typedef struct {
+    ino_t  ino;
+    time_t mtime;
+    char   sha256[65];
+} HashCacheEntry;
+
+static HashCacheEntry  g_hcache[HASH_CACHE_CAP];
+static int             g_hcache_n = 0;
+static pthread_mutex_t g_hcache_mu = PTHREAD_MUTEX_INITIALIZER;
+
+static void compute_exe_sha256(const char *exe, char out_hex[65]) {
+    out_hex[0] = '\0';
+    if (!exe || exe[0] != '/') return;
+    struct stat st;
+    if (stat(exe, &st) != 0 || !S_ISREG(st.st_mode) || st.st_size <= 0 || st.st_size > 64 * 1024 * 1024)
+        return;
+
+    pthread_mutex_lock(&g_hcache_mu);
+    for (int i = 0; i < g_hcache_n; i++) {
+        if (g_hcache[i].ino == st.st_ino && g_hcache[i].mtime == st.st_mtime) {
+            snprintf(out_hex, 65, "%s", g_hcache[i].sha256);
+            pthread_mutex_unlock(&g_hcache_mu);
+            return;
+        }
+    }
+    pthread_mutex_unlock(&g_hcache_mu);
+
+    FILE *f = fopen(exe, "rb");
+    if (!f) return;
+    EVP_MD_CTX *mctx = EVP_MD_CTX_new();
+    if (!mctx || EVP_DigestInit_ex(mctx, EVP_sha256(), NULL) != 1) {
+        if (mctx) EVP_MD_CTX_free(mctx);
+        fclose(f);
+        return;
+    }
+    unsigned char buf[16384];
+    size_t nr;
+    while ((nr = fread(buf, 1, sizeof(buf), f)) > 0)
+        EVP_DigestUpdate(mctx, buf, nr);
+    fclose(f);
+
+    unsigned char md[32];
+    unsigned int mdlen = 0;
+    if (EVP_DigestFinal_ex(mctx, md, &mdlen) == 1 && mdlen == 32) {
+        static const char hx[] = "0123456789abcdef";
+        for (int i = 0; i < 32; i++) {
+            out_hex[i * 2]     = hx[md[i] >> 4];
+            out_hex[i * 2 + 1] = hx[md[i] & 0x0F];
+        }
+        out_hex[64] = '\0';
+        pthread_mutex_lock(&g_hcache_mu);
+        int idx = (g_hcache_n < HASH_CACHE_CAP) ? g_hcache_n++ : (int)(st.st_ino % HASH_CACHE_CAP);
+        g_hcache[idx].ino = st.st_ino;
+        g_hcache[idx].mtime = st.st_mtime;
+        snprintf(g_hcache[idx].sha256, 65, "%s", out_hex);
+        pthread_mutex_unlock(&g_hcache_mu);
+    }
+    EVP_MD_CTX_free(mctx);
+}
+
 /* ---------- /proc/<pid> socket inode -> process map ---------- */
 #define INODE_MAP_CAP 4096
 
 typedef struct {
     unsigned long inode;
     uint32_t      pid;
+    uint32_t      ppid;
     char          proc[64];
+    char          pproc[64];
     char          user[32];
     char          exe[192];
+    char          cmdline[256];
+    char          sha256[65];
 } InodeProc;
 
-static void read_proc_meta(uint32_t pid, char *proc, size_t psz,
-                           char *user, size_t usz, char *exe, size_t esz) {
-    proc[0] = user[0] = exe[0] = '\0';
+static void read_proc_meta_full(uint32_t pid, uint32_t *ppid_out,
+                                char *proc, size_t psz,
+                                char *pproc, size_t ppsz,
+                                char *user, size_t usz,
+                                char *exe, size_t esz,
+                                char *cmdline, size_t csz,
+                                char sha256_out[65]) {
+    if (ppid_out) *ppid_out = 0;
+    proc[0] = pproc[0] = user[0] = exe[0] = cmdline[0] = '\0';
+    if (sha256_out) sha256_out[0] = '\0';
+
     char path[128];
     snprintf(path, sizeof(path), "/proc/%u/comm", pid);
     FILE *f = fopen(path, "r");
@@ -205,27 +315,264 @@ static void read_proc_meta(uint32_t pid, char *proc, size_t psz,
         }
         fclose(f);
     }
+
     snprintf(path, sizeof(path), "/proc/%u/exe", pid);
     ssize_t rl = readlink(path, exe, esz - 1);
     if (rl > 0) exe[rl] = '\0';
 
+    snprintf(path, sizeof(path), "/proc/%u/cmdline", pid);
+    f = fopen(path, "rb");
+    if (f) {
+        size_t nr = fread(cmdline, 1, csz - 1, f);
+        fclose(f);
+        cmdline[nr] = '\0';
+        for (size_t i = 0; i < nr; i++) {
+            if (cmdline[i] == '\0') cmdline[i] = ' ';
+        }
+        while (nr > 0 && cmdline[nr - 1] == ' ') cmdline[--nr] = '\0';
+    }
+
+    uint32_t ppid = 0;
     snprintf(path, sizeof(path), "/proc/%u/status", pid);
     f = fopen(path, "r");
     if (f) {
         char line[256];
         while (fgets(line, sizeof(line), f)) {
-            if (strncmp(line, "Uid:", 4) == 0) {
+            if (strncmp(line, "PPid:", 5) == 0) {
+                unsigned int pv = 0;
+                if (sscanf(line + 5, "%u", &pv) == 1) ppid = pv;
+            } else if (strncmp(line, "Uid:", 4) == 0) {
                 unsigned int uid = 0;
                 if (sscanf(line + 4, "%u", &uid) == 1) {
                     struct passwd *pw = getpwuid((uid_t)uid);
                     if (pw && pw->pw_name) snprintf(user, usz, "%.31s", pw->pw_name);
                     else snprintf(user, usz, "%u", uid);
                 }
-                break;
             }
         }
         fclose(f);
     }
+    if (ppid_out) *ppid_out = ppid;
+    if (ppid > 0) {
+        snprintf(path, sizeof(path), "/proc/%u/comm", ppid);
+        f = fopen(path, "r");
+        if (f) {
+            if (fgets(pproc, (int)ppsz, f)) {
+                size_t n = strlen(pproc);
+                while (n > 0 && (pproc[n - 1] == '\n' || pproc[n - 1] == '\r')) pproc[--n] = '\0';
+            }
+            fclose(f);
+        }
+    }
+    if (sha256_out && exe[0]) compute_exe_sha256(exe, sha256_out);
+}
+
+/* ---------- Real-Time Linux Kernel cn_proc Netlink EXEC Connector ---------- */
+static pthread_t        g_cn_thr;
+static int              g_cn_thr_live = 0;
+static volatile int     g_cn_run = 0;
+static int              g_cn_fd = -1;
+static pthread_mutex_t  g_exec_mu = PTHREAD_MUTEX_INITIALIZER;
+static AgentExecItem    g_exec_ring[AGENT_MAX_EXECS];
+static int              g_exec_cnt = 0;
+
+static void cn_push_exec(uint32_t pid) {
+    AgentExecItem ev;
+    memset(&ev, 0, sizeof(ev));
+    ev.pid = pid;
+    read_proc_meta_full(pid, &ev.ppid, ev.proc, sizeof(ev.proc),
+                        ev.pproc, sizeof(ev.pproc), ev.user, sizeof(ev.user),
+                        ev.exe, sizeof(ev.exe), ev.cmdline, sizeof(ev.cmdline),
+                        ev.sha256);
+    if (!ev.proc[0] && !ev.exe[0]) return;
+    pthread_mutex_lock(&g_exec_mu);
+    if (g_exec_cnt < AGENT_MAX_EXECS) {
+        g_exec_ring[g_exec_cnt++] = ev;
+    } else {
+        memmove(&g_exec_ring[0], &g_exec_ring[1],
+                sizeof(AgentExecItem) * (AGENT_MAX_EXECS - 1));
+        g_exec_ring[AGENT_MAX_EXECS - 1] = ev;
+    }
+    pthread_mutex_unlock(&g_exec_mu);
+}
+
+static void *cn_proc_worker(void *arg) {
+    (void)arg;
+    unsigned char buf[4096];
+    while (g_cn_run && g_cn_fd >= 0) {
+        fd_set rfds;
+        FD_ZERO(&rfds);
+        FD_SET(g_cn_fd, &rfds);
+        struct timeval tv = {0, 250000};
+        if (select(g_cn_fd + 1, &rfds, NULL, NULL, &tv) <= 0) continue;
+        ssize_t n = recv(g_cn_fd, buf, sizeof(buf), 0);
+        if (n <= 0) continue;
+        struct nlmsghdr *nlh = (struct nlmsghdr *)buf;
+        while (NLMSG_OK(nlh, (unsigned int)n)) {
+            if (nlh->nlmsg_type == NLMSG_DONE) {
+                struct cn_msg *cn = (struct cn_msg *)NLMSG_DATA(nlh);
+                if (cn->id.idx == CN_IDX_PROC && cn->id.val == CN_VAL_PROC &&
+                    cn->len >= sizeof(struct proc_event)) {
+                    struct proc_event *pe = (struct proc_event *)cn->data;
+                    if (pe->what == PROC_EVENT_EXEC && pe->event_data.exec.process_tgid > 0) {
+                        cn_push_exec((uint32_t)pe->event_data.exec.process_tgid);
+                    }
+                }
+            }
+            nlh = NLMSG_NEXT(nlh, n);
+        }
+    }
+    return NULL;
+}
+
+void agent_kernel_events_start(void) {
+    if (g_cn_thr_live) return;
+    int fd = socket(PF_NETLINK, SOCK_DGRAM | SOCK_CLOEXEC, NETLINK_CONNECTOR);
+    if (fd < 0) return;
+    struct sockaddr_nl sa;
+    memset(&sa, 0, sizeof(sa));
+    sa.nl_family = AF_NETLINK;
+    sa.nl_groups = CN_IDX_PROC;
+    sa.nl_pid    = (uint32_t)getpid();
+    if (bind(fd, (struct sockaddr *)&sa, sizeof(sa)) != 0) {
+        close(fd);
+        return;
+    }
+    /* Subscribe to kernel process events (requires CAP_NET_ADMIN / root) */
+    struct {
+        struct nlmsghdr      nlh;
+        struct cn_msg        cn;
+        enum proc_cn_mcast_op op;
+    } __attribute__((packed)) sub;
+    memset(&sub, 0, sizeof(sub));
+    sub.nlh.nlmsg_len  = sizeof(sub);
+    sub.nlh.nlmsg_type = NLMSG_DONE;
+    sub.nlh.nlmsg_pid  = (uint32_t)getpid();
+    sub.cn.id.idx      = CN_IDX_PROC;
+    sub.cn.id.val      = CN_VAL_PROC;
+    sub.cn.len         = sizeof(sub.op);
+    sub.op             = PROC_CN_MCAST_LISTEN;
+    if (send(fd, &sub, sizeof(sub), 0) < 0) {
+        close(fd);
+        return;
+    }
+    g_cn_fd = fd;
+    g_cn_run = 1;
+    if (pthread_create(&g_cn_thr, NULL, cn_proc_worker, NULL) == 0) {
+        g_cn_thr_live = 1;
+        g_cn_proc_active = 1;
+    } else {
+        close(fd);
+        g_cn_fd = -1;
+        g_cn_run = 0;
+    }
+}
+
+void agent_kernel_events_stop(void) {
+    g_cn_run = 0;
+    if (g_cn_thr_live) {
+        pthread_join(g_cn_thr, NULL);
+        g_cn_thr_live = 0;
+    }
+    if (g_cn_fd >= 0) {
+        close(g_cn_fd);
+        g_cn_fd = -1;
+    }
+    g_cn_proc_active = 0;
+}
+
+int agent_collect_execs(AgentExecItem *out, int max) {
+    if (!out || max <= 0) return 0;
+    pthread_mutex_lock(&g_exec_mu);
+    int n = (g_exec_cnt < max) ? g_exec_cnt : max;
+    for (int i = 0; i < n; i++) out[i] = g_exec_ring[i];
+    if (n < g_exec_cnt) {
+        memmove(&g_exec_ring[0], &g_exec_ring[n],
+                sizeof(AgentExecItem) * (size_t)(g_exec_cnt - n));
+        g_exec_cnt -= n;
+    } else {
+        g_exec_cnt = 0;
+    }
+    pthread_mutex_unlock(&g_exec_mu);
+    return n;
+}
+
+/* ---------- Linux Kernel NETLINK_SOCK_DIAG Real TCP Byte/Packet Counters ---------- */
+typedef struct {
+    unsigned long inode;
+    uint64_t      tx_bytes;
+    uint64_t      rx_bytes;
+    uint64_t      tx_pkts;
+    uint64_t      rx_pkts;
+} SockDiagStat;
+
+static int collect_tcp_sock_diag(SockDiagStat *out, int cap) {
+    int fd = socket(AF_NETLINK, SOCK_DGRAM | SOCK_CLOEXEC, NETLINK_SOCK_DIAG);
+    if (fd < 0) return 0;
+    struct timeval tv = {0, 300000};
+    setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv));
+    int cnt = 0;
+    const uint8_t fams[2] = { AF_INET, AF_INET6 };
+    for (int fi = 0; fi < 2 && cnt < cap; fi++) {
+        struct {
+            struct nlmsghdr      nlh;
+            struct inet_diag_req_v2 req;
+        } msg;
+        memset(&msg, 0, sizeof(msg));
+        msg.nlh.nlmsg_len   = sizeof(msg);
+        msg.nlh.nlmsg_type  = SOCK_DIAG_BY_FAMILY;
+        msg.nlh.nlmsg_flags = NLM_F_REQUEST | NLM_F_DUMP;
+        msg.req.sdiag_family   = fams[fi];
+        msg.req.sdiag_protocol = IPPROTO_TCP;
+        msg.req.idiag_states   = (1u << 1) | (1u << 2); /* ESTABLISHED | SYN_SENT */
+        msg.req.idiag_ext      = (1u << (INET_DIAG_INFO - 1));
+        if (send(fd, &msg, sizeof(msg), 0) < 0) continue;
+
+        unsigned char rbuf[16384];
+        for (;;) {
+            ssize_t n = recv(fd, rbuf, sizeof(rbuf), 0);
+            if (n <= 0) break;
+            int done = 0;
+            struct nlmsghdr *nlh = (struct nlmsghdr *)rbuf;
+            while (NLMSG_OK(nlh, (unsigned int)n)) {
+                if (nlh->nlmsg_type == NLMSG_DONE || nlh->nlmsg_type == NLMSG_ERROR) {
+                    done = 1;
+                    break;
+                }
+                if (nlh->nlmsg_len >= NLMSG_LENGTH(sizeof(struct inet_diag_msg))) {
+                    struct inet_diag_msg *dm = (struct inet_diag_msg *)NLMSG_DATA(nlh);
+                    unsigned int rlen = nlh->nlmsg_len - NLMSG_LENGTH(sizeof(*dm));
+                    struct rtattr *rta = (struct rtattr *)(dm + 1);
+                    while (RTA_OK(rta, rlen)) {
+                        if (rta->rta_type == INET_DIAG_INFO &&
+                            (size_t)RTA_PAYLOAD(rta) >= sizeof(struct tcp_info) &&
+                            dm->idiag_inode != 0 && cnt < cap) {
+                            struct tcp_info *ti = (struct tcp_info *)RTA_DATA(rta);
+                            out[cnt].inode    = dm->idiag_inode;
+                            out[cnt].tx_bytes = ti->tcpi_bytes_sent;
+                            out[cnt].rx_bytes = ti->tcpi_bytes_received;
+                            out[cnt].tx_pkts  = ti->tcpi_segs_out;
+                            out[cnt].rx_pkts  = ti->tcpi_segs_in;
+                            cnt++;
+                            g_sock_diag_ok = 1;
+                        }
+                        rta = RTA_NEXT(rta, rlen);
+                    }
+                }
+                nlh = NLMSG_NEXT(nlh, n);
+            }
+            if (done) break;
+        }
+    }
+    close(fd);
+    return cnt;
+}
+
+static const SockDiagStat *find_sdiag(const SockDiagStat *arr, int n, unsigned long ino) {
+    if (ino == 0) return NULL;
+    for (int i = 0; i < n; i++)
+        if (arr[i].inode == ino) return &arr[i];
+    return NULL;
 }
 
 static int build_inode_map(InodeProc *map, int cap) {
@@ -240,7 +587,8 @@ static int build_inode_map(InodeProc *map, int cap) {
         snprintf(fddir_path, sizeof(fddir_path), "/proc/%u/fd", pid);
         DIR *fddir = opendir(fddir_path);
         if (!fddir) continue;
-        char proc[64] = {0}, user[32] = {0}, exe[192] = {0};
+        uint32_t ppid = 0;
+        char proc[64] = {0}, pproc[64] = {0}, user[32] = {0}, exe[192] = {0}, cmdline[256] = {0}, sha256[65] = {0};
         int meta_loaded = 0;
         struct dirent *fde;
         while ((fde = readdir(fddir)) && cnt < cap) {
@@ -254,14 +602,21 @@ static int build_inode_map(InodeProc *map, int cap) {
                 unsigned long ino = strtoul(target + 8, NULL, 10);
                 if (ino == 0) continue;
                 if (!meta_loaded) {
-                    read_proc_meta(pid, proc, sizeof(proc), user, sizeof(user), exe, sizeof(exe));
+                    read_proc_meta_full(pid, &ppid, proc, sizeof(proc),
+                                        pproc, sizeof(pproc), user, sizeof(user),
+                                        exe, sizeof(exe), cmdline, sizeof(cmdline),
+                                        sha256);
                     meta_loaded = 1;
                 }
                 map[cnt].inode = ino;
-                map[cnt].pid = pid;
+                map[cnt].pid   = pid;
+                map[cnt].ppid  = ppid;
                 snprintf(map[cnt].proc, sizeof(map[cnt].proc), "%s", proc);
+                snprintf(map[cnt].pproc, sizeof(map[cnt].pproc), "%s", pproc);
                 snprintf(map[cnt].user, sizeof(map[cnt].user), "%s", user);
                 snprintf(map[cnt].exe, sizeof(map[cnt].exe), "%s", exe);
+                snprintf(map[cnt].cmdline, sizeof(map[cnt].cmdline), "%s", cmdline);
+                snprintf(map[cnt].sha256, sizeof(map[cnt].sha256), "%s", sha256);
                 cnt++;
             }
         }
@@ -280,6 +635,7 @@ static const InodeProc *find_inode(const InodeProc *map, int n, unsigned long in
 
 static void parse_proc_net4(const char *path, uint8_t proto,
                             const InodeProc *imap, int icnt,
+                            const SockDiagStat *smap, int scnt,
                             AgentConn *out, int max, int *n) {
     FILE *f = fopen(path, "r");
     if (!f) return;
@@ -307,10 +663,21 @@ static void parse_proc_net4(const char *path, uint8_t proto,
                  is_listen ? "LISTEN" : (st == 0x02 ? "SYN_SENT" : (proto == 17 ? "UDP" : "ESTAB")));
         const InodeProc *ip = find_inode(imap, icnt, ino);
         if (ip) {
-            c->pid = ip->pid;
+            c->pid  = ip->pid;
+            c->ppid = ip->ppid;
             snprintf(c->proc, sizeof(c->proc), "%s", ip->proc);
+            snprintf(c->pproc, sizeof(c->pproc), "%s", ip->pproc);
             snprintf(c->user, sizeof(c->user), "%s", ip->user);
             snprintf(c->exe, sizeof(c->exe), "%s", ip->exe);
+            snprintf(c->cmdline, sizeof(c->cmdline), "%s", ip->cmdline);
+            snprintf(c->sha256, sizeof(c->sha256), "%s", ip->sha256);
+        }
+        const SockDiagStat *sd = (proto == 6) ? find_sdiag(smap, scnt, ino) : NULL;
+        if (sd) {
+            c->tx_bytes = sd->tx_bytes;
+            c->rx_bytes = sd->rx_bytes;
+            c->tx_pkts  = sd->tx_pkts;
+            c->rx_pkts  = sd->rx_pkts;
         }
         (*n)++;
     }
@@ -338,6 +705,7 @@ static void parse_proc_net6_addr(const char *hex32, char *out, size_t outsz, int
 
 static void parse_proc_net6(const char *path, uint8_t proto,
                             const InodeProc *imap, int icnt,
+                            const SockDiagStat *smap, int scnt,
                             AgentConn *out, int max, int *n) {
     FILE *f = fopen(path, "r");
     if (!f) return;
@@ -366,10 +734,21 @@ static void parse_proc_net6(const char *path, uint8_t proto,
                  is_listen ? "LISTEN" : (st == 0x02 ? "SYN_SENT" : (proto == 17 ? "UDP" : "ESTAB")));
         const InodeProc *ip = find_inode(imap, icnt, ino);
         if (ip) {
-            c->pid = ip->pid;
+            c->pid  = ip->pid;
+            c->ppid = ip->ppid;
             snprintf(c->proc, sizeof(c->proc), "%s", ip->proc);
+            snprintf(c->pproc, sizeof(c->pproc), "%s", ip->pproc);
             snprintf(c->user, sizeof(c->user), "%s", ip->user);
             snprintf(c->exe, sizeof(c->exe), "%s", ip->exe);
+            snprintf(c->cmdline, sizeof(c->cmdline), "%s", ip->cmdline);
+            snprintf(c->sha256, sizeof(c->sha256), "%s", ip->sha256);
+        }
+        const SockDiagStat *sd = (proto == 6) ? find_sdiag(smap, scnt, ino) : NULL;
+        if (sd) {
+            c->tx_bytes = sd->tx_bytes;
+            c->rx_bytes = sd->rx_bytes;
+            c->tx_pkts  = sd->tx_pkts;
+            c->rx_pkts  = sd->rx_pkts;
         }
         (*n)++;
     }
@@ -379,13 +758,16 @@ static void parse_proc_net6(const char *path, uint8_t proto,
 int agent_collect_conns(AgentConn *out, int max) {
     if (!out || max <= 0) return 0;
     InodeProc *imap = (InodeProc *)calloc(INODE_MAP_CAP, sizeof(InodeProc));
+    SockDiagStat *smap = (SockDiagStat *)calloc(1024, sizeof(SockDiagStat));
     int icnt = imap ? build_inode_map(imap, INODE_MAP_CAP) : 0;
+    int scnt = smap ? collect_tcp_sock_diag(smap, 1024) : 0;
     int n = 0;
-    parse_proc_net4("/proc/net/tcp",  6,  imap, icnt, out, max, &n);
-    parse_proc_net6("/proc/net/tcp6", 6,  imap, icnt, out, max, &n);
-    parse_proc_net4("/proc/net/udp",  17, imap, icnt, out, max, &n);
-    parse_proc_net6("/proc/net/udp6", 17, imap, icnt, out, max, &n);
+    parse_proc_net4("/proc/net/tcp",  6,  imap, icnt, smap, scnt, out, max, &n);
+    parse_proc_net6("/proc/net/tcp6", 6,  imap, icnt, smap, scnt, out, max, &n);
+    parse_proc_net4("/proc/net/udp",  17, imap, icnt, NULL, 0, out, max, &n);
+    parse_proc_net6("/proc/net/udp6", 17, imap, icnt, NULL, 0, out, max, &n);
     free(imap);
+    free(smap);
     return n;
 }
 
@@ -410,9 +792,12 @@ static void norm_hex(const char *in, char *out, size_t sz) {
     out[o] = '\0';
 }
 
-AgentTlsConn *agent_tls_connect(const char *host, const char *port,
-                                const char *expected_pin_hex,
-                                char *err_out, size_t err_sz) {
+AgentTlsConn *agent_tls_connect_mtls(const char *host, const char *port,
+                                     const char *expected_pin_hex,
+                                     const char *client_cert_path,
+                                     const char *client_key_path,
+                                     const char *ca_cert_path,
+                                     char *err_out, size_t err_sz) {
     struct addrinfo hints, *res = NULL;
     memset(&hints, 0, sizeof(hints));
     hints.ai_family = AF_UNSPEC;
@@ -441,11 +826,32 @@ AgentTlsConn *agent_tls_connect(const char *host, const char *port,
     SSL_CTX *ctx = SSL_CTX_new(TLS_client_method());
     if (!ctx) { close(fd); return NULL; }
     SSL_CTX_set_min_proto_version(ctx, TLS1_2_VERSION);
+
+    /* Load optional mTLS client certificate + key */
+    if (client_cert_path && client_cert_path[0] && client_key_path && client_key_path[0]) {
+        if (SSL_CTX_use_certificate_file(ctx, client_cert_path, SSL_FILETYPE_PEM) != 1 ||
+            SSL_CTX_use_PrivateKey_file(ctx, client_key_path, SSL_FILETYPE_PEM) != 1 ||
+            SSL_CTX_check_private_key(ctx) != 1) {
+            if (err_out) snprintf(err_out, err_sz, "Failed to load mTLS client cert/key");
+            SSL_CTX_free(ctx); close(fd);
+            return NULL;
+        }
+    }
+    /* Load optional Local CA certificate to verify server identity */
+    if (ca_cert_path && ca_cert_path[0]) {
+        if (SSL_CTX_load_verify_locations(ctx, ca_cert_path, NULL) != 1) {
+            if (err_out) snprintf(err_out, err_sz, "Failed to load Local CA cert");
+            SSL_CTX_free(ctx); close(fd);
+            return NULL;
+        }
+        SSL_CTX_set_verify(ctx, SSL_VERIFY_PEER, NULL);
+    }
+
     SSL *ssl = SSL_new(ctx);
     if (!ssl) { SSL_CTX_free(ctx); close(fd); return NULL; }
     SSL_set_fd(ssl, fd);
     if (SSL_connect(ssl) != 1) {
-        if (err_out) snprintf(err_out, err_sz, "TLS handshake failed");
+        if (err_out) snprintf(err_out, err_sz, "TLS/mTLS handshake failed");
         SSL_free(ssl); SSL_CTX_free(ctx); close(fd);
         return NULL;
     }
@@ -476,6 +882,12 @@ AgentTlsConn *agent_tls_connect(const char *host, const char *port,
     AgentTlsConn *c = (AgentTlsConn *)calloc(1, sizeof(AgentTlsConn));
     c->fd = fd; c->ctx = ctx; c->ssl = ssl;
     return c;
+}
+
+AgentTlsConn *agent_tls_connect(const char *host, const char *port,
+                                const char *expected_pin_hex,
+                                char *err_out, size_t err_sz) {
+    return agent_tls_connect_mtls(host, port, expected_pin_hex, NULL, NULL, NULL, err_out, err_sz);
 }
 
 int agent_tls_send_all(AgentTlsConn *c, const char *data, size_t len) {

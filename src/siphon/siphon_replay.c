@@ -3,6 +3,7 @@
  */
 #include "siphon_replay.h"
 #include "siphon.h"
+#include "flight_rec.h"
 #include "warden.h"
 #include "atlas.h"
 #include <pcap.h>
@@ -54,6 +55,9 @@ int siphon_replay_file_ex(const char *path, int max_packets, int use_scope_all,
         if (!full_monitor_feed_frame(dlt, data, (int)hdr->caplen,
                                      (int)hdr->len, ts, &pkt))
             continue;
+
+        if (flight_rec_active())
+            flight_rec_push(data, (int)hdr->caplen, (int)hdr->len, ts, dlt);
 
         /* WARDEN: yalnizca acikca offline IDS replay istendiginde (run_ids=1) beslenir;
          * Ethernet, Linux SLL ve SLL2 ("any") hepsi desteklenir. */

@@ -44,4 +44,9 @@ int  flight_rec_evidence_count(void);
 int  flight_rec_pending_count(void);
 int  flight_rec_flush_pending(void);
 
+/* Faz 3: On-demand PCAP snapshot from rolling Flight Recorder ring (filter_ip NULL/"" = all traffic).
+ * Returns 0 on success and writes packet count to *pkts_out; returns -1 if empty or write error. */
+int  flight_rec_dump_ondemand(const char *filter_ip, int window_sec,
+                              const char *out_path, uint32_t *pkts_out);
+
 #endif /* FLIGHT_REC_H */

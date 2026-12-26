@@ -22,8 +22,11 @@ typedef enum {
 
 typedef struct {
     char server[192];       /* "192.168.1.10:9444" */
-    char token[128];        /* HMAC-SHA256 shared secret */
+    char token[128];        /* HMAC-SHA256 shared secret (optional when using mTLS cert) */
     char pin[96];           /* Optional TLS cert SHA-256 pin */
+    char client_cert[256];  /* Optional mTLS client cert PEM path */
+    char client_key[256];   /* Optional mTLS client private key PEM path */
+    char ca_cert[256];      /* Optional Local CA cert PEM path */
     char hostname[64];      /* Auto-detected OS hostname (or CLI override) */
     char ip[46];            /* Auto-detected LAN IP (or CLI override) */
     char mac[18];           /* Auto-detected NIC MAC (or CLI override) */

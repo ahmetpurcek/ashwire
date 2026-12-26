@@ -203,6 +203,20 @@ void ids_set_mac_context(const char *local_mac, const char *gateway_mac,
 /* ========== LAN katmanı API ========== */
 /* Tehdit Haritası: aktif hostları saldırı skoruna göre sıralı kopyalar */
 int  ids_get_host_threat_snapshot(IdsHostThreatSnapshot *out);
+
+/* Faz 3: Gercek 5-tuple aktif akis anlik goruntusu (ashwire-probe delta ihraci icin) */
+typedef struct {
+    char     src_ip[46];
+    char     dst_ip[46];
+    uint16_t src_port;
+    uint16_t dst_port;
+    uint8_t  proto;
+    uint64_t pkt_count;
+    uint64_t byte_count;
+    time_t   last_seen;
+} IdsFlowSnapshot;
+
+int  ids_get_flows_snapshot(IdsFlowSnapshot *out, int max_count);
 /* Akış tablosu + host skorlarını sıfırlar */
 void ids_clear_host_data(void);
 /* Kapsam CIDR'i: "192.168.1.0/24" — verilmezse özel ağ aralıkları kullanılır */

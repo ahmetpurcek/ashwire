@@ -2,6 +2,7 @@
  * flow_collector.c — NetFlow v5 / NetFlow v9 / IPFIX (RFC 7011) & sFlow v5 Collector
  */
 #include "flow_collector.h"
+#include "app_config.h"
 #include "warden.h"
 #include "threat_intel.h"
 #include "telemetry_log.h"
@@ -23,6 +24,7 @@
 #define FC_MAX_TPL_FIELDS     48
 #define FC_MAX_HOSTS         512
 #define FC_MAX_SCAN_TRACKERS 128
+#define FC_MAX_ALLOWLIST      32
 
 typedef struct {
     uint16_t type;
@@ -31,7 +33,7 @@ typedef struct {
 
 typedef struct {
     int        used;
-    uint32_t   exporter_ip;
+    char       exporter_ip[46];
     uint32_t   source_id;
     uint16_t   template_id;
     uint16_t   field_count;
@@ -68,6 +70,174 @@ static FcObservedHost   *g_hosts = NULL;
 static int               g_host_count = 0;
 static FcScanTracker     g_scans[FC_MAX_SCAN_TRACKERS];
 static FlowCollectorStats g_stats;
+static char              g_allowlist[FC_MAX_ALLOWLIST][64];
+static int               g_allowlist_n = 0;
+
+static void fc_strip_v4mapped(const char *in, char *out, size_t out_sz) {
+    if (!in || !in[0]) { out[0] = '\0'; return; }
+    if (strncasecmp(in, "::ffff:", 7) == 0 && strchr(in + 7, '.') != NULL)
+        snprintf(out, out_sz, "%s", in + 7);
+    else
+        snprintf(out, out_sz, "%s", in);
+}
+
+static int fc_cidr_match(const char *ip_str, const char *rule) {
+    if (!ip_str || !ip_str[0] || !rule || !rule[0]) return 0;
+    char ip_clean[46];
+    fc_strip_v4mapped(ip_str, ip_clean, sizeof(ip_clean));
+
+    char rbuf[64];
+    snprintf(rbuf, sizeof(rbuf), "%.63s", rule);
+    char *slash = strchr(rbuf, '/');
+    int prefix = -1;
+    if (slash) {
+        *slash = '\0';
+        prefix = atoi(slash + 1);
+    }
+
+    struct in_addr ia4, ra4;
+    if (inet_pton(AF_INET, ip_clean, &ia4) == 1 && inet_pton(AF_INET, rbuf, &ra4) == 1) {
+        if (prefix < 0) prefix = 32;
+        if (prefix > 32) return 0;
+        uint32_t mask = (prefix == 0) ? 0u : htonl(~0u << (32 - prefix));
+        return ((ia4.s_addr & mask) == (ra4.s_addr & mask)) ? 1 : 0;
+    }
+
+    struct in6_addr ia6, ra6;
+    if (inet_pton(AF_INET6, ip_clean, &ia6) == 1 && inet_pton(AF_INET6, rbuf, &ra6) == 1) {
+        if (prefix < 0) prefix = 128;
+        if (prefix > 128) return 0;
+        int full_bytes = prefix / 8;
+        int rem_bits   = prefix % 8;
+        if (full_bytes > 0 && memcmp(ia6.s6_addr, ra6.s6_addr, (size_t)full_bytes) != 0)
+            return 0;
+        if (rem_bits > 0) {
+            uint8_t mask = (uint8_t)(0xFFu << (8 - rem_bits));
+            if ((ia6.s6_addr[full_bytes] & mask) != (ra6.s6_addr[full_bytes] & mask))
+                return 0;
+        }
+        return 1;
+    }
+    return 0;
+}
+
+static void fc_lock_ensure(void);
+
+static void fc_save_allowlist_locked(void) {
+    char csv[1024] = "";
+    size_t off = 0;
+    for (int i = 0; i < g_allowlist_n && off + 4 < sizeof(csv); i++) {
+        off += (size_t)snprintf(csv + off, sizeof(csv) - off, "%s%s",
+                                i > 0 ? "," : "", g_allowlist[i]);
+    }
+    ash_settings_set("sensors.flow_allowlist", csv);
+    g_stats.allowlist_count = g_allowlist_n;
+}
+
+static void fc_load_allowlist_locked(void) {
+    g_allowlist_n = 0;
+    char csv[1024] = "";
+    if (ash_settings_get("sensors.flow_allowlist", csv, sizeof(csv)) == 0 && csv[0]) {
+        char *save = NULL;
+        for (char *t = strtok_r(csv, ",", &save); t && g_allowlist_n < FC_MAX_ALLOWLIST;
+             t = strtok_r(NULL, ",", &save)) {
+            while (*t == ' ') t++;
+            size_t l = strlen(t);
+            while (l > 0 && t[l - 1] == ' ') t[--l] = '\0';
+            if (l > 0) snprintf(g_allowlist[g_allowlist_n++], sizeof(g_allowlist[0]), "%.63s", t);
+        }
+    }
+    g_stats.allowlist_count = g_allowlist_n;
+}
+
+int flow_collector_allowlist_add(const char *ip_or_cidr) {
+    if (!ip_or_cidr || !ip_or_cidr[0]) return -1;
+    /* Validate IPv4 or IPv6 address (with optional /prefix) */
+    char test[64];
+    snprintf(test, sizeof(test), "%.63s", ip_or_cidr);
+    char *sl = strchr(test, '/');
+    if (sl) {
+        *sl = '\0';
+        int p = atoi(sl + 1);
+        if (p < 0 || p > 128) return -1;
+    }
+    struct in_addr a4;
+    struct in6_addr a6;
+    if (inet_pton(AF_INET, test, &a4) != 1 && inet_pton(AF_INET6, test, &a6) != 1)
+        return -1;
+
+    fc_lock_ensure();
+    platform_mutex_lock(&g_fc_lock);
+    for (int i = 0; i < g_allowlist_n; i++) {
+        if (strcasecmp(g_allowlist[i], ip_or_cidr) == 0) {
+            platform_mutex_unlock(&g_fc_lock);
+            return 0;
+        }
+    }
+    if (g_allowlist_n >= FC_MAX_ALLOWLIST) {
+        platform_mutex_unlock(&g_fc_lock);
+        return -1;
+    }
+    snprintf(g_allowlist[g_allowlist_n++], sizeof(g_allowlist[0]), "%.63s", ip_or_cidr);
+    fc_save_allowlist_locked();
+    platform_mutex_unlock(&g_fc_lock);
+    return 0;
+}
+
+int flow_collector_allowlist_remove(const char *ip_or_cidr) {
+    if (!ip_or_cidr || !ip_or_cidr[0]) return -1;
+    fc_lock_ensure();
+    int found = 0;
+    platform_mutex_lock(&g_fc_lock);
+    for (int i = 0; i < g_allowlist_n; i++) {
+        if (strcasecmp(g_allowlist[i], ip_or_cidr) == 0) {
+            if (i + 1 < g_allowlist_n) {
+                memmove(&g_allowlist[i], &g_allowlist[i + 1],
+                        sizeof(g_allowlist[0]) * (size_t)(g_allowlist_n - i - 1));
+            }
+            g_allowlist_n--;
+            fc_save_allowlist_locked();
+            found = 1;
+            break;
+        }
+    }
+    platform_mutex_unlock(&g_fc_lock);
+    return found ? 0 : -1;
+}
+
+int flow_collector_allowlist_list(char out[][64], int max) {
+    if (!out || max <= 0) return 0;
+    fc_lock_ensure();
+    platform_mutex_lock(&g_fc_lock);
+    int n = (g_allowlist_n < max) ? g_allowlist_n : max;
+    for (int i = 0; i < n; i++) snprintf(out[i], 64, "%.63s", g_allowlist[i]);
+    platform_mutex_unlock(&g_fc_lock);
+    return n;
+}
+
+void flow_collector_allowlist_clear(void) {
+    fc_lock_ensure();
+    platform_mutex_lock(&g_fc_lock);
+    g_allowlist_n = 0;
+    memset(g_allowlist, 0, sizeof(g_allowlist));
+    fc_save_allowlist_locked();
+    platform_mutex_unlock(&g_fc_lock);
+}
+
+int flow_collector_exporter_allowed(const char *exporter_ip) {
+    fc_lock_ensure();
+    platform_mutex_lock(&g_fc_lock);
+    if (g_allowlist_n == 0) {
+        platform_mutex_unlock(&g_fc_lock);
+        return 1;
+    }
+    int ok = 0;
+    for (int i = 0; i < g_allowlist_n; i++) {
+        if (fc_cidr_match(exporter_ip, g_allowlist[i])) { ok = 1; break; }
+    }
+    platform_mutex_unlock(&g_fc_lock);
+    return ok;
+}
 
 static void fc_lock_ensure(void) {
     if (!g_fc_lock_init) {
@@ -94,9 +264,18 @@ static uint64_t rd_uint(const uint8_t *p, int len) {
 
 static void fc_mark_host_locked(const char *ip) {
     if (!ip || !ip[0] || !g_hosts) return;
-    /* Only track internal LAN hosts as observed zero-spoof targets */
-    uint8_t d = ids_classify_direction_str(ip, "8.8.8.8");
-    if (d != IDS_DIR_OUTBOUND) return;
+    /* Track internal LAN IPv4 and ULA/link-local IPv6 hosts as observed zero-spoof targets */
+    int is_v6 = (strchr(ip, ':') != NULL);
+    if (is_v6) {
+        struct in6_addr a6;
+        if (inet_pton(AF_INET6, ip, &a6) != 1) return;
+        int is_ula = ((a6.s6_addr[0] & 0xFEu) == 0xFCu);
+        int is_ll  = (a6.s6_addr[0] == 0xFEu && (a6.s6_addr[1] & 0xC0u) == 0x80u);
+        if (!is_ula && !is_ll) return;
+    } else {
+        uint8_t d = ids_classify_direction_str(ip, "8.8.8.8");
+        if (d != IDS_DIR_OUTBOUND) return;
+    }
     time_t now = time(NULL);
     for (int i = 0; i < g_host_count; i++) {
         if (strcmp(g_hosts[i].ip, ip) == 0) {
@@ -177,7 +356,9 @@ static void fc_emit_flow(const char *src_kind, const char *exporter,
     ids_ingest_remote_flow(sensor_id, src_ip, dst_ip, src_port, dst_port, proto, pkts, bytes);
 
     int trig_scan = 0, scan_ports = 0;
+    int is_v6_flow = (strchr(src_ip, ':') != NULL || strchr(dst_ip, ':') != NULL);
     platform_mutex_lock(&g_fc_lock);
+    if (is_v6_flow) g_stats.flows_ipv6++;
     fc_mark_host_locked(src_ip);
     fc_mark_host_locked(dst_ip);
     fc_check_scan_locked(src_ip, dst_ip, dst_port, sensor_id, &trig_scan, &scan_ports);
@@ -254,17 +435,18 @@ static void fc_emit_flow(const char *src_kind, const char *exporter,
 
 /* ---------- Template Cache for NetFlow v9 & IPFIX ---------- */
 
-static FcTemplate *fc_find_tpl_locked(uint32_t exp_ip, uint32_t src_id, uint16_t tid) {
+static FcTemplate *fc_find_tpl_locked(const char *exp_ip, uint32_t src_id, uint16_t tid) {
     if (!g_tpls) return NULL;
+    const char *ek = exp_ip ? exp_ip : "";
     for (int i = 0; i < FC_MAX_TEMPLATES; i++) {
-        if (g_tpls[i].used && g_tpls[i].exporter_ip == exp_ip &&
+        if (g_tpls[i].used && strcmp(g_tpls[i].exporter_ip, ek) == 0 &&
             g_tpls[i].source_id == src_id && g_tpls[i].template_id == tid)
             return &g_tpls[i];
     }
     return NULL;
 }
 
-static FcTemplate *fc_alloc_tpl_locked(uint32_t exp_ip, uint32_t src_id, uint16_t tid) {
+static FcTemplate *fc_alloc_tpl_locked(const char *exp_ip, uint32_t src_id, uint16_t tid) {
     FcTemplate *t = fc_find_tpl_locked(exp_ip, src_id, tid);
     if (t) return t;
     if (!g_tpls) return NULL;
@@ -277,7 +459,7 @@ static FcTemplate *fc_alloc_tpl_locked(uint32_t exp_ip, uint32_t src_id, uint16_
     t = &g_tpls[slot];
     memset(t, 0, sizeof(*t));
     t->used = 1;
-    t->exporter_ip = exp_ip;
+    snprintf(t->exporter_ip, sizeof(t->exporter_ip), "%.45s", exp_ip ? exp_ip : "");
     t->source_id = src_id;
     t->template_id = tid;
     int cnt = 0;
@@ -318,8 +500,8 @@ static int fc_parse_nf9_ipfix(int is_ipfix, const char *exporter,
     size_t hdr_len = is_ipfix ? 16 : 20;
     if (len < hdr_len) return 0;
     uint32_t source_id = is_ipfix ? rd32(buf + 12) : rd32(buf + 16);
-    struct in_addr ea;
-    uint32_t exp_ip = (exporter && inet_pton(AF_INET, exporter, &ea) == 1) ? ea.s_addr : 0;
+    char exp_key[46] = "";
+    if (exporter) fc_strip_v4mapped(exporter, exp_key, sizeof(exp_key));
 
     int parsed = 0;
     size_t off = hdr_len;
@@ -341,7 +523,7 @@ static int fc_parse_nf9_ipfix(int is_ipfix, const char *exporter,
                 FcTemplate tmp;
                 memset(&tmp, 0, sizeof(tmp));
                 tmp.used = 1;
-                tmp.exporter_ip = exp_ip;
+                snprintf(tmp.exporter_ip, sizeof(tmp.exporter_ip), "%.45s", exp_key);
                 tmp.source_id = source_id;
                 tmp.template_id = tid;
                 tmp.updated_at = time(NULL);
@@ -366,7 +548,7 @@ static int fc_parse_nf9_ipfix(int is_ipfix, const char *exporter,
                 }
                 if (valid && tmp.record_len > 0) {
                     platform_mutex_lock(&g_fc_lock);
-                    FcTemplate *dst = fc_alloc_tpl_locked(exp_ip, source_id, tid);
+                    FcTemplate *dst = fc_alloc_tpl_locked(exp_key, source_id, tid);
                     if (dst) *dst = tmp;
                     platform_mutex_unlock(&g_fc_lock);
                 }
@@ -376,7 +558,7 @@ static int fc_parse_nf9_ipfix(int is_ipfix, const char *exporter,
             FcTemplate tpl;
             int found = 0;
             platform_mutex_lock(&g_fc_lock);
-            FcTemplate *tp = fc_find_tpl_locked(exp_ip, source_id, set_id);
+            FcTemplate *tp = fc_find_tpl_locked(exp_key, source_id, set_id);
             if (tp) { tpl = *tp; found = 1; }
             platform_mutex_unlock(&g_fc_lock);
 
@@ -487,6 +669,21 @@ static int fc_parse_sflow5(const char *exporter, const uint8_t *buf, size_t len)
                         fc_emit_flow("sflow", exporter, sip, sport, dip, dport, proto,
                                      (uint64_t)rate, (uint64_t)flen * (uint64_t)rate);
                         parsed++;
+                    } else if (et == 0x86DD && l3 + 40 <= hlen) {
+                        /* Faz 3: IPv6 sFlow raw header parsing */
+                        const uint8_t *ip6 = eth + l3;
+                        char sip[46] = {0}, dip[46] = {0};
+                        inet_ntop(AF_INET6, ip6 + 8,  sip, sizeof(sip));
+                        inet_ntop(AF_INET6, ip6 + 24, dip, sizeof(dip));
+                        uint8_t proto = ip6[6];
+                        uint16_t sport = 0, dport = 0;
+                        if ((proto == 6 || proto == 17) && l3 + 44 <= hlen) {
+                            sport = rd16(ip6 + 40);
+                            dport = rd16(ip6 + 42);
+                        }
+                        fc_emit_flow("sflow", exporter, sip, sport, dip, dport, proto,
+                                     (uint64_t)rate, (uint64_t)flen * (uint64_t)rate);
+                        parsed++;
                     }
                 }
             }
@@ -502,26 +699,52 @@ int flow_collector_ingest_datagram(int is_sflow, const char *exporter_ip,
                                    const uint8_t *buf, size_t len) {
     if (!buf || len < 4) return 0;
     fc_lock_ensure();
+    char exp_clean[46] = "";
+    if (exporter_ip) fc_strip_v4mapped(exporter_ip, exp_clean, sizeof(exp_clean));
+
+    /* Faz 3: Enforce authorized exporter allowlist (when configured) */
+    if (!flow_collector_exporter_allowed(exp_clean)) {
+        platform_mutex_lock(&g_fc_lock);
+        g_stats.dropped_unauthorized++;
+        platform_mutex_unlock(&g_fc_lock);
+        return 0;
+    }
+
     platform_mutex_lock(&g_fc_lock);
     if (!g_tpls) g_tpls = (FcTemplate *)calloc(FC_MAX_TEMPLATES, sizeof(FcTemplate));
     if (!g_hosts) g_hosts = (FcObservedHost *)calloc(FC_MAX_HOSTS, sizeof(FcObservedHost));
     g_stats.datagrams_rx++;
     g_stats.last_rx_ts = time(NULL);
-    if (exporter_ip && exporter_ip[0])
-        snprintf(g_stats.last_exporter, sizeof(g_stats.last_exporter), "%.45s", exporter_ip);
+    if (exp_clean[0])
+        snprintf(g_stats.last_exporter, sizeof(g_stats.last_exporter), "%.45s", exp_clean);
     platform_mutex_unlock(&g_fc_lock);
 
-    if (is_sflow) return fc_parse_sflow5(exporter_ip, buf, len);
+    if (is_sflow) return fc_parse_sflow5(exp_clean, buf, len);
     uint16_t ver = rd16(buf);
-    if (ver == 5)  return fc_parse_nf5(exporter_ip, buf, len);
-    if (ver == 9)  return fc_parse_nf9_ipfix(0, exporter_ip, buf, len);
-    if (ver == 10) return fc_parse_nf9_ipfix(1, exporter_ip, buf, len);
+    if (ver == 5)  return fc_parse_nf5(exp_clean, buf, len);
+    if (ver == 9)  return fc_parse_nf9_ipfix(0, exp_clean, buf, len);
+    if (ver == 10) return fc_parse_nf9_ipfix(1, exp_clean, buf, len);
     return 0;
 }
 
 static int fc_bind_udp(int port) {
     if (port <= 0 || port > 65535) return -1;
-    int fd = socket(AF_INET, SOCK_DGRAM, 0);
+    /* Try dual-stack IPv6 (IPV6_V6ONLY=0) first so both IPv4 & IPv6 exporters work */
+    int fd = socket(AF_INET6, SOCK_DGRAM, 0);
+    if (fd >= 0) {
+        int one = 1, zero = 0;
+        setsockopt(fd, SOL_SOCKET, SO_REUSEADDR, &one, sizeof(one));
+        setsockopt(fd, IPPROTO_IPV6, IPV6_V6ONLY, &zero, sizeof(zero));
+        struct sockaddr_in6 sa6;
+        memset(&sa6, 0, sizeof(sa6));
+        sa6.sin6_family = AF_INET6;
+        sa6.sin6_addr = in6addr_any;
+        sa6.sin6_port = htons((uint16_t)port);
+        if (bind(fd, (struct sockaddr *)&sa6, sizeof(sa6)) == 0) return fd;
+        close(fd);
+    }
+    /* Fallback to IPv4-only if IPv6 is disabled in kernel */
+    fd = socket(AF_INET, SOCK_DGRAM, 0);
     if (fd < 0) return -1;
     int one = 1;
     setsockopt(fd, SOL_SOCKET, SO_REUSEADDR, &one, sizeof(one));
@@ -535,6 +758,19 @@ static int fc_bind_udp(int port) {
         return -1;
     }
     return fd;
+}
+
+static void fc_sockaddr_to_ip(const struct sockaddr_storage *ss, char *out, size_t out_sz) {
+    out[0] = '\0';
+    if (ss->ss_family == AF_INET) {
+        const struct sockaddr_in *s4 = (const struct sockaddr_in *)ss;
+        inet_ntop(AF_INET, &s4->sin_addr, out, (socklen_t)out_sz);
+    } else if (ss->ss_family == AF_INET6) {
+        const struct sockaddr_in6 *s6 = (const struct sockaddr_in6 *)ss;
+        char raw[46] = "";
+        inet_ntop(AF_INET6, &s6->sin6_addr, raw, sizeof(raw));
+        fc_strip_v4mapped(raw, out, out_sz);
+    }
 }
 
 static void *fc_thread_fn(void *arg) {
@@ -552,22 +788,22 @@ static void *fc_thread_fn(void *arg) {
         if (r <= 0) continue;
 
         if (g_fc_nf_fd >= 0 && FD_ISSET(g_fc_nf_fd, &rfds)) {
-            struct sockaddr_in src;
+            struct sockaddr_storage src;
             socklen_t slen = sizeof(src);
             ssize_t n = recvfrom(g_fc_nf_fd, buf, sizeof(buf), 0, (struct sockaddr *)&src, &slen);
             if (n > 0) {
                 char eip[46] = {0};
-                inet_ntop(AF_INET, &src.sin_addr, eip, sizeof(eip));
+                fc_sockaddr_to_ip(&src, eip, sizeof(eip));
                 flow_collector_ingest_datagram(0, eip, buf, (size_t)n);
             }
         }
         if (g_fc_sf_fd >= 0 && FD_ISSET(g_fc_sf_fd, &rfds)) {
-            struct sockaddr_in src;
+            struct sockaddr_storage src;
             socklen_t slen = sizeof(src);
             ssize_t n = recvfrom(g_fc_sf_fd, buf, sizeof(buf), 0, (struct sockaddr *)&src, &slen);
             if (n > 0) {
                 char eip[46] = {0};
-                inet_ntop(AF_INET, &src.sin_addr, eip, sizeof(eip));
+                fc_sockaddr_to_ip(&src, eip, sizeof(eip));
                 flow_collector_ingest_datagram(1, eip, buf, (size_t)n);
             }
         }
@@ -583,6 +819,7 @@ void flow_collector_init(void) {
     memset(&g_stats, 0, sizeof(g_stats));
     g_stats.netflow_port = g_fc_nf_port;
     g_stats.sflow_port = g_fc_sf_port;
+    fc_load_allowlist_locked();
     snprintf(g_stats.status, sizeof(g_stats.status), "Stopped — click START to listen on UDP 2055 / 6343");
     platform_mutex_unlock(&g_fc_lock);
 }

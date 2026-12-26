@@ -26,6 +26,7 @@
 #include "platform.h"
 #include "probe_client.h"
 #include "scope_manager.h"
+#include "sensor_ca.h"
 #include "siphon.h"
 #include "storage.h"
 #include "warden.h"
@@ -776,12 +777,15 @@ int web_api_handle_core(struct mg_connection *conn, const WebReqCtx *ctx) {
             int f = 1;
             web_jb_kv_bool(&b, &f, "running", st.running);
             web_jb_kv_int(&b, &f, "port", st.port);
+            web_jb_kv_bool(&b, &f, "mtls_required", st.mtls_required);
             web_jb_kv_int(&b, &f, "connected_agents", st.connected_agents);
+            web_jb_kv_int(&b, &f, "mtls_agents", st.mtls_agents);
             web_jb_kv_int(&b, &f, "total_agents", st.total_agents);
             web_jb_kv_uint(&b, &f, "events_rx", (unsigned long long)st.events_rx);
             web_jb_kv_uint(&b, &f, "alerts_raised", (unsigned long long)st.alerts_raised);
             web_jb_kv_str(&b, &f, "token", ctx->is_admin ? st.token : "");
             web_jb_kv_str(&b, &f, "cert_fp", st.cert_fp);
+            web_jb_kv_str(&b, &f, "ca_fp", st.ca_fp);
             web_jb_kv_str(&b, &f, "status", st.status);
             ai_buf_append_char(&b, '}');
             int rc = web_send_buf(conn, 200, &b);
@@ -818,10 +822,16 @@ int web_api_handle_core(struct mg_connection *conn, const WebReqCtx *ctx) {
             web_jb_kv_str(&b, &f, "os", agents[i].os);
             web_jb_kv_str(&b, &f, "ip", agents[i].ip);
             web_jb_kv_str(&b, &f, "mac", agents[i].mac);
+            web_jb_kv_bool(&b, &f, "mtls_verified", agents[i].mtls_verified);
+            web_jb_kv_str(&b, &f, "cert_serial", agents[i].cert_serial);
+            web_jb_kv_str(&b, &f, "cert_cn", agents[i].cert_cn);
+            web_jb_kv_str(&b, &f, "telemetry_mode", agents[i].telemetry_mode);
             web_jb_kv_uint(&b, &f, "active_conns", agents[i].active_conns);
             web_jb_kv_uint(&b, &f, "listen_ports", agents[i].listen_ports);
             web_jb_kv_uint(&b, &f, "events_rx", (unsigned long long)agents[i].events_rx);
             web_jb_kv_uint(&b, &f, "alerts_raised", (unsigned long long)agents[i].alerts_raised);
+            web_jb_kv_uint(&b, &f, "tx_bytes", (unsigned long long)agents[i].tx_bytes);
+            web_jb_kv_uint(&b, &f, "rx_bytes", (unsigned long long)agents[i].rx_bytes);
             web_jb_kv_int(&b, &f, "last_seen", (long long)agents[i].last_seen);
             ai_buf_append_char(&b, '}');
         }
@@ -829,6 +839,200 @@ int web_api_handle_core(struct mg_connection *conn, const WebReqCtx *ctx) {
         int rc = web_send_buf(conn, 200, &b);
         ai_buf_free(&b);
         return rc;
+    }
+
+    if (strcmp(u, "/api/sensors/agents/events") == 0 && strcmp(m, "GET") == 0) {
+        AgentExecEvent *evs = (AgentExecEvent *)calloc(AGENT_MAX_EXEC_EVENTS, sizeof(AgentExecEvent));
+        if (!evs) return web_send_error(conn, 500, "Out of memory");
+        int n = agent_server_get_exec_events(evs, AGENT_MAX_EXEC_EVENTS);
+        AiBuf b; ai_buf_init(&b);
+        ai_buf_appendf(&b, "{\"count\":%d,\"events\":[", n);
+        for (int i = 0; i < n; i++) {
+            if (i) ai_buf_append_char(&b, ',');
+            ai_buf_append_char(&b, '{');
+            int f = 1;
+            web_jb_kv_int(&b, &f, "ts", (long long)evs[i].ts);
+            web_jb_kv_str(&b, &f, "hostname", evs[i].hostname);
+            web_jb_kv_str(&b, &f, "agent_ip", evs[i].agent_ip);
+            web_jb_kv_uint(&b, &f, "pid", evs[i].pid);
+            web_jb_kv_uint(&b, &f, "ppid", evs[i].ppid);
+            web_jb_kv_str(&b, &f, "proc", evs[i].proc);
+            web_jb_kv_str(&b, &f, "pproc", evs[i].pproc);
+            web_jb_kv_str(&b, &f, "user", evs[i].user);
+            web_jb_kv_str(&b, &f, "exe", evs[i].exe);
+            web_jb_kv_str(&b, &f, "cmdline", evs[i].cmdline);
+            web_jb_kv_str(&b, &f, "sha256", evs[i].sha256);
+            web_jb_kv_bool(&b, &f, "suspicious", evs[i].suspicious);
+            ai_buf_append_char(&b, '}');
+        }
+        ai_buf_append_str(&b, "]}");
+        free(evs);
+        int rc = web_send_buf(conn, 200, &b);
+        ai_buf_free(&b);
+        return rc;
+    }
+
+    /* Faz 3: Persistent Local CA & Per-Agent mTLS Certificate Management */
+    if (strcmp(u, "/api/sensors/pki") == 0 && strcmp(m, "GET") == 0) {
+        SensorCaInfo ci;
+        sensor_ca_get_info(&ci);
+        SensorCertRecord *certs = (SensorCertRecord *)calloc(SENSOR_CA_MAX_CERTS, sizeof(SensorCertRecord));
+        int n = certs ? sensor_ca_list_certs(certs, SENSOR_CA_MAX_CERTS) : 0;
+        AiBuf b; ai_buf_init(&b);
+        ai_buf_append_str(&b, "{\"ca\":{");
+        int f = 1;
+        web_jb_kv_bool(&b, &f, "ready", ci.ready);
+        web_jb_kv_bool(&b, &f, "mtls_required", ci.mtls_required);
+        web_jb_kv_int(&b, &f, "issued_count", ci.issued_count);
+        web_jb_kv_int(&b, &f, "active_count", ci.active_count);
+        web_jb_kv_int(&b, &f, "revoked_count", ci.revoked_count);
+        web_jb_kv_int(&b, &f, "pending_tokens", ci.pending_tokens);
+        web_jb_kv_str(&b, &f, "ca_fp", ci.ca_fp);
+        web_jb_kv_str(&b, &f, "server_fp", ci.server_fp);
+        ai_buf_append_str(&b, "},\"certs\":[");
+        for (int i = 0; i < n; i++) {
+            if (i) ai_buf_append_char(&b, ',');
+            ai_buf_append_char(&b, '{');
+            int cf = 1;
+            web_jb_kv_str(&b, &cf, "serial", certs[i].serial);
+            web_jb_kv_str(&b, &cf, "cn", certs[i].cn);
+            web_jb_kv_int(&b, &cf, "issued_at", (long long)certs[i].issued_at);
+            web_jb_kv_int(&b, &cf, "expires_at", (long long)certs[i].expires_at);
+            web_jb_kv_bool(&b, &cf, "revoked", certs[i].revoked);
+            web_jb_kv_int(&b, &cf, "revoked_at", (long long)certs[i].revoked_at);
+            web_jb_kv_str(&b, &cf, "reason", certs[i].reason);
+            ai_buf_append_char(&b, '}');
+        }
+        ai_buf_append_str(&b, "]}");
+        free(certs);
+        int rc = web_send_buf(conn, 200, &b);
+        ai_buf_free(&b);
+        return rc;
+    }
+
+    if (strcmp(u, "/api/sensors/pki/config") == 0 && strcmp(m, "POST") == 0) {
+        if (!require_admin(conn, ctx)) return 403;
+        AiJsonVal *body = web_read_json(conn, 2048);
+        int req = body ? ai_json_obj_bool(body, "mtls_required", 0) : 0;
+        if (body) ai_json_free(body);
+        sensor_ca_set_mtls_required(req);
+        web_auth_audit(&ctx->session, ctx->client_ip, "sensors.pki_config",
+                       req ? "mtls_required=1" : "mtls_required=0", "", 200);
+        return web_send_ok(conn, req ? "mTLS client certificates enforced" : "mTLS client certificates optional");
+    }
+
+    if (strcmp(u, "/api/sensors/pki/token") == 0 && strcmp(m, "POST") == 0) {
+        if (!require_admin(conn, ctx)) return 403;
+        AiJsonVal *body = web_read_json(conn, 2048);
+        const char *label = body ? ai_json_obj_str(body, "label") : NULL;
+        int ttl = body ? ai_json_obj_int(body, "ttl_sec", 900) : 900;
+        char tok[65] = "", lbl_cp[64] = "";
+        snprintf(lbl_cp, sizeof(lbl_cp), "%.63s", (label && label[0]) ? label : "agent");
+        if (body) ai_json_free(body);
+        if (sensor_ca_create_enroll_token(lbl_cp, ttl, tok, sizeof(tok)) != 0)
+            return web_send_error(conn, 500, "Failed to mint one-time enrollment token");
+        web_auth_audit(&ctx->session, ctx->client_ip, "sensors.pki_token", lbl_cp, "", 200);
+        AiBuf b; ai_buf_init(&b);
+        ai_buf_append_char(&b, '{');
+        int f = 1;
+        web_jb_kv_bool(&b, &f, "ok", 1);
+        web_jb_kv_str(&b, &f, "token", tok);
+        web_jb_kv_str(&b, &f, "label", lbl_cp);
+        web_jb_kv_int(&b, &f, "ttl_sec", ttl);
+        ai_buf_append_char(&b, '}');
+        int rc = web_send_buf(conn, 200, &b);
+        ai_buf_free(&b);
+        return rc;
+    }
+
+    if (strcmp(u, "/api/sensors/pki/enroll") == 0 && strcmp(m, "POST") == 0) {
+        AiJsonVal *body = web_read_json(conn, 16384);
+        if (!body) return web_send_error(conn, 400, "Invalid JSON");
+        const char *cn = ai_json_obj_str(body, "cn");
+        const char *csr = ai_json_obj_str(body, "csr_pem");
+        const char *etok = ai_json_obj_str(body, "enroll_token");
+        char lbl_from_tok[64] = "";
+        int authed = 0;
+        if (etok && etok[0]) {
+            if (sensor_ca_consume_enroll_token(etok, lbl_from_tok, sizeof(lbl_from_tok)) == 0)
+                authed = 1;
+        } else if (ctx->authenticated && ctx->is_admin) {
+            authed = 1;
+        }
+        if (!authed) {
+            ai_json_free(body);
+            return web_send_error(conn, ctx->authenticated ? 403 : 401,
+                                  "Admin role or valid one-time enroll_token required");
+        }
+        char use_cn[64];
+        snprintf(use_cn, sizeof(use_cn), "%.63s",
+                 (cn && cn[0]) ? cn : (lbl_from_tok[0] ? lbl_from_tok : "ashwire-agent"));
+
+        char *cert_pem = (char *)calloc(1, 8192);
+        char *key_pem  = (char *)calloc(1, 8192);
+        char *ca_pem   = (char *)calloc(1, 8192);
+        char serial[40] = "";
+        int ok = -1;
+        if (cert_pem && key_pem && ca_pem) {
+            if (csr && csr[0]) {
+                ok = sensor_ca_sign_csr(use_cn, csr, cert_pem, 8192, ca_pem, 8192, serial, sizeof(serial));
+            } else {
+                ok = sensor_ca_issue_client_cert(use_cn, cert_pem, 8192, key_pem, 8192,
+                                                 ca_pem, 8192, serial, sizeof(serial));
+            }
+        }
+        ai_json_free(body);
+        if (ok != 0) {
+            free(cert_pem); free(key_pem); free(ca_pem);
+            return web_send_error(conn, 400, "Certificate enrollment / CSR signing failed");
+        }
+        if (ctx->authenticated) {
+            web_auth_audit(&ctx->session, ctx->client_ip, "sensors.pki_enroll", use_cn, "", 200);
+        } else {
+            StorageWebSession tok_s;
+            memset(&tok_s, 0, sizeof(tok_s));
+            snprintf(tok_s.username, sizeof(tok_s.username), "enroll-token");
+            web_auth_audit(&tok_s, ctx->client_ip, "sensors.pki_enroll", use_cn, "", 200);
+        }
+        AiBuf b; ai_buf_init(&b);
+        ai_buf_append_char(&b, '{');
+        int f = 1;
+        web_jb_kv_bool(&b, &f, "ok", 1);
+        web_jb_kv_str(&b, &f, "serial", serial);
+        web_jb_kv_str(&b, &f, "cn", use_cn);
+        web_jb_kv_str(&b, &f, "cert_pem", cert_pem);
+        if (key_pem[0]) web_jb_kv_str(&b, &f, "key_pem", key_pem);
+        web_jb_kv_str(&b, &f, "ca_pem", ca_pem);
+        ai_buf_append_char(&b, '}');
+        free(cert_pem); free(key_pem); free(ca_pem);
+        int rc = web_send_buf(conn, 200, &b);
+        ai_buf_free(&b);
+        return rc;
+    }
+
+    if (strcmp(u, "/api/sensors/pki/ca.crt") == 0 && strcmp(m, "GET") == 0) {
+        char ca_pem[8192] = "";
+        if (sensor_ca_read_ca_pem(ca_pem, sizeof(ca_pem)) != 0 || !ca_pem[0])
+            return web_send_error(conn, 503, "Sensor Local CA not initialized");
+        return web_send_mem_download(conn, ca_pem, strlen(ca_pem),
+                                     "application/x-x509-ca-cert", "ashwire-sensor-ca.crt");
+    }
+
+    if (strcmp(u, "/api/sensors/pki/revoke") == 0 && strcmp(m, "POST") == 0) {
+        if (!require_admin(conn, ctx)) return 403;
+        AiJsonVal *body = web_read_json(conn, 2048);
+        const char *target = body ? ai_json_obj_str(body, "target") : NULL;
+        const char *reason = body ? ai_json_obj_str(body, "reason") : NULL;
+        char t_cp[64] = "", r_cp[64] = "";
+        if (target) snprintf(t_cp, sizeof(t_cp), "%.63s", target);
+        if (reason) snprintf(r_cp, sizeof(r_cp), "%.63s", reason);
+        if (body) ai_json_free(body);
+        if (!t_cp[0]) return web_send_error(conn, 400, "target (serial or CN) required");
+        if (sensor_ca_revoke(t_cp, r_cp[0] ? r_cp : "Revoked from Sensors console") != 0)
+            return web_send_error(conn, 404, "Certificate not found");
+        agent_server_disconnect_revoked();
+        web_auth_audit(&ctx->session, ctx->client_ip, "sensors.pki_revoke", t_cp, "", 200);
+        return web_send_ok(conn, "Certificate revoked and active agent sessions terminated");
     }
 
     if (strcmp(u, "/api/sensors/flows") == 0) {
@@ -845,10 +1049,20 @@ int web_api_handle_core(struct mg_connection *conn, const WebReqCtx *ctx) {
             web_jb_kv_uint(&b, &f, "flows_v9", (unsigned long long)st.flows_v9);
             web_jb_kv_uint(&b, &f, "flows_ipfix", (unsigned long long)st.flows_ipfix);
             web_jb_kv_uint(&b, &f, "flows_sflow", (unsigned long long)st.flows_sflow);
+            web_jb_kv_uint(&b, &f, "flows_ipv6", (unsigned long long)st.flows_ipv6);
+            web_jb_kv_uint(&b, &f, "dropped_unauthorized", (unsigned long long)st.dropped_unauthorized);
             web_jb_kv_int(&b, &f, "observed_hosts", st.observed_hosts);
+            web_jb_kv_int(&b, &f, "allowlist_count", st.allowlist_count);
             web_jb_kv_str(&b, &f, "last_exporter", st.last_exporter);
             web_jb_kv_str(&b, &f, "status", st.status);
-            ai_buf_append_char(&b, '}');
+            ai_buf_append_str(&b, ",\"allowlist\":[");
+            char al[32][64];
+            int na = flow_collector_allowlist_list(al, 32);
+            for (int i = 0; i < na; i++) {
+                if (i) ai_buf_append_char(&b, ',');
+                ai_buf_append_json_str(&b, al[i]);
+            }
+            ai_buf_append_str(&b, "]}");
             int rc = web_send_buf(conn, 200, &b);
             ai_buf_free(&b);
             return rc;
@@ -866,6 +1080,30 @@ int web_api_handle_core(struct mg_connection *conn, const WebReqCtx *ctx) {
             web_auth_audit(&ctx->session, ctx->client_ip, start ? "sensors.flows_start" : "sensors.flows_stop", "flows", "", rc == 0 ? 200 : 500);
             if (rc != 0) return web_send_error(conn, 500, "Failed to bind NetFlow/sFlow UDP ports");
             return web_send_ok(conn, start ? "Flow collector started" : "Flow collector stopped");
+        }
+    }
+
+    if (strcmp(u, "/api/sensors/flows/allowlist") == 0) {
+        if (strcmp(m, "POST") == 0) {
+            if (!require_admin(conn, ctx)) return 403;
+            AiJsonVal *body = web_read_json(conn, 2048);
+            const char *entry = body ? ai_json_obj_str(body, "entry") : NULL;
+            char ecp[64] = "";
+            if (entry) snprintf(ecp, sizeof(ecp), "%.63s", entry);
+            if (body) ai_json_free(body);
+            if (!ecp[0] || flow_collector_allowlist_add(ecp) != 0)
+                return web_send_error(conn, 400, "Valid IPv4/IPv6 IP or CIDR required");
+            web_auth_audit(&ctx->session, ctx->client_ip, "sensors.flow_allowlist_add", ecp, "", 200);
+            return web_send_ok(conn, "Exporter added to allowlist");
+        }
+        if (strcmp(m, "DELETE") == 0) {
+            if (!require_admin(conn, ctx)) return 403;
+            char ecp[64] = "";
+            web_get_query_param(conn, "entry", ecp, sizeof(ecp));
+            if (!ecp[0] || flow_collector_allowlist_remove(ecp) != 0)
+                return web_send_error(conn, 404, "Exporter entry not found");
+            web_auth_audit(&ctx->session, ctx->client_ip, "sensors.flow_allowlist_remove", ecp, "", 200);
+            return web_send_ok(conn, "Exporter removed from allowlist");
         }
     }
 
@@ -907,8 +1145,12 @@ int web_api_handle_core(struct mg_connection *conn, const WebReqCtx *ctx) {
                 web_jb_kv_bool(&b, &f, "connected", list[i].connected);
                 web_jb_kv_bool(&b, &f, "use_tcp", list[i].use_tcp);
                 web_jb_kv_bool(&b, &f, "use_tls", list[i].use_tls);
+                web_jb_kv_str(&b, &f, "cert_fp", list[i].cert_fp);
+                web_jb_kv_uint(&b, &f, "events_rx", (unsigned long long)list[i].events_rx);
                 web_jb_kv_uint(&b, &f, "remote_packets", (unsigned long long)list[i].remote_packets);
                 web_jb_kv_uint(&b, &f, "remote_alerts", (unsigned long long)list[i].remote_alerts);
+                web_jb_kv_uint(&b, &f, "remote_flows", (unsigned long long)list[i].remote_flows);
+                web_jb_kv_uint(&b, &f, "remote_hosts", (unsigned long long)list[i].remote_hosts);
                 web_jb_kv_str(&b, &f, "status", list[i].status);
                 ai_buf_append_char(&b, '}');
             }
@@ -934,6 +1176,42 @@ int web_api_handle_core(struct mg_connection *conn, const WebReqCtx *ctx) {
             if (id < 0) return web_send_error(conn, 400, "Failed to add remote probe");
             return web_send_ok(conn, "Remote probe added");
         }
+    }
+
+    if (strncmp(u, "/api/sensors/probes/", 20) == 0 && strcmp(m, "POST") == 0 &&
+        strstr(u + 20, "/pcap") != NULL) {
+        if (!require_admin(conn, ctx)) return 403;
+        int id = atoi(u + 20);
+        AiJsonVal *body = web_read_json(conn, 2048);
+        const char *ip = body ? ai_json_obj_str(body, "ip") : NULL;
+        int win = body ? ai_json_obj_int(body, "window_sec", 30) : 30;
+        char ip_cp[46] = "";
+        if (ip) snprintf(ip_cp, sizeof(ip_cp), "%.45s", ip);
+        if (body) ai_json_free(body);
+        char out_path[512] = "";
+        uint32_t pkts = 0;
+        uint64_t bytes = 0;
+        if (probe_client_request_pcap(id, ip_cp[0] ? ip_cp : NULL, win,
+                                      out_path, sizeof(out_path), &pkts, &bytes) != 0) {
+            return web_send_error(conn, 502, "Remote probe PCAP pull failed or no matching frames in Flight Recorder");
+        }
+        const char *base = strrchr(out_path, '/');
+        const char *fname = base ? base + 1 : out_path;
+        char dl_url[256];
+        snprintf(dl_url, sizeof(dl_url), "/api/siphon/evidence/%s", fname);
+        web_auth_audit(&ctx->session, ctx->client_ip, "sensors.probe_pcap_pull", fname, "", 200);
+        AiBuf b; ai_buf_init(&b);
+        ai_buf_append_char(&b, '{');
+        int f = 1;
+        web_jb_kv_bool(&b, &f, "ok", 1);
+        web_jb_kv_str(&b, &f, "filename", fname);
+        web_jb_kv_uint(&b, &f, "packets", pkts);
+        web_jb_kv_uint(&b, &f, "bytes", (unsigned long long)bytes);
+        web_jb_kv_str(&b, &f, "download_url", dl_url);
+        ai_buf_append_char(&b, '}');
+        int rc = web_send_buf(conn, 200, &b);
+        ai_buf_free(&b);
+        return rc;
     }
 
     if (strncmp(u, "/api/sensors/probes/", 20) == 0 && strcmp(m, "DELETE") == 0) {

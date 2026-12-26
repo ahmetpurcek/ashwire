@@ -31,6 +31,9 @@ static void print_usage(const char *argv0) {
             "Options:\n"
             "  --headless                  Run in terminal/daemon mode (no GUI)\n"
             "  --pin <sha256>              Pin Ashwire server TLS certificate SHA-256\n"
+            "  --cert <file>               mTLS client certificate PEM\n"
+            "  --key <file>                mTLS client private key PEM\n"
+            "  --ca <file>                 Local CA certificate PEM to verify server\n"
             "  --name <hostname>           Override reported hostname\n"
             "  --ip <ipv4>                 Override reported primary IP\n"
             "  --mac <AA:BB:CC:DD:EE:FF>   Override reported primary MAC\n"
@@ -91,6 +94,12 @@ int main(int argc, char **argv) {
             cli_mode = 1;
         } else if (strcmp(argv[i], "--pin") == 0 && i + 1 < argc) {
             snprintf(cfg.pin, sizeof(cfg.pin), "%.95s", argv[++i]);
+        } else if (strcmp(argv[i], "--cert") == 0 && i + 1 < argc) {
+            snprintf(cfg.client_cert, sizeof(cfg.client_cert), "%.255s", argv[++i]);
+        } else if (strcmp(argv[i], "--key") == 0 && i + 1 < argc) {
+            snprintf(cfg.client_key, sizeof(cfg.client_key), "%.255s", argv[++i]);
+        } else if (strcmp(argv[i], "--ca") == 0 && i + 1 < argc) {
+            snprintf(cfg.ca_cert, sizeof(cfg.ca_cert), "%.255s", argv[++i]);
         } else if (strcmp(argv[i], "--name") == 0 && i + 1 < argc) {
             snprintf(cfg.hostname, sizeof(cfg.hostname), "%.63s", argv[++i]);
             cfg.host_override = 1;
@@ -128,12 +137,12 @@ int main(int argc, char **argv) {
         cli_mode = 1;
     }
 
-    if (!has_server_arg && !has_token_arg) {
+    if (!has_server_arg && !has_token_arg && !cfg.client_cert[0]) {
         if (agent_config_load(&cfg) != 0) {
             if (run_interactive_cli_setup(&cfg) != 0) return 1;
         }
-    } else if (!cfg.server[0] || !cfg.token[0]) {
-        fprintf(stderr, "Error: --server and --token are required in CLI mode.\n");
+    } else if (!cfg.server[0] || (!cfg.token[0] && (!cfg.client_cert[0] || !cfg.client_key[0]))) {
+        fprintf(stderr, "Error: --server and (--token or --cert + --key) are required in CLI mode.\n");
         print_usage(argv[0]);
         return 1;
     }

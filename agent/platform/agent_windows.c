@@ -625,3 +625,27 @@ int agent_hmac_sha256_hex(const char *key, const char *msg, char out_hex[65]) {
     out_hex[64] = '\0';
     return 0;
 }
+
+const char *agent_telemetry_mode(void) { return "iphlpapi+win32"; }
+void agent_kernel_events_start(void) {}
+void agent_kernel_events_stop(void) {}
+int  agent_collect_execs(AgentExecItem *out, int max) { (void)out; (void)max; return 0; }
+int  agent_spool_path(char *out, size_t sz) {
+    char cfg[512];
+    if (agent_config_path(cfg, sizeof(cfg)) != 0) return -1;
+    char *sep = strrchr(cfg, '\\');
+    if (!sep) sep = strrchr(cfg, '/');
+    if (!sep) return -1;
+    *sep = '\0';
+    snprintf(out, sz, "%s\\agent_spool.jsonl", cfg);
+    return 0;
+}
+AgentTlsConn *agent_tls_connect_mtls(const char *host, const char *port,
+                                     const char *expected_pin_hex,
+                                     const char *client_cert_path,
+                                     const char *client_key_path,
+                                     const char *ca_cert_path,
+                                     char *err_out, size_t err_sz) {
+    (void)client_cert_path; (void)client_key_path; (void)ca_cert_path;
+    return agent_tls_connect(host, port, expected_pin_hex, err_out, err_sz);
+}
