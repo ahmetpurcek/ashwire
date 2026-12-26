@@ -31,6 +31,7 @@ typedef int (*fn_exec_t)(sqlite3 *, const char *, void *, void *, char **);
 typedef void (*fn_free_t)(void *);
 typedef int (*fn_prepare_v2_t)(sqlite3 *, const char *, int, sqlite3_stmt **, const char **);
 typedef int (*fn_step_t)(sqlite3_stmt *);
+typedef int (*fn_reset_t)(sqlite3_stmt *);
 typedef int (*fn_finalize_t)(sqlite3_stmt *);
 typedef int (*fn_bind_text_t)(sqlite3_stmt *, int, const char *, int, void (*)(void *));
 typedef int (*fn_bind_int_t)(sqlite3_stmt *, int, int);
@@ -50,6 +51,7 @@ static fn_exec_t         p_exec = NULL;
 static fn_free_t         p_free = NULL;
 static fn_prepare_v2_t   p_prepare = NULL;
 static fn_step_t         p_step = NULL;
+static fn_reset_t        p_reset = NULL;
 static fn_finalize_t     p_finalize = NULL;
 static fn_bind_text_t    p_bind_text = NULL;
 static fn_bind_int_t     p_bind_int = NULL;
@@ -96,6 +98,7 @@ static int load_sqlite_lib(void) {
     p_free         = (fn_free_t)dlsym(g_sql_dl, "sqlite3_free");
     p_prepare      = (fn_prepare_v2_t)dlsym(g_sql_dl, "sqlite3_prepare_v2");
     p_step         = (fn_step_t)dlsym(g_sql_dl, "sqlite3_step");
+    p_reset        = (fn_reset_t)dlsym(g_sql_dl, "sqlite3_reset");
     p_finalize     = (fn_finalize_t)dlsym(g_sql_dl, "sqlite3_finalize");
     p_bind_text    = (fn_bind_text_t)dlsym(g_sql_dl, "sqlite3_bind_text");
     p_bind_int     = (fn_bind_int_t)dlsym(g_sql_dl, "sqlite3_bind_int");
@@ -108,7 +111,7 @@ static int load_sqlite_lib(void) {
     p_last_rowid   = (fn_last_rowid_t)dlsym(g_sql_dl, "sqlite3_last_insert_rowid");
     p_busy_timeout = (fn_busy_timeout_t)dlsym(g_sql_dl, "sqlite3_busy_timeout");
 
-    if (!p_open || !p_close || !p_exec || !p_prepare || !p_step ||
+    if (!p_open || !p_close || !p_exec || !p_prepare || !p_step || !p_reset ||
         !p_finalize || !p_bind_text || !p_bind_int || !p_bind_int64 ||
         !p_bind_double || !p_col_int || !p_col_int64 || !p_col_double ||
         !p_col_text || !p_last_rowid) {
@@ -244,6 +247,13 @@ static int init_schema_locked(void) {
         "  dst_port INTEGER NOT NULL,"
         "  first_seen INTEGER NOT NULL,"
         "  PRIMARY KEY(host_ip, peer_ip, dst_port)"
+        ");"
+        "CREATE TABLE IF NOT EXISTS behavior_attrs ("
+        "  host_ip TEXT NOT NULL,"
+        "  kind TEXT NOT NULL,"
+        "  val TEXT NOT NULL,"
+        "  first_seen INTEGER NOT NULL,"
+        "  PRIMARY KEY(host_ip, kind, val)"
         ");"
         "CREATE TABLE IF NOT EXISTS warden_suppressions ("
         "  id INTEGER PRIMARY KEY AUTOINCREMENT,"
@@ -1305,12 +1315,143 @@ int storage_load_behavior_edges(StorageBehEdge *out, int max) {
     return n;
 }
 
+int storage_save_behavior_batch(const StorageBehProfile *profs, int nprofs,
+                                const StorageBehEdge *edges, int nedges,
+                                const StorageBehAttr *attrs, int nattrs) {
+    if (!g_db) return -1;
+    if (nprofs <= 0 && nedges <= 0 && nattrs <= 0) return 0;
+    platform_mutex_lock(&g_st_lock);
+    if (!g_db) { platform_mutex_unlock(&g_st_lock); return -1; }
+    if (p_exec(g_db, "BEGIN IMMEDIATE;", NULL, NULL, NULL) != SQLITE_OK) {
+        platform_mutex_unlock(&g_st_lock);
+        return -1;
+    }
+    int rc = 0;
+    if (profs && nprofs > 0) {
+        sqlite3_stmt *st = NULL;
+        if (p_prepare(g_db,
+                "INSERT OR REPLACE INTO behavior_profiles(host_ip,first_seen,samples,upload_count,upload_mean,upload_m2)"
+                " VALUES(?,?,?,?,?,?)", -1, &st, NULL) == SQLITE_OK) {
+            for (int i = 0; i < nprofs; i++) {
+                if (!profs[i].host_ip[0]) continue;
+                p_bind_text(st, 1, profs[i].host_ip, -1, SQLITE_TRANSIENT);
+                p_bind_int64(st, 2, (long long)profs[i].first_seen);
+                p_bind_int(st, 3, profs[i].samples);
+                p_bind_int(st, 4, profs[i].upload_count);
+                p_bind_double(st, 5, profs[i].upload_mean);
+                p_bind_double(st, 6, profs[i].upload_m2);
+                if (p_step(st) != SQLITE_DONE) rc = -1;
+                p_reset(st);
+            }
+            p_finalize(st);
+        } else {
+            rc = -1;
+        }
+    }
+    if (edges && nedges > 0) {
+        sqlite3_stmt *st = NULL;
+        if (p_prepare(g_db,
+                "INSERT OR IGNORE INTO behavior_edges(host_ip,peer_ip,dst_port,first_seen) VALUES(?,?,?,?)",
+                -1, &st, NULL) == SQLITE_OK) {
+            for (int i = 0; i < nedges; i++) {
+                if (!edges[i].host_ip[0] || !edges[i].peer_ip[0]) continue;
+                p_bind_text(st, 1, edges[i].host_ip, -1, SQLITE_TRANSIENT);
+                p_bind_text(st, 2, edges[i].peer_ip, -1, SQLITE_TRANSIENT);
+                p_bind_int(st, 3, edges[i].dst_port);
+                p_bind_int64(st, 4, (long long)edges[i].first_seen);
+                if (p_step(st) != SQLITE_DONE) rc = -1;
+                p_reset(st);
+            }
+            p_finalize(st);
+        } else {
+            rc = -1;
+        }
+    }
+    if (attrs && nattrs > 0) {
+        sqlite3_stmt *st = NULL;
+        if (p_prepare(g_db,
+                "INSERT OR REPLACE INTO behavior_attrs(host_ip,kind,val,first_seen) VALUES(?,?,?,?)",
+                -1, &st, NULL) == SQLITE_OK) {
+            for (int i = 0; i < nattrs; i++) {
+                if (!attrs[i].host_ip[0] || !attrs[i].kind[0] || !attrs[i].val[0]) continue;
+                p_bind_text(st, 1, attrs[i].host_ip, -1, SQLITE_TRANSIENT);
+                p_bind_text(st, 2, attrs[i].kind, -1, SQLITE_TRANSIENT);
+                p_bind_text(st, 3, attrs[i].val, -1, SQLITE_TRANSIENT);
+                p_bind_int64(st, 4, (long long)attrs[i].first_seen);
+                if (p_step(st) != SQLITE_DONE) rc = -1;
+                p_reset(st);
+            }
+            p_finalize(st);
+        } else {
+            rc = -1;
+        }
+    }
+    if (p_exec(g_db, rc == 0 ? "COMMIT;" : "ROLLBACK;", NULL, NULL, NULL) != SQLITE_OK)
+        rc = -1;
+    platform_mutex_unlock(&g_st_lock);
+    return rc;
+}
+
+int storage_load_behavior_attrs(StorageBehAttr *out, int max) {
+    if (!out || max <= 0 || !g_db) return 0;
+    platform_mutex_lock(&g_st_lock);
+    sqlite3_stmt *st = NULL;
+    int n = 0;
+    if (g_db && p_prepare(g_db,
+            "SELECT host_ip,kind,val,first_seen FROM behavior_attrs LIMIT ?",
+            -1, &st, NULL) == SQLITE_OK) {
+        p_bind_int(st, 1, max);
+        while (p_step(st) == SQLITE_ROW && n < max) {
+            memset(&out[n], 0, sizeof(out[n]));
+            st_col_copy(st, 0, out[n].host_ip, sizeof(out[n].host_ip));
+            st_col_copy(st, 1, out[n].kind, sizeof(out[n].kind));
+            st_col_copy(st, 2, out[n].val, sizeof(out[n].val));
+            out[n].first_seen = (time_t)p_col_int64(st, 3);
+            n++;
+        }
+        p_finalize(st);
+    }
+    platform_mutex_unlock(&g_st_lock);
+    return n;
+}
+
+int storage_delete_behavior_attr(const char *host_ip, const char *kind, const char *val) {
+    if (!host_ip || !kind || !g_db) return -1;
+    platform_mutex_lock(&g_st_lock);
+    sqlite3_stmt *st = NULL;
+    int rc = -1;
+    if (g_db) {
+        if (val && val[0]) {
+            if (p_prepare(g_db,
+                    "DELETE FROM behavior_attrs WHERE host_ip=? AND kind=? AND val=?",
+                    -1, &st, NULL) == SQLITE_OK) {
+                p_bind_text(st, 1, host_ip, -1, SQLITE_TRANSIENT);
+                p_bind_text(st, 2, kind, -1, SQLITE_TRANSIENT);
+                p_bind_text(st, 3, val, -1, SQLITE_TRANSIENT);
+                if (p_step(st) == SQLITE_DONE) rc = 0;
+                p_finalize(st);
+            }
+        } else {
+            if (p_prepare(g_db,
+                    "DELETE FROM behavior_attrs WHERE host_ip=? AND kind=?",
+                    -1, &st, NULL) == SQLITE_OK) {
+                p_bind_text(st, 1, host_ip, -1, SQLITE_TRANSIENT);
+                p_bind_text(st, 2, kind, -1, SQLITE_TRANSIENT);
+                if (p_step(st) == SQLITE_DONE) rc = 0;
+                p_finalize(st);
+            }
+        }
+    }
+    platform_mutex_unlock(&g_st_lock);
+    return rc;
+}
+
 int storage_clear_behavior(void) {
     if (!g_db) return -1;
     platform_mutex_lock(&g_st_lock);
     int rc = -1;
     if (g_db &&
-        p_exec(g_db, "DELETE FROM behavior_profiles; DELETE FROM behavior_edges;",
+        p_exec(g_db, "DELETE FROM behavior_profiles; DELETE FROM behavior_edges; DELETE FROM behavior_attrs;",
                NULL, NULL, NULL) == SQLITE_OK) {
         rc = 0;
     }

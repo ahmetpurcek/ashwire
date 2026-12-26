@@ -1059,9 +1059,15 @@ static int ids_tracker_can_alert(IdsTracker *t) {
 #define SCORE_ORTA   0.50
 #define SCORE_DUSUK  0.25
 
-/* SOC v3: olay korelasyonu (ids_raise_alert icinden cagrilir) */
+/* SOC v3: olay korelasyonu + Faz 2: Attack Storyline grafi (ids_raise_alert icinden cagrilir) */
 static void ids_incident_update(uint32_t att, uint32_t vic, const char *sig,
                                 const char *sev, double score);
+static int  ids_is_self_control_plane(uint32_t dst_ip, uint16_t dst_port);
+static void ids_check_post_exploit_backdoor(const IdsPktInfo *pi);
+static void ids_storyline_correlate_locked(const char *src_ip, const char *dst_ip,
+                                           const char *sig, const char *tactic,
+                                           const char *mitre_id, const char *sev,
+                                           double score, time_t ts);
 
 /* LAN katmanı öne bildirimleri (uygulamaları ids_raise_alert'ten
  * sonraki bölümde) — uyarı üretimi host skorlarını besler. */
@@ -1250,6 +1256,7 @@ void ids_lookup_mitre(const char *sig_name, char *tactic_out, size_t tsz,
         { "Log4",           "Initial Access",      "T1190"     },
         { "Shellcode",      "Execution",           "T1203"     },
         { "Reverse Shell",  "Execution",           "T1059.004" },
+        { "Backdoor Port",  "Persistence",         "T1543"     },
         { "Meterpreter",    "Command and Control", "T1071"     },
         { "Flood",          "Impact",              "T1498"     },
         { "Broadcast",      "Impact",              "T1498"     },
@@ -1392,10 +1399,78 @@ int ids_suppress_count(void) {
     return n;
 }
 
-/* SONAR -> WARDEN Risk Multiplier: boost severity/score if target host has critical/high CVEs */
-static void ids_apply_sonar_risk_boost(const char *target_ip, char *sev_buf, size_t sev_sz,
-                                       double *score, char *desc, size_t desc_sz) {
+/* Faz 2: SONAR <-> WARDEN Smart Cross-Validation:
+ *  1) Exploit/attack targeting an explicitly CLOSED/FILTERED port -> downgrade to Attempted/Blocked
+ *  2) Exploit targeting an OPEN port with an active CISA KEV CVE -> CONFIRMED EXPLOITATION RISK (CRITICAL 100)
+ *  3) Host with other known CVEs -> preserve SONAR CVE severity/score boost */
+static int ids_is_scan_sig(const char *sig) {
+    if (!sig) return 0;
+    return (strcasestr(sig, "Scan") != NULL || strcasestr(sig, "Sweep") != NULL ||
+            strcasestr(sig, "Tarama") != NULL);
+}
+
+static void ids_apply_sonar_risk_boost(const char *target_ip, uint16_t dst_port,
+                                       const char *sig_name, char *sev_buf, size_t sev_sz,
+                                       double *score, uint8_t *conf,
+                                       char *desc, size_t desc_sz) {
     if (!target_ip || !target_ip[0]) return;
+
+    /* Detailed port-level cross-validation (Closed port downgrade / Open port CISA KEV escalation) */
+    if (dst_port > 0 && !ids_is_scan_sig(sig_name)) {
+        PortScanResults ps;
+        memset(&ps, 0, sizeof(ps));
+        if (portscan_get_results(target_ip, &ps) && ps.ports && ps.ports_count > 0) {
+            for (int pi = 0; pi < ps.ports_count; pi++) {
+                const PortResult *pr = &ps.ports[pi];
+                if (pr->port != (int)dst_port) continue;
+
+                if (pr->status == PORT_CLOSED || pr->status == PORT_FILTERED) {
+                    /* Attempted / Blocked against non-listening port: downgrade severity & confidence */
+                    AshSeverity sv = ash_sev_parse(sev_buf);
+                    if (sv == ASH_SEV_CRITICAL)      snprintf(sev_buf, sev_sz, "MEDIUM");
+                    else if (sv == ASH_SEV_HIGH)     snprintf(sev_buf, sev_sz, "LOW");
+                    else if (sv == ASH_SEV_MEDIUM)   snprintf(sev_buf, sev_sz, "LOW");
+                    if (*score <= 1.0) {
+                        *score -= 0.35;
+                        if (*score < 0.20) *score = 0.20;
+                    } else {
+                        *score -= 3.5;
+                        if (*score < 2.0) *score = 2.0;
+                    }
+                    if (conf && *conf > 35) *conf = 35;
+                    const char *tag = " [SONAR: Port Closed - Attempted/Blocked]";
+                    if (!strstr(desc, "[SONAR:") && strlen(desc) + strlen(tag) + 1 < desc_sz)
+                        strcat(desc, tag);
+                    portscan_free_results(&ps);
+                    return;
+                }
+
+                if (pr->status == PORT_OPEN && pr->vuln_count > 0) {
+                    /* Check for CISA KEV actively exploited vulnerability on this exact open port */
+                    for (int vi = 0; vi < pr->vuln_count; vi++) {
+                        if (pr->vulns[vi].kev) {
+                            snprintf(sev_buf, sev_sz, "CRITICAL");
+                            *score = (*score <= 1.0) ? 1.0 : 10.0;
+                            if (conf) *conf = 100;
+                            char tag[72];
+                            snprintf(tag, sizeof(tag), " [CONFIRMED EXPLOITATION RISK: CISA KEV %.23s]",
+                                     pr->vulns[vi].cve_id[0] ? pr->vulns[vi].cve_id : "CVE");
+                            if (!strstr(desc, "CONFIRMED EXPLOITATION RISK") &&
+                                strlen(desc) + strlen(tag) + 1 < desc_sz) {
+                                strcat(desc, tag);
+                            }
+                            portscan_free_results(&ps);
+                            return;
+                        }
+                    }
+                }
+                break;
+            }
+        }
+        portscan_free_results(&ps);
+    }
+
+    /* Host-level CVE multiplier fallback */
     PortScanTargetSummary sums[32];
     int n = portscan_get_all_results(sums, 32);
     for (int i = 0; i < n; i++) {
@@ -1420,6 +1495,11 @@ static void ids_apply_sonar_risk_boost(const char *target_ip, char *sev_buf, siz
         break;
     }
 }
+
+static int ids_check_post_exploitation_locked(const char *src_ip, const char *tactic,
+                                              char *sev_buf, size_t sev_sz,
+                                              double *score, uint8_t *conf,
+                                              char *desc, size_t desc_sz);
 
 static uint32_t ids_fnv1a_16(const uint8_t b[16]) {
     uint32_t h = 2166136261u;
@@ -1518,11 +1598,11 @@ static int ids_raise_alert_ev(const char *sig, const char *sev, double score,
     a->score = score;
     strncpy(a->severity, out_sev, sizeof(a->severity) - 1);
     strncpy(a->description, desc, sizeof(a->description) - 1);
-    ids_apply_sonar_risk_boost(a->dst_ip, a->severity, sizeof(a->severity),
-                               &a->score, a->description, sizeof(a->description));
-    out_sev = a->severity;
-    score = a->score;
     a->confidence = conf;
+    ids_apply_sonar_risk_boost(a->dst_ip, a->dst_port, a->sig_name,
+                               a->severity, sizeof(a->severity),
+                               &a->score, &a->confidence,
+                               a->description, sizeof(a->description));
     a->evidence_bits = ev_bits;
     strncpy(a->fp_reason, fp_reason,
             sizeof(a->fp_reason) - 1);
@@ -1539,6 +1619,12 @@ static int ids_raise_alert_ev(const char *sig, const char *sev, double score,
         ids_lookup_mitre(sig, a->mitre_tactic, sizeof(a->mitre_tactic),
                          a->mitre_id, sizeof(a->mitre_id));
     }
+    ids_check_post_exploitation_locked(a->src_ip, a->mitre_tactic,
+                                       a->severity, sizeof(a->severity),
+                                       &a->score, &a->confidence,
+                                       a->description, sizeof(a->description));
+    out_sev = a->severity;
+    score = a->score;
     snprintf(a->sensor_id, sizeof(a->sensor_id), "local");
     time_t now = time(NULL);
     struct tm tmv;
@@ -1558,6 +1644,9 @@ static int ids_raise_alert_ev(const char *sig, const char *sev, double score,
         ids_host_victim(vic, pts, fl);
         ids_incident_update(att, vic, sig, out_sev, score);
     }
+    /* Faz 2: Graph-Based Attack Storyline korelasyonu (IPv4 + IPv6) */
+    ids_storyline_correlate_locked(att_s, vic_s, sig, a->mitre_tactic,
+                                   a->mitre_id, out_sev, score, now);
 
     /* Sprint 2: uyariyi kilit altinda kopyala, kilidi birak, callback'i
      * kilit DISINDA cagir. seq yalnizca gercekten uretilen uyarilarda artar. */
@@ -2077,6 +2166,12 @@ typedef struct {
 static IdsIncidentInt g_incidents[IDS_MAX_INCIDENTS];
 static int g_incident_count = 0;
 
+/* ---- Faz 2: Graph-Based Attack Storylines (64 aktif zincir, 30 dk pencere) ---- */
+#define IDS_STORY_WINDOW_SEC 1800
+static IdsStoryline g_storylines[IDS_MAX_STORYLINES];
+static int          g_story_count = 0;
+static uint32_t     g_story_seq   = 0;
+
 /* Kapsam (CIDR) — verilmezse özel ağ aralıkları fallback */
 static uint32_t g_net_base = 0;
 static uint32_t g_net_mask = 0;
@@ -2481,12 +2576,36 @@ static void ids_flow_analysis(void) {
                                   ? (f->byte_count - f->beh_reported_bytes) : 0;
         if (unreported > 0 && (expired || unreported >= (1ULL << 20))) {
             uint8_t fdir = ids_classify_direction_u32(f->src_ip, f->dst_ip, 0);
-            if (fdir == IDS_DIR_OUTBOUND) {
+            if (fdir == IDS_DIR_OUTBOUND || fdir == IDS_DIR_LATERAL) {
                 char fs[46], fd[46];
                 ids_ip_to_str(f->src_ip, fs, sizeof(fs));
                 ids_ip_to_str(f->dst_ip, fd, sizeof(fd));
                 behavior_observe_flow(fs, fd, f->dst_port, f->proto, fdir,
                                       unreported, NULL, NULL);
+                /* Faz 2: feed outbound flow closures & data bursts into 16K C2 beacon engine */
+                if (fdir == IDS_DIR_OUTBOUND && !ids_is_self_control_plane(f->dst_ip, f->dst_port)) {
+                    char bdesc[192] = "";
+                    uint32_t bsz = (unreported > 0xFFFFFFFFULL) ? 0xFFFFFFFFu : (uint32_t)unreported;
+                    if (behavior_observe_beacon_ex(f->src_ip, f->dst_ip, f->dst_port,
+                                                   (double)now, bsz, NULL,
+                                                   bdesc, sizeof(bdesc))) {
+                        IdsGuiAlert ba;
+                        memset(&ba, 0, sizeof(ba));
+                        snprintf(ba.sig_name, sizeof(ba.sig_name), "C2 Beaconing (Periodic Callback)");
+                        snprintf(ba.severity, sizeof(ba.severity), "HIGH");
+                        ba.score = SCORE_YUKSEK;
+                        ba.confidence = 88;
+                        snprintf(ba.src_ip, sizeof(ba.src_ip), "%.45s", fs);
+                        snprintf(ba.dst_ip, sizeof(ba.dst_ip), "%.45s", fd);
+                        ba.dst_port = f->dst_port;
+                        ba.direction = IDS_DIR_OUTBOUND;
+                        snprintf(ba.mitre_tactic, sizeof(ba.mitre_tactic), "Command and Control");
+                        snprintf(ba.mitre_id, sizeof(ba.mitre_id), "T1071.001");
+                        snprintf(ba.sensor_id, sizeof(ba.sensor_id), "local");
+                        snprintf(ba.description, sizeof(ba.description), "%.127s", bdesc);
+                        ids_ingest_remote_alert(&ba);
+                    }
+                }
             }
             f->beh_reported_bytes = f->byte_count;
         }
@@ -3601,10 +3720,9 @@ static void ids_ext_check(const IdsPktInfo *pi, const PacketRecord *pkt) {
             telemetry_record_tls(sip_s, dip_s, pi->dst_port, pdir,
                                  sni, ja3, ja4, "", note, tls_ti);
             if (!ids_is_self_control_plane(pi->dst_ip, pi->dst_port) &&
-                (wardensig_beacon_observe(pi->src_ip, pi->dst_ip, pi->dst_port,
-                                          ts, desc, sizeof(desc)) ||
-                 behavior_observe_beacon(pi->src_ip, pi->dst_ip, pi->dst_port,
-                                         ts, desc, sizeof(desc)))) {
+                behavior_observe_beacon_str(sip_s, dip_s, pi->dst_port,
+                                            ts, (uint32_t)pi->payload_len,
+                                            sni[0] ? sni : NULL, desc, sizeof(desc))) {
                 ids_raise_alert("C2 Beaconing (Periodic Callback)",
                                 "HIGH", SCORE_YUKSEK, pi, desc);
             }
@@ -3638,6 +3756,13 @@ static void ids_ext_check(const IdsPktInfo *pi, const PacketRecord *pkt) {
             const char *qnote = ids_is_known_doh_host(sni) ? "QUIC DoH Resolver" : "QUIC Initial";
             telemetry_record_tls(sip_s, dip_s, pi->dst_port, pdir,
                                  sni, "", ja4, "", qnote, q_ti);
+            if (!ids_is_self_control_plane(pi->dst_ip, pi->dst_port) &&
+                behavior_observe_beacon_str(sip_s, dip_s, pi->dst_port,
+                                            ts, (uint32_t)pi->payload_len,
+                                            sni[0] ? sni : NULL, desc, sizeof(desc))) {
+                ids_raise_alert("C2 Beaconing (Periodic Callback)",
+                                "HIGH", SCORE_YUKSEK, pi, desc);
+            }
             if (ja4[0])
                 behavior_observe_flow(sip_s, dip_s, pi->dst_port, 17, pdir,
                                       (uint64_t)(pi->payload_len + 28), NULL, ja4);
@@ -3835,14 +3960,13 @@ static void ids_ext_check(const IdsPktInfo *pi, const PacketRecord *pkt) {
         }
     }
 
-    /* --- Beaconing: saf TCP SYN (veri yok) --- */
+    /* --- Beaconing: saf TCP SYN (veri yok, IPv4 + IPv6) --- */
     if (pi->is_tcp && pi->payload_len == 0 &&
         (pi->tcp_flags & 0x02) && !(pi->tcp_flags & 0x10) &&
         !ids_is_self_control_plane(pi->dst_ip, pi->dst_port)) {
-        if (wardensig_beacon_observe(pi->src_ip, pi->dst_ip, pi->dst_port,
-                                     ts, desc, sizeof(desc)) ||
-            behavior_observe_beacon(pi->src_ip, pi->dst_ip, pi->dst_port,
-                                    ts, desc, sizeof(desc))) {
+        if (behavior_observe_beacon_str(sip_s, dip_s, pi->dst_port,
+                                        ts, 0, (pkt && pkt->app_domain[0]) ? pkt->app_domain : NULL,
+                                        desc, sizeof(desc))) {
             ids_raise_alert("C2 Beaconing (Periodic Callback)", "HIGH",
                             SCORE_YUKSEK, pi, desc);
         }
@@ -5920,6 +6044,8 @@ void ids_cleanup(void) {
     warden_defrag_cleanup();
     warden_stream_cleanup();
     quic_sni_reset();
+    memset(g_storylines, 0, sizeof(g_storylines));
+    g_story_count = 0;
     platform_mutex_destroy(&g_ids_lock);
     g_ids_initialized = 0;
 }
@@ -6099,6 +6225,11 @@ void ids_process_packet_dlt(int dlt, const PacketRecord *pkt,
         }
     }
 
+    /* Faz 2: Post-exploitation newly opened backdoor listening port check (TCP SYN+ACK) */
+    if (pi.is_tcp && (pi.tcp_flags & 0x12) == 0x12 && pi.src_port > 0) {
+        ids_check_post_exploit_backdoor(&pi);
+    }
+
     if (pi.is_ipv6) {
         ids_check_ipv6_rules(&pi);
         ids_ext_check(&pi, pkt);
@@ -6207,6 +6338,8 @@ void ids_purge_alerts(void) {
     memset(g_incidents, 0, sizeof(g_incidents));
     g_incident_count = 0;
     g_ids.incident_count = 0;
+    memset(g_storylines, 0, sizeof(g_storylines));
+    g_story_count = 0;
     platform_mutex_unlock(&g_ids_lock);
     if (storage_is_ready()) storage_clear_alerts();
 }
@@ -6363,6 +6496,423 @@ int ids_get_incidents_snapshot(IdsIncident *out, int max_count) {
     return n;
 }
 
+/* ==================================================================
+ *  FAZ 2: GRAPH-BASED ATTACK STORYLINES + 14-TACTIC MITRE ATT&CK MATRIX
+ * ================================================================== */
+
+typedef struct {
+    const char *id;
+    const char *name;
+    int         builtin_rules;
+} IdsMitreTacticSpec;
+
+static const IdsMitreTacticSpec k_mitre_tactics[IDS_MITRE_TACTIC_COUNT] = {
+    { "TA0043", "Reconnaissance",       0 },
+    { "TA0042", "Resource Development", 0 },
+    { "TA0001", "Initial Access",       4 },
+    { "TA0002", "Execution",            4 },
+    { "TA0003", "Persistence",          0 },
+    { "TA0004", "Privilege Escalation", 0 },
+    { "TA0005", "Defense Evasion",      3 },
+    { "TA0006", "Credential Access",   13 },
+    { "TA0007", "Discovery",            6 },
+    { "TA0008", "Lateral Movement",     2 },
+    { "TA0009", "Collection",           0 },
+    { "TA0011", "Command and Control", 11 },
+    { "TA0010", "Exfiltration",         3 },
+    { "TA0040", "Impact",               2 }
+};
+
+static int ids_mitre_tactic_index(const char *tactic) {
+    if (!tactic || !tactic[0]) return -1;
+    for (int i = 0; i < IDS_MITRE_TACTIC_COUNT; i++) {
+        if (strcasecmp(tactic, k_mitre_tactics[i].name) == 0 ||
+            strcasecmp(tactic, k_mitre_tactics[i].id) == 0)
+            return i;
+    }
+    if (strcasestr(tactic, "Recon"))    return 0;
+    if (strcasestr(tactic, "Resource")) return 1;
+    if (strcasestr(tactic, "Initial"))  return 2;
+    if (strcasestr(tactic, "Exec"))     return 3;
+    if (strcasestr(tactic, "Persist"))  return 4;
+    if (strcasestr(tactic, "Priv"))     return 5;
+    if (strcasestr(tactic, "Evasion"))  return 6;
+    if (strcasestr(tactic, "Cred"))     return 7;
+    if (strcasestr(tactic, "Discov"))   return 8;
+    if (strcasestr(tactic, "Lateral"))  return 9;
+    if (strcasestr(tactic, "Collect"))  return 10;
+    if (strcasestr(tactic, "Command") || strcasestr(tactic, "C2")) return 11;
+    if (strcasestr(tactic, "Exfil"))    return 12;
+    if (strcasestr(tactic, "Impact"))   return 13;
+    return -1;
+}
+
+static int ids_killchain_for_tactic_or_sig(const char *tactic, const char *sig) {
+    int ti = ids_mitre_tactic_index(tactic);
+    if (ti == 0 || ti == 8) return 1;            /* Reconnaissance / Discovery */
+    if (ti >= 11 && ti <= 13) return 3;          /* C2 / Exfiltration / Impact */
+    if (ti >= 1 && ti <= 10) return 2;           /* Initial Access .. Collection */
+    return ids_killchain_for_sig(sig);
+}
+
+static int ids_story_valid_ip(const char *ip) {
+    if (!ip || !ip[0]) return 0;
+    if (strcmp(ip, "0.0.0.0") == 0 || strcmp(ip, "::") == 0 ||
+        strcmp(ip, "255.255.255.255") == 0 || strcmp(ip, "-") == 0)
+        return 0;
+    return 1;
+}
+
+static int ids_story_has_host(const IdsStoryline *st, const char *ip) {
+    if (!ids_story_valid_ip(ip)) return 0;
+    for (int i = 0; i < st->host_count; i++) {
+        if (strcmp(st->hosts[i], ip) == 0) return 1;
+    }
+    return 0;
+}
+
+static void ids_story_add_host(IdsStoryline *st, const char *ip) {
+    if (!ids_story_valid_ip(ip)) return;
+    if (ids_story_has_host(st, ip)) return;
+    if (st->host_count < IDS_STORY_MAX_HOSTS) {
+        snprintf(st->hosts[st->host_count++], sizeof(st->hosts[0]), "%.45s", ip);
+    }
+}
+
+static void ids_story_add_hop(IdsStoryline *st, const IdsStoryHop *hop) {
+    /* Deduplicate identical (src, dst, sig) hop by refreshing its timestamp */
+    for (int i = st->hop_count - 1; i >= 0; i--) {
+        if (strcmp(st->hops[i].src_ip, hop->src_ip) == 0 &&
+            strcmp(st->hops[i].dst_ip, hop->dst_ip) == 0 &&
+            strcmp(st->hops[i].sig, hop->sig) == 0) {
+            if (hop->ts > st->hops[i].ts) st->hops[i].ts = hop->ts;
+            if (ash_sev_parse(hop->severity) > ash_sev_parse(st->hops[i].severity))
+                snprintf(st->hops[i].severity, sizeof(st->hops[i].severity), "%.15s", hop->severity);
+            return;
+        }
+    }
+    if (st->hop_count < IDS_STORY_MAX_HOPS) {
+        st->hops[st->hop_count++] = *hop;
+    } else {
+        memmove(&st->hops[0], &st->hops[1], sizeof(IdsStoryHop) * (IDS_STORY_MAX_HOPS - 1));
+        st->hops[IDS_STORY_MAX_HOPS - 1] = *hop;
+    }
+}
+
+static void ids_story_rebuild_narrative(IdsStoryline *st) {
+    int tc = 0;
+    char tlist[160] = "";
+    size_t off = 0;
+    for (int i = 0; i < IDS_MITRE_TACTIC_COUNT; i++) {
+        if (st->tactic_mask & (1u << i)) {
+            tc++;
+            if (off + 8 < sizeof(tlist)) {
+                off += (size_t)snprintf(tlist + off, sizeof(tlist) - off, "%s%s",
+                                        (tc > 1) ? " -> " : "",
+                                        k_mitre_tactics[i].name);
+            }
+        }
+    }
+    st->tactic_count = tc;
+    if (tlist[0]) {
+        snprintf(st->narrative, sizeof(st->narrative),
+                 "%s -> %d host%s · %d ATT&CK tactic%s (%s)",
+                 st->root_attacker[0] ? st->root_attacker : "unknown",
+                 st->host_count, st->host_count == 1 ? "" : "s",
+                 tc, tc == 1 ? "" : "s", tlist);
+    } else {
+        snprintf(st->narrative, sizeof(st->narrative),
+                 "%s -> %d host%s · %u correlated alert%s",
+                 st->root_attacker[0] ? st->root_attacker : "unknown",
+                 st->host_count, st->host_count == 1 ? "" : "s",
+                 (unsigned)st->alert_count, st->alert_count == 1 ? "" : "s");
+    }
+}
+
+static int ids_host_recently_exploited_locked(const char *host_ip) {
+    if (!ids_story_valid_ip(host_ip)) return 0;
+    time_t now = time(NULL);
+    for (int i = 0; i < g_story_count; i++) {
+        const IdsStoryline *st = &g_storylines[i];
+        if (now - st->last_seen > IDS_STORY_WINDOW_SEC) continue;
+        for (int hi = 0; hi < st->hop_count; hi++) {
+            const IdsStoryHop *hp = &st->hops[hi];
+            if (strcmp(hp->dst_ip, host_ip) != 0) continue;
+            int hti = ids_mitre_tactic_index(hp->tactic);
+            if (hti == 2 || hti == 3) return 1; /* Initial Access or Execution victim */
+        }
+    }
+    return 0;
+}
+
+static int ids_is_classic_backdoor_port(uint16_t p) {
+    return (p == 4444 || p == 1337 || p == 31337 || p == 9001 ||
+            p == 5555 || p == 6666 || p == 7777 || p == 8888 || p == 12345);
+}
+
+static void ids_check_post_exploit_backdoor(const IdsPktInfo *pi) {
+    if (!pi || !pi->is_tcp || (pi->tcp_flags & 0x12) != 0x12 || pi->src_port == 0) return;
+    char host_s[46] = "";
+    if (pi->is_ipv6 && pi->src_ip_str[0])
+        snprintf(host_s, sizeof(host_s), "%.45s", pi->src_ip_str);
+    else if (pi->src_ip)
+        ids_ip_to_str(pi->src_ip, host_s, sizeof(host_s));
+    if (!host_s[0]) return;
+
+    platform_mutex_lock(&g_ids_lock);
+    int exploited = ids_host_recently_exploited_locked(host_s);
+    platform_mutex_unlock(&g_ids_lock);
+    if (!exploited) return;
+
+    int is_new_port = 0;
+    PortScanResults ps;
+    memset(&ps, 0, sizeof(ps));
+    if (portscan_get_results(host_s, &ps) && ps.ports && ps.ports_count > 0) {
+        int was_open = 0;
+        for (int i = 0; i < ps.ports_count; i++) {
+            if (ps.ports[i].port == (int)pi->src_port && ps.ports[i].status == PORT_OPEN) {
+                was_open = 1;
+                break;
+            }
+        }
+        if (!was_open) is_new_port = 1;
+        portscan_free_results(&ps);
+    } else {
+        portscan_free_results(&ps);
+        if (ids_is_classic_backdoor_port(pi->src_port)) is_new_port = 1;
+    }
+
+    if (is_new_port) {
+        char desc[192];
+        snprintf(desc, sizeof(desc),
+                 "Exploited host %s opened new listening port %u (SYN+ACK) [POST-EXPLOITATION CONFIRMED]",
+                 host_s, (unsigned)pi->src_port);
+        ids_raise_alert_ev("Post-Exploitation Backdoor Port Opened", "CRITICAL",
+                           1.0, pi, desc, 0);
+    }
+}
+
+static int ids_check_post_exploitation_locked(const char *src_ip, const char *tactic,
+                                              char *sev_buf, size_t sev_sz,
+                                              double *score, uint8_t *conf,
+                                              char *desc, size_t desc_sz) {
+    if (!ids_story_valid_ip(src_ip) || !tactic || !tactic[0]) return 0;
+    int ti = ids_mitre_tactic_index(tactic);
+    /* Only trigger when host initiates post-compromise activity: Lateral Movement (9), C2 (11), Exfil (12) */
+    if (ti != 9 && ti != 11 && ti != 12) return 0;
+
+    if (ids_host_recently_exploited_locked(src_ip)) {
+        snprintf(sev_buf, sev_sz, "CRITICAL");
+        *score = (*score <= 1.0) ? 1.0 : 10.0;
+        if (conf) *conf = 100;
+        const char *tag = " [POST-EXPLOITATION CONFIRMED]";
+        if (!strstr(desc, "POST-EXPLOITATION CONFIRMED") &&
+            strlen(desc) + strlen(tag) + 1 < desc_sz) {
+            strcat(desc, tag);
+        }
+        return 1;
+    }
+    return 0;
+}
+
+static void ids_story_sort_hops_chronological(IdsStoryline *st) {
+    /* Stable insertion sort by timestamp ascending (<= 16 elements) */
+    for (int i = 1; i < st->hop_count; i++) {
+        IdsStoryHop key = st->hops[i];
+        int j = i - 1;
+        while (j >= 0 && st->hops[j].ts > key.ts) {
+            st->hops[j + 1] = st->hops[j];
+            j--;
+        }
+        st->hops[j + 1] = key;
+    }
+}
+
+static void ids_storyline_correlate_locked(const char *src_ip, const char *dst_ip,
+                                           const char *sig, const char *tactic,
+                                           const char *mitre_id, const char *sev,
+                                           double score, time_t ts) {
+    int valid_src = ids_story_valid_ip(src_ip);
+    int valid_dst = ids_story_valid_ip(dst_ip);
+    if (!valid_src && !valid_dst) return;
+    if (ts <= 0) ts = time(NULL);
+
+    /* Find all active storylines (within 30-min window) sharing src_ip or dst_ip */
+    int matched[IDS_MAX_STORYLINES];
+    int match_n = 0;
+    for (int i = 0; i < g_story_count; i++) {
+        IdsStoryline *st = &g_storylines[i];
+        time_t diff = (ts >= st->last_seen) ? (ts - st->last_seen) : (st->last_seen - ts);
+        if (diff > IDS_STORY_WINDOW_SEC) continue;
+        if ((valid_src && ids_story_has_host(st, src_ip)) ||
+            (valid_dst && ids_story_has_host(st, dst_ip))) {
+            matched[match_n++] = i;
+        }
+    }
+
+    int primary_idx = -1;
+    if (match_n == 0) {
+        if (g_story_count < IDS_MAX_STORYLINES) {
+            primary_idx = g_story_count++;
+        } else {
+            /* Evict first expired storyline, or else oldest last_seen */
+            int evict = 0;
+            for (int i = 0; i < IDS_MAX_STORYLINES; i++) {
+                if (ts - g_storylines[i].last_seen > IDS_STORY_WINDOW_SEC) { evict = i; break; }
+                if (g_storylines[i].last_seen < g_storylines[evict].last_seen) evict = i;
+            }
+            primary_idx = evict;
+        }
+        IdsStoryline *st = &g_storylines[primary_idx];
+        memset(st, 0, sizeof(*st));
+        st->story_id = ++g_story_seq;
+        snprintf(st->root_attacker, sizeof(st->root_attacker), "%.45s",
+                 valid_src ? src_ip : dst_ip);
+        st->first_seen = ts;
+        st->last_seen  = ts;
+    } else {
+        primary_idx = matched[0];
+        /* Merge any secondary connected components into primary */
+        for (int m = match_n - 1; m >= 1; m--) {
+            int sec_idx = matched[m];
+            IdsStoryline *pri = &g_storylines[primary_idx];
+            IdsStoryline *sec = &g_storylines[sec_idx];
+            for (int hi = 0; hi < sec->host_count; hi++)
+                ids_story_add_host(pri, sec->hosts[hi]);
+            for (int pi = 0; pi < sec->hop_count; pi++)
+                ids_story_add_hop(pri, &sec->hops[pi]);
+            pri->tactic_mask |= sec->tactic_mask;
+            pri->alert_count += sec->alert_count;
+            if (sec->killchain > pri->killchain) pri->killchain = sec->killchain;
+            if (sec->max_score > pri->max_score) pri->max_score = sec->max_score;
+            if (ash_sev_parse(sec->worst_severity) > ash_sev_parse(pri->worst_severity))
+                snprintf(pri->worst_severity, sizeof(pri->worst_severity), "%.15s", sec->worst_severity);
+            if (sec->first_seen < pri->first_seen) {
+                pri->first_seen = sec->first_seen;
+                if (sec->root_attacker[0])
+                    snprintf(pri->root_attacker, sizeof(pri->root_attacker), "%.45s", sec->root_attacker);
+            }
+            if (sec->last_seen > pri->last_seen) pri->last_seen = sec->last_seen;
+            /* Remove secondary by shifting */
+            if (sec_idx + 1 < g_story_count) {
+                memmove(&g_storylines[sec_idx], &g_storylines[sec_idx + 1],
+                        sizeof(IdsStoryline) * (size_t)(g_story_count - sec_idx - 1));
+            }
+            g_story_count--;
+        }
+    }
+
+    IdsStoryline *st = &g_storylines[primary_idx];
+    if (valid_src) ids_story_add_host(st, src_ip);
+    if (valid_dst) ids_story_add_host(st, dst_ip);
+
+    IdsStoryHop hop;
+    memset(&hop, 0, sizeof(hop));
+    if (valid_src) snprintf(hop.src_ip, sizeof(hop.src_ip), "%.45s", src_ip);
+    if (valid_dst) snprintf(hop.dst_ip, sizeof(hop.dst_ip), "%.45s", dst_ip);
+    snprintf(hop.sig, sizeof(hop.sig), "%.63s", sig ? sig : "Alert");
+    if (tactic && tactic[0]) snprintf(hop.tactic, sizeof(hop.tactic), "%.31s", tactic);
+    if (mitre_id && mitre_id[0]) snprintf(hop.mitre_id, sizeof(hop.mitre_id), "%.15s", mitre_id);
+    const char *csev = ash_sev_canonical(ash_sev_parse(sev ? sev : "MEDIUM"));
+    snprintf(hop.severity, sizeof(hop.severity), "%.15s", csev);
+    hop.ts = ts;
+    ids_story_add_hop(st, &hop);
+    ids_story_sort_hops_chronological(st);
+
+    st->alert_count++;
+    int ti = ids_mitre_tactic_index(tactic);
+    if (ti >= 0) st->tactic_mask |= (1u << ti);
+    int kc = ids_killchain_for_tactic_or_sig(tactic, sig);
+    if (kc > st->killchain) st->killchain = kc;
+    if (score > st->max_score) st->max_score = score;
+    if (!st->worst_severity[0] || ash_sev_parse(csev) > ash_sev_parse(st->worst_severity))
+        snprintf(st->worst_severity, sizeof(st->worst_severity), "%.15s", csev);
+    if (ts < st->first_seen) st->first_seen = ts;
+    if (ts > st->last_seen)  st->last_seen  = ts;
+
+    ids_story_rebuild_narrative(st);
+}
+
+static int ids_storyline_cmp(const void *a, const void *b) {
+    const IdsStoryline *sa = (const IdsStoryline *)a;
+    const IdsStoryline *sb = (const IdsStoryline *)b;
+    if (sb->tactic_count != sa->tactic_count) return sb->tactic_count - sa->tactic_count;
+    if (sb->killchain != sa->killchain)       return sb->killchain - sa->killchain;
+    if (sb->alert_count != sa->alert_count)   return (sb->alert_count > sa->alert_count) ? 1 : -1;
+    if (sb->last_seen != sa->last_seen)       return (sb->last_seen > sa->last_seen) ? 1 : -1;
+    return 0;
+}
+
+int ids_get_storylines_snapshot(IdsStoryline *out, int max_count) {
+    if (!out || max_count <= 0) return 0;
+    platform_mutex_lock(&g_ids_lock);
+    int n = (g_story_count < max_count) ? g_story_count : max_count;
+    for (int i = 0; i < n; i++) out[i] = g_storylines[i];
+    platform_mutex_unlock(&g_ids_lock);
+    if (n > 1) qsort(out, (size_t)n, sizeof(IdsStoryline), ids_storyline_cmp);
+    return n;
+}
+
+int ids_get_mitre_heatmap(IdsMitreTacticCell *out, int max_count) {
+    if (!out || max_count <= 0) return 0;
+    int n = (max_count < IDS_MITRE_TACTIC_COUNT) ? max_count : IDS_MITRE_TACTIC_COUNT;
+    for (int i = 0; i < n; i++) {
+        memset(&out[i], 0, sizeof(out[i]));
+        snprintf(out[i].id, sizeof(out[i].id), "%.11s", k_mitre_tactics[i].id);
+        snprintf(out[i].name, sizeof(out[i].name), "%.31s", k_mitre_tactics[i].name);
+        out[i].builtin_rules = k_mitre_tactics[i].builtin_rules;
+    }
+
+    /* Count live enabled Suricata rules per tactic (outside g_ids_lock) */
+    int total_ext = wardensig_ext_rule_count();
+    if (total_ext > 0) {
+        WsRuleSummary *batch = (WsRuleSummary *)malloc(sizeof(WsRuleSummary) * 256);
+        if (batch) {
+            for (int off = 0; off < total_ext; off += 256) {
+                int got = wardensig_ext_rule_list(batch, 256, off, NULL, NULL);
+                if (got <= 0) break;
+                for (int r = 0; r < got; r++) {
+                    if (!batch[r].enabled) continue;
+                    int ti = ids_mitre_tactic_index(batch[r].mitre_tactic);
+                    if (ti < 0) {
+                        char tb[32] = "", idb[16] = "";
+                        ids_lookup_mitre(batch[r].sig, tb, sizeof(tb), idb, sizeof(idb));
+                        ti = ids_mitre_tactic_index(tb);
+                    }
+                    if (ti >= 0 && ti < n) out[ti].ext_rules++;
+                }
+            }
+            free(batch);
+        }
+    }
+
+    /* Count live alerts in WARDEN buffer per tactic */
+    platform_mutex_lock(&g_ids_lock);
+    for (int i = 0; i < g_alert_count; i++) {
+        const IdsGuiAlert *al = &g_alert_buf[i];
+        int ti = ids_mitre_tactic_index(al->mitre_tactic);
+        if (ti < 0) {
+            char tb[32] = "", idb[16] = "";
+            ids_lookup_mitre(al->sig_name, tb, sizeof(tb), idb, sizeof(idb));
+            ti = ids_mitre_tactic_index(tb);
+        }
+        if (ti >= 0 && ti < n) {
+            out[ti].alert_count++;
+            int sv = ash_sev_parse(al->severity);
+            if (sv >= ASH_SEV_HIGH) out[ti].crit_count++;
+        }
+    }
+    platform_mutex_unlock(&g_ids_lock);
+
+    for (int i = 0; i < n; i++) {
+        int tot = out[i].builtin_rules + out[i].ext_rules;
+        if (tot >= 3)      snprintf(out[i].coverage, sizeof(out[i].coverage), "STRONG");
+        else if (tot >= 1) snprintf(out[i].coverage, sizeof(out[i].coverage), "PARTIAL");
+        else               snprintf(out[i].coverage, sizeof(out[i].coverage), "BLIND_SPOT");
+    }
+    return n;
+}
+
 /* Uyari triyaji: durum guncelle (index/durum gecersizse 0) */
 int ids_set_alert_status(int index, int status) {
     if (status < IDS_ALERT_STATUS_NEW || status > IDS_ALERT_STATUS_FALSEPOS)
@@ -6507,6 +7057,9 @@ void ids_demo_seed_alert(const IdsGuiAlert *a) {
                              dst->mitre_id, sizeof(dst->mitre_id));
         if (!dst->sensor_id[0])
             snprintf(dst->sensor_id, sizeof(dst->sensor_id), "local");
+        ids_storyline_correlate_locked(dst->src_ip, dst->dst_ip, dst->sig_name,
+                                       dst->mitre_tactic, dst->mitre_id,
+                                       dst->severity, dst->score, time(NULL));
     }
     platform_mutex_unlock(&g_ids_lock);
 }
@@ -6690,6 +7243,9 @@ int ids_restore_from_storage(int days_back) {
             if (sip && dip) {
                 ids_incident_update_at(sip, dip, dst->sig_name, dst->severity, dst->score, rec_ts);
             }
+            ids_storyline_correlate_locked(dst->src_ip, dst->dst_ip, dst->sig_name,
+                                           dst->mitre_tactic, dst->mitre_id,
+                                           dst->severity, dst->score, rec_ts);
         }
         added++;
     }
@@ -6736,8 +7292,11 @@ int ids_ingest_remote_alert(const IdsGuiAlert *remote) {
     double boost_score = remote->score;
     char boost_desc[128];
     snprintf(boost_desc, sizeof(boost_desc), "%.127s", remote->description);
-    ids_apply_sonar_risk_boost(remote->dst_ip, boost_sev, sizeof(boost_sev),
-                               &boost_score, boost_desc, sizeof(boost_desc));
+    uint8_t boost_conf = remote->confidence ? remote->confidence : 90;
+    ids_apply_sonar_risk_boost(remote->dst_ip, remote->dst_port, remote->sig_name,
+                               boost_sev, sizeof(boost_sev),
+                               &boost_score, &boost_conf,
+                               boost_desc, sizeof(boost_desc));
     const char *out_sev = ash_sev_canonical(ash_sev_parse(boost_sev));
 
     platform_mutex_lock(&g_ids_lock);
@@ -6757,6 +7316,7 @@ int ids_ingest_remote_alert(const IdsGuiAlert *remote) {
     }
     *a = *remote;
     a->score = boost_score;
+    a->confidence = boost_conf;
     snprintf(a->description, sizeof(a->description), "%.127s", boost_desc);
     uint64_t my_seq = ++g_alert_seq;
     a->alert_seq = my_seq;
@@ -6776,7 +7336,11 @@ int ids_ingest_remote_alert(const IdsGuiAlert *remote) {
                          a->mitre_id, sizeof(a->mitre_id));
     if (!a->sensor_id[0])
         snprintf(a->sensor_id, sizeof(a->sensor_id), "probe:remote");
-    if (a->confidence == 0) a->confidence = 90;
+    ids_check_post_exploitation_locked(a->src_ip, a->mitre_tactic,
+                                       a->severity, sizeof(a->severity),
+                                       &a->score, &a->confidence,
+                                       a->description, sizeof(a->description));
+    out_sev = a->severity;
 
     g_ids.total_alerts++;
     if (att || vic) {
@@ -6786,6 +7350,9 @@ int ids_ingest_remote_alert(const IdsGuiAlert *remote) {
         if (vic) ids_host_victim(vic, pts, fl);
         if (att && vic) ids_incident_update(att, vic, a->sig_name, out_sev, a->score);
     }
+    ids_storyline_correlate_locked(a->src_ip, a->dst_ip, a->sig_name,
+                                   a->mitre_tactic, a->mitre_id,
+                                   out_sev, a->score, time(NULL));
 
     IdsGuiAlert out_copy = *a;
     ids_alert_cb_t cb = g_alert_cb;

@@ -242,6 +242,54 @@ typedef struct {
 } IdsIncident;
 
 int  ids_get_incidents_snapshot(IdsIncident *out, int max_count);
+
+/* ========== Faz 2: Graph-Based Attack Storylines & MITRE ATT&CK 14-Tactic Heatmap ========== */
+#define IDS_MAX_STORYLINES     64
+#define IDS_STORY_MAX_HOSTS    16
+#define IDS_STORY_MAX_HOPS     16
+#define IDS_MITRE_TACTIC_COUNT 14
+
+typedef struct {
+    char     src_ip[46];
+    char     dst_ip[46];
+    char     sig[64];
+    char     tactic[32];
+    char     mitre_id[16];
+    char     severity[16];
+    time_t   ts;
+} IdsStoryHop;
+
+typedef struct {
+    uint32_t    story_id;
+    char        root_attacker[46];
+    char        hosts[IDS_STORY_MAX_HOSTS][46];
+    int         host_count;
+    IdsStoryHop hops[IDS_STORY_MAX_HOPS];
+    int         hop_count;
+    uint32_t    tactic_mask;
+    int         tactic_count;
+    int         killchain;          /* 1=Recon/Discovery, 2=Exploit/Lateral, 3=C2/Exfil/Impact */
+    uint32_t    alert_count;
+    char        worst_severity[16];
+    double      max_score;
+    time_t      first_seen;
+    time_t      last_seen;
+    char        narrative[256];
+} IdsStoryline;
+
+typedef struct {
+    char     id[12];                /* TA0043 .. TA0040 */
+    char     name[32];              /* Official ATT&CK tactic name */
+    int      builtin_rules;         /* WARDEN built-in detectors mapped to this tactic */
+    int      ext_rules;             /* Live enabled Suricata rules mapped to this tactic */
+    int      alert_count;           /* Live alerts in buffer for this tactic */
+    int      crit_count;            /* Live CRITICAL/HIGH alerts for this tactic */
+    char     coverage[16];          /* "STRONG" | "PARTIAL" | "BLIND_SPOT" */
+} IdsMitreTacticCell;
+
+int  ids_get_storylines_snapshot(IdsStoryline *out, int max_count);
+int  ids_get_mitre_heatmap(IdsMitreTacticCell *out, int max_count);
+
 int  ids_set_alert_status(int index, int status);
 int  ids_set_alert_note(int index, const char *note);
 int  ids_set_alert_status_by_seq(uint64_t seq, int status);

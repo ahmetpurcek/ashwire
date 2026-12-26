@@ -208,6 +208,13 @@ typedef struct {
 } StorageBehEdge;
 
 typedef struct {
+    char   host_ip[MAX_IP_LEN];
+    char   kind[16];     /* "ja4", "proc", "country", "asn", "hours" */
+    char   val[64];
+    time_t first_seen;
+} StorageBehAttr;
+
+typedef struct {
     long long id;
     char      sig_pattern[64];
     char      host_ip[MAX_IP_LEN];
@@ -221,6 +228,11 @@ int  storage_save_behavior_profile(const StorageBehProfile *p);
 int  storage_load_behavior_profiles(StorageBehProfile *out, int max);
 int  storage_save_behavior_edge(const char *host_ip, const char *peer_ip, int dst_port, time_t first_seen);
 int  storage_load_behavior_edges(StorageBehEdge *out, int max);
+int  storage_save_behavior_batch(const StorageBehProfile *profs, int nprofs,
+                                 const StorageBehEdge *edges, int nedges,
+                                 const StorageBehAttr *attrs, int nattrs);
+int  storage_load_behavior_attrs(StorageBehAttr *out, int max);
+int  storage_delete_behavior_attr(const char *host_ip, const char *kind, const char *val);
 int  storage_clear_behavior(void);
 
 long long storage_add_suppression(const char *sig_pattern, const char *host_ip,

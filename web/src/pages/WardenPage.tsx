@@ -15,8 +15,11 @@ import type { NavKey } from '../App';
 import type {
   WardenAlert,
   WardenAlertsResponse,
+  WardenBehaviorResponse,
+  WardenMitreHeatmapResponse,
   WardenRiskyResponse,
   WardenRulesInfo,
+  WardenStorylinesResponse,
   WardenSuppressRule,
 } from '../lib/types';
 import { useToast } from '../components/ToastContext';
@@ -28,6 +31,24 @@ const TRIAGE_STATUSES = [
   { id: 3, label: 'False Alarm' },
 ];
 
+function formatActiveHours(mask: number): string {
+  if (!mask) return '—';
+  const hrs: number[] = [];
+  for (let h = 0; h < 24; h++) {
+    if (mask & (1 << h)) hrs.push(h);
+  }
+  if (hrs.length === 0) return '—';
+  const first = String(hrs[0]).padStart(2, '0');
+  const last = String(hrs[hrs.length - 1]).padStart(2, '0');
+  return hrs.length === 1 ? `${first}:00 (1h)` : `${first}–${last}h (${hrs.length}h)`;
+}
+
+function killchainLabel(kc: number): string {
+  if (kc >= 3) return 'Stage 3 · C2 / Exfil';
+  if (kc === 2) return 'Stage 2 · Exploit / Lateral';
+  return 'Stage 1 · Recon';
+}
+
 export function WardenPage({
   isAdmin,
   onNavigate,
@@ -38,7 +59,7 @@ export function WardenPage({
   onAskAi: (prompt?: string) => void;
 }) {
   const { push } = useToast();
-  const [mainTab, setMainTab] = useState<'alerts' | 'traffic' | 'muted'>('alerts');
+  const [mainTab, setMainTab] = useState<'alerts' | 'storylines' | 'attack' | 'traffic' | 'muted'>('alerts');
   const [riskTab, setRiskTab] = useState<'devices' | 'incidents'>('devices');
   const [feedsOpen, setFeedsOpen] = useState(false);
 
@@ -57,6 +78,12 @@ export function WardenPage({
   const [suppressRules, setSuppressRules] = useState<WardenSuppressRule[]>([]);
   const [selected, setSelected] = useState<WardenAlert | null>(null);
   const [noteDraft, setNoteDraft] = useState('');
+
+  // Faz 2: Attack Storylines, MITRE ATT&CK Heatmap & Behavioral Engine
+  const [storylines, setStorylines] = useState<WardenStorylinesResponse | null>(null);
+  const [mitreHeatmap, setMitreHeatmap] = useState<WardenMitreHeatmapResponse | null>(null);
+  const [behaviorData, setBehaviorData] = useState<WardenBehaviorResponse | null>(null);
+  const [beaconWlInput, setBeaconWlInput] = useState('');
 
   // Traffic logs
   const [logKind, setLogKind] = useState<'flows' | 'dns' | 'tls' | 'http' | 'smb'>('flows');
@@ -135,6 +162,9 @@ export function WardenPage({
       .get<NonNullable<typeof tuning>>('/api/warden/tuning')
       .then(setTuning)
       .catch(() => {});
+    api.get<WardenStorylinesResponse>('/api/warden/storylines').then(setStorylines).catch(() => {});
+    api.get<WardenMitreHeatmapResponse>('/api/warden/mitre-heatmap').then(setMitreHeatmap).catch(() => {});
+    api.get<WardenBehaviorResponse>('/api/warden/behavior').then(setBehaviorData).catch(() => {});
   }, []);
 
   const loadLogs = useCallback(() => {
@@ -159,7 +189,8 @@ export function WardenPage({
 
   useEffect(() => {
     if (mainTab === 'muted') loadExtRules();
-  }, [mainTab, loadExtRules]);
+    if (mainTab === 'storylines' || mainTab === 'attack') loadSide();
+  }, [mainTab, loadExtRules, loadSide]);
 
   useEffect(() => {
     loadAlerts();
@@ -607,6 +638,31 @@ export function WardenPage({
               <button
                 type="button"
                 role="tab"
+                aria-selected={mainTab === 'storylines'}
+                className="tab-strip-btn"
+                data-active={mainTab === 'storylines'}
+                onClick={() => setMainTab('storylines')}
+              >
+                Storylines <span className="tab-strip-count">{storylines?.count ?? 0}</span>
+              </button>
+              <button
+                type="button"
+                role="tab"
+                aria-selected={mainTab === 'attack'}
+                className="tab-strip-btn"
+                data-active={mainTab === 'attack'}
+                onClick={() => setMainTab('attack')}
+              >
+                ATT&amp;CK &amp; Behavior{' '}
+                {mitreHeatmap && (
+                  <span className="tab-strip-count">
+                    {mitreHeatmap.covered_tactics}/{mitreHeatmap.total_tactics}
+                  </span>
+                )}
+              </button>
+              <button
+                type="button"
+                role="tab"
                 aria-selected={mainTab === 'traffic'}
                 className="tab-strip-btn"
                 data-active={mainTab === 'traffic'}
@@ -695,6 +751,21 @@ export function WardenPage({
                           <td className="warden-threat-name">
                             {a.sig_name}{' '}
                             {a.mitre_id && <span className="mono muted">[{a.mitre_id}]</span>}
+                            {a.description?.includes('CONFIRMED EXPLOITATION RISK') && (
+                              <span className="pill pill-critical" style={{ marginLeft: 6, fontSize: 10 }}>
+                                KEV EXPLOIT
+                              </span>
+                            )}
+                            {a.description?.includes('POST-EXPLOITATION CONFIRMED') && (
+                              <span className="pill pill-critical" style={{ marginLeft: 6, fontSize: 10 }}>
+                                POST-EXPLOIT
+                              </span>
+                            )}
+                            {a.description?.includes('Attempted/Blocked') && (
+                              <span className="pill" style={{ marginLeft: 6, fontSize: 10 }}>
+                                PORT CLOSED
+                              </span>
+                            )}
                           </td>
                           <td className="mono warden-nowrap-meta">
                             {a.src_ip}
@@ -729,6 +800,408 @@ export function WardenPage({
                   )}
                 </tbody>
               </table>
+            </div>
+          )}
+
+          {mainTab === 'storylines' && (
+            <div className="panel-scroll-body" style={{ padding: '14px 16px', display: 'flex', flexDirection: 'column', gap: 12 }}>
+              <div className="panel-head-plain">
+                <div>
+                  <div className="panel-title">Graph-Based Attack Storylines ({storylines?.count ?? 0})</div>
+                  <div className="muted" style={{ fontSize: 12 }}>
+                    Multi-target scans, lateral pivots, and C2/exfiltration chains correlated across connected hosts
+                  </div>
+                </div>
+                <button type="button" className="btn btn-sm btn-ghost" onClick={loadSide}>
+                  <RefreshCw size={13} strokeWidth={1.5} aria-hidden="true" /> Refresh
+                </button>
+              </div>
+
+              {(storylines?.storylines || []).length === 0 ? (
+                <div className="empty-state">
+                  No multi-hop attack storylines correlated yet. Incoming alerts sharing source or target hosts will automatically merge here.
+                </div>
+              ) : (
+                (storylines?.storylines || []).map((st) => (
+                  <div
+                    key={st.story_id}
+                    style={{
+                      border: '1px solid var(--border-subtle, rgba(255,255,255,0.09))',
+                      borderRadius: 10,
+                      padding: '12px 14px',
+                      background: 'rgba(255,255,255,0.02)',
+                      display: 'flex',
+                      flexDirection: 'column',
+                      gap: 10,
+                    }}
+                  >
+                    <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
+                      <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: 8 }}>
+                        <span className={`pill ${severityClass(st.worst_severity)}`}>{st.worst_severity || 'MEDIUM'}</span>
+                        <span className="mono" style={{ fontWeight: 600 }}>Story #{st.story_id}</span>
+                        <span className="pill pill-amber">{killchainLabel(st.killchain)}</span>
+                        <span className="mono muted" style={{ fontSize: 12 }}>
+                          {st.host_count} hosts · {st.tactic_count} tactics · {st.alert_count} alerts · {formatUnixTime(st.last_seen)}
+                        </span>
+                      </div>
+                      <button
+                        type="button"
+                        className="btn btn-sm btn-ghost"
+                        onClick={() =>
+                          onAskAi(
+                            `Analyze WARDEN Attack Storyline #${st.story_id}: ${st.narrative}. Root attacker: ${st.root_attacker}, involved hosts: ${st.hosts.join(', ')}. Hops: ${st.hops.map((h) => `${h.src_ip}->${h.dst_ip} (${h.sig} [${h.mitre_id}])`).join('; ')}. Suggest containment steps.`,
+                          )
+                        }
+                      >
+                        Ask AI
+                      </button>
+                    </div>
+
+                    <div style={{ fontSize: 13 }}>{st.narrative}</div>
+
+                    <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6, alignItems: 'center' }}>
+                      <span className="muted" style={{ fontSize: 11, textTransform: 'uppercase', letterSpacing: 0.4 }}>Hosts:</span>
+                      {st.hosts.map((ip) => (
+                        <button
+                          key={ip}
+                          type="button"
+                          className="chip mono"
+                          data-active={ip === st.root_attacker}
+                          title="Filter Alerts by this host"
+                          onClick={() => {
+                            setQuery('');
+                            setIpFilter(ip);
+                            setMainTab('alerts');
+                          }}
+                        >
+                          {ip}{ip === st.root_attacker ? ' (root)' : ''}
+                        </button>
+                      ))}
+                    </div>
+
+                    {st.tactics.length > 0 && (
+                      <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6, alignItems: 'center' }}>
+                        <span className="muted" style={{ fontSize: 11, textTransform: 'uppercase', letterSpacing: 0.4 }}>ATT&amp;CK:</span>
+                        {st.tactics.map((t) => (
+                          <button
+                            key={t}
+                            type="button"
+                            className="pill"
+                            style={{ cursor: 'pointer' }}
+                            onClick={() => {
+                              setIpFilter('');
+                              setQuery(t);
+                              setMainTab('alerts');
+                            }}
+                          >
+                            {t}
+                          </button>
+                        ))}
+                      </div>
+                    )}
+
+                    <div style={{ display: 'flex', flexDirection: 'column', gap: 4, borderTop: '1px solid rgba(255,255,255,0.06)', paddingTop: 8 }}>
+                      {st.hops.map((hp, hi) => (
+                        <div
+                          key={hi}
+                          className="mono"
+                          style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', justifyContent: 'space-between', gap: 8, fontSize: 12 }}
+                        >
+                          <span>
+                            <span className="muted">{hi + 1}.</span> {hp.src_ip} → {hp.dst_ip}{' '}
+                            <span style={{ color: 'var(--text-primary, #f4f4f5)' }}>· {hp.sig}</span>{' '}
+                            {hp.mitre_id && <span className="muted">[{hp.mitre_id}]</span>}
+                          </span>
+                          <span style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+                            {hp.tactic && <span className="muted">{hp.tactic}</span>}
+                            <span className={`pill ${severityClass(hp.severity)}`}>{hp.severity}</span>
+                            <span className="muted">{formatUnixTime(hp.ts)}</span>
+                          </span>
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+                ))
+              )}
+            </div>
+          )}
+
+          {mainTab === 'attack' && (
+            <div className="panel-scroll-body" style={{ padding: '14px 16px', display: 'flex', flexDirection: 'column', gap: 18 }}>
+              {/* 1. MITRE ATT&CK 14-Tactic Coverage Heatmap */}
+              <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
+                <div className="panel-head-plain">
+                  <div>
+                    <div className="panel-title">MITRE ATT&amp;CK Enterprise Coverage Matrix (14 Tactics)</div>
+                    <div className="mono muted" style={{ fontSize: 12 }}>
+                      Covered {mitreHeatmap?.covered_tactics ?? 0}/{mitreHeatmap?.total_tactics ?? 14} · Strong {mitreHeatmap?.strong_tactics ?? 0} · Partial {mitreHeatmap?.partial_tactics ?? 0} · Blind Spots {mitreHeatmap?.blind_spots ?? 0} · {formatNum(mitreHeatmap?.total_rules ?? 0)} active rules
+                    </div>
+                  </div>
+                  <button type="button" className="btn btn-sm btn-ghost" onClick={loadSide}>
+                    <RefreshCw size={13} strokeWidth={1.5} aria-hidden="true" /> Refresh
+                  </button>
+                </div>
+
+                <div
+                  style={{
+                    display: 'grid',
+                    gridTemplateColumns: 'repeat(auto-fill, minmax(175px, 1fr))',
+                    gap: 8,
+                  }}
+                >
+                  {(mitreHeatmap?.tactics || []).map((cell) => {
+                    const isBlind = cell.coverage === 'BLIND_SPOT';
+                    const isStrong = cell.coverage === 'STRONG';
+                    const borderCol =
+                      cell.crit_count > 0
+                        ? 'rgba(239, 68, 68, 0.55)'
+                        : isStrong
+                          ? 'rgba(34, 197, 94, 0.35)'
+                          : isBlind
+                            ? 'rgba(255, 255, 255, 0.08)'
+                            : 'rgba(245, 158, 11, 0.35)';
+                    return (
+                      <button
+                        key={cell.id}
+                        type="button"
+                        onClick={() => {
+                          setIpFilter('');
+                          setQuery(cell.name);
+                          setMainTab('alerts');
+                        }}
+                        style={{
+                          textAlign: 'left',
+                          padding: '10px 11px',
+                          borderRadius: 8,
+                          border: `1px solid ${borderCol}`,
+                          background: cell.crit_count > 0 ? 'rgba(239,68,68,0.08)' : 'rgba(255,255,255,0.02)',
+                          cursor: 'pointer',
+                          display: 'flex',
+                          flexDirection: 'column',
+                          gap: 6,
+                        }}
+                      >
+                        <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 6 }}>
+                          <span className="mono muted" style={{ fontSize: 11 }}>{cell.id}</span>
+                          <span
+                            className={`pill ${isStrong ? 'pill-signal' : isBlind ? '' : 'pill-amber'}`}
+                            style={{ fontSize: 10 }}
+                          >
+                            {isBlind ? 'BLIND SPOT' : cell.coverage}
+                          </span>
+                        </div>
+                        <div style={{ fontSize: 13, fontWeight: 600, color: 'var(--text-primary, #f4f4f5)' }}>
+                          {cell.name}
+                        </div>
+                        <div className="mono muted" style={{ fontSize: 11, display: 'flex', justifyContent: 'space-between' }}>
+                          <span>{cell.builtin_rules} core + {cell.ext_rules} ext</span>
+                          <span style={{ color: cell.alert_count > 0 ? (cell.crit_count > 0 ? '#f87171' : '#fbbf24') : undefined }}>
+                            {cell.alert_count} alerts
+                          </span>
+                        </div>
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+
+              {/* 2. 16K Multi-Signal C2 Beaconing Radar */}
+              <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
+                <div className="panel-head-plain" style={{ flexWrap: 'wrap', gap: 8 }}>
+                  <div>
+                    <div className="panel-title">Multi-Signal C2 Beaconing Radar (16K FFT + IQR + Payload Size CV)</div>
+                    <div className="mono muted" style={{ fontSize: 12 }}>
+                      Tracked periodic flows: {behaviorData?.stats.tracked_beacons ?? 0} · Alerted beacons: {behaviorData?.stats.alerted_beacons ?? 0} · Custom whitelist: {behaviorData?.stats.whitelist_count ?? 0}
+                    </div>
+                  </div>
+                  {isAdmin && (
+                    <form
+                      style={{ display: 'flex', gap: 6, alignItems: 'center' }}
+                      onSubmit={async (e) => {
+                        e.preventDefault();
+                        if (!beaconWlInput.trim()) return;
+                        try {
+                          await api.post('/api/warden/behavior/whitelist', { entry: beaconWlInput.trim() });
+                          push(`Whitelisted benign beacon target "${beaconWlInput.trim()}"`);
+                          setBeaconWlInput('');
+                          loadSide();
+                        } catch (err) {
+                          push(err instanceof Error ? err.message : 'Whitelist failed', 'error');
+                        }
+                      }}
+                    >
+                      <input
+                        className="input"
+                        style={{ width: 210 }}
+                        value={beaconWlInput}
+                        onChange={(e) => setBeaconWlInput(e.target.value)}
+                        placeholder="Whitelist benign domain / IP"
+                        aria-label="Whitelist benign beacon domain or IP"
+                      />
+                      <button type="submit" className="btn btn-sm">Whitelist</button>
+                    </form>
+                  )}
+                </div>
+
+                {(behaviorData?.whitelist || []).length > 0 && (
+                  <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6, alignItems: 'center' }}>
+                    <span className="muted" style={{ fontSize: 11, textTransform: 'uppercase', letterSpacing: 0.4 }}>
+                      Custom whitelist:
+                    </span>
+                    {(behaviorData?.whitelist || []).map((entry) => (
+                      <span
+                        key={entry}
+                        className="chip mono"
+                        style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}
+                      >
+                        {entry}
+                        {isAdmin && (
+                          <button
+                            type="button"
+                            aria-label={`Remove ${entry} from beacon whitelist`}
+                            style={{
+                              background: 'none',
+                              border: 'none',
+                              color: 'inherit',
+                              cursor: 'pointer',
+                              padding: 0,
+                              lineHeight: 1,
+                            }}
+                            onClick={async () => {
+                              try {
+                                await api.del(
+                                  `/api/warden/behavior/whitelist?entry=${encodeURIComponent(entry)}`,
+                                );
+                                push(`Removed "${entry}" from beacon whitelist`);
+                                loadSide();
+                              } catch (err) {
+                                push(err instanceof Error ? err.message : 'Remove failed', 'error');
+                              }
+                            }}
+                          >
+                            ×
+                          </button>
+                        )}
+                      </span>
+                    ))}
+                  </div>
+                )}
+
+                <div className="table-wrap" style={{ maxHeight: 240 }}>
+                  <table className="data-table data-table-sticky">
+                    <thead>
+                      <tr>
+                        <th>Status</th>
+                        <th>Source → Destination</th>
+                        <th>Domain / SNI</th>
+                        <th className="cell-right">Samples</th>
+                        <th className="cell-right">Median</th>
+                        <th className="cell-right">Jitter</th>
+                        <th className="cell-right">FFT</th>
+                        <th className="cell-right">Size CV</th>
+                        <th className="cell-right">Score</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {(behaviorData?.beacons || []).length === 0 ? (
+                        <tr>
+                          <td colSpan={9}>
+                            <div className="empty-state">No periodic outbound callbacks tracked yet (minimum 4 samples required)</div>
+                          </td>
+                        </tr>
+                      ) : (
+                        (behaviorData?.beacons || []).map((bc, idx) => (
+                          <tr key={idx}>
+                            <td>
+                              <span className={`pill ${bc.alerted ? 'pill-critical' : bc.score >= 50 ? 'pill-amber' : ''}`}>
+                                {bc.alerted ? 'C2 BEACON' : 'Tracking'}
+                              </span>
+                            </td>
+                            <td className="mono warden-nowrap-meta">
+                              {bc.src_ip} → {bc.dst_ip}:{bc.dst_port}
+                            </td>
+                            <td className="mono muted">{bc.domain || '—'}</td>
+                            <td className="cell-right mono">{bc.samples}</td>
+                            <td className="cell-right mono">{bc.median_sec > 0 ? `${bc.median_sec.toFixed(1)}s` : '—'}</td>
+                            <td className="cell-right mono">{bc.median_sec > 0 ? `±${Math.round(bc.jitter_pct)}%` : '—'}</td>
+                            <td className="cell-right mono">{bc.fft_score.toFixed(2)}</td>
+                            <td className="cell-right mono">{bc.size_cv >= 0 ? bc.size_cv.toFixed(2) : 'n/a'}</td>
+                            <td className="cell-right mono" style={{ fontWeight: 600 }}>{bc.score}/100</td>
+                          </tr>
+                        ))
+                      )}
+                    </tbody>
+                  </table>
+                </div>
+              </div>
+
+              {/* 3. Behavioral Host Baselines (Time-of-Day, Processes, GeoIP/ASN) */}
+              <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
+                <div className="panel-head-plain">
+                  <div>
+                    <div className="panel-title">Behavioral Host Baselines (Time-of-Day · Processes · GeoIP/ASN)</div>
+                    <div className="mono muted" style={{ fontSize: 12 }}>
+                      Profiled hosts: {behaviorData?.stats.profiled_hosts ?? 0} · Learned lateral edges: {behaviorData?.stats.learned_edges ?? 0} · Anomalies: {behaviorData?.stats.anomalies_raised ?? 0} · SQLite batch flushes: {behaviorData?.stats.batch_flushes ?? 0}
+                    </div>
+                  </div>
+                  <button type="button" className="btn btn-sm btn-ghost" onClick={() => setMainTab('muted')}>
+                    Tuning &amp; Reset
+                  </button>
+                </div>
+
+                <div className="table-wrap" style={{ maxHeight: 260 }}>
+                  <table className="data-table data-table-sticky">
+                    <thead>
+                      <tr>
+                        <th>Host IP</th>
+                        <th>State</th>
+                        <th className="cell-right">Samples</th>
+                        <th>Active Hours</th>
+                        <th className="cell-right">Edges</th>
+                        <th className="cell-right">Upload Mean</th>
+                        <th>Known Countries</th>
+                        <th>Known Processes</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {(behaviorData?.profiles || []).length === 0 ? (
+                        <tr>
+                          <td colSpan={8}>
+                            <div className="empty-state">No host behavioral profiles learned yet</div>
+                          </td>
+                        </tr>
+                      ) : (
+                        (behaviorData?.profiles || []).map((pr) => (
+                          <tr
+                            key={pr.host_ip}
+                            style={{ cursor: 'pointer' }}
+                            onClick={() => {
+                              setQuery('');
+                              setIpFilter(pr.host_ip);
+                              setMainTab('alerts');
+                            }}
+                          >
+                            <td className="mono">{pr.host_ip}</td>
+                            <td>
+                              <span className={`pill ${pr.baseline_ready ? 'pill-signal' : 'pill-amber'}`}>
+                                {pr.baseline_ready ? 'Ready' : 'Learning'}
+                              </span>
+                            </td>
+                            <td className="cell-right mono">{pr.samples}</td>
+                            <td className="mono muted">{formatActiveHours(pr.active_hours_mask)}</td>
+                            <td className="cell-right mono">{pr.edge_count}</td>
+                            <td className="cell-right mono">
+                              {pr.upload_count > 0 ? formatBytes(pr.upload_mean) : '—'}
+                            </td>
+                            <td className="mono muted">{pr.countries || '—'}</td>
+                            <td className="mono muted">{pr.procs || '—'}</td>
+                          </tr>
+                        ))
+                      )}
+                    </tbody>
+                  </table>
+                </div>
+              </div>
             </div>
           )}
 

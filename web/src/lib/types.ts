@@ -277,6 +277,110 @@ export interface WardenRulesInfo {
   ti_status: string;
 }
 
+export interface WardenStoryHop {
+  src_ip: string;
+  dst_ip: string;
+  sig: string;
+  tactic: string;
+  mitre_id: string;
+  severity: string;
+  ts: number;
+}
+
+export interface WardenStoryline {
+  story_id: number;
+  root_attacker: string;
+  hosts: string[];
+  host_count: number;
+  tactic_count: number;
+  tactics: string[];
+  killchain: number;
+  alert_count: number;
+  worst_severity: string;
+  max_score: number;
+  first_seen: number;
+  last_seen: number;
+  narrative: string;
+  hops: WardenStoryHop[];
+}
+
+export interface WardenStorylinesResponse {
+  count: number;
+  storylines: WardenStoryline[];
+}
+
+export interface WardenMitreTacticCell {
+  id: string;
+  name: string;
+  builtin_rules: number;
+  ext_rules: number;
+  total_rules: number;
+  alert_count: number;
+  crit_count: number;
+  coverage: 'STRONG' | 'PARTIAL' | 'BLIND_SPOT' | string;
+}
+
+export interface WardenMitreHeatmapResponse {
+  total_tactics: number;
+  covered_tactics: number;
+  strong_tactics: number;
+  partial_tactics: number;
+  blind_spots: number;
+  total_rules: number;
+  total_alerts: number;
+  tactics: WardenMitreTacticCell[];
+}
+
+export interface WardenBehaviorProfile {
+  host_ip: string;
+  first_seen: number;
+  samples: number;
+  baseline_ready: boolean;
+  edge_count: number;
+  fp_count: number;
+  proc_count: number;
+  country_count: number;
+  asn_count: number;
+  upload_count: number;
+  upload_mean: number;
+  active_hours_mask: number;
+  dow_mask: number;
+  countries: string;
+  procs: string;
+}
+
+export interface WardenBeaconEntry {
+  src_ip: string;
+  dst_ip: string;
+  dst_port: number;
+  domain: string;
+  samples: number;
+  median_sec: number;
+  jitter_pct: number;
+  fft_score: number;
+  size_cv: number;
+  score: number;
+  alerted: boolean;
+  last_seen: number;
+}
+
+export interface WardenBehaviorResponse {
+  stats: {
+    ready: boolean;
+    profiled_hosts: number;
+    learned_edges: number;
+    learning_sec: number;
+    tracked_beacons: number;
+    alerted_beacons: number;
+    whitelist_count: number;
+    anomalies_raised: number;
+    batch_flushes: number;
+  };
+  profiles: WardenBehaviorProfile[];
+  beacons: WardenBeaconEntry[];
+  whitelist?: string[];
+}
+
 export interface SiphonPacketSummary {
   num: number;
   ts: number;

@@ -10,6 +10,7 @@
 #include "arp_block.h"
 #include "siphon.h"
 #include "warden.h"
+#include "behavior.h"
 #include "arbiter.h"
 #include "arbiter_ratelimit.h"
 #include "sonar.h"
@@ -538,6 +539,30 @@ static void demo_seed_warden(void) {
                            now - 305, now - 260);
 
     ids_demo_set_stats(48290, 14, 184, 312, 11, 37);
+
+    /* Faz 2 Demo Seed: populate Behavioral host baselines & jittered C2 beacon radar */
+    behavior_init();
+    behavior_set_params(86400, 5, 10ULL * 1024ULL * 1024ULL);
+    for (int i = 0; i < 6; i++) {
+        behavior_observe_flow_at("10.42.0.48", "142.250.185.78", 443, 6, IDS_DIR_OUTBOUND,
+                                 48000 + (uint64_t)i * 4096, "chrome.exe",
+                                 "t13d1516h2_8daaf6152771_b0da82dd1658", now - 3600 * (6 - i));
+        behavior_observe_flow_at("10.42.0.10", "10.42.0.15", 445, 6, IDS_DIR_LATERAL,
+                                 16384, "nginx", NULL, now - 3600 * (6 - i));
+    }
+    {
+        struct in_addr sa, da;
+        inet_pton(AF_INET, "10.42.0.199", &sa);
+        inet_pton(AF_INET, "185.220.101.42", &da);
+        const double jd[10] = { 38.0, 74.0, 46.0, 72.0, 51.0, 68.0, 42.0, 76.0, 49.0, 65.0 };
+        double bt = (double)(now - 900);
+        for (int i = 0; i <= 10; i++) {
+            if (i > 0) bt += jd[i - 1];
+            behavior_observe_beacon_ex(ntohl(sa.s_addr), ntohl(da.s_addr), 443,
+                                       bt, 148 + (uint32_t)(i % 3) * 2,
+                                       "cdn-sync.malicious-c2.test", NULL, 0);
+        }
+    }
 }
 
 /* ==================================================================

@@ -11,6 +11,7 @@
  * Tamamen eklemelidir: mevcut warden kurallari/API'leri degismez.
  */
 #include "warden_sig.h"
+#include "behavior.h"
 #include "app_config.h"
 #include "threat_intel.h"
 #include "platform.h"
@@ -3457,90 +3458,16 @@ int wardensig_ja3s_known_bad(const char *ja3s, const char **name) {
 }
 
 /* ==================================================================
- *  C2 BEACONING (periyodik baglanti)
+ *  C2 BEACONING — unified 16K multi-signal engine in behavior.c
  * ================================================================== */
 
-#define WS_BEACON_MAX 256
-#define WS_BEACON_SAMPLES 24
-
-typedef struct {
-    uint32_t sip, dip;
-    uint16_t dport;
-    int      count;
-    double   times[WS_BEACON_SAMPLES];
-    double   last_alert;
-} WsBeacon;
-
-static WsBeacon g_beacons[WS_BEACON_MAX];
-
 void wardensig_beacon_reset(void) {
-    memset(g_beacons, 0, sizeof(g_beacons));
+    behavior_beacon_reset();
 }
 
 int wardensig_beacon_observe(uint32_t src_ip, uint32_t dst_ip, uint16_t dport,
                              double ts, char *desc, size_t desclen) {
-    if (!src_ip || !dst_ip || ts <= 0.0) return 0;
-    int slot = -1, empty = -1, oldest = -1;
-    for (int i = 0; i < WS_BEACON_MAX; i++) {
-        WsBeacon *b = &g_beacons[i];
-        if (b->count > 0 && b->sip == src_ip && b->dip == dst_ip && b->dport == dport) {
-            slot = i;
-            break;
-        }
-        if (b->count == 0 && empty < 0) empty = i;
-        if (b->count > 0) {
-            if (oldest < 0) oldest = i;
-            else {
-                WsBeacon *o = &g_beacons[oldest];
-                if (b->times[b->count - 1] < o->times[o->count - 1]) oldest = i;
-            }
-        }
-    }
-    if (slot < 0) {
-        if (empty >= 0) slot = empty;
-        else if (oldest >= 0) slot = oldest;
-        else return 0;
-    }
-    WsBeacon *b = &g_beacons[slot];
-    if (b->count == 0 || b->sip != src_ip || b->dip != dst_ip || b->dport != dport) {
-        memset(b, 0, sizeof(*b));
-        b->sip = src_ip; b->dip = dst_ip; b->dport = dport;
-    }
-    if (b->count > 0) {
-        double last = b->times[b->count - 1];
-        if (ts <= last) return 0;
-        if (ts - last < 1.0) {          /* SYN + ClientHello gibi ikiz olaylar */
-            b->times[b->count - 1] = ts;
-            return 0;
-        }
-    }
-    if (b->count < WS_BEACON_SAMPLES) {
-        b->times[b->count++] = ts;
-    } else {
-        memmove(&b->times[0], &b->times[1], sizeof(double) * (WS_BEACON_SAMPLES - 1));
-        b->times[WS_BEACON_SAMPLES - 1] = ts;
-    }
-    int n = b->count;
-    if (n < 8) return 0;
-    double sum = 0;
-    for (int i = 1; i < n; i++) sum += b->times[i] - b->times[i - 1];
-    double mean = sum / (n - 1);
-    if (mean < 2.0 || mean > 900.0) return 0;
-    double var = 0;
-    for (int i = 1; i < n; i++) {
-        double d = (b->times[i] - b->times[i - 1]) - mean;
-        var += d * d;
-    }
-    var /= (n - 1);
-    double cv = sqrt(var) / mean;
-    if (cv > 0.15) return 0;
-    if (b->last_alert > 0 && ts - b->last_alert < 120.0) return 0;
-    b->last_alert = ts;
-    if (desc && desclen)
-        snprintf(desc, desclen,
-                 "Periodic callback: %d samples, mean=%.1fs, CV=%.3f (suspected C2 beaconing)",
-                 n, mean, cv);
-    return 1;
+    return behavior_observe_beacon_ex(src_ip, dst_ip, dport, ts, 0, NULL, desc, desclen);
 }
 
 /* ==================================================================

@@ -142,7 +142,7 @@ static int handle_warden(struct mg_connection *conn, const WebReqCtx *ctx) {
             if (dir_f[0] && strcasecmp(ids_direction_name(a->direction), dir_f) != 0) continue;
             if (q[0] && !ci_contains(a->sig_name, q) && !ci_contains(a->src_ip, q) &&
                 !ci_contains(a->dst_ip, q) && !ci_contains(a->description, q) &&
-                !ci_contains(a->mitre_id, q)) continue;
+                !ci_contains(a->mitre_id, q) && !ci_contains(a->mitre_tactic, q)) continue;
             if (matched >= offset && emitted < limit) {
                 if (emitted > 0) ai_buf_append_char(&b, ',');
                 ai_buf_append_char(&b, '{');
@@ -773,6 +773,218 @@ static int handle_warden(struct mg_connection *conn, const WebReqCtx *ctx) {
         behavior_reset_persistent();
         web_auth_audit(&ctx->session, ctx->client_ip, "warden.behavior_reset", "behavior", "", 200);
         return web_send_ok(conn, "Behavioral baseline reset");
+    }
+
+    if (strcmp(u, "/api/warden/behavior/whitelist") == 0 && strcmp(m, "POST") == 0) {
+        if (!require_admin(conn, ctx)) return 403;
+        AiJsonVal *body = web_read_json(conn, 2048);
+        const char *entry = body ? ai_json_obj_str(body, "entry") : NULL;
+        if (!entry || !entry[0]) {
+            if (body) ai_json_free(body);
+            return web_send_error(conn, 400, "entry (domain or IP) required");
+        }
+        int rc_wl = behavior_beacon_whitelist_add(entry);
+        char target_cp[64];
+        snprintf(target_cp, sizeof(target_cp), "%.63s", entry);
+        ai_json_free(body);
+        if (rc_wl != 0) return web_send_error(conn, 400, "Whitelist full or invalid entry");
+        web_auth_audit(&ctx->session, ctx->client_ip, "warden.beacon_whitelist_add", target_cp, "", 200);
+        return web_send_ok(conn, "Beacon whitelist entry added");
+    }
+
+    if (strcmp(u, "/api/warden/behavior/whitelist") == 0 && strcmp(m, "DELETE") == 0) {
+        if (!require_admin(conn, ctx)) return 403;
+        char entry_buf[64] = "";
+        web_get_query_param(conn, "entry", entry_buf, sizeof(entry_buf));
+        if (!entry_buf[0]) {
+            AiJsonVal *body = web_read_json(conn, 2048);
+            const char *eb = body ? ai_json_obj_str(body, "entry") : NULL;
+            if (eb && eb[0]) snprintf(entry_buf, sizeof(entry_buf), "%.63s", eb);
+            if (body) ai_json_free(body);
+        }
+        if (!entry_buf[0]) return web_send_error(conn, 400, "entry (domain or IP) required");
+        if (behavior_beacon_whitelist_remove(entry_buf) != 0)
+            return web_send_error(conn, 404, "Whitelist entry not found");
+        web_auth_audit(&ctx->session, ctx->client_ip, "warden.beacon_whitelist_remove", entry_buf, "", 200);
+        return web_send_ok(conn, "Beacon whitelist entry removed");
+    }
+
+    if (strcmp(u, "/api/warden/storylines") == 0 && strcmp(m, "GET") == 0) {
+        IdsStoryline *rows = (IdsStoryline *)calloc(IDS_MAX_STORYLINES, sizeof(IdsStoryline));
+        if (!rows) return web_send_error(conn, 500, "Out of memory");
+        int n = ids_get_storylines_snapshot(rows, IDS_MAX_STORYLINES);
+        static const char *const k_tname[IDS_MITRE_TACTIC_COUNT] = {
+            "Reconnaissance", "Resource Development", "Initial Access", "Execution",
+            "Persistence", "Privilege Escalation", "Defense Evasion", "Credential Access",
+            "Discovery", "Lateral Movement", "Collection", "Command and Control",
+            "Exfiltration", "Impact"
+        };
+        AiBuf b; ai_buf_init(&b);
+        ai_buf_appendf(&b, "{\"count\":%d,\"storylines\":[", n);
+        for (int i = 0; i < n; i++) {
+            const IdsStoryline *st = &rows[i];
+            if (i) ai_buf_append_char(&b, ',');
+            ai_buf_append_char(&b, '{');
+            int f = 1;
+            web_jb_kv_uint(&b, &f, "story_id", st->story_id);
+            web_jb_kv_str(&b, &f, "root_attacker", st->root_attacker);
+            web_jb_kv_int(&b, &f, "host_count", st->host_count);
+            web_jb_kv_int(&b, &f, "tactic_count", st->tactic_count);
+            web_jb_kv_int(&b, &f, "killchain", st->killchain);
+            web_jb_kv_uint(&b, &f, "alert_count", st->alert_count);
+            web_jb_kv_str(&b, &f, "worst_severity", st->worst_severity);
+            web_jb_kv_dbl(&b, &f, "max_score", st->max_score);
+            web_jb_kv_int(&b, &f, "first_seen", (long long)st->first_seen);
+            web_jb_kv_int(&b, &f, "last_seen", (long long)st->last_seen);
+            web_jb_kv_str(&b, &f, "narrative", st->narrative);
+            ai_buf_append_str(&b, ",\"hosts\":[");
+            for (int hi = 0; hi < st->host_count; hi++) {
+                if (hi) ai_buf_append_char(&b, ',');
+                ai_buf_append_json_str(&b, st->hosts[hi]);
+            }
+            ai_buf_append_str(&b, "],\"tactics\":[");
+            int tf = 0;
+            for (int ti = 0; ti < IDS_MITRE_TACTIC_COUNT; ti++) {
+                if (st->tactic_mask & (1u << ti)) {
+                    if (tf++) ai_buf_append_char(&b, ',');
+                    ai_buf_append_json_str(&b, k_tname[ti]);
+                }
+            }
+            ai_buf_append_str(&b, "],\"hops\":[");
+            for (int pi = 0; pi < st->hop_count; pi++) {
+                const IdsStoryHop *hp = &st->hops[pi];
+                if (pi) ai_buf_append_char(&b, ',');
+                ai_buf_append_char(&b, '{');
+                int hf = 1;
+                web_jb_kv_str(&b, &hf, "src_ip", hp->src_ip);
+                web_jb_kv_str(&b, &hf, "dst_ip", hp->dst_ip);
+                web_jb_kv_str(&b, &hf, "sig", hp->sig);
+                web_jb_kv_str(&b, &hf, "tactic", hp->tactic);
+                web_jb_kv_str(&b, &hf, "mitre_id", hp->mitre_id);
+                web_jb_kv_str(&b, &hf, "severity", hp->severity);
+                web_jb_kv_int(&b, &hf, "ts", (long long)hp->ts);
+                ai_buf_append_char(&b, '}');
+            }
+            ai_buf_append_str(&b, "]}");
+        }
+        ai_buf_append_str(&b, "]}");
+        free(rows);
+        int rc = web_send_buf(conn, 200, &b);
+        ai_buf_free(&b);
+        return rc;
+    }
+
+    if (strcmp(u, "/api/warden/mitre-heatmap") == 0 && strcmp(m, "GET") == 0) {
+        IdsMitreTacticCell cells[IDS_MITRE_TACTIC_COUNT];
+        int n = ids_get_mitre_heatmap(cells, IDS_MITRE_TACTIC_COUNT);
+        int covered = 0, strong = 0, partial = 0, blind = 0, total_rules = 0, total_alerts = 0;
+        for (int i = 0; i < n; i++) {
+            int tr = cells[i].builtin_rules + cells[i].ext_rules;
+            total_rules += tr;
+            total_alerts += cells[i].alert_count;
+            if (strcmp(cells[i].coverage, "STRONG") == 0)       { strong++; covered++; }
+            else if (strcmp(cells[i].coverage, "PARTIAL") == 0) { partial++; covered++; }
+            else                                                { blind++; }
+        }
+        AiBuf b; ai_buf_init(&b);
+        ai_buf_appendf(&b,
+            "{\"total_tactics\":%d,\"covered_tactics\":%d,\"strong_tactics\":%d,"
+            "\"partial_tactics\":%d,\"blind_spots\":%d,\"total_rules\":%d,"
+            "\"total_alerts\":%d,\"tactics\":[",
+            n, covered, strong, partial, blind, total_rules, total_alerts);
+        for (int i = 0; i < n; i++) {
+            if (i) ai_buf_append_char(&b, ',');
+            ai_buf_append_char(&b, '{');
+            int f = 1;
+            web_jb_kv_str(&b, &f, "id", cells[i].id);
+            web_jb_kv_str(&b, &f, "name", cells[i].name);
+            web_jb_kv_int(&b, &f, "builtin_rules", cells[i].builtin_rules);
+            web_jb_kv_int(&b, &f, "ext_rules", cells[i].ext_rules);
+            web_jb_kv_int(&b, &f, "total_rules", cells[i].builtin_rules + cells[i].ext_rules);
+            web_jb_kv_int(&b, &f, "alert_count", cells[i].alert_count);
+            web_jb_kv_int(&b, &f, "crit_count", cells[i].crit_count);
+            web_jb_kv_str(&b, &f, "coverage", cells[i].coverage);
+            ai_buf_append_char(&b, '}');
+        }
+        ai_buf_append_str(&b, "]}");
+        int rc = web_send_buf(conn, 200, &b);
+        ai_buf_free(&b);
+        return rc;
+    }
+
+    if (strcmp(u, "/api/warden/behavior") == 0 && strcmp(m, "GET") == 0) {
+        BehaviorStats st;
+        behavior_get_stats(&st);
+        BehProfileSummary *profs = (BehProfileSummary *)calloc(128, sizeof(BehProfileSummary));
+        BehBeaconSummary  *bcs   = (BehBeaconSummary *)calloc(64, sizeof(BehBeaconSummary));
+        int np = profs ? behavior_get_profiles(profs, 128) : 0;
+        int nb = bcs   ? behavior_get_beacons(bcs, 64)    : 0;
+        AiBuf b; ai_buf_init(&b);
+        ai_buf_append_str(&b, "{\"stats\":{");
+        int sf = 1;
+        web_jb_kv_bool(&b, &sf, "ready", st.ready);
+        web_jb_kv_int(&b, &sf, "profiled_hosts", st.profiled_hosts);
+        web_jb_kv_int(&b, &sf, "learned_edges", st.learned_edges);
+        web_jb_kv_int(&b, &sf, "learning_sec", st.learning_sec);
+        web_jb_kv_int(&b, &sf, "tracked_beacons", st.tracked_beacons);
+        web_jb_kv_int(&b, &sf, "alerted_beacons", st.alerted_beacons);
+        web_jb_kv_int(&b, &sf, "whitelist_count", st.whitelist_count);
+        web_jb_kv_uint(&b, &sf, "anomalies_raised", st.anomalies_raised);
+        web_jb_kv_uint(&b, &sf, "batch_flushes", st.batch_flushes);
+        ai_buf_append_str(&b, "},\"profiles\":[");
+        for (int i = 0; i < np; i++) {
+            if (i) ai_buf_append_char(&b, ',');
+            ai_buf_append_char(&b, '{');
+            int f = 1;
+            web_jb_kv_str(&b, &f, "host_ip", profs[i].host_ip);
+            web_jb_kv_int(&b, &f, "first_seen", (long long)profs[i].first_seen);
+            web_jb_kv_int(&b, &f, "samples", profs[i].samples);
+            web_jb_kv_bool(&b, &f, "baseline_ready", profs[i].baseline_ready);
+            web_jb_kv_int(&b, &f, "edge_count", profs[i].edge_count);
+            web_jb_kv_int(&b, &f, "fp_count", profs[i].fp_count);
+            web_jb_kv_int(&b, &f, "proc_count", profs[i].proc_count);
+            web_jb_kv_int(&b, &f, "country_count", profs[i].country_count);
+            web_jb_kv_int(&b, &f, "asn_count", profs[i].asn_count);
+            web_jb_kv_int(&b, &f, "upload_count", profs[i].upload_count);
+            web_jb_kv_dbl(&b, &f, "upload_mean", profs[i].upload_mean);
+            web_jb_kv_uint(&b, &f, "active_hours_mask", profs[i].active_hours_mask);
+            web_jb_kv_uint(&b, &f, "dow_mask", profs[i].dow_mask);
+            web_jb_kv_str(&b, &f, "countries", profs[i].countries);
+            web_jb_kv_str(&b, &f, "procs", profs[i].procs);
+            ai_buf_append_char(&b, '}');
+        }
+        ai_buf_append_str(&b, "],\"beacons\":[");
+        for (int i = 0; i < nb; i++) {
+            if (i) ai_buf_append_char(&b, ',');
+            ai_buf_append_char(&b, '{');
+            int f = 1;
+            web_jb_kv_str(&b, &f, "src_ip", bcs[i].src_ip);
+            web_jb_kv_str(&b, &f, "dst_ip", bcs[i].dst_ip);
+            web_jb_kv_int(&b, &f, "dst_port", bcs[i].dst_port);
+            web_jb_kv_str(&b, &f, "domain", bcs[i].domain);
+            web_jb_kv_int(&b, &f, "samples", bcs[i].samples);
+            web_jb_kv_dbl(&b, &f, "median_sec", bcs[i].median_sec);
+            web_jb_kv_dbl(&b, &f, "jitter_pct", bcs[i].jitter_pct);
+            web_jb_kv_dbl(&b, &f, "fft_score", bcs[i].fft_score);
+            web_jb_kv_dbl(&b, &f, "size_cv", bcs[i].size_cv);
+            web_jb_kv_int(&b, &f, "score", bcs[i].score);
+            web_jb_kv_bool(&b, &f, "alerted", bcs[i].alerted);
+            web_jb_kv_dbl(&b, &f, "last_seen", bcs[i].last_seen);
+            ai_buf_append_char(&b, '}');
+        }
+        ai_buf_append_str(&b, "],\"whitelist\":[");
+        char wl_items[64][64];
+        int nwl = behavior_beacon_whitelist_list(wl_items, 64);
+        for (int i = 0; i < nwl; i++) {
+            if (i) ai_buf_append_char(&b, ',');
+            ai_buf_append_json_str(&b, wl_items[i]);
+        }
+        ai_buf_append_str(&b, "]}");
+        free(profs);
+        free(bcs);
+        int rc = web_send_buf(conn, 200, &b);
+        ai_buf_free(&b);
+        return rc;
     }
 
     return 0;

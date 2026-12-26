@@ -687,13 +687,13 @@ static int at_fetch_geoip_offline(const char *ip, AtGeoEntry *out) {
     if (!out || !ip) return -1;
     char country[40] = "", city[40] = "", isp[64] = "", asn[64] = "";
     int mmdb_ok = 0;
-    platform_mutex_lock(&g_at_lock);
+    if (g_at_inited) platform_mutex_lock(&g_at_lock);
     if (g_at_mmdb) {
         mmdb_ok = (atlas_mmdb_lookup(g_at_mmdb, ip, country, sizeof(country),
                                      city, sizeof(city), isp, sizeof(isp),
                                      asn, sizeof(asn)) == 0);
     }
-    platform_mutex_unlock(&g_at_lock);
+    if (g_at_inited) platform_mutex_unlock(&g_at_lock);
     if (mmdb_ok) {
         snprintf(out->country, sizeof(out->country), "%.39s", country);
         snprintf(out->city, sizeof(out->city), "%.39s", city);
@@ -716,14 +716,29 @@ static int at_fetch_geoip_offline(const char *ip, AtGeoEntry *out) {
 }
 
 int atlas_geoip_mmdb_loaded(void) {
-    platform_mutex_lock(&g_at_lock);
+    if (g_at_inited) platform_mutex_lock(&g_at_lock);
     int ok = g_at_mmdb ? 1 : 0;
-    platform_mutex_unlock(&g_at_lock);
+    if (g_at_inited) platform_mutex_unlock(&g_at_lock);
     return ok;
 }
 
 int atlas_geoip_lookup_offline(const char *ip, char *country, size_t csz,
                                char *org, size_t osz, char *asn, size_t asz) {
+    if (!ip || !ip[0]) return -1;
+    /* Check ATLAS in-memory GeoIP cache (includes online lookups and demo seeds) */
+    if (g_at_inited) {
+        platform_mutex_lock(&g_at_lock);
+        for (int i = 0; i < g_at_geo_n; i++) {
+            if (g_at_geo[i].state == 2 && strcmp(g_at_geo[i].ip, ip) == 0) {
+                if (country && csz) snprintf(country, csz, "%s", g_at_geo[i].country);
+                if (org && osz)     snprintf(org, osz, "%s", g_at_geo[i].org);
+                if (asn && asz)     snprintf(asn, asz, "%s", g_at_geo[i].asn);
+                platform_mutex_unlock(&g_at_lock);
+                return 0;
+            }
+        }
+        platform_mutex_unlock(&g_at_lock);
+    }
     at_mmdb_load_once();
     AtGeoEntry e;
     memset(&e, 0, sizeof(e));

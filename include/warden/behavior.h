@@ -1,13 +1,16 @@
 /*
- * behavior.h — Signature-Free Behavioral Baseline & Anomaly Engine (NDR Phase 3)
+ * behavior.h — Signature-Free Behavioral Baseline & Multi-Signal C2 Engine (Faz 2)
  *
- * Maintains persistent per-host profiles in SQLite (Welford upload mean/variance,
- * East-West lateral peer graph, known external /16 prefixes & JA4/process sets)
- * and detects:
+ * Maintains persistent per-host profiles in SQLite (async batched transactions) and detects:
  *   1. New East-West Lateral Edge (first-time SMB/RDP/SSH/WinRM to new LAN peer)
- *   2. Anomalous Upload / Exfiltration Spike (> 5 sigma above host baseline)
- *   3. First-Seen Rare External JA4 or Process Fingerprint
- *   4. Jitter-Tolerant C2 Beaconing (up to +/-30% jitter via median/IQR analysis)
+ *   2. Anomalous Upload / Exfiltration Spike (> 5 sigma above host Welford baseline)
+ *   3. First-Seen Rare External JA4 / Process Fingerprint
+ *   4. Off-Hours & Off-Day Sensitive Access (Time-of-Day + Day-of-Week baseline deviation)
+ *   5. Process-Network LOLBin Anomaly (first-seen suspicious executable outbound/lateral)
+ *   6. Rare Country / ASN Exfiltration (ATLAS GeoIP/ASN integration)
+ *   7. 16,384-slot IPv4+IPv6 Multi-Signal C2 Beaconing (FFT/DFT spectral coherence +
+ *      IQR/CV + payload size consistency + persistent benign beacon whitelist,
+ *      catching +/-50% jitter)
  */
 #ifndef ASHWIRE_BEHAVIOR_H
 #define ASHWIRE_BEHAVIOR_H
@@ -21,13 +24,52 @@ typedef struct {
     int      profiled_hosts;
     int      learned_edges;
     int      learning_sec;
+    int      tracked_beacons;
+    int      alerted_beacons;
+    int      whitelist_count;
     uint64_t anomalies_raised;
+    uint64_t batch_flushes;
 } BehaviorStats;
+
+typedef struct {
+    char     host_ip[46];
+    time_t   first_seen;
+    int      samples;
+    int      baseline_ready;
+    int      edge_count;
+    int      fp_count;
+    int      proc_count;
+    int      country_count;
+    int      asn_count;
+    int      upload_count;
+    double   upload_mean;
+    uint32_t active_hours_mask;   /* 24-bit mask of active hours (0..23) */
+    uint8_t  dow_mask;            /* 7-bit mask of active weekdays (0=Sun..6=Sat) */
+    char     countries[96];       /* comma-separated learned countries */
+    char     procs[96];           /* comma-separated learned processes */
+} BehProfileSummary;
+
+typedef struct {
+    char     src_ip[46];
+    char     dst_ip[46];
+    uint16_t dst_port;
+    char     domain[64];
+    int      samples;
+    double   median_sec;
+    double   jitter_pct;
+    double   fft_score;
+    double   size_cv;
+    int      score;
+    int      alerted;
+    double   last_seen;
+} BehBeaconSummary;
 
 void behavior_init(void);
 void behavior_cleanup(void);
 void behavior_reset(void);
 void behavior_reset_persistent(void);
+void behavior_beacon_reset(void);
+void behavior_flush(void);
 
 /* Calibration hooks (production default: learning_sec=86400, min_samples=5, exfil_floor=10MB) */
 void behavior_set_params(int learning_sec, int min_samples, uint64_t min_exfil_bytes);
@@ -39,11 +81,38 @@ void behavior_observe_flow(const char *src_ip, const char *dst_ip,
                            uint64_t bytes, const char *process_name,
                            const char *ja4);
 
-/* Jitter-tolerant C2 callback detector (catches +/-30% jittered beacons).
- * Returns 1 and fills desc if periodic jittered C2 beacon detected. */
+/* Deterministic-timestamp variant for time-of-day/day-of-week baseline & testing */
+void behavior_observe_flow_at(const char *src_ip, const char *dst_ip,
+                              uint16_t dst_port, uint8_t proto, uint8_t direction,
+                              uint64_t bytes, const char *process_name,
+                              const char *ja4, time_t obs_ts);
+
+/* Multi-signal 16K C2 callback detector (IPv4 + IPv6 string API + IPv4 fast wrappers).
+ * Returns 1 and fills desc if periodic/jittered (up to +/-50%) C2 beacon detected. */
+int  behavior_observe_beacon_str(const char *src_ip, const char *dst_ip, uint16_t dport,
+                                 double ts, uint32_t payload_bytes,
+                                 const char *sni_or_domain,
+                                 char *desc, size_t desclen);
+
+int  behavior_observe_beacon_ex(uint32_t src_ip, uint32_t dst_ip, uint16_t dport,
+                                double ts, uint32_t payload_bytes,
+                                const char *sni_or_domain,
+                                char *desc, size_t desclen);
+
 int  behavior_observe_beacon(uint32_t src_ip, uint32_t dst_ip, uint16_t dport,
                              double ts, char *desc, size_t desclen);
 
+/* Persistent benign beacon whitelist management */
+int  behavior_beacon_whitelist_add(const char *domain_or_ip);
+int  behavior_beacon_whitelist_remove(const char *domain_or_ip);
+int  behavior_beacon_whitelist_list(char out[][64], int max);
+void behavior_beacon_whitelist_clear(void);
+int  behavior_beacon_is_whitelisted_str(const char *dst_ip, uint16_t dport, const char *domain);
+int  behavior_beacon_is_whitelisted(uint32_t dst_ip, uint16_t dport, const char *domain);
+
+/* Snapshots for Web API / UI */
 void behavior_get_stats(BehaviorStats *out);
+int  behavior_get_profiles(BehProfileSummary *out, int max);
+int  behavior_get_beacons(BehBeaconSummary *out, int max);
 
 #endif /* ASHWIRE_BEHAVIOR_H */
