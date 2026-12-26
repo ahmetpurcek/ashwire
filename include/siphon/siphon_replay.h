@@ -10,6 +10,7 @@
 #ifndef SIPHON_REPLAY_H
 #define SIPHON_REPLAY_H
 
+#include "warden.h"
 #include <stdint.h>
 
 typedef struct {
@@ -25,6 +26,25 @@ typedef struct {
     char     err[160];
 } SiphonReplayStats;
 
+/* Faz 4: Isolated Offline PCAP Replay Sandbox with Virtual Clock (pcap_pkthdr.ts).
+ * Never pollutes live WARDEN/Behavior/SIPHON/SQLite/AEGIS state! */
+#define SIPHON_SANDBOX_MAX_ALERTS  64
+#define SIPHON_SANDBOX_MAX_BEACONS 16
+
+typedef struct {
+    uint64_t    packets;
+    uint64_t    bytes;
+    double      first_ts;
+    double      last_ts;
+    double      span_sec;
+    int         datalink;
+    int         alert_count;
+    IdsGuiAlert alerts[SIPHON_SANDBOX_MAX_ALERTS];
+    int         beacon_count;
+    char        beacons[SIPHON_SANDBOX_MAX_BEACONS][128];
+    char        err[160];
+} SiphonSandboxReport;
+
 /* Donus: 0 basarili, -1 hata (st->err dolu).
  * run_ids=0: yalnizca SIPHON paket inceleme (canli WARDEN'i tetiklemez/kirletmez).
  * run_ids=1: offline WARDEN IDS + ATLAS analiziyle tam replay. */
@@ -32,5 +52,6 @@ int siphon_replay_file_ex(const char *path, int max_packets, int use_scope_all,
                           int run_ids, SiphonReplayStats *st);
 int siphon_replay_file(const char *path, int max_packets, int use_scope_all,
                        SiphonReplayStats *st);
+int siphon_replay_sandbox(const char *path, int max_packets, SiphonSandboxReport *rep);
 
 #endif /* SIPHON_REPLAY_H */

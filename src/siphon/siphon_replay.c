@@ -5,9 +5,12 @@
 #include "siphon.h"
 #include "flight_rec.h"
 #include "warden.h"
+#include "behavior.h"
 #include "atlas.h"
 #include <pcap.h>
+#include <pthread.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 
 #ifndef DLT_LINUX_SLL2
@@ -90,4 +93,100 @@ int siphon_replay_file_ex(const char *path, int max_packets, int use_scope_all,
 int siphon_replay_file(const char *path, int max_packets, int use_scope_all,
                        SiphonReplayStats *st) {
     return siphon_replay_file_ex(path, max_packets, use_scope_all, 1, st);
+}
+
+static pthread_mutex_t g_sandbox_mu = PTHREAD_MUTEX_INITIALIZER;
+
+int siphon_replay_sandbox(const char *path, int max_packets, SiphonSandboxReport *rep) {
+    if (!rep) return -1;
+    memset(rep, 0, sizeof(*rep));
+    if (!path || !path[0]) {
+        snprintf(rep->err, sizeof(rep->err), "PCAP file path is empty");
+        return -1;
+    }
+
+    char errbuf[PCAP_ERRBUF_SIZE] = {0};
+    pcap_t *h = pcap_open_offline(path, errbuf);
+    if (!h) {
+        snprintf(rep->err, sizeof(rep->err), "%s",
+                 errbuf[0] ? errbuf : "failed to open pcap file");
+        return -1;
+    }
+
+    int dlt = pcap_datalink(h);
+    if (dlt != DLT_EN10MB && dlt != DLT_LINUX_SLL && dlt != DLT_LINUX_SLL2) {
+        snprintf(rep->err, sizeof(rep->err), "Unsupported datalink type: %d", dlt);
+        pcap_close(h);
+        return -1;
+    }
+    rep->datalink = dlt;
+
+    pthread_mutex_lock(&g_sandbox_mu);
+    ids_sandbox_begin(rep->alerts, SIPHON_SANDBOX_MAX_ALERTS, &rep->alert_count);
+    behavior_sandbox_begin();
+    ids_scope_set_allow_all(1);
+
+    struct pcap_pkthdr *hdr = NULL;
+    const u_char *data = NULL;
+    int r;
+    int rc = 0;
+    while ((r = pcap_next_ex(h, &hdr, &data)) == 1) {
+        if (max_packets > 0 && (int)rep->packets >= max_packets) break;
+        if (!hdr || !data || hdr->caplen == 0) continue;
+
+        double ts = (double)hdr->ts.tv_sec + (double)hdr->ts.tv_usec / 1000000.0;
+        ids_set_virtual_clock(ts);
+        behavior_set_virtual_clock(ts);
+
+        PacketRecord pkt;
+        memset(&pkt, 0, sizeof(pkt));
+        if (!full_monitor_dissect_frame(dlt, data, (int)hdr->caplen, &pkt))
+            continue;
+        pkt.timestamp = ts;
+        pkt.length = hdr->len > 0 ? (int)hdr->len : (int)hdr->caplen;
+
+        /* Feed WARDEN (virtual clock active, isolated sink, zero live pollution) */
+        ids_process_packet_dlt(dlt, &pkt, data, (int)hdr->caplen);
+
+        /* Also feed multi-signal C2 beacon detector with exact PCAP timestamp */
+        int dport_i = atoi(pkt.dst_port);
+        if (pkt.src_ip[0] && pkt.dst_ip[0] && dport_i > 0 &&
+            (strcmp(pkt.protocol, "TCP") == 0 || strcmp(pkt.protocol, "UDP") == 0 ||
+             strcmp(pkt.protocol, "TLS") == 0 || strcmp(pkt.protocol, "HTTP") == 0)) {
+            char bdesc[160] = "";
+            behavior_observe_beacon_str(pkt.src_ip, pkt.dst_ip, (uint16_t)dport_i,
+                                        ts, (uint32_t)pkt.length,
+                                        pkt.app_domain[0] ? pkt.app_domain : NULL,
+                                        bdesc, sizeof(bdesc));
+        }
+
+        if (rep->packets == 0) rep->first_ts = ts;
+        rep->last_ts = ts;
+        rep->packets++;
+        rep->bytes += (uint64_t)(hdr->len > 0 ? hdr->len : hdr->caplen);
+    }
+    if (r == -1) {
+        snprintf(rep->err, sizeof(rep->err), "PCAP read error: %s", pcap_geterr(h));
+        rc = -1;
+    }
+    rep->span_sec = (rep->last_ts >= rep->first_ts) ? (rep->last_ts - rep->first_ts) : 0.0;
+
+    /* Extract sandbox-detected C2 beacons before restoring live Behavior state */
+    BehBeaconSummary bsum[SIPHON_SANDBOX_MAX_BEACONS];
+    int bn = behavior_get_beacons(bsum, SIPHON_SANDBOX_MAX_BEACONS);
+    rep->beacon_count = 0;
+    for (int i = 0; i < bn && rep->beacon_count < SIPHON_SANDBOX_MAX_BEACONS; i++) {
+        snprintf(rep->beacons[rep->beacon_count++], 128,
+                 "%s -> %s:%u (interval %.1fs · jitter %.1f%% · score %d · %d hits)",
+                 bsum[i].src_ip, bsum[i].dst_ip, (unsigned)bsum[i].dst_port,
+                 bsum[i].median_sec, bsum[i].jitter_pct, bsum[i].score, bsum[i].samples);
+    }
+
+    ids_scope_set_allow_all(0);
+    behavior_sandbox_end();
+    ids_sandbox_end();
+    pthread_mutex_unlock(&g_sandbox_mu);
+
+    pcap_close(h);
+    return rc;
 }

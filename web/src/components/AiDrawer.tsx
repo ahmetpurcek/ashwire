@@ -25,6 +25,7 @@ interface AiStatus {
 }
 
 interface AiActionProposal {
+  proposal_id?: string;
   action_type: string;
   title: string;
   summary?: string;
@@ -161,6 +162,29 @@ export function AiDrawer({
     }
   }
 
+  async function summarizeIncident(lang: 'tr' | 'en') {
+    if (sending) return;
+    setSending(true);
+    try {
+      const res = await api.post<{ ok: boolean; alerts_condensed: number; summary: string }>(
+        '/api/ai/summarize-story',
+        { lang, max_alerts: 50 },
+      );
+      setMessages((prev) => [
+        ...prev,
+        {
+          role: 'assistant',
+          text: res.summary || 'No active alerts to summarize.',
+          tools: ['summarize_attack_story'],
+        },
+      ]);
+    } catch (err) {
+      push(err instanceof Error ? err.message : 'Story summarize failed', 'error');
+    } finally {
+      setSending(false);
+    }
+  }
+
   const isDownloading = status?.local_state === 1;
   const dlPct =
     isDownloading && status?.dl_total && status.dl_total > 0
@@ -178,6 +202,25 @@ export function AiDrawer({
               <Dialog.Title asChild>
                 <span className="panel-title">AI Security Analyst</span>
               </Dialog.Title>
+              <button
+                type="button"
+                className="btn btn-sm"
+                style={{ marginLeft: 8 }}
+                disabled={sending}
+                onClick={() => summarizeIncident('tr')}
+                title="Condense up to 50 alerts into a Turkish SOC Incident Brief"
+              >
+                SOC Brief (TR)
+              </button>
+              <button
+                type="button"
+                className="btn btn-sm btn-ghost"
+                disabled={sending}
+                onClick={() => summarizeIncident('en')}
+                title="Condense up to 50 alerts into an English SOC Incident Brief"
+              >
+                EN
+              </button>
             </div>
             <Dialog.Close asChild>
               <button type="button" className="btn btn-ghost btn-icon" aria-label="Close AI">

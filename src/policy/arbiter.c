@@ -1113,8 +1113,14 @@ static void dc_fw_store(const char *victim, const char *arg, int kind,
 int arbiter_fw_block_ip(const char *victim, const char *ip,
                            const char *owner_ip, const char *owner_domain) {
     if (!victim || !victim[0] || !ip || !ip[0]) return -1;
-    if (!arbiter_validate_ipv4(ip)) return -1;
-    if (strcmp(victim, "*") != 0 && !arbiter_validate_ipv4(victim)) return -1;
+    int ip_v4 = arbiter_validate_ipv4(ip);
+    int ip_v6 = (!ip_v4) && arbiter_validate_ipv6(ip);
+    if (!ip_v4 && !ip_v6) return -1;
+    if (strcmp(victim, "*") != 0) {
+        if ((ip_v4 && !arbiter_validate_ipv4(victim)) ||
+            (ip_v6 && !arbiter_validate_ipv6(victim)))
+            return -1;
+    }
     if (!dc_inited) arbiter_init();
     const char *bin = dc_ipt_path();
 
@@ -1131,7 +1137,7 @@ int arbiter_fw_block_ip(const char *victim, const char *ip,
     }
 
     int ipt_ok = -1;
-    if (strcmp(victim, "*") != 0) {
+    if (ip_v4 && strcmp(victim, "*") != 0) {
         char *a[] = {(char*)bin, "-A", ARB_FW_CHAIN, "-s", (char*)victim, "-d", (char*)ip,
                      "-j", "DROP", NULL};
         if (dc_exec(a) == 0) {
@@ -1145,7 +1151,7 @@ int arbiter_fw_block_ip(const char *victim, const char *ip,
                 dc_exec(roll);
             }
         }
-    } else {
+    } else if (ip_v4) {
         char *a[] = {(char*)bin, "-A", ARB_FW_CHAIN, "-d", (char*)ip, "-j", "DROP", NULL};
         if (dc_exec(a) == 0) {
             char *b[] = {(char*)bin, "-A", ARB_FW_CHAIN, "-s", (char*)ip, "-j", "DROP", NULL};
@@ -1283,18 +1289,20 @@ static void dc_fw_del_at(int i) {
     if (e->kind == ARB_FW_KIND_IP) {
         if (arbiter_nft_available()) arbiter_nft_unblock_ip(e->victim, e->arg);
         if (arbiter_backend_active()) arbiter_backend_unblock_ip(e->victim, e->arg);
-        if (is_wild) {
-            char *a[] = {(char*)bin, "-D", ARB_FW_CHAIN, "-d", e->arg, "-j", "DROP", NULL};
-            dc_exec(a);
-            char *b[] = {(char*)bin, "-D", ARB_FW_CHAIN, "-s", e->arg, "-j", "DROP", NULL};
-            dc_exec(b);
-        } else {
-            char *a[] = {(char*)bin, "-D", ARB_FW_CHAIN, "-s", e->victim, "-d", e->arg,
-                         "-j", "DROP", NULL};
-            dc_exec(a);
-            char *b[] = {(char*)bin, "-D", ARB_FW_CHAIN, "-s", e->arg, "-d", e->victim,
-                         "-j", "DROP", NULL};
-            dc_exec(b);
+        if (arbiter_validate_ipv4(e->arg)) {
+            if (is_wild) {
+                char *a[] = {(char*)bin, "-D", ARB_FW_CHAIN, "-d", e->arg, "-j", "DROP", NULL};
+                dc_exec(a);
+                char *b[] = {(char*)bin, "-D", ARB_FW_CHAIN, "-s", e->arg, "-j", "DROP", NULL};
+                dc_exec(b);
+            } else {
+                char *a[] = {(char*)bin, "-D", ARB_FW_CHAIN, "-s", e->victim, "-d", e->arg,
+                             "-j", "DROP", NULL};
+                dc_exec(a);
+                char *b[] = {(char*)bin, "-D", ARB_FW_CHAIN, "-s", e->arg, "-d", e->victim,
+                             "-j", "DROP", NULL};
+                dc_exec(b);
+            }
         }
     } else {
         const char *protos[] = { "udp", "tcp" };

@@ -22,13 +22,116 @@
 #include "storage.h"
 #include "telemetry_log.h"
 #include "warden.h"
+#include "warden_sig.h"
+#include "platform.h"
 
 #include <ctype.h>
+#include <pthread.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <strings.h>
 #include <time.h>
+#ifdef HAVE_OPENSSL
+#include <openssl/crypto.h>
+#include <openssl/rand.h>
+#endif
+
+/* ======================== Faz 4: Signed Single-Use Proposal Registry ======================== */
+#define AI_MAX_PROPOSALS 128
+
+typedef struct {
+    int    used;
+    char   id[40];
+    char   action_type[40];
+    char   target_ip[64];
+    char   value[512];
+    char   extra[256];
+    time_t expires_at;
+} AiSignedProposal;
+
+static pthread_mutex_t  g_prop_mu = PTHREAD_MUTEX_INITIALIZER;
+static AiSignedProposal g_props[AI_MAX_PROPOSALS];
+
+int ai_tools_register_proposal(const char *action_type, const char *target_ip,
+                               const char *value, const char *extra,
+                               char *proposal_id_out, size_t id_sz) {
+    if (!action_type || !action_type[0] || !proposal_id_out || id_sz < 33) return -1;
+    unsigned char raw[16];
+#ifdef HAVE_OPENSSL
+    if (RAND_bytes(raw, sizeof(raw)) != 1) return -1;
+#else
+    FILE *ur = fopen("/dev/urandom", "rb");
+    if (!ur || fread(raw, 1, sizeof(raw), ur) != sizeof(raw)) {
+        if (ur) fclose(ur);
+        return -1;
+    }
+    fclose(ur);
+#endif
+    static const char hx[] = "0123456789abcdef";
+    char hex[33];
+    for (int i = 0; i < 16; i++) {
+        hex[i * 2]     = hx[raw[i] >> 4];
+        hex[i * 2 + 1] = hx[raw[i] & 0x0F];
+    }
+    hex[32] = '\0';
+
+    time_t now = time(NULL);
+    pthread_mutex_lock(&g_prop_mu);
+    int slot = -1;
+    for (int i = 0; i < AI_MAX_PROPOSALS; i++) {
+        if (!g_props[i].used || g_props[i].expires_at <= now) { slot = i; break; }
+    }
+    if (slot < 0) slot = 0;
+    AiSignedProposal *p = &g_props[slot];
+    memset(p, 0, sizeof(*p));
+    p->used = 1;
+    snprintf(p->id, sizeof(p->id), "%s", hex);
+    snprintf(p->action_type, sizeof(p->action_type), "%.39s", action_type);
+    if (target_ip) snprintf(p->target_ip, sizeof(p->target_ip), "%.63s", target_ip);
+    if (value)     snprintf(p->value, sizeof(p->value), "%.511s", value);
+    if (extra)     snprintf(p->extra, sizeof(p->extra), "%.255s", extra);
+    p->expires_at = now + 900; /* 15 min TTL */
+    pthread_mutex_unlock(&g_prop_mu);
+
+    snprintf(proposal_id_out, id_sz, "%s", hex);
+    return 0;
+}
+
+static int ai_tools_consume_proposal(const char *pid, const char *action_type,
+                                     const char *target_ip, const char *value,
+                                     const char *extra) {
+    if (!pid || strlen(pid) != 32) return -1;
+    time_t now = time(NULL);
+    int ok = -1;
+    const char *tip = target_ip ? target_ip : "";
+    const char *val = value ? value : "";
+    const char *ext = extra ? extra : "";
+
+    pthread_mutex_lock(&g_prop_mu);
+    for (int i = 0; i < AI_MAX_PROPOSALS; i++) {
+        if (!g_props[i].used) continue;
+        if (g_props[i].expires_at <= now) { g_props[i].used = 0; continue; }
+#ifdef HAVE_OPENSSL
+        int id_eq = (CRYPTO_memcmp(pid, g_props[i].id, 32) == 0);
+#else
+        int id_eq = (memcmp(pid, g_props[i].id, 32) == 0);
+#endif
+        if (id_eq) {
+            if (strcmp(g_props[i].action_type, action_type ? action_type : "") == 0 &&
+                strcmp(g_props[i].target_ip, tip) == 0 &&
+                strcmp(g_props[i].value, val) == 0 &&
+                strcmp(g_props[i].extra, ext) == 0) {
+                g_props[i].used = 0; /* single-use! */
+                memset(g_props[i].id, 0, sizeof(g_props[i].id));
+                ok = 0;
+            }
+            break;
+        }
+    }
+    pthread_mutex_unlock(&g_prop_mu);
+    return ok;
+}
 
 /* ======================== Tool Schemas (OpenAI & Anthropic) ======================== */
 
@@ -44,7 +147,8 @@ static const char *g_tools_openai =
 "{\"type\":\"function\",\"function\":{\"name\":\"get_policies_state\",\"description\":\"Get active ARBITER block rules, rate limits, AEGIS SOAR mode/rules/events/pending approvals.\",\"parameters\":{\"type\":\"object\",\"properties\":{}}}},"
 "{\"type\":\"function\",\"function\":{\"name\":\"get_host_history\",\"description\":\"Get longitudinal SQLite history: IP changes, risk trend snapshots, behavioral baselines, and past SONAR scans.\",\"parameters\":{\"type\":\"object\",\"properties\":{\"ip\":{\"type\":\"string\",\"description\":\"Optional IP or MAC\"}}}}},"
 "{\"type\":\"function\",\"function\":{\"name\":\"get_sensors_status\",\"description\":\"Get connected ashwire-agent endpoints, remote ashwire-probe sensors, and NetFlow/sFlow collector stats.\",\"parameters\":{\"type\":\"object\",\"properties\":{}}}},"
-"{\"type\":\"function\",\"function\":{\"name\":\"propose_action\",\"description\":\"Propose a single-click user-approved action card in chat (never auto-executed). Use for SIPHON filters, SONAR scans, ARBITER blocks, AEGIS rule drafts, DOSSIER notes, or focusing a tab.\",\"parameters\":{\"type\":\"object\",\"properties\":{\"action_type\":{\"type\":\"string\",\"enum\":[\"apply_siphon_filter\",\"start_sonar_scan\",\"arbiter_block\",\"aegis_create_rule\",\"save_dossier_note\",\"focus_host\"]},\"title\":{\"type\":\"string\",\"description\":\"Short card title\"},\"summary\":{\"type\":\"string\",\"description\":\"1-sentence explanation of why\"},\"target_ip\":{\"type\":\"string\",\"description\":\"Target host IP if applicable\"},\"value\":{\"type\":\"string\",\"description\":\"Filter expr, domain, rule name, note text, or tab name (WARDEN/SONAR/SIPHON/DOSSIER/ATLAS/ARBITER/AEGIS)\"},\"extra\":{\"type\":\"string\",\"description\":\"Optional extra param (e.g. tag or signature pattern)\"}},\"required\":[\"action_type\",\"title\",\"value\"]}}}"
+"{\"type\":\"function\",\"function\":{\"name\":\"summarize_attack_story\",\"description\":\"Summarize raw WARDEN alerts and kill-chain storylines into a concise Turkish or English SOC incident brief with root cause, affected process/user, KEV risk, and remediation.\",\"parameters\":{\"type\":\"object\",\"properties\":{\"ip\":{\"type\":\"string\",\"description\":\"Optional host IP filter\"},\"lang\":{\"type\":\"string\",\"enum\":[\"tr\",\"en\"],\"description\":\"Output language (tr or en)\"}}}}},"
+"{\"type\":\"function\",\"function\":{\"name\":\"propose_action\",\"description\":\"Propose a server-signed single-click user-approved action card in chat (never auto-executed). Use for SIPHON filters, Telemetry KQL hunts, custom Suricata rules, false-positive suppressions, SONAR scans, ARBITER blocks, AEGIS rule drafts, DOSSIER notes, or focusing a tab.\",\"parameters\":{\"type\":\"object\",\"properties\":{\"action_type\":{\"type\":\"string\",\"enum\":[\"apply_siphon_filter\",\"telemetry_hunt\",\"add_suricata_rule\",\"add_suppression\",\"start_sonar_scan\",\"arbiter_block\",\"aegis_create_rule\",\"save_dossier_note\",\"focus_host\"]},\"title\":{\"type\":\"string\",\"description\":\"Short card title\"},\"summary\":{\"type\":\"string\",\"description\":\"1-sentence explanation of why\"},\"target_ip\":{\"type\":\"string\",\"description\":\"Target host IP if applicable\"},\"value\":{\"type\":\"string\",\"description\":\"Filter/KQL expr, Suricata rule line, signature pattern, domain, rule name, note text, or tab name\"},\"extra\":{\"type\":\"string\",\"description\":\"Optional extra param (reason, tag, or signature pattern)\"}},\"required\":[\"action_type\",\"title\",\"value\"]}}}"
 "]";
 
 static const char *g_tools_anthropic =
@@ -59,7 +163,8 @@ static const char *g_tools_anthropic =
 "{\"name\":\"get_policies_state\",\"description\":\"Get active ARBITER block rules, rate limits, and AEGIS SOAR rules/events.\",\"input_schema\":{\"type\":\"object\",\"properties\":{}}},"
 "{\"name\":\"get_host_history\",\"description\":\"Get longitudinal SQLite history: IP changes, risk snapshots, behavioral baselines, and past scans.\",\"input_schema\":{\"type\":\"object\",\"properties\":{\"ip\":{\"type\":\"string\"}}}},"
 "{\"name\":\"get_sensors_status\",\"description\":\"Get connected ashwire-agent endpoints, ashwire-probe sensors, and NetFlow/sFlow collector stats.\",\"input_schema\":{\"type\":\"object\",\"properties\":{}}},"
-"{\"name\":\"propose_action\",\"description\":\"Propose a single-click user-approved action card in chat (never auto-executed).\",\"input_schema\":{\"type\":\"object\",\"properties\":{\"action_type\":{\"type\":\"string\",\"enum\":[\"apply_siphon_filter\",\"start_sonar_scan\",\"arbiter_block\",\"aegis_create_rule\",\"save_dossier_note\",\"focus_host\"]},\"title\":{\"type\":\"string\"},\"summary\":{\"type\":\"string\"},\"target_ip\":{\"type\":\"string\"},\"value\":{\"type\":\"string\"},\"extra\":{\"type\":\"string\"}},\"required\":[\"action_type\",\"title\",\"value\"]}}"
+"{\"name\":\"summarize_attack_story\",\"description\":\"Summarize raw WARDEN alerts and kill-chain storylines into a concise Turkish or English SOC incident brief.\",\"input_schema\":{\"type\":\"object\",\"properties\":{\"ip\":{\"type\":\"string\"},\"lang\":{\"type\":\"string\",\"enum\":[\"tr\",\"en\"]}}}},"
+"{\"name\":\"propose_action\",\"description\":\"Propose a server-signed single-click user-approved action card in chat (never auto-executed).\",\"input_schema\":{\"type\":\"object\",\"properties\":{\"action_type\":{\"type\":\"string\",\"enum\":[\"apply_siphon_filter\",\"telemetry_hunt\",\"add_suricata_rule\",\"add_suppression\",\"start_sonar_scan\",\"arbiter_block\",\"aegis_create_rule\",\"save_dossier_note\",\"focus_host\"]},\"title\":{\"type\":\"string\"},\"summary\":{\"type\":\"string\"},\"target_ip\":{\"type\":\"string\"},\"value\":{\"type\":\"string\"},\"extra\":{\"type\":\"string\"}},\"required\":[\"action_type\",\"title\",\"value\"]}}"
 "]";
 
 /* ======================== Tool Implementations ======================== */
@@ -745,6 +850,18 @@ int ai_tools_exec(const char *tool_name, const char *args_json,
     } else if (strcmp(tool_name, "get_sensors_status") == 0) {
         if (status_out) snprintf(status_out, status_sz, "Checking agents, probes & NetFlow...");
         tool_get_sensors_status(result_out, result_sz);
+    } else if (strcmp(tool_name, "summarize_attack_story") == 0) {
+        const char *ip = ai_json_obj_str(args, "ip");
+        const char *lang = ai_json_obj_str(args, "lang");
+        if (status_out) snprintf(status_out, status_sz, "Synthesizing SOC attack story brief...");
+        char brief[4096] = "";
+        ai_tools_summarize_story(ip, lang, 50, brief, sizeof(brief));
+        AiBuf b; ai_buf_init(&b);
+        ai_buf_append_str(&b, "{\"summary\":");
+        ai_buf_append_json_str(&b, brief);
+        ai_buf_append_char(&b, '}');
+        copy_buf_out(&b, result_out, result_sz);
+        ai_buf_free(&b);
     } else if (strcmp(tool_name, "propose_action") == 0) {
         const char *atype = ai_json_obj_str(args, "action_type");
         const char *title = ai_json_obj_str(args, "title");
@@ -755,9 +872,13 @@ int ai_tools_exec(const char *tool_name, const char *args_json,
         if (!atype || !val) {
             snprintf(result_out, result_sz, "{\"error\":\"Missing action_type or value\"}");
         } else {
+            char pid[40] = "";
+            ai_tools_register_proposal(atype, tip, val, extra, pid, sizeof(pid));
             AiBuf ab;
             ai_buf_init(&ab);
-            ai_buf_append_str(&ab, "{\"action_type\":");
+            ai_buf_append_str(&ab, "{\"proposal_id\":");
+            ai_buf_append_json_str(&ab, pid);
+            ai_buf_append_str(&ab, ",\"action_type\":");
             ai_buf_append_json_str(&ab, atype);
             ai_buf_append_str(&ab, ",\"title\":");
             ai_buf_append_json_str(&ab, title ? title : atype);
@@ -772,9 +893,10 @@ int ai_tools_exec(const char *tool_name, const char *args_json,
             ai_buf_append_char(&ab, '}');
             copy_buf_out(&ab, action_json_out, action_sz);
             ai_buf_free(&ab);
-            if (status_out) snprintf(status_out, status_sz, "Proposed action: %s", title ? title : atype);
+            if (status_out) snprintf(status_out, status_sz, "Proposed signed action: %s", title ? title : atype);
             snprintf(result_out, result_sz,
-                     "{\"status\":\"proposed\",\"note\":\"Action card displayed to user for 1-click approval.\"}");
+                     "{\"status\":\"proposed\",\"proposal_id\":\"%s\",\"note\":\"Server-signed action card displayed for 1-click approval.\"}",
+                     pid);
         }
     } else {
         snprintf(result_out, result_sz, "{\"error\":\"Unknown tool\"}");
@@ -786,9 +908,10 @@ int ai_tools_exec(const char *tool_name, const char *args_json,
 
 /* ======================== Human-in-the-Loop Action Executor ======================== */
 
-int ai_tools_execute_action(const char *action_json,
-                            const AiActionUiHooks *hooks,
-                            char *msg_out, size_t msg_sz) {
+static int ai_tools_execute_action_impl(const char *action_json,
+                                        int require_proposal_id,
+                                        const AiActionUiHooks *hooks,
+                                        char *msg_out, size_t msg_sz) {
     if (msg_out && msg_sz) msg_out[0] = '\0';
     if (!action_json || !action_json[0]) {
         if (msg_out) snprintf(msg_out, msg_sz, "Empty action payload");
@@ -804,12 +927,25 @@ int ai_tools_execute_action(const char *action_json,
     const char *tip   = ai_json_obj_str(root, "target_ip");
     const char *val   = ai_json_obj_str(root, "value");
     const char *extra = ai_json_obj_str(root, "extra");
+    const char *pid   = ai_json_obj_str(root, "proposal_id");
 
     int rc = -1;
     if (!atype || !val) {
         if (msg_out) snprintf(msg_out, msg_sz, "Missing action_type or value");
         ai_json_free(root);
         return -1;
+    }
+
+    int is_readonly = (strcmp(atype, "focus_host") == 0 ||
+                       strcmp(atype, "apply_siphon_filter") == 0 ||
+                       strcmp(atype, "telemetry_hunt") == 0);
+    if ((pid && pid[0]) || (require_proposal_id && !is_readonly)) {
+        if (ai_tools_consume_proposal(pid, atype, tip, val, extra) != 0) {
+            if (msg_out) snprintf(msg_out, msg_sz,
+                                  "Rejected: invalid, tampered, expired, or already-used proposal_id");
+            ai_json_free(root);
+            return -1;
+        }
     }
 
     if (strcmp(atype, "apply_siphon_filter") == 0) {
@@ -819,6 +955,46 @@ int ai_tools_execute_action(const char *action_json,
             if (hooks && hooks->on_siphon_filter) hooks->on_siphon_filter(val);
             if (msg_out) snprintf(msg_out, msg_sz, "Applied SIPHON filter: %.120s", val);
             rc = 0;
+        }
+    } else if (strcmp(atype, "telemetry_hunt") == 0) {
+        if (hooks && hooks->on_siphon_filter) hooks->on_siphon_filter(val);
+        if (hooks && hooks->on_focus_host) hooks->on_focus_host("SIPHON", val);
+        if (msg_out) snprintf(msg_out, msg_sz, "Telemetry KQL Hunt ready: %.120s", val);
+        rc = 0;
+    } else if (strcmp(atype, "add_suricata_rule") == 0) {
+        int matched = 0;
+        char perr[160] = "";
+        if (wardensig_ext_rule_test_dryrun(val, (const uint8_t *)"", 0, 50000, 80, 6,
+                                           &matched, perr, sizeof(perr)) != 0) {
+            if (msg_out) snprintf(msg_out, msg_sz, "Invalid Suricata rule syntax: %.120s",
+                                  perr[0] ? perr : "parse failed");
+        } else {
+            char rdir[448] = "", rpath[512] = "";
+            if (ash_config_path("rules", rdir, sizeof(rdir)) != 0)
+                snprintf(rdir, sizeof(rdir), "/tmp/ashwire/rules");
+            ash_ensure_dir(rdir, 0750);
+            snprintf(rpath, sizeof(rpath), "%s/ai_generated.rules", rdir);
+            FILE *rf = fopen(rpath, "a");
+            if (rf) {
+                fprintf(rf, "%s\n", val);
+                fclose(rf);
+                ids_rules_reload();
+                if (hooks && hooks->on_focus_host) hooks->on_focus_host("WARDEN", "");
+                if (msg_out) snprintf(msg_out, msg_sz, "Installed & activated Suricata rule in WARDEN");
+                rc = 0;
+            } else {
+                if (msg_out) snprintf(msg_out, msg_sz, "Failed to write custom rules file");
+            }
+        }
+    } else if (strcmp(atype, "add_suppression") == 0) {
+        const char *reason = (extra && extra[0]) ? extra : "AI-suggested false positive suppression";
+        long long sid = ids_suppress_add(val, (tip && tip[0]) ? tip : "", "", reason);
+        if (sid > 0) {
+            if (hooks && hooks->on_focus_host) hooks->on_focus_host("WARDEN", tip ? tip : "");
+            if (msg_out) snprintf(msg_out, msg_sz, "Added WARDEN FP suppression #%lld for %.64s", sid, val);
+            rc = 0;
+        } else {
+            if (msg_out) snprintf(msg_out, msg_sz, "Rejected suppression (empty wildcard or DB error)");
         }
     } else if (strcmp(atype, "start_sonar_scan") == 0) {
         const char *ip = (tip && tip[0]) ? tip : val;
@@ -918,6 +1094,290 @@ done:
     return rc;
 }
 
+int ai_tools_execute_action(const char *action_json,
+                            const AiActionUiHooks *hooks,
+                            char *msg_out, size_t msg_sz) {
+    return ai_tools_execute_action_impl(action_json, 0, hooks, msg_out, msg_sz);
+}
+
+int ai_tools_execute_signed_action(const char *action_json,
+                                   const AiActionUiHooks *hooks,
+                                   char *msg_out, size_t msg_sz) {
+    return ai_tools_execute_action_impl(action_json, 1, hooks, msg_out, msg_sz);
+}
+
+/* ======================== Faz 4: 1-Click Alert Rule / Suppression / Hunt Generator ======================== */
+
+static void append_signed_proposal(AiBuf *b, int *first,
+                                   const char *atype, const char *title,
+                                   const char *summary, const char *target_ip,
+                                   const char *value, const char *extra) {
+    char pid[40] = "";
+    ai_tools_register_proposal(atype, target_ip, value, extra, pid, sizeof(pid));
+    if (!*first) ai_buf_append_char(b, ',');
+    *first = 0;
+    ai_buf_append_str(b, "{\"proposal_id\":");
+    ai_buf_append_json_str(b, pid);
+    ai_buf_append_str(b, ",\"action_type\":");
+    ai_buf_append_json_str(b, atype);
+    ai_buf_append_str(b, ",\"title\":");
+    ai_buf_append_json_str(b, title);
+    ai_buf_append_str(b, ",\"summary\":");
+    ai_buf_append_json_str(b, summary);
+    ai_buf_append_str(b, ",\"target_ip\":");
+    ai_buf_append_json_str(b, target_ip ? target_ip : "");
+    ai_buf_append_str(b, ",\"value\":");
+    ai_buf_append_json_str(b, value);
+    ai_buf_append_str(b, ",\"extra\":");
+    ai_buf_append_json_str(b, extra ? extra : "");
+    ai_buf_append_char(b, '}');
+}
+
+int ai_tools_generate_alert_proposals(uint64_t alert_seq,
+                                      const char *sig_name, const char *src_ip,
+                                      const char *dst_ip, uint16_t dst_port,
+                                      const char *description,
+                                      char *json_out, size_t out_sz) {
+    if (!json_out || out_sz < 64) return -1;
+    char sig[64] = "", sip[46] = "", dip[46] = "", desc[192] = "";
+    uint16_t dport = dst_port;
+
+    if (alert_seq > 0) {
+        IdsGuiAlert *als = (IdsGuiAlert *)calloc(IDS_MAX_GUI_ALERTS, sizeof(IdsGuiAlert));
+        if (als) {
+            int an = ids_get_alerts_snapshot(als, IDS_MAX_GUI_ALERTS);
+            for (int i = 0; i < an; i++) {
+                if (als[i].alert_seq == alert_seq) {
+                    snprintf(sig, sizeof(sig), "%.63s", als[i].sig_name);
+                    snprintf(sip, sizeof(sip), "%.45s", als[i].src_ip);
+                    snprintf(dip, sizeof(dip), "%.45s", als[i].dst_ip);
+                    dport = als[i].dst_port;
+                    snprintf(desc, sizeof(desc), "%.191s", als[i].description);
+                    break;
+                }
+            }
+            free(als);
+        }
+    }
+    if (!sig[0] && sig_name) snprintf(sig, sizeof(sig), "%.63s", sig_name);
+    if (!sip[0] && src_ip)   snprintf(sip, sizeof(sip), "%.45s", src_ip);
+    if (!dip[0] && dst_ip)   snprintf(dip, sizeof(dip), "%.45s", dst_ip);
+    if (!desc[0] && description) snprintf(desc, sizeof(desc), "%.191s", description);
+    if (!sig[0]) snprintf(sig, sizeof(sig), "Suspicious Network Activity");
+
+    char clean_sig[64];
+    size_t k = 0;
+    for (size_t i = 0; sig[i] && k + 1 < sizeof(clean_sig); i++) {
+        char c = sig[i];
+        clean_sig[k++] = (c == '"' || c == ';' || c == '\n' || c == '\r') ? ' ' : c;
+    }
+    clean_sig[k] = '\0';
+
+    char content_tok[48] = "GET ";
+    const char *dp_eq = strstr(desc, "DNS=");
+    if (dp_eq) {
+        size_t o = 0;
+        for (const char *p = dp_eq + 4; *p && *p != ' ' && *p != '|' && *p != '"' && *p != ';' && o + 1 < sizeof(content_tok); p++)
+            content_tok[o++] = *p;
+        if (o > 0) content_tok[o] = '\0';
+    } else if (dport == 22) {
+        snprintf(content_tok, sizeof(content_tok), "SSH-2.0");
+    } else if (dport == 445) {
+        snprintf(content_tok, sizeof(content_tok), "SMB");
+    } else if (dport == 53) {
+        snprintf(content_tok, sizeof(content_tok), "dns");
+    }
+
+    uint32_t sid = 9900000u + (uint32_t)((alert_seq ? alert_seq : (uint64_t)time(NULL)) % 90000u);
+    char port_s[16];
+    if (dport > 0) snprintf(port_s, sizeof(port_s), "%u", (unsigned)dport);
+    else snprintf(port_s, sizeof(port_s), "any");
+
+    char suricata_rule[384];
+    snprintf(suricata_rule, sizeof(suricata_rule),
+             "alert tcp any any -> any %s (msg:\"Ashwire AI: %s\"; content:\"%s\"; nocase; classtype:trojan-activity; sid:%u; rev:1;)",
+             port_s, clean_sig, content_tok, sid);
+
+    char hunt_q[192];
+    if (sip[0] && dport > 0)
+        snprintf(hunt_q, sizeof(hunt_q), "ip:%s and (port:%u or dir:outbound)", sip, (unsigned)dport);
+    else if (sip[0])
+        snprintf(hunt_q, sizeof(hunt_q), "ip:%s and dir:outbound", sip);
+    else
+        snprintf(hunt_q, sizeof(hunt_q), "ti:true or dga:true");
+
+    char sup_summary[160];
+    snprintf(sup_summary, sizeof(sup_summary),
+             "Suppress future false positives matching '%s' on host %s.",
+             clean_sig, sip[0] ? sip : "any");
+
+    AiBuf b;
+    ai_buf_init(&b);
+    ai_buf_append_str(&b, "{\"ok\":true,\"proposals\":[");
+    int first = 1;
+    append_signed_proposal(&b, &first,
+                           "add_suricata_rule",
+                           "Activate Custom Suricata Rule",
+                           "Install and hot-reload a tailored WARDEN Suricata detection rule.",
+                           sip, suricata_rule, "AI-Generated");
+    append_signed_proposal(&b, &first,
+                           "add_suppression",
+                           "Suppress False Positive",
+                           sup_summary,
+                           sip, clean_sig, "AI FP suppression");
+    append_signed_proposal(&b, &first,
+                           "telemetry_hunt",
+                           "Pivot Hunt in Telemetry X-Ray",
+                           "Run a KQL threat-hunting query across live & archived flows/DNS/TLS.",
+                           sip, hunt_q, "");
+    ai_buf_append_str(&b, "]}");
+    copy_buf_out(&b, json_out, out_sz);
+    ai_buf_free(&b);
+    return 3;
+}
+
+/* ======================== Faz 4: Alert Story Summarizer (TR / EN SOC Brief) ======================== */
+
+int ai_tools_summarize_story(const char *host_ip, const char *lang,
+                             int max_alerts, char *brief_out, size_t out_sz) {
+    if (!brief_out || out_sz < 128) return -1;
+    int tr = (lang && strncasecmp(lang, "tr", 2) == 0);
+    if (max_alerts <= 0 || max_alerts > 50) max_alerts = 50;
+
+    IdsGuiAlert *als = (IdsGuiAlert *)calloc(IDS_MAX_GUI_ALERTS, sizeof(IdsGuiAlert));
+    int an = als ? ids_get_alerts_snapshot(als, IDS_MAX_GUI_ALERTS) : 0;
+
+    int matched = 0, crit = 0, high = 0, med = 0;
+    char hosts[16][46]; int hn = 0;
+    char tactics[14][32]; int tn = 0;
+    char procs[8][64]; int pn = 0;
+    char top_sigs[8][64]; int sn = 0;
+    char primary_host[46] = "";
+    if (host_ip && host_ip[0]) snprintf(primary_host, sizeof(primary_host), "%.45s", host_ip);
+
+    for (int i = 0; i < an && matched < max_alerts; i++) {
+        const IdsGuiAlert *a = &als[i];
+        if (a->status == IDS_ALERT_STATUS_FALSEPOS) continue;
+        if (host_ip && host_ip[0] && strcmp(a->src_ip, host_ip) != 0 && strcmp(a->dst_ip, host_ip) != 0)
+            continue;
+        matched++;
+        AshSeverity sv = ash_sev_parse(a->severity);
+        if (sv == ASH_SEV_CRITICAL) crit++;
+        else if (sv == ASH_SEV_HIGH) high++;
+        else if (sv == ASH_SEV_MEDIUM) med++;
+
+        if (!primary_host[0] && a->src_ip[0]) snprintf(primary_host, sizeof(primary_host), "%.45s", a->src_ip);
+
+        if (a->src_ip[0] && hn < 16) {
+            int dup = 0;
+            for (int k = 0; k < hn; k++) if (strcmp(hosts[k], a->src_ip) == 0) { dup = 1; break; }
+            if (!dup) snprintf(hosts[hn++], 46, "%.45s", a->src_ip);
+        }
+        if (a->mitre_tactic[0] && tn < 14) {
+            int dup = 0;
+            for (int k = 0; k < tn; k++) if (strcmp(tactics[k], a->mitre_tactic) == 0) { dup = 1; break; }
+            if (!dup) snprintf(tactics[tn++], 32, "%.31s", a->mitre_tactic);
+        }
+        if (a->process_name[0] && pn < 8) {
+            int dup = 0;
+            for (int k = 0; k < pn; k++) if (strcmp(procs[k], a->process_name) == 0) { dup = 1; break; }
+            if (!dup) snprintf(procs[pn++], 64, "%.63s", a->process_name);
+        }
+        if (a->sig_name[0] && sn < 8) {
+            int dup = 0;
+            for (int k = 0; k < sn; k++) if (strcmp(top_sigs[k], a->sig_name) == 0) { dup = 1; break; }
+            if (!dup) snprintf(top_sigs[sn++], 64, "%.63s", a->sig_name);
+        }
+    }
+    free(als);
+
+    int kev_cnt = 0;
+    float max_cvss = 0.0f;
+    if (primary_host[0]) {
+        PortScanResults psr;
+        memset(&psr, 0, sizeof(psr));
+        if (portscan_get_results(primary_host, &psr)) {
+            for (int i = 0; i < psr.ports_count; i++) {
+                for (int c = 0; c < psr.ports[i].vuln_count; c++) {
+                    if (psr.ports[i].vulns[c].kev) kev_cnt++;
+                    if (psr.ports[i].vulns[c].cvss > max_cvss)
+                        max_cvss = psr.ports[i].vulns[c].cvss;
+                }
+            }
+            portscan_free_results(&psr);
+        }
+    }
+
+    AiBuf b;
+    ai_buf_init(&b);
+    if (matched == 0) {
+        ai_buf_append_str(&b, tr
+            ? "### SOC Vaka Özeti\nAktif veya eşleşen WARDEN alarmı bulunamadı. Ağ şu an temiz görünüyor."
+            : "### SOC Incident Brief\nNo active or matching WARDEN alerts found. Network currently looks clean.");
+        copy_buf_out(&b, brief_out, out_sz);
+        ai_buf_free(&b);
+        return 0;
+    }
+
+    if (tr) {
+        ai_buf_appendf(&b,
+            "### SOC Vaka Özeti (%s)\n"
+            "- **Kapsam:** %d ham alarm tek vakada birleştirildi (%d KRİTİK · %d YÜKSEK · %d ORTA) — **%d cihaz** etkilendi.\n"
+            "- **Birincil Hedef / Kaynak:** `%s` (SONAR KEV: %d, Maks CVSS: %.1f)\n",
+            primary_host[0] ? primary_host : "Tüm Ağ",
+            matched, crit, high, med, hn,
+            primary_host[0] ? primary_host : "-", kev_cnt, max_cvss);
+        ai_buf_append_str(&b, "- **Gözlenen İmzalar:** ");
+        for (int i = 0; i < sn; i++) ai_buf_appendf(&b, "%s`%s`", i ? ", " : "", top_sigs[i]);
+        ai_buf_append_str(&b, "\n- **MITRE ATT&CK Aşamaları:** ");
+        if (tn == 0) ai_buf_append_str(&b, "Sınıflandırılıyor");
+        for (int i = 0; i < tn; i++) ai_buf_appendf(&b, "%s%s", i ? " → " : "", tactics[i]);
+        ai_buf_append_str(&b, "\n- **İlişkili Süreçler (Agent):** ");
+        if (pn == 0) ai_buf_append_str(&b, "Ağ seviyesi gözlem (endpoint ajan süreci yok)");
+        for (int i = 0; i < pn; i++) ai_buf_appendf(&b, "%s`%s`", i ? ", " : "", procs[i]);
+        ai_buf_appendf(&b,
+            "\n\n### Önerilen Geri Alınabilir Müdahale Adımları\n"
+            "1. `%s` için **Flight Recorder kanıt PCAP** dosyasını indirip payload'ı doğrulayın.\n"
+            "2. **Telemetry X-Ray** üzerinde `ip:%s and dir:outbound` KQL sorgusu ile C2 / veri sızıntısı pivot avı çalıştırın.\n"
+            "3. %s\n",
+            primary_host[0] ? primary_host : "hedef",
+            primary_host[0] ? primary_host : "10.0.0.0",
+            (crit > 0 || kev_cnt > 0)
+                ? "Kritik risk/KEV doğrulandı: **AEGIS Playbook Zinciri** veya süreli **ARP Karantina (TTL 300s)** uygulayın."
+                : "Yanlış pozitif ise tek tıkla hedefli **WARDEN Suppression** kuralı ekleyin veya **SONAR** ile açık servisleri tarayın.");
+    } else {
+        ai_buf_appendf(&b,
+            "### SOC Incident Brief (%s)\n"
+            "- **Scope:** %d raw alerts condensed into 1 case (%d CRITICAL · %d HIGH · %d MEDIUM) across **%d host(s)**.\n"
+            "- **Primary Host:** `%s` (SONAR CISA KEV: %d, Max CVSS: %.1f)\n",
+            primary_host[0] ? primary_host : "All LAN",
+            matched, crit, high, med, hn,
+            primary_host[0] ? primary_host : "-", kev_cnt, max_cvss);
+        ai_buf_append_str(&b, "- **Top Signatures:** ");
+        for (int i = 0; i < sn; i++) ai_buf_appendf(&b, "%s`%s`", i ? ", " : "", top_sigs[i]);
+        ai_buf_append_str(&b, "\n- **MITRE ATT&CK Progression:** ");
+        if (tn == 0) ai_buf_append_str(&b, "Unclassified");
+        for (int i = 0; i < tn; i++) ai_buf_appendf(&b, "%s%s", i ? " → " : "", tactics[i]);
+        ai_buf_append_str(&b, "\n- **Attributed Processes:** ");
+        if (pn == 0) ai_buf_append_str(&b, "Network-level observation (no endpoint process attribution)");
+        for (int i = 0; i < pn; i++) ai_buf_appendf(&b, "%s`%s`", i ? ", " : "", procs[i]);
+        ai_buf_appendf(&b,
+            "\n\n### Recommended Reversible Remediation\n"
+            "1. Pull the **Flight Recorder PCAP** for `%s` to inspect payloads.\n"
+            "2. Run Telemetry X-Ray KQL pivot `ip:%s and dir:outbound` to locate C2 / exfiltration peers.\n"
+            "3. %s\n",
+            primary_host[0] ? primary_host : "target",
+            primary_host[0] ? primary_host : "10.0.0.0",
+            (crit > 0 || kev_cnt > 0)
+                ? "Critical risk/KEV confirmed: trigger **AEGIS Playbook Chain** or temporary **ARP Quarantine (TTL 300s)**."
+                : "If benign, apply a scoped **WARDEN Suppression** or verify open ports via **SONAR**.");
+    }
+
+    copy_buf_out(&b, brief_out, out_sz);
+    ai_buf_free(&b);
+    return matched;
+}
+
 void ai_tools_build_system_prompt(const char *active_tab,
                                   const char *selected_ip,
                                   const char *extra_context,
@@ -940,7 +1400,7 @@ void ai_tools_build_system_prompt(const char *active_tab,
 int ai_tools_schemas_valid(void) {
     AiJsonVal *o = ai_json_parse(g_tools_openai);
     AiJsonVal *a = ai_json_parse(g_tools_anthropic);
-    int ok = (o && a && ai_json_arr_len(o) == 11 && ai_json_arr_len(a) == 11);
+    int ok = (o && a && ai_json_arr_len(o) == 12 && ai_json_arr_len(a) == 12);
     ai_json_free(o);
     ai_json_free(a);
     return ok;

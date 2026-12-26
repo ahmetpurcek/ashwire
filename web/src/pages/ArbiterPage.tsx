@@ -35,7 +35,18 @@ export function ArbiterPage({ isAdmin }: { isAdmin: boolean }) {
   const [rules, setRules] = useState<ArbiterRule[]>([]);
   const [obs, setObs] = useState<ArbiterObservation[]>([]);
   const [limits, setLimits] = useState<ArbiterRateLimit[]>([]);
-  const [backend, setBackend] = useState({ active: false, type: 'local', nft_available: false, doh_block: false });
+  const [backend, setBackend] = useState<{
+    active: boolean;
+    type: string;
+    nft_available: boolean;
+    nft_ready?: boolean;
+    nft_named_sets?: boolean;
+    nft_v4_elements?: number;
+    nft_v6_elements?: number;
+    nft_pair_elements?: number;
+    nft_table?: string;
+    doh_block: boolean;
+  }>({ active: false, type: 'local', nft_available: false, doh_block: false });
 
   // Block form
   const [domainInput, setDomainInput] = useState('');
@@ -757,7 +768,13 @@ export function ArbiterPage({ isAdmin }: { isAdmin: boolean }) {
                 </div>
                 <div className="kv-row">
                   <span className="kv-label">Linux nftables</span>
-                  <span className="kv-val">{backend.nft_available ? 'Available' : 'iptables fallback'}</span>
+                  <span className="kv-val mono">
+                    {backend.nft_available
+                      ? backend.nft_named_sets
+                        ? `Named Sets O(1) (${backend.nft_table || 'inet ashwire_sb'} · v4:${backend.nft_v4_elements ?? 0} v6:${backend.nft_v6_elements ?? 0} pairs:${backend.nft_pair_elements ?? 0})`
+                        : 'Available (IPv4+IPv6 Named Sets ready)'
+                      : 'iptables fallback'}
+                  </span>
                 </div>
                 <div className="kv-row arbiter-doh-row">
                   <div>

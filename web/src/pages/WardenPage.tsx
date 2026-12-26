@@ -85,12 +85,41 @@ export function WardenPage({
   const [behaviorData, setBehaviorData] = useState<WardenBehaviorResponse | null>(null);
   const [beaconWlInput, setBeaconWlInput] = useState('');
 
-  // Traffic logs
+  // Traffic logs (Faz 4: KQL + SQLite Archive + 1-Click Pivot Hunting)
   const [logKind, setLogKind] = useState<'flows' | 'dns' | 'tls' | 'http' | 'smb'>('flows');
   const [logQ, setLogQ] = useState('');
+  const [logArchive, setLogArchive] = useState(false);
+  const [logDays, setLogDays] = useState(7);
   const [logData, setLogData] = useState<{ counts: Record<string, number>; items: Array<Record<string, any>> } | null>(
     null,
   );
+  const [pivotResp, setPivotResp] = useState<{
+    kind: string;
+    value: string;
+    hosts: Array<{
+      host_ip: string;
+      first_seen: number;
+      last_seen: number;
+      hit_count: number;
+      total_bytes: number;
+      protocols: string;
+      sample_detail: string;
+    }>;
+  } | null>(null);
+
+  // Faz 4: Server-Signed 1-Click AI Alert Proposals & SOC Story Brief
+  const [alertProposals, setAlertProposals] = useState<
+    Array<{
+      proposal_id: string;
+      action_type: string;
+      title: string;
+      summary: string;
+      target_ip: string;
+      value: string;
+      extra: string;
+    }>
+  >([]);
+  const [storyBrief, setStoryBrief] = useState<{ lang: string; count: number; summary: string } | null>(null);
 
   // Rules upload & Suricata Rule Manager
   const [ruleFile, setRuleFile] = useState('custom.rules');
@@ -170,13 +199,29 @@ export function WardenPage({
   const loadLogs = useCallback(() => {
     const params = new URLSearchParams({ type: logKind, limit: '120' });
     if (logQ.trim()) params.set('q', logQ.trim());
+    if (logArchive) {
+      params.set('archive', '1');
+      params.set('days', String(logDays));
+    }
     api
       .get<{ counts: Record<string, number>; items: Array<Record<string, any>> }>(
         `/api/warden/traffic-log?${params.toString()}`,
       )
       .then(setLogData)
       .catch(() => {});
-  }, [logKind, logQ]);
+  }, [logKind, logQ, logArchive, logDays]);
+
+  async function runPivot(kind: string, value: string) {
+    if (!value) return;
+    try {
+      const params = new URLSearchParams({ kind, value, days: String(logDays) });
+      const res = await api.get<NonNullable<typeof pivotResp>>(`/api/warden/traffic-log/pivot?${params.toString()}`);
+      setPivotResp(res);
+      push(`Pivot hunt (${kind}:${value}): ${res.hosts.length} host(s)`);
+    } catch (err) {
+      push(err instanceof Error ? err.message : 'Pivot hunt failed', 'error');
+    }
+  }
 
   const loadExtRules = useCallback(() => {
     const params = new URLSearchParams({ limit: '100' });
@@ -812,10 +857,67 @@ export function WardenPage({
                     Multi-target scans, lateral pivots, and C2/exfiltration chains correlated across connected hosts
                   </div>
                 </div>
-                <button type="button" className="btn btn-sm btn-ghost" onClick={loadSide}>
-                  <RefreshCw size={13} strokeWidth={1.5} aria-hidden="true" /> Refresh
-                </button>
+                <div style={{ display: 'flex', gap: 6, alignItems: 'center' }}>
+                  <button
+                    type="button"
+                    className="btn btn-sm btn-white"
+                    onClick={async () => {
+                      try {
+                        const r = await api.post<{ alerts_condensed: number; summary: string }>(
+                          '/api/ai/summarize-story',
+                          { lang: 'tr', max_alerts: 50 },
+                        );
+                        setStoryBrief({ lang: 'TR', count: r.alerts_condensed, summary: r.summary });
+                      } catch (err) {
+                        push(err instanceof Error ? err.message : 'Summary failed', 'error');
+                      }
+                    }}
+                  >
+                    SOC Brief (TR)
+                  </button>
+                  <button
+                    type="button"
+                    className="btn btn-sm"
+                    onClick={async () => {
+                      try {
+                        const r = await api.post<{ alerts_condensed: number; summary: string }>(
+                          '/api/ai/summarize-story',
+                          { lang: 'en', max_alerts: 50 },
+                        );
+                        setStoryBrief({ lang: 'EN', count: r.alerts_condensed, summary: r.summary });
+                      } catch (err) {
+                        push(err instanceof Error ? err.message : 'Summary failed', 'error');
+                      }
+                    }}
+                  >
+                    SOC Brief (EN)
+                  </button>
+                  <button type="button" className="btn btn-sm btn-ghost" onClick={loadSide}>
+                    <RefreshCw size={13} strokeWidth={1.5} aria-hidden="true" /> Refresh
+                  </button>
+                </div>
               </div>
+
+              {storyBrief && (
+                <div
+                  style={{
+                    border: '1px solid rgba(255,255,255,0.12)',
+                    borderRadius: 10,
+                    padding: '12px 14px',
+                    background: 'rgba(255,255,255,0.03)',
+                  }}
+                >
+                  <div className="panel-head-plain" style={{ marginBottom: 6 }}>
+                    <span className="panel-title">AI SOC Incident Brief ({storyBrief.lang} · {storyBrief.count} alerts)</span>
+                    <button type="button" className="btn btn-sm btn-ghost" onClick={() => setStoryBrief(null)}>
+                      Close
+                    </button>
+                  </div>
+                  <pre style={{ whiteSpace: 'pre-wrap', fontFamily: 'inherit', fontSize: 12.5, margin: 0 }}>
+                    {storyBrief.summary}
+                  </pre>
+                </div>
+              )}
 
               {(storylines?.storylines || []).length === 0 ? (
                 <div className="empty-state">
@@ -1224,19 +1326,107 @@ export function WardenPage({
                     </button>
                   ))}
                 </div>
-                <div className="warden-traffic-search">
+                <div className="warden-traffic-search" style={{ flexWrap: 'wrap', gap: 6 }}>
                   <input
-                    className="input"
+                    className="input mono"
+                    style={{ minWidth: 260 }}
                     value={logQ}
                     onChange={(e) => setLogQ(e.target.value)}
-                    placeholder="Filter IP, domain, SNI, JA4, JA4S, JA4H, HASSH"
-                    aria-label="Filter traffic logs"
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter') loadLogs();
+                    }}
+                    placeholder="KQL: bytes>5MB and dir:outbound and not domain:*.microsoft.com"
+                    aria-label="KQL telemetry hunt query"
                   />
-                  <button type="button" className="btn" onClick={loadLogs} aria-label="Run log filter">
+                  <div className="seg-group">
+                    <button
+                      type="button"
+                      className="seg-btn"
+                      data-active={!logArchive}
+                      onClick={() => setLogArchive(false)}
+                    >
+                      Live
+                    </button>
+                    <button
+                      type="button"
+                      className="seg-btn"
+                      data-active={logArchive && logDays === 7}
+                      onClick={() => {
+                        setLogArchive(true);
+                        setLogDays(7);
+                      }}
+                    >
+                      Archive 7d
+                    </button>
+                    <button
+                      type="button"
+                      className="seg-btn"
+                      data-active={logArchive && logDays === 30}
+                      onClick={() => {
+                        setLogArchive(true);
+                        setLogDays(30);
+                      }}
+                    >
+                      30d
+                    </button>
+                  </div>
+                  <button type="button" className="btn" onClick={loadLogs} aria-label="Run KQL hunt">
                     <Search size={14} strokeWidth={1.5} aria-hidden="true" />
                   </button>
                 </div>
               </div>
+              <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6, padding: '0 14px 8px' }}>
+                {[
+                  'bytes>1MB and dir:outbound',
+                  'ti:true',
+                  'dga:true',
+                  'not domain:*.microsoft.com and dir:outbound',
+                ].map((preset) => (
+                  <button
+                    key={preset}
+                    type="button"
+                    className="chip mono"
+                    style={{ fontSize: 11 }}
+                    onClick={() => setLogQ(preset)}
+                  >
+                    {preset}
+                  </button>
+                ))}
+              </div>
+              {pivotResp && (
+                <div
+                  style={{
+                    margin: '0 14px 10px',
+                    padding: '10px 12px',
+                    border: '1px solid rgba(255,255,255,0.1)',
+                    borderRadius: 8,
+                    background: 'rgba(255,255,255,0.025)',
+                  }}
+                >
+                  <div className="panel-head-plain" style={{ marginBottom: 6 }}>
+                    <span className="panel-title mono">
+                      Pivot Hunt: {pivotResp.kind}:{pivotResp.value} ({pivotResp.hosts.length} host(s))
+                    </span>
+                    <button type="button" className="btn btn-sm btn-ghost" onClick={() => setPivotResp(null)}>
+                      Close
+                    </button>
+                  </div>
+                  {pivotResp.hosts.length === 0 ? (
+                    <span className="muted" style={{ fontSize: 12 }}>No hosts matched this indicator.</span>
+                  ) : (
+                    <div style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
+                      {pivotResp.hosts.map((h) => (
+                        <div key={h.host_ip} className="mono" style={{ fontSize: 12, display: 'flex', justifyContent: 'space-between', gap: 8 }}>
+                          <span>
+                            <strong>{h.host_ip}</strong> · {h.protocols} · {h.hit_count} hits · {formatBytes(h.total_bytes)}
+                          </span>
+                          <span className="muted truncate" style={{ maxWidth: 340 }}>{h.sample_detail}</span>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                </div>
+              )}
               <div className="table-wrap panel-scroll-body">
                 <table className="data-table data-table-sticky">
                   <thead>
@@ -1244,7 +1434,7 @@ export function WardenPage({
                       <th>Time</th>
                       <th>Source → Destination</th>
                       <th>Detail</th>
-                      <th className="cell-right">Meta</th>
+                      <th className="cell-right">Meta &amp; Pivot</th>
                     </tr>
                   </thead>
                   <tbody>
@@ -1277,24 +1467,45 @@ export function WardenPage({
                           )}
                         </td>
                         <td className="cell-right mono muted">
-                          {logKind === 'flows'
-                            ? `${row.packets ?? 0} pkts · ${formatBytes(row.bytes ?? 0)}`
-                            : logKind === 'dns'
-                              ? `${row.qtype || 'A'} · ${row.rcode || 'QUERY'}${row.min_ttl ? ` · TTL ${row.min_ttl}s` : ''}`
-                              : logKind === 'tls'
-                                ? [
-                                    row.ja4 ? `JA4:${row.ja4}` : '',
-                                    row.ja4s ? `JA4S:${row.ja4s}` : '',
-                                    row.ja4x ? `JA4X:${row.ja4x}` : '',
-                                    !row.ja4 && !row.ja4s && !row.ja4x && row.ja3s ? `JA3S:${row.ja3s}` : '',
-                                  ]
-                                    .filter(Boolean)
-                                    .join(' · ')
-                                : logKind === 'http'
-                                  ? row.ja4h
-                                    ? `JA4H:${row.ja4h}`
-                                    : ''
-                                  : row.service || ''}
+                          <span style={{ marginRight: 8 }}>
+                            {logKind === 'flows'
+                              ? `${row.packets ?? 0} pkts · ${formatBytes(row.bytes ?? 0)}`
+                              : logKind === 'dns'
+                                ? `${row.qtype || 'A'} · ${row.rcode || 'QUERY'}${row.min_ttl ? ` · TTL ${row.min_ttl}s` : ''}`
+                                : logKind === 'tls'
+                                  ? [
+                                      row.ja4 ? `JA4:${row.ja4}` : '',
+                                      row.ja4s ? `JA4S:${row.ja4s}` : '',
+                                      row.ja4x ? `JA4X:${row.ja4x}` : '',
+                                      !row.ja4 && !row.ja4s && !row.ja4x && row.ja3s ? `JA3S:${row.ja3s}` : '',
+                                    ]
+                                      .filter(Boolean)
+                                      .join(' · ')
+                                  : logKind === 'http'
+                                    ? row.ja4h
+                                      ? `JA4H:${row.ja4h}`
+                                      : ''
+                                    : row.service || ''}
+                          </span>
+                          {row.ja4 && (
+                            <button type="button" className="btn btn-sm btn-ghost" onClick={() => runPivot('ja4', row.ja4)}>
+                              Pivot JA4
+                            </button>
+                          )}
+                          {(row.query || row.sni || row.host) && (
+                            <button
+                              type="button"
+                              className="btn btn-sm btn-ghost"
+                              onClick={() => runPivot('domain', row.query || row.sni || row.host)}
+                            >
+                              Pivot Domain
+                            </button>
+                          )}
+                          {row.dst_ip && (
+                            <button type="button" className="btn btn-sm btn-ghost" onClick={() => runPivot('ip', row.dst_ip)}>
+                              Pivot IP
+                            </button>
+                          )}
                         </td>
                       </tr>
                     ))}
@@ -1814,6 +2025,52 @@ export function WardenPage({
                 </button>
                 <button
                   type="button"
+                  className="btn btn-sm btn-amber"
+                  onClick={async () => {
+                    try {
+                      const res = await api.post<{ proposals: typeof alertProposals }>(
+                        '/api/ai/alert-proposals',
+                        {
+                          sig_name: selected.sig_name,
+                          src_ip: selected.src_ip,
+                          dst_ip: selected.dst_ip,
+                          dst_port: selected.dst_port,
+                          description: selected.description,
+                        },
+                      );
+                      setAlertProposals(res.proposals || []);
+                      push(`Generated ${res.proposals?.length || 0} signed AI proposals`);
+                    } catch (err) {
+                      push(err instanceof Error ? err.message : 'Proposal generation failed', 'error');
+                    }
+                  }}
+                >
+                  AI Rule / Suppress / Hunt
+                </button>
+                {isAdmin && (
+                  <button
+                    type="button"
+                    className="btn btn-sm btn-ember"
+                    onClick={async () => {
+                      try {
+                        const res = await api.post<{ ok: boolean; summary: string }>(
+                          '/api/aegis/playbook-chain',
+                          {
+                            target_ip: selected.src_ip,
+                            reason: `${selected.sig_name} (${selected.severity})`,
+                          },
+                        );
+                        push(`AEGIS Playbook Chain: ${res.summary}`);
+                      } catch (err) {
+                        push(err instanceof Error ? err.message : 'Playbook chain failed', 'error');
+                      }
+                    }}
+                  >
+                    Playbook Chain
+                  </button>
+                )}
+                <button
+                  type="button"
                   className="btn btn-sm"
                   onClick={() => onNavigate('siphon', `ip == ${selected.src_ip}`)}
                 >
@@ -1833,6 +2090,74 @@ export function WardenPage({
                 )}
               </div>
             </div>
+
+            {alertProposals.length > 0 && (
+              <div
+                style={{
+                  marginTop: 10,
+                  paddingTop: 10,
+                  borderTop: '1px solid rgba(255,255,255,0.08)',
+                  display: 'flex',
+                  flexDirection: 'column',
+                  gap: 6,
+                }}
+              >
+                <div className="panel-head-plain">
+                  <span className="field-label">Signed 1-Click AI Proposals (single-use verified)</span>
+                  <button type="button" className="btn btn-sm btn-ghost" onClick={() => setAlertProposals([])}>
+                    Dismiss
+                  </button>
+                </div>
+                {alertProposals.map((p) => (
+                  <div
+                    key={p.proposal_id}
+                    style={{
+                      display: 'flex',
+                      alignItems: 'center',
+                      justifyContent: 'space-between',
+                      gap: 10,
+                      padding: '8px 10px',
+                      borderRadius: 8,
+                      border: '1px solid rgba(255,255,255,0.09)',
+                      background: 'rgba(255,255,255,0.02)',
+                    }}
+                  >
+                    <div style={{ minWidth: 0 }}>
+                      <div style={{ fontSize: 12.5, fontWeight: 600 }}>{p.title}</div>
+                      <div className="mono muted truncate" style={{ fontSize: 11 }} title={p.value}>
+                        {p.value}
+                      </div>
+                    </div>
+                    <button
+                      type="button"
+                      className="btn btn-sm btn-white"
+                      disabled={!isAdmin && p.action_type !== 'telemetry_hunt'}
+                      onClick={async () => {
+                        try {
+                          if (p.action_type === 'telemetry_hunt') {
+                            setLogQ(p.value);
+                            setMainTab('traffic');
+                            setAlertProposals((prev) => prev.filter((x) => x.proposal_id !== p.proposal_id));
+                            push(`Loaded KQL Hunt: ${p.value}`);
+                            return;
+                          }
+                          const res = await api.post<{ ok: boolean; message: string }>('/api/ai/execute-action', {
+                            action: p,
+                          });
+                          push(res.message || `Applied ${p.title}`);
+                          setAlertProposals((prev) => prev.filter((x) => x.proposal_id !== p.proposal_id));
+                          loadSide();
+                        } catch (err) {
+                          push(err instanceof Error ? err.message : 'Execution failed', 'error');
+                        }
+                      }}
+                    >
+                      Apply
+                    </button>
+                  </div>
+                ))}
+              </div>
+            )}
           </div>
         )}
       </section>

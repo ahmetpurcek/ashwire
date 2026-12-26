@@ -311,7 +311,56 @@ static int init_schema_locked(void) {
         "  params_json TEXT DEFAULT '',"
         "  result_code INTEGER DEFAULT 0"
         ");"
-        "CREATE INDEX IF NOT EXISTS idx_aud_ts ON audit_log(ts DESC);";
+        "CREATE INDEX IF NOT EXISTS idx_aud_ts ON audit_log(ts DESC);"
+        "CREATE TABLE IF NOT EXISTS aegis_events ("
+        "  id INTEGER PRIMARY KEY,"
+        "  created_ts INTEGER NOT NULL,"
+        "  expires_ts INTEGER DEFAULT 0,"
+        "  status INTEGER NOT NULL,"
+        "  rule_id INTEGER DEFAULT 0,"
+        "  rule_name TEXT DEFAULT '',"
+        "  trigger_kind INTEGER DEFAULT 0,"
+        "  actions INTEGER DEFAULT 0,"
+        "  applied_actions INTEGER DEFAULT 0,"
+        "  target_ip TEXT DEFAULT '',"
+        "  target_mac TEXT DEFAULT '',"
+        "  domain TEXT DEFAULT '',"
+        "  pcap_path TEXT DEFAULT '',"
+        "  webhook_url TEXT DEFAULT '',"
+        "  webhook_fmt TEXT DEFAULT '',"
+        "  detail TEXT DEFAULT '',"
+        "  outcome TEXT DEFAULT '',"
+        "  rl_down_kbps INTEGER DEFAULT 0,"
+        "  rl_up_kbps INTEGER DEFAULT 0,"
+        "  watchlist_added INTEGER DEFAULT 0"
+        ");"
+        "CREATE INDEX IF NOT EXISTS idx_agev_ts ON aegis_events(created_ts DESC);"
+        "CREATE TABLE IF NOT EXISTS telemetry_archive ("
+        "  id INTEGER PRIMARY KEY AUTOINCREMENT,"
+        "  ts INTEGER NOT NULL,"
+        "  kind TEXT NOT NULL,"
+        "  src_ip TEXT DEFAULT '',"
+        "  dst_ip TEXT DEFAULT '',"
+        "  src_port INTEGER DEFAULT 0,"
+        "  dst_port INTEGER DEFAULT 0,"
+        "  proto INTEGER DEFAULT 0,"
+        "  direction INTEGER DEFAULT 0,"
+        "  bytes INTEGER DEFAULT 0,"
+        "  packets INTEGER DEFAULT 0,"
+        "  domain TEXT DEFAULT '',"
+        "  ja3 TEXT DEFAULT '',"
+        "  ja4 TEXT DEFAULT '',"
+        "  proc TEXT DEFAULT '',"
+        "  source TEXT DEFAULT '',"
+        "  summary TEXT DEFAULT '',"
+        "  ti_hit INTEGER DEFAULT 0,"
+        "  dga_suspect INTEGER DEFAULT 0"
+        ");"
+        "CREATE INDEX IF NOT EXISTS idx_ta_ts ON telemetry_archive(ts DESC);"
+        "CREATE INDEX IF NOT EXISTS idx_ta_src ON telemetry_archive(src_ip);"
+        "CREATE INDEX IF NOT EXISTS idx_ta_dst ON telemetry_archive(dst_ip);"
+        "CREATE INDEX IF NOT EXISTS idx_ta_dom ON telemetry_archive(domain);"
+        "CREATE INDEX IF NOT EXISTS idx_ta_ja4 ON telemetry_archive(ja4);";
     int rc = exec_sql_locked(schema);
     if (rc != 0) return rc;
     /* Safe idempotent column migrations for existing ashwire.db files */
@@ -1982,4 +2031,198 @@ int storage_audit_load(StorageAuditRecord *out, int max, int offset) {
     }
     platform_mutex_unlock(&g_st_lock);
     return n;
+}
+
+/* ==================== Faz 4: AEGIS SOAR Event & TTL Persistence ==================== */
+
+int storage_upsert_aegis_event(const StorageAegisEvent *ev) {
+    if (!g_db || !ev || ev->id <= 0) return -1;
+    platform_mutex_lock(&g_st_lock);
+    sqlite3_stmt *st = NULL;
+    int rc = -1;
+    if (g_db && p_prepare(g_db,
+            "INSERT OR REPLACE INTO aegis_events("
+            "id, created_ts, expires_ts, status, rule_id, rule_name, trigger_kind, "
+            "actions, applied_actions, target_ip, target_mac, domain, pcap_path, "
+            "webhook_url, webhook_fmt, detail, outcome, rl_down_kbps, rl_up_kbps, watchlist_added"
+            ") VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)", -1, &st, NULL) == SQLITE_OK) {
+        p_bind_int(st, 1, ev->id);
+        p_bind_int64(st, 2, (long long)ev->created_ts);
+        p_bind_int64(st, 3, (long long)ev->expires_ts);
+        p_bind_int(st, 4, ev->status);
+        p_bind_int(st, 5, ev->rule_id);
+        p_bind_text(st, 6, ev->rule_name, -1, SQLITE_TRANSIENT);
+        p_bind_int(st, 7, ev->trigger_kind);
+        p_bind_int(st, 8, (int)ev->actions);
+        p_bind_int(st, 9, (int)ev->applied_actions);
+        p_bind_text(st, 10, ev->target_ip, -1, SQLITE_TRANSIENT);
+        p_bind_text(st, 11, ev->target_mac, -1, SQLITE_TRANSIENT);
+        p_bind_text(st, 12, ev->domain, -1, SQLITE_TRANSIENT);
+        p_bind_text(st, 13, ev->pcap_path, -1, SQLITE_TRANSIENT);
+        p_bind_text(st, 14, ev->webhook_url, -1, SQLITE_TRANSIENT);
+        p_bind_text(st, 15, ev->webhook_fmt, -1, SQLITE_TRANSIENT);
+        p_bind_text(st, 16, ev->detail, -1, SQLITE_TRANSIENT);
+        p_bind_text(st, 17, ev->outcome, -1, SQLITE_TRANSIENT);
+        p_bind_int(st, 18, ev->rl_down_kbps);
+        p_bind_int(st, 19, ev->rl_up_kbps);
+        p_bind_int(st, 20, ev->watchlist_added);
+        if (p_step(st) == SQLITE_DONE) rc = 0;
+        p_finalize(st);
+    }
+    platform_mutex_unlock(&g_st_lock);
+    return rc;
+}
+
+int storage_load_aegis_events(StorageAegisEvent *out, int max) {
+    if (!g_db || !out || max <= 0) return 0;
+    platform_mutex_lock(&g_st_lock);
+    sqlite3_stmt *st = NULL;
+    int n = 0;
+    if (g_db && p_prepare(g_db,
+            "SELECT id, created_ts, expires_ts, status, rule_id, rule_name, trigger_kind, "
+            "actions, applied_actions, target_ip, target_mac, domain, pcap_path, "
+            "webhook_url, webhook_fmt, detail, outcome, rl_down_kbps, rl_up_kbps, watchlist_added "
+            "FROM aegis_events ORDER BY id ASC LIMIT ?", -1, &st, NULL) == SQLITE_OK) {
+        p_bind_int(st, 1, max);
+        while (p_step(st) == SQLITE_ROW && n < max) {
+            StorageAegisEvent *e = &out[n++];
+            memset(e, 0, sizeof(*e));
+            e->id              = p_col_int(st, 0);
+            e->created_ts      = (time_t)p_col_int64(st, 1);
+            e->expires_ts      = (time_t)p_col_int64(st, 2);
+            e->status          = p_col_int(st, 3);
+            e->rule_id         = p_col_int(st, 4);
+            st_col_copy(st, 5, e->rule_name, sizeof(e->rule_name));
+            e->trigger_kind    = p_col_int(st, 6);
+            e->actions         = (unsigned)p_col_int(st, 7);
+            e->applied_actions = (unsigned)p_col_int(st, 8);
+            st_col_copy(st, 9,  e->target_ip,   sizeof(e->target_ip));
+            st_col_copy(st, 10, e->target_mac,  sizeof(e->target_mac));
+            st_col_copy(st, 11, e->domain,      sizeof(e->domain));
+            st_col_copy(st, 12, e->pcap_path,   sizeof(e->pcap_path));
+            st_col_copy(st, 13, e->webhook_url, sizeof(e->webhook_url));
+            st_col_copy(st, 14, e->webhook_fmt, sizeof(e->webhook_fmt));
+            st_col_copy(st, 15, e->detail,      sizeof(e->detail));
+            st_col_copy(st, 16, e->outcome,     sizeof(e->outcome));
+            e->rl_down_kbps    = p_col_int(st, 17);
+            e->rl_up_kbps      = p_col_int(st, 18);
+            e->watchlist_added = p_col_int(st, 19);
+        }
+        p_finalize(st);
+    }
+    platform_mutex_unlock(&g_st_lock);
+    return n;
+}
+
+/* ==================== Faz 4: Historical Telemetry Archive ==================== */
+
+int storage_insert_telemetry_batch(const StorageTelemetryRow *rows, int count) {
+    if (!g_db || !rows || count <= 0) return -1;
+    platform_mutex_lock(&g_st_lock);
+    int rc = -1;
+    if (g_db && exec_sql_locked("BEGIN TRANSACTION;") == 0) {
+        sqlite3_stmt *st = NULL;
+        if (p_prepare(g_db,
+                "INSERT INTO telemetry_archive("
+                "ts, kind, src_ip, dst_ip, src_port, dst_port, proto, direction, "
+                "bytes, packets, domain, ja3, ja4, proc, source, summary, ti_hit, dga_suspect"
+                ") VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)", -1, &st, NULL) == SQLITE_OK) {
+            rc = 0;
+            for (int i = 0; i < count; i++) {
+                const StorageTelemetryRow *r = &rows[i];
+                p_bind_int64(st, 1, (long long)r->ts);
+                p_bind_text(st, 2, r->kind, -1, SQLITE_TRANSIENT);
+                p_bind_text(st, 3, r->src_ip, -1, SQLITE_TRANSIENT);
+                p_bind_text(st, 4, r->dst_ip, -1, SQLITE_TRANSIENT);
+                p_bind_int(st, 5, (int)r->src_port);
+                p_bind_int(st, 6, (int)r->dst_port);
+                p_bind_int(st, 7, (int)r->proto);
+                p_bind_int(st, 8, (int)r->direction);
+                p_bind_int64(st, 9, (long long)r->bytes);
+                p_bind_int64(st, 10, (long long)r->packets);
+                p_bind_text(st, 11, r->domain, -1, SQLITE_TRANSIENT);
+                p_bind_text(st, 12, r->ja3, -1, SQLITE_TRANSIENT);
+                p_bind_text(st, 13, r->ja4, -1, SQLITE_TRANSIENT);
+                p_bind_text(st, 14, r->proc, -1, SQLITE_TRANSIENT);
+                p_bind_text(st, 15, r->source, -1, SQLITE_TRANSIENT);
+                p_bind_text(st, 16, r->summary, -1, SQLITE_TRANSIENT);
+                p_bind_int(st, 17, r->ti_hit);
+                p_bind_int(st, 18, r->dga_suspect);
+                if (p_step(st) != SQLITE_DONE) { rc = -1; break; }
+                p_reset(st);
+            }
+            p_finalize(st);
+        }
+        exec_sql_locked(rc == 0 ? "COMMIT;" : "ROLLBACK;");
+    }
+    platform_mutex_unlock(&g_st_lock);
+    return rc;
+}
+
+int storage_query_telemetry_archive(int days_back, const char *kind,
+                                    StorageTelemetryRow *out, int max) {
+    if (!g_db || !out || max <= 0) return 0;
+    if (days_back <= 0 || days_back > 365) days_back = 7;
+    time_t cutoff = time(NULL) - (time_t)days_back * 86400;
+    platform_mutex_lock(&g_st_lock);
+    sqlite3_stmt *st = NULL;
+    int n = 0;
+    const char *sql = (kind && kind[0])
+        ? "SELECT id, ts, kind, src_ip, dst_ip, src_port, dst_port, proto, direction, "
+          "bytes, packets, domain, ja3, ja4, proc, source, summary, ti_hit, dga_suspect "
+          "FROM telemetry_archive WHERE ts >= ? AND kind = ? ORDER BY ts DESC LIMIT ?"
+        : "SELECT id, ts, kind, src_ip, dst_ip, src_port, dst_port, proto, direction, "
+          "bytes, packets, domain, ja3, ja4, proc, source, summary, ti_hit, dga_suspect "
+          "FROM telemetry_archive WHERE ts >= ? ORDER BY ts DESC LIMIT ?";
+    if (g_db && p_prepare(g_db, sql, -1, &st, NULL) == SQLITE_OK) {
+        p_bind_int64(st, 1, (long long)cutoff);
+        if (kind && kind[0]) {
+            p_bind_text(st, 2, kind, -1, SQLITE_TRANSIENT);
+            p_bind_int(st, 3, max);
+        } else {
+            p_bind_int(st, 2, max);
+        }
+        while (p_step(st) == SQLITE_ROW && n < max) {
+            StorageTelemetryRow *r = &out[n++];
+            memset(r, 0, sizeof(*r));
+            r->id        = p_col_int64(st, 0);
+            r->ts        = (time_t)p_col_int64(st, 1);
+            st_col_copy(st, 2, r->kind, sizeof(r->kind));
+            st_col_copy(st, 3, r->src_ip, sizeof(r->src_ip));
+            st_col_copy(st, 4, r->dst_ip, sizeof(r->dst_ip));
+            r->src_port  = (uint16_t)p_col_int(st, 5);
+            r->dst_port  = (uint16_t)p_col_int(st, 6);
+            r->proto     = (uint8_t)p_col_int(st, 7);
+            r->direction = (uint8_t)p_col_int(st, 8);
+            r->bytes     = (uint64_t)p_col_int64(st, 9);
+            r->packets   = (uint64_t)p_col_int64(st, 10);
+            st_col_copy(st, 11, r->domain, sizeof(r->domain));
+            st_col_copy(st, 12, r->ja3, sizeof(r->ja3));
+            st_col_copy(st, 13, r->ja4, sizeof(r->ja4));
+            st_col_copy(st, 14, r->proc, sizeof(r->proc));
+            st_col_copy(st, 15, r->source, sizeof(r->source));
+            st_col_copy(st, 16, r->summary, sizeof(r->summary));
+            r->ti_hit      = p_col_int(st, 17);
+            r->dga_suspect = p_col_int(st, 18);
+        }
+        p_finalize(st);
+    }
+    platform_mutex_unlock(&g_st_lock);
+    return n;
+}
+
+int storage_prune_telemetry_archive(int keep_days) {
+    if (!g_db) return -1;
+    if (keep_days <= 0) keep_days = 30;
+    time_t cutoff = time(NULL) - (time_t)keep_days * 86400;
+    platform_mutex_lock(&g_st_lock);
+    sqlite3_stmt *st = NULL;
+    int rc = -1;
+    if (g_db && p_prepare(g_db, "DELETE FROM telemetry_archive WHERE ts < ?", -1, &st, NULL) == SQLITE_OK) {
+        p_bind_int64(st, 1, (long long)cutoff);
+        if (p_step(st) == SQLITE_DONE) rc = 0;
+        p_finalize(st);
+    }
+    platform_mutex_unlock(&g_st_lock);
+    return rc;
 }

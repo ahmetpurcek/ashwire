@@ -39,6 +39,16 @@ int arbiter_validate_ipv4(const char *ip) {
     return (ip && ip[0] && inet_pton(AF_INET, ip, &a) == 1) ? 1 : 0;
 }
 
+int arbiter_validate_ipv6(const char *ip) {
+    struct in6_addr a6;
+    return (ip && ip[0] && strchr(ip, ':') != NULL &&
+            inet_pton(AF_INET6, ip, &a6) == 1) ? 1 : 0;
+}
+
+int arbiter_validate_ip(const char *ip) {
+    return arbiter_validate_ipv4(ip) || arbiter_validate_ipv6(ip);
+}
+
 int arbiter_validate_iface(const char *iface) {
     return platform_iface_is_valid(iface);
 }
@@ -88,6 +98,10 @@ int arbiter_validate_argv(const char *const argv[]) {
 static char g_nft_path[PATH_MAX];
 static int  g_nft_state = 0;      /* 0=bilinmiyor, 1=var, -1=yok */
 static int  g_nft_ready = 0;
+static int  g_nft_named_sets = 0;
+static int  g_nft_v4_cnt = 0;
+static int  g_nft_v6_cnt = 0;
+static int  g_nft_pair_cnt = 0;
 static int  g_doh_enabled = 0;
 static int  g_doh_applied = 0;
 
@@ -151,6 +165,38 @@ int arbiter_nft_init(void) {
         nft_execv("delete", "table", "inet", "ashwire_sb", NULL);
         return -1;
     }
+
+    /* Faz 4: O(1) nftables Named Sets for IPv4 + IPv6 + Victim-Dest Pairs (no handle fragility!) */
+    int sets_ok = 1;
+    if (nft_execv("add", "set", "inet", "ashwire_sb", "blocked_v4",
+                  "{", "type", "ipv4_addr", ";", "flags", "timeout", ";", "}", NULL) != 0)
+        sets_ok = 0;
+    if (nft_execv("add", "set", "inet", "ashwire_sb", "blocked_v6",
+                  "{", "type", "ipv6_addr", ";", "flags", "timeout", ";", "}", NULL) != 0)
+        sets_ok = 0;
+    if (nft_execv("add", "set", "inet", "ashwire_sb", "blocked_pairs_v4",
+                  "{", "type", "ipv4_addr", ".", "ipv4_addr", ";", "flags", "timeout", ";", "}", NULL) != 0)
+        sets_ok = 0;
+    if (nft_execv("add", "set", "inet", "ashwire_sb", "blocked_pairs_v6",
+                  "{", "type", "ipv6_addr", ".", "ipv6_addr", ";", "flags", "timeout", ";", "}", NULL) != 0)
+        sets_ok = 0;
+
+    if (sets_ok) {
+        nft_execv("add", "rule", "inet", "ashwire_sb", "ashwire_sb", "ip", "daddr", "@blocked_v4", "drop", NULL);
+        nft_execv("add", "rule", "inet", "ashwire_sb", "ashwire_sb", "ip", "saddr", "@blocked_v4", "drop", NULL);
+        nft_execv("add", "rule", "inet", "ashwire_sb", "ashwire_sb", "ip6", "daddr", "@blocked_v6", "drop", NULL);
+        nft_execv("add", "rule", "inet", "ashwire_sb", "ashwire_sb", "ip6", "saddr", "@blocked_v6", "drop", NULL);
+        nft_execv("add", "rule", "inet", "ashwire_sb", "ashwire_sb",
+                  "ip", "saddr", ".", "ip", "daddr", "@blocked_pairs_v4", "drop", NULL);
+        nft_execv("add", "rule", "inet", "ashwire_sb", "ashwire_sb",
+                  "ip", "daddr", ".", "ip", "saddr", "@blocked_pairs_v4", "drop", NULL);
+        nft_execv("add", "rule", "inet", "ashwire_sb", "ashwire_sb",
+                  "ip6", "saddr", ".", "ip6", "daddr", "@blocked_pairs_v6", "drop", NULL);
+        nft_execv("add", "rule", "inet", "ashwire_sb", "ashwire_sb",
+                  "ip6", "daddr", ".", "ip6", "saddr", "@blocked_pairs_v6", "drop", NULL);
+        g_nft_named_sets = 1;
+    }
+
     for (int i = 0; i < 3; i++) {
         nft_execv("add", "rule", "inet", "ashwire_sb", hooks[i],
                   "jump", "ashwire_sb", NULL);
@@ -158,8 +204,10 @@ int arbiter_nft_init(void) {
                   "jump", "ashwire_doh", NULL);
     }
     g_nft_ready = 1;
+    g_nft_v4_cnt = g_nft_v6_cnt = g_nft_pair_cnt = 0;
     if (g_doh_enabled) arbiter_doh_block_apply(1);
-    fprintf(stderr, "[ARBITER] nftables ek katmani hazir (inet ashwire_sb)\n");
+    fprintf(stderr, "[ARBITER] nftables ek katmani hazir (inet ashwire_sb, named_sets=%d)\n",
+            g_nft_named_sets);
     return 0;
 }
 
@@ -168,49 +216,134 @@ void arbiter_nft_cleanup(void) {
         nft_execv("delete", "table", "inet", "ashwire_sb", NULL);
     }
     g_nft_ready = 0;
+    g_nft_named_sets = 0;
+    g_nft_v4_cnt = g_nft_v6_cnt = g_nft_pair_cnt = 0;
     g_doh_applied = 0;
 }
 
 void arbiter_nft_clear(void) {
     if (!g_nft_ready) return;
-    nft_execv("flush", "chain", "inet", "ashwire_sb", "ashwire_sb", NULL);
+    if (g_nft_named_sets) {
+        nft_execv("flush", "set", "inet", "ashwire_sb", "blocked_v4", NULL);
+        nft_execv("flush", "set", "inet", "ashwire_sb", "blocked_v6", NULL);
+        nft_execv("flush", "set", "inet", "ashwire_sb", "blocked_pairs_v4", NULL);
+        nft_execv("flush", "set", "inet", "ashwire_sb", "blocked_pairs_v6", NULL);
+    } else {
+        nft_execv("flush", "chain", "inet", "ashwire_sb", "ashwire_sb", NULL);
+    }
+    g_nft_v4_cnt = g_nft_v6_cnt = g_nft_pair_cnt = 0;
 }
 
-int arbiter_nft_block_ip(const char *victim, const char *ip) {
-    if (!arbiter_validate_ipv4(ip)) return -1;
-    if (victim && strcmp(victim, "*") != 0 && !arbiter_validate_ipv4(victim))
-        return -1;
+int arbiter_nft_block_ip_ttl(const char *victim, const char *ip, int ttl_sec) {
+    int ip_v4 = arbiter_validate_ipv4(ip);
+    int ip_v6 = (!ip_v4) && arbiter_validate_ipv6(ip);
+    if (!ip_v4 && !ip_v6) return -1;
+
+    int is_all = (!victim || !victim[0] || strcmp(victim, "*") == 0);
+    if (!is_all) {
+        int v_v4 = arbiter_validate_ipv4(victim);
+        int v_v6 = (!v_v4) && arbiter_validate_ipv6(victim);
+        if ((ip_v4 && !v_v4) || (ip_v6 && !v_v6)) return -1;
+    }
     if (!arbiter_nft_available()) return -1;
     if (!g_nft_ready && arbiter_nft_init() != 0) return -1;
 
-    if (!victim || strcmp(victim, "*") == 0) {
+    if (g_nft_named_sets) {
+        char tbuf[24];
+        if (ttl_sec > 0) snprintf(tbuf, sizeof(tbuf), "%ds", ttl_sec);
+        if (is_all) {
+            const char *setname = ip_v6 ? "blocked_v6" : "blocked_v4";
+            int rc = (ttl_sec > 0)
+                ? nft_execv("add", "element", "inet", "ashwire_sb", setname,
+                            "{", ip, "timeout", tbuf, "}", NULL)
+                : nft_execv("add", "element", "inet", "ashwire_sb", setname,
+                            "{", ip, "}", NULL);
+            if (rc != 0) return -1;
+            if (ip_v6) g_nft_v6_cnt++;
+            else       g_nft_v4_cnt++;
+            return 0;
+        }
+        const char *pset = ip_v6 ? "blocked_pairs_v6" : "blocked_pairs_v4";
+        int rc = (ttl_sec > 0)
+            ? nft_execv("add", "element", "inet", "ashwire_sb", pset,
+                        "{", victim, ".", ip, "timeout", tbuf, "}", NULL)
+            : nft_execv("add", "element", "inet", "ashwire_sb", pset,
+                        "{", victim, ".", ip, "}", NULL);
+        if (rc != 0) return -1;
+        g_nft_pair_cnt++;
+        return 0;
+    }
+
+    /* Fallback if kernel nftables doesn't support timeout sets */
+    const char *fam = ip_v6 ? "ip6" : "ip";
+    if (is_all) {
         return nft_execv("add", "rule", "inet", "ashwire_sb", "ashwire_sb",
-                         "ip", "daddr", ip, "drop", NULL) == 0 ? 0 : -1;
+                         fam, "daddr", ip, "drop", NULL) == 0 ? 0 : -1;
     }
     if (nft_execv("add", "rule", "inet", "ashwire_sb", "ashwire_sb",
-                  "ip", "saddr", victim, "ip", "daddr", ip, "drop", NULL) != 0)
+                  fam, "saddr", victim, fam, "daddr", ip, "drop", NULL) != 0)
         return -1;
-    if (nft_execv("add", "rule", "inet", "ashwire_sb", "ashwire_sb",
-                  "ip", "saddr", ip, "ip", "daddr", victim, "drop", NULL) != 0) {
-        nft_execv("delete", "rule", "inet", "ashwire_sb", "ashwire_sb",
-                  "ip", "saddr", victim, "ip", "daddr", ip, "drop", NULL);
-        return -1;
-    }
+    nft_execv("add", "rule", "inet", "ashwire_sb", "ashwire_sb",
+              fam, "saddr", ip, fam, "daddr", victim, "drop", NULL);
     return 0;
 }
 
+int arbiter_nft_block_ip(const char *victim, const char *ip) {
+    return arbiter_nft_block_ip_ttl(victim, ip, 0);
+}
+
 int arbiter_nft_unblock_ip(const char *victim, const char *ip) {
-    if (!g_nft_ready || !arbiter_validate_ipv4(ip)) return -1;
-    if (!victim || strcmp(victim, "*") == 0) {
-        return nft_execv("delete", "rule", "inet", "ashwire_sb", "ashwire_sb",
-                         "ip", "daddr", ip, "drop", NULL) == 0 ? 0 : -1;
+    int ip_v4 = arbiter_validate_ipv4(ip);
+    int ip_v6 = (!ip_v4) && arbiter_validate_ipv6(ip);
+    if (!g_nft_ready || (!ip_v4 && !ip_v6)) return -1;
+
+    int is_all = (!victim || !victim[0] || strcmp(victim, "*") == 0);
+    if (!is_all) {
+        int v_v4 = arbiter_validate_ipv4(victim);
+        int v_v6 = (!v_v4) && arbiter_validate_ipv6(victim);
+        if ((ip_v4 && !v_v4) || (ip_v6 && !v_v6)) return -1;
     }
-    if (!arbiter_validate_ipv4(victim)) return -1;
+
+    if (g_nft_named_sets) {
+        if (is_all) {
+            const char *setname = ip_v6 ? "blocked_v6" : "blocked_v4";
+            int rc = nft_execv("delete", "element", "inet", "ashwire_sb", setname,
+                               "{", ip, "}", NULL);
+            if (rc == 0) {
+                if (ip_v6 && g_nft_v6_cnt > 0) g_nft_v6_cnt--;
+                else if (ip_v4 && g_nft_v4_cnt > 0) g_nft_v4_cnt--;
+            }
+            return rc == 0 ? 0 : -1;
+        }
+        const char *pset = ip_v6 ? "blocked_pairs_v6" : "blocked_pairs_v4";
+        int rc = nft_execv("delete", "element", "inet", "ashwire_sb", pset,
+                           "{", victim, ".", ip, "}", NULL);
+        if (rc == 0 && g_nft_pair_cnt > 0) g_nft_pair_cnt--;
+        return rc == 0 ? 0 : -1;
+    }
+
+    const char *fam = ip_v6 ? "ip6" : "ip";
+    if (is_all) {
+        return nft_execv("delete", "rule", "inet", "ashwire_sb", "ashwire_sb",
+                         fam, "daddr", ip, "drop", NULL) == 0 ? 0 : -1;
+    }
     nft_execv("delete", "rule", "inet", "ashwire_sb", "ashwire_sb",
-              "ip", "saddr", victim, "ip", "daddr", ip, "drop", NULL);
+              fam, "saddr", victim, fam, "daddr", ip, "drop", NULL);
     nft_execv("delete", "rule", "inet", "ashwire_sb", "ashwire_sb",
-              "ip", "saddr", ip, "ip", "daddr", victim, "drop", NULL);
+              fam, "saddr", ip, fam, "daddr", victim, "drop", NULL);
     return 0;
+}
+
+void arbiter_nft_get_status(ArbiterNftStatus *out) {
+    if (!out) return;
+    memset(out, 0, sizeof(*out));
+    out->available     = arbiter_nft_available();
+    out->ready         = g_nft_ready;
+    out->named_sets    = g_nft_named_sets;
+    out->v4_elements   = g_nft_v4_cnt;
+    out->v6_elements   = g_nft_v6_cnt;
+    out->pair_elements = g_nft_pair_cnt;
+    snprintf(out->table_name, sizeof(out->table_name), "inet ashwire_sb");
 }
 
 /* ---------- Opsiyonel DoH/DoT engelleme -------------------------------- */

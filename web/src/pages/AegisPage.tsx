@@ -41,6 +41,9 @@ export function AegisPage({ isAdmin }: { isAdmin: boolean }) {
   const [rActions, setRActions] = useState((1 << 2) | (1 << 6));
   const [rTtl, setRTtl] = useState(300);
   const [rCooldown, setRCooldown] = useState(90);
+  const [rWhUrl, setRWhUrl] = useState('');
+  const [rWhFmt, setRWhFmt] = useState('generic');
+  const [rWhAuth, setRWhAuth] = useState('');
 
   // Safelist form
   const [safeVal, setSafeVal] = useState('');
@@ -82,6 +85,9 @@ export function AegisPage({ isAdmin }: { isAdmin: boolean }) {
     setRActions((1 << 2) | (1 << 6));
     setRTtl(300);
     setRCooldown(90);
+    setRWhUrl('');
+    setRWhFmt('generic');
+    setRWhAuth('');
     setRuleModalOpen(true);
   }
 
@@ -97,6 +103,9 @@ export function AegisPage({ isAdmin }: { isAdmin: boolean }) {
     setRActions(r.actions);
     setRTtl(r.ttl_sec);
     setRCooldown(r.cooldown_sec);
+    setRWhUrl(r.webhook_url || '');
+    setRWhFmt(r.webhook_fmt || 'generic');
+    setRWhAuth('');
     setRuleModalOpen(true);
   }
 
@@ -114,6 +123,9 @@ export function AegisPage({ isAdmin }: { isAdmin: boolean }) {
         pattern: rPattern.trim(),
         target_ip: rTargetIp.trim(),
         action_domain: editingRule?.action_domain || '',
+        webhook_url: rWhUrl.trim(),
+        webhook_fmt: rWhFmt,
+        webhook_auth: rWhAuth.trim() || undefined,
         rl_down_kbps: editingRule?.rl_down_kbps || 0,
         rl_up_kbps: editingRule?.rl_up_kbps || 0,
         actions: rActions,
@@ -229,6 +241,10 @@ export function AegisPage({ isAdmin }: { isAdmin: boolean }) {
             <div className="aegis-mode-desc">
               <span className="dot dot-amber" aria-hidden="true" />
               <span>{curMode.desc}</span>
+            </div>
+            <div className="mono muted" style={{ fontSize: 11, marginTop: 6 }}>
+              {modeInfo?.event_driven_active ? 'Event-Driven <5ms Listener' : 'Polling'} ·{' '}
+              {(modeInfo?.avg_latency_ms ?? 0).toFixed(2)} ms avg · Ref Blocks: {modeInfo?.refcounted_blocks ?? 0} · WH {modeInfo?.webhook_sent ?? 0}/{modeInfo?.webhook_queued ?? 0}
             </div>
           </div>
 
@@ -878,6 +894,8 @@ export function AegisPage({ isAdmin }: { isAdmin: boolean }) {
                   { bit: 1 << 5, label: 'Port Scan' },
                   { bit: 1 << 6, label: 'Save Packets' },
                   { bit: 1 << 0, label: 'Notify' },
+                  { bit: 1 << 7, label: 'Webhook SOAR' },
+                  { bit: 1 << 8, label: 'Playbook Chain (PCAP→SONAR→KEV)' },
                 ].map((a) => (
                   <label key={a.bit} className="aegis-check-label">
                     <input
@@ -889,6 +907,41 @@ export function AegisPage({ isAdmin }: { isAdmin: boolean }) {
                   </label>
                 ))}
               </div>
+              {(rActions & (1 << 7)) !== 0 && (
+                <div className="grid-2" style={{ gap: 8 }}>
+                  <div className="field">
+                    <label className="field-label">Webhook URL</label>
+                    <input
+                      className="input mono"
+                      value={rWhUrl}
+                      onChange={(e) => setRWhUrl(e.target.value)}
+                      placeholder="https://splunk:8088/services/collector"
+                    />
+                  </div>
+                  <div className="field">
+                    <label className="field-label">Format</label>
+                    <select className="select" value={rWhFmt} onChange={(e) => setRWhFmt(e.target.value)}>
+                      <option value="generic">Generic JSON</option>
+                      <option value="splunk_hec">Splunk HEC</option>
+                      <option value="thehive">TheHive</option>
+                      <option value="pagerduty">PagerDuty v2</option>
+                      <option value="jira">Jira</option>
+                      <option value="slack">Slack</option>
+                      <option value="discord">Discord</option>
+                      <option value="telegram">Telegram</option>
+                    </select>
+                  </div>
+                  <div className="field" style={{ gridColumn: '1 / -1' }}>
+                    <label className="field-label">Auth Token / Routing Key / Chat ID</label>
+                    <input
+                      className="input mono"
+                      value={rWhAuth}
+                      onChange={(e) => setRWhAuth(e.target.value)}
+                      placeholder="HEC token, Bearer key, PagerDuty routing_key, or Telegram chat_id"
+                    />
+                  </div>
+                </div>
+              )}
               <div className="dialog-footer">
                 <Dialog.Close asChild>
                   <button type="button" className="btn">

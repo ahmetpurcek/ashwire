@@ -361,6 +361,11 @@ void ids_demo_set_stats(uint64_t pkts, uint64_t alerts, int trackers,
                         uint32_t active_flows, uint32_t host_count,
                         uint64_t suppressed_fps);
 
+/* Faz 4: Virtual clock (for offline PCAP replay) & isolated sandbox mode */
+void ids_set_virtual_clock(double ts_sec);
+void ids_sandbox_begin(IdsGuiAlert *sink, int sink_cap, int *sink_count);
+void ids_sandbox_end(void);
+
 #endif /* WARDEN_H */
 
 

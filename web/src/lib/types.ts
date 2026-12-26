@@ -522,6 +522,13 @@ export interface AegisModeInfo {
   total_applied?: number;
   total_reverted: number;
   total_expired?: number;
+  event_driven_active?: boolean;
+  event_driven_hits?: number;
+  avg_latency_ms?: number;
+  webhook_queued?: number;
+  webhook_sent?: number;
+  webhook_failed?: number;
+  refcounted_blocks?: number;
 }
 
 export interface AegisRule {
@@ -536,6 +543,9 @@ export interface AegisRule {
   pattern: string;
   target_ip?: string;
   action_domain?: string;
+  webhook_url?: string;
+  webhook_fmt?: string;
+  has_webhook_auth?: boolean;
   rl_down_kbps?: number;
   rl_up_kbps?: number;
   actions: number;

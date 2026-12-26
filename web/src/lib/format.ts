@@ -107,6 +107,7 @@ export function decodeAegisActions(mask: number, rlDown?: number, rlUp?: number)
   if (mask & (1 << 6)) out.push({ label: 'Save Packets', tone: 'pill-amber' });
   if (mask & (1 << 0)) out.push({ label: 'Notify', tone: '' });
   if (mask & (1 << 7)) out.push({ label: 'Webhook', tone: 'pill-steel' });
+  if (mask & (1 << 8)) out.push({ label: 'Playbook Chain', tone: 'pill-critical' });
   return out;
 }
 

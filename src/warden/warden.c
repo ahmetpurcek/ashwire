@@ -732,10 +732,24 @@ static uint64_t g_restored_max_seq = 0;
 /* Sprint 3: ek uyari dinleyicileri (flight recorder / kanit PCAP).
  * Mevcut tekli ids_register_alert_cb() API'si aynen korunur; bu dizi
  * yanina eklenen listener'lari tutar, kilit DISINDA cagrilir. */
-#define IDS_MAX_ALERT_LISTENERS 4
+#define IDS_MAX_ALERT_LISTENERS 8
 static ids_alert_cb_t g_alert_listeners[IDS_MAX_ALERT_LISTENERS];
 static void *g_alert_listener_users[IDS_MAX_ALERT_LISTENERS];
 static int g_alert_listener_count = 0;
+
+/* Faz 4: Virtual clock + isolated sandbox state */
+static double       g_ids_virtual_ts     = 0.0;
+static int          g_ids_sandbox_mode   = 0;
+static IdsGuiAlert *g_ids_sandbox_sink   = NULL;
+static int          g_ids_sandbox_cap    = 0;
+static int         *g_ids_sandbox_cnt    = NULL;
+
+static inline time_t ids_now_sec(void) {
+    return (g_ids_virtual_ts > 0.0) ? (time_t)g_ids_virtual_ts : time(NULL);
+}
+static inline double ids_now_dbl(void) {
+    return (g_ids_virtual_ts > 0.0) ? g_ids_virtual_ts : (double)time(NULL);
+}
 
 /* ==================================================================
  *   TRACKER — eşik analizi için akış sayaçları
@@ -844,14 +858,14 @@ static IdsTracker *ids_tracker_get(const char *key) {
         ids_tracker_clear(victim);   /* bitmap'i de birakir */
         strncpy(victim->key, key, sizeof(victim->key) - 1);
         victim->active = 1;
-        victim->window_start = time(NULL);
+        victim->window_start = ids_now_sec();
         return victim;
     }
     IdsTracker *t = &g_trackers[g_tracker_count++];
     ids_tracker_clear(t);
     strncpy(t->key, key, sizeof(t->key) - 1);
     t->active = 1;
-    t->window_start = time(NULL);
+    t->window_start = ids_now_sec();
     return t;
 }
 
@@ -866,7 +880,7 @@ static IdsTracker *ids_tracker_peek(const char *key) {
 }
 
 static void ids_tracker_reset_if_expired(IdsTracker *t) {
-    time_t now = time(NULL);
+    time_t now = ids_now_sec();
     if (now - t->window_start > IDS_WINDOW_SEC) {
         t->count = 0;
         t->unique_len = 0;
@@ -961,7 +975,7 @@ static void ids_tracker_long_reset(IdsTracker *t, time_t now) {
 }
 
 static void ids_tracker_long_tick(IdsTracker *t) {
-    time_t now = time(NULL);
+    time_t now = ids_now_sec();
     if (t->long_start == 0 || t->long_last == 0) {
         t->long_start = now;
         t->long_last  = now;
@@ -1002,7 +1016,7 @@ static void ids_tracker_long_bits_add(IdsTracker *t, uint32_t v) {
 }
 
 static void ids_tracker_long_bump(IdsTracker *t, uint32_t v) {
-    time_t now = time(NULL);
+    time_t now = ids_now_sec();
     ids_tracker_long_tick(t);
     t->long_count++;
     t->long_last = now;
@@ -1044,7 +1058,7 @@ static int ids_tracker_long_scan(const IdsTracker *t) {
 }
 
 static int ids_tracker_can_alert(IdsTracker *t) {
-    time_t now = time(NULL);
+    time_t now = ids_now_sec();
     if (now - t->last_alert < IDS_ALERT_COOLDOWN) return 0;
     t->last_alert = now;
     return 1;
@@ -1096,7 +1110,7 @@ static int g_dedup_count = 0;
 /* 1 döner: yayınla; 0 döner: bastır (suppressed_fps++). */
 static int ids_dedup_check(const char *sig, uint32_t att, uint32_t vic) {
     if (!sig) return 1;
-    time_t now = time(NULL);
+    time_t now = ids_now_sec();
     char key[96];
     snprintf(key, sizeof(key), "%s|%u|%u", sig, att, vic);
     for (int i = 0; i < g_dedup_count; i++) {
@@ -1553,7 +1567,7 @@ static int ids_raise_alert_ev(const char *sig, const char *sev, double score,
     ids_pi_endpoints_str(pi, att_s, sizeof(att_s), vic_s, sizeof(vic_s), &att, &vic);
 
     /* Persistent False-Positive Suppression check */
-    if (ids_is_suppressed_locked(sig, att_s, vic_s, desc)) {
+    if (!g_ids_sandbox_mode && ids_is_suppressed_locked(sig, att_s, vic_s, desc)) {
         g_ids.suppressed_fps++;
         platform_mutex_unlock(&g_ids_lock);
         return -1;
@@ -1576,19 +1590,24 @@ static int ids_raise_alert_ev(const char *sig, const char *sev, double score,
                  "low evidence (confidence %u/100)", (unsigned)conf);
     }
 
+    IdsGuiAlert sb_local;
     IdsGuiAlert *a;
-    if (g_alert_count >= IDS_MAX_ALERTS) {
+    uint64_t my_seq = 0;
+    if (g_ids_sandbox_mode) {
+        a = &sb_local;
+    } else if (g_alert_count >= IDS_MAX_ALERTS) {
         /* En eskiyi düşür (sondan kopyala) */
         memmove(&g_alert_buf[0], &g_alert_buf[1],
                 sizeof(IdsGuiAlert) * (IDS_MAX_ALERTS - 1));
         g_alert_count = IDS_MAX_ALERTS;
         a = &g_alert_buf[IDS_MAX_ALERTS - 1];
+        my_seq = ++g_alert_seq;
     } else {
         a = &g_alert_buf[g_alert_count++];
+        my_seq = ++g_alert_seq;
     }
 
     memset(a, 0, sizeof(*a));
-    uint64_t my_seq = ++g_alert_seq;
     a->alert_seq = my_seq;
     strncpy(a->sig_name, sig, sizeof(a->sig_name) - 1);
     snprintf(a->src_ip, sizeof(a->src_ip), "%s", att_s);
@@ -1625,13 +1644,22 @@ static int ids_raise_alert_ev(const char *sig, const char *sev, double score,
                                        a->description, sizeof(a->description));
     out_sev = a->severity;
     score = a->score;
-    snprintf(a->sensor_id, sizeof(a->sensor_id), "local");
-    time_t now = time(NULL);
+    snprintf(a->sensor_id, sizeof(a->sensor_id), "%s", g_ids_sandbox_mode ? "sandbox" : "local");
+    time_t now = ids_now_sec();
     struct tm tmv;
     if (localtime_r(&now, &tmv)) {
         strftime(a->timestamp, sizeof(a->timestamp), "%H:%M:%S", &tmv);
     } else {
         strncpy(a->timestamp, "--:--:--", sizeof(a->timestamp) - 1);
+    }
+
+    if (g_ids_sandbox_mode) {
+        /* Isolated sandbox: capture alert in caller sink; ZERO live memory / SQLite / AEGIS / Notifier writes! */
+        if (g_ids_sandbox_sink && g_ids_sandbox_cnt && *g_ids_sandbox_cnt < g_ids_sandbox_cap) {
+            g_ids_sandbox_sink[(*g_ids_sandbox_cnt)++] = *a;
+        }
+        platform_mutex_unlock(&g_ids_lock);
+        return 0;
     }
 
     g_ids.total_alerts++;
@@ -1808,12 +1836,13 @@ static void ids_raise_or_update_long(const char *sig, const char *sev,
                                      const char *desc, uint8_t ev_bits,
                                      IdsTracker *t) {
     uint8_t conf = (ev_bits == 0) ? 100 : ids_calc_confidence(ev_bits, sev);
-    time_t now = time(NULL);
+    time_t now = ids_now_sec();
     if (t && now - t->long_last_alert >= IDS_ALERT_COOLDOWN) {
         t->long_last_alert = now;
         if (ids_raise_alert_ev(sig, sev, score, pi, desc, ev_bits) >= 0)
             return;
     }
+    if (g_ids_sandbox_mode) return;
     /* Yayinlanamadi: olayin MEVCUT satirini guncellemeyi dene. */
     if (ids_aggregate_alert(sig, pi, desc, ev_bits, conf)) return;
     /* Ne yayin ne guncellenecek satir var (liste temizlenmis / dusmus):
@@ -1970,7 +1999,7 @@ static void ids_fastflux_observe(const IdsPktInfo *pi) {
     /* Ignore local/noise domains */
     if (strstr(reg, ".local") || strstr(reg, ".arpa") || strstr(reg, ".lan")) return;
 
-    time_t now = time(NULL);
+    time_t now = ids_now_sec();
     int slot = -1, free_i = -1, old_i = 0;
     for (int i = 0; i < IDS_FF_MAX; i++) {
         if (g_fastflux[i].active && now - g_fastflux[i].first_seen > IDS_FF_WINDOW)
@@ -3560,7 +3589,7 @@ static int ids_is_self_control_plane(uint32_t dst_ip, uint16_t dst_port) {
 static void ids_ext_check(const IdsPktInfo *pi, const PacketRecord *pkt) {
     if (!pi) return;
     double ts = pkt ? pkt->timestamp : 0;
-    if (ts <= 0) ts = (double)time(NULL);
+    if (ts <= 0) ts = ids_now_dbl();
     char hit[128], desc[256];
 
     /* --- Telemetry Meta-Log: Flow + HTTP + SMB/SSH/RDP/Kerberos --- */
@@ -4142,7 +4171,7 @@ static IdsMalPortState *ids_malport_find(uint32_t listener, uint32_t client,
 
 static IdsMalPortState *ids_malport_alloc(uint32_t listener, uint32_t client,
                                           uint16_t port, int level) {
-    time_t now = time(NULL);
+    time_t now = ids_now_sec();
     IdsMalPortState *victim = NULL;
     for (int i = 0; i < g_malport_count; i++) {
         IdsMalPortState *m = &g_malport[i];
@@ -4186,7 +4215,7 @@ static void ids_malport_feed(const IdsPktInfo *pi) {
      * dusulur — suphe zamanla gecerliligini yitirir; yoksa eski kayitlar
      * kabi doldurup gercek kayitlari geri donusturur (kayit basina bir
      * karsilastirma maliyeti). */
-    time_t now0 = time(NULL);
+    time_t now0 = ids_now_sec();
     for (int i = 0; i < g_malport_count; i++) {
         if (g_malport[i].active &&
             now0 - g_malport[i].last_seen > IDS_MP_TIMEOUT)
@@ -4265,7 +4294,7 @@ static void ids_malport_feed(const IdsPktInfo *pi) {
     } else {
         m->data_seen = 1;
     }
-    m->last_seen = time(NULL);
+    m->last_seen = ids_now_sec();
 
     /* Kapi: gercek istemci temasi (SYN geldi + dinleyici SYN-ACK ile
      * cevapladi) ilk baglantida uyari uretir; eskiden 2. baglanti veya veri
@@ -4323,7 +4352,7 @@ static void ids_malport_feed(const IdsPktInfo *pi) {
                       (m->level == 1) ? "Suspicious Listener (High-Risk Port)" :
                                         "External Access to High Listener Port";
     int ai = ids_raise_alert_ev(sig, sev, score, pi, desc, ev);
-    if (ai >= 0) {
+    if (ai >= 0 && !g_ids_sandbox_mode) {
         /* Port sahibi saldırgandır: GUI yön göstergesi */
         platform_mutex_lock(&g_ids_lock);
         g_alert_buf[ai].port_owner_attacker = 1;
@@ -4375,7 +4404,7 @@ static int g_cw_sess_count = 0;
 /* Oturum bul/olustur; dolduysa en eski kayit geri donusturulur. */
 static CwSession *cw_session_get(uint32_t cip, uint32_t sip, uint16_t cport,
                                  uint16_t sport, const char *proto, int create) {
-    time_t now = time(NULL);
+    time_t now = ids_now_sec();
     for (int i = 0; i < g_cw_sess_count; i++) {
         CwSession *s = &g_cw_sess[i];
         if (!s->active) continue;
@@ -5671,7 +5700,7 @@ static int ids_ip6_is_zero(const uint8_t ip6[16]) {
 }
 
 static void ids_check_ipv6_rules(const IdsPktInfo *pi) {
-    time_t now = time(NULL);
+    time_t now = ids_now_sec();
     char desc[192], key[96];
 
     /* 1. Rogue IPv6 Router Advertisement (ICMPv6 type 134) */
@@ -6083,7 +6112,13 @@ int ids_add_alert_listener(ids_alert_cb_t cb, void *user) {
     if (!cb) return -1;
     if (g_ids_initialized) platform_mutex_lock(&g_ids_lock);
     int rc = -1;
-    if (g_alert_listener_count < IDS_MAX_ALERT_LISTENERS) {
+    for (int i = 0; i < g_alert_listener_count; i++) {
+        if (g_alert_listeners[i] == cb && g_alert_listener_users[i] == user) {
+            rc = 0;
+            break;
+        }
+    }
+    if (rc < 0 && g_alert_listener_count < IDS_MAX_ALERT_LISTENERS) {
         g_alert_listeners[g_alert_listener_count] = cb;
         g_alert_listener_users[g_alert_listener_count] = user;
         g_alert_listener_count++;
@@ -6193,8 +6228,8 @@ void ids_process_packet_dlt(int dlt, const PacketRecord *pkt,
      * dolu liste = yalnizca listedeki IP'lere ait paketler geciyor. */
     if (!ids_scope_allows(&pi)) return;
 
-    /* LAN katmanı: IPv4/ARP akış ve host tablosu */
-    if (pi.is_ipv4 || pi.is_arp) {
+    /* LAN katmanı: IPv4/ARP akış ve host tablosu (izole sandbox modunda canlı tablolar kirletilmez) */
+    if (!g_ids_sandbox_mode && (pi.is_ipv4 || pi.is_arp)) {
         ids_flow_update(&pi, pkt);
         ids_flow_analysis();
     }
@@ -7424,6 +7459,83 @@ void ids_ingest_remote_flow(const char *sensor_id, const char *src_ip,
     if (sh) { sh->sent_pkts += pkt_count; sh->last_seen = time(NULL); }
     if (dh) { dh->recv_pkts += pkt_count; dh->last_seen = time(NULL); }
     g_ids.total_pkts_processed += pkt_count;
+    platform_mutex_unlock(&g_ids_lock);
+}
+
+/* ==================== Faz 4: Virtual Clock & Isolated PCAP Sandbox ==================== */
+
+static IdsAgent       g_sb_saved_ids;
+static IdsTracker    *g_sb_saved_trackers = NULL;
+static int            g_sb_saved_tracker_n = 0;
+static IdsDedupEntry *g_sb_saved_dedup = NULL;
+static int            g_sb_saved_dedup_n = 0;
+static int            g_sb_saved_alert_n = 0;
+static uint64_t       g_sb_saved_alert_seq = 0;
+
+void ids_set_virtual_clock(double ts_sec) {
+    platform_mutex_lock(&g_ids_lock);
+    g_ids_virtual_ts = (ts_sec > 0.0) ? ts_sec : 0.0;
+    platform_mutex_unlock(&g_ids_lock);
+}
+
+void ids_sandbox_begin(IdsGuiAlert *sink, int sink_cap, int *sink_count) {
+    platform_mutex_lock(&g_ids_lock);
+    if (!g_ids_sandbox_mode) {
+        g_sb_saved_ids       = g_ids;
+        g_sb_saved_alert_n   = g_alert_count;
+        g_sb_saved_alert_seq = g_alert_seq;
+        g_sb_saved_tracker_n = g_tracker_count;
+        g_sb_saved_trackers  = (IdsTracker *)malloc(sizeof(g_trackers));
+        if (g_sb_saved_trackers) {
+            memcpy(g_sb_saved_trackers, g_trackers, sizeof(g_trackers));
+            /* Detach live bitmap pointers cleanly without freeing them! */
+            memset(g_trackers, 0, sizeof(g_trackers));
+            g_tracker_count = 0;
+        }
+        g_sb_saved_dedup_n = g_dedup_count;
+        g_sb_saved_dedup   = (IdsDedupEntry *)malloc(sizeof(g_dedup));
+        if (g_sb_saved_dedup) {
+            memcpy(g_sb_saved_dedup, g_dedup, sizeof(g_dedup));
+            memset(g_dedup, 0, sizeof(g_dedup));
+            g_dedup_count = 0;
+        }
+        g_ids_sandbox_sink = sink;
+        g_ids_sandbox_cap  = (sink && sink_cap > 0) ? sink_cap : 0;
+        g_ids_sandbox_cnt  = sink_count;
+        if (sink_count) *sink_count = 0;
+        g_ids_sandbox_mode = 1;
+        telemetry_set_sandbox_mute(1);
+    }
+    platform_mutex_unlock(&g_ids_lock);
+}
+
+void ids_sandbox_end(void) {
+    platform_mutex_lock(&g_ids_lock);
+    if (g_ids_sandbox_mode) {
+        telemetry_set_sandbox_mute(0);
+        /* Free any bitmaps allocated during sandbox replay */
+        for (int i = 0; i < g_tracker_count; i++) ids_tracker_clear(&g_trackers[i]);
+        if (g_sb_saved_trackers) {
+            memcpy(g_trackers, g_sb_saved_trackers, sizeof(g_trackers));
+            free(g_sb_saved_trackers);
+            g_sb_saved_trackers = NULL;
+        }
+        if (g_sb_saved_dedup) {
+            memcpy(g_dedup, g_sb_saved_dedup, sizeof(g_dedup));
+            free(g_sb_saved_dedup);
+            g_sb_saved_dedup = NULL;
+        }
+        g_dedup_count      = g_sb_saved_dedup_n;
+        g_tracker_count    = g_sb_saved_tracker_n;
+        g_ids              = g_sb_saved_ids;
+        g_alert_count      = g_sb_saved_alert_n;
+        g_alert_seq        = g_sb_saved_alert_seq;
+        g_ids_sandbox_sink = NULL;
+        g_ids_sandbox_cap  = 0;
+        g_ids_sandbox_cnt  = NULL;
+        g_ids_sandbox_mode = 0;
+        g_ids_virtual_ts   = 0.0;
+    }
     platform_mutex_unlock(&g_ids_lock);
 }
 

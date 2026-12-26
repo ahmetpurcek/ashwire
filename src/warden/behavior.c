@@ -121,6 +121,56 @@ static uint64_t         g_min_exfil_b   = 10ULL * 1024ULL * 1024ULL; /* 10 MB fl
 static uint64_t         g_anomalies     = 0;
 static uint64_t         g_batch_flushes = 0;
 
+/* Faz 4: Virtual clock & isolated sandbox swap */
+static double           g_beh_virtual_ts = 0.0;
+static int              g_beh_sandbox    = 0;
+static BehHost         *g_saved_hosts    = NULL;
+static BehBeacon       *g_saved_beacons  = NULL;
+static uint64_t         g_saved_anoms    = 0;
+
+static inline time_t beh_now_sec(void) {
+    return (g_beh_virtual_ts > 0.0) ? (time_t)g_beh_virtual_ts : time(NULL);
+}
+
+void behavior_set_virtual_clock(double ts_sec) {
+    pthread_mutex_lock(&g_beh_lock);
+    g_beh_virtual_ts = (ts_sec > 0.0) ? ts_sec : 0.0;
+    pthread_mutex_unlock(&g_beh_lock);
+}
+
+static void beh_alloc_locked(void);
+
+void behavior_sandbox_begin(void) {
+    pthread_mutex_lock(&g_beh_lock);
+    beh_alloc_locked();
+    if (!g_beh_sandbox) {
+        g_saved_hosts   = g_hosts;
+        g_saved_beacons = g_beacons;
+        g_saved_anoms   = g_anomalies;
+        g_hosts         = (BehHost *)calloc(BEH_MAX_HOSTS, sizeof(BehHost));
+        g_beacons       = (BehBeacon *)calloc(BEH_BEACON_SLOTS, sizeof(BehBeacon));
+        g_anomalies     = 0;
+        g_beh_sandbox   = 1;
+    }
+    pthread_mutex_unlock(&g_beh_lock);
+}
+
+void behavior_sandbox_end(void) {
+    pthread_mutex_lock(&g_beh_lock);
+    if (g_beh_sandbox) {
+        free(g_hosts);
+        free(g_beacons);
+        g_hosts          = g_saved_hosts;
+        g_beacons        = g_saved_beacons;
+        g_anomalies      = g_saved_anoms;
+        g_saved_hosts    = NULL;
+        g_saved_beacons  = NULL;
+        g_beh_sandbox    = 0;
+        g_beh_virtual_ts = 0.0;
+    }
+    pthread_mutex_unlock(&g_beh_lock);
+}
+
 /* Pending batched SQLite queues */
 static StorageBehEdge   g_pend_edges[BEH_PEND_EDGES];
 static int              g_pend_edge_n = 0;
@@ -190,6 +240,7 @@ static int beh_is_lolbin_proc(const char *proc) {
 
 static void beh_queue_edge_locked(const char *host_ip, const char *peer_ip,
                                   uint16_t dport, time_t ts) {
+    if (g_beh_sandbox) return;
     if (g_pend_edge_n >= BEH_PEND_EDGES) return;
     StorageBehEdge *e = &g_pend_edges[g_pend_edge_n++];
     memset(e, 0, sizeof(*e));
@@ -201,6 +252,7 @@ static void beh_queue_edge_locked(const char *host_ip, const char *peer_ip,
 
 static void beh_queue_attr_locked(const char *host_ip, const char *kind,
                                   const char *val, time_t ts) {
+    if (g_beh_sandbox) return;
     if (!host_ip || !kind || !val || !val[0]) return;
     /* Deduplicate hours/same attr already in queue */
     for (int i = 0; i < g_pend_attr_n; i++) {
@@ -848,7 +900,7 @@ void behavior_observe_flow(const char *src_ip, const char *dst_ip,
                            uint64_t bytes, const char *process_name,
                            const char *ja4) {
     behavior_observe_flow_at(src_ip, dst_ip, dst_port, proto, direction,
-                             bytes, process_name, ja4, time(NULL));
+                             bytes, process_name, ja4, beh_now_sec());
 }
 
 /* ==================================================================

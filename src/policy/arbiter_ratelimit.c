@@ -346,23 +346,26 @@ static void dc_rl_teardown(void) {
 
 static int dc_rl_kernel_apply(const char *tc, const char *ipt,
                               const char *iface, ArbiterRateLimitRule *r) {
-    if (!r || !arbiter_validate_ipv4(r->target_ip)) return ARB_RL_ERR_ARGS;
+    if (!r || !arbiter_validate_ip(r->target_ip)) return ARB_RL_ERR_ARGS;
     if (!iface || !arbiter_validate_iface(iface)) return ARB_RL_ERR_IFACE;
     if (demo_is_active()) {
         r->down_eff_kbps = r->down_kbps;
         r->up_eff_kbps = r->up_kbps;
         return ARB_RL_OK;
     }
+    int is_v6 = arbiter_validate_ipv6(r->target_ip);
+    const char *proto_kw = is_v6 ? "ipv6" : "ip";
+    const char *match_kw = is_v6 ? "ip6"  : "ip";
     unsigned slot = r->mark & 0xFFFFu;
-    char cls_lan[32], cls_ifb[32], rate[32], mstr[16], prio[16], ip_cidr[40];
+    char cls_lan[32], cls_ifb[32], rate[32], mstr[16], prio[16], ip_cidr[64];
 
     snprintf(mstr, sizeof(mstr), "0x%08x", r->mark);
     snprintf(cls_lan, sizeof(cls_lan), "1:%u", slot);
     snprintf(cls_ifb, sizeof(cls_ifb), "2:%u", slot);
     snprintf(prio, sizeof(prio), "%u", slot);
-    snprintf(ip_cidr, sizeof(ip_cidr), "%s/32", r->target_ip);
+    snprintf(ip_cidr, sizeof(ip_cidr), "%s/%d", r->target_ip, is_v6 ? 128 : 32);
 
-    /* --- Indirme (istenmisse): LAN kok htb + class + L3 u32 dst IP filtresi --- */
+    /* --- Indirme (istenmisse): LAN kok htb + class + L3 u32 dst IPv4/IPv6 filtresi --- */
     if (r->down_kbps > 0) {
         if (dc_rl_ensure_root(tc, iface) != 0) return ARB_RL_ERR_TC;
 
@@ -374,16 +377,13 @@ static int dc_rl_kernel_apply(const char *tc, const char *ipt,
 
         dc_tc_cmd(tc, "filter", "del", iface, "parent", "1:", "prio", prio, NULL);
         if (dc_tc_cmd(tc, "filter", "add", iface, "parent", "1:", "protocol",
-                      "ip", "prio", prio, "u32", "match", "ip", "dst", ip_cidr,
+                      proto_kw, "prio", prio, "u32", "match", match_kw, "dst", ip_cidr,
                       "flowid", cls_lan, NULL) != 0)
             return ARB_RL_ERR_TC;
         r->down_eff_kbps = r->down_kbps;
     }
 
-    /* --- Yukleme (istenmisse): ifb0 hatti + L3 u32 src IP filtresi ---
-     * NOT: tc ingress, netfilter PREROUTING'den ONCE calistigi icin ifb0
-     * uzerinde iptables MARK henuz 0'dir; dogrudan u32 ip src eslesmesi
-     * deterministik olarak hem yerel hem MITM yonlendirilen trafigi yakalar. */
+    /* --- Yukleme (istenmisse): ifb0 hatti + L3 u32 src IPv4/IPv6 filtresi --- */
     if (r->up_kbps > 0) {
         if (dc_rl_ensure_ifb(tc, iface) != 0) return ARB_RL_ERR_IFB;
 
@@ -395,7 +395,7 @@ static int dc_rl_kernel_apply(const char *tc, const char *ipt,
 
         dc_tc_cmd(tc, "filter", "del", ARB_RL_IFB, "parent", "2:", "prio", prio, NULL);
         if (dc_tc_cmd(tc, "filter", "add", ARB_RL_IFB, "parent", "2:",
-                      "protocol", "ip", "prio", prio, "u32", "match", "ip", "src",
+                      "protocol", proto_kw, "prio", prio, "u32", "match", match_kw, "src",
                       ip_cidr, "flowid", cls_ifb, NULL) != 0)
             return ARB_RL_ERR_IFB;
         r->up_eff_kbps = r->up_kbps;
@@ -487,8 +487,7 @@ static void dc_rl_remove_locked(const char *ip, const char *tc,
 }
 
 static int dc_rl_valid_ip(const char *ip) {
-    struct in_addr a;
-    return ip && ip[0] && inet_pton(AF_INET, ip, &a) == 1;
+    return arbiter_validate_ip(ip);
 }
 
 /* ==================================================================

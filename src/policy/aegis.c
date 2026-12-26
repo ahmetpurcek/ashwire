@@ -9,7 +9,9 @@
 #include "app_config.h"
 #include "demo.h"
 #include "warden.h"
+#include "flight_rec.h"
 #include "sonar.h"
+#include "storage.h"
 #include "arbiter.h"
 #include "arbiter_ratelimit.h"
 #include "arp_block.h"
@@ -21,6 +23,7 @@
 #include <errno.h>
 #include <math.h>
 #include <netdb.h>
+#include <pthread.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -77,6 +80,98 @@ static char                g_ag_local_ip[MAX_IP_LEN] = "";
 
 static AegisWatchlistHasFn g_ag_wl_has = NULL;
 static AegisWatchlistFn    g_ag_wl_set = NULL;
+
+/* ===== Faz 4: Event-Driven Alert Queue (<5ms) + Async Retry/Backoff Webhook Queue ===== */
+#define AG_LIVE_Q_CAP 128
+#define AG_WH_Q_CAP    64
+
+typedef struct {
+    IdsGuiAlert alert;
+    uint64_t    seq;
+    double      enqueued_mono;
+} AgLiveAlertItem;
+
+typedef struct {
+    AegisEvent ev;
+    int        attempts;
+    double     next_try_mono;
+} AgWebhookItem;
+
+static pthread_mutex_t g_ag_q_mu = PTHREAD_MUTEX_INITIALIZER;
+static pthread_cond_t  g_ag_q_cv = PTHREAD_COND_INITIALIZER;
+static pthread_t       g_ag_worker_thr;
+static int             g_ag_worker_live = 0;
+static volatile int    g_ag_worker_run  = 0;
+static int             g_ag_listener_reg = 0;
+
+static AgLiveAlertItem g_ag_live_q[AG_LIVE_Q_CAP];
+static int             g_ag_live_head = 0, g_ag_live_tail = 0, g_ag_live_cnt = 0;
+
+static AgWebhookItem   g_ag_wh_q[AG_WH_Q_CAP];
+static int             g_ag_wh_cnt = 0;
+
+static uint64_t        g_ag_ev_driven_hits = 0;
+static double          g_ag_ev_latency_sum_ms = 0.0;
+static uint64_t        g_ag_wh_queued = 0;
+static uint64_t        g_ag_wh_sent   = 0;
+static uint64_t        g_ag_wh_failed = 0;
+
+static void ag_fire_candidate(const AegisRule *rule, const char *ip, const char *mac,
+                              const char *domain, const char *detail,
+                              const char *gw_ip, const char *local_ip,
+                              double now_mono);
+static int  ag_target_matches(const AegisRule *r, const char *ip);
+
+static void ag_persist_event_sqlite(const AegisEvent *ev) {
+    if (!ev || ev->id <= 0 || demo_is_active() || !storage_is_ready()) return;
+    StorageAegisEvent se;
+    memset(&se, 0, sizeof(se));
+    se.id              = ev->id;
+    se.created_ts      = ev->created_ts;
+    se.expires_ts      = ev->expires_ts;
+    se.status          = (int)ev->status;
+    se.rule_id         = ev->rule_id;
+    snprintf(se.rule_name,   sizeof(se.rule_name),   "%.63s",  ev->rule_name);
+    se.trigger_kind    = (int)ev->trigger;
+    se.actions         = ev->actions;
+    se.applied_actions = ev->applied_actions;
+    snprintf(se.target_ip,   sizeof(se.target_ip),   "%.45s",  ev->target_ip);
+    snprintf(se.target_mac,  sizeof(se.target_mac),  "%.17s",  ev->target_mac);
+    snprintf(se.domain,      sizeof(se.domain),      "%.159s", ev->domain);
+    snprintf(se.pcap_path,   sizeof(se.pcap_path),   "%.191s", ev->pcap_path);
+    snprintf(se.webhook_url, sizeof(se.webhook_url), "%.255s", ev->webhook_url);
+    snprintf(se.webhook_fmt, sizeof(se.webhook_fmt), "%.23s",  ev->webhook_fmt);
+    snprintf(se.detail,      sizeof(se.detail),      "%.191s", ev->detail);
+    snprintf(se.outcome,     sizeof(se.outcome),     "%.127s", ev->outcome);
+    se.rl_down_kbps    = ev->rl_down_kbps;
+    se.rl_up_kbps      = ev->rl_up_kbps;
+    se.watchlist_added = ev->watchlist_added;
+    storage_upsert_aegis_event(&se);
+}
+
+static int ag_refcount_locked(unsigned action_bit, const char *target_ip,
+                              const char *domain, int exclude_ev_id) {
+    int cnt = 0;
+    for (int i = 0; i < g_ag_event_n; i++) {
+        const AegisEvent *e = &g_ag_events[i];
+        if (e->id == exclude_ev_id) continue;
+        if (e->status != AEGIS_EV_ACTIVE) continue;
+        if (!(e->applied_actions & action_bit)) continue;
+        if (target_ip && target_ip[0] && strcmp(e->target_ip, target_ip) != 0) continue;
+        if (action_bit == AEGIS_ACT_ARBITER_BLK && domain && domain[0] &&
+            strcasecmp(e->domain, domain) != 0) continue;
+        cnt++;
+    }
+    return cnt;
+}
+
+int aegis_action_refcount(unsigned action_bit, const char *target_ip, const char *domain) {
+    if (!g_ag_inited) return 0;
+    platform_mutex_lock(&g_ag_lock);
+    int c = ag_refcount_locked(action_bit, target_ip, domain, -1);
+    platform_mutex_unlock(&g_ag_lock);
+    return c;
+}
 
 /* ===== Yardimcilar ===== */
 static double ag_now_mono(void) {
@@ -415,7 +510,7 @@ int aegis_dispatch_webhook(const AegisEvent *ev, char *err_out, size_t err_sz) {
         snprintf(body, sizeof(body),
                  "{\"content\":\"**[ASHWIRE AEGIS]** %s on `%s` — %s\"}",
                  erule, eip, edet);
-    } else if (strcasecmp(fmt, "splunk_hec") == 0) {
+    } else if (strcasecmp(fmt, "splunk_hec") == 0 || strcasecmp(fmt, "splunk") == 0) {
         snprintf(body, sizeof(body),
                  "{\"time\":%ld,\"sourcetype\":\"ashwire:aegis\",\"event\":{"
                  "\"rule_id\":%d,\"rule\":\"%s\",\"trigger\":\"%s\","
@@ -439,11 +534,21 @@ int aegis_dispatch_webhook(const AegisEvent *ev, char *err_out, size_t err_sz) {
                  "\"title\":\"[ASHWIRE AEGIS] %s (%s)\",\"text\":\"%s\"}",
                  erule, erule, eip, edet);
     } else if (strcasecmp(fmt, "pagerduty") == 0) {
+        char erkey[128] = "";
+        ag_json_esc(ev->webhook_auth, erkey, sizeof(erkey));
         snprintf(body, sizeof(body),
-                 "{\"event_action\":\"trigger\",\"payload\":{\"summary\":\"[ASHWIRE] %s on %s: %s\","
+                 "{\"routing_key\":\"%s\",\"event_action\":\"trigger\","
+                 "\"payload\":{\"summary\":\"[ASHWIRE] %s on %s: %s\","
                  "\"source\":\"%s\",\"severity\":\"critical\",\"component\":\"ashwire-aegis\","
-                 "\"custom_details\":{\"rule_id\":%d,\"mac\":\"%s\",\"domain\":\"%s\"}}}",
-                 erule, eip, edet, eip, ev->rule_id, emac, edom);
+                 "\"custom_details\":{\"rule_id\":%d,\"mac\":\"%s\",\"domain\":\"%s\",\"pcap\":\"%s\"}}}",
+                 erkey, erule, eip, edet, eip, ev->rule_id, emac, edom, ev->pcap_path);
+    } else if (strcasecmp(fmt, "telegram") == 0) {
+        char echat[128] = "";
+        ag_json_esc(ev->webhook_auth, echat, sizeof(echat));
+        snprintf(body, sizeof(body),
+                 "{\"chat_id\":\"%s\",\"parse_mode\":\"Markdown\","
+                 "\"text\":\"*[ASHWIRE AEGIS SOAR]*\\nRule: `%s`\\nHost: `%s`\\nDetail: %s\\nOutcome: %s\"}",
+                 echat, erule, eip, edet, eout);
     } else if (strcasecmp(fmt, "wazuh") == 0) {
         snprintf(body, sizeof(body),
                  "{\"integration\":\"ashwire\",\"aegis\":{\"rule_id\":%d,\"rule\":\"%s\","
@@ -502,15 +607,36 @@ int aegis_dispatch_webhook(const AegisEvent *ev, char *err_out, size_t err_sz) {
         return -1;
     }
 
-    char req[2304];
+    char auth_hdr[192] = "";
+    if (ev->webhook_auth[0] && !strpbrk(ev->webhook_auth, "\r\n")) {
+        if (strcasecmp(fmt, "splunk_hec") == 0 || strcasecmp(fmt, "splunk") == 0) {
+            snprintf(auth_hdr, sizeof(auth_hdr), "Authorization: Splunk %.127s\r\n", ev->webhook_auth);
+        } else if (strcasecmp(fmt, "thehive") == 0) {
+            snprintf(auth_hdr, sizeof(auth_hdr), "Authorization: Bearer %.127s\r\n", ev->webhook_auth);
+        } else if (strcasecmp(fmt, "jira") == 0) {
+            if (strncasecmp(ev->webhook_auth, "Basic ", 6) == 0 ||
+                strncasecmp(ev->webhook_auth, "Bearer ", 7) == 0)
+                snprintf(auth_hdr, sizeof(auth_hdr), "Authorization: %.127s\r\n", ev->webhook_auth);
+            else
+                snprintf(auth_hdr, sizeof(auth_hdr), "Authorization: Bearer %.127s\r\n", ev->webhook_auth);
+        } else if (strcasecmp(fmt, "pagerduty") != 0 && strcasecmp(fmt, "telegram") != 0) {
+            if (strchr(ev->webhook_auth, ':') != NULL)
+                snprintf(auth_hdr, sizeof(auth_hdr), "%.160s\r\n", ev->webhook_auth);
+            else
+                snprintf(auth_hdr, sizeof(auth_hdr), "Authorization: Bearer %.127s\r\n", ev->webhook_auth);
+        }
+    }
+
+    char req[2560];
     int req_len = snprintf(req, sizeof(req),
         "POST %s HTTP/1.1\r\n"
         "Host: %s:%d\r\n"
-        "User-Agent: Ashwire-AEGIS/1.0\r\n"
+        "User-Agent: Ashwire-AEGIS/2.0\r\n"
+        "%s"
         "Content-Type: application/json\r\n"
         "Content-Length: %zu\r\n"
         "Connection: close\r\n\r\n%s",
-        path, host, port, strlen(body), body);
+        path, host, port, auth_hdr, strlen(body), body);
     if (req_len <= 0 || (size_t)req_len >= sizeof(req)) {
         close(fd);
         if (err_out && err_sz) snprintf(err_out, err_sz, "webhook request truncated");
@@ -688,17 +814,27 @@ static void ag_execute_actions_unlocked(AegisEvent *ev) {
         ag_append_txt(out, sizeof(out), "Notified");
     }
 
-    /* 8. Harici Webhook SOAR (Slack / Discord / Splunk HEC / TheHive / Jira / Generic) */
+    /* 8. Harici Webhook SOAR — Faz 4: non-blocking async queue with retry/backoff */
     if ((ev->actions & AEGIS_ACT_WEBHOOK) && ev->webhook_url[0]) {
-        char wh_err[96] = "";
-        if (aegis_dispatch_webhook(ev, wh_err, sizeof(wh_err)) == 0) {
+        if (aegis_enqueue_webhook(ev) == 0) {
             applied |= AEGIS_ACT_WEBHOOK;
-            ag_append_txt(out, sizeof(out), "Webhook");
+            ag_append_txt(out, sizeof(out), "Webhook queued");
         } else {
             any_fail = 1;
-            char wb[64];
-            snprintf(wb, sizeof(wb), "Webhook err(%.40s)", wh_err[0] ? wh_err : "fail");
-            ag_append_txt(out, sizeof(out), wb);
+            ag_append_txt(out, sizeof(out), "Webhook queue full");
+        }
+    }
+
+    /* 9. Faz 4: Chained SOAR Playbook (FlightRec PCAP -> SONAR -> KEV Quarantine -> Evidence Notify) */
+    if ((ev->actions & AEGIS_ACT_PLAYBOOK_CHAIN) && ev->target_ip[0]) {
+        char csum[128] = "";
+        int crc = aegis_run_playbook_chain(ev->target_ip, ev->target_mac, ev->detail, csum, sizeof(csum));
+        if (crc == 0) {
+            applied |= AEGIS_ACT_PLAYBOOK_CHAIN;
+            ag_append_txt(out, sizeof(out), csum[0] ? csum : "Playbook Chain");
+        } else {
+            any_fail = 1;
+            ag_append_txt(out, sizeof(out), "Chain err");
         }
     }
 
@@ -712,23 +848,114 @@ static void ag_execute_actions_unlocked(AegisEvent *ev) {
              out[0] ? out : "Applied");
 }
 
+int aegis_run_playbook_chain(const char *target_ip, const char *target_mac,
+                             const char *reason, char *summary_out, size_t sz) {
+    if (summary_out && sz) summary_out[0] = '\0';
+    if (!target_ip || !target_ip[0]) return -1;
+
+    char steps[192] = "";
+    char ev_pcap[256] = "";
+
+    /* Step A: Grab on-demand Flight Recorder PCAP snapshot into <data_dir>/evidence/ */
+    char evdir[224] = "";
+    if (ash_data_path("evidence", evdir, sizeof(evdir)) != 0)
+        snprintf(evdir, sizeof(evdir), "/tmp/ashwire/evidence");
+    ash_ensure_dir(evdir, 0700);
+    snprintf(ev_pcap, sizeof(ev_pcap), "%s/chain_%lld.pcap", evdir, (long long)time(NULL));
+    uint32_t pkts = 0;
+    if (flight_rec_dump_ondemand(target_ip, 30, ev_pcap, &pkts) == 0 && pkts > 0) {
+        ag_append_txt(steps, sizeof(steps), "FlightRec PCAP");
+    } else {
+        ev_pcap[0] = '\0';
+    }
+
+    /* Step B: Trigger SONAR quick scan if idle (WARDEN already suppresses self-scan from local_ip) */
+    if (!portscan_is_running()) {
+        portscan_start_top(target_ip, PS_SCAN_CONNECT);
+        ag_append_txt(steps, sizeof(steps), "SONAR Quick");
+    }
+
+    /* Step C: Check SONAR findings for CISA KEV / critical CVE -> auto-quarantine if present */
+    int has_kev = 0;
+    float max_cvss = 0.0f;
+    PortScanResults psr;
+    memset(&psr, 0, sizeof(psr));
+    if (portscan_get_results(target_ip, &psr)) {
+        for (int i = 0; i < psr.ports_count; i++) {
+            for (int c = 0; c < psr.ports[i].vuln_count; c++) {
+                if (psr.ports[i].vulns[c].cvss > max_cvss)
+                    max_cvss = psr.ports[i].vulns[c].cvss;
+                if (psr.ports[i].vulns[c].kev) has_kev = 1;
+            }
+        }
+        portscan_free_results(&psr);
+    }
+
+    if (has_kev || max_cvss >= 9.0f) {
+        if (!aegis_is_protected(target_ip, target_mac, g_ag_gw_ip, g_ag_local_ip)) {
+            if (arp_block_set(target_ip, target_mac ? target_mac : "", 1) >= 0)
+                ag_append_txt(steps, sizeof(steps), has_kev ? "KEV Quarantine" : "CVSS9+ Quarantine");
+        }
+    }
+
+    /* Step D: Emit rich evidence summary card to Notifier (Telegram/Slack/Discord/Syslog) */
+    char nmsg[256];
+    snprintf(nmsg, sizeof(nmsg),
+             "Chain [%s] | KEV=%s CVSS=%.1f | PCAP=%s | %s",
+             steps[0] ? steps : "Triage",
+             has_kev ? "YES" : "no", max_cvss,
+             ev_pcap[0] ? ev_pcap : "none",
+             (reason && reason[0]) ? reason : "CRITICAL SOAR Chain");
+    notifier_emit(NOTIF_EVT_AEGIS, has_kev ? "CRITICAL" : "HIGH",
+                  "AEGIS Playbook Chain", target_ip, "-", nmsg);
+    ag_append_txt(steps, sizeof(steps), "Notified");
+
+    if (summary_out && sz)
+        snprintf(summary_out, sz, "%.127s", steps[0] ? steps : "Chain OK");
+    return 0;
+}
+
 static void ag_revert_actions_unlocked(const AegisEvent *ev, char *out_msg, size_t out_sz) {
     out_msg[0] = '\0';
+    int hold_arp = 0, hold_rl = 0, hold_arb = 0, hold_wl = 0;
+    platform_mutex_lock(&g_ag_lock);
+    if (ev->applied_actions & AEGIS_ACT_ARP_BLOCK)
+        hold_arp = ag_refcount_locked(AEGIS_ACT_ARP_BLOCK, ev->target_ip, NULL, ev->id);
+    if (ev->applied_actions & AEGIS_ACT_RATE_LIMIT)
+        hold_rl = ag_refcount_locked(AEGIS_ACT_RATE_LIMIT, ev->target_ip, NULL, ev->id);
+    if ((ev->applied_actions & AEGIS_ACT_ARBITER_BLK) && ev->domain[0])
+        hold_arb = ag_refcount_locked(AEGIS_ACT_ARBITER_BLK, ev->target_ip, ev->domain, ev->id);
+    if ((ev->applied_actions & AEGIS_ACT_WATCHLIST) && ev->watchlist_added)
+        hold_wl = ag_refcount_locked(AEGIS_ACT_WATCHLIST, ev->target_ip, NULL, ev->id);
+    platform_mutex_unlock(&g_ag_lock);
+
     if (ev->applied_actions & AEGIS_ACT_ARP_BLOCK) {
-        arp_block_set(ev->target_ip, ev->target_mac, 0);
-        ag_append_txt(out_msg, out_sz, "ARP restored");
+        if (hold_arp > 0) ag_append_txt(out_msg, out_sz, "ARP held (ref>1)");
+        else {
+            arp_block_set(ev->target_ip, ev->target_mac, 0);
+            ag_append_txt(out_msg, out_sz, "ARP restored");
+        }
     }
     if (ev->applied_actions & AEGIS_ACT_RATE_LIMIT) {
-        arbiter_ratelimit_remove(ev->target_ip);
-        ag_append_txt(out_msg, out_sz, "Rate limit removed");
+        if (hold_rl > 0) ag_append_txt(out_msg, out_sz, "Rate held (ref>1)");
+        else {
+            arbiter_ratelimit_remove(ev->target_ip);
+            ag_append_txt(out_msg, out_sz, "Rate limit removed");
+        }
     }
     if ((ev->applied_actions & AEGIS_ACT_ARBITER_BLK) && ev->domain[0]) {
-        arbiter_unblock_observed(ev->target_ip, ev->domain);
-        ag_append_txt(out_msg, out_sz, "ARBITER unblocked");
+        if (hold_arb > 0) ag_append_txt(out_msg, out_sz, "ARBITER held (ref>1)");
+        else {
+            arbiter_unblock_observed(ev->target_ip, ev->domain);
+            ag_append_txt(out_msg, out_sz, "ARBITER unblocked");
+        }
     }
     if ((ev->applied_actions & AEGIS_ACT_WATCHLIST) && ev->watchlist_added && g_ag_wl_set) {
-        g_ag_wl_set(ev->target_ip, 0);
-        ag_append_txt(out_msg, out_sz, "Removed from watchlist");
+        if (hold_wl > 0) ag_append_txt(out_msg, out_sz, "Watchlist held (ref>1)");
+        else {
+            g_ag_wl_set(ev->target_ip, 0);
+            ag_append_txt(out_msg, out_sz, "Removed from watchlist");
+        }
     }
     if ((ev->applied_actions & AEGIS_ACT_PCAP_REC) && ev->pcap_path[0]) {
         if (full_monitor_pcap_record_is_active()) {
@@ -737,6 +964,160 @@ static void ag_revert_actions_unlocked(const AegisEvent *ev, char *out_msg, size
         }
     }
     if (!out_msg[0]) snprintf(out_msg, out_sz, "Reverted");
+}
+
+/* ===== Faz 4: Real-Time (<5ms) WARDEN Alert Listener + Async Webhook Worker ===== */
+
+int aegis_enqueue_webhook(const AegisEvent *ev) {
+    if (!ev || !ev->webhook_url[0]) return -1;
+    pthread_mutex_lock(&g_ag_q_mu);
+    if (g_ag_wh_cnt >= AG_WH_Q_CAP) {
+        pthread_mutex_unlock(&g_ag_q_mu);
+        return -1;
+    }
+    AgWebhookItem *it = &g_ag_wh_q[g_ag_wh_cnt++];
+    memset(it, 0, sizeof(*it));
+    it->ev = *ev;
+    it->attempts = 0;
+    it->next_try_mono = ag_now_mono();
+    g_ag_wh_queued++;
+    pthread_cond_signal(&g_ag_q_cv);
+    pthread_mutex_unlock(&g_ag_q_mu);
+    return 0;
+}
+
+static void ag_process_live_alert(const AgLiveAlertItem *item) {
+    if (!item || !g_ag_inited || demo_is_active()) return;
+    const IdsGuiAlert *al = &item->alert;
+    if (al->status == IDS_ALERT_STATUS_FALSEPOS || al->status == IDS_ALERT_STATUS_ACK)
+        return;
+
+    AegisRule rules[AEGIS_MAX_RULES];
+    int rn = 0;
+    AegisMode mode = AEGIS_MODE_OFF;
+    char gw_ip[MAX_IP_LEN], local_ip[MAX_IP_LEN];
+    platform_mutex_lock(&g_ag_lock);
+    mode = g_ag_mode;
+    rn = g_ag_rule_n;
+    if (rn > 0) memcpy(rules, g_ag_rules, (size_t)rn * sizeof(AegisRule));
+    snprintf(gw_ip, sizeof(gw_ip), "%s", g_ag_gw_ip);
+    snprintf(local_ip, sizeof(local_ip), "%s", g_ag_local_ip);
+    if (item->seq > g_ag_last_alert_seq) g_ag_last_alert_seq = item->seq;
+    platform_mutex_unlock(&g_ag_lock);
+
+    if (mode == AEGIS_MODE_OFF || rn <= 0) return;
+
+    int sev = ag_sev_rank(al->severity);
+    const char *offender = al->src_ip[0] ? al->src_ip : al->dst_ip;
+    if (!offender || !offender[0]) return;
+
+    double now_mono = ag_now_mono();
+    int matched_any = 0;
+    for (int r = 0; r < rn; r++) {
+        if (!rules[r].enabled || rules[r].trigger != AEGIS_TRG_IDS_ALERT) continue;
+        if (!ag_target_matches(&rules[r], offender)) continue;
+        if (sev < rules[r].min_sev) continue;
+        if ((int)al->confidence < rules[r].min_conf) continue;
+        if (rules[r].pattern[0]) {
+            char hay[220];
+            snprintf(hay, sizeof(hay), "%.63s %.127s", al->sig_name, al->description);
+            if (!ag_pattern_matches(rules[r].pattern, hay)) continue;
+        }
+        char det[192];
+        snprintf(det, sizeof(det), "%.56s (%.15s, %%%u) -> %.45s:%u",
+                 al->sig_name, al->severity, al->confidence,
+                 al->dst_ip[0] ? al->dst_ip : "-", al->dst_port);
+        ag_fire_candidate(&rules[r], offender, "", "", det, gw_ip, local_ip, now_mono);
+        matched_any = 1;
+    }
+    if (matched_any) {
+        double lat_ms = (ag_now_mono() - item->enqueued_mono) * 1000.0;
+        if (lat_ms < 0.0) lat_ms = 0.0;
+        pthread_mutex_lock(&g_ag_q_mu);
+        g_ag_ev_driven_hits++;
+        g_ag_ev_latency_sum_ms += lat_ms;
+        pthread_mutex_unlock(&g_ag_q_mu);
+    }
+}
+
+static void ag_on_live_alert(const IdsGuiAlert *alert, uint64_t seq, void *user) {
+    (void)user;
+    if (!alert || !g_ag_worker_run) return;
+    pthread_mutex_lock(&g_ag_q_mu);
+    if (g_ag_live_cnt < AG_LIVE_Q_CAP) {
+        AgLiveAlertItem *slot = &g_ag_live_q[g_ag_live_tail];
+        slot->alert = *alert;
+        slot->seq = seq;
+        slot->enqueued_mono = ag_now_mono();
+        g_ag_live_tail = (g_ag_live_tail + 1) % AG_LIVE_Q_CAP;
+        g_ag_live_cnt++;
+        pthread_cond_signal(&g_ag_q_cv);
+    }
+    pthread_mutex_unlock(&g_ag_q_mu);
+}
+
+static void *ag_worker_thread_fn(void *arg) {
+    (void)arg;
+    while (g_ag_worker_run) {
+        AgLiveAlertItem aitem;
+        int has_alert = 0;
+        AgWebhookItem witem;
+        int has_wh = 0;
+
+        pthread_mutex_lock(&g_ag_q_mu);
+        if (g_ag_live_cnt > 0) {
+            aitem = g_ag_live_q[g_ag_live_head];
+            g_ag_live_head = (g_ag_live_head + 1) % AG_LIVE_Q_CAP;
+            g_ag_live_cnt--;
+            has_alert = 1;
+        } else if (g_ag_wh_cnt > 0) {
+            double now = ag_now_mono();
+            int pick = -1;
+            for (int i = 0; i < g_ag_wh_cnt; i++) {
+                if (g_ag_wh_q[i].next_try_mono <= now) { pick = i; break; }
+            }
+            if (pick >= 0) {
+                witem = g_ag_wh_q[pick];
+                for (int k = pick; k < g_ag_wh_cnt - 1; k++) g_ag_wh_q[k] = g_ag_wh_q[k + 1];
+                g_ag_wh_cnt--;
+                has_wh = 1;
+            }
+        }
+        if (!has_alert && !has_wh && g_ag_worker_run) {
+            struct timespec ts;
+            clock_gettime(CLOCK_REALTIME, &ts);
+            ts.tv_nsec += 150000000L; /* 150 ms wakeup for webhook backoff retries */
+            if (ts.tv_nsec >= 1000000000L) { ts.tv_sec++; ts.tv_nsec -= 1000000000L; }
+            pthread_cond_timedwait(&g_ag_q_cv, &g_ag_q_mu, &ts);
+        }
+        pthread_mutex_unlock(&g_ag_q_mu);
+
+        if (has_alert) {
+            ag_process_live_alert(&aitem);
+        }
+        if (has_wh) {
+            char werr[96] = "";
+            if (aegis_dispatch_webhook(&witem.ev, werr, sizeof(werr)) == 0) {
+                pthread_mutex_lock(&g_ag_q_mu);
+                g_ag_wh_sent++;
+                pthread_mutex_unlock(&g_ag_q_mu);
+            } else {
+                witem.attempts++;
+                if (witem.attempts < 3 && g_ag_worker_run) {
+                    /* Exponential backoff: 2s, 6s */
+                    witem.next_try_mono = ag_now_mono() + (double)(witem.attempts == 1 ? 2 : 6);
+                    pthread_mutex_lock(&g_ag_q_mu);
+                    if (g_ag_wh_cnt < AG_WH_Q_CAP) g_ag_wh_q[g_ag_wh_cnt++] = witem;
+                    pthread_mutex_unlock(&g_ag_q_mu);
+                } else {
+                    pthread_mutex_lock(&g_ag_q_mu);
+                    g_ag_wh_failed++;
+                    pthread_mutex_unlock(&g_ag_q_mu);
+                }
+            }
+        }
+    }
+    return NULL;
 }
 
 /* ===== Yasam Dongusu ===== */
@@ -749,15 +1130,74 @@ void aegis_init(void) {
     platform_mutex_lock(&g_ag_lock);
     g_ag_mode = AEGIS_MODE_DRYRUN;
     g_ag_last_alert_seq = 0;
+    g_ag_event_n = 0;
+    g_ag_next_ev_id = 1;
     ag_load_defaults_locked();
     platform_mutex_unlock(&g_ag_lock);
 
-    /* Kayitli konfigurasyon varsa yukle (yoksa varsayilanlar kalir) */
-    if (!demo_is_active()) aegis_load_config();
+    /* Kayitli konfigurasyon & kalici SQLite olay/TTL tablosunu yukle */
+    if (!demo_is_active()) {
+        aegis_load_config();
+        if (storage_is_ready()) {
+            StorageAegisEvent *saved = (StorageAegisEvent *)calloc(AEGIS_MAX_EVENTS, sizeof(StorageAegisEvent));
+            if (saved) {
+                int sn = storage_load_aegis_events(saved, AEGIS_MAX_EVENTS);
+                platform_mutex_lock(&g_ag_lock);
+                for (int i = 0; i < sn && g_ag_event_n < AEGIS_MAX_EVENTS; i++) {
+                    AegisEvent *dst = &g_ag_events[g_ag_event_n++];
+                    memset(dst, 0, sizeof(*dst));
+                    dst->id              = saved[i].id;
+                    dst->created_ts      = saved[i].created_ts;
+                    dst->expires_ts      = saved[i].expires_ts;
+                    dst->status          = (AegisEventStatus)saved[i].status;
+                    dst->rule_id         = saved[i].rule_id;
+                    snprintf(dst->rule_name,   sizeof(dst->rule_name),   "%.63s",  saved[i].rule_name);
+                    dst->trigger         = (AegisTriggerKind)saved[i].trigger_kind;
+                    dst->actions         = saved[i].actions;
+                    dst->applied_actions = saved[i].applied_actions;
+                    snprintf(dst->target_ip,   sizeof(dst->target_ip),   "%.45s",  saved[i].target_ip);
+                    snprintf(dst->target_mac,  sizeof(dst->target_mac),  "%.17s",  saved[i].target_mac);
+                    snprintf(dst->domain,      sizeof(dst->domain),      "%.159s", saved[i].domain);
+                    snprintf(dst->pcap_path,   sizeof(dst->pcap_path),   "%.191s", saved[i].pcap_path);
+                    snprintf(dst->webhook_url, sizeof(dst->webhook_url), "%.255s", saved[i].webhook_url);
+                    snprintf(dst->webhook_fmt, sizeof(dst->webhook_fmt), "%.23s",  saved[i].webhook_fmt);
+                    snprintf(dst->detail,      sizeof(dst->detail),      "%.191s", saved[i].detail);
+                    snprintf(dst->outcome,     sizeof(dst->outcome),     "%.127s", saved[i].outcome);
+                    dst->rl_down_kbps    = saved[i].rl_down_kbps;
+                    dst->rl_up_kbps      = saved[i].rl_up_kbps;
+                    dst->watchlist_added = saved[i].watchlist_added;
+                    if (dst->id >= g_ag_next_ev_id) g_ag_next_ev_id = dst->id + 1;
+                }
+                platform_mutex_unlock(&g_ag_lock);
+                free(saved);
+            }
+        }
+    }
+
+    /* Start event-driven alert & async webhook worker thread */
+    pthread_mutex_lock(&g_ag_q_mu);
+    g_ag_live_head = g_ag_live_tail = g_ag_live_cnt = 0;
+    g_ag_wh_cnt = 0;
+    g_ag_worker_run = 1;
+    if (!g_ag_worker_live && pthread_create(&g_ag_worker_thr, NULL, ag_worker_thread_fn, NULL) == 0)
+        g_ag_worker_live = 1;
+    pthread_mutex_unlock(&g_ag_q_mu);
+
+    if (!g_ag_listener_reg && ids_add_alert_listener(ag_on_live_alert, NULL) == 0)
+        g_ag_listener_reg = 1;
 }
 
 void aegis_cleanup(void) {
     if (!g_ag_inited) return;
+    pthread_mutex_lock(&g_ag_q_mu);
+    g_ag_worker_run = 0;
+    pthread_cond_broadcast(&g_ag_q_cv);
+    pthread_mutex_unlock(&g_ag_q_mu);
+    if (g_ag_worker_live) {
+        pthread_join(g_ag_worker_thr, NULL);
+        g_ag_worker_live = 0;
+    }
+    g_ag_listener_reg = 0;
     if (!demo_is_active()) aegis_save_config();
     platform_mutex_destroy(&g_ag_lock);
     g_ag_inited = 0;
@@ -800,17 +1240,18 @@ int aegis_save_config(void) {
     fprintf(fp, "MODE|%d\n", (int)g_ag_mode);
     for (int i = 0; i < g_ag_rule_n; i++) {
         const AegisRule *r = &g_ag_rules[i];
-        char nm[64], pt[128], tip[MAX_IP_LEN], adom[MAX_DOMAIN_LEN], wurl[256], wfmt[24];
+        char nm[64], pt[128], tip[MAX_IP_LEN], adom[MAX_DOMAIN_LEN], wurl[256], wfmt[24], wauth[128];
         ag_sanitize_field(r->name, nm, sizeof(nm));
         ag_sanitize_field(r->pattern, pt, sizeof(pt));
         ag_sanitize_field(r->target_ip, tip, sizeof(tip));
         ag_sanitize_field(r->action_domain, adom, sizeof(adom));
         ag_sanitize_field(r->webhook_url, wurl, sizeof(wurl));
         ag_sanitize_field(r->webhook_fmt, wfmt, sizeof(wfmt));
-        fprintf(fp, "RULE|%d|%d|%d|%d|%d|%.2f|%u|%d|%d|%d|%d|%s|%s|%s|%s|%s|%s\n",
+        ag_sanitize_field(r->webhook_auth, wauth, sizeof(wauth));
+        fprintf(fp, "RULE|%d|%d|%d|%d|%d|%.2f|%u|%d|%d|%d|%d|%s|%s|%s|%s|%s|%s|%s\n",
                 r->id, r->enabled, (int)r->trigger, r->min_sev, r->min_conf,
                 r->threshold_val, r->actions, r->rl_down_kbps, r->rl_up_kbps,
-                r->ttl_sec, r->cooldown_sec, nm, pt, tip, adom, wurl, wfmt);
+                r->ttl_sec, r->cooldown_sec, nm, pt, tip, adom, wurl, wfmt, wauth);
     }
     for (int i = 0; i < g_ag_safe_n; i++) {
         char val[64], note[64];
@@ -849,11 +1290,11 @@ int aegis_load_config(void) {
             int m = atoi(line + 5);
             if (m >= AEGIS_MODE_OFF && m <= AEGIS_MODE_AUTO) loaded_mode = m;
         } else if (strncmp(line, "RULE|", 5) == 0 && rn < AEGIS_MAX_RULES) {
-            /* 13-17 fields: id|en|trg|sev|conf|thr|act|dn|up|ttl|cd|name|pat[|target_ip|action_domain|webhook_url|webhook_fmt] */
+            /* 13-18 fields: id|en|trg|sev|conf|thr|act|dn|up|ttl|cd|name|pat[|target_ip|action_domain|webhook_url|webhook_fmt|webhook_auth] */
             char *p = line + 5;
-            char *fields[18];
+            char *fields[19];
             int nf = 0;
-            while (nf < 17) {
+            while (nf < 18) {
                 fields[nf++] = p;
                 char *bar = strchr(p, '|');
                 if (!bar) break;
@@ -881,6 +1322,7 @@ int aegis_load_config(void) {
                 if (nf >= 15) snprintf(r->action_domain, sizeof(r->action_domain), "%.159s", fields[14]);
                 if (nf >= 16) snprintf(r->webhook_url, sizeof(r->webhook_url), "%.255s", fields[15]);
                 if (nf >= 17) snprintf(r->webhook_fmt, sizeof(r->webhook_fmt), "%.23s", fields[16]);
+                if (nf >= 18) snprintf(r->webhook_auth, sizeof(r->webhook_auth), "%.127s", fields[17]);
                 if (r->id <= 0) r->id = max_id + 1;
                 if (r->id > max_id) max_id = r->id;
                 rn++;
@@ -1144,6 +1586,7 @@ static void ag_fire_candidate(const AegisRule *rule, const char *ip, const char 
     ev.rl_up_kbps   = rule->rl_up_kbps;
     snprintf(ev.webhook_url, sizeof(ev.webhook_url), "%.255s", rule->webhook_url);
     snprintf(ev.webhook_fmt, sizeof(ev.webhook_fmt), "%.23s", rule->webhook_fmt);
+    snprintf(ev.webhook_auth, sizeof(ev.webhook_auth), "%.127s", rule->webhook_auth);
     snprintf(ev.target_ip, sizeof(ev.target_ip), "%.45s", ip);
     if (mac && mac[0]) snprintf(ev.target_mac, sizeof(ev.target_mac), "%.17s", mac);
     {
@@ -1156,24 +1599,27 @@ static void ag_fire_candidate(const AegisRule *rule, const char *ip, const char 
     if (blocked_safe) {
         ev.status = AEGIS_EV_BLOCKED_SAFE;
         snprintf(ev.outcome, sizeof(ev.outcome), "Protected by safelist / gateway / local guard");
-        ag_push_event_locked(&ev);
+        ev.id = ag_push_event_locked(&ev);
         platform_mutex_unlock(&g_ag_lock);
+        ag_persist_event_sqlite(&ev);
         return;
     }
 
     if (mode == AEGIS_MODE_DRYRUN) {
         ev.status = AEGIS_EV_SIMULATED;
         snprintf(ev.outcome, sizeof(ev.outcome), "Simulation mode (no action taken)");
-        ag_push_event_locked(&ev);
+        ev.id = ag_push_event_locked(&ev);
         platform_mutex_unlock(&g_ag_lock);
+        ag_persist_event_sqlite(&ev);
         return;
     }
 
     if (mode == AEGIS_MODE_APPROVAL) {
         ev.status = AEGIS_EV_PENDING;
         snprintf(ev.outcome, sizeof(ev.outcome), "Awaiting approval");
-        ag_push_event_locked(&ev);
+        ev.id = ag_push_event_locked(&ev);
         platform_mutex_unlock(&g_ag_lock);
+        ag_persist_event_sqlite(&ev);
         return;
     }
 
@@ -1184,8 +1630,9 @@ static void ag_fire_candidate(const AegisRule *rule, const char *ip, const char 
 
     platform_mutex_lock(&g_ag_lock);
     if (ev.status == AEGIS_EV_ACTIVE) g_ag_stat_applied++;
-    ag_push_event_locked(&ev);
+    ev.id = ag_push_event_locked(&ev);
     platform_mutex_unlock(&g_ag_lock);
+    ag_persist_event_sqlite(&ev);
 }
 
 /* ===== Yardimci: hedef kapsam kontrolu + scan icinden IP->MAC bul ===== */
@@ -1237,15 +1684,20 @@ void aegis_tick(const ScanResults *scan) {
     for (int i = 0; i < exp_n; i++) {
         char msg[128];
         ag_revert_actions_unlocked(&expired_list[i], msg, sizeof(msg));
+        AegisEvent snap;
+        int has_snap = 0;
         platform_mutex_lock(&g_ag_lock);
         for (int k = 0; k < g_ag_event_n; k++) {
             if (g_ag_events[k].id == expired_list[i].id) {
                 snprintf(g_ag_events[k].outcome, sizeof(g_ag_events[k].outcome),
                          "Expired: %.105s", msg);
+                snap = g_ag_events[k];
+                has_snap = 1;
                 break;
             }
         }
         platform_mutex_unlock(&g_ag_lock);
+        if (has_snap) ag_persist_event_sqlite(&snap);
     }
 
     /* 2. Baseline ilk kurulumu (ilk ARP taramasi tamamlaninca mevcut agi kaydet) */
@@ -1529,22 +1981,26 @@ int aegis_approve_event(int event_id) {
         }
     }
     platform_mutex_unlock(&g_ag_lock);
+    ag_persist_event_sqlite(&ev);
     return 1;
 }
 
 int aegis_reject_event(int event_id) {
     if (!g_ag_inited || event_id <= 0) return 0;
     int ok = 0;
+    AegisEvent snap;
     platform_mutex_lock(&g_ag_lock);
     for (int i = 0; i < g_ag_event_n; i++) {
         if (g_ag_events[i].id == event_id && g_ag_events[i].status == AEGIS_EV_PENDING) {
             g_ag_events[i].status = AEGIS_EV_REJECTED;
             snprintf(g_ag_events[i].outcome, sizeof(g_ag_events[i].outcome), "Rejected by analyst");
+            snap = g_ag_events[i];
             ok = 1;
             break;
         }
     }
     platform_mutex_unlock(&g_ag_lock);
+    if (ok) ag_persist_event_sqlite(&snap);
     return ok;
 }
 
@@ -1593,15 +2049,20 @@ int aegis_revert_event(int event_id) {
 
     char msg[128];
     ag_revert_actions_unlocked(&ev, msg, sizeof(msg));
+    AegisEvent snap;
+    int has_snap = 0;
     platform_mutex_lock(&g_ag_lock);
     for (int i = 0; i < g_ag_event_n; i++) {
         if (g_ag_events[i].id == event_id) {
             snprintf(g_ag_events[i].outcome, sizeof(g_ag_events[i].outcome),
                      "Reverted: %.105s", msg);
+            snap = g_ag_events[i];
+            has_snap = 1;
             break;
         }
     }
     platform_mutex_unlock(&g_ag_lock);
+    if (has_snap) ag_persist_event_sqlite(&snap);
     return 1;
 }
 
@@ -1686,9 +2147,24 @@ void aegis_get_stats(AegisStats *out) {
         if (g_ag_rules[i].enabled) out->enabled_rules++;
     for (int i = 0; i < g_ag_event_n; i++) {
         if (g_ag_events[i].status == AEGIS_EV_PENDING) out->pending_count++;
-        else if (g_ag_events[i].status == AEGIS_EV_ACTIVE) out->active_count++;
+        else if (g_ag_events[i].status == AEGIS_EV_ACTIVE) {
+            out->active_count++;
+            if (g_ag_events[i].applied_actions & (AEGIS_ACT_ARP_BLOCK | AEGIS_ACT_RATE_LIMIT | AEGIS_ACT_ARBITER_BLK))
+                out->refcounted_blocks++;
+        }
     }
     platform_mutex_unlock(&g_ag_lock);
+
+    pthread_mutex_lock(&g_ag_q_mu);
+    out->event_driven_active = (g_ag_worker_live && g_ag_listener_reg) ? 1 : 0;
+    out->event_driven_hits   = g_ag_ev_driven_hits;
+    out->avg_latency_ms      = (g_ag_ev_driven_hits > 0)
+                                   ? (g_ag_ev_latency_sum_ms / (double)g_ag_ev_driven_hits)
+                                   : 0.0;
+    out->webhook_queued      = g_ag_wh_queued;
+    out->webhook_sent        = g_ag_wh_sent;
+    out->webhook_failed      = g_ag_wh_failed;
+    pthread_mutex_unlock(&g_ag_q_mu);
 }
 
 const char *aegis_mode_name(AegisMode m) {

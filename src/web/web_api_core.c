@@ -1350,7 +1350,9 @@ int web_api_handle_core(struct mg_connection *conn, const WebReqCtx *ctx) {
             ai_json_free(body);
             return web_send_error(conn, 400, "action_type is required");
         }
-        int is_readonly = (strcmp(atype, "focus_host") == 0 || strcmp(atype, "apply_siphon_filter") == 0);
+        int is_readonly = (strcmp(atype, "focus_host") == 0 ||
+                           strcmp(atype, "apply_siphon_filter") == 0 ||
+                           strcmp(atype, "telemetry_hunt") == 0);
         if (!is_readonly && !require_admin(conn, ctx)) {
             ai_json_free(body);
             return 403;
@@ -1370,7 +1372,7 @@ int web_api_handle_core(struct mg_connection *conn, const WebReqCtx *ctx) {
         hooks.on_focus_host = web_ai_hook_focus_host;
 
         char msg[256] = "";
-        int rc = ai_tools_execute_action(ab.data ? ab.data : "", &hooks, msg, sizeof(msg));
+        int rc = ai_tools_execute_signed_action(ab.data ? ab.data : "", &hooks, msg, sizeof(msg));
         ai_buf_free(&ab);
         web_auth_audit(&ctx->session, ctx->client_ip, "ai.execute_action", atype_copy, "", rc == 0 ? 200 : 400);
 
@@ -1385,6 +1387,56 @@ int web_api_handle_core(struct mg_connection *conn, const WebReqCtx *ctx) {
         ai_buf_append_char(&out, '}');
         int sr = web_send_buf(conn, rc == 0 ? 200 : 400, &out);
         ai_buf_free(&out);
+        return sr;
+    }
+
+    /* Faz 4: 1-Click Server-Signed Suricata Rule + FP Suppression + Telemetry KQL Hunt Generator */
+    if (strcmp(u, "/api/ai/alert-proposals") == 0 && strcmp(m, "POST") == 0) {
+        AiJsonVal *body = web_read_json(conn, 4096);
+        if (!body) return web_send_error(conn, 400, "Invalid JSON");
+        uint64_t aseq = (uint64_t)ai_json_obj_int(body, "alert_seq", 0);
+        const char *sig  = ai_json_obj_str(body, "sig_name");
+        if (!sig || !sig[0]) sig = ai_json_obj_str(body, "sig");
+        const char *sip  = ai_json_obj_str(body, "src_ip");
+        const char *dip  = ai_json_obj_str(body, "dst_ip");
+        int dport        = ai_json_obj_int(body, "dst_port", 0);
+        const char *desc = ai_json_obj_str(body, "description");
+        char *jout = (char *)calloc(1, 8192);
+        if (!jout) { ai_json_free(body); return web_send_error(conn, 500, "OOM"); }
+        int cnt = ai_tools_generate_alert_proposals(aseq, sig, sip, dip, (uint16_t)dport, desc, jout, 8192);
+        ai_json_free(body);
+        if (cnt <= 0) { free(jout); return web_send_error(conn, 400, "Failed to generate proposals"); }
+        int sr = web_send_json(conn, 200, jout);
+        free(jout);
+        return sr;
+    }
+
+    /* Faz 4: Alert Story Summarizer & SOC Triage Brief (TR / EN) */
+    if (strcmp(u, "/api/ai/summarize-story") == 0 && strcmp(m, "POST") == 0) {
+        AiJsonVal *body = web_read_json(conn, 4096);
+        const char *ip   = body ? ai_json_obj_str(body, "ip") : NULL;
+        if ((!ip || !ip[0]) && body) ip = ai_json_obj_str(body, "host");
+        const char *lang = body ? ai_json_obj_str(body, "lang") : NULL;
+        int max_a        = body ? ai_json_obj_int(body, "max_alerts", 50) : 50;
+        char ip_cp[46] = "", lang_cp[8] = "tr";
+        if (ip) snprintf(ip_cp, sizeof(ip_cp), "%.45s", ip);
+        if (lang && lang[0]) snprintf(lang_cp, sizeof(lang_cp), "%.7s", lang);
+        if (body) ai_json_free(body);
+
+        char *brief = (char *)calloc(1, 8192);
+        if (!brief) return web_send_error(conn, 500, "OOM");
+        int cnt = ai_tools_summarize_story(ip_cp[0] ? ip_cp : NULL, lang_cp, max_a, brief, 8192);
+        AiBuf b; ai_buf_init(&b);
+        ai_buf_append_char(&b, '{');
+        int f = 1;
+        web_jb_kv_bool(&b, &f, "ok", cnt >= 0);
+        web_jb_kv_int(&b, &f, "alerts_condensed", cnt > 0 ? cnt : 0);
+        web_jb_kv_str(&b, &f, "lang", lang_cp);
+        web_jb_kv_str(&b, &f, "summary", brief);
+        ai_buf_append_char(&b, '}');
+        free(brief);
+        int sr = web_send_buf(conn, 200, &b);
+        ai_buf_free(&b);
         return sr;
     }
 

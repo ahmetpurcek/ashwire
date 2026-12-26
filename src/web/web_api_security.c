@@ -368,10 +368,12 @@ static int handle_warden(struct mg_connection *conn, const WebReqCtx *ctx) {
     }
 
     if (strcmp(u, "/api/warden/traffic-log") == 0 && strcmp(m, "GET") == 0) {
-        char kind[24] = "flows", q[128] = "";
+        char kind[24] = "flows", q[512] = "";
         web_get_query_param(conn, "type", kind, sizeof(kind));
         web_get_query_param(conn, "q", q, sizeof(q));
         int limit = web_get_query_int(conn, "limit", 120);
+        int use_archive = web_get_query_int(conn, "archive", 0);
+        int days = web_get_query_int(conn, "days", 7);
         if (limit < 1) limit = 1;
         if (limit > 500) limit = 500;
 
@@ -380,10 +382,47 @@ static int handle_warden(struct mg_connection *conn, const WebReqCtx *ctx) {
         AiBuf b; ai_buf_init(&b);
         ai_buf_append_str(&b, "{\"type\":");
         ai_buf_append_json_str(&b, kind);
-        ai_buf_appendf(&b, ",\"counts\":{\"flows\":%d,\"dns\":%d,\"tls\":%d,\"http\":%d,\"smb\":%d},\"items\":[",
+        ai_buf_appendf(&b, ",\"archive\":%s,\"days\":%d,\"counts\":{\"flows\":%d,\"dns\":%d,\"tls\":%d,\"http\":%d,\"smb\":%d},\"items\":[",
+                       use_archive ? "true" : "false", days,
                        tst.flow_count, tst.dns_count, tst.tls_count, tst.http_count, tst.smb_count);
 
-        if (strcmp(kind, "dns") == 0) {
+        if (use_archive) {
+            const char *ak = NULL;
+            if (strcmp(kind, "flows") == 0) ak = "flow";
+            else if (strcmp(kind, "dns") == 0 || strcmp(kind, "tls") == 0 ||
+                     strcmp(kind, "http") == 0 || strcmp(kind, "smb") == 0) ak = kind;
+            TelArchiveHit *arr = (TelArchiveHit *)calloc((size_t)limit, sizeof(*arr));
+            int n = arr ? telemetry_search_archive(q, days, ak, arr, limit) : 0;
+            for (int i = 0; i < n; i++) {
+                if (i > 0) ai_buf_append_char(&b, ',');
+                ai_buf_append_char(&b, '{');
+                int f = 1;
+                web_jb_kv_int(&b, &f, "ts", (long long)arr[i].ts);
+                web_jb_kv_int(&b, &f, "last_seen", (long long)arr[i].ts);
+                web_jb_kv_str(&b, &f, "kind", arr[i].kind);
+                web_jb_kv_str(&b, &f, "src_ip", arr[i].src_ip);
+                web_jb_kv_int(&b, &f, "src_port", arr[i].src_port);
+                web_jb_kv_str(&b, &f, "dst_ip", arr[i].dst_ip);
+                web_jb_kv_int(&b, &f, "dst_port", arr[i].dst_port);
+                web_jb_kv_int(&b, &f, "proto", arr[i].proto);
+                web_jb_kv_str(&b, &f, "direction", ids_direction_name(arr[i].direction));
+                web_jb_kv_uint(&b, &f, "packets", (unsigned long long)arr[i].packets);
+                web_jb_kv_uint(&b, &f, "bytes", (unsigned long long)arr[i].bytes);
+                web_jb_kv_str(&b, &f, "domain", arr[i].domain);
+                web_jb_kv_str(&b, &f, "query", arr[i].domain);
+                web_jb_kv_str(&b, &f, "sni", arr[i].domain);
+                web_jb_kv_str(&b, &f, "host", arr[i].domain);
+                web_jb_kv_str(&b, &f, "ja3", arr[i].ja3);
+                web_jb_kv_str(&b, &f, "ja4", arr[i].ja4);
+                web_jb_kv_str(&b, &f, "process_name", arr[i].proc);
+                web_jb_kv_str(&b, &f, "source", arr[i].source);
+                web_jb_kv_str(&b, &f, "detail", arr[i].summary);
+                web_jb_kv_bool(&b, &f, "ti_hit", arr[i].ti_hit);
+                web_jb_kv_bool(&b, &f, "dga_suspect", arr[i].dga_suspect);
+                ai_buf_append_char(&b, '}');
+            }
+            free(arr);
+        } else if (strcmp(kind, "dns") == 0) {
             TelDnsEntry *arr = (TelDnsEntry *)calloc((size_t)limit, sizeof(*arr));
             int n = arr ? telemetry_get_dns(q, arr, limit) : 0;
             for (int i = 0; i < n; i++) {
@@ -482,6 +521,39 @@ static int handle_warden(struct mg_connection *conn, const WebReqCtx *ctx) {
                 ai_buf_append_char(&b, '}');
             }
             free(arr);
+        }
+        ai_buf_append_str(&b, "]}");
+        int rc = web_send_buf(conn, 200, &b);
+        ai_buf_free(&b);
+        return rc;
+    }
+
+    if (strcmp(u, "/api/warden/traffic-log/pivot") == 0 && strcmp(m, "GET") == 0) {
+        char kind[24] = "ip", val[160] = "";
+        web_get_query_param(conn, "kind", kind, sizeof(kind));
+        web_get_query_param(conn, "value", val, sizeof(val));
+        int days = web_get_query_int(conn, "days", 7);
+        if (!val[0]) return web_send_error(conn, 400, "value parameter is required");
+        TelPivotHost hosts[64];
+        int n = telemetry_pivot_hunt(kind, val, days, hosts, 64);
+        AiBuf b; ai_buf_init(&b);
+        ai_buf_append_str(&b, "{\"ok\":true,\"kind\":");
+        ai_buf_append_json_str(&b, kind);
+        ai_buf_append_str(&b, ",\"value\":");
+        ai_buf_append_json_str(&b, val);
+        ai_buf_append_str(&b, ",\"hosts\":[");
+        for (int i = 0; i < n; i++) {
+            if (i > 0) ai_buf_append_char(&b, ',');
+            ai_buf_append_char(&b, '{');
+            int f = 1;
+            web_jb_kv_str(&b, &f, "host_ip", hosts[i].host_ip);
+            web_jb_kv_int(&b, &f, "first_seen", (long long)hosts[i].first_seen);
+            web_jb_kv_int(&b, &f, "last_seen", (long long)hosts[i].last_seen);
+            web_jb_kv_uint(&b, &f, "hit_count", (unsigned long long)hosts[i].hit_count);
+            web_jb_kv_uint(&b, &f, "total_bytes", (unsigned long long)hosts[i].total_bytes);
+            web_jb_kv_str(&b, &f, "protocols", hosts[i].protocols);
+            web_jb_kv_str(&b, &f, "sample_detail", hosts[i].sample_detail);
+            ai_buf_append_char(&b, '}');
         }
         ai_buf_append_str(&b, "]}");
         int rc = web_send_buf(conn, 200, &b);
@@ -1674,6 +1746,92 @@ static int handle_siphon(struct mg_connection *conn, const WebReqCtx *ctx) {
         return sr;
     }
 
+    /* Faz 4: Isolated Virtual-Clock PCAP Replay Sandbox (uploaded bytes OR existing evidence file) */
+    if ((strcmp(u, "/api/siphon/pcap/sandbox") == 0 || strcmp(u, "/api/siphon/evidence/sandbox") == 0) &&
+        strcmp(m, "POST") == 0) {
+        if (!require_admin(conn, ctx)) return 403;
+        char target_path[512] = "";
+        int unlink_after = 0;
+        if (strcmp(u, "/api/siphon/evidence/sandbox") == 0) {
+            AiJsonVal *body = web_read_json(conn, 2048);
+            const char *fn = body ? ai_json_obj_str(body, "filename") : NULL;
+            char fncp[180] = "";
+            if (fn) snprintf(fncp, sizeof(fncp), "%.179s", fn);
+            if (body) ai_json_free(body);
+            if (!web_valid_filename(fncp)) return web_send_error(conn, 400, "Valid evidence filename required");
+            char edir[300] = "";
+            if (ash_data_path("evidence", edir, sizeof(edir)) != 0)
+                snprintf(edir, sizeof(edir), "/tmp/ashwire/evidence");
+            snprintf(target_path, sizeof(target_path), "%s/%s", edir, fncp);
+        } else {
+            size_t blen = 0;
+            char *body = web_read_body(conn, WEB_MAX_UPLOAD_PCAP, &blen);
+            if (!body || blen < 24) { free(body); return web_send_error(conn, 400, "Invalid or too large PCAP upload"); }
+            snprintf(target_path, sizeof(target_path), "/tmp/ashwire_sandbox_%u_%lld.pcap",
+                     (unsigned)getpid(), (long long)time(NULL));
+            FILE *f = fopen(target_path, "wb");
+            if (!f) { free(body); return web_send_error(conn, 500, "Unable to stage sandbox PCAP"); }
+            fwrite(body, 1, blen, f);
+            fclose(f);
+            free(body);
+            unlink_after = 1;
+        }
+
+        SiphonSandboxReport *rep = (SiphonSandboxReport *)calloc(1, sizeof(*rep));
+        if (!rep) {
+            if (unlink_after) unlink(target_path);
+            return web_send_error(conn, 500, "OOM");
+        }
+        int rc = siphon_replay_sandbox(target_path, 0, rep);
+        if (unlink_after) unlink(target_path);
+        web_auth_audit(&ctx->session, ctx->client_ip, "siphon.pcap_sandbox", "sandbox", "", rc == 0 ? 200 : 400);
+        if (rc != 0) {
+            char emsg[160];
+            snprintf(emsg, sizeof(emsg), "%s", rep->err[0] ? rep->err : "Sandbox PCAP replay failed");
+            free(rep);
+            return web_send_error(conn, 400, emsg);
+        }
+
+        AiBuf b; ai_buf_init(&b);
+        ai_buf_append_char(&b, '{');
+        int f = 1;
+        web_jb_kv_bool(&b, &f, "ok", 1);
+        web_jb_kv_bool(&b, &f, "isolated", 1);
+        web_jb_kv_bool(&b, &f, "virtual_clock", 1);
+        web_jb_kv_uint(&b, &f, "packets", (unsigned long long)rep->packets);
+        web_jb_kv_uint(&b, &f, "bytes", (unsigned long long)rep->bytes);
+        web_jb_kv_dbl(&b, &f, "span_sec", rep->span_sec);
+        web_jb_kv_int(&b, &f, "datalink", rep->datalink);
+        web_jb_kv_int(&b, &f, "alert_count", rep->alert_count);
+        web_jb_kv_int(&b, &f, "beacon_count", rep->beacon_count);
+        ai_buf_append_str(&b, ",\"alerts\":[");
+        for (int i = 0; i < rep->alert_count; i++) {
+            if (i > 0) ai_buf_append_char(&b, ',');
+            ai_buf_append_char(&b, '{');
+            int af = 1;
+            web_jb_kv_str(&b, &af, "ts", rep->alerts[i].timestamp);
+            web_jb_kv_str(&b, &af, "sig_name", rep->alerts[i].sig_name);
+            web_jb_kv_str(&b, &af, "severity", rep->alerts[i].severity);
+            web_jb_kv_str(&b, &af, "src_ip", rep->alerts[i].src_ip);
+            web_jb_kv_str(&b, &af, "dst_ip", rep->alerts[i].dst_ip);
+            web_jb_kv_int(&b, &af, "dst_port", rep->alerts[i].dst_port);
+            web_jb_kv_str(&b, &af, "mitre_tactic", rep->alerts[i].mitre_tactic);
+            web_jb_kv_str(&b, &af, "mitre_id", rep->alerts[i].mitre_id);
+            web_jb_kv_str(&b, &af, "description", rep->alerts[i].description);
+            ai_buf_append_char(&b, '}');
+        }
+        ai_buf_append_str(&b, "],\"beacons\":[");
+        for (int i = 0; i < rep->beacon_count; i++) {
+            if (i > 0) ai_buf_append_char(&b, ',');
+            ai_buf_append_json_str(&b, rep->beacons[i]);
+        }
+        ai_buf_append_str(&b, "]}");
+        free(rep);
+        int sr = web_send_buf(conn, 200, &b);
+        ai_buf_free(&b);
+        return sr;
+    }
+
     if (strncmp(u, "/api/siphon/evidence/", 21) == 0 && strcmp(m, "GET") == 0) {
         const char *fname = u + 21;
         if (!web_valid_filename(fname))
@@ -2399,12 +2557,20 @@ static int handle_arbiter(struct mg_connection *conn, const WebReqCtx *ctx) {
 
     if (strcmp(u, "/api/arbiter/backend") == 0) {
         if (strcmp(m, "GET") == 0) {
+            ArbiterNftStatus nst;
+            arbiter_nft_get_status(&nst);
             AiBuf b; ai_buf_init(&b);
             ai_buf_append_char(&b, '{');
             int f = 1;
             web_jb_kv_bool(&b, &f, "active", arbiter_backend_active());
             web_jb_kv_str(&b, &f, "type", arbiter_backend_type_name(arbiter_backend_active_type()));
-            web_jb_kv_bool(&b, &f, "nft_available", arbiter_nft_available());
+            web_jb_kv_bool(&b, &f, "nft_available", nst.available);
+            web_jb_kv_bool(&b, &f, "nft_ready", nst.ready);
+            web_jb_kv_bool(&b, &f, "nft_named_sets", nst.named_sets);
+            web_jb_kv_int(&b, &f, "nft_v4_elements", nst.v4_elements);
+            web_jb_kv_int(&b, &f, "nft_v6_elements", nst.v6_elements);
+            web_jb_kv_int(&b, &f, "nft_pair_elements", nst.pair_elements);
+            web_jb_kv_str(&b, &f, "nft_table", nst.table_name);
             web_jb_kv_bool(&b, &f, "doh_block", arbiter_doh_block_get());
             ai_buf_append_char(&b, '}');
             int rc = web_send_buf(conn, 200, &b);
@@ -2477,6 +2643,13 @@ static int handle_aegis(struct mg_connection *conn, const WebReqCtx *ctx) {
             web_jb_kv_uint(&b, &f, "total_applied", (unsigned long long)st.total_auto_applied);
             web_jb_kv_uint(&b, &f, "total_reverted", (unsigned long long)st.total_reverted);
             web_jb_kv_uint(&b, &f, "total_expired", (unsigned long long)st.total_expired);
+            web_jb_kv_bool(&b, &f, "event_driven_active", st.event_driven_active);
+            web_jb_kv_uint(&b, &f, "event_driven_hits", (unsigned long long)st.event_driven_hits);
+            web_jb_kv_dbl(&b, &f, "avg_latency_ms", st.avg_latency_ms);
+            web_jb_kv_uint(&b, &f, "webhook_queued", (unsigned long long)st.webhook_queued);
+            web_jb_kv_uint(&b, &f, "webhook_sent", (unsigned long long)st.webhook_sent);
+            web_jb_kv_uint(&b, &f, "webhook_failed", (unsigned long long)st.webhook_failed);
+            web_jb_kv_int(&b, &f, "refcounted_blocks", st.refcounted_blocks);
             ai_buf_append_char(&b, '}');
             int rc = web_send_buf(conn, 200, &b);
             ai_buf_free(&b);
@@ -2516,6 +2689,9 @@ static int handle_aegis(struct mg_connection *conn, const WebReqCtx *ctx) {
                 web_jb_kv_str(&b, &f, "pattern", rules[i].pattern);
                 web_jb_kv_str(&b, &f, "target_ip", rules[i].target_ip);
                 web_jb_kv_str(&b, &f, "action_domain", rules[i].action_domain);
+                web_jb_kv_str(&b, &f, "webhook_url", rules[i].webhook_url);
+                web_jb_kv_str(&b, &f, "webhook_fmt", rules[i].webhook_fmt);
+                web_jb_kv_bool(&b, &f, "has_webhook_auth", rules[i].webhook_auth[0] != '\0');
                 web_jb_kv_int(&b, &f, "rl_down_kbps", rules[i].rl_down_kbps);
                 web_jb_kv_int(&b, &f, "rl_up_kbps", rules[i].rl_up_kbps);
                 web_jb_kv_uint(&b, &f, "actions", rules[i].actions);
@@ -2550,6 +2726,12 @@ static int handle_aegis(struct mg_connection *conn, const WebReqCtx *ctx) {
             if (tip) snprintf(r.target_ip, sizeof(r.target_ip), "%s", tip);
             const char *adom = ai_json_obj_str(body, "action_domain");
             if (adom) snprintf(r.action_domain, sizeof(r.action_domain), "%s", adom);
+            const char *wurl = ai_json_obj_str(body, "webhook_url");
+            if (wurl) snprintf(r.webhook_url, sizeof(r.webhook_url), "%.255s", wurl);
+            const char *wfmt = ai_json_obj_str(body, "webhook_fmt");
+            if (wfmt) snprintf(r.webhook_fmt, sizeof(r.webhook_fmt), "%.23s", wfmt);
+            const char *wauth = ai_json_obj_str(body, "webhook_auth");
+            if (wauth) snprintf(r.webhook_auth, sizeof(r.webhook_auth), "%.127s", wauth);
             r.rl_down_kbps = ai_json_obj_int(body, "rl_down_kbps", 0);
             r.rl_up_kbps = ai_json_obj_int(body, "rl_up_kbps", 0);
             r.actions = (unsigned)ai_json_obj_int(body, "actions", (int)AEGIS_ACT_NOTIFY);
@@ -2573,6 +2755,32 @@ static int handle_aegis(struct mg_connection *conn, const WebReqCtx *ctx) {
         if (!require_admin(conn, ctx)) return 403;
         aegis_save_config();
         return web_send_ok(conn, "AEGIS playbooks saved");
+    }
+
+    if (strcmp(u, "/api/aegis/playbook-chain") == 0 && strcmp(m, "POST") == 0) {
+        if (!require_admin(conn, ctx)) return 403;
+        AiJsonVal *body = web_read_json(conn, 2048);
+        if (!body) return web_send_error(conn, 400, "Invalid JSON");
+        const char *tip = ai_json_obj_str(body, "target_ip");
+        const char *tmac = ai_json_obj_str(body, "target_mac");
+        const char *rsn = ai_json_obj_str(body, "reason");
+        char ip_cp[46] = "", mac_cp[24] = "", rsn_cp[128] = "";
+        if (tip) snprintf(ip_cp, sizeof(ip_cp), "%.45s", tip);
+        if (tmac) snprintf(mac_cp, sizeof(mac_cp), "%.23s", tmac);
+        if (rsn) snprintf(rsn_cp, sizeof(rsn_cp), "%.127s", rsn);
+        ai_json_free(body);
+        if (!ip_cp[0]) return web_send_error(conn, 400, "target_ip is required");
+        char summary[160] = "";
+        int rc = aegis_run_playbook_chain(ip_cp, mac_cp, rsn_cp, summary, sizeof(summary));
+        web_auth_audit(&ctx->session, ctx->client_ip, "aegis.playbook_chain", ip_cp, "", rc == 0 ? 200 : 400);
+        if (rc != 0) return web_send_error(conn, 400, "Playbook chain failed");
+        AiBuf b; ai_buf_init(&b);
+        ai_buf_append_str(&b, "{\"ok\":true,\"summary\":");
+        ai_buf_append_json_str(&b, summary);
+        ai_buf_append_char(&b, '}');
+        int sr = web_send_buf(conn, 200, &b);
+        ai_buf_free(&b);
+        return sr;
     }
 
     if (strcmp(u, "/api/aegis/safelist/trust-current") == 0 && strcmp(m, "POST") == 0) {

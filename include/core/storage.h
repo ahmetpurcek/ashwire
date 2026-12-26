@@ -327,4 +327,59 @@ int  storage_audit_append(const char *username, const char *client_ip,
                           const char *params_json, int result_code);
 int  storage_audit_load(StorageAuditRecord *out, int max, int offset);
 
+/* Faz 4: Persistent AEGIS SOAR Event & TTL Store */
+typedef struct {
+    int       id;
+    time_t    created_ts;
+    time_t    expires_ts;
+    int       status;
+    int       rule_id;
+    char      rule_name[64];
+    int       trigger_kind;
+    unsigned  actions;
+    unsigned  applied_actions;
+    char      target_ip[MAX_IP_LEN];
+    char      target_mac[MAX_MAC_LEN];
+    char      domain[160];
+    char      pcap_path[192];
+    char      webhook_url[256];
+    char      webhook_fmt[24];
+    char      detail[192];
+    char      outcome[128];
+    int       rl_down_kbps;
+    int       rl_up_kbps;
+    int       watchlist_added;
+} StorageAegisEvent;
+
+int  storage_upsert_aegis_event(const StorageAegisEvent *ev);
+int  storage_load_aegis_events(StorageAegisEvent *out, int max);
+
+/* Faz 4: Persistent Historical Telemetry X-Ray Archive (7-30 day Hunt) */
+typedef struct {
+    long long id;
+    time_t    ts;
+    char      kind[12];       /* "flow", "dns", "tls", "http", "smb" */
+    char      src_ip[MAX_IP_LEN];
+    char      dst_ip[MAX_IP_LEN];
+    uint16_t  src_port;
+    uint16_t  dst_port;
+    uint8_t   proto;
+    uint8_t   direction;
+    uint64_t  bytes;
+    uint64_t  packets;
+    char      domain[160];
+    char      ja3[40];
+    char      ja4[48];
+    char      proc[48];
+    char      source[24];
+    char      summary[192];
+    int       ti_hit;
+    int       dga_suspect;
+} StorageTelemetryRow;
+
+int  storage_insert_telemetry_batch(const StorageTelemetryRow *rows, int count);
+int  storage_query_telemetry_archive(int days_back, const char *kind,
+                                     StorageTelemetryRow *out, int max);
+int  storage_prune_telemetry_archive(int keep_days);
+
 #endif /* ASHWIRE_STORAGE_H */

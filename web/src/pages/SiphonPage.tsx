@@ -183,7 +183,16 @@ export function SiphonPage({ isAdmin, initialFilter = '' }: { isAdmin: boolean; 
 
   // Open File / Evidence Modal
   const [openModal, setOpenModal] = useState(false);
-  const [uploadRunIds, setUploadRunIds] = useState(true);
+  const [uploadMode, setUploadMode] = useState<'inspect' | 'ids' | 'sandbox'>('sandbox');
+  const [sandboxRep, setSandboxRep] = useState<{
+    packets: number;
+    bytes: number;
+    span_sec: number;
+    alert_count: number;
+    beacon_count: number;
+    alerts: Array<{ ts: string; sig_name: string; severity: string; src_ip: string; dst_ip: string; mitre_id: string; description: string }>;
+    beacons: string[];
+  } | null>(null);
   const [evidenceFiles, setEvidenceFiles] = useState<string[]>([]);
   const [flightRec, setFlightRec] = useState<{
     active: boolean;
@@ -381,22 +390,41 @@ export function SiphonPage({ isAdmin, initialFilter = '' }: { isAdmin: boolean; 
     if (!file) return;
     try {
       const buf = await file.arrayBuffer();
-      const res = await api.postRaw<{ packets: number; alerts: number; hosts: number }>(
-        `/api/siphon/pcap/upload?run_ids=${uploadRunIds ? 1 : 0}`,
-        buf,
-      );
-      push(
-        uploadRunIds
-          ? `PCAP replayed via WARDEN: ${res.packets} packets, ${res.alerts} alerts`
-          : `PCAP loaded into SIPHON: ${res.packets} packets`,
-      );
-      setOpenModal(false);
-      setView('packets');
-      loadPackets();
+      if (uploadMode === 'sandbox') {
+        const res = await api.postRaw<NonNullable<typeof sandboxRep>>('/api/siphon/pcap/sandbox', buf);
+        setSandboxRep(res);
+        push(
+          `Sandbox (Virtual Clock): ${res.packets} pkts · ${Math.round(res.span_sec)}s span · ${res.alert_count} alerts · ${res.beacon_count} beacons (live memory untouched)`,
+        );
+      } else {
+        const runIds = uploadMode === 'ids';
+        const res = await api.postRaw<{ packets: number; alerts: number; hosts: number }>(
+          `/api/siphon/pcap/upload?run_ids=${runIds ? 1 : 0}`,
+          buf,
+        );
+        push(
+          runIds
+            ? `PCAP replayed via WARDEN: ${res.packets} packets, ${res.alerts} alerts`
+            : `PCAP loaded into SIPHON: ${res.packets} packets`,
+        );
+        setOpenModal(false);
+        setView('packets');
+        loadPackets();
+      }
     } catch (err) {
       push(err instanceof Error ? err.message : 'PCAP upload failed', 'error');
     } finally {
       e.target.value = '';
+    }
+  }
+
+  async function sandboxEvidence(filename: string) {
+    try {
+      const res = await api.post<NonNullable<typeof sandboxRep>>('/api/siphon/evidence/sandbox', { filename });
+      setSandboxRep(res);
+      push(`Sandbox (${filename}): ${res.packets} pkts · ${res.alert_count} alerts · ${res.beacon_count} beacons`);
+    } catch (err) {
+      push(err instanceof Error ? err.message : 'Evidence sandbox failed', 'error');
     }
   }
 
@@ -1376,25 +1404,69 @@ export function SiphonPage({ isAdmin, initialFilter = '' }: { isAdmin: boolean; 
                   <button
                     type="button"
                     className="seg-btn"
-                    data-active={!uploadRunIds}
-                    onClick={() => setUploadRunIds(false)}
+                    data-active={uploadMode === 'sandbox'}
+                    onClick={() => setUploadMode('sandbox')}
                   >
-                    Inspect only (SIPHON)
+                    Isolated Sandbox (Virtual Clock)
                   </button>
                   <button
                     type="button"
                     className="seg-btn"
-                    data-active={uploadRunIds}
-                    onClick={() => setUploadRunIds(true)}
+                    data-active={uploadMode === 'inspect'}
+                    onClick={() => setUploadMode('inspect')}
                   >
-                    Replay through WARDEN IDS
+                    Inspect only
+                  </button>
+                  <button
+                    type="button"
+                    className="seg-btn"
+                    data-active={uploadMode === 'ids'}
+                    onClick={() => setUploadMode('ids')}
+                  >
+                    Live WARDEN Replay
                   </button>
                 </div>
                 <label className="btn btn-amber siphon-upload-btn">
                   <Upload size={13} />
-                  Choose PCAP File to Upload
+                  {uploadMode === 'sandbox' ? 'Analyze PCAP in Isolated Sandbox' : 'Choose PCAP File to Upload'}
                   <input type="file" accept=".pcap,.pcapng,.cap" hidden onChange={handlePcapUpload} />
                 </label>
+                {sandboxRep && (
+                  <div
+                    style={{
+                      marginTop: 8,
+                      padding: '10px 12px',
+                      borderRadius: 8,
+                      border: '1px solid rgba(255,255,255,0.1)',
+                      background: 'rgba(255,255,255,0.025)',
+                      display: 'flex',
+                      flexDirection: 'column',
+                      gap: 6,
+                    }}
+                  >
+                    <div className="panel-head-plain">
+                      <span className="mono" style={{ fontSize: 12, fontWeight: 600 }}>
+                        Sandbox Report · {sandboxRep.packets} pkts · {formatBytes(sandboxRep.bytes)} · {Math.round(sandboxRep.span_sec)}s virtual span
+                      </span>
+                      <button type="button" className="btn btn-sm btn-ghost" onClick={() => setSandboxRep(null)}>
+                        Clear
+                      </button>
+                    </div>
+                    <div className="mono muted" style={{ fontSize: 11 }}>
+                      Isolated Alerts: {sandboxRep.alert_count} · Virtual-Clock C2 Beacons: {sandboxRep.beacon_count} (0 live alerts modified)
+                    </div>
+                    {sandboxRep.beacons.map((b, bi) => (
+                      <div key={bi} className="mono" style={{ fontSize: 11, color: '#fbbf24' }}>
+                        BEACON: {b}
+                      </div>
+                    ))}
+                    {sandboxRep.alerts.slice(0, 8).map((a, ai) => (
+                      <div key={ai} className="mono" style={{ fontSize: 11 }}>
+                        [{a.severity}] {a.sig_name} ({a.src_ip} → {a.dst_ip}) {a.mitre_id}
+                      </div>
+                    ))}
+                  </div>
+                )}
               </div>
             )}
 
@@ -1485,6 +1557,9 @@ export function SiphonPage({ isAdmin, initialFilter = '' }: { isAdmin: boolean; 
                       <div className="siphon-evidence-actions">
                         {isAdmin && (
                           <>
+                            <button type="button" className="btn btn-sm" onClick={() => sandboxEvidence(fn)}>
+                              Sandbox
+                            </button>
                             <button type="button" className="btn btn-sm" onClick={() => replayEvidence(fn, false)}>
                               Inspect
                             </button>

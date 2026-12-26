@@ -53,9 +53,10 @@ enum {
     AEGIS_ACT_ARP_BLOCK   = 1u << 2,  /* ARP KES (karantina) */
     AEGIS_ACT_RATE_LIMIT  = 1u << 3,  /* ARBITER Hiz Limiti (tc/HTB) */
     AEGIS_ACT_ARBITER_BLK = 1u << 4,  /* ARBITER Domain Engelle (DNS+RST) */
-    AEGIS_ACT_SONAR_SCAN  = 1u << 5,  /* SONAR Top 100 tarama baslat */
-    AEGIS_ACT_PCAP_REC    = 1u << 6,  /* Adli PCAP kaydi baslat */
-    AEGIS_ACT_WEBHOOK     = 1u << 7   /* SIEM / Ticket / SOAR HTTPS POST Webhook */
+    AEGIS_ACT_SONAR_SCAN     = 1u << 5,  /* SONAR Top 100 tarama baslat */
+    AEGIS_ACT_PCAP_REC       = 1u << 6,  /* Adli PCAP kaydi baslat */
+    AEGIS_ACT_WEBHOOK        = 1u << 7,  /* SIEM / Ticket / SOAR HTTPS POST Webhook */
+    AEGIS_ACT_PLAYBOOK_CHAIN = 1u << 8   /* Faz 4: FlightRec PCAP -> SONAR -> KEV Quarantine -> Notify */
 };
 
 /* ===== Olay / Mudahale Durumu ===== */
@@ -83,7 +84,8 @@ typedef struct {
     char             target_ip[MAX_IP_LEN];      /* "" = any LAN host, else specific host IP */
     char             action_domain[MAX_DOMAIN_LEN]; /* explicit domain for BLOCK DOMAIN ("" = matched) */
     char             webhook_url[256]; /* HTTPS/HTTP URL for AEGIS_ACT_WEBHOOK */
-    char             webhook_fmt[24];  /* "generic", "slack", "discord", "splunk_hec", "thehive", "jira" */
+    char             webhook_fmt[24];  /* "generic", "slack", "discord", "splunk_hec", "thehive", "pagerduty", "jira", "telegram" */
+    char             webhook_auth[128];/* Faz 4: Auth header/token (Splunk token, Bearer, Basic, PD routing_key) */
     unsigned         actions;          /* AEGIS_ACT_* bitmask */
     int              rl_down_kbps;     /* Hiz limiti indirme (kbps) */
     int              rl_up_kbps;       /* Hiz limiti yukleme (kbps) */
@@ -110,6 +112,7 @@ typedef struct {
     char             pcap_path[192];
     char             webhook_url[256];
     char             webhook_fmt[24];
+    char             webhook_auth[128];
     char             detail[192];
     char             outcome[128];
     int              rl_down_kbps;
@@ -138,6 +141,13 @@ typedef struct {
     uint64_t         total_auto_applied;
     uint64_t         total_reverted;
     uint64_t         total_expired;
+    int              event_driven_active; /* Faz 4: <5ms WARDEN alert listener active */
+    uint64_t         event_driven_hits;
+    double           avg_latency_ms;
+    uint64_t         webhook_queued;
+    uint64_t         webhook_sent;
+    uint64_t         webhook_failed;
+    int              refcounted_blocks;   /* distinct ref-counted active blocks */
     char             config_path[256];
 } AegisStats;
 
@@ -153,8 +163,13 @@ void aegis_cleanup(void);
 void aegis_set_watchlist_hooks(AegisWatchlistHasFn has_fn, AegisWatchlistFn set_fn);
 
 /* NDR Faz 3: Direct SIEM/Ticket webhook dispatch (Slack/Discord/Splunk/TheHive/Jira/Generic) */
-/* Webhook SOAR dispatch (HTTP/HTTPS POST for Slack/Discord/Splunk HEC/TheHive/Jira/Generic) */
+/* Webhook SOAR dispatch (HTTP/HTTPS POST for Slack/Discord/Splunk HEC/TheHive/PagerDuty/Jira/Telegram/Generic) */
 int  aegis_dispatch_webhook(const AegisEvent *ev, char *err_out, size_t err_sz);
+/* Faz 4: Async retry/backoff webhook enqueue & chained SOAR playbook execution */
+int  aegis_enqueue_webhook(const AegisEvent *ev);
+int  aegis_run_playbook_chain(const char *target_ip, const char *target_mac,
+                              const char *reason, char *summary_out, size_t sz);
+int  aegis_action_refcount(unsigned action_bit, const char *target_ip, const char *domain);
 
 /* ===== Calisma Modu & Kalicilik ===== */
 void      aegis_set_mode(AegisMode mode);

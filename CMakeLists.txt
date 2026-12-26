@@ -298,11 +298,12 @@ if(BUILD_TESTING)
         test_faz1_warden_v4
         test_faz2_behavioral
         test_faz3_sensors
+        test_faz4_soar_ai
     )
     foreach(t ${ASHWIRE_TESTS})
         add_executable(${t} tests/${t}.c)
         target_compile_options(${t} PRIVATE -UNDEBUG)
-        if(t STREQUAL "test_web_plane" OR t STREQUAL "test_faz0_security" OR t STREQUAL "test_faz1_warden_v4" OR t STREQUAL "test_faz2_behavioral" OR t STREQUAL "test_faz3_sensors")
+        if(t STREQUAL "test_web_plane" OR t STREQUAL "test_faz0_security" OR t STREQUAL "test_faz1_warden_v4" OR t STREQUAL "test_faz2_behavioral" OR t STREQUAL "test_faz3_sensors" OR t STREQUAL "test_faz4_soar_ai")
             target_link_libraries(${t} PRIVATE ashwire_web ashwire_core)
         else()
             target_link_libraries(${t} PRIVATE ashwire_core)

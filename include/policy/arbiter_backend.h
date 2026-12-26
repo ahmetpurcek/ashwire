@@ -45,13 +45,25 @@ int  arbiter_backend_block_ip(const char *victim, const char *ip,
 int  arbiter_backend_unblock_ip(const char *victim, const char *ip);
 void arbiter_backend_cleanup(void);
 
-/* ---- Native nftables (ek katman; iptables'i silmez) ---- */
+/* ---- Native nftables Named Sets (IPv4+IPv6 O(1) lookup, timeout support) ---- */
+typedef struct {
+    int  available;
+    int  ready;
+    int  named_sets;
+    int  v4_elements;
+    int  v6_elements;
+    int  pair_elements;
+    char table_name[32];
+} ArbiterNftStatus;
+
 int  arbiter_nft_available(void);
 int  arbiter_nft_init(void);
 void arbiter_nft_cleanup(void);
 int  arbiter_nft_block_ip(const char *victim, const char *ip);
+int  arbiter_nft_block_ip_ttl(const char *victim, const char *ip, int ttl_sec);
 int  arbiter_nft_unblock_ip(const char *victim, const char *ip);
 void arbiter_nft_clear(void);
+void arbiter_nft_get_status(ArbiterNftStatus *out);
 
 /* ---- Opsiyonel DoH/DoT engelleme (varsayilan KAPALI) ---- */
 void arbiter_doh_block_set(int enable);
@@ -60,6 +72,8 @@ int  arbiter_doh_block_apply(int enable);
 
 /* ---- Siki input allowlist dogrulamalari ---- */
 int  arbiter_validate_ipv4(const char *ip);
+int  arbiter_validate_ipv6(const char *ip);
+int  arbiter_validate_ip(const char *ip);
 int  arbiter_validate_domain(const char *domain);
 int  arbiter_validate_hexpattern(const char *pat);
 int  arbiter_validate_iface(const char *iface);

@@ -110,6 +110,7 @@ typedef struct {
 void telemetry_init(void);
 void telemetry_cleanup(void);
 void telemetry_clear(void);
+void telemetry_set_sandbox_mute(int mute);
 
 /* Recording APIs (thread-safe, called by WARDEN / NetFlow / Agent Server) */
 void telemetry_record_flow(const char *src_ip, uint16_t src_port,
@@ -159,13 +160,54 @@ void telemetry_record_smb(const char *src_ip, const char *dst_ip,
                           uint16_t dst_port, uint8_t direction,
                           const char *service, const char *detail);
 
-/* Snapshot & structured-query getters (newest-first, query may be NULL/"")
- * Supported tokens in query: ip:, domain:, ja4:, ja3:, dir:, proc:, proto:, src: */
+/* Snapshot & structured KQL/Lucene query getters (newest-first, query may be NULL/"")
+ * Supports: AND/OR/NOT (-term), wildcards (*.microsoft.com), numeric comparisons
+ * (bytes>5MB, pkts>=50, port:443, port!=53, status>=400, entropy>3.5),
+ * and field filters (ip:, src_ip:, dst_ip:, domain:, sni:, ja4:, ja3:, dir:, proc:, proto:, src:, ti:, dga:). */
 int  telemetry_get_flows(const char *query, TelFlowEntry *out, int max);
 int  telemetry_get_dns(const char *query, TelDnsEntry *out, int max);
 int  telemetry_get_tls(const char *query, TelTlsEntry *out, int max);
 int  telemetry_get_http(const char *query, TelHttpEntry *out, int max);
 int  telemetry_get_smb(const char *query, TelSmbEntry *out, int max);
 void telemetry_get_stats(TelemetryStats *out);
+
+/* Faz 4: Persistent SQLite Telemetry Archive (7-30d) + 1-Click Pivot Hunting */
+typedef struct {
+    time_t   ts;
+    char     kind[12];
+    char     src_ip[46];
+    char     dst_ip[46];
+    uint16_t src_port;
+    uint16_t dst_port;
+    uint8_t  proto;
+    uint8_t  direction;
+    uint64_t bytes;
+    uint64_t packets;
+    char     domain[160];
+    char     ja3[40];
+    char     ja4[48];
+    char     proc[48];
+    char     source[24];
+    char     summary[192];
+    int      ti_hit;
+    int      dga_suspect;
+} TelArchiveHit;
+
+typedef struct {
+    char     host_ip[46];
+    time_t   first_seen;
+    time_t   last_seen;
+    uint64_t hit_count;
+    uint64_t total_bytes;
+    char     protocols[64];
+    char     sample_detail[160];
+} TelPivotHost;
+
+void telemetry_flush_archive(void);
+int  telemetry_search_archive(const char *query, int days_back, const char *kind,
+                              TelArchiveHit *out, int max);
+int  telemetry_pivot_hunt(const char *kind, const char *value,
+                          int include_archive_days,
+                          TelPivotHost *out, int max);
 
 #endif /* ASHWIRE_TELEMETRY_LOG_H */
