@@ -78,7 +78,7 @@ static int g_fr_frames = 0;
 static int g_fr_pre_sec = FLIGHT_REC_PRE_SECS;
 static int g_fr_post_sec = FLIGHT_REC_POST_SECS;
 static FRPending g_fr_pending[FR_MAX_PENDING];
-static volatile int g_fr_stop = 0;
+static _Atomic int g_fr_stop = 0;
 static int g_fr_thread_started = 0;
 static platform_thread_t g_fr_thread;
 static int g_fr_listener_registered = 0;

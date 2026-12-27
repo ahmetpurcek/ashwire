@@ -287,9 +287,11 @@ static int handle_warden(struct mg_connection *conn, const WebReqCtx *ctx) {
                 ai_json_free(body);
                 return web_send_error(conn, 400, "At least one match field (sig_pattern, host_ip, or extra) is required");
             }
+            char sig_cp[128] = "";
+            if (sig) snprintf(sig_cp, sizeof(sig_cp), "%.127s", sig);
             long long id = ids_suppress_add(sig ? sig : "", hip ? hip : "", ext ? ext : "", rsn ? rsn : "");
             ai_json_free(body);
-            web_auth_audit(&ctx->session, ctx->client_ip, "warden.suppress_add", sig ? sig : "", "", id > 0 ? 200 : 400);
+            web_auth_audit(&ctx->session, ctx->client_ip, "warden.suppress_add", sig_cp, "", id > 0 ? 200 : 400);
             if (id <= 0) return web_send_error(conn, 400, "Failed to add suppression rule");
             AiBuf b; ai_buf_init(&b);
             ai_buf_appendf(&b, "{\"ok\":true,\"id\":%lld,\"message\":\"Suppression rule added\"}", id);
@@ -1074,24 +1076,26 @@ static int handle_siphon(struct mg_connection *conn, const WebReqCtx *ctx) {
         const char *iface = body ? ai_json_obj_str(body, "iface") : NULL;
         const char *target = body ? ai_json_obj_str(body, "target_ip") : NULL;
         int passive_only = body ? ai_json_obj_bool(body, "passive", 0) : 0;
-        ScanResults scan;
-        engine_runtime_get_scan(&scan);
+        char target_cp[64] = "";
+        if (target) snprintf(target_cp, sizeof(target_cp), "%.63s", target);
+        ScanResults *scan = (ScanResults *)calloc(1, sizeof(*scan));
+        if (scan) engine_runtime_get_scan(scan);
         int ok = 1;
         int cap_mode = 2;
-        if (!demo_is_active()) {
-            if (iface && iface[0]) snprintf(scan.local_iface, sizeof(scan.local_iface), "%s", iface);
-            if (!scan.local_iface[0]) platform_get_default_interface(scan.local_iface, sizeof(scan.local_iface));
+        if (!demo_is_active() && scan) {
+            if (iface && iface[0]) snprintf(scan->local_iface, sizeof(scan->local_iface), "%s", iface);
+            if (!scan->local_iface[0]) platform_get_default_interface(scan->local_iface, sizeof(scan->local_iface));
             if (target && target[0]) {
                 scope_add(target);
-                scope_capture_start_mitm_for(target, &scan);
+                scope_capture_start_mitm_for(target, scan);
             } else if (passive_only) {
-                full_monitor_start(scan.local_iface[0] ? scan.local_iface : NULL);
+                full_monitor_start(scan->local_iface[0] ? scan->local_iface : NULL);
             } else {
-                if (scope_count() == 0 && scan.device_count > 0) {
-                    for (int i = 0; i < scan.device_count; i++) scope_add(scan.devices[i].ip);
+                if (scope_count() == 0 && scan->device_count > 0) {
+                    for (int i = 0; i < scan->device_count; i++) scope_add(scan->devices[i].ip);
                 }
-                if (scope_count() > 0) scope_capture_start_all(&scan);
-                else full_monitor_start(scan.local_iface[0] ? scan.local_iface : NULL);
+                if (scope_count() > 0) scope_capture_start_all(scan);
+                else full_monitor_start(scan->local_iface[0] ? scan->local_iface : NULL);
             }
             /* monitor_thread opens pcap asynchronously; wait up to 1.5s for it to initialize */
             for (int w = 0; w < 150 && full_monitor_get_mode() == 0; w++)
@@ -1099,8 +1103,9 @@ static int handle_siphon(struct mg_connection *conn, const WebReqCtx *ctx) {
             cap_mode = full_monitor_get_mode();
             if (cap_mode == 0) ok = 0;
         }
+        free(scan);
         if (body) ai_json_free(body);
-        web_auth_audit(&ctx->session, ctx->client_ip, "siphon.start", target ? target : "", "", ok ? 200 : 500);
+        web_auth_audit(&ctx->session, ctx->client_ip, "siphon.start", target_cp, "", ok ? 200 : 500);
         if (!ok)
             return web_send_error(conn, 500, "Live packet capture requires root or CAP_NET_RAW (start ashwire with sudo)");
         return web_send_ok(conn, cap_mode == 1
@@ -1132,9 +1137,9 @@ static int handle_siphon(struct mg_connection *conn, const WebReqCtx *ctx) {
         if (start) {
             const char *fname = (path && path[0]) ? path : "ashwire_capture.pcap";
             if (!web_valid_filename(fname)) {
-                if (body) ai_json_free(body);
                 web_auth_audit(&ctx->session, ctx->client_ip, "siphon.record_start",
                                path ? path : "", "rejected path", 400);
+                if (body) ai_json_free(body);
                 return web_send_error(conn, 400, "Invalid capture filename (basename only, no path separators)");
             }
             char cdir[400];
@@ -1855,17 +1860,19 @@ static int handle_atlas(struct mg_connection *conn, const WebReqCtx *ctx) {
     if (strcmp(u, "/api/atlas/graph") == 0 && strcmp(m, "GET") == 0) {
         int show_ext = web_get_query_int(conn, "external", 1);
         int layout = web_get_query_int(conn, "layout", 0);
-        ScanResults scan;
-        engine_runtime_get_scan(&scan);
+        ScanResults *scan = (ScanResults *)calloc(1, sizeof(*scan));
+        if (!scan) return web_send_error(conn, 500, "OOM");
+        engine_runtime_get_scan(scan);
         ScopeCaptureState cst;
         scope_capture_get_state(&cst);
         char mips[SCOPE_LIST_MAX][MAX_IP_LEN];
         int mcnt = scope_list(mips, SCOPE_LIST_MAX);
 
         AtlasGraph *g = (AtlasGraph *)calloc(1, sizeof(*g));
-        if (!g) return web_send_error(conn, 500, "OOM");
-        atlas_update(&scan, mips, mcnt, cst.capture_all, cst.active_ip,
+        if (!g) { free(scan); return web_send_error(conn, 500, "OOM"); }
+        atlas_update(scan, mips, mcnt, cst.capture_all, cst.active_ip,
                      show_ext, (AtlasLayoutMode)layout, 0.05f, g);
+        free(scan);
 
         AtlasAttackPath paths[ATLAS_MAX_ATTACK_PATHS];
         int pn = atlas_get_attack_paths(paths, ATLAS_MAX_ATTACK_PATHS);
@@ -2092,8 +2099,8 @@ static int handle_sonar(struct mg_connection *conn, const WebReqCtx *ctx) {
             for (int i = 0; i < tn; i++) ptrs[i] = expanded[i];
             int rc = demo_is_active() ? 0 : portscan_start_multi(ptrs, tn, (PortScanType)scan_type, &spec,
                                                                  seq_mode ? PS_MODE_SEQUENTIAL : PS_MODE_PARALLEL);
-            ai_json_free(body);
             web_auth_audit(&ctx->session, ctx->client_ip, "sonar.scan_start", target, "", rc == 0 ? 200 : 500);
+            ai_json_free(body);
             if (rc != 0) return web_send_error(conn, 500, "Failed to start SONAR scan (already running or invalid options)");
             return web_send_ok(conn, "SONAR scan started");
         }
@@ -2335,8 +2342,8 @@ static int handle_sonar(struct mg_connection *conn, const WebReqCtx *ctx) {
             fwrite(yaml, 1, strlen(yaml), f);
             fclose(f);
             sonar_yaml_reload();
-            ai_json_free(body);
             web_auth_audit(&ctx->session, ctx->client_ip, "sonar.probe_upload", fname, "", 200);
+            ai_json_free(body);
             return web_send_ok(conn, "Custom YAML probe uploaded");
         }
     }
@@ -2397,12 +2404,12 @@ static int handle_arbiter(struct mg_connection *conn, const WebReqCtx *ctx) {
             const char *use_ip = (ip && ip[0]) ? ip : "*";
 
             /* Ensure Arbiter has network interface context before adding rule */
-            ScanResults scan;
-            engine_runtime_get_scan(&scan);
-            if (!demo_is_active()) {
-                if (!scan.local_iface[0]) platform_get_default_interface(scan.local_iface, sizeof(scan.local_iface));
-                if (scan.local_iface[0]) arbiter_set_iface(scan.local_iface);
-                if (scan.local_ip[0]) arbiter_set_own_ip(scan.local_ip);
+            ScanResults *scan = (ScanResults *)calloc(1, sizeof(*scan));
+            if (scan) engine_runtime_get_scan(scan);
+            if (!demo_is_active() && scan) {
+                if (!scan->local_iface[0]) platform_get_default_interface(scan->local_iface, sizeof(scan->local_iface));
+                if (scan->local_iface[0]) arbiter_set_iface(scan->local_iface);
+                if (scan->local_ip[0]) arbiter_set_own_ip(scan->local_ip);
             }
 
             /* arbiter_add_rule() handles priming iptables/nftables and SQLite persistence */
@@ -2410,22 +2417,23 @@ static int handle_arbiter(struct mg_connection *conn, const WebReqCtx *ctx) {
 
             /* Live enforcement bridge: remote LAN hosts need traffic routed via this
              * engine (MITM or SPAN) for DNS sinkhole / TCP RST / FORWARD DROP to act. */
-            if (rc >= 0 && !demo_is_active() && !arbiter_backend_active()) {
+            if (rc >= 0 && !demo_is_active() && !arbiter_backend_active() && scan) {
                 int is_remote = (strcmp(use_ip, "*") != 0 &&
-                                 (!scan.local_ip[0] || strcmp(use_ip, scan.local_ip) != 0) &&
-                                 (!scan.gateway_ip[0] || strcmp(use_ip, scan.gateway_ip) != 0));
+                                 (!scan->local_ip[0] || strcmp(use_ip, scan->local_ip) != 0) &&
+                                 (!scan->gateway_ip[0] || strcmp(use_ip, scan->gateway_ip) != 0));
                 if (is_remote) {
                     scope_add(use_ip);
                     if (!arp_spoof_is_running() && !full_monitor_mirror_suspected()) {
-                        scope_capture_start_all(&scan);
+                        scope_capture_start_all(scan);
                     }
-                } else if (full_monitor_get_mode() == 0 && scan.local_iface[0]) {
-                    full_monitor_start(scan.local_iface);
+                } else if (full_monitor_get_mode() == 0 && scan->local_iface[0]) {
+                    full_monitor_start(scan->local_iface);
                 }
             }
+            free(scan);
 
-            ai_json_free(body);
             web_auth_audit(&ctx->session, ctx->client_ip, "arbiter.rule_add", dom, use_ip, rc >= 0 ? 200 : 400);
+            ai_json_free(body);
             if (rc < 0) return web_send_error(conn, 400, "Failed to add block rule");
             return web_send_ok(conn, "Domain block rule added");
         }
@@ -2518,29 +2526,30 @@ static int handle_arbiter(struct mg_connection *conn, const WebReqCtx *ctx) {
             int up = ai_json_obj_int(body, "up_kbps", 0);
             if (!ip || !ip[0]) { ai_json_free(body); return web_send_error(conn, 400, "ip is required"); }
 
-            ScanResults scan;
-            engine_runtime_get_scan(&scan);
-            if (!demo_is_active()) {
-                if (!scan.local_iface[0]) platform_get_default_interface(scan.local_iface, sizeof(scan.local_iface));
-                if (scan.local_iface[0]) arbiter_set_iface(scan.local_iface);
-                if (scan.local_ip[0]) arbiter_set_own_ip(scan.local_ip);
+            ScanResults *scan = (ScanResults *)calloc(1, sizeof(*scan));
+            if (scan) engine_runtime_get_scan(scan);
+            if (!demo_is_active() && scan) {
+                if (!scan->local_iface[0]) platform_get_default_interface(scan->local_iface, sizeof(scan->local_iface));
+                if (scan->local_iface[0]) arbiter_set_iface(scan->local_iface);
+                if (scan->local_ip[0]) arbiter_set_own_ip(scan->local_ip);
             }
 
             int rc = arbiter_ratelimit_set(ip, dn, up);
-            if (rc == ARB_RL_OK && !demo_is_active()) {
+            if (rc == ARB_RL_OK && !demo_is_active() && scan) {
                 storage_save_ratelimit(ip, (uint32_t)dn, (uint32_t)up);
-                int is_remote = ((!scan.local_ip[0] || strcmp(ip, scan.local_ip) != 0) &&
-                                 (!scan.gateway_ip[0] || strcmp(ip, scan.gateway_ip) != 0));
+                int is_remote = ((!scan->local_ip[0] || strcmp(ip, scan->local_ip) != 0) &&
+                                 (!scan->gateway_ip[0] || strcmp(ip, scan->gateway_ip) != 0));
                 if (is_remote && (dn > 0 || up > 0)) {
                     scope_add(ip);
                     if (!arp_spoof_is_running() && !full_monitor_mirror_suspected()) {
-                        scope_capture_start_all(&scan);
+                        scope_capture_start_all(scan);
                     }
                 }
             }
-            ai_json_free(body);
+            free(scan);
             char p[96]; snprintf(p, sizeof(p), "{\"down\":%d,\"up\":%d}", dn, up);
             web_auth_audit(&ctx->session, ctx->client_ip, "arbiter.ratelimit_set", ip, p, rc == ARB_RL_OK ? 200 : 400);
+            ai_json_free(body);
             if (rc != ARB_RL_OK) return web_send_error(conn, 400, arbiter_ratelimit_strerror(rc));
             return web_send_ok(conn, "Rate limit applied");
         }
@@ -2607,9 +2616,9 @@ static int handle_arbiter(struct mg_connection *conn, const WebReqCtx *ctx) {
                     if (arbiter_backend_configure(&cfg) != 0) cfg_err = 1;
                 }
             }
-            ai_json_free(body);
             web_auth_audit(&ctx->session, ctx->client_ip, "arbiter.backend_update", btype ? btype : "doh", "",
                            (cfg_err || doh_err) ? 400 : 200);
+            ai_json_free(body);
             if (cfg_err) return web_send_error(conn, 400, "Invalid router backend type or endpoint URL");
             if (doh_err) return web_send_error(conn, 500, "Failed to apply DoH/DoT firewall rules (root required)");
             return web_send_ok(conn, "Arbiter backend updated");
@@ -2785,9 +2794,12 @@ static int handle_aegis(struct mg_connection *conn, const WebReqCtx *ctx) {
 
     if (strcmp(u, "/api/aegis/safelist/trust-current") == 0 && strcmp(m, "POST") == 0) {
         if (!require_admin(conn, ctx)) return 403;
-        ScanResults scan;
-        engine_runtime_get_scan(&scan);
-        aegis_refresh_baseline(&scan);
+        ScanResults *scan = (ScanResults *)calloc(1, sizeof(*scan));
+        if (scan) {
+            engine_runtime_get_scan(scan);
+            aegis_refresh_baseline(scan);
+            free(scan);
+        }
         return web_send_ok(conn, "Current LAN devices trusted in baseline");
     }
 
@@ -2934,8 +2946,8 @@ static int handle_aegis(struct mg_connection *conn, const WebReqCtx *ctx) {
             const char *val = ai_json_obj_str(body, "value");
             const char *note = ai_json_obj_str(body, "note");
             if (val && val[0]) aegis_safelist_add(val, note ? note : "");
-            ai_json_free(body);
             web_auth_audit(&ctx->session, ctx->client_ip, "aegis.safelist_add", val ? val : "", "", 200);
+            ai_json_free(body);
             return web_send_ok(conn, "Added to safe devices");
         }
     }
@@ -2954,13 +2966,15 @@ static int handle_aegis(struct mg_connection *conn, const WebReqCtx *ctx) {
 static DossierSnapshot *build_live_dossier(void) {
     DossierSnapshot *snap = dossier_alloc_snapshot();
     if (!snap) return NULL;
-    ScanResults scan;
-    engine_runtime_get_scan(&scan);
+    ScanResults *scan = (ScanResults *)calloc(1, sizeof(*scan));
+    if (!scan) { dossier_free_snapshot(snap); return NULL; }
+    engine_runtime_get_scan(scan);
     ScopeCaptureState cst;
     scope_capture_get_state(&cst);
     char mips[SCOPE_LIST_MAX][MAX_IP_LEN];
     int mcnt = scope_list(mips, SCOPE_LIST_MAX);
-    dossier_build_snapshot(&scan, mips, mcnt, cst.capture_all, cst.active_ip, snap);
+    dossier_build_snapshot(scan, mips, mcnt, cst.capture_all, cst.active_ip, snap);
+    free(scan);
     return snap;
 }
 
@@ -3140,8 +3154,8 @@ static int handle_dossier(struct mg_connection *conn, const WebReqCtx *ctx) {
         const char *tag = ai_json_obj_str(body, "tag");
         const char *note = ai_json_obj_str(body, "note");
         dossier_set_note(key, tag ? tag : "", note ? note : "");
-        ai_json_free(body);
         web_auth_audit(&ctx->session, ctx->client_ip, "dossier.note_set", key, "", 200);
+        ai_json_free(body);
         return web_send_ok(conn, "Device note saved");
     }
 

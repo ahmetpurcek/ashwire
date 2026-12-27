@@ -1002,14 +1002,23 @@ static void ag_process_live_alert(const AgLiveAlertItem *item) {
     if (rn > 0) memcpy(rules, g_ag_rules, (size_t)rn * sizeof(AegisRule));
     snprintf(gw_ip, sizeof(gw_ip), "%s", g_ag_gw_ip);
     snprintf(local_ip, sizeof(local_ip), "%s", g_ag_local_ip);
-    if (item->seq > g_ag_last_alert_seq) g_ag_last_alert_seq = item->seq;
     platform_mutex_unlock(&g_ag_lock);
 
-    if (mode == AEGIS_MODE_OFF || rn <= 0) return;
+    if (mode == AEGIS_MODE_OFF || rn <= 0) {
+        platform_mutex_lock(&g_ag_lock);
+        if (item->seq > g_ag_last_alert_seq) g_ag_last_alert_seq = item->seq;
+        platform_mutex_unlock(&g_ag_lock);
+        return;
+    }
 
     int sev = ag_sev_rank(al->severity);
     const char *offender = al->src_ip[0] ? al->src_ip : al->dst_ip;
-    if (!offender || !offender[0]) return;
+    if (!offender || !offender[0]) {
+        platform_mutex_lock(&g_ag_lock);
+        if (item->seq > g_ag_last_alert_seq) g_ag_last_alert_seq = item->seq;
+        platform_mutex_unlock(&g_ag_lock);
+        return;
+    }
 
     double now_mono = ag_now_mono();
     int matched_any = 0;
@@ -1030,6 +1039,9 @@ static void ag_process_live_alert(const AgLiveAlertItem *item) {
         ag_fire_candidate(&rules[r], offender, "", "", det, gw_ip, local_ip, now_mono);
         matched_any = 1;
     }
+    platform_mutex_lock(&g_ag_lock);
+    if (item->seq > g_ag_last_alert_seq) g_ag_last_alert_seq = item->seq;
+    platform_mutex_unlock(&g_ag_lock);
     if (matched_any) {
         double lat_ms = (ag_now_mono() - item->enqueued_mono) * 1000.0;
         if (lat_ms < 0.0) lat_ms = 0.0;

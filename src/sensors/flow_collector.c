@@ -57,7 +57,7 @@ typedef struct {
 
 static platform_mutex_t  g_fc_lock;
 static int               g_fc_lock_init = 0;
-static volatile int      g_fc_run = 0;
+static _Atomic int       g_fc_run = 0;
 static int               g_fc_nf_fd = -1;
 static int               g_fc_sf_fd = -1;
 static int               g_fc_nf_port = 2055;

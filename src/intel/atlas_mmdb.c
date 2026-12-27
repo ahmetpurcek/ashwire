@@ -287,25 +287,15 @@ static int mmdb_record(const AtlasMmdb *db, uint32_t node, int bit,
     return 0;
 }
 
-AtlasMmdb *atlas_mmdb_open(const char *path) {
-    if (!path || !path[0]) return NULL;
-    struct stat st;
-    if (stat(path, &st) != 0 || !S_ISREG(st.st_mode) ||
-        st.st_size <= 0 || (uint64_t)st.st_size > MMDB_MAX_FILE)
-        return NULL;
+AtlasMmdb *atlas_mmdb_open_mem(const unsigned char *data, size_t len) {
+    if (!data || len == 0 || len > MMDB_MAX_FILE) return NULL;
 
     AtlasMmdb *db = (AtlasMmdb *)calloc(1, sizeof(*db));
     if (!db) return NULL;
-    db->len = (size_t)st.st_size;
+    db->len = len;
     db->buf = (unsigned char *)malloc(db->len);
     if (!db->buf) { free(db); return NULL; }
-    FILE *f = fopen(path, "rb");
-    if (!f || fread(db->buf, 1, db->len, f) != db->len) {
-        if (f) fclose(f);
-        free(db->buf); free(db);
-        return NULL;
-    }
-    fclose(f);
+    memcpy(db->buf, data, db->len);
 
     static const unsigned char marker[14] = {
         0xAB, 0xCD, 0xEF, 'M', 'a', 'x', 'M', 'i', 'n', 'd', '.', 'c', 'o', 'm'
@@ -348,6 +338,28 @@ fail:
     free(db->buf);
     free(db);
     return NULL;
+}
+
+AtlasMmdb *atlas_mmdb_open(const char *path) {
+    if (!path || !path[0]) return NULL;
+    struct stat st;
+    if (stat(path, &st) != 0 || !S_ISREG(st.st_mode) ||
+        st.st_size <= 0 || (uint64_t)st.st_size > MMDB_MAX_FILE)
+        return NULL;
+
+    size_t len = (size_t)st.st_size;
+    unsigned char *tmp = (unsigned char *)malloc(len);
+    if (!tmp) return NULL;
+    FILE *f = fopen(path, "rb");
+    if (!f || fread(tmp, 1, len, f) != len) {
+        if (f) fclose(f);
+        free(tmp);
+        return NULL;
+    }
+    fclose(f);
+    AtlasMmdb *db = atlas_mmdb_open_mem(tmp, len);
+    free(tmp);
+    return db;
 }
 
 void atlas_mmdb_close(AtlasMmdb *db) {

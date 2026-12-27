@@ -176,9 +176,9 @@ static void copy_buf_out(const AiBuf *b, char *out, size_t sz) {
 }
 
 static void tool_get_network_overview(char *out, size_t sz) {
-    ScanResults sr;
-    memset(&sr, 0, sizeof(sr));
-    scanner_get_results(&sr);
+    ScanResults *sr = (ScanResults *)calloc(1, sizeof(*sr));
+    if (!sr) { snprintf(out, sz, "{\"error\":\"OOM\"}"); return; }
+    scanner_get_results(sr);
 
     StorageStats st;
     storage_get_stats(&st);
@@ -213,13 +213,13 @@ static void tool_get_network_overview(char *out, size_t sz) {
     AiBuf b;
     ai_buf_init(&b);
     ai_buf_append_str(&b, "{\"subnet\":");
-    ai_buf_append_json_str(&b, sr.network_range);
+    ai_buf_append_json_str(&b, sr->network_range);
     ai_buf_append_str(&b, ",\"iface\":");
-    ai_buf_append_json_str(&b, sr.local_iface);
+    ai_buf_append_json_str(&b, sr->local_iface);
     ai_buf_append_str(&b, ",\"local_ip\":");
-    ai_buf_append_json_str(&b, sr.local_ip);
+    ai_buf_append_json_str(&b, sr->local_ip);
     ai_buf_append_str(&b, ",\"gateway_ip\":");
-    ai_buf_append_json_str(&b, sr.gateway_ip);
+    ai_buf_append_json_str(&b, sr->gateway_ip);
     ai_buf_appendf(&b,
         ",\"live_hosts\":%d,\"db_devices\":%d,\"db_alerts\":%d,\"db_scans\":%d"
         ",\"live_alerts\":{\"total\":%d,\"critical\":%d,\"high\":%d,\"medium\":%d}"
@@ -228,13 +228,14 @@ static void tool_get_network_overview(char *out, size_t sz) {
         ",\"arbiter\":{\"rules\":%d,\"hits\":%lu}"
         ",\"aegis\":{\"mode\":\"%s\",\"rules\":%d,\"active\":%d,\"pending\":%d}"
         ",\"sensors\":{\"agents_online\":%d,\"probes_online\":%d,\"netflow_running\":%d}}",
-        sr.device_count, st.device_count, st.alert_count, st.scan_count,
+        sr->device_count, st.device_count, st.alert_count, st.scan_count,
         acnt, crit, high, med,
         (unsigned long long)fs.total, full_monitor_get_mode(),
         ts.flow_count, ts.dns_count, ts.tls_count, ts.http_count, ts.smb_count,
         arbiter_rule_count(), ar.sinkholed + ar.rst_sent,
         aegis_mode_name(ag.mode), ag.rule_count, ag.active_count, ag.pending_count,
         as.connected_agents, ps.connected, fc.running);
+    free(sr);
     copy_buf_out(&b, out, sz);
     ai_buf_free(&b);
 }
@@ -245,16 +246,16 @@ static void tool_list_hosts(const AiJsonVal *args, char *out, size_t sz) {
     if (limit < 1) limit = 1;
     if (limit > 40) limit = 40;
 
-    ScanResults sr;
-    memset(&sr, 0, sizeof(sr));
-    scanner_get_results(&sr);
+    ScanResults *sr = (ScanResults *)calloc(1, sizeof(*sr));
+    if (!sr) { snprintf(out, sz, "{\"error\":\"OOM\"}"); return; }
+    scanner_get_results(sr);
 
     AiBuf b;
     ai_buf_init(&b);
     ai_buf_append_str(&b, "{\"live_hosts\":[");
     int emitted = 0;
-    for (int i = 0; i < sr.device_count && emitted < limit; i++) {
-        const Device *d = &sr.devices[i];
+    for (int i = 0; i < sr->device_count && emitted < limit; i++) {
+        const Device *d = &sr->devices[i];
         if (q && q[0]) {
             if (!strcasestr(d->ip, q) && !strcasestr(d->mac, q) &&
                 !strcasestr(d->hostname, q) && !strcasestr(d->vendor, q))
@@ -307,6 +308,7 @@ static void tool_list_hosts(const AiJsonVal *args, char *out, size_t sz) {
                        db[i].is_trusted, db[i].ip_change_count);
     }
     free(db);
+    free(sr);
     ai_buf_append_str(&b, "]}");
     copy_buf_out(&b, out, sz);
     ai_buf_free(&b);
@@ -319,16 +321,18 @@ static void tool_get_host_dossier(const AiJsonVal *args, char *out, size_t sz) {
         return;
     }
 
-    ScanResults sr;
-    memset(&sr, 0, sizeof(sr));
-    scanner_get_results(&sr);
+    ScanResults *sr = (ScanResults *)calloc(1, sizeof(*sr));
+    if (!sr) { snprintf(out, sz, "{\"error\":\"Out of memory\"}"); return; }
+    scanner_get_results(sr);
 
     DossierSnapshot *snap = dossier_alloc_snapshot();
     if (!snap) {
+        free(sr);
         snprintf(out, sz, "{\"error\":\"Out of memory\"}");
         return;
     }
-    dossier_build_snapshot(&sr, NULL, 0, 0, NULL, snap);
+    dossier_build_snapshot(sr, NULL, 0, 0, NULL, snap);
+    free(sr);
 
     const DossierHost *h = NULL;
     for (int i = 0; i < snap->host_count; i++) {
@@ -1007,24 +1011,26 @@ static int ai_tools_execute_action_impl(const char *action_json,
             rc = 0;
         }
     } else if (strcmp(atype, "arbiter_block") == 0) {
-        ScanResults sr;
-        memset(&sr, 0, sizeof(sr));
-        scanner_get_results(&sr);
+        ScanResults *sr = (ScanResults *)calloc(1, sizeof(*sr));
+        if (sr) scanner_get_results(sr);
 
         const char *ip = (tip && tip[0]) ? tip : "*";
         const char *dom = (val && val[0]) ? val : "*";
         /* Safety guard: NEVER allow blocking gateway or local console IP */
         if (strcmp(ip, "*") != 0) {
             if (!arbiter_validate_ipv4(ip)) {
+                free(sr);
                 if (msg_out) snprintf(msg_out, msg_sz, "Invalid IPv4 for ARBITER rule: %.64s", ip);
                 goto done;
             }
-            if ((sr.gateway_ip[0] && strcmp(ip, sr.gateway_ip) == 0) ||
-                (sr.local_ip[0] && strcmp(ip, sr.local_ip) == 0)) {
+            if (sr && ((sr->gateway_ip[0] && strcmp(ip, sr->gateway_ip) == 0) ||
+                       (sr->local_ip[0] && strcmp(ip, sr->local_ip) == 0))) {
+                free(sr);
                 if (msg_out) snprintf(msg_out, msg_sz, "Safety guard blocked action: cannot block gateway/local IP (%s)", ip);
                 goto done;
             }
         }
+        free(sr);
         if (strcmp(dom, "*") != 0 && !arbiter_validate_domain(dom)) {
             if (msg_out) snprintf(msg_out, msg_sz, "Invalid domain for ARBITER rule: %.80s", dom);
             goto done;

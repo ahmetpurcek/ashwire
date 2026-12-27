@@ -88,16 +88,17 @@ static int b64_val(int c) {
 
 static int b64_decode(const char *in, unsigned char *out, size_t out_cap) {
     size_t len = 0;
-    int val = 0, valb = -8;
+    uint32_t val = 0;
+    int valb = -8;
     for (const char *p = in; *p; p++) {
         if (*p == '=' || isspace((unsigned char)*p)) continue;
         int d = b64_val((unsigned char)*p);
         if (d < 0) return -1;
-        val = (val << 6) | d;
+        val = (val << 6) | (uint32_t)d;
         valb += 6;
         if (valb >= 0) {
             if (len >= out_cap) return -1;
-            out[len++] = (unsigned char)((val >> valb) & 0xFF);
+            out[len++] = (unsigned char)((val >> valb) & 0xFFu);
             valb -= 8;
         }
     }

@@ -134,16 +134,24 @@ static void test_sonar_importers(void) {
 
 /* ---------- 2. SONAR YAML Custom Probe Engine (Loopback HTTP + TCP) ---------- */
 typedef struct {
-    int  listen_fd;
-    int  port;
-    int  is_http;
-    volatile int ready;
+    int               listen_fd;
+    int               port;
+    int               is_http;
+    _Atomic int       ready;
+    _Atomic int       stop;
+    platform_thread_t tid;
 } LoopbackSrv;
 
 static void *lb_server_thread(void *arg) {
     LoopbackSrv *s = (LoopbackSrv *)arg;
     s->ready = 1;
-    for (int k = 0; k < 2; k++) {
+    for (int k = 0; k < 2 && !s->stop; k++) {
+        struct timeval tv = { 0, 100000 };
+        fd_set rfds;
+        FD_ZERO(&rfds);
+        FD_SET(s->listen_fd, &rfds);
+        int sr = select(s->listen_fd + 1, &rfds, NULL, NULL, &tv);
+        if (sr <= 0) { if (s->stop) break; k--; continue; }
         struct sockaddr_in ca;
         socklen_t cl = sizeof(ca);
         int cfd = accept(s->listen_fd, (struct sockaddr *)&ca, &cl);
@@ -189,11 +197,15 @@ static int start_loopback_srv(LoopbackSrv *s, int is_http) {
     socklen_t sl = sizeof(sa);
     getsockname(s->listen_fd, (struct sockaddr *)&sa, &sl);
     s->port = ntohs(sa.sin_port);
-    platform_thread_t t;
-    if (platform_thread_create(&t, lb_server_thread, s) != 0) return -1;
-    platform_thread_detach(t);
+    if (platform_thread_create(&s->tid, lb_server_thread, s) != 0) return -1;
     while (!s->ready) platform_sleep_ms(5);
     return 0;
+}
+
+static void stop_loopback_srv(LoopbackSrv *s) {
+    s->stop = 1;
+    shutdown(s->listen_fd, SHUT_RDWR);
+    platform_thread_join(s->tid);
 }
 
 static void test_sonar_yaml_probes(void) {
@@ -273,6 +285,8 @@ static void test_sonar_yaml_probes(void) {
     assert(strcmp(rep.findings[0].id, "test-tcp-adb") == 0);
     assert(strcmp(rep.findings[0].severity, "CRITICAL") == 0);
 
+    stop_loopback_srv(&http_s);
+    stop_loopback_srv(&tcp_s);
     sonar_yaml_reload();
     printf("  PASS: YAML probe engine (%d built-in templates + live HTTP & binary TCP probes verified)\n", loaded);
 }

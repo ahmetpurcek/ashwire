@@ -48,7 +48,7 @@ typedef struct {
 
 static platform_mutex_t  g_ws_lock;
 static int               g_ws_lock_init = 0;
-static volatile int      g_ws_run = 0;
+static _Atomic int       g_ws_run = 0;
 static platform_thread_t g_ws_thr;
 static int               g_ws_thr_live = 0;
 
@@ -219,9 +219,7 @@ void web_ws_close_cb(const struct mg_connection *conn, void *cbdata) {
     platform_mutex_unlock(&g_ws_lock);
 }
 
-static void ws_emit_system_metrics(void) {
-    ScanResults scan;
-    engine_runtime_get_scan(&scan);
+static void ws_emit_system_metrics(int device_count) {
     AgentServerStats ast;
     agent_server_get_stats(&ast);
     FlowCollectorStats fst;
@@ -238,7 +236,7 @@ static void ws_emit_system_metrics(void) {
              "{\"devices\":%d,\"packets\":%llu,\"alerts\":%llu,\"active_flows\":%u,"
              "\"agents_online\":%d,\"probes_online\":%d,\"netflow_running\":%d,"
              "\"aegis_pending\":%d,\"aegis_active\":%d,\"capture_mode\":%d,\"siphon_pkts\":%d}",
-             scan.device_count,
+             device_count,
              (unsigned long long)g_ids.total_pkts_processed,
              (unsigned long long)g_ids.total_alerts,
              g_ids.active_flows,
@@ -277,8 +275,9 @@ static void *ws_broadcaster_fn(void *arg) {
         unsigned active_mask = ws_any_subscribed_mask();
 
         /* 1) WARDEN alerts delta */
-        if (g_ids.total_alerts != prev_alerts) {
-            prev_alerts = g_ids.total_alerts;
+        uint64_t cur_alerts = ids_alert_seq();
+        if (cur_alerts != prev_alerts) {
+            prev_alerts = cur_alerts;
             char p[128];
             snprintf(p, sizeof(p), "{\"total_alerts\":%llu}", (unsigned long long)prev_alerts);
             web_ws_publish(WS_CH_ALERTS, "alerts_updated", p);
@@ -345,15 +344,20 @@ static void *ws_broadcaster_fn(void *arg) {
 
         /* 6) Devices + System metrics heartbeat every 2 seconds */
         if ((tick % 10) == 0) {
-            ScanResults scan;
-            engine_runtime_get_scan(&scan);
-            if (scan.device_count != prev_dev_cnt) {
-                prev_dev_cnt = scan.device_count;
+            ScanResults *scan = (ScanResults *)calloc(1, sizeof(*scan));
+            int dev_cnt = prev_dev_cnt >= 0 ? prev_dev_cnt : 0;
+            if (scan) {
+                engine_runtime_get_scan(scan);
+                dev_cnt = scan->device_count;
+                free(scan);
+            }
+            if (dev_cnt != prev_dev_cnt) {
+                prev_dev_cnt = dev_cnt;
                 char p[96];
                 snprintf(p, sizeof(p), "{\"device_count\":%d}", prev_dev_cnt);
                 web_ws_publish(WS_CH_DEVICES, "devices_updated", p);
             }
-            ws_emit_system_metrics();
+            ws_emit_system_metrics(dev_cnt);
         }
 
         /* Flush coalesced batch per subscribed client */

@@ -10,6 +10,7 @@
 typedef struct AtlasMmdb AtlasMmdb;
 
 AtlasMmdb *atlas_mmdb_open(const char *path);
+AtlasMmdb *atlas_mmdb_open_mem(const unsigned char *data, size_t len);
 void       atlas_mmdb_close(AtlasMmdb *db);
 int        atlas_mmdb_is_loaded(const AtlasMmdb *db);
 int        atlas_mmdb_lookup(AtlasMmdb *db, const char *ipv4,

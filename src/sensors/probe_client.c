@@ -36,7 +36,7 @@
 typedef struct {
     int               in_use;
     int               id;
-    volatile int      run;
+    _Atomic int       run;
     int               fd;
     int               th_live;
     platform_thread_t th;
@@ -201,7 +201,7 @@ static ssize_t pconn_recv(ProbeConn *c, char *buf, size_t cap) {
     return recv(c->fd, buf, cap, 0);
 }
 
-static int pconn_readline(ProbeConn *c, char *out, size_t outsz, volatile int *run_flag) {
+static int pconn_readline(ProbeConn *c, char *out, size_t outsz, _Atomic int *run_flag) {
     size_t len = 0;
     int tries = 0;
     while (*run_flag && tries < 40) {

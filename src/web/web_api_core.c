@@ -299,8 +299,9 @@ static int handle_system_status(struct mg_connection *conn) {
     if (g_api_boot_ts == 0) g_api_boot_ts = time(NULL);
     WebServerInfo wsi;
     web_server_get_info(&wsi);
-    ScanResults scan;
-    engine_runtime_get_scan(&scan);
+    ScanResults *scan = (ScanResults *)calloc(1, sizeof(*scan));
+    if (!scan) return web_send_error(conn, 500, "OOM");
+    engine_runtime_get_scan(scan);
     StorageStats sst;
     storage_get_stats(&sst);
     AgentServerStats ast;
@@ -322,16 +323,17 @@ static int handle_system_status(struct mg_connection *conn) {
     web_jb_kv_str(&b, &f, "platform", PLATFORM_NAME);
     web_jb_kv_bool(&b, &f, "demo_mode", demo_is_active());
     web_jb_kv_int(&b, &f, "uptime_sec", (long long)(time(NULL) - g_api_boot_ts));
-    web_jb_kv_str(&b, &f, "lan_ip", scan.local_ip[0] ? scan.local_ip : wsi.lan_ip);
-    web_jb_kv_str(&b, &f, "local_iface", scan.local_iface);
-    web_jb_kv_str(&b, &f, "gateway_ip", scan.gateway_ip);
-    web_jb_kv_str(&b, &f, "network_range", scan.network_range);
+    web_jb_kv_str(&b, &f, "lan_ip", scan->local_ip[0] ? scan->local_ip : wsi.lan_ip);
+    web_jb_kv_str(&b, &f, "local_iface", scan->local_iface);
+    web_jb_kv_str(&b, &f, "gateway_ip", scan->gateway_ip);
+    web_jb_kv_str(&b, &f, "network_range", scan->network_range);
     web_jb_kv_int(&b, &f, "https_port", wsi.https_port);
     web_jb_kv_str(&b, &f, "cert_fp", wsi.cert_fp);
     web_jb_kv_int(&b, &f, "capture_mode", full_monitor_get_mode());
     web_jb_kv_bool(&b, &f, "mirror_suspected", full_monitor_mirror_suspected());
     web_jb_kv_bool(&b, &f, "mitm_running", arp_spoof_is_running());
-    web_jb_kv_int(&b, &f, "device_count", scan.device_count);
+    web_jb_kv_int(&b, &f, "device_count", scan->device_count);
+    free(scan);
     web_jb_kv_int(&b, &f, "watchlist_count", scope_count());
     web_jb_kv_uint(&b, &f, "packets_processed", (unsigned long long)g_ids.total_pkts_processed);
     web_jb_kv_uint(&b, &f, "total_alerts", (unsigned long long)g_ids.total_alerts);
@@ -352,8 +354,9 @@ static int handle_system_status(struct mg_connection *conn) {
 }
 
 static int handle_devices_list(struct mg_connection *conn) {
-    ScanResults scan;
-    engine_runtime_get_scan(&scan);
+    ScanResults *scan = (ScanResults *)calloc(1, sizeof(*scan));
+    if (!scan) return web_send_error(conn, 500, "OOM");
+    engine_runtime_get_scan(scan);
     int mirror = full_monitor_mirror_suspected();
     ArpBlockSnapshot bsnap;
     arp_block_get_snapshot(&bsnap);
@@ -361,13 +364,13 @@ static int handle_devices_list(struct mg_connection *conn) {
     AiBuf b;
     ai_buf_init(&b);
     ai_buf_append_str(&b, "{\"local_ip\":");
-    ai_buf_append_json_str(&b, scan.local_ip);
+    ai_buf_append_json_str(&b, scan->local_ip);
     ai_buf_append_str(&b, ",\"gateway_ip\":");
-    ai_buf_append_json_str(&b, scan.gateway_ip);
+    ai_buf_append_json_str(&b, scan->gateway_ip);
     ai_buf_append_str(&b, ",\"local_iface\":");
-    ai_buf_append_json_str(&b, scan.local_iface);
+    ai_buf_append_json_str(&b, scan->local_iface);
     ai_buf_append_str(&b, ",\"network_range\":");
-    ai_buf_append_json_str(&b, scan.network_range);
+    ai_buf_append_json_str(&b, scan->network_range);
     ai_buf_appendf(&b, ",\"arp_block_ready\":%s,\"blocked_devices\":[", bsnap.engine_ok ? "true" : "false");
     for (int i = 0; i < bsnap.count; i++) {
         if (i > 0) ai_buf_append_char(&b, ',');
@@ -383,8 +386,8 @@ static int handle_devices_list(struct mg_connection *conn) {
     PassiveHost *ph = (PassiveHost *)calloc(256, sizeof(*ph));
     int pn = ph ? passive_discovery_snapshot(ph, 256) : 0;
 
-    for (int i = 0; i < scan.device_count; i++) {
-        const Device *d = &scan.devices[i];
+    for (int i = 0; i < scan->device_count; i++) {
+        const Device *d = &scan->devices[i];
         const PassiveHost *pm = NULL;
         for (int j = 0; j < pn; j++) {
             if ((ph[j].ip[0] && strcmp(ph[j].ip, d->ip) == 0) ||
@@ -417,6 +420,7 @@ static int handle_devices_list(struct mg_connection *conn) {
         ai_buf_append_char(&b, '}');
     }
     free(ph);
+    free(scan);
     ai_buf_append_str(&b, "]}");
     int rc = web_send_buf(conn, 200, &b);
     ai_buf_free(&b);
@@ -424,20 +428,22 @@ static int handle_devices_list(struct mg_connection *conn) {
 }
 
 static int handle_visibility_summary(struct mg_connection *conn) {
-    ScanResults scan;
-    engine_runtime_get_scan(&scan);
+    ScanResults *scan = (ScanResults *)calloc(1, sizeof(*scan));
+    if (!scan) return web_send_error(conn, 500, "OOM");
+    engine_runtime_get_scan(scan);
     int mirror = full_monitor_mirror_suspected();
     int c_span = 0, c_agent = 0, c_flow = 0, c_mitm = 0, c_arp = 0;
 
-    for (int i = 0; i < scan.device_count; i++) {
-        const char *v = device_visibility_source(&scan.devices[i], mirror);
+    for (int i = 0; i < scan->device_count; i++) {
+        const char *v = device_visibility_source(&scan->devices[i], mirror);
         if (strcmp(v, "full_dpi_span") == 0) c_span++;
         else if (strcmp(v, "endpoint_agent") == 0) c_agent++;
         else if (strcmp(v, "router_flow") == 0) c_flow++;
         else if (strcmp(v, "active_mitm") == 0) c_mitm++;
         else c_arp++;
     }
-    int total = scan.device_count;
+    int total = scan->device_count;
+    free(scan);
     int monitored = c_span + c_agent + c_flow + c_mitm;
     int pct = (total > 0) ? (monitored * 100 / total) : 0;
 
@@ -509,8 +515,8 @@ int web_api_handle_core(struct mg_connection *conn, const WebReqCtx *ctx) {
             const char *role = ai_json_obj_str(body, "role");
             char err[160] = "";
             int rc = web_auth_create_user(un ? un : "", pw ? pw : "", role ? role : "analyst", err, sizeof(err));
-            ai_json_free(body);
             web_auth_audit(&ctx->session, ctx->client_ip, "users.create", un ? un : "", role ? role : "analyst", rc == 0 ? 201 : 400);
+            ai_json_free(body);
             if (rc != 0) return web_send_error(conn, 400, err[0] ? err : "Unable to create user");
             return web_send_ok(conn, "User created");
         }
@@ -695,9 +701,12 @@ int web_api_handle_core(struct mg_connection *conn, const WebReqCtx *ctx) {
         const char *ip = ai_json_obj_str(body, "ip");
         int add_all = ai_json_obj_bool(body, "all", 0);
         if (add_all) {
-            ScanResults scan;
-            engine_runtime_get_scan(&scan);
-            for (int i = 0; i < scan.device_count; i++) scope_add(scan.devices[i].ip);
+            ScanResults *scan = (ScanResults *)calloc(1, sizeof(*scan));
+            if (scan) {
+                engine_runtime_get_scan(scan);
+                for (int i = 0; i < scan->device_count; i++) scope_add(scan->devices[i].ip);
+                free(scan);
+            }
             web_auth_audit(&ctx->session, ctx->client_ip, "scope.add_all", "*", "", 200);
         } else if (ip && ip[0]) {
             scope_add(ip);
@@ -745,13 +754,13 @@ int web_api_handle_core(struct mg_connection *conn, const WebReqCtx *ctx) {
                 AiJsonVal *body = web_read_json(conn, 4096);
                 int enable = ai_json_obj_bool(body, "enable", 1);
                 ai_json_free(body);
-                ScanResults scan;
-                engine_runtime_get_scan(&scan);
+                ScanResults *scan = (ScanResults *)calloc(1, sizeof(*scan));
+                if (scan) engine_runtime_get_scan(scan);
                 int ok = 1;
                 if (!demo_is_active()) {
                     if (enable) {
                         scope_add(ip);
-                        scope_capture_start_mitm_for(ip, &scan);
+                        if (scan) scope_capture_start_mitm_for(ip, scan);
                         for (int w = 0; w < 150 && full_monitor_get_mode() == 0; w++)
                             platform_sleep_ms(10);
                         if (full_monitor_get_mode() == 0) ok = 0;
@@ -759,6 +768,7 @@ int web_api_handle_core(struct mg_connection *conn, const WebReqCtx *ctx) {
                         scope_capture_stop_all();
                     }
                 }
+                free(scan);
                 char p[64]; snprintf(p, sizeof(p), "{\"enable\":%s}", enable ? "true" : "false");
                 web_auth_audit(&ctx->session, ctx->client_ip, "device.mitm", ip, p, ok ? 200 : 500);
                 if (!ok) return web_send_error(conn, 500, "Active MITM capture requires root or CAP_NET_RAW (start ashwire with sudo)");
@@ -1171,8 +1181,8 @@ int web_api_handle_core(struct mg_connection *conn, const WebReqCtx *ctx) {
             int use_tls = ai_json_obj_bool(body, "use_tls", 1);
             int id = probe_client_add_sensor(name ? name : "probe", use_tcp, ep ? ep : "",
                                              use_tls, tok ? tok : "", pin ? pin : "");
-            ai_json_free(body);
             web_auth_audit(&ctx->session, ctx->client_ip, "sensors.probe_add", ep ? ep : "", "", id >= 0 ? 200 : 400);
+            ai_json_free(body);
             if (id < 0) return web_send_error(conn, 400, "Failed to add remote probe");
             return web_send_ok(conn, "Remote probe added");
         }
@@ -1541,9 +1551,12 @@ int web_api_handle_core(struct mg_connection *conn, const WebReqCtx *ctx) {
             ash_settings_get("capture_mode", cm, sizeof(cm));
             ash_settings_get("capture_iface", cif, sizeof(cif));
             if (!cif[0]) {
-                ScanResults scan;
-                engine_runtime_get_scan(&scan);
-                snprintf(cif, sizeof(cif), "%s", scan.local_iface);
+                ScanResults *scan = (ScanResults *)calloc(1, sizeof(*scan));
+                if (scan) {
+                    engine_runtime_get_scan(scan);
+                    snprintf(cif, sizeof(cif), "%s", scan->local_iface);
+                    free(scan);
+                }
             }
             web_jb_kv_str(&b, &f, "capture_mode", cm[0] ? cm : "passive");
             web_jb_kv_str(&b, &f, "capture_iface", cif);

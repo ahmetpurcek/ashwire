@@ -56,10 +56,10 @@ static BlockEntry        g_entries[ARP_BLOCK_MAX_BLOCKED];
 static platform_mutex_t  g_lock;
 static int               g_lock_init = 0;
 
-static int  g_running = 0;
+static _Atomic int g_running = 0;
 static platform_thread_t g_thread;
-static volatile int g_raw_fd = -1;
-static volatile int g_engine_ok = 0;
+static _Atomic int g_raw_fd = -1;
+static _Atomic int g_engine_ok = 0;
 
 /* Bağlam (GUI her karede günceller) */
 static char            g_iface[MAX_IFACE_LEN];

@@ -166,7 +166,7 @@ static int           g_rdns_qh = 0, g_rdns_qt = 0;
 static char          g_geo_q[AT_JOB_Q_CAP][MAX_IP_LEN];
 static int           g_geo_qh = 0, g_geo_qt = 0;
 
-static volatile int      g_enrich_stop = 0;
+static _Atomic int       g_enrich_stop = 0;
 static int               g_enrich_started = 0;
 static platform_thread_t g_enrich_thr;
 

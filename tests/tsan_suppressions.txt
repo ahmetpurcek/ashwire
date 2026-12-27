@@ -1,0 +1,3 @@
+# ThreadSanitizer suppressions for vendored third-party libraries ONLY.
+# Upstream CivetWeb mg_stop() sets volatile int ctx->stop_flag without atomics.
+race:third_party/civetweb/civetweb.c

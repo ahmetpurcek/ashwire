@@ -1,0 +1,127 @@
+name: Ashwire CI — Build, Sanitizers, Fuzzers & PCAP Benchmark
+
+on:
+  push:
+    branches: [ main, master ]
+  pull_request:
+  workflow_dispatch:
+
+concurrency:
+  group: ashwire-ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build-and-benchmark:
+    name: Release Build + Agent/Probe + Web + PCAP Benchmark
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install native dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            build-essential cmake pkg-config libpcap-dev libssl-dev libpcre2-dev libsqlite3-dev
+
+      - name: Setup Node.js & build Web Console
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+      - run: cd web && npm ci && npm run build
+
+      - name: Build ashwire & run all 21 CTests (including TPR/FPR/PPS Benchmark)
+        run: |
+          cmake -S . -B build-rel -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=ON
+          cmake --build build-rel -j$(nproc)
+          ctest --test-dir build-rel --output-on-failure
+          ./build-rel/test_faz5_benchmark
+
+      - name: Build standalone ashwire-agent & ashwire-probe
+        run: |
+          cmake -S agent -B build-agent -DCMAKE_BUILD_TYPE=Release
+          cmake --build build-agent -j$(nproc)
+          cmake -S probe -B build-probe -DCMAKE_BUILD_TYPE=Release
+          cmake --build build-probe -j$(nproc)
+
+  asan-ubsan:
+    name: Clang ASan + UBSan (All CTests)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Clang & dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            clang llvm cmake pkg-config libpcap-dev libssl-dev libpcre2-dev libsqlite3-dev
+
+      - name: Build & test with ASan + UBSan
+        env:
+          CC: clang
+          ASAN_OPTIONS: detect_leaks=0:halt_on_error=1
+          UBSAN_OPTIONS: print_stacktrace=1:halt_on_error=1
+        run: |
+          cmake -S . -B build-asan -DBUILD_TESTING=ON -DASHWIRE_ENABLE_ASAN_UBSAN=ON
+          cmake --build build-asan -j$(nproc)
+          ctest --test-dir build-asan --output-on-failure
+
+  tsan:
+    name: Clang ThreadSanitizer (Concurrency Race Audit)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Clang & dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            clang llvm cmake pkg-config libpcap-dev libssl-dev libpcre2-dev libsqlite3-dev
+
+      - name: Build & test with TSan
+        env:
+          CC: clang
+        run: |
+          cmake -S . -B build-tsan -DBUILD_TESTING=ON -DASHWIRE_ENABLE_TSAN=ON
+          cmake --build build-tsan -j$(nproc)
+          TSAN_OPTIONS="suppressions=${GITHUB_WORKSPACE}/tests/tsan_suppressions.txt:second_deadlock_stack=1:halt_on_error=1" \
+            ctest --test-dir build-tsan --output-on-failure
+
+  fuzz-smoke:
+    name: Clang libFuzzer Smoke Campaign (7 Targets)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Clang & dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            clang llvm cmake pkg-config libpcap-dev libssl-dev libpcre2-dev libsqlite3-dev
+
+      - name: Build all 7 libFuzzer targets
+        env:
+          CC: clang
+        run: |
+          cmake -S . -B build-fuzz -DASHWIRE_BUILD_FUZZERS=ON -DBUILD_TESTING=OFF
+          cmake --build build-fuzz --target \
+            ashwire-fuzz-cve \
+            ashwire-fuzz-siphon \
+            ashwire-fuzz-warden \
+            ashwire-fuzz-suricata \
+            ashwire-fuzz-flow \
+            ashwire-fuzz-mmdb \
+            ashwire-fuzz-quic \
+            -j$(nproc)
+
+      - name: Run 10s ASan+UBSan fuzzing smoke per target
+        env:
+          ASAN_OPTIONS: detect_leaks=0:halt_on_error=1
+          UBSAN_OPTIONS: print_stacktrace=1:halt_on_error=1
+        run: |
+          mkdir -p /tmp/ashwire-fuzz-artifacts
+          for f in ashwire-fuzz-cve ashwire-fuzz-siphon ashwire-fuzz-warden ashwire-fuzz-suricata ashwire-fuzz-flow ashwire-fuzz-mmdb ashwire-fuzz-quic; do
+            echo "=== Fuzzing $f (10s) ==="
+            ./build-fuzz/$f -max_total_time=10 -print_final_stats=1 -artifact_prefix=/tmp/ashwire-fuzz-artifacts/
+          done

@@ -2298,7 +2298,7 @@ static IdsFlow *ids_flow_get(uint32_t src, uint32_t dst, uint16_t sp,
                     victim = &g_flows[i];
         }
     }
-    time_t now = time(NULL);
+    time_t now = ids_now_sec();
     memset(victim, 0, sizeof(*victim));
     victim->src_ip = src;
     victim->dst_ip = dst;
@@ -2319,7 +2319,7 @@ static IdsHost *ids_host_get_or_create(uint32_t ip) {
     for (int i = 0; i < g_host_cap; i++) {
         IdsHost *h = &g_hosts[i];
         if (h->active && h->ip == ip) {
-            h->last_seen = time(NULL);
+            h->last_seen = ids_now_sec();
             return h;
         }
     }
@@ -2339,7 +2339,7 @@ static IdsHost *ids_host_get_or_create(uint32_t ip) {
     }
     memset(victim, 0, sizeof(*victim));
     victim->ip = ip;
-    victim->last_seen = time(NULL);
+    victim->last_seen = ids_now_sec();
     victim->active = 1;
     return victim;
 }
@@ -2422,7 +2422,7 @@ static void ids_flow_update(const IdsPktInfo *pi, const PacketRecord *pkt) {
         /* ARP: akış yok; yalnızca host görünürlüğü (last_seen) */
         if (pi->arp_sender_ip && ids_ip_in_scope(pi->arp_sender_ip)) {
             IdsHost *h = ids_host_get_or_create(pi->arp_sender_ip);
-            if (h) h->last_seen = time(NULL);
+            if (h) h->last_seen = ids_now_sec();
         }
         return;
     }
@@ -2442,7 +2442,7 @@ static void ids_flow_update(const IdsPktInfo *pi, const PacketRecord *pkt) {
         if (is_syn) f->syn_count++;
         if (pi->tcp_flags & 0x04) f->rst_count++;
     }
-    f->last_seen = time(NULL);
+    f->last_seen = ids_now_sec();
 
     /* Host sayaçları — yalnızca kapsamdaki IP'ler için host açılır */
     if (ids_ip_in_scope(pi->src_ip)) {
@@ -2487,7 +2487,7 @@ static void ids_flow_update(const IdsPktInfo *pi, const PacketRecord *pkt) {
         /* DNS sorgusu VE yaniti (UDP/53 veya TCP/53): DGA (SLD + NXDOMAIN orani),
          * Shannon entropi + TXT boyutu DNS tunelleme, ve Fast-Flux C2 analizi. */
         if ((pi->dst_port == 53 || pi->src_port == 53) && pi->is_dns) {
-            time_t now = time(NULL);
+            time_t now = ids_now_sec();
             if (pi->dns_is_response) {
                 /* Response -> credit destination client host */
                 IdsHost *ch = ids_ip_in_scope(pi->dst_ip)
@@ -2592,7 +2592,7 @@ static void ids_flow_update(const IdsPktInfo *pi, const PacketRecord *pkt) {
 
 /* Saniyede bir: zaman aşımı, per-host analiz, skor bozunumu */
 static void ids_flow_analysis(void) {
-    time_t now = time(NULL);
+    time_t now = ids_now_sec();
     if (now - g_last_flow_analysis < 1) return;
     g_last_flow_analysis = now;
 
@@ -3140,7 +3140,7 @@ static void ids_binding_seed(uint32_t ip, const uint8_t mac[6]) {
     memcpy(g_bindings[i].mac, mac, 6);
     g_bindings[i].seen = IDS_BIND_STABLE;
     g_bindings[i].valid = 1;
-    g_bindings[i].last_seen = time(NULL);
+    g_bindings[i].last_seen = ids_now_sec();
 }
 
 /* Paketlerden IP->MAC eslesmesini ogren; kararli eslesme degisirse uyar */
@@ -3158,13 +3158,13 @@ static void ids_learn_binding(const IdsPktInfo *pi) {
         memcpy(g_bindings[i].mac, pi->src_mac, 6);
         g_bindings[i].seen = 1;
         g_bindings[i].valid = 1;
-        g_bindings[i].last_seen = time(NULL);
+        g_bindings[i].last_seen = ids_now_sec();
         return;
     }
     IdsBinding *b = &g_bindings[i];
     if (memcmp(b->mac, pi->src_mac, 6) != 0) {
         if (b->seen >= IDS_BIND_STABLE) {
-            time_t now = time(NULL);
+            time_t now = ids_now_sec();
             /* [D6] Hizli degisim: son degisimden IDS_BIND_FAST_WIN sn icinde
              * yeni bir degisim geldi -> roam degil, aktif spoof kabul et.
              * (Roam/aparat MAC'i tek seferlik degisir; spoof titrestirir.) */
@@ -3207,7 +3207,7 @@ static void ids_learn_binding(const IdsPktInfo *pi) {
             }
         }
         /* Kanit izi: onceki MAC + zaman damgalari ve sayac guncellenir */
-        time_t now = time(NULL);
+        time_t now = ids_now_sec();
         memcpy(b->prev_mac, b->mac, 6);
         if (b->first_change == 0) b->first_change = now;
         b->last_change = now;
@@ -3217,7 +3217,7 @@ static void ids_learn_binding(const IdsPktInfo *pi) {
     } else if (b->seen < IDS_BIND_STABLE) {
         b->seen++;
     }
-    b->last_seen = time(NULL);
+    b->last_seen = ids_now_sec();
 }
 
 /* ==================================================================
@@ -6228,8 +6228,8 @@ void ids_process_packet_dlt(int dlt, const PacketRecord *pkt,
      * dolu liste = yalnizca listedeki IP'lere ait paketler geciyor. */
     if (!ids_scope_allows(&pi)) return;
 
-    /* LAN katmanı: IPv4/ARP akış ve host tablosu (izole sandbox modunda canlı tablolar kirletilmez) */
-    if (!g_ids_sandbox_mode && (pi.is_ipv4 || pi.is_arp)) {
+    /* LAN katmanı: IPv4/ARP akış ve host tablosu (sandbox modunda izole kopyalar uzerinde calisir) */
+    if (pi.is_ipv4 || pi.is_arp) {
         ids_flow_update(&pi, pkt);
         ids_flow_analysis();
     }
@@ -7469,6 +7469,14 @@ static IdsTracker    *g_sb_saved_trackers = NULL;
 static int            g_sb_saved_tracker_n = 0;
 static IdsDedupEntry *g_sb_saved_dedup = NULL;
 static int            g_sb_saved_dedup_n = 0;
+static IdsHost       *g_sb_saved_hosts = NULL;
+static int            g_sb_saved_host_n = 0;
+static int            g_sb_saved_host_cap = 0;
+static IdsFlow       *g_sb_saved_flows = NULL;
+static int            g_sb_saved_flow_n = 0;
+static IdsBinding    *g_sb_saved_bindings = NULL;
+static int            g_sb_saved_binding_n = 0;
+static time_t         g_sb_saved_last_fa = 0;
 static int            g_sb_saved_alert_n = 0;
 static uint64_t       g_sb_saved_alert_seq = 0;
 
@@ -7499,6 +7507,29 @@ void ids_sandbox_begin(IdsGuiAlert *sink, int sink_cap, int *sink_count) {
             memset(g_dedup, 0, sizeof(g_dedup));
             g_dedup_count = 0;
         }
+        /* O(1) swap of g_hosts + isolated copies of g_flows and g_bindings */
+        g_sb_saved_hosts    = g_hosts;
+        g_sb_saved_host_n   = g_host_count;
+        g_sb_saved_host_cap = g_host_cap;
+        g_hosts = NULL; g_host_count = 0; g_host_cap = 0;
+
+        g_sb_saved_flow_n = g_flow_count;
+        g_sb_saved_flows  = (IdsFlow *)malloc(sizeof(g_flows));
+        if (g_sb_saved_flows) {
+            memcpy(g_sb_saved_flows, g_flows, sizeof(g_flows));
+            memset(g_flows, 0, sizeof(g_flows));
+            g_flow_count = 0;
+        }
+        g_sb_saved_binding_n = g_binding_count;
+        g_sb_saved_bindings  = (IdsBinding *)malloc(sizeof(g_bindings));
+        if (g_sb_saved_bindings) {
+            memcpy(g_sb_saved_bindings, g_bindings, sizeof(g_bindings));
+            memset(g_bindings, 0, sizeof(g_bindings));
+            g_binding_count = 0;
+        }
+        g_sb_saved_last_fa   = g_last_flow_analysis;
+        g_last_flow_analysis = 0;
+
         g_ids_sandbox_sink = sink;
         g_ids_sandbox_cap  = (sink && sink_cap > 0) ? sink_cap : 0;
         g_ids_sandbox_cnt  = sink_count;
@@ -7525,6 +7556,27 @@ void ids_sandbox_end(void) {
             free(g_sb_saved_dedup);
             g_sb_saved_dedup = NULL;
         }
+        free(g_hosts);
+        g_hosts      = g_sb_saved_hosts;
+        g_host_count = g_sb_saved_host_n;
+        g_host_cap   = g_sb_saved_host_cap;
+        g_sb_saved_hosts = NULL;
+
+        if (g_sb_saved_flows) {
+            memcpy(g_flows, g_sb_saved_flows, sizeof(g_flows));
+            free(g_sb_saved_flows);
+            g_sb_saved_flows = NULL;
+        }
+        g_flow_count = g_sb_saved_flow_n;
+
+        if (g_sb_saved_bindings) {
+            memcpy(g_bindings, g_sb_saved_bindings, sizeof(g_bindings));
+            free(g_sb_saved_bindings);
+            g_sb_saved_bindings = NULL;
+        }
+        g_binding_count      = g_sb_saved_binding_n;
+        g_last_flow_analysis = g_sb_saved_last_fa;
+
         g_dedup_count      = g_sb_saved_dedup_n;
         g_tracker_count    = g_sb_saved_tracker_n;
         g_ids              = g_sb_saved_ids;

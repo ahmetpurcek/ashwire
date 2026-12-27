@@ -42,7 +42,7 @@ static NotifItem        g_q[NOTIF_Q_MAX];
 static int              g_q_head = 0, g_q_tail = 0, g_q_cnt = 0;
 static platform_mutex_t g_nlock;
 static int              g_nlock_init = 0;
-static volatile int     g_running = 0;
+static _Atomic int      g_running = 0;
 static platform_thread_t g_worker;
 static int              g_worker_started = 0;
 

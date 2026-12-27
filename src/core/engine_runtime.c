@@ -113,23 +113,24 @@ static void rt_sync_contexts(const ScanResults *snap) {
 void engine_runtime_setup_demo(void) {
     if (!demo_is_active()) return;
 
-    ScanResults snap;
-    memset(&snap, 0, sizeof(snap));
-    scanner_get_results(&snap);
+    ScanResults *snap = (ScanResults *)calloc(1, sizeof(*snap));
+    if (!snap) return;
+    scanner_get_results(snap);
 
     rt_lock_ensure();
     platform_mutex_lock(&g_rt_scan_lock);
-    g_rt_scan = snap;
+    g_rt_scan = *snap;
     platform_mutex_unlock(&g_rt_scan_lock);
 
-    for (int i = 0; i < snap.device_count; i++) {
-        scope_add(snap.devices[i].ip);
+    for (int i = 0; i < snap->device_count; i++) {
+        scope_add(snap->devices[i].ip);
     }
     scope_sync_engines();
-    scope_capture_set_demo_state(snap.local_iface);
+    scope_capture_set_demo_state(snap->local_iface);
 
-    rt_sync_contexts(&snap);
-    aegis_refresh_baseline(&snap);
+    rt_sync_contexts(snap);
+    aegis_refresh_baseline(snap);
+    free(snap);
     g_last_maint_ts = rt_monotonic_sec();
     g_last_aegis_ts = g_last_maint_ts;
 }
@@ -147,51 +148,56 @@ void engine_runtime_tick(double now_sec) {
     /* 2-second maintenance cycle: discovery snapshot, NIC hot-swap, contexts,
      * zero-spoof hybrid agent auto-watchlist, and selective ARP target sync. */
     if (g_last_maint_ts == 0.0 || (now_sec - g_last_maint_ts) >= 2.0) {
-        ScanResults snap;
-        memset(&snap, 0, sizeof(snap));
-        scanner_get_results(&snap);
+        ScanResults *snap = (ScanResults *)calloc(1, sizeof(*snap));
+        if (snap) {
+            scanner_get_results(snap);
 
-        platform_mutex_lock(&g_rt_scan_lock);
-        g_rt_scan = snap;
-        platform_mutex_unlock(&g_rt_scan_lock);
+            platform_mutex_lock(&g_rt_scan_lock);
+            g_rt_scan = *snap;
+            platform_mutex_unlock(&g_rt_scan_lock);
 
-        /* Automatic interface hot-swap recovery (e.g. enp6s0 down -> wlan0 up) */
-        if (!demo_is_active() && (cst.capture_all || cst.active_ip[0]) &&
-            snap.local_iface[0] && cst.iface[0] &&
-            strcmp(cst.iface, snap.local_iface) != 0) {
-            fprintf(stderr,
-                    "[ENGINE] Interface changed: %s -> %s, restarting capture\n",
-                    cst.iface, snap.local_iface);
-            int was_all = cst.capture_all;
-            char saved_ip[MAX_IP_LEN];
-            snprintf(saved_ip, sizeof(saved_ip), "%s", cst.active_ip);
-            scope_capture_stop_all();
-            if (was_all)
-                scope_capture_start_all(&snap);
-            else if (saved_ip[0])
-                scope_capture_start_for(saved_ip, &snap);
-        }
-
-        rt_sync_contexts(&snap);
-        ai_llm_tick();
-
-        /* Hybrid auto-watchlist: automatically register connected endpoint
-         * agent IPs into monitored scope (Zero-Spoof). */
-        char aips[AGENT_MAX_HOSTS][46];
-        int an = agent_server_get_host_ips(aips, AGENT_MAX_HOSTS);
-        for (int i = 0; i < an; i++) {
-            scope_add(aips[i]);
-        }
-
-        if (!demo_is_active() && cst.capture_all) {
-            Device mondevs[MAX_DEVICES];
-            int mcnt = 0;
-            for (int i = 0; i < snap.device_count && mcnt < MAX_DEVICES; i++) {
-                const char *dip = snap.devices[i].ip;
-                if (scope_host_needs_arp_spoof(dip) || arbiter_has_host_policy(dip))
-                    mondevs[mcnt++] = snap.devices[i];
+            /* Automatic interface hot-swap recovery (e.g. enp6s0 down -> wlan0 up) */
+            if (!demo_is_active() && (cst.capture_all || cst.active_ip[0]) &&
+                snap->local_iface[0] && cst.iface[0] &&
+                strcmp(cst.iface, snap->local_iface) != 0) {
+                fprintf(stderr,
+                        "[ENGINE] Interface changed: %s -> %s, restarting capture\n",
+                        cst.iface, snap->local_iface);
+                int was_all = cst.capture_all;
+                char saved_ip[MAX_IP_LEN];
+                snprintf(saved_ip, sizeof(saved_ip), "%s", cst.active_ip);
+                scope_capture_stop_all();
+                if (was_all)
+                    scope_capture_start_all(snap);
+                else if (saved_ip[0])
+                    scope_capture_start_for(saved_ip, snap);
             }
-            arp_spoof_sync_targets(mondevs, mcnt, snap.gateway_ip, snap.local_ip);
+
+            rt_sync_contexts(snap);
+            ai_llm_tick();
+
+            /* Hybrid auto-watchlist: automatically register connected endpoint
+             * agent IPs into monitored scope (Zero-Spoof). */
+            char aips[AGENT_MAX_HOSTS][46];
+            int an = agent_server_get_host_ips(aips, AGENT_MAX_HOSTS);
+            for (int i = 0; i < an; i++) {
+                scope_add(aips[i]);
+            }
+
+            if (!demo_is_active() && cst.capture_all) {
+                Device *mondevs = (Device *)calloc(MAX_DEVICES, sizeof(*mondevs));
+                if (mondevs) {
+                    int mcnt = 0;
+                    for (int i = 0; i < snap->device_count && mcnt < MAX_DEVICES; i++) {
+                        const char *dip = snap->devices[i].ip;
+                        if (scope_host_needs_arp_spoof(dip) || arbiter_has_host_policy(dip))
+                            mondevs[mcnt++] = snap->devices[i];
+                    }
+                    arp_spoof_sync_targets(mondevs, mcnt, snap->gateway_ip, snap->local_ip);
+                    free(mondevs);
+                }
+            }
+            free(snap);
         }
 
         g_last_maint_ts = now_sec;
@@ -199,9 +205,12 @@ void engine_runtime_tick(double now_sec) {
 
     /* 500ms AEGIS autonomous SOAR evaluation + TTL expiration */
     if (g_last_aegis_ts == 0.0 || (now_sec - g_last_aegis_ts) >= 0.5) {
-        ScanResults snap;
-        engine_runtime_get_scan(&snap);
-        aegis_tick(&snap);
+        ScanResults *snap = (ScanResults *)calloc(1, sizeof(*snap));
+        if (snap) {
+            engine_runtime_get_scan(snap);
+            aegis_tick(snap);
+            free(snap);
+        }
         g_last_aegis_ts = now_sec;
     }
 }

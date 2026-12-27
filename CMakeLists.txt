@@ -20,6 +20,26 @@ option(ASHWIRE_BUILD_FUZZERS
     "Build optional libFuzzer targets (requires Clang; disabled by default)"
     OFF)
 
+option(ASHWIRE_ENABLE_ASAN_UBSAN
+    "Build with AddressSanitizer + UndefinedBehaviorSanitizer"
+    OFF)
+
+option(ASHWIRE_ENABLE_TSAN
+    "Build with ThreadSanitizer (mutually exclusive with ASan)"
+    OFF)
+
+if(ASHWIRE_ENABLE_ASAN_UBSAN AND ASHWIRE_ENABLE_TSAN)
+    message(FATAL_ERROR "ASHWIRE_ENABLE_ASAN_UBSAN and ASHWIRE_ENABLE_TSAN cannot be enabled simultaneously")
+endif()
+
+if(ASHWIRE_ENABLE_ASAN_UBSAN)
+    add_compile_options(-g -O1 -fno-omit-frame-pointer -fsanitize=address,undefined -fno-sanitize-recover=all)
+    add_link_options(-fsanitize=address,undefined)
+elseif(ASHWIRE_ENABLE_TSAN)
+    add_compile_options(-g -O1 -fno-omit-frame-pointer -fsanitize=thread)
+    add_link_options(-fsanitize=thread)
+endif()
+
 option(ASHWIRE_BUILD_PROBE
     "Also include standalone probe/ subproject in this build tree"
     OFF)
@@ -30,13 +50,15 @@ option(ASHWIRE_BUILD_AGENT
 
 function(ashwire_harden target)
     if(CMAKE_C_COMPILER_ID MATCHES "GNU|Clang")
-        target_compile_options(${target} PRIVATE
-            -fstack-protector-strong
-            -D_FORTIFY_SOURCE=2
-        )
-        target_link_options(${target} PRIVATE
-            -Wl,-z,relro,-z,now
-        )
+        if(NOT ASHWIRE_ENABLE_ASAN_UBSAN AND NOT ASHWIRE_ENABLE_TSAN)
+            target_compile_options(${target} PRIVATE
+                -fstack-protector-strong
+                -D_FORTIFY_SOURCE=2
+            )
+            target_link_options(${target} PRIVATE
+                -Wl,-z,relro,-z,now
+            )
+        endif()
     endif()
 endfunction()
 
@@ -250,28 +272,67 @@ if(ASHWIRE_BUILD_AGENT)
     add_subdirectory(agent)
 endif()
 
-# --- Optional libFuzzer targets ---
+# --- Optional libFuzzer targets (7 targets, ASan + UBSan instrumented) ---
 if(ASHWIRE_BUILD_FUZZERS)
     if(CMAKE_C_COMPILER_ID MATCHES "Clang")
-        add_executable(ashwire-fuzz-cve
-            tests/fuzz/fuzz_cve_db.c
-            src/sonar/cve_db.c
-            src/sonar/cve_nvd.c
-            src/core/app_config.c
-            src/core/demo.c
-            src/core/platform.c
-        )
-        target_include_directories(ashwire-fuzz-cve PRIVATE
+        add_library(ashwire_core_fuzz STATIC ${ASHWIRE_CORE_SOURCES})
+        target_include_directories(ashwire_core_fuzz PUBLIC
             ${CMAKE_CURRENT_SOURCE_DIR}/include
             ${CMAKE_CURRENT_SOURCE_DIR}/include/core
+            ${CMAKE_CURRENT_SOURCE_DIR}/include/discovery
+            ${CMAKE_CURRENT_SOURCE_DIR}/include/siphon
+            ${CMAKE_CURRENT_SOURCE_DIR}/include/warden
+            ${CMAKE_CURRENT_SOURCE_DIR}/include/policy
+            ${CMAKE_CURRENT_SOURCE_DIR}/include/intel
             ${CMAKE_CURRENT_SOURCE_DIR}/include/sonar
+            ${CMAKE_CURRENT_SOURCE_DIR}/include/sensors
+            ${CMAKE_CURRENT_SOURCE_DIR}/include/ai
+            ${CMAKE_CURRENT_SOURCE_DIR}/third_party
         )
-        target_compile_definitions(ashwire-fuzz-cve PRIVATE _GNU_SOURCE)
-        target_compile_options(ashwire-fuzz-cve PRIVATE -g -O1 -fsanitize=fuzzer,address)
-        target_link_options(ashwire-fuzz-cve PRIVATE -fsanitize=fuzzer,address)
-        target_link_libraries(ashwire-fuzz-cve PRIVATE Threads::Threads m)
+        target_compile_definitions(ashwire_core_fuzz PUBLIC
+            _GNU_SOURCE
+            ASHWIRE_DATA_DIR="${ASHWIRE_DATA_DIR}"
+        )
+        if(OpenSSL_FOUND)
+            target_compile_definitions(ashwire_core_fuzz PUBLIC HAVE_OPENSSL)
+            target_link_libraries(ashwire_core_fuzz PUBLIC OpenSSL::SSL OpenSSL::Crypto)
+        endif()
+        if(PCRE2_FOUND)
+            target_compile_definitions(ashwire_core_fuzz PUBLIC HAVE_PCRE2 PCRE2_CODE_UNIT_WIDTH=8)
+            target_link_libraries(ashwire_core_fuzz PUBLIC PkgConfig::PCRE2)
+        endif()
+        target_compile_options(ashwire_core_fuzz PRIVATE
+            -g -O1 -fno-omit-frame-pointer -fsanitize=fuzzer-no-link,address,undefined -fno-sanitize-recover=all
+        )
+        target_link_libraries(ashwire_core_fuzz PUBLIC
+            PkgConfig::PCAP Threads::Threads m ${CMAKE_DL_LIBS}
+        )
+
+        set(ASHWIRE_FUZZ_SPECS
+            "ashwire-fuzz-cve:tests/fuzz/fuzz_cve_db.c"
+            "ashwire-fuzz-siphon:tests/fuzz/fuzz_siphon_dissect.c"
+            "ashwire-fuzz-warden:tests/fuzz/fuzz_warden_parse.c"
+            "ashwire-fuzz-suricata:tests/fuzz/fuzz_suricata_parser.c"
+            "ashwire-fuzz-flow:tests/fuzz/fuzz_flow_collector.c"
+            "ashwire-fuzz-mmdb:tests/fuzz/fuzz_atlas_mmdb.c"
+            "ashwire-fuzz-quic:tests/fuzz/fuzz_quic_sni.c"
+        )
+        foreach(spec ${ASHWIRE_FUZZ_SPECS})
+            string(REPLACE ":" ";" parts "${spec}")
+            list(GET parts 0 ftarget)
+            list(GET parts 1 fsrc)
+            add_executable(${ftarget} ${fsrc})
+            target_compile_definitions(${ftarget} PRIVATE _GNU_SOURCE)
+            target_compile_options(${ftarget} PRIVATE
+                -g -O1 -fno-omit-frame-pointer -fsanitize=fuzzer,address,undefined -fno-sanitize-recover=all
+            )
+            target_link_options(${ftarget} PRIVATE
+                -fsanitize=fuzzer,address,undefined
+            )
+            target_link_libraries(${ftarget} PRIVATE ashwire_core_fuzz)
+        endforeach()
     else()
-        message(WARNING "ASHWIRE_BUILD_FUZZERS=ON requires Clang; fuzz target skipped")
+        message(WARNING "ASHWIRE_BUILD_FUZZERS=ON requires Clang; fuzz targets skipped")
     endif()
 endif()
 
@@ -299,6 +360,7 @@ if(BUILD_TESTING)
         test_faz2_behavioral
         test_faz3_sensors
         test_faz4_soar_ai
+        test_faz5_benchmark
     )
     foreach(t ${ASHWIRE_TESTS})
         add_executable(${t} tests/${t}.c)

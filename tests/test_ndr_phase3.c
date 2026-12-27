@@ -67,7 +67,7 @@ typedef struct {
 typedef struct {
     int            listen_fd;
     int            port;
-    volatile int   stop;
+    _Atomic int    stop;
     pthread_t      tid;
     pthread_mutex_t mu;
     MockReq        reqs[MOCK_MAX_REQS];

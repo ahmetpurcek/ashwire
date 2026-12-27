@@ -63,8 +63,8 @@ typedef struct {
 
 static platform_mutex_t  g_as_lock;
 static int               g_as_lock_init = 0;
-static volatile int      g_as_run = 0;
-static int               g_as_fd = -1;
+static _Atomic int       g_as_run = 0;
+static _Atomic int       g_as_fd = -1;
 static int               g_as_port = 9444;
 static int               g_as_fw_port = 0;
 static platform_thread_t g_as_thr;
@@ -196,7 +196,7 @@ static int as_send_all(int fd, void *ssl_ptr, const char *data) {
     return 0;
 }
 
-static int as_readline(int fd, void *ssl_ptr, char *out, size_t outsz, volatile int *run) {
+static int as_readline(int fd, void *ssl_ptr, char *out, size_t outsz, _Atomic int *run) {
     size_t len = 0;
     int idle = 0;
     while (*run && len + 1 < outsz) {
@@ -927,15 +927,17 @@ static void as_sockaddr_to_ip(const struct sockaddr_storage *ss, char *out, size
 
 static void *as_accept_thread(void *arg) {
     (void)arg;
-    while (g_as_run && g_as_fd >= 0) {
+    while (g_as_run) {
+        int lfd = g_as_fd;
+        if (lfd < 0) break;
         fd_set rfds;
         FD_ZERO(&rfds);
-        FD_SET(g_as_fd, &rfds);
+        FD_SET(lfd, &rfds);
         struct timeval tv = {0, 200000};
-        if (select(g_as_fd + 1, &rfds, NULL, NULL, &tv) <= 0) continue;
+        if (select(lfd + 1, &rfds, NULL, NULL, &tv) <= 0) continue;
         struct sockaddr_storage sa;
         socklen_t slen = sizeof(sa);
-        int cfd = accept(g_as_fd, (struct sockaddr *)&sa, &slen);
+        int cfd = accept(lfd, (struct sockaddr *)&sa, &slen);
         if (cfd < 0) continue;
         AgentConnArg *ca = (AgentConnArg *)calloc(1, sizeof(AgentConnArg));
         if (!ca) { close(cfd); continue; }
@@ -1151,11 +1153,14 @@ int agent_server_start(const char *bind_ip, int port, const char *token) {
 void agent_server_stop(void) {
     g_as_run = 0;
     as_fw_close_port();
-    if (g_as_fd >= 0) { shutdown(g_as_fd, SHUT_RDWR); close(g_as_fd); g_as_fd = -1; }
+    int lfd = g_as_fd;
+    if (lfd >= 0) shutdown(lfd, SHUT_RDWR);
     if (g_as_thr_live) {
         platform_thread_join(g_as_thr);
         g_as_thr_live = 0;
     }
+    lfd = g_as_fd;
+    if (lfd >= 0) { close(lfd); g_as_fd = -1; }
 #ifdef HAVE_OPENSSL
     if (g_as_ssl_ctx) { SSL_CTX_free(g_as_ssl_ctx); g_as_ssl_ctx = NULL; }
 #endif
