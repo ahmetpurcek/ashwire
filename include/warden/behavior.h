@@ -61,8 +61,23 @@ typedef struct {
     double   size_cv;
     int      score;
     int      alerted;
+    int      level;      /* IDS_BEACON_*: what WARDEN concluded, 0 = nothing yet */
     double   last_seen;
 } BehBeaconSummary;
+
+/* What is known about one periodic connection, for the severity decision. */
+typedef struct {
+    int      total;       /* callbacks seen since first_seen */
+    double   first_seen;
+    double   last_seen;
+    double   median_sec;
+    double   jitter_pct;
+    double   cv;          /* spread of the intervals, 0 = like a clock */
+    char     domain[64];
+    int      unnamed_tls; /* TLS handshakes that never carried a server name */
+    int      peers;       /* devices that talk to the same address or name */
+    int      devices;     /* devices with any tracked connection */
+} BehBeaconEvidence;
 
 void behavior_init(void);
 void behavior_cleanup(void);
@@ -101,6 +116,12 @@ int  behavior_observe_beacon_ex(uint32_t src_ip, uint32_t dst_ip, uint16_t dport
 
 int  behavior_observe_beacon(uint32_t src_ip, uint32_t dst_ip, uint16_t dport,
                              double ts, char *desc, size_t desclen);
+
+/* sni_or_domain: NULL = not known, "" = a complete TLS handshake without a name. */
+int  behavior_beacon_evidence(const char *src_ip, const char *dst_ip, uint16_t dport,
+                              BehBeaconEvidence *out);
+void behavior_beacon_set_level(const char *src_ip, const char *dst_ip, uint16_t dport,
+                               int level);
 
 /* Persistent benign beacon whitelist management */
 int  behavior_beacon_whitelist_add(const char *domain_or_ip);

@@ -358,9 +358,11 @@ static int client_hello(LabCap *c, uint8_t *p, const char *sni) {
     p[n++] = 1; p[n++] = 0;
     int ext = n; n += 2;
     int sl = (int)strlen(sni);
-    put16(p + n, 0); put16(p + n + 2, (unsigned)(sl + 5)); put16(p + n + 4, (unsigned)(sl + 3));
-    p[n + 6] = 0; put16(p + n + 7, (unsigned)sl);
-    memcpy(p + n + 9, sni, (size_t)sl); n += 9 + sl;
+    if (sl) {                                       /* "" = client that sends no server name */
+        put16(p + n, 0); put16(p + n + 2, (unsigned)(sl + 5)); put16(p + n + 4, (unsigned)(sl + 3));
+        p[n + 6] = 0; put16(p + n + 7, (unsigned)sl);
+        memcpy(p + n + 9, sni, (size_t)sl); n += 9 + sl;
+    }
     static const uint8_t rest[] = {
         0x00, 0x17, 0, 0,  0xFF, 0x01, 0, 1, 0,
         0x00, 0x0A, 0, 8, 0, 6, 0, 0x1D, 0, 0x17, 0, 0x18,

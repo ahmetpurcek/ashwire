@@ -1043,6 +1043,7 @@ static int handle_warden(struct mg_connection *conn, const WebReqCtx *ctx) {
             web_jb_kv_dbl(&b, &f, "size_cv", bcs[i].size_cv);
             web_jb_kv_int(&b, &f, "score", bcs[i].score);
             web_jb_kv_bool(&b, &f, "alerted", bcs[i].alerted);
+            web_jb_kv_int(&b, &f, "level", bcs[i].level);
             web_jb_kv_dbl(&b, &f, "last_seen", bcs[i].last_seen);
             ai_buf_append_char(&b, '}');
         }

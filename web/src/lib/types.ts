@@ -361,6 +361,8 @@ export interface WardenBeaconEntry {
   size_cv: number;
   score: number;
   alerted: boolean;
+  /** 0 tracking, 1 timing only, 2 suspicious, 3 C2 evidence */
+  level: number;
   last_seen: number;
 }
 

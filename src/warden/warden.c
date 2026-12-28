@@ -1563,6 +1563,18 @@ static void ids_pi_endpoints_str(const IdsPktInfo *pi,
     }
 }
 
+/* Room for one more alert. A full list gives up its oldest LOW entry first, so
+ * that minor findings on a large network cannot push a serious one out. */
+static IdsGuiAlert *ids_alert_slot_locked(void) {
+    if (g_alert_count < IDS_MAX_ALERTS) return &g_alert_buf[g_alert_count++];
+    int drop = 0;
+    while (drop < IDS_MAX_ALERTS && ash_sev_parse(g_alert_buf[drop].severity) > ASH_SEV_LOW) drop++;
+    if (drop == IDS_MAX_ALERTS) drop = 0;
+    memmove(&g_alert_buf[drop], &g_alert_buf[drop + 1],
+            sizeof(IdsGuiAlert) * (size_t)(IDS_MAX_ALERTS - 1 - drop));
+    return &g_alert_buf[IDS_MAX_ALERTS - 1];
+}
+
 /* Uyarı üretim çekirdeği. ev_bits==0 veren çağrılar (eski API türevleri)
  * güven 100 kabul edilir ve şiddet düşürülmez; yeni kural blokları kanıt
  * bitlerini vererek güven mekanizmasını aktifleştirir. */
@@ -1606,15 +1618,8 @@ static int ids_raise_alert_ev(const char *sig, const char *sev, double score,
     uint64_t my_seq = 0;
     if (g_ids_sandbox_mode) {
         a = &sb_local;
-    } else if (g_alert_count >= IDS_MAX_ALERTS) {
-        /* En eskiyi düşür (sondan kopyala) */
-        memmove(&g_alert_buf[0], &g_alert_buf[1],
-                sizeof(IdsGuiAlert) * (IDS_MAX_ALERTS - 1));
-        g_alert_count = IDS_MAX_ALERTS;
-        a = &g_alert_buf[IDS_MAX_ALERTS - 1];
-        my_seq = ++g_alert_seq;
     } else {
-        a = &g_alert_buf[g_alert_count++];
+        a = ids_alert_slot_locked();
         my_seq = ++g_alert_seq;
     }
 
@@ -2626,27 +2631,11 @@ static void ids_flow_analysis(void) {
                                       unreported, NULL, NULL);
                 /* Faz 2: feed outbound flow closures & data bursts into 16K C2 beacon engine */
                 if (fdir == IDS_DIR_OUTBOUND && !ids_is_self_control_plane(f->dst_ip, f->dst_port)) {
-                    char bdesc[192] = "";
                     uint32_t bsz = (unreported > 0xFFFFFFFFULL) ? 0xFFFFFFFFu : (uint32_t)unreported;
-                    if (behavior_observe_beacon_ex(f->src_ip, f->dst_ip, f->dst_port,
-                                                   (double)now, bsz, NULL,
-                                                   bdesc, sizeof(bdesc))) {
-                        IdsGuiAlert ba;
-                        memset(&ba, 0, sizeof(ba));
-                        snprintf(ba.sig_name, sizeof(ba.sig_name), "C2 Beaconing (Periodic Callback)");
-                        snprintf(ba.severity, sizeof(ba.severity), "HIGH");
-                        ba.score = SCORE_YUKSEK;
-                        ba.confidence = 88;
-                        snprintf(ba.src_ip, sizeof(ba.src_ip), "%.45s", fs);
-                        snprintf(ba.dst_ip, sizeof(ba.dst_ip), "%.45s", fd);
-                        ba.dst_port = f->dst_port;
-                        ba.direction = IDS_DIR_OUTBOUND;
-                        snprintf(ba.mitre_tactic, sizeof(ba.mitre_tactic), "Command and Control");
-                        snprintf(ba.mitre_id, sizeof(ba.mitre_id), "T1071.001");
-                        snprintf(ba.sensor_id, sizeof(ba.sensor_id), "local");
-                        snprintf(ba.description, sizeof(ba.description), "%.127s", bdesc);
-                        ids_ingest_remote_alert(&ba);
-                    }
+                    /* Dated by its start: dated by its end, a connection whose
+                     * SYN was already counted would count as a second callback. */
+                    ids_observe_beacon(fs, fd, f->src_port, f->dst_port,
+                                       (double)f->first_seen, bsz, NULL);
                 }
             }
             f->beh_reported_bytes = f->byte_count;
@@ -3785,13 +3774,12 @@ static void ids_ext_check(const IdsPktInfo *pi, const PacketRecord *pkt) {
             const char *note = badname ? badname : (ids_is_known_doh_host(sni) ? "DoH Resolver" : "");
             telemetry_record_tls(sip_s, dip_s, pi->dst_port, pdir,
                                  sni, ja3, ja4, "", note, tls_ti);
-            if (!ids_is_self_control_plane(pi->dst_ip, pi->dst_port) &&
-                behavior_observe_beacon_str(sip_s, dip_s, pi->dst_port,
-                                            ts, (uint32_t)pi->payload_len,
-                                            sni[0] ? sni : NULL, desc, sizeof(desc))) {
-                ids_raise_alert("C2 Beaconing (Periodic Callback)",
-                                "HIGH", SCORE_YUKSEK, pi, desc);
-            }
+            /* Only a ClientHello seen in full can prove that the name is missing. */
+            int whole_hello = 5 + ((pi->payload[3] << 8) | pi->payload[4]) <= pi->payload_len;
+            if (!ids_is_self_control_plane(pi->dst_ip, pi->dst_port))
+                ids_observe_beacon(sip_s, dip_s, pi->src_port, pi->dst_port, ts,
+                                   (uint32_t)pi->payload_len,
+                                   (sni[0] || whole_hello) ? sni : NULL);
             behavior_observe_flow(sip_s, dip_s, pi->dst_port, 6, pdir,
                                   (uint64_t)(pi->payload_len + 40), NULL, ja4);
         }
@@ -3822,13 +3810,9 @@ static void ids_ext_check(const IdsPktInfo *pi, const PacketRecord *pkt) {
             const char *qnote = ids_is_known_doh_host(sni) ? "QUIC DoH Resolver" : "QUIC Initial";
             telemetry_record_tls(sip_s, dip_s, pi->dst_port, pdir,
                                  sni, "", ja4, "", qnote, q_ti);
-            if (!ids_is_self_control_plane(pi->dst_ip, pi->dst_port) &&
-                behavior_observe_beacon_str(sip_s, dip_s, pi->dst_port,
-                                            ts, (uint32_t)pi->payload_len,
-                                            sni[0] ? sni : NULL, desc, sizeof(desc))) {
-                ids_raise_alert("C2 Beaconing (Periodic Callback)",
-                                "HIGH", SCORE_YUKSEK, pi, desc);
-            }
+            if (!ids_is_self_control_plane(pi->dst_ip, pi->dst_port))
+                ids_observe_beacon(sip_s, dip_s, pi->src_port, pi->dst_port, ts,
+                                   (uint32_t)pi->payload_len, sni[0] ? sni : NULL);
             if (ja4[0])
                 behavior_observe_flow(sip_s, dip_s, pi->dst_port, 17, pdir,
                                       (uint64_t)(pi->payload_len + 28), NULL, ja4);
@@ -4029,14 +4013,9 @@ static void ids_ext_check(const IdsPktInfo *pi, const PacketRecord *pkt) {
     /* --- Beaconing: saf TCP SYN (veri yok, IPv4 + IPv6) --- */
     if (pi->is_tcp && pi->payload_len == 0 &&
         (pi->tcp_flags & 0x02) && !(pi->tcp_flags & 0x10) &&
-        !ids_is_self_control_plane(pi->dst_ip, pi->dst_port)) {
-        if (behavior_observe_beacon_str(sip_s, dip_s, pi->dst_port,
-                                        ts, 0, (pkt && pkt->app_domain[0]) ? pkt->app_domain : NULL,
-                                        desc, sizeof(desc))) {
-            ids_raise_alert("C2 Beaconing (Periodic Callback)", "HIGH",
-                            SCORE_YUKSEK, pi, desc);
-        }
-    }
+        !ids_is_self_control_plane(pi->dst_ip, pi->dst_port))
+        ids_observe_beacon(sip_s, dip_s, pi->src_port, pi->dst_port, ts, 0,
+                           (pkt && pkt->app_domain[0]) ? pkt->app_domain : NULL);
 
     /* --- Responder: LLMNR (5355) / NBT-NS (137) / mDNS (5353) --- */
     if (pi->is_udp && pi->payload && pi->payload_len >= 12 &&
@@ -6406,9 +6385,17 @@ void ids_process_decrypted_payload(const char *src_ip, const char *dst_ip,
 int ids_get_alerts_snapshot(IdsGuiAlert *out, int max_count) {
     if (!out || max_count <= 0) return 0;
     ids_lock();
-    int n = (g_alert_count < max_count) ? g_alert_count : max_count;
-    int start = g_alert_count - n;
-    for (int i = 0; i < n; i++) out[i] = g_alert_buf[start + i];
+    /* Too many to show: leave out the oldest LOW ones first, then the oldest. */
+    int skip = (g_alert_count > max_count) ? g_alert_count - max_count : 0;
+    int low = 0, n = 0;
+    for (int i = 0; skip && i < g_alert_count; i++)
+        low += ash_sev_parse(g_alert_buf[i].severity) <= ASH_SEV_LOW;
+    int skip_low = (low < skip) ? low : skip, skip_other = skip - skip_low;
+    for (int i = 0; i < g_alert_count; i++) {
+        int *left = (skip && ash_sev_parse(g_alert_buf[i].severity) <= ASH_SEV_LOW) ? &skip_low : &skip_other;
+        if (*left > 0) { (*left)--; continue; }
+        out[n++] = g_alert_buf[i];
+    }
     ids_unlock();
     return n;
 }
@@ -7372,6 +7359,169 @@ int ids_attach_evidence(uint64_t alert_seq, const char *pcap_path) {
     return found ? 0 : -1;
 }
 
+/* ---------------- periodic connections: timing + evidence ---------------- */
+
+static const struct { const char *sig, *sev; double score; uint8_t conf; } k_beacon_level[] = {
+    [IDS_BEACON_TIMING]     = { "Beaconing (Unconfirmed)",          "LOW",    SCORE_DUSUK,  30 },
+    [IDS_BEACON_SUSPICIOUS] = { "Beaconing (Suspicious)",           "MEDIUM", SCORE_ORTA,   55 },
+    [IDS_BEACON_C2]         = { "C2 Beaconing (Periodic Callback)", "HIGH",   SCORE_YUKSEK, 90 },
+};
+#define IDS_BEACON_CORROBORATE_SEC 86400
+
+/* Another serious alert caused by this device, not dismissed by the analyst.
+ * Being scanned does not count: that says nothing about this device. */
+static int ids_host_other_threat_locked(const char *ip, char *sig, size_t sigsz) {
+    if (g_ids_sandbox_mode) {
+        int n = g_ids_sandbox_cnt ? *g_ids_sandbox_cnt : 0;
+        for (int i = 0; g_ids_sandbox_sink && i < n; i++) {
+            const IdsGuiAlert *a = &g_ids_sandbox_sink[i];
+            if (strcmp(a->src_ip, ip) != 0 || strstr(a->sig_name, "Beaconing") ||
+                ash_sev_parse(a->severity) < ASH_SEV_HIGH) continue;
+            snprintf(sig, sigsz, "%s", a->sig_name);
+            return 1;
+        }
+        return 0;
+    }
+    time_t now = ids_now_sec();
+    for (int i = 0; i < g_story_count; i++) {
+        for (int k = 0; k < g_storylines[i].hop_count; k++) {
+            const IdsStoryHop *hp = &g_storylines[i].hops[k];
+            if (strcmp(hp->src_ip, ip) != 0 || strstr(hp->sig, "Beaconing") ||
+                ash_sev_parse(hp->severity) < ASH_SEV_HIGH ||
+                now - hp->ts > IDS_BEACON_CORROBORATE_SEC) continue;
+            int dismissed = 0;
+            for (int r = 0; r < g_alert_count && !dismissed; r++)
+                dismissed = g_alert_buf[r].status == IDS_ALERT_STATUS_FALSEPOS &&
+                            strcmp(g_alert_buf[r].sig_name, hp->sig) == 0 &&
+                            strcmp(g_alert_buf[r].src_ip, ip) == 0;
+            if (dismissed) continue;
+            snprintf(sig, sigsz, "%s", hp->sig);
+            return 1;
+        }
+    }
+    return 0;
+}
+
+/* A destination half the network uses is more likely a service than an implant. */
+static int ids_beacon_common(const BehBeaconEvidence *ev) {
+    return ev->peers >= 3 && ev->peers * 2 >= ev->devices;
+}
+
+/* Decides the level and says why, in words an analyst can check. */
+static int ids_beacon_level(const char *src_ip, const char *dst_ip,
+                            const BehBeaconEvidence *ev, char *why, size_t whysz) {
+    char hit[128] = "", tsrc[48] = "", tlbl[64] = "", sig[64] = "";
+    int tor = 0;
+    struct in_addr da;
+    if (inet_pton(AF_INET, dst_ip, &da) == 1) {
+        if (wardensig_ioc_check_ip(da.s_addr, hit, sizeof(hit))) {
+            snprintf(why, whysz, "address on IOC list");
+            return IDS_BEACON_C2;
+        }
+        if (threat_intel_check_ip(da.s_addr, tsrc, sizeof(tsrc), tlbl, sizeof(tlbl))) {
+            tor = strstr(tsrc, "Tor") != NULL;
+            if (!tor) {
+                snprintf(why, whysz, "address on %.24s list", tsrc);
+                return IDS_BEACON_C2;
+            }
+        }
+    }
+    if (ev->domain[0] &&
+        (wardensig_ioc_check_domain(ev->domain, hit, sizeof(hit)) ||
+         threat_intel_check_domain(ev->domain, tsrc, sizeof(tsrc), tlbl, sizeof(tlbl)))) {
+        snprintf(why, whysz, "name on threat list");
+        return IDS_BEACON_C2;
+    }
+    ids_lock();
+    int exploited = !g_ids_sandbox_mode && ids_host_recently_exploited_locked(src_ip);
+    int other = ids_host_other_threat_locked(src_ip, sig, sizeof(sig));
+    ids_unlock();
+    if (exploited) {
+        snprintf(why, whysz, "device was just attacked");
+        return IDS_BEACON_C2;
+    }
+    if (other) {
+        snprintf(why, whysz, "device also raised \"%.32s\"", sig);
+        return IDS_BEACON_C2;
+    }
+    if (tor) {
+        snprintf(why, whysz, "Tor exit node");
+        return IDS_BEACON_SUSPICIOUS;
+    }
+    if (ev->unnamed_tls && !ids_beacon_common(ev)) {
+        snprintf(why, whysz, "TLS without server name");
+        return IDS_BEACON_SUSPICIOUS;
+    }
+    snprintf(why, whysz, "timing only, no threat evidence");
+    return IDS_BEACON_TIMING;
+}
+
+/* 1: this connection already has a row at this level or above.
+ * any_device: one row stands for every device that talks to the destination. */
+static int ids_beacon_row_update(const IdsGuiAlert *n, int level, int any_device) {
+    int found = 0;
+    ids_lock();
+    IdsGuiAlert *rows = g_ids_sandbox_mode ? g_ids_sandbox_sink : g_alert_buf;
+    int cnt = g_ids_sandbox_mode ? (g_ids_sandbox_cnt ? *g_ids_sandbox_cnt : 0) : g_alert_count;
+    for (int i = rows ? cnt - 1 : -1; i >= 0 && !found; i--) {
+        IdsGuiAlert *a = &rows[i];
+        if (a->dst_port != n->dst_port || strcmp(a->dst_ip, n->dst_ip) != 0 ||
+            (!any_device && strcmp(a->src_ip, n->src_ip) != 0)) continue;
+        for (int l = level; l <= IDS_BEACON_C2; l++) {
+            if (strcmp(a->sig_name, k_beacon_level[l].sig) != 0) continue;
+            found = 1;
+            if (l == level)
+                snprintf(a->description, sizeof(a->description), "%s", n->description);
+        }
+    }
+    ids_unlock();
+    return found;
+}
+
+void ids_observe_beacon(const char *src_ip, const char *dst_ip,
+                        uint16_t src_port, uint16_t dst_port, double ts,
+                        uint32_t bytes, const char *domain) {
+    /* A callback leaves the network. Internal pollers and inbound probes do not. */
+    if (ids_classify_direction_str(src_ip, dst_ip) != IDS_DIR_OUTBOUND) return;
+    BehBeaconEvidence ev;
+    if (!behavior_observe_beacon_str(src_ip, dst_ip, dst_port, ts, bytes, domain, NULL, 0) ||
+        !behavior_beacon_evidence(src_ip, dst_ip, dst_port, &ev)) return;
+
+    char why[80];
+    int level = ids_beacon_level(src_ip, dst_ip, &ev, why, sizeof(why));
+    /* A person who opens the same site 8 times can look roughly regular by
+     * chance. Without other evidence a loose rhythm needs a longer record. */
+    if (level == IDS_BEACON_TIMING && ev.cv > 0.25 && ev.total < 24) return;
+    behavior_beacon_set_level(src_ip, dst_ip, dst_port, level);
+
+    IdsGuiAlert a;
+    memset(&a, 0, sizeof(a));
+    snprintf(a.sig_name, sizeof(a.sig_name), "%s", k_beacon_level[level].sig);
+    snprintf(a.severity, sizeof(a.severity), "%s", k_beacon_level[level].sev);
+    a.score = k_beacon_level[level].score;
+    a.confidence = k_beacon_level[level].conf;
+    snprintf(a.src_ip, sizeof(a.src_ip), "%.45s", src_ip);
+    snprintf(a.dst_ip, sizeof(a.dst_ip), "%.45s", dst_ip);
+    a.src_port = src_port;
+    a.dst_port = dst_port;
+    a.direction = IDS_DIR_OUTBOUND;
+    snprintf(a.mitre_tactic, sizeof(a.mitre_tactic), "Command and Control");
+    snprintf(a.mitre_id, sizeof(a.mitre_id), "T1071.001");
+    snprintf(a.sensor_id, sizeof(a.sensor_id), "local");
+    snprintf(a.description, sizeof(a.description), "%s: every %.0fs, %d calls in %.1fh, %d of %d devices%s%s",
+             why, ev.median_sec, ev.total, (ev.last_seen - ev.first_seen) / 3600.0,
+             ev.peers, ev.devices, ev.domain[0] ? ", " : "", ev.domain);
+
+    if (ids_beacon_row_update(&a, level, level == IDS_BEACON_TIMING && ids_beacon_common(&ev))) return;
+    /* Rules written before the levels existed muted this under the C2 name. */
+    ids_lock();
+    int muted = !g_ids_sandbox_mode &&
+                ids_is_suppressed_locked(k_beacon_level[IDS_BEACON_C2].sig, src_ip, dst_ip, a.description);
+    if (muted) g_ids.suppressed_fps++;
+    ids_unlock();
+    if (!muted) ids_ingest_remote_alert(&a);
+}
+
 int ids_ingest_remote_alert(const IdsGuiAlert *remote) {
     if (!remote || !remote->sig_name[0]) return -1;
     if (!g_ids.running) ids_init();
@@ -7416,15 +7566,7 @@ int ids_ingest_remote_alert(const IdsGuiAlert *remote) {
         ids_unlock();
         return -1;
     }
-    IdsGuiAlert *a;
-    if (g_alert_count >= IDS_MAX_ALERTS) {
-        memmove(&g_alert_buf[0], &g_alert_buf[1],
-                sizeof(IdsGuiAlert) * (IDS_MAX_ALERTS - 1));
-        g_alert_count = IDS_MAX_ALERTS;
-        a = &g_alert_buf[IDS_MAX_ALERTS - 1];
-    } else {
-        a = &g_alert_buf[g_alert_count++];
-    }
+    IdsGuiAlert *a = ids_alert_slot_locked();
     *a = *remote;
     a->score = boost_score;
     a->confidence = boost_conf;

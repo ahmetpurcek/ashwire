@@ -6,11 +6,16 @@
 #include "lab.h"
 #include "lab_traffic.h"
 
+#include "app_config.h"
 #include "platform.h"
 #include "siphon_replay.h"
+#include "warden_sig.h"
 
 #include <stdio.h>
 #include <string.h>
+#include <sys/stat.h>
+#include <time.h>
+#include <unistd.h>
 
 static const double T0 = 1767600000.0;          /* fixed capture time */
 static ScanResults g_scan;
@@ -121,15 +126,141 @@ static void t_dnstunnel(void) {
     expect("250 long encoded DNS labels in 75 s", "DNS Tunneling", bad);
 }
 
+#define C2_IP "198.18.200.66"
+
+static void callbacks(LabCap *c, double start, int n, const char *who, const char *name) {
+    for (int i = 0; i < n; i++)
+        lab_tls(c, start + i * 60 + lab_rand(c, -3, 3), who, C2_IP, (uint16_t)(43000 + i), name, 420, 300);
+}
+
+/* Sleep 60 s with 45% jitter, a common implant setting. */
+static void t_beacon_jitter(void) {
+    setup();
+    LabCap *c = lab_cap_new(T0, 21);
+    double t = T0;
+    for (int i = 0; i < 90; i++, t += 60 * lab_rand(c, 0.55, 1.45))
+        lab_tls(c, t, bad, C2_IP, (uint16_t)(43000 + i), "cdn-update-sync.example", 420, 300);
+    replay(c, "c2_jitter");
+    expect("callback with 45 percent jitter", "Beaconing", bad);
+}
+
+/* Exactly one row about the callback, with this name and severity. */
+static void expect_beacon(const char *what, const char *sig, const char *sev, const char *who) {
+    int rows = 0, right = 0;
+    const char *desc = "-";
+    for (int i = 0; i < g_rep.alert_count; i++) {
+        const IdsGuiAlert *a = &g_rep.alerts[i];
+        if (!strstr(a->sig_name, "Beaconing") || strcmp(a->src_ip, who)) continue;
+        rows++;
+        if (!strcmp(a->sig_name, sig) && !strcmp(a->severity, sev)) { right++; desc = a->description; }
+    }
+    if (!LAB_CHECK(rows == 1 && right == 1, "%s -> one %s row \"%s\" (%d rows) | %s", what, sev, sig, rows, desc))
+        list_alerts();
+}
+
+/* TLS callback every 60 s, 5% jitter, 90 min. Only the evidence differs. */
 static void t_beacon(void) {
     setup();
     LabCap *c = lab_cap_new(T0, 7);
-    for (int i = 0; i < 90; i++) {
-        double t = T0 + i * 60 + lab_rand(c, -3, 3);
-        lab_tls(c, t, bad, "198.18.200.66", (uint16_t)(43000 + i), "cdn-update-sync.example", 420, 300);
-    }
+    callbacks(c, T0, 90, bad, "cdn-update-sync.example");
     replay(c, "c2_beacon");
-    expect("TLS callback every 60 s, 5% jitter, 90 min", "Beaconing", bad);
+    expect_beacon("regular timing, nothing else", "Beaconing (Unconfirmed)", "LOW", bad);
+}
+
+static void t_beacon_unnamed(void) {
+    setup();
+    LabCap *c = lab_cap_new(T0, 7);
+    callbacks(c, T0, 90, bad, "");
+    replay(c, "c2_unnamed");
+    expect_beacon("TLS without a server name", "Beaconing (Suspicious)", "MEDIUM", bad);
+}
+
+static void t_beacon_common(void) {
+    setup();
+    LabCap *c = lab_cap_new(T0, 7);
+    const int all[] = {H_LAPTOP1, H_LAPTOP2, H_DESKTOP, H_PHONE};
+    for (int i = 0; i < 4; i++) callbacks(c, T0 + 7 * i, 90, lab_office[all[i]].ip, "");
+    replay(c, "c2_common");
+    int rows = 0;
+    for (int i = 0; i < g_rep.alert_count; i++) rows += strstr(g_rep.alerts[i].sig_name, "Beaconing") != NULL;
+    const IdsGuiAlert *a = hit("Beaconing (Unconfirmed)", NULL);
+    LAB_CHECK(rows == 1 && a && !strcmp(a->severity, "LOW"),
+              "nameless TLS that every device uses -> one LOW row for all of them (%d rows) | %s", rows, a ? a->description : "-");
+}
+
+static void t_beacon_ioc(void) {
+    setup();
+    char dir[512], file[600];
+    LAB_CHECK(ash_config_path("ioc", dir, sizeof(dir)) == 0, "threat list folder");
+    mkdir(dir, 0700);
+    snprintf(file, sizeof(file), "%s/lab.txt", dir);
+    FILE *f = fopen(file, "w");
+    if (f) { fputs(C2_IP "\n", f); fclose(f); }
+    wardensig_ioc_reload();
+    LabCap *c = lab_cap_new(T0, 7);
+    callbacks(c, T0, 90, bad, "cdn-update-sync.example");
+    replay(c, "c2_ioc");
+    expect_beacon("address on the threat list", "C2 Beaconing (Periodic Callback)", "HIGH", bad);
+    unlink(file);
+}
+
+static int live_rows(const char *sig, IdsGuiAlert *last) {
+    static IdsGuiAlert all[IDS_MAX_GUI_ALERTS];
+    int n = ids_get_alerts_snapshot(all, IDS_MAX_GUI_ALERTS), rows = 0;
+    for (int i = 0; i < n; i++)
+        if (!strcmp(all[i].sig_name, sig)) { rows++; *last = all[i]; }
+    return rows;
+}
+
+static void live(LabCap *c, const char *name) {
+    char path[320];
+    lab_path(path, sizeof(path), name);
+    lab_cap_write(c, path);
+    SiphonReplayStats st;
+    LAB_CHECK(siphon_replay_file(path, 0, 1, &st) == 0, "%s fed to the live engine", name);
+}
+
+/* Evidence that arrives later must raise an already reported connection. */
+static void t_beacon_escalates(void) {
+    setup();
+    const double t = (double)time(NULL) - 7200;
+    IdsGuiAlert a = {0};
+    LabCap *c = lab_cap_new(t, 7);
+    callbacks(c, t, 60, bad, "cdn-update-sync.example");
+    live(c, "live_callbacks.pcap");
+    int low = live_rows("Beaconing (Unconfirmed)", &a);
+    LAB_CHECK(low == 1 && !strcmp(a.severity, "LOW"), "60 callbacks are one LOW row (%d) | %s", low, a.description);
+    LAB_CHECK(a.confidence < 60, "confidence %d is below what the default AEGIS rules act on", a.confidence);
+
+    c = lab_cap_new(t + 3700, 1);
+    for (int i = 0; i < 200; i++)
+        lab_syn_closed(c, t + 3700 + i * 0.02, bad, lab_office[H_DC].ip, (uint16_t)(41000 + i), (uint16_t)(20 + i * 3));
+    live(c, "live_scan.pcap");
+    c = lab_cap_new(t + 3720, 8);
+    callbacks(c, t + 3720, 10, bad, "cdn-update-sync.example");
+    live(c, "live_callbacks2.pcap");
+    int high = live_rows("C2 Beaconing (Periodic Callback)", &a);
+    LAB_CHECK(high == 1 && ash_sev_parse(a.severity) >= ASH_SEV_HIGH,
+              "the same device then scans the network: one %s row (%d) | %s", a.severity, high, a.description);
+    ids_clear_alerts();
+    ids_purge_alerts();
+}
+
+/* A busy network must not push a serious alert out of the list. */
+static void t_full_list(void) {
+    setup();
+    IdsGuiAlert a = {0}, last = {0};
+    snprintf(a.sig_name, sizeof(a.sig_name), "Lab Serious");
+    snprintf(a.severity, sizeof(a.severity), "HIGH");
+    snprintf(a.src_ip, sizeof(a.src_ip), "%s", bad);
+    snprintf(a.dst_ip, sizeof(a.dst_ip), "%s", C2_IP);
+    ids_ingest_remote_alert(&a);
+    snprintf(a.sig_name, sizeof(a.sig_name), "Lab Minor");
+    snprintf(a.severity, sizeof(a.severity), "LOW");
+    for (int i = 0; i < IDS_MAX_ALERTS + 50; i++) ids_ingest_remote_alert(&a);
+    LAB_CHECK(live_rows("Lab Serious", &last) == 1, "a HIGH alert is still shown after %d LOW ones", IDS_MAX_ALERTS + 50);
+    ids_clear_alerts();
+    ids_purge_alerts();
 }
 
 static void t_pingsweep(void) {
@@ -161,21 +292,27 @@ static void t_benign(void) {
     lab_benign_day(c, T0, 8.0);
     replay(c, "benign_day");
     struct { char key[160]; int n; char desc[128]; } seen[SIPHON_SANDBOX_MAX_ALERTS];
-    int kinds = 0, high = 0;
+    int kinds = 0;
     for (int i = 0; i < g_rep.alert_count; i++) {
         const IdsGuiAlert *a = &g_rep.alerts[i];
         char key[160];
         snprintf(key, sizeof(key), "%s [%s] %s -> %s", a->sig_name, a->severity, a->src_ip, a->dst_ip);
-        high += !strcmp(a->severity, "HIGH") || !strcmp(a->severity, "CRITICAL");
         int k = 0;
         while (k < kinds && strcmp(seen[k].key, key)) k++;
         if (k == kinds) { snprintf(seen[kinds].key, sizeof(seen[0].key), "%s", key); snprintf(seen[kinds].desc, sizeof(seen[0].desc), "%s", a->description); seen[kinds++].n = 0; }
         seen[k].n++;
     }
     for (int k = 0; k < kinds; k++) lab_note("%3dx %s | %s", seen[k].n, seen[k].key, seen[k].desc);
-    LAB_KNOWN_DEFECT("DETECT-FALSEPOS", high == 0,
-                     "%d HIGH/CRITICAL alerts%s about %d connections in 8 h of traffic without any attack", high,
-                     g_rep.alert_count == SIPHON_SANDBOX_MAX_ALERTS ? " (report is full, real number is higher)" : "", kinds);
+    int c2 = 0, beacons = 0, other = 0;
+    for (int i = 0; i < g_rep.alert_count; i++) {
+        const IdsGuiAlert *a = &g_rep.alerts[i];
+        int serious = ash_sev_parse(a->severity) >= ASH_SEV_HIGH;
+        if (strstr(a->sig_name, "Beaconing")) { beacons++; c2 += serious; } else other += serious;
+    }
+    LAB_CHECK(c2 == 0, "no HIGH/CRITICAL C2 alert in 8 h of traffic without any attack");
+    LAB_CHECK(beacons <= 4, "4 programs run on a timer, %d periodic connections reported", beacons);
+    LAB_KNOWN_DEFECT("DETECT-FALSEPOS", other == 0,
+                     "%d other HIGH/CRITICAL alert(s) in the same traffic (nightly backup)", other);
 }
 
 int main(void) {
@@ -187,7 +324,13 @@ int main(void) {
     lab_boot("ARP spoofing", t_arpspoof, 0);
     lab_boot("rogue DHCP server", t_roguedhcp, 0);
     lab_boot("DNS tunnel", t_dnstunnel, 0);
-    lab_boot("C2 beacon", t_beacon, 0);
+    lab_boot("periodic callback, no other evidence", t_beacon, 0);
+    lab_boot("periodic callback, heavy jitter", t_beacon_jitter, 0);
+    lab_boot("periodic callback, TLS without a name", t_beacon_unnamed, 0);
+    lab_boot("periodic callback used by the whole office", t_beacon_common, 0);
+    lab_boot("periodic callback to a listed address", t_beacon_ioc, 0);
+    lab_boot("periodic callback, then the device attacks", t_beacon_escalates, 0);
+    lab_boot("alert list full of minor findings", t_full_list, 0);
     lab_boot("ping sweep", t_pingsweep, 0);
     lab_boot("blind spot: scan slower than the tracker's idle gap", t_veryslow, 0);
     lab_boot("8 hours of ordinary office traffic", t_benign, 0);

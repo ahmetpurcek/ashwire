@@ -172,11 +172,9 @@ int siphon_replay_sandbox(const char *path, int max_packets, SiphonSandboxReport
         if (pkt.src_ip[0] && pkt.dst_ip[0] && dport_i > 0 &&
             (strcmp(pkt.protocol, "TCP") == 0 || strcmp(pkt.protocol, "UDP") == 0 ||
              strcmp(pkt.protocol, "TLS") == 0 || strcmp(pkt.protocol, "HTTP") == 0)) {
-            char bdesc[160] = "";
-            behavior_observe_beacon_str(pkt.src_ip, pkt.dst_ip, (uint16_t)dport_i,
-                                        ts, (uint32_t)pkt.length,
-                                        pkt.app_domain[0] ? pkt.app_domain : NULL,
-                                        bdesc, sizeof(bdesc));
+            ids_observe_beacon(pkt.src_ip, pkt.dst_ip, (uint16_t)atoi(pkt.src_port),
+                               (uint16_t)dport_i, ts, (uint32_t)pkt.length,
+                               pkt.app_domain[0] ? pkt.app_domain : NULL);
         }
 
         if (rep->packets == 0) rep->first_ts = ts;
@@ -197,7 +195,9 @@ int siphon_replay_sandbox(const char *path, int max_packets, SiphonSandboxReport
     for (int i = 0; i < bn && rep->beacon_count < SIPHON_SANDBOX_MAX_BEACONS; i++) {
         if (!bsum[i].alerted) continue;
         snprintf(rep->beacons[rep->beacon_count++], 128,
-                 "%s -> %s:%u (interval %.1fs · jitter %.1f%% · score %d · %d hits)",
+                 "[%s] %s -> %s:%u (interval %.1fs · jitter %.1f%% · score %d · %d hits)",
+                 bsum[i].level == IDS_BEACON_C2 ? "HIGH" :
+                 bsum[i].level == IDS_BEACON_SUSPICIOUS ? "MEDIUM" : "LOW",
                  bsum[i].src_ip, bsum[i].dst_ip, (unsigned)bsum[i].dst_port,
                  bsum[i].median_sec, bsum[i].jitter_pct, bsum[i].score, bsum[i].samples);
     }

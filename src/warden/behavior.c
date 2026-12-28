@@ -105,6 +105,11 @@ typedef struct {
     double   fft_score;
     double   size_cv;
     char     domain[64];
+    double   first_seen;
+    int      total;
+    int      level;
+    int      unnamed_tls;
+    double   cv;
 } BehBeacon;
 
 static pthread_mutex_t  g_beh_lock      = PTHREAD_MUTEX_INITIALIZER;
@@ -1160,6 +1165,7 @@ int behavior_observe_beacon_str(const char *src_ip, const char *dst_ip, uint16_t
         snprintf(b->dst_ip, sizeof(b->dst_ip), "%.45s", dst_ip);
         b->dport = dport;
     }
+    if (sni_or_domain && !sni_or_domain[0]) b->unnamed_tls = 1;
     if (sni_or_domain && sni_or_domain[0] && !b->domain[0])
         snprintf(b->domain, sizeof(b->domain), "%.63s", sni_or_domain);
 
@@ -1182,6 +1188,7 @@ int behavior_observe_beacon_str(const char *src_ip, const char *dst_ip, uint16_t
         }
     }
 
+    if (b->total++ == 0) b->first_seen = ts;
     if (b->count < BEH_BEACON_SAMPLES) {
         b->times[b->count] = ts;
         b->sizes[b->count] = payload_bytes;
@@ -1276,6 +1283,7 @@ int behavior_observe_beacon_str(const char *src_ip, const char *dst_ip, uint16_t
         b->jitter_pct = jitter_pct;
         b->fft_score  = fft_score;
         b->size_cv    = size_cv;
+        b->cv         = cv;
         b->score      = score;
 
         int min_score = (size_cv >= 0.0 && size_cv <= 0.25) ? 64 : 68;
@@ -1306,6 +1314,62 @@ int behavior_observe_beacon_str(const char *src_ip, const char *dst_ip, uint16_t
 
     beh_unlock();
     return hit;
+}
+
+static BehBeacon *beh_beacon_find_locked(const char *src_ip, const char *dst_ip, uint16_t dport) {
+    if (!g_beacons || !src_ip || !dst_ip) return NULL;
+    uint32_t base = beh_beacon_hash_str(src_ip, dst_ip, dport);
+    for (int p = 0; p < BEH_BEACON_PROBE; p++) {
+        BehBeacon *b = &g_beacons[(base + (uint32_t)p) & BEH_BEACON_MASK];
+        if (b->count > 0 && b->dport == dport &&
+            strcmp(b->src_ip, src_ip) == 0 && strcmp(b->dst_ip, dst_ip) == 0)
+            return b;
+    }
+    return NULL;
+}
+
+void behavior_beacon_set_level(const char *src_ip, const char *dst_ip, uint16_t dport,
+                               int level) {
+    beh_lock();
+    BehBeacon *b = beh_beacon_find_locked(src_ip, dst_ip, dport);
+    if (b) b->level = level;
+    beh_unlock();
+}
+
+int behavior_beacon_evidence(const char *src_ip, const char *dst_ip, uint16_t dport,
+                             BehBeaconEvidence *out) {
+    if (!out) return 0;
+    memset(out, 0, sizeof(*out));
+    beh_lock();
+    BehBeacon *b = beh_beacon_find_locked(src_ip, dst_ip, dport);
+    if (!b) { beh_unlock(); return 0; }
+    out->total       = b->total;
+    out->first_seen  = b->first_seen;
+    out->last_seen   = b->last_seen;
+    out->median_sec  = b->median_sec;
+    out->jitter_pct  = b->jitter_pct;
+    out->cv          = b->cv;
+    out->unnamed_tls = b->unnamed_tls && !b->domain[0];
+    snprintf(out->domain, sizeof(out->domain), "%.63s", b->domain);
+
+    /* One pass, one bit per device: a hash collision can undercount a large
+     * network slightly, but the table lock is never held for a nested scan. */
+    uint8_t all[1024] = {0}, same[1024] = {0};
+    for (int i = 0; i < BEH_BEACON_SLOTS; i++) {
+        const BehBeacon *o = &g_beacons[i];
+        if (o->count == 0) continue;
+        uint32_t h = beh_beacon_hash_str(o->src_ip, "", 0) & 8191u;
+        uint8_t bit = (uint8_t)(1u << (h & 7u));
+        if (!(all[h >> 3] & bit)) { all[h >> 3] |= bit; out->devices++; }
+        if ((same[h >> 3] & bit) ||
+            (strcmp(o->dst_ip, b->dst_ip) != 0 &&
+             (!b->domain[0] || strcasecmp(o->domain, b->domain) != 0)))
+            continue;
+        same[h >> 3] |= bit;
+        out->peers++;
+    }
+    beh_unlock();
+    return 1;
 }
 
 int behavior_observe_beacon_ex(uint32_t src_ip, uint32_t dst_ip, uint16_t dport,
@@ -1438,6 +1502,7 @@ int behavior_get_beacons(BehBeaconSummary *out, int max) {
             cand.size_cv    = b->size_cv;
             cand.score      = b->score;
             cand.alerted    = (int)b->alerted;
+            cand.level      = b->level;
             cand.last_seen  = b->last_seen;
 
             if (n < max) {

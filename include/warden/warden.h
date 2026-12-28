@@ -318,6 +318,17 @@ void        ids_lookup_mitre(const char *sig_name, char *tactic_out, size_t tsz,
                              char *id_out, size_t isz);
 int         ids_attach_evidence(uint64_t alert_seq, const char *pcap_path);
 int         ids_ingest_remote_alert(const IdsGuiAlert *remote);
+
+/* Periodic outbound connections. Regular timing alone is what every update
+ * checker does, so it is only LOW; independent evidence raises the level. */
+#define IDS_BEACON_TIMING     1   /* LOW:    regular timing, nothing else */
+#define IDS_BEACON_SUSPICIOUS 2   /* MEDIUM: TLS without a server name, or a Tor exit */
+#define IDS_BEACON_C2         3   /* HIGH:   threat list match, or the device has another serious alert */
+/* Feed one connection. Keeps a single alert row per connection and level.
+ * domain: NULL = not known, "" = a complete TLS handshake without a name. */
+void        ids_observe_beacon(const char *src_ip, const char *dst_ip,
+                               uint16_t src_port, uint16_t dst_port, double ts,
+                               uint32_t bytes, const char *domain);
 void        ids_ingest_remote_flow(const char *sensor_id, const char *src_ip,
                                    const char *dst_ip, uint16_t src_port,
                                    uint16_t dst_port, uint8_t proto,

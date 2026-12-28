@@ -1215,8 +1215,8 @@ export function WardenPage({
                         (behaviorData?.beacons || []).map((bc, idx) => (
                           <tr key={idx}>
                             <td>
-                              <span className={`pill ${bc.alerted ? 'pill-critical' : bc.score >= 50 ? 'pill-amber' : ''}`}>
-                                {bc.alerted ? 'C2 BEACON' : 'Tracking'}
+                              <span className={`pill ${bc.level === 3 ? 'pill-critical' : bc.level === 2 ? 'pill-amber' : ''}`}>
+                                {['Tracking', 'Periodic', 'Suspicious', 'C2 BEACON'][bc.level] ?? 'Tracking'}
                               </span>
                             </td>
                             <td className="mono warden-nowrap-meta">

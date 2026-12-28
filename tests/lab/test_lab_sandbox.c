@@ -71,7 +71,7 @@ static void boot_dhcp(void) {
 static void boot_beacon(void) {
     setup();
     LAB_CHECK(lab_alert_count(NULL) == 0, "live alert list is empty");
-    AegisRule r = {.enabled = 1, .trigger = AEGIS_TRG_IDS_ALERT, .min_sev = 3, .min_conf = 50,
+    AegisRule r = {.enabled = 1, .trigger = AEGIS_TRG_IDS_ALERT, .min_sev = 1, .min_conf = 0,
                    .actions = AEGIS_ACT_WATCHLIST};
     snprintf(r.name, sizeof(r.name), "Lab beacon rule");
     snprintf(r.pattern, sizeof(r.pattern), "Beacon");
