@@ -558,7 +558,24 @@ static int run_session_loop(AgentConfig cfg, int duration_sec, int stop_on_auth_
             if (!cfg.quiet) fprintf(stderr, "[AGENT] Identity is in use by another machine, created a new one\n");
             continue;
         }
-        if (!answered || strcmp(type, "auth_ok") != 0) {
+        /* No answer, or a reason that passes: keep trying. Only a real refusal ends the agent. */
+        if (!answered || strcmp(reason, "server_full") == 0 || strcmp(reason, "duplicate_identity") == 0) {
+            agent_tls_close(conn);
+            snprintf(msgbuf, sizeof(msgbuf), "%s — retrying",
+                     !answered ? "Server did not answer the login"
+                     : reason[0] == 's' ? "Server has no room for another agent"
+                                        : "Another machine uses this agent identity");
+            status_set(AGENT_STATE_CONN_ERROR, msgbuf);
+            if (!cfg.quiet) fprintf(stderr, "[AGENT] %s (retry in %dms)\n", msgbuf, backoff_ms);
+            agent_spool_offline_snapshot(prev_conns, &offline_prev_n, cur_conns, cur_execs);
+            for (int w = 0; w < backoff_ms && !g_stop_req; w += 100) {
+                if (duration_sec > 0 && (time(NULL) - start_ts) >= duration_sec) break;
+                agent_sleep_ms(100);
+            }
+            if (backoff_ms < 15000) backoff_ms *= 2;
+            continue;
+        }
+        if (strcmp(type, "auth_ok") != 0) {
             agent_tls_close(conn);
             status_set(AGENT_STATE_AUTH_ERROR,
                        strcmp(reason, "identity_mismatch") == 0

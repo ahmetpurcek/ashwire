@@ -8,7 +8,7 @@
 
 #define SLOTS       65536   /* power of 2 */
 #define PROBE       16
-#define EVAL_SLOTS  1024
+#define EVAL_SLOTS  4096    /* power of 2 */
 #define EVAL_GAP    5.0     /* a device is judged at most this often (s) */
 #define ANSWER_SEC  5.0     /* no reply for this long = unanswered */
 #define BUCKET_SEC  300
@@ -24,9 +24,11 @@ typedef struct {
     uint8_t  state;
 } Attempt;
 
+typedef struct { double ts; uint32_t src; } Judged;
+
 typedef struct {
     Attempt a[SLOTS];
-    double  judged[EVAL_SLOTS];
+    Judged  judged[EVAL_SLOTS];
 } Table;
 
 static Table          *g_table;
@@ -49,6 +51,20 @@ static Attempt *find(uint32_t src, uint32_t dst, uint16_t port, double now, int 
         if (!spare || (spare->state != FREE && (a->state == FREE || a->ts < spare->ts))) spare = a;
     }
     return create ? spare : NULL;
+}
+
+/* When this device was last judged. Devices must not share an entry: one that
+ * is always busy would keep the others from ever being judged. */
+static double *judged_at(uint32_t src) {
+    uint32_t base = mix(src);
+    Judged *j = NULL;
+    for (uint32_t p = 0; p < PROBE; p++) {
+        Judged *c = &g_table->judged[(base + p) & (EVAL_SLOTS - 1)];
+        if (c->src == src) return &c->ts;
+        if (!j || c->ts < j->ts) j = c;
+    }
+    *j = (Judged){.src = src};
+    return &j->ts;
 }
 
 static SlowScanKind judge(const Attempt *cur, double now, SlowScanFinding *out) {
@@ -114,7 +130,7 @@ SlowScanKind slowscan_feed(uint32_t src, uint32_t dst, uint16_t sport, uint16_t 
     }
 
     if (a && a->state != ANSWERED) {
-        double *last = &g_table->judged[mix(a->src) & (EVAL_SLOTS - 1)];
+        double *last = judged_at(a->src);
         if (ts - *last >= EVAL_GAP || ts < *last) {
             *last = ts;
             kind = judge(a, ts, out);

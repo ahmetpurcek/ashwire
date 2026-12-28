@@ -137,34 +137,35 @@ static void linux_mkdir_p(const char *dir) {
     mkdir(tmp, 0700);
 }
 
-int agent_config_path(char *out, size_t sz) {
-    if (!out || sz < 32) return -1;
+/* A service started by systemd as root has no HOME. The directory holds the key of
+ * this agent, so it must be private and survive a reboot: never /tmp. */
+static void linux_state_dir(char *dir, size_t sz) {
     const char *xdg = getenv("XDG_CONFIG_HOME");
     const char *home = getenv("HOME");
-    char dir[448];
+    const struct passwd *pw;
     if (xdg && xdg[0])
-        snprintf(dir, sizeof(dir), "%s/ashwire", xdg);
+        snprintf(dir, sz, "%s/ashwire", xdg);
     else if (home && home[0])
-        snprintf(dir, sizeof(dir), "%s/.config/ashwire", home);
+        snprintf(dir, sz, "%s/.config/ashwire", home);
+    else if (geteuid() != 0 && (pw = getpwuid(geteuid())) != NULL && pw->pw_dir && pw->pw_dir[0])
+        snprintf(dir, sz, "%s/.config/ashwire", pw->pw_dir);
     else
-        snprintf(dir, sizeof(dir), "/tmp/ashwire-agent");
+        snprintf(dir, sz, "/etc/ashwire-agent");
     linux_mkdir_p(dir);
+}
+
+int agent_config_path(char *out, size_t sz) {
+    if (!out || sz < 32) return -1;
+    char dir[448];
+    linux_state_dir(dir, sizeof(dir));
     snprintf(out, sz, "%s/agent.conf", dir);
     return 0;
 }
 
 int agent_spool_path(char *out, size_t sz) {
     if (!out || sz < 32) return -1;
-    const char *xdg = getenv("XDG_CONFIG_HOME");
-    const char *home = getenv("HOME");
     char dir[448];
-    if (xdg && xdg[0])
-        snprintf(dir, sizeof(dir), "%s/ashwire", xdg);
-    else if (home && home[0])
-        snprintf(dir, sizeof(dir), "%s/.config/ashwire", home);
-    else
-        snprintf(dir, sizeof(dir), "/tmp/ashwire-agent");
-    linux_mkdir_p(dir);
+    linux_state_dir(dir, sizeof(dir));
     snprintf(out, sz, "%s/agent_spool.jsonl", dir);
     return 0;
 }

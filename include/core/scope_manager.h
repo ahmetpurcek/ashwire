@@ -14,7 +14,7 @@
 #include "platform.h"
 #include "arp_scanner.h"
 
-#define SCOPE_LIST_MAX 128
+#define SCOPE_LIST_MAX 1024   /* every agent is watched: at least AGENT_MAX_HOSTS */
 
 typedef enum {
     SCOPE_MODE_NONE        = 0,

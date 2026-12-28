@@ -1102,6 +1102,14 @@ static uint32_t ids_sig_flags(const char *sig);
 static void ids_host_credit(uint32_t ip, uint32_t points, uint32_t flag);
 static void ids_host_victim(uint32_t ip, uint32_t points, uint32_t flag);
 
+/* Findings raised in the last 24 hours. The alert list is short: without this a
+ * finding whose row was pushed out would be raised again by every packet. */
+#define IDS_RAISED_MAX   4096   /* power of 2 */
+#define IDS_RAISED_PROBE 16
+#define IDS_RAISED_TTL   86400
+typedef struct { uint64_t key; time_t raised; } IdsRaised;
+static IdsRaised g_raised[IDS_RAISED_MAX];
+
 /* --- Global uyarı bastırma (dedup) ---
  * Aynı (imza, saldırgan, kurban) üçlüsü IDS_DEDUP_TTL (120 sn) içinde
  * tekrar gelirse bastırılır (tekrarlı akışlar uyarı yağmuruna dönüşmesin).
@@ -1889,9 +1897,20 @@ static uint32_t ids_sev_points(const char *sev) {
     }
 }
 
+/* A row that only records normal behaviour. It is listed, but it adds no risk
+ * and opens no incident. A raised severity makes it an ordinary alert again. */
+static int ids_is_context_row(const char *sig, const char *sev) {
+    return ash_sev_parse(sev) <= ASH_SEV_LOW &&
+           (strcmp(sig, "Beaconing (Unconfirmed)") == 0 ||
+            strcmp(sig, "Large Upload (Normal For Device)") == 0);
+}
+
 /* İmza adı -> host tehdit bayrağı (IDS_F_*) */
 static uint32_t ids_sig_flags(const char *sig) {
     if (!sig) return IDS_F_SCAN;
+    /* Observations without proof of an attack put no label on the device. */
+    if (strncmp(sig, "Beaconing (", 11) == 0 || strncmp(sig, "Large Upload (", 14) == 0 ||
+        strncmp(sig, "Agent Identity", 14) == 0) return 0;
     if (strstr(sig, "Credential") || strstr(sig, "Kimlik Bilgisi")) return IDS_F_CRED;
     if (strstr(sig, "DHCP")) return IDS_F_DHCP;
     if (strstr(sig, "Brute")) return IDS_F_BRUTEFORCE;
@@ -3592,8 +3611,8 @@ static int ids_is_self_control_plane(uint32_t dst_ip, uint16_t dst_port) {
     return (dst_port == 8443 || dst_port == 9444);
 }
 
-static void ids_judge_upload(const char *src_ip, const char *dst_ip, uint16_t src_port,
-                             uint16_t dst_port, double ts, const BehUpload *up);
+static int ids_judge_upload(const char *sensor_id, const char *src_ip, const char *dst_ip,
+                            uint16_t src_port, uint16_t dst_port, double ts, const BehUpload *up);
 
 static void ids_ext_check(const IdsPktInfo *pi, const PacketRecord *pkt) {
     if (!pi) return;
@@ -4075,7 +4094,7 @@ static void ids_ext_check(const IdsPktInfo *pi, const PacketRecord *pkt) {
         int step = wardensig_exfil_step(pi->src_ip, pi->dst_ip, pi->payload_len, ts, &fresh);
         BehUpload up;
         if (step && behavior_upload_add(sip_s, fresh, ts, &up) && step == 2)
-            ids_judge_upload(sip_s, dip_s, pi->src_port, pi->dst_port, ts, &up);
+            ids_judge_upload("local", sip_s, dip_s, pi->src_port, pi->dst_port, ts, &up);
     }
 
     /* --- Kerberos: Kerberoasting / AS-REP roasting --- */
@@ -6063,6 +6082,7 @@ void ids_init(void) {
 
 void ids_cleanup(void) {
     if (!g_ids_initialized) return;
+    ids_save_changed_rows();
     g_ids.running = 0;
     /* Port bitmap'leri malloc'lu: serbest birak. */
     for (int i = 0; i < g_tracker_count; i++) {
@@ -6415,6 +6435,7 @@ void ids_clear_alerts(void) {
     memset(g_alert_buf, 0, sizeof(g_alert_buf));
     g_alert_count = 0;
     g_restored_max_seq = 0;
+    memset(g_raised, 0, sizeof(g_raised));
     ids_unlock();
 }
 
@@ -6423,6 +6444,7 @@ void ids_purge_alerts(void) {
     memset(g_alert_buf, 0, sizeof(g_alert_buf));
     g_alert_count = 0;
     g_restored_max_seq = 0;
+    memset(g_raised, 0, sizeof(g_raised));
     memset(g_incidents, 0, sizeof(g_incidents));
     g_incident_count = 0;
     g_ids.incident_count = 0;
@@ -7304,7 +7326,8 @@ int ids_restore_from_storage(int days_back) {
         snprintf(dst->evidence_pcap, sizeof(dst->evidence_pcap), "%.127s", recs[i].evidence_pcap);
 
         /* Rebuild Threat Map & Correlated Incidents for restored non-FP alerts */
-        if (dst->status != IDS_ALERT_STATUS_FALSEPOS) {
+        if (dst->status != IDS_ALERT_STATUS_FALSEPOS &&
+            !ids_is_context_row(dst->sig_name, dst->severity)) {
             uint32_t sip = ids_demo_parse_ip(dst->src_ip);
             uint32_t dip = ids_demo_parse_ip(dst->dst_ip);
             uint32_t pts = (uint32_t)(dst->score * 100.0);
@@ -7486,13 +7509,13 @@ static void ids_level_fill(IdsGuiAlert *a, const IdsLevel *lv, const char *src_i
 
 /* Raises the row unless the analyst muted it. Rules written before the levels
  * existed name the HIGH signature, so they mute the lower levels too. */
-static void ids_level_raise(const IdsLevel *levels, const IdsGuiAlert *a) {
+static int ids_level_raise(const IdsLevel *levels, const IdsGuiAlert *a) {
     ids_lock();
     int muted = !g_ids_sandbox_mode &&
                 ids_is_suppressed_locked(levels[3].sig, a->src_ip, a->dst_ip, a->description);
     if (muted) g_ids.suppressed_fps++;
     ids_unlock();
-    if (!muted) ids_ingest_remote_alert(a);
+    return !muted && ids_ingest_remote_alert(a) >= 0;
 }
 
 typedef enum {
@@ -7519,12 +7542,74 @@ static int ids_level_update(const IdsLevel *levels, const IdsGuiAlert *n, int le
             if (strcmp(a->sig_name, levels[l].sig) != 0) continue;
             if (day && l > 1 && strncmp(a->description, day, strlen(day)) != 0) continue;
             found = 1;
-            if (l == level)
+            if (l == level) {
                 snprintf(a->description, sizeof(a->description), "%s", n->description);
+                a->text_changed = 1;
+            }
         }
     }
     ids_unlock();
     return found;
+}
+
+static IdsRaised *ids_raised_locked(const char *key) {
+    uint64_t h = 1469598103934665603ULL;
+    for (const char *p = key; *p; p++) h = (h ^ (uint8_t)*p) * 1099511628211ULL;
+    IdsRaised *e = NULL;
+    for (uint32_t p = 0; p < IDS_RAISED_PROBE; p++) {
+        IdsRaised *c = &g_raised[(h + p) & (IDS_RAISED_MAX - 1)];
+        if (c->key == h) return c;
+        if (!e || c->raised < e->raised) e = c;
+    }
+    *e = (IdsRaised){.key = h};
+    return e;
+}
+
+/* The stored record must follow the row: a theft grows after its first alert. */
+void ids_save_changed_rows(void) {
+    if (!storage_is_ready()) return;
+    IdsGuiAlert *rows = (IdsGuiAlert *)malloc(sizeof(g_alert_buf));
+    if (!rows) return;
+    int n = 0;
+    ids_lock();
+    for (int i = 0; i < g_alert_count; i++) {
+        if (!g_alert_buf[i].text_changed) continue;
+        g_alert_buf[i].text_changed = 0;
+        rows[n++] = g_alert_buf[i];
+    }
+    ids_unlock();
+    for (int i = 0; i < n; i++)
+        storage_update_alert_description(rows[i].sig_name, rows[i].src_ip, rows[i].dst_ip, rows[i].description);
+    free(rows);
+}
+
+/* Raises the finding, or refreshes the row it already has. 1 = new alert. */
+static int ids_level_report(const IdsLevel *levels, const IdsGuiAlert *n, int level,
+                            IdsRowMatch match, const char *day) {
+    int found = ids_level_update(levels, n, level, match, day);
+
+    char key[220];
+    snprintf(key, sizeof(key), "%s|%s|%s|%u|%s", n->sig_name,
+             match == IDS_ROW_ANY_DEVICE ? "" : n->src_ip,
+             match == IDS_ROW_ANY_TARGET ? "" : n->dst_ip,
+             match == IDS_ROW_ANY_TARGET ? 0u : n->dst_port, (day && level > 1) ? day : "");
+    time_t now = time(NULL);
+    int live = 0, known = 0;
+    ids_lock();
+    if (!g_ids_sandbox_mode) {
+        live = 1;
+        IdsRaised *e = ids_raised_locked(key);
+        known = e->raised && now - e->raised < IDS_RAISED_TTL;
+        if (found && !known) e->raised = now;                    /* row restored from disk */
+    }
+    ids_unlock();
+    if (found || known || !ids_level_raise(levels, n)) return 0;
+    if (live) {
+        ids_lock();
+        ids_raised_locked(key)->raised = now;
+        ids_unlock();
+    }
+    return 1;
 }
 
 void ids_observe_beacon(const char *src_ip, const char *dst_ip,
@@ -7551,10 +7636,9 @@ void ids_observe_beacon(const char *src_ip, const char *dst_ip,
              why, ev.median_sec, ev.total, (ev.last_seen - ev.first_seen) / 3600.0,
              ev.peers, ev.devices, ev.domain[0] ? ", " : "", ev.domain);
 
-    if (!ids_level_update(k_beacon_level, &a, level,
-                          (level == IDS_BEACON_TIMING && ids_beacon_common(&ev))
-                              ? IDS_ROW_ANY_DEVICE : IDS_ROW_PAIR, NULL))
-        ids_level_raise(k_beacon_level, &a);
+    ids_level_report(k_beacon_level, &a, level,
+                     (level == IDS_BEACON_TIMING && ids_beacon_common(&ev))
+                         ? IDS_ROW_ANY_DEVICE : IDS_ROW_PAIR, NULL);
 }
 
 /* ---------------- port scans spread over hours ---------------- */
@@ -7623,8 +7707,7 @@ static void ids_check_slow_scan(const IdsPktInfo *pi, double ts) {
         snprintf(a.description, sizeof(a.description),
                  "%s: port %u failed on %d devices in %.1fh (%s..), %d answered%s",
                  day, port, f.failed, span / 3600.0, f.sample, f.answered, why);
-    if (!ids_level_update(k_slowscan_level, &a, level, IDS_ROW_ANY_TARGET, day))
-        ids_level_raise(k_slowscan_level, &a);
+    ids_level_report(k_slowscan_level, &a, level, IDS_ROW_ANY_TARGET, day);
 }
 
 /* ---------------- large uploads: compared with the device itself ---------------- */
@@ -7635,12 +7718,13 @@ static const IdsLevel k_upload_level[] = {
     [3] = { "Data Exfiltration Anomaly",        "HIGH",   SCORE_YUKSEK, 85 },
 };
 
-static void ids_judge_upload(const char *src_ip, const char *dst_ip, uint16_t src_port,
-                             uint16_t dst_port, double ts, const BehUpload *up) {
+static int ids_judge_upload(const char *sensor_id, const char *src_ip, const char *dst_ip,
+                            uint16_t src_port, uint16_t dst_port, double ts, const BehUpload *up) {
     const double mb = 1024.0 * 1024.0;
     int level = !up->learned ? 2 : (up->today > up->busiest * BEH_UPLOAD_FACTOR ? 3 : 1);
     IdsGuiAlert a;
     ids_level_fill(&a, &k_upload_level[level], src_ip, dst_ip, src_port, dst_port);
+    snprintf(a.sensor_id, sizeof(a.sensor_id), "%.31s", sensor_id);
     snprintf(a.mitre_tactic, sizeof(a.mitre_tactic), "Exfiltration");
     snprintf(a.mitre_id, sizeof(a.mitre_id), "T1041");
     /* The day belongs to the finding: the same theft tomorrow is a new alert. */
@@ -7655,7 +7739,15 @@ static void ids_judge_upload(const char *src_ip, const char *dst_ip, uint16_t sr
         snprintf(a.description, sizeof(a.description),
                  "%s: device sent %.1f MB out, %.1fx its busiest day so far (%.1f MB)", day,
                  (double)up->today / mb, (double)up->today / (double)up->busiest, (double)up->busiest / mb);
-    if (!ids_level_update(k_upload_level, &a, level, IDS_ROW_PAIR, day)) ids_level_raise(k_upload_level, &a);
+    return ids_level_report(k_upload_level, &a, level, IDS_ROW_PAIR, day);
+}
+
+int ids_observe_upload(const char *sensor_id, const char *src_ip, const char *dst_ip,
+                       uint16_t src_port, uint16_t dst_port, uint64_t bytes, int large) {
+    double now = (double)time(NULL);
+    BehUpload up;
+    if (!behavior_upload_add(src_ip, bytes, now, &up) || !large) return 0;
+    return ids_judge_upload(sensor_id, src_ip, dst_ip, src_port, dst_port, now, &up);
 }
 
 int ids_ingest_remote_alert(const IdsGuiAlert *remote) {
@@ -7732,16 +7824,18 @@ int ids_ingest_remote_alert(const IdsGuiAlert *remote) {
     out_sev = a->severity;
 
     g_ids.total_alerts++;
-    if (att || vic) {
+    int context = ids_is_context_row(a->sig_name, out_sev);
+    if ((att || vic) && !context) {
         uint32_t pts = ids_sev_points(out_sev);
         uint32_t fl  = ids_sig_flags(a->sig_name);
         if (att) ids_host_credit(att, pts, fl);
         if (vic) ids_host_victim(vic, pts, fl);
         if (att && vic) ids_incident_update(att, vic, a->sig_name, out_sev, a->score);
     }
-    ids_storyline_correlate_locked(a->src_ip, a->dst_ip, a->sig_name,
-                                   a->mitre_tactic, a->mitre_id,
-                                   out_sev, a->score, time(NULL));
+    if (!context)
+        ids_storyline_correlate_locked(a->src_ip, a->dst_ip, a->sig_name,
+                                       a->mitre_tactic, a->mitre_id,
+                                       out_sev, a->score, time(NULL));
 
     IdsGuiAlert out_copy = *a;
     ids_alert_cb_t cb = g_alert_cb;

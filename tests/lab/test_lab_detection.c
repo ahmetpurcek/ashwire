@@ -10,7 +10,9 @@
 #include "behavior.h"
 #include "platform.h"
 #include "siphon_replay.h"
+#include "storage.h"
 #include "warden_sig.h"
+#include "warden_slowscan.h"
 
 #include <stdio.h>
 #include <string.h>
@@ -460,6 +462,160 @@ static void t_benign(void) {
     LAB_CHECK(other == 0, "no other HIGH/CRITICAL alert in the same traffic (%d)", other);
 }
 
+/* ---------------- how the findings behave in the rest of the application ---------------- */
+
+static const IdsHostThreat *threat(const char *ip) {
+    static IdsHostThreatSnapshot snap;
+    static const IdsHostThreat none;
+    ids_get_host_threat_snapshot(&snap);
+    for (int i = 0; i < snap.count; i++)
+        if (!strcmp(snap.hosts[i].ip, ip)) return &snap.hosts[i];
+    return &none;
+}
+
+static void minor_is_minor(const char *when) {
+    const IdsHostThreat *h = threat(bad);
+    LAB_CHECK(!(h->flags & (IDS_F_MALWARE | IDS_F_SCAN)) && h->attack_score < 10,
+              "%s: normal periodic connections and backups do not mark the device (flags 0x%x, score %u)",
+              when, h->flags, h->attack_score);
+    DossierSnapshot *d = lab_dossier(&g_scan);
+    const DossierHost *dh = lab_dossier_host(d, bad);
+    LAB_CHECK(dh && dh->risk_warden <= 5 && d->total_incidents == 0,
+              "%s: report gives it %d of 40 detection risk points, %d incidents", when,
+              dh ? dh->risk_warden : -1, d->total_incidents);
+    dossier_free_snapshot(d);
+}
+
+static void t_minor_rows(void) {
+    setup();
+    double t = (double)time(NULL) - 4000;
+    for (int k = 0; k < 12; k++) {
+        char dst[16];
+        snprintf(dst, sizeof(dst), "198.18.7.%d", 10 + k);
+        for (int i = 0; i < 30; i++) ids_observe_beacon(bad, dst, 50000, 443, t + i * 60 + k, 400, "sync.example");
+    }
+    IdsGuiAlert a;
+    int n = live_rows("Beaconing (Unconfirmed)", &a);
+    LAB_CHECK(n == 12, "12 periodic destinations are 12 LOW rows (%d)", n);
+    minor_is_minor("live");
+}
+static void t_minor_rows_restart(void) {
+    setup();
+    IdsGuiAlert a;
+    LAB_CHECK(live_rows("Beaconing (Unconfirmed)", &a) == 12, "the rows are back after a restart");
+    minor_is_minor("after a restart");
+    ids_purge_alerts();
+}
+
+static void t_no_churn(void) {
+    setup();
+    IdsGuiAlert a = {0};
+    snprintf(a.sig_name, sizeof(a.sig_name), "Lab Serious");
+    snprintf(a.severity, sizeof(a.severity), "HIGH");
+    snprintf(a.src_ip, sizeof(a.src_ip), "%s", lab_office[H_TV].ip);
+    snprintf(a.dst_ip, sizeof(a.dst_ip), "%s", C2_IP);
+    for (int i = 0; i < IDS_MAX_ALERTS; i++) ids_ingest_remote_alert(&a);
+    static StorageAlertRecord r[2048];
+    double t = (double)time(NULL) - 9000;
+    for (int i = 0; i < 120; i++)
+        for (int k = 0; k < 2; k++)
+            ids_observe_beacon(bad, k ? "198.18.7.10" : "198.18.7.11", 50000, 443, t + i * 60 + k, 400, "sync.example");
+    int n = storage_load_alerts(1, NULL, r, 2048), rows = 0;
+    for (int i = 0; i < n; i++) rows += !strcmp(r[i].sig_name, "Beaconing (Unconfirmed)");
+    LAB_CHECK(rows == 2, "alert list full of serious alerts: 2 periodic connections are raised 2 times, not at every call (%d)", rows);
+    ids_purge_alerts();
+}
+
+/* The stored record must show the final size, not the size at the first alert. */
+static void t_stored_text(void) {
+    setup();
+    behavior_set_params(0, 1, 0);
+    double t = (double)time(NULL) - 3 * DAY;
+    LabCap *c = lab_cap_new(t, 41);
+    nightly_backup(c, t, 3);
+    live(c, "stored_learn.pcap");
+    c = lab_cap_new(t + 3 * DAY - 300, 42);
+    for (int i = 0; i < 4; i++)
+        lab_tls(c, t + 3 * DAY - 300 + i * 70, lab_office[H_NAS].ip, DROP, (uint16_t)(45000 + i), "files.example", 900, 80000000);
+    live(c, "stored_theft.pcap");
+    lab_engine_advance(40);
+    static StorageAlertRecord r[256];
+    int n = storage_load_alerts(1, "HIGH", r, 256);
+    double mb = 0;
+    for (int i = 0; i < n; i++)
+        if (!strcmp(r[i].sig_name, "Data Exfiltration Anomaly"))
+            sscanf(strstr(r[i].description, "sent ") ? strstr(r[i].description, "sent ") : "", "sent %lf", &mb);
+    IdsGuiAlert a = {0};
+    live_rows("Data Exfiltration Anomaly", &a);
+    lab_note("live row: %s", a.description);
+    LAB_CHECK(mb > 230, "a 305 MB theft is stored as %.0f MB", mb);
+    ids_purge_alerts();
+}
+
+/* A router that exports NetFlow must be judged like captured traffic. */
+static void t_netflow_upload(void) {
+    setup();
+    behavior_set_params(0, 1, 0);
+    double t = (double)time(NULL) - 3 * DAY;
+    BehUpload up;
+    const char *pc = lab_office[H_DESKTOP].ip;
+    const uint64_t MB = 1024 * 1024;
+    for (int d = 0; d < 3; d++) behavior_upload_add(pc, 60 * MB, t + d * DAY, &up);
+    IdsGuiAlert a = {0};
+    ids_observe_upload("netflow:lab", pc, CLOUD, 44000, 443, 60 * MB, 1);
+    LAB_CHECK(live_rows("Data Exfiltration Anomaly", &a) == 0 && live_rows("Large Upload (Normal For Device)", &a) == 1 &&
+              !strcmp(a.sensor_id, "netflow:lab"), "the usual 60 MB backup seen by a router is LOW | %s", a.description);
+    ids_observe_upload("netflow:lab", pc, DROP, 44001, 443, 300 * MB, 1);
+    LAB_CHECK(live_rows("Data Exfiltration Anomaly", &a) == 1, "300 MB to another place is HIGH | %s", a.description);
+    ids_purge_alerts();
+}
+
+static void t_spike_agrees(void) {
+    setup();
+    behavior_set_params(0, 5, 0);
+    double t = (double)time(NULL) - 3 * DAY;
+    LabCap *c = lab_cap_new(t, 43);
+    nightly_backup(c, t, 3);
+    live(c, "spike_learn.pcap");
+    ids_purge_alerts();
+    BehUpload up;
+    const char *nas = lab_office[H_NAS].ip;
+    behavior_upload_add(nas, 1000, (double)time(NULL), &up);
+    for (int i = 0; i < 30; i++) behavior_observe_flow(nas, CLOUD, 443, 6, IDS_DIR_OUTBOUND, 20000 + i, NULL, NULL);
+    behavior_observe_flow(nas, CLOUD, 443, 6, IDS_DIR_OUTBOUND, 24000000, NULL, NULL);
+    IdsGuiAlert a = {0};
+    LAB_CHECK(live_rows("Behavioral Anomaly: Upload Spike", &a) == 0, "the usual 24 MB backup is not a HIGH upload spike | %s", a.description);
+    behavior_observe_flow(nas, CLOUD, 443, 6, IDS_DIR_OUTBOUND, 240000000, NULL, NULL);
+    LAB_CHECK(live_rows("Behavioral Anomaly: Upload Spike", &a) == 1, "ten times that is | %s", a.description);
+    ids_purge_alerts();
+}
+
+/* Devices that keep trying a printer that is gone must not hide the ones that
+ * try a port every 5 minutes. */
+static void t_slow_in_crowd(void) {
+    setup();
+    slowscan_reset();
+    enum { SCANNERS = 20, CROWD = 300 };
+    const uint32_t first = 0x0A0A0A01u;
+    uint32_t who, target;
+    uint16_t port;
+    SlowScanFinding f;
+    int found[SCANNERS] = {0}, wrong = 0, seen = 0;
+    for (int m = 0; m < 40; m++)
+        for (int s = 0; s < 12; s += 3) {
+            double t = T0 + m * 300 + s;
+            for (uint32_t d = 0; d < CROWD; d++)
+                wrong += slowscan_feed(0x0A140000u + d, 0x0A0B0009u, 40000, 9100, 0x02, t + d * 0.001,
+                                       &who, &target, &port, &f) != SLOWSCAN_NONE;
+            for (uint32_t k = 0; s == 9 && k < SCANNERS; k++)
+                if (slowscan_feed(first + k, 0x0A0B0002u, 40000, (uint16_t)(20 + m), 0x02, t + 1 + k * 0.001,
+                                  &who, &target, &port, &f) && who == first + k) found[k] = 1;
+        }
+    for (int k = 0; k < SCANNERS; k++) seen += found[k];
+    LAB_CHECK(seen == SCANNERS && !wrong, "%d of %d slow scanners found among %d busy devices, %d false", seen, SCANNERS, CROWD, wrong);
+    slowscan_reset();
+}
+
 int main(void) {
     lab_isolate("lab_detection");
     /* One process per scenario: detector state must not carry over. */
@@ -491,5 +647,12 @@ int main(void) {
     lab_boot("monitoring server", t_monitoring, 0);
     lab_boot("one-way capture", t_one_way, 0);
     lab_boot("8 hours of ordinary office traffic", t_benign, 0);
+    lab_boot("minor findings in risk score and report", t_minor_rows, 0);
+    lab_boot("minor findings after a restart", t_minor_rows_restart, 0);
+    lab_boot("full list, two periodic connections", t_no_churn, 0);
+    lab_boot("size of a theft in the stored record", t_stored_text, 0);
+    lab_boot("uploads reported by NetFlow", t_netflow_upload, 0);
+    lab_boot("upload spike rule and learned volume", t_spike_agrees, 0);
+    lab_boot("slow scans among 300 busy devices", t_slow_in_crowd, 0);
     return lab_finish();
 }

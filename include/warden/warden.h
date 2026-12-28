@@ -88,6 +88,7 @@ typedef struct {
     uint32_t    process_pid;
     char        username[32];
     char        evidence_pcap[128];
+    uint8_t     text_changed;  /* description is newer than the stored record */
 } IdsGuiAlert;
 
 /* ---  Kanıt bitleri (IDS_EV_*) --- */
@@ -329,6 +330,13 @@ int         ids_ingest_remote_alert(const IdsGuiAlert *remote);
 void        ids_observe_beacon(const char *src_ip, const char *dst_ip,
                                uint16_t src_port, uint16_t dst_port, double ts,
                                uint32_t bytes, const char *domain);
+/* Upload volume reported by a flow exporter. Always counted for the device;
+ * judged against its own busiest day when `large`. 1 = new alert. */
+int         ids_observe_upload(const char *sensor_id, const char *src_ip,
+                               const char *dst_ip, uint16_t src_port,
+                               uint16_t dst_port, uint64_t bytes, int large);
+/* Write updated descriptions to the stored records. */
+void        ids_save_changed_rows(void);
 void        ids_ingest_remote_flow(const char *sensor_id, const char *src_ip,
                                    const char *dst_ip, uint16_t src_port,
                                    uint16_t dst_port, uint8_t proto,

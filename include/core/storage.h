@@ -160,6 +160,8 @@ int  storage_update_alert_triage_ex(const char *sig_name, const char *src_ip,
                                     const char *analyst_note);
 int  storage_update_alert_evidence(const char *sig_name, const char *src_ip,
                                    const char *dst_ip, const char *evidence_pcap);
+int  storage_update_alert_description(const char *sig_name, const char *src_ip,
+                                      const char *dst_ip, const char *description);
 int  storage_delete_alert(const char *sig_name, const char *src_ip, const char *dst_ip);
 int  storage_clear_alerts(void);
 

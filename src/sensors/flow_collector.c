@@ -388,23 +388,9 @@ static void fc_emit_flow(const char *src_kind, const char *exporter,
         platform_mutex_unlock(&g_fc_lock);
     }
 
-    if (dir == IDS_DIR_OUTBOUND && bytes >= (50ULL * 1024ULL * 1024ULL)) {
-        IdsGuiAlert al;
-        memset(&al, 0, sizeof(al));
-        snprintf(al.sig_name, sizeof(al.sig_name), "Data Exfiltration Anomaly");
-        snprintf(al.src_ip, sizeof(al.src_ip), "%.45s", src_ip);
-        snprintf(al.dst_ip, sizeof(al.dst_ip), "%.45s", dst_ip);
-        al.src_port = src_port;
-        al.dst_port = dst_port;
-        al.score = 0.88;
-        snprintf(al.severity, sizeof(al.severity), "HIGH");
-        al.confidence = 85;
-        al.direction = dir;
-        snprintf(al.sensor_id, sizeof(al.sensor_id), "%.31s", sensor_id);
-        snprintf(al.description, sizeof(al.description),
-                 "High-volume outbound flow via %s: %.1f MB (%llu pkts)",
-                 src_kind, (double)bytes / (1024.0 * 1024.0), (unsigned long long)pkts);
-        ids_ingest_remote_alert(&al);
+    if (dir == IDS_DIR_OUTBOUND &&
+        ids_observe_upload(sensor_id, src_ip, dst_ip, src_port, dst_port, bytes,
+                           bytes >= 50ULL * 1024ULL * 1024ULL)) {
         platform_mutex_lock(&g_fc_lock);
         g_stats.alerts_raised++;
         platform_mutex_unlock(&g_fc_lock);

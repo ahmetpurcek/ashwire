@@ -8,6 +8,7 @@
 
 #include "agent_server.h"
 #include "platform.h"
+#include "scope_manager.h"
 #include "threat_intel.h"
 
 #include <pthread.h>
@@ -213,6 +214,14 @@ int main(void) {
     lab_agent_close(a1);
     LAB_WAIT(connected() == 0, 5000);
     LAB_CHECK(agent_server_forget(kept) == 0 && !id_of(l1->ip)[0], "the record of one that is gone can");
+
+    lab_section("a building full of agents");
+    char ip[16];
+    for (int i = 0; i < AGENT_MAX_HOSTS; i++) {
+        snprintf(ip, sizeof(ip), "10.20.%d.%d", i / 250, 1 + i % 250);
+        scope_add(ip);
+    }
+    LAB_CHECK(scope_has(ip), "all %d agents the server accepts are also watched", AGENT_MAX_HOSTS);
     lab_engine_stop();
     return lab_finish();
 }

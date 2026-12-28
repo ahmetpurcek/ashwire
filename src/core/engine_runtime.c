@@ -200,6 +200,9 @@ void engine_runtime_tick(double now_sec) {
             free(snap);
         }
 
+        static int cycle;
+        if (++cycle % 15 == 0) ids_save_changed_rows();
+
         g_last_maint_ts = now_sec;
     }
 

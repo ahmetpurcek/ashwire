@@ -950,7 +950,8 @@ int behavior_upload_add(const char *host_ip, uint64_t bytes, double ts, BehUploa
         h->up_day = day;
         h->up_today = 0;
     }
-    if (day == h->up_day) h->up_today += bytes;   /* late packets of an earlier day are dropped */
+    if (day < h->up_day) { beh_unlock(); return 0; }   /* late packet of an earlier day */
+    h->up_today += bytes;
     h->dirty = 1;
     out->today   = h->up_today;
     out->busiest = h->up_max;

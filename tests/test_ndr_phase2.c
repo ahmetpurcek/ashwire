@@ -295,7 +295,7 @@ static void test_flow_collector_udp(void) {
     int saw_ti = 0, saw_exfil = 0, saw_scan = 0;
     for (int i = 0; i < an; i++) {
         if (strstr(snap[i].sig_name, "Threat Intel") && strncmp(snap[i].sensor_id, "netflow:", 8) == 0) saw_ti = 1;
-        if (strstr(snap[i].sig_name, "Exfiltration") && strncmp(snap[i].sensor_id, "netflow:", 8) == 0) saw_exfil = 1;
+        if (strstr(snap[i].sig_name, "Large Upload (Still Learning)") && strncmp(snap[i].sensor_id, "netflow:", 8) == 0) saw_exfil = 1;
         if (strstr(snap[i].sig_name, "Port Scan") && strncmp(snap[i].sensor_id, "ipfix:", 6) == 0) saw_scan = 1;
     }
     assert(saw_ti && saw_exfil && saw_scan);

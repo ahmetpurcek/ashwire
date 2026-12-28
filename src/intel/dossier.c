@@ -946,7 +946,8 @@ void dossier_build_snapshot(const ScanResults *scan,
         /* ===== 4. Seffaf 0-100 Risk Kirilimi ===== */
         /* 4a. WARDEN (0-40) */
         int rw = (int)(h->attack_score * 30 / 100);
-        rw += h->alert_crit * 14 + h->alert_high * 8 + h->alert_med * 3 + h->alert_low;
+        rw += h->alert_crit * 14 + h->alert_high * 8 + h->alert_med * 3;
+        rw += h->alert_low < 3 ? h->alert_low : 3;   /* many minor findings are still minor */
         if (h->ids_flags & (IDS_F_ARPSPOOF | IDS_F_MALWARE | IDS_F_TUNNEL | IDS_F_DHCP)) rw += 12;
         if (h->ids_flags & (IDS_F_CRED | IDS_F_BRUTEFORCE)) rw += 8;
         if (h->ids_flags & (IDS_F_SCAN | IDS_F_SWEEP | IDS_F_FLOOD)) rw += 5;
@@ -2064,13 +2065,14 @@ int dossier_build_compliance(const DossierSnapshot *snap,
     int doh_blk    = arbiter_doh_block_get();
     int db_ready   = storage_is_ready();
 
-    int hosts_with_mac = 0, scanned_hosts = 0, risky_ports = 0, crit_alerts = 0, high_alerts = 0;
+    int hosts_with_mac = 0, scanned_hosts = 0, risky_ports = 0, crit_alerts = 0, high_alerts = 0, med_alerts = 0;
     for (int i = 0; i < snap->host_count; i++) {
         const DossierHost *h = &snap->hosts[i];
         if (h->mac[0]) hosts_with_mac++;
         if (h->sonar_scanned) scanned_hosts++;
         crit_alerts += h->alert_crit;
         high_alerts += h->alert_high;
+        med_alerts += h->alert_med;
         for (int p = 0; p < h->port_count; p++) {
             int pt = h->ports[p].port;
             if (pt == 21 || pt == 23 || pt == 445 || pt == 3389 || pt == 5900 || pt == 6379 || pt == 27017)
@@ -2110,7 +2112,7 @@ int dossier_build_compliance(const DossierSnapshot *snap,
 
     /* 3. Network Intrusion Detection */
     const char *ids_st = (crit_alerts > 0 || snap->total_incidents > 0) ? "FAIL"
-                       : (snap->total_alerts > 0) ? "WARN" : "PASS";
+                       : (high_alerts + med_alerts > 0) ? "WARN" : "PASS";
     PUSH_CROW("Network Intrusion Detection", "CIS 13.3, 13.6", "A.8.16", "Art.21(2)(b) / Tech-07",
               ids_st,
               "%d WARDEN alerts (%d crit, %d high), %d incidents, %d Suricata rules loaded",

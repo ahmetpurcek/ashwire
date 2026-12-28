@@ -11,6 +11,7 @@
  * gercek gonderim engellenir.
  */
 #include "arbiter.h"
+#include "scope_manager.h"
 #include "arbiter_internal.h"
 #include "arbiter_backend.h"
 #include "storage.h"
@@ -45,7 +46,7 @@ static int  dc_obs_count = 0;
 
 static ArbiterStats dc_stats;
 
-static char dc_scope[128][ARB_IP_LEN];
+static char dc_scope[SCOPE_LIST_MAX][ARB_IP_LEN];
 static int  dc_scope_count = 0;
 
 static char dc_iface[64] = {0};
@@ -278,7 +279,7 @@ void arbiter_set_scope(const char *ips[], int n) {
     platform_mutex_lock(&dc_lock);
     dc_scope_count = 0;
     if (ips) {
-        for (int i = 0; i < n && dc_scope_count < 128; i++) {
+        for (int i = 0; i < n && dc_scope_count < SCOPE_LIST_MAX; i++) {
             if (!ips[i] || !ips[i][0]) continue;
             strncpy(dc_scope[dc_scope_count], ips[i], ARB_IP_LEN - 1);
             dc_scope[dc_scope_count][ARB_IP_LEN - 1] = '\0';

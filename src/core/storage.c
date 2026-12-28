@@ -711,6 +711,27 @@ int storage_update_alert_evidence(const char *sig_name, const char *src_ip,
     return rc;
 }
 
+int storage_update_alert_description(const char *sig_name, const char *src_ip,
+                                     const char *dst_ip, const char *description) {
+    if (!sig_name || !src_ip || !description || !g_db) return -1;
+    platform_mutex_lock(&g_st_lock);
+    sqlite3_stmt *st = NULL;
+    int rc = -1;
+    if (g_db && p_prepare(g_db,
+            "UPDATE warden_alerts SET description=? "
+            "WHERE id=(SELECT id FROM warden_alerts WHERE sig_name=? AND src_ip=? AND dst_ip=? ORDER BY id DESC LIMIT 1)",
+            -1, &st, NULL) == SQLITE_OK) {
+        p_bind_text(st, 1, description, -1, SQLITE_TRANSIENT);
+        p_bind_text(st, 2, sig_name, -1, SQLITE_TRANSIENT);
+        p_bind_text(st, 3, src_ip, -1, SQLITE_TRANSIENT);
+        p_bind_text(st, 4, dst_ip ? dst_ip : "", -1, SQLITE_TRANSIENT);
+        if (p_step(st) == SQLITE_DONE) rc = 0;
+        p_finalize(st);
+    }
+    platform_mutex_unlock(&g_st_lock);
+    return rc;
+}
+
 int storage_update_alert_triage_ex(const char *sig_name, const char *src_ip,
                                    const char *dst_ip, int status,
                                    const char *analyst_note) {
