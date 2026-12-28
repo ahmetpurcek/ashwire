@@ -13,6 +13,7 @@
 #include "atlas.h"
 #include "quic_sni.h"
 #include "flight_rec.h"
+#include <stdatomic.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -45,15 +46,15 @@
 
 
 static int initialized = 0;
-static int running = 0;
+static atomic_int running = 0;
 static platform_mutex_t global_lock;
 
 /* Yakalama modu (GUI Tehdit Haritası göstergesi): 0=kapalı, 1=procfs, 2=pcap */
-static int g_capture_mode = 0;
+static atomic_int g_capture_mode = 0;
 
 /* ---- Canli NIC gecisi ---- */
 static char g_desired_iface[MAX_IFACE_LEN] = {0};
-static volatile sig_atomic_t g_monitor_thread_alive = 0;
+static atomic_int g_monitor_thread_alive = 0;
 
 /* ---- DYNAMIC CIRCULAR PACKET BUFFER (heap-allocated; eliminates 750 MB static .bss) ---- */
 #define PACKET_BUFFER_DEFAULT_CAP 4096
@@ -2187,7 +2188,7 @@ void full_monitor_cleanup(void) {
     if (!initialized) return;
     running = 0;
     if (pcap_handle) pcap_breakloop(pcap_handle);
-    for (int i = 0; i < 30 && g_monitor_thread_alive; i++)
+    for (int i = 0; i < 200 && g_monitor_thread_alive; i++)
         platform_sleep_ms(10);
     platform_sleep_ms(50);
     flight_rec_cleanup();
@@ -2547,7 +2548,7 @@ static void *procnet_fallback_thread(void *arg) {
     fprintf(stderr, "[FULL_MONITOR] Ipucu: Tum trafigi gormek icin sudo ile calistirin veya:\n");
     fprintf(stderr, "[FULL_MONITOR]   sudo setcap cap_net_raw,cap_net_admin+eip ./build/ashwire\n");
 
-    platform_sleep_ms(1000); /* ilk başta biraz bekle */
+    for (int i = 0; i < 20 && running; i++) platform_sleep_ms(50);   /* ilk başta biraz bekle */
 
     while (running) {
         /* Clear old entries on each poll to avoid duplicates growing endlessly */
@@ -2562,7 +2563,8 @@ static void *procnet_fallback_thread(void *arg) {
         poll_proc_net_file("/proc/net/tcp6", "TCP");
         poll_proc_net_file("/proc/net/udp6", "UDP");
 
-        platform_sleep_ms(2000); /* Poll every 2 seconds */
+        /* Every 2 seconds, in short steps: cleanup and NIC switch wait for this thread. */
+        for (int i = 0; i < 40 && running; i++) platform_sleep_ms(50);
     }
     return NULL;
 }
@@ -2571,7 +2573,6 @@ static void *monitor_thread(void *arg) {
     char *iface = (char *)arg;
     char errbuf[PCAP_ERRBUF_SIZE];
     pcap_t *handle = NULL;
-    g_monitor_thread_alive = 1;
     g_capture_opened_iface[0] = '\0';
 
     if (!iface || !iface[0]) {
@@ -2805,7 +2806,9 @@ static int monitor_launch_locked_thread(const char *iface) {
     char *copy = (iface && iface[0]) ? strdup(iface) : NULL;
     if (iface && iface[0] && !copy) return -1;
     platform_thread_t t;
+    g_monitor_thread_alive = 1;   /* before it runs: a stop right after the start must wait for it */
     if (platform_thread_create(&t, monitor_thread, copy) != 0) {
+        g_monitor_thread_alive = 0;
         free(copy);
         return -1;
     }
@@ -3131,7 +3134,7 @@ static void pcap_dump_record(const struct pcap_pkthdr *header, const u_char *pac
 
 
 /* ARP spoof state */
-static volatile sig_atomic_t g_arp_spoof_running = 0;
+static atomic_int g_arp_spoof_running = 0;
 static platform_thread_t g_arp_thread;
 static unsigned char g_gateway_mac[6];
 static unsigned char g_target_mac[6];
@@ -3140,20 +3143,20 @@ static unsigned char g_my_mac[6];
 static char g_spoof_target_ip[MAX_IP_LEN] = {0};
 static char g_spoof_gateway_ip[MAX_IP_LEN] = {0};
 static char g_spoof_iface[MAX_IFACE_LEN] = {0};
-static volatile int g_arp_raw_fd = -1;
+static atomic_int g_arp_raw_fd = -1;
 static int g_ip_forward_original = -1;
 static int g_ipv6_forward_original = -1;
 static int g_ip_forward_saved = 0;
 static int g_ipv6_forward_saved = 0;
 
 /* ---- Sprint 1: DAI / Client Isolation + restorasyon jurnali ---- */
-static volatile sig_atomic_t g_spoof_thread_alive = 0;
-static volatile sig_atomic_t g_dai_warning = 0;
-static volatile sig_atomic_t g_spoof_forward_seen = 0;
-static volatile sig_atomic_t g_spoof_eval_done = 0;
-static volatile sig_atomic_t g_in_signal_restore = 0;
-static volatile sig_atomic_t g_spoof_guards_installed = 0;
-static volatile sig_atomic_t g_spoof_atexit_installed = 0;
+static atomic_int g_spoof_thread_alive = 0;
+static atomic_int g_dai_warning = 0;
+static atomic_int g_spoof_forward_seen = 0;
+static atomic_int g_spoof_eval_done = 0;
+static atomic_int g_in_signal_restore = 0;
+static atomic_int g_spoof_guards_installed = 0;
+static atomic_int g_spoof_atexit_installed = 0;
 static int64_t g_spoof_start_ms = 0;
 
 /* ---- ARP spoof watchdog: trafik gorulmeyen hedefleri yeniden zehirle ---- */
@@ -3169,7 +3172,7 @@ static char    g_gateway_v6[INET6_ADDRSTRLEN] = {0};
 static int     g_gateway_v6_valid = 0;
 static unsigned char g_gateway_v6_mac[6];
 static int     g_gateway_v6_mac_valid = 0;
-static volatile int g_ndp_raw_fd = -1;
+static atomic_int g_ndp_raw_fd = -1;
 
 /* ---- Coklu hedef spoof (tum ag MITM) ---- */
 #define MAX_SPOOF_TARGETS 256
@@ -3205,11 +3208,11 @@ typedef struct {
     unsigned char dst_mac[6];
 } SpoofRestoreFrame;
 static SpoofRestoreFrame g_restore_journal[2][SPOOF_RESTORE_MAX_FRAMES];
-static volatile sig_atomic_t g_restore_active = -1;
-static volatile sig_atomic_t g_restore_count[2] = {0, 0};
-static volatile sig_atomic_t g_restore_fd = -1;
-static volatile sig_atomic_t g_restore_ifindex = 0;
-static volatile sig_atomic_t g_restore_sent_total = 0;
+static atomic_int g_restore_active = -1;
+static atomic_int g_restore_count[2] = {0, 0};
+static atomic_int g_restore_fd = -1;
+static atomic_int g_restore_ifindex = 0;
+static atomic_int g_restore_sent_total = 0;
 
 struct SpoofGuardSig {
     int signo;
@@ -3852,10 +3855,9 @@ static void *arp_spoof_loop(void *arg) {
     }
 
     /* ===== TEMİZLİK: Gerçek ARP bilgilerini geri yükle ===== */
+    platform_mutex_lock(&g_spoof_lock);
     fprintf(stderr, "[ARP_SPOOF] ARP cache geri yukleniyor (%d hedef)...\n",
             single_mode ? 1 : g_spoof_target_count);
-
-    platform_mutex_lock(&g_spoof_lock);
     if (single_mode) {
         if (g_target_mac_valid) {
             for (int r = 0; r < 4; r++) {
@@ -4463,7 +4465,11 @@ void arp_spoof_sync_targets(const Device *devices, int count,
 }
 
 int arp_spoof_get_target_count(void) {
-    return g_spoof_target_count;
+    spoof_lock_ensure_init();
+    platform_mutex_lock(&g_spoof_lock);
+    int n = g_spoof_target_count;
+    platform_mutex_unlock(&g_spoof_lock);
+    return n;
 }
 
 /* TAM MITM partner listesini tarayici sonuclarindan doldur.
@@ -4513,7 +4519,11 @@ int arp_spoof_get_full_mitm(void) {
 }
 
 int arp_spoof_get_partner_count(void) {
-    return g_spoof_partner_count;
+    spoof_lock_ensure_init();
+    platform_mutex_lock(&g_spoof_lock);
+    int n = g_spoof_partner_count;
+    platform_mutex_unlock(&g_spoof_lock);
+    return n;
 }
 
 int arp_spoof_dai_warning(void) {

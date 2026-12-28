@@ -561,8 +561,9 @@ int main(int argc, char *argv[]) {
     aegis_cleanup();
     arp_block_cleanup();
     portscan_cleanup();
-    atlas_cleanup();
+    /* The capture thread feeds ATLAS: stop it first. */
     full_monitor_cleanup();
+    atlas_cleanup();
     ids_cleanup();
     behavior_cleanup();
     threat_intel_cleanup();

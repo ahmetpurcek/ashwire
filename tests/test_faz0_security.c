@@ -470,7 +470,9 @@ static void test_aegis_watermark_ack_and_notify(void) {
     live_al.status = IDS_ALERT_STATUS_NEW;
     ids_ingest_remote_alert(&live_al);
     aegis_tick(&scan);
-    int evn = aegis_get_events(evs, 16);
+    /* The live worker may have taken the alert first; the event is listed when its actions are done. */
+    int evn = 0;
+    for (int i = 0; i < 300 && (evn = aegis_get_events(evs, 16)) == 0; i++) platform_sleep_ms(10);
     assert(evn == 1);
     assert((evs[0].applied_actions & AEGIS_ACT_NOTIFY) != 0);
 

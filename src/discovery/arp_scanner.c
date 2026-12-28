@@ -12,6 +12,7 @@
 #include "storage.h"
 #include "notifier.h"
 #include "demo.h"
+#include <stdatomic.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -37,7 +38,8 @@ static platform_mutex_t g_results_lock;
 static ScanLog g_log;
 static platform_mutex_t g_log_lock;
 static int g_initialized = 0;
-static volatile int g_auto_scan_running = 0;
+static atomic_int g_auto_scan_running = 0;
+static atomic_int g_auto_scan_alive = 0;
 static int g_scan_interval = SCAN_INTERVAL;
 
 /* Kesif yapilandirmasi */
@@ -1126,12 +1128,13 @@ void scanner_get_last_scan_stats(int *sent, int *replies, int *passive_hosts,
 /* ========== Otonom Tarama Thread ========== */
 static void *auto_scan_thread(void *arg) {
     (void)arg;
-    platform_sleep_ms(2000);
+    for (int i = 0; i < 20 && g_auto_scan_running; i++) platform_sleep_ms(100);
     while (g_auto_scan_running) {
         scanner_full_scan();
         for (int i = 0; i < g_scan_interval * 10 && g_auto_scan_running; i++)
             platform_sleep_ms(100);
     }
+    g_auto_scan_alive = 0;
     return NULL;
 }
 
@@ -1141,10 +1144,11 @@ void scanner_start_auto_scan(int interval_sec) {
     g_auto_scan_running = 1;
     g_scan_interval = interval_sec;
     platform_thread_t thread;
+    g_auto_scan_alive = 1;
     if (platform_thread_create(&thread, auto_scan_thread, NULL) == 0)
         platform_thread_detach(thread);
     else
-        g_auto_scan_running = 0;
+        g_auto_scan_running = g_auto_scan_alive = 0;
     scanner_log("Autonomous LAN scan started (every %ds)", interval_sec);
 }
 
@@ -1161,7 +1165,8 @@ void scanner_init(void) {
 
 void scanner_cleanup(void) {
     g_auto_scan_running = 0;
-    platform_sleep_ms(200);
+    for (int i = 0; i < 300 && g_auto_scan_alive; i++) platform_sleep_ms(10);
+    if (g_auto_scan_alive) return;   /* a long scan still uses the locks */
     platform_mutex_destroy(&g_results_lock);
     platform_mutex_destroy(&g_log_lock);
     g_initialized = 0;
