@@ -373,6 +373,28 @@ if(BUILD_TESTING)
         endif()
         add_test(NAME ${t} COMMAND ${t} WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR})
     endforeach()
+
+    # --- Lab: offline behaviour tests on synthetic devices and traffic (tests/lab/README.md) ---
+    # Each test isolates itself in a private network namespace; exit code 77 = not possible here.
+    if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND OPENSSL_FOUND)
+        add_library(ashwire_lab STATIC
+            tests/lab/lab.c tests/lab/lab_traffic.c tests/lab/lab_wire.c tests/lab/lab_client.c)
+        target_include_directories(ashwire_lab PUBLIC tests/lab)
+        target_link_libraries(ashwire_lab PUBLIC ashwire_web ashwire_core)
+        # The ARP engine's raw socket calls go to the in-memory segment in lab_wire.c.
+        foreach(sym socket close bind sendto recvfrom ioctl if_nametoindex)
+            target_link_options(ashwire_lab INTERFACE "LINKER:--wrap=${sym}")
+        endforeach()
+        foreach(t posture detection sandbox capture agents response restart)
+            add_executable(test_lab_${t} tests/lab/test_lab_${t}.c)
+            target_compile_options(test_lab_${t} PRIVATE -UNDEBUG)
+            target_link_libraries(test_lab_${t} PRIVATE ashwire_lab)
+            add_test(NAME lab_${t} COMMAND test_lab_${t} WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR})
+            set_tests_properties(lab_${t} PROPERTIES LABELS lab SKIP_RETURN_CODE 77 TIMEOUT 180)
+        endforeach()
+        target_compile_definitions(test_lab_restart PRIVATE ASHWIRE_BIN="$<TARGET_FILE:ashwire>")
+        add_dependencies(test_lab_restart ashwire)
+    endif()
 endif()
 
 # --- FHS Installation Rules & Debian (.deb) CPack Packaging (Engine ONLY) ---
