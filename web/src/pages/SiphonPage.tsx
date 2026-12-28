@@ -39,6 +39,18 @@ interface PacketsResp {
   dai_text?: string;
   own_mac?: string;
   activity_slots?: string;
+  loaded_pcap?: {
+    active: boolean;
+    filename: string;
+    source: 'evidence' | 'upload' | string;
+    mode: 'inspect' | 'ids_replay' | string;
+    packets: number;
+    bytes: number;
+    alerts: number;
+    hosts: number;
+    span_sec: number;
+    loaded_at: number;
+  } | null;
   packets: SiphonPacketSummary[];
   stats: {
     total: number;
@@ -185,6 +197,7 @@ export function SiphonPage({ isAdmin, initialFilter = '' }: { isAdmin: boolean; 
   const [openModal, setOpenModal] = useState(false);
   const [uploadMode, setUploadMode] = useState<'inspect' | 'ids' | 'sandbox'>('sandbox');
   const [sandboxRep, setSandboxRep] = useState<{
+    filename?: string;
     packets: number;
     bytes: number;
     span_sec: number;
@@ -392,20 +405,20 @@ export function SiphonPage({ isAdmin, initialFilter = '' }: { isAdmin: boolean; 
       const buf = await file.arrayBuffer();
       if (uploadMode === 'sandbox') {
         const res = await api.postRaw<NonNullable<typeof sandboxRep>>('/api/siphon/pcap/sandbox', buf);
-        setSandboxRep(res);
+        setSandboxRep({ ...res, filename: file.name });
         push(
           `Sandbox (Virtual Clock): ${res.packets} pkts · ${Math.round(res.span_sec)}s span · ${res.alert_count} alerts · ${res.beacon_count} beacons (live memory untouched)`,
         );
       } else {
         const runIds = uploadMode === 'ids';
-        const res = await api.postRaw<{ packets: number; alerts: number; hosts: number }>(
-          `/api/siphon/pcap/upload?run_ids=${runIds ? 1 : 0}`,
+        const res = await api.postRaw<{ filename?: string; packets: number; alerts: number; hosts: number }>(
+          `/api/siphon/pcap/upload?run_ids=${runIds ? 1 : 0}&filename=${encodeURIComponent(file.name)}`,
           buf,
         );
         push(
           runIds
-            ? `PCAP replayed via WARDEN: ${res.packets} packets, ${res.alerts} alerts`
-            : `PCAP loaded into SIPHON: ${res.packets} packets`,
+            ? `${file.name} replayed via WARDEN: ${res.packets} packets, ${res.alerts} alerts`
+            : `${file.name} loaded into SIPHON: ${res.packets} packets`,
         );
         setOpenModal(false);
         setView('packets');
@@ -421,7 +434,7 @@ export function SiphonPage({ isAdmin, initialFilter = '' }: { isAdmin: boolean; 
   async function sandboxEvidence(filename: string) {
     try {
       const res = await api.post<NonNullable<typeof sandboxRep>>('/api/siphon/evidence/sandbox', { filename });
-      setSandboxRep(res);
+      setSandboxRep({ ...res, filename });
       push(`Sandbox (${filename}): ${res.packets} pkts · ${res.alert_count} alerts · ${res.beacon_count} beacons`);
     } catch (err) {
       push(err instanceof Error ? err.message : 'Evidence sandbox failed', 'error');
@@ -473,6 +486,7 @@ export function SiphonPage({ isAdmin, initialFilter = '' }: { isAdmin: boolean; 
   const activeLayer = expandedLayer >= 0 ? detail?.layers[expandedLayer] : null;
   const capturing = (pktResp?.capture_mode ?? 0) > 0;
   const recording = Boolean(pktResp?.recording);
+  const loadedPcap = pktResp?.loaded_pcap?.active ? pktResp.loaded_pcap : null;
 
   // Activity 12-slot array: backend returns comma-separated "ip|mac|proto" entries (newest first)
   const rawSlots = (pktResp?.activity_slots || '')
@@ -525,9 +539,9 @@ export function SiphonPage({ isAdmin, initialFilter = '' }: { isAdmin: boolean; 
             <div className="panel-title">SIPHON</div>
             <div className="muted siphon-rail-sub">Packet Inspector &amp; Recorder</div>
           </div>
-          <span className={`pill ${capturing ? 'pill-amber' : ''}`}>
-            <span className={`dot ${capturing ? 'dot-amber' : ''}`} />
-            {capturing ? 'Live Capture' : 'Standby'}
+          <span className={`pill ${capturing || loadedPcap ? 'pill-amber' : ''}`}>
+            <span className={`dot ${capturing || loadedPcap ? 'dot-amber' : ''}`} />
+            {capturing ? 'Live Capture' : loadedPcap ? 'PCAP File' : 'Standby'}
           </span>
         </div>
 
@@ -625,17 +639,23 @@ export function SiphonPage({ isAdmin, initialFilter = '' }: { isAdmin: boolean; 
                     ? 'Active MITM Relay'
                     : capturing
                       ? 'Passive Capture'
-                      : 'Capture Standby'}
+                      : loadedPcap
+                        ? 'Offline PCAP Loaded'
+                        : 'Capture Standby'}
               </span>
               <span
                 className="mono siphon-health-meta"
-                data-active={Boolean(pktResp?.arp_spoof_running || pktResp?.mirror_suspected)}
+                data-active={Boolean(pktResp?.arp_spoof_running || pktResp?.mirror_suspected || loadedPcap)}
               >
                 {pktResp?.arp_spoof_running
                   ? `v4:${pktResp.ipv4_fwd ? 'On' : 'Off'} · ${pktResp.arp_spoof_targets ?? 0} tgt`
                   : pktResp?.mirror_suspected
                     ? 'L2 Mirror'
-                    : 'Local NIC'}
+                    : loadedPcap
+                      ? loadedPcap.source === 'evidence'
+                        ? 'Evidence'
+                        : 'PCAP File'
+                      : 'Local NIC'}
               </span>
             </div>
             {pktResp?.dai_warning && pktResp.dai_text && (
@@ -814,6 +834,16 @@ export function SiphonPage({ isAdmin, initialFilter = '' }: { isAdmin: boolean; 
             <div className="siphon-head-group">
               <span className="panel-title mono">TRAFFIC · {selectedDevice || 'ALL'}</span>
               <span className="pill pill-amber mono">{formatNum(pktResp?.matched ?? pkts.length)} pkts</span>
+              {loadedPcap && (
+                <span
+                  className="pill pill-amber mono"
+                  title={`Open ${loadedPcap.source === 'evidence' ? 'Evidence' : 'Uploaded'} PCAP: ${loadedPcap.filename}`}
+                  style={{ display: 'inline-flex', alignItems: 'center', gap: 5, maxWidth: 260 }}
+                >
+                  <FileArchive size={11} />
+                  <span className="truncate">{loadedPcap.filename}</span>
+                </span>
+              )}
             </div>
 
             <div className="siphon-head-tools">
@@ -864,6 +894,67 @@ export function SiphonPage({ isAdmin, initialFilter = '' }: { isAdmin: boolean; 
               </div>
             </div>
           </div>
+
+          {/* Active Offline PCAP Source Banner */}
+          {loadedPcap && (
+            <div
+              style={{
+                display: 'flex',
+                alignItems: 'center',
+                justifyContent: 'space-between',
+                gap: 10,
+                padding: '7px 14px',
+                borderBottom: '1px solid rgba(240, 180, 76, 0.28)',
+                background: 'rgba(240, 180, 76, 0.08)',
+                flexWrap: 'wrap',
+              }}
+            >
+              <div style={{ display: 'flex', alignItems: 'center', gap: 8, minWidth: 0, flexWrap: 'wrap' }}>
+                <FileArchive size={14} style={{ color: 'var(--amber)', flexShrink: 0 }} />
+                <span className="pill pill-amber mono" style={{ fontSize: 10.5 }}>
+                  {loadedPcap.source === 'evidence' ? 'EVIDENCE PCAP' : 'OFFLINE PCAP'}
+                </span>
+                <span className="mono" style={{ fontWeight: 600, fontSize: 12.5, color: 'var(--text)' }}>
+                  {loadedPcap.filename}
+                </span>
+                <span className="pill mono" style={{ fontSize: 10.5 }}>
+                  {loadedPcap.mode === 'ids_replay'
+                    ? `WARDEN IDS Replay · ${loadedPcap.alerts} alert${loadedPcap.alerts === 1 ? '' : 's'}`
+                    : 'Inspect Only'}
+                </span>
+                <span className="mono muted" style={{ fontSize: 11.5 }}>
+                  {formatNum(loadedPcap.packets)} pkts · {formatBytes(loadedPcap.bytes)}
+                  {loadedPcap.span_sec > 0 ? ` · ${loadedPcap.span_sec.toFixed(1)}s span` : ''}
+                  {loadedPcap.hosts > 0 ? ` · ${loadedPcap.hosts} hosts` : ''}
+                </span>
+              </div>
+              <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexShrink: 0 }}>
+                <button type="button" className="btn btn-sm" onClick={openEvidenceDialog}>
+                  <FolderOpen size={11} />
+                  Open Another
+                </button>
+                {isAdmin && (
+                  <button
+                    type="button"
+                    className="btn btn-sm btn-ghost"
+                    onClick={() =>
+                      api
+                        .post('/api/siphon/clear')
+                        .then(() => {
+                          setDetail(null);
+                          push(`Closed ${loadedPcap.filename}`);
+                          loadPackets();
+                        })
+                        .catch((err) => push(err.message, 'error'))
+                    }
+                  >
+                    <X size={11} />
+                    Close File
+                  </button>
+                )}
+              </div>
+            </div>
+          )}
 
           {/* Display Filter + 14 Quick Protocol Chips */}
           {view === 'packets' && (
@@ -1446,7 +1537,7 @@ export function SiphonPage({ isAdmin, initialFilter = '' }: { isAdmin: boolean; 
                   >
                     <div className="panel-head-plain">
                       <span className="mono" style={{ fontSize: 12, fontWeight: 600 }}>
-                        Sandbox Report · {sandboxRep.packets} pkts · {formatBytes(sandboxRep.bytes)} · {Math.round(sandboxRep.span_sec)}s virtual span
+                        Sandbox Report{sandboxRep.filename ? ` · ${sandboxRep.filename}` : ''} · {sandboxRep.packets} pkts · {formatBytes(sandboxRep.bytes)} · {Math.round(sandboxRep.span_sec)}s virtual span
                       </span>
                       <button type="button" className="btn btn-sm btn-ghost" onClick={() => setSandboxRep(null)}>
                         Clear

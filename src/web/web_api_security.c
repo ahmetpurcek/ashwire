@@ -1066,6 +1066,57 @@ static int handle_warden(struct mg_connection *conn, const WebReqCtx *ctx) {
 
 /* ==================== SIPHON ==================== */
 
+typedef struct {
+    int      active;
+    char     filename[180];
+    char     source[24];   /* "evidence" | "upload" */
+    char     mode[24];     /* "inspect" | "ids_replay" */
+    uint64_t packets;
+    uint64_t bytes;
+    uint64_t alerts;
+    int      hosts;
+    double   span_sec;
+    time_t   loaded_at;
+} SiphonLoadedPcap;
+
+static pthread_mutex_t  g_loaded_pcap_mu = PTHREAD_MUTEX_INITIALIZER;
+static SiphonLoadedPcap g_loaded_pcap;
+
+static void siphon_loaded_pcap_set(const char *filename, const char *source, int run_ids,
+                                   const SiphonReplayStats *st) {
+    if (!st) return;
+    const char *base = filename ? strrchr(filename, '/') : NULL;
+    const char *clean = base ? base + 1 : (filename && filename[0] ? filename : "uploaded.pcap");
+    const char *bs = strrchr(clean, '\\');
+    if (bs && bs[1]) clean = bs + 1;
+    pthread_mutex_lock(&g_loaded_pcap_mu);
+    memset(&g_loaded_pcap, 0, sizeof(g_loaded_pcap));
+    g_loaded_pcap.active = 1;
+    snprintf(g_loaded_pcap.filename, sizeof(g_loaded_pcap.filename), "%.179s", clean);
+    snprintf(g_loaded_pcap.source, sizeof(g_loaded_pcap.source), "%.23s", source ? source : "upload");
+    snprintf(g_loaded_pcap.mode, sizeof(g_loaded_pcap.mode), "%s", run_ids ? "ids_replay" : "inspect");
+    g_loaded_pcap.packets = st->packets;
+    g_loaded_pcap.bytes = st->bytes;
+    g_loaded_pcap.alerts = st->alerts;
+    g_loaded_pcap.hosts = st->hosts;
+    g_loaded_pcap.span_sec = (st->last_ts >= st->first_ts) ? (st->last_ts - st->first_ts) : 0.0;
+    g_loaded_pcap.loaded_at = time(NULL);
+    pthread_mutex_unlock(&g_loaded_pcap_mu);
+}
+
+static void siphon_loaded_pcap_clear(void) {
+    pthread_mutex_lock(&g_loaded_pcap_mu);
+    memset(&g_loaded_pcap, 0, sizeof(g_loaded_pcap));
+    pthread_mutex_unlock(&g_loaded_pcap_mu);
+}
+
+static void siphon_loaded_pcap_get(SiphonLoadedPcap *out) {
+    if (!out) return;
+    pthread_mutex_lock(&g_loaded_pcap_mu);
+    *out = g_loaded_pcap;
+    pthread_mutex_unlock(&g_loaded_pcap_mu);
+}
+
 static int handle_siphon(struct mg_connection *conn, const WebReqCtx *ctx) {
     const char *m = ctx->method;
     const char *u = ctx->uri;
@@ -1108,6 +1159,7 @@ static int handle_siphon(struct mg_connection *conn, const WebReqCtx *ctx) {
         web_auth_audit(&ctx->session, ctx->client_ip, "siphon.start", target_cp, "", ok ? 200 : 500);
         if (!ok)
             return web_send_error(conn, 500, "Live packet capture requires root or CAP_NET_RAW (start ashwire with sudo)");
+        siphon_loaded_pcap_clear();
         return web_send_ok(conn, cap_mode == 1
             ? "Capture started in /proc/net fallback mode (run with sudo for full pcap/MITM)"
             : "Packet capture started");
@@ -1123,6 +1175,7 @@ static int handle_siphon(struct mg_connection *conn, const WebReqCtx *ctx) {
     if (strcmp(u, "/api/siphon/clear") == 0 && strcmp(m, "POST") == 0) {
         if (!require_admin(conn, ctx)) return 403;
         full_monitor_clear();
+        siphon_loaded_pcap_clear();
         web_auth_audit(&ctx->session, ctx->client_ip, "siphon.clear", "", "", 200);
         return web_send_ok(conn, "Packet buffer cleared");
     }
@@ -1251,14 +1304,20 @@ static int handle_siphon(struct mg_connection *conn, const WebReqCtx *ctx) {
         if (ash_data_path("evidence", edir, sizeof(edir)) != 0)
             snprintf(edir, sizeof(edir), "/tmp/ashwire/evidence");
         snprintf(full, sizeof(full), "%s/%s", edir, fname);
+        char fname_cp[180] = "";
+        snprintf(fname_cp, sizeof(fname_cp), "%.179s", fname);
         SiphonReplayStats st;
         memset(&st, 0, sizeof(st));
         int rc = siphon_replay_file_ex(full, 0, 1, run_ids, &st);
         if (body) ai_json_free(body);
         if (rc != 0) return web_send_error(conn, 400, st.err[0] ? st.err : "Evidence replay failed");
+        siphon_loaded_pcap_set(fname_cp, "evidence", run_ids, &st);
         AiBuf b; ai_buf_init(&b);
-        ai_buf_appendf(&b, "{\"ok\":true,\"packets\":%llu,\"alerts\":%llu,\"hosts\":%d}",
-                       (unsigned long long)st.packets, (unsigned long long)st.alerts, st.hosts);
+        ai_buf_append_str(&b, "{\"ok\":true,\"filename\":");
+        ai_buf_append_json_str(&b, fname_cp);
+        ai_buf_appendf(&b, ",\"packets\":%llu,\"bytes\":%llu,\"alerts\":%llu,\"hosts\":%d}",
+                       (unsigned long long)st.packets, (unsigned long long)st.bytes,
+                       (unsigned long long)st.alerts, st.hosts);
         int sr = web_send_buf(conn, 200, &b);
         ai_buf_free(&b);
         return sr;
@@ -1369,6 +1428,25 @@ static int handle_siphon(struct mg_connection *conn, const WebReqCtx *ctx) {
         ai_buf_append_json_str(&b, own_mac);
         ai_buf_append_str(&b, ",\"activity_slots\":");
         ai_buf_append_json_str(&b, act_slots);
+        SiphonLoadedPcap lpc;
+        siphon_loaded_pcap_get(&lpc);
+        if (lpc.active) {
+            ai_buf_append_str(&b, ",\"loaded_pcap\":{");
+            int lf = 1;
+            web_jb_kv_bool(&b, &lf, "active", 1);
+            web_jb_kv_str(&b, &lf, "filename", lpc.filename);
+            web_jb_kv_str(&b, &lf, "source", lpc.source);
+            web_jb_kv_str(&b, &lf, "mode", lpc.mode);
+            web_jb_kv_uint(&b, &lf, "packets", (unsigned long long)lpc.packets);
+            web_jb_kv_uint(&b, &lf, "bytes", (unsigned long long)lpc.bytes);
+            web_jb_kv_uint(&b, &lf, "alerts", (unsigned long long)lpc.alerts);
+            web_jb_kv_int(&b, &lf, "hosts", lpc.hosts);
+            web_jb_kv_dbl(&b, &lf, "span_sec", lpc.span_sec);
+            web_jb_kv_int(&b, &lf, "loaded_at", (long long)lpc.loaded_at);
+            ai_buf_append_char(&b, '}');
+        } else {
+            ai_buf_append_str(&b, ",\"loaded_pcap\":null");
+        }
         ai_buf_appendf(&b, ",\"stats\":{\"total\":%d,\"tcp\":%d,\"udp\":%d,\"dns\":%d,\"tls\":%d,\"http\":%d,\"arp\":%d,\"icmp\":%d,\"dhcp\":%d,\"pcap_recv\":%llu,\"pcap_drop\":%llu,\"pcap_ifdrop\":%llu}}",
                        fst.total, fst.tcp, fst.udp, fst.dns, fst.tls, fst.http, fst.arp, fst.icmp, fst.dhcp,
                        fst.pcap_recv, fst.pcap_drop, fst.pcap_ifdrop);
@@ -1736,14 +1814,20 @@ static int handle_siphon(struct mg_connection *conn, const WebReqCtx *ctx) {
         free(body);
 
         int run_ids = web_get_query_int(conn, "run_ids", 1);
+        char orig_name[180] = "";
+        web_get_query_param(conn, "filename", orig_name, sizeof(orig_name));
         SiphonReplayStats st;
         int rc = siphon_replay_file_ex(tmp, 0, 1, run_ids, &st);
         unlink(tmp);
-        web_auth_audit(&ctx->session, ctx->client_ip, "siphon.pcap_upload", "pcap", "", rc == 0 ? 200 : 400);
+        web_auth_audit(&ctx->session, ctx->client_ip, "siphon.pcap_upload",
+                       orig_name[0] ? orig_name : "pcap", "", rc == 0 ? 200 : 400);
         if (rc != 0) return web_send_error(conn, 400, st.err[0] ? st.err : "PCAP replay failed");
+        siphon_loaded_pcap_set(orig_name[0] ? orig_name : "uploaded.pcap", "upload", run_ids, &st);
 
         AiBuf b; ai_buf_init(&b);
-        ai_buf_appendf(&b, "{\"ok\":true,\"packets\":%llu,\"bytes\":%llu,\"alerts\":%llu,\"hosts\":%d}",
+        ai_buf_append_str(&b, "{\"ok\":true,\"filename\":");
+        ai_buf_append_json_str(&b, orig_name[0] ? orig_name : "uploaded.pcap");
+        ai_buf_appendf(&b, ",\"packets\":%llu,\"bytes\":%llu,\"alerts\":%llu,\"hosts\":%d}",
                        (unsigned long long)st.packets, (unsigned long long)st.bytes,
                        (unsigned long long)st.alerts, st.hosts);
         int sr = web_send_buf(conn, 200, &b);

@@ -8,6 +8,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/stat.h>
 
 #ifdef _WIN32
 #include <windows.h>
@@ -19,7 +20,6 @@ static void ag_mutex_unlock(ag_mutex_t *m)  { LeaveCriticalSection(m); }
 static void ag_mutex_destroy(ag_mutex_t *m) { DeleteCriticalSection(m); }
 #else
 #include <pthread.h>
-#include <sys/stat.h>
 typedef pthread_t       ag_thread_t;
 typedef pthread_mutex_t ag_mutex_t;
 static void ag_mutex_init(ag_mutex_t *m)    { pthread_mutex_init(m, NULL); }
