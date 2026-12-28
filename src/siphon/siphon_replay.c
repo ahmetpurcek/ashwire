@@ -12,6 +12,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <time.h>
 
 #ifndef DLT_LINUX_SLL2
 #define DLT_LINUX_SLL2 276
@@ -97,6 +98,15 @@ int siphon_replay_file(const char *path, int max_packets, int use_scope_all,
 
 static pthread_mutex_t g_sandbox_mu = PTHREAD_MUTEX_INITIALIZER;
 
+/* Live detection waits this long at most; far below a capture buffer. */
+#define SANDBOX_SLICE_SEC 0.010
+
+static double replay_mono_sec(void) {
+    struct timespec ts;
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    return (double)ts.tv_sec + (double)ts.tv_nsec / 1e9;
+}
+
 int siphon_replay_sandbox(const char *path, int max_packets, SiphonSandboxReport *rep) {
     if (!rep) return -1;
     memset(rep, 0, sizeof(*rep));
@@ -122,16 +132,25 @@ int siphon_replay_sandbox(const char *path, int max_packets, SiphonSandboxReport
     rep->datalink = dlt;
 
     pthread_mutex_lock(&g_sandbox_mu);
-    ids_sandbox_begin(rep->alerts, SIPHON_SANDBOX_MAX_ALERTS, &rep->alert_count);
-    behavior_sandbox_begin();
+    if (ids_sandbox_begin(rep->alerts, SIPHON_SANDBOX_MAX_ALERTS, &rep->alert_count) != 0) {
+        pthread_mutex_unlock(&g_sandbox_mu);
+        pcap_close(h);
+        snprintf(rep->err, sizeof(rep->err), "Not enough memory for an isolated analysis");
+        return -1;
+    }
     ids_scope_set_allow_all(1);
 
     struct pcap_pkthdr *hdr = NULL;
     const u_char *data = NULL;
     int r;
     int rc = 0;
+    double slice = replay_mono_sec();
     while ((r = pcap_next_ex(h, &hdr, &data)) == 1) {
         if (max_packets > 0 && (int)rep->packets >= max_packets) break;
+        if (replay_mono_sec() - slice > SANDBOX_SLICE_SEC) {
+            ids_sandbox_yield();
+            slice = replay_mono_sec();
+        }
         if (!hdr || !data || hdr->caplen == 0) continue;
 
         double ts = (double)hdr->ts.tv_sec + (double)hdr->ts.tv_usec / 1000000.0;
@@ -183,8 +202,6 @@ int siphon_replay_sandbox(const char *path, int max_packets, SiphonSandboxReport
                  bsum[i].median_sec, bsum[i].jitter_pct, bsum[i].score, bsum[i].samples);
     }
 
-    ids_scope_set_allow_all(0);
-    behavior_sandbox_end();
     ids_sandbox_end();
     pthread_mutex_unlock(&g_sandbox_mu);
 

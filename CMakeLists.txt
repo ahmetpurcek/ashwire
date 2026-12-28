@@ -103,6 +103,7 @@ set(ASHWIRE_CORE_SOURCES
     src/warden/warden.c
     src/warden/warden_sig.c
     src/warden/warden_defrag.c
+    src/warden/warden_gate.c
     src/warden/warden_stream.c
     src/warden/behavior.c
     src/warden/threat_intel.c

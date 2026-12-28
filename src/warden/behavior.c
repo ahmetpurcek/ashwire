@@ -12,6 +12,7 @@
  */
 #include "behavior.h"
 #include "warden.h"
+#include "warden_gate.h"
 #include "atlas.h"
 #include "storage.h"
 #include "platform.h"
@@ -107,6 +108,16 @@ typedef struct {
 } BehBeacon;
 
 static pthread_mutex_t  g_beh_lock      = PTHREAD_MUTEX_INITIALIZER;
+
+/* beh_flush_worker waits on g_beh_lock directly: it must not hold the gate. */
+static void beh_lock(void) {
+    warden_gate_live_enter();
+    pthread_mutex_lock(&g_beh_lock);
+}
+static void beh_unlock(void) {
+    pthread_mutex_unlock(&g_beh_lock);
+    warden_gate_live_leave();
+}
 static pthread_cond_t   g_flush_cond    = PTHREAD_COND_INITIALIZER;
 static pthread_t        g_flush_thread;
 static int              g_flush_running = 0;
@@ -124,51 +135,51 @@ static uint64_t         g_batch_flushes = 0;
 /* Faz 4: Virtual clock & isolated sandbox swap */
 static double           g_beh_virtual_ts = 0.0;
 static int              g_beh_sandbox    = 0;
-static BehHost         *g_saved_hosts    = NULL;
-static BehBeacon       *g_saved_beacons  = NULL;
-static uint64_t         g_saved_anoms    = 0;
+static WardenSwap       g_sandbox_swap[] = {
+    {&g_hosts, sizeof(g_hosts), NULL},         {&g_beacons, sizeof(g_beacons), NULL},
+    {&g_anomalies, sizeof(g_anomalies), NULL}, {&g_beh_virtual_ts, sizeof(g_beh_virtual_ts), NULL},
+    {&g_beh_sandbox, sizeof(g_beh_sandbox), NULL},
+};
+#define SANDBOX_SWAP_N ((int)(sizeof(g_sandbox_swap) / sizeof(g_sandbox_swap[0])))
 
 static inline time_t beh_now_sec(void) {
     return (g_beh_virtual_ts > 0.0) ? (time_t)g_beh_virtual_ts : time(NULL);
 }
 
 void behavior_set_virtual_clock(double ts_sec) {
-    pthread_mutex_lock(&g_beh_lock);
+    beh_lock();
     g_beh_virtual_ts = (ts_sec > 0.0) ? ts_sec : 0.0;
-    pthread_mutex_unlock(&g_beh_lock);
+    beh_unlock();
 }
 
 static void beh_alloc_locked(void);
 
-void behavior_sandbox_begin(void) {
-    pthread_mutex_lock(&g_beh_lock);
-    beh_alloc_locked();
-    if (!g_beh_sandbox) {
-        g_saved_hosts   = g_hosts;
-        g_saved_beacons = g_beacons;
-        g_saved_anoms   = g_anomalies;
-        g_hosts         = (BehHost *)calloc(BEH_MAX_HOSTS, sizeof(BehHost));
-        g_beacons       = (BehBeacon *)calloc(BEH_BEACON_SLOTS, sizeof(BehBeacon));
-        g_anomalies     = 0;
-        g_beh_sandbox   = 1;
+int behavior_sandbox_alloc(void) {
+    if (warden_swap_alloc(g_sandbox_swap, SANDBOX_SWAP_N) != 0) return -1;
+    BehHost   *hosts   = (BehHost *)calloc(BEH_MAX_HOSTS, sizeof(BehHost));
+    BehBeacon *beacons = (BehBeacon *)calloc(BEH_BEACON_SLOTS, sizeof(BehBeacon));
+    if (!hosts || !beacons) {
+        free(hosts);
+        free(beacons);
+        warden_swap_free(g_sandbox_swap, SANDBOX_SWAP_N);
+        return -1;
     }
+    *(BehHost **)g_sandbox_swap[0].shadow   = hosts;
+    *(BehBeacon **)g_sandbox_swap[1].shadow = beacons;
+    *(int *)g_sandbox_swap[4].shadow        = 1;
+    return 0;
+}
+
+void behavior_sandbox_exchange(void) {
+    pthread_mutex_lock(&g_beh_lock);
+    warden_swap_exchange(g_sandbox_swap, SANDBOX_SWAP_N);
     pthread_mutex_unlock(&g_beh_lock);
 }
 
-void behavior_sandbox_end(void) {
-    pthread_mutex_lock(&g_beh_lock);
-    if (g_beh_sandbox) {
-        free(g_hosts);
-        free(g_beacons);
-        g_hosts          = g_saved_hosts;
-        g_beacons        = g_saved_beacons;
-        g_anomalies      = g_saved_anoms;
-        g_saved_hosts    = NULL;
-        g_saved_beacons  = NULL;
-        g_beh_sandbox    = 0;
-        g_beh_virtual_ts = 0.0;
-    }
-    pthread_mutex_unlock(&g_beh_lock);
+void behavior_sandbox_free(void) {
+    if (g_sandbox_swap[0].shadow) free(*(BehHost **)g_sandbox_swap[0].shadow);
+    if (g_sandbox_swap[1].shadow) free(*(BehBeacon **)g_sandbox_swap[1].shadow);
+    warden_swap_free(g_sandbox_swap, SANDBOX_SWAP_N);
 }
 
 /* Pending batched SQLite queues */
@@ -367,22 +378,22 @@ void behavior_flush(void) {
         return;
     }
     int np = 0, ne = 0, na = 0;
-    pthread_mutex_lock(&g_beh_lock);
+    beh_lock();
     beh_collect_batch_locked(profs, &np, BEH_MAX_HOSTS,
                              edges, &ne, BEH_PEND_EDGES,
                              attrs, &na, BEH_PEND_ATTRS + BEH_MAX_HOSTS);
-    pthread_mutex_unlock(&g_beh_lock);
+    beh_unlock();
 
     if (np > 0 || ne > 0 || na > 0) {
         if (storage_save_behavior_batch(profs, np, edges, ne, attrs, na) == 0) {
-            pthread_mutex_lock(&g_beh_lock);
+            beh_lock();
             g_batch_flushes++;
-            pthread_mutex_unlock(&g_beh_lock);
+            beh_unlock();
         } else {
             /* Rollback recovery: keep dirty flags & pending items for next flush */
-            pthread_mutex_lock(&g_beh_lock);
+            beh_lock();
             beh_restore_failed_batch_locked(profs, np, edges, ne, attrs, na);
-            pthread_mutex_unlock(&g_beh_lock);
+            beh_unlock();
         }
     }
     free(profs);
@@ -415,7 +426,7 @@ static void *beh_flush_worker(void *arg) {
 }
 
 void behavior_init(void) {
-    pthread_mutex_lock(&g_beh_lock);
+    beh_lock();
     beh_alloc_locked();
     /* Restore persisted host profiles, lateral edges, behavioral attrs & custom beacon whitelist */
     if (storage_is_ready() && g_hosts) {
@@ -517,23 +528,23 @@ void behavior_init(void) {
         if (pthread_create(&g_flush_thread, NULL, beh_flush_worker, NULL) != 0)
             g_flush_running = 0;
     }
-    pthread_mutex_unlock(&g_beh_lock);
+    beh_unlock();
 }
 
 void behavior_beacon_reset(void) {
-    pthread_mutex_lock(&g_beh_lock);
+    beh_lock();
     if (g_beacons) memset(g_beacons, 0, sizeof(BehBeacon) * BEH_BEACON_SLOTS);
-    pthread_mutex_unlock(&g_beh_lock);
+    beh_unlock();
 }
 
 void behavior_reset(void) {
-    pthread_mutex_lock(&g_beh_lock);
+    beh_lock();
     if (g_hosts)   memset(g_hosts, 0, sizeof(BehHost) * BEH_MAX_HOSTS);
     if (g_beacons) memset(g_beacons, 0, sizeof(BehBeacon) * BEH_BEACON_SLOTS);
     g_pend_edge_n = 0;
     g_pend_attr_n = 0;
     g_anomalies = 0;
-    pthread_mutex_unlock(&g_beh_lock);
+    beh_unlock();
 }
 
 void behavior_reset_persistent(void) {
@@ -541,7 +552,7 @@ void behavior_reset_persistent(void) {
     if (storage_is_ready()) {
         storage_clear_behavior();
         /* Re-persist custom beacon whitelist entries so baseline reset doesn't erase admin whitelist */
-        pthread_mutex_lock(&g_beh_lock);
+        beh_lock();
         StorageBehAttr wla[BEH_MAX_WL];
         int wn = 0;
         time_t now = time(NULL);
@@ -554,46 +565,46 @@ void behavior_reset_persistent(void) {
             wla[wn].first_seen = now;
             wn++;
         }
-        pthread_mutex_unlock(&g_beh_lock);
+        beh_unlock();
         if (wn > 0) storage_save_behavior_batch(NULL, 0, NULL, 0, wla, wn);
     }
 }
 
 void behavior_cleanup(void) {
-    pthread_mutex_lock(&g_beh_lock);
+    beh_lock();
     int was_running = g_flush_running;
     g_flush_running = 0;
     g_flush_wakeup  = 1;
     pthread_cond_signal(&g_flush_cond);
-    pthread_mutex_unlock(&g_beh_lock);
+    beh_unlock();
 
     if (was_running) pthread_join(g_flush_thread, NULL);
 
     behavior_flush();
 
-    pthread_mutex_lock(&g_beh_lock);
+    beh_lock();
     free(g_hosts);   g_hosts = NULL;
     free(g_beacons); g_beacons = NULL;
     g_pend_edge_n = 0;
     g_pend_attr_n = 0;
     g_beh_inited = 0;
-    pthread_mutex_unlock(&g_beh_lock);
+    beh_unlock();
 }
 
 void behavior_set_params(int learning_sec, int min_samples, uint64_t min_exfil_bytes) {
-    pthread_mutex_lock(&g_beh_lock);
+    beh_lock();
     if (learning_sec >= 0) g_learning_sec = learning_sec;
     if (min_samples >= 1)  g_min_samples = min_samples;
     if (min_exfil_bytes > 0) g_min_exfil_b = min_exfil_bytes;
-    pthread_mutex_unlock(&g_beh_lock);
+    beh_unlock();
 }
 
 void behavior_get_params(int *learning_sec, int *min_samples, uint64_t *min_exfil_bytes) {
-    pthread_mutex_lock(&g_beh_lock);
+    beh_lock();
     if (learning_sec) *learning_sec = g_learning_sec;
     if (min_samples) *min_samples = g_min_samples;
     if (min_exfil_bytes) *min_exfil_bytes = g_min_exfil_b;
-    pthread_mutex_unlock(&g_beh_lock);
+    beh_unlock();
 }
 
 static void beh_emit_alert(const char *sig, const char *sev, double score,
@@ -651,10 +662,10 @@ void behavior_observe_flow_at(const char *src_ip, const char *dst_ip,
     int hr  = (tm_now.tm_hour >= 0 && tm_now.tm_hour < 24) ? tm_now.tm_hour : 0;
     int dow = (tm_now.tm_wday >= 0 && tm_now.tm_wday < 7)  ? tm_now.tm_wday : 0;
 
-    pthread_mutex_lock(&g_beh_lock);
+    beh_lock();
     beh_alloc_locked();
     BehHost *h = beh_get_host_locked(src_ip, now);
-    if (!h) { pthread_mutex_unlock(&g_beh_lock); return; }
+    if (!h) { beh_unlock(); return; }
 
     int baseline_ready = (h->samples >= g_min_samples &&
                           (g_learning_sec == 0 || (now - h->first_seen) >= g_learning_sec));
@@ -865,7 +876,7 @@ void behavior_observe_flow_at(const char *src_ip, const char *dst_ip,
             }
         }
     }
-    pthread_mutex_unlock(&g_beh_lock);
+    beh_unlock();
 
     if (sync_flush) behavior_flush();
 
@@ -941,19 +952,19 @@ static int beh_beacon_is_whitelisted_locked(const char *dst_ip, uint16_t dport,
 
 int behavior_beacon_whitelist_add(const char *domain_or_ip) {
     if (!domain_or_ip || !domain_or_ip[0]) return -1;
-    pthread_mutex_lock(&g_beh_lock);
+    beh_lock();
     for (int i = 0; i < g_beacon_wl_n; i++) {
         if (strcasecmp(g_beacon_wl[i], domain_or_ip) == 0) {
-            pthread_mutex_unlock(&g_beh_lock);
+            beh_unlock();
             return 0;
         }
     }
     if (g_beacon_wl_n >= BEH_MAX_WL) {
-        pthread_mutex_unlock(&g_beh_lock);
+        beh_unlock();
         return -1;
     }
     snprintf(g_beacon_wl[g_beacon_wl_n++], sizeof(g_beacon_wl[0]), "%.63s", domain_or_ip);
-    pthread_mutex_unlock(&g_beh_lock);
+    beh_unlock();
 
     if (storage_is_ready()) {
         StorageBehAttr a;
@@ -971,7 +982,7 @@ int behavior_beacon_whitelist_remove(const char *domain_or_ip) {
     if (!domain_or_ip || !domain_or_ip[0]) return -1;
     int found = 0;
     char removed_val[64] = "";
-    pthread_mutex_lock(&g_beh_lock);
+    beh_lock();
     for (int i = 0; i < g_beacon_wl_n; i++) {
         if (strcasecmp(g_beacon_wl[i], domain_or_ip) == 0) {
             snprintf(removed_val, sizeof(removed_val), "%.63s", g_beacon_wl[i]);
@@ -985,7 +996,7 @@ int behavior_beacon_whitelist_remove(const char *domain_or_ip) {
             break;
         }
     }
-    pthread_mutex_unlock(&g_beh_lock);
+    beh_unlock();
     if (!found) return -1;
     if (storage_is_ready()) {
         storage_delete_behavior_attr(BEH_WL_HOST_KEY, "wl", removed_val);
@@ -995,29 +1006,29 @@ int behavior_beacon_whitelist_remove(const char *domain_or_ip) {
 
 int behavior_beacon_whitelist_list(char out[][64], int max) {
     if (!out || max <= 0) return 0;
-    pthread_mutex_lock(&g_beh_lock);
+    beh_lock();
     int n = (g_beacon_wl_n < max) ? g_beacon_wl_n : max;
     for (int i = 0; i < n; i++) {
         snprintf(out[i], 64, "%.63s", g_beacon_wl[i]);
     }
-    pthread_mutex_unlock(&g_beh_lock);
+    beh_unlock();
     return n;
 }
 
 void behavior_beacon_whitelist_clear(void) {
-    pthread_mutex_lock(&g_beh_lock);
+    beh_lock();
     g_beacon_wl_n = 0;
     memset(g_beacon_wl, 0, sizeof(g_beacon_wl));
-    pthread_mutex_unlock(&g_beh_lock);
+    beh_unlock();
     if (storage_is_ready()) {
         storage_delete_behavior_attr(BEH_WL_HOST_KEY, "wl", NULL);
     }
 }
 
 int behavior_beacon_is_whitelisted_str(const char *dst_ip, uint16_t dport, const char *domain) {
-    pthread_mutex_lock(&g_beh_lock);
+    beh_lock();
     int r = beh_beacon_is_whitelisted_locked(dst_ip, dport, domain);
-    pthread_mutex_unlock(&g_beh_lock);
+    beh_unlock();
     return r;
 }
 
@@ -1113,13 +1124,13 @@ int behavior_observe_beacon_str(const char *src_ip, const char *dst_ip, uint16_t
     if (!src_ip || !src_ip[0] || !dst_ip || !dst_ip[0] || ts <= 0.0) return 0;
     int hit = 0;
 
-    pthread_mutex_lock(&g_beh_lock);
+    beh_lock();
     beh_alloc_locked();
-    if (!g_beacons) { pthread_mutex_unlock(&g_beh_lock); return 0; }
+    if (!g_beacons) { beh_unlock(); return 0; }
 
     /* Skip benign periodic infrastructure/telemetry beacons */
     if (beh_beacon_is_whitelisted_locked(dst_ip, dport, sni_or_domain)) {
-        pthread_mutex_unlock(&g_beh_lock);
+        beh_unlock();
         return 0;
     }
 
@@ -1154,19 +1165,19 @@ int behavior_observe_beacon_str(const char *src_ip, const char *dst_ip, uint16_t
 
     if (b->domain[0] && beh_beacon_is_whitelisted_locked(dst_ip, dport, b->domain)) {
         memset(b, 0, sizeof(*b));
-        pthread_mutex_unlock(&g_beh_lock);
+        beh_unlock();
         return 0;
     }
 
     if (b->count > 0) {
         double last = b->times[b->count - 1];
-        if (ts <= last) { pthread_mutex_unlock(&g_beh_lock); return 0; }
+        if (ts <= last) { beh_unlock(); return 0; }
         if (ts - last < 1.0) {
             b->times[b->count - 1] = ts;
             if (payload_bytes > 0 && b->sizes[b->count - 1] == 0)
                 b->sizes[b->count - 1] = payload_bytes;
             b->last_seen = ts;
-            pthread_mutex_unlock(&g_beh_lock);
+            beh_unlock();
             return 0;
         }
     }
@@ -1293,7 +1304,7 @@ int behavior_observe_beacon_str(const char *src_ip, const char *dst_ip, uint16_t
         }
     }
 
-    pthread_mutex_unlock(&g_beh_lock);
+    beh_unlock();
     return hit;
 }
 
@@ -1324,7 +1335,7 @@ int behavior_observe_beacon(uint32_t src_ip, uint32_t dst_ip, uint16_t dport,
 void behavior_get_stats(BehaviorStats *out) {
     if (!out) return;
     memset(out, 0, sizeof(*out));
-    pthread_mutex_lock(&g_beh_lock);
+    beh_lock();
     out->ready = g_beh_inited;
     out->learning_sec = g_learning_sec;
     out->anomalies_raised = g_anomalies;
@@ -1345,7 +1356,7 @@ void behavior_get_stats(BehaviorStats *out) {
             }
         }
     }
-    pthread_mutex_unlock(&g_beh_lock);
+    beh_unlock();
 }
 
 static int cmp_profile_desc(const void *a, const void *b) {
@@ -1357,7 +1368,7 @@ static int cmp_profile_desc(const void *a, const void *b) {
 
 int behavior_get_profiles(BehProfileSummary *out, int max) {
     if (!out || max <= 0) return 0;
-    pthread_mutex_lock(&g_beh_lock);
+    beh_lock();
     int n = 0;
     time_t now = time(NULL);
     if (g_hosts) {
@@ -1393,7 +1404,7 @@ int behavior_get_profiles(BehProfileSummary *out, int max) {
             }
         }
     }
-    pthread_mutex_unlock(&g_beh_lock);
+    beh_unlock();
     if (n > 1) qsort(out, (size_t)n, sizeof(BehProfileSummary), cmp_profile_desc);
     return n;
 }
@@ -1408,7 +1419,7 @@ static int cmp_beacon_desc(const void *a, const void *b) {
 
 int behavior_get_beacons(BehBeaconSummary *out, int max) {
     if (!out || max <= 0) return 0;
-    pthread_mutex_lock(&g_beh_lock);
+    beh_lock();
     int n = 0;
     if (g_beacons) {
         for (int i = 0; i < BEH_BEACON_SLOTS; i++) {
@@ -1440,7 +1451,7 @@ int behavior_get_beacons(BehBeaconSummary *out, int max) {
             }
         }
     }
-    pthread_mutex_unlock(&g_beh_lock);
+    beh_unlock();
     if (n > 1) qsort(out, (size_t)n, sizeof(BehBeaconSummary), cmp_beacon_desc);
     return n;
 }

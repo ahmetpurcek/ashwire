@@ -2,6 +2,7 @@
  * warden_defrag.c — WARDEN v4 IPv4 & IPv6 Defragmentation & Overlap Evasion Detector
  */
 #include "warden_defrag.h"
+#include "warden_gate.h"
 #include "platform.h"
 
 #include <pthread.h>
@@ -289,4 +290,17 @@ int warden_defrag_ipv6(const uint8_t *ip6_pkt, int ip6_len, int frag_hdr_off,
     s->active = 0;
     wd_unlock();
     return WD_REASSEMBLED;
+}
+
+/* Detector state that must not be shared between live traffic and a sandbox. */
+static WardenSwap g_sandbox_swap[] = {
+    {&g_wd_slots, sizeof(g_wd_slots), NULL}
+};
+#define SANDBOX_SWAP_N (int)(sizeof(g_sandbox_swap) / sizeof(g_sandbox_swap[0]))
+
+int warden_defrag_sandbox_alloc(void) { return warden_swap_alloc(g_sandbox_swap, SANDBOX_SWAP_N); }
+void warden_defrag_sandbox_exchange(void) { warden_swap_exchange(g_sandbox_swap, SANDBOX_SWAP_N); }
+void warden_defrag_sandbox_free(void) {
+    if (g_sandbox_swap[0].shadow) free(*(WdSlot **)g_sandbox_swap[0].shadow);
+    warden_swap_free(g_sandbox_swap, SANDBOX_SWAP_N);
 }

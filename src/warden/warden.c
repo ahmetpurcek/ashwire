@@ -7,6 +7,7 @@
 
 #include "warden.h"
 #include "warden_defrag.h"
+#include "warden_gate.h"
 #include "warden_stream.h"
 #include "quic_sni.h"
 #include "app_config.h"
@@ -687,6 +688,16 @@ static void ids_decode_nbns(const uint8_t *in, int inlen, char *out, int outlen)
 IdsAgent g_ids;
 
 static platform_mutex_t g_ids_lock;
+
+/* The gate comes first: a live caller never sees the tables of a sandbox. */
+static void ids_lock(void) {
+    warden_gate_live_enter();
+    platform_mutex_lock(&g_ids_lock);
+}
+static void ids_unlock(void) {
+    platform_mutex_unlock(&g_ids_lock);
+    warden_gate_live_leave();
+}
 static int g_ids_initialized = 0;
 
 /* MAC/IP bağlamı (ARP zehirlenmesi + self-origin bastırma için) */
@@ -812,12 +823,12 @@ static int g_scan_long_thr   = IDS_SCAN_LONG_UNIQUE;
 
 void ids_set_scan_window_params(int idle_gap_sec, int max_window_sec,
                                 int min_span_sec, int long_unique_thr) {
-    platform_mutex_lock(&g_ids_lock);
+    ids_lock();
     if (idle_gap_sec    > 0) g_scan_idle_gap   = idle_gap_sec;
     if (max_window_sec  > 0) g_scan_window_max = max_window_sec;
     if (min_span_sec    > 0) g_scan_min_span   = min_span_sec;
     if (long_unique_thr > 0) g_scan_long_thr   = long_unique_thr;
-    platform_mutex_unlock(&g_ids_lock);
+    ids_unlock();
 }
 
 void ids_get_scan_window_params(int *idle_gap_sec, int *max_window_sec,
@@ -1298,7 +1309,7 @@ static IdsSuppressRule g_suppress[IDS_MAX_SUPPRESS];
 static int             g_suppress_n = 0;
 
 void ids_suppress_reload(void) {
-    platform_mutex_lock(&g_ids_lock);
+    ids_lock();
     g_suppress_n = 0;
     if (storage_is_ready()) {
         StorageSuppression tmp[IDS_MAX_SUPPRESS];
@@ -1313,7 +1324,7 @@ void ids_suppress_reload(void) {
             r->created_at = tmp[i].created_at;
         }
     }
-    platform_mutex_unlock(&g_ids_lock);
+    ids_unlock();
 }
 
 static int ids_is_suppressed_locked(const char *sig_name, const char *src_ip,
@@ -1338,9 +1349,9 @@ static int ids_is_suppressed_locked(const char *sig_name, const char *src_ip,
 
 int ids_is_suppressed(const char *sig_name, const char *src_ip,
                       const char *dst_ip, const char *desc) {
-    platform_mutex_lock(&g_ids_lock);
+    ids_lock();
     int hit = ids_is_suppressed_locked(sig_name, src_ip, dst_ip, desc);
-    platform_mutex_unlock(&g_ids_lock);
+    ids_unlock();
     return hit;
 }
 
@@ -1351,18 +1362,18 @@ long long ids_suppress_add(const char *sig_pattern, const char *host_ip,
         (!extra || !extra[0]))
         return -1;
 
-    platform_mutex_lock(&g_ids_lock);
+    ids_lock();
     if (g_suppress_n >= IDS_MAX_SUPPRESS) {
-        platform_mutex_unlock(&g_ids_lock);
+        ids_unlock();
         return -1;
     }
-    platform_mutex_unlock(&g_ids_lock);
+    ids_unlock();
 
     long long id = storage_is_ready()
                        ? storage_add_suppression(sig_pattern, host_ip, extra, reason)
                        : (long long)(time(NULL) & 0x7FFFFFFF);
     if (id <= 0) return -1;
-    platform_mutex_lock(&g_ids_lock);
+    ids_lock();
     if (g_suppress_n < IDS_MAX_SUPPRESS) {
         IdsSuppressRule *r = &g_suppress[g_suppress_n++];
         memset(r, 0, sizeof(*r));
@@ -1376,14 +1387,14 @@ long long ids_suppress_add(const char *sig_pattern, const char *host_ip,
     } else {
         id = -1;
     }
-    platform_mutex_unlock(&g_ids_lock);
+    ids_unlock();
     return id;
 }
 
 int ids_suppress_remove(long long id) {
     if (storage_is_ready()) storage_delete_suppression(id);
     int removed = 0;
-    platform_mutex_lock(&g_ids_lock);
+    ids_lock();
     for (int i = 0; i < g_suppress_n; i++) {
         if (g_suppress[i].id == id) {
             memmove(&g_suppress[i], &g_suppress[i + 1],
@@ -1393,23 +1404,23 @@ int ids_suppress_remove(long long id) {
             break;
         }
     }
-    platform_mutex_unlock(&g_ids_lock);
+    ids_unlock();
     return removed ? 0 : -1;
 }
 
 int ids_suppress_list(IdsSuppressRule *out, int max) {
     if (!out || max <= 0) return 0;
-    platform_mutex_lock(&g_ids_lock);
+    ids_lock();
     int n = g_suppress_n < max ? g_suppress_n : max;
     for (int i = 0; i < n; i++) out[i] = g_suppress[i];
-    platform_mutex_unlock(&g_ids_lock);
+    ids_unlock();
     return n;
 }
 
 int ids_suppress_count(void) {
-    platform_mutex_lock(&g_ids_lock);
+    ids_lock();
     int n = g_suppress_n;
-    platform_mutex_unlock(&g_ids_lock);
+    ids_unlock();
     return n;
 }
 
@@ -1559,7 +1570,7 @@ static int ids_raise_alert_ev(const char *sig, const char *sev, double score,
                               const IdsPktInfo *pi, const char *desc,
                               uint8_t ev_bits) {
     if (!g_ids.running) return -1;
-    platform_mutex_lock(&g_ids_lock);
+    ids_lock();
 
     /* LAN katmanı saldırgan/kurban: ARP ve IPv6 dahil tum adres turleri */
     uint32_t att = 0, vic = 0;
@@ -1569,13 +1580,13 @@ static int ids_raise_alert_ev(const char *sig, const char *sev, double score,
     /* Persistent False-Positive Suppression check */
     if (!g_ids_sandbox_mode && ids_is_suppressed_locked(sig, att_s, vic_s, desc)) {
         g_ids.suppressed_fps++;
-        platform_mutex_unlock(&g_ids_lock);
+        ids_unlock();
         return -1;
     }
 
     /* Aynı uyarının kısa sürede tekrarı bastırılır */
     if (!ids_dedup_check(sig, att, vic)) {
-        platform_mutex_unlock(&g_ids_lock);
+        ids_unlock();
         return -1;
     }
 
@@ -1658,7 +1669,7 @@ static int ids_raise_alert_ev(const char *sig, const char *sev, double score,
         if (g_ids_sandbox_sink && g_ids_sandbox_cnt && *g_ids_sandbox_cnt < g_ids_sandbox_cap) {
             g_ids_sandbox_sink[(*g_ids_sandbox_cnt)++] = *a;
         }
-        platform_mutex_unlock(&g_ids_lock);
+        ids_unlock();
         return 0;
     }
 
@@ -1690,7 +1701,7 @@ static int ids_raise_alert_ev(const char *sig, const char *sev, double score,
         lusers[li] = g_alert_listener_users[li];
     }
     int ret = g_alert_count - 1;
-    platform_mutex_unlock(&g_ids_lock);
+    ids_unlock();
     if (storage_is_ready()) {
         storage_save_alert_ex(time(NULL), out_copy.sig_name, out_copy.src_ip,
                               out_copy.dst_ip, (int)out_copy.src_port,
@@ -1745,7 +1756,7 @@ static void ids_dedup_release(const char *sig, uint32_t att, uint32_t vic) {
     if (!sig) return;
     char key[96];
     snprintf(key, sizeof(key), "%s|%u|%u", sig, att, vic);
-    platform_mutex_lock(&g_ids_lock);
+    ids_lock();
     for (int i = 0; i < g_dedup_count; i++) {
         if (!g_dedup[i].active) continue;
         if (strcmp(g_dedup[i].key, key) == 0) {
@@ -1753,7 +1764,7 @@ static void ids_dedup_release(const char *sig, uint32_t att, uint32_t vic) {
             break;
         }
     }
-    platform_mutex_unlock(&g_ids_lock);
+    ids_unlock();
 }
 
 /* 1 doner: mevcut uyari satiri guncellendi; 0 doner: eslesen satir yok. */
@@ -1768,10 +1779,13 @@ static int ids_aggregate_alert(const char *sig, const IdsPktInfo *pi,
     int two_pass = !pi->is_arp;
     int found = 0;
 
-    platform_mutex_lock(&g_ids_lock);
+    ids_lock();
+    IdsGuiAlert *rows = g_ids_sandbox_mode ? g_ids_sandbox_sink : g_alert_buf;
+    int row_count = g_ids_sandbox_mode ? (g_ids_sandbox_cnt ? *g_ids_sandbox_cnt : 0) : g_alert_count;
+    if (!rows) row_count = 0;
     for (int pass = 0; pass < (two_pass ? 2 : 1) && !found; pass++) {
-        for (int i = g_alert_count - 1; i >= 0; i--) {
-            IdsGuiAlert *a = &g_alert_buf[i];
+        for (int i = row_count - 1; i >= 0; i--) {
+            IdsGuiAlert *a = &rows[i];
             if (strcmp(a->sig_name, sig) != 0) continue;
             if (strcmp(a->src_ip, satt) != 0) continue;
             /* pass 0: ayni kaynak + AYNI hedef; pass 1: ayni kaynak, hedef
@@ -1796,7 +1810,7 @@ static int ids_aggregate_alert(const char *sig, const IdsPktInfo *pi,
             break;
         }
     }
-    platform_mutex_unlock(&g_ids_lock);
+    ids_unlock();
     return found;
 }
 
@@ -1842,7 +1856,6 @@ static void ids_raise_or_update_long(const char *sig, const char *sev,
         if (ids_raise_alert_ev(sig, sev, score, pi, desc, ev_bits) >= 0)
             return;
     }
-    if (g_ids_sandbox_mode) return;
     /* Yayinlanamadi: olayin MEVCUT satirini guncellemeyi dene. */
     if (ids_aggregate_alert(sig, pi, desc, ev_bits, conf)) return;
     /* Ne yayin ne guncellenecek satir var (liste temizlenmis / dusmus):
@@ -2856,7 +2869,7 @@ static int ids_host_idx_cmp_desc(const void *a, const void *b) {
 
 int ids_get_host_threat_snapshot(IdsHostThreatSnapshot *out) {
     if (!out) return 0;
-    platform_mutex_lock(&g_ids_lock);
+    ids_lock();
     memset(out, 0, sizeof(*out));
     out->window_start = time(NULL);
 
@@ -2958,13 +2971,13 @@ int ids_get_host_threat_snapshot(IdsHostThreatSnapshot *out) {
         if (g_flows[i].active) ac++;
     out->total_flows = ac;
 
-    platform_mutex_unlock(&g_ids_lock);
+    ids_unlock();
     return n;
 }
 
 int ids_get_flows_snapshot(IdsFlowSnapshot *out, int max_count) {
     if (!out || max_count <= 0) return 0;
-    platform_mutex_lock(&g_ids_lock);
+    ids_lock();
     int n = 0;
     for (int i = 0; i < IDS_MAX_FLOWS && n < max_count; i++) {
         const IdsFlow *f = &g_flows[i];
@@ -2980,12 +2993,12 @@ int ids_get_flows_snapshot(IdsFlowSnapshot *out, int max_count) {
         s->byte_count = f->byte_count;
         s->last_seen  = f->last_seen;
     }
-    platform_mutex_unlock(&g_ids_lock);
+    ids_unlock();
     return n;
 }
 
 void ids_clear_host_data(void) {
-    platform_mutex_lock(&g_ids_lock);
+    ids_lock();
     memset(g_flows, 0, sizeof(g_flows));
     g_flow_count = 0;
     if (ids_hosts_ensure() == 0)
@@ -3000,7 +3013,7 @@ void ids_clear_host_data(void) {
     g_ids.active_flows = 0;
     g_ids.host_count = 0;
     g_ids.incident_count = 0;
-    platform_mutex_unlock(&g_ids_lock);
+    ids_unlock();
 }
 
 /* ==================================================================
@@ -3440,6 +3453,7 @@ static void ids_ext_engine_init(void) {
     int extn;
     threat_intel_init();
     threat_intel_set_rules_cb(ids_ti_on_et_rules_updated);
+    warden_gate_live_enter();
     wardensig_lock();              /* Sprint 2.1: reload vs canli tarama kilidi */
     wardensig_rules_reload();
     ids_ext_rebuild_ac();
@@ -3452,6 +3466,7 @@ static void ids_ext_engine_init(void) {
     wardensig_flowbits_reset();
     extn = wardensig_ext_rule_count();
     wardensig_unlock();
+    warden_gate_live_leave();
     g_ids.rule_count = 26 + extn;
 }
 
@@ -4354,9 +4369,9 @@ static void ids_malport_feed(const IdsPktInfo *pi) {
     int ai = ids_raise_alert_ev(sig, sev, score, pi, desc, ev);
     if (ai >= 0 && !g_ids_sandbox_mode) {
         /* Port sahibi saldırgandır: GUI yön göstergesi */
-        platform_mutex_lock(&g_ids_lock);
+        ids_lock();
         g_alert_buf[ai].port_owner_attacker = 1;
-        platform_mutex_unlock(&g_ids_lock);
+        ids_unlock();
     }
 }
 
@@ -4946,7 +4961,7 @@ static IdsDhcpSrv g_dhcp_srv[IDS_DHCP_SRV_MAX];
 static int g_dhcp_srv_count = 0;
 
 static void ids_check_dhcp(const IdsPktInfo *pi) {
-    time_t now = time(NULL);
+    time_t now = ids_now_sec();
     char sid_s[24], gw_s[24], rtr_s[24], a_s[24], b_s[24];
     char desc[192];
     char key[96];
@@ -5905,7 +5920,7 @@ static int ids_ip6_is_local(const uint8_t ip6[16]) {
 
 static int ids_scope_allows(const IdsPktInfo *pi) {
     int ok = 0;
-    platform_mutex_lock(&g_ids_lock);
+    ids_lock();
     if (g_scope_allow_all) {
         ok = 1;
     } else if (g_scope_v4_count > 0 || g_scope_v6_count > 0) {
@@ -5928,12 +5943,12 @@ static int ids_scope_allows(const IdsPktInfo *pi) {
             }
         }
     }
-    platform_mutex_unlock(&g_ids_lock);
+    ids_unlock();
     return ok;
 }
 
 void ids_scope_set(const char *ips[], int n) {
-    platform_mutex_lock(&g_ids_lock);
+    ids_lock();
     g_scope_v4_count = 0;
     g_scope_v6_count = 0;
     memset(g_scope_v4, 0, sizeof(g_scope_v4));
@@ -5953,23 +5968,23 @@ void ids_scope_set(const char *ips[], int n) {
             }
         }
     }
-    platform_mutex_unlock(&g_ids_lock);
+    ids_unlock();
 }
 
 void ids_scope_clear(void) {
-    platform_mutex_lock(&g_ids_lock);
+    ids_lock();
     g_scope_v4_count = 0;
     g_scope_v6_count = 0;
     memset(g_scope_v4, 0, sizeof(g_scope_v4));
     memset(g_scope_v6, 0, sizeof(g_scope_v6));
     g_scope_allow_all = 0;
-    platform_mutex_unlock(&g_ids_lock);
+    ids_unlock();
 }
 
 void ids_scope_set_allow_all(int enable) {
-    platform_mutex_lock(&g_ids_lock);
+    ids_lock();
     g_scope_allow_all = enable ? 1 : 0;
-    platform_mutex_unlock(&g_ids_lock);
+    ids_unlock();
 }
 
 /* ==================================================================
@@ -6083,6 +6098,7 @@ void ids_cleanup(void) {
     g_host_count = 0;
     /* Sprint 2.1: AC dugum/desen bellegini serbest birak (reload sonrasi
      * sizinti ve sonraki ids_init icin temiz durum). */
+    warden_gate_live_enter();
     wardensig_lock();
     wardensig_ac_reset();
     wardensig_beacon_reset();
@@ -6092,6 +6108,7 @@ void ids_cleanup(void) {
     wardensig_ja4ssh_reset();
     wardensig_flowbits_reset();
     wardensig_unlock();
+    warden_gate_live_leave();
     warden_defrag_cleanup();
     warden_stream_cleanup();
     quic_sni_reset();
@@ -6102,15 +6119,15 @@ void ids_cleanup(void) {
 }
 
 void ids_register_alert_cb(ids_alert_cb_t cb, void *user) {
-    if (g_ids_initialized) platform_mutex_lock(&g_ids_lock);
+    if (g_ids_initialized) ids_lock();
     g_alert_cb = cb;
     g_alert_cb_user = user;
-    if (g_ids_initialized) platform_mutex_unlock(&g_ids_lock);
+    if (g_ids_initialized) ids_unlock();
 }
 
 int ids_add_alert_listener(ids_alert_cb_t cb, void *user) {
     if (!cb) return -1;
-    if (g_ids_initialized) platform_mutex_lock(&g_ids_lock);
+    if (g_ids_initialized) ids_lock();
     int rc = -1;
     for (int i = 0; i < g_alert_listener_count; i++) {
         if (g_alert_listeners[i] == cb && g_alert_listener_users[i] == user) {
@@ -6124,29 +6141,29 @@ int ids_add_alert_listener(ids_alert_cb_t cb, void *user) {
         g_alert_listener_count++;
         rc = 0;
     }
-    if (g_ids_initialized) platform_mutex_unlock(&g_ids_lock);
+    if (g_ids_initialized) ids_unlock();
     return rc;
 }
 
 uint64_t ids_alert_seq(void) {
     if (!g_ids_initialized) return 0;
-    platform_mutex_lock(&g_ids_lock);
+    ids_lock();
     uint64_t v = g_alert_seq;
-    platform_mutex_unlock(&g_ids_lock);
+    ids_unlock();
     return v;
 }
 
 uint64_t ids_restored_max_seq(void) {
     if (!g_ids_initialized) return 0;
-    platform_mutex_lock(&g_ids_lock);
+    ids_lock();
     uint64_t v = g_restored_max_seq;
-    platform_mutex_unlock(&g_ids_lock);
+    ids_unlock();
     return v;
 }
 
 int ids_rules_reload(void) {
     if (!g_ids_initialized) return 0;
-    platform_mutex_lock(&g_ids_lock);
+    ids_lock();
     wardensig_lock();              /* Sprint 2.1: reload vs canli tarama kilidi */
     wardensig_rules_reload();
     ids_ext_rebuild_ac();
@@ -6154,7 +6171,7 @@ int ids_rules_reload(void) {
     g_ids.rule_count = 26 + wardensig_ext_rule_count();
     wardensig_unlock();
     int rc = g_ids.rule_count;
-    platform_mutex_unlock(&g_ids_lock);
+    ids_unlock();
     return rc;
 }
 
@@ -6204,8 +6221,8 @@ static void ids_check_local_scan(const IdsPktInfo *pi) {
 }
 
 /* WARDEN v4: DLT-aware packet pipeline with IP defrag, tunnels, IPv6, and live TCP stream reassembly */
-void ids_process_packet_dlt(int dlt, const PacketRecord *pkt,
-                            const uint8_t *raw, int raw_len) {
+static void ids_process_packet_gated(int dlt, const PacketRecord *pkt,
+                                     const uint8_t *raw, int raw_len) {
     if (!g_ids.running || !pkt || !raw || raw_len < 14) return;
 
     uint8_t defrag_buf[WD_MAX_PKT_SIZE];
@@ -6267,7 +6284,7 @@ void ids_process_packet_dlt(int dlt, const PacketRecord *pkt,
                                           pi.src_port, pi.dst_port,
                                           pi.tcp_seq, pi.tcp_flags,
                                           pi.payload, pi.payload_len,
-                                          time(NULL),
+                                          ids_now_sec(),
                                           stream_buf, (int)sizeof(stream_buf),
                                           &stream_len, &tcp_estab, &tcp_overlap);
         pi.tcp_established = tcp_estab;
@@ -6317,6 +6334,13 @@ void ids_process_packet_dlt(int dlt, const PacketRecord *pkt,
     g_ids.active_trackers = g_tracker_count;
 }
 
+void ids_process_packet_dlt(int dlt, const PacketRecord *pkt,
+                            const uint8_t *raw, int raw_len) {
+    warden_gate_live_enter();
+    ids_process_packet_gated(dlt, pkt, raw, raw_len);
+    warden_gate_live_leave();
+}
+
 void ids_process_packet_raw(const PacketRecord *pkt, const uint8_t *raw, int raw_len) {
     ids_process_packet_dlt(DLT_EN10MB, pkt, raw, raw_len);
 }
@@ -6327,7 +6351,7 @@ void ids_process_packet(const PacketRecord *pkt) {
 }
 
 /* WARDEN v4: Inspect decrypted TLS 1.3/1.2 application-layer plaintext */
-void ids_process_decrypted_payload(const char *src_ip, const char *dst_ip,
+static void ids_process_decrypted_gated(const char *src_ip, const char *dst_ip,
                                    uint16_t src_port, uint16_t dst_port,
                                    int is_client_to_server,
                                    const uint8_t *payload, int payload_len) {
@@ -6369,26 +6393,36 @@ void ids_process_decrypted_payload(const char *src_ip, const char *dst_ip,
     ids_ext_check(&pi, NULL);
 }
 
+void ids_process_decrypted_payload(const char *src_ip, const char *dst_ip,
+                                   uint16_t src_port, uint16_t dst_port,
+                                   int is_client_to_server,
+                                   const uint8_t *payload, int payload_len) {
+    warden_gate_live_enter();
+    ids_process_decrypted_gated(src_ip, dst_ip, src_port, dst_port,
+                                is_client_to_server, payload, payload_len);
+    warden_gate_live_leave();
+}
+
 int ids_get_alerts_snapshot(IdsGuiAlert *out, int max_count) {
     if (!out || max_count <= 0) return 0;
-    platform_mutex_lock(&g_ids_lock);
+    ids_lock();
     int n = (g_alert_count < max_count) ? g_alert_count : max_count;
     int start = g_alert_count - n;
     for (int i = 0; i < n; i++) out[i] = g_alert_buf[start + i];
-    platform_mutex_unlock(&g_ids_lock);
+    ids_unlock();
     return n;
 }
 
 void ids_clear_alerts(void) {
-    platform_mutex_lock(&g_ids_lock);
+    ids_lock();
     memset(g_alert_buf, 0, sizeof(g_alert_buf));
     g_alert_count = 0;
     g_restored_max_seq = 0;
-    platform_mutex_unlock(&g_ids_lock);
+    ids_unlock();
 }
 
 void ids_purge_alerts(void) {
-    platform_mutex_lock(&g_ids_lock);
+    ids_lock();
     memset(g_alert_buf, 0, sizeof(g_alert_buf));
     g_alert_count = 0;
     g_restored_max_seq = 0;
@@ -6397,7 +6431,7 @@ void ids_purge_alerts(void) {
     g_ids.incident_count = 0;
     memset(g_storylines, 0, sizeof(g_storylines));
     g_story_count = 0;
-    platform_mutex_unlock(&g_ids_lock);
+    ids_unlock();
     if (storage_is_ready()) storage_clear_alerts();
 }
 
@@ -6407,7 +6441,7 @@ int ids_remove_alert(int index) {
     int ok = 0;
     IdsGuiAlert cp;
     memset(&cp, 0, sizeof(cp));
-    platform_mutex_lock(&g_ids_lock);
+    ids_lock();
     if (index >= 0 && index < g_alert_count) {
         cp = g_alert_buf[index];
         if (index + 1 < g_alert_count) {
@@ -6418,7 +6452,7 @@ int ids_remove_alert(int index) {
         memset(&g_alert_buf[g_alert_count], 0, sizeof(IdsGuiAlert));
         ok = 1;
     }
-    platform_mutex_unlock(&g_ids_lock);
+    ids_unlock();
     if (ok && storage_is_ready()) {
         storage_delete_alert(cp.sig_name, cp.src_ip, cp.dst_ip);
     }
@@ -6430,7 +6464,7 @@ int ids_remove_alert_by_seq(uint64_t seq) {
     int ok = 0;
     IdsGuiAlert cp;
     memset(&cp, 0, sizeof(cp));
-    platform_mutex_lock(&g_ids_lock);
+    ids_lock();
     for (int i = g_alert_count - 1; i >= 0; i--) {
         if (g_alert_buf[i].alert_seq == seq) {
             cp = g_alert_buf[i];
@@ -6444,7 +6478,7 @@ int ids_remove_alert_by_seq(uint64_t seq) {
             break;
         }
     }
-    platform_mutex_unlock(&g_ids_lock);
+    ids_unlock();
     if (ok && storage_is_ready()) {
         storage_delete_alert(cp.sig_name, cp.src_ip, cp.dst_ip);
     }
@@ -6529,7 +6563,7 @@ static int ids_incident_cmp_last(const void *a, const void *b) {
 
 int ids_get_incidents_snapshot(IdsIncident *out, int max_count) {
     if (!out || max_count <= 0) return 0;
-    platform_mutex_lock(&g_ids_lock);
+    ids_lock();
     int n = (g_incident_count < max_count) ? g_incident_count : max_count;
     for (int i = 0; i < n; i++) {
         IdsIncidentInt *ic = &g_incidents[i];
@@ -6549,7 +6583,7 @@ int ids_get_incidents_snapshot(IdsIncident *out, int max_count) {
     }
     qsort(out, n, sizeof(IdsIncident), ids_incident_cmp_last);
     g_ids.incident_count = (uint32_t)n;
-    platform_mutex_unlock(&g_ids_lock);
+    ids_unlock();
     return n;
 }
 
@@ -6716,9 +6750,9 @@ static void ids_check_post_exploit_backdoor(const IdsPktInfo *pi) {
         ids_ip_to_str(pi->src_ip, host_s, sizeof(host_s));
     if (!host_s[0]) return;
 
-    platform_mutex_lock(&g_ids_lock);
+    ids_lock();
     int exploited = ids_host_recently_exploited_locked(host_s);
-    platform_mutex_unlock(&g_ids_lock);
+    ids_unlock();
     if (!exploited) return;
 
     int is_new_port = 0;
@@ -6902,10 +6936,10 @@ static int ids_storyline_cmp(const void *a, const void *b) {
 
 int ids_get_storylines_snapshot(IdsStoryline *out, int max_count) {
     if (!out || max_count <= 0) return 0;
-    platform_mutex_lock(&g_ids_lock);
+    ids_lock();
     int n = (g_story_count < max_count) ? g_story_count : max_count;
     for (int i = 0; i < n; i++) out[i] = g_storylines[i];
-    platform_mutex_unlock(&g_ids_lock);
+    ids_unlock();
     if (n > 1) qsort(out, (size_t)n, sizeof(IdsStoryline), ids_storyline_cmp);
     return n;
 }
@@ -6944,7 +6978,7 @@ int ids_get_mitre_heatmap(IdsMitreTacticCell *out, int max_count) {
     }
 
     /* Count live alerts in WARDEN buffer per tactic */
-    platform_mutex_lock(&g_ids_lock);
+    ids_lock();
     for (int i = 0; i < g_alert_count; i++) {
         const IdsGuiAlert *al = &g_alert_buf[i];
         int ti = ids_mitre_tactic_index(al->mitre_tactic);
@@ -6959,7 +6993,7 @@ int ids_get_mitre_heatmap(IdsMitreTacticCell *out, int max_count) {
             if (sv >= ASH_SEV_HIGH) out[ti].crit_count++;
         }
     }
-    platform_mutex_unlock(&g_ids_lock);
+    ids_unlock();
 
     for (int i = 0; i < n; i++) {
         int tot = out[i].builtin_rules + out[i].ext_rules;
@@ -6977,13 +7011,13 @@ int ids_set_alert_status(int index, int status) {
     int ok = 0;
     IdsGuiAlert cp;
     memset(&cp, 0, sizeof(cp));
-    platform_mutex_lock(&g_ids_lock);
+    ids_lock();
     if (index >= 0 && index < g_alert_count) {
         g_alert_buf[index].status = status;
         cp = g_alert_buf[index];
         ok = 1;
     }
-    platform_mutex_unlock(&g_ids_lock);
+    ids_unlock();
     if (ok && storage_is_ready())
         storage_update_alert_triage_ex(cp.sig_name, cp.src_ip, cp.dst_ip, cp.status, cp.note);
     return ok;
@@ -6995,13 +7029,13 @@ int ids_set_alert_note(int index, const char *note) {
     int ok = 0;
     IdsGuiAlert cp;
     memset(&cp, 0, sizeof(cp));
-    platform_mutex_lock(&g_ids_lock);
+    ids_lock();
     if (index >= 0 && index < g_alert_count) {
         snprintf(g_alert_buf[index].note, sizeof(g_alert_buf[index].note), "%s", note);
         cp = g_alert_buf[index];
         ok = 1;
     }
-    platform_mutex_unlock(&g_ids_lock);
+    ids_unlock();
     if (ok && storage_is_ready())
         storage_update_alert_triage_ex(cp.sig_name, cp.src_ip, cp.dst_ip, cp.status, cp.note);
     return ok;
@@ -7013,7 +7047,7 @@ int ids_set_alert_status_by_seq(uint64_t seq, int status) {
     int ok = 0;
     IdsGuiAlert cp;
     memset(&cp, 0, sizeof(cp));
-    platform_mutex_lock(&g_ids_lock);
+    ids_lock();
     for (int i = g_alert_count - 1; i >= 0; i--) {
         if (g_alert_buf[i].alert_seq == seq) {
             g_alert_buf[i].status = status;
@@ -7022,7 +7056,7 @@ int ids_set_alert_status_by_seq(uint64_t seq, int status) {
             break;
         }
     }
-    platform_mutex_unlock(&g_ids_lock);
+    ids_unlock();
     if (ok && storage_is_ready())
         storage_update_alert_triage_ex(cp.sig_name, cp.src_ip, cp.dst_ip, cp.status, cp.note);
     return ok;
@@ -7033,7 +7067,7 @@ int ids_set_alert_note_by_seq(uint64_t seq, const char *note) {
     int ok = 0;
     IdsGuiAlert cp;
     memset(&cp, 0, sizeof(cp));
-    platform_mutex_lock(&g_ids_lock);
+    ids_lock();
     for (int i = g_alert_count - 1; i >= 0; i--) {
         if (g_alert_buf[i].alert_seq == seq) {
             snprintf(g_alert_buf[i].note, sizeof(g_alert_buf[i].note), "%s", note);
@@ -7042,7 +7076,7 @@ int ids_set_alert_note_by_seq(uint64_t seq, const char *note) {
             break;
         }
     }
-    platform_mutex_unlock(&g_ids_lock);
+    ids_unlock();
     if (ok && storage_is_ready())
         storage_update_alert_triage_ex(cp.sig_name, cp.src_ip, cp.dst_ip, cp.status, cp.note);
     return ok;
@@ -7102,7 +7136,7 @@ static uint32_t ids_demo_parse_ip(const char *ip) {
 
 void ids_demo_seed_alert(const IdsGuiAlert *a) {
     if (!a) return;
-    platform_mutex_lock(&g_ids_lock);
+    ids_lock();
     if (g_alert_count < IDS_MAX_GUI_ALERTS) {
         IdsGuiAlert *dst = &g_alert_buf[g_alert_count++];
         *dst = *a;
@@ -7118,7 +7152,7 @@ void ids_demo_seed_alert(const IdsGuiAlert *a) {
                                        dst->mitre_tactic, dst->mitre_id,
                                        dst->severity, dst->score, time(NULL));
     }
-    platform_mutex_unlock(&g_ids_lock);
+    ids_unlock();
 }
 
 void ids_demo_seed_host(const char *ip, const char *hostname,
@@ -7129,7 +7163,7 @@ void ids_demo_seed_host(const char *ip, const char *hostname,
                         uint32_t flags) {
     uint32_t raw = ids_demo_parse_ip(ip);
     if (!raw) return;
-    platform_mutex_lock(&g_ids_lock);
+    ids_lock();
     if (ids_hosts_ensure() == 0 && g_host_count < g_host_cap) {
         IdsHost *h = &g_hosts[g_host_count++];
         memset(h, 0, sizeof(*h));
@@ -7147,7 +7181,7 @@ void ids_demo_seed_host(const char *ip, const char *hostname,
         h->last_seen = time(NULL);
         h->active = 1;
     }
-    platform_mutex_unlock(&g_ids_lock);
+    ids_unlock();
 }
 
 void ids_demo_seed_flow(const char *src_ip, const char *dst_ip,
@@ -7156,7 +7190,7 @@ void ids_demo_seed_flow(const char *src_ip, const char *dst_ip,
     uint32_t s = ids_demo_parse_ip(src_ip);
     uint32_t d = ids_demo_parse_ip(dst_ip);
     if (!s || !d) return;
-    platform_mutex_lock(&g_ids_lock);
+    ids_lock();
     if (g_flow_count < IDS_MAX_FLOWS) {
         IdsFlow *f = &g_flows[g_flow_count++];
         memset(f, 0, sizeof(*f));
@@ -7171,7 +7205,7 @@ void ids_demo_seed_flow(const char *src_ip, const char *dst_ip,
         f->last_seen = time(NULL);
         f->active = 1;
     }
-    platform_mutex_unlock(&g_ids_lock);
+    ids_unlock();
 }
 
 void ids_demo_seed_incident(const char *attacker_ip, const char *victim_ip,
@@ -7181,7 +7215,7 @@ void ids_demo_seed_incident(const char *attacker_ip, const char *victim_ip,
     uint32_t att = ids_demo_parse_ip(attacker_ip);
     uint32_t vic = ids_demo_parse_ip(victim_ip);
     if (!att || !vic) return;
-    platform_mutex_lock(&g_ids_lock);
+    ids_lock();
     if (g_incident_count < IDS_MAX_INCIDENTS) {
         IdsIncidentInt *ic = &g_incidents[g_incident_count++];
         memset(ic, 0, sizeof(*ic));
@@ -7197,13 +7231,13 @@ void ids_demo_seed_incident(const char *attacker_ip, const char *victim_ip,
         ic->last_seen = last_seen;
         g_ids.incident_count = (uint32_t)g_incident_count;
     }
-    platform_mutex_unlock(&g_ids_lock);
+    ids_unlock();
 }
 
 void ids_demo_set_stats(uint64_t pkts, uint64_t alerts, int trackers,
                         uint32_t active_flows, uint32_t host_count,
                         uint64_t suppressed_fps) {
-    platform_mutex_lock(&g_ids_lock);
+    ids_lock();
     g_ids.running = 1;
     g_ids.total_pkts_processed = pkts;
     g_ids.total_alerts = alerts;
@@ -7211,7 +7245,7 @@ void ids_demo_set_stats(uint64_t pkts, uint64_t alerts, int trackers,
     g_ids.active_flows = active_flows;
     g_ids.host_count = host_count;
     g_ids.suppressed_fps = suppressed_fps;
-    platform_mutex_unlock(&g_ids_lock);
+    ids_unlock();
 }
 
 int ids_restore_from_storage(int days_back) {
@@ -7226,7 +7260,7 @@ int ids_restore_from_storage(int days_back) {
     struct tm now_tm;
     localtime_r(&now_ts, &now_tm);
 
-    platform_mutex_lock(&g_ids_lock);
+    ids_lock();
     int added = 0;
     for (int i = n - 1; i >= 0; i--) {
         if (g_alert_count >= IDS_MAX_ALERTS) break;
@@ -7310,7 +7344,7 @@ int ids_restore_from_storage(int days_back) {
         g_ids.total_alerts += (uint64_t)added;
         g_restored_max_seq = g_alert_seq;
     }
-    platform_mutex_unlock(&g_ids_lock);
+    ids_unlock();
     free(recs);
     return added;
 }
@@ -7319,7 +7353,7 @@ int ids_attach_evidence(uint64_t alert_seq, const char *pcap_path) {
     if (!alert_seq || !pcap_path || !pcap_path[0]) return -1;
     char sig[64] = {0}, src[46] = {0}, dst[46] = {0};
     int found = 0;
-    platform_mutex_lock(&g_ids_lock);
+    ids_lock();
     for (int i = g_alert_count - 1; i >= 0; i--) {
         if (g_alert_buf[i].alert_seq == alert_seq) {
             snprintf(g_alert_buf[i].evidence_pcap, sizeof(g_alert_buf[i].evidence_pcap),
@@ -7331,7 +7365,7 @@ int ids_attach_evidence(uint64_t alert_seq, const char *pcap_path) {
             break;
         }
     }
-    platform_mutex_unlock(&g_ids_lock);
+    ids_unlock();
     if (found && storage_is_ready()) {
         storage_update_alert_evidence(sig, src, dst, pcap_path);
     }
@@ -7356,10 +7390,30 @@ int ids_ingest_remote_alert(const IdsGuiAlert *remote) {
                                boost_desc, sizeof(boost_desc));
     const char *out_sev = ash_sev_canonical(ash_sev_parse(boost_sev));
 
-    platform_mutex_lock(&g_ids_lock);
+    ids_lock();
+    if (g_ids_sandbox_mode) {
+        /* Raised by the behaviour engine about the file under analysis. */
+        if (ids_dedup_check(remote->sig_name, att, vic) && g_ids_sandbox_sink &&
+            g_ids_sandbox_cnt && *g_ids_sandbox_cnt < g_ids_sandbox_cap) {
+            IdsGuiAlert *r = &g_ids_sandbox_sink[(*g_ids_sandbox_cnt)++];
+            *r = *remote;
+            r->alert_seq = 0;
+            r->score = boost_score;
+            r->confidence = boost_conf;
+            snprintf(r->severity, sizeof(r->severity), "%.15s", out_sev);
+            snprintf(r->description, sizeof(r->description), "%.127s", boost_desc);
+            snprintf(r->sensor_id, sizeof(r->sensor_id), "sandbox");
+            time_t now = ids_now_sec();
+            struct tm tmv;
+            if (localtime_r(&now, &tmv))
+                strftime(r->timestamp, sizeof(r->timestamp), "%H:%M:%S", &tmv);
+        }
+        ids_unlock();
+        return 0;
+    }
     if (ids_is_suppressed_locked(remote->sig_name, remote->src_ip, remote->dst_ip, boost_desc)) {
         g_ids.suppressed_fps++;
-        platform_mutex_unlock(&g_ids_lock);
+        ids_unlock();
         return -1;
     }
     IdsGuiAlert *a;
@@ -7423,7 +7477,7 @@ int ids_ingest_remote_alert(const IdsGuiAlert *remote) {
         lusers[li] = g_alert_listener_users[li];
     }
     int ret = g_alert_count - 1;
-    platform_mutex_unlock(&g_ids_lock);
+    ids_unlock();
 
     if (storage_is_ready()) {
         storage_save_alert_ex(time(NULL), out_copy.sig_name, out_copy.src_ip,
@@ -7453,145 +7507,105 @@ void ids_ingest_remote_flow(const char *sensor_id, const char *src_ip,
     uint32_t dip = ids_demo_parse_ip(dst_ip);
     if (!sip || !dip) return;
     ids_demo_seed_flow(src_ip, dst_ip, src_port, dst_port, proto, pkt_count, byte_count);
-    platform_mutex_lock(&g_ids_lock);
+    ids_lock();
     IdsHost *sh = ids_host_get_or_create(sip);
     IdsHost *dh = ids_host_get_or_create(dip);
     if (sh) { sh->sent_pkts += pkt_count; sh->last_seen = time(NULL); }
     if (dh) { dh->recv_pkts += pkt_count; dh->last_seen = time(NULL); }
     g_ids.total_pkts_processed += pkt_count;
-    platform_mutex_unlock(&g_ids_lock);
+    ids_unlock();
 }
 
 /* ==================== Faz 4: Virtual Clock & Isolated PCAP Sandbox ==================== */
 
-static IdsAgent       g_sb_saved_ids;
-static IdsTracker    *g_sb_saved_trackers = NULL;
-static int            g_sb_saved_tracker_n = 0;
-static IdsDedupEntry *g_sb_saved_dedup = NULL;
-static int            g_sb_saved_dedup_n = 0;
-static IdsHost       *g_sb_saved_hosts = NULL;
-static int            g_sb_saved_host_n = 0;
-static int            g_sb_saved_host_cap = 0;
-static IdsFlow       *g_sb_saved_flows = NULL;
-static int            g_sb_saved_flow_n = 0;
-static IdsBinding    *g_sb_saved_bindings = NULL;
-static int            g_sb_saved_binding_n = 0;
-static time_t         g_sb_saved_last_fa = 0;
-static int            g_sb_saved_alert_n = 0;
-static uint64_t       g_sb_saved_alert_seq = 0;
+#define SB(v) {&v, sizeof(v), NULL}
+/* Every table a packet can change. New detector state belongs in this list
+ * (or in the list of its own module), otherwise a file leaks into live. */
+static WardenSwap g_sandbox_swap[] = {
+    SB(g_ids), SB(g_alert_count), SB(g_ids_virtual_ts), SB(g_scope_allow_all),
+    SB(g_ids_sandbox_mode), SB(g_ids_sandbox_sink), SB(g_ids_sandbox_cap), SB(g_ids_sandbox_cnt),
+    SB(g_trackers), SB(g_tracker_count), SB(g_dedup), SB(g_dedup_count),
+    SB(g_flows), SB(g_flow_count), SB(g_hosts), SB(g_host_cap), SB(g_host_count),
+    SB(g_bindings), SB(g_binding_count), SB(g_fastflux),
+    SB(g_malport), SB(g_malport_count), SB(g_cw_sess), SB(g_cw_sess_count),
+    SB(g_dhcp_srv), SB(g_dhcp_srv_count), SB(g_dhcp6_srv), SB(g_dhcp6_count),
+    SB(g_ra6_routers), SB(g_ra6_count), SB(g_ndp6_bindings), SB(g_ndp6_count),
+    SB(g_incidents), SB(g_incident_count),
+    SB(g_storylines), SB(g_story_count), SB(g_story_seq),
+    SB(g_name_pending), SB(g_name_pending_count),
+    SB(g_last_flow_analysis), SB(g_last_score_decay),
+};
+#undef SB
+#define SANDBOX_SWAP_N ((int)(sizeof(g_sandbox_swap) / sizeof(g_sandbox_swap[0])))
 
-void ids_set_virtual_clock(double ts_sec) {
+static void ids_sandbox_exchange(void) {
     platform_mutex_lock(&g_ids_lock);
-    g_ids_virtual_ts = (ts_sec > 0.0) ? ts_sec : 0.0;
+    warden_swap_exchange(g_sandbox_swap, SANDBOX_SWAP_N);
     platform_mutex_unlock(&g_ids_lock);
+    warden_stream_sandbox_exchange();
+    warden_defrag_sandbox_exchange();
+    wardensig_sandbox_exchange();
+    quic_sni_sandbox_exchange();
+    behavior_sandbox_exchange();
 }
 
-void ids_sandbox_begin(IdsGuiAlert *sink, int sink_cap, int *sink_count) {
-    platform_mutex_lock(&g_ids_lock);
-    if (!g_ids_sandbox_mode) {
-        g_sb_saved_ids       = g_ids;
-        g_sb_saved_alert_n   = g_alert_count;
-        g_sb_saved_alert_seq = g_alert_seq;
-        g_sb_saved_tracker_n = g_tracker_count;
-        g_sb_saved_trackers  = (IdsTracker *)malloc(sizeof(g_trackers));
-        if (g_sb_saved_trackers) {
-            memcpy(g_sb_saved_trackers, g_trackers, sizeof(g_trackers));
-            /* Detach live bitmap pointers cleanly without freeing them! */
-            memset(g_trackers, 0, sizeof(g_trackers));
-            g_tracker_count = 0;
-        }
-        g_sb_saved_dedup_n = g_dedup_count;
-        g_sb_saved_dedup   = (IdsDedupEntry *)malloc(sizeof(g_dedup));
-        if (g_sb_saved_dedup) {
-            memcpy(g_sb_saved_dedup, g_dedup, sizeof(g_dedup));
-            memset(g_dedup, 0, sizeof(g_dedup));
-            g_dedup_count = 0;
-        }
-        /* O(1) swap of g_hosts + isolated copies of g_flows and g_bindings */
-        g_sb_saved_hosts    = g_hosts;
-        g_sb_saved_host_n   = g_host_count;
-        g_sb_saved_host_cap = g_host_cap;
-        g_hosts = NULL; g_host_count = 0; g_host_cap = 0;
+static void ids_sandbox_enter(void) {
+    warden_gate_sandbox_enter();
+    ids_sandbox_exchange();
+    telemetry_set_sandbox_mute(1);
+}
 
-        g_sb_saved_flow_n = g_flow_count;
-        g_sb_saved_flows  = (IdsFlow *)malloc(sizeof(g_flows));
-        if (g_sb_saved_flows) {
-            memcpy(g_sb_saved_flows, g_flows, sizeof(g_flows));
-            memset(g_flows, 0, sizeof(g_flows));
-            g_flow_count = 0;
-        }
-        g_sb_saved_binding_n = g_binding_count;
-        g_sb_saved_bindings  = (IdsBinding *)malloc(sizeof(g_bindings));
-        if (g_sb_saved_bindings) {
-            memcpy(g_sb_saved_bindings, g_bindings, sizeof(g_bindings));
-            memset(g_bindings, 0, sizeof(g_bindings));
-            g_binding_count = 0;
-        }
-        g_sb_saved_last_fa   = g_last_flow_analysis;
-        g_last_flow_analysis = 0;
+static void ids_sandbox_leave(void) {
+    telemetry_set_sandbox_mute(0);
+    ids_sandbox_exchange();
+    warden_gate_sandbox_leave();
+}
 
-        g_ids_sandbox_sink = sink;
-        g_ids_sandbox_cap  = (sink && sink_cap > 0) ? sink_cap : 0;
-        g_ids_sandbox_cnt  = sink_count;
-        if (sink_count) *sink_count = 0;
-        g_ids_sandbox_mode = 1;
-        telemetry_set_sandbox_mute(1);
+static void ids_sandbox_release(void) {
+    warden_swap_free(g_sandbox_swap, SANDBOX_SWAP_N);
+    warden_stream_sandbox_free();
+    warden_defrag_sandbox_free();
+    wardensig_sandbox_free();
+    quic_sni_sandbox_free();
+    behavior_sandbox_free();
+}
+
+void ids_set_virtual_clock(double ts_sec) {
+    ids_lock();
+    g_ids_virtual_ts = (ts_sec > 0.0) ? ts_sec : 0.0;
+    ids_unlock();
+}
+
+int ids_sandbox_begin(IdsGuiAlert *sink, int sink_cap, int *sink_count) {
+    if (!g_ids_initialized) ids_init();
+    if (warden_swap_alloc(g_sandbox_swap, SANDBOX_SWAP_N) != 0) return -1;
+    if (warden_stream_sandbox_alloc() != 0 || warden_defrag_sandbox_alloc() != 0 ||
+        wardensig_sandbox_alloc() != 0 || quic_sni_sandbox_alloc() != 0 ||
+        behavior_sandbox_alloc() != 0) {
+        ids_sandbox_release();
+        return -1;
     }
-    platform_mutex_unlock(&g_ids_lock);
+    if (sink_count) *sink_count = 0;
+    ids_sandbox_enter();
+    g_ids.running      = 1;
+    g_ids_sandbox_sink = sink;
+    g_ids_sandbox_cap  = (sink && sink_cap > 0) ? sink_cap : 0;
+    g_ids_sandbox_cnt  = sink_count;
+    g_ids_sandbox_mode = 1;
+    return 0;
+}
+
+void ids_sandbox_yield(void) {
+    if (!warden_gate_live_waiting()) return;
+    ids_sandbox_leave();
+    platform_sleep_ms(1);
+    ids_sandbox_enter();
 }
 
 void ids_sandbox_end(void) {
-    platform_mutex_lock(&g_ids_lock);
-    if (g_ids_sandbox_mode) {
-        telemetry_set_sandbox_mute(0);
-        /* Free any bitmaps allocated during sandbox replay */
-        for (int i = 0; i < g_tracker_count; i++) ids_tracker_clear(&g_trackers[i]);
-        if (g_sb_saved_trackers) {
-            memcpy(g_trackers, g_sb_saved_trackers, sizeof(g_trackers));
-            free(g_sb_saved_trackers);
-            g_sb_saved_trackers = NULL;
-        }
-        if (g_sb_saved_dedup) {
-            memcpy(g_dedup, g_sb_saved_dedup, sizeof(g_dedup));
-            free(g_sb_saved_dedup);
-            g_sb_saved_dedup = NULL;
-        }
-        free(g_hosts);
-        g_hosts      = g_sb_saved_hosts;
-        g_host_count = g_sb_saved_host_n;
-        g_host_cap   = g_sb_saved_host_cap;
-        g_sb_saved_hosts = NULL;
-
-        if (g_sb_saved_flows) {
-            memcpy(g_flows, g_sb_saved_flows, sizeof(g_flows));
-            free(g_sb_saved_flows);
-            g_sb_saved_flows = NULL;
-        }
-        g_flow_count = g_sb_saved_flow_n;
-
-        if (g_sb_saved_bindings) {
-            memcpy(g_bindings, g_sb_saved_bindings, sizeof(g_bindings));
-            free(g_sb_saved_bindings);
-            g_sb_saved_bindings = NULL;
-        }
-        g_binding_count      = g_sb_saved_binding_n;
-        g_last_flow_analysis = g_sb_saved_last_fa;
-
-        g_dedup_count      = g_sb_saved_dedup_n;
-        g_tracker_count    = g_sb_saved_tracker_n;
-        g_ids              = g_sb_saved_ids;
-        g_alert_count      = g_sb_saved_alert_n;
-        g_alert_seq        = g_sb_saved_alert_seq;
-        g_ids_sandbox_sink = NULL;
-        g_ids_sandbox_cap  = 0;
-        g_ids_sandbox_cnt  = NULL;
-        g_ids_sandbox_mode = 0;
-        g_ids_virtual_ts   = 0.0;
-    }
-    platform_mutex_unlock(&g_ids_lock);
+    for (int i = 0; i < g_tracker_count; i++) ids_tracker_clear(&g_trackers[i]);
+    free(g_hosts);
+    g_hosts = NULL;
+    ids_sandbox_leave();
+    ids_sandbox_release();
 }
-
-
-
-
-

@@ -363,7 +363,12 @@ void ids_demo_set_stats(uint64_t pkts, uint64_t alerts, int trackers,
 
 /* Faz 4: Virtual clock (for offline PCAP replay) & isolated sandbox mode */
 void ids_set_virtual_clock(double ts_sec);
-void ids_sandbox_begin(IdsGuiAlert *sink, int sink_cap, int *sink_count);
+/* begin/yield/end run on one thread, one sandbox at a time. Live detection
+ * waits while the sandbox works, so call yield every few milliseconds
+ * (it costs nothing when no live thread is waiting).
+ * begin returns -1 if memory ran out. */
+int  ids_sandbox_begin(IdsGuiAlert *sink, int sink_cap, int *sink_count);
+void ids_sandbox_yield(void);
 void ids_sandbox_end(void);
 
 #endif /* WARDEN_H */

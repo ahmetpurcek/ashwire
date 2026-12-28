@@ -117,7 +117,9 @@ int  behavior_get_beacons(BehBeaconSummary *out, int max);
 
 /* Faz 4: Virtual clock + isolated sandbox swap for offline PCAP replay */
 void behavior_set_virtual_clock(double ts_sec);
-void behavior_sandbox_begin(void);
-void behavior_sandbox_end(void);
+/* Driven by ids_sandbox_begin/yield/end. */
+int  behavior_sandbox_alloc(void);
+void behavior_sandbox_exchange(void);
+void behavior_sandbox_free(void);
 
 #endif /* ASHWIRE_BEHAVIOR_H */

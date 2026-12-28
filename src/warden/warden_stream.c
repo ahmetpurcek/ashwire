@@ -2,6 +2,7 @@
  * warden_stream.c — WARDEN v4 Live Stateful TCP Stream Reassembly & Overlap Evasion Detector
  */
 #include "warden_stream.h"
+#include "warden_gate.h"
 #include "platform.h"
 
 #include <pthread.h>
@@ -293,4 +294,17 @@ int warden_stream_feed(int is_ipv6, const uint8_t src[16], const uint8_t dst[16]
 
     wst_unlock();
     return appended;
+}
+
+/* Detector state that must not be shared between live traffic and a sandbox. */
+static WardenSwap g_sandbox_swap[] = {
+    {&g_wst_flows, sizeof(g_wst_flows), NULL}
+};
+#define SANDBOX_SWAP_N (int)(sizeof(g_sandbox_swap) / sizeof(g_sandbox_swap[0]))
+
+int warden_stream_sandbox_alloc(void) { return warden_swap_alloc(g_sandbox_swap, SANDBOX_SWAP_N); }
+void warden_stream_sandbox_exchange(void) { warden_swap_exchange(g_sandbox_swap, SANDBOX_SWAP_N); }
+void warden_stream_sandbox_free(void) {
+    if (g_sandbox_swap[0].shadow) free(*(WstFlow **)g_sandbox_swap[0].shadow);
+    warden_swap_free(g_sandbox_swap, SANDBOX_SWAP_N);
 }

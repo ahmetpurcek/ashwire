@@ -43,7 +43,8 @@ static uint64_t      g_smb_total = 0;
 static StorageTelemetryRow g_arch_buf[TEL_ARCH_BATCH];
 static int                 g_arch_n = 0;
 
-static volatile int g_tel_sandbox_mute = 0;
+/* Per thread: only the thread that analyses a file is muted. */
+static __thread int g_tel_sandbox_mute = 0;
 static time_t       g_tel_last_prune   = 0;
 
 void telemetry_set_sandbox_mute(int mute) {

@@ -11,6 +11,7 @@
  * Tamamen eklemelidir: mevcut warden kurallari/API'leri degismez.
  */
 #include "warden_sig.h"
+#include "warden_gate.h"
 #include "behavior.h"
 #include "app_config.h"
 #include "threat_intel.h"
@@ -4156,3 +4157,18 @@ int wardensig_kerberos_observe(uint32_t src_ip, uint32_t dst_ip,
     }
     return 0;
 }
+
+/* Detector state that must not be shared between live traffic and a sandbox. */
+static WardenSwap g_sandbox_swap[] = {
+    {&g_fb_table, sizeof(g_fb_table), NULL},
+    {&g_df_table, sizeof(g_df_table), NULL},
+    {&g_ja4ssh, sizeof(g_ja4ssh), NULL},
+    {&g_resp, sizeof(g_resp), NULL},
+    {&g_exf, sizeof(g_exf), NULL},
+    {&g_krb, sizeof(g_krb), NULL}
+};
+#define SANDBOX_SWAP_N (int)(sizeof(g_sandbox_swap) / sizeof(g_sandbox_swap[0]))
+
+int wardensig_sandbox_alloc(void) { return warden_swap_alloc(g_sandbox_swap, SANDBOX_SWAP_N); }
+void wardensig_sandbox_exchange(void) { warden_swap_exchange(g_sandbox_swap, SANDBOX_SWAP_N); }
+void wardensig_sandbox_free(void) { warden_swap_free(g_sandbox_swap, SANDBOX_SWAP_N); }
