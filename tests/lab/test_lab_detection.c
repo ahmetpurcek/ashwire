@@ -358,15 +358,77 @@ static void t_pingsweep(void) {
     expect("ICMP sweep of 60 addresses", "Ping Sweep", bad);
 }
 
-/* nmap -T0/-T1 style: every gap is longer than the tracker's idle timeout. */
-static void t_veryslow(void) {
+/* One row about the scan, whichever rule found it. */
+static void expect_scan(const char *what, const char *sev, const char *who) {
+    int rows = 0;
+    const IdsGuiAlert *a = NULL;
+    for (int i = 0; i < g_rep.alert_count; i++)
+        if (strstr(g_rep.alerts[i].sig_name, "Port Scan") && !strcmp(g_rep.alerts[i].src_ip, who)) { rows++; a = &g_rep.alerts[i]; }
+    if (!LAB_CHECK(rows == 1 && !strcmp(a->severity, sev), "%s -> one %s row (%d) | %s: %s", what, sev, rows,
+                   a ? a->sig_name : "-", a ? a->description : "-"))
+        list_alerts();
+}
+
+static void t_slow35(void) { setup(); replay(syn_scan(35.0, 120, 9), "scan_35s"); expect_scan("one closed port every 35 s", "MEDIUM", bad); }
+static void t_slow_t1(void) { setup(); replay(syn_scan(15.0, 100, 10), "scan_t1"); expect_scan("nmap -T1 pace, one every 15 s", "MEDIUM", bad); }
+static void t_slow_t0(void) { setup(); replay(syn_scan(300.0, 60, 11), "scan_t0"); expect_scan("nmap -T0 pace, one every 5 min", "MEDIUM", bad); }
+static void t_fast_once(void) { setup(); replay(syn_scan(0.5, 1500, 12), "scan_fast_long"); LAB_CHECK(hit("Slow Port Scan (", bad) == NULL && hit("Port Scan", bad), "a fast scan is not reported a second time as a slow one"); }
+
+static void t_slow_sweep(void) {
     setup();
-    replay(syn_scan(35.0, 120, 9), "very_slow_scan");
-    int gap, win, span, uniq;
-    ids_get_scan_window_params(&gap, &win, &span, &uniq);
-    LAB_KNOWN_DEFECT("DETECT-SLOWSCAN", hit("Port Scan", bad) != NULL,
-                     "120 ports probed one every 35 s for 70 min: no scan alert (idle gap %d s, window %d s, %d ports)",
-                     gap, win, uniq);
+    LabCap *c = lab_cap_new(T0, 13);
+    for (int i = 0; i < 60; i++) {
+        char ip[16];
+        snprintf(ip, sizeof(ip), "192.168.50.%d", 100 + i);
+        lab_tcp_flags(c, T0 + i * 120, bad, ip, (uint16_t)(41000 + i), 445, 0x02);   /* nobody there: no reply */
+    }
+    replay(c, "slow_sweep");
+    expect_scan("port 445 tried on another address every 2 min, no replies", "MEDIUM", bad);
+}
+
+static void t_slow_suspicious(void) {
+    setup();
+    LabCap *c = syn_scan(60.0, 60, 14);
+    for (int i = 0; i < 40; i++) {
+        LabTcp s = {.client = bad, .server = lab_office[H_NAS].ip, .sport = (uint16_t)(52000 + i), .dport = 22,
+                    .request = "SSH-2.0-OpenSSH_9.6\r\n", .request_len = 21, .response_len = 900, .rtt = 0.002};
+        lab_tcp(c, T0 + 120 + i * 0.4, &s);
+    }
+    replay(c, "slow_suspicious");
+    expect_scan("the same device also guesses SSH passwords", "HIGH", bad);
+}
+
+/* A monitoring server that polls 200 live services and finds 30 PCs switched off. */
+static void t_monitoring(void) {
+    setup();
+    const char *srv = lab_office[H_DC].ip;
+    LabCap *c = lab_cap_new(T0, 15);
+    for (int r = 0; r < 4; r++)
+        for (int i = 0; i < 90; i++) {
+            char ip[16];
+            snprintf(ip, sizeof(ip), "192.168.50.%d", 100 + i);
+            double t = T0 + r * 3600 + i * 30;
+            if (i % 3 == 0) { lab_tcp_flags(c, t, srv, ip, (uint16_t)(41000 + r * 100 + i), 135, 0x02); continue; }
+            LabTcp s = {.client = srv, .server = ip, .sport = (uint16_t)(41000 + r * 100 + i), .dport = 135, .response_len = 300, .rtt = 0.002};
+            lab_tcp(c, t, &s);
+        }
+    replay(c, "monitoring");
+    LAB_CHECK(hit("Slow Port Scan (", srv) == NULL, "a server that polls 90 PCs, a third of them switched off, is not a slow scan");
+    list_alerts();
+}
+
+/* A sensor that sees only what the clients send must not invent failures. */
+static void t_one_way(void) {
+    setup();
+    LabCap *c = lab_cap_new(T0, 16);
+    for (int i = 0; i < 60; i++) {
+        double t = T0 + i * 120;
+        uint16_t sp = (uint16_t)(41000 + i), dp = (uint16_t)(8000 + i);
+        lab_tcp_flags(c, t, bad, lab_office[H_NAS].ip, sp, dp, 0x02);
+        lab_tcp_flags(c, t + 0.01, bad, lab_office[H_NAS].ip, sp, dp, 0x10);
+    }
+    replay(c, "one_way");
+    LAB_CHECK(hit("Port Scan", bad) == NULL, "60 working connections seen from one side only are not a scan");
 }
 
 static void t_benign(void) {
@@ -386,6 +448,7 @@ static void t_benign(void) {
         seen[k].n++;
     }
     for (int k = 0; k < kinds; k++) lab_note("%3dx %s | %s", seen[k].n, seen[k].key, seen[k].desc);
+    LAB_CHECK(hit("Slow Port Scan (", NULL) == NULL, "no slow scan in ordinary traffic");
     int c2 = 0, beacons = 0, other = 0;
     for (int i = 0; i < g_rep.alert_count; i++) {
         const IdsGuiAlert *a = &g_rep.alerts[i];
@@ -419,7 +482,14 @@ int main(void) {
     lab_boot("upload volume is learned", t_upload_learn, 0);
     lab_boot("data theft after a restart", t_upload_after_restart, 0);
     lab_boot("ping sweep", t_pingsweep, 0);
-    lab_boot("blind spot: scan slower than the tracker's idle gap", t_veryslow, 0);
+    lab_boot("slow scan, 35 s", t_slow35, 0);
+    lab_boot("slow scan, nmap -T1", t_slow_t1, 0);
+    lab_boot("slow scan, nmap -T0", t_slow_t0, 0);
+    lab_boot("slow sweep of one port", t_slow_sweep, 0);
+    lab_boot("slow scan by a suspicious device", t_slow_suspicious, 0);
+    lab_boot("fast scan", t_fast_once, 0);
+    lab_boot("monitoring server", t_monitoring, 0);
+    lab_boot("one-way capture", t_one_way, 0);
     lab_boot("8 hours of ordinary office traffic", t_benign, 0);
     return lab_finish();
 }

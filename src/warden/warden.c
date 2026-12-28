@@ -8,6 +8,7 @@
 #include "warden.h"
 #include "warden_defrag.h"
 #include "warden_gate.h"
+#include "warden_slowscan.h"
 #include "warden_stream.h"
 #include "quic_sni.h"
 #include "app_config.h"
@@ -3450,6 +3451,7 @@ static void ids_ext_engine_init(void) {
     wardensig_beacon_reset();
     wardensig_responder_reset();
     wardensig_exfil_reset();
+    slowscan_reset();
     wardensig_kerberos_reset();
     wardensig_ja4ssh_reset();
     wardensig_flowbits_reset();
@@ -6086,6 +6088,7 @@ void ids_cleanup(void) {
     wardensig_beacon_reset();
     wardensig_responder_reset();
     wardensig_exfil_reset();
+    slowscan_reset();
     wardensig_kerberos_reset();
     wardensig_ja4ssh_reset();
     wardensig_flowbits_reset();
@@ -6202,6 +6205,8 @@ static void ids_check_local_scan(const IdsPktInfo *pi) {
     }
 }
 
+static void ids_check_slow_scan(const IdsPktInfo *pi, double ts);
+
 /* WARDEN v4: DLT-aware packet pipeline with IP defrag, tunnels, IPv6, and live TCP stream reassembly */
 static void ids_process_packet_gated(int dlt, const PacketRecord *pkt,
                                      const uint8_t *raw, int raw_len) {
@@ -6245,6 +6250,8 @@ static void ids_process_packet_gated(int dlt, const PacketRecord *pkt,
     }
 
     g_ids.total_pkts_processed++;
+    if (pi.is_ipv4 && pi.is_tcp && ids_ip_is_private(pi.src_ip) && ids_ip_is_private(pi.dst_ip))
+        ids_check_slow_scan(&pi, (pkt->timestamp > 0) ? pkt->timestamp : ids_now_dbl());
 
     /* Live Stateful TCP Stream Reassembly (IPv4 & IPv6) */
     uint8_t stream_buf[WST_WIN_SIZE];
@@ -7376,12 +7383,12 @@ static const IdsLevel k_beacon_level[] = {
 
 /* Another serious alert caused by this device, not dismissed by the analyst.
  * Being scanned does not count: that says nothing about this device. */
-static int ids_host_other_threat_locked(const char *ip, char *sig, size_t sigsz) {
+static int ids_host_other_threat_locked(const char *ip, const char *except, char *sig, size_t sigsz) {
     if (g_ids_sandbox_mode) {
         int n = g_ids_sandbox_cnt ? *g_ids_sandbox_cnt : 0;
         for (int i = 0; g_ids_sandbox_sink && i < n; i++) {
             const IdsGuiAlert *a = &g_ids_sandbox_sink[i];
-            if (strcmp(a->src_ip, ip) != 0 || strstr(a->sig_name, "Beaconing") ||
+            if (strcmp(a->src_ip, ip) != 0 || strstr(a->sig_name, except) ||
                 ash_sev_parse(a->severity) < ASH_SEV_HIGH) continue;
             snprintf(sig, sigsz, "%s", a->sig_name);
             return 1;
@@ -7392,7 +7399,7 @@ static int ids_host_other_threat_locked(const char *ip, char *sig, size_t sigsz)
     for (int i = 0; i < g_story_count; i++) {
         for (int k = 0; k < g_storylines[i].hop_count; k++) {
             const IdsStoryHop *hp = &g_storylines[i].hops[k];
-            if (strcmp(hp->src_ip, ip) != 0 || strstr(hp->sig, "Beaconing") ||
+            if (strcmp(hp->src_ip, ip) != 0 || strstr(hp->sig, except) ||
                 ash_sev_parse(hp->severity) < ASH_SEV_HIGH ||
                 now - hp->ts > IDS_BEACON_CORROBORATE_SEC) continue;
             int dismissed = 0;
@@ -7440,7 +7447,7 @@ static int ids_beacon_level(const char *src_ip, const char *dst_ip,
     }
     ids_lock();
     int exploited = !g_ids_sandbox_mode && ids_host_recently_exploited_locked(src_ip);
-    int other = ids_host_other_threat_locked(src_ip, sig, sizeof(sig));
+    int other = ids_host_other_threat_locked(src_ip, "Beaconing", sig, sizeof(sig));
     ids_unlock();
     if (exploited) {
         snprintf(why, whysz, "device was just attacked");
@@ -7488,19 +7495,26 @@ static void ids_level_raise(const IdsLevel *levels, const IdsGuiAlert *a) {
     if (!muted) ids_ingest_remote_alert(a);
 }
 
+typedef enum {
+    IDS_ROW_PAIR,        /* same device, same destination and port */
+    IDS_ROW_ANY_DEVICE,  /* one row for every device that talks to the destination */
+    IDS_ROW_ANY_TARGET,  /* one row for whatever this device does */
+} IdsRowMatch;
+
 /* 1: this connection already has a row at this level or above.
- * any_device: one row stands for every device that talks to the destination.
+ * match: which rows describe the same thing.
  * day: a MEDIUM or HIGH row only counts if its text starts with this day (or NULL). */
 static int ids_level_update(const IdsLevel *levels, const IdsGuiAlert *n, int level,
-                            int any_device, const char *day) {
+                            IdsRowMatch match, const char *day) {
     int found = 0;
     ids_lock();
     IdsGuiAlert *rows = g_ids_sandbox_mode ? g_ids_sandbox_sink : g_alert_buf;
     int cnt = g_ids_sandbox_mode ? (g_ids_sandbox_cnt ? *g_ids_sandbox_cnt : 0) : g_alert_count;
     for (int i = rows ? cnt - 1 : -1; i >= 0 && !found; i--) {
         IdsGuiAlert *a = &rows[i];
-        if (a->dst_port != n->dst_port || strcmp(a->dst_ip, n->dst_ip) != 0 ||
-            (!any_device && strcmp(a->src_ip, n->src_ip) != 0)) continue;
+        if (match != IDS_ROW_ANY_DEVICE && strcmp(a->src_ip, n->src_ip) != 0) continue;
+        if (match != IDS_ROW_ANY_TARGET &&
+            (a->dst_port != n->dst_port || strcmp(a->dst_ip, n->dst_ip) != 0)) continue;
         for (int l = level; l <= 3; l++) {
             if (strcmp(a->sig_name, levels[l].sig) != 0) continue;
             if (day && l > 1 && strncmp(a->description, day, strlen(day)) != 0) continue;
@@ -7538,8 +7552,79 @@ void ids_observe_beacon(const char *src_ip, const char *dst_ip,
              ev.peers, ev.devices, ev.domain[0] ? ", " : "", ev.domain);
 
     if (!ids_level_update(k_beacon_level, &a, level,
-                          level == IDS_BEACON_TIMING && ids_beacon_common(&ev), NULL))
+                          (level == IDS_BEACON_TIMING && ids_beacon_common(&ev))
+                              ? IDS_ROW_ANY_DEVICE : IDS_ROW_PAIR, NULL))
         ids_level_raise(k_beacon_level, &a);
+}
+
+/* ---------------- port scans spread over hours ---------------- */
+
+static const IdsLevel k_slowscan_level[] = {
+    [2] = { "Slow Port Scan (Failed Connections)", "MEDIUM", SCORE_ORTA,   55 },
+    [3] = { "Slow Port Scan (Suspicious Device)",  "HIGH",   SCORE_YUKSEK, 85 },
+};
+
+/* The rate based rules already reported this device as a scanner today. */
+static int ids_scan_reported_locked(const char *ip) {
+    int n = (g_ids_sandbox_mode && g_ids_sandbox_cnt) ? *g_ids_sandbox_cnt : 0;
+    for (int i = 0; g_ids_sandbox_sink && i < n; i++) {
+        const IdsGuiAlert *a = &g_ids_sandbox_sink[i];
+        if (strcmp(a->src_ip, ip) == 0 && strstr(a->sig_name, "Port Scan") &&
+            strncmp(a->sig_name, "Slow Port Scan (", 16) != 0) return 1;
+    }
+    time_t now = ids_now_sec();
+    for (int i = 0; i < g_story_count; i++)
+        for (int k = 0; k < g_storylines[i].hop_count; k++) {
+            const IdsStoryHop *hp = &g_storylines[i].hops[k];
+            if (strcmp(hp->src_ip, ip) == 0 && strstr(hp->sig, "Port Scan") &&
+                strncmp(hp->sig, "Slow Port Scan (", 16) != 0 &&
+                now - hp->ts <= SLOWSCAN_WINDOW_SEC) return 1;
+        }
+    return 0;
+}
+
+static void ids_check_slow_scan(const IdsPktInfo *pi, double ts) {
+    uint32_t who = 0, target = 0;
+    uint16_t port = 0;
+    SlowScanFinding f;
+    SlowScanKind kind = slowscan_feed(pi->src_ip, pi->dst_ip, pi->src_port, pi->dst_port,
+                                      pi->tcp_flags, ts, &who, &target, &port, &f);
+    if (kind == SLOWSCAN_NONE) return;
+
+    char src[46], dst[46], sig[64] = "", why[64] = "";
+    ids_ip_to_str(who, src, sizeof(src));
+    ids_ip_to_str(target, dst, sizeof(dst));
+    ids_lock();
+    int reported = ids_scan_reported_locked(src);
+    int other = ids_host_other_threat_locked(src, "Port Scan", sig, sizeof(sig));
+    int exploited = !g_ids_sandbox_mode && ids_host_recently_exploited_locked(src);
+    ids_unlock();
+    if (reported) return;
+    if (exploited)  snprintf(why, sizeof(why), "; device was just attacked");
+    else if (other) snprintf(why, sizeof(why), "; also raised \"%.24s\"", sig);
+
+    int level = (other || exploited) ? 3 : 2;
+    IdsGuiAlert a;
+    ids_level_fill(&a, &k_slowscan_level[level], src, dst, 0,
+                   kind == SLOWSCAN_ONE_PORT ? port : 0);
+    a.direction = IDS_DIR_LATERAL;
+    snprintf(a.mitre_tactic, sizeof(a.mitre_tactic), "Discovery");
+    snprintf(a.mitre_id, sizeof(a.mitre_id), "T1046");
+    char day[16] = "";
+    time_t t = (time_t)ts;
+    struct tm tmv;
+    if (localtime_r(&t, &tmv)) strftime(day, sizeof(day), "%Y-%m-%d", &tmv);
+    double span = f.last - f.first;
+    if (kind == SLOWSCAN_ONE_HOST)
+        snprintf(a.description, sizeof(a.description),
+                 "%s: %d closed ports on %s in %.1fh (%s..), %d answered%s",
+                 day, f.failed, dst, span / 3600.0, f.sample, f.answered, why);
+    else
+        snprintf(a.description, sizeof(a.description),
+                 "%s: port %u failed on %d devices in %.1fh (%s..), %d answered%s",
+                 day, port, f.failed, span / 3600.0, f.sample, f.answered, why);
+    if (!ids_level_update(k_slowscan_level, &a, level, IDS_ROW_ANY_TARGET, day))
+        ids_level_raise(k_slowscan_level, &a);
 }
 
 /* ---------------- large uploads: compared with the device itself ---------------- */
@@ -7570,7 +7655,7 @@ static void ids_judge_upload(const char *src_ip, const char *dst_ip, uint16_t sr
         snprintf(a.description, sizeof(a.description),
                  "%s: device sent %.1f MB out, %.1fx its busiest day so far (%.1f MB)", day,
                  (double)up->today / mb, (double)up->today / (double)up->busiest, (double)up->busiest / mb);
-    if (!ids_level_update(k_upload_level, &a, level, 0, day)) ids_level_raise(k_upload_level, &a);
+    if (!ids_level_update(k_upload_level, &a, level, IDS_ROW_PAIR, day)) ids_level_raise(k_upload_level, &a);
 }
 
 int ids_ingest_remote_alert(const IdsGuiAlert *remote) {
@@ -7739,6 +7824,7 @@ static void ids_sandbox_exchange(void) {
     warden_defrag_sandbox_exchange();
     wardensig_sandbox_exchange();
     quic_sni_sandbox_exchange();
+    slowscan_sandbox_exchange();
     behavior_sandbox_exchange();
 }
 
@@ -7760,6 +7846,7 @@ static void ids_sandbox_release(void) {
     warden_defrag_sandbox_free();
     wardensig_sandbox_free();
     quic_sni_sandbox_free();
+    slowscan_sandbox_free();
     behavior_sandbox_free();
 }
 

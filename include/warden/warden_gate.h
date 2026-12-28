@@ -49,5 +49,7 @@ void wardensig_sandbox_free(void);
 int  quic_sni_sandbox_alloc(void);
 void quic_sni_sandbox_exchange(void);
 void quic_sni_sandbox_free(void);
+void slowscan_sandbox_exchange(void);
+void slowscan_sandbox_free(void);
 
 #endif
