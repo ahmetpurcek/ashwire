@@ -214,6 +214,63 @@ int agent_config_save(const AgentConfig *cfg) {
     return 0;
 }
 
+/* ---------- Agent identity ----------
+ * The shared token says "one of ours", this key says which one. It is created on
+ * first start and stored next to agent.conf. The server gets it once, at enrolment;
+ * afterwards the agent only proves that it has it. */
+#ifndef _WIN32
+int agent_random_bytes(unsigned char *out, size_t n) {
+    FILE *f = fopen("/dev/urandom", "rb");
+    if (!f) return -1;
+    size_t got = fread(out, 1, n, f);
+    fclose(f);
+    return got == n ? 0 : -1;
+}
+#endif
+
+typedef struct { char id[33]; char key[65]; } AgentIdentity;
+
+static int identity_path(char *out, size_t sz) {
+    if (agent_config_path(out, sz) != 0) return -1;
+    size_t n = strlen(out);
+    if (n < 5) return -1;
+    memcpy(out + n - 5, ".id", 4);           /* agent.conf -> agent.id */
+    return 0;
+}
+
+static int identity_create(AgentIdentity *me) {
+    unsigned char rnd[48];
+    if (agent_random_bytes(rnd, sizeof(rnd)) != 0) return -1;
+    for (int i = 0; i < 48; i++)
+        snprintf((i < 16 ? me->id + i * 2 : me->key + (i - 16) * 2), 3, "%02x", rnd[i]);
+    char path[512];
+    if (identity_path(path, sizeof(path)) != 0) return 0;
+    remove(path);
+#ifndef _WIN32
+    mode_t old = umask(077);
+#endif
+    FILE *f = fopen(path, "w");
+#ifndef _WIN32
+    umask(old);
+#endif
+    if (!f) {
+        fprintf(stderr, "[AGENT] Cannot store identity in %s, the server will list a new agent after a restart\n", path);
+        return 0;
+    }
+    fprintf(f, "%s %s\n", me->id, me->key);
+    fclose(f);
+    return 0;
+}
+
+static int identity_load(AgentIdentity *me) {
+    char path[512];
+    FILE *f = identity_path(path, sizeof(path)) == 0 ? fopen(path, "r") : NULL;
+    int ok = f && fscanf(f, "%32[0-9a-f] %64[0-9a-f]", me->id, me->key) == 2 &&
+             strlen(me->id) == 32 && strlen(me->key) == 64;
+    if (f) fclose(f);
+    return ok ? 0 : identity_create(me);
+}
+
 /* ---------- Local Store-and-Forward Disk Ring Buffer (Offline Resilience) ---------- */
 #define AGENT_SPOOL_MAX_BYTES (2 * 1024 * 1024)
 
@@ -367,6 +424,14 @@ static int run_session_loop(AgentConfig cfg, int duration_sec, int stop_on_auth_
     }
     if (cfg.interval_ms < 200) cfg.interval_ms = 200;
 
+    AgentIdentity me;
+    memset(&me, 0, sizeof(me));
+    if (identity_load(&me) != 0) {
+        status_set(AGENT_STATE_CONN_ERROR, "Cannot create an agent identity");
+        return 1;
+    }
+    int renewals = 0;
+
     agent_config_refresh_identity(&cfg);
     agent_kernel_events_start();
 
@@ -458,21 +523,47 @@ static int run_session_loop(AgentConfig cfg, int duration_sec, int stop_on_auth_
             }
         }
 
-        char h_esc[96], ip_esc[96], mac_esc[48], auth_msg[768];
+        char proof[65] = {0};
+        if (agent_hmac_sha256_hex(me.key, nonce, proof) != 0) {
+            agent_tls_close(conn);
+            status_set(AGENT_STATE_CONN_ERROR, "Crypto HMAC error");
+            exit_rc = 1;
+            break;
+        }
+
+        char h_esc[96], ip_esc[96], mac_esc[48], auth_msg[1024];
         json_esc(cfg.hostname, h_esc, sizeof(h_esc));
         json_esc(cfg.ip, ip_esc, sizeof(ip_esc));
         json_esc(cfg.mac, mac_esc, sizeof(mac_esc));
         snprintf(auth_msg, sizeof(auth_msg),
                  "{\"type\":\"auth\",\"hmac\":\"%s\",\"host\":\"%s\",\"os\":\"%s\","
-                 "\"ip\":\"%s\",\"mac\":\"%s\",\"mode\":\"%s\"}\n",
-                 hmac_hex, h_esc, agent_os_name(), ip_esc, mac_esc, agent_telemetry_mode());
+                 "\"ip\":\"%s\",\"mac\":\"%s\",\"mode\":\"%s\",\"agent_id\":\"%s\",\"proof\":\"%s\"}\n",
+                 hmac_hex, h_esc, agent_os_name(), ip_esc, mac_esc, agent_telemetry_mode(), me.id, proof);
 
-        if (agent_tls_send_all(conn, auth_msg, strlen(auth_msg)) != 0 ||
-            agent_tls_readline(conn, line, sizeof(line)) <= 0 ||
-            !json_get_str(line, "type", type, sizeof(type)) ||
-            strcmp(type, "auth_ok") != 0) {
+        int answered = agent_tls_send_all(conn, auth_msg, strlen(auth_msg)) == 0 &&
+                       agent_tls_readline(conn, line, sizeof(line)) > 0 &&
+                       json_get_str(line, "type", type, sizeof(type));
+        if (answered && strcmp(type, "enroll") == 0) {
+            snprintf(auth_msg, sizeof(auth_msg), "{\"type\":\"enroll\",\"key\":\"%s\"}\n", me.key);
+            answered = agent_tls_send_all(conn, auth_msg, strlen(auth_msg)) == 0 &&
+                       agent_tls_readline(conn, line, sizeof(line)) > 0 &&
+                       json_get_str(line, "type", type, sizeof(type));
+        }
+        char reason[48] = {0};
+        if (answered) json_get_str(line, "reason", reason, sizeof(reason));
+        /* This machine was cloned from one that is online: become our own agent. */
+        if (answered && strcmp(reason, "duplicate_identity") == 0 && renewals++ < 3 &&
+            identity_create(&me) == 0) {
             agent_tls_close(conn);
-            status_set(AGENT_STATE_AUTH_ERROR, "Authentication rejected — check Secret Token or mTLS cert");
+            if (!cfg.quiet) fprintf(stderr, "[AGENT] Identity is in use by another machine, created a new one\n");
+            continue;
+        }
+        if (!answered || strcmp(type, "auth_ok") != 0) {
+            agent_tls_close(conn);
+            status_set(AGENT_STATE_AUTH_ERROR,
+                       strcmp(reason, "identity_mismatch") == 0
+                           ? "Server knows this agent identity with another key — delete agent.id to enrol again"
+                           : "Authentication rejected — check Secret Token or mTLS cert");
             if (!cfg.quiet) fprintf(stderr, "[AGENT] Authentication rejected by %s\n", cfg.server);
             exit_rc = 3;
             if (stop_on_auth_err) break;

@@ -63,6 +63,7 @@ int         agent_collect_conns(AgentConn *out, int max);
 int         agent_collect_execs(AgentExecItem *out, int max);
 int         agent_collect_dns(AgentDnsItem *out, int max);
 void        agent_sleep_ms(int ms);
+int         agent_random_bytes(unsigned char *out, size_t n);
 
 /* Platform-specific config/spool paths & auto-start at boot/startup */
 int         agent_config_path(char *out, size_t sz);

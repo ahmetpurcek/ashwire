@@ -20,13 +20,18 @@ static void tls_close(Tls *t) {
     t->fd = -1; t->ssl = NULL; t->ctx = NULL;
 }
 
-static int tls_open(Tls *t, int port) {
+static int tls_open_from(Tls *t, int port, const char *from) {
     memset(t, 0, sizeof(*t));
     t->fd = socket(AF_INET, SOCK_STREAM | SOCK_CLOEXEC, 0);
     struct sockaddr_in sa = {.sin_family = AF_INET, .sin_port = htons((uint16_t)port),
                              .sin_addr.s_addr = htonl(INADDR_LOOPBACK)};
     struct timeval tv = {10, 0};
     setsockopt(t->fd, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv));
+    if (from) {
+        struct sockaddr_in me = {.sin_family = AF_INET};
+        inet_pton(AF_INET, from, &me.sin_addr);
+        if (bind(t->fd, (struct sockaddr *)&me, sizeof(me)) != 0) { tls_close(t); return -1; }
+    }
     if (connect(t->fd, (struct sockaddr *)&sa, sizeof(sa)) == 0 &&
         (t->ctx = SSL_CTX_new(TLS_client_method())) && (t->ssl = SSL_new(t->ctx)) &&
         SSL_set_fd(t->ssl, t->fd) == 1 && SSL_connect(t->ssl) == 1)
@@ -34,6 +39,8 @@ static int tls_open(Tls *t, int port) {
     tls_close(t);
     return -1;
 }
+
+static int tls_open(Tls *t, int port) { return tls_open_from(t, port, NULL); }
 
 /* ---- HTTPS ---- */
 
@@ -88,23 +95,45 @@ static int read_line(SSL *s, char *out, int sz) {
     return n;
 }
 
+static char g_refusal[64];
+const char *lab_agent_refusal(void) { return g_refusal; }
+
+static void hmac_hex(const char *key, const char *msg, char hex[65]) {
+    unsigned char md[32];
+    unsigned n = 0;
+    HMAC(EVP_sha256(), key, (int)strlen(key), (const unsigned char *)msg, strlen(msg), md, &n);
+    for (int i = 0; i < 32; i++) snprintf(hex + i * 2, 3, "%02x", md[i]);
+}
+
 LabAgent *lab_agent_connect(int port, const char *token, const LabAgentId *id) {
     LabAgent *a = (LabAgent *)calloc(1, sizeof(*a));
     char line[1024], nonce[128] = "";
-    if (tls_open(&a->t, port) != 0) { free(a); return NULL; }
+    g_refusal[0] = '\0';
+    if (tls_open_from(&a->t, port, id->from) != 0) { free(a); return NULL; }
     read_line(a->t.ssl, line, sizeof(line));
     const char *np = strstr(line, "\"nonce\":\"");
     if (np) sscanf(np + 9, "%127[^\"]", nonce);
-    unsigned char mac[32];
-    unsigned ml = 0;
-    HMAC(EVP_sha256(), token, (int)strlen(token), (const unsigned char *)nonce, strlen(nonce), mac, &ml);
-    char hex[65];
-    for (int i = 0; i < 32; i++) snprintf(hex + i * 2, 3, "%02x", mac[i]);
+    char hex[65], aid[65], key[65], proof[65];
+    hmac_hex(token, nonce, hex);
+    hmac_hex("lab-id", id->mac, aid);
+    aid[32] = '\0';
+    hmac_hex("lab-key", id->mac, key);
+    if (id->id) snprintf(aid, sizeof(aid), "%s", id->id);
+    if (id->key) snprintf(key, sizeof(key), "%s", id->key);
+    hmac_hex(key, nonce, proof);
     snprintf(line, sizeof(line),
-             "{\"type\":\"auth\",\"hmac\":\"%s\",\"host\":\"%s\",\"os\":\"%s\",\"ip\":\"%s\",\"mac\":\"%s\",\"mode\":\"proc\"}",
-             hex, id->host, id->os, id->ip, id->mac);
+             "{\"type\":\"auth\",\"hmac\":\"%s\",\"host\":\"%s\",\"os\":\"%s\",\"ip\":\"%s\",\"mac\":\"%s\",\"mode\":\"proc\","
+             "\"agent_id\":\"%s\",\"proof\":\"%s\"}",
+             hex, id->host, id->os, id->ip, id->mac, aid, proof);
     lab_agent_send(a, line);
     read_line(a->t.ssl, line, sizeof(line));
+    if (strstr(line, "\"enroll\"")) {
+        snprintf(line, sizeof(line), "{\"type\":\"enroll\",\"key\":\"%s\"}", key);
+        lab_agent_send(a, line);
+        read_line(a->t.ssl, line, sizeof(line));
+    }
+    const char *why = strstr(line, "\"reason\":\"");
+    if (why) sscanf(why + 10, "%63[^\"]", g_refusal);
     if (!strstr(line, "auth_ok")) { lab_agent_close(a); return NULL; }
     return a;
 }

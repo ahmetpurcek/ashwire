@@ -22,6 +22,8 @@ interface AgentServerInfo {
 }
 
 interface AgentHost {
+  agent_id: string;
+  reported_ip?: string;
   connected: boolean;
   hostname: string;
   os: string;
@@ -435,8 +437,8 @@ export function SensorsPage({ isAdmin }: { isAdmin: boolean }) {
                       </tr>
                     ) : (
                       agents.map((a, i) => (
-                        <tr key={i}>
-                          <td>
+                        <tr key={a.agent_id || i}>
+                          <td title={`Agent ID: ${a.agent_id}`}>
                             <span className="sensors-host-cell">
                               <span className={`dot ${a.connected ? 'dot-signal' : ''}`} />
                               <strong>{a.hostname}</strong>
@@ -459,6 +461,11 @@ export function SensorsPage({ isAdmin }: { isAdmin: boolean }) {
                           <td className="mono">
                             {a.ip}
                             {a.mac ? <span className="muted"> · {a.mac}</span> : null}
+                            {a.reported_ip && a.reported_ip !== a.ip ? (
+                              <div className="muted sensors-meta-sm" title="Alerts use the address the agent connects from">
+                                reports {a.reported_ip}
+                              </div>
+                            ) : null}
                           </td>
                           <td className="mono muted sensors-meta-sm">
                             {a.active_conns} conns · {formatNum(a.events_rx)} ev
@@ -467,7 +474,27 @@ export function SensorsPage({ isAdmin }: { isAdmin: boolean }) {
                               : ''}{' '}
                             · {formatUnixTime(a.last_seen)}
                           </td>
-                          <td className="cell-right mono">{a.alerts_raised}</td>
+                          <td className="cell-right mono">
+                            {a.alerts_raised}
+                            {!a.connected && (
+                              <button
+                                type="button"
+                                className="btn btn-sm"
+                                style={{ marginLeft: 8 }}
+                                title="Remove the record of a device that is gone"
+                                onClick={async () => {
+                                  try {
+                                    await api.post('/api/sensors/agents/forget', { agent_id: a.agent_id });
+                                    setAgents((cur) => cur.filter((x) => x.agent_id !== a.agent_id));
+                                  } catch (e) {
+                                    push(e instanceof Error ? e.message : 'Could not remove the record', 'error');
+                                  }
+                                }}
+                              >
+                                Remove
+                              </button>
+                            )}
+                          </td>
                         </tr>
                       ))
                     )}

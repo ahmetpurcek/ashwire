@@ -41,6 +41,7 @@
 #endif
 
 #define AS_MAX_BASELINE_PORTS 512
+#define AS_DUP_PROBE_MS 2500   /* below the 4 s the agent waits for an answer */
 
 typedef struct {
     uint16_t port;
@@ -49,6 +50,7 @@ typedef struct {
 
 typedef struct {
     AgentHostInfo  info;
+    char           key[65];        /* proves agent_id; empty when a client certificate does */
     int            active_fd;
     AgentListenKey known_listen[AS_MAX_BASELINE_PORTS];
     int            known_listen_n;
@@ -362,63 +364,197 @@ static void as_persist_agent_device(const char *hostname, const char *os,
                           vendor, os_pretty, "Endpoint Agent", time(NULL));
 }
 
-static int as_find_or_alloc_agent_locked(const char *hostname, const char *os,
-                                         const char *ip, const char *mac,
-                                         const char *peer_ip) {
+/* ---- identity registry: <config>/agents.tsv, holds keys, mode 0600 ---- */
+
+static int as_registry_path(char *out, size_t sz) {
+    char dir[448] = "";
+    if (ash_config_dir(dir, sizeof(dir)) != 0) return -1;
+    ash_ensure_dir(dir, 0700);
+    snprintf(out, sz, "%s/agents.tsv", dir);
+    return 0;
+}
+
+static void as_registry_save_locked(void) {
+    char path[512], tmp[520];
+    if (as_registry_path(path, sizeof(path)) != 0) return;
+    snprintf(tmp, sizeof(tmp), "%s.tmp", path);
+    int fd = open(tmp, O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0600);
+    FILE *f = fd >= 0 ? fdopen(fd, "w") : NULL;
+    if (!f) { if (fd >= 0) close(fd); return; }
     for (int i = 0; i < AGENT_MAX_HOSTS; i++) {
-        if (g_as_agents[i].info.active &&
-            ((mac && mac[0] && g_as_agents[i].info.mac[0] &&
-              strcasecmp(g_as_agents[i].info.mac, mac) == 0) ||
-             (hostname[0] && strcmp(g_as_agents[i].info.hostname, hostname) == 0) ||
-             (ip[0] && strcmp(g_as_agents[i].info.ip, ip) == 0))) {
-            AgentSlot *s = &g_as_agents[i];
-            s->info.connected = 1;
-            s->info.last_seen = time(NULL);
-            if (hostname && hostname[0]) snprintf(s->info.hostname, sizeof(s->info.hostname), "%.47s", hostname);
-            if (os && os[0]) snprintf(s->info.os, sizeof(s->info.os), "%.15s", os);
-            if (ip && ip[0]) snprintf(s->info.ip, sizeof(s->info.ip), "%.45s", ip);
-            if (mac && mac[0]) snprintf(s->info.mac, sizeof(s->info.mac), "%.17s", mac);
-            if (peer_ip && peer_ip[0]) snprintf(s->info.peer_ip, sizeof(s->info.peer_ip), "%.45s", peer_ip);
-            return i;
-        }
+        const AgentHostInfo *a = &g_as_agents[i].info;
+        if (!a->active) continue;
+        fprintf(f, "%s\t%s\t%lld\t%lld\t%s\t%s\t%s\t%s\n", a->agent_id, g_as_agents[i].key,
+                (long long)a->first_seen, (long long)a->last_seen, a->os, a->ip, a->mac, a->hostname);
     }
-    for (int i = 0; i < AGENT_MAX_HOSTS; i++) {
-        if (!g_as_agents[i].info.active) {
-            AgentSlot *s = &g_as_agents[i];
-            memset(s, 0, sizeof(*s));
-            s->info.active = 1;
-            s->info.connected = 1;
-            s->info.first_seen = time(NULL);
-            s->info.last_seen = s->info.first_seen;
-            snprintf(s->info.hostname, sizeof(s->info.hostname), "%.47s",
-                     hostname[0] ? hostname : peer_ip);
-            snprintf(s->info.os, sizeof(s->info.os), "%.15s", os[0] ? os : "unknown");
-            snprintf(s->info.ip, sizeof(s->info.ip), "%.45s", ip[0] ? ip : peer_ip);
-            if (mac && mac[0]) snprintf(s->info.mac, sizeof(s->info.mac), "%.17s", mac);
-            snprintf(s->info.peer_ip, sizeof(s->info.peer_ip), "%.45s", peer_ip);
-            return i;
-        }
+    int bad = ferror(f);
+    if (fclose(f) != 0 || bad || rename(tmp, path) != 0) remove(tmp);
+}
+
+static void as_registry_load_locked(void) {
+    char path[512], line[512];
+    if (as_registry_path(path, sizeof(path)) != 0) return;
+    FILE *f = fopen(path, "r");
+    if (!f) return;
+    for (int n = 0; n < AGENT_MAX_HOSTS && fgets(line, sizeof(line), f);) {
+        line[strcspn(line, "\r\n")] = '\0';
+        char *rest = line, *v[8];
+        int k = 0;
+        while (k < 8 && (v[k] = strsep(&rest, "\t"))) k++;
+        if (k < 8 || !v[0][0]) continue;
+        AgentSlot *s = &g_as_agents[n++];
+        s->info.active = 1;
+        s->info.first_seen = (time_t)atoll(v[2]);
+        s->info.last_seen = (time_t)atoll(v[3]);
+        snprintf(s->info.agent_id, sizeof(s->info.agent_id), "%s", v[0]);
+        snprintf(s->key, sizeof(s->key), "%s", v[1]);
+        snprintf(s->info.os, sizeof(s->info.os), "%s", v[4]);
+        snprintf(s->info.ip, sizeof(s->info.ip), "%s", v[5]);
+        snprintf(s->info.mac, sizeof(s->info.mac), "%s", v[6]);
+        snprintf(s->info.hostname, sizeof(s->info.hostname), "%s", v[7]);
     }
+    fclose(f);
+}
+
+static int as_find_agent_locked(const char *id) {
+    for (int i = 0; i < AGENT_MAX_HOSTS; i++)
+        if (g_as_agents[i].info.active && strcmp(g_as_agents[i].info.agent_id, id) == 0) return i;
     return -1;
 }
+
+/* A free slot, or the one that has been offline the longest. -1: all connected. */
+static int as_alloc_agent_locked(const char *id, const char *key) {
+    int pick = -1;
+    for (int i = 0; i < AGENT_MAX_HOSTS; i++) {
+        const AgentHostInfo *a = &g_as_agents[i].info;
+        if (!a->active) { pick = i; break; }
+        if (!a->connected && g_as_agents[i].active_fd < 0 &&
+            (pick < 0 || a->last_seen < g_as_agents[pick].info.last_seen)) pick = i;
+    }
+    if (pick < 0) return -1;
+    AgentSlot *s = &g_as_agents[pick];
+    memset(s, 0, sizeof(*s));
+    s->active_fd = -1;
+    s->info.active = 1;
+    s->info.first_seen = s->info.last_seen = time(NULL);
+    snprintf(s->info.agent_id, sizeof(s->info.agent_id), "%s", id);
+    snprintf(s->key, sizeof(s->key), "%s", key);
+    return pick;
+}
+
+/* An agent may name any address it likes, so the one its connection comes from
+ * counts. Only on loopback (agent on this machine, tunnel) is there nothing to
+ * compare with. */
+static void as_set_address_locked(AgentHostInfo *a, const char *claimed) {
+    if (claimed && claimed[0]) snprintf(a->reported_ip, sizeof(a->reported_ip), "%.45s", claimed);
+    const char *ip = as_is_loopback_ip(a->peer_ip) && a->reported_ip[0] ? a->reported_ip : a->peer_ip;
+    snprintf(a->ip, sizeof(a->ip), "%s", ip);
+}
+
+/* Labels come from the network and end up in a tab separated file. */
+static void as_clean_label(char *s) {
+    for (; *s; s++) if ((unsigned char)*s < 0x20 || *s == 0x7f) *s = '_';
+}
+
+/* The MAC on the wire if the agent is on our segment. Otherwise its claim, and
+ * then it must not rewrite a device we already know. */
+static void as_persist_verified(const char *hostname, const char *os, const char *ip,
+                                const char *peer_ip, const char *claimed_mac) {
+    char mac[18] = "";
+    if (as_is_loopback_ip(peer_ip) || platform_get_mac_for_ip(peer_ip, NULL, mac, sizeof(mac)) != 0) {
+        if (!as_is_loopback_ip(peer_ip) && storage_is_ready() && claimed_mac[0] &&
+            storage_get_device_first_seen(claimed_mac) > 0) return;
+        snprintf(mac, sizeof(mac), "%s", claimed_mac);
+    }
+    as_persist_agent_device(hostname, os, ip, mac);
+}
+
+#ifdef HAVE_OPENSSL
+static int as_hmac_ok(const char *key, const char *msg, const char *got_hex) {
+    static const char hx[] = "0123456789abcdef";
+    unsigned char md[32];
+    unsigned int n = 0;
+    char hex[64];
+    if (!HMAC(EVP_sha256(), key, (int)strlen(key), (const unsigned char *)msg, strlen(msg), md, &n) || n != 32)
+        return 0;
+    for (int i = 0; i < 32; i++) { hex[i * 2] = hx[md[i] >> 4]; hex[i * 2 + 1] = hx[md[i] & 0x0F]; }
+    return strlen(got_hex) == 64 && CRYPTO_memcmp(got_hex, hex, 64) == 0;
+}
+
+static int as_is_hex(const char *s, size_t len) {
+    return strlen(s) == len && strspn(s, "0123456789abcdef") == len;
+}
+
+static void as_alert_identity_mismatch(const char *peer_ip, const char *host, const char *owner) {
+    IdsGuiAlert al;
+    memset(&al, 0, sizeof(al));
+    snprintf(al.sig_name, sizeof(al.sig_name), "Agent Identity Mismatch");
+    snprintf(al.src_ip, sizeof(al.src_ip), "%.45s", peer_ip);
+    snprintf(al.dst_ip, sizeof(al.dst_ip), "0.0.0.0");
+    al.score = 0.65;
+    snprintf(al.severity, sizeof(al.severity), "MEDIUM");
+    al.confidence = 80;
+    al.direction = IDS_DIR_LATERAL;
+    snprintf(al.mitre_tactic, sizeof(al.mitre_tactic), "Defense Evasion");
+    snprintf(al.mitre_id, sizeof(al.mitre_id), "T1036");
+    snprintf(al.sensor_id, sizeof(al.sensor_id), "local");
+    snprintf(al.description, sizeof(al.description),
+             "\"%.30s\" used the agent identity of \"%.30s\" without its key; refused", host, owner);
+    ids_ingest_remote_alert(&al);
+    platform_mutex_lock(&g_as_lock);
+    g_as_alerts++;
+    platform_mutex_unlock(&g_as_lock);
+}
+
+/* Is the identity in use by another machine right now? A cloned machine keeps
+ * sending; a connection that was cut stays silent, apart from what was still on
+ * its way, so two events some time apart are needed. Silent ones are closed. */
+static int as_identity_in_use(int slot) {
+    platform_mutex_lock(&g_as_lock);
+    AgentSlot *s = &g_as_agents[slot];
+    int old_fd = s->active_fd;
+    uint64_t seen = s->info.events_rx;
+    int first = -1;
+    platform_mutex_unlock(&g_as_lock);
+    for (int w = 0; old_fd >= 0 && w < AS_DUP_PROBE_MS && g_as_run; w += 50) {
+        platform_sleep_ms(50);
+        platform_mutex_lock(&g_as_lock);
+        int gone = s->active_fd != old_fd, moved = s->info.events_rx != seen;
+        seen = s->info.events_rx;
+        platform_mutex_unlock(&g_as_lock);
+        if (gone) break;
+        if (moved && first < 0) first = w;
+        else if (moved && w - first >= 400) return 1;
+    }
+    platform_mutex_lock(&g_as_lock);
+    if (s->active_fd >= 0) shutdown(s->active_fd, SHUT_RDWR);
+    platform_mutex_unlock(&g_as_lock);
+    return 0;
+}
+#endif
 
 static void as_handle_event(int slot_idx, const char *line) {
     char type[32] = {0};
     if (!as_json_str(line, "type", type, sizeof(type))) return;
 
-    char host[48] = {0}, agent_ip[46] = {0};
+    char host[48] = {0}, agent_ip[46] = {0}, tag[8] = {0};
     platform_mutex_lock(&g_as_lock);
     if (slot_idx >= 0 && slot_idx < AGENT_MAX_HOSTS) {
         g_as_agents[slot_idx].info.last_seen = time(NULL);
         g_as_agents[slot_idx].info.events_rx++;
         snprintf(host, sizeof(host), "%s", g_as_agents[slot_idx].info.hostname);
         snprintf(agent_ip, sizeof(agent_ip), "%s", g_as_agents[slot_idx].info.ip);
+        for (int i = 0; i < AGENT_MAX_HOSTS; i++)
+            if (i != slot_idx && g_as_agents[i].info.active && strcmp(g_as_agents[i].info.hostname, host) == 0) {
+                snprintf(tag, sizeof(tag), "#%.4s", g_as_agents[slot_idx].info.agent_id);
+                break;
+            }
     }
     g_as_events++;
     platform_mutex_unlock(&g_as_lock);
 
     char sensor_id[32];
-    snprintf(sensor_id, sizeof(sensor_id), "agent:%.24s", host[0] ? host : "host");
+    snprintf(sensor_id, sizeof(sensor_id), "agent:%.*s%s", tag[0] ? 19 : 24, host[0] ? host : "host", tag);
 
     if (strcmp(type, "conn") == 0) {
         char sip[46] = {0}, dip[46] = {0}, proc[64] = {0}, user[32] = {0}, exe[160] = {0}, state[16] = "ESTAB";
@@ -443,7 +579,9 @@ static void as_handle_event(int slot_idx, const char *line) {
         as_json_num(line, "rx_bytes", &rx_b);
         as_json_num(line, "tx_pkts", &tx_p);
         as_json_num(line, "rx_pkts", &rx_p);
-        if (!sip[0]) snprintf(sip, sizeof(sip), "%s", agent_ip);
+        /* An agent speaks for its own host only, whatever source it reports. */
+        if (agent_ip[0] && !(as_is_loopback_ip(sip) && as_is_loopback_ip(dip)))
+            snprintf(sip, sizeof(sip), "%s", agent_ip);
         if (!dip[0]) return;
 
         uint64_t total_b = (tx_b > 0 || rx_b > 0) ? (uint64_t)(tx_b + rx_b)
@@ -712,6 +850,10 @@ static void as_handle_event(int slot_idx, const char *line) {
         as_json_str(line, "mac", mac, sizeof(mac));
         as_json_str(line, "host", hb_host, sizeof(hb_host));
         as_json_str(line, "mode", tmode, sizeof(tmode));
+        as_clean_label(mac);
+        as_clean_label(ip);
+        as_clean_label(hb_host);
+        char cur_peer[46] = {0};
         char cur_host[48] = {0}, cur_os[16] = {0}, cur_ip[46] = {0}, cur_mac[18] = {0};
         int identity_changed = 0;
         platform_mutex_lock(&g_as_lock);
@@ -720,8 +862,8 @@ static void as_handle_event(int slot_idx, const char *line) {
             ai->active_conns = (uint32_t)conns;
             if (listn > 0) ai->listen_ports = (uint32_t)listn;
             if (tmode[0]) snprintf(ai->telemetry_mode, sizeof(ai->telemetry_mode), "%.31s", tmode);
-            if (ip[0] && strcmp(ai->ip, ip) != 0) {
-                snprintf(ai->ip, sizeof(ai->ip), "%.45s", ip);
+            if (ip[0] && strcmp(ai->reported_ip, ip) != 0) {
+                as_set_address_locked(ai, ip);
                 identity_changed = 1;
             }
             if (mac[0] && strcasecmp(ai->mac, mac) != 0) {
@@ -736,12 +878,14 @@ static void as_handle_event(int slot_idx, const char *line) {
             snprintf(cur_os, sizeof(cur_os), "%s", ai->os);
             snprintf(cur_ip, sizeof(cur_ip), "%s", ai->ip);
             snprintf(cur_mac, sizeof(cur_mac), "%s", ai->mac);
+            snprintf(cur_peer, sizeof(cur_peer), "%s", ai->peer_ip);
+            if (identity_changed) as_registry_save_locked();
             if (++g_as_agents[slot_idx].baseline_ticks >= 3)
                 g_as_agents[slot_idx].baseline_done = 1;
         }
         platform_mutex_unlock(&g_as_lock);
         if (identity_changed)
-            as_persist_agent_device(cur_host, cur_os, cur_ip, cur_mac);
+            as_persist_verified(cur_host, cur_os, cur_ip, cur_peer, cur_mac);
     }
 }
 
@@ -824,6 +968,7 @@ static void *as_client_thread(void *arg) {
     char auth_line[1024] = {0};
     if (as_readline(fd, ssl_ptr, auth_line, sizeof(auth_line), &g_as_run) <= 0) goto cleanup;
 
+    char agent_id[48] = {0}, proof[96] = {0}, key[96] = {0};
     char got_hmac[96] = {0}, host[48] = {0}, os[16] = {0}, ip[46] = {0}, mac[18] = {0}, tmode[32] = {0};
     as_json_str(auth_line, "hmac", got_hmac, sizeof(got_hmac));
     as_json_str(auth_line, "host", host, sizeof(host));
@@ -831,40 +976,85 @@ static void *as_client_thread(void *arg) {
     as_json_str(auth_line, "ip", ip, sizeof(ip));
     as_json_str(auth_line, "mac", mac, sizeof(mac));
     as_json_str(auth_line, "mode", tmode, sizeof(tmode));
+    as_json_str(auth_line, "agent_id", agent_id, sizeof(agent_id));
+    as_json_str(auth_line, "proof", proof, sizeof(proof));
+    as_clean_label(host);
+    as_clean_label(os);
+    as_clean_label(ip);
+    as_clean_label(mac);
 
     /* If valid non-revoked mTLS cert was presented, allow empty HMAC or verify HMAC if provided */
-    if (!mtls_ok || got_hmac[0]) {
-        unsigned char exp[32];
-        unsigned int elen = 0;
-        HMAC(EVP_sha256(), g_as_token, (int)strlen(g_as_token),
-             (const unsigned char *)nonce, strlen(nonce), exp, &elen);
-        char exp_hex[65];
-        for (unsigned int i = 0; i < elen && i < 32; i++) {
-            exp_hex[i * 2]     = hx[exp[i] >> 4];
-            exp_hex[i * 2 + 1] = hx[exp[i] & 0x0F];
-        }
-        exp_hex[64] = '\0';
-
-        if (strlen(got_hmac) != 64 || CRYPTO_memcmp(got_hmac, exp_hex, 64) != 0) {
-            as_send_all(fd, ssl_ptr, "{\"type\":\"auth_err\",\"reason\":\"invalid_token\"}\n");
-            goto cleanup;
-        }
+    if ((!mtls_ok || got_hmac[0]) && !as_hmac_ok(g_as_token, nonce, got_hmac)) {
+        as_send_all(fd, ssl_ptr, "{\"type\":\"auth_err\",\"reason\":\"invalid_token\"}\n");
+        goto cleanup;
     }
 
     if (!host[0] && peer_cn[0]) snprintf(host, sizeof(host), "%.47s", peer_cn);
 
+    /* Who is it? The shared token only says "one of ours". Each agent also holds
+     * its own key, registered at first contact and proven on every connection. */
     int slot = -1;
+    int by_cert = mtls_ok && peer_serial[0] && !agent_id[0];
+    if (by_cert) {
+        snprintf(agent_id, sizeof(agent_id), "cert-%s", peer_serial);
+    } else if (!as_is_hex(agent_id, 32)) {
+        as_send_all(fd, ssl_ptr, "{\"type\":\"auth_err\",\"reason\":\"identity_required\"}\n");
+        goto cleanup;
+    }
     platform_mutex_lock(&g_as_lock);
-    slot = as_find_or_alloc_agent_locked(host, os, ip, mac, peer_ip);
+    slot = as_find_agent_locked(agent_id);
+    if (slot >= 0) snprintf(key, sizeof(key), "%s", g_as_agents[slot].key);
+    platform_mutex_unlock(&g_as_lock);
+
+    if (!by_cert && slot < 0) {
+        char enr[256] = {0};
+        if (as_send_all(fd, ssl_ptr, "{\"type\":\"enroll\"}\n") != 0 ||
+            as_readline(fd, ssl_ptr, enr, sizeof(enr), &g_as_run) <= 0) goto cleanup;
+        as_json_str(enr, "key", key, sizeof(key));
+        if (!as_is_hex(key, 64)) goto cleanup;
+    }
+    if (!by_cert && !as_hmac_ok(key, nonce, proof)) {
+        char owner[48] = "";
+        platform_mutex_lock(&g_as_lock);
+        if (slot >= 0) snprintf(owner, sizeof(owner), "%s", g_as_agents[slot].info.hostname);
+        platform_mutex_unlock(&g_as_lock);
+        if (slot >= 0) as_alert_identity_mismatch(peer_ip, host, owner);
+        as_send_all(fd, ssl_ptr, "{\"type\":\"auth_err\",\"reason\":\"identity_mismatch\"}\n");
+        goto cleanup;
+    }
+    if (slot >= 0 && as_identity_in_use(slot)) {
+        as_send_all(fd, ssl_ptr, "{\"type\":\"auth_err\",\"reason\":\"duplicate_identity\"}\n");
+        goto cleanup;
+    }
+
+    platform_mutex_lock(&g_as_lock);
+    slot = as_find_agent_locked(agent_id);   /* may have changed while unlocked */
+    if (slot >= 0 && strcmp(g_as_agents[slot].key, key) != 0) slot = -1;
+    else if (slot < 0) slot = as_alloc_agent_locked(agent_id, key);
     if (slot >= 0) {
-        g_as_agents[slot].active_fd = fd;
-        g_as_agents[slot].info.mtls_verified = mtls_ok;
-        snprintf(g_as_agents[slot].info.cert_serial, sizeof(g_as_agents[slot].info.cert_serial), "%.39s", peer_serial);
-        snprintf(g_as_agents[slot].info.cert_cn, sizeof(g_as_agents[slot].info.cert_cn), "%.63s", peer_cn);
-        if (tmode[0]) snprintf(g_as_agents[slot].info.telemetry_mode, sizeof(g_as_agents[slot].info.telemetry_mode), "%.31s", tmode);
+        AgentSlot *s = &g_as_agents[slot];
+        s->active_fd = fd;
+        s->info.connected = 1;
+        s->info.last_seen = time(NULL);
+        s->info.mtls_verified = mtls_ok;
+        snprintf(s->info.hostname, sizeof(s->info.hostname), "%.47s", host[0] ? host : peer_ip);
+        snprintf(s->info.os, sizeof(s->info.os), "%.15s", os[0] ? os : "unknown");
+        if (mac[0]) snprintf(s->info.mac, sizeof(s->info.mac), "%.17s", mac);
+        snprintf(s->info.peer_ip, sizeof(s->info.peer_ip), "%.45s", peer_ip);
+        s->info.reported_ip[0] = '\0';
+        as_set_address_locked(&s->info, ip);
+        snprintf(ip, sizeof(ip), "%s", s->info.ip);
+        snprintf(s->info.cert_serial, sizeof(s->info.cert_serial), "%.39s", peer_serial);
+        snprintf(s->info.cert_cn, sizeof(s->info.cert_cn), "%.63s", peer_cn);
+        if (tmode[0]) snprintf(s->info.telemetry_mode, sizeof(s->info.telemetry_mode), "%.31s", tmode);
+        as_registry_save_locked();
     }
     platform_mutex_unlock(&g_as_lock);
-    as_persist_agent_device(host, os, ip[0] ? ip : peer_ip, mac);
+    if (slot < 0) {
+        as_send_all(fd, ssl_ptr, "{\"type\":\"auth_err\",\"reason\":\"server_full\"}\n");
+        goto cleanup;
+    }
+    as_persist_verified(host, os, ip, peer_ip, mac);
 
     char ok_msg[192];
     snprintf(ok_msg, sizeof(ok_msg),
@@ -894,6 +1084,7 @@ disconnect:
         if (g_as_agents[slot].active_fd == fd) {
             g_as_agents[slot].active_fd = -1;
             g_as_agents[slot].info.connected = 0;
+            as_registry_save_locked();
         }
         platform_mutex_unlock(&g_as_lock);
     }
@@ -1039,6 +1230,7 @@ void agent_server_init(void) {
     platform_mutex_lock(&g_as_lock);
     memset(g_as_agents, 0, sizeof(g_as_agents));
     for (int i = 0; i < AGENT_MAX_HOSTS; i++) g_as_agents[i].active_fd = -1;
+    as_registry_load_locked();
     g_as_events = 0;
     g_as_alerts = 0;
     if (!g_as_token[0]) as_load_or_persist_token();
@@ -1063,6 +1255,20 @@ int agent_server_disconnect_revoked(void) {
     platform_mutex_unlock(&g_as_lock);
     for (int i = 0; i < nf; i++) shutdown(fds[i], SHUT_RDWR);
     return kicked;
+}
+
+int agent_server_forget(const char *agent_id) {
+    if (!agent_id || !agent_id[0] || !g_as_lock_init) return -1;
+    platform_mutex_lock(&g_as_lock);
+    int i = as_find_agent_locked(agent_id);
+    int rc = i < 0 ? -1 : (g_as_agents[i].info.connected || g_as_agents[i].active_fd >= 0) ? -2 : 0;
+    if (rc == 0) {
+        memset(&g_as_agents[i], 0, sizeof(g_as_agents[i]));
+        g_as_agents[i].active_fd = -1;
+        as_registry_save_locked();
+    }
+    platform_mutex_unlock(&g_as_lock);
+    return rc;
 }
 
 int agent_server_start(const char *bind_ip, int port, const char *token) {

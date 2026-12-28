@@ -117,6 +117,10 @@ void agent_get_primary_mac(char *out, size_t sz) {
     free(addrs);
 }
 
+int agent_random_bytes(unsigned char *out, size_t n) {
+    return BCryptGenRandom(NULL, out, (ULONG)n, BCRYPT_USE_SYSTEM_PREFERRED_RNG) == 0 ? 0 : -1;
+}
+
 int agent_config_path(char *out, size_t sz) {
     if (!out || sz < 32) return -1;
     char appdata[MAX_PATH] = {0};

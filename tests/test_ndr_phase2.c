@@ -8,6 +8,7 @@
  *      HMAC-SHA256 + Cert Pinning + Live /proc ingestion + LOLBin/TI Process Attribution
  *      + Auto-Watchlist Zero-Spoof vs Manual Non-Agent separation
  */
+#include "app_config.h"
 #include "platform.h"
 #include "warden.h"
 #include "threat_intel.h"
@@ -333,11 +334,20 @@ static void send_mock_agent_attack(int port, const char *token) {
     for (int i = 0; i < 32; i++) { hex[i*2]=hx[mac[i]>>4]; hex[i*2+1]=hx[mac[i]&0x0F]; }
     hex[64] = '\0';
 
-    char auth[256];
+    static const char *my_key = "2222222222222222222222222222222222222222222222222222222222222222";
+    char proof[65];
+    HMAC(EVP_sha256(), my_key, 64, (const unsigned char *)nonce, 32, mac, &mlen);
+    for (int i = 0; i < 32; i++) snprintf(proof + i * 2, 3, "%02x", mac[i]);
+    char auth[512];
     snprintf(auth, sizeof(auth),
-             "{\"type\":\"auth\",\"hmac\":\"%s\",\"host\":\"win-fin-01\",\"os\":\"windows\",\"ip\":\"192.168.1.125\"}\n", hex);
+             "{\"type\":\"auth\",\"hmac\":\"%s\",\"host\":\"win-fin-01\",\"os\":\"windows\",\"ip\":\"192.168.1.125\","
+             "\"agent_id\":\"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\",\"proof\":\"%s\"}\n", hex, proof);
     assert(SSL_write(ssl, auth, (int)strlen(auth)) > 0);
     char ok[128] = {0};
+    assert(SSL_read(ssl, ok, sizeof(ok) - 1) > 0 && strstr(ok, "enroll") != NULL);
+    snprintf(auth, sizeof(auth), "{\"type\":\"enroll\",\"key\":\"%s\"}\n", my_key);
+    assert(SSL_write(ssl, auth, (int)strlen(auth)) > 0);
+    memset(ok, 0, sizeof(ok));
     assert(SSL_read(ssl, ok, sizeof(ok) - 1) > 0 && strstr(ok, "auth_ok") != NULL);
 
     /* Send LOLBin outbound + Threat Intel outbound with process attribution */
@@ -529,6 +539,9 @@ static void test_windows_agent_artifact(void) {
 
 int main(void) {
     setenv("XDG_DATA_HOME", "/tmp/ashwire_test_xdg2", 1);
+    setenv("XDG_CONFIG_HOME", "/tmp/ashwire_test_xdg2/config", 1);   /* the agent's identity */
+    ash_set_config_dir("/tmp/ashwire_test_xdg2/config/ashwire");
+    remove("/tmp/ashwire_test_xdg2/config/ashwire/agents.tsv");
     assert(platform_init() == 0);
     assert(storage_init_path(":memory:") == 0);
     test_live_xray_telemetry();

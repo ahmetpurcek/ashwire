@@ -29,7 +29,9 @@
 
 #define LAB_SKIP 77
 
-void lab_isolate(const char *test_name);   /* call first in main() */
+void lab_isolate(const char *test_name);
+/* Give the private loopback one more address. 0 on success. */
+int  lab_add_address(int n, const char *ip);   /* call first in main() */
 int  lab_finish(void);                     /* return this from main() */
 
 const char *lab_dir(void);                 /* throwaway root, removed by lab_finish */

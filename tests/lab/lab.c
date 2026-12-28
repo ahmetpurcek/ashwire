@@ -81,6 +81,19 @@ static int loopback_up(void) {
     return rc;
 }
 
+int lab_add_address(int n, const char *ip) {
+    if (!only_loopback()) return -1;
+    int fd = socket(AF_INET, SOCK_DGRAM | SOCK_CLOEXEC, 0);
+    struct ifreq ifr;
+    memset(&ifr, 0, sizeof(ifr));
+    snprintf(ifr.ifr_name, sizeof(ifr.ifr_name), "lo:%d", n);
+    struct sockaddr_in *sa = (struct sockaddr_in *)&ifr.ifr_addr;
+    sa->sin_family = AF_INET;
+    int rc = inet_pton(AF_INET, ip, &sa->sin_addr) == 1 ? ioctl(fd, SIOCSIFADDR, &ifr) : -1;
+    close(fd);
+    return rc;
+}
+
 static void skip(const char *why) {
     printf("SKIP %s: %s (errno: %s)\n", g_name, why, strerror(errno));
     fflush(stdout);
@@ -91,11 +104,8 @@ void lab_isolate(const char *test_name) {
     setvbuf(stdout, NULL, _IOLBF, 0);
     snprintf(g_name, sizeof(g_name), "%s", test_name);
 
-    /* An empty namespace created by an outer sandbox is as good as our own. */
-    if (!only_loopback()) {
-        unsigned uid = (unsigned)getuid(), gid = (unsigned)getgid();
-        if (unshare(CLONE_NEWUSER | CLONE_NEWNET) != 0)
-            skip("cannot create a private network namespace");
+    unsigned uid = (unsigned)getuid(), gid = (unsigned)getgid();
+    if (unshare(CLONE_NEWUSER | CLONE_NEWNET) == 0) {
         char map[64];
         write_file("/proc/self/setgroups", "deny");
         snprintf(map, sizeof(map), "%u %u 1", uid, uid);
@@ -103,6 +113,9 @@ void lab_isolate(const char *test_name) {
         snprintf(map, sizeof(map), "%u %u 1", gid, gid);
         if (write_file("/proc/self/gid_map", map) != 0) skip("cannot map gid");
         if (!only_loopback()) skip("namespace still shows real interfaces");
+    } else if (!only_loopback()) {
+        /* An empty namespace created by an outer sandbox is as good as our own. */
+        skip("cannot create a private network namespace");
     }
     if (loopback_up() != 0) skip("cannot bring loopback up");
 

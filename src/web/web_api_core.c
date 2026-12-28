@@ -819,7 +819,8 @@ int web_api_handle_core(struct mg_connection *conn, const WebReqCtx *ctx) {
     }
 
     if (strcmp(u, "/api/sensors/agents") == 0 && strcmp(m, "GET") == 0) {
-        AgentHostInfo agents[AGENT_MAX_HOSTS];
+        AgentHostInfo *agents = (AgentHostInfo *)calloc(AGENT_MAX_HOSTS, sizeof(*agents));
+        if (!agents) return web_send_error(conn, 500, "Out of memory");
         int n = agent_server_get_agents(agents, AGENT_MAX_HOSTS);
         AiBuf b; ai_buf_init(&b);
         ai_buf_append_str(&b, "{\"agents\":[");
@@ -828,9 +829,11 @@ int web_api_handle_core(struct mg_connection *conn, const WebReqCtx *ctx) {
             ai_buf_append_char(&b, '{');
             int f = 1;
             web_jb_kv_bool(&b, &f, "connected", agents[i].connected);
+            web_jb_kv_str(&b, &f, "agent_id", agents[i].agent_id);
             web_jb_kv_str(&b, &f, "hostname", agents[i].hostname);
             web_jb_kv_str(&b, &f, "os", agents[i].os);
             web_jb_kv_str(&b, &f, "ip", agents[i].ip);
+            web_jb_kv_str(&b, &f, "reported_ip", agents[i].reported_ip);
             web_jb_kv_str(&b, &f, "mac", agents[i].mac);
             web_jb_kv_bool(&b, &f, "mtls_verified", agents[i].mtls_verified);
             web_jb_kv_str(&b, &f, "cert_serial", agents[i].cert_serial);
@@ -846,9 +849,24 @@ int web_api_handle_core(struct mg_connection *conn, const WebReqCtx *ctx) {
             ai_buf_append_char(&b, '}');
         }
         ai_buf_append_str(&b, "]}");
+        free(agents);
         int rc = web_send_buf(conn, 200, &b);
         ai_buf_free(&b);
         return rc;
+    }
+
+    if (strcmp(u, "/api/sensors/agents/forget") == 0 && strcmp(m, "POST") == 0) {
+        if (!require_admin(conn, ctx)) return 403;
+        AiJsonVal *body = web_read_json(conn, 1024);
+        const char *v = body ? ai_json_obj_str(body, "agent_id") : NULL;
+        char id[48] = "";
+        if (v) snprintf(id, sizeof(id), "%.47s", v);
+        if (body) ai_json_free(body);
+        int rc = agent_server_forget(id);
+        if (rc == -2) return web_send_error(conn, 409, "Agent is still connected");
+        if (rc != 0) return web_send_error(conn, 404, "Agent not found");
+        web_auth_audit(&ctx->session, ctx->client_ip, "sensors.agent_forget", id, "", 200);
+        return web_send_ok(conn, "Agent record removed");
     }
 
     if (strcmp(u, "/api/sensors/agents/events") == 0 && strcmp(m, "GET") == 0) {

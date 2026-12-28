@@ -3,6 +3,8 @@
  *
  * Accepts endpoint agents (Linux, Windows, macOS), authenticates via Persistent Local CA
  * mTLS client certificates (with per-device revocation) and/or HMAC-SHA256 challenge-response,
+ * tells them apart by a per-agent key (never by hostname, MAC or address, which clones share
+ * and DHCP moves around),
  * streams kernel/process execve + connection + listener + DNS telemetry (with cmdline, PPID/parent
  * tree, binary SHA-256, TX/RX counters) directly into WARDEN + Live Telemetry X-Ray.
  */
@@ -13,15 +15,17 @@
 #include <stdint.h>
 #include <time.h>
 
-#define AGENT_MAX_HOSTS       64
+#define AGENT_MAX_HOSTS       512
 #define AGENT_MAX_EXEC_EVENTS 128
 
 typedef struct {
     int      active;
     int      connected;
+    char     agent_id[48];    /* key-proven identity; hostname, MAC and ip are only labels */
     char     hostname[48];
     char     os[16];          /* "linux", "windows", "macos" */
-    char     ip[46];          /* agent's primary LAN IP */
+    char     ip[46];          /* address the agent connects from; alerts are filed against it */
+    char     reported_ip[46]; /* address the agent claims to have */
     char     mac[18];         /* agent's primary NIC MAC (AA:BB:CC:DD:EE:FF) */
     char     peer_ip[46];     /* TCP remote peer IP */
     int      mtls_verified;   /* 1 = valid CA-signed client cert presented */
@@ -77,6 +81,9 @@ void agent_server_stop(void);
 
 /* Immediately disconnect any live mTLS agent whose certificate was revoked */
 int  agent_server_disconnect_revoked(void);
+
+/* Drop the record of an agent that is gone. 0 done, -1 unknown, -2 still connected. */
+int  agent_server_forget(const char *agent_id);
 
 /* Hybrid Watchlist / Zero-Spoof integration */
 int  agent_server_has_host(const char *ip);

@@ -685,6 +685,7 @@ int main(void) {
     char tmpdir[] = "/tmp/ashwire_faz3_XXXXXX";
     assert(mkdtemp(tmpdir) != NULL);
     setenv("ASHWIRE_DATA_DIR", tmpdir, 1);
+    ash_set_config_dir(tmpdir);
 
     printf("Running Faz 3 Zero-Spoof Sensor Network & Enterprise PKI Test Suite...\n");
     assert(storage_init() == 0);
