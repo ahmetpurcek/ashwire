@@ -180,6 +180,10 @@ int  wardensig_tls_cert_anomaly(const uint8_t *payload, int len,
 void wardensig_exfil_reset(void);
 int  wardensig_exfil_observe(uint32_t src_ip, uint32_t dst_ip, int payload_len,
                              double ts, char *desc, size_t desclen);
+/* Same bookkeeping for the live path, reported every 64 KB sent out:
+ * 0 = nothing to do, 1 = *fresh new bytes, 2 = and the transfer is large. */
+int  wardensig_exfil_step(uint32_t src_ip, uint32_t dst_ip, int payload_len,
+                          double ts, uint64_t *fresh);
 
 /* ---- Kerberos AS-REP roasting / Kerberoasting ---- */
 void wardensig_kerberos_reset(void);

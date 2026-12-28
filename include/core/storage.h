@@ -198,6 +198,9 @@ typedef struct {
     int    upload_count;
     double upload_mean;
     double upload_m2;
+    int       up_day;     /* local day (yyyymmdd) up_today belongs to */
+    long long up_today;   /* bytes sent out of the network that day */
+    long long up_max;     /* busiest finished day so far, 0 = none yet */
 } StorageBehProfile;
 
 typedef struct {

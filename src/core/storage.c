@@ -371,7 +371,10 @@ static int init_schema_locked(void) {
         "ALTER TABLE warden_alerts ADD COLUMN sensor_id TEXT DEFAULT 'local';",
         "ALTER TABLE warden_alerts ADD COLUMN process_name TEXT DEFAULT '';",
         "ALTER TABLE warden_alerts ADD COLUMN process_pid INTEGER DEFAULT 0;",
-        "ALTER TABLE warden_alerts ADD COLUMN username TEXT DEFAULT '';"
+        "ALTER TABLE warden_alerts ADD COLUMN username TEXT DEFAULT '';",
+        "ALTER TABLE behavior_profiles ADD COLUMN up_day INTEGER DEFAULT 0;",
+        "ALTER TABLE behavior_profiles ADD COLUMN up_today INTEGER DEFAULT 0;",
+        "ALTER TABLE behavior_profiles ADD COLUMN up_max INTEGER DEFAULT 0;"
     };
     for (unsigned i = 0; i < sizeof(migrations) / sizeof(migrations[0]); i++) {
         char *err = NULL;
@@ -1282,14 +1285,17 @@ int storage_save_behavior_profile(const StorageBehProfile *p) {
     sqlite3_stmt *st = NULL;
     int rc = -1;
     if (g_db && p_prepare(g_db,
-            "INSERT OR REPLACE INTO behavior_profiles(host_ip,first_seen,samples,upload_count,upload_mean,upload_m2)"
-            " VALUES(?,?,?,?,?,?)", -1, &st, NULL) == SQLITE_OK) {
+            "INSERT OR REPLACE INTO behavior_profiles(host_ip,first_seen,samples,upload_count,upload_mean,upload_m2,up_day,up_today,up_max)"
+            " VALUES(?,?,?,?,?,?,?,?,?)", -1, &st, NULL) == SQLITE_OK) {
         p_bind_text(st, 1, p->host_ip, -1, SQLITE_TRANSIENT);
         p_bind_int64(st, 2, (long long)p->first_seen);
         p_bind_int(st, 3, p->samples);
         p_bind_int(st, 4, p->upload_count);
         p_bind_double(st, 5, p->upload_mean);
         p_bind_double(st, 6, p->upload_m2);
+        p_bind_int(st, 7, p->up_day);
+        p_bind_int64(st, 8, p->up_today);
+        p_bind_int64(st, 9, p->up_max);
         if (p_step(st) == SQLITE_DONE) rc = 0;
         p_finalize(st);
     }
@@ -1303,7 +1309,7 @@ int storage_load_behavior_profiles(StorageBehProfile *out, int max) {
     sqlite3_stmt *st = NULL;
     int n = 0;
     if (g_db && p_prepare(g_db,
-            "SELECT host_ip,first_seen,samples,upload_count,upload_mean,upload_m2 FROM behavior_profiles LIMIT ?",
+            "SELECT host_ip,first_seen,samples,upload_count,upload_mean,upload_m2,up_day,up_today,up_max FROM behavior_profiles LIMIT ?",
             -1, &st, NULL) == SQLITE_OK) {
         p_bind_int(st, 1, max);
         while (p_step(st) == SQLITE_ROW && n < max) {
@@ -1314,6 +1320,9 @@ int storage_load_behavior_profiles(StorageBehProfile *out, int max) {
             out[n].upload_count = p_col_int(st, 3);
             out[n].upload_mean = p_col_double(st, 4);
             out[n].upload_m2 = p_col_double(st, 5);
+            out[n].up_day   = p_col_int(st, 6);
+            out[n].up_today = p_col_int64(st, 7);
+            out[n].up_max   = p_col_int64(st, 8);
             n++;
         }
         p_finalize(st);
@@ -1379,8 +1388,8 @@ int storage_save_behavior_batch(const StorageBehProfile *profs, int nprofs,
     if (profs && nprofs > 0) {
         sqlite3_stmt *st = NULL;
         if (p_prepare(g_db,
-                "INSERT OR REPLACE INTO behavior_profiles(host_ip,first_seen,samples,upload_count,upload_mean,upload_m2)"
-                " VALUES(?,?,?,?,?,?)", -1, &st, NULL) == SQLITE_OK) {
+                "INSERT OR REPLACE INTO behavior_profiles(host_ip,first_seen,samples,upload_count,upload_mean,upload_m2,up_day,up_today,up_max)"
+                " VALUES(?,?,?,?,?,?,?,?,?)", -1, &st, NULL) == SQLITE_OK) {
             for (int i = 0; i < nprofs; i++) {
                 if (!profs[i].host_ip[0]) continue;
                 p_bind_text(st, 1, profs[i].host_ip, -1, SQLITE_TRANSIENT);
@@ -1389,6 +1398,9 @@ int storage_save_behavior_batch(const StorageBehProfile *profs, int nprofs,
                 p_bind_int(st, 4, profs[i].upload_count);
                 p_bind_double(st, 5, profs[i].upload_mean);
                 p_bind_double(st, 6, profs[i].upload_m2);
+                p_bind_int(st, 7, profs[i].up_day);
+                p_bind_int64(st, 8, profs[i].up_today);
+                p_bind_int64(st, 9, profs[i].up_max);
                 if (p_step(st) != SQLITE_DONE) rc = -1;
                 p_reset(st);
             }

@@ -117,6 +117,16 @@ int  behavior_observe_beacon_ex(uint32_t src_ip, uint32_t dst_ip, uint16_t dport
 int  behavior_observe_beacon(uint32_t src_ip, uint32_t dst_ip, uint16_t dport,
                              double ts, char *desc, size_t desclen);
 
+/* Daily upload volume of one device: how much it sent out of the network today
+ * and on its busiest finished day. */
+typedef struct {
+    uint64_t today;
+    uint64_t busiest;   /* 0 = no finished day yet */
+    int      learned;   /* learning time has passed and there is a day to compare with */
+} BehUpload;
+#define BEH_UPLOAD_FACTOR 3   /* above this many times the busiest day = not normal */
+int  behavior_upload_add(const char *host_ip, uint64_t bytes, double ts, BehUpload *out);
+
 /* sni_or_domain: NULL = not known, "" = a complete TLS handshake without a name. */
 int  behavior_beacon_evidence(const char *src_ip, const char *dst_ip, uint16_t dport,
                               BehBeaconEvidence *out);

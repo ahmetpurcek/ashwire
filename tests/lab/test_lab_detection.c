@@ -7,6 +7,7 @@
 #include "lab_traffic.h"
 
 #include "app_config.h"
+#include "behavior.h"
 #include "platform.h"
 #include "siphon_replay.h"
 #include "warden_sig.h"
@@ -246,6 +247,88 @@ static void t_beacon_escalates(void) {
     ids_purge_alerts();
 }
 
+#define DAY 86400.0
+#define CLOUD "198.18.6.20"
+#define DROP  "198.18.66.6"
+
+static int upload_rows(const char *sev, const char *dst) {
+    int n = 0;
+    for (int i = 0; i < g_rep.alert_count; i++) {
+        const IdsGuiAlert *a = &g_rep.alerts[i];
+        n += !strcmp(a->mitre_id, "T1041") && !strcmp(a->severity, sev) && !strcmp(a->dst_ip, dst);
+    }
+    return n;
+}
+
+static void nightly_backup(LabCap *c, double start, int nights) {
+    for (int d = 0; d < nights; d++)
+        lab_tls(c, start + d * DAY, lab_office[H_NAS].ip, CLOUD, (uint16_t)(44000 + d),
+                "s3.eu-central-1.amazonaws.com", 900, 24000000);
+}
+
+static void t_backup(void) {
+    setup();
+    LabCap *c = lab_cap_new(T0, 31);
+    nightly_backup(c, T0, 5);
+    replay(c, "nightly_backup");
+    LAB_CHECK(upload_rows("HIGH", CLOUD) == 0, "a 24 MB backup five nights in a row is never HIGH");
+    LAB_CHECK(upload_rows("MEDIUM", CLOUD) >= 1, "while the device is being learned it is MEDIUM (%d)", upload_rows("MEDIUM", CLOUD));
+    LAB_CHECK(upload_rows("LOW", CLOUD) == 1, "after that it is one LOW row (%d)", upload_rows("LOW", CLOUD));
+    list_alerts();
+}
+
+static void t_theft_after_backup(void) {
+    setup();
+    LabCap *c = lab_cap_new(T0, 31);
+    nightly_backup(c, T0, 4);
+    lab_tls(c, T0 + 3 * DAY + 7200, lab_office[H_NAS].ip, DROP, 45000, "files.example", 900, 80000000);
+    lab_tls(c, T0 + 4 * DAY + 7200, lab_office[H_NAS].ip, DROP, 45001, "files.example", 900, 300000000);
+    replay(c, "theft_after_backup");
+    LAB_CHECK(upload_rows("HIGH", DROP) == 2, "the file server then sends 80 MB and next day 300 MB elsewhere: two HIGH alerts (%d)",
+              upload_rows("HIGH", DROP));
+    LAB_CHECK(upload_rows("HIGH", CLOUD) == 0, "its backup is still not HIGH");
+    list_alerts();
+}
+
+static void t_theft_quiet_device(void) {
+    setup();
+    LabCap *c = lab_cap_new(T0, 32);
+    for (int d = 0; d < 3; d++)
+        lab_tls(c, T0 + d * DAY, lab_office[H_CAMERA].ip, CLOUD, (uint16_t)(44000 + d), "ie.hik-connect.com", 900, 200000);
+    lab_tls(c, T0 + 3 * DAY, lab_office[H_CAMERA].ip, DROP, 45000, "files.example", 900, 6000000);
+    replay(c, "theft_quiet_device");
+    LAB_CHECK(upload_rows("HIGH", DROP) == 1, "a camera that sends 0.2 MB a day sends 6 MB: HIGH (%d)", upload_rows("HIGH", DROP));
+    list_alerts();
+}
+
+/* What was learned must survive a restart. */
+static void t_upload_learn(void) {
+    setup();
+    behavior_set_params(0, 1, 0);
+    double t = (double)time(NULL) - 3 * DAY;
+    LabCap *c = lab_cap_new(t, 33);
+    nightly_backup(c, t, 3);
+    lab_tls(c, t + 3 * DAY - 60, lab_office[H_NAS].ip, CLOUD, 44100, "s3.eu-central-1.amazonaws.com", 900, 100000);
+    live(c, "live_backups.pcap");
+    behavior_flush();
+    ids_clear_alerts();
+    ids_purge_alerts();
+}
+
+static void t_upload_after_restart(void) {
+    setup();
+    behavior_set_params(0, 1, 0);
+    double t = (double)time(NULL) - 20;
+    LabCap *c = lab_cap_new(t, 34);
+    lab_tls(c, t, lab_office[H_NAS].ip, DROP, 45000, "files.example", 900, 120000000);
+    live(c, "live_theft.pcap");
+    IdsGuiAlert a = {0};
+    int n = live_rows("Data Exfiltration Anomaly", &a);
+    LAB_CHECK(n == 1, "after a restart 120 MB is still compared with the learned 24 MB: HIGH (%d) | %s", n, a.description);
+    ids_clear_alerts();
+    ids_purge_alerts();
+}
+
 /* A busy network must not push a serious alert out of the list. */
 static void t_full_list(void) {
     setup();
@@ -311,8 +394,7 @@ static void t_benign(void) {
     }
     LAB_CHECK(c2 == 0, "no HIGH/CRITICAL C2 alert in 8 h of traffic without any attack");
     LAB_CHECK(beacons <= 4, "4 programs run on a timer, %d periodic connections reported", beacons);
-    LAB_KNOWN_DEFECT("DETECT-FALSEPOS", other == 0,
-                     "%d other HIGH/CRITICAL alert(s) in the same traffic (nightly backup)", other);
+    LAB_CHECK(other == 0, "no other HIGH/CRITICAL alert in the same traffic (%d)", other);
 }
 
 int main(void) {
@@ -331,6 +413,11 @@ int main(void) {
     lab_boot("periodic callback to a listed address", t_beacon_ioc, 0);
     lab_boot("periodic callback, then the device attacks", t_beacon_escalates, 0);
     lab_boot("alert list full of minor findings", t_full_list, 0);
+    lab_boot("nightly backup", t_backup, 0);
+    lab_boot("data theft from a device that also runs backups", t_theft_after_backup, 0);
+    lab_boot("data theft from a quiet device", t_theft_quiet_device, 0);
+    lab_boot("upload volume is learned", t_upload_learn, 0);
+    lab_boot("data theft after a restart", t_upload_after_restart, 0);
     lab_boot("ping sweep", t_pingsweep, 0);
     lab_boot("blind spot: scan slower than the tracker's idle gap", t_veryslow, 0);
     lab_boot("8 hours of ordinary office traffic", t_benign, 0);

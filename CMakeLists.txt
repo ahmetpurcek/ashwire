@@ -221,7 +221,7 @@ set(ASHWIRE_WEB_ASSETS_SRC "${CMAKE_CURRENT_SOURCE_DIR}/src/web/web_assets_defau
 if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/web/dist/index.html")
     find_package(Python3 COMPONENTS Interpreter REQUIRED)
     set(ASHWIRE_WEB_EMBED_C "${CMAKE_CURRENT_BINARY_DIR}/generated/web_assets_embed.c")
-    file(GLOB_RECURSE ASHWIRE_WEB_DIST_FILES "${CMAKE_CURRENT_SOURCE_DIR}/web/dist/*")
+    file(GLOB_RECURSE ASHWIRE_WEB_DIST_FILES CONFIGURE_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/web/dist/*")
     add_custom_command(
         OUTPUT "${ASHWIRE_WEB_EMBED_C}"
         COMMAND ${Python3_EXECUTABLE} "${CMAKE_CURRENT_SOURCE_DIR}/scripts/embed_web_assets.py"

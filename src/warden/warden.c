@@ -3590,6 +3590,9 @@ static int ids_is_self_control_plane(uint32_t dst_ip, uint16_t dst_port) {
     return (dst_port == 8443 || dst_port == 9444);
 }
 
+static void ids_judge_upload(const char *src_ip, const char *dst_ip, uint16_t src_port,
+                             uint16_t dst_port, double ts, const BehUpload *up);
+
 static void ids_ext_check(const IdsPktInfo *pi, const PacketRecord *pkt) {
     if (!pi) return;
     double ts = pkt ? pkt->timestamp : 0;
@@ -4066,11 +4069,11 @@ static void ids_ext_check(const IdsPktInfo *pi, const PacketRecord *pkt) {
 
     /* --- Veri Sizdirma (Data Exfiltration) --- */
     if (pi->is_ipv4 && pi->payload_len > 0) {
-        if (wardensig_exfil_observe(pi->src_ip, pi->dst_ip, pi->payload_len,
-                                    ts, desc, sizeof(desc))) {
-            ids_raise_alert("Data Exfiltration Anomaly", "HIGH",
-                            SCORE_YUKSEK, pi, desc);
-        }
+        uint64_t fresh = 0;
+        int step = wardensig_exfil_step(pi->src_ip, pi->dst_ip, pi->payload_len, ts, &fresh);
+        BehUpload up;
+        if (step && behavior_upload_add(sip_s, fresh, ts, &up) && step == 2)
+            ids_judge_upload(sip_s, dip_s, pi->src_port, pi->dst_port, ts, &up);
     }
 
     /* --- Kerberos: Kerberoasting / AS-REP roasting --- */
@@ -7361,7 +7364,10 @@ int ids_attach_evidence(uint64_t alert_seq, const char *pcap_path) {
 
 /* ---------------- periodic connections: timing + evidence ---------------- */
 
-static const struct { const char *sig, *sev; double score; uint8_t conf; } k_beacon_level[] = {
+/* One finding, three levels (index 1..3 = LOW, MEDIUM, HIGH). */
+typedef struct { const char *sig, *sev; double score; uint8_t conf; } IdsLevel;
+
+static const IdsLevel k_beacon_level[] = {
     [IDS_BEACON_TIMING]     = { "Beaconing (Unconfirmed)",          "LOW",    SCORE_DUSUK,  30 },
     [IDS_BEACON_SUSPICIOUS] = { "Beaconing (Suspicious)",           "MEDIUM", SCORE_ORTA,   55 },
     [IDS_BEACON_C2]         = { "C2 Beaconing (Periodic Callback)", "HIGH",   SCORE_YUKSEK, 90 },
@@ -7456,9 +7462,37 @@ static int ids_beacon_level(const char *src_ip, const char *dst_ip,
     return IDS_BEACON_TIMING;
 }
 
+static void ids_level_fill(IdsGuiAlert *a, const IdsLevel *lv, const char *src_ip,
+                           const char *dst_ip, uint16_t src_port, uint16_t dst_port) {
+    memset(a, 0, sizeof(*a));
+    snprintf(a->sig_name, sizeof(a->sig_name), "%s", lv->sig);
+    snprintf(a->severity, sizeof(a->severity), "%s", lv->sev);
+    a->score = lv->score;
+    a->confidence = lv->conf;
+    snprintf(a->src_ip, sizeof(a->src_ip), "%.45s", src_ip);
+    snprintf(a->dst_ip, sizeof(a->dst_ip), "%.45s", dst_ip);
+    a->src_port = src_port;
+    a->dst_port = dst_port;
+    a->direction = IDS_DIR_OUTBOUND;
+    snprintf(a->sensor_id, sizeof(a->sensor_id), "local");
+}
+
+/* Raises the row unless the analyst muted it. Rules written before the levels
+ * existed name the HIGH signature, so they mute the lower levels too. */
+static void ids_level_raise(const IdsLevel *levels, const IdsGuiAlert *a) {
+    ids_lock();
+    int muted = !g_ids_sandbox_mode &&
+                ids_is_suppressed_locked(levels[3].sig, a->src_ip, a->dst_ip, a->description);
+    if (muted) g_ids.suppressed_fps++;
+    ids_unlock();
+    if (!muted) ids_ingest_remote_alert(a);
+}
+
 /* 1: this connection already has a row at this level or above.
- * any_device: one row stands for every device that talks to the destination. */
-static int ids_beacon_row_update(const IdsGuiAlert *n, int level, int any_device) {
+ * any_device: one row stands for every device that talks to the destination.
+ * day: a MEDIUM or HIGH row only counts if its text starts with this day (or NULL). */
+static int ids_level_update(const IdsLevel *levels, const IdsGuiAlert *n, int level,
+                            int any_device, const char *day) {
     int found = 0;
     ids_lock();
     IdsGuiAlert *rows = g_ids_sandbox_mode ? g_ids_sandbox_sink : g_alert_buf;
@@ -7467,8 +7501,9 @@ static int ids_beacon_row_update(const IdsGuiAlert *n, int level, int any_device
         IdsGuiAlert *a = &rows[i];
         if (a->dst_port != n->dst_port || strcmp(a->dst_ip, n->dst_ip) != 0 ||
             (!any_device && strcmp(a->src_ip, n->src_ip) != 0)) continue;
-        for (int l = level; l <= IDS_BEACON_C2; l++) {
-            if (strcmp(a->sig_name, k_beacon_level[l].sig) != 0) continue;
+        for (int l = level; l <= 3; l++) {
+            if (strcmp(a->sig_name, levels[l].sig) != 0) continue;
+            if (day && l > 1 && strncmp(a->description, day, strlen(day)) != 0) continue;
             found = 1;
             if (l == level)
                 snprintf(a->description, sizeof(a->description), "%s", n->description);
@@ -7495,31 +7530,47 @@ void ids_observe_beacon(const char *src_ip, const char *dst_ip,
     behavior_beacon_set_level(src_ip, dst_ip, dst_port, level);
 
     IdsGuiAlert a;
-    memset(&a, 0, sizeof(a));
-    snprintf(a.sig_name, sizeof(a.sig_name), "%s", k_beacon_level[level].sig);
-    snprintf(a.severity, sizeof(a.severity), "%s", k_beacon_level[level].sev);
-    a.score = k_beacon_level[level].score;
-    a.confidence = k_beacon_level[level].conf;
-    snprintf(a.src_ip, sizeof(a.src_ip), "%.45s", src_ip);
-    snprintf(a.dst_ip, sizeof(a.dst_ip), "%.45s", dst_ip);
-    a.src_port = src_port;
-    a.dst_port = dst_port;
-    a.direction = IDS_DIR_OUTBOUND;
+    ids_level_fill(&a, &k_beacon_level[level], src_ip, dst_ip, src_port, dst_port);
     snprintf(a.mitre_tactic, sizeof(a.mitre_tactic), "Command and Control");
     snprintf(a.mitre_id, sizeof(a.mitre_id), "T1071.001");
-    snprintf(a.sensor_id, sizeof(a.sensor_id), "local");
     snprintf(a.description, sizeof(a.description), "%s: every %.0fs, %d calls in %.1fh, %d of %d devices%s%s",
              why, ev.median_sec, ev.total, (ev.last_seen - ev.first_seen) / 3600.0,
              ev.peers, ev.devices, ev.domain[0] ? ", " : "", ev.domain);
 
-    if (ids_beacon_row_update(&a, level, level == IDS_BEACON_TIMING && ids_beacon_common(&ev))) return;
-    /* Rules written before the levels existed muted this under the C2 name. */
-    ids_lock();
-    int muted = !g_ids_sandbox_mode &&
-                ids_is_suppressed_locked(k_beacon_level[IDS_BEACON_C2].sig, src_ip, dst_ip, a.description);
-    if (muted) g_ids.suppressed_fps++;
-    ids_unlock();
-    if (!muted) ids_ingest_remote_alert(&a);
+    if (!ids_level_update(k_beacon_level, &a, level,
+                          level == IDS_BEACON_TIMING && ids_beacon_common(&ev), NULL))
+        ids_level_raise(k_beacon_level, &a);
+}
+
+/* ---------------- large uploads: compared with the device itself ---------------- */
+
+static const IdsLevel k_upload_level[] = {
+    [1] = { "Large Upload (Normal For Device)", "LOW",    SCORE_DUSUK,  30 },
+    [2] = { "Large Upload (Still Learning)",    "MEDIUM", SCORE_ORTA,   55 },
+    [3] = { "Data Exfiltration Anomaly",        "HIGH",   SCORE_YUKSEK, 85 },
+};
+
+static void ids_judge_upload(const char *src_ip, const char *dst_ip, uint16_t src_port,
+                             uint16_t dst_port, double ts, const BehUpload *up) {
+    const double mb = 1024.0 * 1024.0;
+    int level = !up->learned ? 2 : (up->today > up->busiest * BEH_UPLOAD_FACTOR ? 3 : 1);
+    IdsGuiAlert a;
+    ids_level_fill(&a, &k_upload_level[level], src_ip, dst_ip, src_port, dst_port);
+    snprintf(a.mitre_tactic, sizeof(a.mitre_tactic), "Exfiltration");
+    snprintf(a.mitre_id, sizeof(a.mitre_id), "T1041");
+    /* The day belongs to the finding: the same theft tomorrow is a new alert. */
+    char day[16] = "";
+    time_t t = (time_t)ts;
+    struct tm tmv;
+    if (localtime_r(&t, &tmv)) strftime(day, sizeof(day), "%Y-%m-%d", &tmv);
+    if (level == 2)
+        snprintf(a.description, sizeof(a.description),
+                 "%s: device sent %.1f MB out, its normal day is not known yet", day, (double)up->today / mb);
+    else
+        snprintf(a.description, sizeof(a.description),
+                 "%s: device sent %.1f MB out, %.1fx its busiest day so far (%.1f MB)", day,
+                 (double)up->today / mb, (double)up->today / (double)up->busiest, (double)up->busiest / mb);
+    if (!ids_level_update(k_upload_level, &a, level, 0, day)) ids_level_raise(k_upload_level, &a);
 }
 
 int ids_ingest_remote_alert(const IdsGuiAlert *remote) {

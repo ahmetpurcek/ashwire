@@ -3969,17 +3969,20 @@ int wardensig_tls_cert_ja4x(const uint8_t *payload, int len,
  *  islenir; gelen bayt baseline olarak kullanilir.
  * ================================================================== */
 
-#define WS_EXF_MAX        128
+#define WS_EXF_MAX        2048   /* power of 2 */
+#define WS_EXF_PROBE      8
 #define WS_EXF_WINDOW     60.0
 #define WS_EXF_BYTES_MIN  (2 * 1024 * 1024)
 #define WS_EXF_BYTES_HARD (8 * 1024 * 1024)
 #define WS_EXF_RATIO      4
 #define WS_EXF_COOLDOWN   120.0
+#define WS_EXF_STEP       (64 * 1024)
 
 typedef struct {
     uint32_t src, dst;
     double   first, last, last_alert;
     uint64_t out_bytes, in_bytes;
+    uint64_t fresh;      /* outbound bytes not handed to the daily count yet */
     int      used;
 } WsExf;
 
@@ -3989,51 +3992,65 @@ void wardensig_exfil_reset(void) {
     memset(g_exf, 0, sizeof(g_exf));
 }
 
-int wardensig_exfil_observe(uint32_t src_ip, uint32_t dst_ip, int payload_len,
-                            double ts, char *desc, size_t desclen) {
-    if (!src_ip || !dst_ip || payload_len <= 0 || ts <= 0.0) return 0;
+/* Books one packet; NULL when it does not cross the network border. */
+static WsExf *ws_exf_track(uint32_t src_ip, uint32_t dst_ip, int payload_len, double ts) {
+    if (!src_ip || !dst_ip || payload_len <= 0 || ts <= 0.0) return NULL;
     int src_priv = wardensig_ip_is_private(src_ip);
     int dst_priv = wardensig_ip_is_private(dst_ip);
-    uint32_t key_src, key_dst;
-    int outbound;
-    if (src_priv && !dst_priv) {
-        key_src = src_ip; key_dst = dst_ip; outbound = 1;
-    } else if (!src_priv && dst_priv) {
-        key_src = dst_ip; key_dst = src_ip; outbound = 0;
-    } else {
-        return 0;   /* ic-ic veya dis-dis: kapsam disi */
-    }
+    if (src_priv == dst_priv) return NULL;   /* ic-ic veya dis-dis: kapsam disi */
+    uint32_t key_src = src_priv ? src_ip : dst_ip;
+    uint32_t key_dst = src_priv ? dst_ip : src_ip;
 
-    int slot = -1, empty = -1, oldest = -1;
-    for (int i = 0; i < WS_EXF_MAX; i++) {
-        WsExf *e = &g_exf[i];
-        if (e->used && e->src == key_src && e->dst == key_dst) { slot = i; break; }
-        if (!e->used && empty < 0) empty = i;
-        if (e->used && (oldest < 0 || e->last < g_exf[oldest].last)) oldest = i;
+    uint32_t base = key_src * 2654435761u ^ key_dst * 2246822519u;
+    base ^= base >> 15;
+    WsExf *e = NULL;
+    for (uint32_t p = 0; p < WS_EXF_PROBE; p++) {
+        WsExf *c = &g_exf[(base + p) & (WS_EXF_MAX - 1)];
+        if (c->used && c->src == key_src && c->dst == key_dst) { e = c; break; }
+        if (!e || (e->used && (!c->used || c->last < e->last))) e = c;   /* free, else oldest */
     }
-    if (slot < 0) slot = (empty >= 0) ? empty : oldest;
-    if (slot < 0) return 0;
-    WsExf *e = &g_exf[slot];
-    if (!e->used || e->src != key_src || e->dst != key_dst ||
-        ts - e->first > WS_EXF_WINDOW || ts < e->first) {
-        double keep_alert = (e->used && e->src == key_src && e->dst == key_dst)
-                            ? e->last_alert : 0;
+    int same = e->used && e->src == key_src && e->dst == key_dst;
+    if (!same || ts - e->first > WS_EXF_WINDOW || ts < e->first) {
+        double keep_alert = same ? e->last_alert : 0;
+        uint64_t keep_fresh = same ? e->fresh : 0;
         memset(e, 0, sizeof(*e));
         e->used = 1;
         e->src = key_src;
         e->dst = key_dst;
         e->first = ts;
+        e->fresh = keep_fresh;
         e->last_alert = (keep_alert > 0.0 && ts >= keep_alert &&
                          ts - keep_alert < WS_EXF_COOLDOWN) ? keep_alert : 0.0;
     }
     e->last = ts;
-    if (outbound) e->out_bytes += (uint64_t)payload_len;
-    else e->in_bytes += (uint64_t)payload_len;
+    if (src_priv) {
+        e->out_bytes += (uint64_t)payload_len;
+        e->fresh += (uint64_t)payload_len;
+    } else {
+        e->in_bytes += (uint64_t)payload_len;
+    }
+    return e;
+}
 
-    int hit = e->out_bytes >= WS_EXF_BYTES_HARD ||
-              (e->out_bytes >= WS_EXF_BYTES_MIN &&
-               e->out_bytes >= (uint64_t)WS_EXF_RATIO * (e->in_bytes + 1));
-    if (!hit) return 0;
+static int ws_exf_large(const WsExf *e) {
+    return e->out_bytes >= WS_EXF_BYTES_HARD ||
+           (e->out_bytes >= WS_EXF_BYTES_MIN &&
+            e->out_bytes >= (uint64_t)WS_EXF_RATIO * (e->in_bytes + 1));
+}
+
+int wardensig_exfil_step(uint32_t src_ip, uint32_t dst_ip, int payload_len,
+                         double ts, uint64_t *fresh) {
+    WsExf *e = ws_exf_track(src_ip, dst_ip, payload_len, ts);
+    if (!e || e->src != src_ip || e->fresh < WS_EXF_STEP) return 0;
+    *fresh = e->fresh;
+    e->fresh = 0;
+    return ws_exf_large(e) ? 2 : 1;
+}
+
+int wardensig_exfil_observe(uint32_t src_ip, uint32_t dst_ip, int payload_len,
+                            double ts, char *desc, size_t desclen) {
+    WsExf *e = ws_exf_track(src_ip, dst_ip, payload_len, ts);
+    if (!e || !ws_exf_large(e)) return 0;
     if (e->last_alert > 0 && ts - e->last_alert < WS_EXF_COOLDOWN) return 0;
     e->last_alert = ts;
     if (desc && desclen)

@@ -62,6 +62,10 @@ typedef struct {
     int      up_count;
     double   up_mean;
     double   up_m2;
+    /* Outbound bytes per local day */
+    int      up_day;
+    uint64_t up_today;
+    uint64_t up_max;
     /* Time-of-Day / Day-of-Week baseline */
     uint32_t hour_hist[24];
     uint32_t active_hours_mask;
@@ -322,6 +326,9 @@ static void beh_collect_batch_locked(StorageBehProfile *profs, int *nprofs, int 
             profs[np].upload_count = h->up_count;
             profs[np].upload_mean  = h->up_mean;
             profs[np].upload_m2    = h->up_m2;
+            profs[np].up_day       = h->up_day;
+            profs[np].up_today     = (long long)h->up_today;
+            profs[np].up_max       = (long long)h->up_max;
             h->dirty = 0;
             np++;
             if ((h->active_hours_mask != 0 || h->dow_mask != 0) && na < max_attrs) {
@@ -448,6 +455,9 @@ void behavior_init(void) {
                 h->up_count   = profs[i].upload_count;
                 h->up_mean    = profs[i].upload_mean;
                 h->up_m2      = profs[i].upload_m2;
+                h->up_day     = profs[i].up_day;
+                h->up_today   = profs[i].up_today > 0 ? (uint64_t)profs[i].up_today : 0;
+                h->up_max     = profs[i].up_max > 0 ? (uint64_t)profs[i].up_max : 0;
                 h->dirty      = 0;
             }
             free(profs);
@@ -917,6 +927,36 @@ void behavior_observe_flow(const char *src_ip, const char *dst_ip,
                            const char *ja4) {
     behavior_observe_flow_at(src_ip, dst_ip, dst_port, proto, direction,
                              bytes, process_name, ja4, beh_now_sec());
+}
+
+int behavior_upload_add(const char *host_ip, uint64_t bytes, double ts, BehUpload *out) {
+    memset(out, 0, sizeof(*out));
+    time_t t = (time_t)ts;
+    struct tm tmv;
+    if (!localtime_r(&t, &tmv)) return 0;
+    int day = (tmv.tm_year + 1900) * 10000 + (tmv.tm_mon + 1) * 100 + tmv.tm_mday;
+
+    beh_lock();
+    beh_alloc_locked();
+    BehHost *h = beh_get_host_locked(host_ip, t);
+    if (!h) { beh_unlock(); return 0; }
+    if (day > h->up_day) {
+        /* A finished day may raise the record by the allowed factor at most, so
+         * one theft does not become the new normal for ten times as much. */
+        uint64_t done = h->up_today, cap = h->up_max * BEH_UPLOAD_FACTOR;
+        if (cap < 2ULL * 1024 * 1024) cap = 2ULL * 1024 * 1024;
+        if (h->up_max > 0 && done > cap) done = cap;
+        if (done > h->up_max) h->up_max = done;
+        h->up_day = day;
+        h->up_today = 0;
+    }
+    if (day == h->up_day) h->up_today += bytes;   /* late packets of an earlier day are dropped */
+    h->dirty = 1;
+    out->today   = h->up_today;
+    out->busiest = h->up_max;
+    out->learned = h->up_max > 0 && (g_learning_sec == 0 || t - h->first_seen >= g_learning_sec);
+    beh_unlock();
+    return 1;
 }
 
 /* ==================================================================
