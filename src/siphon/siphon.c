@@ -1179,8 +1179,9 @@ static void dissect_snmp(PacketRecord *pkt, const u_char *data, int len, int bas
         if (p + 2 <= len && data[p] == 0x02) {
             int vl = data[p + 1];
             if (vl > 0 && vl <= 4 && p + 2 + vl <= len) {
-                ver = 0;
-                for (int i = 0; i < vl; i++) ver = (ver << 8) | data[p + 2 + i];
+                uint32_t uver = 0;
+                for (int i = 0; i < vl; i++) uver = (uver << 8) | (uint32_t)data[p + 2 + i];
+                ver = (int)uver;
                 p += 2 + vl;
             }
         }
@@ -1277,7 +1278,8 @@ static void dissect_mysql(PacketRecord *pkt, const u_char *data, int len, int ba
 static void dissect_postgres(PacketRecord *pkt, const u_char *data, int len, int base_off) {
     if (len < 5) return;
     char tag = data[0];
-    int pkt_len = (data[1] << 24) | (data[2] << 16) | (data[3] << 8) | data[4];
+    uint32_t pkt_len = ((uint32_t)data[1] << 24) | ((uint32_t)data[2] << 16) |
+                       ((uint32_t)data[3] << 8)  |  (uint32_t)data[4];
 
     const char *tag_str = "";
     switch (tag) {
@@ -1298,10 +1300,10 @@ static void dissect_postgres(PacketRecord *pkt, const u_char *data, int len, int
         q[qlen] = '\0';
         snprintf(pkt->info, sizeof(pkt->info), "Query: %s", q);
     } else {
-        snprintf(pkt->info, sizeof(pkt->info), "%s Len=%d", tag_str, pkt_len);
+        snprintf(pkt->info, sizeof(pkt->info), "%s Len=%u", tag_str, pkt_len);
     }
     add_layer(pkt, LAYER_POSTGRES, "PostgreSQL Protocol", pkt->info, base_off, len,
-              "Tag: %c (%s)\nLength: %d", tag, tag_str, pkt_len);
+              "Tag: %c (%s)\nLength: %u", tag, tag_str, pkt_len);
 }
 
 /* ---------- Redis ---------- */
@@ -1321,9 +1323,11 @@ static void dissect_redis(PacketRecord *pkt, const u_char *data, int len, int ba
 /* ---------- MongoDB ---------- */
 static void dissect_mongodb(PacketRecord *pkt, const u_char *data, int len, int base_off) {
     if (len < 16) return;
-    int msg_len = (data[0] | (data[1] << 8) | (data[2] << 16) | (data[3] << 24));
+    int msg_len = (int)((uint32_t)data[0] | ((uint32_t)data[1] << 8) |
+                        ((uint32_t)data[2] << 16) | ((uint32_t)data[3] << 24));
     int req_id = (data[4] | (data[5] << 8));
-    int op = (data[12] | (data[13] << 8) | (data[14] << 16) | (data[15] << 24));
+    int op = (int)((uint32_t)data[12] | ((uint32_t)data[13] << 8) |
+                   ((uint32_t)data[14] << 16) | ((uint32_t)data[15] << 24));
 
     const char *op_str = "";
     switch (op) {
@@ -1362,11 +1366,11 @@ static void dissect_ssh(PacketRecord *pkt, const u_char *data, int len, int base
         char kex[64] = "", hkey[64] = "", enc[64] = "";
         for (int list = 0; list < 3; list++) {
             if (p + 4 > len) break;
-            int ll = (data[p] << 24) | (data[p + 1] << 16) |
-                     (data[p + 2] << 8) | data[p + 3];
+            uint32_t ll = ((uint32_t)data[p] << 24) | ((uint32_t)data[p + 1] << 16) |
+                          ((uint32_t)data[p + 2] << 8) | (uint32_t)data[p + 3];
             p += 4;
-            if (ll < 0 || p + ll > len) break;
-            int take = ll < 63 ? ll : 63;
+            if (ll > (uint32_t)(len - p)) break;
+            int take = ll < 63u ? (int)ll : 63;
             char tmp[64];
             memcpy(tmp, data + p, (size_t)take);
             tmp[take] = '\0';
@@ -1375,7 +1379,7 @@ static void dissect_ssh(PacketRecord *pkt, const u_char *data, int len, int base
             if (list == 0) snprintf(kex, sizeof(kex), "%s", tmp);
             else if (list == 1) snprintf(hkey, sizeof(hkey), "%s", tmp);
             else snprintf(enc, sizeof(enc), "%s", tmp);
-            p += ll;
+            p += (int)ll;
         }
         snprintf(pkt->info, sizeof(pkt->info), "KEXINIT kex=%s hostkey=%s enc=%s",
                  kex, hkey, enc);
@@ -1475,9 +1479,10 @@ static void dissect_vnc(PacketRecord *pkt, const u_char *data, int len, int base
 static void dissect_stun(PacketRecord *pkt, const u_char *data, int len, int base_off) {
     if (len < 20) return;
     int type = (data[0] << 8) | data[1];
-    int magic = (data[4] << 24) | (data[5] << 16) | (data[6] << 8) | data[7];
+    uint32_t magic = ((uint32_t)data[4] << 24) | ((uint32_t)data[5] << 16) |
+                     ((uint32_t)data[6] << 8)  |  (uint32_t)data[7];
 
-    if (magic != 0x2112A442) return; // STUN magic cookie
+    if (magic != 0x2112A442u) return; // STUN magic cookie
 
     const char *tstr = "";
     switch (type) {

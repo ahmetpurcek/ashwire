@@ -21,7 +21,7 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
-            build-essential cmake pkg-config libpcap-dev libssl-dev libpcre2-dev libsqlite3-dev
+            build-essential cmake pkg-config libpcap-dev libssl-dev libpcre2-dev libsqlite3-dev libx11-dev libdbus-1-dev
 
       - name: Setup Node.js & build Web Console
         uses: actions/setup-node@v4
@@ -38,10 +38,12 @@ jobs:
           ctest --test-dir build-rel --output-on-failure
           ./build-rel/test_faz5_benchmark
 
-      - name: Build standalone ashwire-agent & ashwire-probe
+      - name: Build standalone ashwire-agent (desktop & headless) & ashwire-probe
         run: |
           cmake -S agent -B build-agent -DCMAKE_BUILD_TYPE=Release
           cmake --build build-agent -j$(nproc)
+          cmake -S agent -B build-agent-headless -DCMAKE_BUILD_TYPE=Release -DASHWIRE_AGENT_HEADLESS=ON
+          cmake --build build-agent-headless -j$(nproc)
           cmake -S probe -B build-probe -DCMAKE_BUILD_TYPE=Release
           cmake --build build-probe -j$(nproc)
 

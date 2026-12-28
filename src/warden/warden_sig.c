@@ -2304,11 +2304,17 @@ static int ws_match_rule_locked(WsExtRule *r, const WsPktView *pv, int dry_run) 
         int rm = 0;
 #ifdef HAVE_PCRE2
         pcre2_match_data *md = pcre2_match_data_create_from_pattern(r->pcre_re, NULL);
+        pcre2_match_context *mc = pcre2_match_context_create(NULL);
         if (md) {
+            if (mc) {
+                pcre2_set_match_limit(mc, 10000);
+                pcre2_set_depth_limit(mc, 256);
+            }
             rm = (pcre2_match(r->pcre_re, (PCRE2_SPTR)buf, (PCRE2_SIZE)blen,
-                              0, 0, md, NULL) >= 0);
+                              0, 0, md, mc) >= 0);
             pcre2_match_data_free(md);
         }
+        if (mc) pcre2_match_context_free(mc);
 #else
         int cap = blen < 8191 ? blen : 8191;
         char tmp[8192];

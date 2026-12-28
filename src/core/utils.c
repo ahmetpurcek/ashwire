@@ -12,9 +12,10 @@ void time_now_hms(char *buf, int len) {
 }
 
 int ip_to_int(const char *ip) {
-    int a, b, c, d;
-    if (sscanf(ip, "%d.%d.%d.%d", &a, &b, &c, &d) == 4) {
-        return (a << 24) | (b << 16) | (c << 8) | d;
+    unsigned int a, b, c, d;
+    if (ip && sscanf(ip, "%u.%u.%u.%u", &a, &b, &c, &d) == 4) {
+        return (int)(((a & 0xFFu) << 24) | ((b & 0xFFu) << 16) |
+                     ((c & 0xFFu) << 8)  |  (d & 0xFFu));
     }
     return 0;
 }
