@@ -22,6 +22,11 @@
 #include <netdb.h>
 #include <ifaddrs.h>
 #include <netpacket/packet.h>
+#include <linux/netlink.h>
+#include <linux/rtnetlink.h>
+#include <linux/neighbour.h>
+#include <poll.h>
+#include <fcntl.h>
 #include <pthread.h>
 #include <unistd.h>
 
@@ -304,9 +309,17 @@ int platform_list_interfaces(PlatformIface *out, int max) {
             out[idx].is_loopback = (ifa->ifa_flags & IFF_LOOPBACK) ? 1 : 0;
         }
         PlatformIface *p = &out[idx];
-        if (p->has_ipv4) continue;   /* ilk IPv4 birincil kabul edilir */
-
         struct sockaddr_in *sin = (struct sockaddr_in *)ifa->ifa_addr;
+        uint32_t addr_host = ntohl(sin->sin_addr.s_addr);
+        int is_link_local = ((addr_host & 0xFFFF0000u) == 0xA9FE0000u); /* 169.254.0.0/16 */
+        if (p->has_ipv4) {
+            /* Onceki IP link-local (APIPA) ve yeni IP gercek LAN IP ise degistir */
+            struct in_addr prev_a;
+            int prev_ll = (inet_pton(AF_INET, p->ip, &prev_a) == 1) &&
+                          ((ntohl(prev_a.s_addr) & 0xFFFF0000u) == 0xA9FE0000u);
+            if (!prev_ll || is_link_local) continue;
+        }
+
         struct sockaddr_in *nm = (struct sockaddr_in *)ifa->ifa_netmask;
         char ip[INET_ADDRSTRLEN] = {0}, mask[INET_ADDRSTRLEN] = {0};
         inet_ntop(AF_INET, &sin->sin_addr, ip, sizeof(ip));
@@ -319,7 +332,6 @@ int platform_list_interfaces(PlatformIface *out, int max) {
         } else {
             snprintf(mask, sizeof(mask), "255.255.255.0");
         }
-        uint32_t addr_host = ntohl(sin->sin_addr.s_addr);
         uint32_t net_host = addr_host & mask_host;
 
         snprintf(p->ip, sizeof(p->ip), "%s", ip);
@@ -344,6 +356,230 @@ int platform_list_interfaces(PlatformIface *out, int max) {
 
     qsort(out, (size_t)n, sizeof(PlatformIface), iface_list_cmp);
     return n;
+}
+
+int platform_get_iface_subnets(const char *iface, char out[][MAX_IP_LEN + 8], int max) {
+    if (!iface || !iface[0] || !out || max <= 0) return 0;
+    struct ifaddrs *ifap = NULL;
+    if (getifaddrs(&ifap) != 0 || !ifap) return 0;
+
+    int count = 0;
+    char ll_fallback[MAX_IP_LEN + 8] = {0};
+    for (struct ifaddrs *ifa = ifap; ifa && count < max; ifa = ifa->ifa_next) {
+        if (!ifa->ifa_name || !ifa->ifa_addr) continue;
+        if (ifa->ifa_addr->sa_family != AF_INET) continue;
+        if (strcmp(ifa->ifa_name, iface) != 0) continue;
+
+        struct sockaddr_in *sin = (struct sockaddr_in *)ifa->ifa_addr;
+        struct sockaddr_in *nm = (struct sockaddr_in *)ifa->ifa_netmask;
+        uint32_t addr_h = ntohl(sin->sin_addr.s_addr);
+        uint32_t mask_h = nm ? ntohl(nm->sin_addr.s_addr) : 0xFFFFFF00u;
+        int prefix = nm ? prefix_from_mask(&nm->sin_addr) : 24;
+        if (prefix <= 0 || prefix > 32) {
+            mask_h = 0xFFFFFF00u;
+            prefix = 24;
+        }
+        uint32_t net_h = addr_h & mask_h;
+        char net_s[MAX_IP_LEN + 8];
+        snprintf(net_s, sizeof(net_s), "%u.%u.%u.%u/%d",
+                 (net_h >> 24) & 0xFF, (net_h >> 16) & 0xFF,
+                 (net_h >> 8) & 0xFF, net_h & 0xFF, prefix);
+
+        if ((addr_h & 0xFFFF0000u) == 0xA9FE0000u) {
+            if (!ll_fallback[0]) snprintf(ll_fallback, sizeof(ll_fallback), "%s", net_s);
+            continue;
+        }
+        int dup = 0;
+        for (int i = 0; i < count; i++) {
+            if (strcmp(out[i], net_s) == 0) { dup = 1; break; }
+        }
+        if (!dup) {
+            snprintf(out[count], MAX_IP_LEN + 8, "%s", net_s);
+            count++;
+        }
+    }
+    freeifaddrs(ifap);
+    if (count == 0 && ll_fallback[0]) {
+        snprintf(out[0], MAX_IP_LEN + 8, "%s", ll_fallback);
+        count = 1;
+    }
+    return count;
+}
+
+static int neigh_mac_valid(const unsigned char m[6]) {
+    static const unsigned char zero[6] = {0};
+    if (memcmp(m, zero, 6) == 0) return 0;
+    if (m[0] & 0x01) return 0;   /* multicast / broadcast */
+    return 1;
+}
+
+static int neigh_add_unique(PlatformNeighbor *out, int count, int max,
+                            const char *ip, const char *mac,
+                            const char *iface, int reachable) {
+    if (count >= max || !ip || !ip[0] || !mac || !mac[0]) return count;
+    for (int i = 0; i < count; i++) {
+        if (strcmp(out[i].ip, ip) == 0) {
+            if (reachable && !out[i].reachable) {
+                snprintf(out[i].mac, sizeof(out[i].mac), "%s", mac);
+                out[i].reachable = 1;
+            }
+            return count;
+        }
+    }
+    memset(&out[count], 0, sizeof(out[count]));
+    snprintf(out[count].ip, sizeof(out[count].ip), "%s", ip);
+    snprintf(out[count].mac, sizeof(out[count].mac), "%s", mac);
+    if (iface && iface[0])
+        snprintf(out[count].iface, sizeof(out[count].iface), "%s", iface);
+    out[count].reachable = reachable ? 1 : 0;
+    return count + 1;
+}
+
+static int neighbors_from_netlink(const char *iface, PlatformNeighbor *out, int max) {
+    unsigned int want_idx = 0;
+    if (iface && iface[0]) {
+        want_idx = if_nametoindex(iface);
+        if (want_idx == 0) return -1;
+    }
+
+    int fd = socket(AF_NETLINK, SOCK_DGRAM, NETLINK_ROUTE);
+    if (fd < 0) return -1;
+
+    int fl = fcntl(fd, F_GETFL, 0);
+    if (fl >= 0) fcntl(fd, F_SETFL, fl | O_NONBLOCK);
+
+    struct sockaddr_nl sa;
+    memset(&sa, 0, sizeof(sa));
+    sa.nl_family = AF_NETLINK;
+    if (bind(fd, (struct sockaddr *)&sa, sizeof(sa)) < 0) {
+        close(fd);
+        return -1;
+    }
+
+    struct {
+        struct nlmsghdr nh;
+        struct ndmsg    ndm;
+    } req;
+    memset(&req, 0, sizeof(req));
+    req.nh.nlmsg_len   = NLMSG_LENGTH(sizeof(struct ndmsg));
+    req.nh.nlmsg_type  = RTM_GETNEIGH;
+    req.nh.nlmsg_flags = NLM_F_REQUEST | NLM_F_DUMP;
+    req.nh.nlmsg_seq   = 1;
+    req.ndm.ndm_family = AF_INET;
+    if (want_idx > 0) req.ndm.ndm_ifindex = (int)want_idx;
+
+    struct sockaddr_nl dst;
+    memset(&dst, 0, sizeof(dst));
+    dst.nl_family = AF_NETLINK;
+
+    if (sendto(fd, &req, req.nh.nlmsg_len, 0, (struct sockaddr *)&dst, sizeof(dst)) < 0) {
+        close(fd);
+        return -1;
+    }
+
+    int count = 0;
+    int done = 0;
+    unsigned char buf[16384];
+    for (int iter = 0; iter < 64 && !done; iter++) {
+        struct pollfd pfd;
+        pfd.fd = fd;
+        pfd.events = POLLIN;
+        pfd.revents = 0;
+        int pr = poll(&pfd, 1, 200);
+        if (pr <= 0) break;
+
+        ssize_t n = recvfrom(fd, buf, sizeof(buf), 0, NULL, NULL);
+        if (n <= 0) break;
+
+        for (struct nlmsghdr *nh = (struct nlmsghdr *)buf;
+             NLMSG_OK(nh, (unsigned int)n);
+             nh = NLMSG_NEXT(nh, n)) {
+            if (nh->nlmsg_type == NLMSG_DONE) { done = 1; break; }
+            if (nh->nlmsg_type == NLMSG_ERROR) { done = 1; break; }
+            if (nh->nlmsg_type != RTM_NEWNEIGH) continue;
+            if (nh->nlmsg_len < NLMSG_LENGTH(sizeof(struct ndmsg))) continue;
+
+            struct ndmsg *ndm = (struct ndmsg *)NLMSG_DATA(nh);
+            if (ndm->ndm_family != AF_INET) continue;
+            if (want_idx > 0 && (unsigned int)ndm->ndm_ifindex != want_idx) continue;
+
+            /* Yalnizca gecerli/tamamlanmis komsu durumlari */
+            if (ndm->ndm_state & (NUD_FAILED | NUD_INCOMPLETE | NUD_NOARP)) continue;
+            if (!(ndm->ndm_state & (NUD_REACHABLE | NUD_STALE | NUD_DELAY |
+                                    NUD_PROBE | NUD_PERMANENT)))
+                continue;
+
+            int rtalen = (int)nh->nlmsg_len - (int)NLMSG_LENGTH(sizeof(struct ndmsg));
+            if (rtalen < 0) continue;
+
+            char ip[MAX_IP_LEN] = {0};
+            char mac[MAX_MAC_LEN] = {0};
+            int have_ip = 0, have_mac = 0;
+            for (struct rtattr *rta = (struct rtattr *)((unsigned char *)ndm + NLMSG_ALIGN(sizeof(struct ndmsg)));
+                 RTA_OK(rta, rtalen);
+                 rta = RTA_NEXT(rta, rtalen)) {
+                if (rta->rta_type == NDA_DST && RTA_PAYLOAD(rta) == 4) {
+                    if (inet_ntop(AF_INET, RTA_DATA(rta), ip, sizeof(ip)))
+                        have_ip = 1;
+                } else if (rta->rta_type == NDA_LLADDR && RTA_PAYLOAD(rta) >= 6) {
+                    const unsigned char *m = (const unsigned char *)RTA_DATA(rta);
+                    if (neigh_mac_valid(m)) {
+                        snprintf(mac, sizeof(mac), "%02X:%02X:%02X:%02X:%02X:%02X",
+                                 m[0], m[1], m[2], m[3], m[4], m[5]);
+                        have_mac = 1;
+                    }
+                }
+            }
+            if (have_ip && have_mac && strcmp(ip, "0.0.0.0") != 0) {
+                char ifname[IFNAMSIZ] = {0};
+                if (iface && iface[0]) snprintf(ifname, sizeof(ifname), "%s", iface);
+                else if_indextoname((unsigned int)ndm->ndm_ifindex, ifname);
+                int reach = (ndm->ndm_state & (NUD_REACHABLE | NUD_DELAY |
+                                               NUD_PROBE | NUD_PERMANENT)) != 0;
+                count = neigh_add_unique(out, count, max, ip, mac, ifname, reach);
+            }
+        }
+    }
+    close(fd);
+    return count;
+}
+
+static int neighbors_from_proc_arp(const char *iface, PlatformNeighbor *out, int max) {
+    FILE *fp = fopen("/proc/net/arp", "r");
+    if (!fp) return 0;
+    char line[256];
+    if (!fgets(line, sizeof(line), fp)) { fclose(fp); return 0; }
+
+    int count = 0;
+    while (fgets(line, sizeof(line), fp) && count < max) {
+        char ip[64] = {0}, hw[16] = {0}, flags[16] = {0}, mac[32] = {0}, mask[16] = {0}, dev[32] = {0};
+        if (sscanf(line, "%63s %15s %15s %31s %15s %31s",
+                   ip, hw, flags, mac, mask, dev) < 6)
+            continue;
+        if (iface && iface[0] && strcmp(dev, iface) != 0) continue;
+        unsigned int fl = 0;
+        if (sscanf(flags, "%x", &fl) != 1 || !(fl & ATF_COM)) continue;
+        unsigned int b[6];
+        if (sscanf(mac, "%x:%x:%x:%x:%x:%x",
+                   &b[0], &b[1], &b[2], &b[3], &b[4], &b[5]) != 6)
+            continue;
+        unsigned char mb[6];
+        for (int i = 0; i < 6; i++) mb[i] = (unsigned char)b[i];
+        if (!neigh_mac_valid(mb)) continue;
+        char mac_up[MAX_MAC_LEN];
+        snprintf(mac_up, sizeof(mac_up), "%02X:%02X:%02X:%02X:%02X:%02X",
+                 mb[0], mb[1], mb[2], mb[3], mb[4], mb[5]);
+        count = neigh_add_unique(out, count, max, ip, mac_up, dev, 1);
+    }
+    fclose(fp);
+    return count;
+}
+
+int platform_get_neighbors(const char *iface, PlatformNeighbor *out, int max) {
+    if (!out || max <= 0) return 0;
+    int n = neighbors_from_netlink(iface, out, max);
+    if (n >= 0) return n;
+    return neighbors_from_proc_arp(iface, out, max);
 }
 
 int platform_get_local_ip(const char *iface, char *ip, int len) {

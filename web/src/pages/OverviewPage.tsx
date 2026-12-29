@@ -82,7 +82,14 @@ export function OverviewPage({ status, isAdmin, onNavigate }: OverviewPageProps)
     try {
       const res = await api.post<DevicesResponse>('/api/devices/scan', {});
       setDevicesResp(res);
-      push(`LAN scan complete — ${res.devices.length} devices discovered`);
+      const st = res.scan_stats;
+      if (st?.last_error && res.devices.length <= 1) {
+        push(`LAN scan warning: ${st.last_error}`, 'error');
+      } else if (st?.used_fallback) {
+        push(`LAN scan complete — ${res.devices.length} devices discovered (neighbor fallback)`);
+      } else {
+        push(`LAN scan complete — ${res.devices.length} devices discovered`);
+      }
       loadAll();
     } catch (err) {
       push(err instanceof Error ? err.message : 'Scan failed', 'error');

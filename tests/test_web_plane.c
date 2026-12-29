@@ -285,6 +285,16 @@ int main(void) {
     printf("[PASS] All %zu core & security HTTPS REST endpoints returned HTTP 200\n",
            sizeof(get_paths) / sizeof(get_paths[0]));
 
+    /* 6b) POST /api/devices/scan returns fresh snapshot + scan_stats + scan_log */
+    assert(https_request(port, "POST", "/api/devices/scan", sid, csrf, "{}",
+                         &st, body, sizeof(body), NULL, 0) == 0);
+    assert(st == 200);
+    assert(strstr(body, "\"scan_stats\":{") != NULL);
+    assert(strstr(body, "\"used_fallback\":") != NULL);
+    assert(strstr(body, "\"scan_log\":[") != NULL);
+    assert(strstr(body, "\"scan_count\":") != NULL);
+    printf("[PASS] POST /api/devices/scan returns fresh snapshot with scan_stats and scan_log\n");
+
     /* 7) Bootstrap token + install scripts */
     assert(https_request(port, "POST", "/api/bootstrap/token", sid, csrf, "{\"max_uses\":3}",
                          &st, body, sizeof(body), NULL, 0) == 0);

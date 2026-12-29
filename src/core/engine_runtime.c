@@ -225,6 +225,18 @@ void engine_runtime_get_scan(ScanResults *out) {
     platform_mutex_unlock(&g_rt_scan_lock);
 }
 
+void engine_runtime_refresh_scan(void) {
+    rt_lock_ensure();
+    ScanResults *snap = (ScanResults *)calloc(1, sizeof(*snap));
+    if (!snap) return;
+    scanner_get_results(snap);
+    platform_mutex_lock(&g_rt_scan_lock);
+    g_rt_scan = *snap;
+    platform_mutex_unlock(&g_rt_scan_lock);
+    rt_sync_contexts(snap);
+    free(snap);
+}
+
 int engine_runtime_run(void) {
     g_rt_stop = 0;
     g_rt_running = 1;

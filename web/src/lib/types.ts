@@ -104,6 +104,20 @@ export interface BlockedDeviceEntry {
   blocked_at: string;
 }
 
+export interface ScanStatsInfo {
+  sent: number;
+  replies: number;
+  neighbors: number;
+  passive_hosts: number;
+  send_errors: number;
+  rounds: number;
+  pps: number;
+  elapsed_ms: number;
+  used_fallback: boolean;
+  last_error: string;
+  scan_count: number;
+}
+
 export interface DevicesResponse {
   local_ip: string;
   gateway_ip: string;
@@ -112,6 +126,8 @@ export interface DevicesResponse {
   arp_block_ready?: boolean;
   blocked_devices?: BlockedDeviceEntry[];
   devices: DeviceItem[];
+  scan_stats?: ScanStatsInfo;
+  scan_log?: string[];
 }
 
 export interface VisibilitySummary {

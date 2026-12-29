@@ -486,13 +486,18 @@ int main(int argc, char *argv[]) {
         ids_restore_from_storage(30);
     }
 
+    char saved_if[MAX_IFACE_LEN] = "";
     if (!demo_mode) {
-        char def_if[MAX_IFACE_LEN] = "";
-        ash_settings_get("capture_iface", def_if, sizeof(def_if));
-        if (!def_if[0]) platform_get_default_interface(def_if, sizeof(def_if));
-        if (def_if[0]) {
-            scanner_set_interface(def_if);
-            arbiter_set_iface(def_if);
+        ash_settings_get("capture_iface", saved_if, sizeof(saved_if));
+        /* Only pin scanner interface when explicitly configured by admin;
+         * otherwise keep auto mode so VPN/NOARP and NIC hot-swap work. */
+        if (saved_if[0]) {
+            scanner_set_interface(saved_if);
+            arbiter_set_iface(saved_if);
+        } else {
+            char def_if[MAX_IFACE_LEN] = "";
+            platform_get_default_interface(def_if, sizeof(def_if));
+            if (def_if[0]) arbiter_set_iface(def_if);
         }
     }
 
@@ -503,7 +508,9 @@ int main(int argc, char *argv[]) {
         demo_init_all();
         engine_runtime_setup_demo();
     } else {
-        /* Start passive/autonomous LAN discovery (15s cadence) */
+        /* Start background passive discovery listener (pauses automatically
+         * whenever SIPHON live pcap capture is active) + 15s active ARP scan */
+        passive_discovery_start_listener(saved_if);
         scanner_start_auto_scan(15);
     }
 
@@ -568,6 +575,7 @@ int main(int argc, char *argv[]) {
     ids_cleanup();
     behavior_cleanup();
     threat_intel_cleanup();
+    passive_discovery_stop_listener();
     scanner_cleanup();
     storage_cleanup();
     oui_db_cleanup();
@@ -626,7 +634,7 @@ static int cmd_list_ifaces(int argc, char *argv[]) {
 
 static int cmd_discover(int argc, char *argv[]) {
     const char *iface = NULL, *cidr = NULL;
-    int pps = 1000, json = 0;
+    int pps = 0, json = 0;
     for (int i = 2; i < argc; i++) {
         if (!strcmp(argv[i], "--discover")) continue;
         else if (!strcmp(argv[i], "--iface") && i + 1 < argc) iface = argv[++i];
@@ -643,8 +651,9 @@ static int cmd_discover(int argc, char *argv[]) {
     scanner_set_cidr(cidr ? cidr : "");
     scanner_set_pps(pps);
     if (!json) {
-        printf("[DISCOVER] Raw ARP taramasi: iface=%s cidr=%s pps=%d\n",
-               iface ? iface : "(otomatik)", cidr ? cidr : "(arayuz subneti)", pps);
+        printf("[DISCOVER] Raw ARP taramasi: iface=%s cidr=%s pps=%s\n",
+               iface ? iface : "(otomatik)", cidr ? cidr : "(arayuz subneti)",
+               pps > 0 ? "custom" : "auto");
         fflush(stdout);
     }
     int rc = scanner_full_scan();
@@ -653,8 +662,8 @@ static int cmd_discover(int argc, char *argv[]) {
         scanner_cleanup(); full_monitor_cleanup(); platform_cleanup();
         return 1;
     }
-    int sent = 0, replies = 0, passive_hosts = 0, elapsed_ms = 0;
-    scanner_get_last_scan_stats(&sent, &replies, &passive_hosts, &elapsed_ms);
+    ScanStats st;
+    scanner_get_stats(&st);
     ScanResults *res = calloc(1, sizeof(ScanResults));
     if (!res) return 1;
     scanner_get_results(res);
@@ -662,10 +671,14 @@ static int cmd_discover(int argc, char *argv[]) {
         char esc[1024];
         printf("{\"mode\":\"discover\",\"iface\":\"%s\",\"local_ip\":\"%s\","
                "\"gateway_ip\":\"%s\",\"network_range\":\"%s\","
-               "\"arp_sent\":%d,\"arp_replies\":%d,\"passive_hosts\":%d,"
+               "\"arp_sent\":%d,\"arp_replies\":%d,\"arp_neighbors\":%d,"
+               "\"arp_rounds\":%d,\"arp_pps\":%d,\"arp_send_errors\":%d,"
+               "\"used_fallback\":%d,\"passive_hosts\":%d,"
                "\"elapsed_ms\":%d,\"device_count\":%d,\"devices\":[",
                res->local_iface, res->local_ip, res->gateway_ip, res->network_range,
-               sent, replies, passive_hosts, elapsed_ms, res->device_count);
+               st.sent, st.replies, st.neighbors, st.rounds, st.pps_used,
+               st.send_errors, st.used_fallback, st.passive_hosts,
+               st.elapsed_ms, res->device_count);
         for (int i = 0; i < res->device_count; i++) {
             Device *d = &res->devices[i];
             printf("%s{\"ip\":\"%s\",\"mac\":\"%s\",", i ? "," : "", d->ip, d->mac);
@@ -677,8 +690,10 @@ static int cmd_discover(int argc, char *argv[]) {
         }
         printf("]}\n");
     } else {
-        printf("[DISCOVER] Tamamlandi: %d cihaz | ARP sent=%d reply=%d | pasif=%d | %d ms | iface=%s\n",
-               res->device_count, sent, replies, passive_hosts, elapsed_ms, res->local_iface);
+        printf("[DISCOVER] Tamamlandi: %d cihaz | ARP sent=%d reply=%d neigh=%d rounds=%d pps=%d%s | pasif=%d | %d ms | iface=%s\n",
+               res->device_count, st.sent, st.replies, st.neighbors, st.rounds,
+               st.pps_used, st.used_fallback ? " (fallback)" : "",
+               st.passive_hosts, st.elapsed_ms, res->local_iface);
         for (int i = 0; i < res->device_count; i++) {
             Device *d = &res->devices[i];
             printf("  %-15s %-17s %-12s %-24s %s%s\n",

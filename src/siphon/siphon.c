@@ -2046,7 +2046,8 @@ int full_monitor_feed_frame(int datalink_type, const unsigned char *data,
     pkt.raw_len = raw_len;
 
     passive_discovery_observe_frame(
-        datalink_type == DLT_LINUX_SLL ? PD_DLT_LINUX_SLL : PD_DLT_EN10MB,
+        datalink_type == DLT_LINUX_SLL ? PD_DLT_LINUX_SLL :
+        (datalink_type == DLT_LINUX_SLL2 ? PD_DLT_LINUX_SLL2 : PD_DLT_EN10MB),
         data, caplen, ts);
 
     if (datalink_type == DLT_LINUX_SLL)
@@ -2232,9 +2233,10 @@ static void handle_packet(const struct pcap_pkthdr *header, const u_char *packet
     pkt.length = header->len;
     pkt.packet_number = total_captured + 1;  /* yaklaşık, lock öncesi */
 
-    /* Pasif coklu protokol kesfi: ham kare (VLAN dahil) passive_discovery'e */
+    /* Pasif coklu protokol kesfi: ham kare (VLAN ve SLL2 dahil) passive_discovery'e */
     passive_discovery_observe_frame(
-        g_datalink_type == DLT_LINUX_SLL ? PD_DLT_LINUX_SLL : PD_DLT_EN10MB,
+        g_datalink_type == DLT_LINUX_SLL ? PD_DLT_LINUX_SLL :
+        (g_datalink_type == DLT_LINUX_SLL2 ? PD_DLT_LINUX_SLL2 : PD_DLT_EN10MB),
         packet, (int)header->caplen, pkt.timestamp);
 
     /* Raw data copy */
@@ -2708,6 +2710,7 @@ static void *monitor_thread(void *arg) {
         pcap_handle = handle;
         pthread_mutex_unlock(&g_handle_lock);
         g_capture_mode = 2;   /* pcap: tüm ağ trafiği görülebilir (root gerekli) */
+        passive_discovery_set_external_capture(1);
         if (!g_capture_opened_iface[0] && iface && iface[0])
             strncpy(g_capture_opened_iface, iface, sizeof(g_capture_opened_iface) - 1);
         if (!g_capture_opened_iface[0]) {
@@ -2797,6 +2800,7 @@ static void *monitor_thread(void *arg) {
         pthread_mutex_lock(&g_handle_lock);
         pcap_handle = NULL;
         pthread_mutex_unlock(&g_handle_lock);
+        passive_discovery_set_external_capture(0);
         pcap_close(handle);
     } else {
         /* pcap açılamadı: procfs fallback */

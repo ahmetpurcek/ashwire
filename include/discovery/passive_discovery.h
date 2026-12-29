@@ -15,8 +15,9 @@
 #define PASSIVE_MAX_HOSTS 4096
 
 /* Datalink tipleri (libpcap sabitleriyle aynı; pcap.h bağımlılığı olmadan) */
-#define PD_DLT_EN10MB    1
-#define PD_DLT_LINUX_SLL 113
+#define PD_DLT_EN10MB     1
+#define PD_DLT_LINUX_SLL  113
+#define PD_DLT_LINUX_SLL2 276
 
 /* Bilgi kaynağı bit maskesi */
 #define PD_SRC_ARP   (1u << 0)
@@ -52,10 +53,17 @@ typedef struct {
 void passive_discovery_init(void);
 void passive_discovery_reset(void);
 
-/* Ham kareyi işler (datalink: PD_DLT_EN10MB / PD_DLT_LINUX_SLL). Paket göndermez. */
+/* Ham kareyi işler (datalink: PD_DLT_EN10MB / PD_DLT_LINUX_SLL / PD_DLT_LINUX_SLL2). Paket göndermez. */
 void passive_discovery_observe_frame(int datalink_type,
                                      const unsigned char *frame, int caplen,
                                      double ts);
+
+/* Hafif arka plan pasif keşif dinleyicisi (SIPHON capture kapalıyken çalışır;
+ * root varsa BPF'li AF_PACKET, yoksa unprivileged mDNS/SSDP multicast dinler). */
+void passive_discovery_start_listener(const char *iface);
+void passive_discovery_set_listener_iface(const char *iface);
+void passive_discovery_set_external_capture(int active);
+void passive_discovery_stop_listener(void);
 
 /* Thread-safe kopya; kopyalanan kayıt sayısını döndürür. */
 int  passive_discovery_snapshot(PassiveHost *out, int max);

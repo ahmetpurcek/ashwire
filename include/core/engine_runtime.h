@@ -28,4 +28,7 @@ int  engine_runtime_is_running(void);
 /* Thread-safe snapshot of latest scan results maintained by the runtime loop. */
 void engine_runtime_get_scan(ScanResults *out);
 
+/* Immediately pull the latest scanner results into the runtime snapshot. */
+void engine_runtime_refresh_scan(void);
+
 #endif /* ASHWIRE_ENGINE_RUNTIME_H */

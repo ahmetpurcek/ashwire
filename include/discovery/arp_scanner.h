@@ -11,7 +11,7 @@
 /* ========== Sabitler ========== */
 #define MAX_DEVICES     4096
 #define SCAN_INTERVAL   15       /* saniye */
-#define DEVICE_TIMEOUT  120      /* saniye — bu süre sonra kaybolur */
+#define DEVICE_TIMEOUT  300      /* saniye — uyku modundaki cihazlar icin 5 dk */
 
 /* ========== Cihaz Risk Seviyeleri ========== */
 typedef enum {
@@ -70,23 +70,41 @@ typedef struct {
     int medium_risk;
 } ScanResults;
 
+/* Son taramanin detayli istatistikleri */
+typedef struct {
+    int  sent;
+    int  replies;
+    int  neighbors;
+    int  passive_hosts;
+    int  send_errors;
+    int  rounds;
+    int  pps_used;
+    int  elapsed_ms;
+    int  used_fallback;
+    char last_error[128];
+} ScanStats;
+
 /* ========== Tarama Fonksiyonları ========== */
 void scanner_init(void);
 void scanner_cleanup(void);
 
-/* Tam ağ taraması (senkron) */
+/* Tam ağ taraması (senkron); zaten sürüyorsa -1 döner */
 int  scanner_full_scan(void);
+/* Tam ağ taraması; başka bir tarama sürüyorsa bitmesini bekleyip güncel sayıyı döner */
+int  scanner_full_scan_wait(int timeout_ms);
 
 /* ---- Kesif yapilandirmasi (Sprint 1: NIC secici + CIDR + hiz limiti) ---- */
 void scanner_set_interface(const char *iface);   /* "" = otomatik */
 int  scanner_get_interface(char *out, int len);
 void scanner_set_cidr(const char *cidr);         /* "" = arayuz subneti; "x.x.x.x" = tek hedef */
 void scanner_get_cidr(char *out, int len);
-void scanner_set_pps(int pps);                   /* saniyede ARP istegi (200-1000 onerilir) */
+void scanner_set_pps(int pps);                   /* saniyede ARP istegi (<=0: arayuze gore otomatik) */
 int  scanner_get_pps(void);
 /* Son taramanin sayaclari: sent, replies, passive_hosts, elapsed_ms */
 void scanner_get_last_scan_stats(int *sent, int *replies, int *passive_hosts,
                                  int *elapsed_ms);
+/* Detayli tarama istatistikleri (thread-safe) */
+void scanner_get_stats(ScanStats *out);
 
 /* Tarama sonuçlarını al (thread-safe) */
 void scanner_get_results(ScanResults *out);

@@ -13,6 +13,7 @@
 #include "notifier.h"
 #include "demo.h"
 #include <stdatomic.h>
+#include <stddef.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -40,21 +41,30 @@ static platform_mutex_t g_log_lock;
 static int g_initialized = 0;
 static atomic_int g_auto_scan_running = 0;
 static atomic_int g_auto_scan_alive = 0;
+static atomic_int g_scanner_stopping = 0;
 static int g_scan_interval = SCAN_INTERVAL;
 
-/* Kesif yapilandirmasi */
+/* Kesif yapilandirmasi (g_results_lock altinda korunur) */
 static char g_cfg_iface[MAX_IFACE_LEN] = {0};
 static char g_cfg_cidr[64] = {0};
-static int  g_cfg_pps = 1000;
-static volatile int g_last_sent = 0;
-static volatile int g_last_replies = 0;
-static volatile int g_last_passive = 0;
-static volatile int g_last_elapsed_ms = 0;
+static int  g_cfg_pps = 300;
+static int  g_cfg_pps_custom = 0;
+static ScanStats g_last_stats;
 
-#define ARP_MAX_HOSTS 65536
-#define ARP_TAIL_WAIT_MS 700
-#define ARP_PPS_MIN 50
-#define ARP_PPS_MAX 20000
+#define ARP_MAX_HOSTS             65536
+#define ARP_DEFAULT_PPS_WIRED     300
+#define ARP_DEFAULT_PPS_WIRELESS  150
+#define ARP_TAIL_WAIT_WIRED_MS    1000
+#define ARP_TAIL_WAIT_WIRELESS_MS 1200
+#define ARP_INTER_ROUND_WIRED_MS  250
+#define ARP_INTER_ROUND_WIRELESS_MS 350
+#define ARP_PPS_MIN               50
+#define ARP_PPS_MAX               20000
+#define ARP_FRAME_LEN             60
+#define PTR_CACHE_SIZE            512
+#define PTR_CACHE_TTL_SEC         600
+#define PTR_BUDGET_MS             150
+#define PTR_MAX_QUERIES_PER_SCAN  64
 
 /* ========== Log ========== */
 void scanner_log(const char *fmt, ...) {
@@ -79,6 +89,10 @@ void scanner_log(const char *fmt, ...) {
 
 void scanner_get_log(ScanLog *out) {
     if (!out) return;
+    if (!g_initialized) {
+        memset(out, 0, sizeof(ScanLog));
+        return;
+    }
     platform_mutex_lock(&g_log_lock);
     memcpy(out, &g_log, sizeof(ScanLog));
     platform_mutex_unlock(&g_log_lock);
@@ -308,6 +322,14 @@ static int type_is_informative(const char *t) {
     return t && t[0] && strcmp(t, "Bilinmeyen") != 0;
 }
 
+static int vendor_is_generic(const char *v) {
+    if (!v || !v[0]) return 1;
+    return strcmp(v, "Unknown") == 0 ||
+           strcmp(v, "Bilinmiyor") == 0 ||
+           strcmp(v, "Private / Randomized MAC") == 0 ||
+           strcmp(v, "Rastgele MAC (LAA)") == 0;
+}
+
 static void set_type(Device *d, const char *type) {
     if (!d || !type) return;
     snprintf(d->type, sizeof(d->type), "%s", type);
@@ -354,8 +376,7 @@ static void type_from_hostname(Device *d) {
 
 static void type_from_vendor(Device *d) {
     const char *v = d->vendor;
-    if (!v || !v[0] || strcmp(v, "Bilinmiyor") == 0 ||
-        strcmp(v, "Rastgele MAC (LAA)") == 0)
+    if (vendor_is_generic(v))
         return;
     char hint[32] = {0};
     scanner_oui_lookup(d->mac, NULL, 0, hint, sizeof(hint));
@@ -392,9 +413,12 @@ void scanner_classify_device(Device *d, const char *gateway_ip, const char *loca
         if (!d->vendor[0]) scanner_oui_lookup(d->mac, d->vendor, sizeof(d->vendor), NULL, 0);
         return;
     }
-    if (!d->vendor[0] || strcmp(d->vendor, "Bilinmiyor") == 0) {
+    if (vendor_is_generic(d->vendor)) {
         char hint[32] = {0};
-        scanner_oui_lookup(d->mac, d->vendor, sizeof(d->vendor), hint, sizeof(hint));
+        char oui_v[MAX_VENDOR_LEN] = {0};
+        scanner_oui_lookup(d->mac, oui_v, sizeof(oui_v), hint, sizeof(hint));
+        if (!d->vendor[0] || !vendor_is_generic(oui_v))
+            set_str(d->vendor, sizeof(d->vendor), oui_v);
         const char *t = type_from_os_hint(hint);
         if (t && !type_is_informative(d->type)) set_type(d, t);
     }
@@ -459,8 +483,7 @@ static void apply_passive_host(Device *d, const PassiveHost *h,
         else if (strcasestr(m, "linux")) set_type(d, "Linux");
     }
     /* Vendor bos/anonimse pasif sinyallerden doldur */
-    if (!d->vendor[0] || strcmp(d->vendor, "Bilinmiyor") == 0 ||
-        strcmp(d->vendor, "Rastgele MAC (LAA)") == 0) {
+    if (vendor_is_generic(d->vendor)) {
         if (h->vendor_class[0] && h->model[0])
             set_str(d->vendor, sizeof(d->vendor), h->model);
         else if (h->vendor_class[0])
@@ -468,9 +491,6 @@ static void apply_passive_host(Device *d, const PassiveHost *h,
         else if (strstr(d->type, "Apple")) set_str(d->vendor, sizeof(d->vendor), "Apple Inc.");
         else if (strstr(d->type, "Printer") || strstr(d->type, "IP Kamera")) {
             if (h->model[0]) set_str(d->vendor, sizeof(d->vendor), h->model);
-        } else if (strcmp(d->vendor, "Rastgele MAC (LAA)") != 0 &&
-                   strcmp(d->vendor, "Bilinmiyor") != 0) {
-            /* mevcut OUI vendor korunur */
         } else if (h->switch_name[0] || h->model[0]) {
             const char *m = h->model[0] ? h->model : h->switch_name;
             set_str(d->vendor, sizeof(d->vendor), m);
@@ -532,16 +552,35 @@ static int parse_target_spec(const char *spec, uint32_t *hosts, int max_hosts,
 }
 
 /* ========== Ham AF_PACKET ARP SWEEP ========== */
+static pthread_mutex_t g_cfg_lock = PTHREAD_MUTEX_INITIALIZER;
+
 static int64_t mono_ns(void) {
     struct timespec ts;
     clock_gettime(CLOCK_MONOTONIC, &ts);
     return (int64_t)ts.tv_sec * 1000000000LL + (int64_t)ts.tv_nsec;
 }
 
-static void build_arp_request(unsigned char frame[42],
+static int u32_cmp(const void *a, const void *b) {
+    uint32_t xa = *(const uint32_t *)a;
+    uint32_t xb = *(const uint32_t *)b;
+    return (xa > xb) - (xa < xb);
+}
+
+static int hosts_bsearch(const uint32_t *hosts, int nhosts, uint32_t ip_h) {
+    int lo = 0, hi = nhosts - 1;
+    while (lo <= hi) {
+        int mid = lo + (hi - lo) / 2;
+        if (hosts[mid] == ip_h) return mid;
+        if (hosts[mid] < ip_h) lo = mid + 1; else hi = mid - 1;
+    }
+    return -1;
+}
+
+static void build_arp_request(unsigned char frame[ARP_FRAME_LEN],
                               const unsigned char own_mac[6],
                               uint32_t own_ip_h, uint32_t target_ip_h) {
-    memset(frame, 0, 42);
+    /* 60-byte minimum Ethernet frame (42-byte ARP + 18-byte zero padding) */
+    memset(frame, 0, ARP_FRAME_LEN);
     memset(frame, 0xFF, 6);                       /* dst: broadcast */
     memcpy(frame + 6, own_mac, 6);                /* src */
     frame[12] = 0x08; frame[13] = 0x06;           /* EtherType ARP */
@@ -557,62 +596,157 @@ static void build_arp_request(unsigned char frame[42],
     memcpy(frame + 38, &x, 4);
 }
 
-static void arp_drain_replies(int fd, const uint32_t *hosts, int nhosts,
+/* Gelen ARP yanitlarini (ve agdaki ARP istek/gratuitous ARP karelerini)
+ * EAGAIN'e kadar bosaltir. 802.1Q/QinQ VLAN etiketlerini ve PACKET_OUTGOING
+ * yanki karelerini dogru isler. */
+static void arp_drain_replies(int fd, const unsigned char own_mac[6],
+                              uint32_t own_ip_h,
+                              const uint32_t *hosts, int nhosts,
                               unsigned char *macs, unsigned char *got,
                               int *replies) {
-    for (int guard = 0; guard < 256; guard++) {
-        unsigned char buf[128];
-        ssize_t n = recvfrom(fd, buf, sizeof(buf), 0, NULL, NULL);
+    for (int guard = 0; guard < 8192; guard++) {
+        unsigned char buf[160];
+        struct sockaddr_ll from;
+        memset(&from, 0, sizeof(from));
+        socklen_t flen = sizeof(from);
+        ssize_t n = recvfrom(fd, buf, sizeof(buf), 0,
+                             (struct sockaddr *)&from, &flen);
         if (n < 0) {
             if (errno == EINTR) continue;
             break;
         }
+        /* Kendi gonderdigimiz outgoing ARP isteklerinin kernel yankisini atla */
+        if (from.sll_pkttype == PACKET_OUTGOING) continue;
         if (n < 42) continue;
-        if (buf[12] != 0x08 || buf[13] != 0x06) continue;
-        if (buf[14] != 0x00 || buf[15] != 0x01) continue;   /* htype */
-        if (buf[16] != 0x08 || buf[17] != 0x00) continue;   /* ptype */
-        if (buf[20] != 0x00 || buf[21] != 0x02) continue;   /* reply */
-        if (buf[18] != 6 || buf[19] != 4) continue;
-        uint32_t sip_n, tip_n;
-        memcpy(&sip_n, buf + 28, 4);
-        memcpy(&tip_n, buf + 38, 4);
-        uint32_t sip = ntohl(sip_n);
-        uint32_t tip = ntohl(tip_n);
-        (void)tip;
-        if (!mac_usable(buf + 22)) continue;
-        /* host listesi sirali: ikili arama */
-        int lo = 0, hi = nhosts - 1, found = -1;
-        while (lo <= hi) {
-            int mid = lo + (hi - lo) / 2;
-            if (hosts[mid] == sip) { found = mid; break; }
-            if (hosts[mid] < sip) lo = mid + 1; else hi = mid - 1;
+
+        /* 802.1Q / 802.1ad / QinQ VLAN etiketlerini soy (en fazla 3 etiket) */
+        unsigned int etype = ((unsigned int)buf[12] << 8) | buf[13];
+        int off = 14;
+        int tags = 0;
+        while ((etype == 0x8100 || etype == 0x88A8 || etype == 0x9100) &&
+               n >= off + 4 && tags < 3) {
+            etype = ((unsigned int)buf[off + 2] << 8) | buf[off + 3];
+            off += 4;
+            tags++;
         }
-        if (found >= 0 && !got[found]) {
-            memcpy(macs + (size_t)found * 6, buf + 22, 6);
-            got[found] = 1;
-            (*replies)++;
+        if (etype != 0x0806 || n < off + 28) continue;
+
+        const unsigned char *arp = buf + off;
+        if (arp[0] != 0x00 || arp[1] != 0x01) continue;   /* htype Ethernet */
+        if (arp[2] != 0x08 || arp[3] != 0x00) continue;   /* ptype IPv4 */
+        if (arp[4] != 6 || arp[5] != 4) continue;         /* hlen / plen */
+        unsigned int op = ((unsigned int)arp[6] << 8) | arp[7];
+        if (op != 1 && op != 2) continue;                 /* Request / Gratuitous / Reply */
+        if (!mac_usable(arp + 8)) continue;
+        if (memcmp(arp + 8, own_mac, 6) == 0) continue;   /* kendi karelerimiz */
+
+        uint32_t sip_n;
+        memcpy(&sip_n, arp + 14, 4);
+        uint32_t sip = ntohl(sip_n);
+        if (sip == 0 || sip == own_ip_h) continue;
+
+        int found = hosts_bsearch(hosts, nhosts, sip);
+        if (found >= 0) {
+            if (!got[found]) {
+                memcpy(macs + (size_t)found * 6, arp + 8, 6);
+                got[found] = 1;
+                (*replies)++;
+            }
+        } else {
+            /* Taranan aralik disindan gelen komsu ARP karelerini pasif kesfe besle */
+            passive_discovery_observe_frame(PD_DLT_EN10MB, buf, (int)n, 0.0);
         }
     }
 }
 
+/* Hedef zamana kadar ppoll/poll ile bekle ve arada gelen ARP yanitlarini topla */
+static void arp_wait_and_drain(int fd, int64_t deadline_ns,
+                               const unsigned char own_mac[6],
+                               uint32_t own_ip_h,
+                               const uint32_t *hosts, int nhosts,
+                               unsigned char *macs, unsigned char *got,
+                               int *replies, int expected_targets) {
+    for (;;) {
+        if (atomic_load(&g_scanner_stopping)) break;
+        if (expected_targets > 0 && *replies >= expected_targets) break;
+        int64_t now = mono_ns();
+        if (now >= deadline_ns) break;
+        int64_t rem_ns = deadline_ns - now;
+        if (rem_ns > 25000000LL) rem_ns = 25000000LL; /* max 25 ms slice */
+        struct timespec ts;
+        ts.tv_sec = (time_t)(rem_ns / 1000000000LL);
+        ts.tv_nsec = (long)(rem_ns % 1000000000LL);
+        struct pollfd pfd;
+        pfd.fd = fd;
+        pfd.events = POLLIN;
+        pfd.revents = 0;
+        int pr = ppoll(&pfd, 1, &ts, NULL);
+        if (pr > 0 && (pfd.revents & POLLIN))
+            arp_drain_replies(fd, own_mac, own_ip_h, hosts, nhosts,
+                              macs, got, replies);
+        else if (pr < 0 && errno != EINTR)
+            break;
+    }
+}
+
+/* Non-blocking sendto: TX kuyrugu doluysa (EAGAIN/ENOBUFS) kisa backoff ile retry */
+static int arp_sendto_retry(int fd, const unsigned char *frame, size_t len,
+                            const struct sockaddr_ll *dst,
+                            const unsigned char own_mac[6],
+                            uint32_t own_ip_h,
+                            const uint32_t *hosts, int nhosts,
+                            unsigned char *macs, unsigned char *got,
+                            int *replies) {
+    for (int attempt = 0; attempt < 6; attempt++) {
+        ssize_t r = sendto(fd, frame, len, 0,
+                           (const struct sockaddr *)dst, sizeof(*dst));
+        if (r >= 0) return 0;
+        if (errno == EINTR) continue;
+        if (errno != EAGAIN && errno != EWOULDBLOCK && errno != ENOBUFS)
+            return -1;
+        /* TX kuyrugu gecici olarak dolu: POLLOUT/POLLIN bekle ve RX'i bosalt */
+        struct pollfd pfd;
+        pfd.fd = fd;
+        pfd.events = POLLOUT | POLLIN;
+        pfd.revents = 0;
+        int pr = poll(&pfd, 1, 5);
+        if (pr > 0 && (pfd.revents & POLLIN))
+            arp_drain_replies(fd, own_mac, own_ip_h, hosts, nhosts,
+                              macs, got, replies);
+    }
+    return -1;
+}
+
 static int raw_arp_sweep(const char *iface, const char *local_ip,
-                         const unsigned char own_mac[6],
+                         const unsigned char own_mac[6], int is_wireless,
+                         int cfg_pps, int pps_custom,
                          const uint32_t *hosts, int nhosts,
                          unsigned char *macs, unsigned char *got,
-                         int *sent_out, int *replies_out, int *elapsed_ms_out) {
+                         int *sent_out, int *replies_out,
+                         int *send_errors_out, int *rounds_out,
+                         int *pps_used_out, int *elapsed_ms_out,
+                         char *err_out, size_t err_len) {
+    if (err_out && err_len) err_out[0] = '\0';
     int ifindex = (int)if_nametoindex(iface);
     if (ifindex <= 0) {
+        if (err_out && err_len)
+            snprintf(err_out, err_len, "invalid interface %s", iface);
         scanner_log("Raw ARP: invalid interface %s", iface);
         return -1;
     }
     uint32_t own_ip_h = 0;
     if (ip_to_u32(local_ip, &own_ip_h) != 0) {
+        if (err_out && err_len)
+            snprintf(err_out, err_len, "no local IPv4 on %s", iface);
         scanner_log("Raw ARP: no local IPv4 address (%s)", iface);
         return -1;
     }
 
     int fd = socket(AF_PACKET, SOCK_RAW, htons(ETH_P_ARP));
     if (fd < 0) {
+        if (err_out && err_len)
+            snprintf(err_out, err_len, "AF_PACKET failed (%s) - requires root/CAP_NET_RAW",
+                     strerror(errno));
         scanner_log("Raw ARP: AF_PACKET socket failed (%s) - requires root/CAP_NET_RAW",
                     strerror(errno));
         return -1;
@@ -623,16 +757,16 @@ static int raw_arp_sweep(const char *iface, const char *local_ip,
     bind_addr.sll_protocol = htons(ETH_P_ARP);
     bind_addr.sll_ifindex = ifindex;
     if (bind(fd, (struct sockaddr *)&bind_addr, sizeof(bind_addr)) < 0) {
+        if (err_out && err_len)
+            snprintf(err_out, err_len, "bind failed (%s)", strerror(errno));
         scanner_log("Raw ARP: bind failed (%s)", strerror(errno));
         close(fd);
         return -1;
     }
     int one = 1;
-    if (setsockopt(fd, SOL_SOCKET, SO_BROADCAST, &one, sizeof(one)) < 0) {
-        /* kritik degil */
-    }
-    int rcvbuf = 1 << 20;
-    setsockopt(fd, SOL_SOCKET, SO_RCVBUF, &rcvbuf, sizeof(rcvbuf));
+    (void)setsockopt(fd, SOL_SOCKET, SO_BROADCAST, &one, sizeof(one));
+    int rcvbuf = 2 << 20;
+    (void)setsockopt(fd, SOL_SOCKET, SO_RCVBUF, &rcvbuf, sizeof(rcvbuf));
     int fl = fcntl(fd, F_GETFL, 0);
     if (fl >= 0) fcntl(fd, F_SETFL, fl | O_NONBLOCK);
 
@@ -640,62 +774,444 @@ static int raw_arp_sweep(const char *iface, const char *local_ip,
     dst.sll_halen = 6;
     memset(dst.sll_addr, 0xFF, 6);
 
-    int pps = g_cfg_pps;
+    int pps = pps_custom ? cfg_pps :
+              (is_wireless ? ARP_DEFAULT_PPS_WIRELESS : ARP_DEFAULT_PPS_WIRED);
     if (pps < ARP_PPS_MIN) pps = ARP_PPS_MIN;
     if (pps > ARP_PPS_MAX) pps = ARP_PPS_MAX;
     int64_t interval_ns = 1000000000LL / pps;
 
-    int sent = 0, replies = 0;
-    unsigned char frame[42];
-    int64_t start_ns = mono_ns();
-    int64_t next_send_ns = start_ns;
+    int max_rounds = (nhosts <= 512) ? 3 : ((nhosts <= 4096) ? 2 : 1);
+    int inter_round_ms = is_wireless ? ARP_INTER_ROUND_WIRELESS_MS : ARP_INTER_ROUND_WIRED_MS;
+    int tail_wait_ms = is_wireless ? ARP_TAIL_WAIT_WIRELESS_MS : ARP_TAIL_WAIT_WIRED_MS;
 
+    int expected_targets = 0;
     for (int i = 0; i < nhosts; i++) {
-        if (hosts[i] == own_ip_h) continue;   /* kendimize ARP atmıyoruz */
-        int64_t now;
-        while ((now = mono_ns()) < next_send_ns) {
-            int64_t wait_ns = next_send_ns - now;
-            int wait_ms = (int)((wait_ns + 999999LL) / 1000000LL);
-            if (wait_ms < 1) wait_ms = 1;
-            if (wait_ms > 20) wait_ms = 20;
-            struct pollfd pfd;
-            pfd.fd = fd; pfd.events = POLLIN; pfd.revents = 0;
-            int pr = poll(&pfd, 1, wait_ms);
-            if (pr > 0 && (pfd.revents & POLLIN))
-                arp_drain_replies(fd, hosts, nhosts, macs, got, &replies);
-        }
-        build_arp_request(frame, own_mac, own_ip_h, hosts[i]);
-        if (sendto(fd, frame, 42, 0, (struct sockaddr *)&dst, sizeof(dst)) >= 0)
-            sent++;
-        next_send_ns += interval_ns;
-        arp_drain_replies(fd, hosts, nhosts, macs, got, &replies);
+        if (hosts[i] != own_ip_h) expected_targets++;
     }
 
-    int64_t deadline = next_send_ns + (int64_t)ARP_TAIL_WAIT_MS * 1000000LL;
-    for (;;) {
-        int64_t now = mono_ns();
-        if (now >= deadline) break;
-        int wait_ms = (int)((deadline - now + 999999LL) / 1000000LL);
-        if (wait_ms < 1) wait_ms = 1;
-        if (wait_ms > 40) wait_ms = 40;
-        struct pollfd pfd;
-        pfd.fd = fd; pfd.events = POLLIN; pfd.revents = 0;
-        int pr = poll(&pfd, 1, wait_ms);
-        if (pr > 0 && (pfd.revents & POLLIN))
-            arp_drain_replies(fd, hosts, nhosts, macs, got, &replies);
-        else if (pr < 0 && errno != EINTR)
-            break;
+    int sent = 0, replies = 0, send_errors = 0, rounds_done = 0;
+    unsigned char frame[ARP_FRAME_LEN];
+    int64_t start_ns = mono_ns();
+
+    for (int round = 0; round < max_rounds; round++) {
+        if (atomic_load(&g_scanner_stopping)) break;
+        if (expected_targets > 0 && replies >= expected_targets) break;
+        rounds_done++;
+
+        int64_t next_send_ns = mono_ns();
+        for (int i = 0; i < nhosts; i++) {
+            if (atomic_load(&g_scanner_stopping)) break;
+            if (hosts[i] == own_ip_h || got[i]) continue;
+
+            int64_t now = mono_ns();
+            if (now < next_send_ns) {
+                arp_wait_and_drain(fd, next_send_ns, own_mac, own_ip_h,
+                                   hosts, nhosts, macs, got, &replies,
+                                   expected_targets);
+                if (got[i]) continue; /* bekleme sirasinda yanit geldi */
+            }
+            build_arp_request(frame, own_mac, own_ip_h, hosts[i]);
+            if (arp_sendto_retry(fd, frame, sizeof(frame), &dst,
+                                 own_mac, own_ip_h, hosts, nhosts,
+                                 macs, got, &replies) == 0) {
+                sent++;
+            } else {
+                send_errors++;
+            }
+            /* Drift korumasi: gecikme birikince wire-speed burst yapma */
+            int64_t after_send = mono_ns();
+            next_send_ns = (next_send_ns > after_send ? next_send_ns : after_send) + interval_ns;
+            arp_drain_replies(fd, own_mac, own_ip_h, hosts, nhosts,
+                              macs, got, &replies);
+        }
+
+        if (expected_targets > 0 && replies >= expected_targets) break;
+        if (round + 1 < max_rounds && !atomic_load(&g_scanner_stopping)) {
+            int64_t round_wait_end = mono_ns() + (int64_t)inter_round_ms * 1000000LL;
+            arp_wait_and_drain(fd, round_wait_end, own_mac, own_ip_h,
+                               hosts, nhosts, macs, got, &replies,
+                               expected_targets);
+        }
+    }
+
+    /* Son yanitlari bekle: mono_ns() bazli gercek tail-wait */
+    if (!atomic_load(&g_scanner_stopping) &&
+        (expected_targets == 0 || replies < expected_targets)) {
+        int64_t deadline = mono_ns() + (int64_t)tail_wait_ms * 1000000LL;
+        arp_wait_and_drain(fd, deadline, own_mac, own_ip_h,
+                           hosts, nhosts, macs, got, &replies,
+                           expected_targets);
     }
     close(fd);
 
     int elapsed = (int)((mono_ns() - start_ns) / 1000000LL);
     if (sent_out) *sent_out = sent;
     if (replies_out) *replies_out = replies;
+    if (send_errors_out) *send_errors_out = send_errors;
+    if (rounds_out) *rounds_out = rounds_done;
+    if (pps_used_out) *pps_used_out = pps;
     if (elapsed_ms_out) *elapsed_ms_out = elapsed;
     return 0;
 }
 
+/* ========== Non-root Fallback: UDP ARP Trigger ==========
+ * Raw AF_PACKET soketi yetki nedeniyle acilamazsa (non-root / CAP_NET_RAW yok),
+ * standart UDP soketiyle kucuk hedef subnet'e 1 byte Discard (port 9) gonderip
+ * Linux cekirdeginin kendi 3-retry ARP cozumlemesini tetikler. */
+static int udp_arp_trigger_sweep(const char *local_ip, const uint32_t *hosts,
+                                 int nhosts, int *sent_out, int *elapsed_ms_out) {
+    if (nhosts <= 0 || nhosts > 1024) return 0;
+    uint32_t own_ip_h = 0;
+    if (ip_to_u32(local_ip, &own_ip_h) != 0) return -1;
+
+    int fd = socket(AF_INET, SOCK_DGRAM, 0);
+    if (fd < 0) return -1;
+    int fl = fcntl(fd, F_GETFL, 0);
+    if (fl >= 0) fcntl(fd, F_SETFL, fl | O_NONBLOCK);
+
+    struct sockaddr_in src;
+    memset(&src, 0, sizeof(src));
+    src.sin_family = AF_INET;
+    src.sin_addr.s_addr = htonl(own_ip_h);
+    (void)bind(fd, (struct sockaddr *)&src, sizeof(src));
+
+    int64_t start_ns = mono_ns();
+    int64_t interval_ns = 1000000000LL / 200; /* 200 pps */
+    int sent = 0;
+    unsigned char byte = 0;
+
+    for (int i = 0; i < nhosts && !atomic_load(&g_scanner_stopping); i++) {
+        if (hosts[i] == own_ip_h) continue;
+        struct sockaddr_in dst;
+        memset(&dst, 0, sizeof(dst));
+        dst.sin_family = AF_INET;
+        dst.sin_port = htons(9); /* Discard */
+        dst.sin_addr.s_addr = htonl(hosts[i]);
+        if (sendto(fd, &byte, 1, 0, (struct sockaddr *)&dst, sizeof(dst)) >= 0)
+            sent++;
+        if ((i & 7) == 7) {
+            struct timespec ts = {0, (long)(interval_ns * 8)};
+            nanosleep(&ts, NULL);
+        }
+    }
+    close(fd);
+    /* Cekirdek ARP yanitlarinin komsu tablosuna dusmesi icin kisa bekleme */
+    for (int w = 0; w < 45 && !atomic_load(&g_scanner_stopping); w++)
+        platform_sleep_ms(10);
+
+    if (sent_out) *sent_out = sent;
+    if (elapsed_ms_out) *elapsed_ms_out = (int)((mono_ns() - start_ns) / 1000000LL);
+    return 0;
+}
+
+/* ========== Hizli Non-Blocking Reverse DNS (PTR) + /etc/hosts ========== */
+typedef struct {
+    char   ip[MAX_IP_LEN];
+    char   hostname[MAX_HOSTNAME_LEN];
+    time_t ts;
+} PtrCacheEntry;
+
+static PtrCacheEntry   g_ptr_cache[PTR_CACHE_SIZE];
+static int             g_ptr_cache_next = 0;
+static pthread_mutex_t g_ptr_lock = PTHREAD_MUTEX_INITIALIZER;
+
+static int ptr_hostname_ok(const char *s) {
+    if (!s || !s[0]) return 0;
+    size_t n = strlen(s);
+    if (n < 2 || n >= MAX_HOSTNAME_LEN) return 0;
+    if (!strcasecmp(s, "localhost") || !strcasecmp(s, "localhost.localdomain"))
+        return 0;
+    for (size_t i = 0; i < n; i++) {
+        unsigned char c = (unsigned char)s[i];
+        if (!(isalnum(c) || c == '-' || c == '_' || c == '.')) return 0;
+    }
+    return 1;
+}
+
+static int ptr_cache_get(const char *ip, char *out, size_t out_len, time_t now) {
+    pthread_mutex_lock(&g_ptr_lock);
+    for (int i = 0; i < PTR_CACHE_SIZE; i++) {
+        if (g_ptr_cache[i].ip[0] && strcmp(g_ptr_cache[i].ip, ip) == 0 &&
+            difftime(now, g_ptr_cache[i].ts) < PTR_CACHE_TTL_SEC) {
+            if (out && out_len) snprintf(out, out_len, "%s", g_ptr_cache[i].hostname);
+            pthread_mutex_unlock(&g_ptr_lock);
+            return 1; /* hit (bos hostname = negatif cache) */
+        }
+    }
+    pthread_mutex_unlock(&g_ptr_lock);
+    return 0;
+}
+
+static void ptr_cache_put(const char *ip, const char *host, time_t now) {
+    if (!ip || !ip[0]) return;
+    pthread_mutex_lock(&g_ptr_lock);
+    int slot = -1;
+    for (int i = 0; i < PTR_CACHE_SIZE; i++) {
+        if (g_ptr_cache[i].ip[0] && strcmp(g_ptr_cache[i].ip, ip) == 0) {
+            slot = i;
+            break;
+        }
+    }
+    if (slot < 0) {
+        slot = g_ptr_cache_next % PTR_CACHE_SIZE;
+        g_ptr_cache_next++;
+    }
+    snprintf(g_ptr_cache[slot].ip, sizeof(g_ptr_cache[slot].ip), "%s", ip);
+    snprintf(g_ptr_cache[slot].hostname, sizeof(g_ptr_cache[slot].hostname),
+             "%s", host ? host : "");
+    g_ptr_cache[slot].ts = now;
+    pthread_mutex_unlock(&g_ptr_lock);
+}
+
+static void resolve_from_etc_hosts(Device *devs, int count) {
+    FILE *fp = fopen("/etc/hosts", "r");
+    if (!fp) return;
+    char line[512];
+    while (fgets(line, sizeof(line), fp)) {
+        char *hash = strchr(line, '#');
+        if (hash) *hash = '\0';
+        char ip[64] = {0}, name[MAX_HOSTNAME_LEN] = {0};
+        if (sscanf(line, "%63s %255s", ip, name) != 2) continue;
+        if (!ptr_hostname_ok(name)) continue;
+        for (int i = 0; i < count; i++) {
+            if (!devs[i].hostname[0] && strcmp(devs[i].ip, ip) == 0)
+                set_str(devs[i].hostname, sizeof(devs[i].hostname), name);
+        }
+    }
+    fclose(fp);
+}
+
+static int read_first_nameserver(char *out, size_t out_len) {
+    FILE *fp = fopen("/etc/resolv.conf", "r");
+    if (!fp) return -1;
+    char line[256];
+    int found = 0;
+    while (fgets(line, sizeof(line), fp)) {
+        char key[32] = {0}, val[64] = {0};
+        if (sscanf(line, "%31s %63s", key, val) == 2 && strcmp(key, "nameserver") == 0) {
+            struct in_addr a;
+            if (inet_pton(AF_INET, val, &a) == 1) {
+                snprintf(out, out_len, "%s", val);
+                found = 1;
+                break;
+            }
+        }
+    }
+    fclose(fp);
+    return found ? 0 : -1;
+}
+
+static int dns_decode_name(const unsigned char *pkt, int len, int off,
+                           char *out, size_t out_len) {
+    if (!pkt || !out || out_len == 0 || off < 0 || off >= len) return -1;
+    out[0] = '\0';
+    int pos = off, next = -1, depth = 0;
+    size_t olen = 0;
+    while (pos >= 0 && pos < len && depth < 32) {
+        unsigned int l = pkt[pos];
+        if (l == 0) { pos++; break; }
+        if ((l & 0xC0) == 0xC0) {
+            if (pos + 2 > len) return -1;
+            if (next < 0) next = pos + 2;
+            int ptr = (int)(((l & 0x3F) << 8) | pkt[pos + 1]);
+            if (ptr >= len) return -1;
+            pos = ptr;
+            depth++;
+            continue;
+        }
+        if (l & 0xC0) return -1;
+        pos++;
+        if (pos + (int)l > len) return -1;
+        if (olen + l + 2 < out_len) {
+            if (olen > 0) out[olen++] = '.';
+            for (unsigned int i = 0; i < l; i++) {
+                unsigned char c = pkt[pos + i];
+                out[olen++] = (c >= 32 && c < 127) ? (char)c : '?';
+            }
+        }
+        pos += (int)l;
+        depth++;
+    }
+    out[olen < out_len ? olen : out_len - 1] = '\0';
+    return next >= 0 ? next : pos;
+}
+
+static int dns_build_ptr_query(unsigned char *buf, size_t cap,
+                               uint16_t txid, uint32_t ip_h) {
+    char qname[64];
+    snprintf(qname, sizeof(qname), "%u.%u.%u.%u.in-addr.arpa",
+             ip_h & 0xFF, (ip_h >> 8) & 0xFF,
+             (ip_h >> 16) & 0xFF, (ip_h >> 24) & 0xFF);
+    if (cap < 12 + strlen(qname) + 6) return -1;
+    memset(buf, 0, 12);
+    buf[0] = (unsigned char)(txid >> 8);
+    buf[1] = (unsigned char)(txid & 0xFF);
+    buf[2] = 0x01; /* RD = 1 */
+    buf[5] = 0x01; /* QDCOUNT = 1 */
+    int pos = 12;
+    const char *p = qname;
+    while (*p) {
+        const char *dot = strchr(p, '.');
+        size_t l = dot ? (size_t)(dot - p) : strlen(p);
+        if (l == 0 || l > 63) return -1;
+        buf[pos++] = (unsigned char)l;
+        memcpy(buf + pos, p, l);
+        pos += (int)l;
+        p = dot ? dot + 1 : p + l;
+    }
+    buf[pos++] = 0;
+    buf[pos++] = 0x00; buf[pos++] = 0x0C; /* QTYPE = PTR */
+    buf[pos++] = 0x00; buf[pos++] = 0x01; /* QCLASS = IN */
+    return pos;
+}
+
+static void resolve_hostnames_ptr(Device *devs, int count,
+                                  const char *gateway_ip, time_t now) {
+    if (!devs || count <= 0) return;
+
+    /* 1) Yerel /etc/hosts (0 ms, ag gerektirmez) */
+    resolve_from_etc_hosts(devs, count);
+
+    /* 2) Cache + bekleyen sorgu listesi */
+    int pending_idx[PTR_MAX_QUERIES_PER_SCAN];
+    uint16_t pending_tx[PTR_MAX_QUERIES_PER_SCAN];
+    int npend = 0;
+    static atomic_uint g_ptr_tx_seq = 100;
+
+    for (int i = 0; i < count; i++) {
+        if (devs[i].hostname[0] || is_ipv6_text(devs[i].ip)) continue;
+        char cached[MAX_HOSTNAME_LEN] = {0};
+        if (ptr_cache_get(devs[i].ip, cached, sizeof(cached), now)) {
+            if (cached[0]) set_str(devs[i].hostname, sizeof(devs[i].hostname), cached);
+            continue;
+        }
+        if (npend < PTR_MAX_QUERIES_PER_SCAN) {
+            uint16_t id = (uint16_t)(atomic_fetch_add(&g_ptr_tx_seq, 1) & 0xFFFFu);
+            if (id == 0) id = 1;
+            pending_idx[npend] = i;
+            pending_tx[npend] = id;
+            npend++;
+        }
+    }
+    if (npend == 0) return;
+
+    char dns_ip[MAX_IP_LEN] = {0};
+    if (read_first_nameserver(dns_ip, sizeof(dns_ip)) != 0) {
+        if (gateway_ip && gateway_ip[0] && !is_ipv6_text(gateway_ip))
+            set_str(dns_ip, sizeof(dns_ip), gateway_ip);
+        else
+            return;
+    }
+
+    struct sockaddr_in ns;
+    memset(&ns, 0, sizeof(ns));
+    ns.sin_family = AF_INET;
+    ns.sin_port = htons(53);
+    if (inet_pton(AF_INET, dns_ip, &ns.sin_addr) != 1) return;
+
+    int fd = socket(AF_INET, SOCK_DGRAM, 0);
+    if (fd < 0) return;
+    int fl = fcntl(fd, F_GETFL, 0);
+    if (fl >= 0) fcntl(fd, F_SETFL, fl | O_NONBLOCK);
+
+    int sent = 0;
+    for (int k = 0; k < npend; k++) {
+        uint32_t ip_h = 0;
+        if (ip_to_u32(devs[pending_idx[k]].ip, &ip_h) != 0) continue;
+        unsigned char qbuf[128];
+        int qlen = dns_build_ptr_query(qbuf, sizeof(qbuf), pending_tx[k], ip_h);
+        if (qlen > 0 && sendto(fd, qbuf, (size_t)qlen, 0,
+                               (struct sockaddr *)&ns, sizeof(ns)) > 0) {
+            sent++;
+        }
+    }
+    if (sent == 0) { close(fd); return; }
+
+    unsigned char got_reply[PTR_MAX_QUERIES_PER_SCAN];
+    memset(got_reply, 0, sizeof(got_reply));
+    int resolved = 0;
+    int64_t deadline = mono_ns() + (int64_t)PTR_BUDGET_MS * 1000000LL;
+
+    while (resolved < sent && !atomic_load(&g_scanner_stopping)) {
+        int64_t now_ns = mono_ns();
+        if (now_ns >= deadline) break;
+        int wait_ms = (int)((deadline - now_ns + 999999LL) / 1000000LL);
+        if (wait_ms < 1) wait_ms = 1;
+        if (wait_ms > 30) wait_ms = 30;
+        struct pollfd pfd;
+        pfd.fd = fd; pfd.events = POLLIN; pfd.revents = 0;
+        int pr = poll(&pfd, 1, wait_ms);
+        if (pr <= 0) continue;
+
+        for (int g = 0; g < 64; g++) {
+            unsigned char rbuf[512];
+            ssize_t n = recvfrom(fd, rbuf, sizeof(rbuf), 0, NULL, NULL);
+            if (n < 12) break;
+            uint16_t txid = (uint16_t)(((unsigned int)rbuf[0] << 8) | rbuf[1]);
+            int slot = -1;
+            for (int k = 0; k < npend; k++) {
+                if (pending_tx[k] == txid) { slot = k; break; }
+            }
+            if (slot < 0 || got_reply[slot]) continue;
+            got_reply[slot] = 1;
+            resolved++;
+
+            int rcode = rbuf[3] & 0x0F;
+            int qd = ((int)rbuf[4] << 8) | rbuf[5];
+            int an = ((int)rbuf[6] << 8) | rbuf[7];
+            if (rcode != 0 || an <= 0 || qd > 8 || an > 32) {
+                ptr_cache_put(devs[pending_idx[slot]].ip, "", now);
+                continue;
+            }
+            int off = 12;
+            char tmp[MAX_HOSTNAME_LEN];
+            for (int q = 0; q < qd && off > 0; q++) {
+                off = dns_decode_name(rbuf, (int)n, off, tmp, sizeof(tmp));
+                if (off < 0 || off + 4 > (int)n) { off = -1; break; }
+                off += 4;
+            }
+            char found_host[MAX_HOSTNAME_LEN] = {0};
+            for (int a = 0; a < an && off > 0; a++) {
+                off = dns_decode_name(rbuf, (int)n, off, tmp, sizeof(tmp));
+                if (off < 0 || off + 10 > (int)n) break;
+                unsigned int rtype = ((unsigned int)rbuf[off] << 8) | rbuf[off + 1];
+                unsigned int rdlen = ((unsigned int)rbuf[off + 8] << 8) | rbuf[off + 9];
+                int rdata = off + 10;
+                if (rdata + (int)rdlen > (int)n) break;
+                if (rtype == 12 && !found_host[0]) { /* PTR */
+                    char cand[MAX_HOSTNAME_LEN] = {0};
+                    if (dns_decode_name(rbuf, (int)n, rdata, cand, sizeof(cand)) > 0) {
+                        size_t cl = strlen(cand);
+                        while (cl > 0 && cand[cl - 1] == '.') cand[--cl] = '\0';
+                        if (ptr_hostname_ok(cand))
+                            snprintf(found_host, sizeof(found_host), "%s", cand);
+                    }
+                }
+                off = rdata + (int)rdlen;
+            }
+            ptr_cache_put(devs[pending_idx[slot]].ip, found_host, now);
+            if (found_host[0])
+                set_str(devs[pending_idx[slot]].hostname,
+                        sizeof(devs[pending_idx[slot]].hostname), found_host);
+        }
+    }
+    close(fd);
+
+    /* Yanit donmeyenleri de negatif cache'e koy (her 15s'de tekrar sorgu atmasin) */
+    for (int k = 0; k < npend; k++) {
+        if (!got_reply[k])
+            ptr_cache_put(devs[pending_idx[k]].ip, "", now);
+    }
+}
+
 /* ========== Arayuz / Meta bilgi ========== */
+static int iface_supports_arp(const PlatformIface *p) {
+    if (!p || !p->has_ipv4 || p->is_loopback) return 0;
+    if (p->flags & IFF_NOARP) return 0;
+    if (p->flags & IFF_POINTOPOINT) return 0;
+    return 1;
+}
+
 static int choose_interface(const char *requested, PlatformIface *out) {
     PlatformIface list[64];
     int n = platform_list_interfaces(list, 64);
@@ -711,10 +1227,35 @@ static int choose_interface(const char *requested, PlatformIface *out) {
         }
         return -1;
     }
+
     char def[IFNAMSIZ] = {0};
     platform_get_default_interface(def, sizeof(def));
+    int def_is_noarp = 0;
     for (int i = 0; i < n; i++) {
-        if (def[0] && strcmp(list[i].name, def) == 0 && list[i].has_ipv4) {
+        if (def[0] && strcmp(list[i].name, def) == 0) {
+            if (iface_supports_arp(&list[i]) && list[i].is_up) {
+                *out = list[i];
+                return 0;
+            }
+            if (list[i].flags & (IFF_NOARP | IFF_POINTOPOINT))
+                def_is_noarp = 1;
+        }
+    }
+
+    /* Default route VPN/TUN (NOARP/POINTOPOINT) ise fiziksel LAN arayuzunu sec */
+    for (int i = 0; i < n; i++) {
+        if (iface_supports_arp(&list[i]) && list[i].is_up && list[i].is_running &&
+            strcmp(list[i].kind, "virtual") != 0) {
+            if (def_is_noarp) {
+                scanner_log("Default route iface %s is NOARP/VPN; using LAN iface %s",
+                            def, list[i].name);
+            }
+            *out = list[i];
+            return 0;
+        }
+    }
+    for (int i = 0; i < n; i++) {
+        if (iface_supports_arp(&list[i]) && list[i].is_up) {
             *out = list[i];
             return 0;
         }
@@ -739,7 +1280,9 @@ static int device_cmp(const void *a, const void *b) {
 }
 
 /* ========== Tam Ag Taramasi ========== */
-int scanner_full_scan(void) {
+static int scanner_full_scan_impl(int *was_busy) {
+    if (was_busy) *was_busy = 0;
+
     if (demo_is_active()) {
         platform_mutex_lock(&g_results_lock);
         time_t now = time(NULL);
@@ -756,10 +1299,22 @@ int scanner_full_scan(void) {
     platform_mutex_lock(&g_results_lock);
     if (g_results.is_scanning) {
         platform_mutex_unlock(&g_results_lock);
+        if (was_busy) *was_busy = 1;
         return -1;
     }
     g_results.is_scanning = 1;
     platform_mutex_unlock(&g_results_lock);
+
+    char cfg_iface[MAX_IFACE_LEN] = {0};
+    char cfg_cidr[64] = {0};
+    int  cfg_pps = ARP_DEFAULT_PPS_WIRED;
+    int  pps_custom = 0;
+    pthread_mutex_lock(&g_cfg_lock);
+    set_str(cfg_iface, sizeof(cfg_iface), g_cfg_iface);
+    set_str(cfg_cidr, sizeof(cfg_cidr), g_cfg_cidr);
+    cfg_pps = g_cfg_pps;
+    pps_custom = g_cfg_pps_custom;
+    pthread_mutex_unlock(&g_cfg_lock);
 
     char iface[MAX_IFACE_LEN] = {0};
     char local_ip[MAX_IP_LEN] = {0};
@@ -767,17 +1322,24 @@ int scanner_full_scan(void) {
     char gateway_ip[MAX_IP_LEN] = {0};
     char gateway_mac[MAX_MAC_LEN] = {0};
     char network_range[64] = {0};
+    char sweep_err[128] = {0};
 
     PlatformIface pif;
     memset(&pif, 0, sizeof(pif));
-    int pick_err = choose_interface(g_cfg_iface[0] ? g_cfg_iface : NULL, &pif);
+    int pick_err = choose_interface(cfg_iface[0] ? cfg_iface : NULL, &pif);
     if (pick_err != 0) {
-        if (pick_err == -2)
-            scanner_log("Interface %s has no IPv4 address", g_cfg_iface);
-        else
-            scanner_log("Interface not found: %s", g_cfg_iface[0] ? g_cfg_iface : "auto");
+        if (pick_err == -2) {
+            snprintf(sweep_err, sizeof(sweep_err), "Interface %s has no IPv4 address", cfg_iface);
+            scanner_log("%s", sweep_err);
+        } else {
+            snprintf(sweep_err, sizeof(sweep_err), "Interface not found: %s",
+                     cfg_iface[0] ? cfg_iface : "auto");
+            scanner_log("%s", sweep_err);
+        }
         platform_mutex_lock(&g_results_lock);
         g_results.is_scanning = 0;
+        memset(&g_last_stats, 0, sizeof(g_last_stats));
+        set_str(g_last_stats.last_error, sizeof(g_last_stats.last_error), sweep_err);
         platform_mutex_unlock(&g_results_lock);
         return -1;
     }
@@ -787,11 +1349,6 @@ int scanner_full_scan(void) {
     platform_get_gateway(gateway_ip, sizeof(gateway_ip),
                          gateway_mac, sizeof(gateway_mac));
 
-    const char *spec = g_cfg_cidr[0] ? g_cfg_cidr : pif.network;
-    if (!spec || !spec[0]) {
-        platform_get_network_range(iface, local_ip, network_range, sizeof(network_range));
-        spec = network_range;
-    }
     uint32_t *hosts = (uint32_t *)malloc(sizeof(uint32_t) * ARP_MAX_HOSTS);
     if (!hosts) {
         platform_mutex_lock(&g_results_lock);
@@ -800,47 +1357,125 @@ int scanner_full_scan(void) {
         return -1;
     }
     int nhosts = 0;
-    if (parse_target_spec(spec, hosts, ARP_MAX_HOSTS, &nhosts,
-                          network_range, sizeof(network_range)) != 0) {
-        scanner_log("Invalid CIDR/target: %s (/16 - /32 supported)", spec ? spec : "-");
-        free(hosts);
-        platform_mutex_lock(&g_results_lock);
-        g_results.is_scanning = 0;
-        platform_mutex_unlock(&g_results_lock);
-        return -1;
+    if (cfg_cidr[0]) {
+        if (parse_target_spec(cfg_cidr, hosts, ARP_MAX_HOSTS, &nhosts,
+                              network_range, sizeof(network_range)) != 0) {
+            snprintf(sweep_err, sizeof(sweep_err), "Invalid CIDR/target: %s", cfg_cidr);
+            scanner_log("%s (/16 - /32 supported)", sweep_err);
+            free(hosts);
+            platform_mutex_lock(&g_results_lock);
+            g_results.is_scanning = 0;
+            memset(&g_last_stats, 0, sizeof(g_last_stats));
+            set_str(g_last_stats.last_error, sizeof(g_last_stats.last_error), sweep_err);
+            platform_mutex_unlock(&g_results_lock);
+            return -1;
+        }
+    } else {
+        /* Arayuzdeki tum IPv4 subnetlerini (en fazla 4 alias subnet) topla */
+        char subnets[4][MAX_IP_LEN + 8];
+        int nsub = platform_get_iface_subnets(iface, subnets, 4);
+        if (nsub <= 0) {
+            const char *fb = pif.network;
+            if (!fb[0]) {
+                platform_get_network_range(iface, local_ip, network_range, sizeof(network_range));
+                fb = network_range;
+            }
+            if (fb[0]) {
+                set_str(subnets[0], sizeof(subnets[0]), fb);
+                nsub = 1;
+            }
+        }
+        for (int s = 0; s < nsub; s++) {
+            int added = 0;
+            char rtmp[64] = {0};
+            if (parse_target_spec(subnets[s], hosts + nhosts,
+                                  ARP_MAX_HOSTS - nhosts, &added,
+                                  rtmp, sizeof(rtmp)) == 0 && added > 0) {
+                nhosts += added;
+                if (!network_range[0]) set_str(network_range, sizeof(network_range), rtmp);
+            }
+        }
+        if (nhosts <= 0) {
+            snprintf(sweep_err, sizeof(sweep_err), "No valid IPv4 subnet on %s", iface);
+            scanner_log("%s", sweep_err);
+            free(hosts);
+            platform_mutex_lock(&g_results_lock);
+            g_results.is_scanning = 0;
+            memset(&g_last_stats, 0, sizeof(g_last_stats));
+            set_str(g_last_stats.last_error, sizeof(g_last_stats.last_error), sweep_err);
+            platform_mutex_unlock(&g_results_lock);
+            return -1;
+        }
+        if (nsub > 1) {
+            /* Binary search icin sirala ve tekillestir */
+            qsort(hosts, (size_t)nhosts, sizeof(uint32_t), u32_cmp);
+            int u = 1;
+            for (int i = 1; i < nhosts; i++) {
+                if (hosts[i] != hosts[u - 1]) hosts[u++] = hosts[i];
+            }
+            nhosts = u;
+        }
     }
 
-    scanner_log("Discovery: iface=%s ip=%s mac=%s net=%s pps=%d",
-                iface, local_ip, local_mac[0] ? local_mac : "-",
-                network_range, g_cfg_pps);
+    int effective_pps = pps_custom ? cfg_pps :
+                        (pif.is_wireless ? ARP_DEFAULT_PPS_WIRELESS : ARP_DEFAULT_PPS_WIRED);
+    scanner_log("Discovery: iface=%s (%s) ip=%s mac=%s net=%s hosts=%d pps=%d",
+                iface, pif.is_wireless ? "wifi" : pif.kind,
+                local_ip, local_mac[0] ? local_mac : "-",
+                network_range, nhosts, effective_pps);
     scanner_log("Gateway: %s (%s)", gateway_ip[0] ? gateway_ip : "-",
                 gateway_mac[0] ? gateway_mac : "-");
 
+    int noarp_iface = (pif.flags & (IFF_NOARP | IFF_POINTOPOINT)) != 0;
+    if (noarp_iface) {
+        snprintf(sweep_err, sizeof(sweep_err),
+                 "Interface %s is NOARP/L3-only (VPN/TUN); L2 ARP not supported", iface);
+        scanner_log("Warning: %s", sweep_err);
+    }
+
     unsigned char own_mac[6];
     if (parse_mac(local_mac, own_mac) != 0) {
-        scanner_log("Failed to read local MAC: %s", local_mac);
+        if (!noarp_iface)
+            scanner_log("Failed to read local MAC: %s", local_mac);
         memset(own_mac, 0, sizeof(own_mac));
         own_mac[0] = 0x02;   /* fallback: LAA, gonderim yine de denenir */
     }
     unsigned char *macs = (unsigned char *)calloc((size_t)nhosts, 6);
     unsigned char *got  = (unsigned char *)calloc((size_t)nhosts, 1);
-    int sent = 0, replies = 0, elapsed_ms = 0;
+    int sent = 0, replies = 0, send_errors = 0, rounds = 0, pps_used = effective_pps, elapsed_ms = 0;
+    int used_fallback = 0;
     int sweep_ok = 0;
-    if (macs && got) {
-        sweep_ok = raw_arp_sweep(iface, local_ip, own_mac, hosts, nhosts,
-                                 macs, got, &sent, &replies, &elapsed_ms) == 0;
+
+    if (!noarp_iface && macs && got) {
+        sweep_ok = raw_arp_sweep(iface, local_ip, own_mac, pif.is_wireless,
+                                 cfg_pps, pps_custom, hosts, nhosts,
+                                 macs, got, &sent, &replies, &send_errors,
+                                 &rounds, &pps_used, &elapsed_ms,
+                                 sweep_err, sizeof(sweep_err)) == 0;
     }
-    if (!sweep_ok) {
-        sent = 0; replies = 0; elapsed_ms = 0;
+    if (!sweep_ok && !noarp_iface) {
+        /* Fallback: non-root UDP trigger -> kernel ARP neighbor tablosu */
+        used_fallback = 1;
+        int fb_sent = 0, fb_ms = 0;
+        if (udp_arp_trigger_sweep(local_ip, hosts, nhosts, &fb_sent, &fb_ms) == 0) {
+            sent = fb_sent;
+            elapsed_ms = fb_ms;
+            rounds = 1;
+            pps_used = 200;
+        }
+        scanner_log("Raw ARP unavailable (%s); used kernel neighbor fallback (probes=%d, %d ms)",
+                    sweep_err[0] ? sweep_err : "socket error", sent, elapsed_ms);
+    } else if (sweep_ok) {
+        scanner_log("Raw ARP sweep: sent=%d replies=%d rounds=%d pps=%d errors=%d elapsed=%d ms",
+                    sent, replies, rounds, pps_used, send_errors, elapsed_ms);
     }
-    scanner_log("Raw ARP sweep: sent=%d replies=%d elapsed=%d ms",
-                sent, replies, elapsed_ms);
 
     /* Yeni cihaz listesi (heap: 4096 * Device) */
     Device *new_devs = (Device *)calloc(MAX_DEVICES, sizeof(Device));
     PassiveHost *pd = (PassiveHost *)calloc(PASSIVE_MAX_HOSTS, sizeof(PassiveHost));
+    PlatformNeighbor *neighs = (PlatformNeighbor *)calloc(MAX_DEVICES, sizeof(PlatformNeighbor));
     if (!new_devs) {
-        free(macs); free(got); free(hosts);
+        free(neighs); free(pd); free(macs); free(got); free(hosts);
         platform_mutex_lock(&g_results_lock);
         g_results.is_scanning = 0;
         platform_mutex_unlock(&g_results_lock);
@@ -862,6 +1497,40 @@ int scanner_full_scan(void) {
             scanner_oui_lookup(mac, d->vendor, sizeof(d->vendor), NULL, 0);
             d->discovered_at = now;
             d->last_seen = now;
+            if (gateway_ip[0] && !gateway_mac[0] && strcmp(ip, gateway_ip) == 0)
+                set_str(gateway_mac, sizeof(gateway_mac), mac);
+        }
+    }
+
+    /* 1b) Cekirdek komsu tablosu (Netlink RTM_GETNEIGH / /proc/net/arp) birlestir */
+    int neigh_seen = 0;
+    if (neighs) {
+        int nn = platform_get_neighbors(iface, neighs, MAX_DEVICES);
+        for (int i = 0; i < nn && new_count < MAX_DEVICES; i++) {
+            uint32_t nip = 0;
+            if (ip_to_u32(neighs[i].ip, &nip) != 0) continue;
+            if (local_ip[0] && strcmp(neighs[i].ip, local_ip) == 0) continue;
+            if (gateway_ip[0] && !gateway_mac[0] &&
+                strcmp(neighs[i].ip, gateway_ip) == 0) {
+                set_str(gateway_mac, sizeof(gateway_mac), neighs[i].mac);
+            }
+            /* Yalnizca hedef aralik icindeki (veya varsayilan subnetteki) komsulari al */
+            int hidx = hosts_bsearch(hosts, nhosts, nip);
+            if (hidx < 0 && cfg_cidr[0]) continue;
+            if (hidx >= 0 && got && got[hidx]) continue;
+
+            int exists = 0;
+            for (int k = 0; k < new_count; k++) {
+                if (strcmp(new_devs[k].ip, neighs[i].ip) == 0) { exists = 1; break; }
+            }
+            if (exists) continue;
+            Device *d = &new_devs[new_count++];
+            set_str(d->ip, sizeof(d->ip), neighs[i].ip);
+            set_str(d->mac, sizeof(d->mac), neighs[i].mac);
+            scanner_oui_lookup(d->mac, d->vendor, sizeof(d->vendor), NULL, 0);
+            d->discovered_at = now;
+            d->last_seen = now;
+            neigh_seen++;
         }
     }
 
@@ -910,11 +1579,44 @@ int scanner_full_scan(void) {
                     set_str(d->ip, sizeof(d->ip), h->ip);
             }
             apply_passive_host(&new_devs[idx], h, gateway_ip, local_ip);
+            if (gateway_ip[0] && !gateway_mac[0] &&
+                strcmp(new_devs[idx].ip, gateway_ip) == 0 && new_devs[idx].mac[0]) {
+                set_str(gateway_mac, sizeof(gateway_mac), new_devs[idx].mac);
+            }
             if (h->sources) passive_seen++;
         }
     }
 
-    /* 3) Yerel cihaz her zaman listede */
+    /* 3) Gateway (biliniyorsa ve hedef aralikta / varsayilan taramadaysa) her zaman listede */
+    if (gateway_ip[0] && strcmp(gateway_ip, local_ip) != 0) {
+        if (!gateway_mac[0])
+            platform_get_mac_for_ip(gateway_ip, iface, gateway_mac, sizeof(gateway_mac));
+        uint32_t gw_u32 = 0;
+        int gw_in_scope = !cfg_cidr[0] ||
+                          (ip_to_u32(gateway_ip, &gw_u32) == 0 &&
+                           hosts_bsearch(hosts, nhosts, gw_u32) >= 0);
+        int gw_found = 0;
+        for (int i = 0; i < new_count; i++) {
+            if (strcmp(new_devs[i].ip, gateway_ip) == 0) {
+                if (!new_devs[i].mac[0] && gateway_mac[0])
+                    set_str(new_devs[i].mac, sizeof(new_devs[i].mac), gateway_mac);
+                else if (new_devs[i].mac[0] && !gateway_mac[0])
+                    set_str(gateway_mac, sizeof(gateway_mac), new_devs[i].mac);
+                gw_found = 1;
+                break;
+            }
+        }
+        if (!gw_found && gw_in_scope && gateway_mac[0] && new_count < MAX_DEVICES) {
+            Device *d = &new_devs[new_count++];
+            set_str(d->ip, sizeof(d->ip), gateway_ip);
+            set_str(d->mac, sizeof(d->mac), gateway_mac);
+            scanner_oui_lookup(gateway_mac, d->vendor, sizeof(d->vendor), NULL, 0);
+            d->discovered_at = now;
+            d->last_seen = now;
+        }
+    }
+
+    /* 3b) Yerel cihaz her zaman listede */
     int local_found = 0;
     for (int i = 0; i < new_count; i++)
         if (strcmp(new_devs[i].ip, local_ip) == 0) { local_found = 1; break; }
@@ -927,6 +1629,9 @@ int scanner_full_scan(void) {
         d->last_seen = now;
     }
 
+    /* 3c) Hizli non-blocking /etc/hosts + reverse DNS (PTR) cozumlemesi */
+    resolve_hostnames_ptr(new_devs, new_count, gateway_ip, now);
+
     /* 4) Siniflandir */
     for (int i = 0; i < new_count; i++) {
         Device *d = &new_devs[i];
@@ -935,7 +1640,7 @@ int scanner_full_scan(void) {
         scanner_classify_device(d, gateway_ip, local_ip);
     }
 
-    /* 5) Sonuclari birlestir */
+    /* 5) Sonuclari birlestir (onceki hostname/vendor/type/mac bilgilerini koru) */
     platform_mutex_lock(&g_results_lock);
     for (int i = 0; i < new_count; i++) {
         Device *nd = &new_devs[i];
@@ -947,9 +1652,23 @@ int scanner_full_scan(void) {
             }
         }
         if (found >= 0) {
-            time_t keep_disc = g_results.devices[found].discovered_at;
+            Device prev = g_results.devices[found];
             g_results.devices[found] = *nd;
-            if (keep_disc > 0) g_results.devices[found].discovered_at = keep_disc;
+            Device *cur = &g_results.devices[found];
+            if (prev.discovered_at > 0) cur->discovered_at = prev.discovered_at;
+            if (!cur->mac[0] && prev.mac[0])
+                set_str(cur->mac, sizeof(cur->mac), prev.mac);
+            if (!cur->hostname[0] && prev.hostname[0])
+                set_str(cur->hostname, sizeof(cur->hostname), prev.hostname);
+            if (vendor_is_generic(cur->vendor) && !vendor_is_generic(prev.vendor))
+                set_str(cur->vendor, sizeof(cur->vendor), prev.vendor);
+            if (!type_is_informative(cur->type) && type_is_informative(prev.type)) {
+                set_str(cur->type, sizeof(cur->type), prev.type);
+                if (cur->risk == RISK_LOW && prev.risk == RISK_NONE)
+                    cur->risk = RISK_NONE;
+            }
+            /* Korunan hostname/vendor ile siniflandirmayi yeniden calistir */
+            scanner_classify_device(cur, gateway_ip, local_ip);
         } else if (g_results.device_count < MAX_DEVICES) {
             g_results.devices[g_results.device_count++] = *nd;
         }
@@ -1018,22 +1737,54 @@ int scanner_full_scan(void) {
         }
     }
     int total_now = g_results.device_count;
+
+    g_last_stats.sent = sent;
+    g_last_stats.replies = replies;
+    g_last_stats.neighbors = neigh_seen;
+    g_last_stats.passive_hosts = passive_seen;
+    g_last_stats.send_errors = send_errors;
+    g_last_stats.rounds = rounds;
+    g_last_stats.pps_used = pps_used;
+    g_last_stats.elapsed_ms = elapsed_ms;
+    g_last_stats.used_fallback = used_fallback;
+    set_str(g_last_stats.last_error, sizeof(g_last_stats.last_error), sweep_err);
     platform_mutex_unlock(&g_results_lock);
 
-    g_last_sent = sent;
-    g_last_replies = replies;
-    g_last_passive = passive_seen;
-    g_last_elapsed_ms = elapsed_ms;
+    scanner_log("Discovery complete: %d hosts (ARP=%d, neigh=%d, passive=%d, %d ms)",
+                total_now, replies, neigh_seen, passive_seen, elapsed_ms);
 
-    scanner_log("Discovery complete: %d hosts (ARP=%d, passive=%d, %d ms)",
-                total_now, replies, passive_seen, elapsed_ms);
-
+    free(neighs);
     free(pd);
     free(new_devs);
     free(macs);
     free(got);
     free(hosts);
     return total_now;
+}
+
+int scanner_full_scan(void) {
+    return scanner_full_scan_impl(NULL);
+}
+
+int scanner_full_scan_wait(int timeout_ms) {
+    int busy = 0;
+    int rc = scanner_full_scan_impl(&busy);
+    if (!busy) return rc;
+    if (timeout_ms <= 0) timeout_ms = 10000;
+    int waited = 0;
+    while (waited < timeout_ms && !atomic_load(&g_scanner_stopping)) {
+        platform_mutex_lock(&g_results_lock);
+        int scanning = g_results.is_scanning;
+        int count = g_results.device_count;
+        platform_mutex_unlock(&g_results_lock);
+        if (!scanning) return count;
+        platform_sleep_ms(25);
+        waited += 25;
+    }
+    platform_mutex_lock(&g_results_lock);
+    int count = g_results.device_count;
+    platform_mutex_unlock(&g_results_lock);
+    return count;
 }
 
 /* ========== Public API ========== */
@@ -1053,29 +1804,35 @@ void scanner_demo_set_results(const ScanResults *res) {
 
 void scanner_set_interface(const char *iface) {
     if (!iface || !iface[0]) {
+        pthread_mutex_lock(&g_cfg_lock);
         g_cfg_iface[0] = '\0';
+        pthread_mutex_unlock(&g_cfg_lock);
+        passive_discovery_set_listener_iface("");
         return;
     }
     if (!platform_iface_is_valid(iface)) {
         scanner_log("Invalid interface name: %s", iface);
         return;
     }
+    pthread_mutex_lock(&g_cfg_lock);
     set_str(g_cfg_iface, sizeof(g_cfg_iface), iface);
+    pthread_mutex_unlock(&g_cfg_lock);
+    passive_discovery_set_listener_iface(iface);
 }
 
 int scanner_get_interface(char *out, int len) {
     if (!out || len <= 0) return -1;
-    if (!g_cfg_iface[0]) {
-        set_str(out, (size_t)len, "auto");
-        return 0;
-    }
-    set_str(out, (size_t)len, g_cfg_iface);
+    pthread_mutex_lock(&g_cfg_lock);
+    set_str(out, (size_t)len, g_cfg_iface[0] ? g_cfg_iface : "auto");
+    pthread_mutex_unlock(&g_cfg_lock);
     return 0;
 }
 
 void scanner_set_cidr(const char *cidr) {
     if (!cidr || !cidr[0]) {
+        pthread_mutex_lock(&g_cfg_lock);
         g_cfg_cidr[0] = '\0';
+        pthread_mutex_unlock(&g_cfg_lock);
         return;
     }
     /* Dogrulama: tek IP veya /16../32 CIDR */
@@ -1105,30 +1862,58 @@ void scanner_set_cidr(const char *cidr) {
             return;
         }
     }
+    pthread_mutex_lock(&g_cfg_lock);
     set_str(g_cfg_cidr, sizeof(g_cfg_cidr), cidr);
+    pthread_mutex_unlock(&g_cfg_lock);
 }
 
 void scanner_get_cidr(char *out, int len) {
     if (!out || len <= 0) return;
+    pthread_mutex_lock(&g_cfg_lock);
     set_str(out, (size_t)len, g_cfg_cidr[0] ? g_cfg_cidr : "auto");
+    pthread_mutex_unlock(&g_cfg_lock);
 }
 
 void scanner_set_pps(int pps) {
-    if (pps < ARP_PPS_MIN) pps = ARP_PPS_MIN;
-    if (pps > ARP_PPS_MAX) pps = ARP_PPS_MAX;
-    g_cfg_pps = pps;
+    pthread_mutex_lock(&g_cfg_lock);
+    if (pps <= 0) {
+        g_cfg_pps = ARP_DEFAULT_PPS_WIRED;
+        g_cfg_pps_custom = 0;
+    } else {
+        if (pps < ARP_PPS_MIN) pps = ARP_PPS_MIN;
+        if (pps > ARP_PPS_MAX) pps = ARP_PPS_MAX;
+        g_cfg_pps = pps;
+        g_cfg_pps_custom = 1;
+    }
+    pthread_mutex_unlock(&g_cfg_lock);
 }
 
 int scanner_get_pps(void) {
-    return g_cfg_pps;
+    pthread_mutex_lock(&g_cfg_lock);
+    int v = g_cfg_pps;
+    pthread_mutex_unlock(&g_cfg_lock);
+    return v;
+}
+
+void scanner_get_stats(ScanStats *out) {
+    if (!out) return;
+    if (!g_initialized) {
+        memset(out, 0, sizeof(*out));
+        return;
+    }
+    platform_mutex_lock(&g_results_lock);
+    *out = g_last_stats;
+    platform_mutex_unlock(&g_results_lock);
 }
 
 void scanner_get_last_scan_stats(int *sent, int *replies, int *passive_hosts,
                                  int *elapsed_ms) {
-    if (sent) *sent = g_last_sent;
-    if (replies) *replies = g_last_replies;
-    if (passive_hosts) *passive_hosts = g_last_passive;
-    if (elapsed_ms) *elapsed_ms = g_last_elapsed_ms;
+    ScanStats st;
+    scanner_get_stats(&st);
+    if (sent) *sent = st.sent;
+    if (replies) *replies = st.replies;
+    if (passive_hosts) *passive_hosts = st.passive_hosts;
+    if (elapsed_ms) *elapsed_ms = st.elapsed_ms;
 }
 
 /* ========== Otonom Tarama Thread ========== */
@@ -1161,15 +1946,18 @@ void scanner_start_auto_scan(int interval_sec) {
 /* ========== Baslatma / Temizlik ========== */
 void scanner_init(void) {
     if (g_initialized) return;
+    atomic_store(&g_scanner_stopping, 0);
     memset(&g_results, 0, sizeof(g_results));
     memset(&g_log, 0, sizeof(g_log));
+    memset(&g_last_stats, 0, sizeof(g_last_stats));
     platform_mutex_init(&g_results_lock);
     platform_mutex_init(&g_log_lock);
     g_initialized = 1;
-    scanner_log("Native L2 discovery started (raw ARP + passive listeners)");
+    scanner_log("Native L2 discovery started (raw ARP + kernel neigh + passive listeners)");
 }
 
 void scanner_cleanup(void) {
+    atomic_store(&g_scanner_stopping, 1);
     g_auto_scan_running = 0;
     for (int i = 0; i < 300 && g_auto_scan_alive; i++) platform_sleep_ms(10);
     if (g_auto_scan_alive) return;   /* a long scan still uses the locks */

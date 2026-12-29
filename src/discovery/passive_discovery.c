@@ -8,12 +8,23 @@
 #include "passive_discovery.h"
 #include <arpa/inet.h>
 #include <ctype.h>
+#include <errno.h>
+#include <fcntl.h>
+#include <linux/filter.h>
+#include <net/ethernet.h>
+#include <net/if.h>
+#include <netinet/in.h>
+#include <netpacket/packet.h>
+#include <poll.h>
 #include <pthread.h>
+#include <stdatomic.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <strings.h>
+#include <sys/socket.h>
 #include <time.h>
+#include <unistd.h>
 
 /* ==================================================================
  *  GLOBAL DURUM
@@ -1133,11 +1144,21 @@ void passive_discovery_observe_frame(int datalink_type,
         off = 14;
     } else if (datalink_type == PD_DLT_LINUX_SLL) {
         if (caplen < 16) return;
+        int pkt_type = (int)pd_u16(frame + 0);
         int halen = (int)pd_u16(frame + 4);
-        if (halen == 6 && pd_mac_usable(frame + 6))
+        if (pkt_type != 4 && halen == 6 && pd_mac_usable(frame + 6))
             pd_format_mac(frame + 6, src_mac);
         ethertype = pd_u16(frame + 14);
         off = 16;
+    } else if (datalink_type == PD_DLT_LINUX_SLL2) {
+        if (caplen < 20) return;
+        ethertype = pd_u16(frame + 0);
+        int pkt_type = frame[10];
+        int halen = frame[11];
+        /* pkt_type == 4 (PACKET_OUTGOING) karelerde adres hedef MAC olabilir */
+        if (pkt_type != 4 && halen == 6 && pd_mac_usable(frame + 12))
+            pd_format_mac(frame + 12, src_mac);
+        off = 20;
     } else {
         return;
     }
@@ -1173,5 +1194,288 @@ void passive_discovery_observe_frame(int datalink_type,
             if (oui == 0x00000C && pid == 0x2000)
                 pd_handle_cdp(frame + off + 8, rem - 8, ts, src_mac);
         }
+    }
+}
+
+/* ==================================================================
+ *  HAFİF ARKA PLAN PASİF KEŞİF DİNLEYİCİSİ
+ *  SIPHON canlı pcap yakalama kapalıyken ARP/DHCP/mDNS/SSDP/NBNS/LLMNR/
+ *  LLDP/CDP/NDP trafiğini dinler. Root/CAP_NET_RAW varsa çekirdek BPF
+ *  filtreli AF_PACKET kullanır; yetki yoksa unprivileged mDNS/SSDP UDP
+ *  multicast dinleyicisine düşer.
+ * ================================================================== */
+static atomic_int        g_pd_listener_run = 0;
+static atomic_int        g_pd_ext_capture = 0;
+static atomic_int        g_pd_iface_dirty = 0;
+static int               g_pd_listener_started = 0;
+static pthread_t         g_pd_listener_thr;
+static pthread_mutex_t   g_pd_lcfg_lock = PTHREAD_MUTEX_INITIALIZER;
+static char              g_pd_listener_iface[MAX_IFACE_LEN] = {0};
+
+static int pd_open_raw_listener(const char *iface) {
+    int fd = socket(AF_PACKET, SOCK_RAW, htons(ETH_P_ALL));
+    if (fd < 0) return -1;
+
+    /* Kernel BPF: yalnizca kesif protokollerini kabul et (ARP, LLDP, CDP,
+     * ICMPv6 NDP ve UDP 67/68/137/1900/5353/5355). */
+    static struct sock_filter k_bpf[] = {
+        /* 0  */ BPF_STMT(BPF_LD  | BPF_H | BPF_ABS, 12),
+        /* 1  */ BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, 0x0806, 36, 0),  /* ARP -> 38 */
+        /* 2  */ BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, 0x88cc, 35, 0),  /* LLDP -> 38 */
+        /* 3  */ BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, 0x8100, 3, 0),   /* VLAN -> 7 */
+        /* 4  */ BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, 0x86dd, 5, 0),   /* IPv6 -> 10 */
+        /* 5  */ BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, 0x0800, 13, 0),  /* IPv4 -> 19 */
+        /* 6  */ BPF_JUMP(BPF_JMP | BPF_JGT | BPF_K, 1500, 32, 31),   /* <=1500 CDP -> 38, else 39 */
+        /* 7  */ BPF_STMT(BPF_LD  | BPF_H | BPF_ABS, 16),             /* VLAN inner */
+        /* 8  */ BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, 0x0806, 29, 0),  /* -> 38 */
+        /* 9  */ BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, 0x88cc, 28, 29), /* -> 38 / 39 */
+        /* 10 */ BPF_STMT(BPF_LD  | BPF_B | BPF_ABS, 20),             /* IPv6 NH */
+        /* 11 */ BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, 58, 26, 0),      /* ICMPv6 -> 38 */
+        /* 12 */ BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, 17, 0, 26),      /* UDP -> 13 / 39 */
+        /* 13 */ BPF_STMT(BPF_LD  | BPF_H | BPF_ABS, 56),             /* IPv6 UDP dport */
+        /* 14 */ BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, 5353, 23, 0),    /* -> 38 */
+        /* 15 */ BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, 1900, 22, 0),    /* -> 38 */
+        /* 16 */ BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, 5355, 21, 0),    /* -> 38 */
+        /* 17 */ BPF_STMT(BPF_LD  | BPF_H | BPF_ABS, 54),             /* IPv6 UDP sport */
+        /* 18 */ BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, 1900, 19, 20),   /* -> 38 / 39 */
+        /* 19 */ BPF_STMT(BPF_LD  | BPF_B | BPF_ABS, 23),             /* IPv4 proto */
+        /* 20 */ BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, 17, 0, 18),      /* UDP -> 21 / 39 */
+        /* 21 */ BPF_STMT(BPF_LD  | BPF_H | BPF_ABS, 20),             /* IPv4 frag */
+        /* 22 */ BPF_JUMP(BPF_JMP | BPF_JSET | BPF_K, 0x1fff, 16, 0), /* frag -> 39 */
+        /* 23 */ BPF_STMT(BPF_LDX | BPF_B | BPF_MSH, 14),             /* X = IPv4 IHL */
+        /* 24 */ BPF_STMT(BPF_LD  | BPF_H | BPF_IND, 14),             /* UDP sport */
+        /* 25 */ BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, 67, 12, 0),
+        /* 26 */ BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, 68, 11, 0),
+        /* 27 */ BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, 137, 10, 0),
+        /* 28 */ BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, 1900, 9, 0),
+        /* 29 */ BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, 5353, 8, 0),
+        /* 30 */ BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, 5355, 7, 0),
+        /* 31 */ BPF_STMT(BPF_LD  | BPF_H | BPF_IND, 16),             /* UDP dport */
+        /* 32 */ BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, 67, 5, 0),
+        /* 33 */ BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, 68, 4, 0),
+        /* 34 */ BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, 137, 3, 0),
+        /* 35 */ BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, 1900, 2, 0),
+        /* 36 */ BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, 5353, 1, 0),
+        /* 37 */ BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, 5355, 0, 1),
+        /* 38 */ BPF_STMT(BPF_RET | BPF_K, 4096),                     /* ACCEPT */
+        /* 39 */ BPF_STMT(BPF_RET | BPF_K, 0),                        /* DROP */
+    };
+    struct sock_fprog fprog;
+    fprog.len = (unsigned short)(sizeof(k_bpf) / sizeof(k_bpf[0]));
+    fprog.filter = k_bpf;
+    (void)setsockopt(fd, SOL_SOCKET, SO_ATTACH_FILTER, &fprog, sizeof(fprog));
+
+    struct sockaddr_ll sll;
+    memset(&sll, 0, sizeof(sll));
+    sll.sll_family = AF_PACKET;
+    sll.sll_protocol = htons(ETH_P_ALL);
+    if (iface && iface[0] && strcmp(iface, "any") != 0) {
+        unsigned int idx = if_nametoindex(iface);
+        if (idx > 0) sll.sll_ifindex = (int)idx;
+    }
+    if (bind(fd, (struct sockaddr *)&sll, sizeof(sll)) < 0) {
+        close(fd);
+        return -1;
+    }
+    int rcvbuf = 512 * 1024;
+    (void)setsockopt(fd, SOL_SOCKET, SO_RCVBUF, &rcvbuf, sizeof(rcvbuf));
+    int fl = fcntl(fd, F_GETFL, 0);
+    if (fl >= 0) fcntl(fd, F_SETFL, fl | O_NONBLOCK);
+    return fd;
+}
+
+static int pd_open_mcast_udp(const char *mcast_ip, uint16_t port) {
+    int fd = socket(AF_INET, SOCK_DGRAM, 0);
+    if (fd < 0) return -1;
+    int one = 1;
+    (void)setsockopt(fd, SOL_SOCKET, SO_REUSEADDR, &one, sizeof(one));
+#ifdef SO_REUSEPORT
+    (void)setsockopt(fd, SOL_SOCKET, SO_REUSEPORT, &one, sizeof(one));
+#endif
+    struct sockaddr_in addr;
+    memset(&addr, 0, sizeof(addr));
+    addr.sin_family = AF_INET;
+    addr.sin_port = htons(port);
+    addr.sin_addr.s_addr = htonl(INADDR_ANY);
+    if (bind(fd, (struct sockaddr *)&addr, sizeof(addr)) < 0) {
+        close(fd);
+        return -1;
+    }
+    struct ip_mreq mreq;
+    memset(&mreq, 0, sizeof(mreq));
+    if (inet_pton(AF_INET, mcast_ip, &mreq.imr_multiaddr) == 1) {
+        mreq.imr_interface.s_addr = htonl(INADDR_ANY);
+        (void)setsockopt(fd, IPPROTO_IP, IP_ADD_MEMBERSHIP, &mreq, sizeof(mreq));
+    }
+    int fl = fcntl(fd, F_GETFL, 0);
+    if (fl >= 0) fcntl(fd, F_SETFL, fl | O_NONBLOCK);
+    return fd;
+}
+
+static void pd_close_fd(int *fd) {
+    if (*fd >= 0) {
+        close(*fd);
+        *fd = -1;
+    }
+}
+
+static void *pd_listener_thread(void *arg) {
+    (void)arg;
+    int raw_fd = -1;
+    int mdns_fd = -1;
+    int ssdp_fd = -1;
+    int raw_denied = 0;
+    unsigned char buf[4096];
+
+    while (atomic_load(&g_pd_listener_run)) {
+        /* SIPHON canli pcap aktifken cift islem yapma: soketleri kapat ve bekle */
+        if (atomic_load(&g_pd_ext_capture)) {
+            pd_close_fd(&raw_fd);
+            pd_close_fd(&mdns_fd);
+            pd_close_fd(&ssdp_fd);
+            platform_sleep_ms(200);
+            continue;
+        }
+
+        if (atomic_exchange(&g_pd_iface_dirty, 0)) {
+            pd_close_fd(&raw_fd);
+            raw_denied = 0;
+        }
+
+        if (raw_fd < 0 && !raw_denied) {
+            char cur_if[MAX_IFACE_LEN] = {0};
+            pthread_mutex_lock(&g_pd_lcfg_lock);
+            snprintf(cur_if, sizeof(cur_if), "%s", g_pd_listener_iface);
+            pthread_mutex_unlock(&g_pd_lcfg_lock);
+            raw_fd = pd_open_raw_listener(cur_if);
+            if (raw_fd < 0 && (errno == EPERM || errno == EACCES)) {
+                raw_denied = 1;
+            }
+        }
+
+        if (raw_fd < 0 && raw_denied) {
+            /* Unprivileged fallback: mDNS + SSDP multicast dinle */
+            if (mdns_fd < 0) mdns_fd = pd_open_mcast_udp("224.0.0.251", 5353);
+            if (ssdp_fd < 0) ssdp_fd = pd_open_mcast_udp("239.255.255.250", 1900);
+        }
+
+        struct pollfd pfds[3];
+        int nfds = 0;
+        int idx_raw = -1, idx_mdns = -1, idx_ssdp = -1;
+        if (raw_fd >= 0) {
+            idx_raw = nfds;
+            pfds[nfds].fd = raw_fd; pfds[nfds].events = POLLIN; pfds[nfds].revents = 0;
+            nfds++;
+        } else {
+            if (mdns_fd >= 0) {
+                idx_mdns = nfds;
+                pfds[nfds].fd = mdns_fd; pfds[nfds].events = POLLIN; pfds[nfds].revents = 0;
+                nfds++;
+            }
+            if (ssdp_fd >= 0) {
+                idx_ssdp = nfds;
+                pfds[nfds].fd = ssdp_fd; pfds[nfds].events = POLLIN; pfds[nfds].revents = 0;
+                nfds++;
+            }
+        }
+
+        if (nfds == 0) {
+            platform_sleep_ms(250);
+            continue;
+        }
+
+        int pr = poll(pfds, (nfds_t)nfds, 200);
+        if (pr <= 0) continue;
+
+        double now_ts = (double)time(NULL);
+
+        if (idx_raw >= 0 && (pfds[idx_raw].revents & POLLIN)) {
+            for (int g = 0; g < 128; g++) {
+                struct sockaddr_ll from;
+                memset(&from, 0, sizeof(from));
+                socklen_t flen = sizeof(from);
+                ssize_t n = recvfrom(raw_fd, buf, sizeof(buf), 0,
+                                     (struct sockaddr *)&from, &flen);
+                if (n <= 0) break;
+                if (from.sll_pkttype == PACKET_OUTGOING) continue;
+                passive_discovery_observe_frame(PD_DLT_EN10MB, buf, (int)n, now_ts);
+            }
+        }
+        if (idx_mdns >= 0 && (pfds[idx_mdns].revents & POLLIN)) {
+            for (int g = 0; g < 64; g++) {
+                struct sockaddr_in sa;
+                socklen_t slen = sizeof(sa);
+                ssize_t n = recvfrom(mdns_fd, buf, sizeof(buf), 0,
+                                     (struct sockaddr *)&sa, &slen);
+                if (n <= 0) break;
+                char sip[INET_ADDRSTRLEN] = {0};
+                if (!inet_ntop(AF_INET, &sa.sin_addr, sip, sizeof(sip))) continue;
+                char mac[MAX_MAC_LEN] = {0};
+                platform_get_mac_for_ip(sip, NULL, mac, sizeof(mac));
+                pd_handle_mdns(buf, (int)n, now_ts, sip, NULL, mac[0] ? mac : NULL);
+            }
+        }
+        if (idx_ssdp >= 0 && (pfds[idx_ssdp].revents & POLLIN)) {
+            for (int g = 0; g < 64; g++) {
+                struct sockaddr_in sa;
+                socklen_t slen = sizeof(sa);
+                ssize_t n = recvfrom(ssdp_fd, buf, sizeof(buf), 0,
+                                     (struct sockaddr *)&sa, &slen);
+                if (n <= 0) break;
+                char sip[INET_ADDRSTRLEN] = {0};
+                if (!inet_ntop(AF_INET, &sa.sin_addr, sip, sizeof(sip))) continue;
+                char mac[MAX_MAC_LEN] = {0};
+                platform_get_mac_for_ip(sip, NULL, mac, sizeof(mac));
+                pd_handle_ssdp(buf, (int)n, now_ts, sip, NULL, mac[0] ? mac : NULL);
+            }
+        }
+    }
+
+    pd_close_fd(&raw_fd);
+    pd_close_fd(&mdns_fd);
+    pd_close_fd(&ssdp_fd);
+    return NULL;
+}
+
+void passive_discovery_start_listener(const char *iface) {
+    passive_discovery_init();
+    pthread_mutex_lock(&g_pd_lcfg_lock);
+    snprintf(g_pd_listener_iface, sizeof(g_pd_listener_iface), "%s",
+             (iface && iface[0]) ? iface : "");
+    if (g_pd_listener_started) {
+        pthread_mutex_unlock(&g_pd_lcfg_lock);
+        atomic_store(&g_pd_iface_dirty, 1);
+        return;
+    }
+    atomic_store(&g_pd_listener_run, 1);
+    atomic_store(&g_pd_iface_dirty, 0);
+    if (pthread_create(&g_pd_listener_thr, NULL, pd_listener_thread, NULL) == 0) {
+        g_pd_listener_started = 1;
+    } else {
+        atomic_store(&g_pd_listener_run, 0);
+    }
+    pthread_mutex_unlock(&g_pd_lcfg_lock);
+}
+
+void passive_discovery_set_listener_iface(const char *iface) {
+    pthread_mutex_lock(&g_pd_lcfg_lock);
+    snprintf(g_pd_listener_iface, sizeof(g_pd_listener_iface), "%s",
+             (iface && iface[0]) ? iface : "");
+    pthread_mutex_unlock(&g_pd_lcfg_lock);
+    atomic_store(&g_pd_iface_dirty, 1);
+}
+
+void passive_discovery_set_external_capture(int active) {
+    atomic_store(&g_pd_ext_capture, active ? 1 : 0);
+}
+
+void passive_discovery_stop_listener(void) {
+    pthread_mutex_lock(&g_pd_lcfg_lock);
+    int started = g_pd_listener_started;
+    g_pd_listener_started = 0;
+    pthread_mutex_unlock(&g_pd_lcfg_lock);
+    atomic_store(&g_pd_listener_run, 0);
+    if (started) {
+        pthread_join(g_pd_listener_thr, NULL);
     }
 }

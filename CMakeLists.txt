@@ -366,6 +366,7 @@ if(BUILD_TESTING)
         test_faz3_sensors
         test_faz4_soar_ai
         test_faz5_benchmark
+        test_arp_discovery
     )
     foreach(t ${ASHWIRE_TESTS})
         add_executable(${t} tests/${t}.c)
@@ -374,6 +375,14 @@ if(BUILD_TESTING)
             target_link_libraries(${t} PRIVATE ashwire_web ashwire_core)
         else()
             target_link_libraries(${t} PRIVATE ashwire_core)
+        endif()
+        if(t STREQUAL "test_arp_discovery")
+            foreach(sym socket close bind sendto recvfrom if_nametoindex
+                        platform_list_interfaces platform_get_default_interface
+                        platform_get_gateway platform_get_neighbors
+                        platform_get_iface_subnets platform_get_mac_for_ip)
+                target_link_options(${t} PRIVATE "LINKER:--wrap=${sym}")
+            endforeach()
         endif()
         add_test(NAME ${t} COMMAND ${t} WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR})
     endforeach()

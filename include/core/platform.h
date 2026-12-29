@@ -60,6 +60,14 @@ typedef struct {
     int has_ipv4;
 } PlatformIface;
 
+/* Cekirdek komsu tablosu (Netlink RTM_GETNEIGH / /proc/net/arp) kaydi */
+typedef struct {
+    char ip[MAX_IP_LEN];
+    char mac[MAX_MAC_LEN];
+    char iface[MAX_IFACE_LEN];
+    int  reachable;                 /* 1: REACHABLE/DELAY/PROBE/PERMANENT, 0: STALE */
+} PlatformNeighbor;
+
 /* ========== Platform Fonksiyonları ========== */
 /* Başlatma ve temizlik */
 int  platform_init(void);
@@ -71,6 +79,11 @@ int  platform_get_default_interface(char *iface, int len);
 int  platform_iface_is_valid(const char *iface);
 /* Tum arayuzleri ozellikleriyle listeler; siralanmis kayit sayisini dondurur */
 int  platform_list_interfaces(PlatformIface *out, int max);
+/* Bir arayuzdeki kullanilabilir IPv4 subnet'lerini listeler (max adet) */
+int  platform_get_iface_subnets(const char *iface, char out[][MAX_IP_LEN + 8], int max);
+/* Cekirdek IPv4 komsu tablosunu (Netlink RTM_GETNEIGH, yedek /proc/net/arp) okur.
+ * iface NULL veya "" ise tum arayuzlerden doner. */
+int  platform_get_neighbors(const char *iface, PlatformNeighbor *out, int max);
 int  platform_get_local_ip(const char *iface, char *ip, int len);
 int  platform_get_local_mac(const char *iface, char *mac, int len);
 int  platform_get_gateway(char *ip, int len, char *mac, int mac_len);

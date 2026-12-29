@@ -210,6 +210,7 @@ static int handle_setup_init(struct mg_connection *conn, const WebReqCtx *ctx) {
     if (iface && iface[0]) {
         ash_settings_set("capture_iface", iface);
         scanner_set_interface(iface);
+        passive_discovery_set_listener_iface(iface);
     }
     if (scope_capture_policy_valid(mode)) {
         ash_settings_set("capture_mode", mode);
@@ -440,8 +441,8 @@ static int handle_devices_list(struct mg_connection *conn) {
     }
     ai_buf_append_str(&b, "],\"devices\":[");
 
-    PassiveHost *ph = (PassiveHost *)calloc(256, sizeof(*ph));
-    int pn = ph ? passive_discovery_snapshot(ph, 256) : 0;
+    PassiveHost *ph = (PassiveHost *)calloc(PASSIVE_MAX_HOSTS, sizeof(*ph));
+    int pn = ph ? passive_discovery_snapshot(ph, PASSIVE_MAX_HOSTS) : 0;
     DeviceRisk *risks = calloc(MAX_DEVICES, sizeof(*risks));
     if (risks) device_risk_table(scan, risks);
 
@@ -481,7 +482,38 @@ static int handle_devices_list(struct mg_connection *conn) {
     }
     free(ph);
     free(risks);
+    int scan_count = scan->scan_count;
     free(scan);
+    ai_buf_append_str(&b, "],\"scan_stats\":{");
+    ScanStats sst;
+    scanner_get_stats(&sst);
+    int sf = 1;
+    web_jb_kv_int(&b, &sf, "sent", sst.sent);
+    web_jb_kv_int(&b, &sf, "replies", sst.replies);
+    web_jb_kv_int(&b, &sf, "neighbors", sst.neighbors);
+    web_jb_kv_int(&b, &sf, "passive_hosts", sst.passive_hosts);
+    web_jb_kv_int(&b, &sf, "send_errors", sst.send_errors);
+    web_jb_kv_int(&b, &sf, "rounds", sst.rounds);
+    web_jb_kv_int(&b, &sf, "pps", sst.pps_used);
+    web_jb_kv_int(&b, &sf, "elapsed_ms", sst.elapsed_ms);
+    web_jb_kv_bool(&b, &sf, "used_fallback", sst.used_fallback);
+    web_jb_kv_str(&b, &sf, "last_error", sst.last_error);
+    web_jb_kv_int(&b, &sf, "scan_count", scan_count);
+    ai_buf_append_str(&b, "},\"scan_log\":[");
+    ScanLog *slog = (ScanLog *)calloc(1, sizeof(*slog));
+    if (slog) {
+        scanner_get_log(slog);
+        int total_lines = slog->count;
+        int show = total_lines > 20 ? 20 : total_lines;
+        int start = slog->write_idx - show;
+        for (int i = 0; i < show; i++) {
+            if (i > 0) ai_buf_append_char(&b, ',');
+            int idx = (start + i) % MAX_SCAN_LOG_LINES;
+            if (idx < 0) idx += MAX_SCAN_LOG_LINES;
+            ai_buf_append_json_str(&b, slog->lines[idx]);
+        }
+        free(slog);
+    }
     ai_buf_append_str(&b, "]}");
     int rc = web_send_buf(conn, 200, &b);
     ai_buf_free(&b);
@@ -627,6 +659,7 @@ int web_api_handle_core(struct mg_connection *conn, const WebReqCtx *ctx) {
 
         ash_settings_set("capture_iface", ifcopy);
         scanner_set_interface(ifcopy);
+        passive_discovery_set_listener_iface(ifcopy);
         arbiter_set_iface(ifcopy);
         full_monitor_set_interface(ifcopy);
         if (!demo_is_active() && full_monitor_get_mode() > 0) {
@@ -742,7 +775,17 @@ int web_api_handle_core(struct mg_connection *conn, const WebReqCtx *ctx) {
             if (pps > 0) scanner_set_pps(pps);
             ai_json_free(body);
         }
-        if (!demo_is_active()) scanner_full_scan();
+        int cnt = 0;
+        if (!demo_is_active()) {
+            cnt = scanner_full_scan_wait(12000);
+            engine_runtime_refresh_scan();
+        } else {
+            cnt = scanner_full_scan();
+            engine_runtime_refresh_scan();
+        }
+        char wsp[96];
+        snprintf(wsp, sizeof(wsp), "{\"device_count\":%d}", cnt > 0 ? cnt : 0);
+        web_ws_publish(WS_CH_DEVICES, "devices_updated", wsp);
         web_auth_audit(&ctx->session, ctx->client_ip, "devices.scan", "", "", 200);
         return handle_devices_list(conn);
     }
