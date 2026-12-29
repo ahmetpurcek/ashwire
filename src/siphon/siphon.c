@@ -3054,8 +3054,13 @@ int full_monitor_get_filtered(PacketRecord *out, int max_count, const char *filt
 
 void full_monitor_get_stats(FullStats *s) {
     if (!s) return;
+    /* The per-protocol counters are added to without the lock. */
     platform_mutex_lock(&global_lock);
-    *s = stats;
+#define COUNT(f) s->f = __atomic_load_n(&stats.f, __ATOMIC_RELAXED)
+    COUNT(total); COUNT(tcp);  COUNT(udp);  COUNT(icmp); COUNT(arp);
+    COUNT(dns);   COUNT(http); COUNT(tls);  COUNT(dhcp); COUNT(mdns);
+    COUNT(pcap_recv); COUNT(pcap_drop); COUNT(pcap_ifdrop);
+#undef COUNT
     platform_mutex_unlock(&global_lock);
 }
 
@@ -4682,6 +4687,6 @@ void full_monitor_demo_inject_frame(const unsigned char *data, int caplen, doubl
 
     act_note(&pkt);
     atlas_ingest_packet(&pkt);
-    g_ids.total_pkts_processed++;
+    ids_demo_count_packet();
 }
 

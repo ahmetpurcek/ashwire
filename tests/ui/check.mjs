@@ -3,6 +3,7 @@
 import { spawn } from 'node:child_process';
 import { createHmac } from 'node:crypto';
 import { mkdtempSync, rmSync, openSync } from 'node:fs';
+import { createServer } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
@@ -12,7 +13,9 @@ const PORT = 18556, DEBUG = 19334, URL_ = `https://127.0.0.1:${PORT}/`;
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const engine = spawn(bin, ['--demo', '--bind', '127.0.0.1', '--port', PORT, '--config-dir', join(dir, 'c'), '--data-dir', join(dir, 'd')],
   { stdio: ['ignore', openSync(join(dir, 'log'), 'a'), 'ignore'] });
-const chrome = spawn(browser, ['--headless=new', '--no-sandbox', '--ignore-certificate-errors', `--remote-debugging-port=${DEBUG}`,
+// The internet takes calls and never answers: the console has to work all the same.
+const silent = createServer(() => {}).listen(18557, '127.0.0.1');
+const chrome = spawn(browser, ['--headless=new', '--no-sandbox', '--host-resolver-rules=MAP * 127.0.0.1:18557, EXCLUDE 127.0.0.1', '--ignore-certificate-errors', `--remote-debugging-port=${DEBUG}`,
   `--user-data-dir=${join(dir, 'p')}`, '--window-size=1440,900', 'about:blank'], { stdio: 'ignore' });
 
 let failed = 0, id = 0;
@@ -20,6 +23,7 @@ const waiting = new Map(), pageErrors = [];
 const check = (name, ok, info = '') => {
   if (!ok) failed++;
   console.log(ok ? 'ok   ' : 'FAIL ', name, ok ? '' : JSON.stringify(info));
+  if (!ok && process.env.GITHUB_ACTIONS) console.log(`::error title=Browser check::${`${name} ${JSON.stringify(info)}`.replace(/%/g, '%25').replace(/\n/g, '%0A')}`);
 };
 
 async function connect() {
@@ -230,6 +234,7 @@ try {
 } finally {
   chrome.kill();
   engine.kill();
+  silent.close();
   await sleep(800);
   rmSync(dir, { recursive: true, force: true, maxRetries: 5 });
 }

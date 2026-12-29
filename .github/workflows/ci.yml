@@ -50,6 +50,12 @@ jobs:
           cmake -S probe -B build-probe -DCMAKE_BUILD_TYPE=Release
           cmake --build build-probe -j$(nproc)
 
+      - name: Say what failed (readable without signing in)
+        if: failure()
+        run: |
+          grep -hE "Assertion|SUMMARY: |^ *FAIL|runtime error|Test Failed|Test timeout" build-rel/Testing/Temporary/LastTest.log \
+            | sort -u | head -40 | cut -c1-300 | sed 's/%/%25/g' | tr '\n' '~' | sed 's/~/%0A/g; s/^/::error title=Tests::/' || true
+
   asan-ubsan:
     name: Clang ASan + UBSan (All CTests)
     runs-on: ubuntu-latest
@@ -72,6 +78,12 @@ jobs:
           cmake --build build-asan -j$(nproc)
           ctest --test-dir build-asan --output-on-failure
 
+      - name: Say what failed (readable without signing in)
+        if: failure()
+        run: |
+          grep -hE "Assertion|SUMMARY: |^ *FAIL|runtime error|Test Failed|Test timeout" build-asan/Testing/Temporary/LastTest.log \
+            | sort -u | head -40 | cut -c1-300 | sed 's/%/%25/g' | tr '\n' '~' | sed 's/~/%0A/g; s/^/::error title=Tests::/' || true
+
   tsan:
     name: Clang ThreadSanitizer (Concurrency Race Audit)
     runs-on: ubuntu-latest
@@ -92,6 +104,12 @@ jobs:
           cmake --build build-tsan -j$(nproc)
           TSAN_OPTIONS="suppressions=${GITHUB_WORKSPACE}/tests/tsan_suppressions.txt:second_deadlock_stack=1:halt_on_error=1" \
             ctest --test-dir build-tsan --output-on-failure
+
+      - name: Say what failed (readable without signing in)
+        if: failure()
+        run: |
+          grep -hE "Assertion|SUMMARY: |^ *FAIL|runtime error|Test Failed|Test timeout" build-tsan/Testing/Temporary/LastTest.log \
+            | sort -u | head -40 | cut -c1-300 | sed 's/%/%25/g' | tr '\n' '~' | sed 's/~/%0A/g; s/^/::error title=Tests::/' || true
 
   fuzz-smoke:
     name: Clang libFuzzer Smoke Campaign (7 Targets)

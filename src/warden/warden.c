@@ -2159,7 +2159,9 @@ typedef struct {
     char     last_sig[64];
     time_t   first_seen;
     time_t   last_seen;
+    uint64_t order;
 } IdsIncidentInt;
+static uint64_t g_incident_order;
 
 static IdsIncidentInt g_incidents[IDS_MAX_INCIDENTS];
 static int g_incident_count = 0;
@@ -6527,6 +6529,7 @@ static void ids_incident_update_at(uint32_t att, uint32_t vic, const char *sig,
             if (ts >= ic->last_seen && ts - ic->last_seen > 600) continue;   /* yeni pencere */
             if (ic->last_seen > ts && ic->last_seen - ts > 600) continue;
             ic->alert_count++;
+            ic->order = ++g_incident_order;
             ic->flags |= ids_sig_flags(sig);
             if (score > ic->max_score) ic->max_score = score;
             if (sev && (!ic->worst_severity[0] ||
@@ -6550,7 +6553,8 @@ static void ids_incident_update_at(uint32_t att, uint32_t vic, const char *sig,
         int victim_i = 0;
         for (int i = 0; i < IDS_MAX_INCIDENTS; i++) {
             if (ts - g_incidents[i].last_seen > 600) { victim_i = i; break; }
-            if (g_incidents[i].last_seen < g_incidents[victim_i].last_seen) victim_i = i;
+            const IdsIncidentInt *a = &g_incidents[i], *b = &g_incidents[victim_i];
+            if (a->last_seen < b->last_seen || (a->last_seen == b->last_seen && a->order < b->order)) victim_i = i;
         }
         ic = &g_incidents[victim_i];
     }
@@ -6565,6 +6569,7 @@ static void ids_incident_update_at(uint32_t att, uint32_t vic, const char *sig,
                       ash_sev_canonical(ash_sev_parse(sev)));
     strncpy(ic->last_sig, sig, sizeof(ic->last_sig) - 1);
     ic->first_seen = ic->last_seen = ts;
+    ic->order = ++g_incident_order;
 }
 
 static void ids_incident_update(uint32_t att, uint32_t vic, const char *sig,
@@ -6578,7 +6583,7 @@ static int ids_incident_cmp_last(const void *a, const void *b) {
     const IdsIncident *ib = (const IdsIncident *)b;
     if (ia->last_seen != ib->last_seen)
         return ia->last_seen > ib->last_seen ? -1 : 1;
-    return 0;
+    return ia->order > ib->order ? -1 : ia->order < ib->order;
 }
 
 int ids_get_incidents_snapshot(IdsIncident *out, int max_count) {
@@ -6601,6 +6606,7 @@ int ids_get_incidents_snapshot(IdsIncident *out, int max_count) {
         snprintf(o->last_sig, sizeof(o->last_sig), "%s", ic->last_sig);
         o->first_seen = ic->first_seen;
         o->last_seen = ic->last_seen;
+        o->order = ic->order;
     }
     g_ids.incident_count = (uint32_t)n;
     ids_unlock();
@@ -7242,8 +7248,21 @@ void ids_demo_seed_incident(const char *attacker_ip, const char *victim_ip,
         if (last_sig) strncpy(ic->last_sig, last_sig, sizeof(ic->last_sig) - 1);
         ic->first_seen = first_seen;
         ic->last_seen = last_seen;
+        ic->order = ++g_incident_order;
         g_ids.incident_count = (uint32_t)g_incident_count;
     }
+    ids_unlock();
+}
+
+void ids_get_state(IdsAgent *out) {
+    ids_lock();
+    *out = g_ids;
+    ids_unlock();
+}
+
+void ids_demo_count_packet(void) {
+    ids_lock();
+    g_ids.total_pkts_processed++;
     ids_unlock();
 }
 

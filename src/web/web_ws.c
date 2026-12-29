@@ -233,6 +233,8 @@ static void ws_emit_system_metrics(int device_count) {
 
     IdsOpenAlerts open_al;
     ids_get_open_alerts(&open_al);
+    IdsAgent ids;
+    ids_get_state(&ids);
 
     char payload[512];
     snprintf(payload, sizeof(payload),
@@ -240,10 +242,10 @@ static void ws_emit_system_metrics(int device_count) {
              "\"agents_online\":%d,\"probes_online\":%d,\"netflow_running\":%d,"
              "\"aegis_pending\":%d,\"aegis_active\":%d,\"capture_mode\":%d,\"siphon_pkts\":%d}",
              device_count,
-             (unsigned long long)g_ids.total_pkts_processed,
-             (unsigned long long)g_ids.total_alerts,
+             (unsigned long long)ids.total_pkts_processed,
+             (unsigned long long)ids.total_alerts,
              open_al.total,
-             g_ids.active_flows,
+             ids.active_flows,
              ast.connected_agents,
              pst.connected,
              fst.running,

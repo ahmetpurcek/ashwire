@@ -245,8 +245,11 @@ try:
 finally:
     for p in procs:
         p.send_signal(signal.SIGINT)
-    for p in procs:
-        check('the engine stops cleanly', p.wait(20) == 0, p.returncode)
+    for p, name in zip(procs, ('centre', 'branch')):
+        clean = p.wait(20) == 0
+        check('the engine stops cleanly', clean, p.returncode)
+        if not clean:
+            print(open(f'{D}/{name}.log', errors='replace').read()[-9000:])
     shutil.rmtree(D, ignore_errors=True)
 print(f'{failed} failed' if failed else 'all passed')
 sys.exit(1 if failed else 0)

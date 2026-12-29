@@ -444,8 +444,10 @@ static int handle_system_status(struct mg_connection *conn) {
     web_jb_kv_int(&b, &f, "device_count", scan->device_count);
     free(scan);
     web_jb_kv_int(&b, &f, "watchlist_count", scope_count());
-    web_jb_kv_uint(&b, &f, "packets_processed", (unsigned long long)g_ids.total_pkts_processed);
-    web_jb_kv_uint(&b, &f, "total_alerts", (unsigned long long)g_ids.total_alerts);
+    IdsAgent ids;
+    ids_get_state(&ids);
+    web_jb_kv_uint(&b, &f, "packets_processed", (unsigned long long)ids.total_pkts_processed);
+    web_jb_kv_uint(&b, &f, "total_alerts", (unsigned long long)ids.total_alerts);
     IdsOpenAlerts open_al;
     ids_get_open_alerts(&open_al);
     web_jb_kv_int(&b, &f, "open_alerts", open_al.total);

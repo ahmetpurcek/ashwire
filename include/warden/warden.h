@@ -152,7 +152,9 @@ typedef struct {
     uint64_t    suppressed_fps;     /* bastırılan false positive uyarı sayısı */
 } IdsAgent;
 
-extern IdsAgent g_ids;
+extern IdsAgent g_ids;      /* belongs to WARDEN's lock; elsewhere take a copy: */
+void ids_get_state(IdsAgent *out);
+void ids_demo_count_packet(void);
 
 /* ========== API ========== */
 void ids_init(void);
@@ -266,6 +268,7 @@ typedef struct {
     char        last_sig[64];
     time_t      first_seen;
     time_t      last_seen;
+    uint64_t    order;              /* grows with every update: tells apart what one second brought */
 } IdsIncident;
 
 int  ids_get_incidents_snapshot(IdsIncident *out, int max_count);

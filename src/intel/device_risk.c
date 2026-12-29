@@ -99,10 +99,12 @@ void device_risk_table(const ScanResults *scan, DeviceRisk *out) {
         d->port_points  = s->port_points;
         d->port_scanned = s->scan_complete && !s->cancelled && s->total_scanned > 0;
     }
+    IdsAgent ids;
+    ids_get_state(&ids);
     for (int i = 0; i < n; i++) {
         const Device *dv = &scan->devices[i];
         int local = dv->is_local || (scan->local_ip[0] && strcmp(dv->ip, scan->local_ip) == 0);
-        in[i].traffic_seen = local ? g_ids.total_pkts_processed > 0 : ids_host_traffic_seen(dv->ip);
+        in[i].traffic_seen = local ? ids.total_pkts_processed > 0 : ids_host_traffic_seen(dv->ip);
         device_risk_score(&in[i], &out[i]);
     }
 done:

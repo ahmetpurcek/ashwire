@@ -178,13 +178,15 @@ static int handle_warden(struct mg_connection *conn, const WebReqCtx *ctx) {
         }
         IdsOpenAlerts op;
         ids_get_open_alerts(&op);
+        IdsAgent ids;
+        ids_get_state(&ids);
         ai_buf_appendf(&b, "],\"open\":{\"critical\":%d,\"high\":%d,\"medium\":%d,\"low\":%d,\"total\":%d}",
                        op.critical, op.high, op.medium, op.low, op.total);
         ai_buf_appendf(&b, ",\"total\":%d,\"stats\":{\"packets\":%llu,\"alerts\":%llu,\"suppressed\":%llu,\"rules\":%d}}",
-                       matched, (unsigned long long)g_ids.total_pkts_processed,
-                       (unsigned long long)g_ids.total_alerts,
-                       (unsigned long long)g_ids.suppressed_fps,
-                       g_ids.rule_count);
+                       matched, (unsigned long long)ids.total_pkts_processed,
+                       (unsigned long long)ids.total_alerts,
+                       (unsigned long long)ids.suppressed_fps,
+                       ids.rule_count);
         free(sn);
         int rc = web_send_buf(conn, 200, &b);
         ai_buf_free(&b);

@@ -934,7 +934,9 @@ void dossier_build_snapshot(const ScanResults *scan,
             portscan_free_results(&psr);
         }
         if (!h->sonar_scanned && !h->is_local) unscanned_count++;
-        h->traffic_seen = h->is_local ? g_ids.total_pkts_processed > 0 : ids_host_traffic_seen(h->ip);
+        IdsAgent ids;
+        ids_get_state(&ids);
+        h->traffic_seen = h->is_local ? ids.total_pkts_processed > 0 : ids_host_traffic_seen(h->ip);
         if (h->in_inventory && !h->is_local) {
             out->cov_devices++;
             out->cov_scanned += h->port_scanned;
