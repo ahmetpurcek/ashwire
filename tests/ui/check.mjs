@@ -1,6 +1,7 @@
 // Opens the console in demo mode in a real browser and uses it like a person.
 // node tests/ui/check.mjs <ashwire binary> [browser]     (Node 22, no packages needed)
 import { spawn } from 'node:child_process';
+import { createHmac } from 'node:crypto';
 import { mkdtempSync, rmSync, openSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -121,9 +122,70 @@ try {
   check('deleting all alerts asks first', await until("document.querySelector('.dialog-content')?.innerText.includes('cannot be undone')"));
   await press('Cancel');
 
+  /* accounts: add somebody, change the role, sign in with a phone code, delete */
+  const type = (q, v) => js(`(() => { const e = document.querySelector(${JSON.stringify(q)});
+    Object.getOwnPropertyDescriptor(Object.getPrototypeOf(e), 'value').set.call(e, ${JSON.stringify(v)}); e.dispatchEvent(new Event('input', { bubbles: true })); })()`);
+  const seen = (t) => until(`document.body.innerText.includes(${JSON.stringify(t)})`);
+  const totp = (secret, step) => {
+    const bits = [...secret].map((c) => 'ABCDEFGHIJKLMNOPQRSTUVWXYZ234567'.indexOf(c).toString(2).padStart(5, '0')).join('');
+    const key = Buffer.from(bits.match(/.{8}/g).map((b) => parseInt(b, 2))), msg = Buffer.alloc(8);
+    msg.writeBigUInt64BE(BigInt(step));
+    const mac = createHmac('sha1', key).update(msg).digest();
+    return String((mac.readUInt32BE(mac[19] & 15) & 0x7fffffff) % 1e6).padStart(6, '0');
+  };
+  const signIn = async (user, pass) => {
+    await until("!!document.querySelector('#login-pass')");
+    await type('#login-user', user);
+    await type('#login-pass', pass);
+    await press('Sign in');
+  };
+  await go('#/settings/access');
+  await until("!!document.querySelector('#user-name')");
+  await type('#user-name', 'dilek');
+  await type('#user-pass', 'short');
+  await press('Add user');
+  check('a short password is refused with the reason', await seen('Use at least 15 characters'));
+  await type('#user-pass', 'three green tea cups');
+  await press('Add user');
+  check('a new user is in the list', await until("[...document.querySelectorAll('.users-table tr')].some((r) => r.innerText.includes('dilek') && r.innerText.includes('never'))"));
+  await press('Sign out');
+  await signIn('dilek', 'three green tea cups');
+  await until("!!document.querySelector('.nav-user-name')");
+  await go('#/settings/access');
+  await until("!!document.querySelector('#pw-now')");
+  check('an analyst sees the own account, not the others', await js("!document.querySelector('.users-table') && !!document.querySelector('#pw-now')"));
+  await press('Set up');
+  await until("!!document.querySelector('.account-qr')");
+  const secret = (await text('.panel code')).replace(/ /g, '');
+  const step = Math.floor(Date.now() / 30000);
+  await type('#two-step-pass', 'three green tea cups');
+  await type('#two-step-code', totp(secret, step));
+  await press('Switch on');
+  check('two-step sign-in shows ten recovery codes', await until("document.querySelectorAll('.account-recovery-list li').length === 10"));
+  await press('Sign out');
+  await signIn('dilek', 'three green tea cups');
+  check('signing in asks for the code', await until("!!document.querySelector('#login-code')"));
+  await type('#login-code', '000000');
+  await press('Sign in');
+  check('a wrong code is refused', await seen('wrong or was already used'));
+  await type('#login-code', totp(secret, step + 1));
+  await press('Sign in');
+  check('the right code signs in', await until("document.querySelector('.nav-user-name')?.innerText.includes('dilek')"));
+  await press('Sign out');
+  await signIn('admin', 'ashwire-demo');
+  await until("!!document.querySelector('.nav-user-name')");
+  await go('#/settings/access');
+  await until("document.querySelectorAll('.users-table .action-menu-btn').length === 1");
+  await click('.users-table .action-menu-btn');
+  await sleep(200);
+  await press('Delete user');
+  check('deleting a user asks first', await until("document.querySelector('.dialog-content')?.innerText.includes('Delete dilek?')"));
+  await press('Delete user');
+  check('the user is gone', await until("!document.querySelector('.users-table').innerText.includes('dilek')"));
+
   for (const [w, h, mobile] of [[1440, 900, false], [390, 844, true]]) {
     await size(w, h, mobile);
-    for (const page of ['dashboard', 'atlas', 'warden', 'siphon', 'sonar', 'arbiter', 'aegis', 'dossier', 'sensors', 'settings']) {
+    for (const page of ['dashboard', 'atlas', 'warden', 'siphon', 'sonar', 'arbiter', 'aegis', 'dossier', 'sensors', 'settings', 'settings/access']) {
       await go(`#/${page}`);
       await sleep(700);
       const bad = await js(`(() => {

@@ -364,10 +364,10 @@ export function App() {
           </div>
 
           <div className="kv-row nav-user-row">
-            <span className="mono secondary nav-user-name">
+            <a className="mono secondary nav-user-name" href="#/settings/access" title="My account">
               {me.username}
               {me.role && me.role !== me.username ? ` · ${me.role}` : ''}
-            </span>
+            </a>
             <button
               type="button"
               className="btn btn-ghost btn-sm"
@@ -454,7 +454,7 @@ export function App() {
             {page === 'dossier' && (
               <ReportsPage initialTarget={param} onNavigate={handleNavigate} onAskAi={handleAskAi} />
             )}
-            {page === 'settings' && <SettingsPage status={status} isAdmin={isAdmin} />}
+            {page === 'settings' && <SettingsPage status={status} isAdmin={isAdmin} me={me} param={param} onAccountChanged={loadAuth} />}
           </div>
         </main>
       </div>

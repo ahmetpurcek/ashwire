@@ -1,9 +1,13 @@
 import React, { useCallback, useEffect, useState } from 'react';
 import * as Switch from '@radix-ui/react-switch';
-import { Bell, Download, Key, Lock, ShieldCheck, UserPlus } from 'lucide-react';
+import { Bell, Download, Key, Lock, ShieldCheck } from 'lucide-react';
 import { api } from '../lib/api';
-import { formatBytes, formatUnixTime } from '../lib/format';
-import type { SystemStatus } from '../lib/types';
+import { formatUnixTime } from '../lib/format';
+import { replaceParam } from '../lib/route';
+import type { AuthMe, SystemStatus } from '../lib/types';
+import { AccountPanel } from '../components/AccountPanel';
+import { BackupPanel } from '../components/BackupPanel';
+import { UsersPanel } from '../components/UsersPanel';
 import { REDIRECT_RISK, devicesText, useConfirm } from '../components/ConfirmContext';
 import { useToast } from '../components/ToastContext';
 
@@ -61,17 +65,28 @@ interface AuditEntry {
   result_code: number;
 }
 
-interface UserRow {
-  id: number;
-  username: string;
-  role: string;
-  created_at: number;
+const TABS = [
+  { id: 'general', label: 'General & AI' },
+  { id: 'tls', label: 'TLS & Certificates' },
+  { id: 'notifications', label: 'Notifications' },
+  { id: 'access', label: 'Users & Audit Log' },
+] as const;
+
+interface SettingsPageProps {
+  status: SystemStatus | null;
+  isAdmin: boolean;
+  me: AuthMe;
+  param: string;
+  onAccountChanged: () => void;
 }
 
-export function SettingsPage({ status, isAdmin }: { status: SystemStatus | null; isAdmin: boolean }) {
+export function SettingsPage({ status, isAdmin, me, param, onAccountChanged }: SettingsPageProps) {
   const { push } = useToast();
   const confirm = useConfirm();
-  const [subTab, setSubTab] = useState<'general' | 'tls' | 'notifications' | 'access'>('general');
+  const [subTab, setSubTab] = useState<(typeof TABS)[number]['id']>('general');
+  useEffect(() => {
+    setSubTab(TABS.find((t) => t.id === param)?.id ?? 'general');
+  }, [param]);
 
   const [settings, setSettings] = useState<SettingsState>({
     retention_days: 90,
@@ -90,10 +105,6 @@ export function SettingsPage({ status, isAdmin }: { status: SystemStatus | null;
   const [discordHook, setDiscordHook] = useState('');
   const [certPem, setCertPem] = useState('');
   const [keyPem, setKeyPem] = useState('');
-  const [users, setUsers] = useState<UserRow[]>([]);
-  const [newUser, setNewUser] = useState('');
-  const [newPass, setNewPass] = useState('');
-  const [newRole, setNewRole] = useState<'analyst' | 'admin'>('analyst');
   const [audit, setAudit] = useState<AuditEntry[]>([]);
   const [abuseKey, setAbuseKey] = useState('');
   const [aiKey, setAiKey] = useState('');
@@ -122,13 +133,7 @@ export function SettingsPage({ status, isAdmin }: { status: SystemStatus | null;
       .then((r) => setAudit(r.items || []))
       .catch(() => {});
     api.get<typeof license>('/api/license').then(setLicense).catch(() => {});
-    if (isAdmin) {
-      api
-        .get<{ users: UserRow[] }>('/api/users')
-        .then((r) => setUsers(r.users || []))
-        .catch(() => {});
-    }
-  }, [isAdmin]);
+  }, []);
 
   useEffect(() => {
     loadAll();
@@ -146,29 +151,21 @@ export function SettingsPage({ status, isAdmin }: { status: SystemStatus | null;
     <div className="settings-shell">
       <div className="subnav-bar">
         <div className="subnav-tabs">
-          {[
-            { id: 'general', label: 'General & AI' },
-            { id: 'tls', label: 'TLS & Certificates' },
-            { id: 'notifications', label: 'Notifications' },
-            { id: 'access', label: 'Users & Audit Log' },
-          ].map((t) => (
+          {TABS.map((t) => (
             <button
               key={t.id}
               type="button"
               className="subnav-tab"
               data-active={subTab === t.id}
-              onClick={() => setSubTab(t.id as typeof subTab)}
+              onClick={() => {
+                setSubTab(t.id);
+                replaceParam('settings', t.id === 'general' ? '' : t.id);
+              }}
             >
               {t.label}
             </button>
           ))}
         </div>
-        {isAdmin && (
-          <a className="btn btn-sm" href="/api/system/backup">
-            <Download size={12} />
-            SQLite Backup{(status?.db_bytes ?? 0) > 0 ? ` (${formatBytes(status!.db_bytes)})` : ''}
-          </a>
-        )}
       </div>
 
       <div className="page-scroll settings-scroll">
@@ -408,6 +405,7 @@ export function SettingsPage({ status, isAdmin }: { status: SystemStatus | null;
                   </div>
                 )}
               </form>
+              {isAdmin && <BackupPanel dbBytes={status?.db_bytes ?? 0} demo={me.demo_mode} />}
             </div>
           </div>
         )}
@@ -558,72 +556,11 @@ export function SettingsPage({ status, isAdmin }: { status: SystemStatus | null;
 
         {subTab === 'access' && (
           <div className="settings-stack">
-            {isAdmin && (
-              <div className="grid-2">
-                <form
-                  className="panel"
-                  onSubmit={async (e) => {
-                    e.preventDefault();
-                    try {
-                      await api.post('/api/users', { username: newUser.trim(), password: newPass, role: newRole });
-                      setNewUser('');
-                      setNewPass('');
-                      push('User created');
-                      loadAll();
-                    } catch (err) {
-                      push(err instanceof Error ? err.message : 'Unable to create user', 'error');
-                    }
-                  }}
-                >
-                  <span className="panel-title">Create RBAC Account</span>
-                  <input className="input" value={newUser} onChange={(e) => setNewUser(e.target.value)} placeholder="Username" required />
-                  <div className="grid-2">
-                    <input type="password" className="input" value={newPass} onChange={(e) => setNewPass(e.target.value)} placeholder="Password (8+ chars)" required />
-                    <select className="select" value={newRole} onChange={(e) => setNewRole(e.target.value as 'analyst' | 'admin')}>
-                      <option value="analyst">Analyst (read + triage)</option>
-                      <option value="admin">Admin (full control)</option>
-                    </select>
-                  </div>
-                  <button type="submit" className="btn btn-white settings-submit-btn">
-                    <UserPlus size={13} /> Add User
-                  </button>
-                </form>
-
-                <div className="panel panel-flush">
-                  <div className="panel-head">
-                    <span className="panel-title">Accounts ({users.length})</span>
-                  </div>
-                  <div className="table-wrap">
-                    <table className="data-table data-table-sticky">
-                      <thead>
-                        <tr>
-                          <th>Username</th>
-                          <th>Role</th>
-                          <th>Created</th>
-                        </tr>
-                      </thead>
-                      <tbody>
-                        {users.map((u) => (
-                          <tr key={u.id}>
-                            <td className="mono">{u.username}</td>
-                            <td>
-                              <span className={`pill ${u.role === 'admin' ? 'pill-amber' : 'pill-steel'}`}>{u.role}</span>
-                            </td>
-                            <td className="mono muted settings-meta-sm">
-                              {formatUnixTime(u.created_at)}
-                            </td>
-                          </tr>
-                        ))}
-                      </tbody>
-                    </table>
-                  </div>
-                </div>
-              </div>
-            )}
-
+            <AccountPanel me={me} onChanged={onAccountChanged} />
+            {isAdmin && <UsersPanel me={me.username ?? ''} onChanged={loadAll} />}
             <div className="panel panel-flush">
               <div className="panel-head">
-                <span className="panel-title">Immutable Audit Log</span>
+                <span className="panel-title">Audit log</span>
               </div>
               <div className="table-wrap settings-audit-wrap">
                 <table className="data-table data-table-sticky mono settings-audit-table">

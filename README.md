@@ -160,6 +160,14 @@ On the first start Ashwire prints a **setup code**. The first administrator acco
 > sudo setcap cap_net_raw,cap_net_admin=eip ./build/ashwire
 > ```
 
+### Users & Backup
+
+* **Roles:** administrators control everything; analysts read everything and work on alerts. Users are added, changed and deleted under **Settings → Users & Audit Log**. Ashwire never loses its last administrator.
+* **Passwords:** at least 15 characters and no rules about special characters, as [NIST SP 800-63B-4](https://pages.nist.gov/800-63-4/sp800-63b.html) asks for.
+* **Two-step sign-in:** everybody can switch it on for their own account. It works with any authenticator app and gives ten recovery codes.
+* **Locked out?** On the machine itself, `sudo ashwire --reset-admin '<new password>'` sets the password of `admin` and turns its two-step sign-in off.
+* **Backup:** **Settings → General → Backup** downloads the database and takes it back. From the command line: `sudo ashwire --restore ashwire-backup.db`, then restart. The replaced database is kept as `ashwire.db.before-restore`.
+
 ---
 
 ## 2. Installing Agents & Probes (`dist/`)

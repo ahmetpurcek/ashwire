@@ -602,10 +602,10 @@ static void test_flight_rec_and_remote_pcap_pull(const char *tmpdir) {
 static void test_faz3_web_api(void) {
     printf("  [4] Live HTTPS API (/pki, /pki/token, /pki/enroll, /pki/revoke, /agents/events, /flows/allowlist)...\n");
     char err[128] = "";
-    assert(web_auth_create_user("f3admin", "AdminPass123!", "admin", err, sizeof(err)) == 0);
+    assert(web_auth_create_user("f3admin", "AdminPass#12345", "admin", err, sizeof(err)) == 0);
     StorageWebSession s_ad;
     int retry = 0;
-    assert(web_auth_login("f3admin", "AdminPass123!", "127.0.0.1", &s_ad, &retry) == 0);
+    assert(web_auth_login("f3admin", "AdminPass#12345", "127.0.0.1", &s_ad, &retry) == 0);
 
 #ifdef HAVE_OPENSSL
     int port = 19910 + (getpid() % 200);

@@ -256,7 +256,8 @@ static int handle_auth_login(struct mg_connection *conn, const WebReqCtx *ctx) {
 
     StorageWebSession sess;
     int retry = 0;
-    int rc = web_auth_login(user ? user : "", pass ? pass : "", ctx->client_ip, &sess, &retry);
+    int rc = web_auth_login_code(user ? user : "", pass ? pass : "", ai_json_obj_str(body, "code"),
+                                 ctx->client_ip, &sess, &retry);
     ai_json_free(body);
 
     if (rc == -2) {
@@ -267,6 +268,10 @@ static int handle_auth_login(struct mg_connection *conn, const WebReqCtx *ctx) {
         ai_buf_free(&b);
         return sr;
     }
+    if (rc == -3 || rc == -4)
+        return web_send_json(conn, 401, rc == -3
+            ? "{\"ok\":false,\"code_required\":true,\"error\":\"Enter the code from your authenticator app\"}"
+            : "{\"ok\":false,\"code_required\":true,\"error\":\"This code is wrong or was already used\"}");
     if (rc != 0) return web_send_error(conn, 401, "Invalid username or password");
 
     AiBuf b;
@@ -319,11 +324,71 @@ static int handle_auth_me(struct mg_connection *conn, const WebReqCtx *ctx) {
         web_jb_kv_str(&b, &f, "username", ctx->session.username);
         web_jb_kv_str(&b, &f, "role", ctx->session.role);
         web_jb_kv_str(&b, &f, "csrf_token", ctx->session.csrf_token);
+        StorageWebUser u;
+        int two = storage_web_user_get(ctx->session.username, &u) == 0 && u.totp_secret[0];
+        web_jb_kv_bool(&b, &f, "two_step", two);
+        if (two) web_jb_kv_int(&b, &f, "recovery_left", storage_web_recovery_left(u.username));
     }
     ai_buf_append_char(&b, '}');
     int rc = web_send_buf(conn, 200, &b);
     ai_buf_free(&b);
     return rc;
+}
+
+/* Own password and two-step sign-in, for every role */
+static int handle_own_account(struct mg_connection *conn, const WebReqCtx *ctx) {
+    const char *what = ctx->uri + strlen("/api/auth/");
+    char secret[WEB_TOTP_SECRET_LEN + 1], err[160] = "";
+    if (strcmp(what, "totp/new") == 0) {
+        if (web_auth_totp_new(secret) != 0) return web_send_error(conn, 500, "No random numbers");
+        char out[320];
+        snprintf(out, sizeof(out), "{\"secret\":\"%s\",\"uri\":\"otpauth://totp/Ashwire:%s?secret=%s&issuer=Ashwire\"}",
+                 secret, ctx->session.username, secret);     /* user names are letters, digits and _-. only */
+        return web_send_json(conn, 200, out);
+    }
+    AiJsonVal *body = web_read_json(conn, 8192);
+    if (!body) return web_send_error(conn, 400, "Invalid JSON");
+    const char *pass = ai_json_obj_str(body, "password");
+    char codes[WEB_RECOVERY_CODES][WEB_RECOVERY_LEN + 1];
+    const char *action;
+    int rc;
+    memset(codes, 0, sizeof(codes));
+    if (strcmp(what, "password") == 0) {
+        action = "auth.password_change";
+        const char *wanted = ai_json_obj_str(body, "new_password");
+        rc = web_auth_change_password(&ctx->session, pass, wanted, err, sizeof(err));
+    } else if (strcmp(what, "totp/enable") == 0) {
+        action = "auth.two_step_on";
+        rc = web_auth_totp_enable(&ctx->session, pass, ai_json_obj_str(body, "secret"), ai_json_obj_str(body, "code"),
+                                  codes, err, sizeof(err));
+    } else {
+        action = "auth.two_step_off";
+        rc = web_auth_totp_disable(&ctx->session, pass, err, sizeof(err));
+    }
+    ai_json_free(body);
+    int status = rc == 0 ? 200 : rc == -2 ? 429 : 400;
+    web_auth_audit(&ctx->session, ctx->client_ip, action, ctx->session.username, "", status);
+    if (rc != 0) return web_send_error(conn, status, err);
+    AiBuf b;
+    ai_buf_init(&b);
+    ai_buf_append_str(&b, "{\"ok\":true,\"recovery_codes\":[");
+    for (int i = 0; i < WEB_RECOVERY_CODES && codes[i][0]; i++)
+        ai_buf_appendf(&b, "%s\"%s\"", i ? "," : "", codes[i]);
+    ai_buf_append_str(&b, "]}");
+    rc = web_send_buf(conn, 200, &b);
+    ai_buf_free(&b);
+    return rc;
+}
+
+typedef struct { struct mg_connection *conn; long long left; } RestoreUpload;
+
+static int restore_read(void *ctx, char *buf, int max) {
+    RestoreUpload *r = ctx;
+    if (r->left <= 0) return 0;
+    int n = mg_read(r->conn, buf, r->left < max ? (size_t)r->left : (size_t)max);
+    if (n <= 0) return -1;
+    r->left -= n;
+    return n;
 }
 
 /* ==================== System, TLS, Backup & Audit ==================== */
@@ -582,12 +647,18 @@ int web_api_handle_core(struct mg_connection *conn, const WebReqCtx *ctx) {
     if (strcmp(u, "/api/auth/me") == 0 && strcmp(m, "GET") == 0)
         return handle_auth_me(conn, ctx);
 
+    if (strcmp(m, "POST") == 0 && (strcmp(u, "/api/auth/password") == 0 || strcmp(u, "/api/auth/totp/new") == 0 ||
+                                   strcmp(u, "/api/auth/totp/enable") == 0 || strcmp(u, "/api/auth/totp/disable") == 0))
+        return handle_own_account(conn, ctx);
+
     /* RBAC User Management (Admin only) */
     if (strcmp(u, "/api/users") == 0) {
         if (!require_admin(conn, ctx)) return 403;
         if (strcmp(m, "GET") == 0) {
-            StorageWebUser users[32];
-            int n = storage_web_user_list(users, 32);
+            enum { USERS_MAX = 512 };
+            StorageWebUser *users = calloc(USERS_MAX, sizeof(*users));
+            if (!users) return web_send_error(conn, 500, "OOM");
+            int n = storage_web_user_list(users, USERS_MAX);
             AiBuf b; ai_buf_init(&b);
             ai_buf_append_str(&b, "{\"users\":[");
             for (int i = 0; i < n; i++) {
@@ -598,8 +669,11 @@ int web_api_handle_core(struct mg_connection *conn, const WebReqCtx *ctx) {
                 web_jb_kv_str(&b, &f, "username", users[i].username);
                 web_jb_kv_str(&b, &f, "role", users[i].role);
                 web_jb_kv_int(&b, &f, "created_at", (long long)users[i].created_at);
+                web_jb_kv_int(&b, &f, "last_login", (long long)users[i].last_login);
+                web_jb_kv_bool(&b, &f, "two_step", users[i].totp_secret[0] != 0);
                 ai_buf_append_char(&b, '}');
             }
+            free(users);
             ai_buf_append_str(&b, "]}");
             int rc = web_send_buf(conn, 200, &b);
             ai_buf_free(&b);
@@ -617,6 +691,26 @@ int web_api_handle_core(struct mg_connection *conn, const WebReqCtx *ctx) {
             ai_json_free(body);
             if (rc != 0) return web_send_error(conn, 400, err[0] ? err : "Unable to create user");
             return web_send_ok(conn, "User created");
+        }
+        if (strcmp(m, "PATCH") == 0) {
+            AiJsonVal *body = web_read_json(conn, 8192);
+            if (!body) return web_send_error(conn, 400, "Invalid JSON");
+            const char *un = ai_json_obj_str(body, "username");
+            const char *pw = ai_json_obj_str(body, "password"), *role = ai_json_obj_str(body, "role");
+            int off = ai_json_obj_bool(body, "two_step_off", 0);
+            char err[160] = "", what[96];
+            int rc = web_auth_update_user(&ctx->session, un ? un : "", role, pw, off, err, sizeof(err));
+            snprintf(what, sizeof(what), "%.16s%s%s", role ? role : "", pw ? " password" : "", off ? " two_step_off" : "");
+            web_auth_audit(&ctx->session, ctx->client_ip, "users.update", un ? un : "", what, rc == 0 ? 200 : 400);
+            ai_json_free(body);
+            return rc == 0 ? web_send_ok(conn, "User changed") : web_send_error(conn, 400, err);
+        }
+        if (strcmp(m, "DELETE") == 0) {
+            char un[64] = "", err[160] = "";
+            web_get_query_param(conn, "username", un, sizeof(un));
+            int rc = web_auth_delete_user(&ctx->session, un, err, sizeof(err));
+            web_auth_audit(&ctx->session, ctx->client_ip, "users.delete", un, "", rc == 0 ? 200 : 400);
+            return rc == 0 ? web_send_ok(conn, "User deleted") : web_send_error(conn, 400, err);
         }
     }
 
@@ -715,6 +809,26 @@ int web_api_handle_core(struct mg_connection *conn, const WebReqCtx *ctx) {
         unlink(tmp);
         rmdir(dir);
         return rc;
+    }
+
+    if (strcmp(u, "/api/system/restore") == 0) {
+        if (!require_admin(conn, ctx)) return 403;
+        if (strcmp(m, "GET") == 0)
+            return web_send_json(conn, 200, storage_restore_pending() ? "{\"pending\":true}" : "{\"pending\":false}");
+        char err[160] = "Nothing is waiting to be restored";
+        int rc;
+        if (strcmp(m, "DELETE") == 0) {
+            rc = storage_restore_cancel();
+        } else if (strcmp(m, "POST") == 0) {
+            const struct mg_request_info *ri = mg_get_request_info(conn);
+            RestoreUpload up = { conn, ri ? ri->content_length : -1 };
+            if (up.left <= 0) return web_send_error(conn, 400, "Send the backup file as the request body");
+            rc = storage_restore_stage(restore_read, &up, err, sizeof(err));
+        } else return web_send_error(conn, 405, "Method not allowed");
+        web_auth_audit(&ctx->session, ctx->client_ip, strcmp(m, "POST") == 0 ? "system.restore" : "system.restore_cancel",
+                       "ashwire.db", "", rc == 0 ? 200 : 400);
+        if (rc != 0) return web_send_error(conn, 400, err);
+        return web_send_ok(conn, strcmp(m, "POST") == 0 ? "Backup accepted. Restart Ashwire to use it" : "Restore cancelled");
     }
 
     if (strcmp(u, "/api/system/retention") == 0 && strcmp(m, "POST") == 0) {

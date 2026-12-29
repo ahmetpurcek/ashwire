@@ -5,6 +5,8 @@ export interface AuthMe {
   username?: string;
   role?: 'admin' | 'analyst' | string;
   csrf_token?: string;
+  two_step?: boolean;
+  recovery_left?: number;
 }
 
 export interface NetInterface {

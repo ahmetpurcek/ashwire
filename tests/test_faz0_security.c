@@ -491,7 +491,7 @@ static void test_web_auth_and_api_hardening(void) {
     /* Fail closed on unknown role */
     assert(web_auth_create_user("badrole", "StrongPass123!", "superadmin", err, sizeof(err)) != 0);
     assert(web_auth_create_user("badrole2", "StrongPass123!", "", err, sizeof(err)) != 0);
-    assert(web_auth_create_user("f0admin", "AdminPass123!", "admin", err, sizeof(err)) == 0);
+    assert(web_auth_create_user("f0admin", "AdminPass#12345", "admin", err, sizeof(err)) == 0);
     assert(web_auth_create_user("f0analyst", "AnalystPass123!", "analyst", err, sizeof(err)) == 0);
 
     /* Brute-force bypass immunity: logging into f0analyst MUST NOT clear f0admin failures */
@@ -503,10 +503,10 @@ static void test_web_auth_and_api_hardening(void) {
     assert(web_auth_login("f0analyst", "AnalystPass123!", "10.77.77.77", &s_an, &retry) == 0);
     /* 5th failure on f0admin locks out f0admin; 6th returns -2 */
     assert(web_auth_login("f0admin", "wrong-pass", "10.77.77.77", &s_ad, &retry) == -1);
-    assert(web_auth_login("f0admin", "AdminPass123!", "10.77.77.77", &s_ad, &retry) == -2);
+    assert(web_auth_login("f0admin", "AdminPass#12345", "10.77.77.77", &s_ad, &retry) == -2);
 
     /* Login f0admin from a clean IP for API tests */
-    assert(web_auth_login("f0admin", "AdminPass123!", "127.0.0.1", &s_ad, &retry) == 0);
+    assert(web_auth_login("f0admin", "AdminPass#12345", "127.0.0.1", &s_ad, &retry) == 0);
 
 #ifdef HAVE_OPENSSL
     int port = 19450 + (getpid() % 400);

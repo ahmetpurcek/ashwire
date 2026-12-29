@@ -79,7 +79,8 @@ static void usage(const char *argv0) {
         "  --bind <ip>           HTTPS bind address (default: 0.0.0.0, use 127.0.0.1 for local-only)\n"
         "  --web-dev             API/WebSocket only mode for frontend dev server proxy\n"
         "  --no-web              Disable embedded HTTPS Control Panel\n"
-        "  --reset-admin <pass>  Reset/create admin password and exit cleanly\n"
+        "  --reset-admin <pass>  Set the password of \"admin\", turn its two-step sign-in off, exit\n"
+        "  --restore <file>      Check a backup and use it from the next start on, exit\n"
         "\n"
         "Headless options:\n"
         "  --iface <name>        Capture interface (default: auto)\n"
@@ -367,6 +368,25 @@ static int cmd_list_ifaces(int argc, char *argv[]);
 static int cmd_discover(int argc, char *argv[]);
 static int cmd_active_mitm(int argc, char *argv[]);
 static int cmd_pcap(int argc, char *argv[]);
+static int restore_read(void *f, char *buf, int max) {
+    size_t n = fread(buf, 1, (size_t)max, f);
+    return n > 0 ? (int)n : ferror((FILE *)f) ? -1 : 0;
+}
+
+static int cmd_restore(const char *path) {
+    char err[160] = "cannot be read";
+    FILE *f = fopen(path, "rb");
+    int rc = f ? storage_restore_stage(restore_read, f, err, sizeof(err)) : -1;
+    if (f) fclose(f);
+    if (rc != 0) {
+        fprintf(stderr, "[RESTORE] %s: %s\n", path, err);
+        return 1;
+    }
+    printf("[RESTORE] The backup is fine. Start or restart Ashwire to use it.\n"
+           "          The current database is kept as ashwire.db.before-restore.\n");
+    return 0;
+}
+
 static int cmd_follow(int argc, char *argv[]);
 static int cmd_scan(int argc, char *argv[]);
 static int cmd_update_db(int argc, char *argv[]);
@@ -378,7 +398,7 @@ int main(int argc, char *argv[]) {
     int web_dev = 0;
     int no_web = 0;
     const char *web_bind = "0.0.0.0";
-    const char *reset_admin_pass = NULL;
+    const char *reset_admin_pass = NULL, *restore_file = NULL;
 
     for (int i = 1; i < argc; i++) {
         if (!strcmp(argv[i], "--demo")) demo_mode = 1;
@@ -390,10 +410,12 @@ int main(int argc, char *argv[]) {
         else if (!strcmp(argv[i], "--web-dev")) web_dev = 1;
         else if (!strcmp(argv[i], "--no-web")) no_web = 1;
         else if (!strcmp(argv[i], "--reset-admin") && i + 1 < argc) reset_admin_pass = argv[++i];
+        else if (!strcmp(argv[i], "--restore") && i + 1 < argc) restore_file = argv[++i];
     }
     if (demo_mode) demo_set_active(1);
     ash_config_init();
 
+    if (restore_file) return cmd_restore(restore_file);
     if (reset_admin_pass) {
         if (storage_init() != 0) {
             fprintf(stderr, "[AUTH] Failed to open SQLite storage.\n");

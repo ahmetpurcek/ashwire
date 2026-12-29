@@ -7,6 +7,8 @@ export function setCsrfToken(token: string) {
 export class ApiError extends Error {
   status: number;
   retryAfter?: number;
+  /** the password was right, the code of the second step is missing or wrong */
+  codeRequired = false;
 
   constructor(message: string, status: number, retryAfter?: number) {
     super(message);
@@ -57,7 +59,9 @@ async function request<T>(
 
   if (!res.ok) {
     const msg = json?.error || json?.message || `Request failed (${res.status})`;
-    throw new ApiError(msg, res.status, json?.retry_after);
+    const err = new ApiError(msg, res.status, json?.retry_after);
+    err.codeRequired = json?.code_required === true;
+    throw err;
   }
 
   return (json ?? {}) as T;

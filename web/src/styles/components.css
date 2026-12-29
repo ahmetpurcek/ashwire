@@ -5488,3 +5488,37 @@
 .action-menu-item[data-danger] {
   color: var(--color-accent-text);
 }
+
+/* My account */
+.field[hidden] {
+  display: none;
+}
+
+.account-qr {
+  width: 196px;
+  height: 196px;
+  border-radius: var(--radius-md);
+}
+
+.account-recovery {
+  flex-direction: column;
+  align-items: stretch;
+}
+
+.account-recovery-list {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(110px, 1fr));
+  gap: 6px 14px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.nav-user-name {
+  color: inherit;
+  text-decoration: none;
+}
+
+.nav-user-name:hover {
+  text-decoration: underline;
+}

@@ -357,6 +357,60 @@ int main(void) {
     assert(st == 403);
     printf("[PASS] RBAC verified: analyst can read alerts (200) and is denied admin mutations (403)\n");
 
+    /* 7c) Accounts over HTTP */
+#define REQ(want, method, path, c, x, b) do { \
+        assert(https_request(port, method, path, c, x, b, &st, body, sizeof(body), NULL, 0) == 0); \
+        if (st != (want)) { fprintf(stderr, "%s %s: %d %s\n", method, path, st, body); abort(); } } while (0)
+    static const char *const admin_only[][2] = { { "GET", "/api/users" }, { "PATCH", "/api/users" },
+        { "DELETE", "/api/users?username=admin" }, { "GET", "/api/system/restore" }, { "POST", "/api/system/restore" },
+        { "DELETE", "/api/system/restore" }, { "GET", "/api/system/backup" } };
+    for (unsigned i = 0; i < sizeof(admin_only) / sizeof(admin_only[0]); i++) {
+        REQ(403, admin_only[i][0], admin_only[i][1], asid, acsrf, "{\"username\":\"admin\",\"role\":\"analyst\"}");
+        REQ(401, admin_only[i][0], admin_only[i][1], NULL, NULL, "{}");
+    }
+    REQ(401, "POST", "/api/auth/password", NULL, NULL, "{}");
+    REQ(403, "POST", "/api/auth/password", asid, "0123456789abcdef0123456789abcdef", "{}");
+    REQ(400, "POST", "/api/auth/password", asid, acsrf, "{}");
+    REQ(200, "POST", "/api/auth/password", asid, acsrf,
+        "{\"password\":\"AnalystPass#2026\",\"new_password\":\"a new long sentence\"}");
+    REQ(200, "POST", "/api/auth/totp/new", asid, acsrf, "{}");
+    char secret[40] = "", six[7], js[256];
+    assert(sscanf(strstr(body, "\"secret\":\""), "\"secret\":\"%32[A-Z2-7]", secret) == 1 && strlen(secret) == 32);
+    assert(strstr(body, "otpauth://totp/Ashwire:soc_analyst?secret="));
+    web_auth_totp_code(secret, time(NULL) / 30, six);
+    snprintf(js, sizeof(js), "{\"password\":\"a new long sentence\",\"secret\":\"%s\",\"code\":\"%s\"}", secret, six);
+    REQ(200, "POST", "/api/auth/totp/enable", asid, acsrf, js);
+    assert(strstr(body, "\"recovery_codes\":[\""));
+    char rec[12] = "";
+    assert(sscanf(strstr(body, ":[\"") + 3, "%11[A-Z0-9-]", rec) == 1 && strlen(rec) == 11);
+    REQ(200, "GET", "/api/auth/me", asid, NULL, NULL);
+    assert(strstr(body, "\"two_step\":true") && strstr(body, "\"recovery_left\":10"));
+    REQ(401, "POST", "/api/auth/login", NULL, NULL, "{\"username\":\"soc_analyst\",\"password\":\"a new long sentence\"}");
+    assert(strstr(body, "\"code_required\":true"));
+    REQ(401, "POST", "/api/auth/login", NULL, NULL, "{\"username\":\"soc_analyst\",\"password\":\"no\",\"code\":\"1\"}");
+    assert(!strstr(body, "code_required"));
+    snprintf(js, sizeof(js), "{\"username\":\"soc_analyst\",\"password\":\"a new long sentence\",\"code\":\"%s\"}", rec);
+    REQ(200, "POST", "/api/auth/login", NULL, NULL, js);
+    REQ(200, "GET", "/api/users", sid, NULL, NULL);
+    assert(strstr(body, "\"two_step\":true") && !strstr(body, secret));
+    REQ(400, "PATCH", "/api/users", sid, csrf, "{\"username\":\"admin\",\"role\":\"analyst\"}");
+    REQ(200, "PATCH", "/api/users", sid, csrf, "{\"username\":\"soc_analyst\",\"role\":\"admin\",\"two_step_off\":true}");
+    REQ(401, "GET", "/api/warden/alerts", asid, NULL, NULL);
+    REQ(200, "POST", "/api/auth/login", NULL, NULL, "{\"username\":\"soc_analyst\",\"password\":\"a new long sentence\"}");
+    REQ(200, "DELETE", "/api/users?username=soc_analyst", sid, csrf, NULL);
+    REQ(400, "DELETE", "/api/users?username=admin", sid, csrf, NULL);
+    REQ(400, "POST", "/api/system/restore", sid, csrf, "not a database");
+    REQ(400, "POST", "/api/system/restore", sid, csrf, NULL);
+    REQ(200, "GET", "/api/system/restore", sid, NULL, NULL);
+    assert(strstr(body, "\"pending\":false"));
+    printf("[PASS] Accounts: own password, two-step sign-in, role, deletion, restore\n");
+
+    /* 7d) Alerts: urgent first on request, one count of what is open */
+    REQ(200, "GET", "/api/warden/alerts?sort=urgency&limit=5", sid, NULL, NULL);
+    assert(strstr(body, "\"open\":{"));
+    REQ(200, "GET", "/api/system/status", sid, NULL, NULL);
+    assert(strstr(body, "\"open_alerts\":"));
+
     /* 8) Brute-force lockout check (5 bad attempts -> 429) */
     for (int k = 0; k < 5; k++) {
         assert(https_request(port, "POST", "/api/auth/login", NULL, NULL,

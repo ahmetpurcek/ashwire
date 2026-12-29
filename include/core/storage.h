@@ -293,6 +293,12 @@ int       storage_ai_update_action_state(long long message_id, int action_state)
 /* Maintenance: retention & backup */
 int  storage_apply_retention(int keep_days);
 int  storage_backup_to(const char *dest_path);
+/* Checks a backup and puts it next to the database; the next start uses it and
+ * keeps the old database as ashwire.db.before-restore. read_cb works like read(). */
+typedef int (*StorageReadCb)(void *ctx, char *buf, int max);
+int  storage_restore_stage(StorageReadCb read_cb, void *ctx, char *err, size_t err_sz);
+int  storage_restore_pending(void);
+int  storage_restore_cancel(void);
 
 /* Web Control Panel: Users, Sessions & Immutable Audit Log */
 typedef struct {
@@ -302,6 +308,8 @@ typedef struct {
     char      pass_salt[65];     /* hex */
     char      pass_hash[129];    /* PBKDF2-HMAC-SHA256 hex */
     time_t    created_at;
+    time_t    last_login;
+    char      totp_secret[40];   /* base32; "" = no two-step sign-in */
 } StorageWebUser;
 
 typedef struct {
@@ -333,12 +341,26 @@ int  storage_web_user_update_password(const char *username,
                                       const char *pass_salt, const char *pass_hash);
 int  storage_web_user_get(const char *username, StorageWebUser *out);
 int  storage_web_user_list(StorageWebUser *out, int max);
+void storage_web_user_seen(const char *username);
+/* These two return 1 when done, 0 when refused: there is no such user, or it is
+ * the last administrator. The user's sessions end with it. */
+int  storage_web_user_delete(const char *username);
+int  storage_web_user_set_role(const char *username, const char *role);
+
+/* Two-step sign-in. A new secret ("" = off) also replaces the recovery codes. */
+int  storage_web_totp_set(const char *username, const char *secret,
+                          const char (*code_hashes)[65], int count);
+/* 1 = accepted; every time step and every recovery code works once */
+int  storage_web_totp_use(const char *username, long long step);
+int  storage_web_recovery_use(const char *username, const char *code_hash);
+int  storage_web_recovery_left(const char *username);
 
 int  storage_web_session_create(const StorageWebSession *s);
 int  storage_web_session_get(const char *sid, StorageWebSession *out);
 int  storage_web_session_touch(const char *sid, time_t new_expires);
 int  storage_web_session_delete(const char *sid);
 int  storage_web_session_delete_user(const char *username);
+int  storage_web_session_delete_others(const char *username, const char *keep_sid);
 int  storage_web_session_prune_expired(time_t now);
 
 int  storage_audit_append(const char *username, const char *client_ip,

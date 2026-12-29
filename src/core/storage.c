@@ -43,6 +43,7 @@ typedef double (*fn_col_double_t)(sqlite3_stmt *, int);
 typedef const unsigned char *(*fn_col_text_t)(sqlite3_stmt *, int);
 typedef long long (*fn_last_rowid_t)(sqlite3 *);
 typedef int (*fn_busy_timeout_t)(sqlite3 *, int);
+typedef int (*fn_changes_t)(sqlite3 *);
 
 static void             *g_sql_dl = NULL;
 static fn_open_t         p_open = NULL;
@@ -63,6 +64,7 @@ static fn_col_double_t   p_col_double = NULL;
 static fn_col_text_t     p_col_text = NULL;
 static fn_last_rowid_t   p_last_rowid = NULL;
 static fn_busy_timeout_t p_busy_timeout = NULL;
+static fn_changes_t      p_changes = NULL;
 
 static sqlite3          *g_db = NULL;
 static char              g_db_path[512] = "";
@@ -110,11 +112,12 @@ static int load_sqlite_lib(void) {
     p_col_text     = (fn_col_text_t)dlsym(g_sql_dl, "sqlite3_column_text");
     p_last_rowid   = (fn_last_rowid_t)dlsym(g_sql_dl, "sqlite3_last_insert_rowid");
     p_busy_timeout = (fn_busy_timeout_t)dlsym(g_sql_dl, "sqlite3_busy_timeout");
+    p_changes      = (fn_changes_t)dlsym(g_sql_dl, "sqlite3_changes");
 
     if (!p_open || !p_close || !p_exec || !p_prepare || !p_step || !p_reset ||
         !p_finalize || !p_bind_text || !p_bind_int || !p_bind_int64 ||
         !p_bind_double || !p_col_int || !p_col_int64 || !p_col_double ||
-        !p_col_text || !p_last_rowid) {
+        !p_col_text || !p_last_rowid || !p_changes) {
         dlclose(g_sql_dl);
         g_sql_dl = NULL;
         return -1;
@@ -297,6 +300,11 @@ static int init_schema_locked(void) {
         "  pass_hash TEXT NOT NULL,"
         "  created_at INTEGER NOT NULL"
         ");"
+        "CREATE TABLE IF NOT EXISTS web_recovery_codes ("
+        "  username TEXT NOT NULL,"
+        "  code_hash TEXT NOT NULL,"
+        "  PRIMARY KEY(username, code_hash)"
+        ");"
         "CREATE TABLE IF NOT EXISTS web_sessions ("
         "  sid TEXT PRIMARY KEY,"
         "  user_id INTEGER NOT NULL,"
@@ -381,7 +389,10 @@ static int init_schema_locked(void) {
         "ALTER TABLE warden_alerts ADD COLUMN username TEXT DEFAULT '';",
         "ALTER TABLE behavior_profiles ADD COLUMN up_day INTEGER DEFAULT 0;",
         "ALTER TABLE behavior_profiles ADD COLUMN up_today INTEGER DEFAULT 0;",
-        "ALTER TABLE behavior_profiles ADD COLUMN up_max INTEGER DEFAULT 0;"
+        "ALTER TABLE behavior_profiles ADD COLUMN up_max INTEGER DEFAULT 0;",
+        "ALTER TABLE web_users ADD COLUMN last_login INTEGER DEFAULT 0;",
+        "ALTER TABLE web_users ADD COLUMN totp_secret TEXT DEFAULT '';",
+        "ALTER TABLE web_users ADD COLUMN totp_last INTEGER DEFAULT 0;"
     };
     for (unsigned i = 0; i < sizeof(migrations) / sizeof(migrations[0]); i++) {
         char *err = NULL;
@@ -389,6 +400,156 @@ static int init_schema_locked(void) {
         if (err && p_free) p_free(err);
     }
     return 0;
+}
+
+/* ---- restoring a backup ----
+ * The engine keeps much of the database in memory, so it is exchanged before it
+ * is opened, never underneath a running engine. */
+
+static int restore_paths(char *db, char *staged, size_t sz) {
+    if (demo_is_active() || ash_data_path("ashwire.db", db, sz) != 0) return -1;
+    return snprintf(staged, sz, "%s.restore", db) < (int)sz ? 0 : -1;
+}
+
+/* the write-ahead log belongs to the database: it is found by its name */
+static int db_move(const char *from, const char *to) {
+    static const char *const ext[] = { "-wal", "-shm" };
+    char a[600], b[600];
+    for (int i = 0; i < 2; i++) {
+        snprintf(b, sizeof(b), "%s%s", to, ext[i]);
+        unlink(b);
+    }
+    if (rename(from, to) != 0) return -1;
+    snprintf(a, sizeof(a), "%s-wal", from);
+    snprintf(b, sizeof(b), "%s-wal", to);
+    int rc = access(a, F_OK) == 0 ? rename(a, b) : 0;
+    snprintf(a, sizeof(a), "%s-shm", from);
+    unlink(a);
+    return rc;
+}
+
+static void db_remove(const char *path) {
+    char p[600];
+    unlink(path);
+    snprintf(p, sizeof(p), "%s-wal", path); unlink(p);
+    snprintf(p, sizeof(p), "%s-shm", path); unlink(p);
+    snprintf(p, sizeof(p), "%s-journal", path); unlink(p);
+}
+
+static long long one_number(sqlite3 *db, const char *sql) {
+    sqlite3_stmt *st = NULL;
+    long long v = -1;
+    if (p_prepare(db, sql, -1, &st, NULL) == SQLITE_OK) {
+        if (p_step(st) == SQLITE_ROW) v = p_col_int64(st, 0);
+        p_finalize(st);
+    }
+    return v;
+}
+
+/* The file comes from outside: checked as https://www.sqlite.org/security.html asks. */
+static const char *backup_problem(const char *path) {
+    sqlite3 *db = NULL;
+    sqlite3_stmt *st = NULL;
+    const char *why = NULL;
+    int sound = 0;
+    if (p_open(path, &db) != SQLITE_OK || !db) {
+        if (db) p_close(db);
+        return "This is not an Ashwire backup";
+    }
+    (void)p_exec(db, "PRAGMA trusted_schema=OFF; PRAGMA cell_size_check=ON; PRAGMA mmap_size=0;", NULL, NULL, NULL);
+    if (p_prepare(db, "PRAGMA quick_check(1)", -1, &st, NULL) == SQLITE_OK) {
+        if (p_step(st) == SQLITE_ROW) {
+            const unsigned char *t = p_col_text(st, 0);
+            sound = t && strcmp((const char *)t, "ok") == 0;
+        }
+        p_finalize(st);
+    }
+    if (!sound) why = "The file is damaged or is not an Ashwire backup";
+    else if (one_number(db, "SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name IN "
+                            "('web_users','web_sessions','audit_log','devices','warden_alerts','engine_state')") != 6)
+        why = "This is not an Ashwire backup";
+    else if (one_number(db, "SELECT COUNT(*) FROM sqlite_master WHERE type IN ('trigger','view') "
+                            "OR sql LIKE '%VIRTUAL%'") != 0)
+        why = "The file holds parts that Ashwire never writes";
+    else if (one_number(db, "SELECT COUNT(*) FROM web_users WHERE role='admin' AND length(pass_hash)=64") < 1)
+        why = "The backup has no administrator, nobody could sign in";
+    else if (p_exec(db, "DELETE FROM web_sessions; PRAGMA journal_mode=DELETE;", NULL, NULL, NULL) != SQLITE_OK)
+        why = "The backup could not be prepared";
+    if (p_close(db) != SQLITE_OK && !why) why = "The backup could not be prepared";
+    return why;
+}
+
+int storage_restore_stage(StorageReadCb read_cb, void *ctx, char *err, size_t err_sz) {
+    char db[512], staged[512], tmp[540], buf[16384];
+    const char *why = NULL;
+    st_lock_ensure();
+    if (restore_paths(db, staged, sizeof(db)) != 0) {
+        snprintf(err, err_sz, "A demo has no database to restore");
+        return -1;
+    }
+    platform_mutex_lock(&g_st_lock);
+    int lib = load_sqlite_lib();
+    platform_mutex_unlock(&g_st_lock);
+    ensure_data_dir();
+    snprintf(tmp, sizeof(tmp), "%s.upload-XXXXXX", db);
+    int fd = lib == 0 ? mkstemp(tmp) : -1;
+    if (fd < 0) {
+        snprintf(err, err_sz, "Cannot write to the data directory");
+        return -1;
+    }
+    int n;
+    while (!why && (n = read_cb(ctx, buf, sizeof(buf))) != 0) {
+        if (n < 0) why = "The file did not arrive completely";
+        for (int off = 0; !why && off < n; ) {
+            ssize_t w = write(fd, buf + off, (size_t)(n - off));
+            if (w <= 0) why = "Not enough disk space";
+            else off += (int)w;
+        }
+    }
+    if (fsync(fd) != 0 && !why) why = "Not enough disk space";
+    close(fd);
+    if (!why) why = backup_problem(tmp);
+    if (!why && rename(tmp, staged) != 0) why = "Cannot write to the data directory";
+    db_remove(tmp);
+    if (why) snprintf(err, err_sz, "%s", why);
+    return why ? -1 : 0;
+}
+
+int storage_restore_pending(void) {
+    char db[512], staged[512];
+    return restore_paths(db, staged, sizeof(db)) == 0 && access(staged, F_OK) == 0;
+}
+
+int storage_restore_cancel(void) {
+    char db[512], staged[512];
+    return restore_paths(db, staged, sizeof(db)) == 0 && unlink(staged) == 0 ? 0 : -1;
+}
+
+/* 1 = the database was exchanged */
+static int restore_apply(void) {
+    char db[512], staged[512], old[540];
+    if (!storage_restore_pending() || restore_paths(db, staged, sizeof(db)) != 0) return 0;
+    snprintf(old, sizeof(old), "%s.before-restore", db);
+    if (access(db, F_OK) == 0 && db_move(db, old) != 0) {
+        fprintf(stderr, "[STORAGE] Restore skipped: cannot set the current database aside\n");
+        return 0;
+    }
+    if (rename(staged, db) != 0) {
+        db_move(old, db);
+        fprintf(stderr, "[STORAGE] Restore failed, the previous database stays in use\n");
+        return 0;
+    }
+    fprintf(stderr, "[STORAGE] Backup restored. The previous database is %s\n", old);
+    return 1;
+}
+
+static void restore_undo(void) {
+    char db[512], staged[512], old[540], bad[540];
+    if (restore_paths(db, staged, sizeof(db)) != 0) return;
+    snprintf(old, sizeof(old), "%s.before-restore", db);
+    snprintf(bad, sizeof(bad), "%s.restore-failed", db);
+    if (access(old, F_OK) == 0 && db_move(db, bad) == 0) db_move(old, db);
+    fprintf(stderr, "[STORAGE] The restored backup does not open, the previous database is back\n");
 }
 
 int storage_init_path(const char *custom_path) {
@@ -405,6 +566,7 @@ int storage_init_path(const char *custom_path) {
     }
 
     const char *path = NULL;
+    int restored = 0;
     if (custom_path && custom_path[0]) {
         path = custom_path;
         g_in_memory = (strcmp(custom_path, ":memory:") == 0) ? 1 : 0;
@@ -419,11 +581,13 @@ int storage_init_path(const char *custom_path) {
         } else {
             path = g_db_path;
             g_in_memory = 0;
+            restored = restore_apply();
         }
     }
     if (path != g_db_path)
         snprintf(g_db_path, sizeof(g_db_path), "%s", path);
 
+reopen:
     if (p_open(g_db_path, &g_db) != SQLITE_OK || !g_db) {
         fprintf(stderr, "[STORAGE] Failed to open SQLite DB: %s\n", g_db_path);
         if (g_db) { p_close(g_db); g_db = NULL; }
@@ -436,6 +600,11 @@ int storage_init_path(const char *custom_path) {
     if (init_schema_locked() != 0) {
         p_close(g_db);
         g_db = NULL;
+        if (restored) {
+            restored = 0;
+            restore_undo();
+            goto reopen;
+        }
         platform_mutex_unlock(&g_st_lock);
         return -1;
     }
@@ -1896,6 +2065,110 @@ int storage_web_user_count(void) {
     return count;
 }
 
+/* Runs one statement whose parameters are all text. Returns the changed rows, -1 = failed. */
+static int run_text_locked(const char *sql, int n, const char *const *v) {
+    sqlite3_stmt *st = NULL;
+    int rc = -1;
+    if (!g_db || p_prepare(g_db, sql, -1, &st, NULL) != SQLITE_OK) return -1;
+    for (int i = 0; i < n; i++) p_bind_text(st, i + 1, v[i], -1, SQLITE_TRANSIENT);
+    if (p_step(st) == SQLITE_DONE) rc = p_changes(g_db);
+    p_finalize(st);
+    return rc;
+}
+
+static int run_text(const char *sql, int n, const char *const *v) {
+    for (int i = 0; i < n; i++) if (!v[i]) return -1;
+    st_lock_ensure();
+    platform_mutex_lock(&g_st_lock);
+    int rc = run_text_locked(sql, n, v);
+    platform_mutex_unlock(&g_st_lock);
+    return rc;
+}
+
+void storage_web_user_seen(const char *username) {
+    run_text("UPDATE web_users SET last_login=CAST(strftime('%s','now') AS INTEGER) WHERE username=?",
+             1, (const char *[]){ username });
+}
+
+int storage_web_user_delete(const char *username) {
+    const char *v[] = { username };
+    if (!username) return 0;
+    st_lock_ensure();
+    platform_mutex_lock(&g_st_lock);
+    int done = run_text_locked("DELETE FROM web_users WHERE username=? AND (role<>'admin' OR "
+                               "(SELECT COUNT(*) FROM web_users WHERE role='admin')>1)", 1, v) == 1;
+    if (done) {
+        run_text_locked("DELETE FROM web_sessions WHERE username=?", 1, v);
+        run_text_locked("DELETE FROM web_recovery_codes WHERE username=?", 1, v);
+    }
+    platform_mutex_unlock(&g_st_lock);
+    return done;
+}
+
+int storage_web_user_set_role(const char *username, const char *role) {
+    if (!username || !role) return 0;
+    st_lock_ensure();
+    platform_mutex_lock(&g_st_lock);
+    int done = run_text_locked("UPDATE web_users SET role=?1 WHERE username=?2 AND (role<>'admin' OR ?1='admin' OR "
+                               "(SELECT COUNT(*) FROM web_users WHERE role='admin')>1)",
+                               2, (const char *[]){ role, username }) == 1;
+    /* a session carries the role it was opened with */
+    if (done) run_text_locked("DELETE FROM web_sessions WHERE username=?", 1, (const char *[]){ username });
+    platform_mutex_unlock(&g_st_lock);
+    return done;
+}
+
+int storage_web_totp_set(const char *username, const char *secret,
+                         const char (*code_hashes)[65], int count) {
+    if (!username || !secret) return -1;
+    st_lock_ensure();
+    platform_mutex_lock(&g_st_lock);
+    int rc = -1;
+    if (g_db && exec_sql_locked("BEGIN IMMEDIATE") == 0) {
+        rc = run_text_locked("UPDATE web_users SET totp_secret=?, totp_last=0 WHERE username=?",
+                             2, (const char *[]){ secret, username }) == 1 ? 0 : -1;
+        if (rc == 0 && run_text_locked("DELETE FROM web_recovery_codes WHERE username=?", 1, &username) < 0) rc = -1;
+        for (int i = 0; rc == 0 && i < count; i++)
+            if (run_text_locked("INSERT INTO web_recovery_codes(username,code_hash) VALUES(?,?)",
+                                2, (const char *[]){ username, code_hashes[i] }) != 1) rc = -1;
+        if (exec_sql_locked(rc == 0 ? "COMMIT" : "ROLLBACK") != 0) rc = -1;
+    }
+    platform_mutex_unlock(&g_st_lock);
+    return rc;
+}
+
+int storage_web_totp_use(const char *username, long long step) {
+    char s[24];
+    snprintf(s, sizeof(s), "%lld", step);
+    return run_text("UPDATE web_users SET totp_last=CAST(?1 AS INTEGER) WHERE username=?2 "
+                    "AND totp_last<CAST(?1 AS INTEGER)", 2, (const char *[]){ s, username }) == 1;
+}
+
+int storage_web_recovery_use(const char *username, const char *code_hash) {
+    return run_text("DELETE FROM web_recovery_codes WHERE username=? AND code_hash=?",
+                    2, (const char *[]){ username, code_hash }) == 1;
+}
+
+int storage_web_recovery_left(const char *username) {
+    int n = 0;
+    sqlite3_stmt *st = NULL;
+    if (!username) return 0;
+    st_lock_ensure();
+    platform_mutex_lock(&g_st_lock);
+    if (g_db && p_prepare(g_db, "SELECT COUNT(*) FROM web_recovery_codes WHERE username=?", -1, &st, NULL) == SQLITE_OK) {
+        p_bind_text(st, 1, username, -1, SQLITE_TRANSIENT);
+        if (p_step(st) == SQLITE_ROW) n = p_col_int(st, 0);
+        p_finalize(st);
+    }
+    platform_mutex_unlock(&g_st_lock);
+    return n;
+}
+
+int storage_web_session_delete_others(const char *username, const char *keep_sid) {
+    return run_text("DELETE FROM web_sessions WHERE username=? AND sid<>?",
+                    2, (const char *[]){ username, keep_sid }) < 0 ? -1 : 0;
+}
+
 int storage_web_user_create(const char *username, const char *role,
                             const char *pass_salt, const char *pass_hash) {
     if (!g_db || !username || !username[0] || !pass_salt || !pass_hash) return -1;
@@ -1943,7 +2216,7 @@ int storage_web_user_get(const char *username, StorageWebUser *out) {
     sqlite3_stmt *st = NULL;
     int rc = -1;
     if (g_db && p_prepare(g_db,
-            "SELECT id, username, role, pass_salt, pass_hash, created_at "
+            "SELECT id, username, role, pass_salt, pass_hash, created_at, last_login, totp_secret "
             "FROM web_users WHERE username=?", -1, &st, NULL) == SQLITE_OK) {
         p_bind_text(st, 1, username, -1, SQLITE_TRANSIENT);
         if (p_step(st) == SQLITE_ROW) {
@@ -1953,6 +2226,8 @@ int storage_web_user_get(const char *username, StorageWebUser *out) {
             st_col_copy(st, 3, out->pass_salt, sizeof(out->pass_salt));
             st_col_copy(st, 4, out->pass_hash, sizeof(out->pass_hash));
             out->created_at = (time_t)p_col_int64(st, 5);
+            out->last_login = (time_t)p_col_int64(st, 6);
+            st_col_copy(st, 7, out->totp_secret, sizeof(out->totp_secret));
             rc = 0;
         }
         p_finalize(st);
@@ -1967,7 +2242,7 @@ int storage_web_user_list(StorageWebUser *out, int max) {
     sqlite3_stmt *st = NULL;
     int n = 0;
     if (g_db && p_prepare(g_db,
-            "SELECT id, username, role, created_at FROM web_users ORDER BY id ASC LIMIT ?",
+            "SELECT id, username, role, created_at, last_login, totp_secret FROM web_users ORDER BY id ASC LIMIT ?",
             -1, &st, NULL) == SQLITE_OK) {
         p_bind_int(st, 1, max);
         while (p_step(st) == SQLITE_ROW && n < max) {
@@ -1976,6 +2251,8 @@ int storage_web_user_list(StorageWebUser *out, int max) {
             st_col_copy(st, 1, out[n].username, sizeof(out[n].username));
             st_col_copy(st, 2, out[n].role, sizeof(out[n].role));
             out[n].created_at = (time_t)p_col_int64(st, 3);
+            out[n].last_login = (time_t)p_col_int64(st, 4);
+            st_col_copy(st, 5, out[n].totp_secret, sizeof(out[n].totp_secret));
             n++;
         }
         p_finalize(st);
@@ -2015,8 +2292,9 @@ int storage_web_session_get(const char *sid, StorageWebSession *out) {
     sqlite3_stmt *st = NULL;
     int rc = -1;
     if (g_db && p_prepare(g_db,
-            "SELECT sid, user_id, username, role, csrf_token, client_ip, created_at, expires_at "
-            "FROM web_sessions WHERE sid=?", -1, &st, NULL) == SQLITE_OK) {
+            /* the role as it is now; no session outlives its user */
+            "SELECT s.sid, s.user_id, s.username, u.role, s.csrf_token, s.client_ip, s.created_at, s.expires_at "
+            "FROM web_sessions s JOIN web_users u ON u.id=s.user_id AND u.username=s.username WHERE s.sid=?", -1, &st, NULL) == SQLITE_OK) {
         p_bind_text(st, 1, sid, -1, SQLITE_TRANSIENT);
         if (p_step(st) == SQLITE_ROW) {
             st_col_copy(st, 0, out->sid, sizeof(out->sid));

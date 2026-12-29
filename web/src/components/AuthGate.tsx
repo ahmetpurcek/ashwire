@@ -4,6 +4,7 @@ import { api, ApiError, setCsrfToken } from '../lib/api';
 import type { AuthMe, SetupStatus } from '../lib/types';
 import { BrandMark } from './BrandMark';
 import { AuthCoreScene } from './AuthCoreScene';
+import { PASSWORD_HINT } from './AccountPanel';
 
 interface AuthGateProps {
   me: AuthMe;
@@ -83,6 +84,9 @@ export function AuthGate({ me, onAuthenticated }: AuthGateProps) {
   const [captureIface, setCaptureIface] = useState('');
   const [captureMode, setCaptureMode] = useState<'passive' | 'mirror'>('passive');
 
+  const [askCode, setAskCode] = useState(false);
+  const [code, setCode] = useState('');
+
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
 
@@ -108,11 +112,17 @@ export function AuthGate({ me, onAuthenticated }: AuthGateProps) {
       const res = await api.post<{ ok: boolean; csrf_token: string }>('/api/auth/login', {
         username: username.trim(),
         password,
+        ...(askCode ? { code } : {}),
       });
       if (res.csrf_token) setCsrfToken(res.csrf_token);
       onAuthenticated();
     } catch (err) {
-      if (err instanceof ApiError) {
+      if (err instanceof ApiError && err.codeRequired) {
+        setCode('');
+        if (askCode) setError(err.message);
+        setAskCode(true);
+      } else if (err instanceof ApiError) {
+        if (err.status === 401) setAskCode(false);
         setError(err.retryAfter ? `${err.message}. Try again in ${err.retryAfter}s` : err.message);
       } else {
         setError('Unable to sign in');
@@ -125,7 +135,7 @@ export function AuthGate({ me, onAuthenticated }: AuthGateProps) {
   async function handleCompleteSetup(e: React.FormEvent) {
     e.preventDefault();
     setError('');
-    if (password.length < 8) return setError('Admin password must be at least 8 characters');
+    if (password.length < 15) return setError(PASSWORD_HINT);
     if (password !== confirmPassword) return setError('Passwords do not match');
     setBusy(true);
     try {
@@ -211,7 +221,7 @@ export function AuthGate({ me, onAuthenticated }: AuthGateProps) {
                 </div>
                 <div className="field">
                   <label className="field-label" htmlFor="setup-pass">
-                    Password (min 8 chars)
+                    Password
                   </label>
                   <input
                     id="setup-pass"
@@ -222,6 +232,7 @@ export function AuthGate({ me, onAuthenticated }: AuthGateProps) {
                     autoComplete="new-password"
                     required
                   />
+                  <span className="muted">{PASSWORD_HINT}</span>
                 </div>
                 <div className="field">
                   <label className="field-label" htmlFor="setup-pass-confirm">
@@ -243,7 +254,7 @@ export function AuthGate({ me, onAuthenticated }: AuthGateProps) {
                   onClick={() => {
                     setError('');
                     if (!setupCode.trim()) return setError('Enter the setup code first');
-                    if (password.length < 8) return setError('Password must be at least 8 characters');
+                    if (password.length < 15) return setError(PASSWORD_HINT);
                     if (password !== confirmPassword) return setError('Passwords do not match');
                     setStep(2);
                   }}
@@ -367,7 +378,25 @@ export function AuthGate({ me, onAuthenticated }: AuthGateProps) {
               </div>
             )}
 
-            <div className="field">
+            {askCode && (
+              <div className="field">
+                <label className="field-label" htmlFor="login-code">
+                  Code from your authenticator app
+                </label>
+                <input
+                  id="login-code"
+                  className="input mono"
+                  value={code}
+                  onChange={(e) => setCode(e.target.value)}
+                  autoComplete="one-time-code"
+                  autoFocus
+                  required
+                />
+                <span className="muted">Without your phone, type one of your recovery codes.</span>
+              </div>
+            )}
+
+            <div className="field" hidden={askCode}>
               <label className="field-label" htmlFor="login-user">
                 Username
               </label>
@@ -382,7 +411,7 @@ export function AuthGate({ me, onAuthenticated }: AuthGateProps) {
               />
             </div>
 
-            <div className="field">
+            <div className="field" hidden={askCode}>
               <label className="field-label" htmlFor="login-pass">
                 Password
               </label>
@@ -401,6 +430,20 @@ export function AuthGate({ me, onAuthenticated }: AuthGateProps) {
             <button type="submit" className="btn btn-white btn-lg auth-submit-full" disabled={busy}>
               {busy ? 'Signing in...' : 'Sign in'}
             </button>
+
+            {askCode && (
+              <button
+                type="button"
+                className="btn auth-submit-full"
+                onClick={() => {
+                  setAskCode(false);
+                  setPassword('');
+                  setError('');
+                }}
+              >
+                Back
+              </button>
+            )}
 
             <div className="auth-footer-bar">
               <span>Encrypted local session</span>

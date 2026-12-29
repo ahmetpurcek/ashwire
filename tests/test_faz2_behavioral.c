@@ -569,10 +569,10 @@ static void test_storylines_and_mitre_heatmap(void) {
 static void test_faz2_web_api(void) {
     printf("  [4] Live HTTPS API (/storylines, /mitre-heatmap, /behavior, /whitelist)...\n");
     char err[128] = "";
-    assert(web_auth_create_user("f2admin", "AdminPass123!", "admin", err, sizeof(err)) == 0);
+    assert(web_auth_create_user("f2admin", "AdminPass#12345", "admin", err, sizeof(err)) == 0);
     StorageWebSession s_ad;
     int retry = 0;
-    assert(web_auth_login("f2admin", "AdminPass123!", "127.0.0.1", &s_ad, &retry) == 0);
+    assert(web_auth_login("f2admin", "AdminPass#12345", "127.0.0.1", &s_ad, &retry) == 0);
 
 #ifdef HAVE_OPENSSL
     int port = 19860 + (getpid() % 300);

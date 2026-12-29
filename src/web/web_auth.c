@@ -17,6 +17,7 @@
 #ifdef HAVE_OPENSSL
 #include <openssl/crypto.h>
 #include <openssl/evp.h>
+#include <openssl/hmac.h>
 #include <openssl/rand.h>
 #endif
 
@@ -93,6 +94,33 @@ static int pbkdf2_hash_password(const char *password, const char *salt_hex, char
 #endif
 }
 
+static int new_hash(const char *password, char salt_hex[65], char hash_hex[65]) {
+    return random_hex(16, salt_hex) == 0 && pbkdf2_hash_password(password, salt_hex, hash_hex) == 0 ? 0 : -1;
+}
+
+static int say(char *err, size_t err_sz, const char *why) {
+    if (err && err_sz) snprintf(err, err_sz, "%s", why);
+    return -1;
+}
+
+/* NULL = fine */
+static const char *password_problem(const char *username, const char *p) {
+    size_t n = p ? strlen(p) : 0;
+    if (n < WEB_AUTH_MIN_PASSWORD) return "Use at least 15 characters. A few words in a row work well";
+    if (n > 128) return "Use at most 128 characters";
+    int kinds = 0;
+    char seen[256] = { 0 };
+    for (size_t i = 0; i < n; i++) {
+        unsigned char c = (unsigned char)tolower((unsigned char)p[i]);
+        if (!seen[c]) { seen[c] = 1; kinds++; }
+    }
+    if (kinds < 6) return "This password repeats the same few characters";
+    if ((username && username[0] && strcasestr(p, username)) || strcasestr(p, "ashwire") ||
+        strcasestr(p, "1234567") || strcasestr(p, "qwerty") || strcasestr(p, "password"))
+        return "Leave out the user name, the product name and well-known passwords";
+    return NULL;
+}
+
 static int const_time_streq(const char *a, const char *b) {
     if (!a || !b) return 0;
     size_t la = strlen(a), lb = strlen(b);
@@ -127,8 +155,8 @@ void web_auth_init(void) {
         storage_web_session_prune_expired(time(NULL));
         /* In --demo mode, pre-seed a demo admin account so the live showcase works immediately */
         if (demo_is_active() && storage_web_user_count() == 0) {
-            char err[128];
-            web_auth_create_user("admin", "ashwire-demo", "admin", err, sizeof(err));
+            char salt[65], hash[65];
+            if (new_hash("ashwire-demo", salt, hash) == 0) storage_web_user_create("admin", "admin", salt, hash);
         }
     }
 }
@@ -222,10 +250,8 @@ int web_auth_create_user(const char *username, const char *password,
         if (err_out && err_sz) snprintf(err_out, err_sz, "Username must be 3-48 alphanumeric/_/-/. characters");
         return -1;
     }
-    if (!password || strlen(password) < 8 || strlen(password) > 128) {
-        if (err_out && err_sz) snprintf(err_out, err_sz, "Password must be 8-128 characters");
-        return -1;
-    }
+    const char *weak = password_problem(username, password);
+    if (weak) return say(err_out, err_sz, weak);
     if (!role || (strcmp(role, "admin") != 0 && strcmp(role, "analyst") != 0)) {
         if (err_out && err_sz) snprintf(err_out, err_sz, "Role must be 'admin' or 'analyst'");
         return -1;
@@ -233,7 +259,7 @@ int web_auth_create_user(const char *username, const char *password,
     const char *r = role;
 
     char salt_hex[65], hash_hex[65];
-    if (random_hex(16, salt_hex) != 0 || pbkdf2_hash_password(password, salt_hex, hash_hex) != 0) {
+    if (new_hash(password, salt_hex, hash_hex) != 0) {
         if (err_out && err_sz) snprintf(err_out, err_sz, "Cryptographic key derivation failed");
         return -1;
     }
@@ -249,16 +275,14 @@ int web_auth_reset_admin_password(const char *username, const char *new_password
                                   char *err_out, size_t err_sz) {
     if (err_out && err_sz) err_out[0] = '\0';
     if (!username || !username[0]) username = "admin";
-    if (!new_password || strlen(new_password) < 8 || strlen(new_password) > 128) {
-        if (err_out && err_sz) snprintf(err_out, err_sz, "Password must be 8-128 characters");
-        return -1;
-    }
+    const char *weak = password_problem(username, new_password);
+    if (weak) return say(err_out, err_sz, weak);
     StorageWebUser existing;
     if (storage_web_user_get(username, &existing) != 0) {
         return web_auth_create_user(username, new_password, "admin", err_out, err_sz);
     }
     char salt_hex[65], hash_hex[65];
-    if (random_hex(16, salt_hex) != 0 || pbkdf2_hash_password(new_password, salt_hex, hash_hex) != 0) {
+    if (new_hash(new_password, salt_hex, hash_hex) != 0) {
         if (err_out && err_sz) snprintf(err_out, err_sz, "Key derivation failed");
         return -1;
     }
@@ -266,6 +290,9 @@ int web_auth_reset_admin_password(const char *username, const char *new_password
         if (err_out && err_sz) snprintf(err_out, err_sz, "Database update failed");
         return -1;
     }
+    /* Whoever can start this on the machine has lost the phone or the password. */
+    storage_web_totp_set(username, "", NULL, 0);
+    storage_web_user_set_role(username, "admin");
     storage_web_session_delete_user(username);
     storage_audit_append(username, "local", "auth.password_reset", username, "", 0);
     return 0;
@@ -338,6 +365,15 @@ static void bf_record_fail(const char *ip, const char *user) {
     platform_mutex_unlock(&g_auth_lock);
 }
 
+static void bf_record_pair(const char *ip, const char *user) {
+    char key[112];
+    auth_lock_ensure();
+    bf_make_key(ip, user, key, sizeof(key));
+    platform_mutex_lock(&g_auth_lock);
+    bf_record_key_locked(key, time(NULL), 5, 10, 15);
+    platform_mutex_unlock(&g_auth_lock);
+}
+
 static void bf_clear_pair(const char *ip, const char *user) {
     if (!ip || !ip[0] || !user || !user[0]) return;
     auth_lock_ensure();
@@ -353,10 +389,10 @@ static void bf_clear_pair(const char *ip, const char *user) {
     platform_mutex_unlock(&g_auth_lock);
 }
 
-int web_auth_login(const char *username, const char *password, const char *client_ip,
-                   StorageWebSession *out_session, int *retry_after_sec) {
+/* 0 = right, -1 = wrong, -2 = locked. A right answer does not clear the counter yet. */
+static int check_password(const char *username, const char *password, const char *ip,
+                          StorageWebUser *u, int *retry_after_sec) {
     if (retry_after_sec) *retry_after_sec = 0;
-    const char *ip = (client_ip && client_ip[0]) ? client_ip : "unknown";
     if (bf_check_locked(ip, username, retry_after_sec)) {
         storage_audit_append(username ? username : "unknown", ip, "auth.locked_out", ip, "", 429);
         return -2;
@@ -365,23 +401,130 @@ int web_auth_login(const char *username, const char *password, const char *clien
         bf_record_fail(ip, username);
         return -1;
     }
-
-    StorageWebUser u;
-    if (storage_web_user_get(username, &u) != 0) {
-        /* Constant-work dummy hash to mitigate user enumeration timing */
-        char dummy[65];
-        pbkdf2_hash_password(password, "00112233445566778899aabbccddeeff", dummy);
-        bf_record_fail(ip, username);
-        storage_audit_append(username, ip, "auth.login_failed", username, "", 401);
-        return -1;
-    }
-
     char calc[65];
-    if (pbkdf2_hash_password(password, u.pass_salt, calc) != 0 ||
-        !const_time_streq(calc, u.pass_hash)) {
-        bf_record_fail(ip, username);
-        storage_audit_append(username, ip, "auth.login_failed", username, "", 401);
-        return -1;
+    if (storage_web_user_get(username, u) != 0) {
+        /* Constant-work dummy hash to mitigate user enumeration timing */
+        pbkdf2_hash_password(password, "00112233445566778899aabbccddeeff", calc);
+    } else if (pbkdf2_hash_password(password, u->pass_salt, calc) == 0 && const_time_streq(calc, u->pass_hash)) {
+        return 0;
+    }
+    bf_record_fail(ip, username);
+    storage_audit_append(username, ip, "auth.login_failed", username, "", 401);
+    return -1;
+}
+
+/* ---- two-step sign-in: RFC 6238 with SHA-1, 6 digits, 30 s, what every app reads ---- */
+
+static const char k_b32[] = "ABCDEFGHIJKLMNOPQRSTUVWXYZ234567";
+#define TOTP_KEY_LEN (WEB_TOTP_SECRET_LEN * 5 / 8)
+
+static int b32_decode(const char *s, unsigned char key[TOTP_KEY_LEN]) {
+    if (!s || strlen(s) != WEB_TOTP_SECRET_LEN) return -1;
+    unsigned acc = 0;
+    int bits = 0, n = 0;
+    for (; *s; s++) {
+        const char *at = strchr(k_b32, *s);
+        if (!at) return -1;
+        acc = (acc << 5) | (unsigned)(at - k_b32);
+        bits += 5;
+        if (bits >= 8) { bits -= 8; key[n++] = (unsigned char)(acc >> bits); acc &= (1u << bits) - 1; }
+    }
+    return 0;
+}
+
+int web_auth_totp_new(char secret[WEB_TOTP_SECRET_LEN + 1]) {
+    secret[0] = '\0';
+#ifdef HAVE_OPENSSL
+    unsigned char rnd[WEB_TOTP_SECRET_LEN];
+    if (RAND_bytes(rnd, sizeof(rnd)) != 1) return -1;
+    for (int i = 0; i < WEB_TOTP_SECRET_LEN; i++) secret[i] = k_b32[rnd[i] & 31];
+    secret[WEB_TOTP_SECRET_LEN] = '\0';
+    return 0;
+#else
+    return -1;
+#endif
+}
+
+int web_auth_totp_code(const char *secret, long long step, char out[7]) {
+    unsigned char key[TOTP_KEY_LEN], msg[8], mac[64];
+    unsigned len = 0;
+    out[0] = '\0';
+    if (b32_decode(secret, key) != 0) return -1;
+    for (int i = 7; i >= 0; i--) { msg[i] = (unsigned char)step; step >>= 8; }
+#ifdef HAVE_OPENSSL
+    if (!HMAC(EVP_sha1(), key, sizeof(key), msg, sizeof(msg), mac, &len)) return -1;
+#endif
+    if (len != 20) return -1;
+    int o = mac[19] & 15;
+    unsigned v = ((mac[o] & 0x7Fu) << 24) | ((unsigned)mac[o + 1] << 16) | ((unsigned)mac[o + 2] << 8) | mac[o + 3];
+    snprintf(out, 7, "%06u", v % 1000000u);
+    return 0;
+}
+
+/* The step the code belongs to, one step early or late is fine; 0 = no match */
+static long long totp_match(const char *secret, const char *code) {
+    long long now = (long long)time(NULL) / 30, hit = 0;
+    char want[7];
+    for (int d = -1; d <= 1; d++)
+        if (web_auth_totp_code(secret, now + d, want) == 0 && const_time_streq(want, code)) hit = now + d;
+    return hit;
+}
+
+static int recovery_hash(const char *code, char hex[65]) {
+#ifdef HAVE_OPENSSL
+    unsigned char md[32];
+    unsigned n = 0;
+    if (EVP_Digest(code, strlen(code), md, &n, EVP_sha256(), NULL) != 1 || n != 32) return -1;
+    bytes_to_hex(md, 32, hex);
+    return 0;
+#else
+    (void)code; (void)hex;
+    return -1;
+#endif
+}
+
+/* 1 = a code of the app, 2 = a recovery code, 0 = wrong or used before */
+static int second_factor_ok(const StorageWebUser *u, const char *given) {
+    char c[16] = "", hex[65];
+    int n = 0;
+    for (; given && *given && n < 15; given++)
+        if (isalnum((unsigned char)*given)) c[n++] = (char)toupper((unsigned char)*given);
+    c[n] = '\0';
+    if (n == 6) {
+        long long step = totp_match(u->totp_secret, c);
+        return step > 0 && storage_web_totp_use(u->username, step);
+    }
+    if (n != WEB_RECOVERY_LEN - 1 || recovery_hash(c, hex) != 0) return 0;
+    return storage_web_recovery_use(u->username, hex) ? 2 : 0;
+}
+
+int web_auth_login(const char *username, const char *password, const char *client_ip,
+                   StorageWebSession *out_session, int *retry_after_sec) {
+    return web_auth_login_code(username, password, NULL, client_ip, out_session, retry_after_sec);
+}
+
+int web_auth_login_code(const char *username, const char *password, const char *code,
+                        const char *client_ip, StorageWebSession *out_session, int *retry_after_sec) {
+    const char *ip = (client_ip && client_ip[0]) ? client_ip : "unknown";
+    StorageWebUser u;
+    int rc = check_password(username, password, ip, &u, retry_after_sec);
+    if (rc != 0) return rc;
+
+    if (u.totp_secret[0]) {
+        if (!code || !code[0]) return -3;
+        /* Six digits can be guessed from many addresses at once, so these attempts are
+         * counted per account. Only somebody with the password gets here, so strangers
+         * cannot lock the owner out. */
+        if (bf_check_locked("second-step", u.username, retry_after_sec)) return -2;
+        int kind = second_factor_ok(&u, code);
+        if (!kind) {
+            bf_record_pair("second-step", u.username);
+            bf_record_fail(ip, username);
+            storage_audit_append(u.username, ip, "auth.code_failed", u.username, "", 401);
+            return -4;
+        }
+        bf_clear_pair("second-step", u.username);
+        if (kind == 2) storage_audit_append(u.username, ip, "auth.recovery_code_used", u.username, "", 200);
     }
 
     bf_clear_pair(ip, username);
@@ -397,9 +540,100 @@ int web_auth_login(const char *username, const char *password, const char *clien
     s.expires_at = now + WEB_AUTH_SESSION_TTL_SEC;
 
     if (storage_web_session_create(&s) != 0) return -1;
+    storage_web_user_seen(u.username);
     storage_audit_append(u.username, ip, "auth.login", u.username, "", 200);
     if (out_session) *out_session = s;
     return 0;
+}
+
+/* ---- one's own account ---- */
+
+static int confirm_password(const StorageWebSession *s, const char *password, StorageWebUser *u,
+                            char *err, size_t err_sz) {
+    int wait = 0;
+    int rc = check_password(s->username, password, s->client_ip, u, &wait);
+    if (rc == -2) snprintf(err, err_sz, "Too many failed attempts. Try again in %d s", wait);
+    else if (rc != 0) snprintf(err, err_sz, "The current password is not right");
+    else bf_clear_pair(s->client_ip, s->username);
+    return rc;
+}
+
+int web_auth_change_password(const StorageWebSession *s, const char *current, const char *wanted,
+                             char *err, size_t err_sz) {
+    StorageWebUser u;
+    char salt[65], hash[65];
+    int rc = confirm_password(s, current, &u, err, err_sz);
+    if (rc != 0) return rc;
+    const char *weak = password_problem(s->username, wanted);
+    if (!weak && strcmp(current, wanted) == 0) weak = "This is the password you already have";
+    if (weak) return say(err, err_sz, weak);
+    if (new_hash(wanted, salt, hash) != 0 || storage_web_user_update_password(s->username, salt, hash) != 0)
+        return say(err, err_sz, "The password could not be saved");
+    storage_web_session_delete_others(s->username, s->sid);
+    return 0;
+}
+
+int web_auth_totp_enable(const StorageWebSession *s, const char *password, const char *secret, const char *code,
+                         char recovery[WEB_RECOVERY_CODES][WEB_RECOVERY_LEN + 1], char *err, size_t err_sz) {
+    StorageWebUser u;
+    char hashes[WEB_RECOVERY_CODES][65];
+    int rc = confirm_password(s, password, &u, err, err_sz);
+    if (rc != 0) return rc;
+    long long step = totp_match(secret, code ? code : "");
+    if (step == 0)
+        return say(err, err_sz, "The code does not match. Check that the clocks of the phone and of this machine are right");
+#ifdef HAVE_OPENSSL
+    for (int i = 0; i < WEB_RECOVERY_CODES; i++) {
+        unsigned char rnd[WEB_RECOVERY_LEN];
+        char plain[WEB_RECOVERY_LEN];
+        if (RAND_bytes(rnd, sizeof(rnd)) != 1) return say(err, err_sz, "No random numbers");
+        for (int k = 0, n = 0; k < WEB_RECOVERY_LEN; k++) {
+            recovery[i][k] = k == 5 ? '-' : k_code_abc[rnd[k] & 31];
+            if (k != 5) plain[n++] = recovery[i][k];
+        }
+        recovery[i][WEB_RECOVERY_LEN] = plain[WEB_RECOVERY_LEN - 1] = '\0';
+        if (recovery_hash(plain, hashes[i]) != 0) return say(err, err_sz, "No random numbers");
+    }
+#endif
+    if (storage_web_totp_set(s->username, secret, (const char (*)[65])hashes, WEB_RECOVERY_CODES) != 0)
+        return say(err, err_sz, "Two-step sign-in could not be saved");
+    storage_web_totp_use(s->username, step);
+    storage_web_session_delete_others(s->username, s->sid);
+    return 0;
+}
+
+int web_auth_totp_disable(const StorageWebSession *s, const char *password, char *err, size_t err_sz) {
+    StorageWebUser u;
+    int rc = confirm_password(s, password, &u, err, err_sz);
+    if (rc != 0) return rc;
+    return storage_web_totp_set(s->username, "", NULL, 0) == 0 ? 0 : say(err, err_sz, "The change could not be saved");
+}
+
+/* ---- somebody else's account ---- */
+
+int web_auth_update_user(const StorageWebSession *by, const char *username, const char *role,
+                         const char *password, int totp_off, char *err, size_t err_sz) {
+    StorageWebUser u;
+    char salt[65], hash[65];
+    if (storage_web_user_get(username, &u) != 0) return say(err, err_sz, "There is no such user");
+    if (strcmp(by->username, u.username) == 0) return say(err, err_sz, "Change your own account under My account");
+    if (role && strcmp(role, "admin") != 0 && strcmp(role, "analyst") != 0)
+        return say(err, err_sz, "Role must be 'admin' or 'analyst'");
+    const char *weak = password ? password_problem(username, password) : NULL;
+    if (weak) return say(err, err_sz, weak);
+    if (role && strcmp(role, u.role) != 0 && !storage_web_user_set_role(username, role))
+        return say(err, err_sz, "The last administrator must stay one");
+    if (password && (new_hash(password, salt, hash) != 0 || storage_web_user_update_password(username, salt, hash) != 0))
+        return say(err, err_sz, "The password could not be saved");
+    if (totp_off && storage_web_totp_set(username, "", NULL, 0) != 0)
+        return say(err, err_sz, "The change could not be saved");
+    storage_web_session_delete_user(username);
+    return 0;
+}
+
+int web_auth_delete_user(const StorageWebSession *by, const char *username, char *err, size_t err_sz) {
+    if (username && strcmp(by->username, username) == 0) return say(err, err_sz, "You cannot delete your own account");
+    return storage_web_user_delete(username) ? 0 : say(err, err_sz, "There is no such user, or it is the last administrator");
 }
 
 int web_auth_verify_session(const char *sid, StorageWebSession *out_session) {
