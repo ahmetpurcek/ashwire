@@ -38,13 +38,22 @@ typedef struct {
     char ip[MAX_IP_LEN];
     char domain[160];
     int  mode;
+    long long created_at;
 } StorageArbiterRule;
 
 typedef struct {
     char     ip[MAX_IP_LEN];
     uint32_t down_kbps;
     uint32_t up_kbps;
+    long long created_at;
 } StorageRateLimit;
+
+/* One remembered fact about the running engine, see restore.c. */
+typedef struct {
+    char      key[192];
+    char      val[384];
+    long long created_at;
+} StorageState;
 
 typedef struct {
     int  port;
@@ -181,11 +190,16 @@ int  storage_load_sonar_ports(long long scan_id, StoragePortEntry *out, int max)
 /* ARBITER rules & rate limits */
 int  storage_save_arbiter_rule(const char *ip, const char *domain, int mode);
 int  storage_delete_arbiter_rule(const char *ip, const char *domain);
+int  storage_clear_arbiter_rules(void);
 int  storage_load_arbiter_rules(StorageArbiterRule *out, int max);
 
 int  storage_save_ratelimit(const char *ip, uint32_t down_kbps, uint32_t up_kbps);
 int  storage_delete_ratelimit(const char *ip);
 int  storage_load_ratelimits(StorageRateLimit *out, int max);
+
+int  storage_state_put(const char *kind, const char *key, const char *val);
+int  storage_state_delete(const char *kind, const char *key_or_null);   /* NULL = the whole kind */
+int  storage_state_load(const char *kind, const char *key_or_null, StorageState *out, int max);
 
 /* DOSSIER risk trend snapshots */
 int  storage_record_risk_snapshot(const char *grade, float avg_score,

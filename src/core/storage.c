@@ -218,6 +218,13 @@ static int init_schema_locked(void) {
         "  created_at INTEGER NOT NULL,"
         "  PRIMARY KEY(ip, domain)"
         ");"
+        "CREATE TABLE IF NOT EXISTS engine_state ("
+        "  kind TEXT NOT NULL,"
+        "  key TEXT NOT NULL,"
+        "  val TEXT NOT NULL,"
+        "  created_at INTEGER NOT NULL,"
+        "  PRIMARY KEY(kind, key)"
+        ");"
         "CREATE TABLE IF NOT EXISTS arbiter_ratelimits ("
         "  ip TEXT PRIMARY KEY,"
         "  down_kbps INTEGER NOT NULL,"
@@ -1176,12 +1183,25 @@ int storage_delete_arbiter_rule(const char *ip, const char *domain) {
     return rc;
 }
 
+int storage_clear_arbiter_rules(void) {
+    if (!g_db) return -1;
+    platform_mutex_lock(&g_st_lock);
+    sqlite3_stmt *st = NULL;
+    int rc = -1;
+    if (g_db && p_prepare(g_db, "DELETE FROM arbiter_rules", -1, &st, NULL) == SQLITE_OK) {
+        if (p_step(st) == SQLITE_DONE) rc = 0;
+        p_finalize(st);
+    }
+    platform_mutex_unlock(&g_st_lock);
+    return rc;
+}
+
 int storage_load_arbiter_rules(StorageArbiterRule *out, int max) {
     if (!out || max <= 0 || !g_db) return 0;
     platform_mutex_lock(&g_st_lock);
     sqlite3_stmt *st = NULL;
     int n = 0;
-    if (g_db && p_prepare(g_db, "SELECT ip, domain, mode FROM arbiter_rules ORDER BY created_at ASC",
+    if (g_db && p_prepare(g_db, "SELECT ip, domain, mode, created_at FROM arbiter_rules ORDER BY created_at ASC",
                           -1, &st, NULL) == SQLITE_OK) {
         while (p_step(st) == SQLITE_ROW && n < max) {
             const unsigned char *ip = p_col_text(st, 0);
@@ -1189,6 +1209,7 @@ int storage_load_arbiter_rules(StorageArbiterRule *out, int max) {
             snprintf(out[n].ip, sizeof(out[n].ip), "%s", ip ? (const char *)ip : "");
             snprintf(out[n].domain, sizeof(out[n].domain), "%s", dm ? (const char *)dm : "");
             out[n].mode = p_col_int(st, 2);
+            out[n].created_at = p_col_int64(st, 3);
             n++;
         }
         p_finalize(st);
@@ -1236,13 +1257,71 @@ int storage_load_ratelimits(StorageRateLimit *out, int max) {
     platform_mutex_lock(&g_st_lock);
     sqlite3_stmt *st = NULL;
     int n = 0;
-    if (g_db && p_prepare(g_db, "SELECT ip, down_kbps, up_kbps FROM arbiter_ratelimits",
+    if (g_db && p_prepare(g_db, "SELECT ip, down_kbps, up_kbps, created_at FROM arbiter_ratelimits",
                           -1, &st, NULL) == SQLITE_OK) {
         while (p_step(st) == SQLITE_ROW && n < max) {
             const unsigned char *ip = p_col_text(st, 0);
             snprintf(out[n].ip, sizeof(out[n].ip), "%s", ip ? (const char *)ip : "");
             out[n].down_kbps = (uint32_t)p_col_int(st, 1);
             out[n].up_kbps = (uint32_t)p_col_int(st, 2);
+            out[n].created_at = p_col_int64(st, 3);
+            n++;
+        }
+        p_finalize(st);
+    }
+    platform_mutex_unlock(&g_st_lock);
+    return n;
+}
+
+int storage_state_put(const char *kind, const char *key, const char *val) {
+    if (!kind || !key || !val || !g_db) return -1;
+    platform_mutex_lock(&g_st_lock);
+    sqlite3_stmt *st = NULL;
+    int rc = -1;
+    if (g_db && p_prepare(g_db, "INSERT OR REPLACE INTO engine_state(kind,key,val,created_at) VALUES(?,?,?,?)",
+                          -1, &st, NULL) == SQLITE_OK) {
+        p_bind_text(st, 1, kind, -1, SQLITE_TRANSIENT);
+        p_bind_text(st, 2, key, -1, SQLITE_TRANSIENT);
+        p_bind_text(st, 3, val, -1, SQLITE_TRANSIENT);
+        p_bind_int64(st, 4, (long long)time(NULL));
+        if (p_step(st) == SQLITE_DONE) rc = 0;
+        p_finalize(st);
+    }
+    platform_mutex_unlock(&g_st_lock);
+    return rc;
+}
+
+int storage_state_delete(const char *kind, const char *key) {
+    if (!kind || !g_db) return -1;
+    platform_mutex_lock(&g_st_lock);
+    sqlite3_stmt *st = NULL;
+    int rc = -1;
+    if (g_db && p_prepare(g_db, key ? "DELETE FROM engine_state WHERE kind=? AND key=?"
+                                    : "DELETE FROM engine_state WHERE kind=?", -1, &st, NULL) == SQLITE_OK) {
+        p_bind_text(st, 1, kind, -1, SQLITE_TRANSIENT);
+        if (key) p_bind_text(st, 2, key, -1, SQLITE_TRANSIENT);
+        if (p_step(st) == SQLITE_DONE) rc = 0;
+        p_finalize(st);
+    }
+    platform_mutex_unlock(&g_st_lock);
+    return rc;
+}
+
+int storage_state_load(const char *kind, const char *key, StorageState *out, int max) {
+    if (!kind || !out || max <= 0 || !g_db) return 0;
+    platform_mutex_lock(&g_st_lock);
+    sqlite3_stmt *st = NULL;
+    int n = 0;
+    if (g_db && p_prepare(g_db, key ? "SELECT key, val, created_at FROM engine_state WHERE kind=? AND key=?"
+                                    : "SELECT key, val, created_at FROM engine_state WHERE kind=? ORDER BY created_at, rowid",
+                          -1, &st, NULL) == SQLITE_OK) {
+        p_bind_text(st, 1, kind, -1, SQLITE_TRANSIENT);
+        if (key) p_bind_text(st, 2, key, -1, SQLITE_TRANSIENT);
+        while (n < max && p_step(st) == SQLITE_ROW) {
+            const unsigned char *k = p_col_text(st, 0), *v = p_col_text(st, 1);
+            snprintf(out[n].key, sizeof(out[n].key), "%s", k ? (const char *)k : "");
+            snprintf(out[n].val, sizeof(out[n].val), "%s", v ? (const char *)v : "");
+            out[n].created_at = p_col_int64(st, 2);
             n++;
         }
         p_finalize(st);

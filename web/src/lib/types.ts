@@ -60,6 +60,21 @@ export interface SystemStatus {
   db_bytes: number;
   ws_clients: number;
   license_tier: string;
+  restore?: RestoreReport;
+}
+
+/** What the last engine start put back into force. */
+export interface RestoreReport {
+  started_ts: number;
+  last_alive_ts: number;
+  clean_stop: boolean;
+  items: Array<{
+    what: string;
+    state: 'ok' | 'waiting' | 'off' | 'failed';
+    done: number;
+    total: number;
+    detail: string;
+  }>;
 }
 
 export interface DeviceItem {

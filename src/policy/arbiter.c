@@ -57,7 +57,7 @@ static unsigned char dc_gw_mac[6];
 static int  dc_gw_mac_valid = 0;
 
 static RawInject dc_ri;
-static int  dc_enabled = 1;
+static atomic_int dc_enabled = 1;
 static char dc_sinkhole_ip[ARB_IP_LEN] = "0.0.0.0";
 
 /* Test kancasi */
@@ -239,6 +239,8 @@ void arbiter_set_enabled(int on) {
     if (!dc_inited) arbiter_init();
     int was = dc_enabled;
     dc_enabled = on ? 1 : 0;
+    if (was != dc_enabled && !demo_is_active())
+        storage_state_put("run", "arbiter_paused", dc_enabled ? "0" : "1");
     /* Arbiter kapatilinca cekirdek kurallarini da kaldir: net erisim geri gelsin */
     if (!dc_enabled) {
         arbiter_fw_clear();
@@ -267,6 +269,7 @@ void arbiter_set_sinkhole_ip(const char *ip) {
     strncpy(dc_sinkhole_ip, ip, sizeof(dc_sinkhole_ip) - 1);
     dc_sinkhole_ip[sizeof(dc_sinkhole_ip) - 1] = '\0';
     platform_mutex_unlock(&dc_lock);
+    if (!demo_is_active()) storage_state_put("run", "sinkhole_ip", ip);
 }
 const char *arbiter_get_sinkhole_ip(void) { return dc_sinkhole_ip; }
 
@@ -376,6 +379,44 @@ int arbiter_add_rule(const char *ip, const char *domain, int mode) {
     return idx;
 }
 
+int arbiter_restore_rule(const char *ip, const char *domain, int mode) {
+    if (!dc_inited) arbiter_init();
+    if (!ip || !ip[0] || !domain || !domain[0]) return -1;
+    platform_mutex_lock(&dc_lock);
+    int idx = -1;
+    if (dc_rule_count < ARB_MAX_RULES) {
+        ArbiterRule *r = &dc_rules[dc_rule_count];
+        memset(r, 0, sizeof(*r));
+        snprintf(r->ip, sizeof(r->ip), "%s", ip);
+        snprintf(r->domain, sizeof(r->domain), "%s", domain);
+        r->mode = dc_valid_mode(mode) ? mode : ARB_MODE_BOTH;
+        r->enabled = 1;
+        idx = dc_rule_count++;
+    }
+    platform_mutex_unlock(&dc_lock);
+    return idx;
+}
+
+void arbiter_prime_rules(atomic_int *stop) {
+    ArbiterRule *copy = calloc(ARB_MAX_RULES, sizeof(*copy));
+    if (!copy) return;
+    platform_mutex_lock(&dc_lock);
+    int n = dc_rule_count;
+    memcpy(copy, dc_rules, (size_t)n * sizeof(*copy));
+    platform_mutex_unlock(&dc_lock);
+    for (int i = 0; i < n && !*stop && dc_enabled; i++) {
+        arbiter_fw_prime(copy[i].ip, copy[i].domain);
+        /* Removed or paused during the name lookup? */
+        int there = 0;
+        platform_mutex_lock(&dc_lock);
+        for (int k = 0; k < dc_rule_count && !there; k++)
+            there = strcmp(dc_rules[k].ip, copy[i].ip) == 0 && strcmp(dc_rules[k].domain, copy[i].domain) == 0;
+        platform_mutex_unlock(&dc_lock);
+        if (!there || !dc_enabled) arbiter_fw_unblock_domain(copy[i].ip, copy[i].domain);
+    }
+    free(copy);
+}
+
 int arbiter_remove_rule(int index) {
     if (!dc_inited) arbiter_init();
     platform_mutex_lock(&dc_lock);
@@ -401,6 +442,7 @@ void arbiter_clear_rules(void) {
     platform_mutex_lock(&dc_lock);
     dc_rule_count = 0;
     platform_mutex_unlock(&dc_lock);
+    if (!demo_is_active()) storage_clear_arbiter_rules();
     /* Tum cekirdek kurallarini temizle */
     arbiter_fw_clear();
     /* Tum gozlemler artik engelsiz */
@@ -729,8 +771,10 @@ int arbiter_unblock_observed(const char *ip, const char *domain) {
     dc_refresh_obs_blocked();
     platform_mutex_unlock(&dc_lock);
 
-    for (int j = 0; j < nrem; j++)
+    for (int j = 0; j < nrem; j++) {
         arbiter_fw_unblock_domain(rip[j], rdom[j]);
+        if (storage_is_ready()) storage_delete_arbiter_rule(rip[j], rdom[j]);
+    }
     return nrem;
 }
 

@@ -76,6 +76,7 @@ void agent_server_init(void);
 void agent_server_cleanup(void);
 
 /* Start/stop TLS+mTLS+HMAC listener (port<=0 -> 9444; token NULL/"" -> auto-generate) */
+int  agent_server_save_token(void);   /* the token in use survives a restart */
 int  agent_server_start(const char *bind_ip, int port, const char *token);
 void agent_server_stop(void);
 

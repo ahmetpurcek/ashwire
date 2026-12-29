@@ -831,6 +831,21 @@
   color: var(--color-secondary-foreground);
 }
 
+.restore-notice {
+  margin: 16px 24px 0;
+}
+
+.restore-notice-body {
+  flex: 1;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.restore-notice-body ul {
+  margin: 4px 0 0;
+  padding-left: 18px;
+}
+
 .callout-danger {
   background: var(--glass-bg-btn-ember);
   border-color: var(--color-accent-border);

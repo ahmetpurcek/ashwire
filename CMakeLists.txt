@@ -77,6 +77,7 @@ set(ASHWIRE_CORE_SOURCES
     src/core/app_config.c
     src/core/scope_manager.c
     src/core/engine_runtime.c
+    src/core/restore.c
     src/core/oui_db.c
     src/core/storage.c
     src/core/license.c
@@ -391,7 +392,7 @@ if(BUILD_TESTING)
             target_compile_options(test_lab_${t} PRIVATE -UNDEBUG)
             target_link_libraries(test_lab_${t} PRIVATE ashwire_lab)
             add_test(NAME lab_${t} COMMAND test_lab_${t} WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR})
-            set_tests_properties(lab_${t} PROPERTIES LABELS lab SKIP_RETURN_CODE 77 TIMEOUT 180)
+            set_tests_properties(lab_${t} PROPERTIES LABELS lab SKIP_RETURN_CODE 77 TIMEOUT 400)
         endforeach()
         target_compile_definitions(test_lab_restart PRIVATE ASHWIRE_BIN="$<TARGET_FILE:ashwire>")
         add_dependencies(test_lab_restart ashwire)

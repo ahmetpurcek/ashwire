@@ -43,6 +43,7 @@
 #include "arbiter_internal.h"
 #include "arbiter_backend.h"
 #include "demo.h"
+#include "storage.h"
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -596,6 +597,8 @@ int arbiter_ratelimit_set(const char *ip, int down_kbps, int up_kbps) {
 
     platform_mutex_unlock(&dc_rl_lock);
 
+    if (rc == ARB_RL_OK && !demo_is_active())
+        storage_save_ratelimit(ip, (uint32_t)down_kbps, (uint32_t)up_kbps);
     if (rc == ARB_RL_OK) {
         fprintf(stderr, "%s %s -> down %dkbit / up %dkbit\n",
                 RL_TAG, ip, down_kbps, up_kbps);
@@ -625,6 +628,7 @@ void arbiter_ratelimit_remove(const char *ip) {
     platform_mutex_lock(&dc_rl_lock);
     dc_rl_remove_locked(ip, tc, ipt, have_iface ? iface : NULL);
     platform_mutex_unlock(&dc_rl_lock);
+    if (!demo_is_active()) storage_delete_ratelimit(ip);
 }
 
 void arbiter_ratelimit_clear_all(void) {

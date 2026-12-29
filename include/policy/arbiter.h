@@ -20,6 +20,7 @@
 #ifndef ARBITER_H
 #define ARBITER_H
 
+#include <stdatomic.h>
 #include "siphon.h"
 #include "arbiter_ratelimit.h"
 
@@ -123,6 +124,10 @@ int  arbiter_scope_contains(const char *ip);
 
 /* ---- Kural yonetimi ---- */
 int  arbiter_add_rule(const char *ip, const char *domain, int mode);
+/* Restart: puts a stored rule back into the table only; arbiter_prime_rules()
+ * then resolves the names and fills the firewall (slow, own thread). */
+int  arbiter_restore_rule(const char *ip, const char *domain, int mode);
+void arbiter_prime_rules(atomic_int *stop);
 int  arbiter_remove_rule(int index);
 void arbiter_clear_rules(void);
 int  arbiter_rule_count(void);

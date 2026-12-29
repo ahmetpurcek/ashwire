@@ -125,6 +125,7 @@ int         full_monitor_set_interface(const char *iface);
 const char *full_monitor_opened_interface(void);
 const char *full_monitor_desired_interface(void);
 int  full_monitor_get_mode(void);  /* 0=kapalı, 1=procfs fallback, 2=pcap */
+int  full_monitor_is_on(void);      /* started and not stopped; the interface may still be opening */
 void full_monitor_clear(void);
 int  full_monitor_get_packets(PacketRecord *out, int max_count, int offset);
 int  full_monitor_get_filtered(PacketRecord *out, int max_count, const char *filter_proto);

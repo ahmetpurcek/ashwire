@@ -25,6 +25,7 @@
 #include "passive_discovery.h"
 #include "platform.h"
 #include "probe_client.h"
+#include "restore.h"
 #include "scope_manager.h"
 #include "sensor_ca.h"
 #include "siphon.h"
@@ -347,7 +348,28 @@ static int handle_system_status(struct mg_connection *conn) {
     web_jb_kv_uint(&b, &f, "db_bytes", (unsigned long long)sst.db_bytes);
     web_jb_kv_int(&b, &f, "ws_clients", web_ws_client_count());
     web_jb_kv_str(&b, &f, "license_tier", lic.tier_name);
-    ai_buf_append_char(&b, '}');
+
+    /* What the restart did to the protection. */
+    static const char *const st_name[] = {"ok", "waiting", "off", "failed"};
+    RestoreReport rr;
+    restore_get_report(&rr);
+    int rf = 1;
+    ai_buf_append_str(&b, ",\"restore\":{");
+    web_jb_kv_int(&b, &rf, "started_ts", rr.started_ts);
+    web_jb_kv_int(&b, &rf, "last_alive_ts", rr.last_alive_ts);
+    web_jb_kv_bool(&b, &rf, "clean_stop", rr.clean_stop);
+    ai_buf_append_str(&b, ",\"items\":[");
+    for (int i = 0; i < rr.n; i++) {
+        int g = 1;
+        ai_buf_append_str(&b, i ? ",{" : "{");
+        web_jb_kv_str(&b, &g, "what", rr.items[i].what);
+        web_jb_kv_str(&b, &g, "state", st_name[rr.items[i].state]);
+        web_jb_kv_int(&b, &g, "done", rr.items[i].done);
+        web_jb_kv_int(&b, &g, "total", rr.items[i].total);
+        web_jb_kv_str(&b, &g, "detail", rr.items[i].detail);
+        ai_buf_append_char(&b, '}');
+    }
+    ai_buf_append_str(&b, "]}}");
     int rc = web_send_buf(conn, 200, &b);
     ai_buf_free(&b);
     return rc;
@@ -811,6 +833,8 @@ int web_api_handle_core(struct mg_connection *conn, const WebReqCtx *ctx) {
             int rc = 0;
             if (start) rc = agent_server_start("0.0.0.0", port, (tok && tok[0]) ? tok : NULL);
             else agent_server_stop();
+            if (rc == 0) restore_note_agent_listener(start ? port : 0);
+            if (rc == 0 && start && tok && tok[0] && !demo_is_active()) agent_server_save_token();
             ai_json_free(body);
             web_auth_audit(&ctx->session, ctx->client_ip, start ? "sensors.agent_start" : "sensors.agent_stop", "agent_server", "", rc == 0 ? 200 : 500);
             if (rc != 0) return web_send_error(conn, 500, "Failed to start agent listener");
@@ -1105,6 +1129,7 @@ int web_api_handle_core(struct mg_connection *conn, const WebReqCtx *ctx) {
             int rc = 0;
             if (start) rc = flow_collector_start(nfp, sfp);
             else flow_collector_stop();
+            if (rc == 0) restore_note_flow_collector(start ? nfp : 0, start ? sfp : 0);
             web_auth_audit(&ctx->session, ctx->client_ip, start ? "sensors.flows_start" : "sensors.flows_stop", "flows", "", rc == 0 ? 200 : 500);
             if (rc != 0) return web_send_error(conn, 500, "Failed to bind NetFlow/sFlow UDP ports");
             return web_send_ok(conn, start ? "Flow collector started" : "Flow collector stopped");
@@ -1199,6 +1224,7 @@ int web_api_handle_core(struct mg_connection *conn, const WebReqCtx *ctx) {
             int use_tls = ai_json_obj_bool(body, "use_tls", 1);
             int id = probe_client_add_sensor(name ? name : "probe", use_tcp, ep ? ep : "",
                                              use_tls, tok ? tok : "", pin ? pin : "");
+            if (id >= 0) restore_note_probe(name ? name : "probe", use_tcp, ep, use_tls, tok ? tok : "", pin ? pin : "");
             web_auth_audit(&ctx->session, ctx->client_ip, "sensors.probe_add", ep ? ep : "", "", id >= 0 ? 200 : 400);
             ai_json_free(body);
             if (id < 0) return web_send_error(conn, 400, "Failed to add remote probe");
@@ -1245,6 +1271,9 @@ int web_api_handle_core(struct mg_connection *conn, const WebReqCtx *ctx) {
     if (strncmp(u, "/api/sensors/probes/", 20) == 0 && strcmp(m, "DELETE") == 0) {
         if (!require_admin(conn, ctx)) return 403;
         int id = atoi(u + 20);
+        ProbeSensorInfo list[PROBE_MAX_SENSORS];
+        int pn = probe_client_get_sensors(list, PROBE_MAX_SENSORS);
+        for (int i = 0; i < pn; i++) if (list[i].id == id) restore_forget_probe(list[i].endpoint);
         probe_client_remove_sensor(id);
         web_auth_audit(&ctx->session, ctx->client_ip, "sensors.probe_remove", u + 20, "", 200);
         return web_send_ok(conn, "Probe removed");
@@ -1564,7 +1593,8 @@ int web_api_handle_core(struct mg_connection *conn, const WebReqCtx *ctx) {
             int f = 1;
             web_jb_kv_int(&b, &f, "retention_days", ash_settings_get_int("retention_days", 90));
             web_jb_kv_bool(&b, &f, "geoip_online", ash_settings_get_int("geoip_online", 0));
-            web_jb_kv_bool(&b, &f, "arbiter_restore_on_start", ash_settings_get_int("arbiter_restore_on_start", 0));
+            web_jb_kv_bool(&b, &f, RESTORE_KEY_BLOCKS, ash_settings_get_int(RESTORE_KEY_BLOCKS, 1));
+            web_jb_kv_bool(&b, &f, RESTORE_KEY_REDIRECT, ash_settings_get_int(RESTORE_KEY_REDIRECT, 0));
             char cm[32] = "passive", cif[64] = "";
             ash_settings_get("capture_mode", cm, sizeof(cm));
             ash_settings_get("capture_iface", cif, sizeof(cif));
@@ -1591,8 +1621,10 @@ int web_api_handle_core(struct mg_connection *conn, const WebReqCtx *ctx) {
                 ash_settings_set_int("retention_days", ai_json_obj_int(body, "retention_days", 90));
             if (ai_json_obj_get(body, "geoip_online"))
                 ash_settings_set_int("geoip_online", ai_json_obj_bool(body, "geoip_online", 0));
-            if (ai_json_obj_get(body, "arbiter_restore_on_start"))
-                ash_settings_set_int("arbiter_restore_on_start", ai_json_obj_bool(body, "arbiter_restore_on_start", 0));
+            if (ai_json_obj_get(body, RESTORE_KEY_BLOCKS))
+                ash_settings_set_int(RESTORE_KEY_BLOCKS, ai_json_obj_bool(body, RESTORE_KEY_BLOCKS, 1));
+            if (ai_json_obj_get(body, RESTORE_KEY_REDIRECT))
+                ash_settings_set_int(RESTORE_KEY_REDIRECT, ai_json_obj_bool(body, RESTORE_KEY_REDIRECT, 0));
             const char *cm = ai_json_obj_str(body, "capture_mode");
             if (cm && cm[0]) ash_settings_set("capture_mode", cm);
             ai_json_free(body);

@@ -1192,7 +1192,7 @@ static void as_load_or_persist_token(void) {
                 size_t n = strlen(buf);
                 while (n > 0 && (buf[n - 1] == '\n' || buf[n - 1] == '\r' || buf[n - 1] == ' '))
                     buf[--n] = '\0';
-                if (n >= 16) {
+                if (n > 0) {
                     snprintf(g_as_token, sizeof(g_as_token), "%.127s", buf);
                     fclose(f);
                     return;
@@ -1222,6 +1222,21 @@ static void as_load_or_persist_token(void) {
             chmod(path, 0600);
         }
     }
+}
+
+int agent_server_save_token(void) {
+    char dir[448], path[512], tmp[528];
+    if (ash_config_dir(dir, sizeof(dir)) != 0) return -1;
+    ash_ensure_dir(dir, 0700);
+    snprintf(path, sizeof(path), "%s/agent_token", dir);
+    snprintf(tmp, sizeof(tmp), "%s.new", path);
+    int fd = open(tmp, O_WRONLY | O_CREAT | O_TRUNC, 0600);
+    if (fd < 0) return -1;
+    int bad = dprintf(fd, "%s\n", g_as_token) < 0;
+    bad |= fsync(fd) != 0;
+    bad |= close(fd) != 0;
+    if (bad || rename(tmp, path) != 0) { unlink(tmp); return -1; }
+    return 0;
 }
 
 void agent_server_init(void) {

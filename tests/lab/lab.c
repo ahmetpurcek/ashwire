@@ -13,6 +13,7 @@
 #include "atlas.h"
 #include "behavior.h"
 #include "engine_runtime.h"
+#include "restore.h"
 #include "flow_collector.h"
 #include "license.h"
 #include "notifier.h"
@@ -228,10 +229,12 @@ void lab_engine_start(void) {
     agent_server_init();
     ids_restore_from_storage(30);
     engine_runtime_init(0);
+    restore_start();
     g_clock = 1000.0;
 }
 
 void lab_engine_stop(void) {
+    restore_stop();
     arp_spoof_stop();
     agent_server_cleanup();
     flow_collector_cleanup();

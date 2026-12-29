@@ -10,6 +10,7 @@
  */
 #include "platform.h"
 #include "app_config.h"
+#include "restore.h"
 #include "scope_manager.h"
 #include "engine_runtime.h"
 #include "web_auth.h"
@@ -494,19 +495,8 @@ int main(int argc, char *argv[]) {
         }
     }
 
-    if (!demo_mode && storage_is_ready() &&
-        ash_settings_get_int("arbiter_restore_on_start", 0) != 0) {
-        StorageArbiterRule saved[64];
-        int sn = storage_load_arbiter_rules(saved, 64);
-        for (int i = 0; i < sn; i++)
-            arbiter_add_rule(saved[i].ip, saved[i].domain, saved[i].mode);
-        StorageRateLimit rls[64];
-        int rn = storage_load_ratelimits(rls, 64);
-        for (int i = 0; i < rn; i++)
-            arbiter_ratelimit_set(rls[i].ip, rls[i].down_kbps, rls[i].up_kbps);
-    }
-
     engine_runtime_init(demo_mode);
+    if (!demo_mode) restore_start();
 
     if (demo_mode) {
         demo_init_all();

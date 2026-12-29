@@ -82,6 +82,12 @@ int main(void) {
     snprintf(body, sizeof(body), "{\"start\":true,\"port\":%d,\"token\":\"lab-only-shared-token\"}", AGENT_PORT);
     LAB_CHECK(post("POST", "/api/sensors/agent-server", body) &&
               has("/api/sensors/agent-server", "\"running\":true"), "agent listener running");
+    LAB_CHECK(post("POST", "/api/sensors/flows", "{\"start\":true,\"netflow_port\":19463,\"sflow_port\":19464}"),
+              "flow collector running");
+    LAB_CHECK(post("POST", "/api/sensors/probes", "{\"name\":\"branch\",\"endpoint\":\"127.0.0.1:19465\",\"token\":\"t\"}"),
+              "remote probe added");
+    LAB_CHECK(post("POST", "/api/siphon/start", "{\"iface\":\"lo\",\"passive\":true}") &&
+              !has("/api/system/status", "\"capture_mode\":0"), "monitoring running");
     LAB_CHECK(post("PUT", "/api/aegis/mode", "{\"mode\":2}") && has("/api/aegis/mode", "\"mode\":2"),
               "AEGIS set to approval mode");
     LAB_CHECK(post("PUT", "/api/settings", "{\"retention_days\":45}"), "retention set to 45 days");
@@ -99,39 +105,51 @@ int main(void) {
     LAB_CHECK(post("PATCH", body, "{\"status\":2,\"note\":\"looked at it\"}"), "alert triaged with a note");
     lab_agent_close(ag);
 
+    platform_sleep_ms(5000);   /* the capture state is noted every 2 s */
     lab_section("clean restart (SIGTERM)");
     LAB_CHECK(stop(SIGTERM), "engine shut down cleanly with exit code 0");
     if (!start()) return lab_finish();
     LAB_CHECK(has("/api/settings", "\"retention_days\":45"), "settings survived");
     LAB_CHECK(has("/api/aegis/mode", "\"mode\":2"), "AEGIS mode survived");
     LAB_CHECK(has("/api/warden/alerts", "looked at it"), "alert and analyst note survived");
-    LAB_KNOWN_DEFECT("RESTART-WATCHLIST", count("/api/scope/watchlist", "192.168.50.") == 2,
+    LAB_CHECK(count("/api/scope/watchlist", "192.168.50.") == 2,
                      "watchlist: 2 devices before, %d after", count("/api/scope/watchlist", "192.168.50."));
-    LAB_KNOWN_DEFECT("RESTART-AGENTS", has("/api/sensors/agent-server", "\"running\":true"),
-                     "agent listener is off after the restart");
+    LAB_CHECK(has("/api/sensors/agent-server", "\"running\":true"),
+                     "agent listener is on after the restart");
     ag = lab_agent_connect(AGENT_PORT, "lab-only-shared-token", &id);
-    LAB_KNOWN_DEFECT("RESTART-AGENT-RECONNECT", ag != NULL, "a deployed agent can no longer connect");
+    LAB_CHECK(ag != NULL, "a deployed agent connects again with its old token");
     lab_agent_close(ag);
-    LAB_KNOWN_DEFECT("RESTART-RULES", has("/api/arbiter/rules", "malware.example"),
-                     "blocking rule is gone after the restart (default settings)");
-    lab_api(&g_api, "GET", "/api/system/status", NULL);
-    lab_note("status shown to the user: %.300s", g_api.body);
+    LAB_CHECK(has("/api/arbiter/rules", "malware.example"),
+                     "blocking rule is back after the restart (default settings)");
+    LAB_CHECK(has("/api/sensors/flows", "\"running\":true"), "flow collector is on again");
+    LAB_CHECK(has("/api/sensors/probes", "\"name\":\"branch\""), "the remote probe is known again");
+    LAB_WAIT(!has("/api/system/status", "\"capture_mode\":0"), 15000);
+    LAB_CHECK(strstr(g_api.body, "\"capture_mode\":0") == NULL, "monitoring is on again");
+    LAB_CHECK(has("/api/system/status", "\"clean_stop\":true"), "status tells how the engine stopped");
+    const char *rep = strstr(g_api.body, "\"restore\"");
+    lab_note("report for the user: %.700s", rep ? rep : "-");
 
-    lab_section("opt-in rule restore, 70 rules, then a crash (SIGKILL)");
-    LAB_CHECK(post("PUT", "/api/settings", "{\"arbiter_restore_on_start\":true}"), "restore-on-start enabled");
+    lab_section("70 more rules, some things switched off, then a crash (SIGKILL)");
     int ok = 1;
     for (int i = 0; i < 70; i++) {
         snprintf(body, sizeof(body), "{\"ip\":\"*\",\"domain\":\"block%02d.example\",\"mode\":3}", i);
         ok &= post("POST", "/api/arbiter/rules", body);
     }
+    /* After the rules: adding one switches monitoring on. */
+    LAB_CHECK(post("POST", "/api/siphon/stop", "{}") && post("POST", "/api/sensors/flows", "{\"start\":false}") &&
+              post("DELETE", "/api/scope/watchlist/192.168.50.61", ""), "capture and flow collector stopped, one device unwatched");
+    platform_sleep_ms(4500);
     int before = count("/api/arbiter/rules", "\"domain\":\"");
-    LAB_CHECK(ok && before == 70, "%d rules active", before);
+    LAB_CHECK(ok && before == 71, "%d rules active", before);
     stop(SIGKILL);
     if (!start()) return lab_finish();
     int after = count("/api/arbiter/rules", "\"domain\":\"");
-    LAB_CHECK(after > 0, "restore-on-start works at all: %d rules back", after);
-    /* The database also still holds malware.example from the first session. */
-    LAB_KNOWN_DEFECT("RESTART-RULES-64", after >= before, "only %d of %d stored rules were restored", after, before + 1);
+    LAB_CHECK(after == before, "%d of %d rules are back", after, before);
+    LAB_CHECK(has("/api/system/status", "\"clean_stop\":false"), "status says that the engine did not stop normally");
+    platform_sleep_ms(6000);
+    LAB_CHECK(has("/api/system/status", "\"capture_mode\":0"), "monitoring that was stopped stays off");
+    LAB_CHECK(has("/api/sensors/flows", "\"running\":false"), "so does the flow collector");
+    LAB_CHECK(count("/api/scope/watchlist", "192.168.50.61") == 0, "and the unwatched device");
     LAB_CHECK(has("/api/warden/alerts", "looked at it"), "alerts survive a crash");
     LAB_CHECK(stop(SIGTERM), "engine shut down cleanly");
     return lab_finish();

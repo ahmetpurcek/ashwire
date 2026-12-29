@@ -5,8 +5,10 @@
 #include "agent_server.h"
 #include "arbiter.h"
 #include "arp_scanner.h"
+#include "demo.h"
 #include "flow_collector.h"
 #include "siphon.h"
+#include "storage.h"
 #include "warden.h"
 
 #include <stdio.h>
@@ -40,9 +42,11 @@ void scope_init(void) {
     platform_mutex_unlock(&g_scope_lock);
 }
 
+static void scope_empty(void);
+
 void scope_cleanup(void) {
     scope_capture_stop_all();
-    scope_clear();
+    scope_empty();   /* the stored list stays */
 }
 
 static int scope_find_locked(const char *ip) {
@@ -87,6 +91,12 @@ void scope_sync_engines(void) {
 }
 
 int scope_add(const char *ip) {
+    int rc = scope_add_auto(ip);
+    if (rc >= 0 && !demo_is_active()) storage_state_put("watch", ip, "");
+    return rc;
+}
+
+int scope_add_auto(const char *ip) {
     if (!ip || !ip[0]) return -1;
     scope_lock_ensure();
     platform_mutex_lock(&g_scope_lock);
@@ -108,6 +118,7 @@ int scope_add(const char *ip) {
 
 int scope_remove(const char *ip) {
     if (!ip || !ip[0]) return 0;
+    if (!demo_is_active()) storage_state_delete("watch", ip);
     scope_lock_ensure();
     int should_stop = 0;
     platform_mutex_lock(&g_scope_lock);
@@ -140,6 +151,11 @@ int scope_toggle(const char *ip) {
 }
 
 void scope_clear(void) {
+    if (!demo_is_active()) storage_state_delete("watch", NULL);
+    scope_empty();
+}
+
+static void scope_empty(void) {
     scope_lock_ensure();
     platform_mutex_lock(&g_scope_lock);
     memset(g_scope_ips, 0, sizeof(g_scope_ips));

@@ -24,6 +24,7 @@ import type { AuthMe, SystemStatus } from './lib/types';
 import { BrandMark } from './components/BrandMark';
 import { AuthGate } from './components/AuthGate';
 import { AiDrawer } from './components/AiDrawer';
+import { RestoreNotice } from './components/RestoreNotice';
 import { useToast } from './components/ToastContext';
 import { OverviewPage } from './pages/OverviewPage';
 import { AtlasPage } from './pages/AtlasPage';
@@ -415,6 +416,7 @@ export function App() {
         </header>
 
         <main className="page-viewport">
+          <RestoreNotice report={status?.restore} uptimeSec={status?.uptime_sec ?? 0} />
           <div key={page} className="page-stage-view">
             {page === 'dashboard' && <OverviewPage status={status} isAdmin={isAdmin} onNavigate={handleNavigate} />}
             {page === 'atlas' && <AtlasPage status={status} isAdmin={isAdmin} onNavigate={handleNavigate} />}

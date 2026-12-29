@@ -13,6 +13,7 @@
 #include "atlas.h"
 #include "quic_sni.h"
 #include "flight_rec.h"
+#include <pthread.h>
 #include <stdatomic.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -84,7 +85,15 @@ static int pkt_buf_ensure_locked(void) {
 static FullStats stats;
 
 static pcap_t *pcap_handle = NULL;
-static int g_datalink_type = 1; /* DLT_EN10MB default */
+/* Held while another thread uses pcap_handle, so that it is not closed meanwhile. */
+static pthread_mutex_t g_handle_lock = PTHREAD_MUTEX_INITIALIZER;
+
+static void monitor_break_loop(void) {
+    pthread_mutex_lock(&g_handle_lock);
+    if (pcap_handle) pcap_breakloop(pcap_handle);
+    pthread_mutex_unlock(&g_handle_lock);
+}
+static atomic_int g_datalink_type = 1; /* DLT_EN10MB default */
 
 /* ---- Ileri bildirimler (sonra tanimlananlar) ---- */
 static void arp_spoof_note_seen(PacketRecord *pkt);
@@ -2187,7 +2196,7 @@ void full_monitor_init(void) {
 void full_monitor_cleanup(void) {
     if (!initialized) return;
     running = 0;
-    if (pcap_handle) pcap_breakloop(pcap_handle);
+    monitor_break_loop();
     for (int i = 0; i < 200 && g_monitor_thread_alive; i++)
         platform_sleep_ms(10);
     platform_sleep_ms(50);
@@ -2695,7 +2704,9 @@ static void *monitor_thread(void *arg) {
     if (handle) {
         int dlt = pcap_datalink(handle);
         g_datalink_type = dlt;
+        pthread_mutex_lock(&g_handle_lock);
         pcap_handle = handle;
+        pthread_mutex_unlock(&g_handle_lock);
         g_capture_mode = 2;   /* pcap: tüm ağ trafiği görülebilir (root gerekli) */
         if (!g_capture_opened_iface[0] && iface && iface[0])
             strncpy(g_capture_opened_iface, iface, sizeof(g_capture_opened_iface) - 1);
@@ -2783,8 +2794,10 @@ static void *monitor_thread(void *arg) {
                 platform_sleep_ms(50);
             }
         }
-        pcap_close(handle);
+        pthread_mutex_lock(&g_handle_lock);
         pcap_handle = NULL;
+        pthread_mutex_unlock(&g_handle_lock);
+        pcap_close(handle);
     } else {
         /* pcap açılamadı: procfs fallback */
         g_capture_mode = 1;
@@ -2849,7 +2862,7 @@ void full_monitor_stop(void) {
         return;
     }
     running = 0;
-    if (pcap_handle) pcap_breakloop(pcap_handle);
+    monitor_break_loop();
     for (int i = 0; i < 50 && g_monitor_thread_alive; i++)
         platform_sleep_ms(10);  /* thread'in kapanmasi icin kisa bekle */
     full_monitor_pcap_record_stop();
@@ -2875,7 +2888,7 @@ int full_monitor_set_interface(const char *iface) {
 
     /* Canli gecis: eski yakalama thread'ini durdur, yenisini yeni NIC ile ac */
     running = 0;
-    if (pcap_handle) pcap_breakloop(pcap_handle);
+    monitor_break_loop();
     for (int i = 0; i < 150 && g_monitor_thread_alive; i++)
         platform_sleep_ms(10);
     if (g_monitor_thread_alive) {
@@ -2904,6 +2917,10 @@ const char *full_monitor_desired_interface(void) {
 }
 
 /* Aktif yakalama modu: 0=kapalı, 1=procfs fallback, 2=pcap */
+int full_monitor_is_on(void) {
+    return running;
+}
+
 int full_monitor_get_mode(void) {
     return g_capture_mode;
 }
@@ -3044,7 +3061,10 @@ void full_monitor_get_stats(FullStats *s) {
 
 int full_monitor_pcap_record_start(const char *path) {
     if (!path || !path[0]) return -1;
-    if (!pcap_handle) {
+    pthread_mutex_lock(&g_handle_lock);
+    int have = pcap_handle != NULL;
+    pthread_mutex_unlock(&g_handle_lock);
+    if (!have) {
         fprintf(stderr, "[PCAP] Kayit baslatilamadi: aktif pcap handle yok\n");
         return -1;
     }
@@ -3057,7 +3077,9 @@ int full_monitor_pcap_record_start(const char *path) {
         platform_mutex_unlock(&g_dump_lock);
         return -2;  /* zaten kaydediyor */
     }
-    g_pcap_dumper = pcap_dump_open(pcap_handle, path);
+    pthread_mutex_lock(&g_handle_lock);
+    g_pcap_dumper = pcap_handle ? pcap_dump_open(pcap_handle, path) : NULL;
+    pthread_mutex_unlock(&g_handle_lock);
     if (!g_pcap_dumper) {
         platform_mutex_unlock(&g_dump_lock);
         fprintf(stderr, "[PCAP] Kayit dosyasi acilamadi: %s\n", path);
@@ -3161,7 +3183,7 @@ static int64_t g_spoof_start_ms = 0;
 
 /* ---- ARP spoof watchdog: trafik gorulmeyen hedefleri yeniden zehirle ---- */
 static double g_target_last_seen = 0.0;
-static int    g_gateway_mac_valid = 0;
+static atomic_int g_gateway_mac_valid = 0;
 
 /* ---- NDP (IPv6) zehirleme ---- */
 #ifndef ETH_P_IPV6
@@ -3713,7 +3735,8 @@ static void *arp_spoof_loop(void *arg) {
 
     /* Gateway MAC'ini çöz */
     fprintf(stderr, "[ARP_SPOOF] Gateway MAC cozuluyor: %s\n", g_spoof_gateway_ip);
-    if (arp_resolve_mac(g_spoof_gateway_ip, g_gateway_mac, g_spoof_iface) < 0) {
+    unsigned char gw_found[6];
+    if (arp_resolve_mac(g_spoof_gateway_ip, gw_found, g_spoof_iface) < 0) {
         fprintf(stderr, "[ARP_SPOOF] Gateway MAC bulunamadi: %s\n", g_spoof_gateway_ip);
         close(raw_fd);
         g_arp_raw_fd = -1;
@@ -3723,10 +3746,13 @@ static void *arp_spoof_loop(void *arg) {
         g_spoof_thread_alive = 0;
         return NULL;
     }
+    platform_mutex_lock(&g_spoof_lock);   /* the engine thread may be syncing targets */
+    memcpy(g_gateway_mac, gw_found, 6);
+    g_gateway_mac_valid = 1;
+    platform_mutex_unlock(&g_spoof_lock);
     fprintf(stderr, "[ARP_SPOOF] Gateway MAC: %02x:%02x:%02x:%02x:%02x:%02x\n",
             g_gateway_mac[0], g_gateway_mac[1], g_gateway_mac[2],
             g_gateway_mac[3], g_gateway_mac[4], g_gateway_mac[5]);
-    g_gateway_mac_valid = 1;
     /* Arbiter: kurban->sunucu yonu RST icin gateway MAC'i kaydet */
     arbiter_set_gateway_mac(g_gateway_mac);
 

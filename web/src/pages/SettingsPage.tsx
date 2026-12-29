@@ -9,7 +9,8 @@ import { useToast } from '../components/ToastContext';
 interface SettingsState {
   retention_days: number;
   geoip_online: boolean;
-  arbiter_restore_on_start: boolean;
+  restore_blocks_on_start: boolean;
+  restore_redirect_on_start: boolean;
   capture_mode: string;
   capture_iface?: string;
 }
@@ -71,7 +72,8 @@ export function SettingsPage({ status, isAdmin }: { status: SystemStatus | null;
   const [settings, setSettings] = useState<SettingsState>({
     retention_days: 90,
     geoip_online: false,
-    arbiter_restore_on_start: false,
+    restore_blocks_on_start: true,
+    restore_redirect_on_start: false,
     capture_mode: 'passive',
     capture_iface: '',
   });
@@ -254,12 +256,23 @@ export function SettingsPage({ status, isAdmin }: { status: SystemStatus | null;
                 </Switch.Root>
               </div>
               <div className="kv-row settings-switch-row">
-                <span>Restore Arbiter rules on startup</span>
+                <span>After a restart, put blocks, rate limits and quarantines back</span>
                 <Switch.Root
                   className="switch-root"
-                  checked={settings.arbiter_restore_on_start}
+                  checked={settings.restore_blocks_on_start}
                   disabled={!isAdmin}
-                  onCheckedChange={(v) => setSettings({ ...settings, arbiter_restore_on_start: v })}
+                  onCheckedChange={(v) => setSettings({ ...settings, restore_blocks_on_start: v })}
+                >
+                  <Switch.Thumb className="switch-thumb" />
+                </Switch.Root>
+              </div>
+              <div className="kv-row settings-switch-row">
+                <span>After a restart, resume redirecting devices' traffic (ARP) on the same network</span>
+                <Switch.Root
+                  className="switch-root"
+                  checked={settings.restore_redirect_on_start}
+                  disabled={!isAdmin}
+                  onCheckedChange={(v) => setSettings({ ...settings, restore_redirect_on_start: v })}
                 >
                   <Switch.Thumb className="switch-thumb" />
                 </Switch.Root>

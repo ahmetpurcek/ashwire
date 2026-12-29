@@ -2621,7 +2621,6 @@ static int handle_arbiter(struct mg_connection *conn, const WebReqCtx *ctx) {
 
             int rc = arbiter_ratelimit_set(ip, dn, up);
             if (rc == ARB_RL_OK && !demo_is_active() && scan) {
-                storage_save_ratelimit(ip, (uint32_t)dn, (uint32_t)up);
                 int is_remote = ((!scan->local_ip[0] || strcmp(ip, scan->local_ip) != 0) &&
                                  (!scan->gateway_ip[0] || strcmp(ip, scan->gateway_ip) != 0));
                 if (is_remote && (dn > 0 || up > 0)) {
@@ -2644,7 +2643,6 @@ static int handle_arbiter(struct mg_connection *conn, const WebReqCtx *ctx) {
         if (!require_admin(conn, ctx)) return 403;
         const char *ip = u + 24;
         arbiter_ratelimit_remove(ip);
-        if (!demo_is_active()) storage_delete_ratelimit(ip);
         web_auth_audit(&ctx->session, ctx->client_ip, "arbiter.ratelimit_del", ip, "", 200);
         return web_send_ok(conn, "Rate limit removed");
     }

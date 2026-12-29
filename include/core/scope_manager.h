@@ -36,6 +36,7 @@ void          scope_cleanup(void);
 /* Watchlist membership (thread-safe) */
 int           scope_has(const char *ip);
 int           scope_add(const char *ip);     /* 1=added, 0=already present, -1=full/invalid */
+int           scope_add_auto(const char *ip);   /* same, but not remembered over a restart */
 int           scope_remove(const char *ip);  /* 1=removed, 0=not found */
 int           scope_toggle(const char *ip);  /* 1=added, 0=removed, -1=full */
 void          scope_clear(void);

@@ -10,6 +10,7 @@
 #include "arp_scanner.h"
 #include "demo.h"
 #include "platform.h"
+#include "restore.h"
 #include "scope_manager.h"
 #include "siphon.h"
 #include "warden.h"
@@ -181,7 +182,7 @@ void engine_runtime_tick(double now_sec) {
             char aips[AGENT_MAX_HOSTS][46];
             int an = agent_server_get_host_ips(aips, AGENT_MAX_HOSTS);
             for (int i = 0; i < an; i++) {
-                scope_add(aips[i]);
+                scope_add_auto(aips[i]);
             }
 
             if (!demo_is_active() && cst.capture_all) {
@@ -197,11 +198,16 @@ void engine_runtime_tick(double now_sec) {
                     free(mondevs);
                 }
             }
+            /* After the first AEGIS round, which ends what expired while the engine was off. */
+            if (g_last_aegis_ts != 0.0) restore_tick(snap);
             free(snap);
         }
 
         static int cycle;
-        if (++cycle % 15 == 0) ids_save_changed_rows();
+        if (++cycle % 15 == 0) {
+            ids_save_changed_rows();
+            restore_heartbeat();
+        }
 
         g_last_maint_ts = now_sec;
     }
@@ -246,6 +252,7 @@ int engine_runtime_run(void) {
     }
 
     g_rt_running = 0;
+    restore_stop();
     scope_cleanup();
     return 0;
 }

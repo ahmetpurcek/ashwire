@@ -16,6 +16,7 @@
  */
 #include "arp_block.h"
 #include "demo.h"
+#include "storage.h"
 #include "platform.h"
 
 #include <stdio.h>
@@ -472,7 +473,7 @@ static BlockEntry *block_find(const char *ip) {
     return NULL;
 }
 
-int arp_block_set(const char *ip, const char *target_mac, int block) {
+static int block_set(const char *ip, const char *target_mac, int block) {
     if (!ip || !ip[0]) return -1;
     struct in_addr check;
     if (inet_pton(AF_INET, ip, &check) != 1) return -1;
@@ -527,6 +528,24 @@ int arp_block_set(const char *ip, const char *target_mac, int block) {
     }
     platform_mutex_unlock(&g_lock);
     return (e != NULL) ? 1 : 0;
+}
+
+int arp_block_set(const char *ip, const char *target_mac, int block) {
+    int rc = block_set(ip, target_mac, block);
+    if (demo_is_active() || rc < 0) return rc;
+    if (!block) {
+        storage_state_delete("quarantine", ip);
+    } else if (rc > 0) {
+        char val[2 * MAX_MAC_LEN + 2], mac[MAX_MAC_LEN] = "", gw[MAX_MAC_LEN];
+        platform_mutex_lock(&g_lock);
+        BlockEntry *e = block_find(ip);
+        if (e && e->mac_valid) block_mac_to_str(e->target_mac, mac, sizeof(mac));
+        snprintf(gw, sizeof(gw), "%s", g_gateway_mac_str);
+        platform_mutex_unlock(&g_lock);
+        snprintf(val, sizeof(val), "%s\t%s", mac, gw);
+        storage_state_put("quarantine", ip, val);
+    }
+    return rc;
 }
 
 int arp_block_is_blocked(const char *ip) {
