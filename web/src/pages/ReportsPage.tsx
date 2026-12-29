@@ -1,3 +1,4 @@
+import { replaceParam } from '../lib/route';
 import { useCallback, useEffect, useState } from 'react';
 import { Download, RefreshCw, X } from 'lucide-react';
 import { LongList } from '../components/LongList';
@@ -234,7 +235,10 @@ export function ReportsPage({
                     type="button"
                     className="rail-row dossier-host-row"
                     data-selected={activeHost?.ip === h.ip}
-                    onClick={() => setSelectedIp(h.ip)}
+                    onClick={() => {
+                      setSelectedIp(h.ip);
+                      replaceParam('dossier', h.ip);
+                    }}
                   >
                     <div className="dossier-host-left">
                       <div className="dossier-host-title">

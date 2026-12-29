@@ -242,7 +242,7 @@ export function AegisPage({ isAdmin }: { isAdmin: boolean }) {
               <span className="dot dot-amber" aria-hidden="true" />
               <span>{curMode.desc}</span>
             </div>
-            <div className="mono muted" style={{ fontSize: 11, marginTop: 6 }}>
+            <div className="mono muted" style={{ fontSize: 12, marginTop: 6 }}>
               {modeInfo?.event_driven_active ? 'Event-Driven <5ms Listener' : 'Polling'} ·{' '}
               {(modeInfo?.avg_latency_ms ?? 0).toFixed(2)} ms avg · Ref Blocks: {modeInfo?.refcounted_blocks ?? 0} · WH {modeInfo?.webhook_sent ?? 0}/{modeInfo?.webhook_queued ?? 0}
             </div>

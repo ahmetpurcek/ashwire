@@ -138,6 +138,14 @@
   background-color: var(--color-accent-warm);
 }
 
+.dot-high {
+  background-color: var(--color-high);
+}
+
+.dot-idle {
+  background-color: var(--color-subtle-foreground);
+}
+
 .dot-ember {
   background-color: var(--color-accent);
 }
@@ -359,6 +367,12 @@
   color: var(--color-accent-warm);
 }
 
+.pill-high {
+  background: linear-gradient(180deg, rgba(255, 138, 61, 0.24) 0%, rgba(255, 138, 61, 0.08) 100%);
+  border-color: var(--color-high-border);
+  color: var(--color-high);
+}
+
 .pill-signal {
   background: var(--glass-bg-btn-signal);
   border-color: var(--color-accent-signal-border);
@@ -465,7 +479,7 @@
   right: 0;
   bottom: 0;
   height: 2px;
-  background: var(--gradient-brand);
+  background: var(--color-primary);
 }
 
 .tab-strip-count {
@@ -475,7 +489,7 @@
 }
 
 .tab-strip-btn[data-active='true'] .tab-strip-count {
-  color: var(--color-accent-warm);
+  color: var(--color-foreground);
 }
 
 /* Segmented button strip (crystal-clear glass tiles) */
@@ -626,8 +640,8 @@
 }
 
 .switch-root[data-state='checked'] {
-  background: var(--glass-bg-btn-ember);
-  border-color: var(--color-accent-border);
+  background: var(--selected-bg);
+  border-color: var(--selected-border);
 }
 
 .switch-thumb {
@@ -646,7 +660,7 @@
 }
 
 .switch-root[data-state='checked'] .switch-thumb {
-  background-color: var(--color-accent);
+  background-color: var(--color-primary);
   transform: translate3d(18px, 0, 0);
 }
 
@@ -704,8 +718,8 @@
 }
 
 .data-table tbody tr[data-selected='true'] {
-  background: var(--glass-bg-btn-ember);
-  box-shadow: inset 0 1px 0 rgba(255, 160, 164, 0.2);
+  background: var(--selected-bg);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.2);
 }
 
 /* Rail Row — Crystal Glass List Item */
@@ -734,8 +748,8 @@
 }
 
 .rail-row[data-selected='true'] {
-  background: var(--glass-bg-btn-ember);
-  border-color: var(--color-accent-border);
+  background: var(--selected-bg);
+  border-color: var(--selected-border);
   box-shadow: var(--shadow-item-hover);
 }
 
@@ -1032,7 +1046,7 @@
 }
 
 .drawer-tool-pill {
-  font-size: 10px;
+  font-size: 12px;
 }
 
 .drawer-actions-stack {
@@ -1072,7 +1086,7 @@
 }
 
 .drawer-action-meta {
-  font-size: 11px;
+  font-size: 12px;
   color: var(--color-muted-foreground);
   word-break: break-all;
 }
@@ -1479,7 +1493,7 @@
 }
 
 .auth-step-pill[data-state='active'] {
-  background-color: var(--color-accent);
+  background-color: var(--color-primary);
 }
 
 .auth-mode-card {
@@ -1512,8 +1526,8 @@
 }
 
 .auth-mode-card[data-active='true'] {
-  border-color: var(--color-accent-border);
-  background: var(--glass-bg-btn-ember);
+  border-color: var(--selected-border);
+  background: var(--selected-bg);
   box-shadow: var(--shadow-item-hover);
 }
 
@@ -1660,7 +1674,7 @@
 }
 
 .atlas-controls-summary {
-  font-size: 11.5px;
+  font-size: 12px;
   white-space: nowrap;
 }
 
@@ -1712,7 +1726,7 @@
   background: var(--glass-bg-overlay);
   border: 1px solid var(--glass-border-hairline);
   box-shadow: var(--shadow-sm);
-  font-size: 11px;
+  font-size: 12px;
   color: var(--color-secondary-foreground);
   z-index: 5;
 }
@@ -1733,7 +1747,7 @@
   border: 1px solid var(--glass-border-hairline);
   box-shadow: var(--shadow-sm);
   font-family: var(--font-mono);
-  font-size: 11px;
+  font-size: 12px;
   color: var(--color-muted-foreground);
   z-index: 5;
 }
@@ -1754,7 +1768,7 @@
   background: var(--glass-bg-overlay);
   border: 1px solid var(--color-accent-warm-border);
   box-shadow: var(--shadow-sm);
-  font-size: 11px;
+  font-size: 12px;
   color: var(--color-accent-warm);
 }
 
@@ -1818,7 +1832,7 @@
   box-shadow: var(--shadow-btn);
   color: var(--color-foreground);
   font-family: var(--font-mono);
-  font-size: 11px;
+  font-size: 12px;
   line-height: 1.35;
   white-space: nowrap;
   transform: translate(-50%, -100%);
@@ -1847,7 +1861,7 @@
 }
 
 .atlas-webgl-tag {
-  font-size: 11.5px;
+  font-size: 12px;
   color: var(--color-accent-warm);
 }
 
@@ -1879,11 +1893,11 @@
 }
 
 .atlas-meta-xs {
-  font-size: 11px;
+  font-size: 12px;
 }
 
 .atlas-meta-sm {
-  font-size: 11.5px;
+  font-size: 12px;
 }
 
 .atlas-val-amber {
@@ -1939,12 +1953,12 @@
 }
 
 .atlas-attack-hops {
-  font-size: 11.5px;
+  font-size: 12px;
   color: var(--color-foreground);
 }
 
 .atlas-attack-summary {
-  font-size: 11px;
+  font-size: 12px;
   max-width: 100%;
 }
 
@@ -1983,11 +1997,11 @@
 }
 
 .atlas-node-sub {
-  font-size: 10.5px;
+  font-size: 12px;
 }
 
 .atlas-node-metric {
-  font-size: 11px;
+  font-size: 12px;
   color: var(--color-muted-foreground);
   flex-shrink: 0;
 }
@@ -1997,7 +2011,7 @@
 }
 
 .atlas-node-metric-amber {
-  font-size: 11px;
+  font-size: 12px;
   color: var(--color-accent-warm);
   flex-shrink: 0;
 }
@@ -2028,11 +2042,11 @@
   display: inline-flex;
   align-items: center;
   gap: 5px;
-  font-size: 11.5px;
+  font-size: 12px;
 }
 
 .atlas-alert-line {
-  font-size: 11px;
+  font-size: 12px;
   max-width: 100%;
 }
 
@@ -2064,7 +2078,7 @@
 }
 
 .siphon-inspector-split .hex-dump {
-  font-size: 11px;
+  font-size: 12px;
   line-height: 1.45;
   padding: 8px 12px;
 }
@@ -2347,7 +2361,7 @@
 
 .dash-devices-table {
   table-layout: fixed;
-  min-width: 930px;
+  min-width: 640px;
 }
 
 .dash-devices-table th,
@@ -2382,7 +2396,7 @@
 }
 
 .dash-col-controls {
-  width: 314px;
+  width: 104px;
 }
 
 .dash-device-row {
@@ -2432,7 +2446,7 @@
 }
 
 .dash-mac-text {
-  font-size: 11px;
+  font-size: 12px;
 }
 
 .dash-risk-cell {
@@ -2481,7 +2495,7 @@
   background: var(--glass-bg-btn);
   box-shadow: var(--shadow-btn);
   color: var(--color-secondary-foreground);
-  font-size: 11.5px;
+  font-size: 12px;
   font-weight: 400;
   white-space: nowrap;
   flex-shrink: 0;
@@ -2826,7 +2840,7 @@
   gap: 6px;
   font-family: var(--font-mono);
   font-size: 12px;
-  color: var(--color-accent-text);
+  color: var(--color-accent-signal);
 }
 
 .warden-section {
@@ -2860,7 +2874,7 @@
 }
 
 .warden-feeds-meta {
-  font-size: 11px;
+  font-size: 12px;
   color: var(--color-muted-foreground);
   white-space: nowrap;
 }
@@ -2899,7 +2913,7 @@
 }
 
 .warden-risk-meta {
-  font-size: 11px;
+  font-size: 12px;
   color: var(--color-accent-text);
 }
 
@@ -2952,9 +2966,9 @@
 }
 
 .warden-risk-row[data-selected='true'] {
-  background: var(--glass-bg-btn-ember);
-  border-color: var(--color-accent-border);
-  border-left-color: var(--color-accent);
+  background: var(--selected-bg);
+  border-color: var(--selected-border);
+  border-left-color: var(--color-primary);
   box-shadow: var(--shadow-item-hover);
 }
 
@@ -2980,7 +2994,7 @@
 
 .warden-risk-tier {
   font-family: var(--font-mono);
-  font-size: 11px;
+  font-size: 12px;
   color: var(--color-muted-foreground);
 }
 
@@ -3003,16 +3017,16 @@
 }
 
 .warden-risk-score-text {
-  font-size: 11px;
+  font-size: 12px;
   white-space: nowrap;
 }
 
 .warden-risk-sub {
-  font-size: 11px;
+  font-size: 12px;
 }
 
 .warden-tag-inline {
-  font-size: 10px;
+  font-size: 12px;
   padding: 1px 6px;
 }
 
@@ -3029,12 +3043,12 @@
 .dash-metric-cell[data-active='true'] {
   background: var(--glass-bg-item-hover);
   box-shadow:
-    inset 0 -2px 0 var(--color-accent),
+    inset 0 -2px 0 var(--color-primary),
     var(--glass-specular-subtle);
 }
 
-.kpi-value-amber {
-  color: var(--color-accent-warm);
+.kpi-value-high {
+  color: var(--color-high);
 }
 
 .warden-alert-row {
@@ -3052,7 +3066,7 @@
 
 .warden-dir-label {
   font-family: var(--font-mono);
-  font-size: 11px;
+  font-size: 12px;
   color: var(--color-secondary-foreground);
 }
 
@@ -3347,7 +3361,7 @@
   display: inline-flex;
   align-items: center;
   gap: 6px;
-  font-size: 11.5px;
+  font-size: 12px;
   color: var(--color-muted-foreground);
 }
 
@@ -3368,7 +3382,7 @@
 }
 
 .aegis-stat-sub {
-  font-size: 11px;
+  font-size: 12px;
   color: var(--color-muted-foreground);
 }
 
@@ -3430,7 +3444,7 @@
 
 .aegis-activity-meta {
   padding-left: 12px;
-  font-size: 11px;
+  font-size: 12px;
   color: var(--color-muted-foreground);
 }
 
@@ -3500,7 +3514,7 @@
 
 .aegis-rule-target {
   font-family: var(--font-mono);
-  font-size: 11.5px;
+  font-size: 12px;
   color: var(--color-muted-foreground);
   padding-right: 4px;
 }
@@ -3515,7 +3529,7 @@
 
 .aegis-rule-key {
   font-family: var(--font-mono);
-  font-size: 11.5px;
+  font-size: 12px;
   color: var(--color-accent-warm);
   min-width: 36px;
 }
@@ -3536,7 +3550,7 @@
 }
 
 .aegis-rule-timing {
-  font-size: 11.5px;
+  font-size: 12px;
 }
 
 .aegis-event-detail {
@@ -3599,7 +3613,7 @@
 }
 
 .arbiter-status-badge[data-active='true'] {
-  color: var(--color-accent-text);
+  color: var(--color-accent-signal);
 }
 
 .arbiter-pause-btn {
@@ -3679,7 +3693,7 @@
 }
 
 .arbiter-scope-note {
-  font-size: 11px;
+  font-size: 12px;
   padding-top: 8px;
   border-top: 1px solid var(--glass-border);
 }
@@ -3873,7 +3887,7 @@
 }
 
 .sonar-dev-host {
-  font-size: 11px;
+  font-size: 12px;
   max-width: 110px;
 }
 
@@ -3923,7 +3937,7 @@
   flex: 1;
   height: 24px;
   padding: 0 4px;
-  font-size: 11px;
+  font-size: 12px;
 }
 
 .sonar-ttl-pair {
@@ -4035,7 +4049,7 @@
 }
 
 .sonar-target-meta {
-  font-size: 11px;
+  font-size: 12px;
   margin-left: auto;
 }
 
@@ -4057,7 +4071,7 @@
 }
 
 .sonar-detail-stats {
-  font-size: 11.5px;
+  font-size: 12px;
 }
 
 .sonar-table-dense {
@@ -4065,7 +4079,7 @@
 }
 
 .sonar-finding-id {
-  font-size: 11px;
+  font-size: 12px;
 }
 
 .sonar-remediation-cell {
@@ -4181,7 +4195,7 @@
    Siphon Forensics (SiphonPage) — Crystal Glass Inspector, Graph & Stream
    ========================================================================== */
 .siphon-rail-sub {
-  font-size: 11.5px;
+  font-size: 12px;
   margin-top: 2px;
 }
 
@@ -4203,7 +4217,7 @@
 }
 
 .siphon-sel-label {
-  font-size: 11px;
+  font-size: 12px;
   color: var(--color-accent-warm);
 }
 
@@ -4238,12 +4252,12 @@
 }
 
 .siphon-dev-host {
-  font-size: 11px;
+  font-size: 12px;
   max-width: 96px;
 }
 
 .siphon-capture-state {
-  font-size: 11px;
+  font-size: 12px;
   color: var(--color-accent-warm);
 }
 
@@ -4273,13 +4287,13 @@
 }
 
 .siphon-health-title {
-  font-size: 11.5px;
+  font-size: 12px;
   font-weight: 500;
   color: var(--color-foreground);
 }
 
 .siphon-health-meta {
-  font-size: 10.5px;
+  font-size: 12px;
   color: var(--color-muted-foreground);
 }
 
@@ -4288,12 +4302,12 @@
 }
 
 .siphon-dai-warn {
-  font-size: 11px;
+  font-size: 12px;
   color: var(--color-accent-text);
 }
 
 .siphon-rec-badge {
-  font-size: 11px;
+  font-size: 12px;
   color: var(--color-accent-bright);
 }
 
@@ -4305,7 +4319,7 @@
 
 .siphon-compact-input {
   height: 32px;
-  font-size: 11.5px;
+  font-size: 12px;
 }
 
 .siphon-icon-btn {
@@ -4340,7 +4354,7 @@
 }
 
 .siphon-adv-meta {
-  font-size: 10.5px;
+  font-size: 12px;
 }
 
 .siphon-adv-body {
@@ -4368,7 +4382,7 @@
 
 .siphon-proto-cell {
   padding: 5px 9px;
-  font-size: 11.5px;
+  font-size: 12px;
   border-bottom: 1px solid var(--glass-border);
 }
 
@@ -4387,7 +4401,7 @@
 }
 
 .siphon-proto-count {
-  font-size: 11.5px;
+  font-size: 12px;
   color: var(--color-subtle-foreground);
 }
 
@@ -4412,7 +4426,7 @@
 .siphon-seg-compact {
   height: 24px;
   padding: 0 7px;
-  font-size: 11px;
+  font-size: 12px;
 }
 
 .siphon-seg-mid {
@@ -4557,7 +4571,7 @@
 
 .siphon-graph-axis-label {
   fill: var(--color-muted-foreground);
-  font-size: 10px;
+  font-size: 12px;
   font-family: var(--font-mono);
 }
 
@@ -4644,7 +4658,7 @@
 }
 
 .siphon-mac-meta {
-  font-size: 11px;
+  font-size: 12px;
 }
 
 .siphon-layers-list {
@@ -4697,13 +4711,13 @@
 }
 
 .siphon-layer-meta {
-  font-size: 11px;
+  font-size: 12px;
   flex-shrink: 0;
 }
 
 .siphon-layer-fields {
   margin: 6px 0 0 14px;
-  font-size: 11.5px;
+  font-size: 12px;
   white-space: pre-wrap;
 }
 
@@ -4723,7 +4737,7 @@
 }
 
 .siphon-evidence-count {
-  font-size: 11px;
+  font-size: 12px;
 }
 
 .siphon-evidence-list {
@@ -4771,11 +4785,11 @@
 }
 
 .dossier-meta-sm {
-  font-size: 11.5px;
+  font-size: 12px;
 }
 
 .dossier-meta-xs {
-  font-size: 11px;
+  font-size: 12px;
 }
 
 .dossier-host-list {
@@ -4821,7 +4835,7 @@
 }
 
 .dossier-host-sub {
-  font-size: 11px;
+  font-size: 12px;
   padding-left: 13px;
 }
 
@@ -4831,7 +4845,7 @@
 }
 
 .dossier-host-badge-sub {
-  font-size: 10.5px;
+  font-size: 12px;
   color: var(--color-accent-bright);
   margin-top: 2px;
 }
@@ -4909,7 +4923,7 @@
 }
 
 .dossier-score-label {
-  font-size: 11px;
+  font-size: 12px;
   font-weight: 600;
   color: var(--color-accent-warm-text);
 }
@@ -4961,7 +4975,7 @@
 }
 
 .dossier-risk-row {
-  font-size: 11.5px;
+  font-size: 12px;
 }
 
 .dossier-risk-track {
@@ -5016,7 +5030,7 @@
 }
 
 .dossier-cve-heading {
-  font-size: 11.5px;
+  font-size: 12px;
   color: var(--color-accent-bright);
 }
 
@@ -5048,7 +5062,7 @@
 
 .dossier-cve-fix {
   color: var(--color-accent-warm);
-  font-size: 11.5px;
+  font-size: 12px;
 }
 
 .dossier-cell-title {
@@ -5066,7 +5080,7 @@
 
 .dossier-remediation {
   color: var(--color-accent-warm);
-  font-size: 11.5px;
+  font-size: 12px;
   margin-top: 2px;
 }
 
@@ -5095,7 +5109,7 @@
 }
 
 .sensors-sub-desc {
-  font-size: 11.5px;
+  font-size: 12px;
   margin-top: 2px;
 }
 
@@ -5104,11 +5118,11 @@
 }
 
 .sensors-meta-xs {
-  font-size: 11px;
+  font-size: 12px;
 }
 
 .sensors-meta-sm {
-  font-size: 11.5px;
+  font-size: 12px;
 }
 
 .sensors-field-row {
@@ -5287,7 +5301,7 @@
 }
 
 .settings-meta-sm {
-  font-size: 11.5px;
+  font-size: 12px;
 }
 
 .settings-audit-wrap {
@@ -5314,7 +5328,7 @@
 }
 
 .warden-tuning-sub {
-  font-size: 11px;
+  font-size: 12px;
   margin-top: 2px;
 }
 
@@ -5377,10 +5391,100 @@
 
 /* Dashboard Passive Discovery Source Tag */
 .dash-passive-src {
-  font-size: 10px;
+  font-size: 12px;
   color: var(--color-muted-foreground);
 }
 
+/* What needs you now (dashboard) */
+.dash-todo-item {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-shrink: 0;
+  padding: 12px 12px 12px 14px;
+  border-radius: var(--radius-md);
+  border: 1px solid var(--glass-border-hairline);
+  border-left: 3px solid var(--color-accent-info);
+  background: var(--glass-bg-item);
+}
 
+.dash-todo-item[data-tone='critical'] {
+  border-left-color: var(--color-accent);
+}
 
+.dash-todo-item[data-tone='high'] {
+  border-left-color: var(--color-high);
+}
 
+.dash-todo-text {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.dash-todo-title {
+  font-size: 14px;
+  font-weight: 500;
+}
+
+.dash-todo-detail {
+  font-size: 12px;
+  color: var(--color-secondary-foreground);
+}
+
+.dash-watch-btn {
+  color: var(--color-subtle-foreground);
+}
+
+.dash-watch-btn[aria-pressed='true'] {
+  color: var(--color-foreground);
+}
+
+.warden-alert-row[data-false-alarm] {
+  opacity: 0.6;
+}
+
+/* Less common actions behind one button */
+.action-menu {
+  position: fixed;
+  inset: auto;
+  margin: 0;
+  padding: 4px;
+  min-width: 200px;
+  border: 1px solid var(--glass-border-strong);
+  border-radius: var(--radius-md);
+  background: var(--color-surface-elevated);
+  box-shadow: var(--shadow-popover);
+  color: var(--color-foreground);
+}
+
+.action-menu-item {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  min-height: 36px;
+  padding: 0 10px;
+  border: 0;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: inherit;
+  font-size: 13px;
+  text-align: left;
+}
+
+.action-menu-item:hover:not(:disabled),
+.action-menu-item:focus-visible {
+  background: var(--glass-bg-hover);
+}
+
+.action-menu-item:disabled {
+  opacity: 0.45;
+}
+
+.action-menu-item[data-danger] {
+  color: var(--color-accent-text);
+}

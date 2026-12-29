@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import * as Switch from '@radix-ui/react-switch';
 import { ChevronDown, ChevronRight, Download, RefreshCw, Search, Trash2, Upload, X } from 'lucide-react';
 import { api } from '../lib/api';
@@ -11,6 +11,9 @@ import { formatAge,
   formatUnixTime,
   severityClass,
 } from '../lib/format';
+import { replaceParam } from '../lib/route';
+import { ActionMenu } from '../components/ActionMenu';
+import { useConfirm } from '../components/ConfirmContext';
 import type { NavKey } from '../App';
 import type {
   WardenAlert,
@@ -50,16 +53,25 @@ function killchainLabel(kc: number): string {
   return 'Stage 1 · Recon';
 }
 
+function sameAlert(a: WardenAlert, b: WardenAlert | null): boolean {
+  return !!b && (a.seq > 0 ? a.seq === b.seq : a.index === b.index);
+}
+
 export function WardenPage({
   isAdmin,
+  param,
   onNavigate,
   onAskAi,
 }: {
   isAdmin: boolean;
+  /** from the address: the number of an alert, or a device to filter by */
+  param: string;
   onNavigate: (page: NavKey, param?: string) => void;
   onAskAi: (prompt?: string) => void;
 }) {
   const { push } = useToast();
+  const confirm = useConfirm();
+  const inspectorRef = useRef<HTMLDivElement>(null);
   const [mainTab, setMainTab] = useState<'alerts' | 'storylines' | 'attack' | 'traffic' | 'muted'>('alerts');
   const [riskTab, setRiskTab] = useState<'devices' | 'incidents'>('devices');
   const [feedsOpen, setFeedsOpen] = useState(false);
@@ -159,8 +171,31 @@ export function WardenPage({
     };
   } | null>(null);
 
+  const paramRef = useRef(param);
+  paramRef.current = param;
+  useEffect(() => {
+    if (!/^\d+$/.test(param)) {
+      setIpFilter(param);
+      return;
+    }
+    api
+      .get<WardenAlertsResponse>(`/api/warden/alerts?seq=${param}`)
+      .then((res) => {
+        if (res.alerts[0]) setSelected(res.alerts[0]);
+        else push(`Alert ${param} is no longer in the list`, 'error');
+      })
+      .catch(() => {});
+  }, [param, push]);
+
+  function openAlert(a: WardenAlert) {
+    setSelected(a);
+    if (a.seq > 0) replaceParam('warden', String(a.seq));
+    if (window.innerWidth <= 1160)
+      window.setTimeout(() => inspectorRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' }), 50);
+  }
+
   const loadAlerts = useCallback(() => {
-    const params = new URLSearchParams({ limit: '200' });
+    const params = new URLSearchParams({ limit: '200', sort: 'urgency' });
     if (severity) params.set('severity', severity);
     if (direction) params.set('direction', direction);
     const mergedQ = ipFilter || query.trim();
@@ -172,8 +207,10 @@ export function WardenPage({
         setAlertsResp(res);
         setSelected((prev) => {
           if (prev) {
-            const match = res.alerts.find((a) => a.index === prev.index);
+            const match = res.alerts.find((a) => sameAlert(a, prev));
             if (match) return match;
+            /* opened by its address and not among the listed ones */
+            if (/^\d+$/.test(paramRef.current) && String(prev.seq) === paramRef.current) return prev;
           }
           return res.alerts[0] || null;
         });
@@ -261,10 +298,7 @@ export function WardenPage({
   const rawAlerts = alertsResp?.alerts || [];
   const alerts = hideFalse ? rawAlerts.filter((a) => a.status !== 3) : rawAlerts;
 
-  const critN = rawAlerts.filter((a) => a.severity.toUpperCase() === 'CRITICAL').length;
-  const highN = rawAlerts.filter((a) => a.severity.toUpperCase() === 'HIGH').length;
-  const medN = rawAlerts.filter((a) => a.severity.toUpperCase() === 'MEDIUM').length;
-  const lowN = rawAlerts.filter((a) => a.severity.toUpperCase() === 'LOW').length;
+  const open = alertsResp?.open;
 
   function alertApiPath(a: Pick<WardenAlert, 'index' | 'seq'>) {
     return a.seq > 0 ? `/api/warden/alerts/${a.seq}?by=seq` : `/api/warden/alerts/${a.index}`;
@@ -307,6 +341,57 @@ export function WardenPage({
     }
   }
 
+  async function blockSource(a: WardenAlert) {
+    const ok = await confirm({
+      title: `Block ${a.src_ip}?`,
+      description: 'The device loses its connection to the local network and the internet until you unblock it.',
+      confirmLabel: 'Block device',
+      danger: true,
+    });
+    if (!ok) return;
+    try {
+      await api.post(`/api/devices/${encodeURIComponent(a.src_ip)}/arp-block`, { block: true });
+      push(`Blocked ${a.src_ip}`);
+    } catch (err) {
+      push(err instanceof Error ? err.message : 'Block failed', 'error');
+    }
+  }
+
+  async function proposeForAlert(a: WardenAlert) {
+    try {
+      const res = await api.post<{ proposals: typeof alertProposals }>('/api/ai/alert-proposals', {
+        sig_name: a.sig_name,
+        src_ip: a.src_ip,
+        dst_ip: a.dst_ip,
+        dst_port: a.dst_port,
+        description: a.description,
+      });
+      setAlertProposals(res.proposals || []);
+      push(`Generated ${res.proposals?.length || 0} signed AI proposals`);
+    } catch (err) {
+      push(err instanceof Error ? err.message : 'Proposal generation failed', 'error');
+    }
+  }
+
+  async function runPlaybook(a: WardenAlert) {
+    const ok = await confirm({
+      title: `Run the playbook chain on ${a.src_ip}?`,
+      description: 'AEGIS runs its response steps on this device, which can include blocking it.',
+      confirmLabel: 'Run playbook',
+      danger: true,
+    });
+    if (!ok) return;
+    try {
+      const res = await api.post<{ ok: boolean; summary: string }>('/api/aegis/playbook-chain', {
+        target_ip: a.src_ip,
+        reason: `${a.sig_name} (${a.severity})`,
+      });
+      push(`AEGIS Playbook Chain: ${res.summary}`);
+    } catch (err) {
+      push(err instanceof Error ? err.message : 'Playbook chain failed', 'error');
+    }
+  }
+
   function onSeverityKey(e: React.KeyboardEvent, target: string) {
     if (e.key === 'Enter' || e.key === ' ') {
       e.preventDefault();
@@ -319,7 +404,7 @@ export function WardenPage({
   const hostCount = risky?.host_count ?? 0;
 
   return (
-    <div className="console-split">
+    <div className="console-split warden-page">
       {/* LEFT RAIL: Engine Feeds + Filters + Risky Devices */}
       <aside className="console-rail">
         <div className="panel-head-plain">
@@ -328,7 +413,7 @@ export function WardenPage({
             <div className="warden-rail-sub">Intrusion detection</div>
           </div>
           <span className="warden-live-badge">
-            <span className="dot dot-ember" aria-hidden="true" />
+            <span className="dot dot-signal" aria-hidden="true" />
             Active
           </span>
         </div>
@@ -645,7 +730,7 @@ export function WardenPage({
             <span className="kpi-label">
               <span className="dot dot-ember" aria-hidden="true" /> Critical
             </span>
-            <span className="kpi-value kpi-value-ember">{critN}</span>
+            <span className="kpi-value kpi-value-ember">{open?.critical ?? 0}</span>
             <span className="kpi-sub">Action needed now</span>
           </div>
 
@@ -658,9 +743,9 @@ export function WardenPage({
             onKeyDown={(e) => onSeverityKey(e, 'HIGH')}
           >
             <span className="kpi-label">
-              <span className="dot dot-amber" aria-hidden="true" /> High
+              <span className="dot dot-high" aria-hidden="true" /> High
             </span>
-            <span className="kpi-value kpi-value-amber">{highN}</span>
+            <span className="kpi-value kpi-value-high">{open?.high ?? 0}</span>
             <span className="kpi-sub">Review soon</span>
           </div>
 
@@ -675,7 +760,7 @@ export function WardenPage({
             <span className="kpi-label">
               <span className="dot dot-amber" aria-hidden="true" /> Medium
             </span>
-            <span className="kpi-value">{medN}</span>
+            <span className="kpi-value">{open?.medium ?? 0}</span>
             <span className="kpi-sub">Monitor activity</span>
           </div>
 
@@ -688,9 +773,9 @@ export function WardenPage({
             onKeyDown={(e) => onSeverityKey(e, 'LOW')}
           >
             <span className="kpi-label">
-              <span className="dot dot-signal" aria-hidden="true" /> Low
+              <span className="dot dot-steel" aria-hidden="true" /> Low
             </span>
-            <span className="kpi-value">{lowN}</span>
+            <span className="kpi-value">{open?.low ?? 0}</span>
             <span className="kpi-sub">Informational</span>
           </div>
         </div>
@@ -707,7 +792,7 @@ export function WardenPage({
                 data-active={mainTab === 'alerts'}
                 onClick={() => setMainTab('alerts')}
               >
-                Alerts <span className="tab-strip-count">{alerts.length}</span>
+                Alerts <span className="tab-strip-count">{alertsResp?.total ?? alerts.length}</span>
               </button>
               <button
                 type="button"
@@ -760,7 +845,16 @@ export function WardenPage({
               <button
                 type="button"
                 className="btn btn-sm btn-ghost"
-                onClick={() =>
+                onClick={async () => {
+                  if (
+                    !(await confirm({
+                      title: 'Delete all alerts?',
+                      description: 'Every alert and note is deleted, also the ones nobody has looked at. This cannot be undone.',
+                      confirmLabel: 'Delete all',
+                      danger: true,
+                    }))
+                  )
+                    return;
                   api
                     .del('/api/warden/alerts')
                     .then(() => {
@@ -768,8 +862,8 @@ export function WardenPage({
                       setSelected(null);
                       loadAlerts();
                     })
-                    .catch((err) => push(err.message, 'error'))
-                }
+                    .catch((err) => push(err.message, 'error'));
+                }}
               >
                 Clear all
               </button>
@@ -778,95 +872,63 @@ export function WardenPage({
 
           {mainTab === 'alerts' && (
             <div className="table-wrap panel-scroll-body">
-              <table className="data-table data-table-sticky">
+              <table className="data-table data-table-sticky table-cards">
                 <thead>
                   <tr>
                     <th>Severity</th>
-                    <th>Dir</th>
-                    <th>Time</th>
                     <th>Threat detected</th>
                     <th>Source → Target</th>
-                    <th className="cell-right">Score</th>
-                    <th className="cell-right">Certainty</th>
+                    <th>Time</th>
                     <th>Status</th>
-                    <th />
                   </tr>
                 </thead>
                 <tbody>
                   {alerts.length === 0 ? (
                     <tr>
-                      <td colSpan={9}>
+                      <td colSpan={5}>
                         <div className="empty-state">No alerts match the active filter</div>
                       </td>
                     </tr>
                   ) : (
                     alerts.map((a) => {
-                      const riskPct = Math.round(a.score <= 1 ? a.score * 100 : a.score);
                       return (
                         <tr
                           key={`${a.seq}-${a.index}`}
                           className="warden-alert-row"
-                          data-selected={selected?.index === a.index}
-                          onClick={() => setSelected(a)}
+                          data-selected={sameAlert(a, selected)}
+                          data-false-alarm={a.status === 3 || undefined}
+                          onClick={() => openAlert(a)}
                         >
                           <td>
                             <span className={`pill ${severityClass(a.severity)}`}>{a.severity}</span>
                           </td>
-                          <td>
-                            <span className="warden-dir-label" data-dir={a.direction}>
-                              {a.direction === 'LATERAL'
-                                ? 'Internal'
-                                : a.direction === 'OUTBOUND'
-                                  ? 'Out'
-                                  : a.direction}
-                            </span>
-                          </td>
-                          <td className="mono muted warden-nowrap-meta">{a.timestamp}</td>
                           <td className="warden-threat-name">
                             {a.sig_name}{' '}
                             {a.mitre_id && <span className="mono muted">[{a.mitre_id}]</span>}
                             {a.description?.includes('CONFIRMED EXPLOITATION RISK') && (
-                              <span className="pill pill-critical" style={{ marginLeft: 6, fontSize: 10 }}>
+                              <span className="pill pill-critical" style={{ marginLeft: 6, fontSize: 12 }}>
                                 KEV EXPLOIT
                               </span>
                             )}
                             {a.description?.includes('POST-EXPLOITATION CONFIRMED') && (
-                              <span className="pill pill-critical" style={{ marginLeft: 6, fontSize: 10 }}>
+                              <span className="pill pill-critical" style={{ marginLeft: 6, fontSize: 12 }}>
                                 POST-EXPLOIT
                               </span>
                             )}
                             {a.description?.includes('Attempted/Blocked') && (
-                              <span className="pill" style={{ marginLeft: 6, fontSize: 10 }}>
+                              <span className="pill" style={{ marginLeft: 6, fontSize: 12 }}>
                                 PORT CLOSED
                               </span>
                             )}
                           </td>
-                          <td className="mono warden-nowrap-meta">
+                          <td className="mono warden-route">
                             {a.src_ip}
                             {a.src_port > 0 ? `:${a.src_port}` : ''} → {a.dst_ip}
                             {a.dst_port > 0 ? `:${a.dst_port}` : ''}
                           </td>
-                          <td
-                            className="cell-right mono warden-score-cell"
-                            data-tone={riskPct >= 85 ? 'crimson' : 'amber'}
-                          >
-                            {riskPct}%
-                          </td>
-                          <td className="cell-right mono muted">{a.confidence}%</td>
+                          <td className="mono muted warden-nowrap-meta">{a.timestamp}</td>
                           <td>
                             <span className="pill">{TRIAGE_STATUSES[a.status]?.label || 'New'}</span>
-                          </td>
-                          <td onClick={(e) => e.stopPropagation()}>
-                            {isAdmin && (
-                              <button
-                                type="button"
-                                className="btn btn-ghost btn-sm warden-row-delete"
-                                onClick={() => deleteAlert(a)}
-                                aria-label="Delete alert"
-                              >
-                                <X size={14} strokeWidth={1.5} aria-hidden="true" />
-                              </button>
-                            )}
                           </td>
                         </tr>
                       );
@@ -991,7 +1053,7 @@ export function WardenPage({
                     <div style={{ fontSize: 13 }}>{st.narrative}</div>
 
                     <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6, alignItems: 'center' }}>
-                      <span className="muted" style={{ fontSize: 11, textTransform: 'uppercase', letterSpacing: 0.4 }}>Hosts:</span>
+                      <span className="muted" style={{ fontSize: 12, textTransform: 'uppercase', letterSpacing: 0.4 }}>Hosts:</span>
                       {st.hosts.map((ip) => (
                         <button
                           key={ip}
@@ -1012,7 +1074,7 @@ export function WardenPage({
 
                     {st.tactics.length > 0 && (
                       <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6, alignItems: 'center' }}>
-                        <span className="muted" style={{ fontSize: 11, textTransform: 'uppercase', letterSpacing: 0.4 }}>ATT&amp;CK:</span>
+                        <span className="muted" style={{ fontSize: 12, textTransform: 'uppercase', letterSpacing: 0.4 }}>ATT&amp;CK:</span>
                         {st.tactics.map((t) => (
                           <button
                             key={t}
@@ -1113,10 +1175,10 @@ export function WardenPage({
                         }}
                       >
                         <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 6 }}>
-                          <span className="mono muted" style={{ fontSize: 11 }}>{cell.id}</span>
+                          <span className="mono muted" style={{ fontSize: 12 }}>{cell.id}</span>
                           <span
                             className={`pill ${isStrong ? 'pill-signal' : isBlind ? '' : 'pill-amber'}`}
-                            style={{ fontSize: 10 }}
+                            style={{ fontSize: 12 }}
                           >
                             {isBlind ? 'BLIND SPOT' : cell.coverage}
                           </span>
@@ -1124,7 +1186,7 @@ export function WardenPage({
                         <div style={{ fontSize: 13, fontWeight: 600, color: 'var(--text-primary, #f4f4f5)' }}>
                           {cell.name}
                         </div>
-                        <div className="mono muted" style={{ fontSize: 11, display: 'flex', justifyContent: 'space-between' }}>
+                        <div className="mono muted" style={{ fontSize: 12, display: 'flex', justifyContent: 'space-between' }}>
                           <span>{cell.builtin_rules} core + {cell.ext_rules} ext</span>
                           <span style={{ color: cell.alert_count > 0 ? (cell.crit_count > 0 ? '#f87171' : '#fbbf24') : undefined }}>
                             {cell.alert_count} alerts
@@ -1176,7 +1238,7 @@ export function WardenPage({
 
                 {(behaviorData?.whitelist || []).length > 0 && (
                   <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6, alignItems: 'center' }}>
-                    <span className="muted" style={{ fontSize: 11, textTransform: 'uppercase', letterSpacing: 0.4 }}>
+                    <span className="muted" style={{ fontSize: 12, textTransform: 'uppercase', letterSpacing: 0.4 }}>
                       Custom whitelist:
                     </span>
                     {(behaviorData?.whitelist || []).map((entry) => (
@@ -1415,7 +1477,7 @@ export function WardenPage({
                     key={preset}
                     type="button"
                     className="chip mono"
-                    style={{ fontSize: 11 }}
+                    style={{ fontSize: 12 }}
                     onClick={() => setLogQ(preset)}
                   >
                     {preset}
@@ -1703,7 +1765,7 @@ export function WardenPage({
                         <td>
                           <select
                             className="input mono"
-                            style={{ padding: '2px 6px', fontSize: 11 }}
+                            style={{ padding: '2px 6px', fontSize: 12 }}
                             value={r.severity}
                             disabled={!isAdmin}
                             aria-label={`Severity for SID ${r.sid}`}
@@ -1914,7 +1976,7 @@ export function WardenPage({
 
         {/* Bottom Inline Alert Inspector */}
         {mainTab === 'alerts' && selected && (
-          <div className="panel warden-inspector">
+          <div className="panel warden-inspector" ref={inspectorRef}>
             <div className="panel-head-plain">
               <div className="warden-inspector-head">
                 <span className="panel-title">Alert details</span>
@@ -1994,29 +2056,6 @@ export function WardenPage({
                     Save
                   </button>
                 </div>
-                <div className="warden-actions-row">
-                  <button
-                    type="button"
-                    className="btn btn-sm"
-                    onClick={() => onNavigate('dossier', selected.src_ip)}
-                  >
-                    Device profile
-                  </button>
-                  {isAdmin && (
-                    <button
-                      type="button"
-                      className="btn btn-sm btn-ember"
-                      onClick={() =>
-                        api
-                          .post(`/api/devices/${encodeURIComponent(selected.src_ip)}/arp-block`, { block: true })
-                          .then(() => push(`Isolated ${selected.src_ip}`))
-                          .catch((err) => push(err.message, 'error'))
-                      }
-                    >
-                      Block IP
-                    </button>
-                  )}
-                </div>
               </div>
             </div>
 
@@ -2054,69 +2093,26 @@ export function WardenPage({
                 </button>
                 <button
                   type="button"
-                  className="btn btn-sm btn-amber"
-                  onClick={async () => {
-                    try {
-                      const res = await api.post<{ proposals: typeof alertProposals }>(
-                        '/api/ai/alert-proposals',
-                        {
-                          sig_name: selected.sig_name,
-                          src_ip: selected.src_ip,
-                          dst_ip: selected.dst_ip,
-                          dst_port: selected.dst_port,
-                          description: selected.description,
-                        },
-                      );
-                      setAlertProposals(res.proposals || []);
-                      push(`Generated ${res.proposals?.length || 0} signed AI proposals`);
-                    } catch (err) {
-                      push(err instanceof Error ? err.message : 'Proposal generation failed', 'error');
-                    }
-                  }}
-                >
-                  AI Rule / Suppress / Hunt
-                </button>
-                {isAdmin && (
-                  <button
-                    type="button"
-                    className="btn btn-sm btn-ember"
-                    onClick={async () => {
-                      try {
-                        const res = await api.post<{ ok: boolean; summary: string }>(
-                          '/api/aegis/playbook-chain',
-                          {
-                            target_ip: selected.src_ip,
-                            reason: `${selected.sig_name} (${selected.severity})`,
-                          },
-                        );
-                        push(`AEGIS Playbook Chain: ${res.summary}`);
-                      } catch (err) {
-                        push(err instanceof Error ? err.message : 'Playbook chain failed', 'error');
-                      }
-                    }}
-                  >
-                    Playbook Chain
-                  </button>
-                )}
-                <button
-                  type="button"
                   className="btn btn-sm"
                   onClick={() => onNavigate('siphon', `ip == ${selected.src_ip}`)}
                 >
                   View packets
                 </button>
-                <button type="button" className="btn btn-sm" onClick={muteSelected}>
-                  Mute rule
-                </button>
                 {isAdmin && (
-                  <button
-                    type="button"
-                    className="btn btn-sm btn-ember"
-                    onClick={() => deleteAlert(selected)}
-                  >
-                    Delete
+                  <button type="button" className="btn btn-sm btn-ember" onClick={() => blockSource(selected)}>
+                    Block device
                   </button>
                 )}
+                <ActionMenu
+                  label="More actions for this alert"
+                  items={[
+                    { label: 'Device report', onClick: () => onNavigate('dossier', selected.src_ip) },
+                    { label: 'Suggest rule, mute or hunt (AI)', onClick: () => proposeForAlert(selected) },
+                    { label: 'Mute this rule for the device', onClick: muteSelected, disabled: !isAdmin },
+                    { label: 'Run playbook chain', onClick: () => runPlaybook(selected), disabled: !isAdmin, danger: true },
+                    { label: 'Delete alert', onClick: () => deleteAlert(selected), disabled: !isAdmin, danger: true },
+                  ]}
+                />
               </div>
             </div>
 
@@ -2153,7 +2149,7 @@ export function WardenPage({
                   >
                     <div style={{ minWidth: 0 }}>
                       <div style={{ fontSize: 12.5, fontWeight: 600 }}>{p.title}</div>
-                      <div className="mono muted truncate" style={{ fontSize: 11 }} title={p.value}>
+                      <div className="mono muted truncate" style={{ fontSize: 12 }} title={p.value}>
                         {p.value}
                       </div>
                     </div>

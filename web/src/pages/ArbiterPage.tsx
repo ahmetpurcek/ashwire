@@ -248,7 +248,7 @@ export function ArbiterPage({ isAdmin }: { isAdmin: boolean }) {
               <div className="warden-rail-sub">Website blocking &amp; speed limits</div>
             </div>
             <span className="arbiter-status-badge" data-active={stats.enabled}>
-              <span className={`dot ${stats.enabled ? 'dot-ember' : ''}`} aria-hidden="true" />
+              <span className={`dot ${stats.enabled ? 'dot-signal' : ''}`} aria-hidden="true" />
               {stats.enabled ? 'Active' : 'Paused'}
             </span>
           </div>

@@ -38,6 +38,9 @@ jobs:
           ctest --test-dir build-rel --output-on-failure
           ./build-rel/test_faz5_benchmark
 
+      - name: Use the web console in a browser (demo mode, desktop and phone)
+        run: node tests/ui/check.mjs build-rel/ashwire google-chrome
+
       - name: Build standalone ashwire-agent (desktop & headless) & ashwire-probe
         run: |
           cmake -S agent -B build-agent -DCMAKE_BUILD_TYPE=Release

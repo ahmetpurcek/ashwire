@@ -927,18 +927,18 @@ export function SiphonPage({
             >
               <div style={{ display: 'flex', alignItems: 'center', gap: 8, minWidth: 0, flexWrap: 'wrap' }}>
                 <FileArchive size={14} style={{ color: 'var(--amber)', flexShrink: 0 }} />
-                <span className="pill pill-amber mono" style={{ fontSize: 10.5 }}>
+                <span className="pill pill-amber mono" style={{ fontSize: 12 }}>
                   {loadedPcap.source === 'evidence' ? 'EVIDENCE PCAP' : 'OFFLINE PCAP'}
                 </span>
                 <span className="mono" style={{ fontWeight: 600, fontSize: 12.5, color: 'var(--text)' }}>
                   {loadedPcap.filename}
                 </span>
-                <span className="pill mono" style={{ fontSize: 10.5 }}>
+                <span className="pill mono" style={{ fontSize: 12 }}>
                   {loadedPcap.mode === 'ids_replay'
                     ? `WARDEN IDS Replay · ${loadedPcap.alerts} alert${loadedPcap.alerts === 1 ? '' : 's'}`
                     : 'Inspect Only'}
                 </span>
-                <span className="mono muted" style={{ fontSize: 11.5 }}>
+                <span className="mono muted" style={{ fontSize: 12 }}>
                   {formatNum(loadedPcap.packets)} pkts · {formatBytes(loadedPcap.bytes)}
                   {loadedPcap.span_sec > 0 ? ` · ${loadedPcap.span_sec.toFixed(1)}s span` : ''}
                   {loadedPcap.hosts > 0 ? ` · ${loadedPcap.hosts} hosts` : ''}
@@ -1559,16 +1559,16 @@ export function SiphonPage({
                         Clear
                       </button>
                     </div>
-                    <div className="mono muted" style={{ fontSize: 11 }}>
+                    <div className="mono muted" style={{ fontSize: 12 }}>
                       Isolated Alerts: {sandboxRep.alert_count} · Virtual-Clock C2 Beacons: {sandboxRep.beacon_count} (0 live alerts modified)
                     </div>
                     {sandboxRep.beacons.map((b, bi) => (
-                      <div key={bi} className="mono" style={{ fontSize: 11, color: '#fbbf24' }}>
+                      <div key={bi} className="mono" style={{ fontSize: 12, color: '#fbbf24' }}>
                         BEACON: {b}
                       </div>
                     ))}
                     {sandboxRep.alerts.slice(0, 8).map((a, ai) => (
-                      <div key={ai} className="mono" style={{ fontSize: 11 }}>
+                      <div key={ai} className="mono" style={{ fontSize: 12 }}>
                         [{a.severity}] {a.sig_name} ({a.src_ip} → {a.dst_ip}) {a.mitre_id}
                       </div>
                     ))}

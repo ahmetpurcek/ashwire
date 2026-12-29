@@ -331,6 +331,7 @@ export function AtlasPage({ status, isAdmin, onNavigate }: AtlasPageProps) {
   const [graph, setGraph] = useState<AtlasGraphResponse | null>(null);
   const lanCount = graph?.summary.lan_count ?? 0;
   const lanTotal = Math.max(lanCount, graph?.summary.lan_total ?? 0);
+  const blockedDevices = (graph?.nodes ?? []).filter((n) => n.is_blocked && !isExtNode(n) && !isWanNode(n)).length;
   const lanText = lanTotal > lanCount ? `${lanCount} of ${lanTotal}` : `${lanCount}`;
   const [viewMode, setViewMode] = useState<'3d' | 'top'>('3d');
   const [layout, setLayout] = useState(0); // 0=Orbit, 1=Layers, 2=Physics
@@ -1200,18 +1201,20 @@ export function AtlasPage({ status, isAdmin, onNavigate }: AtlasPageProps) {
                   </span>
                 </div>
                 <div className="kpi-card atlas-kpi-card">
-                  <span className="kpi-label">Threats</span>
+                  <span className="kpi-label">With alerts</span>
                   <span className="kpi-value atlas-kpi-num atlas-kpi-ember">
                     {graph?.summary.threat_nodes ?? 0}
                   </span>
-                  <span className="kpi-sub">alerts / CVEs</span>
+                  <span className="kpi-sub">devices and outside addresses</span>
                 </div>
                 <div className="kpi-card atlas-kpi-card">
                   <span className="kpi-label">Blocked</span>
                   <span className="kpi-value atlas-kpi-num atlas-kpi-ember">
-                    {graph?.summary.blocked_nodes ?? 0}
+                    {blockedDevices}
                   </span>
-                  <span className="kpi-sub">isolated / rules</span>
+                  <span className="kpi-sub">
+                    devices · {(graph?.summary.blocked_nodes ?? 0) - blockedDevices} outside addresses
+                  </span>
                 </div>
                 <div className="kpi-card atlas-kpi-card">
                   <span className="kpi-label">Live Traffic</span>

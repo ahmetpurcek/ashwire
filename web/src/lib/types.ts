@@ -53,6 +53,7 @@ export interface SystemStatus {
   watchlist_count: number;
   packets_processed: number;
   total_alerts: number;
+  open_alerts: number;
   agents_online: number;
   probes_online: number;
   netflow_running: boolean;
@@ -268,6 +269,8 @@ export interface WardenAlert {
 export interface WardenAlertsResponse {
   alerts: WardenAlert[];
   total: number;
+  /** all alerts not marked as a false alarm, whatever the filter */
+  open: { critical: number; high: number; medium: number; low: number; total: number };
   stats: { packets: number; alerts: number; suppressed: number; rules?: number };
 }
 

@@ -191,6 +191,9 @@ void ids_process_decrypted_payload(const char *src_ip, const char *dst_ip,
 
 /* GUI snapshot: son IDS_MAX_GUI_ALERTS uyarıyı düz diziye kopyalar */
 int  ids_get_alerts_snapshot(IdsGuiAlert *out, int max_count);
+/* Alerts nobody marked as a false alarm. Every screen shows this number. */
+typedef struct { int critical, high, medium, low, total; } IdsOpenAlerts;
+void ids_get_open_alerts(IdsOpenAlerts *out);
 void ids_clear_alerts(void);
 void ids_purge_alerts(void);
 

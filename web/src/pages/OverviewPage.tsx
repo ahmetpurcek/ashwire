@@ -4,20 +4,19 @@ import {
   Crosshair,
   Eye,
   EyeOff,
-  Globe,
-  Radar,
+  FileBarChart2,
   Radio,
   RefreshCw,
   Search,
   ShieldCheck,
   ShieldOff,
-  Sliders,
   X,
 } from 'lucide-react';
+import { ActionMenu } from '../components/ActionMenu';
 import { LongList } from '../components/LongList';
 import { api } from '../lib/api';
 import { ashWs } from '../lib/ws';
-import { formatNum, severityClass, visibilityLabel } from '../lib/format';
+import { visibilityLabel } from '../lib/format';
 import type { NavKey } from '../App';
 import type {
   DeviceItem,
@@ -26,6 +25,7 @@ import type {
   VisibilitySummary,
   WardenAlert,
   WardenAlertsResponse,
+  WardenRulesInfo,
 } from '../lib/types';
 import { RISK_HIGH, riskText, riskTone } from '../lib/risk';
 import { ConfirmDialog } from '../components/ConfirmDialog';
@@ -38,7 +38,13 @@ interface OverviewPageProps {
   onNavigate: (page: NavKey, param?: string) => void;
 }
 
-const TRIAGE_MAP = ['New', 'Reviewing', 'Confirmed', 'False Alarm'];
+interface TodoItem {
+  key: string;
+  tone: 'critical' | 'high' | 'info';
+  title: string;
+  detail: string;
+  action?: { label: string; run: () => void };
+}
 
 export function OverviewPage({ status, isAdmin, onNavigate }: OverviewPageProps) {
   const { push } = useToast();
@@ -49,8 +55,7 @@ export function OverviewPage({ status, isAdmin, onNavigate }: OverviewPageProps)
 
   const [search, setSearch] = useState('');
   const [devFilter, setDevFilter] = useState<'all' | 'watched' | 'blocked'>('all');
-  const [rightTopTab, setRightTopTab] = useState<'watchlist' | 'blocked'>('watchlist');
-  const [rightBotTab, setRightBotTab] = useState<'threats' | 'discovery'>('threats');
+  const [rules, setRules] = useState<WardenRulesInfo | null>(null);
   const [scanning, setScanning] = useState(false);
 
   const [confirmAction, setConfirmAction] = useState<{
@@ -63,7 +68,8 @@ export function OverviewPage({ status, isAdmin, onNavigate }: OverviewPageProps)
   const loadAll = useCallback(() => {
     api.get<DevicesResponse>('/api/devices').then(setDevicesResp).catch(() => {});
     api.get<VisibilitySummary>('/api/visibility/summary').then(setVis).catch(() => {});
-    api.get<WardenAlertsResponse>('/api/warden/alerts?limit=40').then(setAlertsResp).catch(() => {});
+    api.get<WardenAlertsResponse>('/api/warden/alerts?limit=200&sort=urgency').then(setAlertsResp).catch(() => {});
+    api.get<WardenRulesInfo>('/api/warden/rules').then(setRules).catch(() => {});
   }, []);
 
   useEffect(() => {
@@ -144,7 +150,25 @@ export function OverviewPage({ status, isAdmin, onNavigate }: OverviewPageProps)
           .filter((d) => d.arp_blocked)
           .map((d) => ({ ip: d.ip, mac: d.mac, blocked_at: 'Active' }));
 
-  const filteredDevices = allDevices.filter((d) => {
+  /* A blocked device that is switched off is not in the scan, and still has to be unblockable. */
+  const offlineBlocked: DeviceItem[] = blockedList
+    .filter((b) => !allDevices.some((d) => d.ip === b.ip))
+    .map((b) => ({
+      ip: b.ip,
+      mac: b.mac,
+      hostname: '',
+      vendor: '',
+      type: 'Not on the network now',
+      is_gateway: false,
+      is_local: false,
+      risk: 0,
+      watched: false,
+      arp_blocked: true,
+      visibility: '',
+      scope_mode: '',
+    }));
+
+  const filteredDevices = (devFilter === 'blocked' ? [...allDevices, ...offlineBlocked] : allDevices).filter((d) => {
     if (devFilter === 'watched' && !d.watched) return false;
     if (devFilter === 'blocked' && !d.arp_blocked) return false;
     const q = search.trim().toLowerCase();
@@ -158,15 +182,95 @@ export function OverviewPage({ status, isAdmin, onNavigate }: OverviewPageProps)
   });
 
   const alerts: WardenAlert[] = alertsResp?.alerts || [];
-  const activeAlerts = alerts.filter((a) => a.status !== 3);
-  const critCount = activeAlerts.filter((a) => a.severity.toUpperCase() === 'CRITICAL').length;
-  const highCount = activeAlerts.filter((a) => a.severity.toUpperCase() === 'HIGH').length;
+  const openAlerts = alertsResp?.open ?? { critical: 0, high: 0, medium: 0, low: 0, total: 0 };
   const totalVis = Math.max(1, vis?.total_devices || allDevices.length || 1);
   const visPercent = Math.min(100, Math.round(((vis?.monitored_devices ?? 0) / totalVis) * 100));
   const displayCoverage = vis?.coverage_percent ?? visPercent;
   const visHealthy = displayCoverage >= 70;
   const hybridNdr =
     (status?.agents_online ?? 0) > 0 || (status?.probes_online ?? 0) > 0 || Boolean(status?.netflow_running);
+
+  const todo = buildTodo();
+
+  /** What needs a person now, the most urgent first. */
+  function buildTodo(): TodoItem[] {
+    const out: TodoItem[] = [];
+    if (!devicesResp || !alertsResp) return out;
+
+    const nameOf = (ip: string) => allDevices.find((d) => d.ip === ip)?.hostname;
+    const groups = new Map<string, WardenAlert[]>();
+    for (const a of alerts) {
+      if (a.status === 3 || !/^(critical|high)$/i.test(a.severity)) continue;
+      groups.set(a.src_ip, [...(groups.get(a.src_ip) ?? []), a]);
+    }
+    const crit = (g: WardenAlert[]) => g.filter((a) => a.severity.toUpperCase() === 'CRITICAL').length;
+    for (const [ip, g] of [...groups].sort(([, a], [, b]) => crit(b) - crit(a) || b.length - a.length)) {
+      const sigs = [...new Set(g.map((a) => a.sig_name))];
+      const n = crit(g);
+      out.push({
+        key: `alerts-${ip}`,
+        tone: n > 0 ? 'critical' : 'high',
+        title: `${nameOf(ip) ? `${nameOf(ip)} (${ip})` : ip}: ${[
+          n > 0 && `${n} critical`,
+          g.length > n && `${g.length - n} high`,
+        ]
+          .filter(Boolean)
+          .join(', ')}`,
+        detail: sigs.slice(0, 2).join(' · ') + (sigs.length > 2 ? ` · ${sigs.length - 2} more` : ''),
+        action: { label: 'Review', run: () => onNavigate('warden', g.length === 1 && g[0].seq > 0 ? String(g[0].seq) : ip) },
+      });
+    }
+    const pending = status?.aegis_pending ?? 0;
+    if (pending > 0)
+      out.push({
+        key: 'aegis',
+        tone: 'high',
+        title: `${pending} response${pending === 1 ? '' : 's'} waiting for approval`,
+        detail: 'AEGIS prepared them and does nothing until somebody decides.',
+        action: { label: 'Decide', run: () => onNavigate('aegis') },
+      });
+    if (allDevices.length <= 1)
+      out.push({
+        key: 'scan',
+        tone: 'info',
+        title: 'Find the devices on this network',
+        detail: 'Nothing but this computer is known yet.',
+        action: isAdmin ? { label: scanning ? 'Scanning' : 'Scan', run: triggerScan } : undefined,
+      });
+    else if (watchedDevices.length === 0)
+      out.push({
+        key: 'watch',
+        tone: 'info',
+        title: 'Choose the devices to watch',
+        detail: 'WARDEN raises alerts for watched devices. Use the eye in the list, or Watch all.',
+      });
+    if (status && status.capture_mode === 0 && !status.demo_mode)
+      out.push({
+        key: 'start',
+        tone: 'info',
+        title: 'Monitoring is stopped',
+        detail: 'No traffic is inspected. Use Start at the top of the page.',
+      });
+    const unseen = (vis?.total_devices ?? 0) - (vis?.monitored_devices ?? 0);
+    if (watchedDevices.length > 0 && unseen > 0)
+      out.push({
+        key: 'coverage',
+        tone: 'info',
+        title: `Traffic of ${devicesText(unseen)} is not visible`,
+        detail: 'An agent, a mirror port or flow records from the router make it visible.',
+        action: { label: 'Add source', run: () => onNavigate('sensors') },
+      });
+    const failed = (rules?.feeds ?? []).filter((x) => x.state === 'failed');
+    if (failed.length > 0)
+      out.push({
+        key: 'feeds',
+        tone: 'info',
+        title: `${failed.length} threat list${failed.length === 1 ? '' : 's'} could not be updated`,
+        detail: `${failed.map((x) => x.name).join(', ')}. The previous version stays in use.`,
+        action: { label: 'Open WARDEN', run: () => onNavigate('warden') },
+      });
+    return out;
+  }
 
   function onCellKeyDown(e: React.KeyboardEvent, dest: NavKey) {
     if (e.key === 'Enter' || e.key === ' ') {
@@ -182,7 +286,7 @@ export function OverviewPage({ status, isAdmin, onNavigate }: OverviewPageProps)
         <div className="dash-metric-cell">
           <div className="kpi-head">
             <span className="kpi-label">
-              <span className="dot dot-amber" aria-hidden="true" /> Connected devices
+              <span className="dot dot-steel" aria-hidden="true" /> Connected devices
             </span>
             {isAdmin && (
               <button type="button" className="btn btn-sm btn-ghost" disabled={scanning} onClick={triggerScan}>
@@ -213,27 +317,27 @@ export function OverviewPage({ status, isAdmin, onNavigate }: OverviewPageProps)
           <div className="kpi-head">
             <span className="kpi-label">
               <span
-                className={`dot ${activeAlerts.length > 0 ? 'dot-ember' : 'dot-signal'}`}
+                className={`dot ${openAlerts.total > 0 ? 'dot-ember' : 'dot-signal'}`}
                 aria-hidden="true"
               />
-              Active threats
+              Open alerts
             </span>
-            <span className="kpi-action-cue" data-tone={activeAlerts.length > 0 ? 'crimson' : undefined}>
-              {activeAlerts.length > 0 ? 'Inspect' : 'Clear'}
+            <span className="kpi-action-cue" data-tone={openAlerts.total > 0 ? 'crimson' : undefined}>
+              {openAlerts.total > 0 ? 'Inspect' : 'Clear'}
               <ArrowRight size={14} strokeWidth={1.5} aria-hidden="true" />
             </span>
           </div>
-          <span className={`kpi-value ${activeAlerts.length > 0 ? 'kpi-value-ember' : 'kpi-value-signal'}`}>
-            {activeAlerts.length}
+          <span className={`kpi-value ${openAlerts.total > 0 ? 'kpi-value-ember' : 'kpi-value-signal'}`}>
+            {openAlerts.total}
           </span>
           <div className="kpi-inline-stats">
-            <span className="kpi-inline-stat" data-alert={critCount > 0}>
-              {critCount} critical
+            <span className="kpi-inline-stat" data-alert={openAlerts.critical > 0}>
+              {openAlerts.critical} critical
             </span>
             <span>·</span>
-            <span>{highCount} high</span>
+            <span>{openAlerts.high} high</span>
             <span>·</span>
-            <span>{formatNum(status?.packets_processed ?? 0)} pkts</span>
+            <span>{openAlerts.medium + openAlerts.low} lower</span>
           </div>
         </div>
 
@@ -353,7 +457,24 @@ export function OverviewPage({ status, isAdmin, onNavigate }: OverviewPageProps)
                   </button>
                 )}
               </div>
-              {isAdmin && (
+              {isAdmin && devFilter === 'watched' && watchedDevices.length > 0 && (
+                <button
+                  type="button"
+                  className="btn btn-sm"
+                  onClick={() =>
+                    api
+                      .del('/api/scope/watchlist/all')
+                      .then(() => {
+                        push('Watchlist cleared');
+                        loadAll();
+                      })
+                      .catch((err) => push(err.message, 'error'))
+                  }
+                >
+                  Unwatch all
+                </button>
+              )}
+              {isAdmin && devFilter === 'all' && (
                 <button
                   type="button"
                   className="btn btn-sm dash-watch-all-btn"
@@ -385,7 +506,7 @@ export function OverviewPage({ status, isAdmin, onNavigate }: OverviewPageProps)
           </div>
 
           <div className="table-wrap panel-scroll-body">
-            <table className="data-table data-table-sticky dash-devices-table">
+            <table className="data-table data-table-sticky dash-devices-table table-cards">
               <colgroup>
                 <col className="dash-col-device" />
                 <col className="dash-col-vendor" />
@@ -399,7 +520,7 @@ export function OverviewPage({ status, isAdmin, onNavigate }: OverviewPageProps)
                   <th>Vendor &amp; MAC</th>
                   <th>Visibility</th>
                   <th>Risk</th>
-                  <th className="cell-right">Controls</th>
+                  <th aria-label="Actions" />
                 </tr>
               </thead>
               <tbody>
@@ -435,7 +556,7 @@ export function OverviewPage({ status, isAdmin, onNavigate }: OverviewPageProps)
                                   : d.risk >= RISK_HIGH
                                     ? 'dot-ember'
                                     : d.watched
-                                      ? 'dot-amber'
+                                      ? 'dot-steel'
                                       : 'dot-signal'
                               }`}
                               aria-hidden="true"
@@ -464,11 +585,11 @@ export function OverviewPage({ status, isAdmin, onNavigate }: OverviewPageProps)
                             ) : null}
                           </div>
                         </td>
-                        <td className="dash-cell-compact">
+                        <td className="dash-cell-compact dash-cell-vendor">
                           <div className="secondary truncate dash-vendor-name">{d.vendor || 'Unknown'}</div>
                           <div className="mono muted dash-mac-text">{d.mac || '—'}</div>
                         </td>
-                        <td className="dash-cell-compact">
+                        <td className="dash-cell-compact dash-cell-later">
                           <span
                             className={`pill dash-vis-pill ${
                               v.tone === 'badge-signal'
@@ -484,7 +605,7 @@ export function OverviewPage({ status, isAdmin, onNavigate }: OverviewPageProps)
                             {v.label}
                           </span>
                         </td>
-                        <td className="dash-cell-compact">
+                        <td className="dash-cell-compact dash-cell-later">
                           <div className="dash-risk-cell">
                             <span className="dash-risk-num" data-tone={tone} title={d.risk_label}>
                               {riskText(d.risk, d.risk_label)}
@@ -500,79 +621,61 @@ export function OverviewPage({ status, isAdmin, onNavigate }: OverviewPageProps)
                         </td>
                         <td className="cell-right dash-cell-controls" onClick={(e) => e.stopPropagation()}>
                           <div className="dash-controls-inline">
-                            <button
-                              type="button"
-                              className="dash-row-action"
-                              data-act="scan"
-                              onClick={() => onNavigate('sonar', d.ip)}
-                              title="Scan open ports & CVEs"
-                            >
-                              <Crosshair size={14} strokeWidth={1.5} aria-hidden="true" />
-                              Scan
-                            </button>
                             {isAdmin && (
-                              <>
-                                <button
-                                  type="button"
-                                  className="dash-row-action"
-                                  data-act="watch"
-                                  data-active={d.watched ? 'amber' : undefined}
-                                  onClick={() => toggleWatch(d)}
-                                  title="Watch this host for IDS alerts and packet capture"
-                                >
-                                  {d.watched ? (
-                                    <Eye size={14} strokeWidth={1.5} aria-hidden="true" />
-                                  ) : (
-                                    <EyeOff size={14} strokeWidth={1.5} aria-hidden="true" />
-                                  )}
-                                  {d.watched ? 'Watched' : 'Watch'}
-                                </button>
-                                <button
-                                  type="button"
-                                  className="dash-row-action"
-                                  data-act="mitm"
-                                  data-active={mitmActive ? 'amber' : undefined}
-                                  disabled={protectedHost}
-                                  title={
-                                    protectedHost
-                                      ? 'Router and local host are protected'
-                                      : 'Enable Active MITM inspection for this single host'
-                                  }
-                                  onClick={() =>
-                                    setConfirmAction({
-                                      device: d,
-                                      kind: 'mitm',
-                                      next: !mitmActive,
-                                    })
-                                  }
-                                >
-                                  <Radio size={14} strokeWidth={1.5} aria-hidden="true" />
-                                  MITM
-                                </button>
-                                <button
-                                  type="button"
-                                  className="dash-row-action"
-                                  data-act="block"
-                                  data-tone={d.arp_blocked ? 'restore' : 'danger'}
-                                  disabled={protectedHost}
-                                  title={
-                                    protectedHost
-                                      ? 'Router and local host cannot be isolated'
-                                      : 'Cut LAN access via ARP Black-Hole'
-                                  }
-                                  onClick={() =>
-                                    setConfirmAction({
-                                      device: d,
-                                      kind: 'arp-block',
-                                      next: !d.arp_blocked,
-                                    })
-                                  }
-                                >
-                                  <ShieldOff size={14} strokeWidth={1.5} aria-hidden="true" />
-                                  {d.arp_blocked ? 'Unblock' : 'Block'}
-                                </button>
-                              </>
+                              <button
+                                type="button"
+                                className="btn btn-sm btn-ghost dash-watch-btn"
+                                aria-pressed={d.watched}
+                                onClick={() => toggleWatch(d)}
+                                aria-label={d.watched ? `Stop watching ${d.ip}` : `Watch ${d.ip}`}
+                                title={
+                                  d.watched
+                                    ? 'Watched: WARDEN raises alerts for this device. Click to stop.'
+                                    : 'Watch this device for alerts and packet capture'
+                                }
+                              >
+                                {d.watched ? (
+                                  <Eye size={16} strokeWidth={1.5} aria-hidden="true" />
+                                ) : (
+                                  <EyeOff size={16} strokeWidth={1.5} aria-hidden="true" />
+                                )}
+                              </button>
                             )}
+                            <ActionMenu
+                              label={`Actions for ${d.ip}`}
+                              items={[
+                                {
+                                  label: 'Open report',
+                                  icon: <FileBarChart2 size={14} strokeWidth={1.5} aria-hidden="true" />,
+                                  onClick: () => onNavigate('dossier', d.ip),
+                                },
+                                {
+                                  label: 'Scan ports and CVEs',
+                                  icon: <Crosshair size={14} strokeWidth={1.5} aria-hidden="true" />,
+                                  onClick: () => onNavigate('sonar', d.ip),
+                                },
+                                ...(isAdmin
+                                  ? [
+                                      {
+                                        label: mitmActive ? 'Stop redirecting traffic (MITM)' : 'Redirect traffic (MITM)',
+                                        icon: <Radio size={14} strokeWidth={1.5} aria-hidden="true" />,
+                                        disabled: protectedHost,
+                                        title: protectedHost ? 'Router and local host are protected' : undefined,
+                                        onClick: () => setConfirmAction({ device: d, kind: 'mitm' as const, next: !mitmActive }),
+                                      },
+                                      {
+                                        label: d.arp_blocked ? 'Unblock' : 'Block',
+                                        icon: <ShieldOff size={14} strokeWidth={1.5} aria-hidden="true" />,
+                                        danger: !d.arp_blocked,
+                                        disabled: protectedHost,
+                                        title: protectedHost ? 'Router and local host cannot be isolated' : undefined,
+                                        onClick: () =>
+                                          setConfirmAction({ device: d, kind: 'arp-block' as const, next: !d.arp_blocked }),
+                                      },
+                                    ]
+                                  : []),
+                              ]}
+                            />
                           </div>
                         </td>
                       </tr>
@@ -585,258 +688,45 @@ export function OverviewPage({ status, isAdmin, onNavigate }: OverviewPageProps)
           </div>
         </div>
 
-        {/* Right Column */}
-        <div className="console-work">
-          <div className="panel panel-flush dash-right-top">
-            <div className="panel-head">
-              <div className="tab-strip" role="tablist" aria-label="Scope views">
-                <button
-                  type="button"
-                  role="tab"
-                  aria-selected={rightTopTab === 'watchlist'}
-                  className="tab-strip-btn"
-                  data-active={rightTopTab === 'watchlist'}
-                  onClick={() => setRightTopTab('watchlist')}
-                >
-                  Watchlist <span className="tab-strip-count">{watchedDevices.length}</span>
-                </button>
-                <button
-                  type="button"
-                  role="tab"
-                  aria-selected={rightTopTab === 'blocked'}
-                  className="tab-strip-btn"
-                  data-active={rightTopTab === 'blocked'}
-                  onClick={() => setRightTopTab('blocked')}
-                >
-                  Blocked <span className="tab-strip-count">{blockedList.length}</span>
-                </button>
-              </div>
-              {isAdmin && rightTopTab === 'watchlist' && watchedDevices.length > 0 && (
-                <button
-                  type="button"
-                  className="btn btn-sm btn-ghost"
-                  onClick={() =>
-                    api
-                      .del('/api/scope/watchlist/all')
-                      .then(() => {
-                        push('Watchlist cleared');
-                        loadAll();
-                      })
-                      .catch((err) => push(err.message, 'error'))
-                  }
-                >
-                  Clear
-                </button>
-              )}
-            </div>
-
-            <div className="panel-scroll-body dash-list-body">
-              {rightTopTab === 'watchlist' ? (
-                watchedDevices.length === 0 ? (
-                  <div className="empty-state dash-empty-centered">
-                    <Eye size={16} strokeWidth={1.5} aria-hidden="true" />
-                    <span className="empty-state-title">Watchlist is empty</span>
-                    <span>
-                      Select Watch on any device or Watch all to focus capture and Warden alerts on those hosts
-                    </span>
-                  </div>
-                ) : (
-                  <LongList items={watchedDevices}>
-{(d) => (
-                    <div key={d.ip} className="dash-flat-row">
-                      <div className="dash-watch-info">
-                        <span
-                          className={`dot ${d.risk >= RISK_HIGH ? 'dot-ember' : 'dot-amber'}`}
-                          aria-hidden="true"
-                        />
-                        <span className="mono dash-watch-ip">{d.ip}</span>
-                        <span className="mono muted truncate dash-watch-host">{d.hostname || d.mac}</span>
-                      </div>
-                      {isAdmin && (
-                        <button
-                          type="button"
-                          className="btn btn-ghost btn-sm"
-                          onClick={() => toggleWatch(d)}
-                          aria-label={`Unwatch ${d.ip}`}
-                        >
-                          <X size={14} strokeWidth={1.5} aria-hidden="true" />
-                        </button>
-                      )}
-                    </div>
-                  )}
-</LongList>
-                )
-              ) : blockedList.length === 0 ? (
-                <div className="empty-state dash-empty-centered">
-                  <ShieldCheck size={16} strokeWidth={1.5} aria-hidden="true" />
-                  <span className="empty-state-title">No devices isolated</span>
-                  <span>Devices isolated via ARP Black-Hole appear here with 1-click Unblock</span>
-                </div>
-              ) : (
-                blockedList.map((b) => {
-                  const dev = allDevices.find((x) => x.ip === b.ip) || {
-                    ip: b.ip,
-                    mac: b.mac,
-                    hostname: '',
-                    vendor: '',
-                    type: '',
-                    is_gateway: false,
-                    is_local: false,
-                    risk: 0,
-                    watched: false,
-                    arp_blocked: true,
-                    visibility: '',
-                    scope_mode: '',
-                  };
-                  return (
-                    <div key={b.ip} className="dash-flat-row">
-                      <div>
-                        <div className="mono dash-blocked-ip">{b.ip}</div>
-                        <div className="mono muted dash-blocked-meta">
-                          {b.mac || '—'} · Blocked {b.blocked_at || 'active'}
-                        </div>
-                      </div>
-                      {isAdmin && (
-                        <button
-                          type="button"
-                          className="btn btn-sm btn-white"
-                          onClick={() => setConfirmAction({ device: dev, kind: 'arp-block', next: false })}
-                        >
-                          Unblock
-                        </button>
-                      )}
-                    </div>
-                  );
-                })
-              )}
-            </div>
+        <div className="panel panel-flush panel-grow dash-todo">
+          <div className="panel-head">
+            <span className="panel-title">What needs you now</span>
+            <button type="button" className="btn btn-sm btn-ghost" onClick={() => onNavigate('warden')}>
+              All alerts <ArrowRight size={14} strokeWidth={1.5} aria-hidden="true" />
+            </button>
           </div>
-
-          <div className="panel panel-flush panel-grow">
-            <div className="panel-head">
-              <div className="tab-strip" role="tablist" aria-label="Threat and action views">
-                <button
-                  type="button"
-                  role="tab"
-                  aria-selected={rightBotTab === 'threats'}
-                  className="tab-strip-btn"
-                  data-active={rightBotTab === 'threats'}
-                  onClick={() => setRightBotTab('threats')}
-                >
-                  Recent threats <span className="tab-strip-count">{activeAlerts.length}</span>
-                </button>
-                <button
-                  type="button"
-                  role="tab"
-                  aria-selected={rightBotTab === 'discovery'}
-                  className="tab-strip-btn"
-                  data-active={rightBotTab === 'discovery'}
-                  onClick={() => setRightBotTab('discovery')}
-                >
-                  Quick actions
-                </button>
+          <div className="panel-scroll-body dash-list-body">
+            {todo.length === 0 ? (
+              <div className="empty-state dash-empty-centered">
+                <ShieldCheck size={16} strokeWidth={1.5} aria-hidden="true" />
+                <span className="empty-state-title">
+                  {alertsResp && devicesResp ? 'Nothing needs you now' : 'Loading'}
+                </span>
+                {alertsResp && devicesResp && (
+                  <span>
+                    {openAlerts.total > 0
+                      ? `${openAlerts.total} less urgent alert${openAlerts.total === 1 ? '' : 's'} can wait in WARDEN.`
+                      : 'No open alerts.'}
+                  </span>
+                )}
               </div>
-              <button type="button" className="btn btn-sm btn-ghost" onClick={() => onNavigate('warden')}>
-                Open Warden <ArrowRight size={14} strokeWidth={1.5} aria-hidden="true" />
-              </button>
-            </div>
-
-            <div className="panel-scroll-body dash-list-body">
-              {rightBotTab === 'threats' ? (
-                activeAlerts.length === 0 ? (
-                  <div className="empty-state dash-empty-centered">
-                    <ShieldCheck size={16} strokeWidth={1.5} aria-hidden="true" />
-                    <span className="empty-state-title">No active threats detected</span>
-                    <span>
-                      Subnet {devicesResp?.network_range || status?.network_range || 'LAN'} is clear. Start monitoring
-                      or deploy endpoint agents in Sensors for deeper visibility.
-                    </span>
-                    <div className="dash-empty-actions">
-                      <button type="button" className="btn btn-sm btn-white" onClick={() => onNavigate('sensors')}>
-                        Deploy agent
-                      </button>
-                      <button type="button" className="btn btn-sm" onClick={() => onNavigate('atlas')}>
-                        Open 3D Atlas
-                      </button>
+            ) : (
+              <LongList items={todo} step={50}>
+                {(t) => (
+                  <div key={t.key} className="dash-todo-item" data-tone={t.tone}>
+                    <div className="dash-todo-text">
+                      <span className="dash-todo-title">{t.title}</span>
+                      <span className="dash-todo-detail">{t.detail}</span>
                     </div>
-                  </div>
-                ) : (
-                  activeAlerts.slice(0, 12).map((a) => (
-                    <button
-                      key={`${a.seq}-${a.index}`}
-                      type="button"
-                      className="dash-threat-item"
-                      data-sev={a.severity.toUpperCase()}
-                      onClick={() => onNavigate('warden')}
-                    >
-                      <div className="dash-threat-head">
-                        <div className="dash-threat-title-group">
-                          <span className={`pill ${severityClass(a.severity)}`}>{a.severity}</span>
-                          <span className="dash-threat-sig">{a.sig_name}</span>
-                        </div>
-                        <span className="dash-threat-triage">{TRIAGE_MAP[a.status] || 'New'}</span>
-                      </div>
-                      <span className="dash-threat-route">
-                        {a.src_ip}
-                        {a.src_port > 0 ? `:${a.src_port}` : ''} → {a.dst_ip}
-                        {a.dst_port > 0 ? `:${a.dst_port}` : ''}
-                      </span>
-                      <span className="dash-threat-desc">{a.description}</span>
-                    </button>
-                  ))
-                )
-              ) : (
-                <div className="dash-quick-list">
-                  {(
-                    [
-                      {
-                        title: '3D Atlas topology',
-                        desc: 'Inspect live connections, attack paths, and GeoIP',
-                        nav: 'atlas' as NavKey,
-                        icon: Globe,
-                      },
-                      {
-                        title: 'Sonar CVE scan',
-                        desc: 'Scan LAN hosts for open ports and known CVEs',
-                        nav: 'sonar' as NavKey,
-                        icon: Crosshair,
-                      },
-                      {
-                        title: 'Arbiter policy',
-                        desc: 'Block domains and enforce tc/HTB speed limits',
-                        nav: 'arbiter' as NavKey,
-                        icon: Sliders,
-                      },
-                      {
-                        title: '1-click sensors',
-                        desc: 'Install Windows/Linux agents or NetFlow',
-                        nav: 'sensors' as NavKey,
-                        icon: Radar,
-                      },
-                    ] as const
-                  ).map((qa) => {
-                    const Icon = qa.icon;
-                    return (
-                      <button
-                        key={qa.title}
-                        type="button"
-                        className="dash-quick-row"
-                        onClick={() => onNavigate(qa.nav)}
-                      >
-                        <div className="dash-quick-main">
-                          <Icon size={16} strokeWidth={1.5} className="dash-quick-icon" aria-hidden="true" />
-                          <div>
-                            <div className="dash-action-title">{qa.title}</div>
-                            <div className="dash-action-desc">{qa.desc}</div>
-                          </div>
-                        </div>
-                        <ArrowRight size={14} strokeWidth={1.5} color="var(--color-muted-foreground)" aria-hidden="true" />
+                    {t.action && (
+                      <button type="button" className="btn btn-sm" onClick={t.action.run}>
+                        {t.action.label}
                       </button>
-                    );
-                  })}
-                </div>
-              )}
-            </div>
+                    )}
+                  </div>
+                )}
+              </LongList>
+            )}
           </div>
         </div>
       </div>

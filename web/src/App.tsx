@@ -19,6 +19,7 @@ import {
 } from 'lucide-react';
 import { api, setCsrfToken } from './lib/api';
 import { ashWs } from './lib/ws';
+import { readRoute, routeHash, type Route } from './lib/route';
 import { formatNum, formatUptime } from './lib/format';
 import type { AuthMe, SystemStatus } from './lib/types';
 import { BrandMark } from './components/BrandMark';
@@ -72,10 +73,7 @@ export function App() {
   const [clock, setClock] = useState(() => new Date().toLocaleTimeString('en-GB', { hour12: false }));
   const [mobileOpen, setMobileOpen] = useState(false);
 
-  const [page, setPage] = useState<NavKey>('dashboard');
-  const [siphonFilter, setSiphonFilter] = useState('');
-  const [sonarTarget, setSonarTarget] = useState('');
-  const [dossierTarget, setDossierTarget] = useState('');
+  const [{ page, param }, setRoute] = useState<Route>(readRoute);
   const [aiOpen, setAiOpen] = useState(false);
   const [aiSeedPrompt, setAiSeedPrompt] = useState('');
 
@@ -100,6 +98,16 @@ export function App() {
     const ct = window.setInterval(() => setClock(new Date().toLocaleTimeString('en-GB', { hour12: false })), 1000);
     return () => window.clearInterval(ct);
   }, [loadAuth]);
+
+  useEffect(() => {
+    const onHash = () => setRoute(readRoute());
+    window.addEventListener('hashchange', onHash);
+    return () => window.removeEventListener('hashchange', onHash);
+  }, []);
+
+  useEffect(() => {
+    document.title = `${PAGE_TITLES[page]} · Ashwire`;
+  }, [page]);
 
   useEffect(() => {
     if (!mobileOpen) return;
@@ -127,6 +135,7 @@ export function App() {
                 device_count: ev.data.devices ?? prev.device_count,
                 packets_processed: ev.data.packets ?? prev.packets_processed,
                 total_alerts: ev.data.alerts ?? prev.total_alerts,
+                open_alerts: ev.data.open_alerts ?? prev.open_alerts,
                 agents_online: ev.data.agents_online ?? prev.agents_online,
                 probes_online: ev.data.probes_online ?? prev.probes_online,
                 netflow_running: Boolean(ev.data.netflow_running),
@@ -147,10 +156,9 @@ export function App() {
   }, [me?.authenticated, loadStatus]);
 
   function handleNavigate(next: NavKey, param?: string) {
-    if (next === 'siphon' && param) setSiphonFilter(param);
-    if (next === 'sonar' && param) setSonarTarget(param);
-    if (next === 'dossier' && param) setDossierTarget(param);
-    setPage(next);
+    const hash = routeHash(next, param);
+    if (window.location.hash === hash) setRoute({ page: next, param: param ?? '' });
+    else window.location.hash = hash;
     setMobileOpen(false);
   }
 
@@ -220,8 +228,8 @@ export function App() {
       key: 'warden',
       label: 'Warden IDS',
       icon: ShieldAlert,
-      count: status?.total_alerts || undefined,
-      countTone: (status?.total_alerts ?? 0) > 0 ? 'nav-count-ember' : undefined,
+      count: status?.open_alerts || undefined,
+      countTone: (status?.open_alerts ?? 0) > 0 ? 'nav-count-ember' : undefined,
     },
     { key: 'siphon', label: 'Siphon Forensics', icon: Waves },
   ];
@@ -401,7 +409,7 @@ export function App() {
               (status?.demo_mode ? (
                 <span className="pill pill-amber topbar-demo-pill">
                   <span className="dot dot-amber" aria-hidden="true" />
-                  Demo Live Feed
+                  Demo<span className="topbar-btn-label"> live feed</span>
                 </span>
               ) : (
                 <button
@@ -410,7 +418,8 @@ export function App() {
                   onClick={toggleMonitoring}
                 >
                   {capturing ? <Square size={11} aria-hidden="true" /> : <Play size={11} aria-hidden="true" />}
-                  {capturing ? 'Stop Monitoring' : 'Start Monitoring'}
+                  {capturing ? 'Stop' : 'Start'}
+                  <span className="topbar-btn-label">monitoring</span>
                 </button>
               ))}
 
@@ -418,9 +427,10 @@ export function App() {
               type="button"
               className="btn btn-sm topbar-action-btn"
               onClick={() => setAiOpen(true)}
+              aria-label="AI Analyst"
             >
               <Bot size={14} strokeWidth={1.5} aria-hidden="true" />
-              AI Analyst
+              <span className="topbar-btn-label">AI Analyst</span>
             </button>
 
             <span className="hud-clock" aria-label="Local console time">
@@ -435,14 +445,14 @@ export function App() {
           <div key={page} className="page-stage-view">
             {page === 'dashboard' && <OverviewPage status={status} isAdmin={isAdmin} onNavigate={handleNavigate} />}
             {page === 'atlas' && <AtlasPage status={status} isAdmin={isAdmin} onNavigate={handleNavigate} />}
-            {page === 'warden' && <WardenPage isAdmin={isAdmin} onNavigate={handleNavigate} onAskAi={handleAskAi} />}
+            {page === 'warden' && <WardenPage isAdmin={isAdmin} param={param} onNavigate={handleNavigate} onAskAi={handleAskAi} />}
             {page === 'sensors' && <SensorsPage isAdmin={isAdmin} />}
-            {page === 'siphon' && <SiphonPage isAdmin={isAdmin} initialFilter={siphonFilter} confirmStart={confirmStart} />}
-            {page === 'sonar' && <SonarPage isAdmin={isAdmin} initialTarget={sonarTarget} />}
+            {page === 'siphon' && <SiphonPage isAdmin={isAdmin} initialFilter={param} confirmStart={confirmStart} />}
+            {page === 'sonar' && <SonarPage isAdmin={isAdmin} initialTarget={param} />}
             {page === 'arbiter' && <ArbiterPage isAdmin={isAdmin} />}
             {page === 'aegis' && <AegisPage isAdmin={isAdmin} />}
             {page === 'dossier' && (
-              <ReportsPage initialTarget={dossierTarget} onNavigate={handleNavigate} onAskAi={handleAskAi} />
+              <ReportsPage initialTarget={param} onNavigate={handleNavigate} onAskAi={handleAskAi} />
             )}
             {page === 'settings' && <SettingsPage status={status} isAdmin={isAdmin} />}
           </div>

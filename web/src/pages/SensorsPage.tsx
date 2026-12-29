@@ -456,7 +456,7 @@ export function SensorsPage({ isAdmin }: { isAdmin: boolean }) {
                               >
                                 {a.mtls_verified ? 'mTLS' : 'HMAC'}
                               </span>
-                              <span className="mono muted" style={{ fontSize: 11 }}>
+                              <span className="mono muted" style={{ fontSize: 12 }}>
                                 {a.telemetry_mode || 'proc'}
                               </span>
                             </span>
@@ -514,7 +514,7 @@ export function SensorsPage({ isAdmin }: { isAdmin: boolean }) {
                     <Shield size={14} strokeWidth={1.6} aria-hidden="true" />
                     Persistent Local CA &amp; mTLS Certificates
                   </div>
-                  <div className="mono muted" style={{ fontSize: 11 }}>
+                  <div className="mono muted" style={{ fontSize: 12 }}>
                     CA: {pki?.ca.ca_fp ? `${pki.ca.ca_fp.slice(0, 20)}…` : 'initializing'} · Active: {pki?.ca.active_count ?? 0} · Revoked: {pki?.ca.revoked_count ?? 0}
                   </div>
                 </div>
@@ -763,7 +763,7 @@ export function SensorsPage({ isAdmin }: { isAdmin: boolean }) {
                             {ev.pproc ? `${ev.pproc}(${ev.ppid}) → ` : ''}
                             <strong>{ev.proc}</strong>({ev.pid})
                             {ev.suspicious && (
-                              <span className="pill pill-critical" style={{ marginLeft: 6, fontSize: 10 }}>
+                              <span className="pill pill-critical" style={{ marginLeft: 6, fontSize: 12 }}>
                                 SUSPICIOUS
                               </span>
                             )}
@@ -849,7 +849,7 @@ export function SensorsPage({ isAdmin }: { isAdmin: boolean }) {
             <div className="sensors-section" style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
               <div className="panel-head-plain">
                 <span className="field-label">Authorized Exporter Allowlist</span>
-                <span className="mono muted" style={{ fontSize: 11 }}>
+                <span className="mono muted" style={{ fontSize: 12 }}>
                   {(flows?.allowlist?.length ?? 0) === 0 ? 'Any router' : `${flows?.allowlist?.length} allowed`}
                 </span>
               </div>
@@ -1047,7 +1047,7 @@ export function SensorsPage({ isAdmin }: { isAdmin: boolean }) {
                           <td className="sensors-probe-name">
                             {p.name}
                             {p.cert_fp && (
-                              <div className="mono muted" style={{ fontSize: 10 }} title={`SHA-256 TLS FP: ${p.cert_fp}`}>
+                              <div className="mono muted" style={{ fontSize: 12 }} title={`SHA-256 TLS FP: ${p.cert_fp}`}>
                                 FP {p.cert_fp.slice(0, 12)}…
                               </div>
                             )}

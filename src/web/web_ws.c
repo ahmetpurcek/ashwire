@@ -231,14 +231,18 @@ static void ws_emit_system_metrics(int device_count) {
     FullStats fms;
     full_monitor_get_stats(&fms);
 
+    IdsOpenAlerts open_al;
+    ids_get_open_alerts(&open_al);
+
     char payload[512];
     snprintf(payload, sizeof(payload),
-             "{\"devices\":%d,\"packets\":%llu,\"alerts\":%llu,\"active_flows\":%u,"
+             "{\"devices\":%d,\"packets\":%llu,\"alerts\":%llu,\"open_alerts\":%d,\"active_flows\":%u,"
              "\"agents_online\":%d,\"probes_online\":%d,\"netflow_running\":%d,"
              "\"aegis_pending\":%d,\"aegis_active\":%d,\"capture_mode\":%d,\"siphon_pkts\":%d}",
              device_count,
              (unsigned long long)g_ids.total_pkts_processed,
              (unsigned long long)g_ids.total_alerts,
+             open_al.total,
              g_ids.active_flows,
              ast.connected_agents,
              pst.connected,

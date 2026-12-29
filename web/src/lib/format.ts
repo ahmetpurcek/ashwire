@@ -66,7 +66,9 @@ export function hexToAscii(hex: string): string {
 export function severityClass(sev: string): string {
   const s = (sev || '').toLowerCase();
   if (s.includes('crit') || s.includes('fail') || s.includes('block')) return 'pill-critical';
-  if (s.includes('high') || s.includes('med') || s.includes('warn') || s.includes('susp')) return 'pill-high';
+  if (s.includes('high')) return 'pill-high';
+  if (s.includes('med') || s.includes('warn') || s.includes('susp')) return 'pill-amber';
+  if (s === 'low') return 'pill-steel';
   if (s.includes('low') || s.includes('pass') || s.includes('clean') || s.includes('ok')) return 'pill-signal';
   return 'pill-steel';
 }

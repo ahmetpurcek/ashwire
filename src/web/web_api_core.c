@@ -375,6 +375,9 @@ static int handle_system_status(struct mg_connection *conn) {
     web_jb_kv_int(&b, &f, "watchlist_count", scope_count());
     web_jb_kv_uint(&b, &f, "packets_processed", (unsigned long long)g_ids.total_pkts_processed);
     web_jb_kv_uint(&b, &f, "total_alerts", (unsigned long long)g_ids.total_alerts);
+    IdsOpenAlerts open_al;
+    ids_get_open_alerts(&open_al);
+    web_jb_kv_int(&b, &f, "open_alerts", open_al.total);
     web_jb_kv_int(&b, &f, "agents_online", ast.connected_agents);
     web_jb_kv_int(&b, &f, "probes_online", pst.connected);
     web_jb_kv_bool(&b, &f, "netflow_running", fst.running);

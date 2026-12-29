@@ -87,6 +87,17 @@ static void append_hex(AiBuf *b, const unsigned char *data, size_t len, size_t m
 
 /* ==================== WARDEN ==================== */
 
+/* Sorts ascending: false alarms last, then by severity, then the newest first. */
+static uint32_t alert_urgency_key(const IdsGuiAlert *a, int i) {
+    return (uint32_t)(a->status == IDS_ALERT_STATUS_FALSEPOS) << 20 |
+           (uint32_t)(ASH_SEV_CRITICAL - ash_sev_parse(a->severity)) << 16 | (uint32_t)(0xFFFF - i);
+}
+
+static int cmp_u32(const void *pa, const void *pb) {
+    uint32_t a = *(const uint32_t *)pa, b = *(const uint32_t *)pb;
+    return (a > b) - (a < b);
+}
+
 static int handle_warden(struct mg_connection *conn, const WebReqCtx *ctx) {
     const char *m = ctx->method;
     const char *u = ctx->uri;
@@ -97,6 +108,11 @@ static int handle_warden(struct mg_connection *conn, const WebReqCtx *ctx) {
         web_get_query_param(conn, "direction", dir_f, sizeof(dir_f));
         web_get_query_param(conn, "q", q, sizeof(q));
         int scope_only = web_get_query_int(conn, "scope_only", 0);
+        char seq_f[24] = "", sort[16] = "";
+        web_get_query_param(conn, "seq", seq_f, sizeof(seq_f));
+        web_get_query_param(conn, "sort", sort, sizeof(sort));
+        const uint64_t only_seq = strtoull(seq_f, NULL, 10);
+        const int by_urgency = strcmp(sort, "urgency") == 0;
         int offset = web_get_query_int(conn, "offset", 0);
         int limit = web_get_query_int(conn, "limit", 100);
         if (offset < 0) offset = 0;
@@ -110,8 +126,13 @@ static int handle_warden(struct mg_connection *conn, const WebReqCtx *ctx) {
         AiBuf b; ai_buf_init(&b);
         ai_buf_append_str(&b, "{\"alerts\":[");
         int matched = 0, emitted = 0;
-        for (int i = 0; i < n; i++) {
+        uint32_t order[IDS_MAX_GUI_ALERTS];
+        for (int i = 0; i < n; i++) order[i] = by_urgency ? alert_urgency_key(&sn[i], i) : (uint32_t)i;
+        if (by_urgency) qsort(order, (size_t)n, sizeof(order[0]), cmp_u32);
+        for (int k = 0; k < n; k++) {
+            const int i = by_urgency ? 0xFFFF - (int)(order[k] & 0xFFFF) : (int)order[k];
             const IdsGuiAlert *a = &sn[i];
+            if (only_seq && a->alert_seq != only_seq) continue;
             if (scope_only && !scope_has(a->src_ip) && !scope_has(a->dst_ip)) continue;
             if (sev_f[0] && strcasecmp(a->severity, sev_f) != 0) continue;
             if (dir_f[0] && strcasecmp(ids_direction_name(a->direction), dir_f) != 0) continue;
@@ -155,7 +176,11 @@ static int handle_warden(struct mg_connection *conn, const WebReqCtx *ctx) {
             }
             matched++;
         }
-        ai_buf_appendf(&b, "],\"total\":%d,\"stats\":{\"packets\":%llu,\"alerts\":%llu,\"suppressed\":%llu,\"rules\":%d}}",
+        IdsOpenAlerts op;
+        ids_get_open_alerts(&op);
+        ai_buf_appendf(&b, "],\"open\":{\"critical\":%d,\"high\":%d,\"medium\":%d,\"low\":%d,\"total\":%d}",
+                       op.critical, op.high, op.medium, op.low, op.total);
+        ai_buf_appendf(&b, ",\"total\":%d,\"stats\":{\"packets\":%llu,\"alerts\":%llu,\"suppressed\":%llu,\"rules\":%d}}",
                        matched, (unsigned long long)g_ids.total_pkts_processed,
                        (unsigned long long)g_ids.total_alerts,
                        (unsigned long long)g_ids.suppressed_fps,

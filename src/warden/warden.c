@@ -6416,6 +6416,21 @@ int ids_get_alerts_snapshot(IdsGuiAlert *out, int max_count) {
     return n;
 }
 
+void ids_get_open_alerts(IdsOpenAlerts *out) {
+    memset(out, 0, sizeof(*out));
+    ids_lock();
+    for (int i = 0; i < g_alert_count; i++) {
+        if (g_alert_buf[i].status == IDS_ALERT_STATUS_FALSEPOS) continue;
+        int sev = ash_sev_parse(g_alert_buf[i].severity);
+        if (sev >= ASH_SEV_CRITICAL) out->critical++;
+        else if (sev == ASH_SEV_HIGH) out->high++;
+        else if (sev == ASH_SEV_MEDIUM) out->medium++;
+        else out->low++;
+        out->total++;
+    }
+    ids_unlock();
+}
+
 void ids_clear_alerts(void) {
     ids_lock();
     memset(g_alert_buf, 0, sizeof(g_alert_buf));
