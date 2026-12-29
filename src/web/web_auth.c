@@ -2,14 +2,17 @@
  * web_auth.c — Authentication, PBKDF2-HMAC-SHA256, Sessions, CSRF, Brute-Force & RBAC
  */
 #include "web_auth.h"
+#include "app_config.h"
 #include "demo.h"
 #include "platform.h"
 
 #include <ctype.h>
+#include <fcntl.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <time.h>
+#include <unistd.h>
 
 #ifdef HAVE_OPENSSL
 #include <openssl/crypto.h>
@@ -27,12 +30,13 @@ typedef struct {
 } BruteSlot;
 
 static BruteSlot        g_bf[BF_SLOTS];
-static platform_mutex_t g_auth_lock;
+static platform_mutex_t g_auth_lock, g_setup_lock;
 static int              g_auth_lock_init = 0;
 
 static void auth_lock_ensure(void) {
     if (!g_auth_lock_init) {
         platform_mutex_init(&g_auth_lock);
+        platform_mutex_init(&g_setup_lock);
         g_auth_lock_init = 1;
     }
 }
@@ -131,6 +135,84 @@ void web_auth_init(void) {
 
 int web_auth_is_configured(void) {
     return storage_web_user_count() > 0 ? 1 : 0;
+}
+
+/* ---- first administrator ---- */
+
+static const char k_code_abc[] = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";   /* 32, without I O 0 1 */
+/* 32^10 codes: guessing is hopeless, so there is no lockout that a stranger
+ * could use to keep the real administrator out. */
+
+static int setup_code_valid(const char *c) {
+    if (strlen(c) != WEB_SETUP_CODE_LEN) return 0;
+    for (int i = 0; i < WEB_SETUP_CODE_LEN; i++)
+        if (i == 5 ? c[i] != '-' : !strchr(k_code_abc, c[i])) return 0;
+    return 1;
+}
+
+static void setup_code_locked(char out[WEB_SETUP_CODE_LEN + 1]) {
+    static char code[WEB_SETUP_CODE_LEN + 1];
+    char path[512] = "", dir[448];
+    if (ash_config_dir(dir, sizeof(dir)) != 0 || ash_ensure_dir(dir, 0700) != 0 ||
+        ash_config_path("setup_code", path, sizeof(path)) != 0) path[0] = '\0';
+    if (!code[0] && path[0]) {
+        char line[32] = "";
+        int fd = open(path, O_RDONLY | O_CLOEXEC | O_NOFOLLOW);
+        ssize_t n = fd >= 0 ? read(fd, line, sizeof(line) - 1) : 0;
+        if (fd >= 0) close(fd);
+        line[n > 0 ? strcspn(line, "\r\n") : 0] = '\0';
+        if (setup_code_valid(line)) snprintf(code, sizeof(code), "%s", line);
+    }
+#ifdef HAVE_OPENSSL
+    unsigned char rnd[WEB_SETUP_CODE_LEN];
+    if (!code[0] && RAND_bytes(rnd, sizeof(rnd)) == 1) {
+        for (int i = 0; i < WEB_SETUP_CODE_LEN; i++) code[i] = i == 5 ? '-' : k_code_abc[rnd[i] & 31];
+        if (path[0]) unlink(path);
+        int fd = !path[0] ? -1 : open(path, O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC | O_NOFOLLOW, 0600);
+        if (fd >= 0) {
+            if (dprintf(fd, "%s\n", code) < 0) unlink(path);
+            close(fd);
+        }
+    }
+#endif
+    snprintf(out, WEB_SETUP_CODE_LEN + 1, "%s", code);
+}
+
+static void setup_code_forget(void) {
+    char path[512];
+    if (ash_config_path("setup_code", path, sizeof(path)) == 0) unlink(path);
+}
+
+void web_auth_setup_code(char out[WEB_SETUP_CODE_LEN + 1]) {
+    out[0] = '\0';
+    if (web_auth_is_configured()) { setup_code_forget(); return; }
+    auth_lock_ensure();
+    platform_mutex_lock(&g_setup_lock);
+    setup_code_locked(out);
+    platform_mutex_unlock(&g_setup_lock);
+}
+
+int web_auth_first_admin(const char *given, const char *username, const char *password,
+                         char *err_out, size_t err_sz) {
+    char want[WEB_SETUP_CODE_LEN + 1], got[WEB_SETUP_CODE_LEN + 1] = "";
+    auth_lock_ensure();
+    platform_mutex_lock(&g_setup_lock);      /* two visitors at once: only one gets through */
+    int rc = -3;
+    if (!web_auth_is_configured()) {
+        /* typed by hand: small letters, spaces and a missing dash are fine */
+        int n = 0;
+        for (const char *c = given ? given : ""; *c && n < WEB_SETUP_CODE_LEN; c++) {
+            if (!isalnum((unsigned char)*c)) continue;
+            if (n == 5) got[n++] = '-';
+            got[n++] = (char)toupper((unsigned char)*c);
+        }
+        setup_code_locked(want);
+        if (!want[0] || !const_time_streq(want, got)) rc = -2;
+        else rc = web_auth_create_user(username, password, "admin", err_out, err_sz) == 0 ? 0 : -1;
+        if (rc == 0) setup_code_forget();
+    }
+    platform_mutex_unlock(&g_setup_lock);
+    return rc;
 }
 
 int web_auth_create_user(const char *username, const char *password,

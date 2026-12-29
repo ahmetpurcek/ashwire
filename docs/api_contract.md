@@ -12,8 +12,8 @@
 
 | Group | Method & Path | Role | Description |
 | :--- | :--- | :--- | :--- |
-| **Setup & Auth** | `GET /api/setup/status` | Public | Admin configured state, interfaces, visibility sources |
-| | `POST /api/setup/init` | Public (first-run) | Create first admin account, set capture interface/mode |
+| **Setup & Auth** | `GET /api/setup/status` | Public | Admin configured state; interfaces and visibility sources only until setup is done |
+| | `POST /api/setup/init` | Setup code (first-run) | Create first admin account (`setup_code` from the start-up output or `<config_dir>/setup_code`), set capture interface/mode |
 | | `POST /api/auth/login` | Public | Authenticate (PBKDF2-HMAC-SHA256, IP brute-force lockout) |
 | | `POST /api/auth/logout` | Auth | Revoke session & clear cookie |
 | | `GET /api/auth/me` | Public | Current session user, role, `csrf_token`, `setup_required` |

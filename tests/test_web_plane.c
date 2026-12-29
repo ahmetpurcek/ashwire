@@ -39,11 +39,13 @@
 
 #include <arpa/inet.h>
 #include <assert.h>
+#include <ctype.h>
 #include <netinet/in.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <sys/socket.h>
+#include <sys/stat.h>
 #include <unistd.h>
 
 #ifdef HAVE_OPENSSL
@@ -195,9 +197,23 @@ int main(void) {
     assert(st == 200 && strstr(body, "\"admin_configured\":false") != NULL);
     printf("[PASS] First-run setup gate blocks unconfigured access\n");
 
-    /* 4) Complete first-run admin setup */
+    /* 4) First admin: only with the code from this machine */
+    char code[WEB_SETUP_CODE_LEN + 1], again[WEB_SETUP_CODE_LEN + 1], cred[160], cfile[512];
+    struct stat cs;
     assert(https_request(port, "POST", "/api/setup/init", NULL, NULL,
-                         "{\"username\":\"admin\",\"password\":\"StrongPass#2026\"}",
+                         "{\"username\":\"thief\",\"password\":\"StrongPass#2026\"}",
+                         &st, body, sizeof(body), NULL, 0) == 0);
+    assert(st == 403 && !web_auth_is_configured());
+    web_auth_setup_code(code);
+    web_auth_setup_code(again);
+    assert(strlen(code) == WEB_SETUP_CODE_LEN && strcmp(code, again) == 0);
+    assert(ash_config_path("setup_code", cfile, sizeof(cfile)) == 0 && stat(cfile, &cs) == 0 && (cs.st_mode & 0777) == 0600);
+    for (int i = 0; i < 50; i++)
+        assert(web_auth_first_admin("AAAAA-AAAAA", "thief", "StrongPass#2026", body, sizeof(body)) == -2);
+    printf("[PASS] First admin needs the setup code; 50 wrong codes do not lock out the owner\n");
+    for (char *c = code; *c; c++) *c = (char)tolower((unsigned char)*c);   /* as people type it */
+    snprintf(cred, sizeof(cred), "{\"setup_code\":\" %.5s %s\",\"username\":\"admin\",\"password\":\"StrongPass#2026\"}", code, code + 6);
+    assert(https_request(port, "POST", "/api/setup/init", NULL, NULL, cred,
                          &st, body, sizeof(body), sid, sizeof(sid)) == 0);
     assert(st == 200 && strlen(sid) == 64);
     const char *cp = strstr(body, "\"csrf_token\":\"");

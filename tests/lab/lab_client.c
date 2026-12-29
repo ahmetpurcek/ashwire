@@ -1,4 +1,5 @@
 #include "lab_client.h"
+#include "web_auth.h"
 
 #include <arpa/inet.h>
 #include <openssl/hmac.h>
@@ -77,7 +78,10 @@ int lab_api_signin(LabApi *a) {
     static const char *cred = "{\"username\":\"admin\",\"password\":\"Lab-Only#2026\"}";
     if (lab_api(a, "GET", "/api/setup/status", NULL) != 200) return -1;
     int fresh = strstr(a->body, "\"admin_configured\":false") != NULL;
-    if (lab_api(a, "POST", fresh ? "/api/setup/init" : "/api/auth/login", cred) != 200) return -1;
+    char first[160], code[WEB_SETUP_CODE_LEN + 1];
+    web_auth_setup_code(code);
+    snprintf(first, sizeof(first), "{\"setup_code\":\"%s\",%s", code, cred + 1);
+    if (lab_api(a, "POST", fresh ? "/api/setup/init" : "/api/auth/login", fresh ? first : cred) != 200) return -1;
     const char *c = strstr(a->body, "\"csrf_token\":\"");
     if (!c) return -1;
     sscanf(c + 14, "%95[^\"]", a->csrf);

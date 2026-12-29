@@ -118,6 +118,15 @@ static const char *device_visibility_source(const Device *d, int mirror_mode) {
 /* ==================== Auth & Setup ==================== */
 
 static int handle_setup_status(struct mg_connection *conn) {
+    /* Without a login: names and addresses of the interfaces are for setup only. */
+    if (web_auth_is_configured()) {
+        AiBuf d;
+        ai_buf_init(&d);
+        ai_buf_appendf(&d, "{\"admin_configured\":true,\"demo_mode\":%s,\"interfaces\":[]}", demo_is_active() ? "true" : "false");
+        int drc = web_send_buf(conn, 200, &d);
+        ai_buf_free(&d);
+        return drc;
+    }
     PlatformIface ifaces[32];
     int in = platform_list_interfaces(ifaces, 32);
     char def_if[MAX_IFACE_LEN] = "";
@@ -181,8 +190,18 @@ static int handle_setup_init(struct mg_connection *conn, const WebReqCtx *ctx) {
     const char *mode = ai_json_obj_str(body, "capture_mode");
 
     char err[160] = "";
-    if (web_auth_create_user(user ? user : "admin", pass ? pass : "", "admin", err, sizeof(err)) != 0) {
+    int made = web_auth_first_admin(ai_json_obj_str(body, "setup_code"), user ? user : "admin", pass ? pass : "",
+                                    err, sizeof(err));
+    static time_t noted;                /* a flood of wrong codes must not fill the audit log */
+    time_t now = time(NULL);
+    if (made == 0 || (made == -2 && now != noted)) {
+        noted = now;
+        web_auth_audit(NULL, ctx->client_ip, "setup.first_admin", user ? user : "admin", "", made == 0 ? 200 : 403);
+    }
+    if (made != 0) {
         ai_json_free(body);
+        if (made == -3) return web_send_error(conn, 409, "Initial setup is already completed");
+        if (made == -2) return web_send_error(conn, 403, "Wrong setup code. It is printed where Ashwire was started");
         return web_send_error(conn, 400, err[0] ? err : "Failed to create admin user");
     }
 

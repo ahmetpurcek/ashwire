@@ -521,6 +521,15 @@ int main(int argc, char *argv[]) {
             printf("           -> Local   : %s\n", wsi.local_url);
             if (strcmp(wsi.bind_addr, "127.0.0.1") != 0)
                 printf("           -> Network : %s\n", wsi.network_url);
+            char code[WEB_SETUP_CODE_LEN + 1], code_path[512] = "";
+            web_auth_setup_code(code);
+            if (code[0]) {
+                ash_config_path("setup_code", code_path, sizeof(code_path));
+                printf("[SETUP]    No administrator yet. Setup code: %s\n", code);
+                printf("           Open %s/#setup=%s\n",
+                       strcmp(wsi.bind_addr, "127.0.0.1") != 0 ? wsi.network_url : wsi.local_url, code);
+                printf("           The code is also in %s until setup is done.\n", code_path);
+            }
         } else {
             fprintf(stderr, "[WEB]      Failed to start HTTPS Control Panel on %s:%d\n", web_bind, web_port);
         }

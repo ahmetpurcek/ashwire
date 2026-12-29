@@ -138,6 +138,8 @@ Start Ashwire from your terminal and open **`https://127.0.0.1:8443`** in your b
 sudo ./build/ashwire
 ```
 
+On the first start Ashwire prints a **setup code**. The first administrator account can only be created with it, so nobody else on the network can claim a fresh installation. Open the link printed next to it, or type the code into the setup page. When Ashwire runs as a service, `journalctl -u ashwire` shows it, and it is also in `setup_code` in the configuration directory until setup is done.
+
 > **Tip (run without `sudo`):** Grant capture capabilities once so you can launch `./build/ashwire` as a normal user:
 > ```bash
 > sudo setcap cap_net_raw,cap_net_admin=eip ./build/ashwire

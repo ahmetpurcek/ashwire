@@ -15,6 +15,16 @@ void web_auth_init(void);
 /* Returns 1 if at least one admin user exists in SQLite */
 int  web_auth_is_configured(void);
 
+/* The first administrator needs this code, so that only somebody with access to
+ * this machine can claim a fresh installation. It is kept in <config>/setup_code
+ * (0600) until setup is done. "" when setup is done or no code can be made. */
+#define WEB_SETUP_CODE_LEN 11   /* XXXXX-XXXXX */
+void web_auth_setup_code(char out[WEB_SETUP_CODE_LEN + 1]);
+/* 0 = first admin created, -1 = refused (err), -2 = wrong code,
+ * -3 = setup was already done */
+int  web_auth_first_admin(const char *code, const char *username, const char *password,
+                          char *err_out, size_t err_sz);
+
 /* First-run setup or CLI --reset-admin (min password length 8) */
 int  web_auth_create_user(const char *username, const char *password,
                           const char *role, char *err_out, size_t err_sz);

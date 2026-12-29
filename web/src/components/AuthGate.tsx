@@ -74,6 +74,9 @@ export function AuthGate({ me, onAuthenticated }: AuthGateProps) {
   const [setupInfo, setSetupInfo] = useState<SetupStatus | null>(null);
   const [step, setStep] = useState<1 | 2 | 3>(1);
 
+  const [setupCode, setSetupCode] = useState(
+    () => new URLSearchParams(window.location.hash.slice(1)).get('setup') ?? '',
+  );
   const [username, setUsername] = useState('admin');
   const [password, setPassword] = useState('');
   const [confirmPassword, setConfirmPassword] = useState('');
@@ -127,14 +130,17 @@ export function AuthGate({ me, onAuthenticated }: AuthGateProps) {
     setBusy(true);
     try {
       const res = await api.post<{ ok: boolean; csrf_token?: string }>('/api/setup/init', {
+        setup_code: setupCode,
         username: username.trim() || 'admin',
         password,
         capture_iface: captureIface,
         capture_mode: captureMode,
       });
       if (res.csrf_token) setCsrfToken(res.csrf_token);
+      window.history.replaceState(null, '', window.location.pathname);
       onAuthenticated();
     } catch (err) {
+      if (err instanceof ApiError && err.status === 403) setStep(1);
       setError(err instanceof Error ? err.message : 'Setup failed');
     } finally {
       setBusy(false);
@@ -174,6 +180,22 @@ export function AuthGate({ me, onAuthenticated }: AuthGateProps) {
 
             {step === 1 && (
               <div className="auth-stack">
+                <div className="field">
+                  <label className="field-label" htmlFor="setup-code">
+                    Setup code
+                  </label>
+                  <input
+                    id="setup-code"
+                    className="input mono"
+                    value={setupCode}
+                    onChange={(e) => setSetupCode(e.target.value)}
+                    placeholder="XXXXX-XXXXX"
+                    autoComplete="off"
+                    spellCheck={false}
+                    required
+                  />
+                  <span className="muted">Printed in the terminal or service log where Ashwire was started.</span>
+                </div>
                 <div className="field">
                   <label className="field-label" htmlFor="setup-user">
                     Admin username
@@ -220,6 +242,7 @@ export function AuthGate({ me, onAuthenticated }: AuthGateProps) {
                   className="btn btn-white btn-lg auth-submit-full"
                   onClick={() => {
                     setError('');
+                    if (!setupCode.trim()) return setError('Enter the setup code first');
                     if (password.length < 8) return setError('Password must be at least 8 characters');
                     if (password !== confirmPassword) return setError('Passwords do not match');
                     setStep(2);
