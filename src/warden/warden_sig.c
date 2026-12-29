@@ -280,50 +280,63 @@ typedef struct {
     int next;
 } ACOut;
 
-static WsPattern *g_pat = NULL;
-static int g_pat_cap = 0;
-static int g_pat_count = 0;
+/* One automaton. Two exist: one for payload bytes, one for the short texts the
+ * engine already took apart (DNS names, SNI, certificates, JA3...), because two
+ * thirds of the public rules look only at those. */
+typedef struct {
+    WsPattern *pat;
+    ACNode    *nodes;
+    ACEdge    *edges;
+    ACOut     *outs;
+    int pat_cap, pat_count, node_cap, edge_cap, out_cap;
+    int node_count, edge_count, out_count;
+    int built;
+    int root[256];     /* children of node 0, -1 = none: almost every byte starts there */
+} WsAc;
 
-static ACNode *g_nodes = NULL;
-static ACEdge *g_edges = NULL;
-static ACOut  *g_outs  = NULL;
-static int g_node_cap = 0, g_edge_cap = 0, g_out_cap = 0;
-static int g_node_count = 0, g_edge_count = 0, g_out_count = 0;
-static int g_ac_built = 0;
+static WsAc g_ac;
+static WsAc g_mac;                /* names and fingerprints; tag = rule index */
+static int *g_loose = NULL;       /* rules with no text to search for: pcre or length only */
+static int  g_loose_count = 0;
+static int  g_meta_ready = 0;
 
-void wardensig_ac_reset(void) {
-    for (int i = 0; i < g_pat_count; i++) {
-        free(g_pat[i].needle);
-        g_pat[i].needle = NULL;
+static void ac_reset(WsAc *a) {
+    for (int i = 0; i < a->pat_count; i++) {
+        free(a->pat[i].needle);
+        a->pat[i].needle = NULL;
     }
-    free(g_pat);   g_pat   = NULL; g_pat_cap  = 0; g_pat_count  = 0;
-    free(g_nodes); g_nodes = NULL; g_node_cap = 0; g_node_count = 0;
-    free(g_edges); g_edges = NULL; g_edge_cap = 0; g_edge_count = 0;
-    free(g_outs);  g_outs  = NULL; g_out_cap  = 0; g_out_count  = 0;
-    g_ac_built = 0;
+    free(a->pat);   a->pat   = NULL; a->pat_cap  = 0; a->pat_count  = 0;
+    free(a->nodes); a->nodes = NULL; a->node_cap = 0; a->node_count = 0;
+    free(a->edges); a->edges = NULL; a->edge_cap = 0; a->edge_count = 0;
+    free(a->outs);  a->outs  = NULL; a->out_cap  = 0; a->out_count  = 0;
+    a->built = 0;
 }
 
-int wardensig_ac_add_bytes(const uint8_t *bytes, int len, int tag) {
+static int ac_add(WsAc *a, const uint8_t *bytes, int len, int tag) {
     if (!bytes || len <= 0) return -1;
-    if (g_pat_count >= WARDENSIG_MAX_PATTERNS) return -1;
-    if (g_pat_count >= g_pat_cap) {
-        int ncap = g_pat_cap ? g_pat_cap * 2 : 256;
+    if (a->pat_count >= WARDENSIG_MAX_PATTERNS) return -1;
+    if (a->pat_count >= a->pat_cap) {
+        int ncap = a->pat_cap ? a->pat_cap * 2 : 256;
         if (ncap > WARDENSIG_MAX_PATTERNS) ncap = WARDENSIG_MAX_PATTERNS;
-        WsPattern *np = (WsPattern *)realloc(g_pat, (size_t)ncap * sizeof(WsPattern));
+        WsPattern *np = (WsPattern *)realloc(a->pat, (size_t)ncap * sizeof(WsPattern));
         if (!np) return -1;
-        g_pat = np;
-        g_pat_cap = ncap;
+        a->pat = np;
+        a->pat_cap = ncap;
     }
     if (len > 255) len = 255;
     char *cp = (char *)malloc((size_t)len + 1);
     if (!cp) return -1;
     for (int i = 0; i < len; i++) cp[i] = (char)tolower((unsigned char)bytes[i]);
     cp[len] = 0;
-    g_pat[g_pat_count].needle = cp;
-    g_pat[g_pat_count].len = len;
-    g_pat[g_pat_count].tag = tag;
-    g_ac_built = 0;
-    return g_pat_count++;
+    a->pat[a->pat_count].needle = cp;
+    a->pat[a->pat_count].len = len;
+    a->pat[a->pat_count].tag = tag;
+    a->built = 0;
+    return a->pat_count++;
+}
+
+int wardensig_ac_add_bytes(const uint8_t *bytes, int len, int tag) {
+    return ac_add(&g_ac, bytes, len, tag);
 }
 
 int wardensig_ac_add(const char *needle, int tag) {
@@ -331,166 +344,178 @@ int wardensig_ac_add(const char *needle, int tag) {
     return wardensig_ac_add_bytes((const uint8_t *)needle, (int)strlen(needle), tag);
 }
 
-static int ac_find_child(int node, unsigned char c) {
-    if (!g_nodes || node < 0 || node >= g_node_count) return -1;
-    for (int e = g_nodes[node].first_edge; e >= 0; e = g_edges[e].next)
-        if (g_edges[e].ch == c) return g_edges[e].to;
+static inline int ac_find_child(const WsAc *a, int node, unsigned char c) {
+    if (node == 0) return a->root[c];
+    if (!a->nodes || node < 0 || node >= a->node_count) return -1;
+    for (int e = a->nodes[node].first_edge; e >= 0; e = a->edges[e].next)
+        if (a->edges[e].ch == c) return a->edges[e].to;
     return -1;
 }
 
-static int ac_ensure_node_edge(void) {
-    if (g_node_count >= g_node_cap) {
-        if (g_node_cap >= AC_HARD_CAP) return -1;
-        int ncap = g_node_cap ? g_node_cap * 2 : 4096;
+static int ac_ensure_node_edge(WsAc *a) {
+    if (a->node_count >= a->node_cap) {
+        if (a->node_cap >= AC_HARD_CAP) return -1;
+        int ncap = a->node_cap ? a->node_cap * 2 : 4096;
         if (ncap > AC_HARD_CAP) ncap = AC_HARD_CAP;
-        ACNode *nn = (ACNode *)realloc(g_nodes, (size_t)ncap * sizeof(ACNode));
+        ACNode *nn = (ACNode *)realloc(a->nodes, (size_t)ncap * sizeof(ACNode));
         if (!nn) return -1;
-        g_nodes = nn;
-        g_node_cap = ncap;
+        a->nodes = nn;
+        a->node_cap = ncap;
     }
-    if (g_edge_count >= g_edge_cap) {
-        if (g_edge_cap >= AC_HARD_CAP) return -1;
-        int ecap = g_edge_cap ? g_edge_cap * 2 : 4096;
+    if (a->edge_count >= a->edge_cap) {
+        if (a->edge_cap >= AC_HARD_CAP) return -1;
+        int ecap = a->edge_cap ? a->edge_cap * 2 : 4096;
         if (ecap > AC_HARD_CAP) ecap = AC_HARD_CAP;
-        ACEdge *ne = (ACEdge *)realloc(g_edges, (size_t)ecap * sizeof(ACEdge));
+        ACEdge *ne = (ACEdge *)realloc(a->edges, (size_t)ecap * sizeof(ACEdge));
         if (!ne) return -1;
-        g_edges = ne;
-        g_edge_cap = ecap;
+        a->edges = ne;
+        a->edge_cap = ecap;
     }
     return 0;
 }
 
-static int ac_add_child(int node, unsigned char c) {
-    int found = ac_find_child(node, c);
+static int ac_add_child(WsAc *a, int node, unsigned char c) {
+    int found = ac_find_child(a, node, c);
     if (found >= 0) return found;
-    if (ac_ensure_node_edge() != 0) return -1;
-    int nn = g_node_count++;
-    g_nodes[nn].first_edge = -1;
-    g_nodes[nn].fail = 0;
-    g_nodes[nn].out = -1;
-    int ee = g_edge_count++;
-    g_edges[ee].ch = c;
-    g_edges[ee].to = nn;
-    g_edges[ee].next = g_nodes[node].first_edge;
-    g_nodes[node].first_edge = ee;
+    if (ac_ensure_node_edge(a) != 0) return -1;
+    int nn = a->node_count++;
+    a->nodes[nn].first_edge = -1;
+    a->nodes[nn].fail = 0;
+    a->nodes[nn].out = -1;
+    int ee = a->edge_count++;
+    a->edges[ee].ch = c;
+    a->edges[ee].to = nn;
+    a->edges[ee].next = a->nodes[node].first_edge;
+    a->nodes[node].first_edge = ee;
+    if (node == 0) a->root[c] = nn;
     return nn;
 }
 
-int wardensig_ac_build(void) {
-    g_ac_built = 0;
-    if (g_node_cap < 4096) {
-        ACNode *nn = (ACNode *)realloc(g_nodes, 4096 * sizeof(ACNode));
+static int ac_build(WsAc *a) {
+    a->built = 0;
+    if (a->node_cap < 4096) {
+        ACNode *nn = (ACNode *)realloc(a->nodes, 4096 * sizeof(ACNode));
         if (!nn) return -1;
-        g_nodes = nn; g_node_cap = 4096;
+        a->nodes = nn; a->node_cap = 4096;
     }
-    if (g_edge_cap < 4096) {
-        ACEdge *ne = (ACEdge *)realloc(g_edges, 4096 * sizeof(ACEdge));
+    if (a->edge_cap < 4096) {
+        ACEdge *ne = (ACEdge *)realloc(a->edges, 4096 * sizeof(ACEdge));
         if (!ne) return -1;
-        g_edges = ne; g_edge_cap = 4096;
+        a->edges = ne; a->edge_cap = 4096;
     }
-    int need_outs = g_pat_count > 64 ? g_pat_count : 64;
-    if (g_out_cap < need_outs) {
-        ACOut *no = (ACOut *)realloc(g_outs, (size_t)need_outs * sizeof(ACOut));
+    int need_outs = a->pat_count > 64 ? a->pat_count : 64;
+    if (a->out_cap < need_outs) {
+        ACOut *no = (ACOut *)realloc(a->outs, (size_t)need_outs * sizeof(ACOut));
         if (!no) return -1;
-        g_outs = no; g_out_cap = need_outs;
+        a->outs = no; a->out_cap = need_outs;
     }
-    g_node_count = 1;
-    g_edge_count = 0;
-    g_out_count = 0;
-    g_nodes[0].first_edge = -1;
-    g_nodes[0].fail = 0;
-    g_nodes[0].out = -1;
+    for (int c = 0; c < 256; c++) a->root[c] = -1;
+    a->node_count = 1;
+    a->edge_count = 0;
+    a->out_count = 0;
+    a->nodes[0].first_edge = -1;
+    a->nodes[0].fail = 0;
+    a->nodes[0].out = -1;
 
-    for (int i = 0; i < g_pat_count; i++) {
+    for (int i = 0; i < a->pat_count; i++) {
         int node = 0;
         int failed = 0;
-        for (int k = 0; k < g_pat[i].len; k++) {
-            int nx = ac_add_child(node, (unsigned char)g_pat[i].needle[k]);
+        for (int k = 0; k < a->pat[i].len; k++) {
+            int nx = ac_add_child(a, node, (unsigned char)a->pat[i].needle[k]);
             if (nx < 0) { failed = 1; break; }
             node = nx;
         }
-        if (!failed && g_out_count < g_out_cap) {
-            int oi = g_out_count++;
-            g_outs[oi].pat = i;
-            g_outs[oi].next = g_nodes[node].out;
-            g_nodes[node].out = oi;
+        if (!failed && a->out_count < a->out_cap) {
+            int oi = a->out_count++;
+            a->outs[oi].pat = i;
+            a->outs[oi].next = a->nodes[node].out;
+            a->nodes[node].out = oi;
         }
     }
-    int *q = (int *)malloc(sizeof(int) * (size_t)g_node_count);
+    int *q = (int *)malloc(sizeof(int) * (size_t)a->node_count);
     if (!q) return -1;
     int qh = 0, qt = 0;
-    for (int e = g_nodes[0].first_edge; e >= 0; e = g_edges[e].next) {
-        int u = g_edges[e].to;
-        g_nodes[u].fail = 0;
-        if (qt < g_node_count) q[qt++] = u;
+    for (int e = a->nodes[0].first_edge; e >= 0; e = a->edges[e].next) {
+        int u = a->edges[e].to;
+        a->nodes[u].fail = 0;
+        if (qt < a->node_count) q[qt++] = u;
     }
     while (qh < qt) {
         int r = q[qh++];
-        for (int e = g_nodes[r].first_edge; e >= 0; e = g_edges[e].next) {
-            unsigned char c = g_edges[e].ch;
-            int u = g_edges[e].to;
-            int f = g_nodes[r].fail;
-            int v = ac_find_child(f, c);
-            while (f > 0 && v < 0) { f = g_nodes[f].fail; v = ac_find_child(f, c); }
-            g_nodes[u].fail = (v >= 0 && v != u) ? v : 0;
-            if (qt < g_node_count) q[qt++] = u;
+        for (int e = a->nodes[r].first_edge; e >= 0; e = a->edges[e].next) {
+            unsigned char c = a->edges[e].ch;
+            int u = a->edges[e].to;
+            int f = a->nodes[r].fail;
+            int v = ac_find_child(a, f, c);
+            while (f > 0 && v < 0) { f = a->nodes[f].fail; v = ac_find_child(a, f, c); }
+            a->nodes[u].fail = (v >= 0 && v != u) ? v : 0;
+            if (qt < a->node_count) q[qt++] = u;
         }
     }
     free(q);
-    g_ac_built = 1;
-    return g_pat_count;
+    a->built = 1;
+    return a->pat_count;
 }
 
 static __thread uint8_t g_ac_tls_low[16384];
 
-int wardensig_ac_scan_ci(const uint8_t *p, int n, WardensigMatch *out, int max_out) {
-    if (!p || n <= 0 || !out || max_out <= 0) return 0;
-    ws_rdlock();
-    if (!g_ac_built && g_pat_count > 0) {
-        ws_rdunlock();
-        wardensig_lock();
-        if (!g_ac_built && g_pat_count > 0) wardensig_ac_build();
-        wardensig_unlock();
-        ws_rdlock();
-    }
-    if (!g_ac_built || !g_nodes) { ws_rdunlock(); return 0; }
+/* Caller holds the read lock. Appends to the `cnt` matches already in `out`. */
+static int ac_scan(const WsAc *a, const uint8_t *p, int n, WardensigMatch *out, int cnt, int max_out) {
+    if (!a->built || !a->nodes) return cnt;
     uint8_t *heap_low = NULL;
     uint8_t *low = g_ac_tls_low;
     if (n > (int)sizeof(g_ac_tls_low)) {
         heap_low = (uint8_t *)malloc((size_t)n);
-        if (!heap_low) { ws_rdunlock(); return 0; }
+        if (!heap_low) return cnt;
         low = heap_low;
     }
     for (int i = 0; i < n; i++) low[i] = (uint8_t)tolower((unsigned char)p[i]);
-    int state = 0, cnt = 0;
+    int state = 0;
     for (int i = 0; i < n && cnt < max_out; i++) {
         unsigned char c = low[i];
-        int nx = ac_find_child(state, c);
+        int nx = ac_find_child(a, state, c);
         while (state > 0 && nx < 0) {
-            state = g_nodes[state].fail;
-            nx = ac_find_child(state, c);
+            state = a->nodes[state].fail;
+            nx = ac_find_child(a, state, c);
         }
         state = (nx >= 0) ? nx : 0;
         int st = state;
         while (st >= 0) {
-            for (int o = g_nodes[st].out; o >= 0; o = g_outs[o].next) {
-                int pat = g_outs[o].pat;
-                int tag = g_pat[pat].tag;
+            for (int o = a->nodes[st].out; o >= 0; o = a->outs[o].next) {
+                int pat = a->outs[o].pat;
+                int tag = a->pat[pat].tag;
                 int dup = 0;
                 for (int k = 0; k < cnt; k++)
                     if (out[k].tag == tag) { dup = 1; break; }
                 if (dup) continue;
                 if (cnt >= max_out) break;
                 out[cnt].tag = tag;
-                out[cnt].len = g_pat[pat].len;
-                out[cnt].pos = i - g_pat[pat].len + 1;
+                out[cnt].len = a->pat[pat].len;
+                out[cnt].pos = i - a->pat[pat].len + 1;
                 cnt++;
             }
             if (st == 0) break;
-            st = g_nodes[st].fail;
+            st = a->nodes[st].fail;
         }
     }
     free(heap_low);
+    return cnt;
+}
+
+void wardensig_ac_reset(void) { ac_reset(&g_ac); }
+int  wardensig_ac_build(void) { return ac_build(&g_ac); }
+
+int wardensig_ac_scan_ci(const uint8_t *p, int n, WardensigMatch *out, int max_out) {
+    if (!p || n <= 0 || !out || max_out <= 0) return 0;
+    ws_rdlock();
+    if (!g_ac.built && g_ac.pat_count > 0) {
+        ws_rdunlock();
+        wardensig_lock();
+        if (!g_ac.built && g_ac.pat_count > 0) ac_build(&g_ac);
+        wardensig_unlock();
+        ws_rdlock();
+    }
+    int cnt = ac_scan(&g_ac, p, n, out, 0, max_out);
     ws_rdunlock();
     return cnt;
 }
@@ -547,10 +572,25 @@ enum {
     WS_BUF_TLS_CERT_SUBJ   = 13,
     WS_BUF_TLS_CERT_ISSUER = 14,
     WS_BUF_TLS_CERT_FP     = 15,
-    WS_BUF_SSH_HASSH       = 16
+    WS_BUF_SSH_HASSH       = 16,
+    WS_BUF_HTTP_HDR_NAMES  = 17,
+    WS_BUF_HTTP_REQ_LINE   = 18,
+    WS_BUF_HTTP_ONE_HDR    = 32,     /* + index into g_one_hdr */
+    WS_BUF_DOT             = 0x100   /* flag: with a dot put in front (dotprefix) */
 };
 
+/* Sticky buffers that are simply the value of one header */
+static const struct { const char *keyword, *header, *or_header; } g_one_hdr[] = {
+    {"http.content_type", "content-type", NULL}, {"http.cookie", "cookie", "set-cookie"},
+    {"http.connection", "connection", NULL},     {"http.accept", "accept", NULL},
+    {"http.accept_enc", "accept-encoding", NULL}, {"http.accept_lang", "accept-language", NULL},
+    {"http.content_len", "content-length", NULL}, {"http.referer", "referer", NULL},
+    {"http.server", "server", NULL},              {"http.location", "location", NULL},
+};
+#define WS_ONE_HDR_N (int)(sizeof(g_one_hdr) / sizeof(g_one_hdr[0]))
+
 static int ws_buf_is_meta(int b) {
+    b &= ~WS_BUF_DOT;
     return (b == WS_BUF_TLS_SNI || b == WS_BUF_DNS_QUERY ||
             b == WS_BUF_JA3 || b == WS_BUF_JA4 ||
             b == WS_BUF_TLS_CERT_SUBJ || b == WS_BUF_TLS_CERT_ISSUER ||
@@ -903,6 +943,9 @@ void wardensig_rules_clear(void) {
     g_ext_count = 0;
     g_ext_skipped = 0;
     wardensig_flowbits_reset();
+    ac_reset(&g_mac);
+    g_loose_count = 0;
+    g_meta_ready = 0;
 }
 
 static int ws_copy_quoted_raw(const char *v, char *out, size_t outlen, int *neg_out) {
@@ -1385,11 +1428,25 @@ static int ws_parse_byte_op(const char *tok, int kind, int after_c, int cur_buf,
     return -1;
 }
 
+static int ws_one_hdr_buf(const char *keyword) {
+    for (int i = 0; i < WS_ONE_HDR_N; i++)
+        if (!strcasecmp(keyword, g_one_hdr[i].keyword)) return WS_BUF_HTTP_ONE_HDR + i;
+    return -1;
+}
+
+/* The part of a content that must be in the traffic itself: the dot that
+ * dotprefix puts in front is not. */
+static const uint8_t *ws_anchor_text(const WsContentClause *cc, int *len) {
+    int skip = (cc->buf & WS_BUF_DOT) && cc->len > 0 && cc->bytes[0] == '.';
+    *len = cc->len - skip;
+    return cc->bytes + skip;
+}
+
 static int ws_parse_rule_into(const char *src_line, WsExtRule *out_r,
                               char *err_out, size_t err_sz) {
     if (err_out && err_sz) err_out[0] = '\0';
     if (!src_line) return 0;
-    char line[2048];
+    char line[8192];
     snprintf(line, sizeof(line), "%s", src_line);
     char *s = ws_trim(line);
     if (!*s || *s == '#') return 0;
@@ -1421,6 +1478,8 @@ static int ws_parse_rule_into(const char *src_line, WsExtRule *out_r,
     }
 
     if (strcasecmp(htoks[1], "tcp") == 0) r.proto = WS_PROTO_TCP;
+    else if (strcasecmp(htoks[1], "tcp-pkt") == 0 || strcasecmp(htoks[1], "tcp-stream") == 0) r.proto = WS_PROTO_TCP;
+    else if (strcasecmp(htoks[1], "http1") == 0) r.proto = WS_PROTO_HTTP;
     else if (strcasecmp(htoks[1], "udp") == 0) r.proto = WS_PROTO_UDP;
     else if (strcasecmp(htoks[1], "icmp") == 0) r.proto = WS_PROTO_ICMP;
     else if (strcasecmp(htoks[1], "ip") == 0) r.proto = WS_PROTO_ANY;
@@ -1451,10 +1510,14 @@ static int ws_parse_rule_into(const char *src_line, WsExtRule *out_r,
     int cur_buf = WS_BUF_PAYLOAD;
     int last_content = -1;
     int unsupported = 0;
+    int lower = 0;                  /* the current buffer is compared in lower case */
     char *cur = lp + 1;
     char *tok;
     while ((tok = ws_next_option(&cur)) != NULL) {
         if (!tok[0]) continue;
+        /* A new sticky buffer ends the transforms of the previous one. */
+        if (!strchr(tok, ':') && (strchr(tok, '.') || !strcasecmp(tok, "pkt_data") || !strcasecmp(tok, "file_data")))
+            lower = !strcasecmp(tok, "http.host");
         if (!strncmp(tok, "msg:", 4)) {
             ws_copy_quoted_raw(tok + 4, r.sig, sizeof(r.sig), NULL);
         } else if (!strncmp(tok, "content:", 8)) {
@@ -1472,6 +1535,7 @@ static int ws_parse_rule_into(const char *src_line, WsExtRule *out_r,
             cc->distance = INT_MIN;
             cc->within = -1;
             cc->buf = cur_buf;
+            cc->nocase = lower;
             if (ws_buf_is_meta(cur_buf)) r.uses_meta_buf = 1;
             last_content = r.content_count++;
         } else if (!strcasecmp(tok, "nocase")) {
@@ -1507,9 +1571,19 @@ static int ws_parse_rule_into(const char *src_line, WsExtRule *out_r,
             if (last_content >= 0) r.contents[last_content].buf = WS_BUF_HTTP_REQ_BODY;
         } else if (!strcasecmp(tok, "http_server_body")) {
             if (last_content >= 0) r.contents[last_content].buf = WS_BUF_HTTP_RESP_BODY;
+        } else if (!strcasecmp(tok, "to_lowercase") || !strcasecmp(tok, "header_lowercase")) {
+            lower = 1;
+        } else if (!strcasecmp(tok, "dotprefix")) {
+            cur_buf |= WS_BUF_DOT;
+        } else if (ws_one_hdr_buf(tok) >= 0) {
+            cur_buf = ws_one_hdr_buf(tok);
+        } else if (!strcasecmp(tok, "http.request_line")) {
+            cur_buf = WS_BUF_HTTP_REQ_LINE;
+        } else if (!strcasecmp(tok, "http.header_names")) {
+            cur_buf = WS_BUF_HTTP_HDR_NAMES;
         } else if (!strcasecmp(tok, "http.uri") || !strcasecmp(tok, "http.uri.raw")) {
             cur_buf = WS_BUF_HTTP_URI;
-        } else if (!strcasecmp(tok, "http.header") || !strcasecmp(tok, "http.header_names")) {
+        } else if (!strcasecmp(tok, "http.header") || !strcasecmp(tok, "http.header.raw")) {
             cur_buf = WS_BUF_HTTP_HEADER;
         } else if (!strcasecmp(tok, "http.method")) {
             cur_buf = WS_BUF_HTTP_METHOD;
@@ -1521,7 +1595,8 @@ static int ws_parse_rule_into(const char *src_line, WsExtRule *out_r,
             cur_buf = WS_BUF_HTTP_STAT_CODE;
         } else if (!strcasecmp(tok, "http.request_body")) {
             cur_buf = WS_BUF_HTTP_REQ_BODY;
-        } else if (!strcasecmp(tok, "http.response_body") || !strcasecmp(tok, "file_data")) {
+        } else if (!strcasecmp(tok, "http.response_body") || !strcasecmp(tok, "file_data") ||
+                   !strcasecmp(tok, "file.data")) {
             cur_buf = WS_BUF_HTTP_RESP_BODY;
         } else if (!strcasecmp(tok, "tls.sni") || !strcasecmp(tok, "tls_sni")) {
             cur_buf = WS_BUF_TLS_SNI;
@@ -1605,6 +1680,7 @@ static int ws_parse_rule_into(const char *src_line, WsExtRule *out_r,
                 r.flowbits_noalert = 1;
             } else {
                 char *comma = strchr(fb, ',');
+                if (comma && r.flowbit_count >= WS_MAX_RULE_FLOWBITS) { unsupported = 1; break; }
                 if (comma) {
                     *comma = '\0';
                     char *op_s = ws_trim(fb);
@@ -1667,10 +1743,14 @@ static int ws_parse_rule_into(const char *src_line, WsExtRule *out_r,
                    !strncmp(tok, "fast_pattern:", 13) || !strncmp(tok, "tag:", 4) ||
                    !strncmp(tok, "target:", 7)) {
             /* Metadata / hints: ignore safely */
-        } else if (!strncmp(tok, "byte_extract:", 13) ||
-                   !strncmp(tok, "dataset:", 8) ||
-                   !strncmp(tok, "luajit:", 7) ||
-                   !strncmp(tok, "lua:", 4)) {
+        } else if (!strcasecmp(tok, "noalert")) {
+            r.flowbits_noalert = 1;
+        } else if (!strncmp(tok, "gid:", 4) || !strcasecmp(tok, "rawbytes") ||
+                   !strcasecmp(tok, "strip_pseudo_headers") || !strncmp(tok, "xbits:set", 9)) {
+            /* No effect on what the rule matches here */
+        } else {
+            /* Every other word narrows the rule. Leaving it out would make the
+             * rule accuse traffic its author did not mean: not loaded instead. */
             if (err_out && err_sz) snprintf(err_out, err_sz, "Unsupported keyword: %.32s", tok);
             unsupported = 1;
             break;
@@ -1689,8 +1769,11 @@ static int ws_parse_rule_into(const char *src_line, WsExtRule *out_r,
     for (int i = 0; i < r.content_count; i++) {
         if (r.contents[i].negated) continue;
         if (ws_buf_is_meta(r.contents[i].buf)) continue;
-        if (r.contents[i].len > best_len) {
-            best_len = r.contents[i].len;
+        if (r.contents[i].buf == WS_BUF_HTTP_HDR_NAMES) continue;   /* put together, not in the packet like this */
+        int alen;
+        ws_anchor_text(&r.contents[i], &alen);
+        if (alen > best_len) {
+            best_len = alen;
             r.anchor_idx = i;
         }
     }
@@ -1720,6 +1803,7 @@ static int ws_parse_rule_line(const char *src_line) {
         g_ext_cap = ncap;
     }
     g_ext[g_ext_count++] = r;
+    g_meta_ready = 0;
     return 1;
 }
 
@@ -1731,7 +1815,7 @@ int wardensig_rules_load_file(const char *path) {
     if (!path || !path[0]) return -1;
     FILE *f = fopen(path, "r");
     if (!f) return -1;
-    char line[2048];
+    char line[8192];
     int loaded = 0;
     while (fgets(line, sizeof(line), f)) {
         char *t = ws_trim(line);
@@ -1851,8 +1935,9 @@ int wardensig_ac_add_ext_rules(void) {
     for (int i = 0; i < g_ext_count; i++) {
         int ai = g_ext[i].anchor_idx;
         if (ai >= 0 && ai < g_ext[i].content_count) {
-            if (wardensig_ac_add_bytes(g_ext[i].contents[ai].bytes,
-                                       g_ext[i].contents[ai].len, -(i + 1)) >= 0)
+            int len;
+            const uint8_t *text = ws_anchor_text(&g_ext[i].contents[ai], &len);
+            if (wardensig_ac_add_bytes(text, len, -(i + 1)) >= 0)
                 added++;
         }
     }
@@ -1946,10 +2031,43 @@ static int ws_http_extract_header(const uint8_t *p, int n, const char *hdr_name,
     return 0;
 }
 
+/* Header names only, in Suricata's form: CRLF, each name + CRLF, CRLF. */
+static void ws_http_header_names(const uint8_t *p, int n, const uint8_t **out_ptr, int *out_len) {
+    static __thread uint8_t names[4096];
+    const uint8_t *nl = (const uint8_t *)memchr(p, '\n', (size_t)n);
+    int w = 0, i = nl ? (int)(nl - p) + 1 : n;
+    names[w++] = '\r'; names[w++] = '\n';
+    while (i < n && p[i] != '\r' && p[i] != '\n') {
+        const uint8_t *eol = (const uint8_t *)memchr(p + i, '\n', (size_t)(n - i));
+        int end = eol ? (int)(eol - p) : n;
+        const uint8_t *col = (const uint8_t *)memchr(p + i, ':', (size_t)(end - i));
+        int len = col ? (int)(col - p) - i : 0;
+        if (len <= 0 || w + len + 4 > (int)sizeof(names)) break;
+        memcpy(names + w, p + i, (size_t)len);
+        w += len;
+        names[w++] = '\r'; names[w++] = '\n';
+        i = end + 1;
+    }
+    if (w == 2) return;
+    names[w++] = '\r'; names[w++] = '\n';
+    *out_ptr = names;
+    *out_len = w;
+}
+
 static void ws_select_buffer(const WsPktView *pv, int buf_kind,
                              const uint8_t **out_ptr, int *out_len) {
     *out_ptr = NULL;
     *out_len = 0;
+    if (buf_kind & WS_BUF_DOT) {
+        static __thread uint8_t dotted[512];
+        ws_select_buffer(pv, buf_kind & ~WS_BUF_DOT, out_ptr, out_len);
+        if (!*out_ptr || *out_len + 1 > (int)sizeof(dotted)) { *out_ptr = NULL; *out_len = 0; return; }
+        dotted[0] = '.';
+        memcpy(dotted + 1, *out_ptr, (size_t)*out_len);
+        *out_ptr = dotted;
+        *out_len += 1;
+        return;
+    }
     if (buf_kind == WS_BUF_TLS_SNI) {
         if (pv->tls_sni && pv->tls_sni[0]) {
             *out_ptr = (const uint8_t *)pv->tls_sni;
@@ -2016,6 +2134,16 @@ static void ws_select_buffer(const WsPktView *pv, int buf_kind,
         ws_http_extract_header(p, n, "user-agent", out_ptr, out_len);
         return;
     }
+    if (buf_kind >= WS_BUF_HTTP_ONE_HDR && buf_kind < WS_BUF_HTTP_ONE_HDR + WS_ONE_HDR_N) {
+        int h = buf_kind - WS_BUF_HTTP_ONE_HDR;
+        if (!ws_http_extract_header(p, n, g_one_hdr[h].header, out_ptr, out_len) && g_one_hdr[h].or_header)
+            ws_http_extract_header(p, n, g_one_hdr[h].or_header, out_ptr, out_len);
+        return;
+    }
+    if (buf_kind == WS_BUF_HTTP_HDR_NAMES) {
+        ws_http_header_names(p, n, out_ptr, out_len);
+        return;
+    }
     if (buf_kind == WS_BUF_HTTP_STAT_CODE) {
         if (n >= 12 && memcmp(p, "HTTP/", 5) == 0) {
             const uint8_t *sp = (const uint8_t *)memchr(p, ' ', (size_t)(n < 16 ? n : 16));
@@ -2049,6 +2177,14 @@ static void ws_select_buffer(const WsPktView *pv, int buf_kind,
     /* Parse HTTP request line + headers cleanly */
     const uint8_t *sp1 = (const uint8_t *)memchr(p, ' ', (size_t)n);
     if (!sp1) return;
+    if (buf_kind == WS_BUF_HTTP_REQ_LINE) {
+        const uint8_t *nl = (const uint8_t *)memchr(p, '\n', (size_t)n);
+        int len = nl ? (int)(nl - p) : n;
+        while (len > 0 && p[len - 1] == '\r') len--;
+        *out_ptr = p;
+        *out_len = len;
+        return;
+    }
     if (buf_kind == WS_BUF_HTTP_METHOD) {
         *out_ptr = p;
         *out_len = (int)(sp1 - p);
@@ -2347,15 +2483,63 @@ int wardensig_ext_rule_match(int idx, const WsPktView *pv) {
     return ok;
 }
 
-int wardensig_ext_rule_scan_meta(const WsPktView *pv, int *out_idxs, int max_out) {
-    if (!pv || !out_idxs || max_out <= 0) return 0;
-    int cnt = 0;
-    ws_rdlock();
-    for (int i = 0; i < g_ext_count && cnt < max_out; i++) {
-        if (g_ext[i].anchor_idx >= 0 && !g_ext[i].uses_meta_buf) continue;
-        if (ws_match_rule_locked(&g_ext[i], pv, 0))
-            out_idxs[cnt++] = i;
+/* Sort the rules the payload automaton does not cover: by the longest text they
+ * want in a name or fingerprint, or, without any text, into the short list that
+ * is tried on every packet. Caller holds the write lock. */
+static void ws_meta_index(void) {
+    ac_reset(&g_mac);
+    free(g_loose);
+    g_loose = NULL;
+    g_loose_count = 0;
+    int loose = 0;
+    for (int pass = 0; pass < 2; pass++) {
+        for (int i = 0; i < g_ext_count; i++) {
+            const WsExtRule *r = &g_ext[i];
+            if (r->anchor_idx >= 0 && !r->uses_meta_buf) continue;
+            const uint8_t *best = NULL;
+            int len = 0;
+            for (int k = 0; k < r->content_count; k++) {
+                if (r->contents[k].negated || !ws_buf_is_meta(r->contents[k].buf)) continue;
+                int l;
+                const uint8_t *text = ws_anchor_text(&r->contents[k], &l);
+                if (l > len) { best = text; len = l; }
+            }
+            if (pass == 0) {
+                if (!best) loose++;
+                else ac_add(&g_mac, best, len, i);
+            } else if (!best) {
+                g_loose[g_loose_count++] = i;
+            }
+        }
+        if (pass == 0 && (!loose || !(g_loose = (int *)malloc((size_t)loose * sizeof(int))))) break;
     }
+    if (g_mac.pat_count > 0) ac_build(&g_mac);
+    g_meta_ready = 1;
+}
+
+#define WS_META_CANDIDATES 1024
+
+int wardensig_ext_rule_scan_meta(const WsPktView *pv, int *out_idxs, int max_out) {
+    static __thread WardensigMatch cand[WS_META_CANDIDATES];
+    if (!pv || !out_idxs || max_out <= 0) return 0;
+    int cnt = 0, nc = 0;
+    ws_rdlock();
+    if (!g_meta_ready) {
+        ws_rdunlock();
+        wardensig_lock();
+        if (!g_meta_ready) ws_meta_index();
+        wardensig_unlock();
+        ws_rdlock();
+    }
+    for (int i = 0; i < g_loose_count && cnt < max_out; i++)
+        if (ws_match_rule_locked(&g_ext[g_loose[i]], pv, 0)) out_idxs[cnt++] = g_loose[i];
+    const char *const text[] = {pv->tls_sni, pv->dns_query, pv->ja3, pv->ja4, pv->tls_cert_subject,
+                                pv->tls_cert_issuer, pv->tls_cert_fp, pv->ssh_hassh};
+    for (size_t t = 0; t < sizeof(text) / sizeof(text[0]); t++)
+        if (text[t] && text[t][0])
+            nc = ac_scan(&g_mac, (const uint8_t *)text[t], (int)strlen(text[t]), cand, nc, WS_META_CANDIDATES);
+    for (int i = 0; i < nc && cnt < max_out; i++)
+        if (ws_match_rule_locked(&g_ext[cand[i].tag], pv, 0)) out_idxs[cnt++] = cand[i].tag;
     ws_rdunlock();
     return cnt;
 }

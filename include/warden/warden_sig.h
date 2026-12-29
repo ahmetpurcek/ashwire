@@ -18,7 +18,7 @@
 
 /* ---- Aho-Corasick ---- */
 #define WARDENSIG_MAX_PATTERNS 65536
-#define WARDENSIG_MAX_MATCHES  64
+#define WARDENSIG_MAX_MATCHES  256
 
 typedef struct {
     int tag;    /* >=0: yerlesik imza indeksi, <0: harici kural -(idx+1) */

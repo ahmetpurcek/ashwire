@@ -177,6 +177,55 @@ static void test_suricata_engine(void) {
     int midxs[4];
     int mn = wardensig_ext_rule_scan_meta(&tpv, midxs, 4);
     assert(mn == 1 && midxs[0] == 1);
+    /* Public rules lean on these words; each must mean what Suricata says it means. */
+    wardensig_rules_clear();
+    assert(wardensig_rules_parse_line("alert dns any any -> any any (msg:\"dot\"; dns.query; dotprefix; content:\".evil.example\"; nocase; endswith; sid:1;)") == 1);
+    assert(wardensig_rules_parse_line("alert http any any -> any any (msg:\"names\"; http.method; content:\"GET\"; http.header_names; content:\"|0d 0a|Host|0d 0a|Accept|0d 0a 0d 0a|\"; bsize:18; sid:2;)") == 1);
+    assert(wardensig_rules_parse_line("alert http1 any any -> any any (msg:\"ct\"; http.request_line; content:\"GET /a HTTP/1.1\"; bsize:15; http.accept; to_lowercase; content:\"text/evil\"; sid:3;)") == 1);
+    assert(wardensig_rules_parse_line("alert icmp any any -> any any (msg:\"narrow\"; itype:8; content:\"abcd\"; sid:4;)") == -1);
+    assert(wardensig_rules_parse_line("alert tcp any any -> any any (msg:\"narrow\"; content:\"abcd\"; stream_size:server,<,10; sid:5;)") == -1);
+    WsPktView kv;
+    int kidx[8];
+    memset(&kv, 0, sizeof(kv));
+    kv.proto = 17; kv.src_port = 40000; kv.dst_port = 53; kv.is_request = 1;
+    kv.dns_query = "evil.example";
+    assert(wardensig_ext_rule_scan_meta(&kv, kidx, 8) == 1);
+    kv.dns_query = "a.EVIL.example";
+    assert(wardensig_ext_rule_scan_meta(&kv, kidx, 8) == 1);
+    kv.dns_query = "notevil.example";
+    assert(wardensig_ext_rule_scan_meta(&kv, kidx, 8) == 0);
+    const char *kreq = "GET /a HTTP/1.1\r\nHost: x\r\nAccept: Text/Evil\r\n\r\n";
+    kv.dns_query = NULL; kv.proto = 6; kv.dst_port = 80;
+    kv.payload = (const uint8_t *)kreq; kv.payload_len = (int)strlen(kreq);
+    assert(wardensig_ext_rule_match(1, &kv) == 1 && wardensig_ext_rule_match(2, &kv) == 1);
+    kreq = "GET /a HTTP/1.1\r\nHost: x\r\nCookie: a\r\nAccept: text\r\n\r\n";
+    kv.payload = (const uint8_t *)kreq; kv.payload_len = (int)strlen(kreq);
+    assert(wardensig_ext_rule_match(1, &kv) == 0 && wardensig_ext_rule_match(2, &kv) == 0);
+    wardensig_rules_clear();
+
+    /* Thousands of name rules: exactly the right ones answer, also those without
+     * any text to search for, and none after the rules are gone. */
+    char many[200];
+    for (int i = 0; i < 3000; i++) {
+        snprintf(many, sizeof(many), "alert dns any any -> any any (msg:\"n%d\"; dns.query; content:\"bad%04d.example\"; nocase; sid:%d;)",
+                 i, i, 7000000 + i);
+        assert(wardensig_rules_parse_line(many) == 1);
+    }
+    assert(wardensig_rules_parse_line("alert dns any any -> any any (msg:\"loose\"; dns.query; pcre:\"/^cdn[.]bad1234/\"; sid:7100000;)") == 1);
+    WsPktView nv;
+    memset(&nv, 0, sizeof(nv));
+    nv.proto = 17; nv.src_port = 40000; nv.dst_port = 53; nv.is_request = 1;
+    nv.dns_query = "CDN.bad1234.example";
+    int nidx[16];
+    assert(wardensig_ext_rule_scan_meta(&nv, nidx, 16) == 1);
+    nv.dns_query = "cdn.bad1234.example";
+    assert(wardensig_ext_rule_scan_meta(&nv, nidx, 16) == 2);
+    nv.dns_query = "good.example";
+    assert(wardensig_ext_rule_scan_meta(&nv, nidx, 16) == 0);
+    wardensig_rules_clear();
+    nv.dns_query = "cdn.bad1234.example";
+    assert(wardensig_ext_rule_scan_meta(&nv, nidx, 16) == 0);
+
     printf("    OK (Suricata multi-content, hex, header, flow, PCRE, meta-buffer, safe-skip verified)\n");
 }
 
