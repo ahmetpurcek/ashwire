@@ -27,7 +27,8 @@ typedef enum {
     TI_FEED_SPAMHAUS  = 5,
     TI_FEED_TOR_EXIT  = 6,
     TI_FEED_ET_RULES  = 7,
-    TI_FEED_COUNT     = 8
+    TI_FEED_SPAMHAUS6 = 8,
+    TI_FEED_COUNT     = 9
 } TiFeedKind;
 
 /* Setting that holds the free abuse.ch Auth-Key (https://auth.abuse.ch/) */

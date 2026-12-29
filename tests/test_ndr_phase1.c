@@ -318,6 +318,7 @@ static void test_threat_intel_and_ja3s(void) {
     setenv("ASHWIRE_TI_THREATFOX_URL", "disabled", 1);
     setenv("ASHWIRE_TI_URLHAUS_URL",   "disabled", 1);
     setenv("ASHWIRE_TI_SPAMHAUS_URL",  u2, 1);
+    setenv("ASHWIRE_TI_SPAMHAUS6_URL", "disabled", 1);
     setenv("ASHWIRE_TI_TOR_URL",       "disabled", 1);
     setenv("ASHWIRE_TI_ET_RULES_URL",  "disabled", 1);
 

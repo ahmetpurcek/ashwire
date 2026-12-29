@@ -51,7 +51,7 @@ void lab_office_scan(ScanResults *out, int n) {
 /* ------------------------------------------------------------ frame buffer */
 
 typedef struct { double ts; uint32_t order; int len; uint8_t *data; } Frame;
-struct LabCap { Frame *f; int n, cap; uint64_t rng; uint16_t ipid; };
+struct LabCap { Frame *f; int n, cap; uint64_t rng; uint16_t ipid; int ipv6; };
 
 LabCap *lab_cap_new(double start_ts, unsigned seed) {
     (void)start_ts;
@@ -84,7 +84,10 @@ static int cmp_frame(const void *a, const void *b) {
     return x->order < y->order ? -1 : 1;
 }
 
+static void to_ipv6(LabCap *c);
+
 int lab_cap_write(LabCap *c, const char *path) {
+    if (c->ipv6 || getenv("ASHWIRE_LAB_IPV6")) to_ipv6(c);
     qsort(c->f, (size_t)c->n, sizeof(Frame), cmp_frame);
     pcap_t *dead = pcap_open_dead(DLT_EN10MB, 65535);
     pcap_dumper_t *d = pcap_dump_open(dead, path);
@@ -150,6 +153,113 @@ static uint16_t fold(uint32_t s) {
 }
 static void put16(uint8_t *p, unsigned v) { p[0] = (uint8_t)(v >> 8); p[1] = (uint8_t)v; }
 static void put32(uint8_t *p, uint32_t v) { put16(p, v >> 16); put16(p + 2, v & 0xFFFF); }
+
+/* -------------------------------------------------------------------- IPv6 */
+
+void lab_cap_ipv6(LabCap *c) { c->ipv6 = 1; }
+
+static int is_office(uint32_t ip) { return (ip >> 8) == 0xC0A832u || (ip >> 16) == 0x0A1Eu; }
+
+/* Office devices share one documentation prefix (RFC 3849), the rest has another. */
+static void ip6_of(uint32_t ip, int which, uint8_t out[16]) {
+    const uint8_t office[8] = {0x20, 0x01, 0x0d, 0xb8, 0x00, 0x50, 0x00, 0x01};
+    const uint8_t rest[8] = {0x20, 0x01, 0x0d, 0xb8, 0xff, 0xff};
+    memset(out, 0, 16);
+    memcpy(out, is_office(ip) ? office : rest, 8);
+    if (is_office(ip)) put32(out + 8, 0x5A000000u + (uint32_t)which * 0x01020304u);
+    put32(out + 12, ip);
+}
+
+void lab_ip6_text(const char *ip4, int which, char out[46]) {
+    uint8_t a[16];
+    ip6_of(ntohl(inet_addr(ip4)), which, a);
+    inet_ntop(AF_INET6, a, out, 46);
+}
+
+/* Ethernet + IPv6 around an L4 segment whose checksum field sits at csum_off. */
+static int build_ip6(uint8_t *f, const uint8_t *macs, const uint8_t s[16], const uint8_t d[16],
+                     uint8_t proto, uint8_t hops, const uint8_t *l4, int l4len, int csum_off) {
+    memcpy(f, macs, 12);
+    put16(f + 12, 0x86DD);
+    memset(f + 14, 0, 8);
+    f[14] = 0x60;
+    put16(f + 18, (unsigned)l4len);
+    f[20] = proto;
+    f[21] = hops;
+    memcpy(f + 22, s, 16);
+    memcpy(f + 38, d, 16);
+    memcpy(f + 54, l4, (size_t)l4len);
+    put16(f + 54 + csum_off, 0);
+    put16(f + 54 + csum_off, fold(sum16(f + 54, l4len, sum16(f + 22, 32, 0) + proto + (uint32_t)l4len)));
+    return 54 + l4len;
+}
+
+static void ndp(LabCap *c, double ts, int type, const uint8_t mac[6], const uint8_t s[16], const uint8_t target[16]) {
+    uint8_t macs[12] = {0x33, 0x33, 0, 0, 0, 1}, m[32] = {0}, d[16] = {0xff, 0x02, [15] = 1}, f[128];
+    memcpy(macs + 6, mac, 6);
+    if (type == 135) {                          /* solicited-node group of the target */
+        const uint8_t g[13] = {0xff, 0x02, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 0xff};
+        memcpy(d, g, 13);
+        memcpy(d + 13, target + 13, 3);
+        macs[2] = 0xff;
+        memcpy(macs + 3, target + 13, 3);
+    }
+    m[0] = (uint8_t)type;
+    if (type == 136) m[4] = 0x20;
+    memcpy(m + 8, target, 16);
+    m[24] = type == 135 ? 1 : 2;
+    m[25] = 1;
+    memcpy(m + 26, mac, 6);
+    lab_raw(c, ts, f, build_ip6(f, macs, s, d, 58, 255, m, 32, 2));
+}
+
+void lab_ndp(LabCap *c, double ts, int type, const char *smac, const char *src, const char *target) {
+    uint8_t mac[6], s[16], t[16];
+    parse_mac(smac, mac);
+    if (inet_pton(AF_INET6, src, s) != 1 || inet_pton(AF_INET6, target, t) != 1) abort();
+    ndp(c, ts, type, mac, s, t);
+}
+
+static void to_ipv6(LabCap *c) {
+    static uint8_t known[3][1 << 17];
+    memset(known, 0, sizeof(known));
+    qsort(c->f, (size_t)c->n, sizeof(Frame), cmp_frame);
+    int n = c->n;
+    for (int i = 0; i < n; i++) {
+        Frame fr = c->f[i];
+        const uint8_t *ip = fr.data + 14, *l4 = ip + 20;
+        if (fr.data[12] != 0x08 || fr.data[13] != 0x00 || (fr.data[0] & 1) || ip[0] != 0x45) continue;
+        int l4len = (ip[2] << 8 | ip[3]) - 20, proto = ip[9];
+        uint32_t s = (uint32_t)ip[12] << 24 | (uint32_t)ip[13] << 16 | (uint32_t)ip[14] << 8 | ip[15];
+        uint32_t d = (uint32_t)ip[16] << 24 | (uint32_t)ip[17] << 16 | (uint32_t)ip[18] << 8 | ip[19];
+        if (l4len < 8 || (proto == 17 && (l4[1] == 67 || l4[1] == 68) && !l4[0])) continue;
+        uint8_t body[2048], src[16], dst[16];
+        memcpy(body, l4, (size_t)l4len);
+        if (proto == 1) body[0] = body[0] == 8 ? 128 : 129;
+        /* Same for both directions of a connection. */
+        int which = proto == 1 ? 0 : (int)(((unsigned)(l4[0] << 8 | l4[1]) + (unsigned)(l4[2] << 8 | l4[3])) % 3);
+        ip6_of(s, which, src);
+        ip6_of(d, which, dst);
+        uint8_t *out = calloc(1, (size_t)(l4len + 80));
+        int len = build_ip6(out, fr.data, src, dst, (uint8_t)(proto == 1 ? 58 : proto), ip[8], body, l4len,
+                            proto == 6 ? 16 : proto == 17 ? 6 : 2);
+        for (int e = 0; e < 2; e++) {
+            uint32_t a = e ? d : s;
+            uint8_t *k = &known[which][(a >> 16 == 0x0A1Eu ? 0x10000u : 0) | (a & 0xFFFF)];
+            const uint8_t *mac = fr.data + (e ? 0 : 6);
+            if (!is_office(a) || *k) continue;
+            *k = 1;
+            char m[18], ip4[16];
+            snprintf(m, sizeof(m), "%02X:%02X:%02X:%02X:%02X:%02X", mac[0], mac[1], mac[2], mac[3], mac[4], mac[5]);
+            snprintf(ip4, sizeof(ip4), "%u.%u.%u.%u", a >> 24, (a >> 16) & 0xFF, (a >> 8) & 0xFF, a & 0xFF);
+            lab_arp(c, fr.ts - 0.002, 2, m, ip4, lab_office[H_GW].mac, lab_office[H_GW].ip);
+            ndp(c, fr.ts - 0.001, 136, mac, e ? dst : src, e ? dst : src);
+        }
+        free(fr.data);
+        c->f[i].data = out;
+        c->f[i].len = len < 60 ? 60 : len;
+    }
+}
 
 /* Ethernet + IPv4 around an L4 segment whose checksum field sits at csum_off. */
 static void emit_ip(LabCap *c, double ts, const char *src, const char *dst, uint8_t proto,

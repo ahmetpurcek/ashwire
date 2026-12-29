@@ -1999,6 +1999,7 @@ static int handle_atlas(struct mg_connection *conn, const WebReqCtx *ctx) {
             web_jb_kv_str(&b, &f, "vendor", n->vendor);
             web_jb_kv_str(&b, &f, "device_type", n->device_type);
             web_jb_kv_str(&b, &f, "os_guess", n->os_guess);
+            web_jb_kv_ipv6(&b, &f, n->mac);
             web_jb_kv_int(&b, &f, "kind", (int)n->kind);
             web_jb_kv_bool(&b, &f, "is_gateway", n->is_gateway);
             web_jb_kv_bool(&b, &f, "is_local", n->is_local);

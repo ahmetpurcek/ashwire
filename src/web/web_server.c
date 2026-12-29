@@ -1,6 +1,7 @@
 /*
  * web_server.c — Embedded C11 HTTPS + WebSocket Server (CivetWeb + OpenSSL)
  */
+#include "device_addr.h"
 #include "web_server.h"
 #include "web_assets.h"
 #include "web_auth.h"
@@ -314,6 +315,18 @@ void web_jb_kv_str(AiBuf *b, int *first, const char *k, const char *v) {
     ai_buf_append_json_str(b, k);
     ai_buf_append_char(b, ':');
     ai_buf_append_json_str(b, v ? v : "");
+}
+
+void web_jb_kv_ipv6(AiBuf *b, int *first, const char *mac) {
+    char v6[DEVADDR_LIST][46];
+    int n = devaddr_list(mac, v6);
+    ai_buf_append_str(b, *first ? "\"ipv6\":[" : ",\"ipv6\":[");
+    *first = 0;
+    for (int i = 0; i < n; i++) {
+        if (i) ai_buf_append_char(b, ',');
+        ai_buf_append_json_str(b, v6[i]);
+    }
+    ai_buf_append_char(b, ']');
 }
 
 void web_jb_kv_int(AiBuf *b, int *first, const char *k, long long v) {

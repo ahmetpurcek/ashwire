@@ -46,6 +46,7 @@ set(PROBE_CORE_SOURCES
     ${ASHWIRE_ROOT}/src/warden/warden_stream.c
     ${ASHWIRE_ROOT}/src/warden/warden_gate.c
     ${ASHWIRE_ROOT}/src/warden/warden_slowscan.c
+    ${ASHWIRE_ROOT}/src/warden/device_addr.c
     ${ASHWIRE_ROOT}/src/warden/behavior.c
     ${ASHWIRE_ROOT}/src/warden/threat_intel.c
     ${ASHWIRE_ROOT}/src/warden/telemetry_log.c

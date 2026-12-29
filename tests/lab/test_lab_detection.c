@@ -129,6 +129,14 @@ static void t_dnstunnel(void) {
     expect("250 long encoded DNS labels in 75 s", "DNS Tunneling", bad);
 }
 
+/* The address as it is written in the capture. */
+static const char *out_ip(const char *ip) {
+    static char v6[46];
+    if (!getenv("ASHWIRE_LAB_IPV6")) return ip;
+    lab_ip6_text(ip, 0, v6);
+    return v6;
+}
+
 #define C2_IP "198.18.200.66"
 
 static void callbacks(LabCap *c, double start, int n, const char *who, const char *name) {
@@ -198,7 +206,7 @@ static void t_beacon_ioc(void) {
     mkdir(dir, 0700);
     snprintf(file, sizeof(file), "%s/lab.txt", dir);
     FILE *f = fopen(file, "w");
-    if (f) { fputs(C2_IP "\n", f); fclose(f); }
+    if (f) { fprintf(f, "%s\n", out_ip(C2_IP)); fclose(f); }
     wardensig_ioc_reload();
     LabCap *c = lab_cap_new(T0, 7);
     callbacks(c, T0, 90, bad, "cdn-update-sync.example");
@@ -257,7 +265,7 @@ static int upload_rows(const char *sev, const char *dst) {
     int n = 0;
     for (int i = 0; i < g_rep.alert_count; i++) {
         const IdsGuiAlert *a = &g_rep.alerts[i];
-        n += !strcmp(a->mitre_id, "T1041") && !strcmp(a->severity, sev) && !strcmp(a->dst_ip, dst);
+        n += !strcmp(a->mitre_id, "T1041") && !strcmp(a->severity, sev) && !strcmp(a->dst_ip, out_ip(dst));
     }
     return n;
 }
@@ -526,11 +534,22 @@ static void t_no_churn(void) {
     ids_purge_alerts();
 }
 
+/* Uploads are counted per calendar day: just after midnight the minutes before
+ * now belong to two of them, so then the scene plays before midnight. */
+static double same_day_now(void) {
+    time_t now = time(NULL);
+    struct tm tm;
+    localtime_r(&now, &tm);
+    int today = tm.tm_hour * 3600 + tm.tm_min * 60 + tm.tm_sec;
+    return (double)now - (today < 600 ? today + 60 : 0);
+}
+
 /* The stored record must show the final size, not the size at the first alert. */
 static void t_stored_text(void) {
     setup();
+    behavior_reset_persistent();      /* earlier scenarios may have begun a later day */
     behavior_set_params(0, 1, 0);
-    double t = (double)time(NULL) - 3 * DAY;
+    double t = same_day_now() - 3 * DAY;
     LabCap *c = lab_cap_new(t, 41);
     nightly_backup(c, t, 3);
     live(c, "stored_learn.pcap");

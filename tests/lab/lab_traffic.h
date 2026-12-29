@@ -32,6 +32,15 @@ LabCap *lab_cap_new(double start_ts, unsigned seed);
 /* Sorts by time, writes a classic Ethernet pcap, frees `c`. Returns frame count. */
 int     lab_cap_write(LabCap *c, const char *path);
 
+/* Sends the unicast traffic over IPv6 instead when the file is written. Every
+ * office device then uses three addresses side by side, a different one per
+ * connection, announced by Neighbor Discovery. ASHWIRE_LAB_IPV6=1 does it for
+ * every capture. */
+void    lab_cap_ipv6(LabCap *c);
+void    lab_ip6_text(const char *ip4, int which, char out[46]);   /* which = 0..2 */
+/* Neighbor Discovery: 135 = asks for `target`, 136 = `target` is mine. */
+void    lab_ndp(LabCap *c, double ts, int type, const char *smac, const char *src, const char *target);
+
 double   lab_rand(LabCap *c, double lo, double hi);
 void     lab_raw(LabCap *c, double ts, const uint8_t *frame, int len);
 

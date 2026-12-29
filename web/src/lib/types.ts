@@ -96,6 +96,7 @@ export interface DeviceItem {
   passive_sources?: string;
   passive_os_hint?: string;
   passive_services?: string;
+  ipv6?: string[];
 }
 
 export interface BlockedDeviceEntry {
@@ -152,6 +153,7 @@ export interface AtlasNode {
   vendor: string;
   device_type?: string;
   os_guess?: string;
+  ipv6?: string[];
   kind: number;
   is_gateway: boolean;
   is_local: boolean;

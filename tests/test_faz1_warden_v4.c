@@ -449,7 +449,7 @@ static void test_ipv6_and_flight_rec(void) {
         ip6[52] = 0x50; ip6[53] = 0x02; /* SYN */
         feed_dlt(DLT_EN10MB, eth, build_eth_frame(eth, sizeof(eth), rogue_mac, legit_mac, 0x86DD, ip6, 60));
     }
-    assert(has_alert("IPv6 TCP SYN Port Scan"));
+    assert(has_alert("Rapid TCP SYN Port Scan"));
 
     /* 4e. IPv6 Flight Recorder evidence capture */
     char fdir[] = "/tmp/ashwire_faz1_fr_XXXXXX";
@@ -465,7 +465,7 @@ static void test_ipv6_and_flight_rec(void) {
     al.alert_seq = 777;
     snprintf(al.src_ip, sizeof(al.src_ip), "2001:db8::99");
     snprintf(al.dst_ip, sizeof(al.dst_ip), "2001:db8::1");
-    snprintf(al.sig_name, sizeof(al.sig_name), "IPv6 TCP SYN Port Scan");
+    snprintf(al.sig_name, sizeof(al.sig_name), "Rapid TCP SYN Port Scan");
     snprintf(al.severity, sizeof(al.severity), "HIGH");
     flight_rec_on_alert(&al, 777, NULL);
     flight_rec_flush_pending();

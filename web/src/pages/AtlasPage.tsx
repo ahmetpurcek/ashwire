@@ -1547,6 +1547,17 @@ export function AtlasPage({ status, isAdmin, onNavigate }: AtlasPageProps) {
                     <span className="kv-val truncate atlas-val-trunc">{selected.os_guess}</span>
                   </div>
                 )}
+                {(selected.ipv6 ?? []).map((a, i) => (
+                  <div className="kv-row" key={a}>
+                    <span className="kv-label">{i === 0 ? 'IPv6' : ''}</span>
+                    <span className="kv-val mono truncate atlas-val-trunc" title={a}>{a}</span>
+                  </div>
+                ))}
+                {selected.is_blocked && (selected.ipv6 ?? []).length > 0 && (
+                  <div className="muted atlas-meta-xs">
+                    The block works on IPv4 only. This device can still use the network over IPv6.
+                  </div>
+                )}
               </div>
 
               {/* Traffic & Protocol Summary */}

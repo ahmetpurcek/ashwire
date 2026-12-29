@@ -10,6 +10,8 @@
  *  - Arka plan thread'i pencere dolunca pcap dosyasini yazar ve callback
  *    ile bildirir.
  */
+#include "device_addr.h"
+#include "warden_gate.h"
 #include "flight_rec.h"
 #include "app_config.h"
 #include <pcap.h>
@@ -53,9 +55,7 @@ typedef struct {
 typedef struct {
     int active;
     uint64_t seq;
-    int is_ipv6;
     uint32_t ipa, ipb;
-    uint8_t ip6a[16], ip6b[16];
     char ip_a[46];
     char ip_b[46];
     double t_alert;
@@ -91,14 +91,6 @@ static double fr_now(void) {
     struct timeval tv;
     gettimeofday(&tv, NULL);
     return (double)tv.tv_sec + (double)tv.tv_usec / 1000000.0;
-}
-
-static uint32_t fr_ip4_host(const char *s) {
-    struct in_addr in;
-    if (!s || inet_pton(AF_INET, s, &in) != 1) return 0;
-    const unsigned char *b = (const unsigned char *)&in.s_addr;
-    return ((uint32_t)b[0] << 24) | ((uint32_t)b[1] << 16) |
-           ((uint32_t)b[2] << 8) | (uint32_t)b[3];
 }
 
 /* ---------- dairesel tampon ---------- */
@@ -235,7 +227,7 @@ static int fr_frame_matches(const unsigned char *frame, int caplen, int dlt,
         et = (uint16_t)((frame[off + 2] << 8) | frame[off + 3]);
         off += 4;
     }
-    if (!p->is_ipv6 && et == 0x0800) {
+    if (et == 0x0800) {
         if (off + 20 > caplen) return 0;
         const unsigned char *ip = frame + off;
         uint32_t s = ((uint32_t)ip[12] << 24) | ((uint32_t)ip[13] << 16) |
@@ -244,7 +236,7 @@ static int fr_frame_matches(const unsigned char *frame, int caplen, int dlt,
                      ((uint32_t)ip[18] << 8) | ip[19];
         return (s == p->ipa || s == p->ipb || d == p->ipa || d == p->ipb);
     }
-    if (!p->is_ipv6 && et == 0x0806) {
+    if (et == 0x0806) {
         if (off + 28 > caplen) return 0;
         const unsigned char *ar = frame + off;
         uint32_t s = ((uint32_t)ar[14] << 24) | ((uint32_t)ar[15] << 16) |
@@ -253,13 +245,10 @@ static int fr_frame_matches(const unsigned char *frame, int caplen, int dlt,
                      ((uint32_t)ar[26] << 8) | ar[27];
         return (s == p->ipa || s == p->ipb || t == p->ipa || t == p->ipb);
     }
-    if (p->is_ipv6 && et == 0x86DD) {
+    if (et == 0x86DD) {
         if (off + 40 > caplen) return 0;
-        const unsigned char *ip6 = frame + off;
-        const unsigned char *s = ip6 + 8;
-        const unsigned char *d = ip6 + 24;
-        return (memcmp(s, p->ip6a, 16) == 0 || memcmp(s, p->ip6b, 16) == 0 ||
-                memcmp(d, p->ip6a, 16) == 0 || memcmp(d, p->ip6b, 16) == 0);
+        uint32_t s = devaddr_id(frame + off + 8), d = devaddr_id(frame + off + 24);
+        return (s == p->ipa || s == p->ipb || d == p->ipa || d == p->ipb);
     }
     return 0;
 }
@@ -525,6 +514,7 @@ void flight_rec_push(const unsigned char *frame, int caplen, int orig_len,
     rec.dlt = (uint16_t)(dlt & 0xFFFF);
     rec.ts = ts;
 
+    warden_gate_live_enter();
     platform_mutex_lock(&g_fr_lock);
     fr_trim_age_locked(ts);
     fr_write_locked(frame, &rec, (size_t)caplen);
@@ -539,6 +529,7 @@ void flight_rec_push(const unsigned char *frame, int caplen, int orig_len,
             p->truncated = 1;
     }
     platform_mutex_unlock(&g_fr_lock);
+    warden_gate_live_leave();
 }
 
 void flight_rec_on_alert(const IdsGuiAlert *a, uint64_t seq, void *user) {
@@ -549,20 +540,12 @@ void flight_rec_on_alert(const IdsGuiAlert *a, uint64_t seq, void *user) {
         return;
     if (!a->src_ip[0] || !a->dst_ip[0]) return;
 
-    int is_v6 = 0;
-    uint32_t ipa = fr_ip4_host(a->src_ip);
-    uint32_t ipb = fr_ip4_host(a->dst_ip);
-    uint8_t ip6a[16] = {0}, ip6b[16] = {0};
-    if (ipa == 0 || ipb == 0) {
-        if (inet_pton(AF_INET6, a->src_ip, ip6a) == 1 &&
-            inet_pton(AF_INET6, a->dst_ip, ip6b) == 1) {
-            is_v6 = 1;
-        } else {
-            return;
-        }
-    }
+    /* The alert names devices: their IPv4 and all their IPv6 traffic is evidence. */
+    uint32_t ipa = devaddr_parse(a->src_ip), ipb = devaddr_parse(a->dst_ip);
+    if (!ipa || !ipb) return;
 
     double now = fr_now();
+    warden_gate_live_enter();
     platform_mutex_lock(&g_fr_lock);
 
     int idx = -1;
@@ -585,6 +568,7 @@ void flight_rec_on_alert(const IdsGuiAlert *a, uint64_t seq, void *user) {
     }
     if (idx < 0) {
         platform_mutex_unlock(&g_fr_lock);
+        warden_gate_live_leave();
         return;
     }
 
@@ -592,13 +576,8 @@ void flight_rec_on_alert(const IdsGuiAlert *a, uint64_t seq, void *user) {
     memset(p, 0, sizeof(*p));
     p->active = 1;
     p->seq = seq;
-    p->is_ipv6 = is_v6;
     p->ipa = ipa;
     p->ipb = ipb;
-    if (is_v6) {
-        memcpy(p->ip6a, ip6a, 16);
-        memcpy(p->ip6b, ip6b, 16);
-    }
     snprintf(p->ip_a, sizeof(p->ip_a), "%s", a->src_ip);
     snprintf(p->ip_b, sizeof(p->ip_b), "%s", a->dst_ip);
     p->t_alert = now;
@@ -636,6 +615,7 @@ void flight_rec_on_alert(const IdsGuiAlert *a, uint64_t seq, void *user) {
         pos += sz;
     }
     platform_mutex_unlock(&g_fr_lock);
+    warden_gate_live_leave();
 }
 
 int flight_rec_dump_ondemand(const char *filter_ip, int window_sec,
@@ -648,25 +628,17 @@ int flight_rec_dump_ondemand(const char *filter_ip, int window_sec,
     FRPending tmp;
     memset(&tmp, 0, sizeof(tmp));
     if (use_filter) {
-        struct in_addr a4;
-        struct in6_addr a6;
-        if (inet_pton(AF_INET, filter_ip, &a4) == 1) {
-            tmp.ipa = ntohl(a4.s_addr);
-            tmp.ipb = tmp.ipa;
-        } else if (inet_pton(AF_INET6, filter_ip, &a6) == 1) {
-            tmp.is_ipv6 = 1;
-            memcpy(tmp.ip6a, &a6, 16);
-            memcpy(tmp.ip6b, &a6, 16);
-        } else {
-            return -1;
-        }
+        tmp.ipa = tmp.ipb = devaddr_parse(filter_ip);
+        if (!tmp.ipa) return -1;
     }
 
     double now = fr_now();
 
+    warden_gate_live_enter();
     platform_mutex_lock(&g_fr_lock);
     if (!g_fr_inited || !g_fr_buf) {
         platform_mutex_unlock(&g_fr_lock);
+        warden_gate_live_leave();
         return -1;
     }
 
@@ -720,6 +692,7 @@ int flight_rec_dump_ondemand(const char *filter_ip, int window_sec,
         pos += sz;
     }
     platform_mutex_unlock(&g_fr_lock);
+    warden_gate_live_leave();
 
     if (tmp.npre == 0) {
         fr_pending_free(&tmp);

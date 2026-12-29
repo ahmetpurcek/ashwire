@@ -10,6 +10,7 @@
  *
  * Tamamen eklemelidir: mevcut warden kurallari/API'leri degismez.
  */
+#include "device_addr.h"
 #include "warden_sig.h"
 #include "warden_gate.h"
 #include "slot_index.h"
@@ -2343,26 +2344,15 @@ static int ws_match_rule_locked(WsExtRule *r, const WsPktView *pv, int dry_run) 
     if (!dry_run && !r->enabled) return 0;
     if (!ws_match_proto(r, pv)) return 0;
 
-    if (!pv->is_ipv6) {
-        int fwd = ws_match_addr_spec(&r->src_ip, pv->src_ip) &&
-                  ws_match_port_spec(&r->src_port, pv->src_port) &&
-                  ws_match_addr_spec(&r->dst_ip, pv->dst_ip) &&
-                  ws_match_port_spec(&r->dst_port, pv->dst_port);
-        int rev = 0;
-        if (!fwd && r->bidir) {
-            rev = ws_match_addr_spec(&r->src_ip, pv->dst_ip) &&
+    int fwd = ws_match_addr_spec(&r->src_ip, pv->src_ip) &&
+              ws_match_port_spec(&r->src_port, pv->src_port) &&
+              ws_match_addr_spec(&r->dst_ip, pv->dst_ip) &&
+              ws_match_port_spec(&r->dst_port, pv->dst_port);
+    if (!fwd && !(r->bidir &&
+                  ws_match_addr_spec(&r->src_ip, pv->dst_ip) &&
                   ws_match_port_spec(&r->src_port, pv->dst_port) &&
                   ws_match_addr_spec(&r->dst_ip, pv->src_ip) &&
-                  ws_match_port_spec(&r->dst_port, pv->src_port);
-        }
-        if (!fwd && !rev) return 0;
-    } else {
-        int fwd = ws_match_port_spec(&r->src_port, pv->src_port) &&
-                  ws_match_port_spec(&r->dst_port, pv->dst_port);
-        int rev = r->bidir && ws_match_port_spec(&r->src_port, pv->dst_port) &&
-                  ws_match_port_spec(&r->dst_port, pv->src_port);
-        if (!fwd && !rev) return 0;
-    }
+                  ws_match_port_spec(&r->dst_port, pv->src_port))) return 0;
 
     if (r->flow_to_server && !pv->is_request) return 0;
     if (r->flow_to_client && pv->is_request) return 0;
@@ -2675,6 +2665,9 @@ typedef struct { uint32_t net; uint32_t mask; int bits; } WsCidr;
 static WsCidr g_ioc_cidrs[WS_IOC_MAX];
 static int g_ioc_cidr_n = 0;
 
+static DevAddrNet g_ioc_nets6[WS_IOC_MAX];
+static int g_ioc_net6_n = 0;
+
 static char g_ioc_domains[WS_IOC_MAX][128];
 static int g_ioc_dom_n = 0;
 
@@ -2701,6 +2694,11 @@ static void ws_ioc_add_token(char *tok) {
     else if (strncasecmp(tok, "ja3:", 4) == 0) tok += 4;
     if (!tok[0]) return;
 
+    DevAddrNet n6;
+    if (devaddr_net_parse(tok, &n6)) {
+        if (g_ioc_net6_n < WS_IOC_MAX) g_ioc_nets6[g_ioc_net6_n++] = n6;
+        return;
+    }
     if (strchr(tok, '/')) {
         char *slash = strchr(tok, '/');
         *slash = 0;
@@ -2778,7 +2776,7 @@ static void ws_load_ioc_dir(const char *dir) {
 }
 
 void wardensig_ioc_reload(void) {
-    g_ioc_ip_n = g_ioc_cidr_n = g_ioc_dom_n = g_ioc_ja3_n = 0;
+    g_ioc_ip_n = g_ioc_cidr_n = g_ioc_net6_n = g_ioc_dom_n = g_ioc_ja3_n = 0;
     char dir[512];
     if (ash_config_path("ioc", dir, sizeof(dir)) == 0)
         ws_load_ioc_dir(dir);
@@ -2786,13 +2784,22 @@ void wardensig_ioc_reload(void) {
 }
 
 int wardensig_ioc_count(void) {
-    return g_ioc_ip_n + g_ioc_cidr_n + g_ioc_dom_n + g_ioc_ja3_n;
+    return g_ioc_ip_n + g_ioc_cidr_n + g_ioc_net6_n + g_ioc_dom_n + g_ioc_ja3_n;
 }
 
 int wardensig_ioc_check_ip(uint32_t ip_be, char *hit, size_t hitlen) {
     if (!ip_be) return 0;
     int found = 0;
+    uint8_t a6[16];
+    int is6 = devaddr_is_id(ntohl(ip_be)) && devaddr_ip6(ntohl(ip_be), a6);
     ws_rdlock();
+    for (int i = 0; is6 && i < g_ioc_net6_n && !found; i++) {
+        if (!devaddr_net_has(&g_ioc_nets6[i], a6)) continue;
+        char s[46] = "";
+        inet_ntop(AF_INET6, g_ioc_nets6[i].net, s, sizeof(s));
+        if (hit && hitlen) snprintf(hit, hitlen, g_ioc_nets6[i].bits < 128 ? "%s/%d" : "%s", s, g_ioc_nets6[i].bits);
+        found = 1;
+    }
     for (int i = 0; i < g_ioc_ip_n && !found; i++) {
         if (g_ioc_ips[i] == ip_be) {
             if (hit && hitlen) {
@@ -3744,6 +3751,7 @@ int wardensig_smb_admin_share(const uint8_t *p, int len, char *desc, size_t desc
 
 int wardensig_ip_is_private(uint32_t ip) {
     if (!ip) return 1;
+    if (devaddr_is_id(ip)) return devaddr_id_inside(ip);
     uint8_t a = (uint8_t)(ip >> 24), b = (uint8_t)(ip >> 16);
     if (a == 0 || a == 10 || a == 127) return 1;
     if (a == 172 && b >= 16 && b <= 31) return 1;

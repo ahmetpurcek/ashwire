@@ -5,6 +5,7 @@
  * mutex ile thread-safe çalışır.
  */
 
+#include "device_addr.h"
 #include "warden.h"
 #include "warden_defrag.h"
 #include "warden_gate.h"
@@ -71,6 +72,7 @@ typedef struct {
     int      ip_frag_overlap;
     int      ip_frag_incomplete;
     uint8_t  icmpv6_type;
+    uint8_t  ip6_hops;          /* 255 = sent on this link, no router in between */
     uint16_t icmpv6_ra_lifetime;
     uint8_t  icmpv6_target[16];
     uint8_t  dhcpv6_msgtype;
@@ -402,8 +404,7 @@ static void ids_parse_pkt_dlt(int dlt, const PacketRecord *pkt,
             }
 
             pi->is_ipv6 = 1;
-            pi->src_ip = 0;
-            pi->dst_ip = 0;
+            pi->ip6_hops = ip6[7];
             memcpy(pi->src_ip6, ip6 + 8, 16);
             memcpy(pi->dst_ip6, ip6 + 24, 16);
             inet_ntop(AF_INET6, pi->src_ip6, pi->src_ip_str, sizeof(pi->src_ip_str));
@@ -622,11 +623,14 @@ static void ids_parse_pkt_dlt(int dlt, const PacketRecord *pkt,
         } else if (pi->icmpv6_type == 136 && l4len >= 24) {
             /* ICMPv6 Neighbor Advertisement: target IPv6 at offset 8..23 */
             memcpy(pi->icmpv6_target, l4 + 8, 16);
+        } else if (pi->icmpv6_type == 135 && l4len >= 24) {
+            memcpy(pi->icmpv6_target, l4 + 8, 16);
         }
     }
 }
 
 static void ids_ip_to_str(uint32_t ip, char *buf, int len) {
+    if (devaddr_is_id(ip) && devaddr_text(ip, buf, (size_t)len)) return;
     snprintf(buf, len, "%u.%u.%u.%u",
              (ip >> 24) & 0xFF, (ip >> 16) & 0xFF,
              (ip >> 8) & 0xFF, ip & 0xFF);
@@ -1176,6 +1180,7 @@ const char *ids_direction_name(uint8_t dir) {
 
 static int ids_ip_host_is_internal(uint32_t ip_host) {
     if (ip_host == 0) return 0;
+    if (devaddr_is_id(ip_host)) return devaddr_id_inside(ip_host);
     if (wardensig_ip_is_private(ip_host)) return 1;
     /* Link-local 169.254.0.0/16 & CGNAT 100.64.0.0/10 & loopback 127.0.0.0/8 */
     uint8_t a = (uint8_t)(ip_host >> 24);
@@ -1199,19 +1204,7 @@ static uint8_t ids_classify_direction_u32(uint32_t src_host, uint32_t dst_host, 
 
 uint8_t ids_classify_direction_str(const char *src_ip, const char *dst_ip) {
     if (!src_ip || !dst_ip) return IDS_DIR_UNKNOWN;
-    struct in_addr sa, da;
-    if (inet_pton(AF_INET, src_ip, &sa) == 1 && inet_pton(AF_INET, dst_ip, &da) == 1) {
-        return ids_classify_direction_u32(ntohl(sa.s_addr), ntohl(da.s_addr), 0);
-    }
-    /* IPv6 ULA (fc00::/7) and link-local (fe80::/10) */
-    int s_in = (strncasecmp(src_ip, "fe80:", 5) == 0 || strncasecmp(src_ip, "fc", 2) == 0 ||
-                strncasecmp(src_ip, "fd", 2) == 0 || strcmp(src_ip, "::1") == 0);
-    int d_in = (strncasecmp(dst_ip, "fe80:", 5) == 0 || strncasecmp(dst_ip, "fc", 2) == 0 ||
-                strncasecmp(dst_ip, "fd", 2) == 0 || strcmp(dst_ip, "::1") == 0);
-    if (s_in && d_in)   return IDS_DIR_LATERAL;
-    if (!s_in && d_in)  return IDS_DIR_INBOUND;
-    if (s_in && !d_in)  return IDS_DIR_OUTBOUND;
-    return IDS_DIR_UNKNOWN;
+    return ids_classify_direction_u32(devaddr_parse(src_ip), devaddr_parse(dst_ip), 0);
 }
 
 void ids_lookup_mitre(const char *sig_name, char *tactic_out, size_t tsz,
@@ -1508,29 +1501,11 @@ static int ids_check_post_exploitation_locked(const char *src_ip, const char *ta
                                               double *score, uint8_t *conf,
                                               char *desc, size_t desc_sz);
 
-static uint32_t ids_fnv1a_16(const uint8_t b[16]) {
-    uint32_t h = 2166136261u;
-    int nz = 0;
-    for (int i = 0; i < 16; i++) {
-        if (b[i]) nz = 1;
-        h ^= b[i];
-        h *= 16777619u;
-    }
-    return nz ? (h ? h : 1u) : 0u;
-}
-
 static void ids_pi_endpoints_str(const IdsPktInfo *pi,
                                  char *att_s, size_t asz,
                                  char *vic_s, size_t vsz,
                                  uint32_t *att_u32, uint32_t *vic_u32) {
-    if (pi->is_ipv6) {
-        if (pi->src_ip_str[0]) snprintf(att_s, asz, "%s", pi->src_ip_str);
-        else inet_ntop(AF_INET6, pi->src_ip6, att_s, (socklen_t)asz);
-        if (pi->dst_ip_str[0]) snprintf(vic_s, vsz, "%s", pi->dst_ip_str);
-        else inet_ntop(AF_INET6, pi->dst_ip6, vic_s, (socklen_t)vsz);
-        if (att_u32) *att_u32 = ids_fnv1a_16(pi->src_ip6);
-        if (vic_u32) *vic_u32 = ids_fnv1a_16(pi->dst_ip6);
-    } else if (pi->is_arp) {
+    if (pi->is_arp) {
         uint32_t att = pi->arp_sender_ip, vic = pi->arp_target_ip;
         ids_ip_to_str(att, att_s, (int)asz);
         ids_ip_to_str(vic, vic_s, (int)vsz);
@@ -1555,6 +1530,15 @@ static IdsGuiAlert *ids_alert_slot_locked(void) {
     memmove(&g_alert_buf[drop], &g_alert_buf[drop + 1],
             sizeof(IdsGuiAlert) * (size_t)(IDS_MAX_ALERTS - 1 - drop));
     return &g_alert_buf[IDS_MAX_ALERTS - 1];
+}
+
+/* The row names the device; which of its IPv6 addresses it used is said in the text. */
+static void ids_describe(IdsGuiAlert *a, const IdsPktInfo *pi, const char *desc) {
+    char via[64] = "";
+    if (pi->is_ipv6 && pi->src_ip_str[0] && pi->src_ip && !devaddr_is_id(pi->src_ip))
+        snprintf(via, sizeof(via), " [IPv6 %.45s]", pi->src_ip_str);
+    size_t room = sizeof(a->description) - 1 - strlen(via);
+    snprintf(a->description, sizeof(a->description), "%.*s%s", (int)room, desc, via);
 }
 
 /* Uyarı üretim çekirdeği. ev_bits==0 veren çağrılar (eski API türevleri)
@@ -1614,7 +1598,7 @@ static int ids_raise_alert_ev(const char *sig, const char *sev, double score,
     a->dst_port = pi->dst_port;
     a->score = score;
     strncpy(a->severity, out_sev, sizeof(a->severity) - 1);
-    strncpy(a->description, desc, sizeof(a->description) - 1);
+    ids_describe(a, pi, desc);
     a->confidence = conf;
     ids_apply_sonar_risk_boost(a->dst_ip, a->dst_port, a->sig_name,
                                a->severity, sizeof(a->severity),
@@ -1623,9 +1607,7 @@ static int ids_raise_alert_ev(const char *sig, const char *sev, double score,
     a->evidence_bits = ev_bits;
     strncpy(a->fp_reason, fp_reason,
             sizeof(a->fp_reason) - 1);
-    a->direction = pi->is_ipv6
-        ? ids_classify_direction_str(att_s, vic_s)
-        : ids_classify_direction_u32(att, vic, pi->is_arp);
+    a->direction = ids_classify_direction_u32(att, vic, pi->is_arp);
     if (g_ext_mitre_id[0]) {
         snprintf(a->mitre_tactic, sizeof(a->mitre_tactic), "%s",
                  g_ext_mitre_tactic[0] ? g_ext_mitre_tactic : "Initial Access");
@@ -1662,8 +1644,8 @@ static int ids_raise_alert_ev(const char *sig, const char *sev, double score,
 
     g_ids.total_alerts++;
 
-    /* LAN katmanı: IPv4 host skorları ve olay korelasyonu */
-    if (!pi->is_ipv6) {
+    /* LAN katmanı: host skorları ve olay korelasyonu */
+    {
         uint32_t pts = ids_sev_points(out_sev);
         uint32_t fl  = ids_sig_flags(sig);
         ids_host_credit(att, pts, fl);
@@ -1724,11 +1706,6 @@ static int ids_raise_alert(const char *sig, const char *sev, double score,
  * cercevedeki sender/target IP'leri (pi->src_ip/dst_ip ARP'de 0 kalir). */
 static void ids_alert_endpoints(const IdsPktInfo *pi, uint32_t *att,
                                 uint32_t *vic) {
-    if (pi->is_ipv6) {
-        *att = ids_fnv1a_16(pi->src_ip6);
-        *vic = ids_fnv1a_16(pi->dst_ip6);
-        return;
-    }
     *att = pi->src_ip;
     *vic = pi->dst_ip;
     if (pi->is_arp) {
@@ -1775,8 +1752,7 @@ static int ids_aggregate_alert(const char *sig, const IdsPktInfo *pi,
              * force'da hedef surekli degistigi icin dedup da bastirmaya devam
              * edip ne satir guncelleniyor ne yeni satir yayinlaniyordu. */
             if (pass == 0 && strcmp(a->dst_ip, svic) != 0) continue;
-            strncpy(a->description, desc, sizeof(a->description) - 1);
-            a->description[sizeof(a->description) - 1] = '\0';
+            ids_describe(a, pi, desc);
             if (pass == 1) {
                 strncpy(a->dst_ip, svic, sizeof(a->dst_ip) - 1);
                 a->dst_ip[sizeof(a->dst_ip) - 1] = '\0';
@@ -2221,6 +2197,7 @@ void ids_set_network_range(const char *cidr) {
 
 /* IP, izlenen ağ kapsamında mı? (CIDR yoksa özel ağ fallback) */
 static int ids_ip_in_scope(uint32_t ip) {
+    if (devaddr_is_id(ip)) return 0;
     if (g_net_range_set)
         return (ip & g_net_mask) == (g_net_base & g_net_mask);
     uint8_t a = (uint8_t)(ip >> 24);
@@ -2237,6 +2214,7 @@ static int ids_ip_in_scope(uint32_t ip) {
 
 /* ---  RFC1918 + loopback + link-local + CGNAT özel adres mi? --- */
 static int ids_ip_is_private(uint32_t ip) {
+    if (devaddr_is_id(ip)) return devaddr_id_is_device(ip);
     uint8_t a = (uint8_t)(ip >> 24);
     uint8_t b = (uint8_t)(ip >> 16);
     if (a == 10) return 1;
@@ -2432,8 +2410,8 @@ static IdsSeen *ids_seen_slot(uint32_t ip, int create) {
 
 static void ids_seen_mark(uint32_t src, uint32_t dst, time_t ts) {
     if (g_ids_sandbox_mode || src == g_local_ip || dst == g_local_ip ||
-        dst >= 0xE0000000u || (dst & 0xFFu) == 0xFFu ||
-        (g_net_mask && (dst | g_net_mask) == 0xFFFFFFFFu)) return;
+        (!devaddr_is_id(dst) && (dst >= 0xE0000000u || (dst & 0xFFu) == 0xFFu ||
+        (g_net_mask && (dst | g_net_mask) == 0xFFFFFFFFu)))) return;
     if (src && ids_ip_is_inside(src)) ids_seen_slot(src, 1)->last = ts;
     IdsSeen *d = dst ? ids_seen_slot(dst, ids_ip_in_scope(dst)) : NULL;
     if (d) d->last = ts;
@@ -2452,7 +2430,7 @@ int ids_host_traffic_seen(const char *ip) {
 /* A sleeping computer is left out on purpose: its network card still answers
  * ARP, but asks for nothing and sends no IP. */
 static void ids_sent_mark(const IdsPktInfo *pi) {
-    uint32_t ip = pi->is_arp ? (pi->arp_opcode == 1 ? pi->arp_sender_ip : 0) : pi->is_ipv4 ? pi->src_ip : 0;
+    uint32_t ip = pi->is_arp ? (pi->arp_opcode == 1 ? pi->arp_sender_ip : 0) : pi->src_ip;
     if (ip && !g_ids_sandbox_mode && ip != g_local_ip && ids_ip_is_inside(ip)) ids_seen_slot(ip, 1)->sent++;
 }
 
@@ -2477,9 +2455,8 @@ static void ids_flow_update(const IdsPktInfo *pi, const PacketRecord *pkt) {
         }
         return;
     }
-    if (!pi->is_ipv4) return;
 
-    uint8_t proto = pi->is_tcp ? 6 : (pi->is_udp ? 17 : (pi->is_icmp ? 1 : 0));
+    uint8_t proto = pi->is_tcp ? 6 : (pi->is_udp ? 17 : (pi->is_icmp ? 1 : (pi->is_icmpv6 ? 58 : 0)));
     if (!proto) return;
 
     int created = 0;
@@ -3511,7 +3488,7 @@ static void ids_check_payload_ex(const IdsPktInfo *pi, int bypass_tls_skip) {
             if (wardensig_ext_rule_get(midxs[mi], &sig, &sev, &sc, NULL) != 0) continue;
             wardensig_ext_rule_get_meta(midxs[mi], &sid, &mtac, &mid);
             snprintf(k2, sizeof(k2), "XM|%d|%u", midxs[mi],
-                     pi->is_ipv6 ? ids_fnv1a_16(pi->src_ip6) : pi->src_ip);
+                     pi->src_ip);
             tr = ids_tracker_get(k2);
             if (!tr) continue;
             ids_tracker_bump(tr, 0);
@@ -3545,7 +3522,7 @@ static void ids_check_payload_ex(const IdsPktInfo *pi, int bypass_tls_skip) {
     int sl_edge = (!is_request ||
                    ids_port_is_binary_proto(pi->src_port) ||
                    ids_port_is_binary_proto(pi->dst_port)) ? 32 : 16;
-    uint32_t src_key = pi->is_ipv6 ? ids_fnv1a_16(pi->src_ip6) : pi->src_ip;
+    uint32_t src_key = pi->src_ip;
     if (ids_mem_has_run(p, n, 0x90, sl_edge)) {
         snprintf(k2, sizeof(k2), "G|NOP|%u", src_key);
         tr = ids_tracker_get(k2);
@@ -3601,23 +3578,11 @@ static void ids_ext_check(const IdsPktInfo *pi, const PacketRecord *pkt) {
     /* --- Telemetry Meta-Log: Flow + HTTP + SMB/SSH/RDP/Kerberos --- */
     char sip_s[46] = {0}, dip_s[46] = {0};
     uint8_t pdir = IDS_DIR_UNKNOWN;
-    if (pi->is_ipv6) {
-        if (pi->src_ip_str[0]) snprintf(sip_s, sizeof(sip_s), "%s", pi->src_ip_str);
-        else inet_ntop(AF_INET6, pi->src_ip6, sip_s, sizeof(sip_s));
-        if (pi->dst_ip_str[0]) snprintf(dip_s, sizeof(dip_s), "%s", pi->dst_ip_str);
-        else inet_ntop(AF_INET6, pi->dst_ip6, dip_s, sizeof(dip_s));
-        pdir = ids_classify_direction_str(sip_s, dip_s);
-        uint8_t pr = pi->is_tcp ? 6 : (pi->is_udp ? 17 : (pi->is_icmpv6 ? 58 : 0));
-        telemetry_record_flow(sip_s, pi->src_port, dip_s, pi->dst_port, pr, pdir,
-                              1, (uint64_t)(pkt && pkt->length > 0 ? pkt->length : pi->payload_len + 60),
-                              "local", NULL, 0, NULL,
-                              (pi->is_tcp && (pi->tcp_flags & 0x02) && !(pi->tcp_flags & 0x10)) ? "SYN" : "ESTAB",
-                              0);
-    } else if (pi->is_ipv4) {
+    if (pi->is_ipv4 || pi->is_ipv6) {
         ids_ip_to_str(pi->src_ip, sip_s, sizeof(sip_s));
         ids_ip_to_str(pi->dst_ip, dip_s, sizeof(dip_s));
         pdir = ids_classify_direction_u32(pi->src_ip, pi->dst_ip, 0);
-        uint8_t pr = pi->is_tcp ? 6 : (pi->is_udp ? 17 : (pi->is_icmp ? 1 : 0));
+        uint8_t pr = pi->is_tcp ? 6 : (pi->is_udp ? 17 : (pi->is_icmp ? 1 : (pi->is_icmpv6 ? 58 : 0)));
         int ti_flow = 0;
         if (pi->src_ip && threat_intel_check_ip(htonl(pi->src_ip), NULL, 0, NULL, 0)) ti_flow = 1;
         if (!ti_flow && pi->dst_ip && threat_intel_check_ip(htonl(pi->dst_ip), NULL, 0, NULL, 0)) ti_flow = 1;
@@ -3705,7 +3670,7 @@ static void ids_ext_check(const IdsPktInfo *pi, const PacketRecord *pkt) {
     }
 
     /* --- IOC & Live Threat Intel: IP / CIDR --- */
-    if (pi->is_ipv4) {
+    if (pi->is_ipv4 || pi->is_ipv6) {
         char ti_src[48] = {0}, ti_lbl[64] = {0};
         /* warden IP'leri kanonik host-order; IOC/TI katmani network-order bekler */
         if (pi->src_ip && wardensig_ioc_check_ip(htonl(pi->src_ip), hit, sizeof(hit))) {
@@ -3896,7 +3861,7 @@ static void ids_ext_check(const IdsPktInfo *pi, const PacketRecord *pkt) {
                                    SCORE_YUKSEK, pi, desc, IDS_EV_PAYLOAD_MATCH);
             }
         }
-        if (pi->is_ipv4) {
+        {
             int is_ack_only = (pi->payload_len == 0 && (pi->tcp_flags & 0x10) &&
                                !(pi->tcp_flags & 0x07));
             char j4s[64] = {0}, jrole[48] = {0};
@@ -4067,7 +4032,7 @@ static void ids_ext_check(const IdsPktInfo *pi, const PacketRecord *pkt) {
     }
 
     /* --- Veri Sizdirma (Data Exfiltration) --- */
-    if (pi->is_ipv4 && pi->payload_len > 0) {
+    if (pi->src_ip && pi->payload_len > 0) {
         uint64_t fresh = 0;
         int step = wardensig_exfil_step(pi->src_ip, pi->dst_ip, pi->payload_len, ts, &fresh);
         BehUpload up;
@@ -5602,7 +5567,7 @@ static void ids_check_rules(const IdsPktInfo *pi) {
      * Ping sweep sayaci yalniz yerel (RFC1918) hedeflere beslenir; dis IP'lere
      * tek tek ping (8.8.8.8 erisim testleri) tarama sayilmaz. Sweep esigi 20,
      * flood esigi 300'dur (monitoring araclari da ICMP uretir). */
-    if (pi->is_icmp) {
+    if (pi->is_icmp || (pi->is_icmpv6 && pi->icmpv6_type == 128)) {
         if (ids_ip_is_private(pi->dst_ip)) {
             snprintf(key, sizeof(key), "I|%u", pi->src_ip);
             t = ids_tracker_get(key);
@@ -5640,7 +5605,7 @@ static void ids_check_rules(const IdsPktInfo *pi) {
 
     /* ---------- 6. Broadcast / multicast storm ---------- */
     if (pi->is_broadcast || pi->is_multicast) {
-        t = ids_tracker_get("B");
+        t = ids_tracker_get(pi->is_ipv6 ? "B6" : "B");
         if (t) {
             ids_tracker_bump(t, 0);
             /* 150 -> 500: ARP/NetBIOS/mDNS gibi normal
@@ -5683,6 +5648,38 @@ static int g_dhcp6_count = 0;
 static int ids_ip6_is_zero(const uint8_t ip6[16]) {
     for (int i = 0; i < 16; i++) if (ip6[i] != 0) return 0;
     return 1;
+}
+
+static int ids_is_v6_router(const uint8_t mac[6]) {
+    if (g_gateway_mac_valid && memcmp(mac, g_gateway_mac, 6) == 0) return 1;
+    for (int i = 0; i < g_ra6_count; i++)
+        if (g_ra6_routers[i].active && memcmp(g_ra6_routers[i].mac, mac, 6) == 0) return 1;
+    return 0;
+}
+
+/* Which IPv4 address belongs to this MAC? Learned from unwatched devices too:
+ * they are the other end of what the watched ones do. */
+static void ids_v4_owner(const IdsPktInfo *pi) {
+    uint32_t ip = pi->is_arp ? pi->arp_sender_ip : pi->src_ip;
+    if (!ids_ip_in_scope(ip) || ip == g_gateway_ip || ip == g_local_ip || memcmp(pi->src_mac, g_local_mac, 6) == 0 ||
+        (g_gateway_mac_valid && memcmp(pi->src_mac, g_gateway_mac, 6) == 0)) return;
+    devaddr_claim_ipv4(pi->src_mac, ip, ids_now_sec());
+}
+
+/* From here on the packet belongs to devices, not to addresses. */
+static void ids_v6_devices(IdsPktInfo *pi) {
+    if (pi->is_icmpv6 && pi->ip6_hops == 255 && !ids_mac_zero(pi->src_mac)) {
+        int ours = memcmp(pi->src_mac, g_local_mac, 6) == 0;
+        if (ours && g_local_ip) devaddr_set_ipv4(pi->src_mac, g_local_ip);
+        if (g_gateway_mac_valid && g_gateway_ip && memcmp(pi->src_mac, g_gateway_mac, 6) == 0)
+            devaddr_set_ipv4(pi->src_mac, g_gateway_ip);
+        if (pi->icmpv6_type >= 133 && pi->icmpv6_type <= 136) devaddr_learn(pi->src_ip6, pi->src_mac);
+        if (pi->icmpv6_type == 136) devaddr_learn(pi->icmpv6_target, pi->src_mac);
+    } else if (!ids_is_v6_router(pi->src_mac)) {
+        devaddr_seen(pi->src_ip6, pi->src_mac);
+    }
+    pi->src_ip = devaddr_id(pi->src_ip6);
+    pi->dst_ip = devaddr_id(pi->dst_ip6);
 }
 
 static void ids_check_ipv6_rules(const IdsPktInfo *pi) {
@@ -5832,27 +5829,25 @@ static void ids_check_ipv6_rules(const IdsPktInfo *pi) {
         }
     }
 
-    /* 4. IPv6 TCP SYN Port Scan */
-    if (pi->is_tcp && (pi->tcp_flags & 0x02) && !(pi->tcp_flags & 0x10)) {
-        double am = ids_adaptive_multiplier();
-        snprintf(key, sizeof(key), "S6|%s", pi->src_ip_str);
+    /* 4. Neighbor Discovery sweep: the ARP scan of IPv6. A router asks for many
+     * neighbors itself when somebody outside scans the network. */
+    if (pi->is_icmpv6 && pi->icmpv6_type == 135 && !ids_ip6_is_zero(pi->src_ip6) && !ids_is_v6_router(pi->src_mac)) {
+        snprintf(key, sizeof(key), "N6|%u", pi->src_ip);
         IdsTracker *t = ids_tracker_get(key);
         if (t) {
-            ids_tracker_bump_port(t, pi->dst_port);
-            if (t->count >= (uint32_t)(20 * am) && ids_tracker_unique(t) >= 8) {
-                snprintf(desc, sizeof(desc),
-                         "%s -> IPv6 SYN scan across %u distinct ports (%u pkts)",
-                         pi->src_ip_str, ids_tracker_unique(t), t->count);
-                ids_raise_or_update("IPv6 TCP SYN Port Scan", "HIGH",
-                                    SCORE_YUKSEK, pi, desc,
-                                    IDS_EV_THRESHOLD_MET | IDS_EV_MULTI_PORT, t);
+            uint32_t what = slotidx_hash_bytes(0, pi->icmpv6_target, 16);
+            ids_tracker_bump(t, what);
+            ids_tracker_long_bump(t, what);
+            int fast = t->count >= 20 && t->unique_len >= 8, slow = ids_tracker_long_scan(t);
+            if (fast) t->long_short_hit = 1;
+            if (fast || slow) {
+                snprintf(desc, sizeof(desc), "asked for %u different IPv6 neighbors (%u requests) - LAN discovery",
+                         fast ? (unsigned)t->unique_len : ids_tracker_long_unique(t), fast ? t->count : t->long_count);
+                (fast ? ids_raise_or_update : ids_raise_or_update_long)
+                    ("IPv6 Neighbor Discovery Scan", "MEDIUM", SCORE_ORTA, pi, desc, 0, t);
             }
         }
     }
-
-    /* 5. IPv6 cleartext credentials + L7 payload / Suricata scan */
-    ids_check_cleartext_creds(pi);
-    ids_check_payload(pi);
 }
 
 /* ==================================================================
@@ -5905,7 +5900,10 @@ static int ids_scope_allows(const IdsPktInfo *pi) {
                     ids_scope_has_v4(pi->arp_target_ip))) {
             ok = 1;
         } else if (pi->is_ipv6) {
-            if (ids_scope_has_v6(pi->src_ip6) || ids_scope_has_v6(pi->dst_ip6)) {
+            /* A watched device is watched on all its addresses. */
+            if (ids_scope_has_v4(pi->src_ip) || ids_scope_has_v4(pi->dst_ip)) {
+                ok = 1;
+            } else if (ids_scope_has_v6(pi->src_ip6) || ids_scope_has_v6(pi->dst_ip6)) {
                 ok = 1;
             } else if (g_scope_v4_count > 0 &&
                        (pi->is_icmpv6 || pi->is_dhcpv6 ||
@@ -6225,6 +6223,8 @@ static void ids_process_packet_gated(int dlt, const PacketRecord *pkt,
     uint8_t defrag_buf[WD_MAX_PKT_SIZE];
     IdsPktInfo pi;
     ids_parse_pkt_dlt(dlt, pkt, raw, raw_len, &pi, defrag_buf, (int)sizeof(defrag_buf));
+    if (pi.is_ipv6) ids_v6_devices(&pi);
+    else if (pi.is_ipv4 || pi.is_arp) ids_v4_owner(&pi);
 
     if (pi.ip_frag_overlap && ids_scope_allows(&pi)) {
         char desc[160];
@@ -6243,24 +6243,22 @@ static void ids_process_packet_gated(int dlt, const PacketRecord *pkt,
     if (!ids_scope_allows(&pi)) return;
 
     /* LAN katmanı: IPv4/ARP akış ve host tablosu (sandbox modunda izole kopyalar uzerinde calisir) */
-    if (pi.is_ipv4 || pi.is_arp) {
-        ids_flow_update(&pi, pkt);
-        ids_flow_analysis();
-    }
+    ids_flow_update(&pi, pkt);
+    ids_flow_analysis();
 
     int self_pkt = ids_is_self_originated(&pi);
 
     /* Self SYN-ACK istisnasi */
-    if (self_pkt && pi.is_ipv4 && pi.is_tcp && ((pi.tcp_flags & 0x12) == 0x12))
+    if (self_pkt && pi.is_tcp && ((pi.tcp_flags & 0x12) == 0x12))
         ids_malport_feed(&pi);
 
     if (self_pkt) {
-        if (pi.is_ipv4) ids_check_local_scan(&pi);
+        ids_check_local_scan(&pi);
         return;
     }
 
     g_ids.total_pkts_processed++;
-    if (pi.is_ipv4 && pi.is_tcp && ids_ip_is_private(pi.src_ip) && ids_ip_is_private(pi.dst_ip))
+    if (pi.is_tcp && ids_ip_is_private(pi.src_ip) && ids_ip_is_private(pi.dst_ip))
         ids_check_slow_scan(&pi, (pkt->timestamp > 0) ? pkt->timestamp : ids_now_dbl());
 
     /* Live Stateful TCP Stream Reassembly (IPv4 & IPv6) */
@@ -6303,14 +6301,10 @@ static void ids_process_packet_gated(int dlt, const PacketRecord *pkt,
         ids_check_post_exploit_backdoor(&pi);
     }
 
-    if (pi.is_ipv6) {
-        ids_check_ipv6_rules(&pi);
-        ids_ext_check(&pi, pkt);
-    } else {
-        ids_learn_binding(&pi);
-        ids_check_rules(&pi);
-        ids_ext_check(&pi, pkt);
-    }
+    if (pi.is_ipv6) ids_check_ipv6_rules(&pi);
+    else ids_learn_binding(&pi);
+    ids_check_rules(&pi);
+    ids_ext_check(&pi, pkt);
 
     /* Multi-segment / out-of-order reassembled TCP payload inspection:
      * catches split SQLi/XSS/C2/cleartext creds AND multi-segment TLS ML-KEM
@@ -6383,6 +6377,8 @@ static void ids_process_decrypted_gated(const char *src_ip, const char *dst_ip,
         memcpy(pi.dst_ip6, da6.s6_addr, 16);
         snprintf(pi.src_ip_str, sizeof(pi.src_ip_str), "%s", src_ip);
         snprintf(pi.dst_ip_str, sizeof(pi.dst_ip_str), "%s", dst_ip);
+        pi.src_ip = devaddr_id(pi.src_ip6);
+        pi.dst_ip = devaddr_id(pi.dst_ip6);
     } else {
         return;
     }
@@ -6757,10 +6753,7 @@ static int ids_is_classic_backdoor_port(uint16_t p) {
 static void ids_check_post_exploit_backdoor(const IdsPktInfo *pi) {
     if (!pi || !pi->is_tcp || (pi->tcp_flags & 0x12) != 0x12 || pi->src_port == 0) return;
     char host_s[46] = "";
-    if (pi->is_ipv6 && pi->src_ip_str[0])
-        snprintf(host_s, sizeof(host_s), "%.45s", pi->src_ip_str);
-    else if (pi->src_ip)
-        ids_ip_to_str(pi->src_ip, host_s, sizeof(host_s));
+    if (pi->src_ip) ids_ip_to_str(pi->src_ip, host_s, sizeof(host_s));
     if (!host_s[0]) return;
 
     ids_lock();
@@ -7144,9 +7137,7 @@ void ids_set_mac_context(const char *local_mac, const char *gateway_mac,
 
 /* ========== Demo modu tohumlama ========== */
 static uint32_t ids_demo_parse_ip(const char *ip) {
-    unsigned int a = 0, b = 0, c = 0, d = 0;
-    if (!ip || sscanf(ip, "%u.%u.%u.%u", &a, &b, &c, &d) != 4) return 0;
-    return ((uint32_t)a << 24) | ((uint32_t)b << 16) | ((uint32_t)c << 8) | (uint32_t)d;
+    return devaddr_parse(ip);
 }
 
 void ids_demo_seed_alert(const IdsGuiAlert *a) {
@@ -7436,13 +7427,13 @@ static int ids_beacon_level(const char *src_ip, const char *dst_ip,
                             const BehBeaconEvidence *ev, char *why, size_t whysz) {
     char hit[128] = "", tsrc[48] = "", tlbl[64] = "", sig[64] = "";
     int tor = 0;
-    struct in_addr da;
-    if (inet_pton(AF_INET, dst_ip, &da) == 1) {
-        if (wardensig_ioc_check_ip(da.s_addr, hit, sizeof(hit))) {
+    uint32_t dst_be = htonl(devaddr_parse(dst_ip));
+    if (dst_be) {
+        if (wardensig_ioc_check_ip(dst_be, hit, sizeof(hit))) {
             snprintf(why, whysz, "address on IOC list");
             return IDS_BEACON_C2;
         }
-        if (threat_intel_check_ip(da.s_addr, tsrc, sizeof(tsrc), tlbl, sizeof(tlbl))) {
+        if (threat_intel_check_ip(dst_be, tsrc, sizeof(tsrc), tlbl, sizeof(tlbl))) {
             tor = strstr(tsrc, "Tor") != NULL;
             if (!tor) {
                 snprintf(why, whysz, "address on %.24s list", tsrc);
@@ -7600,9 +7591,12 @@ static int ids_level_report(const IdsLevel *levels, const IdsGuiAlert *n, int le
     return 1;
 }
 
-void ids_observe_beacon(const char *src_ip, const char *dst_ip,
+void ids_observe_beacon(const char *src_addr, const char *dst_addr,
                         uint16_t src_port, uint16_t dst_port, double ts,
                         uint32_t bytes, const char *domain) {
+    char src_ip[46], dst_ip[46];
+    devaddr_device(src_addr, src_ip);
+    devaddr_device(dst_addr, dst_ip);
     /* A callback leaves the network. Internal pollers and inbound probes do not. */
     if (ids_classify_direction_str(src_ip, dst_ip) != IDS_DIR_OUTBOUND) return;
     BehBeaconEvidence ev;
@@ -7765,8 +7759,11 @@ static uint64_t ids_pair_today(int source, const char *src_ip, const char *dst_i
     return sum;
 }
 
-int ids_observe_upload(const char *sensor_id, const char *src_ip, const char *dst_ip,
+int ids_observe_upload(const char *sensor_id, const char *src_addr, const char *dst_addr,
                        uint16_t src_port, uint16_t dst_port, uint64_t bytes) {
+    char src_ip[46], dst_ip[46];
+    devaddr_device(src_addr, src_ip);
+    devaddr_device(dst_addr, dst_ip);
     const uint64_t mb = 1024 * 1024;
     double now = (double)time(NULL);
     int source = strncmp(sensor_id, "agent:", 6) == 0 ? BEH_UP_AGENT : BEH_UP_ROUTER;
@@ -7846,9 +7843,19 @@ int ids_observe_flow_record(const char *sensor_id, const IdsFlowRecord *f) {
     return alert;
 }
 
-int ids_ingest_remote_alert(const IdsGuiAlert *remote) {
-    if (!remote || !remote->sig_name[0]) return -1;
+int ids_ingest_remote_alert(const IdsGuiAlert *reported) {
+    if (!reported || !reported->sig_name[0]) return -1;
     if (!g_ids.running) ids_init();
+
+    IdsGuiAlert named = *reported, *remote = &named;
+    devaddr_device(reported->src_ip, named.src_ip);
+    devaddr_device(reported->dst_ip, named.dst_ip);
+    if (strcmp(named.src_ip, reported->src_ip) != 0) {
+        char via[64];
+        snprintf(via, sizeof(via), " [IPv6 %.45s]", reported->src_ip);
+        snprintf(named.description, sizeof(named.description), "%.*s%s",
+                 (int)(sizeof(named.description) - 1 - strlen(via)), reported->description, via);
+    }
 
     uint32_t att = ids_demo_parse_ip(remote->src_ip);
     uint32_t vic = ids_demo_parse_ip(remote->dst_ip);
@@ -8016,6 +8023,7 @@ static void ids_sandbox_exchange(void) {
     wardensig_sandbox_exchange();
     quic_sni_sandbox_exchange();
     slowscan_sandbox_exchange();
+    devaddr_sandbox_exchange();
     behavior_sandbox_exchange();
 }
 
@@ -8038,6 +8046,7 @@ static void ids_sandbox_release(void) {
     wardensig_sandbox_free();
     quic_sni_sandbox_free();
     slowscan_sandbox_free();
+    devaddr_sandbox_free();
     behavior_sandbox_free();
 }
 

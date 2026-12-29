@@ -29,6 +29,8 @@ traffic, mock endpoint agents. No live network is used.
 | `lab_feeds` | Do threat lists, rules and CVE data stay right when downloads fail, stop halfway or bring only a part? |
 | `lab_routers` | Are periodic calls, slow scans and uploads judged right when only a router's NetFlow/IPFIX records tell of them? |
 | `lab_scale` | Is a site with 4,096 devices watched as completely as a small office, and how long does it take? |
+| `lab_ipv6` | Is IPv6 traffic counted for the right device: temporary addresses, devices without IPv4, impostors? |
+| `lab_detection_ipv6` | `lab_detection` once more with the same traffic sent over IPv6. |
 
 ## Reading the result
 

@@ -1,6 +1,7 @@
 /*
  * agent_server.c — Multi-Endpoint TLS 1.3 + HMAC-SHA256 Server for ashwire-agent
  */
+#include "device_addr.h"
 #include "slot_index.h"
 #include "agent_server.h"
 #include "sensor_ca.h"
@@ -657,6 +658,11 @@ static void as_handle_event(int slot_idx, const char *line) {
         if (agent_ip[0] && !(as_is_loopback_ip(sip) && as_is_loopback_ip(dip)))
             snprintf(sip, sizeof(sip), "%s", agent_ip);
         if (!dip[0]) return;
+        char dev[46];
+        devaddr_device(sip, dev);
+        memcpy(sip, dev, sizeof(dev));
+        devaddr_device(dip, dev);
+        memcpy(dip, dev, sizeof(dev));
 
         uint64_t total_b = (tx_b > 0 || rx_b > 0) ? (uint64_t)(tx_b + rx_b)
                                                    : (uint64_t)(bytes > 0 ? bytes : 256);
@@ -671,9 +677,7 @@ static void as_handle_event(int slot_idx, const char *line) {
         uint8_t dir = ids_classify_direction_str(sip, dip);
         int ti_hit = 0;
         char ti_src[48] = {0}, ti_lbl[64] = {0};
-        struct in_addr da;
-        if (inet_pton(AF_INET, dip, &da) == 1 &&
-            threat_intel_check_ip(da.s_addr, ti_src, sizeof(ti_src), ti_lbl, sizeof(ti_lbl)))
+        if (threat_intel_check_ip(htonl(devaddr_parse(dip)), ti_src, sizeof(ti_src), ti_lbl, sizeof(ti_lbl)))
             ti_hit = 1;
 
         telemetry_record_flow(sip, (uint16_t)sp, dip, (uint16_t)dp, (uint8_t)pr, dir,

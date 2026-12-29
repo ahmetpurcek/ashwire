@@ -478,6 +478,7 @@ static int handle_devices_list(struct mg_connection *conn) {
         web_jb_kv_str(&b, &f, "passive_sources", psrc);
         web_jb_kv_str(&b, &f, "passive_os_hint", pm ? pm->os_hint : "");
         web_jb_kv_str(&b, &f, "passive_services", pm ? pm->services : "");
+        web_jb_kv_ipv6(&b, &f, d->mac);
         ai_buf_append_char(&b, '}');
     }
     free(ph);

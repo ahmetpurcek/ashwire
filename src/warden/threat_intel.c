@@ -1,6 +1,7 @@
 /*
  * threat_intel.c — Live Threat Intelligence Feed Sync & O(1) In-Memory Matcher
  */
+#include "device_addr.h"
 #include "threat_intel.h"
 #include "app_config.h"
 #include "platform.h"
@@ -30,6 +31,7 @@
 #define TI_JA3_CAP      16384u
 #define TI_JA3S_CAP      8192u
 #define TI_CIDR_MAX      8192
+#define TI_NET6_MAX      4096
 #define TI_MAX_DOWNLOAD (64u * 1024u * 1024u)   /* the ET rule file alone is 18 MB */
 #define TI_FLOOR_SEC     3600                    /* Spamhaus: never more often than once an hour */
 #define TI_KEEP_SEC      (30 * 86400)            /* addresses change hands: older entries accuse the wrong one */
@@ -47,6 +49,12 @@ typedef struct {
     uint8_t  source;
     char     label[38];
 } TiCidrEntry;
+
+typedef struct {
+    DevAddrNet net;
+    uint8_t    source;
+    char       label[47];
+} TiNet6Entry;
 
 typedef struct {
     uint64_t hash;       /* 0 = empty */
@@ -67,6 +75,8 @@ typedef struct {
     TiJa3Entry  *ja3s;
     TiJa3Entry  *ja3s_srv;
     TiCidrEntry *cidrs;
+    TiNet6Entry *nets6;
+    int          net6_count;
     int          ip_count;
     int          dom_count;
     int          ja3_count;
@@ -96,7 +106,8 @@ static const char *k_feed_names[TI_FEED_COUNT] = {
     "Abuse.ch URLhaus",
     "Spamhaus DROP",
     "Tor Exit Node",
-    "ET Open Rules"
+    "ET Open Rules",
+    "Spamhaus DROP IPv6"
 };
 
 static const char *k_feed_files[TI_FEED_COUNT] = {
@@ -107,7 +118,8 @@ static const char *k_feed_files[TI_FEED_COUNT] = {
     "urlhaus.csv",
     "spamhaus_drop.txt",
     "tor_exits.txt",
-    "emerging-malware.rules"
+    "emerging-malware.rules",
+    "spamhaus_dropv6.txt"
 };
 
 static const char *k_feed_env[TI_FEED_COUNT] = {
@@ -118,7 +130,8 @@ static const char *k_feed_env[TI_FEED_COUNT] = {
     "ASHWIRE_TI_URLHAUS_URL",
     "ASHWIRE_TI_SPAMHAUS_URL",
     "ASHWIRE_TI_TOR_URL",
-    "ASHWIRE_TI_ET_RULES_URL"
+    "ASHWIRE_TI_ET_RULES_URL",
+    "ASHWIRE_TI_SPAMHAUS6_URL"
 };
 
 static const char *k_feed_urls[TI_FEED_COUNT] = {
@@ -130,7 +143,8 @@ static const char *k_feed_urls[TI_FEED_COUNT] = {
     NULL,
     "https://www.spamhaus.org/drop/drop.txt",
     "https://check.torproject.org/torbulkexitlist",
-    "https://rules.emergingthreats.net/open/suricata-7.0.3/rules/emerging-malware.rules"
+    "https://rules.emergingthreats.net/open/suricata-7.0.3/rules/emerging-malware.rules",
+    "https://www.spamhaus.org/drop/dropv6.txt"
 };
 
 /* Curated baseline of well-known C2 / malware JA3 & JA3S fingerprints */
@@ -202,6 +216,7 @@ static void ti_store_init(TiStore *st) {
     st->ja3s     = (TiJa3Entry *)calloc(TI_JA3_CAP, sizeof(TiJa3Entry));
     st->ja3s_srv = (TiJa3Entry *)calloc(TI_JA3S_CAP, sizeof(TiJa3Entry));
     st->cidrs    = (TiCidrEntry *)calloc(TI_CIDR_MAX, sizeof(TiCidrEntry));
+    st->nets6    = (TiNet6Entry *)calloc(TI_NET6_MAX, sizeof(TiNet6Entry));
 }
 
 static void ti_store_free(TiStore *st) {
@@ -210,6 +225,7 @@ static void ti_store_free(TiStore *st) {
     free(st->ja3s);
     free(st->ja3s_srv);
     free(st->cidrs);
+    free(st->nets6);
     memset(st, 0, sizeof(*st));
 }
 
@@ -236,6 +252,16 @@ static void ti_store_add_ip(TiStore *st, uint32_t ip_be, uint8_t src, const char
         if (e->ip_be == ip_be) return;
         idx = (idx + 1u) & (TI_IP_CAP - 1u);
     }
+}
+
+static int ti_store_add_net6(TiStore *st, const char *text, uint8_t src, const char *label) {
+    TiNet6Entry e = {.source = src};
+    if (!st->nets6 || st->net6_count >= TI_NET6_MAX || !devaddr_net_parse(text, &e.net)) return 0;
+    for (int i = 0; i < st->net6_count; i++)
+        if (st->nets6[i].net.bits == e.net.bits && memcmp(st->nets6[i].net.net, e.net.net, 16) == 0) return 0;
+    snprintf(e.label, sizeof(e.label), "%s", (label && label[0]) ? label : ti_source_name(src));
+    st->nets6[st->net6_count++] = e;
+    return 1;
 }
 
 static void ti_store_add_cidr(TiStore *st, uint32_t net_be, uint32_t mask_be,
@@ -383,7 +409,10 @@ static int ti_store_add_url(TiStore *st, char *url, uint8_t src, const char *lab
     h[strcspn(h, "/?#")] = '\0';
     char *at = strrchr(h, '@');
     if (at) h = at + 1;
-    if (*h == '[') return 0;                      /* IPv6 is not matched yet */
+    if (*h == '[') {
+        h[strcspn(h, "]")] = '\0';
+        return ti_store_add_net6(st, h + 1, src, label);
+    }
     h[strcspn(h, ":")] = '\0';
     struct in_addr a;
     int before = st->ip_count + st->dom_count;
@@ -439,8 +468,10 @@ static int ti_parse_into_store(TiStore *st, TiFeedKind kind, const char *buf, si
                 int before = st->ip_count;
                 ti_store_add_ip(st, a.s_addr, (uint8_t)kind, k_feed_names[kind]);
                 if (st->ip_count > before) added++;
+            } else {
+                added += ti_store_add_net6(st, s, (uint8_t)kind, k_feed_names[kind]);
             }
-        } else if (kind == TI_FEED_SPAMHAUS) {
+        } else if (kind == TI_FEED_SPAMHAUS || kind == TI_FEED_SPAMHAUS6) {
             /* Format: 1.2.3.0/24 ; SBL123456 */
             char *semi = strchr(s, ';');
             char *label = "Spamhaus DROP";
@@ -448,6 +479,10 @@ static int ti_parse_into_store(TiStore *st, TiFeedKind kind, const char *buf, si
             char *tok = ti_clean_csv_field(s);
             char *slash = strchr(tok, '/');
             if (!slash) continue;
+            if (strchr(tok, ':')) {
+                added += ti_store_add_net6(st, tok, (uint8_t)kind, label);
+                continue;
+            }
             *slash = '\0';
             int bits = atoi(slash + 1);
             struct in_addr a;
@@ -487,6 +522,11 @@ static int ti_parse_into_store(TiStore *st, TiFeedKind kind, const char *buf, si
             char *typ = cols[3];
             char *mal = (nc >= 8) ? cols[7] : ((nc >= 6) ? cols[5] : "ThreatFox IOC");
             if (strstr(typ, "ip:port") || strcmp(typ, "ip") == 0) {
+                if (*val == '[') {
+                    val[strcspn(val, "]")] = '\0';
+                    added += ti_store_add_net6(st, val + 1, (uint8_t)kind, mal);
+                    continue;
+                }
                 char *col = strchr(val, ':');
                 if (col) *col = '\0';
                 struct in_addr a;
@@ -1120,6 +1160,21 @@ int threat_intel_check_ip(uint32_t ip_be, char *source_out, size_t ssz,
                           char *label_out, size_t lsz) {
     if (!ip_be || !g_ti_inited) return 0;
     int hit = 0;
+    uint32_t id = ntohl(ip_be);
+    if (devaddr_is_id(id)) {
+        uint8_t a[16];
+        if (devaddr_id_inside(id) || !devaddr_ip6(id, a)) return 0;
+        platform_mutex_lock(&g_ti_lock);
+        for (int i = 0; i < g_ti.net6_count && !hit; i++) {
+            const TiNet6Entry *e = &g_ti.nets6[i];
+            if (!devaddr_net_has(&e->net, a)) continue;
+            if (source_out && ssz) snprintf(source_out, ssz, "%s", ti_source_name(e->source));
+            if (label_out && lsz) snprintf(label_out, lsz, "%s", e->label);
+            hit = 1;
+        }
+        platform_mutex_unlock(&g_ti_lock);
+        return hit;
+    }
     platform_mutex_lock(&g_ti_lock);
     if (g_ti.ips) {
         uint32_t idx = ti_hash_u32(ip_be) & (TI_IP_CAP - 1u);
@@ -1239,7 +1294,7 @@ void threat_intel_get_stats(ThreatIntelStats *out) {
     out->ready = g_ti_inited;
     out->syncing = g_ti_syncing ? 1 : 0;
     out->ip_count = g_ti.ip_count;
-    out->cidr_count = g_ti.cidr_count;
+    out->cidr_count = g_ti.cidr_count + g_ti.net6_count;
     out->domain_count = g_ti.dom_count;
     out->ja3_count = g_ti.ja3_count;
     out->ja3s_count = g_ti.ja3s_count;

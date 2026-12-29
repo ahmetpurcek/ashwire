@@ -1,6 +1,7 @@
 /*
  * flow_collector.c — NetFlow v5 / NetFlow v9 / IPFIX (RFC 7011) & sFlow v5 Collector
  */
+#include "device_addr.h"
 #include "flow_collector.h"
 #include "app_config.h"
 #include "warden.h"
@@ -298,18 +299,8 @@ static int fc_host_find(const char *ip) {
 
 static void fc_mark_host_locked(const char *ip) {
     if (!ip || !ip[0] || !g_hosts) return;
-    /* Track internal LAN IPv4 and ULA/link-local IPv6 hosts as observed zero-spoof targets */
-    int is_v6 = (strchr(ip, ':') != NULL);
-    if (is_v6) {
-        struct in6_addr a6;
-        if (inet_pton(AF_INET6, ip, &a6) != 1) return;
-        int is_ula = ((a6.s6_addr[0] & 0xFEu) == 0xFCu);
-        int is_ll  = (a6.s6_addr[0] == 0xFEu && (a6.s6_addr[1] & 0xC0u) == 0x80u);
-        if (!is_ula && !is_ll) return;
-    } else {
-        uint8_t d = ids_classify_direction_str(ip, "8.8.8.8");
-        if (d != IDS_DIR_OUTBOUND) return;
-    }
+    uint8_t d = ids_classify_direction_str(ip, "8.8.8.8");
+    if (d != IDS_DIR_OUTBOUND) return;
     time_t now = time(NULL);
     int i = fc_host_find(ip);
     if (i >= 0) slotidx_touch(&g_host_ix, i);
@@ -379,6 +370,12 @@ static void fc_raise(const FcFlow *f, const char *sensor_id, uint8_t dir, const 
 static void fc_emit_flow(const char *src_kind, const char *exporter, FcFlow *f) {
     if (!f->src[0] || !f->dst[0]) return;
     if (f->pkts == 0) f->pkts = 1;
+    int is_v6_flow = (strchr(f->src, ':') != NULL || strchr(f->dst, ':') != NULL);
+    char src[46], dst[46];
+    devaddr_device(f->src, src);
+    devaddr_device(f->dst, dst);
+    memcpy(f->src, src, sizeof(src));
+    memcpy(f->dst, dst, sizeof(dst));
     if (f->rate > 1) { f->pkts *= f->rate; f->bytes *= f->rate; f->sent *= f->rate; }
 
     char sensor_id[32];
@@ -389,12 +386,9 @@ static void fc_emit_flow(const char *src_kind, const char *exporter, FcFlow *f) 
     /* Threat Intel IP/CIDR check */
     int ti_hit = 0;
     char ti_src[48] = {0}, ti_lbl[64] = {0};
-    struct in_addr sa, da;
-    if (inet_pton(AF_INET, f->src, &sa) == 1 &&
-        threat_intel_check_ip(sa.s_addr, ti_src, sizeof(ti_src), ti_lbl, sizeof(ti_lbl)))
+    if (threat_intel_check_ip(htonl(devaddr_parse(f->src)), ti_src, sizeof(ti_src), ti_lbl, sizeof(ti_lbl)))
         ti_hit = 1;
-    else if (inet_pton(AF_INET, f->dst, &da) == 1 &&
-             threat_intel_check_ip(da.s_addr, ti_src, sizeof(ti_src), ti_lbl, sizeof(ti_lbl)))
+    else if (threat_intel_check_ip(htonl(devaddr_parse(f->dst)), ti_src, sizeof(ti_src), ti_lbl, sizeof(ti_lbl)))
         ti_hit = 1;
 
     /* Record into Live Telemetry X-Ray & WARDEN host/flow maps */
@@ -406,7 +400,6 @@ static void fc_emit_flow(const char *src_kind, const char *exporter, FcFlow *f) 
     int ports = 0, hosts = 0;
     /* sFlow shows single packets, never a whole connection. */
     int sampled = f->rate > 1 || strcmp(src_kind, "sflow") == 0;
-    int is_v6_flow = (strchr(f->src, ':') != NULL || strchr(f->dst, ':') != NULL);
     platform_mutex_lock(&g_fc_lock);
     if (is_v6_flow) g_stats.flows_ipv6++;
     fc_mark_host_locked(f->src);

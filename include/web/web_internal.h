@@ -59,6 +59,7 @@ int        web_valid_filename(const char *name);
 
 /* JSON builder convenience helpers */
 void       web_jb_kv_str(AiBuf *b, int *first, const char *k, const char *v);
+void web_jb_kv_ipv6(AiBuf *b, int *first, const char *mac);   /* "ipv6":[...] of this device */
 void       web_jb_kv_int(AiBuf *b, int *first, const char *k, long long v);
 void       web_jb_kv_uint(AiBuf *b, int *first, const char *k, unsigned long long v);
 void       web_jb_kv_dbl(AiBuf *b, int *first, const char *k, double v);

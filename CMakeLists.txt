@@ -107,6 +107,7 @@ set(ASHWIRE_CORE_SOURCES
     src/warden/warden_defrag.c
     src/warden/warden_gate.c
     src/warden/warden_slowscan.c
+    src/warden/device_addr.c
     src/warden/warden_stream.c
     src/warden/behavior.c
     src/warden/threat_intel.c
@@ -398,13 +399,17 @@ if(BUILD_TESTING)
         foreach(sym socket close bind sendto recvfrom ioctl if_nametoindex)
             target_link_options(ashwire_lab INTERFACE "LINKER:--wrap=${sym}")
         endforeach()
-        foreach(t posture detection sandbox capture agents response restart feeds routers scale)
+        foreach(t posture detection sandbox capture agents response restart feeds routers scale ipv6)
             add_executable(test_lab_${t} tests/lab/test_lab_${t}.c)
             target_compile_options(test_lab_${t} PRIVATE -UNDEBUG)
             target_link_libraries(test_lab_${t} PRIVATE ashwire_lab)
             add_test(NAME lab_${t} COMMAND test_lab_${t} WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR})
             set_tests_properties(lab_${t} PROPERTIES LABELS lab SKIP_RETURN_CODE 77 TIMEOUT 400)
         endforeach()
+        # The same devices and attacks once more, sent over IPv6.
+        add_test(NAME lab_detection_ipv6 COMMAND test_lab_detection WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR})
+        set_tests_properties(lab_detection_ipv6 PROPERTIES LABELS lab SKIP_RETURN_CODE 77 TIMEOUT 400
+                             ENVIRONMENT ASHWIRE_LAB_IPV6=1)
         target_compile_definitions(test_lab_restart PRIVATE ASHWIRE_BIN="$<TARGET_FILE:ashwire>")
         add_dependencies(test_lab_restart ashwire)
     endif()

@@ -7,6 +7,7 @@
 #include "app_config.h"
 #include "cve_nvd.h"
 #include "cve_update.h"
+#include "device_addr.h"
 #include "feed_update.h"
 #include "platform.h"
 #include "threat_intel.h"
@@ -98,7 +99,7 @@ static void site(const char *env, const char *path) {
 
 /* ------------------------------------------------------------ threat lists */
 
-static int bad_ip(const char *ip) { char s[64], l[64]; return threat_intel_check_ip(inet_addr(ip), s, sizeof(s), l, sizeof(l)); }
+static int bad_ip(const char *ip) { char s[64], l[64]; return threat_intel_check_ip(htonl(devaddr_parse(ip)), s, sizeof(s), l, sizeof(l)); }
 static int bad_name(const char *n) { char s[64], l[64]; return threat_intel_check_domain(n, s, sizeof(s), l, sizeof(l)); }
 static ThreatIntelFeed feed(TiFeedKind k) { static ThreatIntelStats st; threat_intel_get_stats(&st); return st.feeds[k]; }
 
@@ -144,6 +145,7 @@ static void t_lists(void) {
     site("ASHWIRE_TI_SSLBL_IP_URL", "/sslip");
     site("ASHWIRE_TI_FEODO_URL", "/feodo");
     site("ASHWIRE_TI_SPAMHAUS_URL", "/drop");
+    site("ASHWIRE_TI_SPAMHAUS6_URL", "/drop6");
     site("ASHWIRE_TI_TOR_URL", "/tor");
     site("ASHWIRE_TI_ET_RULES_URL", "/rules");
 
@@ -170,12 +172,13 @@ static void t_lists(void) {
     page("/sslip", 200, "# nothing listed today\n", 0);
     page("/feodo", 200, "# feodo\n198.18.92.1\n", 0);
     page("/drop", 200, "; DROP\n198.18.93.0/24 ; SBL1\n", 0);
+    page("/drop6", 200, "; DROPv6\n2001:db8:bad::/48 ; SBL2\n", 0);
     page("/tor", 200, "198.18.94.1\n", 0);
     page("/rules", 200, big, 0);
 
     LAB_CHECK(threat_intel_sync_now() == TI_FEED_COUNT, "all %d lists arrive", TI_FEED_COUNT);
     LAB_CHECK(bad_ip("198.18.90.1") && bad_ip("198.18.91.1") && bad_ip("198.18.92.1") && bad_ip("198.18.93.7") && bad_ip("198.18.94.1") &&
-              bad_name("c2.example") && bad_name("drop.example") && bad_name("gate.example"), "their addresses and names are known");
+              bad_ip("2001:db8:bad:1::7") && !bad_ip("2001:db8:bae::7") && bad_name("c2.example") && bad_name("drop.example") && bad_name("gate.example"), "their addresses and names are known");
     LAB_CHECK(!bad_name("github.com") && !bad_name("raw.githubusercontent.com"), "one bad file on GitHub does not make GitHub a threat");
     LAB_CHECK(!bad_ip("198.18.90.4") && !bad_ip("198.18.91.2"), "unsure and taken-down entries are left out");
     LAB_CHECK(feed(TI_FEED_SSLBL_IP).state == TI_STATE_OK && feed(TI_FEED_SSLBL_IP).entries == 0, "a list that is empty at its source is not an error");
@@ -223,7 +226,7 @@ static void t_by_itself(void) {
     setenv("ASHWIRE_RULES_DIR", rules, 1);
     internet();
     static const char *const off[] = {"ASHWIRE_TI_SSLBL_JA3_URL", "ASHWIRE_TI_SSLBL_IP_URL", "ASHWIRE_TI_THREATFOX_URL",
-                                      "ASHWIRE_TI_URLHAUS_URL", "ASHWIRE_TI_SPAMHAUS_URL", "ASHWIRE_TI_TOR_URL", "ASHWIRE_TI_ET_RULES_URL"};
+                                      "ASHWIRE_TI_URLHAUS_URL", "ASHWIRE_TI_SPAMHAUS_URL", "ASHWIRE_TI_SPAMHAUS6_URL", "ASHWIRE_TI_TOR_URL", "ASHWIRE_TI_ET_RULES_URL"};
     for (size_t i = 0; i < sizeof(off) / sizeof(off[0]); i++) setenv(off[i], "disabled", 1);
     site("ASHWIRE_TI_FEODO_URL", "/feodo");
     site("ASHWIRE_NVD_URL", "/nvd");
