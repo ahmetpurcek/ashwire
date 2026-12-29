@@ -199,7 +199,12 @@ static void boot_switched_off(void) {
 
 /* ------------------------------------------------------------ packet capture */
 
-static char g_capture_row[128];
+/* The simulated card "lab0" cannot be opened for capture, so the boots record "lo". */
+static const char *redirect_row(void) {
+    static char row[128];
+    snprintf(row, sizeof(row), "all\tlo\t%s", lab_office[H_GW].mac);
+    return row;
+}
 static const char *capture_row(void) {
     static StorageState s;
     return storage_state_load("run", "capture", &s, 1) == 1 ? s.val : "(none)";
@@ -224,36 +229,87 @@ static void boot_capture_again(void) {
     LAB_CHECK(full_monitor_get_mode() == 2 && c && c->state == RESTORE_OK && !restored("traffic redirection"),
               "after a crash passive capture is running again");
     /* As if monitoring with redirection had been on. */
-    snprintf(g_capture_row, sizeof(g_capture_row), "all\tlo\t%s", lab_office[H_GW].mac);
-    storage_state_put("run", "capture", g_capture_row);
+    storage_state_put("run", "capture", redirect_row());
     scope_add(lab_office[H_LAPTOP1].ip);
 }
-static void boot_redirect_default(void) {
-    office();
-    ticks(8);
-    LabWireStats w;
-    lab_wire_stats(&w);
-    const RestoreItem *r = restored("traffic redirection");
-    LAB_CHECK(full_monitor_get_mode() == 2 && r && r->state == RESTORE_OFF && w.forged_replies == 0,
-              "by default only listening resumes, nothing is redirected: %s", r ? r->detail : "-");
-    LAB_CHECK(!strncmp(capture_row(), "all\t", 4), "that redirection was on is not forgotten");
-    ash_settings_set_int(RESTORE_KEY_REDIRECT, 1);
-}
-static void boot_redirect_elsewhere(void) {
+static void elsewhere(void) {
     lab_office_scan(&g_scan, H_COUNT);
     snprintf(g_scan.gateway_mac, sizeof(g_scan.gateway_mac), "02:00:00:00:99:01");
     lab_wire_attach(&g_scan);
     lab_engine_set_devices(&g_scan);
-    ticks(8);
-    const RestoreItem *r = restored("traffic redirection");
-    LAB_CHECK(!arp_spoof_is_running() && r && r->state == RESTORE_WAITING,
-              "turned on in Settings, but another network: %s", r ? r->detail : "-");
 }
-static void boot_redirect_on(void) {
+static int redirect_is(RestoreState st) {
+    const RestoreItem *r = restored("traffic redirection");
+    return r && r->state == st && arp_spoof_is_running() == (st == RESTORE_OK);
+}
+static const char *redirect_says(void) {
+    const RestoreItem *r = restored("traffic redirection");
+    return r ? r->detail : "-";
+}
+static void boot_redirect_elsewhere(void) {
+    elsewhere();
+    ticks(8);
+    LAB_CHECK(redirect_is(RESTORE_WAITING), "in another network nothing is redirected: %s", redirect_says());
+    /* Without a known gateway it cannot be the same network either. */
+    storage_state_put("run", "capture", "all\tlo\t");
+}
+static void boot_redirect_unknown(void) {
     office();
     ticks(8);
-    const RestoreItem *r = restored("traffic redirection");
-    LAB_CHECK(arp_spoof_is_running() && r && r->state == RESTORE_OK, "in the office redirection resumes");
+    LAB_CHECK(redirect_is(RESTORE_WAITING), "nor when the network was never recorded: %s", redirect_says());
+    storage_state_put("run", "capture", redirect_row());
+    restore_note_agent_listener(18999);
+}
+static void boot_redirect_agents(void) {
+    office();
+    ticks(8);
+    LAB_CHECK(redirect_is(RESTORE_WAITING), "agents get time to connect first: %s", redirect_says());
+    ticks(35);
+    LAB_CHECK(redirect_is(RESTORE_OK), "then redirection resumes by itself in the office");
+    LAB_CHECK(!strncmp(capture_row(), "all\t", 4) && strstr(capture_row(), lab_office[H_GW].mac), "and stays recorded: %s", capture_row());
+    restore_note_agent_listener(0);
+    storage_state_put("run", "capture", redirect_row());
+}
+static void boot_redirect_crash(void) {
+    office();
+    ticks(14);
+    LAB_CHECK(redirect_is(RESTORE_OK), "after one crash it is tried again");
+    storage_state_put("run", "capture", redirect_row());
+}
+static void boot_redirect_loop(void) {
+    office();
+    ticks(14);
+    LAB_CHECK(redirect_is(RESTORE_OFF) && full_monitor_get_mode() == 2, "after two it is not, listening goes on: %s",
+              redirect_says());
+    LAB_CHECK(!strncmp(capture_row(), "all\t", 4), "that redirection was on is not forgotten");
+}
+static void boot_redirect_late(void) {
+    /* The watched laptop is switched on later than the engine. */
+    lab_office_scan(&g_scan, H_COUNT);
+    lab_wire_attach(&g_scan);
+    static ScanResults part;
+    part = g_scan;
+    part.device_count = 0;
+    for (int i = 0; i < g_scan.device_count; i++)
+        if (strcmp(g_scan.devices[i].ip, lab_office[H_LAPTOP1].ip)) part.devices[part.device_count++] = g_scan.devices[i];
+    lab_engine_set_devices(&part);
+    ticks(14);
+    LAB_CHECK(redirect_is(RESTORE_WAITING) && !strncmp(capture_row(), "all\t", 4),
+              "no watched device is there yet: %s", redirect_says());
+    lab_engine_set_devices(&g_scan);
+    ticks(10);
+    LAB_CHECK(redirect_is(RESTORE_OK), "redirection resumes once it appears");
+    storage_state_put("run", "capture", redirect_row());
+    ash_settings_set_int(RESTORE_KEY_REDIRECT, 0);
+}
+static void boot_redirect_off(void) {
+    office();
+    ticks(14);
+    LabWireStats w;
+    lab_wire_stats(&w);
+    LAB_CHECK(redirect_is(RESTORE_OFF) && w.forged_replies == 0, "turned off in Settings: %s", redirect_says());
+    LAB_CHECK(!strncmp(capture_row(), "all\t", 4), "that redirection was on is not forgotten");
+    ash_settings_set_int(RESTORE_KEY_REDIRECT, 1);
     scope_capture_stop_all();
     ticks(2);
     LAB_CHECK(!strcmp(capture_row(), ""), "stopping it is remembered as well");
@@ -284,9 +340,13 @@ int main(void) {
     lab_boot("boot 14: restoring turned off", boot_switched_off, 0);
     lab_boot("boot 15: listening, then the process is killed", boot_capture, 1);
     lab_boot("boot 16: listening resumes", boot_capture_again, 1);
-    lab_boot("boot 17: monitoring with redirection, default setting", boot_redirect_default, 0);
-    lab_boot("boot 18: redirection allowed, other network", boot_redirect_elsewhere, 0);
-    lab_boot("boot 19: redirection allowed, same network", boot_redirect_on, 0);
-    lab_boot("boot 20: stopped before the restart", boot_redirect_stopped, 0);
+    lab_boot("boot 17: monitoring with redirection, started in another network", boot_redirect_elsewhere, 0);
+    lab_boot("boot 18: network not recorded", boot_redirect_unknown, 0);
+    lab_boot("boot 19: same network, agents in use, then a crash", boot_redirect_agents, 1);
+    lab_boot("boot 20: same network, then a second crash", boot_redirect_crash, 1);
+    lab_boot("boot 21: after two crashes", boot_redirect_loop, 0);
+    lab_boot("boot 22: watched device appears late", boot_redirect_late, 0);
+    lab_boot("boot 23: redirection turned off in Settings", boot_redirect_off, 0);
+    lab_boot("boot 24: stopped before the restart", boot_redirect_stopped, 0);
     return lab_finish();
 }

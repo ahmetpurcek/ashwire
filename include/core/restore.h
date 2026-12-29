@@ -9,7 +9,7 @@
 
 /* Settings (settings.conf). */
 #define RESTORE_KEY_BLOCKS   "restore_blocks_on_start"     /* default 1 */
-#define RESTORE_KEY_REDIRECT "restore_redirect_on_start"   /* default 0: it sends ARP to every watched device */
+#define RESTORE_KEY_REDIRECT "restore_redirect_on_start"   /* default 1: only in the same network */
 
 typedef enum {
     RESTORE_OK = 0,

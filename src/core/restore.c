@@ -38,13 +38,20 @@ static int               g_limit_n;
 static StorageState     *g_quar;
 static int               g_quar_n;
 static char              g_cap_want[80], g_cap_iface[MAX_IFACE_LEN], g_cap_gw[MAX_MAC_LEN];
-static enum { CAP_IDLE, CAP_START, CAP_CONFIRM, CAP_REDIRECT } g_cap_pending;
+static enum { CAP_IDLE, CAP_START, CAP_CONFIRM, CAP_REDIRECT, CAP_VERIFY } g_cap_pending;
 static int               g_cap_skipped;
 static char              g_cap_saved[200];
 
+/* Redirection that brings the engine down must not come back again and again:
+ * every crash leaves the redirected devices without a connection for a while. */
+#define REDIRECT_MAX_TRIES     2
+#define REDIRECT_STABLE_CYCLES 150   /* 5 minutes */
+#define SENSOR_WAIT_CYCLES     30    /* 1 minute for agents to connect again: their hosts are never redirected */
+static int               g_redirect_tries, g_redirect_stable;
+
 static platform_thread_t g_prime_thr;
 static int               g_prime_started;
-static atomic_int        g_prime_stop;
+static atomic_int        g_prime_stop, g_prime_done;
 
 static void item_set(const char *what, RestoreState st, int done, int total, const char *detail) {
     platform_mutex_lock(&g_lock);
@@ -126,6 +133,7 @@ static void start_sensors(void) {
 static void *prime_thread(void *arg) {
     (void)arg;
     arbiter_prime_rules(&g_prime_stop);
+    g_prime_done = 1;
     return NULL;
 }
 
@@ -189,6 +197,8 @@ static void start_capture(void) {
     snprintf(g_cap_gw, sizeof(g_cap_gw), "%s", f[2]);
     g_cap_pending = CAP_START;
     item_set("packet capture", RESTORE_WAITING, 0, 1, "waiting for the network interface");
+    if (g_rep.clean_stop) storage_state_delete("run", "redirect_tries");
+    else if (run_get("redirect_tries", v, sizeof(v))) g_redirect_tries = atoi(v);
 }
 
 void restore_start(void) {
@@ -251,11 +261,13 @@ static void tick_quarantines(const ScanResults *s) {
             snprintf(mac, sizeof(mac), "%.*s", (int)(tab - g_quar[i].val), g_quar[i].val);
             snprintf(gw, sizeof(gw), "%s", tab + 1);
         }
-        if (gw[0] && strcasecmp(gw, s->gateway_mac) != 0) { g_quar[left++] = g_quar[i]; continue; }
-        int other = 0;
-        for (int d = 0; mac[0] && d < s->device_count; d++)
-            other |= strcmp(s->devices[d].ip, g_quar[i].key) == 0 && s->devices[d].mac[0] &&
-                     strcasecmp(s->devices[d].mac, mac) != 0;
+        int other = 0, same = 0;
+        for (int d = 0; mac[0] && d < s->device_count; d++) {
+            if (strcmp(s->devices[d].ip, g_quar[i].key) != 0 || !s->devices[d].mac[0]) continue;
+            if (strcasecmp(s->devices[d].mac, mac) == 0) same = 1; else other = 1;
+        }
+        /* Network not known when it was set: then the device itself must be here. */
+        if (gw[0] ? strcasecmp(gw, s->gateway_mac) != 0 : !same) { g_quar[left++] = g_quar[i]; continue; }
         if (other) moved++;
         else if (arp_block_set(g_quar[i].key, mac, 1) > 0) ok++;
         else failed++;
@@ -263,13 +275,23 @@ static void tick_quarantines(const ScanResults *s) {
     g_quar_n = left;
     int total = left + ok + moved + failed;
     char d[160] = "";
-    if (left) snprintf(d, sizeof(d), "%d belong to another network (different gateway)", left);
+    if (left) snprintf(d, sizeof(d), "%d not applied: set in another network, or the network is not known", left);
     else if (moved) snprintf(d, sizeof(d), "%d addresses are now used by a different device", moved);
     item_set("quarantines", left ? RESTORE_WAITING : (moved || failed) ? RESTORE_FAILED : RESTORE_OK, ok, total, d);
 }
 
+static int redirect_target_seen(const ScanResults *s) {
+    const char *one = strncmp(g_cap_want, "one:", 4) == 0 ? g_cap_want + 4 : NULL;
+    for (int i = 0; i < s->device_count; i++) {
+        const char *ip = s->devices[i].ip;
+        if (one ? strcmp(ip, one) == 0 : (scope_host_needs_arp_spoof(ip) || arbiter_has_host_policy(ip))) return 1;
+    }
+    return 0;
+}
+
 static void tick_capture(const ScanResults *s) {
-    static int cycles;
+    static int cycles, waited, attempts;
+    waited++;
     int mode = full_monitor_get_mode();   /* 0 off, 1 only /proc/net, 2 packets */
 
     switch (g_cap_pending) {
@@ -301,10 +323,16 @@ static void tick_capture(const ScanResults *s) {
         item_set("packet capture", RESTORE_OK, 1, 1, "");
         g_cap_pending = CAP_IDLE;
         if (strcmp(g_cap_want, "all") != 0 && strncmp(g_cap_want, "one:", 4) != 0) return;
-        if (!ash_settings_get_int(RESTORE_KEY_REDIRECT, 0)) {
+        if (!ash_settings_get_int(RESTORE_KEY_REDIRECT, 1)) {
             g_cap_skipped = 1;
             item_set("traffic redirection", RESTORE_OFF, 0, 1,
                      "other devices' traffic is not seen or blocked until monitoring is started again");
+            return;
+        }
+        if (g_redirect_tries >= REDIRECT_MAX_TRIES) {
+            g_cap_skipped = 1;
+            item_set("traffic redirection", RESTORE_OFF, 0, 1,
+                     "Ashwire stopped unexpectedly soon after it was started. Start monitoring by hand if you want it back");
             return;
         }
         item_set("traffic redirection", RESTORE_WAITING, 0, 1, "waiting for the network");
@@ -320,17 +348,49 @@ static void tick_capture(const ScanResults *s) {
         }
         if (!arp_spoof_is_running()) {
             if (!s->gateway_mac[0] || !s->device_count) return;
-            if (g_cap_gw[0] && strcasecmp(g_cap_gw, s->gateway_mac) != 0) {
+            if (strcasecmp(g_cap_gw, s->gateway_mac) != 0) {
                 item_set("traffic redirection", RESTORE_WAITING, 0, 1, "this is another network (different gateway)");
                 return;
             }
+            if ((g_agent_port > 0 || g_flow_nf > 0 || g_flow_sf > 0) && waited < SENSOR_WAIT_CYCLES) {
+                item_set("traffic redirection", RESTORE_WAITING, 0, 1, "giving agents and routers a minute to report first");
+                return;
+            }
+            if (!redirect_target_seen(s)) {
+                item_set("traffic redirection", RESTORE_WAITING, 0, 1, "no watched device that needs it has been seen yet");
+                return;
+            }
+            if (attempts > 0 && ++cycles < 15) return;   /* 30 s between attempts */
+            attempts++;
+            char v[16];
+            snprintf(v, sizeof(v), "%d", g_redirect_tries + 1);
+            storage_state_put("run", "redirect_tries", v);
             if (strncmp(g_cap_want, "one:", 4) == 0) scope_capture_start_mitm_for(g_cap_want + 4, s);
             else scope_capture_start_all(s);
         }
-        g_cap_pending = CAP_IDLE;
-        int on = arp_spoof_is_running();
-        item_set("traffic redirection", on ? RESTORE_OK : RESTORE_FAILED, on, 1, on ? "" : "it could not be started");
+        cycles = 0;
+        g_cap_pending = CAP_VERIFY;
         return;
+
+    case CAP_VERIFY: {
+        /* Its thread gives up by itself when the gateway does not answer. */
+        ScopeCaptureState c;
+        scope_capture_get_state(&c);
+        if (!c.capture_all && !c.active_ip[0]) {
+            g_cap_pending = CAP_IDLE;
+            item_set("traffic redirection", RESTORE_OFF, 0, 1, "monitoring was stopped");
+        } else if (!arp_spoof_is_running()) {
+            int again = attempts < 5;
+            item_set("traffic redirection", again ? RESTORE_WAITING : RESTORE_FAILED, 0, 1,
+                     again ? "it could not be started, trying again" : "it could not be started");
+            cycles = 0;
+            g_cap_pending = again ? CAP_REDIRECT : CAP_IDLE;
+        } else if (++cycles >= 5) {
+            item_set("traffic redirection", RESTORE_OK, 1, 1, "");
+            g_cap_pending = CAP_IDLE;
+        }
+        return;
+    }
     default:
         return;
     }
@@ -345,7 +405,9 @@ static void remember_capture(const ScanResults *s) {
     if (full_monitor_get_mode() != 0) {
         const char *iface = c.iface[0] ? c.iface : full_monitor_opened_interface();
         if (iface[0] == '(') iface = "";
-        if (arp_spoof_is_running()) {
+        /* What was asked for counts: redirection can pause by itself, for example while the link is down. */
+        if (c.capture_all || c.active_ip[0]) {
+            if (!s->gateway_mac[0]) return;
             g_cap_skipped = 0;
             snprintf(now, sizeof(now), "%s%s\t%s\t%s", c.active_ip[0] ? "one:" : "all", c.active_ip,
                      iface, s->gateway_mac);
@@ -393,6 +455,9 @@ void restore_tick(const ScanResults *scan) {
     tick_quarantines(scan);
     tick_capture(scan);
     remember_capture(scan);
+    if (g_redirect_stable <= REDIRECT_STABLE_CYCLES && arp_spoof_is_running() &&
+        ++g_redirect_stable > REDIRECT_STABLE_CYCLES)
+        storage_state_delete("run", "redirect_tries");
 }
 
 void restore_heartbeat(void) {
@@ -401,10 +466,13 @@ void restore_heartbeat(void) {
 
 void restore_stop(void) {
     if (!g_active) return;
-    g_prime_stop = 1;
-    if (g_prime_started) platform_thread_join(g_prime_thr);
-    g_prime_started = 0;
     storage_state_put("run", "alive", "stopped");
+    /* A name lookup can hang for longer than systemd waits before it kills us. */
+    g_prime_stop = 1;
+    for (int i = 0; g_prime_started && !g_prime_done && i < 50; i++) platform_sleep_ms(100);
+    if (g_prime_started && g_prime_done) platform_thread_join(g_prime_thr);
+    else if (g_prime_started) platform_thread_detach(g_prime_thr);
+    g_prime_started = 0;
     free(g_limits); g_limits = NULL; g_limit_n = 0;
     free(g_quar);   g_quar = NULL;   g_quar_n = 0;
     g_active = 0;

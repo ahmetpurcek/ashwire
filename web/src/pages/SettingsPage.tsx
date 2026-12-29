@@ -73,7 +73,7 @@ export function SettingsPage({ status, isAdmin }: { status: SystemStatus | null;
     retention_days: 90,
     geoip_online: false,
     restore_blocks_on_start: true,
-    restore_redirect_on_start: false,
+    restore_redirect_on_start: true,
     capture_mode: 'passive',
     capture_iface: '',
   });

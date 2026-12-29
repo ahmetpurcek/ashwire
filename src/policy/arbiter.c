@@ -35,7 +35,7 @@
  *   Durum
  * ================================================================== */
 
-static int  dc_inited = 0;
+static atomic_int dc_inited = 0;
 static platform_mutex_t dc_lock;
 
 static ArbiterRule dc_rules[ARB_MAX_RULES];
@@ -83,7 +83,7 @@ typedef struct {
 
 static DecFwEnt dc_fw[ARB_FW_MAX];
 static int  dc_fw_count = 0;
-static int  dc_fw_ready = 0;
+static atomic_int dc_fw_ready = 0;
 static platform_mutex_t dc_fw_lock;
 static const char *dc_ipt_bin = NULL;
 
@@ -1433,7 +1433,7 @@ void arbiter_fw_prime(const char *owner_ip, const char *domain) {
         hints.ai_family   = AF_INET;
         hints.ai_socktype = SOCK_STREAM;
         if (getaddrinfo(base, NULL, &hints, &res) == 0) {
-            for (struct addrinfo *p = res; p; p = p->ai_next) {
+            for (struct addrinfo *p = res; p && dc_inited; p = p->ai_next) {
                 char ipbuf[INET_ADDRSTRLEN];
                 struct sockaddr_in *sin = (struct sockaddr_in *)p->ai_addr;
                 if (sin && inet_ntop(AF_INET, &sin->sin_addr, ipbuf, sizeof(ipbuf)))
@@ -1441,6 +1441,7 @@ void arbiter_fw_prime(const char *owner_ip, const char *domain) {
             }
             freeaddrinfo(res);
         }
+        if (!dc_inited) return;   /* shut down during a slow lookup: add nothing any more */
     }
 
     /* 2) DNS string DROP (udp/tcp 53) - jokerli taban da desene cevrilir */

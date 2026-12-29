@@ -16,8 +16,8 @@ export function RestoreNotice({ report, uptimeSec }: { report?: RestoreReport; u
   const [seen, setSeen] = useState(() => localStorage.getItem(KEY) || '');
   if (!report || !report.last_alive_ts) return null;
 
-  /* Finding the network takes a few seconds after every start. */
-  const open = report.items.filter((i) => i.state !== 'ok' && !(i.state === 'waiting' && uptimeSec < 30));
+  /* Finding the network and hearing from the agents takes a moment after every start. */
+  const open = report.items.filter((i) => i.state !== 'ok' && !(i.state === 'waiting' && uptimeSec < 90));
   const gap = Math.max(0, report.started_ts - report.last_alive_ts);
   /* The last sign of life is written every 30 s, so shorter gaps say nothing. */
   const longGap = gap > 60;

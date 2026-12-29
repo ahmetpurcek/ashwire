@@ -252,7 +252,7 @@ int engine_runtime_run(void) {
     }
 
     g_rt_running = 0;
+    scope_cleanup();   /* first: it gives redirected devices their route back */
     restore_stop();
-    scope_cleanup();
     return 0;
 }

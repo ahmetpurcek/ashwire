@@ -623,13 +623,19 @@ int web_api_handle_core(struct mg_connection *conn, const WebReqCtx *ctx) {
 
     if (strcmp(u, "/api/system/backup") == 0 && strcmp(m, "GET") == 0) {
         if (!require_admin(conn, ctx)) return 403;
-        char tmp[256];
-        snprintf(tmp, sizeof(tmp), "/tmp/ashwire_backup_%ld.db", (long)time(NULL));
-        if (storage_backup_to(tmp) != 0)
+        /* It holds password hashes and probe keys: a directory only we can enter. */
+        char dir[] = "/tmp/ashwire_backup_XXXXXX", tmp[64];
+        if (!mkdtemp(dir)) return web_send_error(conn, 500, "Database backup failed");
+        snprintf(tmp, sizeof(tmp), "%s/ashwire.db", dir);
+        if (storage_backup_to(tmp) != 0) {
+            unlink(tmp);
+            rmdir(dir);
             return web_send_error(conn, 500, "Database backup failed");
+        }
         web_auth_audit(&ctx->session, ctx->client_ip, "system.backup", "ashwire.db", "", 200);
         int rc = web_send_file_download(conn, tmp, "application/x-sqlite3", "ashwire-backup.db");
         unlink(tmp);
+        rmdir(dir);
         return rc;
     }
 
@@ -1594,7 +1600,7 @@ int web_api_handle_core(struct mg_connection *conn, const WebReqCtx *ctx) {
             web_jb_kv_int(&b, &f, "retention_days", ash_settings_get_int("retention_days", 90));
             web_jb_kv_bool(&b, &f, "geoip_online", ash_settings_get_int("geoip_online", 0));
             web_jb_kv_bool(&b, &f, RESTORE_KEY_BLOCKS, ash_settings_get_int(RESTORE_KEY_BLOCKS, 1));
-            web_jb_kv_bool(&b, &f, RESTORE_KEY_REDIRECT, ash_settings_get_int(RESTORE_KEY_REDIRECT, 0));
+            web_jb_kv_bool(&b, &f, RESTORE_KEY_REDIRECT, ash_settings_get_int(RESTORE_KEY_REDIRECT, 1));
             char cm[32] = "passive", cif[64] = "";
             ash_settings_get("capture_mode", cm, sizeof(cm));
             ash_settings_get("capture_iface", cif, sizeof(cif));
@@ -1624,7 +1630,7 @@ int web_api_handle_core(struct mg_connection *conn, const WebReqCtx *ctx) {
             if (ai_json_obj_get(body, RESTORE_KEY_BLOCKS))
                 ash_settings_set_int(RESTORE_KEY_BLOCKS, ai_json_obj_bool(body, RESTORE_KEY_BLOCKS, 1));
             if (ai_json_obj_get(body, RESTORE_KEY_REDIRECT))
-                ash_settings_set_int(RESTORE_KEY_REDIRECT, ai_json_obj_bool(body, RESTORE_KEY_REDIRECT, 0));
+                ash_settings_set_int(RESTORE_KEY_REDIRECT, ai_json_obj_bool(body, RESTORE_KEY_REDIRECT, 1));
             const char *cm = ai_json_obj_str(body, "capture_mode");
             if (cm && cm[0]) ash_settings_set("capture_mode", cm);
             ai_json_free(body);
