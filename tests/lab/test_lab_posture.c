@@ -8,23 +8,25 @@
 #include "arbiter.h"
 #include "flight_rec.h"
 #include "platform.h"
+#include "sonar.h"
 #include "siphon.h"
 #include "siphon_replay.h"
 
 #include <pcap.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 
 /* Controls that can only be judged from traffic, scans or connected sensors. */
-static const struct { const char *id, *domain, *needs; } k_measured[] = {
-    {"POSTURE-VULN",   "Vulnerability",       "a vulnerability scan"},
-    {"POSTURE-IDS",    "Network Intrusion",   "analysed packets"},
-    {"POSTURE-PORTS",  "Port & Service",      "a port scan"},
-    {"POSTURE-TRIAGE", "Alert Triage",        "alerts that were triaged"},
-    {"POSTURE-SEGM",   "Segmentation",        "observed traffic between hosts"},
-    {"POSTURE-TLS",    "TLS & Crypto",        "observed TLS sessions or a TLS audit"},
-    {"POSTURE-BEHAV",  "Behavioral Baseline", "a learned baseline"},
-    {"POSTURE-SENSOR", "Sensor Transport",    "at least one remote sensor"},
+static const struct { const char *domain, *needs; } k_measured[] = {
+    {"Vulnerability",       "a vulnerability scan"},
+    {"Network Intrusion",   "analysed packets"},
+    {"Port & Service",      "a port scan"},
+    {"Alert Triage",        "alerts that were triaged"},
+    {"Isolation",           "any device being judged"},
+    {"TLS & Crypto",        "observed TLS sessions or a TLS audit"},
+    {"Behavioral Baseline", "a learned baseline"},
+    {"Sensor Transport",    "at least one remote sensor"},
 };
 
 static void judge_unmeasured(const char *state, const DossierSnapshot *s) {
@@ -33,17 +35,16 @@ static void judge_unmeasured(const char *state, const DossierSnapshot *s) {
     LAB_CHECK(c.n == 16, "%s: matrix has %d controls", state, c.n);
     LAB_CHECK(g_ids.total_pkts_processed == 0 && s->total_alerts == 0 && s->total_open_ports == 0,
               "%s: precondition holds, 0 packets analysed, 0 alerts, 0 ports scanned", state);
-    lab_note("%s: grade %s, compliance %d PASS / %d WARN / %d FAIL", state,
-             s->posture_letter, c.pass, c.warn, c.fail);
-    LAB_KNOWN_DEFECT("POSTURE-GRADE", strchr("ABCDF", s->posture_letter[0]) == NULL,
-                     "%s: nothing was measured, yet the network is graded \"%s\"", state, s->posture_letter);
+    lab_note("%s: grade %s, compliance %d PASS / %d WARN / %d FAIL / %d not measured", state,
+             s->posture_letter, c.pass, c.warn, c.fail, c.unmeasured);
+    LAB_CHECK(!strcmp(s->posture_letter, "N/A"), "%s: nothing was measured, so no grade (%s)", state, s->posture_basis);
+    LAB_CHECK(s->cnt_clean == 0 && s->cnt_unmeasured == s->host_count,
+              "%s: no device is called clean, %d of %d not measured", state, s->cnt_unmeasured, s->host_count);
     for (size_t i = 0; i < sizeof(k_measured) / sizeof(k_measured[0]); i++) {
         const DossierComplianceRow *r = lab_compliance_row(&c, k_measured[i].domain);
         if (!LAB_CHECK(r != NULL, "%s: control \"%s\" exists", state, k_measured[i].domain)) continue;
-        /* An inventory without scans is already WARN for vulnerability management. */
-        if (strcmp(r->status, "PASS") != 0) { lab_note("%s: %s is %s", state, r->domain, r->status); continue; }
-        LAB_KNOWN_DEFECT(k_measured[i].id, 0, "%s: \"%s\" is PASS without %s (evidence: %.90s)",
-                         state, r->domain, k_measured[i].needs, r->evidence);
+        LAB_CHECK(strcmp(r->status, DOSSIER_NOT_MEASURED) == 0, "%s: \"%s\" is %s without %s (%.110s)",
+                  state, r->domain, r->status, k_measured[i].needs, r->evidence);
     }
 }
 
@@ -85,11 +86,10 @@ int main(void) {
     s = lab_dossier(&scan);
     lab_compliance(s, &c);
     const DossierComplianceRow *r = lab_compliance_row(&c, "Forensic Log");
-    LAB_KNOWN_DEFECT("POSTURE-RETENTION", strstr(r->evidence, "90d") == NULL,
-                     "retention is set to 7 days, evidence says \"%s\"", r->evidence);
+    LAB_CHECK(strstr(r->evidence, "kept 7 days") && strcmp(r->status, "PASS") != 0,
+              "retention is set to 7 days, evidence says \"%s\"", r->evidence);
     LAB_CHECK(!flight_rec_active(), "flight recorder is not running");
-    LAB_KNOWN_DEFECT("POSTURE-RECORDER", strstr(r->evidence, "evidence active") == NULL,
-                     "flight recorder is off, the same line reports it active");
+    LAB_CHECK(strstr(r->evidence, "recorder: OFF") != NULL, "flight recorder is off and the same line says so");
     ash_settings_set_int("retention_days", 90);
     r = lab_compliance_row(&c, "DNS & DoH");
     LAB_CHECK(strcmp(r->status, "PASS") != 0, "DoH control is not PASS without a rule");
@@ -99,8 +99,8 @@ int main(void) {
     s = lab_dossier(&scan);
     lab_compliance(s, &c);
     r = lab_compliance_row(&c, "DNS & DoH");
-    LAB_KNOWN_DEFECT("POSTURE-DOH", strcmp(r->status, "PASS") != 0,
-                     "one rule for an unrelated site turns \"%s\" to PASS while: %.60s", r->domain, r->evidence);
+    LAB_CHECK(strcmp(r->status, "PASS") != 0,
+              "one rule for an unrelated site does not turn \"%s\" to PASS: %.90s", r->domain, r->evidence);
     dossier_free_snapshot(s);
     arbiter_clear_rules();
 
@@ -128,8 +128,8 @@ int main(void) {
     s = lab_dossier(&scan);
     const DossierHost *h = lab_dossier_host(s, tv);
     LAB_CHECK(before == 0, "meeting-room TV starts at risk 0");
-    LAB_KNOWN_DEFECT("POSTURE-BLOCK-RISK", h->risk_total <= before,
-                     "blocking 6 ad domains raised the TV from risk %d to %d (%s) and the network to grade %s",
+    LAB_CHECK(h->domain_blocked > 0 && h->risk_total <= before,
+              "blocking 6 ad domains leaves the TV at risk %d -> %d (%s), network grade %s",
                      before, h->risk_total, dossier_risk_label(h->risk_grade), s->posture_letter);
     dossier_free_snapshot(s);
     arbiter_clear_rules();
@@ -159,9 +159,90 @@ int main(void) {
     for (int i = 0; i < n; i++) ids_set_alert_status(i, IDS_ALERT_STATUS_FALSEPOS);
     s = lab_dossier(&scan);
     h = lab_dossier_host(s, bad);
-    LAB_KNOWN_DEFECT("POSTURE-FP", h->risk_total == 0,
-                     "all %d alerts marked false positive, host risk only falls %d -> %d (%s), grade stays %s",
+    LAB_CHECK(h->risk_total == 0 && s->total_incidents == 0 && s->total_alerts == 0,
+              "all %d alerts marked false positive: host risk %d -> %d (%s), grade %s",
                      n, attacked, h->risk_total, h->risk_reasons, s->posture_letter);
+    lab_compliance(s, &c);
+    LAB_CHECK(!strcmp(lab_compliance_row(&c, "Triage")->status, "PASS"), "every alert was decided: triage is PASS");
+    dossier_free_snapshot(s);
+
+    lab_section("one of several alerts is dismissed: the rest still counts");
+    IdsHostThreatSnapshot *ht = calloc(1, sizeof(*ht));
+    ids_set_alert_status(0, IDS_ALERT_STATUS_NEW);
+    s = lab_dossier(&scan);
+    h = lab_dossier_host(s, bad);
+    LAB_CHECK(h->risk_total > 0 && s->total_alerts == 1, "one alert taken back into account: risk %d", h->risk_total);
+    dossier_free_snapshot(s);
+    ids_set_alert_status(0, IDS_ALERT_STATUS_FALSEPOS);
+    ids_get_host_threat_snapshot(ht);
+    for (int i = 0; i < ht->count; i++)
+        if (!strcmp(ht->hosts[i].ip, bad))
+            LAB_CHECK(ht->hosts[i].attack_score == 0 && !(ht->hosts[i].flags & IDS_F_SCAN),
+                      "WARDEN itself agrees: score %u, flags 0x%x", ht->hosts[i].attack_score, ht->hosts[i].flags);
+    free(ht);
+
+    lab_section("a grade is earned by looking at most of the network");
+    int others = 0;
+    for (int i = 0; i < H_COUNT; i++) others += !scan.devices[i].is_local && strcmp(scan.devices[i].ip, scan.local_ip);
+    int scanned = 0, half = others / 2;
+    for (int round = 0; round < 3; round++) {
+        /* 0: half of the devices scanned, 1: all scanned but traffic missing, 2: both */
+        for (int i = 0; i < H_COUNT && (round > 0 || scanned < half); i++) {
+            const Device *d = &scan.devices[i];
+            if (d->is_local || !strcmp(d->ip, scan.local_ip)) continue;
+            PortScanResults r;
+            memset(&r, 0, sizeof(r));
+            snprintf(r.target_ip, sizeof(r.target_ip), "%s", d->ip);
+            r.closed_count = r.total_scanned = r.total_target_ports = 100;
+            r.scan_complete = 1;
+            portscan_import_add_target(&r);
+            scanned++;
+        }
+        if (round == 0 || round == 2) {
+            /* round 0: broadcasts of everybody, which prove nothing. round 2: real traffic */
+            cap = lab_cap_new(0, 20 + round);
+            for (int i = 0; i < H_COUNT; i++)
+                lab_udp(cap, t0 + i, scan.devices[i].ip, round ? "198.18.9.9" : "255.255.255.255",
+                        (uint16_t)(41000 + i), 9999, NULL, 0);
+            lab_path(path, sizeof(path), round ? "own.pcap" : "bcast.pcap");
+            lab_cap_write(cap, path);
+            rc = siphon_replay_file(path, 0, 1, &st);
+            LAB_CHECK(rc == 0 && st.packets == H_COUNT, "replayed %d packets", (int)st.packets);
+        }
+        s = lab_dossier(&scan);
+        lab_compliance(s, &c);
+        const char *ports = lab_compliance_row(&c, "Port & Service")->status;
+        const char *ids = lab_compliance_row(&c, "Network Intrusion")->status;
+        lab_note("round %d: grade %s, ports %s, IDS %s. %s", round, s->posture_letter, ports, ids, s->posture_basis);
+        if (round < 2)
+            LAB_CHECK(!strcmp(s->posture_letter, "N/A") && s->cov_traffic < s->cov_devices / 2,
+                      "round %d: no good grade while most traffic is unseen", round);
+        else
+            LAB_CHECK(!strcmp(s->posture_letter, "A") && !strcmp(ids, "PASS"), "everything looked at, nothing found: grade A");
+        LAB_CHECK(!strcmp(ports, round ? "PASS" : "WARN"), "round %d: port control is %s (%d of %d scanned)",
+                  round, ports, s->cov_scanned, s->cov_devices);
+        dossier_free_snapshot(s);
+    }
+
+    lab_section("the exported reports say it too");
+    DossierExportOpts o;
+    char out[400], err[256];
+    dossier_default_export_opts(&o);
+    lab_path(o.output_dir, sizeof(o.output_dir), "reports");
+    s = lab_dossier(&none);
+    static const struct { DossierExportFormat f; const char *want; } k_out[] = {
+        {DOSSIER_FMT_HTML, "No overall security grade is given"}, {DOSSIER_FMT_MARKDOWN, "No overall security grade is given"},
+        {DOSSIER_FMT_JSON, "\"posture_grade\": \"N/A\""}, {DOSSIER_FMT_CSV, "NOT MEASURED"}, {DOSSIER_FMT_SARIF, "\"kind\": \"open\", \"level\": \"none\""},
+    };
+    for (size_t i = 0; i < sizeof(k_out) / sizeof(k_out[0]); i++) {
+        o.format = k_out[i].f;
+        int ok = dossier_export_report(s, &o, out, sizeof(out), err, sizeof(err)) == 0, hit = 0;
+        FILE *f = ok ? fopen(out, "r") : NULL;
+        static char line[65536];
+        while (f && !hit && fgets(line, sizeof(line), f)) hit = strstr(line, k_out[i].want) != NULL;
+        if (f) fclose(f);
+        LAB_CHECK(hit, "format %d contains: %s", (int)k_out[i].f, k_out[i].want);
+    }
     dossier_free_snapshot(s);
 
     lab_engine_stop();

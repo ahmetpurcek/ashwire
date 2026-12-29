@@ -21,6 +21,9 @@ int  audit_probe_port(const char *ip, int port, const char *service, int is_ssl,
 void audit_store_clear(void);
 int  audit_store_add(const PortAuditReport *r);
 int  audit_store_count(void);
+/* Ports checked since the last clear, clean ones included, and how many of them
+ * completed a TLS handshake. The reports above only hold ports with a finding. */
+void audit_store_checked(int *ports, int *tls_ports);
 int  audit_store_get(PortAuditReport *out, int max);
 
 #endif /* AUDIT_PROBE_H */

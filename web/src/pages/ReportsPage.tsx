@@ -15,6 +15,12 @@ interface TrendPoint {
   host_count: number;
 }
 
+function gradePill(grade?: string): string {
+  if (!grade || grade === 'N/A') return 'pill-steel';
+  if (grade === 'A' || grade === 'B') return 'pill-signal';
+  return grade === 'C' ? 'pill-high' : 'pill-critical';
+}
+
 export function ReportsPage({
   initialTarget = '',
   onNavigate,
@@ -122,8 +128,8 @@ export function ReportsPage({
     }
   }
 
-  const scoreSeverity = !activeHost
-    ? 'low'
+  const scoreSeverity = !activeHost || activeHost.measured === false
+    ? 'none'
     : activeHost.risk_total >= 60
       ? 'high'
       : activeHost.risk_total >= 25
@@ -154,8 +160,12 @@ export function ReportsPage({
           ))}
         </div>
         <div className="dossier-subnav-tools">
-          <span className="pill pill-critical mono">
-            Grade: {summary?.posture_grade || '—'} · Avg Risk {summary?.risk_avg ?? 0}/100
+          <span
+            className={`pill mono ${gradePill(summary?.posture_grade)}`}
+            title={summary?.posture_basis}
+          >
+            {summary?.posture_grade === 'N/A' ? 'No grade yet' : `Grade: ${summary?.posture_grade || '—'}`} · Avg Risk{' '}
+            {summary?.risk_avg ?? 0}/100
           </span>
           <button type="button" className="btn btn-sm" onClick={loadAll}>
             <RefreshCw size={12} />
@@ -163,6 +173,13 @@ export function ReportsPage({
           </button>
         </div>
       </div>
+
+      {summary?.posture_basis && (
+        <div className="muted dossier-meta-sm dossier-basis">
+          {summary.posture_grade === 'N/A' ? 'No grade is given yet. ' : ''}
+          {summary.posture_basis}
+        </div>
+      )}
 
       {subTab === 'devices' && (
         <div className="console-split">
@@ -229,7 +246,7 @@ export function ReportsPage({
                     </div>
                     <div className="dossier-host-right">
                       <span className={`pill mono ${h.risk_total >= 60 ? 'pill-critical' : h.risk_total >= 25 ? 'pill-amber' : ''}`}>
-                        {h.risk_total}
+                        {h.measured === false ? '—' : h.risk_total}
                       </span>
                       {badgeSub && <div className="dossier-host-badge-sub">{badgeSub}</div>}
                     </div>
@@ -248,7 +265,7 @@ export function ReportsPage({
                     <div className="dossier-hero-info">
                       <div className="dossier-hero-ip-row">
                         <span
-                          className={`dot ${activeHost.risk_total >= 60 ? 'dot-ember' : activeHost.risk_total >= 25 ? 'dot-amber' : 'dot-signal'}`}
+                          className={`dot ${activeHost.risk_total >= 60 ? 'dot-ember' : activeHost.risk_total >= 25 ? 'dot-amber' : activeHost.measured === false ? '' : 'dot-signal'}`}
                         />
                         <span className="mono dossier-hero-ip">{activeHost.ip}</span>
                         {activeHost.analyst_tag && (
@@ -269,7 +286,7 @@ export function ReportsPage({
                     </div>
 
                     <div className="kpi-card dossier-score-card" data-severity={scoreSeverity}>
-                      <span className="kpi-value dossier-score-val">{activeHost.risk_total}</span>
+                      <span className="kpi-value dossier-score-val">{activeHost.measured === false ? '—' : activeHost.risk_total}</span>
                       <span className="mono dossier-score-label">{activeHost.risk_label.toUpperCase()}</span>
                       <span className="kpi-sub">Risk / 100</span>
                     </div>
@@ -334,10 +351,8 @@ export function ReportsPage({
                     <div className="grid-2 dossier-risk-grid">
                       {(
                         [
-                          { id: 'warden', label: 'WARDEN · Threat Alerts', val: activeHost.risk_warden ?? 0, max: 40 },
+                          { id: 'warden', label: 'WARDEN · Threat Alerts', val: activeHost.risk_warden ?? 0, max: 65 },
                           { id: 'sonar', label: 'SONAR · Open Ports & Vulnerabilities', val: activeHost.risk_sonar ?? 0, max: 35 },
-                          { id: 'arbiter', label: 'ARBITER · Website Blocks & Limits', val: activeHost.risk_arbiter ?? 0, max: 15 },
-                          { id: 'aegis', label: 'AEGIS · Auto-Defense Actions', val: activeHost.risk_aegis ?? 0, max: 10 },
                         ] as const
                       ).map((bar) => (
                         <div key={bar.id} className="dossier-risk-item">
@@ -551,6 +566,11 @@ export function ReportsPage({
           <div className="panel panel-flush">
             <div className="panel-head">
               <span className="panel-title">CIS v8 / ISO 27001 / NIS2 / KVKK Security Checks ({checks.length})</span>
+              <span className="mono muted dossier-meta-sm">
+                {(['PASS', 'WARN', 'FAIL', 'NOT MEASURED'] as const)
+                  .map((st) => `${checks.filter((c) => c.status === st).length} ${st.toLowerCase()}`)
+                  .join(' · ')}
+              </span>
             </div>
             <div className="table-wrap">
               <table className="data-table data-table-sticky">

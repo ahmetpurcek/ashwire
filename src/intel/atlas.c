@@ -1730,7 +1730,6 @@ void atlas_update(const ScanResults *scan,
         if (nd->crit_vulns > 0 && rs < 75) rs = 75;
         else if (nd->vuln_count > 0 && rs < 35 + nd->vuln_count * 6)
             rs = 35 + nd->vuln_count * 6;
-        if (nd->is_blocked && rs < 60) rs = 60;
         if (d->risk == RISK_HIGH && rs < 50) rs = 50;
         else if (d->risk == RISK_MEDIUM && rs < 25) rs = 25;
         if (rs > 100) rs = 100;

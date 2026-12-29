@@ -3091,6 +3091,7 @@ static int handle_dossier(struct mg_connection *conn, const WebReqCtx *ctx) {
         ai_buf_append_char(&b, '{');
         int f = 1;
         web_jb_kv_str(&b, &f, "posture_grade", snap->posture_letter);
+        web_jb_kv_str(&b, &f, "posture_basis", snap->posture_basis);
         web_jb_kv_int(&b, &f, "risk_avg", snap->risk_avg);
         web_jb_kv_int(&b, &f, "risk_max", snap->risk_max);
         web_jb_kv_int(&b, &f, "host_count", snap->host_count);
@@ -3099,6 +3100,7 @@ static int handle_dossier(struct mg_connection *conn, const WebReqCtx *ctx) {
         web_jb_kv_int(&b, &f, "cnt_medium", snap->cnt_medium);
         web_jb_kv_int(&b, &f, "cnt_low", snap->cnt_low);
         web_jb_kv_int(&b, &f, "cnt_clean", snap->cnt_clean);
+        web_jb_kv_int(&b, &f, "cnt_unmeasured", snap->cnt_unmeasured);
         web_jb_kv_int(&b, &f, "total_open_ports", snap->total_open_ports);
         web_jb_kv_int(&b, &f, "total_vulns", snap->total_vulns);
         web_jb_kv_int(&b, &f, "total_alerts", snap->total_alerts);
@@ -3123,8 +3125,9 @@ static int handle_dossier(struct mg_connection *conn, const WebReqCtx *ctx) {
             web_jb_kv_bool(&b, &hf, "is_arp_blocked", h->is_arp_blocked);
             web_jb_kv_int(&b, &hf, "risk_warden", h->risk_warden);
             web_jb_kv_int(&b, &hf, "risk_sonar", h->risk_sonar);
-            web_jb_kv_int(&b, &hf, "risk_arbiter", h->risk_arbiter);
-            web_jb_kv_int(&b, &hf, "risk_aegis", h->risk_aegis);
+            web_jb_kv_bool(&b, &hf, "measured", h->risk_grade != DOSSIER_RISK_UNKNOWN);
+            web_jb_kv_bool(&b, &hf, "port_scanned", h->port_scanned);
+            web_jb_kv_bool(&b, &hf, "traffic_seen", h->traffic_seen);
             web_jb_kv_int(&b, &hf, "risk_total", h->risk_total);
             web_jb_kv_str(&b, &hf, "risk_label", dossier_risk_label(h->risk_grade));
             web_jb_kv_str(&b, &hf, "risk_reasons", h->risk_reasons);

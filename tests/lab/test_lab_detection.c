@@ -481,7 +481,7 @@ static void minor_is_minor(const char *when) {
     DossierSnapshot *d = lab_dossier(&g_scan);
     const DossierHost *dh = lab_dossier_host(d, bad);
     LAB_CHECK(dh && dh->risk_warden <= 5 && d->total_incidents == 0,
-              "%s: report gives it %d of 40 detection risk points, %d incidents", when,
+              "%s: report gives it %d of 65 detection risk points, %d incidents", when,
               dh ? dh->risk_warden : -1, d->total_incidents);
     dossier_free_snapshot(d);
 }

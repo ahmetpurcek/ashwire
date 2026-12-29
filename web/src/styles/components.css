@@ -4747,6 +4747,10 @@
 /* ==========================================================================
    Dossier Reports (ReportsPage) — 360° Host Dossier, Risk Breakdown & Checks
    ========================================================================== */
+.dossier-basis {
+  padding: 6px 24px 0;
+}
+
 .dossier-shell {
   display: flex;
   flex-direction: column;
@@ -4967,28 +4971,12 @@
   color: var(--color-accent-text);
 }
 
-.dossier-risk-val[data-layer='arbiter'] {
-  color: var(--color-accent-warm);
-}
-
-.dossier-risk-val[data-layer='aegis'] {
-  color: var(--color-accent-warm-text);
-}
-
 .dossier-risk-fill[data-layer='warden'] {
   background-color: var(--color-accent);
 }
 
 .dossier-risk-fill[data-layer='sonar'] {
   background-color: var(--color-accent-bright);
-}
-
-.dossier-risk-fill[data-layer='arbiter'] {
-  background-color: var(--color-accent-warm);
-}
-
-.dossier-risk-fill[data-layer='aegis'] {
-  background-color: var(--color-accent-warm-text);
 }
 
 .dossier-note-row {

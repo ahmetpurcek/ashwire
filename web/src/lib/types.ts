@@ -604,8 +604,9 @@ export interface DossierHostItem {
   is_arp_blocked?: boolean;
   risk_warden?: number;
   risk_sonar?: number;
-  risk_arbiter?: number;
-  risk_aegis?: number;
+  measured?: boolean;
+  port_scanned?: boolean;
+  traffic_seen?: boolean;
   risk_total: number;
   risk_label: string;
   risk_reasons?: string;
@@ -637,6 +638,7 @@ export interface DossierHostItem {
 
 export interface DossierSummary {
   posture_grade: string;
+  posture_basis?: string;
   risk_avg: number;
   risk_max: number;
   host_count: number;
@@ -645,6 +647,7 @@ export interface DossierSummary {
   cnt_medium: number;
   cnt_low: number;
   cnt_clean: number;
+  cnt_unmeasured?: number;
   total_open_ports: number;
   total_vulns: number;
   total_alerts: number;

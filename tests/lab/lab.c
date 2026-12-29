@@ -338,6 +338,7 @@ void lab_compliance(const DossierSnapshot *s, LabCompliance *out) {
     for (int i = 0; i < out->n; i++) {
         if (!strcmp(out->rows[i].status, "PASS")) out->pass++;
         else if (!strcmp(out->rows[i].status, "FAIL")) out->fail++;
+        else if (!strcmp(out->rows[i].status, DOSSIER_NOT_MEASURED)) out->unmeasured++;
         else out->warn++;
     }
 }

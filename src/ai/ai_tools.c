@@ -365,8 +365,9 @@ static void tool_get_host_dossier(const AiJsonVal *args, char *out, size_t sz) {
     ai_buf_append_str(&b, ",\"os\":");
     ai_buf_append_json_str(&b, h->os_guess);
     ai_buf_appendf(&b,
-        ",\"risk\":{\"total\":%d,\"warden\":%d,\"sonar\":%d,\"arbiter\":%d,\"aegis\":%d,\"reasons\":",
-        h->risk_total, h->risk_warden, h->risk_sonar, h->risk_arbiter, h->risk_aegis);
+        ",\"risk\":{\"total\":%d,\"warden\":%d,\"sonar\":%d,\"ports_scanned\":%s,\"traffic_seen\":%s,\"reasons\":",
+        h->risk_total, h->risk_warden, h->risk_sonar,
+        h->port_scanned ? "true" : "false", h->traffic_seen ? "true" : "false");
     ai_buf_append_json_str(&b, h->risk_reasons);
     ai_buf_append_str(&b, "},\"ports\":[");
     int pm = h->port_count < 12 ? h->port_count : 12;

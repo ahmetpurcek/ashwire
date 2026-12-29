@@ -36,6 +36,7 @@
 
 /* ===== Risk Seviyesi ===== */
 typedef enum {
+    DOSSIER_RISK_UNKNOWN  = -1, /* nothing was measured on the device */
     DOSSIER_RISK_CLEAN    = 0,  /* 0-14  */
     DOSSIER_RISK_LOW      = 1,  /* 15-34 */
     DOSSIER_RISK_MEDIUM   = 2,  /* 35-59 */
@@ -63,12 +64,14 @@ typedef enum {
 } DossierExportFormat;
 
 /* ===== Kanit Tabanli Uyumluluk Matrisi Satiri (CIS v8 / ISO 27001 / NIS2 / KVKK) ===== */
+#define DOSSIER_NOT_MEASURED "NOT MEASURED"   /* no data to judge the control: neither pass nor fail */
+
 typedef struct {
     char domain[48];
     char cis_v8[24];
     char iso_27001[24];
     char nis2_kvkk[32];
-    char status[16];      /* "PASS", "WARN", "FAIL" */
+    char status[16];      /* "PASS", "WARN", "FAIL" or DOSSIER_NOT_MEASURED */
     char evidence[192];   /* Gercek motor verisinden uretilen kanit metni */
     char remediation[192];
 } DossierComplianceRow;
@@ -170,6 +173,10 @@ typedef struct {
     int    is_gateway;
     int    is_local;
     int    is_monitored;
+    int    in_inventory;    /* found by device discovery */
+    int    traffic_seen;    /* its own traffic was analysed in the last 24 h */
+    int    port_scanned;    /* a port scan ran to its end */
+    int    cve_checked;     /* ... and named the services, so CVEs could be matched */
     int    is_mitm_target;
     int    is_arp_blocked;
     int    is_rate_limited;
@@ -181,10 +188,8 @@ typedef struct {
     float  pps;
 
     /* Seffaf 0-100 Risk Kirilimi */
-    int              risk_warden;   /* 0-40 */
+    int              risk_warden;   /* 0-65 */
     int              risk_sonar;    /* 0-35 */
-    int              risk_arbiter;  /* 0-15 */
-    int              risk_aegis;    /* 0-10 */
     int              risk_total;    /* 0-100 */
     DossierRiskGrade risk_grade;
     char             risk_reasons[160];
@@ -286,16 +291,27 @@ typedef struct {
     int    host_count;
     int    risk_avg;
     int    risk_max;
-    char   posture_letter[4];       /* "A", "B", "C", "D", "F" */
+    char   posture_letter[4];       /* "A", "B", "C", "D", "F", or "N/A": too little was measured for a good grade */
+    char   posture_basis[200];      /* what the grade rests on, or what is missing */
+    int    cov_devices;             /* devices to measure: the inventory without this machine */
+    int    cov_scanned;
+    int    cov_cve;
+    int    cov_traffic;
     int    cnt_critical;
     int    cnt_high;
     int    cnt_medium;
     int    cnt_low;
     int    cnt_clean;
+    int    cnt_unmeasured;
     int    total_open_ports;
     int    total_vulns;
     int    total_crit_vulns;
-    int    total_alerts;
+    int    total_alerts;            /* false positives left out */
+    int    alerts_crit;
+    int    alerts_high;
+    int    alerts_med;
+    int    alerts_untriaged;        /* CRITICAL/HIGH that nobody looked at */
+    int    alerts_triaged;          /* any alert with a decision, false positives included */
     int    total_incidents;
     int    total_arb_rules;
     unsigned long total_arb_hits;

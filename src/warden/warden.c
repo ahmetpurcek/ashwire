@@ -2454,6 +2454,47 @@ static void ids_hostname_from_mdns(const IdsPktInfo *pi) {
     ids_hostname_learn(pi->mdns_ans_ip, pi->dns_qname);
 }
 
+/* Devices whose own traffic was analysed. Outlives the host table, which
+ * forgets a device after a few quiet minutes. */
+#define IDS_SEEN_MAX   4096   /* power of 2 */
+#define IDS_SEEN_PROBE 16
+#define IDS_SEEN_TTL   86400
+typedef struct { uint32_t ip; time_t last; } IdsSeen;
+static IdsSeen g_seen[IDS_SEEN_MAX];
+static uint32_t ids_demo_parse_ip(const char *ip);
+
+static IdsSeen *ids_seen_slot(uint32_t ip, int create) {
+    uint32_t i = (ip * 2654435761u) >> 20;
+    IdsSeen *old = NULL;
+    for (int k = 0; k < IDS_SEEN_PROBE; k++) {
+        IdsSeen *s = &g_seen[(i + (uint32_t)k) & (IDS_SEEN_MAX - 1)];
+        if (s->ip == ip) return s;
+        if (!old || s->last < old->last) old = s;
+    }
+    if (!create) return NULL;
+    old->ip = ip;
+    old->last = 0;
+    return old;
+}
+
+static void ids_seen_mark(uint32_t src, uint32_t dst, time_t ts) {
+    if (g_ids_sandbox_mode || src == g_local_ip || dst == g_local_ip ||
+        dst >= 0xE0000000u || (dst & 0xFFu) == 0xFFu ||
+        (g_net_mask && (dst | g_net_mask) == 0xFFFFFFFFu)) return;
+    if (src && ids_ip_in_scope(src)) ids_seen_slot(src, 1)->last = ts;
+    if (dst && ids_ip_in_scope(dst)) ids_seen_slot(dst, 1)->last = ts;
+}
+
+int ids_host_traffic_seen(const char *ip) {
+    uint32_t raw = ids_demo_parse_ip(ip);
+    if (!raw) return 0;
+    ids_lock();
+    const IdsSeen *s = ids_seen_slot(raw, 0);
+    int seen = s && time(NULL) - s->last < IDS_SEEN_TTL;
+    ids_unlock();
+    return seen;
+}
+
 /* Her pakette çağrılır: akış sayacını ve host istatistiklerini günceller */
 static void ids_flow_update(const IdsPktInfo *pi, const PacketRecord *pkt) {
     if (pi->is_arp) {
@@ -2481,6 +2522,7 @@ static void ids_flow_update(const IdsPktInfo *pi, const PacketRecord *pkt) {
         if (pi->tcp_flags & 0x04) f->rst_count++;
     }
     f->last_seen = ids_now_sec();
+    if (!pi->is_broadcast && !pi->is_multicast) ids_seen_mark(pi->src_ip, pi->dst_ip, f->last_seen);
 
     /* Host sayaçları — yalnızca kapsamdaki IP'ler için host açılır */
     if (ids_ip_in_scope(pi->src_ip)) {
@@ -2876,6 +2918,48 @@ static int ids_host_idx_cmp_desc(const void *a, const void *b) {
     return ha->ip < hb->ip ? -1 : (ha->ip > hb->ip ? 1 : 0);
 }
 
+/* What remains of a device's score and labels once the alerts an analyst marked
+ * as false positive are taken out. attacker = 1: alerts it caused, 0: received. */
+static void ids_without_dismissed(const char *ip, int attacker, uint32_t *score, uint32_t *flags) {
+    uint32_t fp_flags = 0, live_flags = 0, fp_pts = 0, live_pts = 0;
+    int fp = 0;
+    for (int i = 0; i < g_alert_count; i++) {
+        const IdsGuiAlert *a = &g_alert_buf[i];
+        if (strcmp(attacker ? a->src_ip : a->dst_ip, ip) != 0 ||
+            ids_is_context_row(a->sig_name, a->severity)) continue;
+        if (a->status == IDS_ALERT_STATUS_FALSEPOS) {
+            fp++;
+            fp_pts += ids_sev_points(a->severity);
+            fp_flags |= ids_sig_flags(a->sig_name);
+        } else {
+            live_pts += ids_sev_points(a->severity);
+            live_flags |= ids_sig_flags(a->sig_name);
+        }
+    }
+    if (!fp) return;
+    *flags &= ~(fp_flags & ~live_flags);
+    /* With a full list, older alerts that still count are no longer in it. */
+    uint32_t keep = live_pts;
+    if (g_alert_count >= IDS_MAX_GUI_ALERTS && *score > fp_pts && *score - fp_pts > keep)
+        keep = *score - fp_pts;
+    if (*score > keep) *score = keep;
+}
+
+static int ids_incident_dismissed(const IdsIncidentInt *ic) {
+    char att[46], vic[46];
+    uint32_t fp = 0;
+    ids_ip_to_str(ic->attacker, att, sizeof(att));
+    ids_ip_to_str(ic->victim, vic, sizeof(vic));
+    for (int i = 0; i < g_alert_count; i++) {
+        const IdsGuiAlert *a = &g_alert_buf[i];
+        if (strcmp(a->src_ip, att) != 0 || strcmp(a->dst_ip, vic) != 0 ||
+            ids_is_context_row(a->sig_name, a->severity)) continue;
+        if (a->status != IDS_ALERT_STATUS_FALSEPOS) return 0;
+        fp++;
+    }
+    return fp > 0 && (g_alert_count < IDS_MAX_GUI_ALERTS || fp >= ic->alert_count);
+}
+
 int ids_get_host_threat_snapshot(IdsHostThreatSnapshot *out) {
     if (!out) return 0;
     ids_lock();
@@ -2912,6 +2996,8 @@ int ids_get_host_threat_snapshot(IdsHostThreatSnapshot *out) {
         t->unique_target_ips = h->unique_target_ips;
         t->unique_target_ports = h->unique_target_ports;
         t->flags = h->flags;
+        ids_without_dismissed(t->ip, 1, &t->attack_score, &t->flags);
+        ids_without_dismissed(t->ip, 0, &t->victim_score, &t->flags);
         t->last_seen = h->last_seen;
         strncpy(t->hostname, h->hostname, sizeof(t->hostname) - 1);
 
@@ -2961,11 +3047,11 @@ int ids_get_host_threat_snapshot(IdsHostThreatSnapshot *out) {
             }
         }
 
-        if (h->attack_score >= 80)
+        if (t->attack_score >= 80)
             strncpy(t->status, "CRITICAL ATTACKER", sizeof(t->status) - 1);
-        else if (h->attack_score >= 40)
+        else if (t->attack_score >= 40)
             strncpy(t->status, "SALDIRGAN", sizeof(t->status) - 1);
-        else if (h->attack_score >= 15)
+        else if (t->attack_score >= 15)
             strncpy(t->status, "SUPHELI", sizeof(t->status) - 1);
         else
             strncpy(t->status, "TEMIZ", sizeof(t->status) - 1);
@@ -3010,6 +3096,7 @@ void ids_clear_host_data(void) {
     ids_lock();
     memset(g_flows, 0, sizeof(g_flows));
     g_flow_count = 0;
+    memset(g_seen, 0, sizeof(g_seen));
     if (ids_hosts_ensure() == 0)
         memset(g_hosts, 0, sizeof(IdsHost) * (size_t)g_host_cap);
     g_host_count = 0;
@@ -6024,6 +6111,7 @@ void ids_init(void) {
     /* LAN katmanı */
     memset(g_flows, 0, sizeof(g_flows));
     g_flow_count = 0;
+    memset(g_seen, 0, sizeof(g_seen));
     if (ids_hosts_ensure() == 0)
         memset(g_hosts, 0, sizeof(IdsHost) * (size_t)g_host_cap);
     g_host_count = 0;
@@ -6583,9 +6671,11 @@ static int ids_incident_cmp_last(const void *a, const void *b) {
 int ids_get_incidents_snapshot(IdsIncident *out, int max_count) {
     if (!out || max_count <= 0) return 0;
     ids_lock();
-    int n = (g_incident_count < max_count) ? g_incident_count : max_count;
-    for (int i = 0; i < n; i++) {
-        IdsIncidentInt *ic = &g_incidents[i];
+    int n = 0;
+    for (int k = 0; k < g_incident_count && n < max_count; k++) {
+        IdsIncidentInt *ic = &g_incidents[k];
+        if (ids_incident_dismissed(ic)) continue;
+        int i = n++;
         ids_ip_to_str(ic->attacker, out[i].attacker_ip,
                       sizeof(out[i].attacker_ip));
         ids_ip_to_str(ic->victim, out[i].victim_ip,
@@ -7199,6 +7289,7 @@ void ids_demo_seed_host(const char *ip, const char *hostname,
         if (hostname) strncpy(h->hostname, hostname, sizeof(h->hostname) - 1);
         h->last_seen = time(NULL);
         h->active = 1;
+        if (sent_pkts + recv_pkts) ids_seen_slot(raw, 1)->last = h->last_seen;
     }
     ids_unlock();
 }
@@ -7884,6 +7975,7 @@ void ids_ingest_remote_flow(const char *sensor_id, const char *src_ip,
     IdsHost *dh = ids_host_get_or_create(dip);
     if (sh) { sh->sent_pkts += pkt_count; sh->last_seen = time(NULL); }
     if (dh) { dh->recv_pkts += pkt_count; dh->last_seen = time(NULL); }
+    ids_seen_mark(sip, dip, time(NULL));
     g_ids.total_pkts_processed += pkt_count;
     ids_unlock();
 }

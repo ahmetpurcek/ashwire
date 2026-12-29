@@ -21,6 +21,9 @@
 #include "arbiter_backend.h"
 #include "probe_client.h"
 #include "warden_sig.h"
+#include "audit_probe.h"
+#include "flight_rec.h"
+#include "scope_manager.h"
 
 #include <ctype.h>
 #include <errno.h>
@@ -284,6 +287,7 @@ const char *dossier_risk_label(DossierRiskGrade g) {
     case DOSSIER_RISK_HIGH:     return "HIGH";
     case DOSSIER_RISK_MEDIUM:   return "MEDIUM";
     case DOSSIER_RISK_LOW:      return "LOW";
+    case DOSSIER_RISK_UNKNOWN:  return DOSSIER_NOT_MEASURED;
     default:                    return "CLEAN";
     }
 }
@@ -575,6 +579,7 @@ void dossier_build_snapshot(const ScanResults *scan,
             if (!d->ip[0]) continue;
             DossierHost *h = dos_find_or_add_host(out, d->ip);
             if (!h) continue;
+            h->in_inventory = 1;
             snprintf(h->mac, sizeof(h->mac), "%.17s", d->mac);
             snprintf(h->vendor, sizeof(h->vendor), "%.63s", d->vendor);
             snprintf(h->hostname, sizeof(h->hostname), "%.63s", d->hostname);
@@ -638,8 +643,13 @@ void dossier_build_snapshot(const ScanResults *scan,
         int is_fp = (a->status == IDS_ALERT_STATUS_FALSEPOS);
         time_t ets = dos_parse_ts_str(a->timestamp, now);
 
+        if (is_fp || a->status == IDS_ALERT_STATUS_ACK) out->alerts_triaged++;
         if (!is_fp) {
             out->total_alerts++;
+            if (sr >= 4) out->alerts_crit++;
+            else if (sr == 3) out->alerts_high++;
+            else if (sr == 2) out->alerts_med++;
+            if (sr >= 3 && a->status == IDS_ALERT_STATUS_NEW) out->alerts_untriaged++;
             char det[192];
             snprintf(det, sizeof(det), "%.40s -> %.40s:%u (Conf %u%%) · %.72s",
                      a->src_ip, a->dst_ip, (unsigned)a->dst_port,
@@ -831,8 +841,9 @@ void dossier_build_snapshot(const ScanResults *scan,
         DossierHost *h = &out->hosts[i];
 
         h->is_monitored    = dos_ip_in_mon(h->ip, mon_ips, mon_count);
-        h->is_mitm_target  = (capture_all && h->is_monitored && !h->is_gateway && !h->is_local) ||
-                             (capture_ip && capture_ip[0] && strcmp(capture_ip, h->ip) == 0);
+        h->is_mitm_target  = (demo_is_active() && capture_all && h->is_monitored && !h->is_gateway && !h->is_local) ||
+                             (capture_ip && capture_ip[0] && strcmp(capture_ip, h->ip) == 0) ||
+                             scope_redirect_active(h->ip);
         h->is_arp_blocked  = arp_block_is_blocked(h->ip);
         if (h->is_arp_blocked) out->total_arp_blocked++;
         h->aegis_protected = aegis_is_protected(h->ip, h->mac, out->gateway_ip, out->local_ip);
@@ -865,6 +876,9 @@ void dossier_build_snapshot(const ScanResults *scan,
         if (portscan_get_results(h->ip, &psr)) {
             h->sonar_scanned        = (psr.scan_complete || psr.total_scanned > 0 || psr.open_count > 0);
             h->sonar_scanning       = psr.is_scanning;
+            h->port_scanned         = psr.scan_complete && !psr.cancelled && psr.total_scanned > 0;
+            h->cve_checked          = h->port_scanned && (psr.open_count == 0 || psr.version_detected > 0 ||
+                                                          psr.total_vulns_found > 0);
             h->open_ports_total     = psr.open_count;
             h->filtered_ports_total = psr.filtered_count;
             h->vuln_total           = psr.total_vulns_found;
@@ -937,6 +951,13 @@ void dossier_build_snapshot(const ScanResults *scan,
             portscan_free_results(&psr);
         }
         if (!h->sonar_scanned && !h->is_local) unscanned_count++;
+        h->traffic_seen = h->is_local ? g_ids.total_pkts_processed > 0 : ids_host_traffic_seen(h->ip);
+        if (h->in_inventory && !h->is_local) {
+            out->cov_devices++;
+            out->cov_scanned += h->port_scanned;
+            out->cov_cve     += h->cve_checked;
+            out->cov_traffic += h->traffic_seen;
+        }
 
         /* Analist notu */
         dossier_get_note(h->mac, h->ip,
@@ -944,7 +965,9 @@ void dossier_build_snapshot(const ScanResults *scan,
                          h->analyst_note, sizeof(h->analyst_note));
 
         /* ===== 4. Seffaf 0-100 Risk Kirilimi ===== */
-        /* 4a. WARDEN (0-40) */
+        /* Only findings add risk. A block, a limit or a quarantine is the answer to
+         * a finding: it must not make the device look worse. */
+        /* 4a. WARDEN (0-65) */
         int rw = (int)(h->attack_score * 30 / 100);
         rw += h->alert_crit * 14 + h->alert_high * 8 + h->alert_med * 3;
         rw += h->alert_low < 3 ? h->alert_low : 3;   /* many minor findings are still minor */
@@ -953,6 +976,7 @@ void dossier_build_snapshot(const ScanResults *scan,
         if (h->ids_flags & (IDS_F_SCAN | IDS_F_SWEEP | IDS_F_FLOOD)) rw += 5;
         if (h->incident_count > 0) rw += 8;
         if (rw > 40) rw = 40;
+        rw = rw * 65 / 40;
         h->risk_warden = rw;
 
         /* 4b. SONAR (0-35) */
@@ -974,26 +998,9 @@ void dossier_build_snapshot(const ScanResults *scan,
         if (rs > 35) rs = 35;
         h->risk_sonar = rs;
 
-        /* 4c. ARBITER (0-15) */
-        int ra = 0;
-        if (h->domain_blocked > 0) ra += 4 + (h->domain_blocked > 5 ? 5 : h->domain_blocked);
-        if (h->arb_hits > 0) ra += (h->arb_hits >= 20) ? 6 : 3;
-        if (h->is_rate_limited) ra += 4;
-        if (h->arb_rule_count > 0 && ra < 3) ra = 3;
-        if (ra > 15) ra = 15;
-        h->risk_arbiter = ra;
-
-        /* 4d. AEGIS & Durum (0-10) */
-        int rg = 0;
-        if (h->is_arp_blocked) rg += 6;
-        if (h->aegis_active_count > 0) rg += 6;
-        if (h->aegis_pending_count > 0) rg += 4;
-        if (rg > 10) rg = 10;
-        h->risk_aegis = rg;
-
-        h->risk_total = rw + rs + ra + rg;
-        if (h->risk_total > 100) h->risk_total = 100;
+        h->risk_total = rw + rs;
         h->risk_grade = dos_score_to_grade(h->risk_total);
+        if (h->risk_total == 0 && !h->traffic_seen && !h->port_scanned) h->risk_grade = DOSSIER_RISK_UNKNOWN;
 
         /* Human-readable risk summary */
         h->risk_reasons[0] = '\0';
@@ -1022,7 +1029,11 @@ void dossier_build_snapshot(const ScanResults *scan,
             if (h->open_ports_total > 0) {
                 snprintf(h->risk_reasons, sizeof(h->risk_reasons), "%d open ports (no critical findings)", h->open_ports_total);
             } else {
-                snprintf(h->risk_reasons, sizeof(h->risk_reasons), "No notable threat findings");
+                snprintf(h->risk_reasons, sizeof(h->risk_reasons), "%s",
+                         h->traffic_seen && h->port_scanned ? "No notable threat findings"
+                         : h->traffic_seen ? "No findings in its traffic; ports not scanned"
+                         : h->port_scanned ? "No findings in the port scan; its traffic is not seen"
+                         : "Not measured: ports not scanned, traffic not seen");
             }
         }
 
@@ -1060,6 +1071,7 @@ void dossier_build_snapshot(const ScanResults *scan,
         case DOSSIER_RISK_HIGH:     out->cnt_high++; break;
         case DOSSIER_RISK_MEDIUM:   out->cnt_medium++; break;
         case DOSSIER_RISK_LOW:      out->cnt_low++; break;
+        case DOSSIER_RISK_UNKNOWN:  out->cnt_unmeasured++; break;
         default:                    out->cnt_clean++; break;
         }
     }
@@ -1092,6 +1104,19 @@ void dossier_build_snapshot(const ScanResults *scan,
     else if (out->cnt_low > 0 || posture_sc >= 14)      snprintf(out->posture_letter, 4, "B");
     else                                                snprintf(out->posture_letter, 4, "A");
 
+    /* Findings are enough for a bad grade. A good one also says that nothing was
+     * found, so most of the network must have been looked at. */
+    int enough = out->cov_scanned * 2 > out->cov_devices && out->cov_traffic * 2 > out->cov_devices;
+    int good = out->posture_letter[0] == 'A' || out->posture_letter[0] == 'B';
+    if (good && !enough) snprintf(out->posture_letter, sizeof(out->posture_letter), "N/A");
+    if (out->cov_devices == 0)
+        snprintf(out->posture_basis, sizeof(out->posture_basis), "No other device has been discovered yet.");
+    else snprintf(out->posture_basis, sizeof(out->posture_basis),
+             "Ports scanned on %d of %d devices, traffic seen from %d.%s",
+             out->cov_scanned, out->cov_devices, out->cov_traffic,
+             enough ? "" : good ? " A good grade needs more than half of the devices for both."
+                                : " The grade rests on the findings so far; the rest is not measured.");
+
     /* Sirala */
     if (out->host_count > 1)
         qsort(out->hosts, (size_t)out->host_count, sizeof(DossierHost), dos_cmp_host_risk);
@@ -1101,7 +1126,7 @@ void dossier_build_snapshot(const ScanResults *scan,
         qsort(out->recs, (size_t)out->rec_count, sizeof(DossierRec), dos_cmp_rec_desc);
 
     /* Persist hourly network risk snapshot for DOSSIER trend chart */
-    if (!demo_is_active() && storage_is_ready() && out->host_count > 0) {
+    if (!demo_is_active() && storage_is_ready() && out->host_count > 0 && out->posture_letter[0] != 'N') {
         static time_t last_snap_ts = 0;
         time_t now_ts = time(NULL);
         if (last_snap_ts == 0 || (now_ts - last_snap_ts) >= 3600) {
@@ -1172,6 +1197,7 @@ static const char *dos_grade_css(DossierRiskGrade g) {
     case DOSSIER_RISK_HIGH:     return "high";
     case DOSSIER_RISK_MEDIUM:   return "med";
     case DOSSIER_RISK_LOW:      return "low";
+    case DOSSIER_RISK_UNKNOWN:  return "info";
     default:                    return "clean";
     }
 }
@@ -1201,14 +1227,16 @@ static void dos_auto_exec_summary(const DossierSnapshot *snap,
                  single->aegis_event_count, single->risk_reasons);
     } else {
         snprintf(out, sz,
-                 "Assessed %d hosts on %.31s (%.24s). Overall network security posture grade is '%s' "
-                 "(average risk %d/100, peak %d/100) with %d critical and %d high-risk hosts identified. "
+                 "Assessed %d hosts on %.31s (%.24s). %s%s%s %s The numbers so far "
+                 "(average risk %d/100, peak %d/100) include %d critical and %d high-risk hosts. "
                  "Engines reported %d open ports, %d CVEs (%d critical), %d WARDEN alerts, %d correlated incidents, "
                  "%lu ARBITER blocks, and %d active AEGIS responses.",
                  snap->host_count,
                  snap->network_range[0] ? snap->network_range : "Local LAN",
                  snap->local_iface[0] ? snap->local_iface : "-",
-                 snap->posture_letter,
+                 snap->posture_letter[0] == 'N' ? "No overall security grade is given" : "The overall security grade is '",
+                 snap->posture_letter[0] == 'N' ? "" : snap->posture_letter,
+                 snap->posture_letter[0] == 'N' ? "." : "'.", snap->posture_basis,
                  snap->risk_avg, snap->risk_max, snap->cnt_critical, snap->cnt_high,
                  snap->total_open_ports, snap->total_vulns, snap->total_crit_vulns,
                  snap->total_alerts, snap->total_incidents, snap->total_arb_hits,
@@ -1222,14 +1250,19 @@ static int dos_export_html(FILE *fp, const DossierSnapshot *snap,
     char gen_dt[32];
     dos_fmt_dt(snap->generated_at, gen_dt, sizeof(gen_dt));
 
-    char auto_sum[768];
+    char auto_sum[1024];
     const char *exec_txt = opts->exec_summary[0] ? opts->exec_summary : auto_sum;
     if (!opts->exec_summary[0]) dos_auto_exec_summary(snap, single, auto_sum, sizeof(auto_sum));
 
     int gauge_val = single ? single->risk_total : snap->risk_max;
     double circ = 2.0 * 3.14159265 * 44.0;
     double dash = circ * (1.0 - ((double)gauge_val / 100.0));
-    const char *gauge_col = (gauge_val >= 80) ? "#f54844"
+    int unmeasured = single ? single->risk_grade == DOSSIER_RISK_UNKNOWN : snap->posture_letter[0] == 'N' && gauge_val == 0;
+    char gauge_txt[12];
+    if (unmeasured) snprintf(gauge_txt, sizeof(gauge_txt), "-");
+    else snprintf(gauge_txt, sizeof(gauge_txt), "%d", gauge_val);
+    const char *gauge_col = (unmeasured || (!single && snap->posture_letter[0] == 'N')) ? "#8a847e"
+                            : (gauge_val >= 80) ? "#f54844"
                             : (gauge_val >= 60 ? "#ff842c"
                                : (gauge_val >= 35 ? "#fab024" : "#26d67e"));
 
@@ -1336,12 +1369,12 @@ static int dos_export_html(FILE *fp, const DossierSnapshot *snap,
             "<circle cx=\"52\" cy=\"52\" r=\"44\" fill=\"none\" stroke=\"%s\" stroke-width=\"9\" "
             "stroke-linecap=\"round\" stroke-dasharray=\"%.2f\" stroke-dashoffset=\"%.2f\" "
             "transform=\"rotate(-90 52 52)\"/>"
-            "<text x=\"52\" y=\"50\" text-anchor=\"middle\" fill=\"currentColor\" font-size=\"22\" font-weight=\"700\">%d</text>"
+            "<text x=\"52\" y=\"50\" text-anchor=\"middle\" fill=\"currentColor\" font-size=\"22\" font-weight=\"700\">%s</text>"
             "<text x=\"52\" y=\"67\" text-anchor=\"middle\" fill=\"#8a847e\" font-size=\"10\">/ 100 RISK</text>"
             "</svg><div><div style=\"font-size:11px;color:var(--dim);text-transform:uppercase\">%s</div>"
             "<div style=\"font-size:26px;font-weight:800;color:%s\">%s</div>"
             "<div style=\"font-size:12px;color:var(--sec)\">",
-            gauge_col, circ, dash, gauge_val,
+            gauge_col, circ, dash, gauge_txt,
             single ? "HOST RISK LEVEL" : "NETWORK POSTURE",
             gauge_col,
             single ? dossier_risk_label(single->risk_grade) : snap->posture_letter);
@@ -1395,7 +1428,8 @@ static int dos_export_html(FILE *fp, const DossierSnapshot *snap,
         fputs("<h3 style=\"margin-top:16px\">Evidence-Backed Compliance Control Matrix (CIS v8 · ISO 27001:2022 · NIS2 · KVKK)</h3>"
               "<table><thead><tr><th>Control Domain</th><th>CIS v8</th><th>ISO 27001:2022</th><th>NIS2 / KVKK</th><th>Status</th><th>Live Evidence</th><th>Remediation</th></tr></thead><tbody>", fp);
         for (int ci = 0; ci < cn; ci++) {
-            const char *pcls = (strcmp(crows[ci].status, "FAIL") == 0) ? "crit"
+            const char *pcls = (strcmp(crows[ci].status, DOSSIER_NOT_MEASURED) == 0) ? "info"
+                             : (strcmp(crows[ci].status, "FAIL") == 0) ? "crit"
                              : (strcmp(crows[ci].status, "WARN") == 0) ? "med" : "low";
             fputs("<tr><td><b>", fp); dos_fputs_html(fp, crows[ci].domain);
             fputs("</b></td><td class=\"mono\">", fp); dos_fputs_html(fp, crows[ci].cis_v8);
@@ -1435,9 +1469,9 @@ static int dos_export_html(FILE *fp, const DossierSnapshot *snap,
         fputs("<div class=\"sec\"><h2>Network Risk Distribution</h2>"
               "<svg width=\"100%\" height=\"26\" viewBox=\"0 0 600 26\" preserveAspectRatio=\"none\" style=\"border-radius:6px;overflow:hidden\">\n", fp);
         double x = 0.0;
-        const int cnts[5] = { snap->cnt_critical, snap->cnt_high, snap->cnt_medium, snap->cnt_low, snap->cnt_clean };
-        const char *cols[5] = { "#f54844", "#ff842c", "#fab024", "#5eb878", "#26d67e" };
-        for (int c = 0; c < 5; c++) {
+        const int cnts[6] = { snap->cnt_critical, snap->cnt_high, snap->cnt_medium, snap->cnt_low, snap->cnt_clean, snap->cnt_unmeasured };
+        const char *cols[6] = { "#f54844", "#ff842c", "#fab024", "#5eb878", "#26d67e", "#8a847e" };
+        for (int c = 0; c < 6; c++) {
             double w = 600.0 * ((double)cnts[c] / (double)tot_h);
             if (w > 0.5) {
                 fprintf(fp, "<rect x=\"%.1f\" y=\"0\" width=\"%.1f\" height=\"26\" fill=\"%s\"/>", x, w, cols[c]);
@@ -1449,8 +1483,9 @@ static int dos_export_html(FILE *fp, const DossierSnapshot *snap,
                     "<span class=\"pill high\">HIGH: %d</span>"
                     "<span class=\"pill med\">MEDIUM: %d</span>"
                     "<span class=\"pill low\">LOW: %d</span>"
-                    "<span class=\"pill clean\">CLEAN: %d</span></div></div>\n",
-                snap->cnt_critical, snap->cnt_high, snap->cnt_medium, snap->cnt_low, snap->cnt_clean);
+                    "<span class=\"pill clean\">CLEAN: %d</span>"
+                    "<span class=\"pill info\">NOT MEASURED: %d</span></div></div>\n",
+                snap->cnt_critical, snap->cnt_high, snap->cnt_medium, snap->cnt_low, snap->cnt_clean, snap->cnt_unmeasured);
     }
 
     /* Network Inventory Table */
@@ -1462,7 +1497,7 @@ static int dos_export_html(FILE *fp, const DossierSnapshot *snap,
               "<option value=\"\">All Risk Levels</option>"
               "<option value=\"crit\">Critical</option><option value=\"high\">High</option>"
               "<option value=\"med\">Medium</option><option value=\"low\">Low</option>"
-              "<option value=\"clean\">Clean</option></select></div>"
+              "<option value=\"clean\">Clean</option><option value=\"info\">Not measured</option></select></div>"
               "<table id=\"invTbl\"><thead><tr><th>Host / IP</th><th>MAC &amp; Vendor</th><th>Type / OS</th>"
               "<th>Risk</th><th>Ports / CVEs</th><th>IDS</th><th>Status</th></tr></thead><tbody>\n", fp);
         for (int i = 0; i < snap->host_count; i++) {
@@ -1537,19 +1572,13 @@ static int dos_export_html(FILE *fp, const DossierSnapshot *snap,
         /* 4-component risk breakdown */
         fprintf(fp,
                 "<div class=\"rbreak\">"
-                "<div class=\"rb-item\"><div style=\"display:flex;justify-content:space-between;font-size:12px\"><b>WARDEN IDS</b><span>%d / 40</span></div>"
+                "<div class=\"rb-item\"><div style=\"display:flex;justify-content:space-between;font-size:12px\"><b>WARDEN IDS</b><span>%d / 65</span></div>"
                 "<div class=\"bar-bg\" style=\"margin-top:5px\"><div class=\"bar-fg\" style=\"width:%d%%;background:#f54844\"></div></div></div>"
                 "<div class=\"rb-item\"><div style=\"display:flex;justify-content:space-between;font-size:12px\"><b>SONAR Ports &amp; CVEs</b><span>%d / 35</span></div>"
                 "<div class=\"bar-bg\" style=\"margin-top:5px\"><div class=\"bar-fg\" style=\"width:%d%%;background:#ff842c\"></div></div></div>"
-                "<div class=\"rb-item\"><div style=\"display:flex;justify-content:space-between;font-size:12px\"><b>ARBITER Policy</b><span>%d / 15</span></div>"
-                "<div class=\"bar-bg\" style=\"margin-top:5px\"><div class=\"bar-fg\" style=\"width:%d%%;background:#fab024\"></div></div></div>"
-                "<div class=\"rb-item\"><div style=\"display:flex;justify-content:space-between;font-size:12px\"><b>AEGIS &amp; Status</b><span>%d / 10</span></div>"
-                "<div class=\"bar-bg\" style=\"margin-top:5px\"><div class=\"bar-fg\" style=\"width:%d%%;background:#26d67e\"></div></div></div>"
                 "</div><div style=\"font-size:12px;color:var(--sec);margin-bottom:6px\"><b>Risk Summary:</b> ",
-                h->risk_warden, (h->risk_warden * 100) / 40,
-                h->risk_sonar,  (h->risk_sonar  * 100) / 35,
-                h->risk_arbiter,(h->risk_arbiter* 100) / 15,
-                h->risk_aegis,  (h->risk_aegis  * 100) / 10);
+                h->risk_warden, (h->risk_warden * 100) / 65,
+                h->risk_sonar,  (h->risk_sonar  * 100) / 35);
         dos_fputs_html(fp, h->risk_reasons);
         fputs("</div>\n", fp);
 
@@ -1760,8 +1789,8 @@ static int dos_export_md(FILE *fp, const DossierSnapshot *snap,
     if (!single) {
         fprintf(fp, "| Metric | Value |\n|---|---|\n");
         fprintf(fp, "| Total Hosts / Watchlist | %d / %d |\n", snap->host_count, snap->mon_count);
-        fprintf(fp, "| Risk Distribution | Critical: %d · High: %d · Medium: %d · Low: %d · Clean: %d |\n",
-                snap->cnt_critical, snap->cnt_high, snap->cnt_medium, snap->cnt_low, snap->cnt_clean);
+        fprintf(fp, "| Risk Distribution | Critical: %d · High: %d · Medium: %d · Low: %d · Clean: %d · Not measured: %d |\n",
+                snap->cnt_critical, snap->cnt_high, snap->cnt_medium, snap->cnt_low, snap->cnt_clean, snap->cnt_unmeasured);
         fprintf(fp, "| WARDEN Alerts / Incidents | %d / %d |\n", snap->total_alerts, snap->total_incidents);
         fprintf(fp, "| SONAR Open Ports / CVEs | %d / %d (%d critical) |\n",
                 snap->total_open_ports, snap->total_vulns, snap->total_crit_vulns);
@@ -1795,8 +1824,8 @@ static int dos_export_md(FILE *fp, const DossierSnapshot *snap,
         fprintf(fp, "- **Identity:** MAC `%s` · Vendor: %s · Hostname: %s · OS: %s\n",
                 h->mac[0] ? h->mac : "-", h->vendor[0] ? h->vendor : "-",
                 h->hostname[0] ? h->hostname : "-", h->os_guess[0] ? h->os_guess : "-");
-        fprintf(fp, "- **Risk Breakdown:** WARDEN `%d/40` · SONAR `%d/35` · ARBITER `%d/15` · AEGIS `%d/10` (%s)\n",
-                h->risk_warden, h->risk_sonar, h->risk_arbiter, h->risk_aegis, h->risk_reasons);
+        fprintf(fp, "- **Risk Breakdown:** WARDEN `%d/65` · SONAR `%d/35` (%s)\n",
+                h->risk_warden, h->risk_sonar, h->risk_reasons);
         if (opts->inc_notes && (h->analyst_tag[0] || h->analyst_note[0])) {
             fprintf(fp, "- **Analyst Tag / Note:** `%s` — %s\n",
                     h->analyst_tag[0] ? h->analyst_tag : "-",
@@ -1924,12 +1953,13 @@ static int dos_export_json(FILE *fp, const DossierSnapshot *snap,
     dos_fputs_json(fp, snap->gateway_ip);
     fputs(",\n    \"local_ip\": ", fp);
     dos_fputs_json(fp, snap->local_ip);
-    fprintf(fp, ",\n    \"posture_grade\": \"%s\",\n    \"risk_avg\": %d,\n    \"risk_max\": %d,\n"
+    fprintf(fp, ",\n    \"posture_grade\": \"%s\",\n    \"posture_basis\": \"%s\",\n"
+                "    \"devices_to_measure\": %d,\n    \"devices_port_scanned\": %d,\n    \"devices_traffic_seen\": %d,\n    \"risk_avg\": %d,\n    \"risk_max\": %d,\n"
                 "    \"host_count\": %d,\n    \"alerts_total\": %d,\n    \"incidents_total\": %d,\n"
                 "    \"open_ports_total\": %d,\n    \"vulns_total\": %d,\n    \"crit_vulns_total\": %d,\n"
                 "    \"arbiter_hits\": %lu,\n    \"aegis_active\": %d\n  },\n",
-            snap->posture_letter, snap->risk_avg, snap->risk_max,
-            snap->host_count, snap->total_alerts, snap->total_incidents,
+            snap->posture_letter, snap->posture_basis, snap->cov_devices, snap->cov_scanned, snap->cov_traffic,
+            snap->risk_avg, snap->risk_max, snap->host_count, snap->total_alerts, snap->total_incidents,
             snap->total_open_ports, snap->total_vulns, snap->total_crit_vulns,
             snap->total_arb_hits, snap->total_aegis_active);
 
@@ -1946,9 +1976,9 @@ static int dos_export_json(FILE *fp, const DossierSnapshot *snap,
         fputs(", \"hostname\": ", fp); dos_fputs_json(fp, h->hostname);
         fputs(", \"device_type\": ", fp); dos_fputs_json(fp, h->device_type);
         fputs(", \"os_guess\": ", fp); dos_fputs_json(fp, h->os_guess);
-        fprintf(fp, ",\n      \"risk\": {\"total\": %d, \"grade\": \"%s\", \"warden\": %d, \"sonar\": %d, \"arbiter\": %d, \"aegis\": %d, \"reasons\": ",
+        fprintf(fp, ",\n      \"risk\": {\"total\": %d, \"grade\": \"%s\", \"warden\": %d, \"sonar\": %d, \"reasons\": ",
                 h->risk_total, dossier_risk_label(h->risk_grade),
-                h->risk_warden, h->risk_sonar, h->risk_arbiter, h->risk_aegis);
+                h->risk_warden, h->risk_sonar);
         dos_fputs_json(fp, h->risk_reasons);
         fputs("},\n", fp);
         if (opts->inc_notes) {
@@ -2047,7 +2077,9 @@ static int dos_export_json(FILE *fp, const DossierSnapshot *snap,
     return 0;
 }
 
-/* ===== 12-Control Evidence-Backed Compliance Matrix ===== */
+/* ===== Evidence-Backed Compliance Matrix =====
+ * PASS needs evidence: a control nobody looked at is NOT MEASURED, one that was
+ * looked at in part is WARN. */
 int dossier_build_compliance(const DossierSnapshot *snap,
                              DossierComplianceRow *out, int max_rows) {
     if (!snap || !out || max_rows <= 0) return 0;
@@ -2065,16 +2097,20 @@ int dossier_build_compliance(const DossierSnapshot *snap,
     int doh_blk    = arbiter_doh_block_get();
     int db_ready   = storage_is_ready();
 
-    int hosts_with_mac = 0, scanned_hosts = 0, risky_ports = 0, crit_alerts = 0, high_alerts = 0, med_alerts = 0;
+    const char *const NM = DOSSIER_NOT_MEASURED;
+    int hosts_with_mac = 0, risky_ports = 0, tls_ports = 0, passing = 0, isolated = 0, serious = 0;
+    int dev = snap->cov_devices;
     for (int i = 0; i < snap->host_count; i++) {
         const DossierHost *h = &snap->hosts[i];
         if (h->mac[0]) hosts_with_mac++;
-        if (h->sonar_scanned) scanned_hosts++;
-        crit_alerts += h->alert_crit;
-        high_alerts += h->alert_high;
-        med_alerts += h->alert_med;
+        passing += h->is_mitm_target && h->in_inventory && !h->is_local;
+        if (h->risk_grade >= DOSSIER_RISK_HIGH) {
+            serious++;
+            isolated += h->is_arp_blocked != 0;
+        }
         for (int p = 0; p < h->port_count; p++) {
             int pt = h->ports[p].port;
+            tls_ports += h->ports[p].is_ssl != 0;
             if (pt == 21 || pt == 23 || pt == 445 || pt == 3389 || pt == 5900 || pt == 6379 || pt == 27017)
                 risky_ports++;
         }
@@ -2096,43 +2132,50 @@ int dossier_build_compliance(const DossierSnapshot *snap,
 
     /* 1. Asset Inventory */
     PUSH_CROW("Asset Inventory & Discovery", "CIS 1.1, 1.2", "A.5.9", "Art.21(2)(a) / Tech-01",
-              snap->host_count > 0 ? "PASS" : "WARN",
+              snap->host_count > 0 ? "PASS" : NM,
               "%d hosts discovered (%d with MAC/OUI, %d watched)",
               "Run continuous passive + ARP discovery and tag business-critical hosts in DOSSIER",
               snap->host_count, hosts_with_mac, snap->mon_count);
 
     /* 2. Vulnerability Management */
-    const char *v_st = (snap->total_crit_vulns > 0) ? "FAIL"
-                     : (snap->total_vulns > 0 || (snap->host_count > 0 && scanned_hosts == 0)) ? "WARN" : "PASS";
+    const char *v_st = snap->total_crit_vulns > 0 ? "FAIL" : snap->total_vulns > 0 ? "WARN"
+                     : snap->cov_cve == 0 ? NM : snap->cov_cve < dev ? "WARN" : "PASS";
     PUSH_CROW("Vulnerability & Patch Mgmt", "CIS 7.1, 7.4", "A.8.8", "Art.21(2)(e) / Tech-03",
               v_st,
-              "%d/%d hosts scanned; %d CVEs (%d critical, %d total findings)",
+              "%d of %d devices checked for known CVEs; %d CVEs found (%d critical)",
               "Patch critical CVEs immediately; run SONAR --audit weekly on all LAN segments",
-              scanned_hosts, snap->host_count, snap->total_vulns, snap->total_crit_vulns, snap->total_vulns);
+              snap->cov_cve, dev, snap->total_vulns, snap->total_crit_vulns);
 
     /* 3. Network Intrusion Detection */
-    const char *ids_st = (crit_alerts > 0 || snap->total_incidents > 0) ? "FAIL"
-                       : (high_alerts + med_alerts > 0) ? "WARN" : "PASS";
+    const char *ids_st = (snap->alerts_crit > 0 || snap->total_incidents > 0) ? "FAIL"
+                       : (snap->alerts_high + snap->alerts_med > 0) ? "WARN"
+                       : snap->cov_traffic == 0 ? NM : snap->cov_traffic * 2 <= dev ? "WARN" : "PASS";
     PUSH_CROW("Network Intrusion Detection", "CIS 13.3, 13.6", "A.8.16", "Art.21(2)(b) / Tech-07",
               ids_st,
-              "%d WARDEN alerts (%d crit, %d high), %d incidents, %d Suricata rules loaded",
+              "Traffic of %d of %d devices analysed; %d alerts (%d critical, %d high), %d incidents, %d extra rules",
               "Investigate open WARDEN incidents and deploy 24/7 ashwire-probe on core SPAN port",
-              snap->total_alerts, crit_alerts, high_alerts, snap->total_incidents, suri_rules);
+              snap->cov_traffic, dev, snap->total_alerts, snap->alerts_crit, snap->alerts_high,
+              snap->total_incidents, suri_rules);
 
     /* 4. Threat Intelligence Integration */
     int ti_total = ti.ip_count + ti.cidr_count + ti.domain_count + ti.ja3_count + ti.ja3s_count;
     PUSH_CROW("Threat Intelligence Feeds", "CIS 13.4", "A.5.7", "Art.21(2)(b)",
-              ti_total >= 20 ? "PASS" : "WARN",
+              ti.ip_count + ti.cidr_count + ti.domain_count > 0 ? "PASS" : "WARN",   /* the built-in fingerprints are no feed */
               "%d IOCs active (JA3:%d, JA3S:%d, IPs:%d, CIDRs:%d, Domains:%d)",
               "Click SYNC TI in WARDEN to refresh Abuse.ch SSLBL, Feodo, ThreatFox, URLhaus & Spamhaus",
               ti_total, ti.ja3_count, ti.ja3s_count, ti.ip_count, ti.cidr_count, ti.domain_count);
 
     /* 5. Behavioral Anomaly & C2 Detection */
+    BehProfileSummary *prof = calloc(512, sizeof(*prof));
+    int learned = 0, pn = prof ? behavior_get_profiles(prof, 512) : 0;
+    for (int i = 0; i < pn; i++) learned += prof[i].baseline_ready;
+    free(prof);
     PUSH_CROW("Behavioral Baseline & C2", "CIS 13.11", "A.8.16", "Art.21(2)(b)",
-              beh.anomalies_raised > 0 ? "FAIL" : (beh.ready ? "PASS" : "WARN"),
-              "%d hosts profiled, %d learned lateral edges, %llu behavioral anomalies",
+              beh.anomalies_raised > 0 ? "FAIL" : beh.profiled_hosts == 0 ? NM
+                  : learned * 2 <= beh.profiled_hosts ? "WARN" : "PASS",
+              "Baseline learned for %d of %d devices with traffic, %d internal connections, %llu anomalies",
               "Review anomalous upload spikes, new lateral edges and jittered C2 beacons in WARDEN",
-              beh.profiled_hosts, beh.learned_edges, (unsigned long long)beh.anomalies_raised);
+              learned, beh.profiled_hosts, beh.learned_edges, (unsigned long long)beh.anomalies_raised);
 
     /* 6. Zero-Spoof Telemetry Coverage */
     int zs_sources = ag.connected_agents + fl.observed_hosts + pr.connected;
@@ -2143,23 +2186,24 @@ int dossier_build_compliance(const DossierSnapshot *snap,
               ag.connected_agents, fl.observed_hosts, pr.connected);
 
     /* 7. Port & Service Hardening */
-    const char *p_st = (risky_ports > 0) ? "FAIL" : (snap->total_open_ports > 0 ? "WARN" : "PASS");
+    const char *p_st = risky_ports > 0 ? "FAIL" : snap->total_open_ports > 0 ? "WARN"
+                     : snap->cov_scanned == 0 ? NM : snap->cov_scanned < dev ? "WARN" : "PASS";
     PUSH_CROW("Port & Service Hardening", "CIS 4.8", "A.8.20", "Art.21(2)(a) / Tech-02",
               p_st,
-              "%d open ports across LAN (%d high-risk services: Telnet/SMB/RDP/VNC/Redis)",
+              "%d of %d devices port-scanned; %d open ports (%d high-risk: FTP/Telnet/SMB/RDP/VNC/Redis/MongoDB)",
               "Close unused ports via host firewall (ufw/nftables) and disable cleartext protocols",
-              snap->total_open_ports, risky_ports);
+              snap->cov_scanned, dev, snap->total_open_ports, risky_ports);
 
     /* 8. Encrypted DNS / DoH Egress Control */
     PUSH_CROW("DNS & DoH Egress Filtering", "CIS 9.2", "A.8.22", "Art.21(2)(h)",
-              (doh_blk || snap->total_arb_rules > 0) ? "PASS" : "WARN",
-              "DoH/DoT block: %s; %d ARBITER domain rules (%lu blocks enforced)",
+              doh_blk && passing * 2 > dev ? "PASS" : "WARN",
+              "DoH/DoT block: %s; it acts on the %d of %d devices whose traffic passes through; %d domain rules, %lu blocks",
               "Enable ARBITER DoH/DoT blocking (IPv4+IPv6) and configure router API backend",
-              doh_blk ? "ENABLED" : "DISABLED", snap->total_arb_rules, snap->total_arb_hits);
+              doh_blk ? "ENABLED" : "DISABLED", passing, dev, snap->total_arb_rules, snap->total_arb_hits);
 
     /* 9. Autonomous Containment & SOAR */
-    const char *aeg_st = (snap->aegis_mode == AEGIS_MODE_AUTO || snap->aegis_mode == AEGIS_MODE_APPROVAL)
-                         ? "PASS" : (snap->aegis_mode == AEGIS_MODE_DRYRUN ? "WARN" : "FAIL");
+    const char *aeg_st = snap->aegis_mode == AEGIS_MODE_OFF ? "FAIL"
+                       : snap->aegis_mode == AEGIS_MODE_DRYRUN || aeg.enabled_rules == 0 ? "WARN" : "PASS";
     PUSH_CROW("Incident Containment (SOAR)", "CIS 17.4", "A.5.25", "Art.23 / Breach-72h",
               aeg_st,
               "AEGIS mode=%s, %d/%d rules enabled, %d safelist guards, %d active interventions",
@@ -2168,30 +2212,34 @@ int dossier_build_compliance(const DossierSnapshot *snap,
               aeg.safelist_count, snap->total_aegis_active);
 
     /* 10. Audit Log & Forensic Retention */
+    int days = ash_settings_get_int("retention_days", 90);
     PUSH_CROW("Forensic Log Retention", "CIS 8.2, 8.5", "A.8.15", "Art.21(2)(b) / Tech-06",
-              db_ready ? "PASS" : "WARN",
-              "SQLite persistent store: %s; Flight Recorder PCAP evidence active",
+              db_ready && days >= 90 && flight_rec_active() ? "PASS" : "WARN",
+              "Database: %s; LOW and MEDIUM alerts kept %d days, HIGH and CRITICAL not deleted; packet recorder: %s",
               "Keep SQLite retention >= 90 days and archive WARDEN evidence PCAPs off-host",
-              db_ready ? "READY (90d WAL)" : "IN-MEMORY ONLY");
+              db_ready ? "ready" : "NOT AVAILABLE", days, flight_rec_active() ? "running" : "OFF");
 
     /* 11. Alert Triage & False-Positive Governance */
     PUSH_CROW("Alert Triage & Suppression", "CIS 13.8", "A.5.26", "Art.21(2)(b)",
-              (crit_alerts == 0) ? "PASS" : "WARN",
-              "%d persistent FP suppression rules configured; %d total alerts recorded",
+              snap->alerts_untriaged > 0 ? "WARN" : snap->alerts_triaged > 0 ? "PASS" : NM,
+              "%d critical/high alerts wait for a decision, %d alerts decided; %d suppression rules",
               "Review and suppress verified benign signatures; resolve all critical alerts",
-              sup_rules, snap->total_alerts);
+              snap->alerts_untriaged, snap->alerts_triaged, sup_rules);
 
-    /* 12. Lateral Risk & Quarantine Posture */
-    const char *seg_st = (snap->cnt_critical > 0) ? "FAIL" : (snap->cnt_high > 0 ? "WARN" : "PASS");
-    PUSH_CROW("Network Risk & Segmentation", "CIS 12.2", "A.8.22", "Art.21(2)(a)",
-              seg_st,
-              "Posture=%s (avg %d/100); %d critical, %d high-risk hosts; %d quarantined",
+    /* 12. Are the devices with serious findings cut off? Whether the network is
+     * divided into segments is nothing Ashwire measures, so it is not claimed. */
+    PUSH_CROW("Isolation of High-Risk Devices", "CIS 12.2", "A.8.22", "Art.21(2)(a)",
+              serious == 0 ? (snap->posture_letter[0] == 'N' || snap->host_count == 0 ? NM : "PASS")
+                  : isolated == serious ? "PASS" : snap->cnt_critical > 0 ? "FAIL" : "WARN",
+              "%d critical and %d high-risk devices, %d of them quarantined; grade %s, average risk %d/100",
               "Isolate critical-risk hosts into a quarantine VLAN and remediate exposed services",
-              snap->posture_letter, snap->risk_avg, snap->cnt_critical, snap->cnt_high, snap->total_arp_blocked);
+              snap->cnt_critical, snap->cnt_high, isolated, snap->posture_letter, snap->risk_avg);
 
     /* 13. Active Misconfiguration Audit (SONAR audit_probe) */
-    PortAuditReport areps[64];
-    int arn = portscan_get_audit_reports(areps, 64);
+    PortAuditReport *areps = calloc(128, sizeof(*areps));
+    int arn = areps ? portscan_get_audit_reports(areps, 128) : 0;
+    int checked = 0, checked_tls = 0;
+    audit_store_checked(&checked, &checked_tls);
     int audit_total = 0, audit_crit = 0, tls_issues = 0;
     for (int i = 0; i < arn; i++) {
         for (int f = 0; f < areps[i].finding_count; f++) {
@@ -2203,20 +2251,21 @@ int dossier_build_compliance(const DossierSnapshot *snap,
                 tls_issues++;
         }
     }
-    const char *aud_st = (audit_crit > 0) ? "FAIL" : (audit_total > 0 || arn == 0 ? "WARN" : "PASS");
+    free(areps);
+    const char *aud_st = audit_crit > 0 ? "FAIL" : audit_total > 0 ? "WARN" : checked == 0 ? NM : "PASS";
     PUSH_CROW("Service Misconfig Audit", "CIS 4.1, 4.7", "A.8.9", "Art.21(2)(a) / Tech-04",
               aud_st,
-              "%d audit probes completed; %d misconfig findings (%d high/crit: SMB/Redis/FTP/SNMP)",
+              "%d services checked; %d misconfig findings (%d high/crit: SMB/Redis/FTP/SNMP)",
               "Run SONAR with Active Audit enabled and remediate unauthenticated/weak services",
-              arn, audit_total, audit_crit);
+              checked, audit_total, audit_crit);
 
     /* 14. TLS & Cryptographic Hygiene */
-    const char *tls_st = (tls_issues > 0) ? "FAIL" : ((ti.ja3_count + ti.ja3s_count) >= 16 ? "PASS" : "WARN");
+    const char *tls_st = tls_issues > 0 ? "FAIL" : checked_tls == 0 ? NM : checked_tls < tls_ports ? "WARN" : "PASS";
     PUSH_CROW("TLS & Crypto Hygiene", "CIS 3.10", "A.8.24", "Art.21(2)(h)",
               tls_st,
-              "%d weak TLS/cert audit findings; %d JA3 + %d JA3S malicious TLS fingerprints active",
+              "%d of %d known TLS services checked; %d weak protocol, cipher or certificate findings",
               "Enforce TLS 1.2+/1.3, replace expired/self-signed certs, and monitor JA3/JA4/JA3S",
-              tls_issues, ti.ja3_count, ti.ja3s_count);
+              checked_tls, tls_ports > checked_tls ? tls_ports : checked_tls, tls_issues);
 
     /* 15. Endpoint Process Attribution (ashwire-agent) */
     PUSH_CROW("Endpoint Process Telemetry", "CIS 8.11, 10.5", "A.8.16", "Art.21(2)(b)",
@@ -2232,7 +2281,7 @@ int dossier_build_compliance(const DossierSnapshot *snap,
     int tls_probes = 0;
     for (int i = 0; i < psn; i++) if (psens[i].use_tls || !psens[i].use_tcp) tls_probes++;
     PUSH_CROW("Sensor Transport Security", "CIS 12.6", "A.8.24", "Art.21(2)(h)",
-              (psn == 0 || tls_probes == psn) ? "PASS" : "FAIL",
+              psn == 0 ? NM : tls_probes == psn ? "PASS" : "FAIL",
               "%d/%d remote probes using TLS 1.3/Unix + HMAC-SHA256 (%d online)",
               "Require TLS 1.3 + SHA-256 cert pinning + HMAC token on all remote ashwire-probe nodes",
               tls_probes, psn, pr.connected);
@@ -2423,8 +2472,10 @@ static int dos_export_sarif(FILE *fp, const DossierSnapshot *snap,
             snprintf(msg, sizeof(msg), "[%s] %s (%s / %s): %s — Remediation: %s",
                      crows[i].status, crows[i].domain, crows[i].cis_v8,
                      crows[i].iso_27001, crows[i].evidence, crows[i].remediation);
-            fputs("        {\"ruleId\": \"COMPLIANCE-FAIL\", \"level\": ", fp);
-            dos_fputs_json(fp, strcmp(crows[i].status, "FAIL") == 0 ? "error" : "warning");
+            /* SARIF: "open" = not enough information to decide, which allows no level */
+            int open = strcmp(crows[i].status, DOSSIER_NOT_MEASURED) == 0;
+            fprintf(fp, "        {\"ruleId\": \"COMPLIANCE-FAIL\", \"kind\": \"%s\", \"level\": ", open ? "open" : "fail");
+            dos_fputs_json(fp, open ? "none" : strcmp(crows[i].status, "FAIL") == 0 ? "error" : "warning");
             fputs(", \"message\": {\"text\": ", fp);
             dos_fputs_json(fp, msg);
             fputs("}, \"locations\": [{\"physicalLocation\": {\"artifactLocation\": {\"uri\": \"network://lan\"}}}]}", fp);

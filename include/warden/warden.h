@@ -218,6 +218,10 @@ typedef struct {
 } IdsFlowSnapshot;
 
 int  ids_get_flows_snapshot(IdsFlowSnapshot *out, int max_count);
+/* 1 = the device's own traffic was analysed in the last 24 h. Broadcasts and
+ * traffic with this machine do not count: those are seen from every device,
+ * also when the switch hides everything else. */
+int  ids_host_traffic_seen(const char *ip);
 /* Akış tablosu + host skorlarını sıfırlar */
 void ids_clear_host_data(void);
 /* Kapsam CIDR'i: "192.168.1.0/24" — verilmezse özel ağ aralıkları kullanılır */

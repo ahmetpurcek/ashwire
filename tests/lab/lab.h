@@ -69,7 +69,7 @@ DossierSnapshot *lab_dossier(const ScanResults *scan);
 const DossierHost *lab_dossier_host(const DossierSnapshot *s, const char *ip);
 typedef struct {
     DossierComplianceRow rows[32];
-    int n, pass, warn, fail;
+    int n, pass, warn, fail, unmeasured;
 } LabCompliance;
 void lab_compliance(const DossierSnapshot *s, LabCompliance *out);
 const DossierComplianceRow *lab_compliance_row(const LabCompliance *c, const char *domain_substr);

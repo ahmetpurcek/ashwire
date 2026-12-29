@@ -928,8 +928,9 @@ static void ap_tls_x509_checks(const unsigned char *der, int derlen,
 }
 #endif
 
-static void ap_check_tls(const char *ip, int port, int tmo, PortAuditReport *out) {
-    int ver = 0, cipher = 0;
+/* 1 = the port spoke TLS, so the checks say something about it */
+static int ap_check_tls(const char *ip, int port, int tmo, PortAuditReport *out) {
+    int ver = 0, cipher = 0, spoke = 0;
     unsigned char *hs = NULL;
     int hslen = 0;
 
@@ -937,6 +938,7 @@ static void ap_check_tls(const char *ip, int port, int tmo, PortAuditReport *out
     if (ap_tls_handshake(ip, port, 0x0303, 0, tmo, &ver, &cipher, &hs, &hslen) == 1) {
         const unsigned char *der = NULL;
         int derlen = 0;
+        spoke = 1;
         if (hs && ap_tls_find_cert(hs, hslen, &der, &derlen)) {
 #ifdef HAVE_OPENSSL
             ap_tls_x509_checks(der, derlen, ip, out);
@@ -952,6 +954,7 @@ static void ap_check_tls(const char *ip, int port, int tmo, PortAuditReport *out
     ver = 0; cipher = 0;
     if (ap_tls_handshake(ip, port, 0x0301, 0, tmo, &ver, &cipher, NULL, NULL) == 1 &&
         ver == 0x0301) {
+        spoke = 1;
         ap_add(out, "tls_weak_protocol", "MEDIUM",
                "TLS 1.0 supported (deprecated protocol)",
                "ClientHello TLS 1.0 -> ServerHello TLS 1.0",
@@ -961,6 +964,7 @@ static void ap_check_tls(const char *ip, int port, int tmo, PortAuditReport *out
     /* 3) Zayif sifre paketi destegi */
     ver = 0; cipher = 0;
     if (ap_tls_handshake(ip, port, 0x0303, 1, tmo, &ver, &cipher, NULL, NULL) == 1) {
+        spoke = 1;
         if (cipher == 0x000a || cipher == 0x0005 || cipher == 0x0004 ||
             cipher == 0x0003 || cipher == 0x0001 || cipher == 0x0002) {
             char ev[80];
@@ -971,6 +975,7 @@ static void ap_check_tls(const char *ip, int port, int tmo, PortAuditReport *out
                    "Disable RC4, 3DES, NULL, and EXPORT cipher suites");
         }
     }
+    return spoke;
 }
 
 /* ================= Depo ================= */
@@ -981,6 +986,7 @@ static platform_mutex_t g_store_lock;
 static int              g_store_lock_ready = 0;
 static PortAuditReport  g_store[AUDIT_STORE_MAX];
 static int              g_store_count = 0;
+static int              g_checked = 0, g_checked_tls = 0;
 
 static void store_lock_ensure(void) {
     if (!g_store_lock_ready) {
@@ -992,7 +998,7 @@ static void store_lock_ensure(void) {
 void audit_store_clear(void) {
     store_lock_ensure();
     platform_mutex_lock(&g_store_lock);
-    g_store_count = 0;
+    g_store_count = g_checked = g_checked_tls = 0;
     platform_mutex_unlock(&g_store_lock);
 }
 
@@ -1007,6 +1013,22 @@ int audit_store_add(const PortAuditReport *r) {
     }
     platform_mutex_unlock(&g_store_lock);
     return added;
+}
+
+static void audit_store_note_checked(int tls) {
+    store_lock_ensure();
+    platform_mutex_lock(&g_store_lock);
+    g_checked++;
+    g_checked_tls += tls;
+    platform_mutex_unlock(&g_store_lock);
+}
+
+void audit_store_checked(int *ports, int *tls_ports) {
+    store_lock_ensure();
+    platform_mutex_lock(&g_store_lock);
+    *ports = g_checked;
+    *tls_ports = g_checked_tls;
+    platform_mutex_unlock(&g_store_lock);
 }
 
 int audit_store_count(void) {
@@ -1041,7 +1063,7 @@ int audit_probe_port(const char *ip, int port, const char *service, int is_ssl,
     if (tmo > 2000) tmo = 2000;
 
     const char *svc = service ? service : "";
-    int did = 0;
+    int did = 0, spoke_tls = 0;
 
     if (port == 161) {
         ap_check_snmp(ip, port, tmo, out);
@@ -1083,7 +1105,7 @@ int audit_probe_port(const char *ip, int port, const char *service, int is_ssl,
         !strcasecmp(svc, "imaps") || !strcasecmp(svc, "smtps") ||
         !strcasecmp(svc, "ldaps");
     if (tls) {
-        ap_check_tls(ip, port, tmo, out);
+        spoke_tls = ap_check_tls(ip, port, tmo, out);
         did = 1;
     }
 
@@ -1100,6 +1122,6 @@ int audit_probe_port(const char *ip, int port, const char *service, int is_ssl,
     /* Run user & built-in custom YAML probes matching this port/service */
     sonar_yaml_run_port(ip, port, svc, tls, tmo, out);
 
-    (void)did;
+    if (did) audit_store_note_checked(spoke_tls);
     return out->finding_count;
 }
