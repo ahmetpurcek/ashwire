@@ -36,8 +36,8 @@
 | | `GET/POST/DELETE /api/warden/suppress[/:id]` | Auth | Persistent false-positive suppression rules |
 | | `GET /api/warden/risky-devices` | Auth | Host threat scores & correlated multi-stage incidents |
 | | `GET /api/warden/traffic-log` | Auth | Zeek-style live meta-logs (`type=flows\|dns\|tls\|http\|smb`, `q=...`) |
-| | `POST /api/warden/intel/sync` | Admin | Trigger async Threat Intel feed sync |
-| | `GET/POST /api/warden/rules` | Auth/Admin | Suricata rule/TI stats & custom `.rules` upload |
+| | `POST /api/warden/intel/sync` | Admin | Trigger async Threat Intel feed sync (public lists at most once an hour) |
+| | `GET/POST /api/warden/rules` | Auth/Admin | Suricata rule/TI stats, `auto_update`, `feeds[]` (`name`, `state` = `waiting\|ok\|failed\|needs_key\|off`, `entries`, `updated`, `error`) & custom `.rules` upload. Rules with a keyword the engine cannot evaluate are skipped and counted, never loaded without it |
 | | `GET/PUT /api/warden/tuning` · `POST /api/warden/behavior/reset` | Auth/Admin | Behavioral baseline stats/thresholds & slow port-scan window tuning |
 | **SIPHON Forensics** | `POST /api/siphon/start` / `stop` / `clear` | Admin | Control live packet capture (`target_ip`, `passive`, `iface`) & reset ring buffer |
 | | `POST /api/siphon/record` | Admin | Start/stop live PCAP recording to disk (`start`, `path`) |
@@ -56,7 +56,7 @@
 | | `POST /api/atlas/geoip-db/download` | Admin | Async download/update of offline DB-IP Lite MMDB |
 | | `POST /api/atlas/geoip/:ip` | Auth | Lookup/request GeoIP + ASN enrichment |
 | **SONAR Scanner** | `POST/DELETE /api/sonar/scan` | Admin | Start/stop multi-target port/OS/CVE scan with full `StealthConfig` (`timing`, rates, jitter, TTL, decoys, MAC spoof, frag) |
-| | `GET /api/sonar/results` | Auth | Summary list (with NVD/KEV/audit/CVE update state) or per-target details (`?ip=...`) |
+| | `GET /api/sonar/results` | Auth | Summary list (with NVD/KEV/audit/CVE update state, `cve_updated`) or per-target details (`?ip=...`) |
 | | `GET /api/sonar/findings` | Auth | Active misconfiguration & custom YAML audit findings (SMB/TLS/Redis/HTTP) |
 | | `POST /api/sonar/import` | Admin | Import Nmap XML / Masscan / Nessus scan |
 | | `POST /api/sonar/cve/update` · `reload` | Admin | Async NVD/KEV/EPSS background sync & reload |
@@ -91,7 +91,7 @@
 | **AI & Settings** | `GET /api/ai/status` · `PUT /api/ai/config` · `POST /api/ai/test` | Auth/Admin | Built-in local LLM & BYOK provider status/config |
 | | `POST /api/ai/local/download` · `cancel` · `stop` · `DELETE .../model` | Admin | Download, cancel, unload (0 MB RAM), or delete local GGUF model |
 | | `POST /api/ai/chat` · `POST /api/ai/execute-action` | Auth/Admin | Context-aware chat with tool calling, 1-click action proposals & NL-to-SIPHON filter |
-| | `GET/PUT /api/settings` | Auth/Admin | Retention, GeoIP online, Arbiter restore, capture mode |
+| | `GET/PUT /api/settings` | Auth/Admin | Retention, GeoIP online, Arbiter restore, capture mode, `auto_update`; `abusech_key` is write-only (`abusech_key_set` tells whether one is saved, `""` removes it) |
 | | `GET/PUT /api/notifications` · `POST .../test` | Auth/Admin | Telegram, Slack, Discord, Webhook, Syslog, JSONL |
 | | `GET/POST /api/license` | Auth/Admin | Offline Ed25519 license status & activation |
 

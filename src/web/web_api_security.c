@@ -14,7 +14,7 @@
 #include "behavior.h"
 #include "cve_db.h"
 #include "cve_nvd.h"
-#include "cve_update.h"
+#include "feed_update.h"
 #include "demo.h"
 #include "device_risk.h"
 #include "dossier.h"
@@ -46,39 +46,13 @@
 #include <time.h>
 #include <unistd.h>
 
-/* Async background jobs for GeoIP DB download & NVD/KEV CVE update */
+/* Async background jobs for GeoIP DB download */
 static volatile int g_web_dbip_busy = 0;
 static char         g_web_dbip_msg[160] = "";
-static volatile int g_web_cve_busy = 0;
-static char         g_web_cve_msg[192] = "";
-
 static void *web_dbip_worker(void *arg) {
     (void)arg;
     atlas_download_dbip_lite(g_web_dbip_msg, sizeof(g_web_dbip_msg));
     g_web_dbip_busy = 0;
-    return NULL;
-}
-
-static void *web_cve_update_worker(void *arg) {
-    (void)arg;
-    char outp[512] = "";
-    ash_config_path("cve_nvd.tsv", outp, sizeof(outp));
-    CveUpdateStats st;
-    memset(&st, 0, sizeof(st));
-    char err[160] = "";
-    int rc = cve_update_run(CVE_NVD_DEFAULT_URL, CVE_KEV_DEFAULT_URL, CVE_EPSS_DEFAULT_URL,
-                            outp[0] ? outp : NULL, 3, 0, &st, err, sizeof(err));
-    if (rc == 0) {
-        cve_db_reload();
-        cve_nvd_reload();
-        portscan_recheck_vulns();
-        snprintf(g_web_cve_msg, sizeof(g_web_cve_msg),
-                 "Updated: %d rules (%d KEV, %d EPSS)", st.rules, st.kev_rules, st.epss_entries);
-    } else {
-        snprintf(g_web_cve_msg, sizeof(g_web_cve_msg),
-                 "Update failed: %.120s", err[0] ? err : "network/TLS error");
-    }
-    g_web_cve_busy = 0;
     return NULL;
 }
 
@@ -580,7 +554,7 @@ static int handle_warden(struct mg_connection *conn, const WebReqCtx *ctx) {
 
     if (strcmp(u, "/api/warden/intel/sync") == 0 && strcmp(m, "POST") == 0) {
         if (!require_admin(conn, ctx)) return 403;
-        threat_intel_sync_async();
+        threat_intel_sync_async(0);
         web_auth_audit(&ctx->session, ctx->client_ip, "warden.intel_sync", "feeds", "", 200);
         return web_send_ok(conn, "Threat intelligence sync started");
     }
@@ -680,6 +654,22 @@ static int handle_warden(struct mg_connection *conn, const WebReqCtx *ctx) {
             web_jb_kv_int(&b, &f, "ti_ja3", tis.ja3_count);
             web_jb_kv_bool(&b, &f, "ti_syncing", tis.syncing);
             web_jb_kv_str(&b, &f, "ti_status", tis.status);
+            web_jb_kv_bool(&b, &f, "auto_update", ash_settings_get_int(FEED_UPDATE_SETTING, 1));
+            ai_buf_append_str(&b, ",\"feeds\":[");
+            for (int i = 0; i < TI_FEED_COUNT; i++) {
+                static const char *const states[] = {"waiting", "ok", "failed", "needs_key", "off"};
+                const ThreatIntelFeed *fd = &tis.feeds[i];
+                if (i) ai_buf_append_char(&b, ',');
+                ai_buf_append_char(&b, '{');
+                int ff = 1;
+                web_jb_kv_str(&b, &ff, "name", fd->name);
+                web_jb_kv_str(&b, &ff, "state", states[fd->state]);
+                web_jb_kv_int(&b, &ff, "entries", i == TI_FEED_ET_RULES ? wardensig_ext_rule_count() : fd->entries);
+                web_jb_kv_int(&b, &ff, "updated", (long long)fd->updated);
+                web_jb_kv_str(&b, &ff, "error", fd->error);
+                ai_buf_append_char(&b, '}');
+            }
+            ai_buf_append_char(&b, ']');
             ai_buf_append_char(&b, '}');
             int rc = web_send_buf(conn, 200, &b);
             ai_buf_free(&b);
@@ -2292,14 +2282,16 @@ static int handle_sonar(struct mg_connection *conn, const WebReqCtx *ctx) {
         cve_db_get_info(&cinfo);
         CveNvdInfo ninfo;
         cve_nvd_get_info(&ninfo);
+        CveUpdateState cu;
+        feed_update_cve_state(&cu);
         AiBuf b; ai_buf_init(&b);
-        ai_buf_appendf(&b, "{\"running\":%s,\"cve_rules\":%d,\"cve_user_rules\":%d,\"nvd_rules\":%d,\"kev_count\":%d,\"audit_findings\":%d,\"cve_updating\":%s,\"cve_update_msg\":",
-                       portscan_is_running() ? "true" : "false",
+        ai_buf_appendf(&b, "{\"cve_updated\":%lld,\"running\":%s,\"cve_rules\":%d,\"cve_user_rules\":%d,\"nvd_rules\":%d,\"kev_count\":%d,\"audit_findings\":%d,\"cve_updating\":%s,\"cve_update_msg\":",
+                       (long long)cu.updated, portscan_is_running() ? "true" : "false",
                        cinfo.rule_count, cinfo.user_rule_count,
                        ninfo.rule_count, ninfo.kev_count,
                        portscan_audit_count(),
-                       g_web_cve_busy ? "true" : "false");
-        ai_buf_append_json_str(&b, g_web_cve_msg);
+                       cu.running ? "true" : "false");
+        ai_buf_append_json_str(&b, cu.message);
         ai_buf_append_str(&b, ",\"targets\":[");
         for (int i = 0; i < n; i++) {
             if (i > 0) ai_buf_append_char(&b, ',');
@@ -2391,13 +2383,7 @@ static int handle_sonar(struct mg_connection *conn, const WebReqCtx *ctx) {
 
     if (strcmp(u, "/api/sonar/cve/update") == 0 && strcmp(m, "POST") == 0) {
         if (!require_admin(conn, ctx)) return 403;
-        if (!g_web_cve_busy) {
-            g_web_cve_busy = 1;
-            snprintf(g_web_cve_msg, sizeof(g_web_cve_msg), "Syncing NVD + CISA KEV + EPSS in background...");
-            platform_thread_t t;
-            if (platform_thread_create(&t, web_cve_update_worker, NULL) == 0) platform_thread_detach(t);
-            else g_web_cve_busy = 0;
-        }
+        feed_update_cve_start();
         web_auth_audit(&ctx->session, ctx->client_ip, "sonar.cve_update", "cve_nvd", "", 200);
         return web_send_ok(conn, "NVD/KEV/EPSS update started in background");
     }

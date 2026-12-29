@@ -29,6 +29,13 @@ export function formatNum(n: number): string {
   return Number.isFinite(n) ? n.toLocaleString('en-US') : '0';
 }
 
+/** "today", "3 days ago"; how old a downloaded list is. */
+export function formatAge(ts: number): string {
+  if (!ts) return 'never';
+  const days = Math.floor((Date.now() / 1000 - ts) / 86400);
+  return days < 1 ? 'today' : days === 1 ? '1 day ago' : `${days} days ago`;
+}
+
 export function formatUnixTime(ts: number): string {
   if (!ts) return '—';
   const d = new Date(ts * 1000);

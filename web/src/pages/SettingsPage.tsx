@@ -12,6 +12,8 @@ interface SettingsState {
   geoip_online: boolean;
   restore_blocks_on_start: boolean;
   restore_redirect_on_start: boolean;
+  auto_update: boolean;
+  abusech_key_set?: boolean;
   capture_mode: string;
   capture_iface?: string;
 }
@@ -76,6 +78,7 @@ export function SettingsPage({ status, isAdmin }: { status: SystemStatus | null;
     geoip_online: false,
     restore_blocks_on_start: true,
     restore_redirect_on_start: true,
+    auto_update: true,
     capture_mode: 'passive',
     capture_iface: '',
   });
@@ -92,6 +95,7 @@ export function SettingsPage({ status, isAdmin }: { status: SystemStatus | null;
   const [newPass, setNewPass] = useState('');
   const [newRole, setNewRole] = useState<'analyst' | 'admin'>('analyst');
   const [audit, setAudit] = useState<AuditEntry[]>([]);
+  const [abuseKey, setAbuseKey] = useState('');
   const [aiKey, setAiKey] = useState('');
   const [license, setLicense] = useState({ valid: false, tier: 'Community', holder: '', email: '', expires: '', status: '' });
   const [licKey, setLicKey] = useState('');
@@ -187,9 +191,11 @@ export function SettingsPage({ status, isAdmin }: { status: SystemStatus | null;
                 )
                   return;
                 try {
-                  await api.put('/api/settings', settings);
+                  await api.put('/api/settings', abuseKey.trim() ? { ...settings, abusech_key: abuseKey.trim() } : settings);
+                  setAbuseKey('');
                   await api.post('/api/system/retention', { keep_days: settings.retention_days });
                   push('Settings and retention saved');
+                  loadAll();
                 } catch (err) {
                   push(err instanceof Error ? err.message : 'Failed to save settings', 'error');
                 }
@@ -291,6 +297,36 @@ export function SettingsPage({ status, isAdmin }: { status: SystemStatus | null;
                 >
                   <Switch.Thumb className="switch-thumb" />
                 </Switch.Root>
+              </div>
+              <div className="kv-row settings-switch-row">
+                <span>Fetch new threat lists and CVE data from the internet once a day</span>
+                <Switch.Root
+                  className="switch-root"
+                  checked={settings.auto_update}
+                  disabled={!isAdmin}
+                  onCheckedChange={(v) => setSettings({ ...settings, auto_update: v })}
+                >
+                  <Switch.Thumb className="switch-thumb" />
+                </Switch.Root>
+              </div>
+              <div className="field">
+                <label className="field-label" htmlFor="abusech-key">
+                  abuse.ch Auth-Key (free, from{' '}
+                  <a href="https://auth.abuse.ch/" target="_blank" rel="noreferrer">
+                    auth.abuse.ch
+                  </a>
+                  )
+                </label>
+                <input
+                  id="abusech-key"
+                  className="input mono"
+                  type="password"
+                  autoComplete="off"
+                  value={abuseKey}
+                  onChange={(e) => setAbuseKey(e.target.value)}
+                  placeholder={settings.abusech_key_set ? 'Saved. Type a new one to replace it' : 'Without it ThreatFox and URLhaus stay off'}
+                  disabled={!isAdmin}
+                />
               </div>
               <button type="submit" className="btn btn-white settings-submit-btn" disabled={!isAdmin}>
                 Save Settings

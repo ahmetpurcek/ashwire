@@ -72,6 +72,7 @@ A local network always has two kinds of devices: computers you can install softw
 ### 2. Core Detection with WARDEN IDS
 All captured packets and agent reports flow into the C11 engine, where **WARDEN** inspects traffic in real time:
 - Detects attacks and suspicious patterns using built-in + custom Suricata-style rules and threat intelligence feeds (port scans, ARP spoofing, brute force, lateral movement, malicious domains/IPs, suspicious DNS/TLS traffic).
+- Keeps its threat lists, rules and CVE data up to date by itself, once a day (can be turned off in Settings). ThreatFox and URLhaus need a free personal key from [abuse.ch](https://auth.abuse.ch/), entered in Settings; every other list works without one. If a download fails or arrives damaged, the previous list stays in use, and the WARDEN page shows how old each list is.
 - Learns normal host behavior over time to flag anomalies such as unusual upload spikes, new internal lateral connections, and periodic C2 callbacks.
 - Scores risky hosts, links related alerts into incidents, lets you mute false positives, and lets you tune behavioral and slow-scan detection thresholds directly from the UI.
 

@@ -30,6 +30,25 @@ typedef enum {
     TI_FEED_COUNT     = 8
 } TiFeedKind;
 
+/* Setting that holds the free abuse.ch Auth-Key (https://auth.abuse.ch/) */
+#define TI_KEY_SETTING "abusech_key"
+
+typedef enum {
+    TI_STATE_WAITING = 0,   /* not fetched yet */
+    TI_STATE_OK,
+    TI_STATE_FAILED,        /* last try failed; an older list may still be in use */
+    TI_STATE_NEEDS_KEY,
+    TI_STATE_OFF
+} TiFeedState;
+
+typedef struct {
+    const char *name;
+    TiFeedState state;
+    int         entries;
+    time_t      updated;    /* when the list in use was fetched, 0 = never */
+    char        error[96];
+} ThreatIntelFeed;
+
 typedef struct {
     int      ready;
     int      syncing;
@@ -41,7 +60,8 @@ typedef struct {
     int      feeds_ok;
     int      feeds_failed;
     int      et_rules_downloaded;
-    time_t   last_sync;
+    time_t   last_sync;     /* newest list on disk, so it survives a restart */
+    ThreatIntelFeed feeds[TI_FEED_COUNT];
     char     status[160];
 } ThreatIntelStats;
 
@@ -51,8 +71,14 @@ void threat_intel_cleanup(void);
 /* Load cached feed files from ~/.local/share/ashwire/ti (or $ASHWIRE_TI_DIR) */
 int  threat_intel_load_cache(void);
 
-/* Non-blocking background HTTPS sync (returns 0 if started, 1 if already syncing) */
-int  threat_intel_sync_async(void);
+/* Background sync of the lists older than min_age_sec (at least an hour).
+ * Returns 0 if started, 1 if already syncing. */
+int  threat_intel_sync_async(int min_age_sec);
+
+/* 1 when a list that can be fetched is missing or older than max_age_sec */
+int  threat_intel_due(int max_age_sec);
+
+int  threat_intel_key_valid(const char *key);
 
 /* Blocking sync (used by CLI / unit tests). Returns number of feeds succeeded. */
 int  threat_intel_sync_now(void);

@@ -3,7 +3,7 @@ import * as Switch from '@radix-ui/react-switch';
 import { ChevronDown, ChevronRight, Download, RefreshCw, Search, Trash2, Upload, X } from 'lucide-react';
 import { api } from '../lib/api';
 import { ashWs } from '../lib/ws';
-import {
+import { formatAge,
   decodeEvidenceBits,
   decodeIdsFlags,
   formatBytes,
@@ -364,6 +364,33 @@ export function WardenPage({
               <div className="kv-row">
                 <span className="kv-label">External Suricata rules</span>
                 <span className="kv-val mono">{formatNum(rulesInfo?.ext_rules_loaded ?? 0)}</span>
+              </div>
+              {(rulesInfo?.feeds ?? []).map((f) => {
+                const old = f.updated > 0 && Date.now() / 1000 - f.updated > 3 * 86400;
+                const text =
+                  f.state === 'off'
+                    ? 'off'
+                    : f.state === 'needs_key'
+                      ? 'needs a free abuse.ch key (Settings)'
+                      : f.updated
+                        ? `${f.entries ? formatNum(f.entries) : 'empty at the source'} · ${formatAge(f.updated)}`
+                        : f.error || 'not fetched yet';
+                return (
+                  <div className="kv-row" key={f.name} title={f.error || undefined}>
+                    <span className="kv-label">{f.name}</span>
+                    <span
+                      className="kv-val mono"
+                      style={f.state === 'failed' || f.state === 'needs_key' || old ? { color: 'var(--amber)' } : undefined}
+                    >
+                      {text}
+                    </span>
+                  </div>
+                );
+              })}
+              <div className="muted warden-feeds-meta">
+                {rulesInfo?.auto_update === false
+                  ? 'Automatic updates are off: lists change only when you sync them.'
+                  : 'Lists are updated once a day.'}
               </div>
               {isAdmin && (
                 <button

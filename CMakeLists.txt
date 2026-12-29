@@ -78,6 +78,7 @@ set(ASHWIRE_CORE_SOURCES
     src/core/scope_manager.c
     src/core/engine_runtime.c
     src/core/restore.c
+    src/core/feed_update.c
     src/core/oui_db.c
     src/core/storage.c
     src/core/license.c
@@ -388,7 +389,7 @@ if(BUILD_TESTING)
         foreach(sym socket close bind sendto recvfrom ioctl if_nametoindex)
             target_link_options(ashwire_lab INTERFACE "LINKER:--wrap=${sym}")
         endforeach()
-        foreach(t posture detection sandbox capture agents response restart)
+        foreach(t posture detection sandbox capture agents response restart feeds)
             add_executable(test_lab_${t} tests/lab/test_lab_${t}.c)
             target_compile_options(test_lab_${t} PRIVATE -UNDEBUG)
             target_link_libraries(test_lab_${t} PRIVATE ashwire_lab)

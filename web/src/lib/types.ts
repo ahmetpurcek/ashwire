@@ -296,6 +296,14 @@ export interface WardenRulesInfo {
   ti_ja3: number;
   ti_syncing: boolean;
   ti_status: string;
+  auto_update?: boolean;
+  feeds?: Array<{
+    name: string;
+    state: 'waiting' | 'ok' | 'failed' | 'needs_key' | 'off';
+    entries: number;
+    updated: number;
+    error: string;
+  }>;
 }
 
 export interface WardenStoryHop {

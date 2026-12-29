@@ -20,6 +20,8 @@
 #include "demo.h"
 #include "device_risk.h"
 #include "engine_runtime.h"
+#include "threat_intel.h"
+#include "feed_update.h"
 #include "flow_collector.h"
 #include "license.h"
 #include "notifier.h"
@@ -1652,6 +1654,10 @@ int web_api_handle_core(struct mg_connection *conn, const WebReqCtx *ctx) {
             web_jb_kv_bool(&b, &f, "geoip_online", ash_settings_get_int("geoip_online", 0));
             web_jb_kv_bool(&b, &f, RESTORE_KEY_BLOCKS, ash_settings_get_int(RESTORE_KEY_BLOCKS, 1));
             web_jb_kv_bool(&b, &f, RESTORE_KEY_REDIRECT, ash_settings_get_int(RESTORE_KEY_REDIRECT, 1));
+            web_jb_kv_bool(&b, &f, FEED_UPDATE_SETTING, ash_settings_get_int(FEED_UPDATE_SETTING, 1));
+            char key[160] = "";                                   /* the key itself never leaves this machine */
+            ash_settings_get(TI_KEY_SETTING, key, sizeof(key));
+            web_jb_kv_bool(&b, &f, "abusech_key_set", key[0] != '\0');
             char cm[32] = "passive", cif[64] = "";
             ash_settings_get("capture_mode", cm, sizeof(cm));
             ash_settings_get("capture_iface", cif, sizeof(cif));
@@ -1682,6 +1688,17 @@ int web_api_handle_core(struct mg_connection *conn, const WebReqCtx *ctx) {
                 ash_settings_set_int(RESTORE_KEY_BLOCKS, ai_json_obj_bool(body, RESTORE_KEY_BLOCKS, 1));
             if (ai_json_obj_get(body, RESTORE_KEY_REDIRECT))
                 ash_settings_set_int(RESTORE_KEY_REDIRECT, ai_json_obj_bool(body, RESTORE_KEY_REDIRECT, 1));
+            if (ai_json_obj_get(body, FEED_UPDATE_SETTING))
+                ash_settings_set_int(FEED_UPDATE_SETTING, ai_json_obj_bool(body, FEED_UPDATE_SETTING, 1));
+            const char *key = ai_json_obj_str(body, TI_KEY_SETTING);
+            if (key) {
+                if (key[0] && !threat_intel_key_valid(key)) {
+                    ai_json_free(body);
+                    return web_send_error(conn, 400, "This does not look like an abuse.ch Auth-Key");
+                }
+                ash_settings_set(TI_KEY_SETTING, key);
+                if (key[0]) threat_intel_sync_async(0);
+            }
             const char *cm = ai_json_obj_str(body, "capture_mode");
             int cm_ok = !cm || !cm[0] || scope_capture_policy_valid(cm);
             if (cm && cm[0] && cm_ok) {

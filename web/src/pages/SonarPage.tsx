@@ -3,7 +3,7 @@ import * as Dialog from '@radix-ui/react-dialog';
 import * as Switch from '@radix-ui/react-switch';
 import { ChevronDown, ChevronRight, FileCode2, Play, Plus, ShieldAlert, Upload, X } from 'lucide-react';
 import { api } from '../lib/api';
-import { severityClass } from '../lib/format';
+import { formatAge, severityClass } from '../lib/format';
 import type {
   DeviceItem,
   DevicesResponse,
@@ -81,6 +81,7 @@ export function SonarPage({ isAdmin, initialTarget = '' }: { isAdmin: boolean; i
     auditCount: 0,
     updating: false,
     updateMsg: '',
+    updated: 0,
   });
   const [summaries, setSummaries] = useState<SonarTargetSummary[]>([]);
   const [selectedIp, setSelectedIp] = useState(initialTarget || '');
@@ -140,6 +141,7 @@ export function SonarPage({ isAdmin, initialTarget = '' }: { isAdmin: boolean; i
         audit_findings?: number;
         cve_updating?: boolean;
         cve_update_msg?: string;
+        cve_updated?: number;
         targets: SonarTargetSummary[];
       }>('/api/sonar/results')
       .then((r) => {
@@ -152,6 +154,7 @@ export function SonarPage({ isAdmin, initialTarget = '' }: { isAdmin: boolean; i
           auditCount: r.audit_findings ?? 0,
           updating: Boolean(r.cve_updating),
           updateMsg: r.cve_update_msg || '',
+          updated: r.cve_updated ?? 0,
         });
         setSummaries(r.targets || []);
         if (!selectedIp && r.targets?.length) setSelectedIp(r.targets[0].target_ip);
@@ -648,7 +651,8 @@ export function SonarPage({ isAdmin, initialTarget = '' }: { isAdmin: boolean; i
             </div>
             <div className="sonar-results-tools">
               <span className="mono muted warden-feeds-meta">
-                CVE DB: {cveInfo.rules + cveInfo.user} + {cveInfo.nvd} NVD ({cveInfo.kev} KEV)
+                CVE DB: {cveInfo.rules + cveInfo.user} + {cveInfo.nvd} NVD ({cveInfo.kev} KEV) ·{' '}
+                {cveInfo.updated ? `updated ${formatAge(cveInfo.updated)}` : 'sample data, never updated'}
               </span>
               {isAdmin && (
                 <>

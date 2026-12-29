@@ -5,6 +5,7 @@
 #include "app_config.h"
 #include "platform.h"
 
+#include <stdatomic.h>
 #include <arpa/inet.h>
 #include <ctype.h>
 #include <errno.h>
@@ -29,7 +30,9 @@
 #define TI_JA3_CAP      16384u
 #define TI_JA3S_CAP      8192u
 #define TI_CIDR_MAX      8192
-#define TI_MAX_DOWNLOAD (8u * 1024u * 1024u)
+#define TI_MAX_DOWNLOAD (64u * 1024u * 1024u)   /* the ET rule file alone is 18 MB */
+#define TI_FLOOR_SEC     3600                    /* Spamhaus: never more often than once an hour */
+#define TI_KEEP_SEC      (30 * 86400)            /* addresses change hands: older entries accuse the wrong one */
 
 typedef struct {
     uint32_t ip_be;      /* 0 = empty */
@@ -74,12 +77,14 @@ typedef struct {
 static TiStore          g_ti;
 static platform_mutex_t g_ti_lock;
 static int              g_ti_lock_init = 0;
-static int              g_ti_inited = 0;
-static volatile int     g_ti_syncing = 0;
+static atomic_int       g_ti_inited = 0;   /* read on the packet path without the lock */
+static int              g_ti_syncing = 0;
 static int              g_ti_feeds_ok = 0;
 static int              g_ti_feeds_fail = 0;
 static int              g_ti_et_dl = 0;
-static time_t           g_ti_last_sync = 0;
+static int              g_ti_stop = 0;          /* engine is shutting down: a running sync must not publish */
+static int              g_ti_in_cb = 0;
+static ThreatIntelFeed  g_ti_feeds[TI_FEED_COUNT];
 static char             g_ti_status[160] = "Built-in baseline loaded";
 static ti_rules_updated_cb_t g_ti_rules_cb = NULL;
 
@@ -99,7 +104,7 @@ static const char *k_feed_files[TI_FEED_COUNT] = {
     "sslbl_ip.txt",
     "feodo_ip.txt",
     "threatfox.csv",
-    "urlhaus_hosts.txt",
+    "urlhaus.csv",
     "spamhaus_drop.txt",
     "tor_exits.txt",
     "emerging-malware.rules"
@@ -120,11 +125,12 @@ static const char *k_feed_urls[TI_FEED_COUNT] = {
     "https://sslbl.abuse.ch/blacklist/ja3_fingerprints.csv",
     "https://sslbl.abuse.ch/blacklist/sslipblacklist.txt",
     "https://feodotracker.abuse.ch/downloads/ipblocklist_recommended.txt",
-    "https://threatfox.abuse.ch/export/csv/recent/",
-    "https://urlhaus.abuse.ch/downloads/hostfile/",
+    /* abuse.ch exports need the free Auth-Key in the address since 2026-10-21: see ti_feed_url */
+    NULL,
+    NULL,
     "https://www.spamhaus.org/drop/drop.txt",
     "https://check.torproject.org/torbulkexitlist",
-    "https://rules.emergingthreats.net/open/suricata-6.0/rules/emerging-malware.rules"
+    "https://rules.emergingthreats.net/open/suricata-7.0.3/rules/emerging-malware.rules"
 };
 
 /* Curated baseline of well-known C2 / malware JA3 & JA3S fingerprints */
@@ -329,6 +335,63 @@ static char *ti_clean_csv_field(char *s) {
     return s;
 }
 
+static int ti_csv_split(char *cur, char **cols, int max) {
+    int nc = 0;
+    while (nc < max && cur && *cur) {
+        cols[nc++] = cur;
+        int inq = 0;
+        while (*cur) {
+            if (*cur == '"') inq = !inq;
+            else if (*cur == ',' && !inq) { *cur++ = '\0'; break; }
+            cur++;
+        }
+    }
+    for (int i = 0; i < nc; i++) cols[i] = ti_clean_csv_field(cols[i]);
+    return nc;
+}
+
+/* A malicious file on one of these says nothing about everybody else who
+ * visits the site, so the site itself must never become an indicator. */
+static int ti_shared_host(const char *h) {
+    static const char *const k[] = {
+        "github.com", "githubusercontent.com", "github.io", "gitlab.com", "gitlab.io", "bitbucket.org", "codeberg.org",
+        "google.com", "googleapis.com", "googleusercontent.com", "goo.gl", "blogspot.com", "firebasestorage.app", "web.app",
+        "firebaseapp.com", "microsoft.com", "windows.net", "azurewebsites.net", "azureedge.net", "sharepoint.com", "live.com",
+        "office.com", "1drv.ms", "amazonaws.com", "cloudfront.net", "dropbox.com", "dropboxusercontent.com", "discord.com",
+        "discordapp.com", "discordapp.net", "telegram.org", "telegram.me", "t.me", "steamcommunity.com", "pastebin.com",
+        "paste.ee", "rentry.co", "mediafire.com", "mega.nz", "mega.co.nz", "box.com", "icloud.com", "apple.com", "yandex.ru",
+        "yandex.net", "yandex.com", "vk.com", "facebook.com", "fbcdn.net", "instagram.com", "youtube.com", "twitter.com", "x.com",
+        "linkedin.com", "reddit.com", "medium.com", "wordpress.com", "weebly.com", "wixsite.com", "notion.site", "netlify.app",
+        "vercel.app", "herokuapp.com", "pages.dev", "workers.dev", "r2.dev", "cloudflare.com", "trycloudflare.com", "archive.org",
+        "sourceforge.net", "jsdelivr.net", "unpkg.com", "npmjs.org", "npmjs.com", "pypi.org", "docker.com", "docker.io",
+        "huggingface.co", "supabase.co", "backblazeb2.com", "digitaloceanspaces.com", "wetransfer.com", "catbox.moe", "bit.ly",
+        "tinyurl.com", "transfer.sh", "file.io", "gofile.io", "adobe.com", "zoom.us", "slack.com", "atlassian.net", "ngrok.io",
+        "ngrok-free.app", "wikipedia.org", "myqcloud.com", "aliyuncs.com"
+    };
+    size_t hl = strlen(h);
+    for (size_t i = 0; i < sizeof(k) / sizeof(k[0]); i++) {
+        size_t kl = strlen(k[i]);
+        if (hl >= kl && strcasecmp(h + hl - kl, k[i]) == 0 && (hl == kl || h[hl - kl - 1] == '.')) return 1;
+    }
+    return 0;
+}
+
+/* Address or name of a listed URL. A name that hosts other people's files is skipped. */
+static int ti_store_add_url(TiStore *st, char *url, uint8_t src, const char *label) {
+    char *h = strstr(url, "://");
+    h = h ? h + 3 : url;
+    h[strcspn(h, "/?#")] = '\0';
+    char *at = strrchr(h, '@');
+    if (at) h = at + 1;
+    if (*h == '[') return 0;                      /* IPv6 is not matched yet */
+    h[strcspn(h, ":")] = '\0';
+    struct in_addr a;
+    int before = st->ip_count + st->dom_count;
+    if (inet_pton(AF_INET, h, &a) == 1) ti_store_add_ip(st, a.s_addr, src, label);
+    else if (!ti_shared_host(h)) ti_store_add_domain(st, h, src, label);
+    return st->ip_count + st->dom_count > before;
+}
+
 static int ti_parse_into_store(TiStore *st, TiFeedKind kind, const char *buf, size_t len) {
     if (!st || !buf || len == 0) return 0;
     int added = 0;
@@ -395,6 +458,13 @@ static int ti_parse_into_store(TiStore *st, TiFeedKind kind, const char *buf, si
                 if (st->cidr_count > before) added++;
             }
         } else if (kind == TI_FEED_URLHAUS) {
+            if (*s == '"') {
+                /* CSV: id,dateadded,url,url_status,last_online,threat,... Taken-down ones are no threat any more. */
+                char *cols[6];
+                if (ti_csv_split(s, cols, 6) >= 4 && strcmp(cols[3], "online") == 0)
+                    added += ti_store_add_url(st, cols[2], (uint8_t)kind, "URLhaus Malware Host");
+                continue;
+            }
             /* Hostfile format: 127.0.0.1 evil.example.com  OR plain domain */
             char *tok1 = s;
             while (*s && !isspace((unsigned char)*s)) s++;
@@ -410,22 +480,12 @@ static int ti_parse_into_store(TiStore *st, TiFeedKind kind, const char *buf, si
         } else if (kind == TI_FEED_THREATFOX) {
             /* CSV: first_seen,ioc_id,ioc_value,ioc_type,threat_type,fk_malware,malware_alias,malware_printable,... */
             char *cols[10];
-            int nc = 0;
-            char *cur = s;
-            while (nc < 10 && cur && *cur) {
-                cols[nc++] = cur;
-                int inq = 0;
-                while (*cur) {
-                    if (*cur == '"') inq = !inq;
-                    else if (*cur == ',' && !inq) { *cur++ = '\0'; break; }
-                    cur++;
-                }
-            }
+            int nc = ti_csv_split(s, cols, 10);
             if (nc < 4) continue;
-            char *val = ti_clean_csv_field(cols[2]);
-            char *typ = ti_clean_csv_field(cols[3]);
-            char *mal = (nc >= 8) ? ti_clean_csv_field(cols[7]) :
-                        ((nc >= 6) ? ti_clean_csv_field(cols[5]) : "ThreatFox IOC");
+            if (nc >= 10 && isdigit((unsigned char)cols[9][0]) && atoi(cols[9]) < 50) continue;   /* the list itself is unsure */
+            char *val = cols[2];
+            char *typ = cols[3];
+            char *mal = (nc >= 8) ? cols[7] : ((nc >= 6) ? cols[5] : "ThreatFox IOC");
             if (strstr(typ, "ip:port") || strcmp(typ, "ip") == 0) {
                 char *col = strchr(val, ':');
                 if (col) *col = '\0';
@@ -435,9 +495,9 @@ static int ti_parse_into_store(TiStore *st, TiFeedKind kind, const char *buf, si
                     ti_store_add_ip(st, a.s_addr, (uint8_t)kind, mal);
                     if (st->ip_count > before) added++;
                 }
-            } else if (strcmp(typ, "domain") == 0 || strcmp(typ, "url") == 0) {
-                if (strncmp(val, "http://", 7) == 0) val += 7;
-                else if (strncmp(val, "https://", 8) == 0) val += 8;
+            } else if (strcmp(typ, "url") == 0) {
+                added += ti_store_add_url(st, val, (uint8_t)kind, mal);
+            } else if (strcmp(typ, "domain") == 0 && !ti_shared_host(val)) {
                 int before = st->dom_count;
                 ti_store_add_domain(st, val, (uint8_t)kind, mal);
                 if (st->dom_count > before) added++;
@@ -480,8 +540,10 @@ static void ti_rules_dir(char *out, size_t outsz) {
         snprintf(out, outsz, "/tmp/ashwire/rules");
 }
 
-/* Minimal HTTP/HTTPS GET with redirect support (up to 4 redirects) */
-static int ti_http_get(const char *url, char **out_buf, size_t *out_len) {
+/* Minimal HTTP/HTTPS GET with redirect support (up to 4 redirects).
+ * *http_status is the last answer's code, 0 when there was no usable answer. */
+static int ti_http_get(const char *url, char **out_buf, size_t *out_len, int *http_status) {
+    *http_status = 0;
     if (!url || !url[0] || !out_buf || !out_len) return -1;
     *out_buf = NULL;
     *out_len = 0;
@@ -576,7 +638,7 @@ static int ti_http_get(const char *url, char **out_buf, size_t *out_len) {
             if (SSL_write(ssl, req, rlen) <= 0) ok = 0;
             while (ok) {
                 if (used + 8192 > cap) {
-                    if (cap >= TI_MAX_DOWNLOAD) break;
+                    if (cap >= TI_MAX_DOWNLOAD) { ok = 0; break; }
                     size_t nc = cap * 2;
                     if (nc > TI_MAX_DOWNLOAD) nc = TI_MAX_DOWNLOAD;
                     char *nr = (char *)realloc(raw, nc);
@@ -596,7 +658,7 @@ static int ti_http_get(const char *url, char **out_buf, size_t *out_len) {
             if (send(fd, req, (size_t)rlen, 0) <= 0) ok = 0;
             while (ok) {
                 if (used + 8192 > cap) {
-                    if (cap >= TI_MAX_DOWNLOAD) break;
+                    if (cap >= TI_MAX_DOWNLOAD) { ok = 0; break; }
                     size_t nc = cap * 2;
                     if (nc > TI_MAX_DOWNLOAD) nc = TI_MAX_DOWNLOAD;
                     char *nr = (char *)realloc(raw, nc);
@@ -616,6 +678,7 @@ static int ti_http_get(const char *url, char **out_buf, size_t *out_len) {
         if (!hdr_end) { free(raw); return -1; }
         int status = 0;
         sscanf(raw, "HTTP/%*d.%*d %d", &status);
+        *http_status = status;
         if (status == 301 || status == 302 || status == 303 || status == 307 || status == 308) {
             *hdr_end = '\0';
             char *loc = NULL;
@@ -630,6 +693,7 @@ static int ti_http_get(const char *url, char **out_buf, size_t *out_len) {
                 p = nl ? (nl + 2) : NULL;
             }
             if (!loc || !*loc) { free(raw); return -1; }
+            if (is_https && strncmp(loc, "http://", 7) == 0) { free(raw); return -1; }   /* never step down from TLS */
             if (strncmp(loc, "http://", 7) == 0 || strncmp(loc, "https://", 8) == 0)
                 snprintf(cur, sizeof(cur), "%s", loc);
             else if (loc[0] == '/')
@@ -645,6 +709,8 @@ static int ti_http_get(const char *url, char **out_buf, size_t *out_len) {
         /* De-chunk if Transfer-Encoding: chunked */
         *hdr_end = '\0';
         int chunked = (strcasestr(raw, "Transfer-Encoding: chunked") != NULL);
+        const char *cl = strcasestr(raw, "\r\nContent-Length:");
+        if (!chunked && cl && strtoull(cl + 17, NULL, 10) != blen) { *http_status = 0; free(raw); return -1; }   /* cut off */
         char *out = (char *)malloc(blen + 1);
         if (!out) { free(raw); return -1; }
         if (!chunked) {
@@ -654,19 +720,22 @@ static int ti_http_get(const char *url, char **out_buf, size_t *out_len) {
             *out_len = blen;
         } else {
             size_t o = 0;
+            int whole = 0;
             char *cp = body;
             char *bend = body + blen;
             while (cp < bend) {
                 unsigned long csz = strtoul(cp, &cp, 16);
                 while (cp < bend && *cp != '\n') cp++;
                 if (cp < bend && *cp == '\n') cp++;
-                if (csz == 0 || cp + csz > bend) break;
+                if (csz == 0) { whole = 1; break; }
+                if (csz > (size_t)(bend - cp)) break;
                 memcpy(out + o, cp, csz);
                 o += csz;
                 cp += csz;
                 if (cp < bend && *cp == '\r') cp++;
                 if (cp < bend && *cp == '\n') cp++;
             }
+            if (!whole) { *http_status = 0; free(out); free(raw); return -1; }
             out[o] = '\0';
             *out_buf = out;
             *out_len = o;
@@ -693,16 +762,151 @@ static char *ti_read_file(const char *path, size_t *out_len) {
     return buf;
 }
 
-static void ti_write_file(const char *path, const char *buf, size_t len) {
-    FILE *f = fopen(path, "wb");
-    if (!f) return;
-    fwrite(buf, 1, len, f);
-    fclose(f);
+/* The old file stays until the new one is complete on disk. */
+static int ti_write_file(const char *path, const char *buf, size_t len) {
+    char tmp[540];
+    snprintf(tmp, sizeof(tmp), "%s.tmp", path);
+    FILE *f = fopen(tmp, "wb");
+    if (!f) return -1;
+    int bad = fwrite(buf, 1, len, f) != len;
+    bad |= fclose(f) != 0;
+    if (bad || rename(tmp, path) != 0) { unlink(tmp); return -1; }
+    return 0;
+}
+
+static time_t ti_file_time(const char *path) {
+    struct stat st;
+    return stat(path, &st) == 0 && st.st_size > 0 ? st.st_mtime : 0;
+}
+
+static void ti_feed_path(int feed, char *out, size_t outsz) {
+    char dir[400];
+    if (feed == TI_FEED_ET_RULES) ti_rules_dir(dir, sizeof(dir));
+    else ti_cache_dir(dir, sizeof(dir));
+    snprintf(out, outsz, "%s/%s", dir, k_feed_files[feed]);
+}
+
+static int ti_expires(int feed) {
+    return feed == TI_FEED_SSLBL_IP || feed == TI_FEED_FEODO || feed == TI_FEED_THREATFOX ||
+           feed == TI_FEED_URLHAUS || feed == TI_FEED_TOR_EXIT;
+}
+
+/* Fills one feed from its file. Returns 1 when the file is there and still fit for use. */
+static int ti_load_feed(TiStore *st, int feed, ThreatIntelFeed *info) {
+    char path[512];
+    ti_feed_path(feed, path, sizeof(path));
+    info->updated = ti_file_time(path);
+    info->entries = 0;
+    if (!info->updated) return 0;
+    if (feed == TI_FEED_ET_RULES) return 1;
+    if (ti_expires(feed) && time(NULL) - info->updated > TI_KEEP_SEC) {
+        snprintf(info->error, sizeof(info->error), "Not used: the list is more than 30 days old");
+        return 0;
+    }
+    size_t len = 0;
+    char *buf = ti_read_file(path, &len);
+    if (!buf) return 0;
+    info->entries = ti_parse_into_store(st, (TiFeedKind)feed, buf, len);
+    free(buf);
+    return 1;
+}
+
+int threat_intel_key_valid(const char *key) {
+    size_t n = key ? strlen(key) : 0;
+    if (n < 16 || n > 128) return 0;
+    for (size_t i = 0; i < n; i++)
+        if (!isalnum((unsigned char)key[i]) && key[i] != '-' && key[i] != '_') return 0;
+    return 1;
+}
+
+/* Where to get a feed. 1 = our own mirror from the environment, 0 = its public
+ * address, -1 = turned off, -2 = the free abuse.ch key is missing. */
+static int ti_feed_url(int feed, char *out, size_t outsz) {
+    const char *env = getenv(k_feed_env[feed]);
+    if (env && strcmp(env, "disabled") == 0) return -1;
+    if (env && env[0]) { snprintf(out, outsz, "%s", env); return 1; }
+    if (feed == TI_FEED_THREATFOX || feed == TI_FEED_URLHAUS) {
+        char key[160] = "";
+        ash_settings_get(TI_KEY_SETTING, key, sizeof(key));
+        if (!threat_intel_key_valid(key)) return -2;
+        snprintf(out, outsz, feed == TI_FEED_THREATFOX
+                 ? "https://threatfox-api.abuse.ch/v2/files/exports/%s/recent.csv"
+                 : "https://urlhaus-api.abuse.ch/v2/files/exports/%s/recent.csv", key);
+        return 0;
+    }
+    snprintf(out, outsz, "%s", k_feed_urls[feed]);
+    return 0;
+}
+
+/* An error page or half a file must not replace a list that works. A list with
+ * nothing but its header is fine: Feodo Tracker really is empty at times. */
+static int ti_body_ok(int feed, const char *buf, size_t len) {
+    if (feed == TI_FEED_ET_RULES) return strstr(buf, "\nalert ") != NULL;
+    TiStore probe;
+    ti_store_init(&probe);
+    int n = ti_parse_into_store(&probe, (TiFeedKind)feed, buf, len);
+    ti_store_free(&probe);
+    return n > 0 || buf[0] == '#' || buf[0] == ';';
+}
+
+static int ti_long_cmp(const void *a, const void *b) {
+    long x = *(const long *)a, y = *(const long *)b;
+    return (x > y) - (x < y);
+}
+
+/* ThreatFox "recent" covers two days only. Lines we already have are kept for
+ * 30 days, so that an address does not stop being known the day after. */
+static char *ti_threatfox_merge(const char *path, const char *buf, size_t *len) {
+    size_t olen = 0;
+    char *old = ti_read_file(path, &olen);
+    char *out = old ? (char *)malloc(*len + olen + 2) : NULL;
+    if (!out) { free(old); return NULL; }
+    memcpy(out, buf, *len);
+    size_t n = *len;
+    if (n && out[n - 1] != '\n') out[n++] = '\n';
+    char limit[16];
+    time_t t = time(NULL) - TI_KEEP_SEC;
+    struct tm tmv;
+    gmtime_r(&t, &tmv);
+    strftime(limit, sizeof(limit), "%Y-%m-%d", &tmv);
+
+    /* ids of the new lines, sorted */
+    size_t cap = 0, cnt = 0;
+    long *ids = NULL;
+    for (const char *p = buf; p && *p; p = strchr(p, '\n') ? strchr(p, '\n') + 1 : NULL) {
+        if (*p != '"') continue;
+        const char *c = strchr(p, ',');
+        if (!c) continue;
+        if (cnt == cap) {
+            size_t nc = cap ? cap * 2 : 4096;
+            long *ni = (long *)realloc(ids, nc * sizeof(*ni));
+            if (!ni) break;
+            ids = ni; cap = nc;
+        }
+        ids[cnt++] = strtol(c + 1 + strspn(c + 1, " \""), NULL, 10);
+    }
+    if (cnt) qsort(ids, cnt, sizeof(*ids), ti_long_cmp);
+    for (char *p = old, *nl; p && *p; p = nl ? nl + 1 : NULL) {
+        nl = strchr(p, '\n');
+        size_t l = nl ? (size_t)(nl - p) + 1 : strlen(p);
+        const char *c = memchr(p, ',', l);
+        if (*p != '"' || !c || l < 12 || strncmp(p + 1, limit, 10) < 0) continue;
+        long id = strtol(c + 1 + strspn(c + 1, " \""), NULL, 10);
+        if (cnt && bsearch(&id, ids, cnt, sizeof(*ids), ti_long_cmp)) continue;
+        memcpy(out + n, p, l);
+        n += l;
+    }
+    free(ids);
+    free(old);
+    out[n] = '\0';
+    *len = n;
+    return out;
 }
 
 void threat_intel_init(void) {
     ti_lock_ensure();
     platform_mutex_lock(&g_ti_lock);
+    g_ti_stop = 0;
     if (!g_ti_inited) {
         ti_store_init(&g_ti);
         ti_seed_builtins(&g_ti);
@@ -717,6 +921,12 @@ void threat_intel_init(void) {
 void threat_intel_cleanup(void) {
     if (!g_ti_lock_init) return;
     platform_mutex_lock(&g_ti_lock);
+    g_ti_stop = 1;
+    while (g_ti_in_cb) {                /* a sync is handing its rules to WARDEN */
+        platform_mutex_unlock(&g_ti_lock);
+        platform_sleep_ms(10);
+        platform_mutex_lock(&g_ti_lock);
+    }
     ti_store_free(&g_ti);
     g_ti_inited = 0;
     platform_mutex_unlock(&g_ti_lock);
@@ -728,25 +938,17 @@ int threat_intel_load_cache(void) {
     ti_store_init(&fresh);
     ti_seed_builtins(&fresh);
 
-    char dir[400];
-    ti_cache_dir(dir, sizeof(dir));
+    ThreatIntelFeed info[TI_FEED_COUNT];
+    memset(info, 0, sizeof(info));
     int loaded_files = 0;
-    for (int i = 0; i < TI_FEED_ET_RULES; i++) {
-        char path[512];
-        snprintf(path, sizeof(path), "%s/%s", dir, k_feed_files[i]);
-        size_t len = 0;
-        char *buf = ti_read_file(path, &len);
-        if (buf) {
-            ti_parse_into_store(&fresh, (TiFeedKind)i, buf, len);
-            free(buf);
-            loaded_files++;
-        }
-    }
+    for (int i = 0; i < TI_FEED_COUNT; i++)
+        loaded_files += ti_load_feed(&fresh, i, &info[i]) && i != TI_FEED_ET_RULES;
 
     platform_mutex_lock(&g_ti_lock);
     ti_store_free(&g_ti);
     g_ti = fresh;
     g_ti_inited = 1;
+    memcpy(g_ti_feeds, info, sizeof(info));
     if (loaded_files > 0) {
         snprintf(g_ti_status, sizeof(g_ti_status),
                  "Cache loaded (%d feeds · %d IP · %d CIDR · %d DOM · %d JA3)",
@@ -770,101 +972,148 @@ int threat_intel_parse_buffer(TiFeedKind kind, const char *buf, size_t len) {
     return added;
 }
 
-int threat_intel_sync_now(void) {
+static int ti_begin(void) {
     ti_lock_ensure();
-    g_ti_syncing = 1;
     platform_mutex_lock(&g_ti_lock);
-    snprintf(g_ti_status, sizeof(g_ti_status), "Syncing Threat Intel feeds...");
+    int busy = g_ti_syncing || g_ti_stop;
+    if (!busy) {
+        g_ti_syncing = 1;
+        snprintf(g_ti_status, sizeof(g_ti_status), "Syncing Threat Intel feeds...");
+    }
     platform_mutex_unlock(&g_ti_lock);
+    return !busy;
+}
 
-    char dir[400], rdir[400];
-    ti_cache_dir(dir, sizeof(dir));
-    ti_rules_dir(rdir, sizeof(rdir));
-    ti_mkdir_p(dir);
-
+/* Files younger than min_age are not fetched again. */
+static int ti_sync(int min_age) {
+    ThreatIntelFeed info[TI_FEED_COUNT];
+    memset(info, 0, sizeof(info));
     TiStore fresh;
     ti_store_init(&fresh);
     ti_seed_builtins(&fresh);
+    char dir[400];
+    ti_cache_dir(dir, sizeof(dir));
+    ti_mkdir_p(dir);
+    ti_rules_dir(dir, sizeof(dir));
+    ti_mkdir_p(dir);
 
-    int ok_cnt = 0, fail_cnt = 0, et_ok = 0;
+    int ok_cnt = 0, fail_cnt = 0, wanted = 0, et_new = 0;
     for (int i = 0; i < TI_FEED_COUNT; i++) {
-        const char *url = getenv(k_feed_env[i]);
-        if (url && strcmp(url, "disabled") == 0) continue;
-        if (!url || !url[0]) url = k_feed_urls[i];
-
+        char url[512], path[512];
+        int from = ti_feed_url(i, url, sizeof(url));
+        ti_feed_path(i, path, sizeof(path));
+        if (from == -1) { info[i].state = TI_STATE_OFF; continue; }
+        if (from == -2) {
+            info[i].state = TI_STATE_NEEDS_KEY;
+            ti_load_feed(&fresh, i, &info[i]);
+            continue;
+        }
+        wanted++;
         platform_mutex_lock(&g_ti_lock);
-        snprintf(g_ti_status, sizeof(g_ti_status), "Fetching %s (%d/%d)...",
-                 k_feed_names[i], i + 1, TI_FEED_COUNT);
+        int stop = g_ti_stop;
+        snprintf(g_ti_status, sizeof(g_ti_status), "Fetching %s (%d/%d)...", k_feed_names[i], i + 1, TI_FEED_COUNT);
         platform_mutex_unlock(&g_ti_lock);
+        if (stop) break;
 
-        char *buf = NULL;
-        size_t blen = 0;
-        if (ti_http_get(url, &buf, &blen) == 0 && buf && blen > 0) {
-            if (i == TI_FEED_ET_RULES) {
-                ti_mkdir_p(rdir);
-                char rpath[512];
-                snprintf(rpath, sizeof(rpath), "%s/%s", rdir, k_feed_files[i]);
-                ti_write_file(rpath, buf, blen);
-                et_ok = 1;
+        time_t age = time(NULL) - ti_file_time(path);
+        int got = from == 0 && age >= 0 && age < min_age;
+        if (!got) {
+            char *buf = NULL;
+            size_t blen = 0;
+            int http = 0;
+            if (ti_http_get(url, &buf, &blen, &http) != 0 || !buf) {
+                if (http == 401 || http == 403)
+                    snprintf(info[i].error, sizeof(info[i].error), "Refused by the server (HTTP %d)%s", http,
+                             i == TI_FEED_THREATFOX || i == TI_FEED_URLHAUS ? ": check the abuse.ch key" : "");
+                else if (http >= 300)
+                    snprintf(info[i].error, sizeof(info[i].error), "The server answered HTTP %d", http);
+                else
+                    snprintf(info[i].error, sizeof(info[i].error), "No connection, or the download was cut off");
+            } else if (!ti_body_ok(i, buf, blen)) {
+                snprintf(info[i].error, sizeof(info[i].error), "The answer is not a list; the previous one stays in use");
             } else {
-                char cpath[512];
-                snprintf(cpath, sizeof(cpath), "%s/%s", dir, k_feed_files[i]);
-                ti_write_file(cpath, buf, blen);
-                ti_parse_into_store(&fresh, (TiFeedKind)i, buf, blen);
+                if (i == TI_FEED_THREATFOX) {
+                    char *all = ti_threatfox_merge(path, buf, &blen);
+                    if (all) { free(buf); buf = all; }
+                }
+                size_t olen = 0;
+                char *old = i == TI_FEED_ET_RULES ? ti_read_file(path, &olen) : NULL;
+                int same = old && olen == blen && memcmp(old, buf, blen) == 0;
+                free(old);
+                got = ti_write_file(path, buf, blen) == 0;
+                if (!got) snprintf(info[i].error, sizeof(info[i].error), "The list could not be saved on this machine");
+                if (got && i == TI_FEED_ET_RULES) et_new = !same;
             }
             free(buf);
-            ok_cnt++;
-        } else {
-            /* Fall back to existing cached copy if network fetch fails */
-            if (i < TI_FEED_ET_RULES) {
-                char cpath[512];
-                snprintf(cpath, sizeof(cpath), "%s/%s", dir, k_feed_files[i]);
-                size_t clen = 0;
-                char *cbuf = ti_read_file(cpath, &clen);
-                if (cbuf) {
-                    ti_parse_into_store(&fresh, (TiFeedKind)i, cbuf, clen);
-                    free(cbuf);
-                }
-            }
-            fail_cnt++;
         }
+        info[i].state = got ? TI_STATE_OK : TI_STATE_FAILED;
+        if (got) ok_cnt++; else fail_cnt++;
+        ti_load_feed(&fresh, i, &info[i]);
     }
 
-    ti_rules_updated_cb_t cb = g_ti_rules_cb;
     platform_mutex_lock(&g_ti_lock);
+    g_ti_syncing = 0;
+    if (g_ti_stop) {
+        platform_mutex_unlock(&g_ti_lock);
+        ti_store_free(&fresh);
+        return ok_cnt;
+    }
     ti_store_free(&g_ti);
     g_ti = fresh;
     g_ti_inited = 1;
+    memcpy(g_ti_feeds, info, sizeof(info));
     g_ti_feeds_ok = ok_cnt;
     g_ti_feeds_fail = fail_cnt;
-    g_ti_et_dl = et_ok;
-    g_ti_last_sync = time(NULL);
+    g_ti_et_dl = info[TI_FEED_ET_RULES].state == TI_STATE_OK;
     snprintf(g_ti_status, sizeof(g_ti_status),
-             "Synced %d/%d · %d IP · %d CIDR · %d DOM · %d JA3",
-             ok_cnt, TI_FEED_COUNT, g_ti.ip_count, g_ti.cidr_count,
+             "%d of %d lists up to date · %d IP · %d CIDR · %d DOM · %d JA3",
+             ok_cnt, wanted, g_ti.ip_count, g_ti.cidr_count,
              g_ti.dom_count, g_ti.ja3_count + g_ti.ja3s_count);
-    g_ti_syncing = 0;
+    ti_rules_updated_cb_t cb = et_new ? g_ti_rules_cb : NULL;
+    g_ti_in_cb = cb != NULL;
     platform_mutex_unlock(&g_ti_lock);
 
-    if (et_ok && cb) cb();
+    if (cb) {
+        cb();
+        platform_mutex_lock(&g_ti_lock);
+        g_ti_in_cb = 0;
+        platform_mutex_unlock(&g_ti_lock);
+    }
     return ok_cnt;
 }
 
+int threat_intel_sync_now(void) {
+    return ti_begin() ? ti_sync(TI_FLOOR_SEC) : 0;
+}
+
 static void *ti_sync_thread(void *arg) {
-    (void)arg;
-    threat_intel_sync_now();
+    ti_sync((int)(intptr_t)arg);
     return NULL;
 }
 
-int threat_intel_sync_async(void) {
-    ti_lock_ensure();
-    if (g_ti_syncing) return 1;
+int threat_intel_sync_async(int min_age_sec) {
+    if (!ti_begin()) return 1;
+    if (min_age_sec < TI_FLOOR_SEC) min_age_sec = TI_FLOOR_SEC;
     platform_thread_t th;
-    if (platform_thread_create(&th, ti_sync_thread, NULL) == 0) {
+    if (platform_thread_create(&th, ti_sync_thread, (void *)(intptr_t)min_age_sec) == 0) {
         pthread_detach(th);
         return 0;
     }
+    platform_mutex_lock(&g_ti_lock);
+    g_ti_syncing = 0;
+    platform_mutex_unlock(&g_ti_lock);
     return -1;
+}
+
+int threat_intel_due(int max_age_sec) {
+    char url[512], path[512];
+    for (int i = 0; i < TI_FEED_COUNT; i++) {
+        if (ti_feed_url(i, url, sizeof(url)) < 0) continue;
+        ti_feed_path(i, path, sizeof(path));
+        time_t age = time(NULL) - ti_file_time(path);
+        if (age < 0 || age >= max_age_sec) return 1;
+    }
+    return 0;
 }
 
 int threat_intel_check_ip(uint32_t ip_be, char *source_out, size_t ssz,
@@ -997,7 +1246,19 @@ void threat_intel_get_stats(ThreatIntelStats *out) {
     out->feeds_ok = g_ti_feeds_ok;
     out->feeds_failed = g_ti_feeds_fail;
     out->et_rules_downloaded = g_ti_et_dl;
-    out->last_sync = g_ti_last_sync;
+    memcpy(out->feeds, g_ti_feeds, sizeof(out->feeds));
+    char url[512];
+    for (int i = 0; i < TI_FEED_COUNT; i++) {
+        out->feeds[i].name = k_feed_names[i];
+        int from = ti_feed_url(i, url, sizeof(url));      /* the key may have been entered since */
+        if (from == -1) out->feeds[i].state = TI_STATE_OFF;
+        else if (from == -2) out->feeds[i].state = TI_STATE_NEEDS_KEY;
+        else if (out->feeds[i].state == TI_STATE_NEEDS_KEY || out->feeds[i].state == TI_STATE_OFF)
+            out->feeds[i].state = TI_STATE_WAITING;
+        else if (out->feeds[i].state == TI_STATE_WAITING && out->feeds[i].updated)
+            out->feeds[i].state = TI_STATE_OK;
+        if (out->feeds[i].updated > out->last_sync) out->last_sync = out->feeds[i].updated;
+    }
     snprintf(out->status, sizeof(out->status), "%s", g_ti_status);
     platform_mutex_unlock(&g_ti_lock);
 }

@@ -25,6 +25,7 @@
 #include "storage.h"
 #include "telemetry_log.h"
 #include "threat_intel.h"
+#include "feed_update.h"
 
 #include <errno.h>
 #include <fcntl.h>
@@ -246,6 +247,7 @@ void lab_engine_stop(void) {
     dossier_cleanup();
     aegis_cleanup();
     arp_block_cleanup();
+    feed_update_stop();
     portscan_cleanup();
     full_monitor_cleanup();
     atlas_cleanup();

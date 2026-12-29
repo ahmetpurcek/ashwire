@@ -26,6 +26,7 @@ traffic, mock endpoint agents. No live network is used.
 | `lab_agents` | Is what agents report attributed to the right machine? |
 | `lab_response` | What does AEGIS remember across restarts? |
 | `lab_restart` | What survives a restart or crash of the real `ashwire` binary? |
+| `lab_feeds` | Do threat lists, rules and CVE data stay right when downloads fail, stop halfway or bring only a part? |
 
 ## Reading the result
 

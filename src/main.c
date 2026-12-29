@@ -44,6 +44,7 @@
 #include "tls_decrypt.h"
 #include "flight_rec.h"
 #include "cve_update.h"
+#include "feed_update.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -559,6 +560,7 @@ int main(int argc, char *argv[]) {
     dossier_cleanup();
     aegis_cleanup();
     arp_block_cleanup();
+    feed_update_stop();
     portscan_cleanup();
     /* The capture thread feeds ATLAS: stop it first. */
     full_monitor_cleanup();

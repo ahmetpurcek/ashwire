@@ -8,7 +8,9 @@
 #ifndef CVE_UPDATE_H
 #define CVE_UPDATE_H
 
+#include <stdatomic.h>
 #include <stddef.h>
+#include <time.h>
 
 typedef struct {
     int  rules;
@@ -18,6 +20,7 @@ typedef struct {
     int  kev_only_added;
     int  epss_entries;
     int  pages;
+    int  kept;          /* rows taken over from the previous file */
     char out_path[256];
 } CveUpdateStats;
 
@@ -30,6 +33,15 @@ int cve_update_run(const char *nvd_src, const char *kev_src,
                    const char *epss_src, const char *out_path,
                    int max_pages, int verbose,
                    CveUpdateStats *stats, char *err, size_t err_sz);
+
+/* The same, given up soon after *cancel becomes non-zero. */
+int cve_update_run_until(const char *nvd_src, const char *kev_src,
+                         const char *epss_src, const char *out_path,
+                         int max_pages, int verbose, const atomic_int *cancel,
+                         CveUpdateStats *stats, char *err, size_t err_sz);
+
+/* Until when the file knows every NVD change, 0 = unknown. */
+time_t cve_update_complete_to(const char *path);
 
 /* Default data feed URLs (NVD uses rolling recent 120-day window, never 1999 startIndex=0) */
 #define CVE_NVD_RECENT_MAGIC "auto:recent"

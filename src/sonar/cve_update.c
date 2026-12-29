@@ -315,6 +315,8 @@ static const char *strip_file_scheme(const char *src) {
     return src;
 }
 
+static _Thread_local const atomic_int *t_cancel;    /* of the update this thread runs */
+
 static int http_fetch_depth(const char *url, int depth, char **out,
                             size_t *out_len, char *err, size_t errsz) {
     if (depth > 3) {
@@ -400,13 +402,13 @@ static int http_fetch_depth(const char *url, int depth, char **out,
     for (;;) {
         int n = conn_read_some(&c, chunk, sizeof(chunk));
         if (n <= 0) break;
-        if (gb_append(&rb, chunk, (size_t)n) != 0) {
+        if ((t_cancel && *t_cancel) || gb_append(&rb, chunk, (size_t)n) != 0) {
             free(rb.p);
 #ifdef HAVE_OPENSSL
             if (ssl) { SSL_free(ssl); SSL_CTX_free(ctx); }
 #endif
             close(fd);
-            snprintf(err, errsz, "response too large");
+            snprintf(err, errsz, t_cancel && *t_cancel ? "stopped" : "response too large");
             return -1;
         }
     }
@@ -462,6 +464,12 @@ static int http_fetch_depth(const char *url, int depth, char **out,
         }
     }
 
+    if (strncmp(rb.p, "HTTP/", 5) == 0 && atoi(rb.p + 9) >= 400) {
+        snprintf(err, errsz, "%s answered HTTP %d", host, atoi(rb.p + 9));
+        free(rb.p);
+        return -1;
+    }
+
     /* Transfer-Encoding: chunked */
     const char *hdr_end = mem_find(rb.p, rb.len, "\r\n\r\n");
     if (hdr_end) {
@@ -484,6 +492,12 @@ static int http_fetch_depth(const char *url, int depth, char **out,
         }
         const char *body = hdr_end + 4;
         size_t blen = rb.len - (size_t)(body - rb.p);
+        const char *cl = mem_find_ci(rb.p, hlen, "\r\ncontent-length:");
+        if (cl && strtoull(cl + 17, NULL, 10) != blen) {
+            snprintf(err, errsz, "the download from %s was cut off", host);
+            free(rb.p);
+            return -1;
+        }
         char *res = (char *)malloc(blen + 1);
         if (!res) { free(rb.p); snprintf(err, errsz, "out of memory"); return -1; }
         memcpy(res, body, blen); res[blen] = '\0';
@@ -1077,6 +1091,7 @@ typedef struct {
     CveUpdateStats stats;
     int            write_error;
     int            page_objs;
+    StrMap         done;        /* CVEs this run has an answer for: older rows of these are replaced */
 } UpdCtx;
 
 static void write_rule(UpdCtx *ctx, const char *aliases, const char *svc,
@@ -1110,6 +1125,18 @@ static int cpe_parse(const char *crit, char *vendor, size_t vn,
     char tok[160];
     int ti = 0;
     int done = 0;
+
+    /* A plug-in of a web site or an app on a phone never shows up in a service banner. */
+    static const char *const unseen[] = { "wordpress", "joomla\\!", "joomla", "drupal", "android", "iphone_os", "chrome", "firefox" };
+    int colons = 0;
+    for (const char *q = p; *q; q++) {
+        if (*q == '\\' && q[1]) { q++; continue; }
+        if (*q != ':' || ++colons != 8) continue;            /* target_sw */
+        size_t l = strcspn(q + 1, ":");
+        for (size_t i = 0; i < sizeof(unseen) / sizeof(unseen[0]); i++)
+            if (strlen(unseen[i]) == l && strncasecmp(q + 1, unseen[i], l) == 0) return 0;
+        break;
+    }
 
     while (!done) {
         char c = *p;
@@ -1179,6 +1206,22 @@ static void build_aliases(const char *vendor, const char *product, char *out, si
         copy_str(out, n, lowv);
         return;
     }
+    /* Names NVD uses that no server ever says about itself */
+    static const struct { const char *vendor, *product, *aliases; } said[] = {
+        { "apache",    "http server",                   "apache httpd|httpd|apache" },
+        { "apache",    "tomcat",                        "apache tomcat|tomcat|apache-coyote" },
+        { "microsoft", "internet information services", "microsoft-iis|iis" },
+        { "microsoft", "internet information server",   "microsoft-iis|iis" },
+        { "dropbear ssh project", "dropbear ssh",       "dropbear" },
+        { "dropbear_ssh_project", "dropbear ssh",       "dropbear" },
+        { "samba",     "samba",                         "samba|smbd" },
+        { "postgresql", "postgresql",                   "postgresql|postgres" },
+    };
+    for (size_t i = 0; i < sizeof(said) / sizeof(said[0]); i++)
+        if (strcmp(lowv, said[i].vendor) == 0 && strcmp(lowp, said[i].product) == 0) {
+            copy_str(out, n, said[i].aliases);
+            return;
+        }
     /* vendor == product ise "redis redis" yerine yalniz "redis" yaz */
     if (!lowv[0] || strcmp(lowv, lowp) == 0) {
         copy_str(out, n, lowp);
@@ -1186,7 +1229,14 @@ static void build_aliases(const char *vendor, const char *product, char *out, si
     }
     snprintf(out, n, "%s %s", lowv, lowp);
     /* urun tek basina da takma ad olsun */
-    if (strlen(lowp) >= 4) {
+    static const char *const common[] = {                    /* would match everybody's banner */
+        "server", "http server", "web server", "webserver", "ftp server", "ftpd", "mail server", "smtp server", "client",
+        "manager", "agent", "gateway", "proxy", "router", "firewall", "engine", "core", "admin", "portal", "framework",
+        "http", "https", "sshd", "ssh server", "service", "server manager", "application server", "firmware", "linux", "windows"
+    };
+    int plain = 0;
+    for (size_t i = 0; i < sizeof(common) / sizeof(common[0]); i++) plain |= strcmp(lowp, common[i]) == 0;
+    if (strlen(lowp) >= 4 && !plain) {
         size_t cur = strlen(out);
         if (cur + 1 + strlen(lowp) + 1 < n) {
             out[cur] = '|';
@@ -1210,6 +1260,7 @@ static int nvd_obj_cb(const char *obj, size_t len, void *ud) {
     const char *id = cve ? jstr(jget(cve, "id")) : NULL;
     if (!id || strncmp(id, "CVE-", 4) != 0) { jval_free(root); return 0; }
     ctx->stats.nvd_cves++;
+    map_put(&ctx->done, id, 1);
 
     /* Aciklama (tercihen Ingilizce) */
     char desc[256] = "";
@@ -1235,10 +1286,11 @@ static int nvd_obj_cb(const char *obj, size_t len, void *ud) {
     char sev[16] = "";
     JVal *metrics = jget(cve, "metrics");
     if (metrics && metrics->t == J_OBJ) {
-        static const char *const mk[3] = {
-            "cvssMetricV31", "cvssMetricV30", "cvssMetricV2"
+        /* Many new CVEs have a version 4 score only: without it they looked harmless. */
+        static const char *const mk[4] = {
+            "cvssMetricV31", "cvssMetricV30", "cvssMetricV40", "cvssMetricV2"
         };
-        for (int m = 0; m < 3 && cvss <= 0.0f; m++) {
+        for (int m = 0; m < 4 && cvss <= 0.0f; m++) {
             JVal *arr = jget(metrics, mk[m]);
             if (!arr || arr->t != J_ARR) continue;
             for (int i = 0; i < arr->nitems && cvss <= 0.0f; i++) {
@@ -1302,6 +1354,7 @@ static int nvd_obj_cb(const char *obj, size_t len, void *ud) {
                         continue;
                     char range[96];
                     build_range(cm, cpever, range, sizeof(range));
+                    if (strcmp(range, "*") == 0) continue;     /* says nothing about a version: never matches */
                     char aliases[180];
                     build_aliases(vendor, product, aliases, sizeof(aliases));
                     write_rule(ctx, aliases, "*", range, id, cvss, sev,
@@ -1339,6 +1392,46 @@ static const char *base_name(const char *path) {
     return s ? s + 1 : path;
 }
 
+/* The file remembers up to when it knows every change ("# complete to: <unix>"). */
+time_t cve_update_complete_to(const char *path) {
+    FILE *f = path ? fopen(path, "r") : NULL;
+    long long t = 0;
+    char line[256];
+    for (int i = 0; f && i < 8 && fgets(line, sizeof(line), f); i++)
+        if (sscanf(line, "# complete to: %lld", &t) == 1) break;
+    if (f) fclose(f);
+    return t > 0 && t <= (long long)time(NULL) ? (time_t)t : 0;
+}
+
+/* Rows of CVEs that did not change since the last update stay, with today's
+ * KEV and EPSS. A KEV-only row is written anew further down. */
+static void keep_old_rows(UpdCtx *ctx, const char *path) {
+    FILE *f = fopen(path, "r");
+    char line[2048];
+    while (f && fgets(line, sizeof(line), f)) {
+        char *c[10], *p = line;
+        int n = 0;
+        line[strcspn(line, "\r\n")] = '\0';
+        if (line[0] == '#') continue;
+        while (n < 10 && p) {
+            c[n++] = p;
+            p = strchr(p, '\t');
+            if (p) *p++ = '\0';
+        }
+        if (n != 10 || strcmp(c[2], "unverified") == 0 || map_get(&ctx->done, c[3]) >= 0) continue;
+        int kev = atoi(c[6]), ki = map_get(ctx->kev_map, c[3]), ei = map_get(ctx->epss_map, c[3]);
+        if (ctx->nkev) kev = ki >= 0;
+        if (ki >= 0) ctx->kev[ki].seen = 1;
+        const char *desc = c[8];
+        char d[240];
+        if (kev && strncmp(desc, "[KEV] ", 6) != 0) { snprintf(d, sizeof(d), "[KEV] %s", desc); desc = d; }
+        write_rule(ctx, c[0], c[1], c[2], c[3], (float)atof(c[4]), c[5], kev,
+                   ei >= 0 ? ctx->epss[ei].epss : (float)atof(c[7]), desc, c[9]);
+        ctx->stats.kept++;
+    }
+    if (f) fclose(f);
+}
+
 void cve_update_build_recent_nvd_url(int days_back, char *out, size_t out_sz) {
     if (!out || out_sz == 0) return;
     if (days_back < 1) days_back = 1;
@@ -1361,6 +1454,21 @@ int cve_update_run(const char *nvd_src, const char *kev_src,
                    const char *epss_src, const char *out_path,
                    int max_pages, int verbose,
                    CveUpdateStats *stats, char *err, size_t errsz) {
+    return cve_update_run_until(nvd_src, kev_src, epss_src, out_path, max_pages, verbose, NULL, stats, err, errsz);
+}
+
+static int wait_unless(const atomic_int *cancel, int sec) {
+    for (int i = 0; i < sec * 10; i++) {
+        if (cancel && *cancel) return 0;
+        usleep(100000);
+    }
+    return 1;
+}
+
+int cve_update_run_until(const char *nvd_src, const char *kev_src,
+                         const char *epss_src, const char *out_path,
+                         int max_pages, int verbose, const atomic_int *cancel,
+                         CveUpdateStats *stats, char *err, size_t errsz) {
     if (err && errsz) err[0] = '\0';
     if (stats) memset(stats, 0, sizeof(*stats));
     if (!out_path || !out_path[0]) {
@@ -1369,6 +1477,9 @@ int cve_update_run(const char *nvd_src, const char *kev_src,
     }
 
     char resolved_nvd[1200] = "";
+    int merge = 0, recent = 0, complete = 0;
+    t_cancel = cancel;
+    const time_t started = time(NULL);
     if (nvd_src && strcmp(nvd_src, CVE_NVD_RECENT_MAGIC) == 0) {
         const char *compact_feed = getenv("ASHWIRE_CVE_FEED_URL");
         if (compact_feed && compact_feed[0]) {
@@ -1398,10 +1509,23 @@ int cve_update_run(const char *nvd_src, const char *kev_src,
             }
             free(fbuf);
         }
-        cve_update_build_recent_nvd_url(120, resolved_nvd, sizeof(resolved_nvd));
+        /* Only what changed since the last complete update, a day of overlap included. */
+        time_t from = cve_update_complete_to(out_path);
+        long days = from ? (long)((time(NULL) - from) / 86400) + 1 : 120;
+        merge = from && days < 120;
+        cve_update_build_recent_nvd_url(merge ? (int)days : 120, resolved_nvd, sizeof(resolved_nvd));
+        const char *mirror = getenv("ASHWIRE_NVD_URL");
+        if (mirror && mirror[0]) {
+            char q[600];
+            snprintf(q, sizeof(q), "%s", strchr(resolved_nvd, '?'));
+            snprintf(resolved_nvd, sizeof(resolved_nvd), "%.500s%s", mirror, q);
+        }
         nvd_src = resolved_nvd;
+        recent = 1;
     }
 
+    UpdCtx ctx;
+    memset(&ctx, 0, sizeof(ctx));
     KevEntry *kev_arr = NULL;
     int kev_count = 0, kev_cap = 0;
     StrMap kev_map;
@@ -1456,8 +1580,6 @@ int cve_update_run(const char *nvd_src, const char *kev_src,
         goto fail;
     }
 
-    UpdCtx ctx;
-    memset(&ctx, 0, sizeof(ctx));
     ctx.fp = fp;
     ctx.kev = kev_arr; ctx.nkev = kev_count; ctx.kev_map = &kev_map;
     ctx.epss = epss_arr; ctx.nepss = epss_count; ctx.epss_map = &epss_map;
@@ -1467,7 +1589,7 @@ int cve_update_run(const char *nvd_src, const char *kev_src,
     gmtime_r(&now, &tmv);
     char ts[40];
     strftime(ts, sizeof(ts), "%Y-%m-%dT%H:%M:%SZ", &tmv);
-    fprintf(fp, "# ashwire-nvd v1\n");
+    fprintf(fp, "# ashwire-nvd v1\n# complete to: %-12lld\n", 0LL);
     fprintf(fp, "# generated: %s\n", ts);
     fprintf(fp, "# source: NVD/KEV/EPSS (ashwire --update-db)\n");
 
@@ -1479,6 +1601,11 @@ int cve_update_run(const char *nvd_src, const char *kev_src,
         int page = 0;
         for (;;) {
             if (max_pages > 0 && page >= max_pages) break;
+            if (cancel && *cancel) {
+                snprintf(err, errsz, "stopped");
+                fclose(fp); unlink(tmp_path);
+                goto fail;
+            }
             char page_url[1200];
             if (remote) {
                 if (page == 0) copy_str(page_url, sizeof(page_url), nvd_src);
@@ -1488,7 +1615,10 @@ int cve_update_run(const char *nvd_src, const char *kev_src,
             }
             char *buf = NULL; size_t blen = 0;
             char ferr[200] = "";
-            if (fetch_url(page_url, &buf, &blen, ferr, sizeof(ferr)) != 0) {
+            int tries = 0;
+            while (fetch_url(page_url, &buf, &blen, ferr, sizeof(ferr)) != 0 && remote &&
+                   ++tries < 3 && wait_unless(cancel, 6)) {}
+            if (!buf) {
                 snprintf(err, errsz, "failed to fetch NVD feed: %s", ferr);
                 fclose(fp); unlink(tmp_path);
                 goto fail;
@@ -1512,14 +1642,17 @@ int cve_update_run(const char *nvd_src, const char *kev_src,
             if (verbose)
                 fprintf(stderr, "[UPDATE-DB] NVD sayfa %d: %d CVE\n",
                         page, ctx.page_objs);
-            if (!remote || ctx.page_objs == 0) break;
+            if (!remote) break;
             start += ctx.page_objs;
-            if (total > 0 && start >= total) break;
+            if (total >= 0 && start >= total) { complete = 1; break; }
+            if (ctx.page_objs == 0) break;
             if (max_pages > 0 && page >= max_pages) break;
             /* NVD API hiz siniri (API anahtarsiz ~5 istek/30 sn) */
-            sleep(6);
+            wait_unless(cancel, 6);
         }
     }
+
+    if (merge) keep_old_rows(&ctx, out_path);
 
     /* 5) Record KEV-only entries with explicit "unverified" version marker (NEVER "*" wildcard,
      * so patched versions do not suffer false-positive KEV floods). */
@@ -1548,6 +1681,13 @@ int cve_update_run(const char *nvd_src, const char *kev_src,
     }
 
     int werr = ctx.write_error;
+    if (recent && merge && !complete) {
+        snprintf(err, errsz, "NVD sent only a part of the changes; the previous data stays in use");
+        fclose(fp); unlink(tmp_path);
+        goto fail;
+    }
+    if (fseek(fp, 0, SEEK_SET) == 0)              /* over the placeholder, same length */
+        fprintf(fp, "# ashwire-nvd v1\n# complete to: %-12lld\n", complete && recent ? (long long)started : 0LL);
     if (fclose(fp) != 0 || werr) {
         snprintf(err, errsz, "output write error: %s", tmp_path);
         unlink(tmp_path);
@@ -1570,6 +1710,7 @@ int cve_update_run(const char *nvd_src, const char *kev_src,
     free(epss_arr);
     map_free(&kev_map);
     map_free(&epss_map);
+    map_free(&ctx.done);
     return 0;
 
 fail:
@@ -1577,5 +1718,6 @@ fail:
     free(epss_arr);
     map_free(&kev_map);
     map_free(&epss_map);
+    map_free(&ctx.done);
     return -1;
 }

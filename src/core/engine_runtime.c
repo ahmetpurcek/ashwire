@@ -10,6 +10,7 @@
 #include "arp_scanner.h"
 #include "demo.h"
 #include "platform.h"
+#include "feed_update.h"
 #include "restore.h"
 #include "scope_manager.h"
 #include "siphon.h"
@@ -184,6 +185,8 @@ void engine_runtime_tick(double now_sec) {
             if (g_last_aegis_ts != 0.0) restore_tick(snap);
             free(snap);
         }
+
+        feed_update_tick(now_sec);
 
         static int cycle;
         if (++cycle % 15 == 0) {

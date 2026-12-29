@@ -22,24 +22,32 @@
 #define NVD_LINE_MAX   2048
 #define NVD_RULE_MIN   32
 
+/* Texts live in blocks of their own. One CVE fills many rows in a row with the
+ * same texts, which are kept once: a year of NVD would not fit otherwise. */
 typedef struct {
-    char          product_aliases[160];
-    char          service_hints[48];
-    char          version_range[96];
-    char          cve_id[20];
+    const char   *product_aliases;
+    const char   *service_hints;
+    const char   *version_range;
+    const char   *cve_id;
+    const char   *severity;
+    const char   *description;
+    const char   *recommendation;
     float         cvss;
-    char          severity[10];
-    unsigned char kev;
     float         epss;
-    char          description[200];
-    char          recommendation[128];
+    unsigned char kev;
 } NvdRule;
+
+typedef struct TextBlock { struct TextBlock *next; size_t used, cap; char text[]; } TextBlock;
+typedef struct { unsigned int word; int rule; } WordRef;     /* first word of an alias -> rule */
 
 static platform_mutex_t g_lock;
 static int              g_lock_ready = 0;
 static NvdRule         *g_rules = NULL;
 static int              g_count = 0;
 static int              g_cap = 0;
+static TextBlock       *g_text = NULL;
+static WordRef         *g_words = NULL;
+static int              g_word_count = 0;
 static CveNvdInfo       g_info;
 
 /* ================= Yardimcilar ================= */
@@ -145,11 +153,71 @@ static int version_matches(const char *version, const char *range) {
 /* ================= Yukleyici ================= */
 
 static void db_clear_locked(void) {
+    while (g_text) { TextBlock *n = g_text->next; free(g_text); g_text = n; }
+    free(g_words);
+    g_words = NULL;
+    g_word_count = 0;
     free(g_rules);
     g_rules = NULL;
     g_count = 0;
     g_cap = 0;
     memset(&g_info, 0, sizeof(g_info));
+}
+
+static const char *text_keep(const char *s, const char *prev) {
+    if (prev && strcmp(prev, s) == 0) return prev;
+    size_t n = strlen(s) + 1;
+    if (!g_text || g_text->used + n > g_text->cap) {
+        size_t cap = 256u * 1024u;
+        TextBlock *b = (TextBlock *)malloc(sizeof(*b) + cap);
+        if (!b) return "";
+        b->next = g_text; b->used = 0; b->cap = cap;
+        g_text = b;
+    }
+    char *d = g_text->text + g_text->used;
+    memcpy(d, s, n);
+    g_text->used += n;
+    return d;
+}
+
+/* Reads the next word (letters and digits) of a lower-case text. 0 = no more. */
+static unsigned int next_word(const char **p) {
+    while (**p && !isalnum((unsigned char)**p)) (*p)++;
+    if (!**p) return 0;
+    unsigned int h = 2166136261u;
+    for (; isalnum((unsigned char)**p); (*p)++) h = (h ^ (unsigned char)**p) * 16777619u;
+    return h ? h : 1;
+}
+
+static int word_cmp(const void *a, const void *b) {
+    const WordRef *x = (const WordRef *)a, *y = (const WordRef *)b;
+    if (x->word != y->word) return x->word < y->word ? -1 : 1;
+    return (x->rule > y->rule) - (x->rule < y->rule);
+}
+
+/* An alias matches only as whole words, so its first word is one of the product's words. */
+static void index_build_locked(void) {
+    int cap = 0;
+    for (int i = 0; i < g_count; i++) {
+        const char *p = g_rules[i].product_aliases;
+        while (p && *p) {
+            const char *q = p;
+            unsigned int w = next_word(&q);
+            if (w) {
+                if (g_word_count == cap) {
+                    int nc = cap ? cap * 2 : 1024;
+                    WordRef *nw = (WordRef *)realloc(g_words, (size_t)nc * sizeof(*nw));
+                    if (!nw) return;
+                    g_words = nw; cap = nc;
+                }
+                g_words[g_word_count].word = w;
+                g_words[g_word_count++].rule = i;
+            }
+            p = strchr(p, '|');
+            if (p) p++;
+        }
+    }
+    if (g_word_count) qsort(g_words, (size_t)g_word_count, sizeof(*g_words), word_cmp);
 }
 
 static int db_push_locked(const NvdRule *r) {
@@ -209,24 +277,25 @@ static int db_parse_file_locked(const char *path) {
         float cvss = strtof(cols[4], &endp);
         if (endp == cols[4] || cvss < 0.0f || cvss > 10.0f) cvss = 0.0f;
 
+        static const NvdRule none;
+        const NvdRule *prev = g_count ? &g_rules[g_count - 1] : &none;
         NvdRule r;
         memset(&r, 0, sizeof(r));
-        to_lower_copy(r.product_aliases, sizeof(r.product_aliases), cols[0]);
-        to_lower_copy(r.service_hints, sizeof(r.service_hints),
-                      cols[1][0] ? cols[1] : "*");
-        copy_str(r.version_range, sizeof(r.version_range), cols[2]);
-        copy_str(r.cve_id, sizeof(r.cve_id), cols[3]);
+        char lo[192];
+        to_lower_copy(lo, 160, cols[0]);
+        r.product_aliases = text_keep(lo, prev->product_aliases);
+        to_lower_copy(lo, 48, cols[1][0] ? cols[1] : "*");
+        r.service_hints = text_keep(lo, prev->service_hints);
+        r.version_range = text_keep(cols[2], prev->version_range);
+        r.cve_id = text_keep(cols[3], prev->cve_id);
         r.cvss = cvss;
-        if (cols[5][0])
-            copy_str(r.severity, sizeof(r.severity), cols[5]);
-        else
-            copy_str(r.severity, sizeof(r.severity), cve_db_severity_from_cvss(cvss));
+        r.severity = text_keep(cols[5][0] ? cols[5] : cve_db_severity_from_cvss(cvss), prev->severity);
         r.kev = (unsigned char)(atoi(cols[6]) ? 1 : 0);
         r.epss = (float)atof(cols[7]);
         if (r.epss < 0.0f) r.epss = 0.0f;
         if (r.epss > 1.0f) r.epss = 1.0f;
-        copy_str(r.description, sizeof(r.description), cols[8]);
-        copy_str(r.recommendation, sizeof(r.recommendation), cols[9]);
+        r.description = text_keep(cols[8], prev->description);
+        r.recommendation = text_keep(cols[9], prev->recommendation);
 
         if (db_push_locked(&r)) {
             added++;
@@ -291,6 +360,7 @@ static int db_reload_locked(void) {
     char path[512] = {0};
     if (find_nvd_db_path(path, sizeof(path))) {
         int n = db_parse_file_locked(path);
+        index_build_locked();
         if (n >= 0) {
             g_info.loaded = 1;
             g_info.rule_count = g_count;
@@ -363,16 +433,34 @@ static void note_add_or_enrich(const NvdRule *r, VulnerabilityNote *out,
     }
 }
 
+static int int_cmp(const void *a, const void *b) {
+    int x = *(const int *)a, y = *(const int *)b;
+    return (x > y) - (x < y);
+}
+
 static int match_primary_locked(const char *prod_lo, const char *svc_lo,
                                 const char *version, VulnerabilityNote *out,
                                 int *found, int max_out, int *added) {
-    for (int i = 0; i < g_count; i++) {
-        const NvdRule *r = &g_rules[i];
-        if (!product_matches_aliases(prod_lo, r->product_aliases)) continue;
-        if (!service_matches_hints(svc_lo, r->service_hints)) continue;
-        if (!version_matches(version, r->version_range)) continue;
-        note_add_or_enrich(r, out, found, max_out, added);
+    /* Rules that share a word with the product, each once, in file order */
+    int cand[4096], n = 0;
+    const char *p = prod_lo;
+    for (unsigned int w; (w = next_word(&p)) != 0; ) {
+        int lo = 0, hi = g_word_count;
+        while (lo < hi) {
+            int mid = (lo + hi) / 2;
+            if (g_words[mid].word < w) lo = mid + 1; else hi = mid;
+        }
+        for (; lo < g_word_count && g_words[lo].word == w; lo++) {
+            const NvdRule *r = &g_rules[g_words[lo].rule];
+            if (n < (int)(sizeof(cand) / sizeof(cand[0])) && product_matches_aliases(prod_lo, r->product_aliases) &&
+                service_matches_hints(svc_lo, r->service_hints) && version_matches(version, r->version_range))
+                cand[n++] = g_words[lo].rule;
+        }
     }
+    if (n > 1) qsort(cand, (size_t)n, sizeof(cand[0]), int_cmp);
+    for (int i = 0; i < n; i++)
+        if (i == 0 || cand[i] != cand[i - 1])
+            note_add_or_enrich(&g_rules[cand[i]], out, found, max_out, added);
     return 0;
 }
 
