@@ -27,6 +27,7 @@ traffic, mock endpoint agents. No live network is used.
 | `lab_response` | What does AEGIS remember across restarts? |
 | `lab_restart` | What survives a restart or crash of the real `ashwire` binary? |
 | `lab_feeds` | Do threat lists, rules and CVE data stay right when downloads fail, stop halfway or bring only a part? |
+| `lab_routers` | Are periodic calls, slow scans and uploads judged right when only a router's NetFlow/IPFIX records tell of them? |
 
 ## Reading the result
 

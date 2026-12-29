@@ -125,6 +125,10 @@ typedef struct {
     int      learned;   /* learning time has passed and there is a day to compare with */
 } BehUpload;
 #define BEH_UPLOAD_FACTOR 3   /* above this many times the busiest day = not normal */
+/* Who counted the bytes. The same upload may be seen by several of them, so the
+ * device's volume is what the one that saw most of it counted, not the sum. */
+enum { BEH_UP_CAPTURE = 0, BEH_UP_ROUTER, BEH_UP_AGENT, BEH_UP_SOURCES };
+int  behavior_upload_add_from(int source, const char *host_ip, uint64_t bytes, double ts, BehUpload *out);
 int  behavior_upload_add(const char *host_ip, uint64_t bytes, double ts, BehUpload *out);
 
 /* sni_or_domain: NULL = not known, "" = a complete TLS handshake without a name. */

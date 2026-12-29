@@ -6,6 +6,7 @@
 #include "lab_client.h"
 #include "lab_traffic.h"
 
+#include "../../agent/core/agent_bytes.h"
 #include "agent_server.h"
 #include "platform.h"
 #include "scope_manager.h"
@@ -88,9 +89,52 @@ static void *beat(void *arg) {
     return NULL;
 }
 
+/* The agent's own arithmetic: the server adds up what it is told. */
+static AgentConn g_known[4], g_now[4];
+static int g_known_n;
+static uint64_t reported_bytes(int first, uint64_t least, uint64_t total, int *told) {
+    memset(g_now, 0, sizeof(g_now));
+    snprintf(g_now[0].dst_ip, sizeof(g_now[0].dst_ip), "198.18.9.9");
+    g_now[0].proto = 6; g_now[0].src_port = 40000; g_now[0].dst_port = 443; g_now[0].pid = 77;
+    g_now[0].tx_bytes = total;
+    ConnBytes due;
+    *told = conn_bytes_due(g_known, g_known_n, first, least, &g_now[0], &due);
+    g_known_n = conn_bytes_keep(g_known, g_known_n, g_now, 1, 1);
+    return *told ? due.tx : 0;
+}
+
+static void t_bytes_once(void) {
+    const uint64_t mb = 1024 * 1024;
+    int r;
+    uint64_t sum = 0;
+    LAB_CHECK(reported_bytes(1, CONN_REPORT_ALL, 900 * mb, &r) == 0 && r, "a connection older than the agent is listed, its old bytes are not");
+    sum += reported_bytes(0, CONN_REPORT_BUSY, 900 * mb + 40000, &r);
+    LAB_CHECK(!r, "40 KB more is not worth a message yet");
+    sum += reported_bytes(0, CONN_REPORT_BUSY, 900 * mb + 80000, &r);
+    LAB_CHECK(r && sum == 80000, "80 KB is (%llu)", (unsigned long long)sum);
+    sum += reported_bytes(0, CONN_REPORT_NEW, 903 * mb, &r);
+    LAB_CHECK(!r, "nothing is written down for it while the server is away");
+    sum += reported_bytes(0, CONN_REPORT_ALL, 0, &r);
+    LAB_CHECK(r && sum == 80000, "a login while the kernel gives no numbers adds nothing");
+    sum += reported_bytes(0, CONN_REPORT_ALL, 904 * mb, &r);
+    sum += reported_bytes(0, CONN_REPORT_ALL, 904 * mb, &r);
+    LAB_CHECK(r && sum == 4 * mb, "after three logins the server knows 4 MB (%.1f)", (double)sum / (double)mb);
+    LAB_CHECK(reported_bytes(0, CONN_REPORT_BUSY, 5000, &r) == 5000 && r, "a new connection on the same ports starts from zero");
+
+    /* The line breaks after the first of two entries. */
+    AgentConn cur[2] = {g_known[0], g_known[0]};
+    cur[1].src_port = 40001; cur[1].tx_bytes = 300;
+    g_known[1] = cur[1]; g_known_n = 2;
+    cur[0].tx_bytes = 700000; cur[1].tx_bytes = 800000;
+    g_known_n = conn_bytes_keep(g_known, g_known_n, cur, 2, 1);
+    LAB_CHECK(g_known_n == 2 && g_known[0].tx_bytes == 700000 && g_known[1].tx_bytes == 300,
+              "a broken line forgets only what was not sent");
+}
+
 int main(void) {
     static ScanResults scan;
     lab_isolate("lab_agents");
+    lab_boot("every byte once", t_bytes_once, 0);
     lab_engine_start();
     lab_office_scan(&scan, H_COUNT);
     lab_engine_set_devices(&scan);

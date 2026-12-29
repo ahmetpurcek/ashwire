@@ -654,6 +654,13 @@ static void as_handle_event(int slot_idx, const char *line) {
                               (tx_b > 0) ? (uint64_t)tx_b : total_b, proc, NULL);
         ids_ingest_remote_flow(sensor_id, sip, dip, (uint16_t)sp, (uint16_t)dp,
                                (uint8_t)pr, total_p, total_b);
+        if (dir == IDS_DIR_OUTBOUND && tx_b > 0 &&
+            ids_observe_upload(sensor_id, sip, dip, (uint16_t)sp, (uint16_t)dp, (uint64_t)tx_b)) {
+            platform_mutex_lock(&g_as_lock);
+            g_as_alerts++;
+            if (slot_idx >= 0 && slot_idx < AGENT_MAX_HOSTS) g_as_agents[slot_idx].info.alerts_raised++;
+            platform_mutex_unlock(&g_as_lock);
+        }
 
         if (ti_hit) {
             IdsGuiAlert al;

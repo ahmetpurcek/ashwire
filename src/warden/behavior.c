@@ -64,7 +64,7 @@ typedef struct {
     double   up_m2;
     /* Outbound bytes per local day */
     int      up_day;
-    uint64_t up_today;
+    uint64_t up_today[BEH_UP_SOURCES];
     uint64_t up_max;
     /* Time-of-Day / Day-of-Week baseline */
     uint32_t hour_hist[24];
@@ -92,6 +92,13 @@ typedef struct {
     time_t   last_alert_proc;
     time_t   last_alert_geo;
 } BehHost;
+
+static uint64_t beh_up_today(const BehHost *h) {
+    uint64_t most = 0;
+    for (int i = 0; i < BEH_UP_SOURCES; i++)
+        if (h->up_today[i] > most) most = h->up_today[i];
+    return most;
+}
 
 typedef struct {
     char     src_ip[46];
@@ -327,7 +334,7 @@ static void beh_collect_batch_locked(StorageBehProfile *profs, int *nprofs, int 
             profs[np].upload_mean  = h->up_mean;
             profs[np].upload_m2    = h->up_m2;
             profs[np].up_day       = h->up_day;
-            profs[np].up_today     = (long long)h->up_today;
+            profs[np].up_today     = (long long)beh_up_today(h);
             profs[np].up_max       = (long long)h->up_max;
             h->dirty = 0;
             np++;
@@ -456,7 +463,8 @@ void behavior_init(void) {
                 h->up_mean    = profs[i].upload_mean;
                 h->up_m2      = profs[i].upload_m2;
                 h->up_day     = profs[i].up_day;
-                h->up_today   = profs[i].up_today > 0 ? (uint64_t)profs[i].up_today : 0;
+                for (int k = 0; k < BEH_UP_SOURCES; k++)
+                    h->up_today[k] = profs[i].up_today > 0 ? (uint64_t)profs[i].up_today : 0;
                 h->up_max     = profs[i].up_max > 0 ? (uint64_t)profs[i].up_max : 0;
                 h->dirty      = 0;
             }
@@ -762,7 +770,7 @@ void behavior_observe_flow_at(const char *src_ip, const char *dst_ip,
             /* A device whose busiest day is known is measured by that day, as the
              * daily volume rule does: its nightly backup is no spike. */
             double usual = (double)h->up_max * BEH_UPLOAD_FACTOR;
-            if (thr < usual && (double)h->up_today <= usual) thr = usual;
+            if (thr < usual && (double)beh_up_today(h) <= usual) thr = usual;
             if (val > thr && (h->last_alert_exf == 0 || (now - h->last_alert_exf) >= 60)) {
                 h->last_alert_exf = now;
                 raise_exf = 1;
@@ -934,6 +942,10 @@ void behavior_observe_flow(const char *src_ip, const char *dst_ip,
 }
 
 int behavior_upload_add(const char *host_ip, uint64_t bytes, double ts, BehUpload *out) {
+    return behavior_upload_add_from(BEH_UP_CAPTURE, host_ip, bytes, ts, out);
+}
+
+int behavior_upload_add_from(int source, const char *host_ip, uint64_t bytes, double ts, BehUpload *out) {
     memset(out, 0, sizeof(*out));
     time_t t = (time_t)ts;
     struct tm tmv;
@@ -947,17 +959,17 @@ int behavior_upload_add(const char *host_ip, uint64_t bytes, double ts, BehUploa
     if (day > h->up_day) {
         /* A finished day may raise the record by the allowed factor at most, so
          * one theft does not become the new normal for ten times as much. */
-        uint64_t done = h->up_today, cap = h->up_max * BEH_UPLOAD_FACTOR;
+        uint64_t done = beh_up_today(h), cap = h->up_max * BEH_UPLOAD_FACTOR;
         if (cap < 2ULL * 1024 * 1024) cap = 2ULL * 1024 * 1024;
         if (h->up_max > 0 && done > cap) done = cap;
         if (done > h->up_max) h->up_max = done;
         h->up_day = day;
-        h->up_today = 0;
+        memset(h->up_today, 0, sizeof(h->up_today));
     }
     if (day < h->up_day) { beh_unlock(); return 0; }   /* late packet of an earlier day */
-    h->up_today += bytes;
+    h->up_today[source] += bytes;
     h->dirty = 1;
-    out->today   = h->up_today;
+    out->today   = beh_up_today(h);
     out->busiest = h->up_max;
     out->learned = h->up_max > 0 && (g_learning_sec == 0 || t - h->first_seen >= g_learning_sec);
     beh_unlock();

@@ -562,10 +562,10 @@ static void t_netflow_upload(void) {
     const uint64_t MB = 1024 * 1024;
     for (int d = 0; d < 3; d++) behavior_upload_add(pc, 60 * MB, t + d * DAY, &up);
     IdsGuiAlert a = {0};
-    ids_observe_upload("netflow:lab", pc, CLOUD, 44000, 443, 60 * MB, 1);
+    ids_observe_upload("netflow:lab", pc, CLOUD, 44000, 443, 60 * MB);
     LAB_CHECK(live_rows("Data Exfiltration Anomaly", &a) == 0 && live_rows("Large Upload (Normal For Device)", &a) == 1 &&
               !strcmp(a.sensor_id, "netflow:lab"), "the usual 60 MB backup seen by a router is LOW | %s", a.description);
-    ids_observe_upload("netflow:lab", pc, DROP, 44001, 443, 300 * MB, 1);
+    ids_observe_upload("netflow:lab", pc, DROP, 44001, 443, 300 * MB);
     LAB_CHECK(live_rows("Data Exfiltration Anomaly", &a) == 1, "300 MB to another place is HIGH | %s", a.description);
     ids_purge_alerts();
 }

@@ -337,11 +337,26 @@ int         ids_ingest_remote_alert(const IdsGuiAlert *remote);
 void        ids_observe_beacon(const char *src_ip, const char *dst_ip,
                                uint16_t src_port, uint16_t dst_port, double ts,
                                uint32_t bytes, const char *domain);
-/* Upload volume reported by a flow exporter. Always counted for the device;
- * judged against its own busiest day when `large`. 1 = new alert. */
+/* Upload volume reported by an agent ("agent:...") or a router (any other id).
+ * Judged against the device's own busiest day once a destination received a
+ * large amount today. 1 = new alert. */
 int         ids_observe_upload(const char *sensor_id, const char *src_ip,
                                const char *dst_ip, uint16_t src_port,
-                               uint16_t dst_port, uint64_t bytes, int large);
+                               uint16_t dst_port, uint64_t bytes);
+
+/* One finished flow as a router describes it. Feeds the upload volume and, unless
+ * the router looks at some packets only and so misses most connections, the
+ * periodic connection and slow scan rules. 1 = new upload alert. */
+typedef struct {
+    const char *src_ip, *dst_ip;
+    uint16_t    src_port, dst_port;
+    uint8_t     proto;
+    int         tcp_flags;     /* all flags of the flow together, -1 = not reported */
+    int         sampled;
+    double      start, end;    /* Unix time */
+    uint64_t    bytes;         /* sent by src */
+} IdsFlowRecord;
+int         ids_observe_flow_record(const char *sensor_id, const IdsFlowRecord *f);
 /* Write updated descriptions to the stored records. */
 void        ids_save_changed_rows(void);
 void        ids_ingest_remote_flow(const char *sensor_id, const char *src_ip,

@@ -32,6 +32,12 @@ SlowScanKind slowscan_feed(uint32_t src, uint32_t dst, uint16_t sport, uint16_t 
                            uint8_t tcp_flags, double ts,
                            uint32_t *who, uint32_t *target, uint16_t *port,
                            SlowScanFinding *out);
+/* Same for a finished TCP flow a router reports: `flags` are all flags of the
+ * flow together. A client that only ever sent a SYN got no connection. */
+SlowScanKind slowscan_feed_flow(uint32_t src, uint32_t dst, uint16_t sport, uint16_t dport,
+                                uint8_t flags, double ts,
+                                uint32_t *who, uint32_t *target, uint16_t *port,
+                                SlowScanFinding *out);
 void slowscan_reset(void);
 
 #endif

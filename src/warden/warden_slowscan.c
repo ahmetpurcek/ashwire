@@ -103,6 +103,17 @@ static SlowScanKind judge(const Attempt *cur, double now, SlowScanFinding *out) 
     return SLOWSCAN_NONE;
 }
 
+static SlowScanKind judge_due(const Attempt *a, double ts, uint32_t *who, uint32_t *target,
+                              uint16_t *port, SlowScanFinding *out) {
+    double *last = judged_at(a->src);
+    if (ts - *last < EVAL_GAP && ts >= *last) return SLOWSCAN_NONE;
+    *last = ts;
+    *who = a->src;
+    *target = a->dst;
+    *port = a->port;
+    return judge(a, ts, out);
+}
+
 SlowScanKind slowscan_feed(uint32_t src, uint32_t dst, uint16_t sport, uint16_t dport,
                            uint8_t flags, double ts,
                            uint32_t *who, uint32_t *target, uint16_t *port,
@@ -129,14 +140,39 @@ SlowScanKind slowscan_feed(uint32_t src, uint32_t dst, uint16_t sport, uint16_t 
         if (c) c->state = ANSWERED;
     }
 
-    if (a && a->state != ANSWERED) {
-        double *last = judged_at(a->src);
-        if (ts - *last >= EVAL_GAP || ts < *last) {
-            *last = ts;
-            kind = judge(a, ts, out);
-            *who = a->src;
-            *target = a->dst;
-            *port = a->port;
+    if (a && a->state != ANSWERED) kind = judge_due(a, ts, who, target, port, out);
+    pthread_mutex_unlock(&g_mu);
+    return kind;
+}
+
+SlowScanKind slowscan_feed_flow(uint32_t src, uint32_t dst, uint16_t sport, uint16_t dport,
+                                uint8_t flags, double ts,
+                                uint32_t *who, uint32_t *target, uint16_t *port,
+                                SlowScanFinding *out) {
+    const int syn = flags & 0x02, rst = flags & 0x04, ack = flags & 0x10;
+    SlowScanKind kind = SLOWSCAN_NONE;
+    pthread_mutex_lock(&g_mu);
+    if (!g_table) g_table = (Table *)calloc(1, sizeof(Table));
+    if (!g_table) { pthread_mutex_unlock(&g_mu); return SLOWSCAN_NONE; }
+
+    Attempt *a = find(src, dst, dport, ts, 0);
+    Attempt *r = find(dst, src, sport, ts, 0);
+    if (syn && !ack && !rst) {
+        if (!a) {
+            a = find(src, dst, dport, ts, 1);
+            *a = (Attempt){.ts = ts, .src = src, .dst = dst, .port = dport, .state = REFUSED};
+        } else if (a->state == PENDING) {
+            a->state = REFUSED;
+        }
+        if (a->state != ANSWERED) kind = judge_due(a, ts, who, target, port, out);
+    } else if (syn || ack) {
+        /* Both ends of a working connection look the same here, and a refusal
+         * (RST+ACK without SYN) says nothing the client's own flow does not. */
+        if (a) a->state = ANSWERED;
+        if (r && syn) r->state = ANSWERED;
+        if (!a && !r && syn && sport > dport) {
+            a = find(src, dst, dport, ts, 1);
+            *a = (Attempt){.ts = ts, .src = src, .dst = dst, .port = dport, .state = ANSWERED};
         }
     }
     pthread_mutex_unlock(&g_mu);

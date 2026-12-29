@@ -38,6 +38,7 @@ typedef struct {
     uint16_t   template_id;
     uint16_t   field_count;
     uint16_t   record_len;
+    int        options;      /* describes the exporter (sampling rate), not flows */
     FcTplField fields[FC_MAX_TPL_FIELDS];
     time_t     updated_at;
 } FcTemplate;
@@ -47,13 +48,29 @@ typedef struct {
     time_t last_seen;
 } FcObservedHost;
 
+/* Different ports tried on one device, or different devices tried on one port. */
 typedef struct {
-    char     src_ip[46];
-    uint16_t ports[24];
-    int      port_n;
+    char     key[104];
+    uint32_t tried[32];
+    int      n;
     time_t   window_start;
     time_t   last_alert;
 } FcScanTracker;
+
+typedef struct { char ip[46]; uint32_t rate; time_t seen; } FcSampling;
+#define FC_MAX_EXPORTERS 32
+
+/* One flow record, whatever format it came in */
+typedef struct {
+    char     src[46], dst[46];
+    uint16_t sport, dport;
+    uint8_t  proto;
+    int      flags;          /* all TCP flags of the flow, -1 = not reported */
+    uint64_t pkts, bytes;
+    uint64_t sent;           /* bytes from src to dst only */
+    double   start, end;     /* Unix time by our clock, 0 = not reported */
+    uint32_t rate;           /* 1 in `rate` packets was looked at */
+} FcFlow;
 
 static platform_mutex_t  g_fc_lock;
 static int               g_fc_lock_init = 0;
@@ -69,6 +86,7 @@ static FcTemplate       *g_tpls = NULL;
 static FcObservedHost   *g_hosts = NULL;
 static int               g_host_count = 0;
 static FcScanTracker     g_scans[FC_MAX_SCAN_TRACKERS];
+static FcSampling        g_sampling[FC_MAX_EXPORTERS];
 static FlowCollectorStats g_stats;
 static char              g_allowlist[FC_MAX_ALLOWLIST][64];
 static int               g_allowlist_n = 0;
@@ -291,132 +309,168 @@ static void fc_mark_host_locked(const char *ip) {
     }
 }
 
-static void fc_check_scan_locked(const char *src_ip, const char *dst_ip,
-                                 uint16_t dport, const char *sensor_id,
-                                 int *trigger_scan, int *port_cnt) {
-    *trigger_scan = 0;
-    *port_cnt = 0;
-    if (!src_ip || !src_ip[0] || dport == 0) return;
-    time_t now = time(NULL);
-    int slot = -1, oldest = 0;
+/* Number of different things tried under this key within a minute, or 0 if that
+ * is not worth an alert (yet, or again). `now` is when the flow began: routers
+ * export in batches, so the arrival time would turn a slow scan into a fast one. */
+static int fc_tried_locked(const char *key, uint32_t what, int need, time_t now) {
+    FcScanTracker *st = NULL;
     for (int i = 0; i < FC_MAX_SCAN_TRACKERS; i++) {
-        if (g_scans[i].src_ip[0] && strcmp(g_scans[i].src_ip, src_ip) == 0) {
-            slot = i;
-            break;
-        }
-        if (!g_scans[i].src_ip[0] && slot < 0) slot = i;
-        if (g_scans[i].window_start < g_scans[oldest].window_start) oldest = i;
+        FcScanTracker *c = &g_scans[i];
+        if (strcmp(c->key, key) == 0) { st = c; break; }
+        if (!st || c->window_start < st->window_start) st = c;
     }
-    if (slot < 0) slot = oldest;
-    FcScanTracker *st = &g_scans[slot];
-    if (strcmp(st->src_ip, src_ip) != 0 || (now - st->window_start) > 60) {
+    if (strcmp(st->key, key) != 0) {
         memset(st, 0, sizeof(*st));
-        snprintf(st->src_ip, sizeof(st->src_ip), "%.45s", src_ip);
-        st->window_start = now;
+        snprintf(st->key, sizeof(st->key), "%s", key);
     }
+    /* Records do not arrive in the order the flows began. */
+    if (now - st->window_start > 60 || st->window_start - now > 60) { st->n = 0; st->window_start = now; }
     int seen = 0;
-    for (int i = 0; i < st->port_n; i++)
-        if (st->ports[i] == dport) { seen = 1; break; }
-    if (!seen && st->port_n < 24) st->ports[st->port_n++] = dport;
-    if (st->port_n >= 16 && (now - st->last_alert) >= 60) {
-        st->last_alert = now;
-        *trigger_scan = 1;
-        *port_cnt = st->port_n;
-    }
-    (void)dst_ip; (void)sensor_id;
+    for (int i = 0; i < st->n && !seen; i++) seen = st->tried[i] == what;
+    if (!seen && st->n < (int)(sizeof(st->tried) / sizeof(st->tried[0]))) st->tried[st->n++] = what;
+    if (st->n < need || (now - st->last_alert < 60 && st->last_alert - now < 60)) return 0;
+    st->last_alert = now;
+    return st->n;
 }
 
-static void fc_emit_flow(const char *src_kind, const char *exporter,
-                         const char *src_ip, uint16_t src_port,
-                         const char *dst_ip, uint16_t dst_port,
-                         uint8_t proto, uint64_t pkts, uint64_t bytes) {
-    if (!src_ip || !src_ip[0] || !dst_ip || !dst_ip[0]) return;
-    if (pkts == 0) pkts = 1;
+/* A connection attempt, not a working connection and not a server's reply. */
+static int fc_is_attempt(const FcFlow *f) {
+    if (f->proto == 6 && f->flags >= 0)
+        return (f->flags & 0x02) && !(f->flags & 0x10);
+    if (f->proto == 17 && f->dport >= 33434 && f->dport < 33534) return 0;     /* traceroute */
+    /* No flags to go by: a client's port is above the port it calls. */
+    return (f->proto == 6 || f->proto == 17) && f->sport >= 1024 && f->sport > f->dport;
+}
+
+static void fc_raise(const FcFlow *f, const char *sensor_id, uint8_t dir, const char *sig,
+                     const char *sev, double score, uint8_t conf, const char *desc) {
+    IdsGuiAlert al;
+    memset(&al, 0, sizeof(al));
+    snprintf(al.sig_name, sizeof(al.sig_name), "%s", sig);
+    snprintf(al.src_ip, sizeof(al.src_ip), "%s", f->src);
+    snprintf(al.dst_ip, sizeof(al.dst_ip), "%s", f->dst);
+    al.src_port = f->sport;
+    al.dst_port = f->dport;
+    al.score = score;
+    snprintf(al.severity, sizeof(al.severity), "%s", sev);
+    al.confidence = conf;
+    al.direction = dir;
+    snprintf(al.sensor_id, sizeof(al.sensor_id), "%.31s", sensor_id);
+    snprintf(al.description, sizeof(al.description), "%s", desc);
+    ids_ingest_remote_alert(&al);
+    platform_mutex_lock(&g_fc_lock);
+    g_stats.alerts_raised++;
+    platform_mutex_unlock(&g_fc_lock);
+}
+
+static void fc_emit_flow(const char *src_kind, const char *exporter, FcFlow *f) {
+    if (!f->src[0] || !f->dst[0]) return;
+    if (f->pkts == 0) f->pkts = 1;
+    if (f->rate > 1) { f->pkts *= f->rate; f->bytes *= f->rate; f->sent *= f->rate; }
 
     char sensor_id[32];
     snprintf(sensor_id, sizeof(sensor_id), "%.7s:%.22s",
              src_kind, (exporter && exporter[0]) ? exporter : "router");
-    uint8_t dir = ids_classify_direction_str(src_ip, dst_ip);
+    uint8_t dir = ids_classify_direction_str(f->src, f->dst);
 
     /* Threat Intel IP/CIDR check */
     int ti_hit = 0;
     char ti_src[48] = {0}, ti_lbl[64] = {0};
     struct in_addr sa, da;
-    if (inet_pton(AF_INET, src_ip, &sa) == 1 &&
+    if (inet_pton(AF_INET, f->src, &sa) == 1 &&
         threat_intel_check_ip(sa.s_addr, ti_src, sizeof(ti_src), ti_lbl, sizeof(ti_lbl)))
         ti_hit = 1;
-    else if (inet_pton(AF_INET, dst_ip, &da) == 1 &&
+    else if (inet_pton(AF_INET, f->dst, &da) == 1 &&
              threat_intel_check_ip(da.s_addr, ti_src, sizeof(ti_src), ti_lbl, sizeof(ti_lbl)))
         ti_hit = 1;
 
     /* Record into Live Telemetry X-Ray & WARDEN host/flow maps */
-    telemetry_record_flow(src_ip, src_port, dst_ip, dst_port, proto, dir,
-                          pkts, bytes, sensor_id, NULL, 0, NULL, "FLOW", ti_hit);
-    behavior_observe_flow(src_ip, dst_ip, dst_port, proto, dir, bytes, NULL, NULL);
-    ids_ingest_remote_flow(sensor_id, src_ip, dst_ip, src_port, dst_port, proto, pkts, bytes);
+    telemetry_record_flow(f->src, f->sport, f->dst, f->dport, f->proto, dir,
+                          f->pkts, f->bytes, sensor_id, NULL, 0, NULL, "FLOW", ti_hit);
+    behavior_observe_flow(f->src, f->dst, f->dport, f->proto, dir, f->sent, NULL, NULL);
+    ids_ingest_remote_flow(sensor_id, f->src, f->dst, f->sport, f->dport, f->proto, f->pkts, f->bytes);
 
-    int trig_scan = 0, scan_ports = 0;
-    int is_v6_flow = (strchr(src_ip, ':') != NULL || strchr(dst_ip, ':') != NULL);
+    int ports = 0, hosts = 0;
+    /* sFlow shows single packets, never a whole connection. */
+    int sampled = f->rate > 1 || strcmp(src_kind, "sflow") == 0;
+    int is_v6_flow = (strchr(f->src, ':') != NULL || strchr(f->dst, ':') != NULL);
     platform_mutex_lock(&g_fc_lock);
     if (is_v6_flow) g_stats.flows_ipv6++;
-    fc_mark_host_locked(src_ip);
-    fc_mark_host_locked(dst_ip);
-    fc_check_scan_locked(src_ip, dst_ip, dst_port, sensor_id, &trig_scan, &scan_ports);
+    fc_mark_host_locked(f->src);
+    fc_mark_host_locked(f->dst);
+    if (f->dport && fc_is_attempt(f)) {
+        char key[104];
+        time_t at = f->start > 0.0 ? (time_t)f->start : time(NULL);
+        snprintf(key, sizeof(key), "%s>%s", f->src, f->dst);
+        ports = fc_tried_locked(key, f->dport, 16, at);
+        /* Many devices on one port is only telling when none of them answered. */
+        if (f->proto == 6 && f->flags >= 0 && !sampled && dir == IDS_DIR_LATERAL) {
+            uint32_t h = 2166136261u;
+            for (const char *c = f->dst; *c; c++) h = (h ^ (uint8_t)*c) * 16777619u;
+            snprintf(key, sizeof(key), "%s:%u", f->src, f->dport);
+            hosts = fc_tried_locked(key, h, 25, at);
+        }
+    }
     platform_mutex_unlock(&g_fc_lock);
 
+    char desc[200];
     if (ti_hit) {
-        IdsGuiAlert al;
-        memset(&al, 0, sizeof(al));
         int is_tor = (strstr(ti_src, "Tor") != NULL);
-        snprintf(al.sig_name, sizeof(al.sig_name), "%s",
-                 is_tor ? "Tor Exit Node Traffic" : "Threat Intel IP Match");
-        snprintf(al.src_ip, sizeof(al.src_ip), "%.45s", src_ip);
-        snprintf(al.dst_ip, sizeof(al.dst_ip), "%.45s", dst_ip);
-        al.src_port = src_port;
-        al.dst_port = dst_port;
-        al.score = is_tor ? 0.65 : 0.95;
-        snprintf(al.severity, sizeof(al.severity), "%s", is_tor ? "MEDIUM" : "CRITICAL");
-        al.confidence = 95;
-        al.direction = dir;
-        snprintf(al.sensor_id, sizeof(al.sensor_id), "%.31s", sensor_id);
-        snprintf(al.description, sizeof(al.description),
-                 "[%s] %s via %s (%llu pkts, %llu B)",
-                 ti_src, ti_lbl, src_kind, (unsigned long long)pkts, (unsigned long long)bytes);
-        ids_ingest_remote_alert(&al);
+        snprintf(desc, sizeof(desc), "[%s] %s via %s (%llu pkts, %llu B)", ti_src, ti_lbl, src_kind,
+                 (unsigned long long)f->pkts, (unsigned long long)f->bytes);
+        fc_raise(f, sensor_id, dir, is_tor ? "Tor Exit Node Traffic" : "Threat Intel IP Match",
+                 is_tor ? "MEDIUM" : "CRITICAL", is_tor ? 0.65 : 0.95, 95, desc);
+    }
+
+    IdsFlowRecord r = {.src_ip = f->src, .dst_ip = f->dst, .src_port = f->sport, .dst_port = f->dport,
+                       .proto = f->proto, .tcp_flags = f->flags, .bytes = f->sent, .sampled = sampled};
+    r.end = f->end > 0.0 ? f->end : (double)time(NULL);
+    r.start = f->start > 0.0 ? f->start : r.end;
+    if (ids_observe_flow_record(sensor_id, &r)) {
         platform_mutex_lock(&g_fc_lock);
         g_stats.alerts_raised++;
         platform_mutex_unlock(&g_fc_lock);
     }
 
-    if (dir == IDS_DIR_OUTBOUND &&
-        ids_observe_upload(sensor_id, src_ip, dst_ip, src_port, dst_port, bytes,
-                           bytes >= 50ULL * 1024ULL * 1024ULL)) {
-        platform_mutex_lock(&g_fc_lock);
-        g_stats.alerts_raised++;
-        platform_mutex_unlock(&g_fc_lock);
+    if (ports) {
+        snprintf(desc, sizeof(desc), "%s tried %d different ports on %s within 60s (%s)",
+                 f->src, ports, f->dst, src_kind);
+        fc_raise(f, sensor_id, dir, "Port Scan (Flow Telemetry)", "HIGH", 0.78, 85, desc);
     }
+    if (hosts) {
+        snprintf(desc, sizeof(desc), "%s tried port %u on %d devices within 60s, none answered (%s)",
+                 f->src, f->dport, hosts, src_kind);
+        fc_raise(f, sensor_id, dir, "Port Scan (Flow Telemetry)", "HIGH", 0.78, 85, desc);
+    }
+}
 
-    if (trig_scan) {
-        IdsGuiAlert al;
-        memset(&al, 0, sizeof(al));
-        snprintf(al.sig_name, sizeof(al.sig_name), "Port Scan (Flow Telemetry)");
-        snprintf(al.src_ip, sizeof(al.src_ip), "%.45s", src_ip);
-        snprintf(al.dst_ip, sizeof(al.dst_ip), "%.45s", dst_ip);
-        al.src_port = src_port;
-        al.dst_port = dst_port;
-        al.score = 0.78;
-        snprintf(al.severity, sizeof(al.severity), "HIGH");
-        al.confidence = 85;
-        al.direction = dir;
-        snprintf(al.sensor_id, sizeof(al.sensor_id), "%.31s", sensor_id);
-        snprintf(al.description, sizeof(al.description),
-                 "%s probed %d distinct destination ports within 60s (%s)",
-                 src_ip, scan_ports, src_kind);
-        ids_ingest_remote_alert(&al);
-        platform_mutex_lock(&g_fc_lock);
-        g_stats.alerts_raised++;
-        platform_mutex_unlock(&g_fc_lock);
+/* ---------- Sampling rate and time of an exporter ---------- */
+
+static uint32_t fc_sampling_locked(const char *exporter, uint32_t set) {
+    FcSampling *e = NULL;
+    for (int i = 0; i < FC_MAX_EXPORTERS; i++) {
+        FcSampling *c = &g_sampling[i];
+        if (strcmp(c->ip, exporter) == 0) { e = c; break; }
+        if (!e || c->seen < e->seen) e = c;
     }
+    int known = exporter[0] && strcmp(e->ip, exporter) == 0;
+    if (!set) return known ? e->rate : 1;
+    if (!known) snprintf(e->ip, sizeof(e->ip), "%.45s", exporter);
+    e->rate = set;
+    e->seen = time(NULL);
+    return set;
+}
+
+static double fc_now(void) {
+    struct timeval tv;
+    gettimeofday(&tv, NULL);
+    return (double)tv.tv_sec + (double)tv.tv_usec / 1e6;
+}
+
+/* `age` seconds before the export. Counting back from now keeps a router with a
+ * wrong clock out of it. 0 = not believable. */
+static double fc_when(double age) {
+    return age >= -2.0 && age <= 86400.0 ? fc_now() - (age > 0.0 ? age : 0.0) : 0.0;
 }
 
 /* ---------- Template Cache for NetFlow v9 & IPFIX ---------- */
@@ -460,18 +514,24 @@ static int fc_parse_nf5(const char *exporter, const uint8_t *buf, size_t len) {
     uint16_t count = rd16(buf + 2);
     if (count == 0 || count > 30) count = (uint16_t)((len - 24) / 48);
     int parsed = 0;
+    uint32_t uptime = rd32(buf + 4);
+    uint32_t rate = rd16(buf + 22) & 0x3FFFu;
+    if (rate == 0) rate = 1;
     size_t off = 24;
     for (uint16_t i = 0; i < count && off + 48 <= len; i++, off += 48) {
         const uint8_t *r = buf + off;
-        char sip[46] = {0}, dip[46] = {0};
-        inet_ntop(AF_INET, r + 0, sip, sizeof(sip));
-        inet_ntop(AF_INET, r + 4, dip, sizeof(dip));
-        uint64_t pkts  = rd32(r + 16);
-        uint64_t bytes = rd32(r + 20);
-        uint16_t sport = rd16(r + 32);
-        uint16_t dport = rd16(r + 34);
-        uint8_t  proto = r[38];
-        fc_emit_flow("netflow", exporter, sip, sport, dip, dport, proto, pkts, bytes);
+        FcFlow f = {.sport = rd16(r + 32), .dport = rd16(r + 34), .proto = r[38],
+                    .flags = r[37] ? r[37] : -1,      /* 0 = the router does not fill it in */
+                    .pkts = rd32(r + 16), .bytes = rd32(r + 20), .rate = rate};
+        f.sent = f.bytes;
+        inet_ntop(AF_INET, r + 0, f.src, sizeof(f.src));
+        inet_ntop(AF_INET, r + 4, f.dst, sizeof(f.dst));
+        uint32_t first = rd32(r + 24), last = rd32(r + 28);
+        if (first || last) {
+            f.start = fc_when((double)(int32_t)(uptime - first) / 1000.0);
+            f.end   = fc_when((double)(int32_t)(uptime - last) / 1000.0);
+        }
+        fc_emit_flow("netflow", exporter, &f);
         parsed++;
     }
     platform_mutex_lock(&g_fc_lock);
@@ -486,6 +546,8 @@ static int fc_parse_nf9_ipfix(int is_ipfix, const char *exporter,
     size_t hdr_len = is_ipfix ? 16 : 20;
     if (len < hdr_len) return 0;
     uint32_t source_id = is_ipfix ? rd32(buf + 12) : rd32(buf + 16);
+    uint32_t uptime = is_ipfix ? 0 : rd32(buf + 4);
+    uint32_t export_sec = rd32(buf + (is_ipfix ? 4 : 8));
     char exp_key[46] = "";
     if (exporter) fc_strip_v4mapped(exporter, exp_key, sizeof(exp_key));
 
@@ -498,17 +560,26 @@ static int fc_parse_nf9_ipfix(int is_ipfix, const char *exporter,
         const uint8_t *set_data = buf + off + 4;
         size_t set_rem = (size_t)set_len - 4;
 
-        if ((!is_ipfix && set_id == 0) || (is_ipfix && set_id == 2)) {
+        int opt_set = set_id == (is_ipfix ? 3 : 1);
+        if (set_id == (is_ipfix ? 2 : 0) || opt_set) {
             /* Template FlowSet / Set */
             size_t p = 0;
             while (p + 4 <= set_rem) {
                 uint16_t tid = rd16(set_data + p);
                 uint16_t fcnt = rd16(set_data + p + 2);
+                int scope = 0;       /* leading fields that say what the options are about */
                 p += 4;
+                if (opt_set) {
+                    if (p + 2 > set_rem) break;
+                    if (is_ipfix) scope = rd16(set_data + p);
+                    else { scope = fcnt / 4; fcnt = (uint16_t)(scope + rd16(set_data + p) / 4); }
+                    p += 2;
+                }
                 if (fcnt == 0) break;
                 FcTemplate tmp;
                 memset(&tmp, 0, sizeof(tmp));
                 tmp.used = 1;
+                tmp.options = opt_set;
                 snprintf(tmp.exporter_ip, sizeof(tmp.exporter_ip), "%.45s", exp_key);
                 tmp.source_id = source_id;
                 tmp.template_id = tid;
@@ -523,8 +594,10 @@ static int fc_parse_nf9_ipfix(int is_ipfix, const char *exporter,
                         /* Enterprise Number (4 bytes) */
                         if (p + 4 > set_rem) { valid = 0; break; }
                         p += 4;
-                        ftype &= 0x7FFFu;
+                        ftype = 0xFFFFu;       /* a vendor's own number, not the standard one */
                     }
+                    if (!is_ipfix && fi < scope) ftype = 0xFFFFu;
+                    if (flen == 0xFFFFu) valid = 0;     /* variable length: not supported */
                     if (tmp.field_count < FC_MAX_TPL_FIELDS) {
                         tmp.fields[tmp.field_count].type = ftype;
                         tmp.fields[tmp.field_count].length = flen;
@@ -546,6 +619,7 @@ static int fc_parse_nf9_ipfix(int is_ipfix, const char *exporter,
             platform_mutex_lock(&g_fc_lock);
             FcTemplate *tp = fc_find_tpl_locked(exp_key, source_id, set_id);
             if (tp) { tpl = *tp; found = 1; }
+            uint32_t exp_rate = fc_sampling_locked(exp_key, 0);
             platform_mutex_unlock(&g_fc_lock);
 
             if (found && tpl.record_len > 0) {
@@ -553,29 +627,69 @@ static int fc_parse_nf9_ipfix(int is_ipfix, const char *exporter,
                 while (p + tpl.record_len <= set_rem) {
                     const uint8_t *rec = set_data + p;
                     size_t fp = 0;
-                    char sip[46] = {0}, dip[46] = {0};
-                    uint16_t sport = 0, dport = 0;
-                    uint8_t proto = 0;
-                    uint64_t pkts = 1, bytes = 0;
+                    FcFlow f = {.flags = -1, .pkts = 1};
+                    uint64_t in = 0, out = 0, total = 0, boot_ms = 0;
+                    uint64_t first_up = 0, last_up = 0, first_ms = 0, last_ms = 0, interval = 0, space = 0;
                     for (uint16_t fi = 0; fi < tpl.field_count; fi++) {
                         uint16_t ft = tpl.fields[fi].type;
                         uint16_t fl = tpl.fields[fi].length;
                         if (fp + fl > tpl.record_len) break;
                         const uint8_t *fv = rec + fp;
-                        if (ft == 8 && fl == 4) inet_ntop(AF_INET, fv, sip, sizeof(sip));
-                        else if (ft == 12 && fl == 4) inet_ntop(AF_INET, fv, dip, sizeof(dip));
-                        else if (ft == 27 && fl == 16) inet_ntop(AF_INET6, fv, sip, sizeof(sip));
-                        else if (ft == 28 && fl == 16) inet_ntop(AF_INET6, fv, dip, sizeof(dip));
-                        else if (ft == 7 && fl == 2) sport = rd16(fv);
-                        else if (ft == 11 && fl == 2) dport = rd16(fv);
-                        else if (ft == 4 && fl == 1) proto = fv[0];
-                        else if ((ft == 1 || ft == 23 || ft == 85) && fl >= 1 && fl <= 8) bytes += rd_uint(fv, fl);
-                        else if ((ft == 2 || ft == 24 || ft == 86) && fl >= 1 && fl <= 8) pkts = rd_uint(fv, fl);
                         fp += fl;
+                        if (ft == 8 && fl == 4) inet_ntop(AF_INET, fv, f.src, sizeof(f.src));
+                        else if (ft == 12 && fl == 4) inet_ntop(AF_INET, fv, f.dst, sizeof(f.dst));
+                        else if (ft == 27 && fl == 16) inet_ntop(AF_INET6, fv, f.src, sizeof(f.src));
+                        else if (ft == 28 && fl == 16) inet_ntop(AF_INET6, fv, f.dst, sizeof(f.dst));
+                        if (fl < 1 || fl > 8) continue;
+                        uint64_t v = rd_uint(fv, fl);
+                        switch (ft) {
+                            case 7:   f.sport = (uint16_t)v; break;
+                            case 11:  f.dport = (uint16_t)v; break;
+                            case 4:   f.proto = (uint8_t)v; break;
+                            case 6:   f.flags = v ? (int)(v & 0xFFu) : -1; break;
+                            case 1:   in = v; break;
+                            case 23:  out = v; break;
+                            case 85:  total = v; break;
+                            case 2: case 24: case 86: f.pkts = v; break;
+                            case 22:  first_up = v; break;
+                            case 21:  last_up = v; break;
+                            case 150: first_ms = v * 1000; break;
+                            case 151: last_ms = v * 1000; break;
+                            case 152: first_ms = v; break;
+                            case 153: last_ms = v; break;
+                            case 160: boot_ms = v; break;
+                            case 34: case 50: f.rate = (uint32_t)v; break;
+                            case 305: interval = v; break;     /* so many packets taken ... */
+                            case 306: space = v; break;        /* ... then so many left out */
+                            default: break;
+                        }
                     }
-                    if (sip[0] && dip[0]) {
-                        fc_emit_flow(is_ipfix ? "ipfix" : "netflow", exporter,
-                                     sip, sport, dip, dport, proto, pkts, bytes);
+                    if (interval && space) f.rate = (uint32_t)((interval + space) / interval);
+                    if (tpl.options) {
+                        if (f.rate) {
+                            platform_mutex_lock(&g_fc_lock);
+                            exp_rate = fc_sampling_locked(exp_key, f.rate);
+                            platform_mutex_unlock(&g_fc_lock);
+                        }
+                        p += tpl.record_len;
+                        continue;
+                    }
+                    if (!f.rate) f.rate = exp_rate;
+                    f.sent = in ? in : out ? out : total;
+                    f.bytes = in || out ? in + out : total;
+                    if (first_ms && last_ms) {
+                        /* The export time has whole seconds only: rather a little early. */
+                        f.start = fc_when((double)export_sec - (double)first_ms / 1000.0 + 1.0);
+                        f.end   = fc_when((double)export_sec - (double)last_ms / 1000.0 + 1.0);
+                    } else if ((first_up || last_up) && !is_ipfix) {
+                        f.start = fc_when((double)(int32_t)(uptime - (uint32_t)first_up) / 1000.0);
+                        f.end   = fc_when((double)(int32_t)(uptime - (uint32_t)last_up) / 1000.0);
+                    } else if (boot_ms && (first_up || last_up)) {
+                        f.start = fc_when((double)export_sec - (double)(boot_ms + first_up) / 1000.0 + 1.0);
+                        f.end   = fc_when((double)export_sec - (double)(boot_ms + last_up) / 1000.0 + 1.0);
+                    }
+                    if (f.src[0] && f.dst[0]) {
+                        fc_emit_flow(is_ipfix ? "ipfix" : "netflow", exporter, &f);
                         parsed++;
                     }
                     p += tpl.record_len;
@@ -643,32 +757,28 @@ static int fc_parse_sflow5(const char *exporter, const uint8_t *buf, size_t len)
                         const uint8_t *ip = eth + l3;
                         size_t ihl = (size_t)(ip[0] & 0x0F) * 4;
                         if (ihl < 20 || l3 + ihl > hlen) continue;
-                        char sip[46] = {0}, dip[46] = {0};
-                        inet_ntop(AF_INET, ip + 12, sip, sizeof(sip));
-                        inet_ntop(AF_INET, ip + 16, dip, sizeof(dip));
-                        uint8_t proto = ip[9];
-                        uint16_t sport = 0, dport = 0;
-                        if ((proto == 6 || proto == 17) && l3 + ihl + 4 <= hlen) {
-                            sport = rd16(ip + ihl);
-                            dport = rd16(ip + ihl + 2);
+                        FcFlow f = {.proto = ip[9], .flags = -1, .pkts = 1, .bytes = flen, .sent = flen, .rate = rate};
+                        inet_ntop(AF_INET, ip + 12, f.src, sizeof(f.src));
+                        inet_ntop(AF_INET, ip + 16, f.dst, sizeof(f.dst));
+                        if ((f.proto == 6 || f.proto == 17) && l3 + ihl + 4 <= hlen) {
+                            f.sport = rd16(ip + ihl);
+                            f.dport = rd16(ip + ihl + 2);
+                            if (f.proto == 6 && l3 + ihl + 14 <= hlen) f.flags = ip[ihl + 13];
                         }
-                        fc_emit_flow("sflow", exporter, sip, sport, dip, dport, proto,
-                                     (uint64_t)rate, (uint64_t)flen * (uint64_t)rate);
+                        fc_emit_flow("sflow", exporter, &f);
                         parsed++;
                     } else if (et == 0x86DD && l3 + 40 <= hlen) {
                         /* Faz 3: IPv6 sFlow raw header parsing */
                         const uint8_t *ip6 = eth + l3;
-                        char sip[46] = {0}, dip[46] = {0};
-                        inet_ntop(AF_INET6, ip6 + 8,  sip, sizeof(sip));
-                        inet_ntop(AF_INET6, ip6 + 24, dip, sizeof(dip));
-                        uint8_t proto = ip6[6];
-                        uint16_t sport = 0, dport = 0;
-                        if ((proto == 6 || proto == 17) && l3 + 44 <= hlen) {
-                            sport = rd16(ip6 + 40);
-                            dport = rd16(ip6 + 42);
+                        FcFlow f = {.proto = ip6[6], .flags = -1, .pkts = 1, .bytes = flen, .sent = flen, .rate = rate};
+                        inet_ntop(AF_INET6, ip6 + 8,  f.src, sizeof(f.src));
+                        inet_ntop(AF_INET6, ip6 + 24, f.dst, sizeof(f.dst));
+                        if ((f.proto == 6 || f.proto == 17) && l3 + 44 <= hlen) {
+                            f.sport = rd16(ip6 + 40);
+                            f.dport = rd16(ip6 + 42);
+                            if (f.proto == 6 && l3 + 54 <= hlen) f.flags = ip6[53];
                         }
-                        fc_emit_flow("sflow", exporter, sip, sport, dip, dport, proto,
-                                     (uint64_t)rate, (uint64_t)flen * (uint64_t)rate);
+                        fc_emit_flow("sflow", exporter, &f);
                         parsed++;
                     }
                 }

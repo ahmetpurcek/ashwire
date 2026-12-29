@@ -7684,14 +7684,21 @@ static int ids_scan_reported_locked(const char *ip) {
     return 0;
 }
 
+static void ids_report_slow_scan(SlowScanKind kind, const char *sensor_id, uint32_t who, uint32_t target,
+                                 uint16_t port, double ts, const SlowScanFinding *fp);
+
 static void ids_check_slow_scan(const IdsPktInfo *pi, double ts) {
     uint32_t who = 0, target = 0;
     uint16_t port = 0;
     SlowScanFinding f;
     SlowScanKind kind = slowscan_feed(pi->src_ip, pi->dst_ip, pi->src_port, pi->dst_port,
                                       pi->tcp_flags, ts, &who, &target, &port, &f);
-    if (kind == SLOWSCAN_NONE) return;
+    if (kind != SLOWSCAN_NONE) ids_report_slow_scan(kind, "local", who, target, port, ts, &f);
+}
 
+static void ids_report_slow_scan(SlowScanKind kind, const char *sensor_id, uint32_t who, uint32_t target,
+                                 uint16_t port, double ts, const SlowScanFinding *fp) {
+    const SlowScanFinding f = *fp;
     char src[46], dst[46], sig[64] = "", why[64] = "";
     ids_ip_to_str(who, src, sizeof(src));
     ids_ip_to_str(target, dst, sizeof(dst));
@@ -7708,6 +7715,7 @@ static void ids_check_slow_scan(const IdsPktInfo *pi, double ts) {
     IdsGuiAlert a;
     ids_level_fill(&a, &k_slowscan_level[level], src, dst, 0,
                    kind == SLOWSCAN_ONE_PORT ? port : 0);
+    snprintf(a.sensor_id, sizeof(a.sensor_id), "%.31s", sensor_id);
     a.direction = IDS_DIR_LATERAL;
     snprintf(a.mitre_tactic, sizeof(a.mitre_tactic), "Discovery");
     snprintf(a.mitre_id, sizeof(a.mitre_id), "T1046");
@@ -7759,12 +7767,112 @@ static int ids_judge_upload(const char *sensor_id, const char *src_ip, const cha
     return ids_level_report(k_upload_level, &a, level, IDS_ROW_PAIR, day);
 }
 
+/* What one device sent to one destination today, per reporting source. */
+typedef struct { uint64_t key, bytes; int day; } IdsPairDay;
+#define IDS_PAIR_MAX   4096     /* power of 2 */
+#define IDS_PAIR_PROBE 8
+static IdsPairDay g_pair_day[IDS_PAIR_MAX];
+
+static uint64_t ids_pair_today(int source, const char *src_ip, const char *dst_ip, uint64_t bytes, double now) {
+    char k[100];
+    snprintf(k, sizeof(k), "%d|%s|%s", source, src_ip, dst_ip);
+    uint64_t h = 1469598103934665603ULL;
+    for (const char *p = k; *p; p++) h = (h ^ (uint8_t)*p) * 1099511628211ULL;
+    time_t t = (time_t)now;
+    struct tm tmv;
+    int day = localtime_r(&t, &tmv) ? tmv.tm_year * 400 + tmv.tm_yday + 1 : 1;
+    ids_lock();
+    IdsPairDay *e = NULL;
+    for (uint32_t p = 0; p < IDS_PAIR_PROBE; p++) {
+        IdsPairDay *c = &g_pair_day[(h + p) & (IDS_PAIR_MAX - 1)];
+        if (c->key == h) { e = c; break; }
+        if (!e || c->day < e->day || (c->day == e->day && c->bytes < e->bytes)) e = c;
+    }
+    if (e->key != h || e->day != day) *e = (IdsPairDay){.key = h, .day = day};
+    uint64_t sum = e->bytes += bytes;
+    ids_unlock();
+    return sum;
+}
+
 int ids_observe_upload(const char *sensor_id, const char *src_ip, const char *dst_ip,
-                       uint16_t src_port, uint16_t dst_port, uint64_t bytes, int large) {
+                       uint16_t src_port, uint16_t dst_port, uint64_t bytes) {
+    const uint64_t mb = 1024 * 1024;
     double now = (double)time(NULL);
+    int source = strncmp(sensor_id, "agent:", 6) == 0 ? BEH_UP_AGENT : BEH_UP_ROUTER;
     BehUpload up;
-    if (!behavior_upload_add(src_ip, bytes, now, &up) || !large) return 0;
+    if (!bytes || !behavior_upload_add_from(source, src_ip, bytes, now, &up)) return 0;
+    uint64_t pair = ids_pair_today(source, src_ip, dst_ip, bytes, now);
+    int unusual = up.learned && up.today > up.busiest * BEH_UPLOAD_FACTOR;
+    if (pair < (unusual ? 8 : 50) * mb) return 0;
     return ids_judge_upload(sensor_id, src_ip, dst_ip, src_port, dst_port, now, &up);
+}
+
+/* ---------------- finished flows reported by a router ---------------- */
+
+/* Connections leaving the network. A long one is exported in pieces, and it may
+ * pass two routers: the one that reported it first stays in charge of it. */
+typedef struct { uint64_t key, router; double end; } IdsFlowConn;
+#define IDS_FLOWCONN_MAX   32768   /* power of 2 */
+#define IDS_FLOWCONN_PROBE 8
+#define IDS_FLOWCONN_GAP   20.0    /* routers end a silent flow after 15 s */
+static IdsFlowConn g_flow_conn[IDS_FLOWCONN_MAX];
+
+static uint64_t ids_str_hash(const char *p) {
+    uint64_t h = 1469598103934665603ULL;
+    for (; *p; p++) h = (h ^ (uint8_t)*p) * 1099511628211ULL;
+    return h;
+}
+
+enum { IDS_FLOW_NEW, IDS_FLOW_MORE, IDS_FLOW_DUPLICATE };
+
+static int ids_flow_place(const char *router, const IdsFlowRecord *f) {
+    char k[120];
+    snprintf(k, sizeof(k), "%s|%u|%s|%u|%u", f->src_ip, f->src_port, f->dst_ip, f->dst_port, f->proto);
+    uint64_t h = ids_str_hash(k), who = ids_str_hash(router);
+    int place = IDS_FLOW_NEW;
+    ids_lock();
+    IdsFlowConn *e = NULL;
+    for (uint32_t p = 0; p < IDS_FLOWCONN_PROBE; p++) {
+        IdsFlowConn *c = &g_flow_conn[(h + p) & (IDS_FLOWCONN_MAX - 1)];
+        if (c->key == h) { e = c; break; }
+        if (!e || c->end < e->end) e = c;
+    }
+    if (e->key == h && f->start <= e->end + IDS_FLOWCONN_GAP)
+        place = e->router == who ? IDS_FLOW_MORE : IDS_FLOW_DUPLICATE;
+    else
+        *e = (IdsFlowConn){.key = h, .router = who};
+    if (place != IDS_FLOW_DUPLICATE && f->end > e->end) e->end = f->end;
+    ids_unlock();
+    return place;
+}
+
+int ids_observe_flow_record(const char *sensor_id, const IdsFlowRecord *f) {
+    if (!f->src_ip || !f->dst_ip || f->start <= 0.0) return 0;
+    int alert = 0;
+    const int tcp = f->proto == 6;
+    uint32_t src = ids_demo_parse_ip(f->src_ip), dst = ids_demo_parse_ip(f->dst_ip);
+    warden_gate_live_enter();
+    if (ids_classify_direction_str(f->src_ip, f->dst_ip) == IDS_DIR_OUTBOUND) {
+        int place = ids_flow_place(sensor_id, f);
+        if (place != IDS_FLOW_DUPLICATE)
+            alert = ids_observe_upload(sensor_id, f->src_ip, f->dst_ip, f->src_port, f->dst_port, f->bytes);
+        /* The flags tell the start of a TCP connection; a server's replies are no callback. */
+        int call = tcp ? f->tcp_flags < 0 || (f->tcp_flags & 0x02) : f->proto == 17;
+        if (f->src_port < 1024 && f->dst_port >= 1024) call = 0;
+        if (place == IDS_FLOW_NEW && call && !f->sampled)
+            ids_observe_beacon(f->src_ip, f->dst_ip, f->src_port, f->dst_port, f->start,
+                               f->bytes > 0xFFFFFFFFULL ? 0xFFFFFFFFu : (uint32_t)f->bytes, NULL);
+    } else if (tcp && f->tcp_flags >= 0 && !f->sampled && src && dst &&
+               ids_ip_is_private(src) && ids_ip_is_private(dst)) {
+        uint32_t who = 0, target = 0;
+        uint16_t port = 0;
+        SlowScanFinding sf;
+        SlowScanKind kind = slowscan_feed_flow(src, dst, f->src_port, f->dst_port, (uint8_t)f->tcp_flags,
+                                               f->start, &who, &target, &port, &sf);
+        if (kind != SLOWSCAN_NONE) ids_report_slow_scan(kind, sensor_id, who, target, port, f->start, &sf);
+    }
+    warden_gate_live_leave();
+    return alert;
 }
 
 int ids_ingest_remote_alert(const IdsGuiAlert *remote) {

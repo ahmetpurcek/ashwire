@@ -2,6 +2,7 @@
  * agent_core.c — Shared TLS 1.3 + HMAC-SHA256 Telemetry Worker & Config Store
  */
 #include "agent_core.h"
+#include "agent_bytes.h"
 
 #include <ctype.h>
 #include <signal.h>
@@ -74,21 +75,6 @@ static int json_get_str(const char *json, const char *key, char *out, size_t out
     }
     out[o] = '\0';
     return 1;
-}
-
-static const AgentConn *find_prev_conn(const AgentConn *list, int n, const AgentConn *c) {
-    for (int i = 0; i < n; i++) {
-        if (list[i].proto == c->proto && list[i].is_listen == c->is_listen &&
-            list[i].src_port == c->src_port && list[i].dst_port == c->dst_port &&
-            list[i].pid == c->pid &&
-            strcmp(list[i].dst_ip, c->dst_ip) == 0)
-            return &list[i];
-    }
-    return NULL;
-}
-
-static int conn_in_list(const AgentConn *list, int n, const AgentConn *c) {
-    return find_prev_conn(list, n, c) != NULL;
 }
 
 static int dns_in_list(const AgentDnsItem *list, int n, const char *q) {
@@ -354,7 +340,7 @@ static int agent_spool_drain(AgentTlsConn *conn, uint64_t *sent_out) {
     return ok;
 }
 
-static void agent_spool_offline_snapshot(AgentConn *prev_conns, int *prev_n,
+static void agent_spool_offline_snapshot(AgentConn *prev_conns, int *prev_n, int *first,
                                          AgentConn *cur_conns, AgentExecItem *cur_execs) {
     int en = agent_collect_execs(cur_execs, AGENT_MAX_EXECS);
     for (int i = 0; i < en; i++) {
@@ -374,7 +360,8 @@ static void agent_spool_offline_snapshot(AgentConn *prev_conns, int *prev_n,
 
     int cn = agent_collect_conns(cur_conns, AGENT_MAX_CONNS);
     for (int i = 0; i < cn; i++) {
-        if (prev_conns && prev_n && conn_in_list(prev_conns, *prev_n, &cur_conns[i])) continue;
+        ConnBytes due;
+        if (!conn_bytes_due(prev_conns, *prev_n, *first, CONN_REPORT_NEW, &cur_conns[i], &due)) continue;
         char pe[128], ppe[128], ue[64], ee[384], ce[512], msg[2048];
         json_esc(cur_conns[i].proc, pe, sizeof(pe));
         json_esc(cur_conns[i].pproc, ppe, sizeof(ppe));
@@ -402,16 +389,17 @@ static void agent_spool_offline_snapshot(AgentConn *prev_conns, int *prev_n,
                      (unsigned)cur_conns[i].proto, cur_conns[i].state,
                      pe, ppe, (unsigned)cur_conns[i].pid, (unsigned)cur_conns[i].ppid,
                      ue, ee, ce, cur_conns[i].sha256,
-                     (unsigned long long)cur_conns[i].tx_bytes,
-                     (unsigned long long)cur_conns[i].rx_bytes,
-                     (unsigned long long)cur_conns[i].tx_pkts,
-                     (unsigned long long)cur_conns[i].rx_pkts);
+                     (unsigned long long)due.tx,
+                     (unsigned long long)due.rx,
+                     (unsigned long long)due.tx_pkts,
+                     (unsigned long long)due.rx_pkts);
         }
         agent_spool_append(msg);
     }
-    if (prev_conns && prev_n && cn > 0) {
+    if (cn > 0) {
         memcpy(prev_conns, cur_conns, (size_t)cn * sizeof(AgentConn));
         *prev_n = cn;
+        *first = 0;
     }
 }
 
@@ -463,7 +451,8 @@ static int run_session_loop(AgentConfig cfg, int duration_sec, int stop_on_auth_
     time_t start_ts = time(NULL);
     int backoff_ms = 1000;
     int exit_rc = 0;
-    int offline_prev_n = 0;
+    int prev_n = 0;       /* what the server has been told, kept over reconnects */
+    int first = 1;
 
     while (!g_stop_req) {
         if (duration_sec > 0 && (time(NULL) - start_ts) >= duration_sec) break;
@@ -491,7 +480,7 @@ static int run_session_loop(AgentConfig cfg, int duration_sec, int stop_on_auth_
                      host, port, err[0] ? err : "network error");
             status_set(AGENT_STATE_CONN_ERROR, msgbuf);
             if (!cfg.quiet) fprintf(stderr, "[AGENT] %s (retry in %dms)\n", msgbuf, backoff_ms);
-            agent_spool_offline_snapshot(prev_conns, &offline_prev_n, cur_conns, cur_execs);
+            agent_spool_offline_snapshot(prev_conns, &prev_n, &first, cur_conns, cur_execs);
             for (int w = 0; w < backoff_ms && !g_stop_req; w += 100) {
                 if (duration_sec > 0 && (time(NULL) - start_ts) >= duration_sec) break;
                 agent_sleep_ms(100);
@@ -567,7 +556,7 @@ static int run_session_loop(AgentConfig cfg, int duration_sec, int stop_on_auth_
                                         : "Another machine uses this agent identity");
             status_set(AGENT_STATE_CONN_ERROR, msgbuf);
             if (!cfg.quiet) fprintf(stderr, "[AGENT] %s (retry in %dms)\n", msgbuf, backoff_ms);
-            agent_spool_offline_snapshot(prev_conns, &offline_prev_n, cur_conns, cur_execs);
+            agent_spool_offline_snapshot(prev_conns, &prev_n, &first, cur_conns, cur_execs);
             for (int w = 0; w < backoff_ms && !g_stop_req; w += 100) {
                 if (duration_sec > 0 && (time(NULL) - start_ts) >= duration_sec) break;
                 agent_sleep_ms(100);
@@ -603,7 +592,8 @@ static int run_session_loop(AgentConfig cfg, int duration_sec, int stop_on_auth_
             ag_mutex_unlock(&g_lock);
         }
 
-        int prev_n = 0, prev_dn = 0;
+        int prev_dn = 0;
+        uint64_t least = CONN_REPORT_ALL;
         int hb_tick = 0;
         while (!g_stop_req) {
             if (duration_sec > 0 && (time(NULL) - start_ts) >= duration_sec) break;
@@ -640,33 +630,8 @@ static int run_session_loop(AgentConfig cfg, int duration_sec, int stop_on_auth_
             for (int i = 0; i < n; i++) {
                 if (cur_conns[i].is_listen) listen_cnt++;
                 else live_conns++;
-                uint64_t emit_tx = cur_conns[i].tx_bytes;
-                uint64_t emit_rx = cur_conns[i].rx_bytes;
-                uint64_t emit_tp = cur_conns[i].tx_pkts;
-                uint64_t emit_rp = cur_conns[i].rx_pkts;
-                const AgentConn *prev = find_prev_conn(prev_conns, prev_n, &cur_conns[i]);
-                if (prev) {
-                    if (cur_conns[i].is_listen) continue;
-                    /* Emit real delta bytes on long-lived TCP sockets whenever >= 64 KB transferred */
-                    uint64_t dtx = (cur_conns[i].tx_bytes > prev->tx_bytes)
-                                       ? (cur_conns[i].tx_bytes - prev->tx_bytes) : 0;
-                    uint64_t drx = (cur_conns[i].rx_bytes > prev->rx_bytes)
-                                       ? (cur_conns[i].rx_bytes - prev->rx_bytes) : 0;
-                    if (dtx < 65536ULL && drx < 65536ULL) {
-                        /* Carry previous baseline forward so small drips accumulate to 64 KB */
-                        cur_conns[i].tx_bytes = prev->tx_bytes;
-                        cur_conns[i].rx_bytes = prev->rx_bytes;
-                        cur_conns[i].tx_pkts  = prev->tx_pkts;
-                        cur_conns[i].rx_pkts  = prev->rx_pkts;
-                        continue;
-                    }
-                    emit_tx = dtx;
-                    emit_rx = drx;
-                    emit_tp = (cur_conns[i].tx_pkts > prev->tx_pkts)
-                                  ? (cur_conns[i].tx_pkts - prev->tx_pkts) : 0;
-                    emit_rp = (cur_conns[i].rx_pkts > prev->rx_pkts)
-                                  ? (cur_conns[i].rx_pkts - prev->rx_pkts) : 0;
-                }
+                ConnBytes due;
+                if (!conn_bytes_due(prev_conns, prev_n, first, least, &cur_conns[i], &due)) continue;
 
                 char pe[128], ppe[128], ue[64], ee[384], ce[512], msg[2048];
                 json_esc(cur_conns[i].proc, pe, sizeof(pe));
@@ -695,19 +660,25 @@ static int run_session_loop(AgentConfig cfg, int duration_sec, int stop_on_auth_
                              (unsigned)cur_conns[i].proto, cur_conns[i].state,
                              pe, ppe, (unsigned)cur_conns[i].pid, (unsigned)cur_conns[i].ppid,
                              ue, ee, ce, cur_conns[i].sha256,
-                             (unsigned long long)emit_tx,
-                             (unsigned long long)emit_rx,
-                             (unsigned long long)emit_tp,
-                             (unsigned long long)emit_rp);
+                             (unsigned long long)due.tx,
+                             (unsigned long long)due.rx,
+                             (unsigned long long)due.tx_pkts,
+                             (unsigned long long)due.rx_pkts);
                 }
                 if (agent_tls_send_all(conn, msg, strlen(msg)) != 0) {
                     agent_spool_append(msg);
+                    prev_n = conn_bytes_keep(prev_conns, prev_n, cur_conns, n, i + 1);
+                    first = 0;
                     send_err = 1;
                     break;
                 }
                 sent_batch++;
             }
             if (send_err) break;
+            memcpy(prev_conns, cur_conns, (size_t)n * sizeof(AgentConn));
+            prev_n = n;
+            first = 0;
+            least = CONN_REPORT_BUSY;
 
             int dn = agent_collect_dns(cur_dns, AGENT_MAX_DNS);
             for (int i = 0; i < dn; i++) {
@@ -750,8 +721,6 @@ static int run_session_loop(AgentConfig cfg, int duration_sec, int stop_on_auth_
             snprintf(g_status.mac, sizeof(g_status.mac), "%.17s", cfg.mac);
             ag_mutex_unlock(&g_lock);
 
-            memcpy(prev_conns, cur_conns, (size_t)n * sizeof(AgentConn));
-            prev_n = n;
             memcpy(prev_dns, cur_dns, (size_t)dn * sizeof(AgentDnsItem));
             prev_dn = dn;
 
