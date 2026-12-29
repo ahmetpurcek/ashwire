@@ -29,7 +29,7 @@
 #define ARB_MAX_RULES 1024
 #define ARB_DOMAIN_LEN MAX_DOMAIN_LEN
 #define ARB_IP_LEN     MAX_IP_LEN
-#define ARB_OBS_MAX    2048
+#define ARB_OBS_MAX    16384
 
 /* (IP, alan adi) cifti basina saklanan tekil olay sayisi. Sayaç (count) bu
  * degerden buyuk olabilir; yalnizca son CAP olay tutulur, eskiler ring
@@ -73,13 +73,7 @@ typedef struct {
     unsigned char kind;        /* DOMAIN_KIND_* */
     unsigned long count;
     double last_seen;
-    int  blocked;              /* su an aktif kural eşleşiyor mu */
-
-    /* Son olaylar (ring buffer). event_head = sonraki yazma pozisyonu,
-     * event_count = dolu slot sayisi. count > event_count olabilir. */
-    ArbiterObsEvent events[ARBITER_OBS_EVENT_CAP];
-    int             event_head;
-    int             event_count;
+    int  blocked;              /* su an aktif kural eşleşiyor mu; olaylar: arbiter_obs_events() */
 } ArbiterObs;
 
 typedef struct {

@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useState } from 'react';
 import * as Switch from '@radix-ui/react-switch';
 import { Copy, Download, Plus, RefreshCw, Shield, Trash2 } from 'lucide-react';
+import { LongList } from '../components/LongList';
 import { api } from '../lib/api';
 import { copyToClipboard, formatBytes, formatNum, formatUnixTime } from '../lib/format';
 import type { BootstrapTokenResp } from '../lib/types';
@@ -684,7 +685,8 @@ export function SensorsPage({ isAdmin }: { isAdmin: boolean }) {
                       </tr>
                     </thead>
                     <tbody>
-                      {(pki?.certs || []).map((c) => (
+                      <LongList items={pki?.certs || []} colSpan={isAdmin ? 5 : 4}>
+{(c) => (
                         <tr key={c.serial}>
                           <td className="mono">{c.cn}</td>
                           <td className="mono muted">{c.serial.slice(0, 16)}…</td>
@@ -716,7 +718,8 @@ export function SensorsPage({ isAdmin }: { isAdmin: boolean }) {
                             </td>
                           )}
                         </tr>
-                      ))}
+                      )}
+</LongList>
                     </tbody>
                   </table>
                 </div>

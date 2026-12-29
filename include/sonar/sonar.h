@@ -16,7 +16,7 @@
 #define PS_MAX_PORTS          4096      /* PortSpec LIST içindeki azami port sayısı */
 #define PS_MAX_SCAN_PORTS    65535      /* range/top çözümlemesinde azami port */
 #define PS_MAX_RESULTS       1024      /* hedef başına azami saklanan sonuç */
-#define PS_MAX_TARGETS        256      /* oturum başına azami hedef */
+#define PS_MAX_TARGETS       4096      /* oturum başına azami hedef */
 #define PS_MAX_DECOYS          16      /* azami decoy kaynak IP */
 #define PS_TIMEOUT_BASE      3000      /* taban timeout (ms), template çarpanı uygulanır */
 #define PS_MAX_BANNER         512
@@ -290,6 +290,10 @@ int  portscan_get_results_if_changed(const char *target_ip,
 
 /* Tüm hedeflerin özeti; dönen değer yazılan kayıt sayısıdır. */
 int  portscan_get_all_results(PortScanTargetSummary *out, int max);
+
+/* Totals of every target, for a progress display. */
+typedef struct { int targets, finished, ports_scanned, ports_total, open; } PortScanProgress;
+void portscan_get_progress(PortScanProgress *out);
 
 /* Kopyalanmış sonuçtaki dinamik port dizisini serbest bırakır. */
 void portscan_free_results(PortScanResults *out);

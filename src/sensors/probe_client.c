@@ -11,6 +11,7 @@
 #include "warden.h"
 #include "platform.h"
 
+#include <poll.h>
 #include <ctype.h>
 #include <errno.h>
 #include <netdb.h>
@@ -691,11 +692,8 @@ static void *probe_slot_thread(void *arg) {
                 if (conn.is_tls && conn.ssl && SSL_pending(conn.ssl) > 0) readable = 1;
 #endif
                 if (!readable) {
-                    fd_set rfds;
-                    FD_ZERO(&rfds);
-                    FD_SET(conn.fd, &rfds);
-                    struct timeval tv = {0, 80000}; /* 80 ms poll so TX commands dispatch promptly */
-                    int sr = select(conn.fd + 1, &rfds, NULL, NULL, &tv);
+                    struct pollfd pf = {.fd = conn.fd, .events = POLLIN};
+                    int sr = poll(&pf, 1, 80); /* 80 ms poll so TX commands dispatch promptly */
                     if (sr < 0) {
                         if (errno == EINTR) continue;
                         break;

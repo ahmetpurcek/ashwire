@@ -315,7 +315,8 @@ export function WardenPage({
   }
 
   const totalRules = alertsResp?.stats.rules ?? (26 + (rulesInfo?.ext_rules_loaded ?? 0));
-  const riskyCount = (risky?.hosts || []).filter((h) => (h.risk ?? 0) >= RISK_MEDIUM).length;
+  const riskyCount = risky?.at_risk ?? 0;
+  const hostCount = risky?.host_count ?? 0;
 
   return (
     <div className="console-split">
@@ -507,7 +508,7 @@ export function WardenPage({
           <div className="panel-head-plain">
             <span className="field-label">Threat activity</span>
             <span className="mono warden-risk-meta">
-              {risky?.hosts.length ?? 0} hosts · {riskyCount} at risk
+              {hostCount} hosts · {riskyCount} at risk
             </span>
           </div>
 
@@ -521,7 +522,7 @@ export function WardenPage({
                 data-active={riskTab === 'devices'}
                 onClick={() => setRiskTab('devices')}
               >
-                Devices <span className="tab-strip-count">{risky?.hosts.length ?? 0}</span>
+                Devices <span className="tab-strip-count">{hostCount}</span>
               </button>
               <button
                 type="button"

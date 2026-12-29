@@ -9,6 +9,7 @@
 #include "demo.h"
 #include "flow_collector.h"
 #include "siphon.h"
+#include "slot_index.h"
 #include "storage.h"
 #include "warden.h"
 
@@ -23,6 +24,7 @@ static int              g_scope_lock_init = 0;
 static char g_scope_ips[SCOPE_LIST_MAX][MAX_IP_LEN];
 static char g_scope_redirect[SCOPE_LIST_MAX];   /* chosen for ARP redirection one by one */
 static int  g_scope_count = 0;
+static SlotIndex g_scope_ix;
 
 static int  g_cap_all = 0;
 static char g_cap_ip[MAX_IP_LEN] = "";
@@ -30,6 +32,7 @@ static char g_cap_iface[MAX_IFACE_LEN] = "";
 
 static void scope_lock_ensure(void) {
     if (!g_scope_lock_init) {
+        if (slotidx_init(&g_scope_ix, SCOPE_LIST_MAX) != 0) abort();
         platform_mutex_init(&g_scope_lock);
         platform_mutex_init(&g_op_lock);
         g_scope_lock_init = 1;
@@ -42,6 +45,7 @@ void scope_init(void) {
     memset(g_scope_ips, 0, sizeof(g_scope_ips));
     memset(g_scope_redirect, 0, sizeof(g_scope_redirect));
     g_scope_count = 0;
+    slotidx_clear(&g_scope_ix);
     g_cap_all = 0;
     g_cap_ip[0] = '\0';
     g_cap_iface[0] = '\0';
@@ -58,10 +62,20 @@ void scope_cleanup(void) {
 
 static int scope_find_locked(const char *ip) {
     if (!ip || !ip[0]) return -1;
-    for (int i = 0; i < g_scope_count; i++) {
-        if (strcmp(g_scope_ips[i], ip) == 0) return i;
-    }
-    return -1;
+    int i = slotidx_first(&g_scope_ix, slotidx_hash_str(ip));
+    while (i >= 0 && strcmp(g_scope_ips[i], ip) != 0) i = slotidx_next(&g_scope_ix, i);
+    return i;
+}
+
+/* 1 = added, 0 = was there, -1 = full */
+static int scope_insert_locked(const char *ip) {
+    if (scope_find_locked(ip) >= 0) return 0;
+    if (g_scope_count >= SCOPE_LIST_MAX) return -1;
+    int i = g_scope_count++;
+    snprintf(g_scope_ips[i], MAX_IP_LEN, "%s", ip);
+    g_scope_redirect[i] = 0;
+    slotidx_take(&g_scope_ix, slotidx_hash_str(g_scope_ips[i]));
+    return 1;
 }
 
 int scope_has(const char *ip) {
@@ -112,21 +126,28 @@ int scope_add_auto(const char *ip) {
     if (!ip || !ip[0]) return -1;
     scope_lock_ensure();
     platform_mutex_lock(&g_scope_lock);
-    if (scope_find_locked(ip) >= 0) {
-        platform_mutex_unlock(&g_scope_lock);
-        return 0;
-    }
-    if (g_scope_count >= SCOPE_LIST_MAX) {
-        platform_mutex_unlock(&g_scope_lock);
-        return -1;
-    }
-    snprintf(g_scope_ips[g_scope_count], MAX_IP_LEN, "%s", ip);
-    g_scope_redirect[g_scope_count] = 0;
-    g_scope_count++;
+    int rc = scope_insert_locked(ip);
     platform_mutex_unlock(&g_scope_lock);
+    if (rc > 0) scope_sync_engines();
+    return rc;
+}
 
-    scope_sync_engines();
-    return 1;
+int scope_add_many(const char ips[][MAX_IP_LEN], int n, int keep) {
+    int added = 0, on = 0;
+    keep = keep && !demo_is_active();
+    scope_lock_ensure();
+    for (int i = 0; ips && i < n; i++) {
+        if (!ips[i][0]) continue;
+        platform_mutex_lock(&g_scope_lock);
+        int rc = scope_insert_locked(ips[i]);
+        int chosen = rc == 0 && g_scope_redirect[scope_find_locked(ips[i])];
+        platform_mutex_unlock(&g_scope_lock);
+        added += rc > 0;
+        on += rc >= 0;
+        if (rc >= 0 && keep) storage_state_put("watch", ips[i], chosen ? SCOPE_WATCH_REDIRECT : "");
+    }
+    if (added) scope_sync_engines();
+    return on;
 }
 
 int scope_remove(const char *ip) {
@@ -145,6 +166,8 @@ int scope_remove(const char *ip) {
     }
     g_scope_ips[g_scope_count - 1][0] = '\0';
     g_scope_count--;
+    slotidx_clear(&g_scope_ix);
+    for (int i = 0; i < g_scope_count; i++) slotidx_take(&g_scope_ix, slotidx_hash_str(g_scope_ips[i]));
     platform_mutex_unlock(&g_scope_lock);
 
     scope_sync_engines();
@@ -171,6 +194,7 @@ static void scope_empty(void) {
     memset(g_scope_ips, 0, sizeof(g_scope_ips));
     memset(g_scope_redirect, 0, sizeof(g_scope_redirect));
     g_scope_count = 0;
+    slotidx_clear(&g_scope_ix);
     platform_mutex_unlock(&g_scope_lock);
     scope_sync_engines();
 }

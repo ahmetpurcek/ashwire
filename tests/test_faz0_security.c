@@ -149,11 +149,11 @@ static int build_tcp_eth_frame(uint8_t *buf, size_t cap,
 }
 
 static void test_warden_ring_snapshot_and_incidents(void) {
-    printf("  [1] WARDEN ring wrap (>512), newest snapshot, seq triage & incident eviction...\n");
+    printf("  [1] WARDEN ring wrap (past IDS_MAX_ALERTS), newest snapshot, seq triage & incident eviction...\n");
     ids_purge_alerts();
 
-    /* Push 600 alerts to force wrap past IDS_MAX_ALERTS (512) */
-    for (int i = 1; i <= 600; i++) {
+    enum { PUSHED = IDS_MAX_ALERTS + 88 };
+    for (int i = 1; i <= PUSHED; i++) {
         IdsGuiAlert a;
         memset(&a, 0, sizeof(a));
         snprintf(a.sig_name, sizeof(a.sig_name), "RingWrap Test #%d", i);
@@ -165,24 +165,27 @@ static void test_warden_ring_snapshot_and_incidents(void) {
         assert(ids_ingest_remote_alert(&a) >= 0);
     }
 
-    IdsGuiAlert snap[IDS_MAX_GUI_ALERTS];
+    static IdsGuiAlert snap[IDS_MAX_GUI_ALERTS];
     int n = ids_get_alerts_snapshot(snap, IDS_MAX_GUI_ALERTS);
     assert(n == IDS_MAX_GUI_ALERTS);
-    /* Must return the NEWEST 256 alerts, ending with #600 (no off-by-one loss!) */
-    assert(strcmp(snap[n - 1].sig_name, "RingWrap Test #600") == 0);
-    assert(strcmp(snap[0].sig_name, "RingWrap Test #345") == 0);
+    /* Must return the NEWEST alerts, ending with the last one (no off-by-one loss!) */
+    char first[64], last[64];
+    snprintf(last, sizeof(last), "RingWrap Test #%d", PUSHED);
+    snprintf(first, sizeof(first), "RingWrap Test #%d", PUSHED - IDS_MAX_GUI_ALERTS + 1);
+    assert(strcmp(snap[n - 1].sig_name, last) == 0);
+    assert(strcmp(snap[0].sig_name, first) == 0);
 
-    uint64_t seq600 = snap[n - 1].alert_seq;
-    assert(seq600 > 0);
-    assert(ids_set_alert_status_by_seq(seq600, IDS_ALERT_STATUS_ACK) == 1);
-    assert(ids_set_alert_note_by_seq(seq600, "faz0 verified") == 1);
+    uint64_t seq_last = snap[n - 1].alert_seq;
+    assert(seq_last > 0);
+    assert(ids_set_alert_status_by_seq(seq_last, IDS_ALERT_STATUS_ACK) == 1);
+    assert(ids_set_alert_note_by_seq(seq_last, "faz0 verified") == 1);
     n = ids_get_alerts_snapshot(snap, IDS_MAX_GUI_ALERTS);
     assert(snap[n - 1].status == IDS_ALERT_STATUS_ACK);
     assert(strcmp(snap[n - 1].note, "faz0 verified") == 0);
-    assert(ids_remove_alert_by_seq(seq600) == 1);
-    assert(ids_remove_alert_by_seq(seq600) == 0);
+    assert(ids_remove_alert_by_seq(seq_last) == 1);
+    assert(ids_remove_alert_by_seq(seq_last) == 0);
 
-    /* Incident worst_severity preservation + >32 eviction */
+    /* Incident worst_severity preservation + eviction of the oldest */
     ids_purge_alerts();
     IdsGuiAlert c1, c2;
     memset(&c1, 0, sizeof(c1));
@@ -206,22 +209,22 @@ static void test_warden_ring_snapshot_and_incidents(void) {
     assert(in >= 1);
     assert(strcmp(incs[0].worst_severity, "CRITICAL") == 0); /* must NOT downgrade to LOW */
 
-    /* Push 38 distinct attacker->victim pairs to verify eviction past IDS_MAX_INCIDENTS (32) */
-    for (int i = 1; i <= 38; i++) {
+    /* More attacker->victim pairs than there is room for: the newest are kept */
+    for (int i = 1; i <= 400; i++) {
         IdsGuiAlert x;
         memset(&x, 0, sizeof(x));
         snprintf(x.sig_name, sizeof(x.sig_name), "Incident Evict %d", i);
-        snprintf(x.src_ip, sizeof(x.src_ip), "10.88.1.%d", i);
-        snprintf(x.dst_ip, sizeof(x.dst_ip), "10.88.2.%d", i);
+        snprintf(x.src_ip, sizeof(x.src_ip), "10.88.%d.%d", 1 + i / 200, i % 200 + 1);
+        snprintf(x.dst_ip, sizeof(x.dst_ip), "10.89.1.%d", i % 200 + 1);
         snprintf(x.severity, sizeof(x.severity), "HIGH");
         x.score = 0.8;
         ids_ingest_remote_alert(&x);
     }
     in = ids_get_incidents_snapshot(incs, 64);
-    assert(in == 32);
+    assert(in == 64);
     int found_last = 0;
     for (int i = 0; i < in; i++) {
-        if (strcmp(incs[i].attacker_ip, "10.88.1.38") == 0) found_last = 1;
+        if (strcmp(incs[i].attacker_ip, "10.88.3.1") == 0) found_last = 1;
     }
     assert(found_last == 1);
 

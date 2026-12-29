@@ -1002,7 +1002,7 @@ static void cli_json_string(const char *s) {
 
 static void scan_print_results(int json_out, int audit, int ntargets,
                                PortScanType type) {
-    PortScanTargetSummary sums[PS_MAX_TARGETS];
+    static PortScanTargetSummary sums[PS_MAX_TARGETS];
     int ns = portscan_get_all_results(sums, PS_MAX_TARGETS);
     if (ns < 0) ns = 0;
 

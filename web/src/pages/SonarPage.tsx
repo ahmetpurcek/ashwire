@@ -2,6 +2,7 @@ import React, { useCallback, useEffect, useState } from 'react';
 import * as Dialog from '@radix-ui/react-dialog';
 import * as Switch from '@radix-ui/react-switch';
 import { ChevronDown, ChevronRight, FileCode2, Play, Plus, ShieldAlert, Upload, X } from 'lucide-react';
+import { LongList } from '../components/LongList';
 import { api } from '../lib/api';
 import { formatAge, severityClass } from '../lib/format';
 import type {
@@ -84,6 +85,7 @@ export function SonarPage({ isAdmin, initialTarget = '' }: { isAdmin: boolean; i
     updated: 0,
   });
   const [summaries, setSummaries] = useState<SonarTargetSummary[]>([]);
+  const [targetCount, setTargetCount] = useState(0);
   const [selectedIp, setSelectedIp] = useState(initialTarget || '');
   const [detail, setDetail] = useState<SonarTargetDetail | null>(null);
   const [selectedPort, setSelectedPort] = useState<number>(0);
@@ -142,6 +144,7 @@ export function SonarPage({ isAdmin, initialTarget = '' }: { isAdmin: boolean; i
         cve_updating?: boolean;
         cve_update_msg?: string;
         cve_updated?: number;
+        target_count?: number;
         targets: SonarTargetSummary[];
       }>('/api/sonar/results')
       .then((r) => {
@@ -157,10 +160,11 @@ export function SonarPage({ isAdmin, initialTarget = '' }: { isAdmin: boolean; i
           updated: r.cve_updated ?? 0,
         });
         setSummaries(r.targets || []);
-        if (!selectedIp && r.targets?.length) setSelectedIp(r.targets[0].target_ip);
+        setTargetCount(r.target_count ?? r.targets?.length ?? 0);
+        if (r.targets?.length) setSelectedIp((ip) => ip || r.targets[0].target_ip);
       })
       .catch(() => {});
-  }, [selectedIp]);
+  }, []);
 
   const loadTargetDetail = useCallback(() => {
     if (!selectedIp) return;
@@ -326,7 +330,8 @@ export function SonarPage({ isAdmin, initialTarget = '' }: { isAdmin: boolean; i
             </div>
           </div>
           <div className="sonar-dev-list">
-            {devices.map((d) => {
+            <LongList items={devices}>
+{(d) => {
               const checked = checkedIps.includes(d.ip);
               return (
                 <label key={d.ip} className="arbiter-dev-row" data-checked={checked}>
@@ -345,7 +350,8 @@ export function SonarPage({ isAdmin, initialTarget = '' }: { isAdmin: boolean; i
                   <span className="muted truncate sonar-dev-host">{d.hostname || d.vendor}</span>
                 </label>
               );
-            })}
+            }}
+</LongList>
           </div>
           <div className="sonar-extra-wrap">
             <input
@@ -646,7 +652,7 @@ export function SonarPage({ isAdmin, initialTarget = '' }: { isAdmin: boolean; i
             <div className="sonar-results-head-left">
               <span className="panel-title">Scan results</span>
               <span className="muted mono warden-feeds-meta">
-                {summaries.length} targets · {cveInfo.auditCount || findings.length} audit findings
+                {targetCount} targets{targetCount > summaries.length ? ` (${summaries.length} most relevant listed)` : ''} · {cveInfo.auditCount || findings.length} audit findings
               </span>
             </div>
             <div className="sonar-results-tools">
@@ -710,7 +716,8 @@ export function SonarPage({ isAdmin, initialTarget = '' }: { isAdmin: boolean; i
                 No scanned targets yet. Choose devices on the left or import an Nmap / Masscan / Nessus scan.
               </div>
             ) : (
-              summaries.map((s) => {
+              <LongList items={summaries}>
+{(s) => {
                 const pct =
                   s.total_target_ports > 0 ? Math.min(100, (s.total_scanned / s.total_target_ports) * 100) : 100;
                 return (
@@ -739,7 +746,8 @@ export function SonarPage({ isAdmin, initialTarget = '' }: { isAdmin: boolean; i
                     </div>
                   </button>
                 );
-              })
+              }}
+</LongList>
             )}
           </div>
         </div>

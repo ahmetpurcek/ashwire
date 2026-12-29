@@ -25,11 +25,13 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include "slot_index.h"
+
 #ifndef M_PI
 #define M_PI 3.14159265358979323846
 #endif
 
-#define BEH_MAX_HOSTS        512
+#define BEH_MAX_HOSTS       8192   /* twice the largest scan */
 #define BEH_MAX_EDGES         64
 #define BEH_MAX_FPS           32
 #define BEH_MAX_PROCS         24
@@ -43,8 +45,10 @@
 
 #define BEH_MAX_WL            64
 #define BEH_WL_HOST_KEY       "__beacon_wl__"
-#define BEH_PEND_EDGES       256
-#define BEH_PEND_ATTRS       512
+#define BEH_PEND_EDGES      8192   /* saved early when half full */
+#define BEH_PEND_ATTRS      8192
+#define BEH_LOAD_EDGES    131072   /* a table cut short at start would make old habits look new */
+#define BEH_LOAD_ATTRS    262144
 #define BEH_FLUSH_INTERVAL    10 /* seconds */
 
 typedef struct {
@@ -141,6 +145,7 @@ static int              g_flush_wakeup  = 0;
 
 static int              g_beh_inited    = 0;
 static BehHost         *g_hosts         = NULL;
+static SlotIndex        g_host_ix;
 static BehBeacon       *g_beacons       = NULL;
 static int              g_learning_sec  = 86400; /* 24h production default */
 static int              g_min_samples   = 5;
@@ -154,7 +159,7 @@ static int              g_beh_sandbox    = 0;
 static WardenSwap       g_sandbox_swap[] = {
     {&g_hosts, sizeof(g_hosts), NULL},         {&g_beacons, sizeof(g_beacons), NULL},
     {&g_anomalies, sizeof(g_anomalies), NULL}, {&g_beh_virtual_ts, sizeof(g_beh_virtual_ts), NULL},
-    {&g_beh_sandbox, sizeof(g_beh_sandbox), NULL},
+    {&g_beh_sandbox, sizeof(g_beh_sandbox), NULL}, {&g_host_ix, sizeof(g_host_ix), NULL},
 };
 #define SANDBOX_SWAP_N ((int)(sizeof(g_sandbox_swap) / sizeof(g_sandbox_swap[0])))
 
@@ -174,7 +179,7 @@ int behavior_sandbox_alloc(void) {
     if (warden_swap_alloc(g_sandbox_swap, SANDBOX_SWAP_N) != 0) return -1;
     BehHost   *hosts   = (BehHost *)calloc(BEH_MAX_HOSTS, sizeof(BehHost));
     BehBeacon *beacons = (BehBeacon *)calloc(BEH_BEACON_SLOTS, sizeof(BehBeacon));
-    if (!hosts || !beacons) {
+    if (!hosts || !beacons || slotidx_init(g_sandbox_swap[5].shadow, BEH_MAX_HOSTS) != 0) {
         free(hosts);
         free(beacons);
         warden_swap_free(g_sandbox_swap, SANDBOX_SWAP_N);
@@ -195,6 +200,7 @@ void behavior_sandbox_exchange(void) {
 void behavior_sandbox_free(void) {
     if (g_sandbox_swap[0].shadow) free(*(BehHost **)g_sandbox_swap[0].shadow);
     if (g_sandbox_swap[1].shadow) free(*(BehBeacon **)g_sandbox_swap[1].shadow);
+    if (g_sandbox_swap[5].shadow) slotidx_free(g_sandbox_swap[5].shadow);
     warden_swap_free(g_sandbox_swap, SANDBOX_SWAP_N);
 }
 
@@ -210,6 +216,7 @@ static int              g_beacon_wl_n = 0;
 
 static void beh_alloc_locked(void) {
     if (!g_hosts)   g_hosts   = (BehHost *)calloc(BEH_MAX_HOSTS, sizeof(BehHost));
+    if (g_hosts && slotidx_init(&g_host_ix, BEH_MAX_HOSTS) != 0) { free(g_hosts); g_hosts = NULL; }
     if (!g_beacons) g_beacons = (BehBeacon *)calloc(BEH_BEACON_SLOTS, sizeof(BehBeacon));
     g_beh_inited = 1;
 }
@@ -265,10 +272,16 @@ static int beh_is_lolbin_proc(const char *proc) {
     return 0;
 }
 
+static void beh_flush_soon_locked(void) {
+    g_flush_wakeup = 1;
+    pthread_cond_signal(&g_flush_cond);
+}
+
 static void beh_queue_edge_locked(const char *host_ip, const char *peer_ip,
                                   uint16_t dport, time_t ts) {
     if (g_beh_sandbox) return;
     if (g_pend_edge_n >= BEH_PEND_EDGES) return;
+    if (g_pend_edge_n == BEH_PEND_EDGES / 2) beh_flush_soon_locked();
     StorageBehEdge *e = &g_pend_edges[g_pend_edge_n++];
     memset(e, 0, sizeof(*e));
     snprintf(e->host_ip, sizeof(e->host_ip), "%.45s", host_ip);
@@ -281,17 +294,9 @@ static void beh_queue_attr_locked(const char *host_ip, const char *kind,
                                   const char *val, time_t ts) {
     if (g_beh_sandbox) return;
     if (!host_ip || !kind || !val || !val[0]) return;
-    /* Deduplicate hours/same attr already in queue */
-    for (int i = 0; i < g_pend_attr_n; i++) {
-        if (strcmp(g_pend_attrs[i].host_ip, host_ip) == 0 &&
-            strcmp(g_pend_attrs[i].kind, kind) == 0 &&
-            (strcmp(kind, "hours") == 0 || strcmp(g_pend_attrs[i].val, val) == 0)) {
-            snprintf(g_pend_attrs[i].val, sizeof(g_pend_attrs[i].val), "%.63s", val);
-            g_pend_attrs[i].first_seen = ts;
-            return;
-        }
-    }
+    /* The table itself keeps one row per device, kind and value. */
     if (g_pend_attr_n >= BEH_PEND_ATTRS) return;
+    if (g_pend_attr_n == BEH_PEND_ATTRS / 2) beh_flush_soon_locked();
     StorageBehAttr *a = &g_pend_attrs[g_pend_attr_n++];
     memset(a, 0, sizeof(*a));
     snprintf(a->host_ip, sizeof(a->host_ip), "%.45s", host_ip);
@@ -302,14 +307,16 @@ static void beh_queue_attr_locked(const char *host_ip, const char *kind,
 
 static BehHost *beh_get_host_locked(const char *ip, time_t init_ts) {
     if (!g_hosts || !ip || !ip[0]) return NULL;
-    int empty = -1;
-    for (int i = 0; i < BEH_MAX_HOSTS; i++) {
-        if (g_hosts[i].used && strcmp(g_hosts[i].host_ip, ip) == 0)
+    char key[46];
+    snprintf(key, sizeof(key), "%s", ip);
+    uint32_t hash = slotidx_hash_str(key);
+    for (int i = slotidx_first(&g_host_ix, hash); i >= 0; i = slotidx_next(&g_host_ix, i))
+        if (strcmp(g_hosts[i].host_ip, key) == 0) {
+            slotidx_touch(&g_host_ix, i);
             return &g_hosts[i];
-        if (!g_hosts[i].used && empty < 0) empty = i;
-    }
-    if (empty < 0) return NULL;
-    BehHost *h = &g_hosts[empty];
+        }
+    /* A full table forgets the device that was silent the longest, not the new one. */
+    BehHost *h = &g_hosts[slotidx_take(&g_host_ix, hash)];
     memset(h, 0, sizeof(*h));
     h->used = 1;
     h->dirty = 1;
@@ -323,7 +330,7 @@ static void beh_collect_batch_locked(StorageBehProfile *profs, int *nprofs, int 
                                      StorageBehAttr *attrs, int *nattrs, int max_attrs) {
     int np = 0, ne = 0, na = 0;
     if (g_hosts) {
-        for (int i = 0; i < BEH_MAX_HOSTS && np < max_profs; i++) {
+        for (int i = 0; i < g_host_ix.used && np < max_profs; i++) {
             BehHost *h = &g_hosts[i];
             if (!h->used || !h->dirty) continue;
             memset(&profs[np], 0, sizeof(profs[np]));
@@ -371,12 +378,9 @@ static void beh_restore_failed_batch_locked(const StorageBehProfile *profs, int 
                                             const StorageBehAttr *attrs, int na) {
     if (g_hosts) {
         for (int i = 0; i < np; i++) {
-            for (int j = 0; j < BEH_MAX_HOSTS; j++) {
-                if (g_hosts[j].used && strcmp(g_hosts[j].host_ip, profs[i].host_ip) == 0) {
-                    g_hosts[j].dirty = 1;
-                    break;
-                }
-            }
+            int j = slotidx_first(&g_host_ix, slotidx_hash_str(profs[i].host_ip));
+            while (j >= 0 && strcmp(g_hosts[j].host_ip, profs[i].host_ip) != 0) j = slotidx_next(&g_host_ix, j);
+            if (j >= 0) g_hosts[j].dirty = 1;
         }
     }
     for (int i = 0; i < ne && g_pend_edge_n < BEH_PEND_EDGES; i++)
@@ -450,8 +454,8 @@ void behavior_init(void) {
     /* Restore persisted host profiles, lateral edges, behavioral attrs & custom beacon whitelist */
     if (storage_is_ready() && g_hosts) {
         StorageBehProfile *profs = (StorageBehProfile *)calloc(BEH_MAX_HOSTS, sizeof(StorageBehProfile));
-        StorageBehEdge    *edges = (StorageBehEdge *)calloc(1024, sizeof(StorageBehEdge));
-        StorageBehAttr    *attrs = (StorageBehAttr *)calloc(2048, sizeof(StorageBehAttr));
+        StorageBehEdge    *edges = (StorageBehEdge *)calloc(BEH_LOAD_EDGES, sizeof(StorageBehEdge));
+        StorageBehAttr    *attrs = (StorageBehAttr *)calloc(BEH_LOAD_ATTRS, sizeof(StorageBehAttr));
         if (profs) {
             int pn = storage_load_behavior_profiles(profs, BEH_MAX_HOSTS);
             for (int i = 0; i < pn; i++) {
@@ -471,7 +475,7 @@ void behavior_init(void) {
             free(profs);
         }
         if (edges) {
-            int en = storage_load_behavior_edges(edges, 1024);
+            int en = storage_load_behavior_edges(edges, BEH_LOAD_EDGES);
             for (int i = 0; i < en; i++) {
                 BehHost *h = beh_get_host_locked(edges[i].host_ip, edges[i].first_seen);
                 if (!h || h->edge_n >= BEH_MAX_EDGES) continue;
@@ -489,7 +493,7 @@ void behavior_init(void) {
             free(edges);
         }
         if (attrs) {
-            int an = storage_load_behavior_attrs(attrs, 2048);
+            int an = storage_load_behavior_attrs(attrs, BEH_LOAD_ATTRS);
             for (int i = 0; i < an; i++) {
                 /* Persistent benign beacon whitelist entries */
                 if (strcmp(attrs[i].host_ip, BEH_WL_HOST_KEY) == 0 &&
@@ -562,7 +566,8 @@ void behavior_beacon_reset(void) {
 
 void behavior_reset(void) {
     beh_lock();
-    if (g_hosts)   memset(g_hosts, 0, sizeof(BehHost) * BEH_MAX_HOSTS);
+    if (g_hosts)   memset(g_hosts, 0, sizeof(BehHost) * (size_t)g_host_ix.used);
+    slotidx_clear(&g_host_ix);
     if (g_beacons) memset(g_beacons, 0, sizeof(BehBeacon) * BEH_BEACON_SLOTS);
     g_pend_edge_n = 0;
     g_pend_attr_n = 0;
@@ -607,6 +612,7 @@ void behavior_cleanup(void) {
 
     beh_lock();
     free(g_hosts);   g_hosts = NULL;
+    slotidx_free(&g_host_ix);
     free(g_beacons); g_beacons = NULL;
     g_pend_edge_n = 0;
     g_pend_attr_n = 0;
@@ -1463,7 +1469,7 @@ void behavior_get_stats(BehaviorStats *out) {
     out->whitelist_count = g_beacon_wl_n;
     out->batch_flushes = g_batch_flushes;
     if (g_hosts) {
-        for (int i = 0; i < BEH_MAX_HOSTS; i++) {
+        for (int i = 0; i < g_host_ix.used; i++) {
             if (!g_hosts[i].used) continue;
             out->profiled_hosts++;
             out->learned_edges += g_hosts[i].edge_n;
@@ -1487,13 +1493,15 @@ static int cmp_profile_desc(const void *a, const void *b) {
     return strcmp(pa->host_ip, pb->host_ip);
 }
 
-int behavior_get_profiles(BehProfileSummary *out, int max) {
-    if (!out || max <= 0) return 0;
+int behavior_get_profiles(BehProfileSummary *dst, int max) {
+    if (!dst || max <= 0) return 0;
+    BehProfileSummary *out = malloc(sizeof(*out) * BEH_MAX_HOSTS);
+    if (!out) return 0;
     beh_lock();
     int n = 0;
     time_t now = time(NULL);
     if (g_hosts) {
-        for (int i = 0; i < BEH_MAX_HOSTS && n < max; i++) {
+        for (int i = 0; i < g_host_ix.used; i++) {
             BehHost *h = &g_hosts[i];
             if (!h->used) continue;
             BehProfileSummary *s = &out[n++];
@@ -1527,6 +1535,9 @@ int behavior_get_profiles(BehProfileSummary *out, int max) {
     }
     beh_unlock();
     if (n > 1) qsort(out, (size_t)n, sizeof(BehProfileSummary), cmp_profile_desc);
+    if (n > max) n = max;
+    memcpy(dst, out, sizeof(*out) * (size_t)n);
+    free(out);
     return n;
 }
 

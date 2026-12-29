@@ -127,7 +127,6 @@ void engine_runtime_setup_demo(void) {
     for (int i = 0; i < snap->device_count; i++) {
         scope_add(snap->devices[i].ip);
     }
-    scope_sync_engines();
     scope_capture_set_demo_state(snap->local_iface);
 
     rt_sync_contexts(snap);
@@ -173,11 +172,9 @@ void engine_runtime_tick(double now_sec) {
 
             /* Hybrid auto-watchlist: automatically register connected endpoint
              * agent IPs into monitored scope (Zero-Spoof). */
-            char aips[AGENT_MAX_HOSTS][46];
+            char aips[AGENT_MAX_HOSTS][MAX_IP_LEN];
             int an = agent_server_get_host_ips(aips, AGENT_MAX_HOSTS);
-            for (int i = 0; i < an; i++) {
-                scope_add_auto(aips[i]);
-            }
+            scope_add_many(aips, an, 0);
 
             scope_capture_refresh(snap, 0);
             if (!demo_is_active()) agent_server_check_silent(snap, now_sec);

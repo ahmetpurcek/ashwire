@@ -297,20 +297,22 @@ static int handle_warden(struct mg_connection *conn, const WebReqCtx *ctx) {
 
     if (strcmp(u, "/api/warden/risky-devices") == 0 && strcmp(m, "GET") == 0) {
         IdsHostThreatSnapshot *hts = (IdsHostThreatSnapshot *)calloc(1, sizeof(*hts));
-        IdsIncident *incs = (IdsIncident *)calloc(64, sizeof(*incs));
+        IdsIncident *incs = (IdsIncident *)calloc(IDS_MAX_INCIDENTS, sizeof(*incs));
         if (!hts || !incs) { free(hts); free(incs); return web_send_error(conn, 500, "OOM"); }
         ids_get_host_threat_snapshot(hts);
-        int inc_n = ids_get_incidents_snapshot(incs, 64);
+        int inc_n = ids_get_incidents_snapshot(incs, 100);
         ScanResults *scan = calloc(1, sizeof(*scan));
         DeviceRisk *risks = calloc(MAX_DEVICES, sizeof(*risks));
         if (scan && risks) {
             engine_runtime_get_scan(scan);
             device_risk_table(scan, risks);
         }
+        int at_risk = 0;
+        for (int d = 0; scan && risks && d < scan->device_count; d++) at_risk += risks[d].grade >= DOSSIER_RISK_MEDIUM;
 
         AiBuf b; ai_buf_init(&b);
-        ai_buf_append_str(&b, "{\"hosts\":[");
-        for (int i = 0; i < hts->count; i++) {
+        ai_buf_appendf(&b, "{\"host_count\":%d,\"at_risk\":%d,\"hosts\":[", hts->active_hosts, at_risk);
+        for (int i = 0; i < hts->count && i < 200; i++) {      /* sorted: the most relevant first */
             const IdsHostThreat *h = &hts->hosts[i];
             if (i > 0) ai_buf_append_char(&b, ',');
             ai_buf_append_char(&b, '{');
@@ -1972,6 +1974,7 @@ static int handle_atlas(struct mg_connection *conn, const WebReqCtx *ctx) {
         ai_buf_append_str(&b, "{\"summary\":{");
         int sf = 1;
         web_jb_kv_int(&b, &sf, "lan_count", g->lan_count);
+        web_jb_kv_int(&b, &sf, "lan_total", g->lan_total);
         web_jb_kv_int(&b, &sf, "ext_count", g->ext_count);
         web_jb_kv_int(&b, &sf, "active_flows", g->active_flows);
         web_jb_kv_int(&b, &sf, "threat_nodes", g->threat_nodes);
@@ -2131,6 +2134,16 @@ static int handle_atlas(struct mg_connection *conn, const WebReqCtx *ctx) {
 
 /* ==================== SONAR ==================== */
 
+/* What a person looks for among thousands of targets: running, then the worst findings. */
+static int sonar_cmp_relevance(const void *pa, const void *pb) {
+    const PortScanTargetSummary *a = pa, *b = pb;
+    if (a->is_scanning != b->is_scanning) return b->is_scanning - a->is_scanning;
+    if (a->crit_vuln_count != b->crit_vuln_count) return b->crit_vuln_count - a->crit_vuln_count;
+    if (a->total_vulns_found != b->total_vulns_found) return b->total_vulns_found - a->total_vulns_found;
+    if (a->open_count != b->open_count) return b->open_count - a->open_count;
+    return strcmp(a->target_ip, b->target_ip);
+}
+
 static int handle_sonar(struct mg_connection *conn, const WebReqCtx *ctx) {
     const char *m = ctx->method;
     const char *u = ctx->uri;
@@ -2138,7 +2151,7 @@ static int handle_sonar(struct mg_connection *conn, const WebReqCtx *ctx) {
     if (strcmp(u, "/api/sonar/scan") == 0) {
         if (strcmp(m, "POST") == 0) {
             if (!require_admin(conn, ctx)) return 403;
-            AiJsonVal *body = web_read_json(conn, 16384);
+            AiJsonVal *body = web_read_json(conn, 128 * 1024);      /* thousands of addresses */
             if (!body) return web_send_error(conn, 400, "Invalid JSON");
             const char *target = ai_json_obj_str(body, "targets");
             const char *ports_s = ai_json_obj_str(body, "ports");
@@ -2148,15 +2161,18 @@ static int handle_sonar(struct mg_connection *conn, const WebReqCtx *ctx) {
                 ai_json_free(body);
                 return web_send_error(conn, 400, "targets is required");
             }
-            char expanded[64][MAX_IP_LEN];
+            char (*expanded)[MAX_IP_LEN] = calloc(PS_MAX_TARGETS, sizeof(*expanded));
+            const char **ptrs = calloc(PS_MAX_TARGETS, sizeof(*ptrs));
             char err[160] = "";
-            int tn = portscan_expand_targets(target, expanded, 64, err, sizeof(err));
-            if (tn <= 0) { ai_json_free(body); return web_send_error(conn, 400, err[0] ? err : "Invalid target"); }
+            int tn = expanded && ptrs ? portscan_expand_targets(target, expanded, PS_MAX_TARGETS, err, sizeof(err)) : 0;
+            if (tn <= 0) { free(expanded); free(ptrs); ai_json_free(body); return web_send_error(conn, 400, err[0] ? err : "Invalid target"); }
 
             PortSpec spec;
             memset(&spec, 0, sizeof(spec));
             if (ports_s && ports_s[0] && strcasecmp(ports_s, "top100") != 0) {
                 if (!portscan_parse_ports(ports_s, &spec, err, sizeof(err))) {
+                    free(expanded);
+                    free(ptrs);
                     ai_json_free(body);
                     return web_send_error(conn, 400, err[0] ? err : "Invalid port spec");
                 }
@@ -2187,13 +2203,14 @@ static int handle_sonar(struct mg_connection *conn, const WebReqCtx *ctx) {
             int seq_mode = ai_json_obj_bool(body, "sequential", 0);
             portscan_set_stealth(sc);
 
-            const char *ptrs[64];
             for (int i = 0; i < tn; i++) ptrs[i] = expanded[i];
-            int rc = demo_is_active() ? 0 : portscan_start_multi(ptrs, tn, (PortScanType)scan_type, &spec,
-                                                                 seq_mode ? PS_MODE_SEQUENTIAL : PS_MODE_PARALLEL);
-            web_auth_audit(&ctx->session, ctx->client_ip, "sonar.scan_start", target, "", rc == 0 ? 200 : 500);
+            int started = demo_is_active() || portscan_start_multi(ptrs, tn, (PortScanType)scan_type, &spec,
+                                                                   seq_mode ? PS_MODE_SEQUENTIAL : PS_MODE_PARALLEL);
+            free(expanded);
+            free(ptrs);
+            web_auth_audit(&ctx->session, ctx->client_ip, "sonar.scan_start", target, "", started ? 200 : 500);
             ai_json_free(body);
-            if (rc != 0) return web_send_error(conn, 500, "Failed to start SONAR scan (already running or invalid options)");
+            if (!started) return web_send_error(conn, 500, "Failed to start SONAR scan (already running or invalid options)");
             return web_send_ok(conn, "SONAR scan started");
         }
         if (strcmp(m, "DELETE") == 0) {
@@ -2276,8 +2293,13 @@ static int handle_sonar(struct mg_connection *conn, const WebReqCtx *ctx) {
             return rc;
         }
 
-        PortScanTargetSummary sums[64];
-        int n = portscan_get_all_results(sums, 64);
+        PortScanTargetSummary *sums = calloc(PS_MAX_TARGETS, sizeof(*sums));
+        if (!sums) return web_send_error(conn, 500, "OOM");
+        int all = portscan_get_all_results(sums, PS_MAX_TARGETS), n = all;
+        if (all > 500) {
+            qsort(sums, (size_t)all, sizeof(*sums), sonar_cmp_relevance);
+            n = 500;
+        }
         CveDbInfo cinfo;
         cve_db_get_info(&cinfo);
         CveNvdInfo ninfo;
@@ -2292,7 +2314,7 @@ static int handle_sonar(struct mg_connection *conn, const WebReqCtx *ctx) {
                        portscan_audit_count(),
                        cu.running ? "true" : "false");
         ai_buf_append_json_str(&b, cu.message);
-        ai_buf_append_str(&b, ",\"targets\":[");
+        ai_buf_appendf(&b, ",\"target_count\":%d,\"targets\":[", all);
         for (int i = 0; i < n; i++) {
             if (i > 0) ai_buf_append_char(&b, ',');
             ai_buf_append_char(&b, '{');
@@ -2309,6 +2331,7 @@ static int handle_sonar(struct mg_connection *conn, const WebReqCtx *ctx) {
             web_jb_kv_dbl(&b, &f, "max_cvss", sums[i].max_cvss);
             ai_buf_append_char(&b, '}');
         }
+        free(sums);
         ai_buf_append_str(&b, "]}");
         int rc = web_send_buf(conn, 200, &b);
         ai_buf_free(&b);
@@ -2585,9 +2608,9 @@ static int handle_arbiter(struct mg_connection *conn, const WebReqCtx *ctx) {
     }
 
     if (strcmp(u, "/api/arbiter/observations") == 0 && strcmp(m, "GET") == 0) {
-        ArbiterObs *obs = (ArbiterObs *)calloc(256, sizeof(*obs));
+        ArbiterObs *obs = (ArbiterObs *)calloc(1000, sizeof(*obs));
         if (!obs) return web_send_error(conn, 500, "OOM");
-        int n = arbiter_observations(obs, 256);
+        int n = arbiter_observations(obs, 1000);
         AiBuf b; ai_buf_init(&b);
         ai_buf_append_str(&b, "{\"observations\":[");
         for (int i = 0; i < n; i++) {

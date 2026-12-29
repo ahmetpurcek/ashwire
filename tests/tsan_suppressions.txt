@@ -1,3 +1,7 @@
-# ThreadSanitizer suppressions for vendored third-party libraries ONLY.
+# ThreadSanitizer suppressions for third-party libraries ONLY.
 # Upstream CivetWeb mg_stop() sets volatile int ctx->stop_flag without atomics.
 race:third_party/civetweb/civetweb.c
+# The system's OpenSSL is not instrumented: its locks and atomics are invisible here,
+# so two handshakes at once look like a race inside the library.
+race:libcrypto.so
+race:libssl.so

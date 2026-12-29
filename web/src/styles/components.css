@@ -2893,6 +2893,11 @@
   color: var(--color-secondary-foreground);
 }
 
+.long-list-more {
+  width: 100%;
+  margin: 6px 0;
+}
+
 .warden-risk-meta {
   font-size: 11px;
   color: var(--color-accent-text);

@@ -8,7 +8,9 @@
 #include "telemetry_log.h"
 #include "behavior.h"
 #include "platform.h"
+#include "slot_index.h"
 
+#include <poll.h>
 #include <arpa/inet.h>
 #include <errno.h>
 #include <netinet/in.h>
@@ -22,8 +24,8 @@
 
 #define FC_MAX_TEMPLATES     128
 #define FC_MAX_TPL_FIELDS     48
-#define FC_MAX_HOSTS         512
-#define FC_MAX_SCAN_TRACKERS 128
+#define FC_MAX_HOSTS         8192
+#define FC_MAX_SCAN_TRACKERS 4096
 #define FC_MAX_ALLOWLIST      32
 
 typedef struct {
@@ -84,8 +86,9 @@ static int               g_fc_thr_live = 0;
 
 static FcTemplate       *g_tpls = NULL;
 static FcObservedHost   *g_hosts = NULL;
-static int               g_host_count = 0;
-static FcScanTracker     g_scans[FC_MAX_SCAN_TRACKERS];
+static SlotIndex         g_host_ix;
+static FcScanTracker    *g_scans = NULL;
+static SlotIndex         g_scan_ix;
 static FcSampling        g_sampling[FC_MAX_EXPORTERS];
 static FlowCollectorStats g_stats;
 static char              g_allowlist[FC_MAX_ALLOWLIST][64];
@@ -280,6 +283,19 @@ static uint64_t rd_uint(const uint8_t *p, int len) {
     return v;
 }
 
+static void fc_tables_alloc(void) {
+    if (!g_hosts) g_hosts = calloc(FC_MAX_HOSTS, sizeof(*g_hosts));
+    if (g_hosts && slotidx_init(&g_host_ix, FC_MAX_HOSTS) != 0) { free(g_hosts); g_hosts = NULL; }
+    if (!g_scans) g_scans = calloc(FC_MAX_SCAN_TRACKERS, sizeof(*g_scans));
+    if (g_scans && slotidx_init(&g_scan_ix, FC_MAX_SCAN_TRACKERS) != 0) { free(g_scans); g_scans = NULL; }
+}
+
+static int fc_host_find(const char *ip) {
+    int i = slotidx_first(&g_host_ix, slotidx_hash_str(ip));
+    while (i >= 0 && strcmp(g_hosts[i].ip, ip) != 0) i = slotidx_next(&g_host_ix, i);
+    return i;
+}
+
 static void fc_mark_host_locked(const char *ip) {
     if (!ip || !ip[0] || !g_hosts) return;
     /* Track internal LAN IPv4 and ULA/link-local IPv6 hosts as observed zero-spoof targets */
@@ -295,34 +311,31 @@ static void fc_mark_host_locked(const char *ip) {
         if (d != IDS_DIR_OUTBOUND) return;
     }
     time_t now = time(NULL);
-    for (int i = 0; i < g_host_count; i++) {
-        if (strcmp(g_hosts[i].ip, ip) == 0) {
-            g_hosts[i].last_seen = now;
-            return;
-        }
+    int i = fc_host_find(ip);
+    if (i >= 0) slotidx_touch(&g_host_ix, i);
+    else {
+        i = slotidx_take(&g_host_ix, slotidx_hash_str(ip));
+        snprintf(g_hosts[i].ip, sizeof(g_hosts[i].ip), "%.45s", ip);
+        g_stats.observed_hosts = g_host_ix.used;
     }
-    if (g_host_count < FC_MAX_HOSTS) {
-        snprintf(g_hosts[g_host_count].ip, sizeof(g_hosts[0].ip), "%.45s", ip);
-        g_hosts[g_host_count].last_seen = now;
-        g_host_count++;
-        g_stats.observed_hosts = g_host_count;
-    }
+    g_hosts[i].last_seen = now;
 }
 
 /* Number of different things tried under this key within a minute, or 0 if that
  * is not worth an alert (yet, or again). `now` is when the flow began: routers
  * export in batches, so the arrival time would turn a slow scan into a fast one. */
 static int fc_tried_locked(const char *key, uint32_t what, int need, time_t now) {
-    FcScanTracker *st = NULL;
-    for (int i = 0; i < FC_MAX_SCAN_TRACKERS; i++) {
-        FcScanTracker *c = &g_scans[i];
-        if (strcmp(c->key, key) == 0) { st = c; break; }
-        if (!st || c->window_start < st->window_start) st = c;
+    uint32_t h = slotidx_hash_str(key);
+    int at = slotidx_first(&g_scan_ix, h);
+    while (at >= 0 && strcmp(g_scans[at].key, key) != 0) at = slotidx_next(&g_scan_ix, at);
+    if (at >= 0) slotidx_touch(&g_scan_ix, at);
+    else {
+        if (!g_scans) return 0;
+        at = slotidx_take(&g_scan_ix, h);
+        memset(&g_scans[at], 0, sizeof(g_scans[at]));
+        snprintf(g_scans[at].key, sizeof(g_scans[at].key), "%s", key);
     }
-    if (strcmp(st->key, key) != 0) {
-        memset(st, 0, sizeof(*st));
-        snprintf(st->key, sizeof(st->key), "%s", key);
-    }
+    FcScanTracker *st = &g_scans[at];
     /* Records do not arrive in the order the flows began. */
     if (now - st->window_start > 60 || st->window_start - now > 60) { st->n = 0; st->window_start = now; }
     int seen = 0;
@@ -808,7 +821,7 @@ int flow_collector_ingest_datagram(int is_sflow, const char *exporter_ip,
 
     platform_mutex_lock(&g_fc_lock);
     if (!g_tpls) g_tpls = (FcTemplate *)calloc(FC_MAX_TEMPLATES, sizeof(FcTemplate));
-    if (!g_hosts) g_hosts = (FcObservedHost *)calloc(FC_MAX_HOSTS, sizeof(FcObservedHost));
+    fc_tables_alloc();
     g_stats.datagrams_rx++;
     g_stats.last_rx_ts = time(NULL);
     if (exp_clean[0])
@@ -873,17 +886,11 @@ static void *fc_thread_fn(void *arg) {
     (void)arg;
     uint8_t buf[65535];
     while (g_fc_run) {
-        fd_set rfds;
-        FD_ZERO(&rfds);
-        int maxfd = -1;
-        if (g_fc_nf_fd >= 0) { FD_SET(g_fc_nf_fd, &rfds); if (g_fc_nf_fd > maxfd) maxfd = g_fc_nf_fd; }
-        if (g_fc_sf_fd >= 0) { FD_SET(g_fc_sf_fd, &rfds); if (g_fc_sf_fd > maxfd) maxfd = g_fc_sf_fd; }
-        if (maxfd < 0) break;
-        struct timeval tv = {0, 200000};
-        int r = select(maxfd + 1, &rfds, NULL, NULL, &tv);
-        if (r <= 0) continue;
+        struct pollfd pf[2] = {{.fd = g_fc_nf_fd, .events = POLLIN}, {.fd = g_fc_sf_fd, .events = POLLIN}};
+        if (pf[0].fd < 0 && pf[1].fd < 0) break;
+        if (poll(pf, 2, 200) <= 0) continue;
 
-        if (g_fc_nf_fd >= 0 && FD_ISSET(g_fc_nf_fd, &rfds)) {
+        if (pf[0].revents & POLLIN) {
             struct sockaddr_storage src;
             socklen_t slen = sizeof(src);
             ssize_t n = recvfrom(g_fc_nf_fd, buf, sizeof(buf), 0, (struct sockaddr *)&src, &slen);
@@ -893,7 +900,7 @@ static void *fc_thread_fn(void *arg) {
                 flow_collector_ingest_datagram(0, eip, buf, (size_t)n);
             }
         }
-        if (g_fc_sf_fd >= 0 && FD_ISSET(g_fc_sf_fd, &rfds)) {
+        if (pf[1].revents & POLLIN) {
             struct sockaddr_storage src;
             socklen_t slen = sizeof(src);
             ssize_t n = recvfrom(g_fc_sf_fd, buf, sizeof(buf), 0, (struct sockaddr *)&src, &slen);
@@ -911,7 +918,7 @@ void flow_collector_init(void) {
     fc_lock_ensure();
     platform_mutex_lock(&g_fc_lock);
     if (!g_tpls) g_tpls = (FcTemplate *)calloc(FC_MAX_TEMPLATES, sizeof(FcTemplate));
-    if (!g_hosts) g_hosts = (FcObservedHost *)calloc(FC_MAX_HOSTS, sizeof(FcObservedHost));
+    fc_tables_alloc();
     memset(&g_stats, 0, sizeof(g_stats));
     g_stats.netflow_port = g_fc_nf_port;
     g_stats.sflow_port = g_fc_sf_port;
@@ -936,7 +943,7 @@ int flow_collector_start(int netflow_port, int sflow_port) {
 
     platform_mutex_lock(&g_fc_lock);
     if (!g_tpls) g_tpls = (FcTemplate *)calloc(FC_MAX_TEMPLATES, sizeof(FcTemplate));
-    if (!g_hosts) g_hosts = (FcObservedHost *)calloc(FC_MAX_HOSTS, sizeof(FcObservedHost));
+    fc_tables_alloc();
     g_fc_nf_fd = nfd;
     g_fc_sf_fd = sfd;
     g_fc_nf_port = (nfd >= 0) ? netflow_port : 0;
@@ -976,23 +983,17 @@ void flow_collector_cleanup(void) {
     platform_mutex_lock(&g_fc_lock);
     free(g_tpls);  g_tpls = NULL;
     free(g_hosts); g_hosts = NULL;
-    g_host_count = 0;
+    slotidx_free(&g_host_ix);
+    free(g_scans); g_scans = NULL;
+    slotidx_free(&g_scan_ix);
     platform_mutex_unlock(&g_fc_lock);
 }
 
 int flow_collector_has_host(const char *ip) {
     if (!ip || !ip[0] || !g_fc_lock_init) return 0;
-    int found = 0;
-    time_t now = time(NULL);
     platform_mutex_lock(&g_fc_lock);
-    if (g_hosts) {
-        for (int i = 0; i < g_host_count; i++) {
-            if (strcmp(g_hosts[i].ip, ip) == 0 && (now - g_hosts[i].last_seen) <= 600) {
-                found = 1;
-                break;
-            }
-        }
-    }
+    int i = fc_host_find(ip);
+    int found = i >= 0 && time(NULL) - g_hosts[i].last_seen <= 600;
     platform_mutex_unlock(&g_fc_lock);
     return found;
 }

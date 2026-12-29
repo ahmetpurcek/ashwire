@@ -6,6 +6,7 @@
  * IP<->Domain eslestirme, cevrimdisi bulut/CDN siniflandirma, arka plan Reverse DNS
  * (PTR) ve istege bagli asenkron GeoIP/ASN sorgusu saglar.
  */
+#include "slot_index.h"
 #include "atlas.h"
 #include "app_config.h"
 #include "demo.h"
@@ -27,6 +28,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <strings.h>
+#include <pthread.h>
 #include <sys/socket.h>
 #include <sys/stat.h>
 #include <sys/time.h>
@@ -42,11 +44,11 @@
 #endif
 
 /* ===== Dahili gercek zamanli trafik & zenginlestirme depolama ===== */
-#define AT_HOST_CAP    256
-#define AT_FLOW_CAP    512
+#define AT_HOST_CAP    ATLAS_MAX_RATES
+#define AT_FLOW_CAP    4096
 #define AT_EXT_CAP     128
 #define AT_QPULSE_CAP  128
-#define AT_POS_CAP     256
+#define AT_POS_CAP     1024
 #define AT_DNS_MAP_CAP 512
 #define AT_RDNS_CAP    256
 #define AT_GEO_CAP     128
@@ -138,6 +140,7 @@ typedef struct {
 } AtPosCache;
 
 static platform_mutex_t g_at_lock;
+static pthread_mutex_t  g_at_map_lock = PTHREAD_MUTEX_INITIALIZER;   /* one map at a time: atlas_update() works on statics */
 static int              g_at_inited = 0;
 static int              g_at_offline = 0;   /* Sprint 3: offline replay */
 static AtlasMmdb       *g_at_mmdb = NULL;   /* Sprint 5: cevrimdisi MMDB */
@@ -145,10 +148,10 @@ static int              g_at_mmdb_tried = 0;
 static int              g_at_geoip_online = 1;   /* varsayilan: mevcut HTTP yolu acik */
 
 static AtHostTraffic g_at_hosts[AT_HOST_CAP];
-static int           g_at_host_n = 0;
+static SlotIndex     g_at_host_ix;
 
 static AtFlowEntry   g_at_flows[AT_FLOW_CAP];
-static int           g_at_flow_n = 0;
+static SlotIndex     g_at_flow_ix;
 
 static AtExtEntry    g_at_exts[AT_EXT_CAP];
 static int           g_at_ext_n = 0;
@@ -193,7 +196,7 @@ static const int AT_EXT_SLOT_ORDER[ATLAS_MAX_EXT] = {
 
 static AtExtSlot     g_ext_slots[ATLAS_MAX_EXT];
 static AtPosCache    g_pos_cache[AT_POS_CAP];
-static int           g_pos_count = 0;
+static SlotIndex     g_pos_ix;
 static AtlasPulse    g_live_pulses[ATLAS_MAX_PULSES];
 static double        g_ambient_ts = 0.0;
 
@@ -1058,35 +1061,37 @@ static void *at_enrich_worker(void *arg) {
 /* ===== Trafik tablo yardimcilari ===== */
 static AtHostTraffic *at_host_get_or_add(const char *ip, double now) {
     if (!ip || !ip[0]) return NULL;
-    int oldest = 0;
-    double oldest_ts = 1e30;
-    for (int i = 0; i < g_at_host_n; i++) {
-        if (strcmp(g_at_hosts[i].ip, ip) == 0) return &g_at_hosts[i];
-        if (g_at_hosts[i].last_ts < oldest_ts) { oldest_ts = g_at_hosts[i].last_ts; oldest = i; }
+    uint32_t h = slotidx_hash_str(ip);
+    int i = slotidx_first(&g_at_host_ix, h);
+    while (i >= 0 && strcmp(g_at_hosts[i].ip, ip) != 0) i = slotidx_next(&g_at_host_ix, i);
+    if (i >= 0) {
+        slotidx_touch(&g_at_host_ix, i);
+        return &g_at_hosts[i];
     }
-    int slot = (g_at_host_n < AT_HOST_CAP) ? g_at_host_n++ : oldest;
-    memset(&g_at_hosts[slot], 0, sizeof(g_at_hosts[slot]));
-    snprintf(g_at_hosts[slot].ip, sizeof(g_at_hosts[slot].ip), "%s", ip);
-    g_at_hosts[slot].last_ts = now;
-    return &g_at_hosts[slot];
+    AtHostTraffic *t = &g_at_hosts[slotidx_take(&g_at_host_ix, h)];
+    memset(t, 0, sizeof(*t));
+    snprintf(t->ip, sizeof(t->ip), "%s", ip);
+    t->last_ts = now;
+    return t;
 }
 
 static AtFlowEntry *at_flow_get_or_add(const char *ip1, const char *ip2, double now) {
     const char *a = ip1, *b = ip2;
     if (strcmp(a, b) > 0) { const char *t = a; a = b; b = t; }
-    int oldest = 0;
-    double oldest_ts = 1e30;
-    for (int i = 0; i < g_at_flow_n; i++) {
-        if (strcmp(g_at_flows[i].a, a) == 0 && strcmp(g_at_flows[i].b, b) == 0)
-            return &g_at_flows[i];
-        if (g_at_flows[i].last_ts < oldest_ts) { oldest_ts = g_at_flows[i].last_ts; oldest = i; }
+    uint32_t h = slotidx_hash_bytes(slotidx_hash_str(a), b, strlen(b));
+    int i = slotidx_first(&g_at_flow_ix, h);
+    while (i >= 0 && (strcmp(g_at_flows[i].a, a) != 0 || strcmp(g_at_flows[i].b, b) != 0))
+        i = slotidx_next(&g_at_flow_ix, i);
+    if (i >= 0) {
+        slotidx_touch(&g_at_flow_ix, i);
+        return &g_at_flows[i];
     }
-    int slot = (g_at_flow_n < AT_FLOW_CAP) ? g_at_flow_n++ : oldest;
-    memset(&g_at_flows[slot], 0, sizeof(g_at_flows[slot]));
-    snprintf(g_at_flows[slot].a, sizeof(g_at_flows[slot].a), "%s", a);
-    snprintf(g_at_flows[slot].b, sizeof(g_at_flows[slot].b), "%s", b);
-    g_at_flows[slot].last_ts = now;
-    return &g_at_flows[slot];
+    AtFlowEntry *f = &g_at_flows[slotidx_take(&g_at_flow_ix, h)];
+    memset(f, 0, sizeof(*f));
+    snprintf(f->a, sizeof(f->a), "%s", a);
+    snprintf(f->b, sizeof(f->b), "%s", b);
+    f->last_ts = now;
+    return f;
 }
 
 static AtExtEntry *at_ext_get_or_add_locked(const char *ip, const char *domain, double now) {
@@ -1157,12 +1162,14 @@ static void at_queue_pulse_locked(const char *src_k, const char *dst_k,
 void atlas_init(void) {
     if (g_at_inited) return;
     at_mmdb_load_once();
+    if (slotidx_init(&g_at_host_ix, AT_HOST_CAP) != 0 || slotidx_init(&g_at_flow_ix, AT_FLOW_CAP) != 0 ||
+        slotidx_init(&g_pos_ix, AT_POS_CAP) != 0) return;
     platform_mutex_init(&g_at_lock);
     g_at_inited = 1;
     g_at_last_rate_ts = at_now_sec();
     memset(g_live_pulses, 0, sizeof(g_live_pulses));
     memset(g_ext_slots, 0, sizeof(g_ext_slots));
-    g_pos_count = 0;
+    slotidx_clear(&g_pos_ix);
     g_enrich_stop = 0;
     if (platform_thread_create(&g_enrich_thr, at_enrich_worker, NULL) == 0) {
         g_enrich_started = 1;
@@ -1185,8 +1192,8 @@ void atlas_cleanup(void) {
 void atlas_reset_traffic(void) {
     if (!g_at_inited) return;
     platform_mutex_lock(&g_at_lock);
-    g_at_host_n = 0;
-    g_at_flow_n = 0;
+    slotidx_clear(&g_at_host_ix);
+    slotidx_clear(&g_at_flow_ix);
     g_at_ext_n = 0;
     g_at_qpulse_head = 0;
     g_at_qpulse_tail = 0;
@@ -1357,11 +1364,15 @@ void atlas_ingest_packet(const PacketRecord *pkt) {
 /* ===== Pozisyon onbellegi & Graf yardimcilari ===== */
 static AtPosCache *at_pos_find_or_add(const char *key, float init_x,
                                       float init_y, float init_z) {
-    for (int i = 0; i < g_pos_count; i++) {
-        if (strcmp(g_pos_cache[i].key, key) == 0) return &g_pos_cache[i];
+    uint32_t h = slotidx_hash_str(key);
+    int i = slotidx_first(&g_pos_ix, h);
+    while (i >= 0 && strcmp(g_pos_cache[i].key, key) != 0) i = slotidx_next(&g_pos_ix, i);
+    if (i >= 0) {
+        slotidx_touch(&g_pos_ix, i);
+        return &g_pos_cache[i];
     }
-    if (g_pos_count >= AT_POS_CAP) return NULL;
-    AtPosCache *p = &g_pos_cache[g_pos_count++];
+    if (!g_pos_ix.bucket) return NULL;
+    AtPosCache *p = &g_pos_cache[slotidx_take(&g_pos_ix, h)];
     memset(p, 0, sizeof(*p));
     snprintf(p->key, sizeof(p->key), "%s", key);
     p->x = init_x; p->y = init_y; p->z = init_z;
@@ -1415,8 +1426,65 @@ static int at_ext_cmp_desc(const void *pa, const void *pb) {
     return 0;
 }
 
+/* ===== Which devices a map of a large network shows ===== */
+typedef struct { int dev, first; int risk; uint64_t bytes; } AtPick;
+
+static int at_pick_cmp(const void *pa, const void *pb) {
+    const AtPick *a = pa, *b = pb;
+    if (a->first != b->first) return b->first - a->first;
+    if (a->risk != b->risk) return b->risk - a->risk;
+    if (a->bytes != b->bytes) return a->bytes < b->bytes ? 1 : -1;
+    return a->dev - b->dev;
+}
+
+static int at_pick_order(const void *pa, const void *pb) {
+    return ((const AtPick *)pa)->dev - ((const AtPick *)pb)->dev;
+}
+
+/* This machine and the gateway, then the highest risk, then the most traffic. The
+ * picked devices keep the order of the scan, so that they do not jump around. */
+static int at_pick_devices(const ScanResults *scan, const DeviceRisk *risks, const AtHostTraffic *traffic,
+                           int traffic_n, int room, AtPick *pick) {
+    int n = 0;
+    SlotIndex ix = {0};
+    if (slotidx_init(&ix, MAX_DEVICES) != 0) return 0;
+    for (int i = 0; i < scan->device_count && i < MAX_DEVICES; i++) {
+        const Device *d = &scan->devices[i];
+        uint32_t h = slotidx_hash_str(d->ip);
+        int k = slotidx_first(&ix, h);
+        while (k >= 0 && strcmp(scan->devices[pick[k].dev].ip, d->ip) != 0) k = slotidx_next(&ix, k);
+        if (!d->ip[0] || k >= 0) continue;
+        slotidx_take(&ix, h);
+        pick[n++] = (AtPick){.dev = i, .first = d->is_gateway || d->is_local, .risk = risks ? risks[i].total : 0};
+    }
+    for (int t = 0; n > room && t < traffic_n; t++) {
+        int k = slotidx_first(&ix, slotidx_hash_str(traffic[t].ip));
+        while (k >= 0 && strcmp(scan->devices[pick[k].dev].ip, traffic[t].ip) != 0) k = slotidx_next(&ix, k);
+        if (k >= 0) pick[k].bytes = traffic[t].tx_bytes + traffic[t].rx_bytes;
+    }
+    slotidx_free(&ix);
+    if (n > room) {
+        qsort(pick, (size_t)n, sizeof(*pick), at_pick_cmp);
+        qsort(pick, (size_t)room, sizeof(*pick), at_pick_order);
+    }
+    return n;
+}
+
+static void at_update(const ScanResults *, const char[][MAX_IP_LEN], int, int, const char *, int,
+                      AtlasLayoutMode, float, AtlasGraph *);
+
 /* ===== Ana guncelleme & tum motorlarin fuzyonu ===== */
 void atlas_update(const ScanResults *scan,
+                  const char mon_ips[][MAX_IP_LEN], int mon_count,
+                  int capture_all, const char *capture_ip,
+                  int show_external, AtlasLayoutMode layout,
+                  float dt, AtlasGraph *out) {
+    pthread_mutex_lock(&g_at_map_lock);
+    at_update(scan, mon_ips, mon_count, capture_all, capture_ip, show_external, layout, dt, out);
+    pthread_mutex_unlock(&g_at_map_lock);
+}
+
+static void at_update(const ScanResults *scan,
                   const char mon_ips[][MAX_IP_LEN], int mon_count,
                   int capture_all, const char *capture_ip,
                   int show_external, AtlasLayoutMode layout,
@@ -1446,7 +1514,7 @@ void atlas_update(const ScanResults *scan,
     double rdt = now - g_at_last_rate_ts;
     if (rdt >= 0.8) {
         float inv = (float)(1.0 / rdt);
-        for (int i = 0; i < g_at_host_n; i++) {
+        for (int i = 0; i < g_at_host_ix.used; i++) {
             g_at_hosts[i].bps_out = g_at_hosts[i].bps_out * 0.45f +
                                     ((float)g_at_hosts[i].win_tx_bytes * inv) * 0.55f;
             g_at_hosts[i].bps_in  = g_at_hosts[i].bps_in * 0.45f +
@@ -1457,7 +1525,7 @@ void atlas_update(const ScanResults *scan,
             g_at_hosts[i].win_rx_bytes = 0;
             g_at_hosts[i].win_pkts = 0;
         }
-        for (int i = 0; i < g_at_flow_n; i++) {
+        for (int i = 0; i < g_at_flow_ix.used; i++) {
             g_at_flows[i].bps = g_at_flows[i].bps * 0.45f +
                                 ((float)g_at_flows[i].win_bytes * inv) * 0.55f;
             g_at_flows[i].pps = g_at_flows[i].pps * 0.45f +
@@ -1476,8 +1544,8 @@ void atlas_update(const ScanResults *scan,
         g_at_last_rate_ts = now;
     }
 
-    hn  = g_at_host_n; if (hn  > 0) memcpy(hsnap, g_at_hosts, (size_t)hn  * sizeof(AtHostTraffic));
-    fn  = g_at_flow_n; if (fn  > 0) memcpy(fsnap, g_at_flows, (size_t)fn  * sizeof(AtFlowEntry));
+    hn  = g_at_host_ix.used; if (hn  > 0) memcpy(hsnap, g_at_hosts, (size_t)hn  * sizeof(AtHostTraffic));
+    fn  = g_at_flow_ix.used; if (fn  > 0) memcpy(fsnap, g_at_flows, (size_t)fn  * sizeof(AtFlowEntry));
     en  = g_at_ext_n;  if (en  > 0) memcpy(esnap, g_at_exts,  (size_t)en  * sizeof(AtExtEntry));
     rdn = g_at_rdns_n; if (rdn > 0) memcpy(rsnap, g_at_rdns,  (size_t)rdn * sizeof(AtRdnsEntry));
     gn  = g_at_geo_n;  if (gn  > 0) memcpy(gsnap, g_at_geo,   (size_t)gn  * sizeof(AtGeoEntry));
@@ -1490,8 +1558,8 @@ void atlas_update(const ScanResults *scan,
     /* 2. Diger motorlardan periyodik hafif anlik goruntuler (0.45 sn) */
     static IdsHostThreatSnapshot ids_hosts;
     static IdsGuiAlert           ids_alerts[IDS_MAX_GUI_ALERTS];
-    static PortScanTargetSummary ps_sums[64];
-    static ArbiterObs            arb_obs[256];
+    static PortScanTargetSummary ps_sums[PS_MAX_TARGETS];
+    static ArbiterObs            arb_obs[1024];
     static ArbiterRateLimitRule  rl_rules[ARB_RL_MAX];
     static ArbiterRule           arb_rules[256];
     static AegisEvent            ag_events[AEGIS_MAX_EVENTS];
@@ -1501,8 +1569,8 @@ void atlas_update(const ScanResults *scan,
     if (now - last_aux_ts >= 0.45) {
         ids_get_host_threat_snapshot(&ids_hosts);
         ids_alert_n = ids_get_alerts_snapshot(ids_alerts, IDS_MAX_GUI_ALERTS);
-        ps_n = portscan_get_all_results(ps_sums, 64);
-        obs_n = arbiter_observations(arb_obs, 256);
+        ps_n = portscan_get_all_results(ps_sums, PS_MAX_TARGETS);
+        obs_n = arbiter_observations(arb_obs, 1024);
         rl_n = 0;
         arbiter_ratelimit_list(rl_rules, ARB_RL_MAX, &rl_n);
         int rc = arbiter_rule_count();
@@ -1550,10 +1618,12 @@ void atlas_update(const ScanResults *scan,
     int dev_count = scan ? scan->device_count : 0;
     DeviceRisk *risks = dev_count > 0 ? calloc((size_t)dev_count, sizeof(*risks)) : NULL;
     if (risks) device_risk_table(scan, risks);
-    for (int i = 0; i < dev_count && out->node_count < ATLAS_MAX_NODES - ATLAS_MAX_EXT; i++) {
+    static AtPick pick[MAX_DEVICES];
+    const int room = ATLAS_MAX_NODES - ATLAS_MAX_EXT - 2;      /* the WAN, and a gateway the scan did not find */
+    out->lan_total = dev_count > 0 ? at_pick_devices(scan, risks, hsnap, hn, room, pick) : 0;
+    for (int p = 0; p < out->lan_total && p < room; p++) {
+        const int i = pick[p].dev;
         const Device *d = &scan->devices[i];
-        if (!d->ip[0]) continue;
-        if (at_find_node(out, d->ip) >= 0) continue;
 
         AtlasNode *nd = &out->nodes[out->node_count];
         int ni = out->node_count++;
@@ -1643,8 +1713,6 @@ void atlas_update(const ScanResults *scan,
                 snprintf(nd->dominant_proto, sizeof(nd->dominant_proto), "%s",
                          hsnap[h].dominant_proto);
                 nd->last_pkt_ts = hsnap[h].last_ts;
-                out->total_bps += nd->bps_in + nd->bps_out;
-                out->total_pps += nd->pps;
                 break;
             }
         }
@@ -1733,12 +1801,17 @@ void atlas_update(const ScanResults *scan,
             out->threat_nodes++;
     }
     free(risks);
+    for (int h = 0; h < hn; h++) {
+        out->total_bps += hsnap[h].bps_in + hsnap[h].bps_out;
+        out->total_pps += hsnap[h].pps;
+    }
 
     if (out->gw_idx < 0 && scan && scan->gateway_ip[0] &&
         out->node_count < ATLAS_MAX_NODES - ATLAS_MAX_EXT) {
         AtlasNode *gw = &out->nodes[out->node_count];
         out->gw_idx = out->node_count++;
         out->lan_count++;
+        out->lan_total++;
         snprintf(gw->key, sizeof(gw->key), "%s", scan->gateway_ip);
         snprintf(gw->ip, sizeof(gw->ip), "%s", scan->gateway_ip);
         snprintf(gw->mac, sizeof(gw->mac), "%s", scan->gateway_mac);
@@ -2326,7 +2399,7 @@ int atlas_get_host_rates(AtlasHostRate *out, int max_count) {
     double rdt = now - g_at_last_rate_ts;
     if (rdt >= 0.9) {
         float inv = (float)(1.0 / rdt);
-        for (int i = 0; i < g_at_host_n; i++) {
+        for (int i = 0; i < g_at_host_ix.used; i++) {
             g_at_hosts[i].bps_out = g_at_hosts[i].bps_out * 0.45f +
                                     ((float)g_at_hosts[i].win_tx_bytes * inv) * 0.55f;
             g_at_hosts[i].bps_in  = g_at_hosts[i].bps_in * 0.45f +
@@ -2340,7 +2413,7 @@ int atlas_get_host_rates(AtlasHostRate *out, int max_count) {
         g_at_last_rate_ts = now;
     }
     int n = 0;
-    for (int i = 0; i < g_at_host_n && n < max_count; i++) {
+    for (int i = 0; i < g_at_host_ix.used && n < max_count; i++) {
         if (now - g_at_hosts[i].last_ts > 15.0) continue;
         snprintf(out[n].ip, sizeof(out[n].ip), "%.45s", g_at_hosts[i].ip);
         out[n].bps_out = g_at_hosts[i].bps_out;

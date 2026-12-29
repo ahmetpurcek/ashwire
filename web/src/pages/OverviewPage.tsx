@@ -14,6 +14,7 @@ import {
   Sliders,
   X,
 } from 'lucide-react';
+import { LongList } from '../components/LongList';
 import { api } from '../lib/api';
 import { ashWs } from '../lib/ws';
 import { formatNum, severityClass, visibilityLabel } from '../lib/format';
@@ -412,7 +413,8 @@ export function OverviewPage({ status, isAdmin, onNavigate }: OverviewPageProps)
                     </td>
                   </tr>
                 ) : (
-                  filteredDevices.map((d) => {
+                  <LongList items={filteredDevices} colSpan={5}>
+{(d) => {
                     const v = visibilityLabel(d.visibility);
                     const protectedHost = d.is_gateway || d.is_local;
                     const mitmActive = d.visibility === 'active_mitm';
@@ -575,7 +577,8 @@ export function OverviewPage({ status, isAdmin, onNavigate }: OverviewPageProps)
                         </td>
                       </tr>
                     );
-                  })
+                  }}
+</LongList>
                 )}
               </tbody>
             </table>
@@ -638,7 +641,8 @@ export function OverviewPage({ status, isAdmin, onNavigate }: OverviewPageProps)
                     </span>
                   </div>
                 ) : (
-                  watchedDevices.map((d) => (
+                  <LongList items={watchedDevices}>
+{(d) => (
                     <div key={d.ip} className="dash-flat-row">
                       <div className="dash-watch-info">
                         <span
@@ -659,7 +663,8 @@ export function OverviewPage({ status, isAdmin, onNavigate }: OverviewPageProps)
                         </button>
                       )}
                     </div>
-                  ))
+                  )}
+</LongList>
                 )
               ) : blockedList.length === 0 ? (
                 <div className="empty-state dash-empty-centered">

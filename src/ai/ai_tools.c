@@ -524,7 +524,7 @@ static void tool_get_sonar_findings(const AiJsonVal *args, char *out, size_t sz)
     } else {
         PortScanTargetSummary sums[24];
         int n = portscan_get_all_results(sums, 24);
-        ai_buf_append_str(&b, "{\"live_targets\":[");
+        ai_buf_appendf(&b, "{\"live_target_count\":%d,\"live_targets\":[", portscan_session_target_count());
         for (int i = 0; i < n; i++) {
             if (i > 0) ai_buf_append_char(&b, ',');
             ai_buf_append_str(&b, "{\"ip\":");

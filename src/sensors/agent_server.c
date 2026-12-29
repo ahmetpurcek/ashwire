@@ -1,6 +1,7 @@
 /*
  * agent_server.c — Multi-Endpoint TLS 1.3 + HMAC-SHA256 Server for ashwire-agent
  */
+#include "slot_index.h"
 #include "agent_server.h"
 #include "sensor_ca.h"
 #include "app_config.h"
@@ -18,6 +19,7 @@
 #include <fcntl.h>
 #include <netdb.h>
 #include <netinet/in.h>
+#include <poll.h>
 #include <signal.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -56,6 +58,7 @@ typedef struct {
     int            known_listen_n;
     int            baseline_ticks;
     int            baseline_done;
+    int            same_name;      /* another agent has this host name too */
     int            quiet_told;     /* the current silence was reported; survives a restart */
     int            awake;          /* checks in which the machine itself was still sending */
     uint32_t       sent_then;
@@ -82,6 +85,10 @@ static char              g_as_status[160] = "Stopped — start Agent Server to a
 static uint64_t          g_as_events = 0;
 static uint64_t          g_as_alerts = 0;
 static AgentSlot         g_as_agents[AGENT_MAX_HOSTS];
+static int               g_as_registry_dirty = 0;   /* only times and labels: written with the next check */
+static char              g_as_here[2 * AGENT_MAX_HOSTS][46];   /* addresses of the agents that report now */
+static SlotIndex         g_as_here_ix;
+static time_t            g_as_here_at = 0;          /* 0 = to be built again */
 static AgentExecEvent    g_as_execs[AGENT_MAX_EXEC_EVENTS];
 static int               g_as_exec_count = 0;
 static char              g_as_ca_fp[65] = "";
@@ -433,6 +440,7 @@ static void as_registry_save_locked(void) {
     }
     int bad = ferror(f);
     if (fclose(f) != 0 || bad || rename(tmp, path) != 0) remove(tmp);
+    else g_as_registry_dirty = 0;
 }
 
 static void as_registry_load_locked(void) {
@@ -467,6 +475,26 @@ static int as_find_agent_locked(const char *id) {
     return -1;
 }
 
+static void as_mark_same_name_locked(const char *host) {
+    int n = 0;
+    for (int pass = 0; pass < 2; pass++)
+        for (int i = 0; i < AGENT_MAX_HOSTS; i++) {
+            AgentSlot *s = &g_as_agents[i];
+            if (!s->info.active || strcmp(s->info.hostname, host) != 0) continue;
+            if (pass) s->same_name = n > 1;
+            else n++;
+        }
+}
+
+static void as_set_name_locked(AgentSlot *s, const char *host) {
+    char old[48];
+    snprintf(old, sizeof(old), "%s", s->info.hostname);
+    if (strcmp(old, host) == 0) return;
+    snprintf(s->info.hostname, sizeof(s->info.hostname), "%.47s", host);
+    if (old[0]) as_mark_same_name_locked(old);
+    as_mark_same_name_locked(s->info.hostname);
+}
+
 /* A free slot, or the one that has been offline the longest. -1: all connected. */
 static int as_alloc_agent_locked(const char *id, const char *key) {
     int pick = -1;
@@ -478,7 +506,10 @@ static int as_alloc_agent_locked(const char *id, const char *key) {
     }
     if (pick < 0) return -1;
     AgentSlot *s = &g_as_agents[pick];
+    char old[48];
+    snprintf(old, sizeof(old), "%s", s->info.hostname);
     memset(s, 0, sizeof(*s));
+    if (old[0]) as_mark_same_name_locked(old);
     s->active_fd = -1;
     s->info.active = 1;
     s->info.first_seen = s->info.last_seen = time(NULL);
@@ -494,6 +525,7 @@ static void as_set_address_locked(AgentHostInfo *a, const char *claimed) {
     if (claimed && claimed[0]) snprintf(a->reported_ip, sizeof(a->reported_ip), "%.45s", claimed);
     const char *ip = as_is_loopback_ip(a->peer_ip) && a->reported_ip[0] ? a->reported_ip : a->peer_ip;
     snprintf(a->ip, sizeof(a->ip), "%s", ip);
+    g_as_here_at = 0;
 }
 
 /* Labels come from the network and end up in a tab separated file. */
@@ -589,11 +621,8 @@ static void as_handle_event(int slot_idx, const char *line) {
         g_as_agents[slot_idx].info.events_rx++;
         snprintf(host, sizeof(host), "%s", g_as_agents[slot_idx].info.hostname);
         snprintf(agent_ip, sizeof(agent_ip), "%s", g_as_agents[slot_idx].info.ip);
-        for (int i = 0; i < AGENT_MAX_HOSTS; i++)
-            if (i != slot_idx && g_as_agents[i].info.active && strcmp(g_as_agents[i].info.hostname, host) == 0) {
-                snprintf(tag, sizeof(tag), "#%.4s", g_as_agents[slot_idx].info.agent_id);
-                break;
-            }
+        if (g_as_agents[slot_idx].same_name)
+            snprintf(tag, sizeof(tag), "#%.4s", g_as_agents[slot_idx].info.agent_id);
     }
     g_as_events++;
     platform_mutex_unlock(&g_as_lock);
@@ -927,7 +956,7 @@ static void as_handle_event(int slot_idx, const char *line) {
                 identity_changed = 1;
             }
             if (hb_host[0] && strcmp(ai->hostname, hb_host) != 0) {
-                snprintf(ai->hostname, sizeof(ai->hostname), "%.47s", hb_host);
+                as_set_name_locked(&g_as_agents[slot_idx], hb_host);
                 identity_changed = 1;
             }
             snprintf(cur_host, sizeof(cur_host), "%s", ai->hostname);
@@ -1049,7 +1078,7 @@ static void *as_client_thread(void *arg) {
 
     /* Who is it? The shared token only says "one of ours". Each agent also holds
      * its own key, registered at first contact and proven on every connection. */
-    int slot = -1;
+    int slot = -1, is_new = 0;
     int by_cert = mtls_ok && peer_serial[0] && !agent_id[0];
     if (by_cert) {
         snprintf(agent_id, sizeof(agent_id), "cert-%s", peer_serial);
@@ -1086,14 +1115,17 @@ static void *as_client_thread(void *arg) {
     platform_mutex_lock(&g_as_lock);
     slot = as_find_agent_locked(agent_id);   /* may have changed while unlocked */
     if (slot >= 0 && strcmp(g_as_agents[slot].key, key) != 0) slot = -1;
-    else if (slot < 0) slot = as_alloc_agent_locked(agent_id, key);
+    else if (slot < 0) {
+        slot = as_alloc_agent_locked(agent_id, key);
+        is_new = 1;
+    }
     if (slot >= 0) {
         AgentSlot *s = &g_as_agents[slot];
         s->active_fd = fd;
         s->info.connected = 1;
         s->info.last_seen = time(NULL);
         s->info.mtls_verified = mtls_ok;
-        snprintf(s->info.hostname, sizeof(s->info.hostname), "%.47s", host[0] ? host : peer_ip);
+        as_set_name_locked(s, host[0] ? host : peer_ip);
         snprintf(s->info.os, sizeof(s->info.os), "%.15s", os[0] ? os : "unknown");
         if (mac[0]) snprintf(s->info.mac, sizeof(s->info.mac), "%.17s", mac);
         snprintf(s->info.peer_ip, sizeof(s->info.peer_ip), "%.45s", peer_ip);
@@ -1103,7 +1135,8 @@ static void *as_client_thread(void *arg) {
         snprintf(s->info.cert_serial, sizeof(s->info.cert_serial), "%.39s", peer_serial);
         snprintf(s->info.cert_cn, sizeof(s->info.cert_cn), "%.63s", peer_cn);
         if (tmode[0]) snprintf(s->info.telemetry_mode, sizeof(s->info.telemetry_mode), "%.31s", tmode);
-        as_registry_save_locked();
+        if (is_new) as_registry_save_locked();      /* its key must survive a crash */
+        else g_as_registry_dirty = 1;
     }
     platform_mutex_unlock(&g_as_lock);
     if (slot < 0) {
@@ -1140,7 +1173,7 @@ disconnect:
         if (g_as_agents[slot].active_fd == fd) {
             g_as_agents[slot].active_fd = -1;
             g_as_agents[slot].info.connected = 0;
-            as_registry_save_locked();
+            g_as_registry_dirty = 1;
         }
         platform_mutex_unlock(&g_as_lock);
     }
@@ -1177,11 +1210,8 @@ static void *as_accept_thread(void *arg) {
     while (g_as_run) {
         int lfd = g_as_fd;
         if (lfd < 0) break;
-        fd_set rfds;
-        FD_ZERO(&rfds);
-        FD_SET(lfd, &rfds);
-        struct timeval tv = {0, 200000};
-        if (select(lfd + 1, &rfds, NULL, NULL, &tv) <= 0) continue;
+        struct pollfd pf = {.fd = lfd, .events = POLLIN};      /* select() ends at descriptor 1023 */
+        if (poll(&pf, 1, 200) <= 0) continue;
         struct sockaddr_storage sa;
         socklen_t slen = sizeof(sa);
         int cfd = accept(lfd, (struct sockaddr *)&sa, &slen);
@@ -1301,7 +1331,10 @@ void agent_server_init(void) {
     platform_mutex_lock(&g_as_lock);
     memset(g_as_agents, 0, sizeof(g_as_agents));
     for (int i = 0; i < AGENT_MAX_HOSTS; i++) g_as_agents[i].active_fd = -1;
+    g_as_here_at = 0;
     as_registry_load_locked();
+    for (int i = 0; i < AGENT_MAX_HOSTS && g_as_agents[i].info.active; i++)
+        as_mark_same_name_locked(g_as_agents[i].info.hostname);
     g_as_events = 0;
     g_as_alerts = 0;
     if (!g_as_token[0]) as_load_or_persist_token();
@@ -1334,8 +1367,12 @@ int agent_server_forget(const char *agent_id) {
     int i = as_find_agent_locked(agent_id);
     int rc = i < 0 ? -1 : (g_as_agents[i].info.connected || g_as_agents[i].active_fd >= 0) ? -2 : 0;
     if (rc == 0) {
+        char old[48];
+        snprintf(old, sizeof(old), "%s", g_as_agents[i].info.hostname);
         memset(&g_as_agents[i], 0, sizeof(g_as_agents[i]));
         g_as_agents[i].active_fd = -1;
+        g_as_here_at = 0;
+        as_mark_same_name_locked(old);
         as_registry_save_locked();
     }
     platform_mutex_unlock(&g_as_lock);
@@ -1394,7 +1431,7 @@ void agent_server_check_silent(const ScanResults *scan, double now) {
     static AgentQuiet due[AGENT_MAX_HOSTS];
     if (!scan || !g_as_lock_init || !g_as_run) { last = 0.0; return; }
     if (last != 0.0 && now - last < AS_CHECK_SEC) return;
-    int fresh = last == 0.0, n = 0, save = 0;
+    int fresh = last == 0.0, n = 0, save = g_as_registry_dirty;
     last = now;
     platform_mutex_lock(&g_as_lock);
     for (int i = 0; i < AGENT_MAX_HOSTS; i++) {
@@ -1481,7 +1518,7 @@ int agent_server_start(const char *bind_ip, int port, const char *token) {
             sa6.sin6_port = htons((uint16_t)port);
             if (want_any) sa6.sin6_addr = in6addr_any;
             else inet_pton(AF_INET6, bind_ip, &sa6.sin6_addr);
-            if (bind(fd, (struct sockaddr *)&sa6, sizeof(sa6)) != 0 || listen(fd, 16) != 0) {
+            if (bind(fd, (struct sockaddr *)&sa6, sizeof(sa6)) != 0 || listen(fd, 512) != 0) {
                 close(fd);
                 fd = -1;
             }
@@ -1500,7 +1537,7 @@ int agent_server_start(const char *bind_ip, int port, const char *token) {
                 inet_pton(AF_INET, bind_ip, &sa.sin_addr);
             else
                 sa.sin_addr.s_addr = htonl(INADDR_ANY);
-            if (bind(fd, (struct sockaddr *)&sa, sizeof(sa)) != 0 || listen(fd, 16) != 0) {
+            if (bind(fd, (struct sockaddr *)&sa, sizeof(sa)) != 0 || listen(fd, 512) != 0) {
                 close(fd);
                 fd = -1;
             }
@@ -1545,6 +1582,8 @@ void agent_server_stop(void) {
     if (g_as_lock_init) {
         platform_mutex_lock(&g_as_lock);
         for (int i = 0; i < AGENT_MAX_HOSTS; i++) g_as_agents[i].info.connected = 0;
+        if (g_as_registry_dirty) as_registry_save_locked();
+        g_as_here_at = 0;
         snprintf(g_as_status, sizeof(g_as_status), "Stopped");
         platform_mutex_unlock(&g_as_lock);
     }
@@ -1554,22 +1593,29 @@ void agent_server_cleanup(void) {
     agent_server_stop();
 }
 
-int agent_server_has_host(const char *ip) {
-    if (!ip || !ip[0] || !g_as_lock_init) return 0;
-    int found = 0;
+static void as_here_refresh_locked(void) {
     time_t now = time(NULL);
-    platform_mutex_lock(&g_as_lock);
+    if (now == g_as_here_at || slotidx_init(&g_as_here_ix, 2 * AGENT_MAX_HOSTS) != 0) return;
+    g_as_here_at = now;
+    slotidx_clear(&g_as_here_ix);
     for (int i = 0; i < AGENT_MAX_HOSTS; i++) {
         const AgentHostInfo *a = &g_as_agents[i].info;
-        if (!a->active) continue;
-        if ((a->connected || (now - a->last_seen) <= 120) &&
-            (strcmp(a->ip, ip) == 0 || strcmp(a->peer_ip, ip) == 0)) {
-            found = 1;
-            break;
+        if (!a->active || !(a->connected || now - a->last_seen <= 120)) continue;
+        for (int side = 0; side < 2; side++) {
+            const char *ip = side ? a->peer_ip : a->ip;
+            if (ip[0]) snprintf(g_as_here[slotidx_take(&g_as_here_ix, slotidx_hash_str(ip))], sizeof(g_as_here[0]), "%s", ip);
         }
     }
+}
+
+int agent_server_has_host(const char *ip) {
+    if (!ip || !ip[0] || !g_as_lock_init) return 0;
+    platform_mutex_lock(&g_as_lock);
+    as_here_refresh_locked();
+    int i = slotidx_first(&g_as_here_ix, slotidx_hash_str(ip));
+    while (i >= 0 && strcmp(g_as_here[i], ip) != 0) i = slotidx_next(&g_as_here_ix, i);
     platform_mutex_unlock(&g_as_lock);
-    return found;
+    return i >= 0;
 }
 
 int agent_server_get_host_ips(char out[][46], int max) {

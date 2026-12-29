@@ -1,3 +1,4 @@
+#include "slot_index.h"
 #include "device_risk.h"
 
 #include "app_config.h"
@@ -34,23 +35,22 @@ void device_risk_score(const DeviceRiskInput *in, DeviceRisk *out) {
     if (t == 0 && !in->traffic_seen && !in->port_scanned) out->grade = DOSSIER_RISK_UNKNOWN;
 }
 
-static uint32_t ip_hash(const char *s) {
-    uint32_t h = 2166136261u;
-    while (*s) h = (h ^ (uint8_t)*s++) * 16777619u;
-    return h;
-}
+typedef struct {
+    const ScanResults *scan;
+    SlotIndex          ix;       /* slot = position in scan->devices */
+    DeviceRiskInput   *in;
+} RiskTable;
 
-static DeviceRiskInput *find(DeviceRiskInput *in, const uint32_t *hash, const ScanResults *scan, const char *ip) {
-    uint32_t h = ip_hash(ip);
-    for (int i = 0; ip[0] && i < scan->device_count; i++)
-        if (hash[i] == h && strcmp(scan->devices[i].ip, ip) == 0) return &in[i];
-    return NULL;
+static DeviceRiskInput *find(const RiskTable *t, const char *ip) {
+    int i = slotidx_first(&t->ix, slotidx_hash_str(ip));
+    while (i >= 0 && strcmp(t->scan->devices[i].ip, ip) != 0) i = slotidx_next(&t->ix, i);
+    return i >= 0 && ip[0] ? &t->in[i] : NULL;
 }
 
 typedef struct {
     IdsHostThreatSnapshot hosts;
     IdsGuiAlert           alerts[IDS_MAX_GUI_ALERTS];
-    IdsIncident           incidents[64];
+    IdsIncident           incidents[IDS_MAX_INCIDENTS];
     PortScanTargetSummary scans[PS_MAX_TARGETS];
 } RiskSources;
 
@@ -60,14 +60,14 @@ void device_risk_table(const ScanResults *scan, DeviceRisk *out) {
     memset(out, 0, (size_t)n * sizeof(*out));
     for (int i = 0; i < n; i++) out[i].grade = DOSSIER_RISK_UNKNOWN;
     DeviceRiskInput *in = calloc((size_t)n, sizeof(*in)), *d;
-    uint32_t *hash = calloc((size_t)n, sizeof(*hash));
+    RiskTable t = {.scan = scan, .in = in};
     RiskSources *src = calloc(1, sizeof(*src));
-    if (!in || !hash || !src) goto done;
-    for (int i = 0; i < n; i++) hash[i] = ip_hash(scan->devices[i].ip);
+    if (!in || !src || slotidx_init(&t.ix, n) != 0) goto done;
+    for (int i = 0; i < n; i++) slotidx_take(&t.ix, slotidx_hash_str(scan->devices[i].ip));
 
     ids_get_host_threat_snapshot(&src->hosts);
     for (int i = 0; i < src->hosts.count; i++)
-        if ((d = find(in, hash, scan, src->hosts.hosts[i].ip))) {
+        if ((d = find(&t, src->hosts.hosts[i].ip))) {
             d->attack_score = (int)src->hosts.hosts[i].attack_score;
             d->ids_flags    = src->hosts.hosts[i].flags;
         }
@@ -77,19 +77,19 @@ void device_risk_table(const ScanResults *scan, DeviceRisk *out) {
         if (a->status == IDS_ALERT_STATUS_FALSEPOS) continue;
         int sev = ash_sev_parse(a->severity);
         for (int side = strcmp(a->src_ip, a->dst_ip) == 0; side < 2; side++)
-            if ((d = find(in, hash, scan, side ? a->src_ip : a->dst_ip)))
+            if ((d = find(&t, side ? a->src_ip : a->dst_ip)))
                 (*(sev >= ASH_SEV_CRITICAL ? &d->alert_crit : sev == ASH_SEV_HIGH ? &d->alert_high
                    : sev == ASH_SEV_MEDIUM ? &d->alert_med : &d->alert_low))++;
     }
-    k = ids_get_incidents_snapshot(src->incidents, 64);
+    k = ids_get_incidents_snapshot(src->incidents, IDS_MAX_INCIDENTS);
     for (int i = 0; i < k; i++) {
-        if ((d = find(in, hash, scan, src->incidents[i].attacker_ip))) d->incidents++;
-        if ((d = find(in, hash, scan, src->incidents[i].victim_ip))) d->incidents++;
+        if ((d = find(&t, src->incidents[i].attacker_ip))) d->incidents++;
+        if ((d = find(&t, src->incidents[i].victim_ip))) d->incidents++;
     }
     k = portscan_get_all_results(src->scans, PS_MAX_TARGETS);
     for (int i = 0; i < k; i++) {
         const PortScanTargetSummary *s = &src->scans[i];
-        if (!(d = find(in, hash, scan, s->target_ip))) continue;
+        if (!(d = find(&t, s->target_ip))) continue;
         d->vuln_crit = s->crit_vuln_count;
         d->vuln_high = s->high_vuln_count;
         d->vuln_med  = s->med_vuln_count;
@@ -107,6 +107,6 @@ void device_risk_table(const ScanResults *scan, DeviceRisk *out) {
     }
 done:
     free(in);
-    free(hash);
+    slotidx_free(&t.ix);
     free(src);
 }

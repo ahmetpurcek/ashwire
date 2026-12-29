@@ -16,9 +16,9 @@
 #include <time.h>
 
 /* ========== Sabitler ========== */
-#define IDS_MAX_ALERTS         512     /* dahili alert ring buffer */
-#define IDS_MAX_GUI_ALERTS     256     /* GUI snapshot limiti */
-#define IDS_MAX_TRACKERS       2048    /* akış/izleme kaydı */
+#define IDS_MAX_ALERTS         2048    /* dahili alert ring buffer */
+#define IDS_MAX_GUI_ALERTS     1024    /* GUI snapshot limiti */
+#define IDS_MAX_TRACKERS       16384   /* akış/izleme kaydı */
 #define IDS_WINDOW_SEC         10      /* eşik penceresi (saniye) */
 #define IDS_ALERT_COOLDOWN     60      /* aynı uyarının tekrarı arası (sn) */
 
@@ -37,8 +37,9 @@
 #define IDS_SCAN_LONG_UNIQUE     24    /* uzun ufukta farklı değer eşiği */
 
 /* ========== LAN katmanı sabitleri ========== */
-#define IDS_MAX_HOSTS          128     /* Tehdit Haritası host kapasitesi */
-#define IDS_MAX_FLOWS          1024    /* akış tablosu kapasitesi */
+#define IDS_MAX_HOSTS          4096    /* same as MAX_DEVICES */
+#define IDS_MAX_INCIDENTS     256
+#define IDS_MAX_FLOWS          65536   /* akış tablosu kapasitesi */
 #define IDS_FLOW_TIMEOUT       120     /* akış pasif kalınca düşme süresi (sn) */
 #define IDS_HOST_TIMEOUT       600     /* host son görülmeden düşme süresi (sn) */
 
@@ -130,7 +131,8 @@ typedef struct {
 
 /* GUI için host tehdit anlık görüntüsü (skora göre sıralı) */
 typedef struct {
-    int         count;              /* aktif host sayısı */
+    int         count;              /* entries in hosts[], highest scores first */
+    int         active_hosts;       /* devices seen, may be more than count */
     int         total_flows;        /* aktif akış sayısı */
     time_t      window_start;
     IdsHostThreat hosts[IDS_MAX_HOSTS];
@@ -233,7 +235,7 @@ void ids_set_network_range(const char *cidr);
 /* ========== İzleme kapsamı API ==========
  * GUI'deki izleme listesinin motor kopyası. Boş = hiçbir paket işlenmez;
  * dolu = yalnız listedeki IP'lere ait paketler işlenir. */
-#define IDS_SCOPE_MAX 1024
+#define IDS_SCOPE_MAX 4096
 void ids_scope_set(const char *ips[], int n);
 void ids_scope_clear(void);
 /* Sprint 3: kapsam listesinden bagimsiz TUM IPv4/ARP paketlerini isle

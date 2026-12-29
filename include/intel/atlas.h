@@ -20,7 +20,8 @@
 #include <stdint.h>
 #include <time.h>
 
-#define ATLAS_MAX_NODES        160
+#define ATLAS_MAX_NODES        160     /* on the map: the most relevant devices of a large network */
+#define ATLAS_MAX_RATES        8192    /* local addresses whose traffic is measured */
 #define ATLAS_MAX_EDGES        512
 #define ATLAS_MAX_PULSES       128
 #define ATLAS_MAX_EXT          14
@@ -180,7 +181,8 @@ typedef struct {
     int           wan_idx;
 
     /* Ozet telemetri */
-    int           lan_count;
+    int           lan_count;            /* devices on the map */
+    int           lan_total;            /* devices in the network */
     int           ext_count;
     int           active_flows;
     int           threat_nodes;

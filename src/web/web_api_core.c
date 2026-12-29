@@ -813,11 +813,14 @@ int web_api_handle_core(struct mg_connection *conn, const WebReqCtx *ctx) {
         int add_all = ai_json_obj_bool(body, "all", 0);
         if (add_all) {
             ScanResults *scan = (ScanResults *)calloc(1, sizeof(*scan));
-            if (scan) {
+            char (*ips)[MAX_IP_LEN] = calloc(MAX_DEVICES, sizeof(*ips));
+            if (scan && ips) {
                 engine_runtime_get_scan(scan);
-                for (int i = 0; i < scan->device_count; i++) scope_add(scan->devices[i].ip);
-                free(scan);
+                for (int i = 0; i < scan->device_count; i++) snprintf(ips[i], sizeof(ips[i]), "%s", scan->devices[i].ip);
+                scope_add_many((const char (*)[MAX_IP_LEN])ips, scan->device_count, 1);
             }
+            free(ips);
+            free(scan);
             web_auth_audit(&ctx->session, ctx->client_ip, "scope.add_all", "*", "", 200);
         } else if (ip && ip[0]) {
             scope_add(ip);
@@ -1031,7 +1034,7 @@ int web_api_handle_core(struct mg_connection *conn, const WebReqCtx *ctx) {
         SensorCaInfo ci;
         sensor_ca_get_info(&ci);
         SensorCertRecord *certs = (SensorCertRecord *)calloc(SENSOR_CA_MAX_CERTS, sizeof(SensorCertRecord));
-        int n = certs ? sensor_ca_list_certs(certs, SENSOR_CA_MAX_CERTS) : 0;
+        int n = certs ? sensor_ca_list_certs(certs, 1000) : 0;      /* the newest; revoking works by name for all */
         AiBuf b; ai_buf_init(&b);
         ai_buf_append_str(&b, "{\"ca\":{");
         int f = 1;

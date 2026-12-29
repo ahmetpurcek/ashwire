@@ -111,8 +111,11 @@ int main(void) {
     lab_api(&g_api, "POST", "/api/siphon/start", "{}");
     scope_add(one);
     lab_wire_reset();
-    for (int i = 0; i < 3; i++) { platform_sleep_ms(300); lab_engine_advance(2.0); }
-    lab_wire_stats(&w);
+    for (int i = 0; i < 15 && !(i > 2 && lab_wire_is_victim(&w, one)); i++) {
+        platform_sleep_ms(300);
+        lab_engine_advance(2.0);
+        lab_wire_stats(&w);
+    }
     LAB_CHECK(lab_wire_is_victim(&w, one), "a device watched later is redirected as well");
     put_mode("passive");
     LAB_CHECK(!arp_spoof_is_running() && full_monitor_get_mode() != 0,

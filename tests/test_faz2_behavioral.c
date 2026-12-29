@@ -57,7 +57,7 @@ static uint32_t ip4_h(const char *s) {
 }
 
 static int has_alert_sig(const char *substr) {
-    IdsGuiAlert arr[IDS_MAX_GUI_ALERTS];
+    static IdsGuiAlert arr[IDS_MAX_GUI_ALERTS];
     int n = ids_get_alerts_snapshot(arr, IDS_MAX_GUI_ALERTS);
     for (int i = 0; i < n; i++) {
         if (strstr(arr[i].sig_name, substr) != NULL) return 1;
@@ -325,7 +325,7 @@ static void test_behavior_v2_and_persistence(void) {
     behavior_observe_flow_at("10.50.0.16", "10.50.0.21", 3389, 6, IDS_DIR_LATERAL,
                              4096, "mstsc.exe", NULL, sun_ts);
     {
-        IdsGuiAlert sn[IDS_MAX_GUI_ALERTS];
+        static IdsGuiAlert sn[IDS_MAX_GUI_ALERTS];
         int an = ids_get_alerts_snapshot(sn, IDS_MAX_GUI_ALERTS);
         int saw_offday = 0;
         for (int i = 0; i < an; i++) {
@@ -411,7 +411,7 @@ static void test_storylines_and_mitre_heatmap(void) {
     ingest_simple("SQL Injection Attempt", "HIGH", 0.80, "10.90.0.5", "10.90.0.12", 80, "Initial Access", "T1190");
     ingest_simple("SMB Lateral Admin Share", "HIGH", 0.86, "10.90.0.12", "10.90.0.44", 445, "Lateral Movement", "T1021.002");
     {
-        IdsGuiAlert sn[IDS_MAX_GUI_ALERTS];
+        static IdsGuiAlert sn[IDS_MAX_GUI_ALERTS];
         int an = ids_get_alerts_snapshot(sn, IDS_MAX_GUI_ALERTS);
         int saw_postex = 0;
         for (int i = 0; i < an; i++) {
@@ -514,7 +514,7 @@ static void test_storylines_and_mitre_heatmap(void) {
     ingest_simple("Apache Struts RCE Attempt", "HIGH", 0.85, "10.90.0.200", "10.90.0.70", 8080, "Initial Access", "T1190");
     ingest_simple("PAN-OS Command Injection", "MEDIUM", 0.65, "10.90.0.200", "10.90.0.70", 443, "Initial Access", "T1190");
     {
-        IdsGuiAlert sn[IDS_MAX_GUI_ALERTS];
+        static IdsGuiAlert sn[IDS_MAX_GUI_ALERTS];
         int an = ids_get_alerts_snapshot(sn, IDS_MAX_GUI_ALERTS);
         int closed_ok = 0, kev_ok = 0;
         for (int i = 0; i < an; i++) {

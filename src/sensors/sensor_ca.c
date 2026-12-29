@@ -1,6 +1,7 @@
 /*
  * sensor_ca.c — Persistent Local CA, mTLS Client Enrollment & Revocation Registry
  */
+#include "slot_index.h"
 #include "sensor_ca.h"
 #include "app_config.h"
 #include "platform.h"
@@ -46,7 +47,15 @@ static char              g_srv_fp[65] = "";
 
 static SensorCertRecord  g_certs[SENSOR_CA_MAX_CERTS];
 static int               g_cert_count = 0;
+static SlotIndex         g_cert_ix;       /* by serial; slot = position in g_certs */
 static SensorEnrollToken g_tokens[SENSOR_CA_MAX_TOKENS];
+
+static uint32_t ca_serial_hash(const char *serial) {
+    char low[40];
+    size_t n = 0;
+    for (; serial[n] && n < sizeof(low); n++) low[n] = (char)tolower((unsigned char)serial[n]);
+    return slotidx_hash_bytes(0, low, n);
+}
 
 #ifdef HAVE_OPENSSL
 static X509             *g_ca_x509 = NULL;
@@ -214,8 +223,15 @@ static void ca_save_registry_locked(void) {
     rename(tmp_path, g_certs_db_path);
 }
 
+static void ca_index_locked(void) {
+    if (slotidx_init(&g_cert_ix, SENSOR_CA_MAX_CERTS) != 0) return;
+    slotidx_clear(&g_cert_ix);
+    for (int i = 0; i < g_cert_count; i++) slotidx_take(&g_cert_ix, ca_serial_hash(g_certs[i].serial));
+}
+
 static void ca_load_registry_locked(void) {
     g_cert_count = 0;
+    ca_index_locked();
     if (!g_certs_db_path[0]) return;
     FILE *f = fopen(g_certs_db_path, "r");
     if (!f) return;
@@ -240,6 +256,7 @@ static void ca_load_registry_locked(void) {
         }
     }
     fclose(f);
+    ca_index_locked();
 }
 
 static X509 *ca_sign_leaf_locked(const char *cn, EVP_PKEY *leaf_pub,
@@ -371,8 +388,16 @@ static int ca_ensure_root_and_server_locked(void) {
 
 static void ca_record_cert_locked(const char *serial, const char *cn, time_t now, time_t exp) {
     if (g_cert_count >= SENSOR_CA_MAX_CERTS) {
-        memmove(&g_certs[0], &g_certs[1], sizeof(SensorCertRecord) * (SENSOR_CA_MAX_CERTS - 1));
-        g_cert_count = SENSOR_CA_MAX_CERTS - 1;
+        /* One that expired is refused anyway. The record of a revoked one is what keeps it out. */
+        int drop = -1, valid = -1;
+        for (int i = 0; i < g_cert_count && drop < 0; i++) {
+            if (g_certs[i].expires_at < now) drop = i;
+            else if (valid < 0 && !g_certs[i].revoked) valid = i;
+        }
+        if (drop < 0) drop = valid < 0 ? 0 : valid;
+        memmove(&g_certs[drop], &g_certs[drop + 1], sizeof(SensorCertRecord) * (size_t)(g_cert_count - 1 - drop));
+        g_cert_count--;
+        ca_index_locked();
     }
     SensorCertRecord *r = &g_certs[g_cert_count++];
     memset(r, 0, sizeof(*r));
@@ -380,6 +405,7 @@ static void ca_record_cert_locked(const char *serial, const char *cn, time_t now
     snprintf(r->cn, sizeof(r->cn), "%.63s", cn);
     r->issued_at  = now;
     r->expires_at = exp;
+    if (g_cert_ix.bucket) slotidx_take(&g_cert_ix, ca_serial_hash(r->serial));
     ca_save_registry_locked();
 }
 #endif
@@ -403,6 +429,7 @@ void sensor_ca_cleanup(void) {
 #endif
     g_ca_ready = 0;
     g_cert_count = 0;
+    slotidx_clear(&g_cert_ix);
     memset(g_tokens, 0, sizeof(g_tokens));
     pthread_mutex_unlock(&g_ca_lock);
 }
@@ -665,14 +692,16 @@ int sensor_ca_revoke(const char *serial_or_cn, const char *reason) {
 
 int sensor_ca_is_revoked(const char *serial_hex) {
     if (!serial_hex || !serial_hex[0]) return 0;
-    int rev = 0;
     pthread_mutex_lock(&g_ca_lock);
-    for (int i = 0; i < g_cert_count; i++) {
-        if (strcasecmp(g_certs[i].serial, serial_hex) == 0) {
-            rev = g_certs[i].revoked ? 1 : 0;
-            break;
-        }
+    int i;
+    if (g_cert_ix.bucket) {
+        i = slotidx_first(&g_cert_ix, ca_serial_hash(serial_hex));
+        while (i >= 0 && strcasecmp(g_certs[i].serial, serial_hex) != 0) i = slotidx_next(&g_cert_ix, i);
+    } else {
+        i = g_cert_count - 1;
+        while (i >= 0 && strcasecmp(g_certs[i].serial, serial_hex) != 0) i--;
     }
+    int rev = i >= 0 && g_certs[i].revoked;
     pthread_mutex_unlock(&g_ca_lock);
     return rev;
 }

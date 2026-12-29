@@ -14,7 +14,7 @@
 #include <stdint.h>
 #include <time.h>
 
-#define SENSOR_CA_MAX_CERTS  256
+#define SENSOR_CA_MAX_CERTS  16384   /* several for every agent: each renewal adds one */
 #define SENSOR_CA_MAX_TOKENS  32
 
 typedef struct {

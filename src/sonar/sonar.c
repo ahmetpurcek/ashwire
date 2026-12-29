@@ -22,6 +22,7 @@
 #include "service_probe.h"
 #include "cve_db.h"
 #include "audit_probe.h"
+#include "slot_index.h"
 #include "storage.h"
 #include "notifier.h"
 #include <stdio.h>
@@ -947,7 +948,7 @@ typedef struct PsTargetRecord {
     _Atomic int       cancel;
     _Atomic long long packets_sent;
     _Atomic int       decoys_sent;
-    struct PsTargetRecord *next;
+    struct PsTargetRecord *next, *hash_next;
 } PsTargetRecord;
 
 /* ---------- Oturum (değişmez tarama parametreleri) ---------- */
@@ -1019,6 +1020,9 @@ static platform_mutex_t g_cfg_lock;
 static int              g_initialized = 0;
 
 static PsTargetRecord  *g_targets = NULL;
+static PsTargetRecord  *g_targets_tail = NULL;
+#define PS_TARGET_BUCKETS 4096
+static PsTargetRecord  *g_target_hash[PS_TARGET_BUCKETS];
 static int              g_target_count = 0;
 static platform_mutex_t g_targets_lock;
 
@@ -1836,6 +1840,20 @@ static void _free_results_ports(PortScanResults *r) {
     r->ports_capacity = 0;
 }
 
+static PsTargetRecord **_target_bucket(const char *ip) {
+    return &g_target_hash[slotidx_mix(slotidx_hash_str(ip)) % PS_TARGET_BUCKETS];
+}
+
+static void _append_target_locked(PsTargetRecord *r) {
+    PsTargetRecord **b = _target_bucket(r->target_ip);
+    r->hash_next = *b;
+    *b = r;
+    if (g_targets_tail) g_targets_tail->next = r;
+    else g_targets = r;
+    g_targets_tail = r;
+    g_target_count++;
+}
+
 static void _free_targets_locked(void) {
     PsTargetRecord *t = g_targets;
     while (t) {
@@ -1846,7 +1864,8 @@ static void _free_targets_locked(void) {
         free(t);
         t = next;
     }
-    g_targets = NULL;
+    g_targets = g_targets_tail = NULL;
+    memset(g_target_hash, 0, sizeof(g_target_hash));
     g_target_count = 0;
 }
 
@@ -3689,16 +3708,25 @@ static void _run_target(PsTargetRecord *r, const SessionData *sd,
 
 /* ---------- Oturum yöneticisi ---------- */
 typedef struct {
-    PsTargetRecord     *rec;
+    platform_mutex_t    lock;
+    PsTargetRecord     *next;       /* the target the next free runner takes */
     const SessionData  *sd;
     PsTiming            tm;
     int                 nthreads;
     int                 vthreads;
-} TargetRun;
+} TargetPool;
 
+/* A slow target holds up its own runner only. */
 static void *_target_runner(void *arg) {
-    TargetRun *tr = (TargetRun *)arg;
-    _run_target(tr->rec, tr->sd, &tr->tm, tr->nthreads, tr->vthreads);
+    TargetPool *p = (TargetPool *)arg;
+    while (!atomic_load(&g_session_cancel)) {
+        platform_mutex_lock(&p->lock);
+        PsTargetRecord *r = p->next;
+        if (r) p->next = r->next;
+        platform_mutex_unlock(&p->lock);
+        if (!r) break;
+        _run_target(r, p->sd, &p->tm, p->nthreads, p->vthreads);
+    }
     return NULL;
 }
 
@@ -3714,55 +3742,19 @@ static void *_session_manager(void *arg) {
         /*
          * Thread bütçesi: aynı anda en fazla PS_THREAD_BUDGET hedef,
          * her biri en fazla tm.threads worker. Böylece tek bir hedef
-         * bütçenin tamamını tüketemez ve 256 hedefte thread patlaması
-         * yaşanmaz; kalan hedefler dalgalar hâlinde işlenir.
+         * bütçenin tamamını tüketemez ve binlerce hedefte thread patlaması
+         * yaşanmaz; biten hedefin yerini sıradaki alır.
          */
-        int wave = n < PS_THREAD_BUDGET ? n : PS_THREAD_BUDGET;
-        if (wave < 1) wave = 1;
-
-        TargetRun *runs = (TargetRun *)calloc((size_t)wave, sizeof(TargetRun));
-        platform_thread_t *ths = (platform_thread_t *)calloc((size_t)wave,
-                                                             sizeof(platform_thread_t));
-        unsigned char *created = (unsigned char *)calloc((size_t)wave, 1);
-
-        int per = PS_THREAD_BUDGET / wave;
-        per = _clamp_int(per, 1, tm.threads);
-        int vth = _clamp_int(8 / wave, 1, 6);
-
-        if (runs && ths && created) {
-            PsTargetRecord *cur = g_targets;
-            while (cur && !atomic_load(&g_session_cancel)) {
-                int tc = 0;
-                while (cur && tc < wave) {
-                    runs[tc].rec      = cur;
-                    runs[tc].sd       = sd;
-                    runs[tc].tm       = tm;
-                    runs[tc].nthreads = per;
-                    runs[tc].vthreads = vth;
-                    if (platform_thread_create(&ths[tc], _target_runner,
-                                               &runs[tc]) == 0) {
-                        created[tc] = 1;
-                    } else {
-                        _run_target(cur, sd, &tm, per, vth);
-                    }
-                    tc++;
-                    cur = cur->next;
-                }
-                for (int i = 0; i < tc; i++) {
-                    if (created[i]) pthread_join(ths[i], NULL);
-                    created[i] = 0;
-                }
-            }
-        } else {
-            /* Bellek yetersiz: sıralı moda düş. */
-            for (PsTargetRecord *r = g_targets; r; r = r->next) {
-                if (atomic_load(&g_session_cancel)) break;
-                _run_target(r, sd, &tm, tm.threads, 6);
-            }
-        }
-        free(runs);
-        free(ths);
-        free(created);
+        int width = _clamp_int(n, 1, PS_THREAD_BUDGET), started = 0;
+        TargetPool pool = {.next = g_targets, .sd = sd, .tm = tm,
+                           .nthreads = _clamp_int(PS_THREAD_BUDGET / width, 1, tm.threads),
+                           .vthreads = _clamp_int(8 / width, 1, 6)};
+        platform_thread_t ths[PS_THREAD_BUDGET];
+        platform_mutex_init(&pool.lock);
+        while (started < width && platform_thread_create(&ths[started], _target_runner, &pool) == 0) started++;
+        if (!started) _target_runner(&pool);
+        for (int i = 0; i < started; i++) pthread_join(ths[i], NULL);
+        platform_mutex_destroy(&pool.lock);
     } else {
         /* Sıralı kuyruk: bir hedef bitmeden sonraki başlamaz. */
         for (PsTargetRecord *r = g_targets; r; r = r->next) {
@@ -4032,7 +4024,6 @@ int portscan_start_multi(const char **targets, int target_count,
     _free_targets_locked();
     audit_store_clear();
 
-    PsTargetRecord *tail = NULL;
     for (int i = 0; i < target_count; i++) {
         PsTargetRecord *r = (PsTargetRecord *)calloc(1, sizeof(*r));
         if (!r) break;
@@ -4046,10 +4037,7 @@ int portscan_start_multi(const char **targets, int target_count,
         r->data.ports = NULL;
         r->data.ports_capacity = 0;
 
-        if (tail) tail->next = r;
-        else      g_targets = r;
-        tail = r;
-        g_target_count++;
+        _append_target_locked(r);
     }
 
     SessionData *sd = (SessionData *)calloc(1, sizeof(*sd));
@@ -4112,9 +4100,9 @@ int portscan_session_target_count(void) {
 
 /* ---------- Public: sonuç okuma ---------- */
 static PsTargetRecord *_find_target_locked(const char *ip) {
-    for (PsTargetRecord *r = g_targets; r; r = r->next)
-        if (strcmp(r->target_ip, ip) == 0) return r;
-    return NULL;
+    PsTargetRecord *r = *_target_bucket(ip);
+    while (r && strcmp(r->target_ip, ip) != 0) r = r->hash_next;
+    return r;
 }
 
 static void _snapshot_copy(const PortScanResults *src, PortScanResults *dst) {
@@ -4212,6 +4200,22 @@ int portscan_get_all_results(PortScanTargetSummary *out, int max) {
     return n;
 }
 
+void portscan_get_progress(PortScanProgress *out) {
+    memset(out, 0, sizeof(*out));
+    if (!g_initialized) return;
+    platform_mutex_lock(&g_targets_lock);
+    for (PsTargetRecord *r = g_targets; r; r = r->next) {
+        platform_mutex_lock(&r->lock);
+        out->targets++;
+        out->finished      += r->data.scan_complete;
+        out->ports_scanned += r->data.total_scanned;
+        out->ports_total   += r->data.total_target_ports;
+        out->open          += r->data.open_count;
+        platform_mutex_unlock(&r->lock);
+    }
+    platform_mutex_unlock(&g_targets_lock);
+}
+
 void portscan_free_results(PortScanResults *out) {
     if (!out) return;
     _free_results_ports(out);
@@ -4255,11 +4259,7 @@ void portscan_import_add_target(const PortScanResults *res) {
     if (!res || !res->target_ip[0]) return;
 
     platform_mutex_lock(&g_targets_lock);
-    PsTargetRecord *rec = g_targets;
-    while (rec) {
-        if (strcmp(rec->target_ip, res->target_ip) == 0) break;
-        rec = rec->next;
-    }
+    PsTargetRecord *rec = _find_target_locked(res->target_ip);
     if (!rec) {
         rec = calloc(1, sizeof(PsTargetRecord));
         if (!rec) { platform_mutex_unlock(&g_targets_lock); return; }
@@ -4268,10 +4268,7 @@ void portscan_import_add_target(const PortScanResults *res) {
         if (inet_pton(AF_INET, res->target_ip, &a) == 1) rec->ip_addr = a.s_addr;
         platform_mutex_init(&rec->lock);
         platform_mutex_init(&rec->rtt_lock);
-        PsTargetRecord **pp = &g_targets;
-        while (*pp) pp = &(*pp)->next;
-        *pp = rec;
-        g_target_count++;
+        _append_target_locked(rec);
     }
     platform_mutex_lock(&rec->lock);
     uint64_t next_gen = rec->data.generation + 1;

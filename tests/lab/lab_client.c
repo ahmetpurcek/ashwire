@@ -99,7 +99,7 @@ static int read_line(SSL *s, char *out, int sz) {
     return n;
 }
 
-static char g_refusal[64];
+static __thread char g_refusal[64];
 const char *lab_agent_refusal(void) { return g_refusal; }
 
 static void hmac_hex(const char *key, const char *msg, char hex[65]) {

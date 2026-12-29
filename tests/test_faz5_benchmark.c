@@ -248,7 +248,7 @@ int main(void) {
         fclose(fp);
     }
 
-    SiphonSandboxReport rep_benign;
+    static SiphonSandboxReport rep_benign;
     assert(run_scenario(p_benign, &rep_benign) == 0);
     for (int i = 0; i < rep_benign.alert_count && i < 4; i++)
         printf("  [BENIGN-FP] %s (%s -> %s:%u)\n", rep_benign.alerts[i].sig_name,
@@ -275,7 +275,7 @@ int main(void) {
                            "10.90.0.10", (uint16_t)(1000 + i), 0x02, NULL, 0);
         }
         fclose(fp);
-        SiphonSandboxReport r;
+        static SiphonSandboxReport r;
         assert(run_scenario(p, &r) == 0);
         int hit = (r.alert_count >= 1);
         if (hit) detected_attacks++;
@@ -293,7 +293,7 @@ int main(void) {
                            "10.90.0.11", (uint16_t)(2000 + i), 0x02, NULL, 0);
         }
         fclose(fp);
-        SiphonSandboxReport r;
+        static SiphonSandboxReport r;
         assert(run_scenario(p, &r) == 0);
         int hit = (r.alert_count >= 1);
         if (hit) detected_attacks++;
@@ -317,7 +317,7 @@ int main(void) {
                            "198.51.100.210", 8443, 0x18, c2, sizeof(c2));
         }
         fclose(fp);
-        SiphonSandboxReport r;
+        static SiphonSandboxReport r;
         assert(run_scenario(p, &r) == 0);
         int hit = (r.beacon_count >= 1 || r.alert_count >= 1);
         if (hit) detected_attacks++;
@@ -334,7 +334,7 @@ int main(void) {
         pcap_write_tcp(fp, 1710040000u, 0, "10.90.0.53", 54111, "10.90.0.20", 80,
                        0x18, (const uint8_t *)req, strlen(req));
         fclose(fp);
-        SiphonSandboxReport r;
+        static SiphonSandboxReport r;
         assert(run_scenario(p, &r) == 0);
         int hit = (r.alert_count >= 1);
         if (hit) detected_attacks++;
@@ -353,7 +353,7 @@ int main(void) {
         pcap_write_tcp(fp, 1710050001u, 0, "10.90.0.54", 54223, "10.90.0.21", 80,
                        0x18, (const uint8_t *)l4j, strlen(l4j));
         fclose(fp);
-        SiphonSandboxReport r;
+        static SiphonSandboxReport r;
         assert(run_scenario(p, &r) == 0);
         int hit = (r.alert_count >= 1);
         if (hit) detected_attacks++;
@@ -388,7 +388,7 @@ int main(void) {
                            "8.8.8.8", 53, dns, dl);
         }
         fclose(fp);
-        SiphonSandboxReport r;
+        static SiphonSandboxReport r;
         assert(run_scenario(p, &r) == 0);
         int hit = (r.alert_count >= 1);
         if (hit) detected_attacks++;
@@ -408,7 +408,7 @@ int main(void) {
         pcap_write_arp_reply(fp, 1710070010u, 0, atk_mac, "10.90.0.1", "10.90.0.10");
         pcap_write_arp_reply(fp, 1710070011u, 0, atk_mac, "10.90.0.1", "10.90.0.11");
         fclose(fp);
-        SiphonSandboxReport r;
+        static SiphonSandboxReport r;
         assert(run_scenario(p, &r) == 0);
         int hit = (r.alert_count >= 1);
         if (hit) detected_attacks++;
@@ -426,7 +426,7 @@ int main(void) {
                            "10.90.0.10", 80, 0x02, NULL, 0);
         }
         fclose(fp);
-        SiphonSandboxReport r;
+        static SiphonSandboxReport r;
         assert(run_scenario(p, &r) == 0);
         int hit = (r.alert_count >= 1);
         if (hit) detected_attacks++;
@@ -453,7 +453,7 @@ int main(void) {
         fclose(fp);
     }
 
-    SiphonSandboxReport rep_perf;
+    static SiphonSandboxReport rep_perf;
     double t_start = mono_now();
     assert(run_scenario(p_perf, &rep_perf) == 0);
     double elapsed = mono_now() - t_start;

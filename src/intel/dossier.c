@@ -8,6 +8,7 @@
  *  - Kendi icinde tam HTML (SVG grafik + yazdirilabilir PDF temasi + JS filtre),
  *    Markdown (.md) ve yapisal JSON (.json) tek tik rapor uretimi.
  */
+#include "slot_index.h"
 #include "dossier.h"
 #include "device_risk.h"
 #include "storage.h"
@@ -405,29 +406,61 @@ DossierSnapshot *dossier_alloc_snapshot(void) {
     return (DossierSnapshot *)calloc(1, sizeof(DossierSnapshot));
 }
 
+static void dos_free_hosts(DossierSnapshot *s) {
+    for (int i = 0; i < s->host_count; i++) {
+        DossierHost *h = &s->hosts[i];
+        free(h->alerts); free(h->incidents); free(h->ports);
+        free(h->cves); free(h->domains); free(h->aegis_events);
+    }
+    s->host_count = 0;
+}
+
 void dossier_free_snapshot(DossierSnapshot *snap) {
+    if (snap) dos_free_hosts(snap);
     free(snap);
 }
 
-static DossierHost *dos_find_or_add_host(DossierSnapshot *out, const char *ip) {
-    if (!out || !ip || !ip[0]) return NULL;
-    for (int i = 0; i < out->host_count; i++) {
-        if (strcmp(out->hosts[i].ip, ip) == 0) return &out->hosts[i];
-    }
-    if (out->host_count >= DOSSIER_MAX_HOSTS) return NULL;
-    DossierHost *h = &out->hosts[out->host_count++];
+/* The next free entry of a device's list, or NULL when the list is full. */
+#define DOS_LIST_ADD(list, count, max) dos_list_add((void **)&(list), &(count), max, sizeof(*(list)))
+static void *dos_list_add(void **list, int *count, int max, size_t size) {
+    if (*count >= max || (!*list && !(*list = calloc((size_t)max, size)))) return NULL;
+    return (char *)*list + (size_t)(*count)++ * size;
+}
+
+/* While a report is built, slot i of the index is out->hosts[i]. */
+static DossierHost *dos_find_host(const SlotIndex *ix, DossierSnapshot *out, const char *ip) {
+    int i = slotidx_first(ix, slotidx_hash_str(ip));
+    while (i >= 0 && strcmp(out->hosts[i].ip, ip) != 0) i = slotidx_next(ix, i);
+    return i >= 0 && ip[0] ? &out->hosts[i] : NULL;
+}
+
+static DossierHost *dos_find_or_add_host(SlotIndex *ix, DossierSnapshot *out, const char *ip) {
+    if (!ip[0]) return NULL;
+    DossierHost *h = dos_find_host(ix, out, ip);
+    if (h || out->host_count >= DOSSIER_MAX_HOSTS) return h;
+    h = &out->hosts[out->host_count++];
     memset(h, 0, sizeof(*h));
     snprintf(h->ip, sizeof(h->ip), "%.45s", ip);
     snprintf(h->device_type, sizeof(h->device_type), "Network Device");
     snprintf(h->ids_status, sizeof(h->ids_status), "CLEAN");
+    slotidx_take(ix, slotidx_hash_str(h->ip));
     return h;
 }
 
 static void dos_push_timeline(DossierSnapshot *out, time_t ts, DossierSourceKind src,
                               int sev, const char *host_ip,
                               const char *title, const char *detail) {
-    if (!out || out->timeline_count >= DOSSIER_MAX_TIMELINE) return;
-    DossierTimelineEvent *e = &out->timeline[out->timeline_count++];
+    DossierTimelineEvent *e;
+    if (out->timeline_count < DOSSIER_MAX_TIMELINE) e = &out->timeline[out->timeline_count++];
+    else {
+        /* Full: the least severe entry gives way, the oldest of them first. */
+        e = &out->timeline[0];
+        for (int i = 1; i < DOSSIER_MAX_TIMELINE; i++) {
+            DossierTimelineEvent *c = &out->timeline[i];
+            if (c->severity < e->severity || (c->severity == e->severity && c->ts < e->ts)) e = c;
+        }
+        if (sev < e->severity || (sev == e->severity && ts <= e->ts)) return;
+    }
     memset(e, 0, sizeof(*e));
     e->ts = ts;
     dos_fmt_hms(ts, e->time_str, sizeof(e->time_str));
@@ -440,7 +473,7 @@ static void dos_push_timeline(DossierSnapshot *out, time_t ts, DossierSourceKind
 
 static void dos_push_rec(DossierSnapshot *out, int prio, const char *cat,
                          const char *host_ip, const char *title, const char *action) {
-    if (!out || out->rec_count >= DOSSIER_MAX_RECS || !title || !title[0]) return;
+    if (!title || !title[0]) return;
     /* Tekrarlayan (host_ip + title) onerileri tekillestir */
     for (int i = 0; i < out->rec_count; i++) {
         if (strcmp(out->recs[i].host_ip, host_ip ? host_ip : "*") == 0 &&
@@ -449,7 +482,14 @@ static void dos_push_rec(DossierSnapshot *out, int prio, const char *cat,
             return;
         }
     }
-    DossierRec *r = &out->recs[out->rec_count++];
+    DossierRec *r;
+    if (out->rec_count < DOSSIER_MAX_RECS) r = &out->recs[out->rec_count++];
+    else {
+        r = &out->recs[0];
+        for (int i = 1; i < DOSSIER_MAX_RECS; i++)
+            if (out->recs[i].priority < r->priority) r = &out->recs[i];
+        if (prio <= r->priority) return;
+    }
     r->priority = prio;
     snprintf(r->category, sizeof(r->category), "%.23s", cat ? cat : "GENERAL");
     snprintf(r->host_ip, sizeof(r->host_ip), "%.45s", (host_ip && host_ip[0]) ? host_ip : "*");
@@ -498,14 +538,6 @@ static int dos_cmp_dom_desc(const void *pa, const void *pb) {
     return strcmp(a->domain, b->domain);
 }
 
-static int dos_ip_in_mon(const char *ip, const char mon_ips[][MAX_IP_LEN], int mon_count) {
-    if (!ip || !ip[0] || !mon_ips) return 0;
-    for (int i = 0; i < mon_count; i++) {
-        if (strcmp(mon_ips[i], ip) == 0) return 1;
-    }
-    return 0;
-}
-
 void dossier_build_snapshot(const ScanResults *scan,
                             const char mon_ips[][MAX_IP_LEN], int mon_count,
                             int capture_all, const char *capture_ip,
@@ -513,7 +545,10 @@ void dossier_build_snapshot(const ScanResults *scan,
     if (!out) return;
     if (!g_dos_inited) dossier_init();
 
+    dos_free_hosts(out);
     memset(out, 0, sizeof(*out));
+    SlotIndex ix = {0};
+    if (slotidx_init(&ix, DOSSIER_MAX_HOSTS) != 0) return;
     time_t now = time(NULL);
     out->generated_at = now;
     out->mon_count    = mon_count;
@@ -533,7 +568,7 @@ void dossier_build_snapshot(const ScanResults *scan,
         for (int i = 0; i < scan->device_count; i++) {
             const Device *d = &scan->devices[i];
             if (!d->ip[0]) continue;
-            DossierHost *h = dos_find_or_add_host(out, d->ip);
+            DossierHost *h = dos_find_or_add_host(&ix, out, d->ip);
             if (!h) continue;
             h->in_inventory = 1;
             snprintf(h->mac, sizeof(h->mac), "%.17s", d->mac);
@@ -559,16 +594,16 @@ void dossier_build_snapshot(const ScanResults *scan,
     /* 2. Motor anlik goruntuleri (heap/static — stack tasmasini onler) */
     IdsHostThreatSnapshot *ids_hosts = (IdsHostThreatSnapshot *)calloc(1, sizeof(IdsHostThreatSnapshot));
     IdsGuiAlert           *ids_alerts = (IdsGuiAlert *)calloc(IDS_MAX_GUI_ALERTS, sizeof(IdsGuiAlert));
-    IdsIncident           *ids_incs = (IdsIncident *)calloc(64, sizeof(IdsIncident));
-    ArbiterObs            *arb_obs = (ArbiterObs *)calloc(256, sizeof(ArbiterObs));
+    IdsIncident           *ids_incs = (IdsIncident *)calloc(IDS_MAX_INCIDENTS, sizeof(IdsIncident));
+    ArbiterObs            *arb_obs = (ArbiterObs *)calloc(ARB_OBS_MAX, sizeof(ArbiterObs));
     AegisEvent            *aeg_evs = (AegisEvent *)calloc(AEGIS_MAX_EVENTS, sizeof(AegisEvent));
-    AtlasHostRate         *rates = (AtlasHostRate *)calloc(160, sizeof(AtlasHostRate));
+    AtlasHostRate         *rates = (AtlasHostRate *)calloc(ATLAS_MAX_RATES, sizeof(AtlasHostRate));
 
     int ids_alert_n = ids_alerts ? ids_get_alerts_snapshot(ids_alerts, IDS_MAX_GUI_ALERTS) : 0;
-    int ids_inc_n   = ids_incs ? ids_get_incidents_snapshot(ids_incs, 64) : 0;
-    int arb_obs_n   = arb_obs ? arbiter_observations(arb_obs, 256) : 0;
+    int ids_inc_n   = ids_incs ? ids_get_incidents_snapshot(ids_incs, IDS_MAX_INCIDENTS) : 0;
+    int arb_obs_n   = arb_obs ? arbiter_observations(arb_obs, ARB_OBS_MAX) : 0;
     int aeg_ev_n    = aeg_evs ? aegis_get_events(aeg_evs, AEGIS_MAX_EVENTS) : 0;
-    int rate_n      = rates ? atlas_get_host_rates(rates, 160) : 0;
+    int rate_n      = rates ? atlas_get_host_rates(rates, ATLAS_MAX_RATES) : 0;
     if (ids_hosts) ids_get_host_threat_snapshot(ids_hosts);
 
     AegisStats aeg_st;
@@ -580,7 +615,7 @@ void dossier_build_snapshot(const ScanResults *scan,
         for (int i = 0; i < ids_hosts->count; i++) {
             const IdsHostThreat *ht = &ids_hosts->hosts[i];
             if (!ht->ip[0]) continue;
-            DossierHost *h = dos_find_or_add_host(out, ht->ip);
+            DossierHost *h = dos_find_or_add_host(&ix, out, ht->ip);
             if (!h) continue;
             h->attack_score = ht->attack_score;
             h->victim_score = ht->victim_score;
@@ -621,10 +656,7 @@ void dossier_build_snapshot(const ScanResults *scan,
             if (!hip || !hip[0]) continue;
             if (side == 1 && strcmp(a->src_ip, a->dst_ip) == 0) continue;
             /* Sadece mevcut LAN/izlenen cihazlara ekle (rastgele dis IP'lerle listeyi sisirme) */
-            DossierHost *h = NULL;
-            for (int k = 0; k < out->host_count; k++) {
-                if (strcmp(out->hosts[k].ip, hip) == 0) { h = &out->hosts[k]; break; }
-            }
+            DossierHost *h = dos_find_host(&ix, out, hip);
             if (!h) continue;
 
             if (is_fp) {
@@ -636,8 +668,8 @@ void dossier_build_snapshot(const ScanResults *scan,
                 else if (sr == 2) h->alert_med++;
                 else h->alert_low++;
             }
-            if (h->alert_count < DOSSIER_HOST_ALERTS) {
-                DossierAlert *da = &h->alerts[h->alert_count++];
+            DossierAlert *da = DOS_LIST_ADD(h->alerts, h->alert_count, DOSSIER_HOST_ALERTS);
+            if (da) {
                 snprintf(da->sig_name, sizeof(da->sig_name), "%.63s", a->sig_name);
                 snprintf(da->other_ip, sizeof(da->other_ip), "%.45s",
                          side == 0 ? a->dst_ip : a->src_ip);
@@ -668,11 +700,12 @@ void dossier_build_snapshot(const ScanResults *scan,
                           DOSSIER_SRC_WARDEN, sr, inc->attacker_ip,
                           "Correlated Attack Incident", det);
 
-        for (int k = 0; k < out->host_count; k++) {
-            DossierHost *h = &out->hosts[k];
-            if (strcmp(h->ip, inc->attacker_ip) == 0 || strcmp(h->ip, inc->victim_ip) == 0) {
-                if (h->incident_count < DOSSIER_HOST_INCIDENTS) {
-                    DossierIncident *di = &h->incidents[h->incident_count++];
+        for (int side = 0; side < 2; side++) {
+            if (side && strcmp(inc->attacker_ip, inc->victim_ip) == 0) break;
+            DossierHost *h = dos_find_host(&ix, out, side ? inc->victim_ip : inc->attacker_ip);
+            if (h) {
+                DossierIncident *di = DOS_LIST_ADD(h->incidents, h->incident_count, DOSSIER_HOST_INCIDENTS);
+                if (di) {
                     snprintf(di->attacker_ip, sizeof(di->attacker_ip), "%.45s", inc->attacker_ip);
                     snprintf(di->victim_ip, sizeof(di->victim_ip), "%.45s", inc->victim_ip);
                     di->alert_count = inc->alert_count;
@@ -695,12 +728,10 @@ void dossier_build_snapshot(const ScanResults *scan,
         ArbiterRule rl;
         if (arbiter_get_rule(i, &rl) != 0) continue;
         out->total_arb_hits += rl.hits;
-        for (int k = 0; k < out->host_count; k++) {
-            DossierHost *h = &out->hosts[k];
-            if (strcmp(rl.ip, h->ip) == 0) {
-                h->arb_rule_count++;
-                h->arb_hits += rl.hits;
-            }
+        DossierHost *h = dos_find_host(&ix, out, rl.ip);
+        if (h) {
+            h->arb_rule_count++;
+            h->arb_hits += rl.hits;
         }
     }
 
@@ -708,10 +739,7 @@ void dossier_build_snapshot(const ScanResults *scan,
     for (int i = 0; i < arb_obs_n; i++) {
         const ArbiterObs *o = &arb_obs[i];
         if (!o->ip[0] || !o->domain[0]) continue;
-        DossierHost *h = NULL;
-        for (int k = 0; k < out->host_count; k++) {
-            if (strcmp(out->hosts[k].ip, o->ip) == 0) { h = &out->hosts[k]; break; }
-        }
+        DossierHost *h = dos_find_host(&ix, out, o->ip);
         if (!h) continue;
         h->domain_total++;
         if (o->blocked) h->domain_blocked++;
@@ -731,8 +759,8 @@ void dossier_build_snapshot(const ScanResults *scan,
             }
         }
 
-        if (h->domain_count < DOSSIER_HOST_DOMAINS) {
-            DossierDomain *dd = &h->domains[h->domain_count++];
+        DossierDomain *dd = DOS_LIST_ADD(h->domains, h->domain_count, DOSSIER_HOST_DOMAINS);
+        if (dd) {
             snprintf(dd->domain, sizeof(dd->domain), "%.95s", o->domain);
             dd->count   = o->count;
             dd->blocked = o->blocked;
@@ -757,10 +785,8 @@ void dossier_build_snapshot(const ScanResults *scan,
         if (ae->status == AEGIS_EV_ACTIVE) out->total_aegis_active++;
         if (ae->status == AEGIS_EV_PENDING) out->total_aegis_pending++;
 
-        if (!ae->target_ip[0]) continue;
-        for (int k = 0; k < out->host_count; k++) {
-            DossierHost *h = &out->hosts[k];
-            if (strcmp(h->ip, ae->target_ip) != 0) continue;
+        DossierHost *h = dos_find_host(&ix, out, ae->target_ip);
+        if (h) {
             if (ae->status == AEGIS_EV_ACTIVE) {
                 h->aegis_active_count++;
                 if (ae->expires_ts > now) {
@@ -771,8 +797,8 @@ void dossier_build_snapshot(const ScanResults *scan,
             } else if (ae->status == AEGIS_EV_PENDING) {
                 h->aegis_pending_count++;
             }
-            if (h->aegis_event_count < DOSSIER_HOST_AEGIS) {
-                DossierAegisEv *de = &h->aegis_events[h->aegis_event_count++];
+            DossierAegisEv *de = DOS_LIST_ADD(h->aegis_events, h->aegis_event_count, DOSSIER_HOST_AEGIS);
+            if (de) {
                 de->id              = ae->id;
                 de->created_ts      = ae->created_ts;
                 de->expires_ts      = ae->expires_ts;
@@ -792,27 +818,25 @@ void dossier_build_snapshot(const ScanResults *scan,
     /* 3. Her cihaz icin SONAR, Rate Limit, ATLAS hiz, ARP KES, AEGIS koruma, Not & Risk */
     int risk_sum = 0;
     int unscanned_count = 0;
+    DossierHost *known;
+    for (int m = 0; mon_ips && m < mon_count; m++)
+        if ((known = dos_find_host(&ix, out, mon_ips[m]))) known->is_monitored = 1;
+    for (int r = 0; r < rate_n; r++)
+        if ((known = dos_find_host(&ix, out, rates[r].ip))) {
+            known->bps_in  = rates[r].bps_in;
+            known->bps_out = rates[r].bps_out;
+            known->pps     = rates[r].pps;
+        }
 
     for (int i = 0; i < out->host_count; i++) {
         DossierHost *h = &out->hosts[i];
 
-        h->is_monitored    = dos_ip_in_mon(h->ip, mon_ips, mon_count);
         h->is_mitm_target  = (demo_is_active() && capture_all && h->is_monitored && !h->is_gateway && !h->is_local) ||
                              (capture_ip && capture_ip[0] && strcmp(capture_ip, h->ip) == 0) ||
                              scope_redirect_active(h->ip);
         h->is_arp_blocked  = arp_block_is_blocked(h->ip);
         if (h->is_arp_blocked) out->total_arp_blocked++;
         h->aegis_protected = aegis_is_protected(h->ip, h->mac, out->gateway_ip, out->local_ip);
-
-        /* Canli trafik (ATLAS) */
-        for (int r = 0; r < rate_n; r++) {
-            if (strcmp(rates[r].ip, h->ip) == 0) {
-                h->bps_in  = rates[r].bps_in;
-                h->bps_out = rates[r].bps_out;
-                h->pps     = rates[r].pps;
-                break;
-            }
-        }
 
         /* ARBITER hiz limiti */
         ArbiterRateLimitRule rl;
@@ -856,8 +880,8 @@ void dossier_build_snapshot(const ScanResults *scan,
             for (int p = 0; p < psr.ports_count; p++) {
                 const PortResult *pr = &psr.ports[p];
                 if (pr->status != PORT_OPEN && pr->status != PORT_OPEN_FILTERED) continue;
-                if (h->port_count < DOSSIER_HOST_PORTS) {
-                    DossierPort *dp = &h->ports[h->port_count++];
+                DossierPort *dp = DOS_LIST_ADD(h->ports, h->port_count, DOSSIER_HOST_PORTS);
+                if (dp) {
                     dp->port   = pr->port;
                     dp->status = pr->status;
                     dp->is_ssl = pr->is_ssl;
@@ -876,7 +900,8 @@ void dossier_build_snapshot(const ScanResults *scan,
                             h->cves[c].port == pr->port) { dup = 1; break; }
                     }
                     if (dup) continue;
-                    DossierCve *dc = &h->cves[h->cve_count++];
+                    DossierCve *dc = DOS_LIST_ADD(h->cves, h->cve_count, DOSSIER_HOST_CVES);
+                    if (!dc) break;
                     dc->port = pr->port;
                     snprintf(dc->cve_id, sizeof(dc->cve_id), "%.23s", vn->cve_id);
                     snprintf(dc->severity, sizeof(dc->severity), "%.11s", vn->severity);
@@ -1083,6 +1108,7 @@ void dossier_build_snapshot(const ScanResults *scan,
         }
     }
 
+    slotidx_free(&ix);
     free(ids_hosts);
     free(ids_alerts);
     free(ids_incs);
@@ -2112,8 +2138,8 @@ int dossier_build_compliance(const DossierSnapshot *snap,
               ti_total, ti.ja3_count, ti.ja3s_count, ti.ip_count, ti.cidr_count, ti.domain_count);
 
     /* 5. Behavioral Anomaly & C2 Detection */
-    BehProfileSummary *prof = calloc(512, sizeof(*prof));
-    int learned = 0, pn = prof ? behavior_get_profiles(prof, 512) : 0;
+    BehProfileSummary *prof = calloc((size_t)beh.profiled_hosts + 1, sizeof(*prof));
+    int learned = 0, pn = prof ? behavior_get_profiles(prof, beh.profiled_hosts + 1) : 0;
     for (int i = 0; i < pn; i++) learned += prof[i].baseline_ready;
     free(prof);
     PUSH_CROW("Behavioral Baseline & C2", "CIS 13.11", "A.8.16", "Art.21(2)(b)",

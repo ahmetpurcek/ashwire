@@ -12,6 +12,7 @@
  */
 #include "warden_sig.h"
 #include "warden_gate.h"
+#include "slot_index.h"
 #include "behavior.h"
 #include "app_config.h"
 #include "threat_intel.h"
@@ -741,13 +742,12 @@ static int        g_ext_cap = 0;
 static int        g_ext_count = 0;
 static int        g_ext_skipped = 0;
 
-/* ---- Stateful Flowbits Table (canonical 5-tuple, bounded 256 flows, 300s TTL) ---- */
-#define WS_FB_MAX_FLOWS 256
+/* ---- Stateful Flowbits Table (canonical 5-tuple, the least recently used flow goes first, 300s TTL) ---- */
+#define WS_FB_MAX_FLOWS 16384
 #define WS_FB_MAX_BITS  16
 #define WS_FB_TTL       300
 
 typedef struct {
-    int      active;
     int      is_ipv6;
     uint8_t  ip_a[16];
     uint8_t  ip_b[16];
@@ -759,19 +759,20 @@ typedef struct {
     int      bit_count;
 } WsFlowbitSlot;
 
-static WsFlowbitSlot g_fb_table[WS_FB_MAX_FLOWS];
+static WsFlowbitSlot *g_fb_table;
+static SlotIndex      g_fb_ix;
 static pthread_mutex_t g_fb_lock = PTHREAD_MUTEX_INITIALIZER;
 
 /* ---- Per-rule detection_filter / threshold tracker ---- */
-#define WS_DF_MAX 256
+#define WS_DF_MAX 8192
 typedef struct {
     uint32_t sid;
     uint32_t ip_hash;
     time_t   win_start;
     int      count;
-    int      active;
 } WsDfSlot;
-static WsDfSlot g_df_table[WS_DF_MAX];
+static WsDfSlot *g_df_table;
+static SlotIndex g_df_ix;
 static pthread_mutex_t g_df_lock = PTHREAD_MUTEX_INITIALIZER;
 
 /* ---- Rule Overrides (enabled / severity) persisted across reloads ---- */
@@ -796,10 +797,10 @@ static uint64_t ws_fnv1a_ci(const char *s) {
 
 void wardensig_flowbits_reset(void) {
     pthread_mutex_lock(&g_fb_lock);
-    memset(g_fb_table, 0, sizeof(g_fb_table));
+    slotidx_clear(&g_fb_ix);
     pthread_mutex_unlock(&g_fb_lock);
     pthread_mutex_lock(&g_df_lock);
-    memset(g_df_table, 0, sizeof(g_df_table));
+    slotidx_clear(&g_df_ix);
     pthread_mutex_unlock(&g_df_lock);
 }
 
@@ -834,23 +835,21 @@ static WsFlowbitSlot *ws_fb_find_locked(const WsPktView *pv, int create) {
     uint16_t pa = 0, pb = 0;
     ws_fb_canonical_key(pv, &is6, a, b, &pa, &pb);
     time_t now = time(NULL);
-    int free_i = -1, oldest_i = 0;
-    for (int i = 0; i < WS_FB_MAX_FLOWS; i++) {
+    uint32_t h = slotidx_hash_bytes(slotidx_hash_bytes((uint32_t)pa << 16 | pb, a, 16) ^ pv->proto, b, 16);
+    for (int i = slotidx_first(&g_fb_ix, h); i >= 0; i = slotidx_next(&g_fb_ix, i)) {
         WsFlowbitSlot *s = &g_fb_table[i];
-        if (s->active && now - s->last_seen > WS_FB_TTL) s->active = 0;
-        if (s->active && s->is_ipv6 == is6 && s->proto == pv->proto &&
-            s->port_a == pa && s->port_b == pb &&
-            memcmp(s->ip_a, a, 16) == 0 && memcmp(s->ip_b, b, 16) == 0) {
-            s->last_seen = now;
-            return s;
-        }
-        if (!s->active && free_i < 0) free_i = i;
-        if (s->last_seen < g_fb_table[oldest_i].last_seen) oldest_i = i;
+        if (s->is_ipv6 != is6 || s->proto != pv->proto || s->port_a != pa || s->port_b != pb ||
+            memcmp(s->ip_a, a, 16) != 0 || memcmp(s->ip_b, b, 16) != 0) continue;
+        if (now - s->last_seen > WS_FB_TTL) s->bit_count = 0;
+        s->last_seen = now;
+        slotidx_touch(&g_fb_ix, i);
+        return s;
     }
     if (!create) return NULL;
-    WsFlowbitSlot *s = &g_fb_table[free_i >= 0 ? free_i : oldest_i];
+    if (!g_fb_table && !(g_fb_table = calloc(WS_FB_MAX_FLOWS, sizeof(*g_fb_table)))) return NULL;
+    if (slotidx_init(&g_fb_ix, WS_FB_MAX_FLOWS) != 0) return NULL;
+    WsFlowbitSlot *s = &g_fb_table[slotidx_take(&g_fb_ix, h)];
     memset(s, 0, sizeof(*s));
-    s->active = 1;
     s->is_ipv6 = is6;
     memcpy(s->ip_a, a, 16);
     memcpy(s->ip_b, b, 16);
@@ -2303,26 +2302,22 @@ static int ws_df_check(const WsExtRule *r, const WsPktView *pv) {
     time_t now = time(NULL);
     int ok = 0;
     pthread_mutex_lock(&g_df_lock);
-    int slot = -1, free_i = -1, old_i = 0;
-    for (int i = 0; i < WS_DF_MAX; i++) {
-        if (g_df_table[i].active && now - g_df_table[i].win_start > r->df_seconds)
-            g_df_table[i].active = 0;
-        if (g_df_table[i].active && g_df_table[i].sid == r->sid && g_df_table[i].ip_hash == iph) {
-            slot = i; break;
-        }
-        if (!g_df_table[i].active && free_i < 0) free_i = i;
-        if (g_df_table[i].win_start < g_df_table[old_i].win_start) old_i = i;
+    if (!g_df_table) g_df_table = calloc(WS_DF_MAX, sizeof(*g_df_table));
+    if (!g_df_table || slotidx_init(&g_df_ix, WS_DF_MAX) != 0) {
+        pthread_mutex_unlock(&g_df_lock);
+        return 0;
     }
-    if (slot < 0) {
-        slot = free_i >= 0 ? free_i : old_i;
-        g_df_table[slot].active = 1;
-        g_df_table[slot].sid = r->sid;
-        g_df_table[slot].ip_hash = iph;
-        g_df_table[slot].win_start = now;
-        g_df_table[slot].count = 0;
-    }
-    g_df_table[slot].count++;
-    if (g_df_table[slot].count >= r->df_count) ok = 1;
+    uint32_t h = slotidx_mix(r->sid) ^ iph;
+    int slot = slotidx_first(&g_df_ix, h);
+    while (slot >= 0 && (g_df_table[slot].sid != r->sid || g_df_table[slot].ip_hash != iph))
+        slot = slotidx_next(&g_df_ix, slot);
+    int fresh = slot < 0;
+    if (fresh) slot = slotidx_take(&g_df_ix, h);
+    else slotidx_touch(&g_df_ix, slot);
+    WsDfSlot *d = &g_df_table[slot];
+    if (fresh || now - d->win_start > r->df_seconds)
+        *d = (WsDfSlot){.sid = r->sid, .ip_hash = iph, .win_start = now};
+    if (++d->count >= r->df_count) ok = 1;
     pthread_mutex_unlock(&g_df_lock);
     return ok;
 }
@@ -4361,8 +4356,8 @@ int wardensig_kerberos_observe(uint32_t src_ip, uint32_t dst_ip,
 
 /* Detector state that must not be shared between live traffic and a sandbox. */
 static WardenSwap g_sandbox_swap[] = {
-    {&g_fb_table, sizeof(g_fb_table), NULL},
-    {&g_df_table, sizeof(g_df_table), NULL},
+    {&g_fb_table, sizeof(g_fb_table), NULL}, {&g_fb_ix, sizeof(g_fb_ix), NULL},
+    {&g_df_table, sizeof(g_df_table), NULL}, {&g_df_ix, sizeof(g_df_ix), NULL},
     {&g_ja4ssh, sizeof(g_ja4ssh), NULL},
     {&g_resp, sizeof(g_resp), NULL},
     {&g_exf, sizeof(g_exf), NULL},
@@ -4372,4 +4367,10 @@ static WardenSwap g_sandbox_swap[] = {
 
 int wardensig_sandbox_alloc(void) { return warden_swap_alloc(g_sandbox_swap, SANDBOX_SWAP_N); }
 void wardensig_sandbox_exchange(void) { warden_swap_exchange(g_sandbox_swap, SANDBOX_SWAP_N); }
-void wardensig_sandbox_free(void) { warden_swap_free(g_sandbox_swap, SANDBOX_SWAP_N); }
+void wardensig_sandbox_free(void) {
+    if (g_sandbox_swap[0].shadow) free(*(WsFlowbitSlot **)g_sandbox_swap[0].shadow);
+    if (g_sandbox_swap[1].shadow) slotidx_free(g_sandbox_swap[1].shadow);
+    if (g_sandbox_swap[2].shadow) free(*(WsDfSlot **)g_sandbox_swap[2].shadow);
+    if (g_sandbox_swap[3].shadow) slotidx_free(g_sandbox_swap[3].shadow);
+    warden_swap_free(g_sandbox_swap, SANDBOX_SWAP_N);
+}

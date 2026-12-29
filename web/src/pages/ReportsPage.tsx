@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useState } from 'react';
 import { Download, RefreshCw, X } from 'lucide-react';
+import { LongList } from '../components/LongList';
 import { api } from '../lib/api';
 import { formatBps, formatUnixTime, severityClass } from '../lib/format';
 import type { NavKey } from '../App';
@@ -50,7 +51,7 @@ export function ReportsPage({
       .get<DossierSummary>('/api/dossier/summary')
       .then((s) => {
         setSummary(s);
-        if (!selectedIp && s.hosts.length > 0) setSelectedIp(s.hosts[0].ip);
+        if (s.hosts.length > 0) setSelectedIp((ip) => ip || s.hosts[0].ip);
       })
       .catch(() => {});
     api
@@ -61,7 +62,7 @@ export function ReportsPage({
       .get<{ points: TrendPoint[] }>('/api/dossier/trend')
       .then((r) => setTrend(r.points || []))
       .catch(() => {});
-  }, [selectedIp]);
+  }, []);
 
   useEffect(() => {
     loadAll();
@@ -218,7 +219,8 @@ export function ReportsPage({
             </div>
 
             <div className="dossier-host-list">
-              {hosts.map((h) => {
+              <LongList items={hosts}>
+{(h) => {
                 const badgeSub = h.is_arp_blocked
                   ? 'Blocked'
                   : h.vuln_total > 0
@@ -253,7 +255,8 @@ export function ReportsPage({
                     </div>
                   </button>
                 );
-              })}
+              }}
+</LongList>
             </div>
           </aside>
 

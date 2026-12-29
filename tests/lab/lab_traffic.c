@@ -131,6 +131,11 @@ static void mac_of(const char *ip, uint8_t out[6]) {
         memcpy(out, m, 6);
         return;
     }
+    if ((a >> 16) == 0x0A1Eu) {                /* 10.30.0.0/16: the big site of test_lab_scale.c */
+        const uint8_t m[6] = {0x02, 0x1A, 0xB0, 0x1E, (uint8_t)(a >> 8), (uint8_t)a};
+        memcpy(out, m, 6);
+        return;
+    }
     parse_mac(lab_office[H_GW].mac, out);
 }
 

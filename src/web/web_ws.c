@@ -328,17 +328,11 @@ static void *ws_broadcaster_fn(void *arg) {
 
         /* 5) SONAR scan progress (every 600ms while scanning) */
         if ((tick % 3) == 0 && (active_mask & WS_CH_SONAR_PROGRESS) && portscan_is_running()) {
-            PortScanTargetSummary sums[8];
-            int sn = portscan_get_all_results(sums, 8);
-            int scanned = 0, total = 0, open_n = 0;
-            for (int i = 0; i < sn; i++) {
-                scanned += sums[i].total_scanned;
-                total += sums[i].total_target_ports;
-                open_n += sums[i].open_count;
-            }
+            PortScanProgress sp;
+            portscan_get_progress(&sp);
             char p[160];
             snprintf(p, sizeof(p), "{\"running\":true,\"targets\":%d,\"scanned\":%d,\"total\":%d,\"open\":%d}",
-                     sn, scanned, total, open_n);
+                     sp.targets, sp.ports_scanned, sp.ports_total, sp.open);
             web_ws_publish(WS_CH_SONAR_PROGRESS, "sonar_progress", p);
         }
 

@@ -14,7 +14,7 @@
 #include "platform.h"
 #include "arp_scanner.h"
 
-#define SCOPE_LIST_MAX 1024   /* every agent is watched: at least AGENT_MAX_HOSTS */
+#define SCOPE_LIST_MAX 8192   /* every device can be watched, and agents in other networks too */
 
 typedef enum {
     SCOPE_MODE_NONE        = 0,
@@ -37,6 +37,8 @@ void          scope_cleanup(void);
 int           scope_has(const char *ip);
 int           scope_add(const char *ip);     /* 1=added, 0=already present, -1=full/invalid */
 int           scope_add_auto(const char *ip);   /* same, but not remembered over a restart */
+/* Adds many at once and tells the engines once; `keep` = remembered over a restart. Returns how many are on the list. */
+int           scope_add_many(const char ips[][MAX_IP_LEN], int n, int keep);
 int           scope_remove(const char *ip);  /* 1=removed, 0=not found */
 int           scope_toggle(const char *ip);  /* 1=added, 0=removed, -1=full */
 void          scope_clear(void);

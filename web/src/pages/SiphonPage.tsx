@@ -16,6 +16,7 @@ import {
   Upload,
   X,
 } from 'lucide-react';
+import { LongList } from '../components/LongList';
 import { api } from '../lib/api';
 import { formatBytes, formatNum, hexToAscii } from '../lib/format';
 import type { DeviceItem, DevicesResponse, SiphonPacketDetail, SiphonPacketSummary } from '../lib/types';
@@ -575,7 +576,8 @@ export function SiphonPage({
                 <span className="dot dot-amber" /> All LAN devices
               </span>
             </button>
-            {devices.map((d) => (
+            <LongList items={devices}>
+{(d) => (
               <button
                 key={d.ip}
                 type="button"
@@ -589,7 +591,8 @@ export function SiphonPage({
                 </span>
                 <span className="muted truncate siphon-dev-host">{d.hostname}</span>
               </button>
-            ))}
+            )}
+</LongList>
           </div>
         </div>
 

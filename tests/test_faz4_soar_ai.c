@@ -579,12 +579,12 @@ int main(void) {
     assert(create_synthetic_pcap(pcap_path) == 0);
     {
         uint64_t seq_before = ids_alert_seq();
-        IdsGuiAlert live_before[IDS_MAX_GUI_ALERTS];
+        static IdsGuiAlert live_before[IDS_MAX_GUI_ALERTS];
         int live_n_before = ids_get_alerts_snapshot(live_before, IDS_MAX_GUI_ALERTS);
         TelemetryStats tel_before;
         telemetry_get_stats(&tel_before);
 
-        SiphonSandboxReport rep;
+        static SiphonSandboxReport rep;
         assert(siphon_replay_sandbox(pcap_path, 0, &rep) == 0);
         assert(rep.packets >= 54);
         assert(rep.span_sec >= 6500.0); /* ~2 hours virtual time replayed in milliseconds! */
@@ -593,7 +593,7 @@ int main(void) {
 
         /* Verify ZERO live WARDEN & Telemetry state pollution */
         uint64_t seq_after = ids_alert_seq();
-        IdsGuiAlert live_after[IDS_MAX_GUI_ALERTS];
+        static IdsGuiAlert live_after[IDS_MAX_GUI_ALERTS];
         int live_n_after = ids_get_alerts_snapshot(live_after, IDS_MAX_GUI_ALERTS);
         TelemetryStats tel_after;
         telemetry_get_stats(&tel_after);

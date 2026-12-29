@@ -5,6 +5,7 @@
  * ATLAS) periyodik olarak degerlendirir; guvenli, geri alinabilir,
  * sureli (TTL) ve kalici (disk) kurallarla mudahale eder.
  */
+#include "slot_index.h"
 #include "aegis.h"
 #include "app_config.h"
 #include "demo.h"
@@ -38,7 +39,7 @@
 #include <openssl/err.h>
 #endif
 
-#define AG_COOL_MAX    256
+#define AG_COOL_MAX    16384   /* several rules on every device */
 
 typedef struct {
     int    rule_id;
@@ -76,7 +77,7 @@ static int                 g_ag_net_ok = 0;
 static double              g_ag_net_wait = 0.0;
 
 static AgCooldown          g_ag_cools[AG_COOL_MAX];
-static int                 g_ag_cool_n = 0;
+static SlotIndex           g_ag_cool_ix;
 
 static uint64_t            g_ag_stat_triggers = 0;
 static uint64_t            g_ag_stat_applied  = 0;
@@ -389,36 +390,33 @@ static int ag_is_protected_locked(const char *ip, const char *mac,
     return 0;
 }
 
+static uint32_t ag_cool_hash(int rule_id, const char *target) {
+    return slotidx_hash_bytes((uint32_t)rule_id * 2654435761u, target, strlen(target));
+}
+
+static int ag_cool_find(int rule_id, const char *target) {
+    int i = slotidx_first(&g_ag_cool_ix, ag_cool_hash(rule_id, target));
+    while (i >= 0 && (g_ag_cools[i].rule_id != rule_id || strcmp(g_ag_cools[i].target, target) != 0))
+        i = slotidx_next(&g_ag_cool_ix, i);
+    return i;
+}
+
 static int ag_cooldown_hit_locked(int rule_id, const char *target,
                                   int cooldown_sec, double now) {
-    if (cooldown_sec <= 0) return 0;
-    for (int i = 0; i < g_ag_cool_n; i++) {
-        if (g_ag_cools[i].rule_id == rule_id &&
-            strcmp(g_ag_cools[i].target, target) == 0) {
-            return (now - g_ag_cools[i].ts) < (double)cooldown_sec;
-        }
-    }
-    return 0;
+    int i = cooldown_sec > 0 ? ag_cool_find(rule_id, target) : -1;
+    return i >= 0 && now - g_ag_cools[i].ts < (double)cooldown_sec;
 }
 
 static void ag_cooldown_mark_locked(int rule_id, const char *target, double now) {
-    int oldest = 0;
-    double ots = 1e30;
-    for (int i = 0; i < g_ag_cool_n; i++) {
-        if (g_ag_cools[i].rule_id == rule_id &&
-            strcmp(g_ag_cools[i].target, target) == 0) {
-            g_ag_cools[i].ts = now;
-            return;
-        }
-        if (g_ag_cools[i].ts < ots) {
-            ots = g_ag_cools[i].ts;
-            oldest = i;
-        }
+    if (slotidx_init(&g_ag_cool_ix, AG_COOL_MAX) != 0) return;
+    int i = ag_cool_find(rule_id, target);
+    if (i >= 0) slotidx_touch(&g_ag_cool_ix, i);
+    else {
+        i = slotidx_take(&g_ag_cool_ix, ag_cool_hash(rule_id, target));
+        g_ag_cools[i].rule_id = rule_id;
+        snprintf(g_ag_cools[i].target, sizeof(g_ag_cools[i].target), "%s", target);
     }
-    int slot = (g_ag_cool_n < AG_COOL_MAX) ? g_ag_cool_n++ : oldest;
-    g_ag_cools[slot].rule_id = rule_id;
-    snprintf(g_ag_cools[slot].target, sizeof(g_ag_cools[slot].target), "%.95s", target);
-    g_ag_cools[slot].ts = now;
+    g_ag_cools[i].ts = now;
 }
 
 static int ag_push_event_locked(const AegisEvent *ev) {
@@ -1969,17 +1967,17 @@ void aegis_tick(const ScanResults *scan) {
 
     /* 4C. ARBITER / SIPHON Domain & SNI Gozlemleri */
     if (need_dom) {
-        static ArbiterObs obs[256];
-        int on = arbiter_observations(obs, 256);
+        static ArbiterObs obs[ARB_OBS_MAX];
+        int on = arbiter_observations(obs, ARB_OBS_MAX);
         for (int o = 0; o < on; o++) {
             if (!obs[o].ip[0] || !obs[o].domain[0] || obs[o].blocked) continue;
-            char mac[MAX_MAC_LEN];
-            ag_find_mac(scan, obs[o].ip, mac, sizeof(mac));
             for (int r = 0; r < rn; r++) {
                 if (!rules[r].enabled || rules[r].trigger != AEGIS_TRG_DOMAIN) continue;
                 if (!ag_target_matches(&rules[r], obs[o].ip)) continue;
                 if (!rules[r].pattern[0]) continue;
                 if (!ag_pattern_matches(rules[r].pattern, obs[o].domain)) continue;
+                char mac[MAX_MAC_LEN];
+                ag_find_mac(scan, obs[o].ip, mac, sizeof(mac));
                 char det[192];
                 snprintf(det, sizeof(det), "Domain matched: %.120s (x%lu)",
                          obs[o].domain, obs[o].count);
@@ -1991,13 +1989,10 @@ void aegis_tick(const ScanResults *scan) {
 
     /* 4D. SONAR Kritik CVE & Riskli Portlar */
     if (need_cve) {
-        static PortScanTargetSummary sums[64];
-        int sn = portscan_get_all_results(sums, 64);
+        static PortScanTargetSummary sums[PS_MAX_TARGETS];
+        int sn = portscan_get_all_results(sums, PS_MAX_TARGETS);
         for (int s = 0; s < sn; s++) {
             if (!sums[s].target_ip[0] || !sums[s].scan_complete) continue;
-            char mac[MAX_MAC_LEN];
-            ag_find_mac(scan, sums[s].target_ip, mac, sizeof(mac));
-
             for (int r = 0; r < rn; r++) {
                 if (!rules[r].enabled || rules[r].trigger != AEGIS_TRG_SONAR_CVE) continue;
                 if (!ag_target_matches(&rules[r], sums[s].target_ip)) continue;
@@ -2021,6 +2016,8 @@ void aegis_tick(const ScanResults *scan) {
                     }
                 }
                 if (!hit_cvss && !hit_port) continue;
+                char mac[MAX_MAC_LEN];
+                ag_find_mac(scan, sums[s].target_ip, mac, sizeof(mac));
                 char det[192];
                 if (hit_cvss)
                     snprintf(det, sizeof(det), "SONAR CVSS %.1f (%d CVE, %d open ports)",
@@ -2036,18 +2033,18 @@ void aegis_tick(const ScanResults *scan) {
 
     /* 4E. Canli Trafik Patlamasi (ATLAS hiz olceri) */
     if (need_trf) {
-        static AtlasHostRate rates[128];
-        int hrn = atlas_get_host_rates(rates, 128);
+        static AtlasHostRate rates[ATLAS_MAX_RATES];
+        int hrn = atlas_get_host_rates(rates, ATLAS_MAX_RATES);
         for (int h = 0; h < hrn; h++) {
             float total_kbps = (rates[h].bps_out + rates[h].bps_in) / 1024.0f;
             if (total_kbps <= 1.0f) continue;
-            char mac[MAX_MAC_LEN];
-            ag_find_mac(scan, rates[h].ip, mac, sizeof(mac));
             for (int r = 0; r < rn; r++) {
                 if (!rules[r].enabled || rules[r].trigger != AEGIS_TRG_TRAFFIC_SPIKE) continue;
                 if (!ag_target_matches(&rules[r], rates[h].ip)) continue;
                 float lim = rules[r].threshold_val > 10.0f ? rules[r].threshold_val : 2048.0f;
                 if (total_kbps < lim) continue;
+                char mac[MAX_MAC_LEN];
+                ag_find_mac(scan, rates[h].ip, mac, sizeof(mac));
                 char det[192];
                 snprintf(det, sizeof(det), "Traffic spike: %.0f KB/s (threshold %.0f KB/s, %.0f pkt/s)",
                          total_kbps, lim, rates[h].pps);

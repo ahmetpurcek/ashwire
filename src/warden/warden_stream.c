@@ -3,13 +3,14 @@
  */
 #include "warden_stream.h"
 #include "warden_gate.h"
+#include "slot_index.h"
 #include "platform.h"
 
 #include <pthread.h>
 #include <stdlib.h>
 #include <string.h>
 
-#define WST_MAX_FLOWS      256
+#define WST_MAX_FLOWS      4096
 #define WST_FLOW_TTL       120
 #define WST_SLIDE_KEEP     4096
 #define WST_MAX_OOO        8
@@ -32,7 +33,6 @@ typedef struct {
 } WstDir;
 
 typedef struct {
-    int      active;
     int      is_ipv6;
     uint8_t  ep_a[16];
     uint8_t  ep_b[16];
@@ -45,7 +45,8 @@ typedef struct {
     WstDir   dir[2];         /* 0: ep_a -> ep_b, 1: ep_b -> ep_a */
 } WstFlow;
 
-static WstFlow        *g_wst_flows = NULL;
+static WstFlow        *g_wst_flows = NULL;   /* about 100 KB each, but only pages in use take memory */
+static SlotIndex       g_wst_ix;
 static pthread_mutex_t g_wst_lock  = PTHREAD_MUTEX_INITIALIZER;
 
 static void wst_lock(void)   { pthread_mutex_lock(&g_wst_lock); }
@@ -54,18 +55,22 @@ static void wst_unlock(void) { pthread_mutex_unlock(&g_wst_lock); }
 static void wst_ensure_locked(void) {
     if (!g_wst_flows)
         g_wst_flows = (WstFlow *)calloc(WST_MAX_FLOWS, sizeof(WstFlow));
+    if (slotidx_init(&g_wst_ix, WST_MAX_FLOWS) != 0) {
+        free(g_wst_flows);
+        g_wst_flows = NULL;
+    }
 }
 
 void warden_stream_init(void) {
     wst_lock();
     wst_ensure_locked();
-    if (g_wst_flows) memset(g_wst_flows, 0, sizeof(WstFlow) * WST_MAX_FLOWS);
+    slotidx_clear(&g_wst_ix);
     wst_unlock();
 }
 
 void warden_stream_reset(void) {
     wst_lock();
-    if (g_wst_flows) memset(g_wst_flows, 0, sizeof(WstFlow) * WST_MAX_FLOWS);
+    slotidx_clear(&g_wst_ix);
     wst_unlock();
 }
 
@@ -73,7 +78,19 @@ void warden_stream_cleanup(void) {
     wst_lock();
     free(g_wst_flows);
     g_wst_flows = NULL;
+    slotidx_free(&g_wst_ix);
     wst_unlock();
+}
+
+/* Empties a flow without touching the buffers. */
+static void wst_blank(WstFlow *f) {
+    for (int d = 0; d < 2; d++) {
+        f->dir[d].has_seq = f->dir[d].win_len = 0;
+        f->dir[d].base_seq = f->dir[d].next_seq = 0;
+        for (int i = 0; i < WST_MAX_OOO; i++)
+            if (f->dir[d].ooo[i].used) f->dir[d].ooo[i].used = 0;
+    }
+    f->syn_seen = f->synack_seen = f->established = 0;
 }
 
 static WstFlow *wst_get_flow_locked(int is_ipv6, const uint8_t src[16],
@@ -81,32 +98,31 @@ static WstFlow *wst_get_flow_locked(int is_ipv6, const uint8_t src[16],
                                     uint16_t dport, time_t now, int *dir_out) {
     wst_ensure_locked();
     if (!g_wst_flows) return NULL;
-    int empty = -1, oldest = 0;
-    for (int i = 0; i < WST_MAX_FLOWS; i++) {
+    /* Same value for both directions */
+    uint32_t h = slotidx_hash_bytes(sport, src, 16) + slotidx_hash_bytes(dport, dst, 16);
+    for (int i = slotidx_first(&g_wst_ix, h); i >= 0; i = slotidx_next(&g_wst_ix, i)) {
         WstFlow *f = &g_wst_flows[i];
-        if (f->active && now - f->last_seen > WST_FLOW_TTL) f->active = 0;
-        if (f->active && f->is_ipv6 == is_ipv6) {
-            if (f->port_a == sport && f->port_b == dport &&
-                memcmp(f->ep_a, src, 16) == 0 && memcmp(f->ep_b, dst, 16) == 0) {
-                *dir_out = 0;
-                return f;
-            }
-            if (f->port_a == dport && f->port_b == sport &&
-                memcmp(f->ep_a, dst, 16) == 0 && memcmp(f->ep_b, src, 16) == 0) {
-                *dir_out = 1;
-                return f;
-            }
+        if (f->is_ipv6 != is_ipv6) continue;
+        int fwd = f->port_a == sport && f->port_b == dport &&
+                  memcmp(f->ep_a, src, 16) == 0 && memcmp(f->ep_b, dst, 16) == 0;
+        if (!fwd && !(f->port_a == dport && f->port_b == sport &&
+                      memcmp(f->ep_a, dst, 16) == 0 && memcmp(f->ep_b, src, 16) == 0)) continue;
+        slotidx_touch(&g_wst_ix, i);
+        if (now - f->last_seen <= WST_FLOW_TTL) {
+            *dir_out = !fwd;
+            return f;
         }
-        if (!f->active && empty < 0) empty = i;
-        if (f->active && g_wst_flows[oldest].active &&
-            f->last_seen < g_wst_flows[oldest].last_seen) {
-            oldest = i;
-        }
+        wst_blank(f);           /* the same ports again, but another connection */
+        memcpy(f->ep_a, src, 16);
+        memcpy(f->ep_b, dst, 16);
+        f->port_a = sport;
+        f->port_b = dport;
+        f->last_seen = now;
+        *dir_out = 0;
+        return f;
     }
-    int pick = (empty >= 0) ? empty : oldest;
-    WstFlow *f = &g_wst_flows[pick];
-    memset(f, 0, sizeof(*f));
-    f->active = 1;
+    WstFlow *f = &g_wst_flows[slotidx_take(&g_wst_ix, h)];
+    wst_blank(f);
     f->is_ipv6 = is_ipv6;
     memcpy(f->ep_a, src, 16);
     memcpy(f->ep_b, dst, 16);
@@ -298,7 +314,7 @@ int warden_stream_feed(int is_ipv6, const uint8_t src[16], const uint8_t dst[16]
 
 /* Detector state that must not be shared between live traffic and a sandbox. */
 static WardenSwap g_sandbox_swap[] = {
-    {&g_wst_flows, sizeof(g_wst_flows), NULL}
+    {&g_wst_flows, sizeof(g_wst_flows), NULL}, {&g_wst_ix, sizeof(g_wst_ix), NULL}
 };
 #define SANDBOX_SWAP_N (int)(sizeof(g_sandbox_swap) / sizeof(g_sandbox_swap[0]))
 
@@ -306,5 +322,6 @@ int warden_stream_sandbox_alloc(void) { return warden_swap_alloc(g_sandbox_swap,
 void warden_stream_sandbox_exchange(void) { warden_swap_exchange(g_sandbox_swap, SANDBOX_SWAP_N); }
 void warden_stream_sandbox_free(void) {
     if (g_sandbox_swap[0].shadow) free(*(WstFlow **)g_sandbox_swap[0].shadow);
+    if (g_sandbox_swap[1].shadow) slotidx_free(g_sandbox_swap[1].shadow);
     warden_swap_free(g_sandbox_swap, SANDBOX_SWAP_N);
 }

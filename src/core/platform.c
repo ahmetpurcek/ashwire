@@ -6,6 +6,7 @@
  * yüzeyi oluşmaz ve harici araçlara bağımlılık kalmaz.
  */
 #include "platform.h"
+#include <sys/resource.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -32,6 +33,13 @@
 
 /* ========== Başlatma / Temizlik ========== */
 int platform_init(void) {
+    /* Every agent and every browser holds a connection, and the usual limit is
+     * 1024. Nothing here uses select(), which could not go beyond that. */
+    struct rlimit rl;
+    if (getrlimit(RLIMIT_NOFILE, &rl) == 0 && rl.rlim_cur < 65536 && rl.rlim_cur < rl.rlim_max) {
+        rl.rlim_cur = rl.rlim_max < 65536 ? rl.rlim_max : 65536;
+        setrlimit(RLIMIT_NOFILE, &rl);
+    }
     return 0;
 }
 

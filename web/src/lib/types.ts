@@ -219,6 +219,7 @@ export interface AtlasAttackPath {
 export interface AtlasGraphResponse {
   summary: {
     lan_count: number;
+    lan_total?: number;
     ext_count: number;
     active_flows: number;
     threat_nodes: number;
@@ -277,6 +278,9 @@ export interface WardenSuppressRule {
 }
 
 export interface WardenRiskyResponse {
+  /** all hosts with traffic; `hosts` lists the most relevant ones */
+  host_count: number;
+  at_risk: number;
   hosts: Array<{
     ip: string;
     hostname: string;

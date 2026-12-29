@@ -60,7 +60,7 @@ static uint32_t ip4_host(const char *s) {
 }
 
 static int has_alert(const char *substr) {
-    IdsGuiAlert arr[IDS_MAX_GUI_ALERTS];
+    static IdsGuiAlert arr[IDS_MAX_GUI_ALERTS];
     int n = ids_get_alerts_snapshot(arr, IDS_MAX_GUI_ALERTS);
     for (int i = 0; i < n; i++) {
         if (strstr(arr[i].sig_name, substr) != NULL) return 1;

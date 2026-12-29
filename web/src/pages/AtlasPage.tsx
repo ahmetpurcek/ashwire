@@ -329,6 +329,9 @@ export function AtlasPage({ status, isAdmin, onNavigate }: AtlasPageProps) {
   const labelsLayerRef = useRef<HTMLDivElement | null>(null);
 
   const [graph, setGraph] = useState<AtlasGraphResponse | null>(null);
+  const lanCount = graph?.summary.lan_count ?? 0;
+  const lanTotal = Math.max(lanCount, graph?.summary.lan_total ?? 0);
+  const lanText = lanTotal > lanCount ? `${lanCount} of ${lanTotal}` : `${lanCount}`;
   const [viewMode, setViewMode] = useState<'3d' | 'top'>('3d');
   const [layout, setLayout] = useState(0); // 0=Orbit, 1=Layers, 2=Physics
   const [showExternal, setShowExternal] = useState(true);
@@ -1082,7 +1085,7 @@ export function AtlasPage({ status, isAdmin, onNavigate }: AtlasPageProps) {
         </div>
 
         <span className="mono muted atlas-controls-summary">
-          {graph?.summary.lan_count ?? 0} hosts · {graph?.summary.ext_count ?? 0} ext ·{' '}
+          {lanText} hosts · {graph?.summary.ext_count ?? 0} ext ·{' '}
           {formatBps(graph?.summary.total_bps ?? 0)}
         </span>
       </div>
@@ -1191,8 +1194,10 @@ export function AtlasPage({ status, isAdmin, onNavigate }: AtlasPageProps) {
               <div className="grid-2 atlas-kpi-grid">
                 <div className="kpi-card atlas-kpi-card">
                   <span className="kpi-label">Devices</span>
-                  <span className="kpi-value atlas-kpi-num">{graph?.summary.lan_count ?? 0}</span>
-                  <span className="kpi-sub mono">{status?.network_range || 'LAN'}</span>
+                  <span className="kpi-value atlas-kpi-num">{lanTotal}</span>
+                  <span className="kpi-sub mono">
+                    {lanTotal > lanCount ? `${lanCount} on the map, highest risk first` : status?.network_range || 'LAN'}
+                  </span>
                 </div>
                 <div className="kpi-card atlas-kpi-card">
                   <span className="kpi-label">Threats</span>

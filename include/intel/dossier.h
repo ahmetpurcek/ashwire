@@ -23,16 +23,16 @@
 #include <stdint.h>
 #include <time.h>
 
-#define DOSSIER_MAX_HOSTS        512
+#define DOSSIER_MAX_HOSTS        MAX_DEVICES
 #define DOSSIER_HOST_PORTS       24
 #define DOSSIER_HOST_CVES        16
 #define DOSSIER_HOST_ALERTS      24
 #define DOSSIER_HOST_INCIDENTS   8
 #define DOSSIER_HOST_DOMAINS     20
 #define DOSSIER_HOST_AEGIS       12
-#define DOSSIER_MAX_TIMELINE     512
-#define DOSSIER_MAX_RECS         128
-#define DOSSIER_MAX_NOTES        256
+#define DOSSIER_MAX_TIMELINE     1024
+#define DOSSIER_MAX_RECS         512
+#define DOSSIER_MAX_NOTES        MAX_DEVICES
 
 /* ===== Risk Seviyesi ===== */
 typedef enum {
@@ -156,7 +156,9 @@ typedef struct {
     char             pcap_path[160];
 } DossierAegisEv;
 
-/* ===== Cihaz 360 Profili ===== */
+/* ===== Cihaz 360 Profili =====
+ * The lists (alerts, ports, ...) hold up to DOSSIER_HOST_* entries. A list is NULL
+ * while its count is 0, and belongs to the snapshot: dossier_free_snapshot(). */
 typedef struct {
     /* Kimlik & Envanter */
     char   ip[MAX_IP_LEN];
@@ -205,9 +207,9 @@ typedef struct {
     int             alert_med;
     int             alert_low;
     int             alert_fp;
-    DossierAlert    alerts[DOSSIER_HOST_ALERTS];
+    DossierAlert   *alerts;
     int             alert_count;
-    DossierIncident incidents[DOSSIER_HOST_INCIDENTS];
+    DossierIncident*incidents;
     int             incident_count;
 
     /* SONAR Port & CVE */
@@ -221,9 +223,9 @@ typedef struct {
     int             vuln_med;
     int             vuln_low;
     float           max_cvss;
-    DossierPort     ports[DOSSIER_HOST_PORTS];
+    DossierPort    *ports;
     int             port_count;
-    DossierCve      cves[DOSSIER_HOST_CVES];
+    DossierCve     *cves;
     int             cve_count;
 
     /* ARBITER Politika & Domainler */
@@ -233,14 +235,14 @@ typedef struct {
     int             rl_up_kbps;
     int             domain_total;
     int             domain_blocked;
-    DossierDomain   domains[DOSSIER_HOST_DOMAINS];
+    DossierDomain  *domains;
     int             domain_count;
 
     /* AEGIS Otonom Mudahale */
     int             aegis_active_count;
     int             aegis_pending_count;
     int             aegis_ttl_rem_sec;
-    DossierAegisEv  aegis_events[DOSSIER_HOST_AEGIS];
+    DossierAegisEv *aegis_events;
     int             aegis_event_count;
 
     /* Kalici Analist Notu & Etiketi */

@@ -17,6 +17,7 @@
 #include "storage.h"
 #include "raw_inject.h"
 #include "demo.h"
+#include "slot_index.h"
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -41,8 +42,15 @@ static platform_mutex_t dc_lock;
 static ArbiterRule dc_rules[ARB_MAX_RULES];
 static int  dc_rule_count = 0;
 
-static ArbiterObs  dc_obs[ARB_OBS_MAX];
-static int  dc_obs_count = 0;
+/* The last ARBITER_OBS_EVENT_CAP events of a site: a ring that grows as it fills. */
+typedef struct {
+    ArbiterObsEvent *ev;
+    int              cap, head, count;       /* head = next to be written */
+} DcObsRing;
+
+static ArbiterObs dc_obs[ARB_OBS_MAX];
+static DcObsRing  dc_obs_ring[ARB_OBS_MAX];
+static SlotIndex  dc_obs_ix;
 
 static ArbiterStats dc_stats;
 
@@ -103,10 +111,18 @@ static double dc_now(void) {
  *   Yasam dongusu
  * ================================================================== */
 
+static void dc_obs_clear(void) {
+    for (int i = 0; i < dc_obs_ix.used; i++) free(dc_obs_ring[i].ev);
+    memset(dc_obs_ring, 0, (size_t)dc_obs_ix.used * sizeof(dc_obs_ring[0]));
+    memset(dc_obs, 0, (size_t)dc_obs_ix.used * sizeof(dc_obs[0]));
+    slotidx_clear(&dc_obs_ix);
+}
+
 void arbiter_init(void) {
     if (dc_inited) return;
     memset(dc_rules, 0, sizeof(dc_rules));
-    memset(dc_obs, 0, sizeof(dc_obs));
+    if (slotidx_init(&dc_obs_ix, ARB_OBS_MAX) != 0) abort();
+    dc_obs_clear();
     memset(&dc_stats, 0, sizeof(dc_stats));
     memset(dc_scope, 0, sizeof(dc_scope));
     memset(dc_own_mac, 0, sizeof(dc_own_mac));
@@ -114,7 +130,6 @@ void arbiter_init(void) {
     memset(&dc_ri, 0, sizeof(dc_ri));
     dc_ri.fd = -1;
     dc_rule_count = 0;
-    dc_obs_count = 0;
     dc_scope_count = 0;
     dc_own_mac_valid = 0;
     dc_gw_mac_valid = 0;
@@ -277,6 +292,8 @@ const char *arbiter_get_sinkhole_ip(void) { return dc_sinkhole_ip; }
  *   Kapsam (izleme listesi)
  * ================================================================== */
 
+static int dc_scope_cmp(const void *a, const void *b) { return strcmp(a, b); }
+
 void arbiter_set_scope(const char *ips[], int n) {
     if (!dc_inited) arbiter_init();
     platform_mutex_lock(&dc_lock);
@@ -288,6 +305,7 @@ void arbiter_set_scope(const char *ips[], int n) {
             dc_scope[dc_scope_count][ARB_IP_LEN - 1] = '\0';
             dc_scope_count++;
         }
+        qsort(dc_scope, (size_t)dc_scope_count, sizeof(dc_scope[0]), dc_scope_cmp);
     }
     platform_mutex_unlock(&dc_lock);
 }
@@ -305,9 +323,7 @@ int arbiter_scope_contains(const char *ip) {
      * (managed-mode) senaryosunda kendi trafigimizi de bloklayabilmek icin. */
     if (dc_own_ip[0] && strcmp(ip, dc_own_ip) == 0) return 1;
     if (dc_scope_count == 0) return 1;         /* bos kapsam = tum ag */
-    for (int i = 0; i < dc_scope_count; i++)
-        if (strcmp(dc_scope[i], ip) == 0) return 1;
-    return 0;
+    return bsearch(ip, dc_scope, (size_t)dc_scope_count, sizeof(dc_scope[0]), dc_scope_cmp) != NULL;
 }
 
 /* ==================================================================
@@ -512,7 +528,7 @@ static int dc_domain_match(const char *rule, const char *domain) {
  * mevcut kurallara gore YENIDEN hesaplar. Kural ekleme/silme sonrasi eski
  * gozlemlerin kirmizi/kirmizi-degil durumu aninda dogru olur. */
 static void dc_refresh_obs_blocked(void) {
-    for (int i = 0; i < dc_obs_count; i++) {
+    for (int i = 0; i < dc_obs_ix.used; i++) {
         ArbiterObs *o = &dc_obs[i];
         int blocked = 0;
         for (int j = 0; j < dc_rule_count && !blocked; j++) {
@@ -595,23 +611,49 @@ static ArbiterObsMethod dc_obs_method_from_kind(unsigned char kind) {
     }
 }
 
-/* Ring buffer'a bir olay yazar. dc_lock tutulurken cagrilir.
- * Yalnizca YAZILACAK (en eski, artik gerek olmayan) slot sifirlanir; canli
- * bir ozet kaydin kendisi memset edilmez. */
-static void dc_obs_push_event(ArbiterObs *o, time_t ts, const char *resolved_ip,
+/* dc_lock tutulurken cagrilir. */
+static void dc_obs_push_event(DcObsRing *r, time_t ts, const char *resolved_ip,
                               ArbiterObsMethod method) {
-    int idx = o->event_head;
-    if (idx < 0 || idx >= ARBITER_OBS_EVENT_CAP) idx = 0;
-    ArbiterObsEvent *ev = &o->events[idx];
-    memset(ev, 0, sizeof(*ev));          /* uzerine yazilan eski slot */
+    if (r->count == r->cap && r->cap < ARBITER_OBS_EVENT_CAP) {
+        int cap = r->cap ? r->cap * 4 : 4;              /* not full yet, so nothing has wrapped */
+        ArbiterObsEvent *ev = realloc(r->ev, (size_t)cap * sizeof(*ev));
+        if (!ev) return;
+        r->ev = ev;
+        r->head = r->count;
+        r->cap = cap;
+    }
+    ArbiterObsEvent *ev = &r->ev[r->head];
+    memset(ev, 0, sizeof(*ev));
     ev->ts = ts;
     ev->method = method;
-    if (resolved_ip && resolved_ip[0]) {
-        strncpy(ev->resolved_ip, resolved_ip, sizeof(ev->resolved_ip) - 1);
-        ev->resolved_ip[sizeof(ev->resolved_ip) - 1] = '\0';
-    }
-    o->event_head = (idx + 1) % ARBITER_OBS_EVENT_CAP;
-    if (o->event_count < ARBITER_OBS_EVENT_CAP) o->event_count++;
+    if (resolved_ip) snprintf(ev->resolved_ip, sizeof(ev->resolved_ip), "%s", resolved_ip);
+    r->head = (r->head + 1) % r->cap;
+    if (r->count < r->cap) r->count++;
+}
+
+static uint32_t dc_obs_hash(const char *ip, const char *domain) {
+    return slotidx_hash_bytes(slotidx_hash_str(ip), domain, strlen(domain));
+}
+
+static int dc_obs_find(const char *ip, const char *domain) {
+    int i = slotidx_first(&dc_obs_ix, dc_obs_hash(ip, domain));
+    while (i >= 0 && (strcmp(dc_obs[i].domain, domain) != 0 || strcmp(dc_obs[i].ip, ip) != 0))
+        i = slotidx_next(&dc_obs_ix, i);
+    return i;
+}
+
+/* The entry of a site that was not seen yet; a full table gives up the one not seen the longest. */
+static int dc_obs_new(const char *ip, const char *domain) {
+    char kip[ARB_IP_LEN], kdom[ARB_DOMAIN_LEN];
+    snprintf(kip, sizeof(kip), "%s", ip);
+    snprintf(kdom, sizeof(kdom), "%s", domain);
+    int i = slotidx_take(&dc_obs_ix, dc_obs_hash(kip, kdom));
+    ArbiterObs *o = &dc_obs[i];
+    memset(o, 0, sizeof(*o));
+    memcpy(o->ip, kip, sizeof(o->ip));
+    memcpy(o->domain, kdom, sizeof(o->domain));
+    dc_obs_ring[i].head = dc_obs_ring[i].count = 0;     /* its memory is kept */
+    return i;
 }
 
 static void dc_note_obs(const char *ip, const char *domain, unsigned char kind,
@@ -619,55 +661,24 @@ static void dc_note_obs(const char *ip, const char *domain, unsigned char kind,
                         ArbiterObsMethod method) {
     /* dc_lock tutulurken cagrilir */
     time_t wall = time(NULL);
-    for (int i = 0; i < dc_obs_count; i++) {
-        if (strcmp(dc_obs[i].ip, ip) == 0 && strcmp(dc_obs[i].domain, domain) == 0) {
-            dc_obs[i].count++;
-            dc_obs[i].last_seen = dc_now();
-            dc_obs[i].kind = kind;
-            dc_obs[i].blocked = blocked;
-            dc_obs_push_event(&dc_obs[i], wall, resolved_ip, method);
-            return;
-        }
-    }
-    int slot;
-    if (dc_obs_count < ARB_OBS_MAX) {
-        slot = dc_obs_count++;
-    } else {
-        /* en eski (last_seen en kucuk) kaydin yerine koy */
-        slot = 0;
-        for (int i = 1; i < ARB_OBS_MAX; i++)
-            if (dc_obs[i].last_seen < dc_obs[slot].last_seen) slot = i;
-    }
-    ArbiterObs *o = &dc_obs[slot];
-    memset(o, 0, sizeof(*o));            /* yeni/geri donusturulen slot */
-    strncpy(o->ip, ip, ARB_IP_LEN - 1);
-    strncpy(o->domain, domain, ARB_DOMAIN_LEN - 1);
-    o->kind = kind;
-    o->count = 1;
+    int i = dc_obs_find(ip, domain);
+    if (i >= 0) slotidx_touch(&dc_obs_ix, i);
+    else i = dc_obs_new(ip, domain);
+    ArbiterObs *o = &dc_obs[i];
+    o->count++;
     o->last_seen = dc_now();
+    o->kind = kind;
     o->blocked = blocked;
-    dc_obs_push_event(o, wall, resolved_ip, method);
+    dc_obs_push_event(&dc_obs_ring[i], wall, resolved_ip, method);
 }
 
+/* All of them in the order they were first seen, or the latest `max` when there are more. */
 int arbiter_observations(ArbiterObs *out, int max) {
     if (!dc_inited || !out || max <= 0) return 0;
     platform_mutex_lock(&dc_lock);
-    int n = dc_obs_count < max ? dc_obs_count : max;
-    /* Alan alan kopyala: events[] (CAP*~64 B/kayit) KOPYALANMAZ, yoksa her
-     * karede megabaytlar tasinir. Olaylar icin arbiter_obs_events(). */
-    for (int i = 0; i < n; i++) {
-        out[i].ip[0] = '\0';
-        strncpy(out[i].ip, dc_obs[i].ip, ARB_IP_LEN - 1);
-        out[i].ip[ARB_IP_LEN - 1] = '\0';
-        strncpy(out[i].domain, dc_obs[i].domain, ARB_DOMAIN_LEN - 1);
-        out[i].domain[ARB_DOMAIN_LEN - 1] = '\0';
-        out[i].kind = dc_obs[i].kind;
-        out[i].count = dc_obs[i].count;
-        out[i].last_seen = dc_obs[i].last_seen;
-        out[i].blocked = dc_obs[i].blocked;
-        out[i].event_head = 0;
-        out[i].event_count = 0;
-    }
+    int n = dc_obs_ix.used < max ? dc_obs_ix.used : max;
+    if (n == dc_obs_ix.used) memcpy(out, dc_obs, (size_t)n * sizeof(*out));
+    else for (int k = 0, i = dc_obs_ix.newest; k < n; k++, i = dc_obs_ix.older[i]) out[k] = dc_obs[i];
     platform_mutex_unlock(&dc_lock);
     return n;
 }
@@ -675,14 +686,7 @@ int arbiter_observations(ArbiterObs *out, int max) {
 void arbiter_clear_observations(void) {
     if (!dc_inited) arbiter_init();
     platform_mutex_lock(&dc_lock);
-    /* Once sayaci sifirla: asagidaki slotlar artik CANLI kayit degil, o
-     * yuzden ring alanlarini temizlemek yaris yaratmaz. */
-    int was = dc_obs_count;
-    dc_obs_count = 0;
-    for (int i = 0; i < was; i++) {
-        dc_obs[i].event_head = 0;
-        dc_obs[i].event_count = 0;
-    }
+    dc_obs_clear();
     platform_mutex_unlock(&dc_lock);
 }
 
@@ -693,35 +697,18 @@ int arbiter_obs_events(const char *ip, const char *domain,
     if (total_hits) *total_hits = 0;
     if (!dc_inited || !ip || !domain) return 0;
 
-    int found = 0;
     platform_mutex_lock(&dc_lock);
-    for (int i = 0; i < dc_obs_count; i++) {
-        ArbiterObs *o = &dc_obs[i];
-        if (strcmp(o->ip, ip) != 0 || strcmp(o->domain, domain) != 0) continue;
-
-        found = 1;
+    int i = dc_obs_find(ip, domain);
+    if (i >= 0) {
+        const DcObsRing *r = &dc_obs_ring[i];
         if (total_hits)
-            *total_hits = (o->count > 2147483647UL) ? 2147483647 : (int)o->count;
-        int stored = o->event_count;
-        if (stored < 0) stored = 0;
-        if (stored > ARBITER_OBS_EVENT_CAP) stored = ARBITER_OBS_EVENT_CAP;
-        if (returned) *returned = stored;
-
-        if (out && max_out > 0) {
-            int n = stored < max_out ? stored : max_out;
-            /* event_head bir sonraki yazma yeri = en eski kayit; geriye
-             * dogru yuruyerek en yeniden en eskiye dondur. */
-            int idx = o->event_head;
-            if (idx < 0 || idx >= ARBITER_OBS_EVENT_CAP) idx = 0;
-            for (int k = 0; k < n; k++) {
-                idx = (idx - 1 + ARBITER_OBS_EVENT_CAP) % ARBITER_OBS_EVENT_CAP;
-                out[k] = o->events[idx];
-            }
-        }
-        break;
+            *total_hits = (dc_obs[i].count > 2147483647UL) ? 2147483647 : (int)dc_obs[i].count;
+        if (returned) *returned = r->count;
+        for (int k = 0; out && k < max_out && k < r->count; k++)      /* newest first */
+            out[k] = r->ev[(r->head - 1 - k + r->cap) % r->cap];
     }
     platform_mutex_unlock(&dc_lock);
-    return found;
+    return i >= 0;
 }
 
 int arbiter_block_observed(const char *ip, const char *domain, int mode) {
@@ -1644,27 +1631,15 @@ void arbiter_demo_seed_obs(const char *ip, const char *domain, unsigned char kin
     if (!ndom[0]) return;
 
     platform_mutex_lock(&dc_lock);
-    if (dc_obs_count < ARB_OBS_MAX) {
-        ArbiterObs *o = &dc_obs[dc_obs_count++];
-        memset(o, 0, sizeof(*o));
-        strncpy(o->ip, ip, ARB_IP_LEN - 1);
-        strncpy(o->domain, ndom, ARB_DOMAIN_LEN - 1);
-        o->kind = kind;
-        o->count = count;
-        o->last_seen = dc_now();
-        int n = event_samples;
-        if (n < 1) n = 1;
-        if (n > ARBITER_OBS_EVENT_CAP) n = ARBITER_OBS_EVENT_CAP;
-        time_t now = time(NULL);
-        for (int i = 0; i < n; i++) {
-            ArbiterObsEvent *ev = &o->events[i];
-            ev->ts = now - (n - 1 - i) * 35;
-            if (resolved_ip) strncpy(ev->resolved_ip, resolved_ip, MAX_IP_LEN - 1);
-            ev->method = method;
-        }
-        o->event_count = n;
-        o->event_head = n % ARBITER_OBS_EVENT_CAP;
-    }
+    int i = dc_obs_find(ip, ndom);
+    if (i < 0) i = dc_obs_new(ip, ndom);
+    dc_obs[i].kind = kind;
+    dc_obs[i].count = count;
+    dc_obs[i].last_seen = dc_now();
+    int n = event_samples < 1 ? 1 : event_samples > ARBITER_OBS_EVENT_CAP ? ARBITER_OBS_EVENT_CAP : event_samples;
+    time_t now = time(NULL);
+    for (int k = 0; k < n; k++)
+        dc_obs_push_event(&dc_obs_ring[i], now - (n - 1 - k) * 35, resolved_ip, method);
     dc_refresh_obs_blocked();
     platform_mutex_unlock(&dc_lock);
 }

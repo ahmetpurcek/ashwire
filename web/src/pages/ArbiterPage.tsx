@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import * as Switch from '@radix-ui/react-switch';
 import { ChevronDown, ChevronRight, Search, Trash2, X } from 'lucide-react';
+import { LongList } from '../components/LongList';
 import { api } from '../lib/api';
 import { formatNum } from '../lib/format';
 import type { ArbiterObservation, ArbiterRateLimit, ArbiterRule, DeviceItem, DevicesResponse } from '../lib/types';
@@ -356,7 +357,8 @@ export function ArbiterPage({ isAdmin }: { isAdmin: boolean }) {
             </div>
 
             <div className="arbiter-dev-list">
-              {filteredDevs.map((d) => {
+              <LongList items={filteredDevs}>
+{(d) => {
                 const banCount = rules.filter((r) => r.ip === d.ip).length;
                 const rl = limits.find((l) => l.ip === d.ip);
                 const checked = selectedIps.includes(d.ip);
@@ -382,7 +384,8 @@ export function ArbiterPage({ isAdmin }: { isAdmin: boolean }) {
                     </span>
                   </label>
                 );
-              })}
+              }}
+</LongList>
             </div>
           </div>
 
@@ -748,7 +751,8 @@ export function ArbiterPage({ isAdmin }: { isAdmin: boolean }) {
                         </td>
                       </tr>
                     ) : (
-                      obs.map((o, i) => (
+                      <LongList items={obs} colSpan={isAdmin ? 5 : 4}>
+{(o, i) => (
                         <tr key={i}>
                           <td>{o.ip}</td>
                           <td>{o.domain}</td>
@@ -781,7 +785,8 @@ export function ArbiterPage({ isAdmin }: { isAdmin: boolean }) {
                             </td>
                           )}
                         </tr>
-                      ))
+                      )}
+</LongList>
                     )}
                   </tbody>
                 </table>

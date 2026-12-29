@@ -566,7 +566,8 @@ int sonar_yaml_run_port(const char *ip, int port, const char *service, int is_ss
 }
 
 int sonar_yaml_run_all_targets(int timeout_ms) {
-    PortScanTargetSummary sum[PS_MAX_TARGETS];
+    PortScanTargetSummary *sum = calloc(PS_MAX_TARGETS, sizeof(*sum));
+    if (!sum) return 0;
     int tn = portscan_get_all_results(sum, PS_MAX_TARGETS);
     int total_findings = 0;
     for (int i = 0; i < tn; i++) {
@@ -589,5 +590,6 @@ int sonar_yaml_run_all_targets(int timeout_ms) {
         }
         portscan_free_results(&res);
     }
+    free(sum);
     return total_findings;
 }

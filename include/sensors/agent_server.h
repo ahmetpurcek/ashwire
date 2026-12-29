@@ -17,7 +17,7 @@
 
 #include "arp_scanner.h"
 
-#define AGENT_MAX_HOSTS       512
+#define AGENT_MAX_HOSTS       4096
 #define AGENT_MAX_EXEC_EVENTS 128
 
 typedef struct {
