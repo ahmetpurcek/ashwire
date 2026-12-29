@@ -5,6 +5,8 @@ export interface AuthMe {
   username?: string;
   role?: 'admin' | 'analyst' | string;
   csrf_token?: string;
+  sso_name?: string;
+  sso?: boolean;
   two_step?: boolean;
   recovery_left?: number;
 }
@@ -56,6 +58,7 @@ export interface SystemStatus {
   packets_processed: number;
   total_alerts: number;
   open_alerts: number;
+  sites_attention?: number;
   agents_online: number;
   probes_online: number;
   netflow_running: boolean;

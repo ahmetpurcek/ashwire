@@ -36,6 +36,13 @@ export function formatAge(ts: number): string {
   return days < 1 ? 'today' : days === 1 ? '1 day ago' : `${days} days ago`;
 }
 
+/** "40 seconds", "12 minutes", "3 hours", "2 days" */
+export function formatSince(ts: number): string {
+  const s = Math.max(0, Math.round(Date.now() / 1000 - ts));
+  const [n, unit] = s < 90 ? [s, 'second'] : s < 5400 ? [Math.round(s / 60), 'minute'] : s < 129600 ? [Math.round(s / 3600), 'hour'] : [Math.round(s / 86400), 'day'];
+  return `${n} ${unit}${n === 1 ? '' : 's'}`;
+}
+
 export function formatUnixTime(ts: number): string {
   if (!ts) return '—';
   const d = new Date(ts * 1000);

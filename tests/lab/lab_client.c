@@ -75,7 +75,7 @@ int lab_api(LabApi *a, const char *method, const char *path, const char *json) {
 
 int lab_api_signin(LabApi *a) {
     /* The password exists only inside the throwaway data directory. */
-    static const char *cred = "{\"username\":\"admin\",\"password\":\"Lab-Only#2026\"}";
+    static const char *cred = "{\"username\":\"admin\",\"password\":\"Lab-Only#2026-xyz\"}";
     if (lab_api(a, "GET", "/api/setup/status", NULL) != 200) return -1;
     int fresh = strstr(a->body, "\"admin_configured\":false") != NULL;
     char first[160], code[WEB_SETUP_CODE_LEN + 1];

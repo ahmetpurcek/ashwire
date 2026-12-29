@@ -69,4 +69,7 @@ void       web_jb_kv_bool(AiBuf *b, int *first, const char *k, int v);
 int        web_api_handle_core(struct mg_connection *conn, const WebReqCtx *ctx);
 int        web_api_handle_security(struct mg_connection *conn, const WebReqCtx *ctx);
 
+int        web_api_handle_sites(struct mg_connection *conn, const WebReqCtx *ctx);
+int        web_api_handle_sso(struct mg_connection *conn, const WebReqCtx *ctx);
+
 #endif /* ASHWIRE_WEB_INTERNAL_H */

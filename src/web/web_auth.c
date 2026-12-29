@@ -470,7 +470,7 @@ static long long totp_match(const char *secret, const char *code) {
     return hit;
 }
 
-static int recovery_hash(const char *code, char hex[65]) {
+static int sha256_hex(const char *code, char hex[65]) {
 #ifdef HAVE_OPENSSL
     unsigned char md[32];
     unsigned n = 0;
@@ -481,6 +481,14 @@ static int recovery_hash(const char *code, char hex[65]) {
     (void)code; (void)hex;
     return -1;
 #endif
+}
+
+int web_auth_new_token(char token[65], char hash[65]) {
+    return random_hex(32, token) == 0 ? sha256_hex(token, hash) : -1;
+}
+
+int web_auth_hash_token(const char *token, char hash[65]) {
+    return sha256_hex(token, hash);
 }
 
 /* 1 = a code of the app, 2 = a recovery code, 0 = wrong or used before */
@@ -494,8 +502,27 @@ static int second_factor_ok(const StorageWebUser *u, const char *given) {
         long long step = totp_match(u->totp_secret, c);
         return step > 0 && storage_web_totp_use(u->username, step);
     }
-    if (n != WEB_RECOVERY_LEN - 1 || recovery_hash(c, hex) != 0) return 0;
+    if (n != WEB_RECOVERY_LEN - 1 || sha256_hex(c, hex) != 0) return 0;
     return storage_web_recovery_use(u->username, hex) ? 2 : 0;
+}
+
+static int open_session(const StorageWebUser *u, const char *ip, StorageWebSession *out_session) {
+    time_t now = time(NULL);
+    StorageWebSession s;
+    memset(&s, 0, sizeof(s));
+    if (random_hex(32, s.sid) != 0 || random_hex(16, s.csrf_token) != 0) return -1;
+    s.user_id = u->id;
+    snprintf(s.username, sizeof(s.username), "%s", u->username);
+    snprintf(s.role, sizeof(s.role), "%s", u->role);
+    snprintf(s.client_ip, sizeof(s.client_ip), "%s", ip);
+    s.created_at = now;
+    s.expires_at = now + WEB_AUTH_SESSION_TTL_SEC;
+
+    if (storage_web_session_create(&s) != 0) return -1;
+    storage_web_user_seen(u->username);
+    storage_audit_append(u->username, ip, "auth.login", u->username, "", 200);
+    if (out_session) *out_session = s;
+    return 0;
 }
 
 int web_auth_login(const char *username, const char *password, const char *client_ip,
@@ -528,22 +555,7 @@ int web_auth_login_code(const char *username, const char *password, const char *
     }
 
     bf_clear_pair(ip, username);
-    time_t now = time(NULL);
-    StorageWebSession s;
-    memset(&s, 0, sizeof(s));
-    if (random_hex(32, s.sid) != 0 || random_hex(16, s.csrf_token) != 0) return -1;
-    s.user_id = u.id;
-    snprintf(s.username, sizeof(s.username), "%s", u.username);
-    snprintf(s.role, sizeof(s.role), "%s", u.role);
-    snprintf(s.client_ip, sizeof(s.client_ip), "%s", ip);
-    s.created_at = now;
-    s.expires_at = now + WEB_AUTH_SESSION_TTL_SEC;
-
-    if (storage_web_session_create(&s) != 0) return -1;
-    storage_web_user_seen(u.username);
-    storage_audit_append(u.username, ip, "auth.login", u.username, "", 200);
-    if (out_session) *out_session = s;
-    return 0;
+    return open_session(&u, ip, out_session);
 }
 
 /* ---- one's own account ---- */
@@ -592,7 +604,7 @@ int web_auth_totp_enable(const StorageWebSession *s, const char *password, const
             if (k != 5) plain[n++] = recovery[i][k];
         }
         recovery[i][WEB_RECOVERY_LEN] = plain[WEB_RECOVERY_LEN - 1] = '\0';
-        if (recovery_hash(plain, hashes[i]) != 0) return say(err, err_sz, "No random numbers");
+        if (sha256_hex(plain, hashes[i]) != 0) return say(err, err_sz, "No random numbers");
     }
 #endif
     if (storage_web_totp_set(s->username, secret, (const char (*)[65])hashes, WEB_RECOVERY_CODES) != 0)
@@ -609,6 +621,29 @@ int web_auth_totp_disable(const StorageWebSession *s, const char *password, char
     return storage_web_totp_set(s->username, "", NULL, 0) == 0 ? 0 : say(err, err_sz, "The change could not be saved");
 }
 
+/* ---- the organisation's account ---- */
+
+int web_auth_create_sso_user(const char *email, const char *role, char *err, size_t err_sz) {
+    char name[64];
+    size_t n = strlen(email);
+    const char *at = strchr(email, '@');
+    if (n < 5 || n >= sizeof(name) || !at || at == email || !strchr(at, '.') || strchr(at + 1, '@'))
+        return say(err, err_sz, "Give the e-mail address of the account, at most 63 characters");
+    for (size_t i = 0; i <= n; i++) {
+        unsigned char c = (unsigned char)email[i];
+        if (c && !isalnum(c) && !strchr("@._-+", c)) return say(err, err_sz, "The e-mail address has characters that are not supported");
+        name[i] = (char)tolower(c);
+    }
+    if (strcmp(role, "admin") != 0 && strcmp(role, "analyst") != 0) return say(err, err_sz, "Role must be 'admin' or 'analyst'");
+    return storage_web_user_create_sso(name, role) == 0 ? 0 : say(err, err_sz, "User already exists or storage unavailable");
+}
+
+int web_auth_sso_login(const char *email, const char *sub, const char *client_ip, StorageWebSession *out) {
+    StorageWebUser u;
+    if (storage_web_user_get(email, &u) != 0 || !u.sso || !storage_web_sso_bind(email, sub)) return -1;
+    return open_session(&u, client_ip && client_ip[0] ? client_ip : "unknown", out);
+}
+
 /* ---- somebody else's account ---- */
 
 int web_auth_update_user(const StorageWebSession *by, const char *username, const char *role,
@@ -619,6 +654,7 @@ int web_auth_update_user(const StorageWebSession *by, const char *username, cons
     if (strcmp(by->username, u.username) == 0) return say(err, err_sz, "Change your own account under My account");
     if (role && strcmp(role, "admin") != 0 && strcmp(role, "analyst") != 0)
         return say(err, err_sz, "Role must be 'admin' or 'analyst'");
+    if (u.sso && password) return say(err, err_sz, "This person signs in with the organisation's account and has no password here");
     const char *weak = password ? password_problem(username, password) : NULL;
     if (weak) return say(err, err_sz, weak);
     if (role && strcmp(role, u.role) != 0 && !storage_web_user_set_role(username, role))

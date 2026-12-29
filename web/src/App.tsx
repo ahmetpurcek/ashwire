@@ -2,6 +2,7 @@ import { useCallback, useEffect, useState } from 'react';
 import {
   Activity,
   Bot,
+  Building2,
   Crosshair,
   FileBarChart2,
   Globe,
@@ -38,6 +39,7 @@ import { ArbiterPage } from './pages/ArbiterPage';
 import { AegisPage } from './pages/AegisPage';
 import { ReportsPage } from './pages/ReportsPage';
 import { SettingsPage } from './pages/SettingsPage';
+import { SitesPage } from './pages/SitesPage';
 
 export type NavKey =
   | 'dashboard'
@@ -49,6 +51,7 @@ export type NavKey =
   | 'arbiter'
   | 'aegis'
   | 'dossier'
+  | 'sites'
   | 'settings';
 
 const PAGE_TITLES: Record<NavKey, string> = {
@@ -61,6 +64,7 @@ const PAGE_TITLES: Record<NavKey, string> = {
   aegis: 'AEGIS Autonomous Response',
   dossier: 'DOSSIER Security Reports',
   sensors: 'Sensors & 1-Click Deployment',
+  sites: 'Sites',
   settings: 'Settings & Security',
 };
 
@@ -246,9 +250,10 @@ export function App() {
     },
   ];
 
-  const opsNav: Array<{ key: NavKey; label: string; icon: typeof Activity }> = [
+  const opsNav: Array<{ key: NavKey; label: string; icon: typeof Activity; count?: number }> = [
     { key: 'dossier', label: 'Dossier Reports', icon: FileBarChart2 },
     { key: 'sensors', label: 'Sensors & Agents', icon: Radar },
+    { key: 'sites', label: 'Sites', icon: Building2, count: status?.sites_attention || undefined },
     { key: 'settings', label: 'Settings', icon: Settings },
   ];
 
@@ -341,6 +346,7 @@ export function App() {
               >
                 <Icon size={16} strokeWidth={1.5} aria-hidden="true" />
                 <span>{item.label}</span>
+                {item.count !== undefined && <span className="nav-count nav-count-ember">{item.count}</span>}
               </button>
             );
           })}
@@ -454,6 +460,7 @@ export function App() {
             {page === 'dossier' && (
               <ReportsPage initialTarget={param} onNavigate={handleNavigate} onAskAi={handleAskAi} />
             )}
+            {page === 'sites' && <SitesPage isAdmin={isAdmin} />}
             {page === 'settings' && <SettingsPage status={status} isAdmin={isAdmin} me={me} param={param} onAccountChanged={loadAuth} />}
           </div>
         </main>

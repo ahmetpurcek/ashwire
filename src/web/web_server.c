@@ -388,6 +388,7 @@ static int serve_embedded_asset(struct mg_connection *conn, const WebEmbeddedAss
 static int is_public_api(const char *method, const char *uri) {
     if (strcmp(uri, "/api/auth/login") == 0 && strcmp(method, "POST") == 0) return 1;
     if (strcmp(uri, "/api/auth/me") == 0 && strcmp(method, "GET") == 0) return 1;
+    if (strncmp(uri, "/api/auth/sso/", 14) == 0 && strcmp(method, "GET") == 0) return 1;
     if (strcmp(uri, "/api/setup/status") == 0 && strcmp(method, "GET") == 0) return 1;
     if (strcmp(uri, "/api/setup/init") == 0 && strcmp(method, "POST") == 0) return 1;
     if (strcmp(uri, "/api/system/ca.crt") == 0 && strcmp(method, "GET") == 0) return 1;
@@ -398,6 +399,7 @@ static int is_public_api(const char *method, const char *uri) {
 /* Endpoints that authenticate via their own one-time cryptographic token when no session cookie is present */
 static int is_token_auth_api(const char *method, const char *uri) {
     if (strcmp(uri, "/api/sensors/pki/enroll") == 0 && strcmp(method, "POST") == 0) return 1;
+    if (strcmp(uri, "/api/sites/report") == 0 && strcmp(method, "POST") == 0) return 1;
     return 0;
 }
 
@@ -464,6 +466,8 @@ static int api_dispatch_cb(struct mg_connection *conn, void *cbdata) {
         }
     }
 
+    if (web_api_handle_sites(conn, &ctx)) return 200;
+    if (web_api_handle_sso(conn, &ctx)) return 200;
     if (web_api_handle_core(conn, &ctx)) return 200;
     if (web_api_handle_security(conn, &ctx)) return 200;
     return web_send_error(conn, 404, "API endpoint not found");

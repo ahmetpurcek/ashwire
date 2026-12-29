@@ -183,9 +183,29 @@ try {
   await press('Delete user');
   check('the user is gone', await until("!document.querySelector('.users-table').innerText.includes('dilek')"));
 
+  /* company sign-in: a wrong provider is explained. Sites: this engine reports to itself. */
+  await js("document.querySelector('.sso-panel').open = true");
+  await type('#sso-issuer', 'https://127.0.0.1:1');
+  await type('#sso-client_id', 'ashwire');
+  await press('Check and save');
+  check('an unreachable sign-in provider is explained', await seen('cannot be reached'));
+  await go('#/sites');
+  await until("!!document.querySelector('#site-name')");
+  await type('#site-name', 'Dormitory North');
+  await press('Make a join code');
+  await until("!!document.querySelector('.site-code')");
+  const join = await text('.site-code');
+  check('the join code has the address, token and key', /^https:\/\/127\.0\.0\.1:\d+\/site\/[0-9a-f]{64}\/sha256\/\/.{44}$/.test(join), join);
+  await press('Done');
+  await type('#site-code', join);
+  await press('Join');
+  check('the site shows its open alerts', await until(`[...document.querySelectorAll('.site-card button')].some((b) => b.innerText === 'Show ${open} open alerts')`), await text('.site-card'));
+  await press(`Show ${open} open alerts`);
+  check('the alerts of the site are listed', await until(`document.querySelectorAll('.site-alerts a').length === ${Math.min(open, 20)}`));
+
   for (const [w, h, mobile] of [[1440, 900, false], [390, 844, true]]) {
     await size(w, h, mobile);
-    for (const page of ['dashboard', 'atlas', 'warden', 'siphon', 'sonar', 'arbiter', 'aegis', 'dossier', 'sensors', 'settings', 'settings/access']) {
+    for (const page of ['dashboard', 'atlas', 'warden', 'siphon', 'sonar', 'arbiter', 'aegis', 'dossier', 'sensors', 'sites', 'settings', 'settings/access']) {
       await go(`#/${page}`);
       await sleep(700);
       const bad = await js(`(() => {

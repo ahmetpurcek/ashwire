@@ -7,6 +7,7 @@ import { replaceParam } from '../lib/route';
 import type { AuthMe, SystemStatus } from '../lib/types';
 import { AccountPanel } from '../components/AccountPanel';
 import { BackupPanel } from '../components/BackupPanel';
+import { SsoPanel } from '../components/SsoPanel';
 import { UsersPanel } from '../components/UsersPanel';
 import { REDIRECT_RISK, devicesText, useConfirm } from '../components/ConfirmContext';
 import { useToast } from '../components/ToastContext';
@@ -556,8 +557,9 @@ export function SettingsPage({ status, isAdmin, me, param, onAccountChanged }: S
 
         {subTab === 'access' && (
           <div className="settings-stack">
-            <AccountPanel me={me} onChanged={onAccountChanged} />
-            {isAdmin && <UsersPanel me={me.username ?? ''} onChanged={loadAll} />}
+            {!me.sso && <AccountPanel me={me} onChanged={onAccountChanged} />}
+            {isAdmin && <UsersPanel me={me.username ?? ''} onChanged={loadAll} sso={!!me.sso_name} />}
+            {isAdmin && <SsoPanel onChanged={onAccountChanged} />}
             <div className="panel panel-flush">
               <div className="panel-head">
                 <span className="panel-title">Audit log</span>

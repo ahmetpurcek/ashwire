@@ -502,6 +502,8 @@ static void test_agent_e2e_and_zero_spoof(void) {
         if (strcmp(snap[i].sig_name, "New Listening Port (Agent)") == 0 &&
             snap[i].dst_port == 58836 && strcmp(snap[i].process_name, "evil.exe") == 0)
             saw_tp_evil = 1;
+        /* only the simulated PC: the real agent of step 3b reports what other tests open here */
+        if (strcmp(snap[i].src_ip, "192.168.1.125") != 0) continue;
         if (snap[i].dst_port == 54857 || snap[i].dst_port == 53867 ||
             snap[i].dst_port == 50000 || snap[i].dst_port == 5353)
             saw_fp_noise = 1;

@@ -15,6 +15,7 @@
 #include "engine_runtime.h"
 #include "web_auth.h"
 #include "web_server.h"
+#include "web_sites.h"
 #include "oui_db.h"
 #include "storage.h"
 #include "license.h"
@@ -551,6 +552,7 @@ int main(int argc, char *argv[]) {
             printf("           -> Local   : %s\n", wsi.local_url);
             if (strcmp(wsi.bind_addr, "127.0.0.1") != 0)
                 printf("           -> Network : %s\n", wsi.network_url);
+            web_sites_start();
             char code[WEB_SETUP_CODE_LEN + 1], code_path[512] = "";
             web_auth_setup_code(code);
             if (code[0]) {
@@ -578,6 +580,7 @@ int main(int argc, char *argv[]) {
     web_server_stop();
     arp_spoof_stop();
     arbiter_cleanup();
+    web_sites_stop();      /* may wait for a centre that does not answer: the network is restored first */
     agent_server_cleanup();
     flow_collector_cleanup();
     telemetry_cleanup();

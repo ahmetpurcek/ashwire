@@ -149,7 +149,15 @@ static int load_or_create_ca(const char *ca_crt_path, const char *ca_key_path,
 
 static int write_leaf_bundle(const char *server_pem_path, X509 *ca_cert, EVP_PKEY *ca_key,
                              const char *lan_ip, char fp_out[65]) {
-    EVP_PKEY *key = gen_ec_key();
+    /* A new address or date needs a new certificate, not a new key: other sites
+     * and running installers recognise this machine by its key. */
+    EVP_PKEY *key = NULL;
+    FILE *old = fopen(server_pem_path, "r");
+    if (old) {
+        key = PEM_read_PrivateKey(old, NULL, NULL, NULL);
+        fclose(old);
+    }
+    if (!key) key = gen_ec_key();
     if (!key) return -1;
     X509 *cert = X509_new();
     if (!cert) { EVP_PKEY_free(key); return -1; }
@@ -299,6 +307,12 @@ int web_tls_ensure(const char *lan_ip, WebTlsInfo *out_info) {
             fclose(ft);
         }
         if (strcmp(saved_ip, want_ip) != 0) need_leaf = 1;
+        FILE *fs = fopen(srv_pem, "r");
+        X509 *lc = fs ? PEM_read_X509(fs, NULL, NULL, NULL) : NULL;
+        time_t soon = time(NULL) + 30L * 24 * 3600;
+        if (!lc || X509_cmp_time(X509_get0_notAfter(lc), &soon) < 0) need_leaf = 1;     /* runs out within a month */
+        X509_free(lc);
+        if (fs) fclose(fs);
     }
 
     if (need_leaf) {

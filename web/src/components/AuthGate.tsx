@@ -71,6 +71,15 @@ function AuthShowcase() {
   );
 }
 
+/** What the engine puts into the address when signing in with the organisation's account failed */
+const SSO_PROBLEM: Record<string, string> = {
+  unknown: 'Nobody has added this account to Ashwire yet. Ask an administrator.',
+  failed: 'Signing in with your organisation’s account did not work. An administrator finds the reason in the audit log.',
+  again: 'That took too long or was opened twice. Please try again.',
+  cancelled: 'Signing in was cancelled.',
+  off: 'Signing in with an organisation’s account is not set up.',
+};
+
 export function AuthGate({ me, onAuthenticated }: AuthGateProps) {
   const [setupInfo, setSetupInfo] = useState<SetupStatus | null>(null);
   const [step, setStep] = useState<1 | 2 | 3>(1);
@@ -88,7 +97,10 @@ export function AuthGate({ me, onAuthenticated }: AuthGateProps) {
   const [code, setCode] = useState('');
 
   const [busy, setBusy] = useState(false);
-  const [error, setError] = useState('');
+  const [error, setError] = useState(() => SSO_PROBLEM[/^#sso=([a-z]+)$/.exec(window.location.hash)?.[1] ?? ''] ?? '');
+  useEffect(() => {
+    if (window.location.hash.startsWith('#sso=')) window.history.replaceState(null, '', window.location.pathname);
+  }, []);
 
   useEffect(() => {
     if (me.setup_required) {
@@ -430,6 +442,12 @@ export function AuthGate({ me, onAuthenticated }: AuthGateProps) {
             <button type="submit" className="btn btn-white btn-lg auth-submit-full" disabled={busy}>
               {busy ? 'Signing in...' : 'Sign in'}
             </button>
+
+            {me.sso_name && !askCode && (
+              <a className="btn btn-lg auth-submit-full" href="/api/auth/sso/start">
+                Sign in with {me.sso_name}
+              </a>
+            )}
 
             {askCode && (
               <button

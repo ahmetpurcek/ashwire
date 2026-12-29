@@ -124,6 +124,13 @@ void lab_isolate(const char *test_name) {
     const char *tmp = getenv("TMPDIR");
     snprintf(g_dir, sizeof(g_dir), "%s/ashwire-lab-XXXXXX", tmp && tmp[0] ? tmp : "/tmp");
     if (!mkdtemp(g_dir)) skip("cannot create a temporary directory");
+    /* It is always early afternoon here: the tests look hours back, and WARDEN
+     * rightly starts a new row at midnight. */
+    char tz[16];
+    time_t now = time(NULL);
+    snprintf(tz, sizeof(tz), "LAB%+d", gmtime(&now)->tm_hour - 14);
+    setenv("TZ", tz, 1);
+    tzset();
 
     char p[320];
     lab_path(p, sizeof(p), "home");   mkdir(p, 0700); setenv("HOME", p, 1);

@@ -300,6 +300,14 @@ static int init_schema_locked(void) {
         "  pass_hash TEXT NOT NULL,"
         "  created_at INTEGER NOT NULL"
         ");"
+        "CREATE TABLE IF NOT EXISTS sites ("
+        "  id INTEGER PRIMARY KEY AUTOINCREMENT,"
+        "  name TEXT UNIQUE NOT NULL,"
+        "  token_hash TEXT UNIQUE NOT NULL,"
+        "  created_at INTEGER NOT NULL,"
+        "  last_seen INTEGER DEFAULT 0,"
+        "  report TEXT"
+        ");"
         "CREATE TABLE IF NOT EXISTS web_recovery_codes ("
         "  username TEXT NOT NULL,"
         "  code_hash TEXT NOT NULL,"
@@ -392,7 +400,9 @@ static int init_schema_locked(void) {
         "ALTER TABLE behavior_profiles ADD COLUMN up_max INTEGER DEFAULT 0;",
         "ALTER TABLE web_users ADD COLUMN last_login INTEGER DEFAULT 0;",
         "ALTER TABLE web_users ADD COLUMN totp_secret TEXT DEFAULT '';",
-        "ALTER TABLE web_users ADD COLUMN totp_last INTEGER DEFAULT 0;"
+        "ALTER TABLE web_users ADD COLUMN totp_last INTEGER DEFAULT 0;",
+        "ALTER TABLE web_users ADD COLUMN sso INTEGER DEFAULT 0;",
+        "ALTER TABLE web_users ADD COLUMN sso_sub TEXT DEFAULT '';"
     };
     for (unsigned i = 0; i < sizeof(migrations) / sizeof(migrations[0]); i++) {
         char *err = NULL;
@@ -2085,18 +2095,96 @@ static int run_text(const char *sql, int n, const char *const *v) {
     return rc;
 }
 
+int storage_web_user_create_sso(const char *username, const char *role) {
+    /* "!" is no hash, so no password ever fits */
+    return run_text("INSERT INTO web_users(username,role,pass_salt,pass_hash,created_at,sso) "
+                    "VALUES(?,?,'00','!',CAST(strftime('%s','now') AS INTEGER),1)",
+                    2, (const char *[]){ username, role }) == 1 ? 0 : -1;
+}
+
+int storage_web_sso_bind(const char *username, const char *sub) {
+    return sub && sub[0] && run_text("UPDATE web_users SET sso_sub=?1 WHERE username=?2 AND sso=1 AND sso_sub IN ('',?1)",
+                                     2, (const char *[]){ sub, username }) == 1;
+}
+
+/* ---- sites ---- */
+
+int storage_site_add(const char *name, const char *token_hash, int max) {
+    char m[16];
+    snprintf(m, sizeof(m), "%d", max);
+    return run_text("INSERT OR IGNORE INTO sites(name,token_hash,created_at) SELECT ?,?,CAST(strftime('%s','now') AS INTEGER) "
+                    "WHERE (SELECT COUNT(*) FROM sites)<CAST(? AS INTEGER)",
+                    3, (const char *[]){ name, token_hash, m }) == 1 ? 0 : -1;
+}
+
+int storage_site_delete(long long id) {
+    char s[24];
+    snprintf(s, sizeof(s), "%lld", id);
+    return run_text("DELETE FROM sites WHERE id=CAST(? AS INTEGER)", 1, (const char *[]){ s }) == 1 ? 0 : -1;
+}
+
+int storage_site_report(long long id, const char *json) {
+    char s[24];
+    snprintf(s, sizeof(s), "%lld", id);
+    return run_text("UPDATE sites SET report=?, last_seen=CAST(strftime('%s','now') AS INTEGER) WHERE id=CAST(? AS INTEGER)",
+                    2, (const char *[]){ json, s }) == 1 ? 0 : -1;
+}
+
+long long storage_site_by_token(const char *token_hash) {
+    long long id = 0;
+    sqlite3_stmt *st = NULL;
+    if (!token_hash) return 0;
+    st_lock_ensure();
+    platform_mutex_lock(&g_st_lock);
+    if (g_db && p_prepare(g_db, "SELECT id FROM sites WHERE token_hash=?", -1, &st, NULL) == SQLITE_OK) {
+        p_bind_text(st, 1, token_hash, -1, SQLITE_TRANSIENT);
+        if (p_step(st) == SQLITE_ROW) id = p_col_int64(st, 0);
+        p_finalize(st);
+    }
+    platform_mutex_unlock(&g_st_lock);
+    return id;
+}
+
+int storage_sites_list(StorageSite *out, int max) {
+    int n = 0;
+    sqlite3_stmt *st = NULL;
+    st_lock_ensure();
+    platform_mutex_lock(&g_st_lock);
+    if (g_db && p_prepare(g_db, "SELECT id, name, created_at, last_seen, report FROM sites ORDER BY name", -1, &st, NULL) == SQLITE_OK) {
+        while (n < max && p_step(st) == SQLITE_ROW) {
+            StorageSite *s = &out[n++];
+            memset(s, 0, sizeof(*s));
+            s->id = p_col_int64(st, 0);
+            st_col_copy(st, 1, s->name, sizeof(s->name));
+            s->created_at = (time_t)p_col_int64(st, 2);
+            s->last_seen = (time_t)p_col_int64(st, 3);
+            const char *r = (const char *)p_col_text(st, 4);
+            s->report = r ? strdup(r) : NULL;
+        }
+        p_finalize(st);
+    }
+    platform_mutex_unlock(&g_st_lock);
+    return n;
+}
+
+void storage_sites_free(StorageSite *s, int n) {
+    for (int i = 0; s && i < n; i++) free(s[i].report);
+}
+
 void storage_web_user_seen(const char *username) {
     run_text("UPDATE web_users SET last_login=CAST(strftime('%s','now') AS INTEGER) WHERE username=?",
              1, (const char *[]){ username });
 }
+
+/* One administrator with a password always stays: the organisation's sign-in may be down. */
+#define OTHER_ADMIN "EXISTS(SELECT 1 FROM web_users WHERE role='admin' AND sso=0 AND username<>?1)"
 
 int storage_web_user_delete(const char *username) {
     const char *v[] = { username };
     if (!username) return 0;
     st_lock_ensure();
     platform_mutex_lock(&g_st_lock);
-    int done = run_text_locked("DELETE FROM web_users WHERE username=? AND (role<>'admin' OR "
-                               "(SELECT COUNT(*) FROM web_users WHERE role='admin')>1)", 1, v) == 1;
+    int done = run_text_locked("DELETE FROM web_users WHERE username=?1 AND (role<>'admin' OR " OTHER_ADMIN ")", 1, v) == 1;
     if (done) {
         run_text_locked("DELETE FROM web_sessions WHERE username=?", 1, v);
         run_text_locked("DELETE FROM web_recovery_codes WHERE username=?", 1, v);
@@ -2110,7 +2198,7 @@ int storage_web_user_set_role(const char *username, const char *role) {
     st_lock_ensure();
     platform_mutex_lock(&g_st_lock);
     int done = run_text_locked("UPDATE web_users SET role=?1 WHERE username=?2 AND (role<>'admin' OR ?1='admin' OR "
-                               "(SELECT COUNT(*) FROM web_users WHERE role='admin')>1)",
+                               "EXISTS(SELECT 1 FROM web_users WHERE role='admin' AND sso=0 AND username<>?2))",
                                2, (const char *[]){ role, username }) == 1;
     /* a session carries the role it was opened with */
     if (done) run_text_locked("DELETE FROM web_sessions WHERE username=?", 1, (const char *[]){ username });
@@ -2216,7 +2304,7 @@ int storage_web_user_get(const char *username, StorageWebUser *out) {
     sqlite3_stmt *st = NULL;
     int rc = -1;
     if (g_db && p_prepare(g_db,
-            "SELECT id, username, role, pass_salt, pass_hash, created_at, last_login, totp_secret "
+            "SELECT id, username, role, pass_salt, pass_hash, created_at, last_login, totp_secret, sso "
             "FROM web_users WHERE username=?", -1, &st, NULL) == SQLITE_OK) {
         p_bind_text(st, 1, username, -1, SQLITE_TRANSIENT);
         if (p_step(st) == SQLITE_ROW) {
@@ -2228,6 +2316,7 @@ int storage_web_user_get(const char *username, StorageWebUser *out) {
             out->created_at = (time_t)p_col_int64(st, 5);
             out->last_login = (time_t)p_col_int64(st, 6);
             st_col_copy(st, 7, out->totp_secret, sizeof(out->totp_secret));
+            out->sso = p_col_int(st, 8);
             rc = 0;
         }
         p_finalize(st);
@@ -2242,7 +2331,7 @@ int storage_web_user_list(StorageWebUser *out, int max) {
     sqlite3_stmt *st = NULL;
     int n = 0;
     if (g_db && p_prepare(g_db,
-            "SELECT id, username, role, created_at, last_login, totp_secret FROM web_users ORDER BY id ASC LIMIT ?",
+            "SELECT id, username, role, created_at, last_login, totp_secret, sso FROM web_users ORDER BY id ASC LIMIT ?",
             -1, &st, NULL) == SQLITE_OK) {
         p_bind_int(st, 1, max);
         while (p_step(st) == SQLITE_ROW && n < max) {
@@ -2253,6 +2342,7 @@ int storage_web_user_list(StorageWebUser *out, int max) {
             out[n].created_at = (time_t)p_col_int64(st, 3);
             out[n].last_login = (time_t)p_col_int64(st, 4);
             st_col_copy(st, 5, out[n].totp_secret, sizeof(out[n].totp_secret));
+            out[n].sso = p_col_int(st, 6);
             n++;
         }
         p_finalize(st);

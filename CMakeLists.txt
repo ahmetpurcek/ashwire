@@ -79,6 +79,7 @@ set(ASHWIRE_CORE_SOURCES
     src/core/engine_runtime.c
     src/core/restore.c
     src/core/feed_update.c
+    src/core/https_client.c
     src/core/oui_db.c
     src/core/storage.c
     src/core/license.c
@@ -245,6 +246,8 @@ add_library(ashwire_web STATIC
     src/web/web_server.c
     src/web/web_api_core.c
     src/web/web_api_security.c
+    src/web/web_sites.c
+    src/web/web_sso.c
     ${ASHWIRE_WEB_ASSETS_SRC}
 )
 target_include_directories(ashwire_web PUBLIC
@@ -388,6 +391,11 @@ if(BUILD_TESTING)
         endif()
         add_test(NAME ${t} COMMAND ${t} WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR})
     endforeach()
+    find_package(Python3 COMPONENTS Interpreter QUIET)
+    find_program(ASHWIRE_OPENSSL openssl)
+    if(Python3_FOUND AND OPENSSL_FOUND AND ASHWIRE_OPENSSL)
+        add_test(NAME test_sites_sso COMMAND ${Python3_EXECUTABLE} -I ${CMAKE_CURRENT_SOURCE_DIR}/tests/test_sites_sso.py $<TARGET_FILE:ashwire>)
+    endif()
 
     # --- Lab: offline behaviour tests on synthetic devices and traffic (tests/lab/README.md) ---
     # Each test isolates itself in a private network namespace; exit code 77 = not possible here.
