@@ -67,7 +67,7 @@ A local network always has two kinds of devices: computers you can install softw
 ### 1. Collecting Traffic & Device Activity
 - **Endpoint Agents (Windows, macOS, Linux):** Install a tiny background app on PCs and servers. It runs quietly in the system tray / menu bar and streams live network connections and process information straight to Ashwire over an encrypted connection.
 - **24/7 Remote Probes (Linux / Raspberry Pi / Gateways):** Deploy `ashwire-probe` on a gateway or dedicated sensor machine to continuously capture traffic and stream alerts/packets back to the main console.
-- **ARP-Based Traffic Capture (Unmanaged Devices):** For devices where you cannot install an agent (phones, IoT, printers, smart TVs), Ashwire can pull their traffic through the engine using selective **ARP spoofing** — or read traffic passively from a switch mirror/SPAN port and router flow exports.
+- **ARP-Based Traffic Capture (Unmanaged Devices):** For devices where you cannot install an agent (phones, IoT, printers, smart TVs), Ashwire can pull their traffic through the engine using selective **ARP spoofing** — or read traffic passively from a switch mirror/SPAN port and router flow exports. Redirection is off until you allow it: the default capture mode only listens, and you can redirect single devices or, in Settings, all watched devices.
 
 ### 2. Core Detection with WARDEN IDS
 All captured packets and agent reports flow into the C11 engine, where **WARDEN** inspects traffic in real time:

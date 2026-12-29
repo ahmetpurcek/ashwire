@@ -231,6 +231,7 @@ static void boot_capture_again(void) {
     /* As if monitoring with redirection had been on. */
     storage_state_put("run", "capture", redirect_row());
     scope_add(lab_office[H_LAPTOP1].ip);
+    ash_settings_set("capture_mode", "redirect");
 }
 static void elsewhere(void) {
     lab_office_scan(&g_scan, H_COUNT);
@@ -319,6 +320,32 @@ static void boot_redirect_stopped(void) {
     ticks(6);
     LAB_CHECK(full_monitor_get_mode() == 0 && !arp_spoof_is_running(), "and it stays off after the next start");
 }
+static void boot_chosen(void) {
+    /* Passive setting, one device chosen by the administrator. */
+    ash_settings_set("capture_mode", "passive");
+    storage_state_put("run", "capture", redirect_row());
+    scope_clear();
+    scope_add(lab_office[H_TV].ip);
+    scope_set_redirect(lab_office[H_LAPTOP1].ip, 1);
+}
+static void boot_chosen_again(void) {
+    office();
+    ticks(14);
+    LAB_CHECK(redirect_is(RESTORE_OK) && scope_redirect_active(lab_office[H_LAPTOP1].ip) &&
+              !scope_redirect_active(lab_office[H_TV].ip), "passive setting: only the chosen device is redirected again");
+    scope_clear_redirects();
+    ticks(2);
+    LAB_CHECK(!arp_spoof_is_running() && full_monitor_get_mode() != 0, "listening goes on without it");
+    storage_state_put("run", "capture", redirect_row());
+}
+static void boot_passive(void) {
+    office();
+    ticks(14);
+    LabWireStats w;
+    lab_wire_stats(&w);
+    LAB_CHECK(!restored("traffic redirection") && !arp_spoof_is_running() && w.forged_replies == 0 &&
+              full_monitor_get_mode() == 2, "passive setting, nobody chosen: only listening resumes");
+}
 
 int main(void) {
     lab_isolate("lab_response");
@@ -348,5 +375,8 @@ int main(void) {
     lab_boot("boot 22: watched device appears late", boot_redirect_late, 0);
     lab_boot("boot 23: redirection turned off in Settings", boot_redirect_off, 0);
     lab_boot("boot 24: stopped before the restart", boot_redirect_stopped, 0);
+    lab_boot("boot 25: passive setting, one device chosen", boot_chosen, 1);
+    lab_boot("boot 26: afterwards", boot_chosen_again, 1);
+    lab_boot("boot 27: passive setting, nobody chosen", boot_passive, 0);
     return lab_finish();
 }

@@ -96,12 +96,21 @@ static int require_admin(struct mg_connection *conn, const WebReqCtx *ctx) {
     return 1;
 }
 
+/* Applies a changed setting or watchlist at once instead of on the next engine cycle. */
+static void redirect_refresh(int begin) {
+    ScanResults *scan = calloc(1, sizeof(*scan));
+    if (!scan) return;
+    engine_runtime_get_scan(scan);
+    scope_capture_refresh(scan, begin);
+    free(scan);
+}
+
 static const char *device_visibility_source(const Device *d, int mirror_mode) {
     if (!d) return "arp_only";
     if (agent_server_has_host(d->ip)) return "endpoint_agent";
     if (flow_collector_has_host(d->ip)) return "router_flow";
     if (mirror_mode) return "full_dpi_span";
-    if (scope_has(d->ip) && arp_spoof_is_running()) return "active_mitm";
+    if (scope_redirect_active(d->ip)) return "active_mitm";
     return "arp_only";
 }
 
@@ -180,7 +189,7 @@ static int handle_setup_init(struct mg_connection *conn, const WebReqCtx *ctx) {
         ash_settings_set("capture_iface", iface);
         scanner_set_interface(iface);
     }
-    if (mode && mode[0]) {
+    if (scope_capture_policy_valid(mode)) {
         ash_settings_set("capture_mode", mode);
     }
 
@@ -333,6 +342,10 @@ static int handle_system_status(struct mg_connection *conn) {
     web_jb_kv_int(&b, &f, "capture_mode", full_monitor_get_mode());
     web_jb_kv_bool(&b, &f, "mirror_suspected", full_monitor_mirror_suspected());
     web_jb_kv_bool(&b, &f, "mitm_running", arp_spoof_is_running());
+    static const char *const pol_name[] = {"passive", "mirror", "redirect"};
+    web_jb_kv_str(&b, &f, "capture_policy", pol_name[scope_capture_policy()]);
+    /* Devices whose traffic is, or with the setting "redirect" would be, redirected. */
+    web_jb_kv_int(&b, &f, "redirect_candidates", scope_redirect_targets(scan, CAPTURE_REDIRECT, NULL));
     web_jb_kv_int(&b, &f, "device_count", scan->device_count);
     free(scan);
     web_jb_kv_int(&b, &f, "watchlist_count", scope_count());
@@ -591,6 +604,7 @@ int web_api_handle_core(struct mg_connection *conn, const WebReqCtx *ctx) {
         arbiter_set_iface(ifcopy);
         full_monitor_set_interface(ifcopy);
         if (!demo_is_active() && full_monitor_get_mode() > 0) {
+            scope_clear_redirects();   /* chosen on the network we leave */
             scope_capture_stop_all();
             full_monitor_start(ifcopy);
         }
@@ -749,6 +763,7 @@ int web_api_handle_core(struct mg_connection *conn, const WebReqCtx *ctx) {
         const char *ip = u + 21;
         if (strcmp(ip, "all") == 0) scope_clear();
         else scope_remove(ip);
+        redirect_refresh(0);   /* give the device its direct route back now */
         web_auth_audit(&ctx->session, ctx->client_ip, "scope.remove", ip, "", 200);
         return web_send_ok(conn, "Removed from watchlist");
     }
@@ -783,24 +798,36 @@ int web_api_handle_core(struct mg_connection *conn, const WebReqCtx *ctx) {
                 int enable = ai_json_obj_bool(body, "enable", 1);
                 ai_json_free(body);
                 ScanResults *scan = (ScanResults *)calloc(1, sizeof(*scan));
-                if (scan) engine_runtime_get_scan(scan);
+                if (!scan) return web_send_error(conn, 500, "OOM");
+                engine_runtime_get_scan(scan);
                 int ok = 1;
-                if (!demo_is_active()) {
-                    if (enable) {
-                        scope_add(ip);
-                        if (scan) scope_capture_start_mitm_for(ip, scan);
+                const char *refuse = NULL;
+                if (!demo_is_active() && enable) {
+                    if (scope_capture_policy() == CAPTURE_MIRROR)
+                        refuse = "Capture mode is SPAN / Mirror, which never redirects traffic. Change it in Settings first";
+                    else if (!strcmp(ip, scan->gateway_ip) || !strcmp(ip, scan->local_ip))
+                        refuse = "The router and this machine cannot be redirected";
+                    else if (scope_set_redirect(ip, 1) != 0)
+                        refuse = "The watchlist is full";
+                    else {
+                        if (full_monitor_is_on()) scope_capture_refresh(scan, 1);
+                        else scope_capture_start(scan, 0);
                         for (int w = 0; w < 150 && full_monitor_get_mode() == 0; w++)
                             platform_sleep_ms(10);
                         if (full_monitor_get_mode() == 0) ok = 0;
-                    } else {
-                        scope_capture_stop_all();
                     }
+                } else if (!demo_is_active()) {
+                    /* Only this device; capture and the other devices go on. */
+                    if (scope_capture_policy() == CAPTURE_REDIRECT) scope_remove(ip);
+                    else scope_set_redirect(ip, 0);
+                    scope_capture_refresh(scan, 0);
                 }
                 free(scan);
+                if (refuse) return web_send_error(conn, 409, refuse);
                 char p[64]; snprintf(p, sizeof(p), "{\"enable\":%s}", enable ? "true" : "false");
                 web_auth_audit(&ctx->session, ctx->client_ip, "device.mitm", ip, p, ok ? 200 : 500);
                 if (!ok) return web_send_error(conn, 500, "Active MITM capture requires root or CAP_NET_RAW (start ashwire with sudo)");
-                return web_send_ok(conn, enable ? "Active MITM capture started" : "Active MITM capture stopped");
+                return web_send_ok(conn, enable ? "Active MITM capture started" : "Active MITM capture stopped for this device");
             }
         }
     }
@@ -1632,8 +1659,14 @@ int web_api_handle_core(struct mg_connection *conn, const WebReqCtx *ctx) {
             if (ai_json_obj_get(body, RESTORE_KEY_REDIRECT))
                 ash_settings_set_int(RESTORE_KEY_REDIRECT, ai_json_obj_bool(body, RESTORE_KEY_REDIRECT, 1));
             const char *cm = ai_json_obj_str(body, "capture_mode");
-            if (cm && cm[0]) ash_settings_set("capture_mode", cm);
+            int cm_ok = !cm || !cm[0] || scope_capture_policy_valid(cm);
+            if (cm && cm[0] && cm_ok) {
+                CapturePolicy was = scope_capture_policy();
+                ash_settings_set("capture_mode", cm);
+                if (scope_capture_policy() != was) redirect_refresh(scope_capture_policy() == CAPTURE_REDIRECT);
+            }
             ai_json_free(body);
+            if (!cm_ok) return web_send_error(conn, 400, "capture_mode must be passive, mirror or redirect");
             web_auth_audit(&ctx->session, ctx->client_ip, "settings.update", "settings", "", 200);
             return web_send_ok(conn, "Settings saved");
         }

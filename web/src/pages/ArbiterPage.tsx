@@ -4,6 +4,7 @@ import { ChevronDown, ChevronRight, Search, Trash2, X } from 'lucide-react';
 import { api } from '../lib/api';
 import { formatNum } from '../lib/format';
 import type { ArbiterObservation, ArbiterRateLimit, ArbiterRule, DeviceItem, DevicesResponse } from '../lib/types';
+import { REDIRECT_RISK, devicesText, useConfirm } from '../components/ConfirmContext';
 import { useToast } from '../components/ToastContext';
 
 const BLOCK_MODES = [
@@ -12,8 +13,14 @@ const BLOCK_MODES = [
   { id: 3, label: 'DNS + Reset (recommended)' },
 ];
 
+interface PolicyReply {
+  message?: string;
+  needs_redirect?: boolean;
+}
+
 export function ArbiterPage({ isAdmin }: { isAdmin: boolean }) {
   const { push } = useToast();
+  const confirm = useConfirm();
   const [subTab, setSubTab] = useState<'block' | 'limits' | 'visited' | 'router'>('block');
 
   const [devices, setDevices] = useState<DeviceItem[]>([]);
@@ -112,16 +119,35 @@ export function ArbiterPage({ isAdmin }: { isAdmin: boolean }) {
     return () => window.clearInterval(timer);
   }, [loadAll]);
 
+  /** The rule is saved, but the traffic of these devices does not pass through Ashwire. */
+  async function offerRedirect(ips: string[]) {
+    const yes = await confirm({
+      title: `Rule saved, but it has no effect yet on ${ips.length === 1 ? ips[0] : devicesText(ips.length)}`,
+      description: `Ashwire can only act on traffic that passes through it. Redirect ${ips.join(', ')} now? ${REDIRECT_RISK}`,
+      confirmLabel: 'Redirect',
+      danger: true,
+    });
+    if (!yes) {
+      push('Rule saved. It takes effect once the traffic passes through Ashwire', 'error');
+      return;
+    }
+    for (const ip of ips) await api.post(`/api/devices/${encodeURIComponent(ip)}/mitm`, { enable: true });
+    push(`Rule is active, ${devicesText(ips.length)} redirected through Ashwire`);
+  }
+
   async function addBlock(e: React.FormEvent) {
     e.preventDefault();
     const dom = domainInput.trim();
     if (!dom) return;
     const targets = selectedIps.length > 0 ? selectedIps : ['*'];
     try {
+      const waiting: string[] = [];
       for (const ip of targets) {
-        await api.post('/api/arbiter/rules', { ip, domain: dom, mode });
+        const r = await api.post<PolicyReply>('/api/arbiter/rules', { ip, domain: dom, mode });
+        if (r.needs_redirect) waiting.push(ip);
       }
-      push(`Blocked ${dom} for ${targets.length === 1 ? targets[0] : `${targets.length} devices`}`);
+      if (waiting.length === 0) push(`Blocked ${dom} for ${targets.length === 1 ? targets[0] : `${targets.length} devices`}`);
+      else await offerRedirect(waiting);
       setDomainInput('');
       loadAll();
     } catch (err) {
@@ -136,14 +162,18 @@ export function ArbiterPage({ isAdmin }: { isAdmin: boolean }) {
       return;
     }
     try {
+      const waiting: string[] = [];
+      let last: PolicyReply = {};
       for (const ip of selectedIps) {
-        await api.post('/api/arbiter/ratelimits', {
+        last = await api.post<PolicyReply>('/api/arbiter/ratelimits', {
           ip,
           down_kbps: Number(rlDown) || 0,
           up_kbps: Number(rlUp) || 0,
         });
+        if (last.needs_redirect) waiting.push(ip);
       }
-      push(`Speed cap applied to ${selectedIps.length} device(s)`);
+      if (waiting.length === 0) push(last.message || `Speed cap applied to ${selectedIps.length} device(s)`);
+      else await offerRedirect(waiting);
       loadAll();
     } catch (err) {
       push(err instanceof Error ? err.message : 'Speed limit failed', 'error');
@@ -736,9 +766,10 @@ export function ArbiterPage({ isAdmin }: { isAdmin: boolean }) {
                                   className="btn btn-sm btn-ember"
                                   onClick={() =>
                                     api
-                                      .post('/api/arbiter/rules', { ip: o.ip, domain: o.domain, mode: 3 })
-                                      .then(() => {
-                                        push(`Blocked ${o.domain} for ${o.ip}`);
+                                      .post<PolicyReply>('/api/arbiter/rules', { ip: o.ip, domain: o.domain, mode: 3 })
+                                      .then(async (r) => {
+                                        if (r.needs_redirect) await offerRedirect([o.ip]);
+                                        else push(`Blocked ${o.domain} for ${o.ip}`);
                                         loadAll();
                                       })
                                       .catch((err) => push(err.message, 'error'))

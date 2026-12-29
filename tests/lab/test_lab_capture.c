@@ -70,66 +70,92 @@ int main(void) {
     LabWireStats w = run_capture("{\"passive\":true}");
     LAB_CHECK(w.forged_replies == 0, "passive:true -> %d forged ARP replies", w.forged_replies);
 
+    const char *one = lab_office[H_PHONE].ip, *two = lab_office[H_LAPTOP1].ip, *gw = lab_office[H_GW].ip;
+    char body[96], mitm_one[64], mitm_two[64];
+    snprintf(mitm_one, sizeof(mitm_one), "/api/devices/%s/mitm", one);
+    snprintf(mitm_two, sizeof(mitm_two), "/api/devices/%s/mitm", two);
+
     lab_section("\"Passive First (zero ARP disruption)\" plus the UI's Start button");
     put_mode("passive");
     LAB_CHECK(scope_count() == 0, "watchlist is empty, the user selected nobody");
     w = run_capture("{}");
-    int passive_victims = w.victims;
-    LAB_KNOWN_DEFECT("CAPTURE-PASSIVE", w.forged_replies == 0,
-                     "passive mode: %d forged ARP replies to %d devices in 2.5 s", w.forged_replies, w.victims);
-    LAB_KNOWN_DEFECT("CAPTURE-MASS", scope_count() == 0 && w.victims == 0,
-                     "nobody was selected: %d of %d other devices poisoned, watchlist grew to %d",
-                     w.victims - lab_wire_is_victim(&w, lab_office[H_GW].ip), others, scope_count());
-    scope_clear();
+    LAB_CHECK(w.forged_replies == 0 && scope_count() == 0,
+              "passive mode: %d forged ARP replies, watchlist still has %d devices", w.forged_replies, scope_count());
+    scope_add(one);
+    w = run_capture("{}");
+    LAB_CHECK(w.forged_replies == 0, "watching a device does not redirect it either (%d)", w.forged_replies);
+    snprintf(body, sizeof(body), "{\"target_ip\":\"%s\"}", one);
+    w = run_capture(body);
+    LAB_CHECK(w.forged_replies == 0, "nor does capturing with a device selected (%d)", w.forged_replies);
+    LAB_CHECK(lab_api(&g_api, "PUT", "/api/settings", "{\"capture_mode\":\"everything\"}") == 400 &&
+              scope_capture_policy() == CAPTURE_PASSIVE, "an unknown mode is refused");
 
+    lab_section("mirror mode");
     put_mode("mirror");
     w = run_capture("{}");
-    LAB_KNOWN_DEFECT("CAPTURE-MIRROR", w.forged_replies == 0,
-                     "mirror-port mode also poisons %d devices (passive: %d), so the setting changes nothing",
-                     w.victims, passive_victims);
-    scope_clear();
+    LAB_CHECK(w.forged_replies == 0, "mirror-port mode sends no forged ARP (%d)", w.forged_replies);
+    LAB_CHECK(lab_api(&g_api, "POST", mitm_one, "{\"enable\":true}") == 409 && !arp_spoof_is_running(),
+              "redirecting one device is refused there: %.90s", g_api.body);
 
-    lab_section("one selected device");
-    put_mode("passive");
-    const char *one = lab_office[H_PHONE].ip;
-    char body[96];
-    scope_add(one);
+    lab_section("redirect mode, allowed in Settings");
+    put_mode("redirect");
     w = run_capture("{}");
-    LAB_CHECK(w.victims == lab_wire_is_victim(&w, one) + lab_wire_is_victim(&w, lab_office[H_GW].ip),
+    LAB_CHECK(w.victims == 2 && lab_wire_is_victim(&w, one) && lab_wire_is_victim(&w, gw),
               "nobody but the watched phone and the gateway is touched (%d devices)", w.victims);
+    w = run_capture("{\"passive\":true}");
+    LAB_CHECK(w.forged_replies == 0, "an explicitly passive request still is (%d)", w.forged_replies);
     scope_clear();
-    snprintf(body, sizeof(body), "{\"target_ip\":\"%s\",\"passive\":true}", one);
-    w = run_capture(body);
-    LAB_KNOWN_DEFECT("CAPTURE-TARGET-PASSIVE", w.forged_replies == 0,
-                     "target_ip with passive:true still sends %d forged replies to %d devices",
-                     w.forged_replies, w.victims);
+    w = run_capture("{}");
+    LAB_CHECK(w.forged_replies == 0 && scope_count() == 0, "with an empty watchlist nobody is touched (%d of %d devices)",
+              w.victims, others);
+    lab_api(&g_api, "POST", "/api/siphon/start", "{}");
+    scope_add(one);
+    lab_wire_reset();
+    for (int i = 0; i < 3; i++) { platform_sleep_ms(300); lab_engine_advance(2.0); }
+    lab_wire_stats(&w);
+    LAB_CHECK(lab_wire_is_victim(&w, one), "a device watched later is redirected as well");
+    put_mode("passive");
+    LAB_CHECK(!arp_spoof_is_running() && full_monitor_get_mode() != 0,
+              "switching back to passive ends redirection at once, listening goes on");
+    lab_api(&g_api, "POST", "/api/siphon/stop", "{}");
     scope_clear();
 
-    lab_section("a block rule for one device while in passive mode");
+    lab_section("a rule for one device while in passive mode");
     lab_wire_reset();
     snprintf(body, sizeof(body), "{\"ip\":\"%s\",\"domain\":\"ads.example\",\"mode\":3}", one);
-    LAB_CHECK(lab_api(&g_api, "POST", "/api/arbiter/rules", body) == 200, "rule accepted: %.80s", g_api.body);
+    LAB_CHECK(lab_api(&g_api, "POST", "/api/arbiter/rules", body) == 200 &&
+              strstr(g_api.body, "\"needs_redirect\":true"), "the answer says what is missing: %.170s", g_api.body);
     platform_sleep_ms(1500);
     lab_wire_stats(&w);
-    LAB_KNOWN_DEFECT("CAPTURE-RULE", w.forged_replies == 0 || strstr(g_api.body, "ARP") != NULL,
-                     "adding the rule started ARP interception (%d forged replies, %d devices) without telling the user",
-                     w.forged_replies, w.victims);
+    LAB_CHECK(w.forged_replies == 0 && scope_count() == 0, "adding the rule redirected nobody (%d)", w.forged_replies);
+    LAB_CHECK(lab_api(&g_api, "POST", mitm_one, "{\"enable\":true}") == 200, "administrator agrees to redirect it");
+    platform_sleep_ms(1500);
+    lab_wire_stats(&w);
+    LAB_CHECK(lab_wire_is_victim(&w, one) && scope_redirect_active(one), "now it is redirected");
+    LAB_CHECK(lab_api(&g_api, "POST", "/api/arbiter/rules", body) == 200 &&
+              strstr(g_api.body, "\"needs_redirect\":false"), "and further rules just work");
+
+    lab_section("switching interception on and off device by device");
+    LAB_CHECK(lab_api(&g_api, "POST", mitm_two, "{\"enable\":true}") == 200, "the laptop as well");
+    platform_sleep_ms(1000);
+    LAB_CHECK(scope_redirect_active(one) && scope_redirect_active(two) && arp_spoof_get_target_count() == 2,
+              "the phone stays redirected (%d targets)", arp_spoof_get_target_count());
+    lab_api(&g_api, "POST", mitm_one, "{\"enable\":false}");
+    platform_sleep_ms(1000);
+    LAB_CHECK(full_monitor_get_mode() != 0 && !scope_redirect_active(one) && scope_redirect_active(two),
+              "disabling it for the phone leaves capture and the laptop alone");
+    snprintf(body, sizeof(body), "/api/scope/watchlist/%s", two);
+    lab_api(&g_api, "DELETE", body, NULL);
+    LAB_CHECK(!arp_spoof_is_running() && full_monitor_get_mode() != 0,
+              "a device taken off the watchlist gets its route back, listening goes on");
+    lab_api(&g_api, "POST", mitm_two, "{\"enable\":true}");
     lab_api(&g_api, "POST", "/api/siphon/stop", "{}");
+    w = run_capture("{}");
+    LAB_CHECK(w.forged_replies == 0, "after Stop the choice is gone: Start only listens (%d)", w.forged_replies);
+    snprintf(body, sizeof(body), "/api/devices/%s/mitm", gw);
+    LAB_CHECK(lab_api(&g_api, "POST", body, "{\"enable\":true}") == 409, "the router itself cannot be chosen");
     lab_api(&g_api, "DELETE", "/api/arbiter/rules/0", NULL);
     scope_clear();
-
-    lab_section("switching interception off for one device");
-    scope_add(one);
-    scope_add(lab_office[H_LAPTOP1].ip);
-    lab_api(&g_api, "POST", "/api/siphon/start", "{}");
-    platform_sleep_ms(300);
-    LAB_CHECK(full_monitor_get_mode() != 0, "capture runs with two devices on the watchlist");
-    snprintf(body, sizeof(body), "/api/devices/%s/mitm", one);
-    lab_api(&g_api, "POST", body, "{\"enable\":false}");
-    LAB_KNOWN_DEFECT("CAPTURE-STOP-ONE", full_monitor_get_mode() != 0,
-                     "disabling it for the phone also ended capture for the laptop, which is still on the watchlist (%d)",
-                     scope_has(lab_office[H_LAPTOP1].ip));
-    lab_api(&g_api, "POST", "/api/siphon/stop", "{}");
 
     web_server_stop();
     lab_engine_stop();

@@ -25,6 +25,7 @@ import { BrandMark } from './components/BrandMark';
 import { AuthGate } from './components/AuthGate';
 import { AiDrawer } from './components/AiDrawer';
 import { RestoreNotice } from './components/RestoreNotice';
+import { REDIRECT_RISK, devicesText, useConfirm } from './components/ConfirmContext';
 import { useToast } from './components/ToastContext';
 import { OverviewPage } from './pages/OverviewPage';
 import { AtlasPage } from './pages/AtlasPage';
@@ -64,6 +65,7 @@ const PAGE_TITLES: Record<NavKey, string> = {
 
 export function App() {
   const { push } = useToast();
+  const confirm = useConfirm();
   const [me, setMe] = useState<AuthMe | null>(null);
   const [status, setStatus] = useState<SystemStatus | null>(null);
   const [wsLive, setWsLive] = useState(false);
@@ -157,11 +159,24 @@ export function App() {
     setAiOpen(true);
   }
 
+  /** Starting redirects traffic only when Settings say so, and then not without asking. */
+  async function confirmStart() {
+    const n = status?.redirect_candidates ?? 0;
+    if (status?.capture_policy !== 'redirect' || status.demo_mode || n === 0) return true;
+    return confirm({
+      title: `Start monitoring and redirect ${devicesText(n)}?`,
+      description: `All watched devices without an agent. ${REDIRECT_RISK}`,
+      confirmLabel: 'Start and redirect',
+      danger: true,
+    });
+  }
+
   async function toggleMonitoring() {
     const active = (status?.capture_mode ?? 0) > 0;
+    if (!active && !(await confirmStart())) return;
     try {
-      await api.post(active ? '/api/siphon/stop' : '/api/siphon/start', {});
-      push(active ? 'Monitoring stopped' : 'Live packet monitoring started');
+      const { message } = await api.post<{ message?: string }>(active ? '/api/siphon/stop' : '/api/siphon/start', {});
+      push(active ? 'Monitoring stopped' : message || 'Monitoring started');
       loadStatus();
     } catch (err) {
       push(err instanceof Error ? err.message : 'Unable to toggle monitoring', 'error');
@@ -422,7 +437,7 @@ export function App() {
             {page === 'atlas' && <AtlasPage status={status} isAdmin={isAdmin} onNavigate={handleNavigate} />}
             {page === 'warden' && <WardenPage isAdmin={isAdmin} onNavigate={handleNavigate} onAskAi={handleAskAi} />}
             {page === 'sensors' && <SensorsPage isAdmin={isAdmin} />}
-            {page === 'siphon' && <SiphonPage isAdmin={isAdmin} initialFilter={siphonFilter} />}
+            {page === 'siphon' && <SiphonPage isAdmin={isAdmin} initialFilter={siphonFilter} confirmStart={confirmStart} />}
             {page === 'sonar' && <SonarPage isAdmin={isAdmin} initialTarget={sonarTarget} />}
             {page === 'arbiter' && <ArbiterPage isAdmin={isAdmin} />}
             {page === 'aegis' && <AegisPage isAdmin={isAdmin} />}

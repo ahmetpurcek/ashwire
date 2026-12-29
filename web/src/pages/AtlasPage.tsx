@@ -16,6 +16,7 @@ import { api } from '../lib/api';
 import { formatBps, formatBytes, formatNum } from '../lib/format';
 import type { NavKey } from '../App';
 import type { AtlasEdge, AtlasGraphResponse, AtlasNode, SystemStatus } from '../lib/types';
+import { REDIRECT_RISK, useConfirm } from '../components/ConfirmContext';
 import { useToast } from '../components/ToastContext';
 
 interface AtlasPageProps {
@@ -321,6 +322,7 @@ function buildNodeMesh(n: AtlasNode): {
 
 export function AtlasPage({ status, isAdmin, onNavigate }: AtlasPageProps) {
   const { push } = useToast();
+  const confirm = useConfirm();
   const stageRef = useRef<HTMLDivElement | null>(null);
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const labelsLayerRef = useRef<HTMLDivElement | null>(null);
@@ -901,11 +903,21 @@ export function AtlasPage({ status, isAdmin, onNavigate }: AtlasPageProps) {
   }
 
   async function toggleMitm(n: AtlasNode) {
+    if (
+      !n.is_mitm_target &&
+      !(await confirm({
+        title: `Start Active MITM capture on ${n.ip}?`,
+        description: REDIRECT_RISK,
+        confirmLabel: 'Start MITM',
+        danger: true,
+      }))
+    )
+      return;
     setBusyAction(true);
     try {
       const enable = !n.is_mitm_target;
       await api.post(`/api/devices/${encodeURIComponent(n.ip)}/mitm`, { enable });
-      push(enable ? `Active MITM started for ${n.ip}` : `MITM capture stopped`);
+      push(enable ? `Active MITM started for ${n.ip}` : `MITM capture stopped for ${n.ip}`);
       loadGraph();
     } catch (err) {
       push(err instanceof Error ? err.message : 'MITM toggle failed', 'error');

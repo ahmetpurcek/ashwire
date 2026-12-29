@@ -46,6 +46,8 @@ export interface SystemStatus {
   capture_mode: number;
   mirror_suspected: boolean;
   mitm_running: boolean;
+  capture_policy: 'passive' | 'mirror' | 'redirect';
+  redirect_candidates: number;
   device_count: number;
   watchlist_count: number;
   packets_processed: number;

@@ -44,6 +44,21 @@ int           scope_count(void);
 int           scope_active(void);
 int           scope_list(char out[][MAX_IP_LEN], int max_items);
 
+/* Setting capture_mode: whose traffic may be redirected through this machine (ARP).
+ *   passive   only devices the administrator chose one by one
+ *   mirror    none, the switch sends us a copy
+ *   redirect  every watched device without an agent or flow data */
+typedef enum { CAPTURE_PASSIVE = 0, CAPTURE_MIRROR, CAPTURE_REDIRECT } CapturePolicy;
+CapturePolicy scope_capture_policy(void);
+int           scope_capture_policy_valid(const char *name);
+
+#define SCOPE_WATCH_REDIRECT "redirect"          /* stored with a chosen device */
+int           scope_set_redirect(const char *ip, int on);   /* choose one device (adds it to the watchlist) */
+void          scope_clear_redirects(void);
+int           scope_redirect_wanted(void);
+int           scope_redirect_targets(const ScanResults *scan, CapturePolicy pol, Device *out /* MAX_DEVICES or NULL */);
+int           scope_redirect_active(const char *ip);
+
 /* Zero-Spoof classification */
 int           scope_host_needs_arp_spoof(const char *ip);
 ScopeHostMode scope_host_mode(const char *ip);
@@ -53,9 +68,10 @@ const char   *scope_host_mode_label(ScopeHostMode mode);
 void          scope_sync_engines(void);
 
 /* Capture & selective ARP-MITM orchestration */
-int           scope_capture_start_all(const ScanResults *scan);
-int           scope_capture_start_for(const char *ip, const ScanResults *scan);
-int           scope_capture_start_mitm_for(const char *ip, const ScanResults *scan);
+int           scope_capture_start(const ScanResults *scan, int listen_only);
+/* Adapts redirection to the setting, the watchlist and the scan. begin=0 (engine
+ * loop) only changes redirection that is already on. */
+void          scope_capture_refresh(const ScanResults *scan, int begin);
 void          scope_capture_stop_all(void);
 void          scope_capture_set_demo_state(const char *iface);
 void          scope_capture_get_state(ScopeCaptureState *out);

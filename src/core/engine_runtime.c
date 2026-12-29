@@ -164,14 +164,7 @@ void engine_runtime_tick(double now_sec) {
                 fprintf(stderr,
                         "[ENGINE] Interface changed: %s -> %s, restarting capture\n",
                         cst.iface, snap->local_iface);
-                int was_all = cst.capture_all;
-                char saved_ip[MAX_IP_LEN];
-                snprintf(saved_ip, sizeof(saved_ip), "%s", cst.active_ip);
-                scope_capture_stop_all();
-                if (was_all)
-                    scope_capture_start_all(snap);
-                else if (saved_ip[0])
-                    scope_capture_start_for(saved_ip, snap);
+                scope_capture_start(snap, 0);
             }
 
             rt_sync_contexts(snap);
@@ -185,19 +178,7 @@ void engine_runtime_tick(double now_sec) {
                 scope_add_auto(aips[i]);
             }
 
-            if (!demo_is_active() && cst.capture_all) {
-                Device *mondevs = (Device *)calloc(MAX_DEVICES, sizeof(*mondevs));
-                if (mondevs) {
-                    int mcnt = 0;
-                    for (int i = 0; i < snap->device_count && mcnt < MAX_DEVICES; i++) {
-                        const char *dip = snap->devices[i].ip;
-                        if (scope_host_needs_arp_spoof(dip) || arbiter_has_host_policy(dip))
-                            mondevs[mcnt++] = snap->devices[i];
-                    }
-                    arp_spoof_sync_targets(mondevs, mcnt, snap->gateway_ip, snap->local_ip);
-                    free(mondevs);
-                }
-            }
+            scope_capture_refresh(snap, 0);
             /* After the first AEGIS round, which ends what expired while the engine was off. */
             if (g_last_aegis_ts != 0.0) restore_tick(snap);
             free(snap);

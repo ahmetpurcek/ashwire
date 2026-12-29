@@ -27,6 +27,7 @@ import type {
   WardenAlertsResponse,
 } from '../lib/types';
 import { ConfirmDialog } from '../components/ConfirmDialog';
+import { REDIRECT_RISK, devicesText, useConfirm } from '../components/ConfirmContext';
 import { useToast } from '../components/ToastContext';
 
 interface OverviewPageProps {
@@ -39,6 +40,7 @@ const TRIAGE_MAP = ['New', 'Reviewing', 'Confirmed', 'False Alarm'];
 
 export function OverviewPage({ status, isAdmin, onNavigate }: OverviewPageProps) {
   const { push } = useToast();
+  const confirm = useConfirm();
   const [devicesResp, setDevicesResp] = useState<DevicesResponse | null>(null);
   const [vis, setVis] = useState<VisibilitySummary | null>(null);
   const [alertsResp, setAlertsResp] = useState<WardenAlertsResponse | null>(null);
@@ -346,15 +348,26 @@ export function OverviewPage({ status, isAdmin, onNavigate }: OverviewPageProps)
                 <button
                   type="button"
                   className="btn btn-sm dash-watch-all-btn"
-                  onClick={() =>
+                  onClick={async () => {
+                    if (
+                      status?.capture_policy === 'redirect' &&
+                      !status.demo_mode &&
+                      !(await confirm({
+                        title: `Watch and redirect all ${devicesText(allDevices.length)}?`,
+                        description: `The capture mode in Settings redirects every watched device without an agent. ${REDIRECT_RISK}`,
+                        confirmLabel: 'Watch and redirect all',
+                        danger: true,
+                      }))
+                    )
+                      return;
                     api
                       .post('/api/scope/watchlist', { all: true })
                       .then(() => {
                         push('All LAN devices added to Watchlist');
                         loadAll();
                       })
-                      .catch((err) => push(err.message, 'error'))
-                  }
+                      .catch((err) => push(err.message, 'error'));
+                  }}
                 >
                   Watch all
                 </button>
@@ -827,7 +840,7 @@ export function OverviewPage({ status, isAdmin, onNavigate }: OverviewPageProps)
               : `Restore network access for ${confirmAction.device.ip}?`
             : confirmAction?.next
               ? `Start Active MITM capture on ${confirmAction.device.ip}?`
-              : `Stop Active MITM capture?`
+              : `Stop Active MITM capture on ${confirmAction?.device.ip}?`
         }
         description={
           confirmAction?.kind === 'arp-block'
@@ -835,8 +848,8 @@ export function OverviewPage({ status, isAdmin, onNavigate }: OverviewPageProps)
               ? 'Immediately drops LAN and internet traffic for this device until you click Unblock.'
               : 'Stops ARP black-hole replies and restores normal LAN connectivity.'
             : confirmAction?.next
-              ? 'Routes traffic between this host and the router through Ashwire for deep packet inspection when no agent or SPAN mirror port is available.'
-              : 'Stops active ARP redirection and restores direct host-to-router routing.'
+              ? `Lets Ashwire see and block this device's traffic when it has no agent and there is no mirror port. ${REDIRECT_RISK}`
+              : 'Gives this device its direct route to the router back. Monitoring and other devices are not affected. If Settings redirect all watched devices, it also leaves the watchlist.'
         }
         confirmLabel={
           confirmAction?.kind === 'arp-block'

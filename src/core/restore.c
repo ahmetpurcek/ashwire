@@ -89,7 +89,9 @@ static void start_watchlist(void) {
     StorageState *w = calloc(SCOPE_LIST_MAX, sizeof(*w));
     if (!w) return;
     int n = storage_state_load("watch", NULL, w, SCOPE_LIST_MAX), ok = 0;
-    for (int i = 0; i < n; i++) ok += scope_add(w[i].key) >= 0;
+    for (int i = 0; i < n; i++)
+        ok += (strcmp(w[i].val, SCOPE_WATCH_REDIRECT) == 0 ? scope_set_redirect(w[i].key, 1)
+                                                           : scope_add(w[i].key)) >= 0;
     free(w);
     if (n) item_set("watchlist", ok == n ? RESTORE_OK : RESTORE_FAILED, ok, n, "");
 }
@@ -280,15 +282,6 @@ static void tick_quarantines(const ScanResults *s) {
     item_set("quarantines", left ? RESTORE_WAITING : (moved || failed) ? RESTORE_FAILED : RESTORE_OK, ok, total, d);
 }
 
-static int redirect_target_seen(const ScanResults *s) {
-    const char *one = strncmp(g_cap_want, "one:", 4) == 0 ? g_cap_want + 4 : NULL;
-    for (int i = 0; i < s->device_count; i++) {
-        const char *ip = s->devices[i].ip;
-        if (one ? strcmp(ip, one) == 0 : (scope_host_needs_arp_spoof(ip) || arbiter_has_host_policy(ip))) return 1;
-    }
-    return 0;
-}
-
 static void tick_capture(const ScanResults *s) {
     static int cycles, waited, attempts;
     waited++;
@@ -323,6 +316,7 @@ static void tick_capture(const ScanResults *s) {
         item_set("packet capture", RESTORE_OK, 1, 1, "");
         g_cap_pending = CAP_IDLE;
         if (strcmp(g_cap_want, "all") != 0 && strncmp(g_cap_want, "one:", 4) != 0) return;
+        if (!scope_redirect_wanted()) return;   /* the capture mode in Settings is listening only */
         if (!ash_settings_get_int(RESTORE_KEY_REDIRECT, 1)) {
             g_cap_skipped = 1;
             item_set("traffic redirection", RESTORE_OFF, 0, 1,
@@ -356,7 +350,7 @@ static void tick_capture(const ScanResults *s) {
                 item_set("traffic redirection", RESTORE_WAITING, 0, 1, "giving agents and routers a minute to report first");
                 return;
             }
-            if (!redirect_target_seen(s)) {
+            if (!scope_redirect_targets(s, scope_capture_policy(), NULL)) {
                 item_set("traffic redirection", RESTORE_WAITING, 0, 1, "no watched device that needs it has been seen yet");
                 return;
             }
@@ -365,8 +359,7 @@ static void tick_capture(const ScanResults *s) {
             char v[16];
             snprintf(v, sizeof(v), "%d", g_redirect_tries + 1);
             storage_state_put("run", "redirect_tries", v);
-            if (strncmp(g_cap_want, "one:", 4) == 0) scope_capture_start_mitm_for(g_cap_want + 4, s);
-            else scope_capture_start_all(s);
+            scope_capture_refresh(s, 1);
         }
         cycles = 0;
         g_cap_pending = CAP_VERIFY;

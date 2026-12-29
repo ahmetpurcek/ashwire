@@ -171,7 +171,15 @@ function renderHighlightedHex(hex: string, hlOffset: number, hlLen: number): Rea
   return rows;
 }
 
-export function SiphonPage({ isAdmin, initialFilter = '' }: { isAdmin: boolean; initialFilter?: string }) {
+export function SiphonPage({
+  isAdmin,
+  initialFilter = '',
+  confirmStart,
+}: {
+  isAdmin: boolean;
+  initialFilter?: string;
+  confirmStart: () => Promise<boolean>;
+}) {
   const { push } = useToast();
   const tableWrapRef = useRef<HTMLDivElement | null>(null);
 
@@ -352,13 +360,17 @@ export function SiphonPage({ isAdmin, initialFilter = '' }: { isAdmin: boolean; 
 
   async function toggleLiveCapture() {
     const active = (pktResp?.capture_mode ?? 0) > 0;
+    if (!active && !(await confirmStart())) return;
     try {
       if (active) {
         await api.post('/api/siphon/stop', {});
         push('Packet capture stopped');
       } else {
-        await api.post('/api/siphon/start', selectedDevice ? { target_ip: selectedDevice } : {});
-        push(selectedDevice ? `Live capture started for ${selectedDevice}` : 'Live packet capture started');
+        const { message } = await api.post<{ message?: string }>(
+          '/api/siphon/start',
+          selectedDevice ? { target_ip: selectedDevice } : {},
+        );
+        push(message || 'Packet capture started');
       }
       loadPackets();
     } catch (err) {

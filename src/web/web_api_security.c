@@ -1133,22 +1133,15 @@ static int handle_siphon(struct mg_connection *conn, const WebReqCtx *ctx) {
         ScanResults *scan = (ScanResults *)calloc(1, sizeof(*scan));
         if (scan) engine_runtime_get_scan(scan);
         int ok = 1;
-        int cap_mode = 2;
+        int cap_mode = 2, redirected = 0;
         if (!demo_is_active() && scan) {
             if (iface && iface[0]) snprintf(scan->local_iface, sizeof(scan->local_iface), "%s", iface);
             if (!scan->local_iface[0]) platform_get_default_interface(scan->local_iface, sizeof(scan->local_iface));
-            if (target && target[0]) {
-                scope_add(target);
-                scope_capture_start_mitm_for(target, scan);
-            } else if (passive_only) {
-                full_monitor_start(scan->local_iface[0] ? scan->local_iface : NULL);
-            } else {
-                if (scope_count() == 0 && scan->device_count > 0) {
-                    for (int i = 0; i < scan->device_count; i++) scope_add(scan->devices[i].ip);
-                }
-                if (scope_count() > 0) scope_capture_start_all(scan);
-                else full_monitor_start(scan->local_iface[0] ? scan->local_iface : NULL);
-            }
+            /* The setting decides whether traffic is redirected, never this button. */
+            if (scope_capture_policy() != CAPTURE_REDIRECT) passive_only = 1;
+            else if (target_cp[0] && !passive_only) scope_add(target_cp);
+            scope_capture_start(scan, passive_only);
+            if (!passive_only) redirected = scope_redirect_targets(scan, CAPTURE_REDIRECT, NULL);
             /* monitor_thread opens pcap asynchronously; wait up to 1.5s for it to initialize */
             for (int w = 0; w < 150 && full_monitor_get_mode() == 0; w++)
                 platform_sleep_ms(10);
@@ -1161,14 +1154,20 @@ static int handle_siphon(struct mg_connection *conn, const WebReqCtx *ctx) {
         if (!ok)
             return web_send_error(conn, 500, "Live packet capture requires root or CAP_NET_RAW (start ashwire with sudo)");
         siphon_loaded_pcap_clear();
-        return web_send_ok(conn, cap_mode == 1
-            ? "Capture started in /proc/net fallback mode (run with sudo for full pcap/MITM)"
-            : "Packet capture started");
+        if (cap_mode == 1)
+            return web_send_ok(conn, "Capture started in /proc/net fallback mode (run with sudo for full pcap/MITM)");
+        char msg[160] = "Listening started. No traffic is redirected";
+        if (redirected) snprintf(msg, sizeof(msg), "Monitoring started. Traffic of %d device%s is redirected through Ashwire",
+                                 redirected, redirected == 1 ? "" : "s");
+        return web_send_ok(conn, msg);
     }
 
     if (strcmp(u, "/api/siphon/stop") == 0 && strcmp(m, "POST") == 0) {
         if (!require_admin(conn, ctx)) return 403;
-        if (!demo_is_active()) scope_capture_stop_all();
+        if (!demo_is_active()) {
+            scope_clear_redirects();
+            scope_capture_stop_all();
+        }
         web_auth_audit(&ctx->session, ctx->client_ip, "siphon.stop", "", "", 200);
         return web_send_ok(conn, "Packet capture stopped");
     }
@@ -1957,6 +1956,8 @@ static int handle_atlas(struct mg_connection *conn, const WebReqCtx *ctx) {
         if (!g) { free(scan); return web_send_error(conn, 500, "OOM"); }
         atlas_update(scan, mips, mcnt, cst.capture_all, cst.active_ip,
                      show_ext, (AtlasLayoutMode)layout, 0.05f, g);
+        for (int i = 0; !demo_is_active() && i < g->node_count; i++)
+            g->nodes[i].is_mitm_target = g->nodes[i].is_monitored && scope_redirect_active(g->nodes[i].ip);
         free(scan);
 
         AtlasAttackPath paths[ATLAS_MAX_ATTACK_PATHS];
@@ -2438,6 +2439,44 @@ static int handle_sonar(struct mg_connection *conn, const WebReqCtx *ctx) {
 
 /* ==================== ARBITER ==================== */
 
+/* A rule for another device acts only while its traffic passes through here.
+ * Redirecting it is the administrator's decision: tell them, do not just do it. */
+enum { ROUTE_OK, ROUTE_NEEDS_REDIRECT, ROUTE_REDIRECTED, ROUTE_IMPOSSIBLE };
+
+static int policy_route(const char *ip, ScanResults *scan) {
+    if (demo_is_active() || !scan) return ROUTE_OK;
+    int redirect = scope_capture_policy() == CAPTURE_REDIRECT;
+    int remote = strcmp(ip, "*") != 0 && strcmp(ip, scan->local_ip) != 0 && strcmp(ip, scan->gateway_ip) != 0;
+    if (remote && redirect) scope_add(ip);
+    if (!full_monitor_is_on() && scan->local_iface[0]) scope_capture_start(scan, !remote);
+    if (!remote || scope_redirect_active(ip) || full_monitor_mirror_suspected()) return ROUTE_OK;
+    if (scope_capture_policy() == CAPTURE_MIRROR) return ROUTE_IMPOSSIBLE;
+    if (!redirect) return ROUTE_NEEDS_REDIRECT;
+    scope_capture_refresh(scan, 1);
+    return scope_redirect_active(ip) ? ROUTE_REDIRECTED : ROUTE_OK;
+}
+
+static int send_policy_ok(struct mg_connection *conn, const char *what, int route) {
+    static const char *const more[] = {
+        "",
+        ", but it has no effect yet: the device's traffic does not pass through Ashwire. It needs ARP redirection",
+        ". The device's traffic is now redirected through Ashwire (ARP)",
+        ", but it has no effect in SPAN / Mirror mode: Ashwire only sees a copy of the traffic",
+    };
+    char msg[256];
+    snprintf(msg, sizeof(msg), "%s%s", what, more[route]);
+    AiBuf b; ai_buf_init(&b);
+    int f = 1;
+    ai_buf_append_char(&b, '{');
+    web_jb_kv_bool(&b, &f, "ok", 1);
+    web_jb_kv_str(&b, &f, "message", msg);
+    web_jb_kv_bool(&b, &f, "needs_redirect", route == ROUTE_NEEDS_REDIRECT);
+    ai_buf_append_char(&b, '}');
+    int rc = web_send_buf(conn, 200, &b);
+    ai_buf_free(&b);
+    return rc;
+}
+
 static int handle_arbiter(struct mg_connection *conn, const WebReqCtx *ctx) {
     const char *m = ctx->method;
     const char *u = ctx->uri;
@@ -2502,25 +2541,14 @@ static int handle_arbiter(struct mg_connection *conn, const WebReqCtx *ctx) {
 
             /* Live enforcement bridge: remote LAN hosts need traffic routed via this
              * engine (MITM or SPAN) for DNS sinkhole / TCP RST / FORWARD DROP to act. */
-            if (rc >= 0 && !demo_is_active() && !arbiter_backend_active() && scan) {
-                int is_remote = (strcmp(use_ip, "*") != 0 &&
-                                 (!scan->local_ip[0] || strcmp(use_ip, scan->local_ip) != 0) &&
-                                 (!scan->gateway_ip[0] || strcmp(use_ip, scan->gateway_ip) != 0));
-                if (is_remote) {
-                    scope_add(use_ip);
-                    if (!arp_spoof_is_running() && !full_monitor_mirror_suspected()) {
-                        scope_capture_start_all(scan);
-                    }
-                } else if (full_monitor_get_mode() == 0 && scan->local_iface[0]) {
-                    full_monitor_start(scan->local_iface);
-                }
-            }
+            int route = rc >= 0 && !arbiter_backend_active() ? policy_route(use_ip, scan) : ROUTE_OK;
+            if (scope_capture_policy() == CAPTURE_MIRROR) route = ROUTE_OK;   /* answers are injected there */
             free(scan);
 
             web_auth_audit(&ctx->session, ctx->client_ip, "arbiter.rule_add", dom, use_ip, rc >= 0 ? 200 : 400);
             ai_json_free(body);
             if (rc < 0) return web_send_error(conn, 400, "Failed to add block rule");
-            return web_send_ok(conn, "Domain block rule added");
+            return send_policy_ok(conn, "Domain block rule added", route);
         }
     }
 
@@ -2620,22 +2648,13 @@ static int handle_arbiter(struct mg_connection *conn, const WebReqCtx *ctx) {
             }
 
             int rc = arbiter_ratelimit_set(ip, dn, up);
-            if (rc == ARB_RL_OK && !demo_is_active() && scan) {
-                int is_remote = ((!scan->local_ip[0] || strcmp(ip, scan->local_ip) != 0) &&
-                                 (!scan->gateway_ip[0] || strcmp(ip, scan->gateway_ip) != 0));
-                if (is_remote && (dn > 0 || up > 0)) {
-                    scope_add(ip);
-                    if (!arp_spoof_is_running() && !full_monitor_mirror_suspected()) {
-                        scope_capture_start_all(scan);
-                    }
-                }
-            }
+            int route = rc == ARB_RL_OK && (dn > 0 || up > 0) ? policy_route(ip, scan) : ROUTE_OK;
             free(scan);
             char p[96]; snprintf(p, sizeof(p), "{\"down\":%d,\"up\":%d}", dn, up);
             web_auth_audit(&ctx->session, ctx->client_ip, "arbiter.ratelimit_set", ip, p, rc == ARB_RL_OK ? 200 : 400);
             ai_json_free(body);
             if (rc != ARB_RL_OK) return web_send_error(conn, 400, arbiter_ratelimit_strerror(rc));
-            return web_send_ok(conn, "Rate limit applied");
+            return send_policy_ok(conn, "Rate limit applied", route);
         }
     }
 

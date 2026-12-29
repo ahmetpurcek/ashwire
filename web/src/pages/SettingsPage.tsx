@@ -4,6 +4,7 @@ import { Bell, Download, Key, Lock, ShieldCheck, UserPlus } from 'lucide-react';
 import { api } from '../lib/api';
 import { formatBytes, formatUnixTime } from '../lib/format';
 import type { SystemStatus } from '../lib/types';
+import { REDIRECT_RISK, devicesText, useConfirm } from '../components/ConfirmContext';
 import { useToast } from '../components/ToastContext';
 
 interface SettingsState {
@@ -67,6 +68,7 @@ interface UserRow {
 
 export function SettingsPage({ status, isAdmin }: { status: SystemStatus | null; isAdmin: boolean }) {
   const { push } = useToast();
+  const confirm = useConfirm();
   const [subTab, setSubTab] = useState<'general' | 'tls' | 'notifications' | 'access'>('general');
 
   const [settings, setSettings] = useState<SettingsState>({
@@ -172,6 +174,18 @@ export function SettingsPage({ status, isAdmin }: { status: SystemStatus | null;
               className="panel"
               onSubmit={async (e) => {
                 e.preventDefault();
+                const n = status?.redirect_candidates ?? 0;
+                if (
+                  settings.capture_mode === 'redirect' &&
+                  status?.capture_policy !== 'redirect' &&
+                  !(await confirm({
+                    title: 'Redirect the traffic of all watched devices?',
+                    description: `Applies while monitoring is on, now to ${devicesText(n)}, and to every device you watch later. ${REDIRECT_RISK}`,
+                    confirmLabel: 'Allow redirection',
+                    danger: true,
+                  }))
+                )
+                  return;
                 try {
                   await api.put('/api/settings', settings);
                   await api.post('/api/system/retention', { keep_days: settings.retention_days });
@@ -241,7 +255,8 @@ export function SettingsPage({ status, isAdmin }: { status: SystemStatus | null;
                   disabled={!isAdmin}
                 >
                   <option value="passive">Passive First (zero ARP disruption)</option>
-                  <option value="mirror">SPAN / Mirror Port Full DPI</option>
+                  <option value="mirror">SPAN / Mirror Port Full DPI (never redirects)</option>
+                  <option value="redirect">Redirect watched devices (ARP)</option>
                 </select>
               </div>
               <div className="kv-row settings-switch-row">
