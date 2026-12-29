@@ -979,6 +979,12 @@ int scanner_full_scan(void) {
     g_results.routers = g_results.computers = g_results.mobile = 0;
     g_results.iot = g_results.unknown = 0;
     g_results.high_risk = g_results.medium_risk = 0;
+    /* The first scan reports what joined while the engine was off, but only in
+     * a network that was seen before: elsewhere every device would be new. */
+    int known_here = 0;
+    for (int i = 0; g_results.scan_count == 1 && storage_is_ready() && !known_here && i < g_results.device_count; i++)
+        known_here = !g_results.devices[i].is_local && g_results.devices[i].mac[0] &&
+                     storage_get_device_first_seen(g_results.devices[i].mac) > 0;
     for (int i = 0; i < g_results.device_count; i++) {
         Device *d = &g_results.devices[i];
         if (d->is_gateway) g_results.routers++;
@@ -1002,7 +1008,7 @@ int scanner_full_scan(void) {
                 d->discovered_at = fs;
             int is_new_mac = storage_upsert_device(d->mac, d->ip, d->hostname,
                                                    d->vendor, "", d->type, d->last_seen);
-            if (is_new_mac == 1 && g_results.scan_count > 1) {
+            if (is_new_mac == 1 && (g_results.scan_count > 1 || known_here)) {
                 char ndet[192];
                 snprintf(ndet, sizeof(ndet), "New MAC %s (%s) joined on %s",
                          d->mac, d->vendor[0] ? d->vendor : "Unknown", d->ip);

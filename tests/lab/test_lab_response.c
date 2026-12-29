@@ -31,6 +31,12 @@ static const AegisEvent *event_for(const char *ip, const char *rule) {
     return NULL;
 }
 
+static int count_new(void) {
+    int n = aegis_get_events(g_ev, AEGIS_MAX_EVENTS), c = 0;
+    for (int i = 0; i < n; i++) c += strstr(g_ev[i].rule_name, "New Device") != NULL;
+    return c;
+}
+
 static int spoof_alert_for(const char *ip) {
     static IdsGuiAlert a[IDS_MAX_GUI_ALERTS];
     int n = ids_get_alerts_snapshot(a, IDS_MAX_GUI_ALERTS);
@@ -59,9 +65,83 @@ static void boot_after_downtime(void) {
     lab_engine_set_devices(&g_scan);
     lab_engine_advance(10);
     LAB_CHECK(event_for(lab_office[H_TV].ip, "New Device") != NULL, "yesterday's event was restored from disk");
-    LAB_KNOWN_DEFECT("AEGIS-DOWNTIME", event_for(lab_office[H_CAMERA].ip, "New Device") != NULL,
-                     "camera that joined during downtime (%s) was silently added to the trusted baseline",
-                     lab_office[H_CAMERA].mac);
+    const AegisEvent *e = event_for(lab_office[H_CAMERA].ip, "New Device");
+    LAB_CHECK(e && strstr(e->detail, "before Ashwire was started"),
+              "camera that joined during downtime (%s) is reported: %s", lab_office[H_CAMERA].mac, e ? e->detail : "-");
+    LAB_CHECK(count_new() == 2, "only the TV and the camera were ever reported (%d events)", count_new());
+}
+
+/* A laptop bag full of Ashwire opened in another office. */
+static void boot_elsewhere(void) {
+    lab_office_scan(&g_scan, H_DC);
+    for (int i = 0; i < g_scan.device_count; i++)
+        if (!g_scan.devices[i].is_local) g_scan.devices[i].mac[0] = '0', g_scan.devices[i].mac[1] = '4', g_scan.devices[i].mac[3] = 'e';
+    snprintf(g_scan.gateway_mac, sizeof(g_scan.gateway_mac), "%s", g_scan.devices[H_GW].mac);
+    lab_engine_set_devices(&g_scan);
+    lab_engine_advance(5);
+    LAB_CHECK(count_new() == 2, "a network without any known device is learned, not reported (%d events)", count_new());
+    Device *d = &g_scan.devices[g_scan.device_count++];
+    *d = g_scan.devices[1];
+    snprintf(d->ip, sizeof(d->ip), "192.168.50.77");
+    snprintf(d->mac, sizeof(d->mac), "0a:11:22:33:44:55");
+    d->is_gateway = d->is_local = 0;
+    lab_engine_set_devices(&g_scan);
+    const AegisEvent *e = event_for("192.168.50.77", "New Device");
+    LAB_CHECK(e && strstr(e->detail, "random address") && !strstr(e->detail, "before Ashwire"),
+              "a phone joining there is reported: %s", e ? e->detail : "-");
+}
+
+/* The gateway answers, everything else in the first look is new: a small office after a night. */
+static void boot_only_gateway(void) {
+    lab_office_scan(&g_scan, H_COUNT);
+    Device gw = g_scan.devices[H_GW], cam = g_scan.devices[H_COUNT - 1];
+    g_scan.device_count = 0;
+    char mac[MAX_MAC_LEN];
+    snprintf(mac, sizeof(mac), "%s", g_scan.gateway_mac);
+    g_scan.gateway_mac[0] = '\0';
+    snprintf(cam.ip, sizeof(cam.ip), "192.168.50.78");
+    snprintf(cam.mac, sizeof(cam.mac), "00:40:8c:01:02:03");
+    g_scan.devices[g_scan.device_count++] = cam;
+    lab_engine_set_devices(&g_scan);
+    LAB_CHECK(!event_for(cam.ip, "New Device"), "one unknown device and no gateway yet: no decision");
+    g_scan.devices[g_scan.device_count++] = gw;
+    snprintf(g_scan.gateway_mac, sizeof(g_scan.gateway_mac), "%s", mac);
+    lab_engine_set_devices(&g_scan);
+    LAB_CHECK(event_for(cam.ip, "New Device") != NULL, "the known gateway shows up: the other device is reported, not learned");
+}
+
+/* A large site: 600 devices, more than the old limit of 256. */
+static void boot_large(void) {
+    lab_office_scan(&g_scan, H_DC);
+    int base = count_new();
+    for (int i = 0; i < 600; i++) {
+        Device *d = &g_scan.devices[g_scan.device_count++];
+        *d = g_scan.devices[1];
+        d->is_gateway = d->is_local = 0;
+        snprintf(d->ip, sizeof(d->ip), "192.168.%d.%d", 60 + i / 200, 1 + i % 200);
+        snprintf(d->mac, sizeof(d->mac), "00:50:56:00:%02x:%02x", i >> 8, i & 255);
+    }
+    aegis_refresh_baseline(&g_scan);               /* "Trust current" */
+    AegisStats st;
+    aegis_get_stats(&st);
+    LAB_CHECK(st.baseline_count > 600, "all %d devices are remembered", st.baseline_count);
+    lab_engine_set_devices(&g_scan);
+    lab_engine_advance(10);
+    LAB_CHECK(count_new() == base, "none of 600 trusted devices is reported (%d -> %d)", base, count_new());
+}
+
+static void boot_large_again(void) {
+    int base = count_new();
+    lab_office_scan(&g_scan, H_DC);
+    for (int i = 0; i < 600; i += 2) {
+        Device *d = &g_scan.devices[g_scan.device_count++];
+        *d = g_scan.devices[1];
+        d->is_gateway = d->is_local = 0;
+        snprintf(d->ip, sizeof(d->ip), "192.168.%d.%d", 60 + i / 200, 1 + i % 200);
+        snprintf(d->mac, sizeof(d->mac), "00:50:56:00:%02X:%02X", i >> 8, i & 255);
+    }
+    lab_engine_set_devices(&g_scan);
+    LAB_CHECK(count_new() == base, "nor after a restart, in capitals (%d -> %d)", base, count_new());
 }
 
 static void boot_quarantine(void) {
@@ -351,6 +431,10 @@ int main(void) {
     lab_isolate("lab_response");
     lab_boot("boot 1: learn the network", boot_first, 0);
     lab_boot("boot 2: after downtime", boot_after_downtime, 0);
+    lab_boot("boot 2b: another network", boot_elsewhere, 0);
+    lab_boot("boot 2c: only the gateway is known", boot_only_gateway, 0);
+    lab_boot("boot 2d: a large site", boot_large, 1);
+    lab_boot("boot 2e: the large site after a crash", boot_large_again, 0);
     g_bad = &lab_office[H_LAPTOP2];
     lab_boot("boot 3: automatic quarantine, then a normal shutdown", boot_quarantine, 0);
     lab_boot("boot 4: seconds later, inside the 5 minute quarantine", boot_after_quarantine, 0);

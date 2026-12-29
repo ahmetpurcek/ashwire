@@ -222,6 +222,9 @@ int  ids_get_flows_snapshot(IdsFlowSnapshot *out, int max_count);
  * traffic with this machine do not count: those are seen from every device,
  * also when the switch hides everything else. */
 int  ids_host_traffic_seen(const char *ip);
+/* Frames the device sent by itself (IP, ARP requests; not ARP replies). Grows
+ * while the device is awake. Captured traffic only, not what agents report. */
+uint32_t ids_host_sent_count(const char *ip);
 /* Akış tablosu + host skorlarını sıfırlar */
 void ids_clear_host_data(void);
 /* Kapsam CIDR'i: "192.168.1.0/24" — verilmezse özel ağ aralıkları kullanılır */

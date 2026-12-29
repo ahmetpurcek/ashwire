@@ -9,6 +9,7 @@
 #include "agent_server.h"
 #include "platform.h"
 #include "scope_manager.h"
+#include "siphon_replay.h"
 #include "threat_intel.h"
 
 #include <pthread.h>
@@ -50,6 +51,31 @@ static const char *id_of(const char *ip) {
     for (int i = 0; i < n; i++)
         if (!strcmp(g_a[i].ip, ip)) return g_a[i].agent_id;
     return "";
+}
+
+/* Let `sec` engine seconds pass; every half minute `n` machines put a frame on
+ * the wire: op 1 = they ask for the gateway (awake), 2 = they only answer. */
+static ScanResults g_net;
+static void pass(int sec, int op, const char *const *ips, int n) {
+    for (int t = 0; t < sec; t += 30) {
+        LabCap *c = lab_cap_new((double)time(NULL), 5);
+        for (int i = 0; i < n; i++)
+            for (int d = 0; d < g_net.device_count; d++)
+                if (!strcmp(g_net.devices[d].ip, ips[i]))
+                    lab_arp(c, (double)time(NULL), op, g_net.devices[d].mac, ips[i], lab_office[H_GW].mac, lab_office[H_GW].ip);
+        char path[320];
+        SiphonReplayStats st;
+        lab_path(path, sizeof(path), "arp.pcap");
+        lab_cap_write(c, path);
+        if (n) siphon_replay_file(path, 0, 1, &st);
+        lab_engine_advance(30);
+    }
+}
+static int quiet_alerts(const char *ip, IdsGuiAlert *out) {
+    int n = ids_get_alerts_snapshot(g_all, IDS_MAX_GUI_ALERTS), c = 0;
+    for (int i = 0; i < n; i++)
+        if (strstr(g_all[i].sig_name, "Agent Stopped") && (!ip || !strcmp(g_all[i].src_ip, ip))) { c++; if (out) *out = g_all[i]; }
+    return c;
 }
 
 /* What a running agent does: a heartbeat every second. */
@@ -94,9 +120,28 @@ int main(void) {
     int before = lab_alert_count(NULL);
     tell(a2, "{\"type\":\"exec\",\"pid\":5000,\"ppid\":4990,\"proc\":\"setup.exe\",\"pproc\":\"explorer.exe\",\"user\":\"mert\","
              "\"exe\":\"C:\\\\Users\\\\mert\\\\AppData\\\\Local\\\\Temp\\\\is-8F2K1.tmp\\\\setup.exe\",\"cmdline\":\"setup.exe /SILENT\"}");
-    LAB_KNOWN_DEFECT("AGENT-TEMP", lab_alert_count(NULL) == before,
-                     "an ordinary installer raises \"%s\" [%s]",
-                     lab_alert_find("Suspicious Process Execution", &al) >= 0 ? al.sig_name : "-", al.severity);
+    LAB_CHECK(lab_alert_count(NULL) == before, "an ordinary installer raises nothing");
+    tell(a2, "{\"type\":\"conn\",\"src\":\"192.168.50.31\",\"sport\":50100,\"dst\":\"203.0.113.40\",\"dport\":443,\"proto\":6,"
+             "\"state\":\"ESTAB\",\"proc\":\"setup.exe\",\"pid\":5000,\"ppid\":4990,\"pproc\":\"explorer.exe\",\"user\":\"mert\","
+             "\"exe\":\"C:\\\\Users\\\\mert\\\\AppData\\\\Local\\\\Temp\\\\is-8F2K1.tmp\\\\setup.exe\"}");
+    LAB_CHECK(lab_alert_find("Temp Program Contacted", &al) >= 0 && !strcmp(al.severity, "LOW") &&
+              lab_alert_find("Suspicious Process Outbound", NULL) < 0, "its download is one LOW row: %s", al.description);
+    static const struct { const char *what, *json; } bad_temp[] = {
+        {"a document name with .exe behind it", "\"proc\":\"fatura.pdf.exe\",\"pproc\":\"explorer.exe\",\"exe\":\"C:\\\\Users\\\\mert\\\\AppData\\\\Local\\\\Temp\\\\fatura.pdf.exe\""},
+        {"a Windows system name in Temp", "\"proc\":\"svchost.exe\",\"pproc\":\"explorer.exe\",\"exe\":\"C:\\\\Windows\\\\Temp\\\\svchost.exe\""},
+        {"a program dropped by Word", "\"proc\":\"upd.exe\",\"pproc\":\"WINWORD.EXE\",\"exe\":\"C:\\\\Users\\\\mert\\\\AppData\\\\Local\\\\Temp\\\\upd.exe\""},
+        {"a program in shared memory", "\"proc\":\"kworker\",\"pproc\":\"bash\",\"exe\":\"/dev/shm/kworker\""},
+        {"a program dropped by the web server", "\"proc\":\"x\",\"pproc\":\"php-fpm\",\"exe\":\"/tmp/x\""},
+    };
+    for (unsigned i = 0; i < sizeof(bad_temp) / sizeof(bad_temp[0]); i++) {
+        char js[512];
+        AgentExecEvent ev[AGENT_MAX_EXEC_EVENTS];
+        snprintf(js, sizeof(js), "{\"type\":\"exec\",\"pid\":%u,\"ppid\":7,\"user\":\"mert\",\"cmdline\":\"-\",%s}", 6000 + i, bad_temp[i].json);
+        tell(a2, js);
+        int n = agent_server_get_exec_events(ev, AGENT_MAX_EXEC_EVENTS), flagged = 0;
+        for (int k = 0; k < n; k++) flagged |= ev[k].pid == 6000 + i && ev[k].suspicious;
+        LAB_CHECK(flagged && lab_alert_find("Suspicious Process Execution", &al) >= 0, "still reported: %s", bad_temp[i].what);
+    }
 
     lab_section("an agent may only speak for its own host");
     static const char feed[] = "198.51.100.200\n";
@@ -171,9 +216,9 @@ int main(void) {
         lab_agent_close(m2);
         g_beat = 0;
         pthread_join(th, NULL);
-        LabAgent *again = lab_agent_connect(PORT, TOKEN, &i1);   /* m1 is still open but silent */
-        LAB_CHECK(again != NULL, "after a cut connection the same machine gets back in");
-        lab_agent_close(again);
+        LabAgent *back = lab_agent_connect(PORT, TOKEN, &i1);   /* m1 is still open but silent */
+        LAB_CHECK(back != NULL, "after a cut connection the same machine gets back in");
+        lab_agent_close(back);
     }
     lab_agent_close(m1);
 
@@ -192,13 +237,66 @@ int main(void) {
     lab_agent_close(w);
 
     lab_section("an agent goes silent (killed, uninstalled, powered off)");
-    before = lab_alert_count(NULL);
+    g_net = scan;
+    const char *sleepy[] = {l2->ip};
     lab_agent_close(a2);
     LAB_WAIT(connected() == 1, 5000);
     LAB_CHECK(connected() == 1, "server noticed the disconnect");
-    lab_engine_advance(600);
-    LAB_KNOWN_DEFECT("AGENT-SILENT", lab_alert_count(NULL) > before,
-                     "no alert that %s stopped reporting", l2->hostname);
+    pass(900, 2, sleepy, 1);
+    LAB_CHECK(!quiet_alerts(NULL, NULL), "asleep or off: the network card answers ARP at most, no alert");
+    LAB_WAIT(connected() == 0, 3000);
+    LAB_CHECK(connected() == 0, "an open connection without a heartbeat is not listed as online");
+    pass(120, 1, sleepy, 1);
+    LAB_CHECK(quiet_alerts(l2->ip, &al) == 1 && !strcmp(al.severity, "HIGH"),
+              "machine up, agent gone after it had reported an attack: %s [%s]", al.description, al.severity);
+
+    static LabAgentId crowd[12];
+    static char names[12][24], addr[12][16], macs[12][18];
+    const char *up[12];
+    LabAgent *ca[12];
+    for (int i = 0; i < 12; i++) {
+        snprintf(names[i], sizeof(names[i]), "desk-%02d", i);
+        snprintf(addr[i], sizeof(addr[i]), "192.168.50.%d", 200 + i);
+        snprintf(macs[i], sizeof(macs[i]), "02:00:00:00:07:%02x", i);
+        crowd[i] = (LabAgentId){names[i], "windows", addr[i], macs[i]};
+        up[i] = addr[i];
+        Device *d = &g_net.devices[g_net.device_count++];
+        *d = g_net.devices[H_LAPTOP2];
+        snprintf(d->ip, sizeof(d->ip), "%s", addr[i]);
+        snprintf(d->mac, sizeof(d->mac), "%s", macs[i]);
+    }
+    lab_engine_set_devices(&g_net);
+    ca[0] = lab_agent_connect(PORT, TOKEN, &crowd[0]);
+    ca[1] = lab_agent_connect(PORT, TOKEN, &crowd[1]);
+    ca[2] = lab_agent_connect(PORT, TOKEN, &crowd[2]);
+    pass(60, 1, up, 3);
+    lab_agent_close(ca[0]);
+    lab_agent_close(ca[1]);
+    lab_agent_close(ca[2]);
+    LAB_WAIT(connected() == 0, 5000);
+    pass(210, 1, up, 3);
+    LAB_CHECK(!quiet_alerts(addr[0], NULL), "an update or a restart of a few minutes is no alert");
+    LabAgentId reinst = {names[1], "windows", addr[1], macs[1], .id = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+                         .key = "2222222222222222222222222222222222222222222222222222222222222222"};
+    LabAgent *ri = lab_agent_connect(PORT, TOKEN, &reinst);
+    snprintf(g_net.devices[g_net.device_count - 10].mac, 18, "02:00:00:00:08:02");   /* DHCP gave desk-02's address away */
+    lab_engine_set_devices(&g_net);
+    pass(240, 1, up, 3);
+    LAB_CHECK(quiet_alerts(addr[0], &al) == 1 && !strcmp(al.severity, "MEDIUM"), "%s [%s]", al.description, al.severity);
+    LAB_CHECK(ri && !quiet_alerts(addr[1], NULL), "reinstalled with a new identity: not reported");
+    LAB_CHECK(!quiet_alerts(addr[2], NULL), "address now used by another device: not reported");
+    lab_agent_close(ri);
+
+    for (int i = 3; i < 12; i++) ca[i] = lab_agent_connect(PORT, TOKEN, &crowd[i]);
+    pass(60, 1, up + 3, 9);
+    for (int i = 3; i < 12; i++) lab_agent_close(ca[i]);
+    LAB_WAIT(connected() == 0, 5000);
+    pass(420, 1, up + 3, 9);
+    LAB_CHECK(quiet_alerts(addr[1], NULL) == 1, "the new agent on desk-01 went quiet later: one alert, none for its old identity");
+    int rows = 0;
+    for (int i = 3; i < 12; i++) rows += quiet_alerts(addr[i], NULL);
+    LAB_CHECK(rows == 1 && lab_alert_find("Agent Stopped Reporting (Many)", &al) >= 0,
+              "nine at once are one alert: %s [%s]", al.description, al.severity);
 
     lab_agent_close(a1);
     lab_section("the server restarts");
@@ -209,6 +307,10 @@ int main(void) {
     agent_server_init();
     LAB_CHECK(agent_server_start("127.0.0.1", PORT, TOKEN) == 0 && kept[0] && !strcmp(kept, id_of(l1->ip)), "known agents are still listed");
     LAB_CHECK(!lab_agent_connect(PORT, TOKEN, &thief) && !strcmp(lab_agent_refusal(), "identity_mismatch"), "a stolen id is still refused");
+    pass(420, 1, up, 1);
+    int again = 0, m = agent_server_get_agents(g_a, AGENT_MAX_HOSTS);
+    for (int i = 0; i < m; i++) if (!strcmp(g_a[i].hostname, names[0])) again = (int)g_a[i].alerts_raised;
+    LAB_CHECK(again == 0, "a silence already reported is not reported again after a restart");
     a1 = lab_agent_connect(PORT, TOKEN, &id1);
     LAB_CHECK(a1 && agent_server_forget(kept) == -2, "the real one reconnects; a connected agent cannot be removed");
     lab_agent_close(a1);

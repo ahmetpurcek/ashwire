@@ -26,7 +26,7 @@
 #define AEGIS_MAX_RULES      64
 #define AEGIS_MAX_EVENTS     256
 #define AEGIS_MAX_SAFELIST   64
-#define AEGIS_MAX_BASELINE   256
+#define AEGIS_MAX_BASELINE   8192   /* known devices; twice the largest scan */
 
 /* ===== Calisma Modlari ===== */
 typedef enum {
@@ -191,7 +191,6 @@ int  aegis_safelist_remove(int index);
 int  aegis_is_protected(const char *ip, const char *mac,
                         const char *gw_ip, const char *local_ip);
 void aegis_refresh_baseline(const ScanResults *scan);
-int  aegis_get_baseline_macs(char out[][MAX_MAC_LEN], int max_count);
 
 /* ===== Periyodik Degerlendirme & TTL Motoru ===== */
 void aegis_tick(const ScanResults *scan);

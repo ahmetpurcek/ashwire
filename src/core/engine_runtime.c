@@ -179,6 +179,7 @@ void engine_runtime_tick(double now_sec) {
             }
 
             scope_capture_refresh(snap, 0);
+            if (!demo_is_active()) agent_server_check_silent(snap, now_sec);
             /* After the first AEGIS round, which ends what expired while the engine was off. */
             if (g_last_aegis_ts != 0.0) restore_tick(snap);
             free(snap);

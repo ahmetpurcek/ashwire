@@ -56,6 +56,11 @@ typedef struct {
     int            known_listen_n;
     int            baseline_ticks;
     int            baseline_done;
+    int            quiet_told;     /* the current silence was reported; survives a restart */
+    int            awake;          /* checks in which the machine itself was still sending */
+    uint32_t       sent_then;
+    uint64_t       events_then, alerts_then;
+    double         quiet_since, alert_at;
 } AgentSlot;
 
 typedef struct {
@@ -237,6 +242,44 @@ static int as_readline(int fd, void *ssl_ptr, char *out, size_t outsz, _Atomic i
     return (int)len;
 }
 
+static int as_in_list(const char *s, const char *const *list) {
+    for (; *list; list++) if (strcasecmp(s, *list) == 0) return 1;
+    return 0;
+}
+
+/* Installers and updaters unpack themselves into the temp directory and run
+ * from there, so the place alone proves nothing.
+ * 0 = elsewhere, 1 = ordinary temp directory, 2 = with a second sign of an attack */
+static int as_temp_level(const char *exe, const char *proc, const char *pproc) {
+    static const char *const k_system[] = {
+        "svchost.exe", "lsass.exe", "csrss.exe", "smss.exe", "wininit.exe", "winlogon.exe", "services.exe",
+        "explorer.exe", "taskhostw.exe", "spoolsv.exe", "conhost.exe", "dllhost.exe", "runtimebroker.exe",
+        "sshd", "systemd", "cron", "crond", "launchd", NULL
+    };
+    static const char *const k_openers[] = {      /* documents and scripts, not software deployment */
+        "winword.exe", "excel.exe", "powerpnt.exe", "outlook.exe", "onenote.exe", "acrord32.exe", "acrobat.exe",
+        "mshta.exe", "wscript.exe", "cscript.exe", "rundll32.exe", "regsvr32.exe",
+        "nginx", "apache2", "httpd", "php-fpm", "php", "w3wp.exe", "sqlservr.exe", "mysqld", "postgres", NULL
+    };
+    static const char *const k_docs[] = {
+        ".pdf.", ".doc.", ".docx.", ".xls.", ".xlsx.", ".jpg.", ".png.", ".txt.", ".zip.", NULL
+    };
+    if (!exe || !exe[0]) return 0;
+    if (strstr(exe, "/dev/shm/") || strcasestr(exe, "\\users\\public\\")) return 2;
+    if (!strstr(exe, "/tmp/") && !strcasestr(exe, "\\temp\\")) return 0;
+    const char *base = exe;
+    for (const char *p = exe; *p; p++) if (*p == '/' || *p == '\\') base = p + 1;
+    if (base[0] == '.' || as_in_list(base, k_system) || (proc && as_in_list(proc, k_system)) ||
+        (pproc && as_in_list(pproc, k_openers))) return 2;
+    size_t n = strlen(base);
+    if (n > 4 && (!strcasecmp(base + n - 4, ".exe") || !strcasecmp(base + n - 4, ".scr") || !strcasecmp(base + n - 4, ".com")))
+        for (int i = 0; k_docs[i]; i++) {
+            size_t dl = strlen(k_docs[i]);
+            if (n >= dl + 3 && strncasecmp(base + n - 3 - dl, k_docs[i], dl) == 0) return 2;   /* invoice.pdf.exe */
+        }
+    return 1;
+}
+
 static int as_is_suspicious_proc(const char *proc, const char *exe) {
     if (exe && exe[0]) {
         if (strstr(exe, "/tmp/") || strstr(exe, "/dev/shm/") || strstr(exe, "/var/tmp/") ||
@@ -384,8 +427,9 @@ static void as_registry_save_locked(void) {
     for (int i = 0; i < AGENT_MAX_HOSTS; i++) {
         const AgentHostInfo *a = &g_as_agents[i].info;
         if (!a->active) continue;
-        fprintf(f, "%s\t%s\t%lld\t%lld\t%s\t%s\t%s\t%s\n", a->agent_id, g_as_agents[i].key,
-                (long long)a->first_seen, (long long)a->last_seen, a->os, a->ip, a->mac, a->hostname);
+        fprintf(f, "%s\t%s\t%lld\t%lld\t%s\t%s\t%s\t%s\t%d\n", a->agent_id, g_as_agents[i].key,
+                (long long)a->first_seen, (long long)a->last_seen, a->os, a->ip, a->mac, a->hostname,
+                g_as_agents[i].quiet_told);
     }
     int bad = ferror(f);
     if (fclose(f) != 0 || bad || rename(tmp, path) != 0) remove(tmp);
@@ -398,14 +442,15 @@ static void as_registry_load_locked(void) {
     if (!f) return;
     for (int n = 0; n < AGENT_MAX_HOSTS && fgets(line, sizeof(line), f);) {
         line[strcspn(line, "\r\n")] = '\0';
-        char *rest = line, *v[8];
+        char *rest = line, *v[9] = {0};
         int k = 0;
-        while (k < 8 && (v[k] = strsep(&rest, "\t"))) k++;
+        while (k < 9 && (v[k] = strsep(&rest, "\t"))) k++;
         if (k < 8 || !v[0][0]) continue;
         AgentSlot *s = &g_as_agents[n++];
         s->info.active = 1;
         s->info.first_seen = (time_t)atoll(v[2]);
         s->info.last_seen = (time_t)atoll(v[3]);
+        s->quiet_told = k > 8 && v[8][0] == '1';
         snprintf(s->info.agent_id, sizeof(s->info.agent_id), "%s", v[0]);
         snprintf(s->key, sizeof(s->key), "%s", v[1]);
         snprintf(s->info.os, sizeof(s->info.os), "%s", v[4]);
@@ -639,16 +684,20 @@ static void as_handle_event(int slot_idx, const char *line) {
             platform_mutex_unlock(&g_as_lock);
         } else if (dir == IDS_DIR_OUTBOUND &&
                    (as_is_suspicious_proc(proc, exe) || as_is_suspicious_cmdline(cmdline))) {
+            /* An installer that fetches its files over the web is listed, not escalated. */
+            int plain = as_temp_level(exe, proc, pproc) == 1 && !as_is_suspicious_proc(proc, NULL) &&
+                        !as_is_suspicious_cmdline(cmdline) && ((int)dp == 443 || (int)dp == 80);
             IdsGuiAlert al;
             memset(&al, 0, sizeof(al));
-            snprintf(al.sig_name, sizeof(al.sig_name), "Suspicious Process Outbound");
+            snprintf(al.sig_name, sizeof(al.sig_name), "%s",
+                     plain ? "Temp Program Contacted Internet" : "Suspicious Process Outbound");
             snprintf(al.src_ip, sizeof(al.src_ip), "%.45s", sip);
             snprintf(al.dst_ip, sizeof(al.dst_ip), "%.45s", dip);
             al.src_port = (uint16_t)sp;
             al.dst_port = (uint16_t)dp;
-            al.score = 0.85;
-            snprintf(al.severity, sizeof(al.severity), "HIGH");
-            al.confidence = 88;
+            al.score = plain ? 0.25 : 0.85;
+            snprintf(al.severity, sizeof(al.severity), "%s", plain ? "LOW" : "HIGH");
+            al.confidence = plain ? 40 : 88;
             al.direction = dir;
             snprintf(al.mitre_tactic, sizeof(al.mitre_tactic), "Execution");
             snprintf(al.mitre_id, sizeof(al.mitre_id), "T1059");
@@ -657,7 +706,8 @@ static void as_handle_event(int slot_idx, const char *line) {
             al.process_pid = (uint32_t)pid;
             snprintf(al.username, sizeof(al.username), "%.31s", user);
             snprintf(al.description, sizeof(al.description),
-                     "LOLBin/suspicious outbound: %s (pid=%u parent=%s/%u%s%.40s)",
+                     "%s: %s (pid=%u parent=%s/%u%s%.40s)",
+                     plain ? "Runs from a temp folder, as installers do" : "LOLBin/suspicious outbound",
                      proc[0] ? proc : "?", (unsigned)pid, pproc[0] ? pproc : "?", (unsigned)ppid,
                      cmdline[0] ? " cmd=" : "", cmdline[0] ? cmdline : "");
             ids_ingest_remote_alert(&al);
@@ -686,8 +736,7 @@ static void as_handle_event(int slot_idx, const char *line) {
 
         int bad_cmd = as_is_suspicious_cmdline(ev.cmdline);
         int bad_tree = as_is_suspicious_parent_child(ev.pproc, ev.proc);
-        int bad_tmp = (ev.exe[0] && (strstr(ev.exe, "/tmp/") || strstr(ev.exe, "/dev/shm/") ||
-                                     strcasestr(ev.exe, "\\temp\\") || strcasestr(ev.exe, "\\users\\public\\")));
+        int bad_tmp = as_temp_level(ev.exe, ev.proc, ev.pproc) == 2;
         ev.suspicious = (bad_cmd || bad_tree || bad_tmp) ? 1 : 0;
 
         platform_mutex_lock(&g_as_lock);
@@ -1284,6 +1333,107 @@ int agent_server_forget(const char *agent_id) {
     }
     platform_mutex_unlock(&g_as_lock);
     return rc;
+}
+
+/* ---- agents that stop reporting ---- */
+
+#define AS_QUIET_SEC 300.0    /* longer than an update or a restart of the machine */
+#define AS_CHECK_SEC 30.0
+#define AS_AWAKE_MIN 2        /* checks in which the machine was still sending */
+#define AS_QUIET_ONE 5        /* more at once: one common cause, one alert */
+
+typedef struct { char ip[46], host[48]; int minutes, after_alert; } AgentQuiet;
+
+static void as_alert_quiet(const AgentQuiet *q, int n) {
+    IdsGuiAlert al;
+    memset(&al, 0, sizeof(al));
+    int many = n > 1, grave = many || q->after_alert;
+    snprintf(al.sig_name, sizeof(al.sig_name), many ? "Agent Stopped Reporting (Many)" : "Agent Stopped Reporting");
+    snprintf(al.src_ip, sizeof(al.src_ip), "%.45s", q->ip);
+    snprintf(al.dst_ip, sizeof(al.dst_ip), "0.0.0.0");
+    al.score = grave ? 0.75 : 0.55;
+    snprintf(al.severity, sizeof(al.severity), "%s", grave ? "HIGH" : "MEDIUM");
+    al.confidence = grave ? 75 : 65;
+    al.direction = IDS_DIR_LATERAL;
+    snprintf(al.mitre_tactic, sizeof(al.mitre_tactic), "Defense Evasion");
+    snprintf(al.mitre_id, sizeof(al.mitre_id), "T1562.001");
+    snprintf(al.sensor_id, sizeof(al.sensor_id), "local");
+    if (many)
+        snprintf(al.description, sizeof(al.description),
+                 "%d agents went quiet at once, machines are up (%.16s, %.16s ...): network, token or firewall change?",
+                 n, q[0].host, q[1].host);
+    else
+        snprintf(al.description, sizeof(al.description),
+                 "%.30s is up, but its agent is quiet for %d min%s: stopped, removed or blocked?",
+                 q->host, q->minutes, q->after_alert ? ", soon after an alert" : "");
+    ids_ingest_remote_alert(&al);
+}
+
+static int as_is_this_machine(const AgentHostInfo *a, const ScanResults *scan) {
+    return as_is_loopback_ip(a->ip) || (scan->local_ip[0] && strcmp(a->ip, scan->local_ip) == 0);
+}
+
+/* The agent's own machine at the address we know: not another one that got it from DHCP. */
+static int as_machine_there(const AgentHostInfo *a, const ScanResults *scan) {
+    if (as_is_this_machine(a, scan)) return 1;
+    for (int i = 0; i < scan->device_count; i++)
+        if (strcmp(scan->devices[i].ip, a->ip) == 0)
+            return !a->mac[0] || !scan->devices[i].mac[0] || strcasecmp(scan->devices[i].mac, a->mac) == 0;
+    return 0;
+}
+
+void agent_server_check_silent(const ScanResults *scan, double now) {
+    static double last;
+    static AgentQuiet due[AGENT_MAX_HOSTS];
+    if (!scan || !g_as_lock_init || !g_as_run) { last = 0.0; return; }
+    if (last != 0.0 && now - last < AS_CHECK_SEC) return;
+    int fresh = last == 0.0, n = 0, save = 0;
+    last = now;
+    platform_mutex_lock(&g_as_lock);
+    for (int i = 0; i < AGENT_MAX_HOSTS; i++) {
+        AgentSlot *s = &g_as_agents[i];
+        AgentHostInfo *a = &s->info;
+        if (!a->active) continue;
+        uint32_t sent = ids_host_sent_count(a->ip);
+        if (a->alerts_raised != s->alerts_then) s->alert_at = now;
+        s->alerts_then = a->alerts_raised;
+        if (fresh || s->quiet_since == 0.0 || a->events_rx != s->events_then) {
+            if (a->events_rx != s->events_then && s->quiet_told) { s->quiet_told = 0; save = 1; }
+            s->events_then = a->events_rx;
+            s->quiet_since = now;
+            s->sent_then = sent;
+            s->awake = 0;
+            continue;
+        }
+        if (sent > s->sent_then || as_is_this_machine(a, scan)) s->awake++;
+        s->sent_then = sent;
+        if (now - s->quiet_since < AS_QUIET_SEC) {
+            if (now - s->quiet_since < AS_QUIET_SEC / 2) s->awake = 0;   /* it may still have been shutting down */
+            continue;
+        }
+        if (s->active_fd >= 0) shutdown(s->active_fd, SHUT_RDWR);        /* a dead connection is not "online" */
+        if (s->quiet_told || s->awake < AS_AWAKE_MIN || !as_machine_there(a, scan)) continue;
+        int replaced = 0;                                                /* reinstalled: a new identity, same machine */
+        for (int k = 0; k < AGENT_MAX_HOSTS && !replaced; k++) {
+            const AgentHostInfo *o = &g_as_agents[k].info;
+            replaced = k != i && o->active && strcmp(o->ip, a->ip) == 0 &&
+                       (o->connected || o->last_seen > a->last_seen || (o->last_seen == a->last_seen && k > i));
+        }
+        if (replaced) continue;
+        s->quiet_told = save = 1;
+        AgentQuiet *q = &due[n++];
+        snprintf(q->ip, sizeof(q->ip), "%s", a->ip);
+        snprintf(q->host, sizeof(q->host), "%s", a->hostname);
+        q->minutes = (int)((now - s->quiet_since) / 60.0);
+        q->after_alert = s->alert_at != 0.0 && s->quiet_since - s->alert_at < 3600.0;
+        a->alerts_raised++;
+        s->alerts_then++;
+        g_as_alerts++;
+    }
+    if (save) as_registry_save_locked();
+    platform_mutex_unlock(&g_as_lock);
+    if (n > AS_QUIET_ONE) as_alert_quiet(due, n);
+    else for (int i = 0; i < n; i++) as_alert_quiet(&due[i], 1);
 }
 
 int agent_server_start(const char *bind_ip, int port, const char *token) {

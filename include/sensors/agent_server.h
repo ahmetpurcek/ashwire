@@ -15,6 +15,8 @@
 #include <stdint.h>
 #include <time.h>
 
+#include "arp_scanner.h"
+
 #define AGENT_MAX_HOSTS       512
 #define AGENT_MAX_EXEC_EVENTS 128
 
@@ -82,6 +84,9 @@ void agent_server_stop(void);
 
 /* Immediately disconnect any live mTLS agent whose certificate was revoked */
 int  agent_server_disconnect_revoked(void);
+
+/* Engine tick: report agents that went quiet although their machine is up. */
+void agent_server_check_silent(const ScanResults *scan, double now_mono);
 
 /* Drop the record of an agent that is gone. 0 done, -1 unknown, -2 still connected. */
 int  agent_server_forget(const char *agent_id);

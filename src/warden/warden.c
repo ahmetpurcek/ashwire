@@ -1910,7 +1910,8 @@ static uint32_t ids_sig_flags(const char *sig) {
     if (!sig) return IDS_F_SCAN;
     /* Observations without proof of an attack put no label on the device. */
     if (strncmp(sig, "Beaconing (", 11) == 0 || strncmp(sig, "Large Upload (", 14) == 0 ||
-        strncmp(sig, "Agent Identity", 14) == 0) return 0;
+        strncmp(sig, "Agent Identity", 14) == 0 || strncmp(sig, "Agent Stopped", 13) == 0 ||
+        strncmp(sig, "Temp Program", 12) == 0) return 0;
     if (strstr(sig, "Credential") || strstr(sig, "Kimlik Bilgisi")) return IDS_F_CRED;
     if (strstr(sig, "DHCP")) return IDS_F_DHCP;
     if (strstr(sig, "Brute")) return IDS_F_BRUTEFORCE;
@@ -2459,7 +2460,7 @@ static void ids_hostname_from_mdns(const IdsPktInfo *pi) {
 #define IDS_SEEN_MAX   4096   /* power of 2 */
 #define IDS_SEEN_PROBE 16
 #define IDS_SEEN_TTL   86400
-typedef struct { uint32_t ip; time_t last; } IdsSeen;
+typedef struct { uint32_t ip; uint32_t sent; time_t last; } IdsSeen;   /* sent: frames of its own */
 static IdsSeen g_seen[IDS_SEEN_MAX];
 static uint32_t ids_demo_parse_ip(const char *ip);
 
@@ -2474,6 +2475,7 @@ static IdsSeen *ids_seen_slot(uint32_t ip, int create) {
     if (!create) return NULL;
     old->ip = ip;
     old->last = 0;
+    old->sent = 0;
     return old;
 }
 
@@ -2495,8 +2497,26 @@ int ids_host_traffic_seen(const char *ip) {
     return seen;
 }
 
+/* A sleeping computer is left out on purpose: its network card still answers
+ * ARP, but asks for nothing and sends no IP. */
+static void ids_sent_mark(const IdsPktInfo *pi) {
+    uint32_t ip = pi->is_arp ? (pi->arp_opcode == 1 ? pi->arp_sender_ip : 0) : pi->is_ipv4 ? pi->src_ip : 0;
+    if (ip && !g_ids_sandbox_mode && ip != g_local_ip && ids_ip_in_scope(ip)) ids_seen_slot(ip, 1)->sent++;
+}
+
+uint32_t ids_host_sent_count(const char *ip) {
+    uint32_t raw = ids_demo_parse_ip(ip);
+    if (!raw) return 0;
+    ids_lock();
+    const IdsSeen *s = ids_seen_slot(raw, 0);
+    uint32_t n = s ? s->sent : 0;
+    ids_unlock();
+    return n;
+}
+
 /* Her pakette çağrılır: akış sayacını ve host istatistiklerini günceller */
 static void ids_flow_update(const IdsPktInfo *pi, const PacketRecord *pkt) {
+    ids_sent_mark(pi);
     if (pi->is_arp) {
         /* ARP: akış yok; yalnızca host görünürlüğü (last_seen) */
         if (pi->arp_sender_ip && ids_ip_in_scope(pi->arp_sender_ip)) {

@@ -61,9 +61,19 @@ static int                 g_ag_next_ev_id = 1;
 static AegisSafeEntry      g_ag_safe[AEGIS_MAX_SAFELIST];
 static int                 g_ag_safe_n = 0;
 
-static char                g_ag_base_macs[AEGIS_MAX_BASELINE][MAX_MAC_LEN];
+/* Devices that are not new any more. Kept in the database, so that a device
+ * which joins while the engine is off is still new at the next start. */
+typedef struct { uint64_t mac; time_t seen; } AgKnown;
+#define AG_KNOWN_SLOTS (AEGIS_MAX_BASELINE * 2)      /* power of 2 */
+#define AG_KNOWN_SAVE_SEC 86400
+static AgKnown             g_ag_known[AG_KNOWN_SLOTS];   /* mac 0 = free */
 static int                 g_ag_base_n = 0;
 static int                 g_ag_base_ready = 0;
+static int                 g_ag_base_persist = 0;
+static int                 g_ag_first_look = 0;      /* nothing was compared since the start */
+static char                g_ag_net_gw[MAX_MAC_LEN]; /* gateway of the network that was recognised */
+static int                 g_ag_net_ok = 0;
+static double              g_ag_net_wait = 0.0;
 
 static AgCooldown          g_ag_cools[AG_COOL_MAX];
 static int                 g_ag_cool_n = 0;
@@ -1133,6 +1143,153 @@ static void *ag_worker_thread_fn(void *arg) {
 }
 
 /* ===== Yasam Dongusu ===== */
+/* ===== Known devices ===== */
+static uint64_t ag_mac_key(const char *mac) {
+    unsigned b[6];
+    if (!mac || sscanf(mac, "%2x%*1[:-]%2x%*1[:-]%2x%*1[:-]%2x%*1[:-]%2x%*1[:-]%2x",
+                       &b[0], &b[1], &b[2], &b[3], &b[4], &b[5]) != 6) return 0;
+    uint64_t k = 0;
+    for (int i = 0; i < 6; i++) k = k << 8 | b[i];
+    return k;
+}
+
+static AgKnown *ag_known_slot(uint64_t key) {        /* its slot, or the free one it would take */
+    uint32_t i = (uint32_t)((key * 0x9E3779B97F4A7C15ull) >> 40);
+    while (g_ag_known[i % AG_KNOWN_SLOTS].mac && g_ag_known[i % AG_KNOWN_SLOTS].mac != key) i++;
+    return &g_ag_known[i % AG_KNOWN_SLOTS];
+}
+
+static int ag_known_has(const char *mac) {
+    uint64_t key = ag_mac_key(mac);
+    return key && ag_known_slot(key)->mac;
+}
+
+static void ag_known_drop_oldest(void) {
+    int old = -1;
+    for (int i = 0; i < AG_KNOWN_SLOTS; i++)
+        if (g_ag_known[i].mac && (old < 0 || g_ag_known[i].seen < g_ag_known[old].seen)) old = i;
+    if (old < 0) return;
+    if (g_ag_base_persist) {
+        char key[MAX_MAC_LEN];
+        uint64_t m = g_ag_known[old].mac;
+        snprintf(key, sizeof(key), "%02x:%02x:%02x:%02x:%02x:%02x", (unsigned)(m >> 40 & 255), (unsigned)(m >> 32 & 255),
+                 (unsigned)(m >> 24 & 255), (unsigned)(m >> 16 & 255), (unsigned)(m >> 8 & 255), (unsigned)(m & 255));
+        storage_state_delete("known_mac", key);
+    }
+    g_ag_known[old].mac = 0;
+    g_ag_base_n--;
+    /* entries behind the hole may have been pushed past it */
+    for (int i = (old + 1) % AG_KNOWN_SLOTS; g_ag_known[i].mac; i = (i + 1) % AG_KNOWN_SLOTS) {
+        AgKnown k = g_ag_known[i];
+        g_ag_known[i].mac = 0;
+        *ag_known_slot(k.mac) = k;
+    }
+}
+
+/* Under g_ag_lock. 1 = the record has to be written (new, or not written for a day). */
+static int ag_known_add_locked(const char *mac, time_t seen) {
+    uint64_t key = ag_mac_key(mac);
+    if (!key) return 0;
+    AgKnown *k = ag_known_slot(key);
+    if (k->mac) {
+        if (seen - k->seen < AG_KNOWN_SAVE_SEC) return 0;
+        k->seen = seen;
+        return 1;
+    }
+    if (g_ag_base_n >= AEGIS_MAX_BASELINE) {
+        ag_known_drop_oldest();
+        k = ag_known_slot(key);
+    }
+    k->mac = key;
+    k->seen = seen;
+    g_ag_base_n++;
+    return 1;
+}
+
+static void ag_known_save(const char *mac) {
+    char key[MAX_MAC_LEN];
+    if (!g_ag_base_persist) return;
+    snprintf(key, sizeof(key), "%s", mac);
+    for (char *c = key; *c; c++) *c = *c == '-' ? ':' : (char)tolower((unsigned char)*c);
+    storage_state_put("known_mac", key, "");
+}
+
+static void ag_known_load(void) {
+    memset(g_ag_known, 0, sizeof(g_ag_known));
+    g_ag_base_n = g_ag_base_ready = g_ag_net_ok = 0;
+    g_ag_net_wait = 0.0;
+    g_ag_base_persist = !demo_is_active() && storage_is_ready();
+    if (!g_ag_base_persist) return;
+    StorageState *st = calloc(AEGIS_MAX_BASELINE, sizeof(*st));
+    int n = st ? storage_state_load("known_mac", NULL, st, AEGIS_MAX_BASELINE) : 0;
+    for (int i = 0; i < n; i++) ag_known_add_locked(st[i].key, st[i].created_at);
+    free(st);
+    if (n == 0) {
+        /* First start of a version that keeps this list: the inventory already
+         * says which devices were here before. */
+        StorageDeviceRecord *dv = calloc(AEGIS_MAX_BASELINE, sizeof(*dv));
+        n = dv ? storage_load_devices(dv, AEGIS_MAX_BASELINE) : 0;
+        for (int i = 0; i < n; i++)
+            if (ag_known_add_locked(dv[i].mac, dv[i].last_seen)) ag_known_save(dv[i].mac);
+        free(dv);
+    }
+    g_ag_base_ready = g_ag_base_n > 0;
+    g_ag_first_look = g_ag_base_ready;
+}
+
+static void ag_known_learn(const ScanResults *scan) {
+    time_t now = time(NULL);
+    for (int i = 0; i < scan->device_count; i++) {
+        platform_mutex_lock(&g_ag_lock);
+        int save = ag_known_add_locked(scan->devices[i].mac, now);
+        platform_mutex_unlock(&g_ag_lock);
+        if (save) ag_known_save(scan->devices[i].mac);
+    }
+    platform_mutex_lock(&g_ag_lock);
+    if (g_ag_base_n > 0) g_ag_base_ready = 1;
+    g_ag_net_ok = g_ag_base_ready;
+    g_ag_first_look = 0;
+    snprintf(g_ag_net_gw, sizeof(g_ag_net_gw), "%s", scan->gateway_mac);
+    platform_mutex_unlock(&g_ag_lock);
+}
+
+/* Is this a network whose devices we know? One known device is enough. In a
+ * network without any, everything would be "new": it is learned instead.
+ * 1 = devices can be compared now. */
+static int ag_network_known(const ScanResults *scan, double now_mono) {
+    platform_mutex_lock(&g_ag_lock);
+    int ready = g_ag_base_ready, others = 0, known = ag_known_has(scan->gateway_mac);
+    if (ready && g_ag_net_ok && (!scan->gateway_mac[0] || strcasecmp(g_ag_net_gw, scan->gateway_mac) == 0)) {
+        platform_mutex_unlock(&g_ag_lock);
+        return 1;
+    }
+    for (int i = 0; i < scan->device_count; i++) {
+        const Device *d = &scan->devices[i];
+        if (d->is_local || !d->mac[0] || strcmp(d->ip, scan->local_ip) == 0) continue;
+        others++;
+        known += ag_known_has(d->mac);
+    }
+    if (ready && known) {
+        g_ag_net_ok = 1;
+        g_ag_net_wait = 0.0;
+        snprintf(g_ag_net_gw, sizeof(g_ag_net_gw), "%s", scan->gateway_mac);
+    } else if (ready && (!others || !scan->gateway_mac[0])) {
+        /* Too little to tell: the first scan may still be incomplete. */
+        if (g_ag_net_wait == 0.0) g_ag_net_wait = now_mono;
+        if (!others || now_mono - g_ag_net_wait < 60.0) {
+            platform_mutex_unlock(&g_ag_lock);
+            return 0;
+        }
+    }
+    platform_mutex_unlock(&g_ag_lock);
+    if (ready && known) return 1;
+    if (ready)
+        fprintf(stderr, "[AEGIS] No known device in this network (gateway %s): learning %d devices\n",
+                scan->gateway_mac[0] ? scan->gateway_mac : "unknown", scan->device_count);
+    ag_known_learn(scan);
+    return g_ag_base_ready;
+}
+
 void aegis_init(void) {
     if (g_ag_inited) return;
     platform_mutex_init(&g_ag_lock);
@@ -1144,6 +1301,7 @@ void aegis_init(void) {
     g_ag_last_alert_seq = 0;
     g_ag_event_n = 0;
     g_ag_next_ev_id = 1;
+    ag_known_load();
     ag_load_defaults_locked();
     platform_mutex_unlock(&g_ag_lock);
 
@@ -1517,26 +1675,7 @@ int aegis_is_protected(const char *ip, const char *mac,
 
 void aegis_refresh_baseline(const ScanResults *scan) {
     if (!g_ag_inited || !scan) return;
-    platform_mutex_lock(&g_ag_lock);
-    g_ag_base_n = 0;
-    for (int i = 0; i < scan->device_count && g_ag_base_n < AEGIS_MAX_BASELINE; i++) {
-        if (scan->devices[i].mac[0]) {
-            snprintf(g_ag_base_macs[g_ag_base_n++], MAX_MAC_LEN, "%.17s",
-                     scan->devices[i].mac);
-        }
-    }
-    g_ag_base_ready = (g_ag_base_n > 0) ? 1 : 0;
-    platform_mutex_unlock(&g_ag_lock);
-}
-
-int aegis_get_baseline_macs(char out[][MAX_MAC_LEN], int max_count) {
-    if (!g_ag_inited || !out || max_count <= 0) return 0;
-    platform_mutex_lock(&g_ag_lock);
-    int n = g_ag_base_n < max_count ? g_ag_base_n : max_count;
-    for (int i = 0; i < n; i++)
-        snprintf(out[i], MAX_MAC_LEN, "%.17s", g_ag_base_macs[i]);
-    platform_mutex_unlock(&g_ag_lock);
-    return n;
+    ag_known_learn(scan);
 }
 
 /* ===== Tetikleyici Isleme (Aday Olayi Mod'a Gore Yurutur) ===== */
@@ -1712,21 +1851,8 @@ void aegis_tick(const ScanResults *scan) {
         if (has_snap) ag_persist_event_sqlite(&snap);
     }
 
-    /* 2. Baseline ilk kurulumu (ilk ARP taramasi tamamlaninca mevcut agi kaydet) */
-    if (scan && scan->device_count > 0) {
-        platform_mutex_lock(&g_ag_lock);
-        if (!g_ag_base_ready) {
-            g_ag_base_n = 0;
-            for (int i = 0; i < scan->device_count && g_ag_base_n < AEGIS_MAX_BASELINE; i++) {
-                if (scan->devices[i].mac[0]) {
-                    snprintf(g_ag_base_macs[g_ag_base_n++], MAX_MAC_LEN, "%.17s",
-                             scan->devices[i].mac);
-                }
-            }
-            if (g_ag_base_n > 0) g_ag_base_ready = 1;
-        }
-        platform_mutex_unlock(&g_ag_lock);
-    }
+    /* 2. Which devices are known: learned on the first start and in a new network */
+    int can_compare = scan && scan->device_count > 0 && ag_network_known(scan, now_mono);
 
     /* Demo modunda yalnizca TTL geri sayim/bitis ve baseline kurulur;
      * hazir kurgulanmis olay akisi uzerine tekrarli otomatik alarm basilmaz. */
@@ -1811,21 +1937,19 @@ void aegis_tick(const ScanResults *scan) {
     }
 
     /* 4B. Yeni / Bilinmeyen Cihaz (MAC) */
-    if (need_dev && scan && g_ag_base_ready) {
+    if (need_dev && can_compare) {
+        int at_start = g_ag_first_look;
+        g_ag_first_look = 0;
         for (int d = 0; d < scan->device_count; d++) {
             const Device *dev = &scan->devices[d];
-            if (!dev->ip[0] || !dev->mac[0] || dev->is_gateway || dev->is_local) continue;
+            if (!dev->ip[0] || !dev->mac[0]) continue;
 
-            int known = 0;
             platform_mutex_lock(&g_ag_lock);
-            for (int b = 0; b < g_ag_base_n; b++) {
-                if (strcasecmp(g_ag_base_macs[b], dev->mac) == 0) { known = 1; break; }
-            }
-            if (!known && g_ag_base_n < AEGIS_MAX_BASELINE) {
-                snprintf(g_ag_base_macs[g_ag_base_n++], MAX_MAC_LEN, "%.17s", dev->mac);
-            }
+            int known = ag_known_has(dev->mac);
+            int save = ag_known_add_locked(dev->mac, wall);
             platform_mutex_unlock(&g_ag_lock);
-            if (known) continue;
+            if (save) ag_known_save(dev->mac);
+            if (known || !save || dev->is_gateway || dev->is_local) continue;
 
             char hay[200];
             snprintf(hay, sizeof(hay), "%.63s %.63s %.63s", dev->vendor, dev->type, dev->hostname);
@@ -1834,8 +1958,10 @@ void aegis_tick(const ScanResults *scan) {
                 if (!ag_target_matches(&rules[r], dev->ip)) continue;
                 if (rules[r].pattern[0] && !ag_pattern_matches(rules[r].pattern, hay)) continue;
                 char det[192];
-                snprintf(det, sizeof(det), "New MAC: %s (%s)",
-                         dev->mac, dev->vendor[0] ? dev->vendor : "Unknown vendor");
+                snprintf(det, sizeof(det), "New MAC: %s (%.60s)%s%s",
+                         dev->mac, dev->vendor[0] ? dev->vendor : "Unknown vendor",
+                         ag_mac_key(dev->mac) >> 41 & 1 ? ", random address as phones and laptops use" : "",
+                         at_start ? ", joined before Ashwire was started" : "");
                 ag_fire_candidate(&rules[r], dev->ip, dev->mac, "", det, gw_ip, local_ip, now_mono);
             }
         }
