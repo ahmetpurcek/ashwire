@@ -759,6 +759,10 @@ void behavior_observe_flow_at(const char *src_ip, const char *dst_ip,
             double sd  = sqrt(var > 0.0 ? var : 0.0);
             double thr = h->up_mean + 5.0 * sd;
             if (thr < (double)g_min_exfil_b) thr = (double)g_min_exfil_b;
+            /* A device whose busiest day is known is measured by that day, as the
+             * daily volume rule does: its nightly backup is no spike. */
+            double usual = (double)h->up_max * BEH_UPLOAD_FACTOR;
+            if (thr < usual && (double)h->up_today <= usual) thr = usual;
             if (val > thr && (h->last_alert_exf == 0 || (now - h->last_alert_exf) >= 60)) {
                 h->last_alert_exf = now;
                 raise_exf = 1;

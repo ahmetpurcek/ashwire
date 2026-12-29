@@ -573,14 +573,11 @@ static void t_netflow_upload(void) {
 static void t_spike_agrees(void) {
     setup();
     behavior_set_params(0, 5, 0);
-    double t = (double)time(NULL) - 3 * DAY;
-    LabCap *c = lab_cap_new(t, 43);
-    nightly_backup(c, t, 3);
-    live(c, "spike_learn.pcap");
-    ids_purge_alerts();
     BehUpload up;
-    const char *nas = lab_office[H_NAS].ip;
-    behavior_upload_add(nas, 1000, (double)time(NULL), &up);
+    const char *nas = "192.168.50.77";
+    double now = (double)time(NULL);
+    behavior_upload_add(nas, 24000000, now - DAY, &up);
+    behavior_upload_add(nas, 1000, now, &up);
     for (int i = 0; i < 30; i++) behavior_observe_flow(nas, CLOUD, 443, 6, IDS_DIR_OUTBOUND, 20000 + i, NULL, NULL);
     behavior_observe_flow(nas, CLOUD, 443, 6, IDS_DIR_OUTBOUND, 24000000, NULL, NULL);
     IdsGuiAlert a = {0};
