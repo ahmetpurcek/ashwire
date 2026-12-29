@@ -61,6 +61,11 @@ static void compute_cert_fp(X509 *cert, char out[65]) {
         }
         out[64] = '\0';
     }
+    unsigned char *der = NULL, b64[48];
+    int n = i2d_X509_PUBKEY(X509_get_X509_PUBKEY(cert), &der);
+    if (n > 0 && EVP_Digest(der, (size_t)n, md, &mdlen, EVP_sha256(), NULL) == 1 && EVP_EncodeBlock(b64, md, 32) == 44)
+        snprintf(g_tls_info.key_pin, sizeof(g_tls_info.key_pin), "sha256//%s", (char *)b64);
+    OPENSSL_free(der);
 }
 
 static int random_serial(X509 *cert) {

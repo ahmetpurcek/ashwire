@@ -228,6 +228,7 @@ int web_bootstrap_handle(struct mg_connection *conn) {
             "$Token = '%s'\n"
             "$Pin = '%s'\n"
             "$ExpectedSha = '%s'\n"
+            "$KeyPin = '%s'\n"
             "if ($Token -eq '<START_AGENT_SERVER_FIRST>') { throw 'Start the Device Agent listener in Ashwire Sensors & Agents first.' }\n"
             "$ConfigDir = Join-Path $env:APPDATA 'Ashwire'\n"
             "New-Item -ItemType Directory -Force -Path $ConfigDir | Out-Null\n"
@@ -235,7 +236,7 @@ int web_bootstrap_handle(struct mg_connection *conn) {
             "$DlUrl = \"$ServerUrl/bootstrap/download/windows-setup?token=%s\"\n"
             "Write-Host '[Ashwire] Downloading Windows Endpoint Agent installer...' -ForegroundColor Cyan\n"
             "if (Get-Command curl.exe -ErrorAction SilentlyContinue) {\n"
-            "  & curl.exe -kfsSL $DlUrl -o $SetupPath\n"
+            "  & curl.exe -kfsSL --pinnedpubkey $KeyPin $DlUrl -o $SetupPath\n"
             "  if ($LASTEXITCODE -ne 0) { throw 'Failed to download Windows agent installer from Ashwire server.' }\n"
             "} elseif ($PSVersionTable.PSVersion.Major -ge 6) {\n"
             "  Invoke-WebRequest -SkipCertificateCheck -Uri $DlUrl -OutFile $SetupPath\n"
@@ -244,10 +245,9 @@ int web_bootstrap_handle(struct mg_connection *conn) {
             "  [Net.ServicePointManager]::ServerCertificateValidationCallback = { $true }\n"
             "  Invoke-WebRequest -UseBasicParsing -Uri $DlUrl -OutFile $SetupPath\n"
             "}\n"
-            "if ($ExpectedSha) {\n"
-            "  $ActualSha = (Get-FileHash -Algorithm SHA256 $SetupPath).Hash.ToLower()\n"
-            "  if ($ActualSha -ne $ExpectedSha) { Remove-Item -Force $SetupPath; throw 'SHA-256 verification failed' }\n"
-            "}\n"
+            "if (-not $ExpectedSha) { throw 'The Ashwire server has no Windows agent to install.' }\n"
+            "$ActualSha = (Get-FileHash -Algorithm SHA256 $SetupPath).Hash.ToLower()\n"
+            "if ($ActualSha -ne $ExpectedSha) { Remove-Item -Force $SetupPath; throw 'SHA-256 verification failed' }\n"
             "$Cfg = @\"\n"
             "server=$AgentServer\n"
             "token=$Token\n"
@@ -263,7 +263,7 @@ int web_bootstrap_handle(struct mg_connection *conn) {
             "  Start-Process -FilePath $ExePath -ArgumentList '--tray'\n"
             "}\n"
             "Write-Host '[Ashwire] Endpoint Agent installed and running in System Tray.' -ForegroundColor Green\n",
-            lan_ip, web_port, lan_ip, agent_port, secret, pin, win_sha, tok);
+            lan_ip, web_port, lan_ip, agent_port, secret, pin, win_sha, wsi.key_pin, tok);
         int rc = send_text_script(conn, "text/plain; charset=utf-8", b.data ? b.data : "");
         ai_buf_free(&b);
         return rc;
@@ -289,6 +289,7 @@ int web_bootstrap_handle(struct mg_connection *conn) {
             "SECRET='%s'\n"
             "PIN='%s'\n"
             "EXPECT='%s'\n"
+            "KEY_PIN='%s'\n"
             "IS_DMG='%d'\n"
             "if [ \"$SECRET\" = '<START_AGENT_SERVER_FIRST>' ]; then echo '[Ashwire] Start the Device Agent listener in Ashwire first.' >&2; exit 1; fi\n"
             "CFG_DIR=\"$HOME/Library/Application Support/Ashwire\"\n"
@@ -300,7 +301,7 @@ int web_bootstrap_handle(struct mg_connection *conn) {
             "if [ \"$IS_DMG\" = '1' ]; then\n"
             "  DMG=\"$TMP_DIR/AshwireAgent.dmg\"\n"
             "  echo '[Ashwire] Downloading macOS Endpoint Agent (.dmg)...'\n"
-            "  curl -kfsSL \"$SERVER_URL/bootstrap/download/macos?token=%s\" -o \"$DMG\"\n"
+            "  curl -kfsSL --pinnedpubkey \"$KEY_PIN\" \"$SERVER_URL/bootstrap/download/macos?token=%s\" -o \"$DMG\"\n"
             "  if [ -n \"$EXPECT\" ] && command -v shasum >/dev/null 2>&1; then\n"
             "    ACTUAL=$(shasum -a 256 \"$DMG\" | awk '{print $1}')\n"
             "    if [ \"$ACTUAL\" != \"$EXPECT\" ]; then echo 'SHA-256 mismatch' >&2; exit 1; fi\n"
@@ -321,7 +322,7 @@ int web_bootstrap_handle(struct mg_connection *conn) {
             "  BIN_DIR=\"$HOME/.local/bin\"\n"
             "  mkdir -p \"$BIN_DIR\"\n"
             "  echo '[Ashwire] Downloading macOS Endpoint Agent...'\n"
-            "  curl -kfsSL \"$SERVER_URL/bootstrap/download/macos?token=%s\" -o \"$BIN_DIR/ashwire-agent\"\n"
+            "  curl -kfsSL --pinnedpubkey \"$KEY_PIN\" \"$SERVER_URL/bootstrap/download/macos?token=%s\" -o \"$BIN_DIR/ashwire-agent\"\n"
             "  if [ -n \"$EXPECT\" ] && command -v shasum >/dev/null 2>&1; then\n"
             "    ACTUAL=$(shasum -a 256 \"$BIN_DIR/ashwire-agent\" | awk '{print $1}')\n"
             "    if [ \"$ACTUAL\" != \"$EXPECT\" ]; then rm -f \"$BIN_DIR/ashwire-agent\"; echo 'SHA-256 mismatch' >&2; exit 1; fi\n"
@@ -332,7 +333,7 @@ int web_bootstrap_handle(struct mg_connection *conn) {
             "  nohup \"$BIN_DIR/ashwire-agent\" --tray >/dev/null 2>&1 &\n"
             "  echo \"[Ashwire] Installed to $BIN_DIR/ashwire-agent and running in Menu Bar.\"\n"
             "fi\n",
-            lan_ip, web_port, lan_ip, agent_port, secret, pin, mac_sha, is_dmg, tok, tok);
+            lan_ip, web_port, lan_ip, agent_port, secret, pin, mac_sha, wsi.key_pin, is_dmg, tok, tok);
         int rc = send_text_script(conn, "text/x-shellscript; charset=utf-8", b.data ? b.data : "");
         ai_buf_free(&b);
         return rc;
@@ -353,18 +354,21 @@ int web_bootstrap_handle(struct mg_connection *conn) {
             "SECRET='%s'\n"
             "PIN='%s'\n"
             "EXPECT='%s'\n"
+            "KEY_PIN='%s'\n"
             "if [ \"$(id -u)\" -ne 0 ]; then echo '[Ashwire] Please run with sudo (e.g. ... | sudo sh)' >&2; exit 1; fi\n"
             "if [ \"$SECRET\" = '<START_AGENT_SERVER_FIRST>' ]; then echo '[Ashwire] Start the Device Agent listener in Ashwire first.' >&2; exit 1; fi\n"
             "command -v curl >/dev/null 2>&1 || { echo '[Ashwire] curl is required.' >&2; exit 1; }\n"
             "OS=$(uname -s | tr '[:upper:]' '[:lower:]')\n"
             "echo '[Ashwire] Installing Endpoint Agent for' \"$OS\" '...'\n"
             "if [ \"$OS\" = 'linux' ]; then\n"
-            "  curl -kfsSL \"$SERVER_URL/bootstrap/download/linux?token=%s\" -o /usr/local/bin/ashwire-agent.new\n"
+            "  curl -kfsSL --pinnedpubkey \"$KEY_PIN\" \"$SERVER_URL/bootstrap/download/linux?token=%s\" -o /usr/local/bin/ashwire-agent.new\n"
             "  if [ -n \"$EXPECT\" ] && command -v sha256sum >/dev/null 2>&1; then\n"
             "    ACTUAL=$(sha256sum /usr/local/bin/ashwire-agent.new | awk '{print $1}')\n"
             "    if [ \"$ACTUAL\" != \"$EXPECT\" ]; then rm -f /usr/local/bin/ashwire-agent.new; echo 'SHA-256 mismatch' >&2; exit 1; fi\n"
             "  fi\n"
             "  chmod 0755 /usr/local/bin/ashwire-agent.new\n"
+            "  NEED=$(ldd /usr/local/bin/ashwire-agent.new 2>&1 | grep 'not found' || true)\n"
+            "  if [ -n \"$NEED\" ]; then rm -f /usr/local/bin/ashwire-agent.new; echo \"[Ashwire] This system is missing or too old for: $NEED\" >&2; exit 1; fi\n"
             "  mv -f /usr/local/bin/ashwire-agent.new /usr/local/bin/ashwire-agent\n"
             "  mkdir -p -m 0700 /etc/ashwire-agent\n"
             "  printf 'server=%%s\\ntoken=%%s\\npin=%%s\\nauto_connect=1\\n' \"$AGENT_SERVER\" \"$SECRET\" \"$PIN\" > /etc/ashwire-agent/agent.conf\n"
@@ -378,9 +382,9 @@ int web_bootstrap_handle(struct mg_connection *conn) {
             "  fi\n"
             "  echo '[Ashwire] Linux Endpoint Agent installed and running.'\n"
             "else\n"
-            "  curl -kfsSL \"$SERVER_URL/bootstrap/install-macos.sh?token=%s\" | sh\n"
+            "  curl -kfsSL --pinnedpubkey \"$KEY_PIN\" \"$SERVER_URL/bootstrap/install-macos.sh?token=%s\" | sh\n"
             "fi\n",
-            lan_ip, web_port, lan_ip, agent_port, secret, pin, lin_sha, tok, tok);
+            lan_ip, web_port, lan_ip, agent_port, secret, pin, lin_sha, wsi.key_pin, tok, tok);
         int rc = send_text_script(conn, "text/x-shellscript; charset=utf-8", b.data ? b.data : "");
         ai_buf_free(&b);
         return rc;
@@ -398,18 +402,21 @@ int web_bootstrap_handle(struct mg_connection *conn) {
             "set -eu\n"
             "SERVER_URL='https://%s:%d'\n"
             "EXPECT='%s'\n"
+            "KEY_PIN='%s'\n"
             "if [ \"$(id -u)\" -ne 0 ]; then echo '[Ashwire] Please run with sudo (e.g. ... | sudo sh)' >&2; exit 1; fi\n"
             "command -v curl >/dev/null 2>&1 || { echo '[Ashwire] curl is required.' >&2; exit 1; }\n"
             "echo '[Ashwire] Installing 24/7 Headless DPI Probe...'\n"
-            "curl -kfsSL \"$SERVER_URL/bootstrap/download/probe?token=%s\" -o /usr/local/bin/ashwire-probe\n"
+            "curl -kfsSL --pinnedpubkey \"$KEY_PIN\" \"$SERVER_URL/bootstrap/download/probe?token=%s\" -o /usr/local/bin/ashwire-probe\n"
             "if [ -n \"$EXPECT\" ] && command -v sha256sum >/dev/null 2>&1; then\n"
             "  ACTUAL=$(sha256sum /usr/local/bin/ashwire-probe | awk '{print $1}')\n"
             "  if [ \"$ACTUAL\" != \"$EXPECT\" ]; then rm -f /usr/local/bin/ashwire-probe; echo 'SHA-256 mismatch' >&2; exit 1; fi\n"
             "fi\n"
             "chmod 0755 /usr/local/bin/ashwire-probe\n"
+            "NEED=$(ldd /usr/local/bin/ashwire-probe 2>&1 | grep 'not found' || true)\n"
+            "if [ -n \"$NEED\" ]; then rm -f /usr/local/bin/ashwire-probe; echo \"[Ashwire] This system is missing or too old for: $NEED\" >&2; exit 1; fi\n"
             "command -v setcap >/dev/null 2>&1 && setcap cap_net_raw,cap_net_admin=eip /usr/local/bin/ashwire-probe || true\n"
             "echo '[Ashwire] Probe installed at /usr/local/bin/ashwire-probe.'\n",
-            lan_ip, web_port, prb_sha, tok);
+            lan_ip, web_port, prb_sha, wsi.key_pin, tok);
         int rc = send_text_script(conn, "text/x-shellscript; charset=utf-8", b.data ? b.data : "");
         ai_buf_free(&b);
         return rc;

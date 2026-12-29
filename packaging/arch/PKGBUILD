@@ -4,7 +4,7 @@ pkgver=2.0.0
 pkgrel=1
 pkgdesc="Native C11 Headless Local Network Security, IDS, Forensics & SOAR Engine"
 arch=('x86_64' 'aarch64')
-url="https://ashwire.io"
+url="https://github.com/ahmetpurcek/ashwire"
 license=('MIT')
 groups=('blackarch' 'blackarch-networking' 'blackarch-sniffer' 'blackarch-scanner' 'blackarch-defensive')
 depends=('libpcap' 'openssl' 'sqlite' 'iproute2' 'libcap')
@@ -14,8 +14,8 @@ optdepends=(
   'weasyprint: high-fidelity PDF report export from DOSSIER'
 )
 makedepends=('cmake' 'gcc' 'pkgconf' 'python' 'nodejs' 'npm')
-source=("$pkgname-$pkgver.tar.gz::$url/downloads/src/$pkgname-$pkgver.tar.gz")
-sha256sums=('SKIP')
+source=("$pkgname-$pkgver.tar.gz::$url/archive/refs/tags/v$pkgver.tar.gz")
+sha256sums=('SKIP')  # run updpkgsums once the release tag exists
 
 build() {
   cd "$srcdir/$pkgname-$pkgver"

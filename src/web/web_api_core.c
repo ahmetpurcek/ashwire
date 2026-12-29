@@ -362,6 +362,7 @@ static int handle_system_status(struct mg_connection *conn) {
     web_jb_kv_str(&b, &f, "network_range", scan->network_range);
     web_jb_kv_int(&b, &f, "https_port", wsi.https_port);
     web_jb_kv_str(&b, &f, "cert_fp", wsi.cert_fp);
+    web_jb_kv_str(&b, &f, "key_pin", wsi.key_pin);
     web_jb_kv_int(&b, &f, "capture_mode", full_monitor_get_mode());
     web_jb_kv_bool(&b, &f, "mirror_suspected", full_monitor_mirror_suspected());
     web_jb_kv_bool(&b, &f, "mitm_running", arp_spoof_is_running());
@@ -1398,12 +1399,14 @@ int web_api_handle_core(struct mg_connection *conn, const WebReqCtx *ctx) {
         const char *host = wsi.lan_ip[0] ? wsi.lan_ip : "127.0.0.1";
         int port = wsi.https_port > 0 ? wsi.https_port : 8443;
         char ps1[512], sh[384], mac[384], prb[384];
+        /* The certificate is our own, so -k; the key pin is what proves that this server answers. */
+        const char *pin = wsi.key_pin;
         snprintf(ps1, sizeof(ps1),
-                 "curl.exe -kfsSL \"https://%s:%d/bootstrap/install.ps1?token=%s\" | powershell -NoProfile -ExecutionPolicy Bypass -Command -",
-                 host, port, bt.token);
-        snprintf(sh, sizeof(sh), "curl -kfsSL 'https://%s:%d/bootstrap/install.sh?token=%s' | sudo sh", host, port, bt.token);
-        snprintf(mac, sizeof(mac), "curl -kfsSL 'https://%s:%d/bootstrap/install-macos.sh?token=%s' | sh", host, port, bt.token);
-        snprintf(prb, sizeof(prb), "curl -kfsSL 'https://%s:%d/bootstrap/install-probe.sh?token=%s' | sudo sh", host, port, bt.token);
+                 "curl.exe -kfsSL --pinnedpubkey %s \"https://%s:%d/bootstrap/install.ps1?token=%s\" | powershell -NoProfile -ExecutionPolicy Bypass -Command -",
+                 pin, host, port, bt.token);
+        snprintf(sh, sizeof(sh), "curl -kfsSL --pinnedpubkey '%s' 'https://%s:%d/bootstrap/install.sh?token=%s' | sudo sh", pin, host, port, bt.token);
+        snprintf(mac, sizeof(mac), "curl -kfsSL --pinnedpubkey '%s' 'https://%s:%d/bootstrap/install-macos.sh?token=%s' | sh", pin, host, port, bt.token);
+        snprintf(prb, sizeof(prb), "curl -kfsSL --pinnedpubkey '%s' 'https://%s:%d/bootstrap/install-probe.sh?token=%s' | sudo sh", pin, host, port, bt.token);
         web_auth_audit(&ctx->session, ctx->client_ip, "bootstrap.token_create", "", "", 200);
 
         AiBuf b; ai_buf_init(&b);

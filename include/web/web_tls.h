@@ -16,6 +16,7 @@ typedef struct {
     char ca_cert_path[512];
     char server_pem_path[512];
     char sha256_fp[65];
+    char key_pin[56];       /* "sha256//<base64>" of the public key, as curl --pinnedpubkey takes it */
     char lan_ip[46];
 } WebTlsInfo;
 

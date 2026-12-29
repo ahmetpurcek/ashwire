@@ -312,6 +312,23 @@ int main(void) {
     assert(st == 200 && strstr(body, "AshwireAgent") != NULL && strstr(body, "Get-FileHash") != NULL);
     assert(https_request(port, "GET", sh_path, NULL, NULL, NULL, &st, body, sizeof(body), NULL, 0) == 0);
     assert(st == 200 && strstr(body, "ashwire-agent") != NULL && strstr(body, "sha256sum") != NULL);
+    /* The commands accept our own certificate only with the right key */
+    WebServerInfo wi;
+    web_server_get_info(&wi);
+    assert(strncmp(wi.key_pin, "sha256//", 8) == 0 && strlen(wi.key_pin) == 52 && strstr(body, wi.key_pin) != NULL);
+    if (system("curl --version >/dev/null 2>&1") == 0) {
+        char cmd[640];
+        snprintf(cmd, sizeof(cmd), "curl -kfsSL --pinnedpubkey '%s' 'https://127.0.0.1:%d%s' | grep -q ashwire-agent", wi.key_pin, port, sh_path);
+        assert(system(cmd) == 0);
+        static const char *scripts[] = { "install.sh", "install-macos.sh", "install-probe.sh" };
+        for (int i = 0; i < 3; i++) {
+            snprintf(cmd, sizeof(cmd), "curl -kfsS 'https://127.0.0.1:%d/bootstrap/%s?token=%s' > /tmp/ash_inst.sh && test -s /tmp/ash_inst.sh && sh -n /tmp/ash_inst.sh", port, scripts[i], btok);
+            assert(system(cmd) == 0);
+        }
+        wi.key_pin[10] = wi.key_pin[10] == 'A' ? 'B' : 'A';
+        snprintf(cmd, sizeof(cmd), "curl -kfsSL --pinnedpubkey '%s' 'https://127.0.0.1:%d%s' 2>/dev/null | grep -q .", wi.key_pin, port, sh_path);
+        assert(system(cmd) != 0);
+    }
     /* Invalid token rejected */
     assert(https_request(port, "GET", "/bootstrap/install.sh?token=deadbeef", NULL, NULL, NULL, &st, body, sizeof(body), NULL, 0) == 0);
     assert(st == 403);

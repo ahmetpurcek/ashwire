@@ -21,6 +21,7 @@ typedef struct {
     char bind_addr[64];
     char lan_ip[46];
     char cert_fp[65];
+    char key_pin[56];
     char local_url[128];
     char network_url[128];
 } WebServerInfo;

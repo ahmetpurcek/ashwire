@@ -119,6 +119,7 @@ export function SensorsPage({ isAdmin }: { isAdmin: boolean }) {
   const [osTab, setOsTab] = useState<'linux' | 'windows' | 'macos'>('linux');
   const [cmdMode, setCmdMode] = useState<'manual' | 'oneclick'>('manual');
   const [lanIp, setLanIp] = useState('');
+  const [keyPin, setKeyPin] = useState('');
 
   const [agentSrv, setAgentSrv] = useState<AgentServerInfo | null>(null);
   const [agents, setAgents] = useState<AgentHost[]>([]);
@@ -159,9 +160,10 @@ export function SensorsPage({ isAdmin }: { isAdmin: boolean }) {
 
   const loadAll = useCallback(() => {
     api
-      .get<{ lan_ip?: string }>('/api/system/status')
+      .get<{ lan_ip?: string; key_pin?: string }>('/api/system/status')
       .then((s) => {
         if (s.lan_ip) setLanIp(s.lan_ip);
+        if (s.key_pin) setKeyPin(s.key_pin);
       })
       .catch(() => {});
     api.get<AgentServerInfo>('/api/sensors/agent-server').then(setAgentSrv).catch(() => {});
@@ -619,7 +621,7 @@ export function SensorsPage({ isAdmin }: { isAdmin: boolean }) {
                       type="button"
                       className="btn btn-ghost btn-sm mono"
                       onClick={async () => {
-                        const cmd = `curl -kfsS -X POST https://${serverHost}:${window.location.port || '8443'}/api/sensors/pki/enroll -H 'Content-Type: application/json' -d '{"enroll_token":"${enrollToken}"}'`;
+                        const cmd = `curl -kfsS${keyPin ? ` --pinnedpubkey '${keyPin}'` : ''} -X POST https://${serverHost}:${window.location.port || '8443'}/api/sensors/pki/enroll -H 'Content-Type: application/json' -d '{"enroll_token":"${enrollToken}"}'`;
                         await copyToClipboard(cmd);
                         push('Self-enroll curl command copied');
                       }}

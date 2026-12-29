@@ -431,11 +431,18 @@ install(DIRECTORY
     assets/probes
     DESTINATION ${CMAKE_INSTALL_DATADIR}/ashwire
 )
+# What the engine hands to the devices it installs agents and probes on.
+install(DIRECTORY dist/
+    DESTINATION ${CMAKE_INSTALL_DATADIR}/ashwire/binaries
+    USE_SOURCE_PERMISSIONS
+)
 install(FILES packaging/linux/ashwire.service
-    DESTINATION /lib/systemd/system
+    DESTINATION /usr/lib/systemd/system
 )
 
-set(CPACK_GENERATOR "DEB")
+set(CPACK_GENERATOR "DEB" CACHE STRING "DEB or RPM: cpack -G RPM")
+set(CPACK_PACKAGING_INSTALL_PREFIX "/usr")
+set(CPACK_STRIP_FILES ON)
 set(CPACK_PACKAGE_NAME "ashwire")
 set(CPACK_PACKAGE_VERSION "${PROJECT_VERSION}")
 set(CPACK_PACKAGE_CONTACT "Ashwire Team <security@ashwire.io>")
@@ -444,11 +451,21 @@ set(CPACK_PACKAGE_DESCRIPTION "Ashwire unifies live ARP/passive discovery, WARDE
 set(CPACK_DEBIAN_PACKAGE_SECTION "net")
 set(CPACK_DEBIAN_PACKAGE_PRIORITY "optional")
 set(CPACK_DEBIAN_FILE_NAME DEB-DEFAULT)
-set(CPACK_DEBIAN_PACKAGE_DEPENDS "libpcap0.8 | libpcap0.8t64, libssl3 | libssl3t64, libsqlite3-0, iproute2, iptables | nftables, libcap2-bin")
+set(CPACK_DEBIAN_PACKAGE_DEPENDS "libsqlite3-0 | libsqlite3-0t64, iproute2, iptables | nftables")
+set(CPACK_DEBIAN_PACKAGE_SHLIBDEPS ON)     # the linked libraries, with the versions this build needs
 set(CPACK_DEBIAN_PACKAGE_RECOMMENDS "weasyprint, nftables")
 set(CPACK_DEBIAN_PACKAGE_CONTROL_EXTRA
-    "${CMAKE_CURRENT_SOURCE_DIR}/packaging/debian/postinst;${CMAKE_CURRENT_SOURCE_DIR}/packaging/debian/prerm"
+    "${CMAKE_CURRENT_SOURCE_DIR}/packaging/debian/postinst;${CMAKE_CURRENT_SOURCE_DIR}/packaging/debian/prerm;${CMAKE_CURRENT_SOURCE_DIR}/packaging/debian/postrm"
 )
+set(CPACK_RPM_FILE_NAME RPM-DEFAULT)
+set(CPACK_RPM_PACKAGE_LICENSE "MIT")
+set(CPACK_RPM_PACKAGE_GROUP "Applications/Internet")
+set(CPACK_RPM_PACKAGE_REQUIRES "sqlite-libs, iproute, nftables")     # libraries it links are found by rpmbuild
+set(CPACK_RPM_SPEC_MORE_DEFINE "%define __requires_exclude_from ^/usr/share/ashwire/binaries/.*$")
+set(CPACK_RPM_EXCLUDE_FROM_AUTO_FILELIST_ADDITION /usr/lib/systemd /usr/lib/systemd/system)
+set(CPACK_RPM_POST_INSTALL_SCRIPT_FILE "${CMAKE_CURRENT_SOURCE_DIR}/packaging/rpm/post.sh")
+set(CPACK_RPM_PRE_UNINSTALL_SCRIPT_FILE "${CMAKE_CURRENT_SOURCE_DIR}/packaging/rpm/preun.sh")
+set(CPACK_RPM_POST_UNINSTALL_SCRIPT_FILE "${CMAKE_CURRENT_SOURCE_DIR}/packaging/rpm/postun.sh")
 include(CPack)
 
 message(STATUS "Ashwire Engine v${PROJECT_VERSION} | Platform: ${CMAKE_SYSTEM_NAME} | Compiler: ${CMAKE_C_COMPILER}")

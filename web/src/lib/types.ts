@@ -43,6 +43,7 @@ export interface SystemStatus {
   network_range: string;
   https_port: number;
   cert_fp: string;
+  key_pin: string;
   capture_mode: number;
   mirror_suspected: boolean;
   mitm_running: boolean;

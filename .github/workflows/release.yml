@@ -1,0 +1,146 @@
+name: Release packages (.deb, .rpm)
+
+# "git push origin v2.0.0" builds, tries out and publishes the packages.
+# A manual run does the same without publishing: the files are in the run's artifacts.
+on:
+  push:
+    tags: [ "v*" ]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  # The oldest system we support decides which C library the programs need.
+  deb:
+    runs-on: ubuntu-latest
+    container: ubuntu:22.04
+    steps:
+      - name: Install build tools
+        run: |
+          apt-get update
+          DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
+            build-essential ca-certificates cmake curl file git pkg-config python3 dpkg-dev \
+            libpcap-dev libssl-dev libpcre2-dev libsqlite3-dev
+      - uses: actions/checkout@v4
+      - name: Check that the tag is the version in CMakeLists.txt
+        if: github.ref_type == 'tag'
+        run: grep -q "project(Ashwire VERSION ${GITHUB_REF_NAME#v} " CMakeLists.txt
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - run: cd web && npm ci && npm run build
+      - name: Build the agent and the probe that the engine hands out
+        run: |
+          cmake -S agent -B build-agent -DCMAKE_BUILD_TYPE=Release -DASHWIRE_AGENT_HEADLESS=ON
+          cmake --build build-agent -j$(nproc)
+          cmake -S probe -B build-probe -DCMAKE_BUILD_TYPE=Release
+          cmake --build build-probe -j$(nproc)
+          install -m 0755 $(find build-agent -maxdepth 2 -type f -name 'ashwire-agent*' -perm -u+x | head -1) dist/ashwire-agent
+          install -m 0755 $(find build-probe -maxdepth 2 -type f -name 'ashwire-probe' -perm -u+x | head -1) dist/ashwire-probe
+          strip dist/ashwire-agent dist/ashwire-probe
+      - name: Build the package
+        run: |
+          cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=OFF
+          cmake --build build -j$(nproc)
+          cpack --config build/CPackConfig.cmake -G DEB -B out
+      - uses: actions/upload-artifact@v4
+        with:
+          name: deb
+          path: out/*.deb
+          if-no-files-found: error
+      - uses: actions/upload-artifact@v4
+        with:
+          name: shared
+          path: |
+            web/dist
+            dist
+          if-no-files-found: error
+
+  rpm:
+    needs: deb
+    runs-on: ubuntu-latest
+    container: almalinux:9
+    steps:
+      - name: Install build tools
+        run: |
+          dnf install -y dnf-plugins-core epel-release
+          dnf config-manager --set-enabled crb
+          dnf install -y gcc cmake make git pkgconf-pkg-config python3 rpm-build \
+            libpcap-devel openssl-devel pcre2-devel sqlite-devel
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: shared
+      - name: Build the package
+        run: |
+          chmod 0755 dist/ashwire-agent dist/ashwire-probe
+          cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=OFF
+          cmake --build build -j$(nproc)
+          cpack --config build/CPackConfig.cmake -G RPM -B out
+      - uses: actions/upload-artifact@v4
+        with:
+          name: rpm
+          path: out/*.rpm
+          if-no-files-found: error
+
+  try:
+    needs: [ deb, rpm ]
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        image: [ "ubuntu:22.04", "ubuntu:24.04", "debian:12", "debian:13", "almalinux:9", "fedora:latest" ]
+    container: ${{ matrix.image }}
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: pkg
+      - name: Install, start in demo mode, open the console, remove
+        run: |
+          set -eu
+          if command -v apt-get >/dev/null; then
+            apt-get update
+            DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends curl ./pkg/deb/*.deb
+          else
+            command -v curl >/dev/null || dnf install -y curl
+            dnf install -y ./pkg/rpm/*.rpm
+          fi
+          if ldd /usr/bin/ashwire | grep 'not found'; then exit 1; fi
+          /usr/bin/ashwire --demo --bind 127.0.0.1 --port 18443 --config-dir /tmp/c --data-dir /tmp/d > /tmp/log 2>&1 &
+          pid=$!
+          ok=0
+          for i in $(seq 1 30); do
+            if curl -kfs --compressed https://127.0.0.1:18443/ | grep -qi '<title>'; then ok=1; break; fi
+            sleep 1
+          done
+          kill $pid || true
+          [ $ok = 1 ] || { cat /tmp/log; exit 1; }
+          if command -v apt-get >/dev/null; then apt-get purge -y ashwire; else dnf remove -y ashwire; fi
+          [ ! -e /usr/bin/ashwire ]
+
+  publish:
+    if: github.ref_type == 'tag'
+    needs: try
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      id-token: write
+      attestations: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: pkg
+      - name: Collect the files and their checksums
+        run: |
+          mkdir out
+          cp pkg/deb/*.deb pkg/rpm/*.rpm out/
+          cd out && sha256sum * > SHA256SUMS && cat SHA256SUMS
+      - name: Sign where the files come from (gh attestation verify)
+        uses: actions/attest-build-provenance@v2
+        with:
+          subject-path: out/*
+      - name: Publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release create "$GITHUB_REF_NAME" out/* --repo "$GITHUB_REPOSITORY" --title "Ashwire ${GITHUB_REF_NAME#v}" --generate-notes

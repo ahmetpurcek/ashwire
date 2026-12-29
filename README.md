@@ -109,6 +109,20 @@ Built directly around WARDEN and the live capture engine, Ashwire includes a ful
 
 The main Ashwire engine runs on Linux and embeds the entire Web Console inside a single executable (`build/ashwire`). You do **not** need Windows tools or agent builds just to run the main app.
 
+### Packages
+
+Each [release](https://github.com/ahmetpurcek/ashwire/releases) carries a `.deb` (Ubuntu 22.04, Debian 12 and newer) and a `.rpm` (RHEL/AlmaLinux/Rocky 9 and newer, Fedora). The package installs the engine as a service that starts with the computer.
+
+```bash
+sudo apt install ./ashwire_*_amd64.deb                                     # starts by itself
+sudo dnf install ./ashwire-*.x86_64.rpm && sudo systemctl enable --now ashwire
+sudo cat /etc/ashwire/setup_code                                           # code for the first administrator
+```
+
+Then open `https://<this computer>:8443`. An update keeps settings, alerts and whether the service is on. `apt purge` deletes the settings and keeps the alerts and evidence in `/var/lib/ashwire`. `SHA256SUMS` lists the checksums, and `gh attestation verify <file> --repo ahmetpurcek/ashwire` shows that a file was built from this repository.
+
+The rest of this section builds Ashwire from source.
+
 ### Install Dependencies
 
 **Debian / Ubuntu / Kali:**
@@ -187,6 +201,10 @@ Ashwire can also run offline forensics or scans directly from the terminal:
 ./build/ashwire --demo --bind 127.0.0.1 --port 8443
 cd web && npm run dev
 ```
+
+### Releasing (Maintainers)
+
+Set the version in `CMakeLists.txt`, then `git tag v2.0.0 && git push origin v2.0.0`. `.github/workflows/release.yml` builds the packages, installs and starts them on six systems, and publishes them only if all of that worked. Run it by hand from the Actions tab to try it without publishing. `cpack -G DEB` in a build directory makes a package that runs on systems at least as new as yours.
 
 ### Rebuilding Individual Targets (Maintainers)
 

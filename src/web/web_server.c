@@ -593,6 +593,7 @@ int web_server_start(const WebServerConfig *cfg) {
     g_ws_info.web_dev_mode = c.web_dev_mode;
     snprintf(g_ws_info.bind_addr, sizeof(g_ws_info.bind_addr), "%s", c.bind_addr);
     snprintf(g_ws_info.lan_ip, sizeof(g_ws_info.lan_ip), "%s", c.lan_ip);
+    snprintf(g_ws_info.key_pin, sizeof(g_ws_info.key_pin), "%s", tinfo.key_pin);
     snprintf(g_ws_info.cert_fp, sizeof(g_ws_info.cert_fp), "%s", tinfo.sha256_fp);
     snprintf(g_ws_info.local_url, sizeof(g_ws_info.local_url), "https://127.0.0.1:%d", c.https_port);
     snprintf(g_ws_info.network_url, sizeof(g_ws_info.network_url), "https://%s:%d", c.lan_ip, c.https_port);

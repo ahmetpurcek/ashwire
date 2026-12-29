@@ -1,15 +1,16 @@
 #!/bin/sh
 set -e
 
-mkdir -p /etc/ashwire /var/lib/ashwire /var/log/ashwire
-chmod 0750 /etc/ashwire /var/lib/ashwire /var/log/ashwire 2>/dev/null || true
-
-if command -v setcap >/dev/null 2>&1; then
-    setcap cap_net_raw,cap_net_admin=eip /usr/bin/ashwire 2>/dev/null || true
-fi
-
-if command -v systemctl >/dev/null 2>&1 && [ -d /run/systemd/system ]; then
-    systemctl daemon-reload 2>/dev/null || true
+if [ "$1" = "configure" ] && [ -d /run/systemd/system ]; then
+    systemctl daemon-reload || true
+    if [ -z "$2" ]; then
+        systemctl enable --now ashwire.service || true
+        echo "Ashwire is running: https://$(hostname):8443"
+        echo "The code for the first administrator account: sudo cat /etc/ashwire/setup_code"
+    else
+        # An update keeps the service as the administrator left it.
+        systemctl try-restart ashwire.service || true
+    fi
 fi
 
 exit 0

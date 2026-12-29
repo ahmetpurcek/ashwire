@@ -1,0 +1,14 @@
+#!/bin/sh
+set -e
+
+if [ -d /run/systemd/system ]; then
+    systemctl daemon-reload || true
+fi
+if [ "$1" = "purge" ]; then
+    rm -rf /etc/ashwire
+    if [ -d /var/lib/ashwire ]; then
+        echo "Alerts and evidence were kept in /var/lib/ashwire. Delete the folder if you do not need them."
+    fi
+fi
+
+exit 0
