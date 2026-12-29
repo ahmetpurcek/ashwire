@@ -129,7 +129,8 @@ typedef struct {
     int           aegis_ttl_rem_sec;     /* En yakin aktif TTL geri sayimi (sn) */
 
     /* Birlesik risk skoru (0-100) */
-    int           risk_score;
+    int           risk_score;           /* device_risk.h */
+    char          risk_label[16];
 
     /* 3D yerlesim koordinatlari */
     float         x, y, z;

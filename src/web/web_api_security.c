@@ -16,6 +16,7 @@
 #include "cve_nvd.h"
 #include "cve_update.h"
 #include "demo.h"
+#include "device_risk.h"
 #include "dossier.h"
 #include "engine_runtime.h"
 #include "filter_engine.h"
@@ -326,6 +327,12 @@ static int handle_warden(struct mg_connection *conn, const WebReqCtx *ctx) {
         if (!hts || !incs) { free(hts); free(incs); return web_send_error(conn, 500, "OOM"); }
         ids_get_host_threat_snapshot(hts);
         int inc_n = ids_get_incidents_snapshot(incs, 64);
+        ScanResults *scan = calloc(1, sizeof(*scan));
+        DeviceRisk *risks = calloc(MAX_DEVICES, sizeof(*risks));
+        if (scan && risks) {
+            engine_runtime_get_scan(scan);
+            device_risk_table(scan, risks);
+        }
 
         AiBuf b; ai_buf_init(&b);
         ai_buf_append_str(&b, "{\"hosts\":[");
@@ -338,6 +345,12 @@ static int handle_warden(struct mg_connection *conn, const WebReqCtx *ctx) {
             web_jb_kv_str(&b, &f, "hostname", h->hostname);
             web_jb_kv_uint(&b, &f, "attack_score", h->attack_score);
             web_jb_kv_uint(&b, &f, "victim_score", h->victim_score);
+            for (int d = 0; scan && risks && d < scan->device_count; d++)
+                if (strcmp(scan->devices[d].ip, h->ip) == 0) {
+                    web_jb_kv_int(&b, &f, "risk", risks[d].total);
+                    web_jb_kv_str(&b, &f, "risk_label", dossier_risk_label(risks[d].grade));
+                    break;
+                }
             web_jb_kv_uint(&b, &f, "flags", h->flags);
             web_jb_kv_str(&b, &f, "status", h->status);
             web_jb_kv_uint(&b, &f, "sent_pkts", (unsigned long long)h->total_sent);
@@ -364,6 +377,8 @@ static int handle_warden(struct mg_connection *conn, const WebReqCtx *ctx) {
         ai_buf_append_str(&b, "]}");
         free(hts);
         free(incs);
+        free(scan);
+        free(risks);
         int rc = web_send_buf(conn, 200, &b);
         ai_buf_free(&b);
         return rc;
@@ -2028,6 +2043,7 @@ static int handle_atlas(struct mg_connection *conn, const WebReqCtx *ctx) {
             web_jb_kv_str(&b, &f, "ptr_host", n->ptr_host);
             web_jb_kv_str(&b, &f, "service_hint", n->service_hint);
             web_jb_kv_int(&b, &f, "risk_score", n->risk_score);
+            web_jb_kv_str(&b, &f, "risk_label", n->risk_label);
             web_jb_kv_int(&b, &f, "peer_count", n->peer_count);
             web_jb_kv_dbl(&b, &f, "x", n->x);
             web_jb_kv_dbl(&b, &f, "y", n->y);

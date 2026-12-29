@@ -26,6 +26,7 @@ import type {
   WardenAlert,
   WardenAlertsResponse,
 } from '../lib/types';
+import { RISK_HIGH, riskText, riskTone } from '../lib/risk';
 import { ConfirmDialog } from '../components/ConfirmDialog';
 import { REDIRECT_RISK, devicesText, useConfirm } from '../components/ConfirmContext';
 import { useToast } from '../components/ToastContext';
@@ -409,7 +410,7 @@ export function OverviewPage({ status, isAdmin, onNavigate }: OverviewPageProps)
                     const protectedHost = d.is_gateway || d.is_local;
                     const mitmActive = d.visibility === 'active_mitm';
                     const riskPct = Math.min(100, Math.max(0, d.risk));
-                    const riskTone = d.risk >= 60 ? 'crimson' : d.risk >= 25 ? 'amber' : 'signal';
+                    const tone = riskTone(d.risk);
                     return (
                       <tr
                         key={d.ip}
@@ -422,7 +423,7 @@ export function OverviewPage({ status, isAdmin, onNavigate }: OverviewPageProps)
                               className={`dot ${
                                 d.arp_blocked
                                   ? 'dot-ember'
-                                  : d.risk >= 60
+                                  : d.risk >= RISK_HIGH
                                     ? 'dot-ember'
                                     : d.watched
                                       ? 'dot-amber'
@@ -476,13 +477,13 @@ export function OverviewPage({ status, isAdmin, onNavigate }: OverviewPageProps)
                         </td>
                         <td className="dash-cell-compact">
                           <div className="dash-risk-cell">
-                            <span className="dash-risk-num" data-tone={riskTone}>
-                              {d.risk}
+                            <span className="dash-risk-num" data-tone={tone} title={d.risk_label}>
+                              {riskText(d.risk, d.risk_label)}
                             </span>
                             <div className="risk-bar-track dash-risk-mini-track" aria-hidden="true">
                               <div
                                 className="risk-bar-fill"
-                                data-tone={riskTone}
+                                data-tone={tone}
                                 style={{ width: `${Math.max(riskPct > 0 ? 8 : 0, riskPct)}%` }}
                               />
                             </div>
@@ -634,7 +635,7 @@ export function OverviewPage({ status, isAdmin, onNavigate }: OverviewPageProps)
                     <div key={d.ip} className="dash-flat-row">
                       <div className="dash-watch-info">
                         <span
-                          className={`dot ${d.risk >= 60 ? 'dot-ember' : 'dot-amber'}`}
+                          className={`dot ${d.risk >= RISK_HIGH ? 'dot-ember' : 'dot-amber'}`}
                           aria-hidden="true"
                         />
                         <span className="mono dash-watch-ip">{d.ip}</span>

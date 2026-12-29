@@ -18,6 +18,7 @@
 #include "arp_block.h"
 #include "arp_scanner.h"
 #include "demo.h"
+#include "device_risk.h"
 #include "engine_runtime.h"
 #include "flow_collector.h"
 #include "license.h"
@@ -420,6 +421,8 @@ static int handle_devices_list(struct mg_connection *conn) {
 
     PassiveHost *ph = (PassiveHost *)calloc(256, sizeof(*ph));
     int pn = ph ? passive_discovery_snapshot(ph, 256) : 0;
+    DeviceRisk *risks = calloc(MAX_DEVICES, sizeof(*risks));
+    if (risks) device_risk_table(scan, risks);
 
     for (int i = 0; i < scan->device_count; i++) {
         const Device *d = &scan->devices[i];
@@ -444,7 +447,8 @@ static int handle_devices_list(struct mg_connection *conn) {
         web_jb_kv_str(&b, &f, "type", d->type);
         web_jb_kv_bool(&b, &f, "is_gateway", d->is_gateway);
         web_jb_kv_bool(&b, &f, "is_local", d->is_local);
-        web_jb_kv_int(&b, &f, "risk", (int)d->risk);
+        web_jb_kv_int(&b, &f, "risk", risks ? risks[i].total : 0);
+        web_jb_kv_str(&b, &f, "risk_label", dossier_risk_label(risks ? risks[i].grade : DOSSIER_RISK_UNKNOWN));
         web_jb_kv_bool(&b, &f, "watched", scope_has(d->ip));
         web_jb_kv_bool(&b, &f, "arp_blocked", arp_block_is_blocked(d->ip));
         web_jb_kv_str(&b, &f, "visibility", device_visibility_source(d, mirror));
@@ -455,6 +459,7 @@ static int handle_devices_list(struct mg_connection *conn) {
         ai_buf_append_char(&b, '}');
     }
     free(ph);
+    free(risks);
     free(scan);
     ai_buf_append_str(&b, "]}");
     int rc = web_send_buf(conn, 200, &b);

@@ -57,6 +57,7 @@ set(PROBE_CORE_SOURCES
     ${ASHWIRE_ROOT}/src/intel/atlas.c
     ${ASHWIRE_ROOT}/src/intel/atlas_mmdb.c
     ${ASHWIRE_ROOT}/src/intel/dossier.c
+    ${ASHWIRE_ROOT}/src/intel/device_risk.c
     ${ASHWIRE_ROOT}/src/sensors/sensor_ca.c
     ${ASHWIRE_ROOT}/src/sensors/agent_server.c
     ${ASHWIRE_ROOT}/src/sensors/flow_collector.c

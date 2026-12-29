@@ -273,6 +273,8 @@ void lab_engine_advance(double seconds) {
 
 void lab_boot(const char *title, void (*body)(void), int crash) {
     int p[2], sum[4] = {0, 1, 0, 0};
+    const char *only = getenv("LAB_ONLY");        /* while working on one scenario */
+    if (only && !strstr(title, only)) return;
     lab_section(title);
     fflush(stdout);
     if (pipe(p) != 0) { perror("pipe"); exit(1); }

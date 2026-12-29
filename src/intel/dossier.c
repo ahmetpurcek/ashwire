@@ -9,6 +9,7 @@
  *    Markdown (.md) ve yapisal JSON (.json) tek tik rapor uretimi.
  */
 #include "dossier.h"
+#include "device_risk.h"
 #include "storage.h"
 #include "app_config.h"
 #include "demo.h"
@@ -324,14 +325,6 @@ static int dos_sev_rank(const char *s) {
     return 1;
 }
 
-static DossierRiskGrade dos_score_to_grade(int sc) {
-    if (sc >= 80) return DOSSIER_RISK_CRITICAL;
-    if (sc >= 60) return DOSSIER_RISK_HIGH;
-    if (sc >= 35) return DOSSIER_RISK_MEDIUM;
-    if (sc >= 15) return DOSSIER_RISK_LOW;
-    return DOSSIER_RISK_CLEAN;
-}
-
 static void dos_fmt_hms(time_t ts, char *out, size_t sz) {
     if (ts <= 0) { snprintf(out, sz, "-"); return; }
     struct tm tm_s;
@@ -405,43 +398,6 @@ static void dos_append_reason(char *buf, size_t sz, const char *part) {
     size_t len = strlen(buf);
     if (len + 4 >= sz) return;
     snprintf(buf + len, sz - len, "%s%s", len ? " · " : "", part);
-}
-
-static int dos_is_risky_port(int port, const char **why_out, const char **fix_out) {
-    switch (port) {
-    case 23:
-        if (why_out) *why_out = "Telnet (23) unencrypted remote access exposed";
-        if (fix_out) *fix_out = "Disable Telnet and enforce key-based SSH (22) only.";
-        return 3;
-    case 21:
-        if (why_out) *why_out = "FTP (21) cleartext credential exposure risk";
-        if (fix_out) *fix_out = "Replace plain FTP with SFTP/FTPS or disable the service if unused.";
-        return 2;
-    case 445:
-        if (why_out) *why_out = "SMB (445) lateral movement / ransomware surface";
-        if (fix_out) *fix_out = "Disable SMBv1, enforce SMB signing, and restrict port 445 to trusted VLANs.";
-        return 3;
-    case 3389:
-        if (why_out) *why_out = "RDP (3389) brute-force and exploit target";
-        if (fix_out) *fix_out = "Enable NLA, place RDP behind a VPN, and enforce account lockout policies.";
-        return 3;
-    case 5900:
-        if (why_out) *why_out = "VNC (5900) weak authentication exposure";
-        if (fix_out) *fix_out = "Restrict VNC to SSH tunnels only and require strong authentication.";
-        return 2;
-    case 6379:
-        if (why_out) *why_out = "Redis (6379) in-memory database exposed to LAN";
-        if (fix_out) *fix_out = "Bind Redis to 127.0.0.1 and enable ACL/requirepass with protected-mode.";
-        return 3;
-    case 3306:
-    case 5432:
-    case 27017:
-        if (why_out) *why_out = "Database port directly reachable on LAN";
-        if (fix_out) *fix_out = "Firewall the database listener to allow only authorized application server IPs.";
-        return 2;
-    default:
-        return 0;
-    }
 }
 
 /* ===== Snapshot Ayirma & Birlesim ===== */
@@ -873,7 +829,9 @@ void dossier_build_snapshot(const ScanResults *scan,
         /* SONAR sonuclari (bellek sizintisiz) */
         PortScanResults psr;
         memset(&psr, 0, sizeof(psr));
+        int port_points = 0;
         if (portscan_get_results(h->ip, &psr)) {
+            port_points = portscan_port_points(&psr);
             h->sonar_scanned        = (psr.scan_complete || psr.total_scanned > 0 || psr.open_count > 0);
             h->sonar_scanning       = psr.is_scanning;
             h->port_scanned         = psr.scan_complete && !psr.cancelled && psr.total_scanned > 0;
@@ -967,40 +925,27 @@ void dossier_build_snapshot(const ScanResults *scan,
         /* ===== 4. Seffaf 0-100 Risk Kirilimi ===== */
         /* Only findings add risk. A block, a limit or a quarantine is the answer to
          * a finding: it must not make the device look worse. */
-        /* 4a. WARDEN (0-65) */
-        int rw = (int)(h->attack_score * 30 / 100);
-        rw += h->alert_crit * 14 + h->alert_high * 8 + h->alert_med * 3;
-        rw += h->alert_low < 3 ? h->alert_low : 3;   /* many minor findings are still minor */
-        if (h->ids_flags & (IDS_F_ARPSPOOF | IDS_F_MALWARE | IDS_F_TUNNEL | IDS_F_DHCP)) rw += 12;
-        if (h->ids_flags & (IDS_F_CRED | IDS_F_BRUTEFORCE)) rw += 8;
-        if (h->ids_flags & (IDS_F_SCAN | IDS_F_SWEEP | IDS_F_FLOOD)) rw += 5;
-        if (h->incident_count > 0) rw += 8;
-        if (rw > 40) rw = 40;
-        rw = rw * 65 / 40;
-        h->risk_warden = rw;
-
-        /* 4b. SONAR (0-35) */
-        int rs = h->vuln_crit * 16 + h->vuln_high * 9 + h->vuln_med * 4 + h->vuln_low;
-        if (h->max_cvss >= 9.0f && rs < 22) rs = 22;
-        else if (h->max_cvss >= 7.0f && rs < 14) rs = 14;
-        int risky_p_pts = 0;
+        int weak_ports = 0;
         for (int p = 0; p < h->port_count; p++) {
             const char *why = NULL, *fix = NULL;
-            int rlvl = dos_is_risky_port(h->ports[p].port, &why, &fix);
-            if (rlvl > 0) {
-                risky_p_pts += (rlvl >= 3) ? 6 : 3;
-                dos_push_rec(out, rlvl, "SONAR", h->ip, why, fix);
-            }
+            int rlvl = portscan_risky_port(h->ports[p].port, &why, &fix);
+            if (rlvl > 0) dos_push_rec(out, rlvl, "SONAR", h->ip, why, fix);
+            weak_ports += rlvl > 0;
         }
-        rs += risky_p_pts;
-        if (h->open_ports_total >= 12) rs += 5;
-        else if (h->open_ports_total >= 5) rs += 2;
-        if (rs > 35) rs = 35;
-        h->risk_sonar = rs;
-
-        h->risk_total = rw + rs;
-        h->risk_grade = dos_score_to_grade(h->risk_total);
-        if (h->risk_total == 0 && !h->traffic_seen && !h->port_scanned) h->risk_grade = DOSSIER_RISK_UNKNOWN;
+        DeviceRiskInput in = {
+            .attack_score = (int)h->attack_score, .ids_flags = h->ids_flags,
+            .alert_crit = h->alert_crit, .alert_high = h->alert_high, .alert_med = h->alert_med, .alert_low = h->alert_low,
+            .incidents = h->incident_count,
+            .vuln_crit = h->vuln_crit, .vuln_high = h->vuln_high, .vuln_med = h->vuln_med, .vuln_low = h->vuln_low,
+            .max_cvss = h->max_cvss, .port_points = port_points, .open_ports = h->open_ports_total,
+            .traffic_seen = h->traffic_seen, .port_scanned = h->port_scanned,
+        };
+        DeviceRisk risk;
+        device_risk_score(&in, &risk);
+        h->risk_warden = risk.warden;
+        h->risk_sonar  = risk.sonar;
+        h->risk_total  = risk.total;
+        h->risk_grade  = risk.grade;
 
         /* Human-readable risk summary */
         h->risk_reasons[0] = '\0';
@@ -1027,7 +972,8 @@ void dossier_build_snapshot(const ScanResults *scan,
             dos_append_reason(h->risk_reasons, sizeof(h->risk_reasons), "AEGIS response active");
         if (!h->risk_reasons[0]) {
             if (h->open_ports_total > 0) {
-                snprintf(h->risk_reasons, sizeof(h->risk_reasons), "%d open ports (no critical findings)", h->open_ports_total);
+                if (weak_ports) snprintf(h->risk_reasons, sizeof(h->risk_reasons), "%d open ports, %d of them easy to attack", h->open_ports_total, weak_ports);
+                else snprintf(h->risk_reasons, sizeof(h->risk_reasons), "%d open ports (no critical findings)", h->open_ports_total);
             } else {
                 snprintf(h->risk_reasons, sizeof(h->risk_reasons), "%s",
                          h->traffic_seen && h->port_scanned ? "No notable threat findings"

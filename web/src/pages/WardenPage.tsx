@@ -22,6 +22,7 @@ import type {
   WardenStorylinesResponse,
   WardenSuppressRule,
 } from '../lib/types';
+import { RISK_MEDIUM, riskText, riskTone } from '../lib/risk';
 import { useToast } from '../components/ToastContext';
 
 const TRIAGE_STATUSES = [
@@ -314,7 +315,7 @@ export function WardenPage({
   }
 
   const totalRules = alertsResp?.stats.rules ?? (26 + (rulesInfo?.ext_rules_loaded ?? 0));
-  const riskyCount = (risky?.hosts || []).filter((h) => h.attack_score >= 15 || h.victim_score >= 15).length;
+  const riskyCount = (risky?.hosts || []).filter((h) => (h.risk ?? 0) >= RISK_MEDIUM).length;
 
   return (
     <div className="console-split">
@@ -477,9 +478,9 @@ export function WardenPage({
         {/* Risky Devices / Incidents */}
         <div className="warden-section warden-risk-section">
           <div className="panel-head-plain">
-            <span className="field-label">Risky devices</span>
+            <span className="field-label">Threat activity</span>
             <span className="mono warden-risk-meta">
-              {risky?.hosts.length ?? 0} hosts · {riskyCount} risky
+              {risky?.hosts.length ?? 0} hosts · {riskyCount} at risk
             </span>
           </div>
 
@@ -531,8 +532,6 @@ export function WardenPage({
                   const tags = decodeIdsFlags(h.flags);
                   const pct = Math.min(100, Math.max(h.attack_score, h.victim_score));
                   const tone = pct >= 70 ? 'crimson' : pct >= 35 ? 'amber' : 'signal';
-                  const tierLabel =
-                    pct >= 80 ? 'Critical' : pct >= 45 ? 'High risk' : pct >= 15 ? 'Suspicious' : 'Normal';
                   return (
                     <button
                       key={h.ip}
@@ -546,9 +545,11 @@ export function WardenPage({
                           <span className={`dot ${pct >= 70 ? 'dot-ember' : 'dot-amber'}`} aria-hidden="true" />
                           <span className="mono warden-risk-ip">{h.ip}</span>
                         </span>
-                        <span className="warden-risk-tier" data-tone={pct >= 70 ? 'crimson' : pct >= 15 ? 'amber' : undefined}>
-                          {tierLabel}
-                        </span>
+                        {h.risk !== undefined && (
+                          <span className="warden-risk-tier" data-tone={riskTone(h.risk)} title={h.risk_label}>
+                            Risk {riskText(h.risk, h.risk_label)}
+                          </span>
+                        )}
                       </div>
                       <div className="warden-risk-bar-row">
                         <div className="risk-bar-track warden-risk-bar-flex">
@@ -757,7 +758,7 @@ export function WardenPage({
                     <th>Time</th>
                     <th>Threat detected</th>
                     <th>Source → Target</th>
-                    <th className="cell-right">Risk</th>
+                    <th className="cell-right">Score</th>
                     <th className="cell-right">Certainty</th>
                     <th>Status</th>
                     <th />
@@ -1896,7 +1897,7 @@ export function WardenPage({
                 </span>
                 {selected.mitre_id && <span className="pill pill-amber mono">{selected.mitre_id}</span>}
                 <span className="pill pill-critical mono">
-                  Risk {Math.round(selected.score <= 1 ? selected.score * 100 : selected.score)}%
+                  Score {Math.round(selected.score <= 1 ? selected.score * 100 : selected.score)}%
                 </span>
                 <span className="pill mono">Conf {selected.confidence}%</span>
               </div>

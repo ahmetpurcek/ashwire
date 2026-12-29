@@ -4,6 +4,7 @@ import { api } from '../lib/api';
 import { formatBps, formatUnixTime, severityClass } from '../lib/format';
 import type { NavKey } from '../App';
 import type { DossierCheck, DossierHostItem, DossierSummary } from '../lib/types';
+import { RISK_HIGH, RISK_MEDIUM } from '../lib/risk';
 import { useToast } from '../components/ToastContext';
 
 interface TrendPoint {
@@ -130,9 +131,9 @@ export function ReportsPage({
 
   const scoreSeverity = !activeHost || activeHost.measured === false
     ? 'none'
-    : activeHost.risk_total >= 60
+    : activeHost.risk_total >= RISK_HIGH
       ? 'high'
-      : activeHost.risk_total >= 25
+      : activeHost.risk_total >= RISK_MEDIUM
         ? 'medium'
         : 'low';
 
@@ -235,7 +236,7 @@ export function ReportsPage({
                   >
                     <div className="dossier-host-left">
                       <div className="dossier-host-title">
-                        <span className={`dot ${h.risk_total >= 60 ? 'dot-ember' : h.risk_total >= 25 ? 'dot-amber' : ''}`} />
+                        <span className={`dot ${h.risk_total >= RISK_HIGH ? 'dot-ember' : h.risk_total >= RISK_MEDIUM ? 'dot-amber' : ''}`} />
                         <span className="mono dossier-host-ip">
                           {h.is_gateway ? `Router · ${h.ip}` : h.is_local ? `This PC · ${h.ip}` : h.ip}
                         </span>
@@ -245,7 +246,7 @@ export function ReportsPage({
                       </div>
                     </div>
                     <div className="dossier-host-right">
-                      <span className={`pill mono ${h.risk_total >= 60 ? 'pill-critical' : h.risk_total >= 25 ? 'pill-amber' : ''}`}>
+                      <span className={`pill mono ${h.risk_total >= RISK_HIGH ? 'pill-critical' : h.risk_total >= RISK_MEDIUM ? 'pill-amber' : ''}`}>
                         {h.measured === false ? '—' : h.risk_total}
                       </span>
                       {badgeSub && <div className="dossier-host-badge-sub">{badgeSub}</div>}
@@ -265,7 +266,7 @@ export function ReportsPage({
                     <div className="dossier-hero-info">
                       <div className="dossier-hero-ip-row">
                         <span
-                          className={`dot ${activeHost.risk_total >= 60 ? 'dot-ember' : activeHost.risk_total >= 25 ? 'dot-amber' : activeHost.measured === false ? '' : 'dot-signal'}`}
+                          className={`dot ${activeHost.risk_total >= RISK_HIGH ? 'dot-ember' : activeHost.risk_total >= RISK_MEDIUM ? 'dot-amber' : activeHost.measured === false ? '' : 'dot-signal'}`}
                         />
                         <span className="mono dossier-hero-ip">{activeHost.ip}</span>
                         {activeHost.analyst_tag && (

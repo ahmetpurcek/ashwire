@@ -6,6 +6,8 @@
 
 #include "app_config.h"
 #include "arbiter.h"
+#include "atlas.h"
+#include "device_risk.h"
 #include "flight_rec.h"
 #include "platform.h"
 #include "sonar.h"
@@ -61,6 +63,32 @@ static void observe_pcap(const char *path) {            /* ARBITER's packet path
     if (h) pcap_close(h);
 }
 
+/* Report, device list and map must give a device the same number. */
+static void same_risk(const ScanResults *scan, const char *when, const char *who) {
+    static AtlasGraph g;
+    static DeviceRisk risk[MAX_DEVICES];
+    DossierSnapshot *s = lab_dossier(scan);
+    device_risk_table(scan, risk);
+    atlas_update(scan, NULL, 0, 0, NULL, 1, (AtlasLayoutMode)0, 0.05f, &g);
+    int differ = 0, seen = 0, shown = -1;
+    for (int i = 0; i < scan->device_count; i++) {
+        const DossierHost *h = lab_dossier_host(s, scan->devices[i].ip);
+        for (int k = 0; h && k < g.node_count; k++) {
+            if (strcmp(g.nodes[k].ip, h->ip) != 0) continue;
+            seen++;
+            if (h->risk_total != risk[i].total || h->risk_total != g.nodes[k].risk_score ||
+                strcmp(dossier_risk_label(h->risk_grade), g.nodes[k].risk_label) != 0 || h->risk_grade != risk[i].grade) {
+                differ++;
+                lab_note("%s: report %d, list %d, map %d", h->ip, h->risk_total, risk[i].total, g.nodes[k].risk_score);
+            }
+            if (who && !strcmp(who, h->ip)) shown = h->risk_total;
+        }
+    }
+    LAB_CHECK(seen == scan->device_count && !differ, "%s: report, list and map agree on all %d devices (%s: %d)", when, seen,
+              who ? who : "-", shown);
+    dossier_free_snapshot(s);
+}
+
 int main(void) {
     static ScanResults scan, none;
     char path[320];
@@ -79,6 +107,7 @@ int main(void) {
     LAB_CHECK(s->host_count == H_COUNT, "all %d mock devices are in the report", s->host_count);
     judge_unmeasured("inventory only", s);
     dossier_free_snapshot(s);
+    same_risk(&scan, "nothing measured", NULL);
 
     lab_section("evidence text versus the actual configuration");
     LabCompliance c;
@@ -154,6 +183,7 @@ int main(void) {
               "attacker risk %d (%s), network grade %s", h->risk_total, h->risk_reasons, s->posture_letter);
     int attacked = h->risk_total;
     dossier_free_snapshot(s);
+    same_risk(&scan, "after the attack", bad);
 
     int n = lab_alert_count(NULL);
     for (int i = 0; i < n; i++) ids_set_alert_status(i, IDS_ALERT_STATUS_FALSEPOS);
@@ -223,6 +253,29 @@ int main(void) {
                   round, ports, s->cov_scanned, s->cov_devices);
         dossier_free_snapshot(s);
     }
+
+    lab_section("a server with 30 open ports: Telnet comes last, one critical hole");
+    PortScanResults big;
+    PortResult *pr = calloc(30, sizeof(*pr));
+    memset(&big, 0, sizeof(big));
+    snprintf(big.target_ip, sizeof(big.target_ip), "%s", lab_office[H_NAS].ip);
+    big.scan_complete = 1;
+    big.total_scanned = 1000;
+    big.open_count = big.ports_count = big.version_detected = 30;
+    for (int i = 0; i < 30; i++) { pr[i].port = i < 29 ? 8000 + i : 23; pr[i].status = PORT_OPEN; }
+    pr[0].vuln_count = 1;
+    snprintf(pr[0].vulns[0].cve_id, sizeof(pr[0].vulns[0].cve_id), "CVE-2099-0001");
+    snprintf(pr[0].vulns[0].severity, sizeof(pr[0].vulns[0].severity), "CRITICAL");
+    pr[0].vulns[0].cvss = big.max_cvss = 9.8f;
+    big.crit_vuln_count = big.total_vulns_found = big.vuln_ports_count = 1;
+    big.ports = pr;
+    portscan_import_add_target(&big);
+    free(pr);
+    s = lab_dossier(&scan);
+    h = lab_dossier_host(s, big.target_ip);
+    LAB_CHECK(h->risk_sonar == 33, "22 for the hole, 6 for Telnet beyond the 24 ports listed, 5 for the many ports: %d", h->risk_sonar);
+    dossier_free_snapshot(s);
+    same_risk(&scan, "after the port scan", big.target_ip);
 
     lab_section("the exported reports say it too");
     DossierExportOpts o;

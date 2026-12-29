@@ -2756,93 +2756,9 @@ static void ids_flow_analysis(void) {
         h->unique_target_ips = (uint32_t)un_ips;
         h->unique_target_ports = (uint32_t)un_ports;
 
-        /* Port taraması: >= 8 farklı hedef port */
-        if (un_ports >= 8 && !(h->flags & IDS_F_SCAN)) {
-            h->flags |= IDS_F_SCAN;
-            h->attack_score += 10;
-            if (h->attack_score > 100) h->attack_score = 100;
-        }
-        /* Ağ taraması: >= 6 farklı hedef IP */
-        if (un_ips >= 6 && !(h->flags & IDS_F_SWEEP)) {
-            h->flags |= IDS_F_SWEEP;
-            h->attack_score += 15;
-            if (h->attack_score > 100) h->attack_score = 100;
-        }
-        /* Flood: 60+ akış hedef olarak */
-        if (h->flows_as_dst >= 60 && !(h->flags & IDS_F_FLOOD)) {
-            h->flags |= IDS_F_FLOOD;
-            h->victim_score += 20;
-            if (h->victim_score > 100) h->victim_score = 100;
-        }
-        /* Brute force: ayni port grubunda >= 6 akis ve >= 4 farkli kaynak port.
-         * Web portlarinda (80/443/8080/8443) bu kosul normal tarayici
-         * davranisini (6-8 paralel baglanti) saldiri saniyordu; orada TEK
-         * kaynagin >= 15 akisi firtina (saldiri) kabul edilir. */
-        if (h->flows_as_dst >= 6 && !(h->flags & IDS_F_BRUTEFORCE)) {
-            typedef struct {
-                uint16_t port;
-                uint32_t count;
-                uint16_t src_ports[32];
-                int spn;
-                uint32_t srcs[8];   /* kaynak IP'ler (web fırtına kontrolü) */
-                uint16_t srcn[8];   /* kaynak IP başına akış sayısı */
-                int src_count;
-            } BruteBucket;
-            BruteBucket bb[16];
-            int bn = 0;
-            for (int fi = 0; fi < IDS_MAX_FLOWS; fi++) {
-                IdsFlow *f = &g_flows[fi];
-                if (!f->active || f->dst_ip != h->ip || !f->dst_port) continue;
-                int b = -1;
-                for (int j = 0; j < bn; j++)
-                    if (bb[j].port == f->dst_port) { b = j; break; }
-                if (b < 0 && bn < 16) {
-                    b = bn++;
-                    bb[b].port = f->dst_port;
-                    bb[b].count = 0;
-                    bb[b].spn = 0;
-                    bb[b].src_count = 0;
-                    memset(bb[b].srcs, 0, sizeof(bb[b].srcs));
-                    memset(bb[b].srcn, 0, sizeof(bb[b].srcn));
-                }
-                if (b < 0) continue;
-                bb[b].count++;
-                if (bb[b].spn < 32) {
-                    int k;
-                    for (k = 0; k < bb[b].spn; k++)
-                        if (bb[b].src_ports[k] == f->src_port) break;
-                    if (k == bb[b].spn)
-                        bb[b].src_ports[bb[b].spn++] = f->src_port;
-                }
-                /* kaynak IP başına sayaç (web fırtına tespiti) */
-                int si = -1;
-                for (int j = 0; j < bb[b].src_count; j++)
-                    if (bb[b].srcs[j] == f->src_ip) { si = j; break; }
-                if (si < 0 && bb[b].src_count < 8) {
-                    si = bb[b].src_count++;
-                    bb[b].srcs[si] = f->src_ip;
-                    bb[b].srcn[si] = 0;
-                }
-                if (si >= 0) bb[b].srcn[si]++;
-            }
-            for (int b = 0; b < bn; b++) {
-                int hit = 0;
-                if (ids_is_web_port(bb[b].port)) {
-                    /* Web: tek kaynaktan >= 15 akış = fırtına (saldırı) */
-                    for (int j = 0; j < bb[b].src_count; j++)
-                        if (bb[b].srcn[j] >= 15) { hit = 1; break; }
-                } else {
-                    /* Servis portları: dağıtık brute force koşulu korunur */
-                    hit = (bb[b].count >= 6 && bb[b].spn >= 4);
-                }
-                if (hit) {
-                    h->flags |= IDS_F_BRUTEFORCE;
-                    h->victim_score += 25;
-                    if (h->victim_score > 100) h->victim_score = 100;
-                    break;
-                }
-            }
-        }
+        /* Labels and scores come from alerts only. Counting connections here put
+         * "Sweep" on everybody who browses and "Flood" on every busy server,
+         * with no alert to look at or to dismiss. */
 
         /* ---- SOC v3: DNS DGA / tunel analizi (saniyede bir) ---- */
         /* Iki bagimsiz kanit yolu:
@@ -5490,8 +5406,12 @@ static void ids_check_rules(const IdsPktInfo *pi) {
              * daha supheli oldugu icin esigi dusuktur; well-known port (<1024)
              * taramalarinda esikler ikiye katlanir. Sayimlar unique[] icinden
              * yapilir (val her zaman dst_ip degildir). */
+            /* Public web servers are left out of the count itself. Only leaving
+             * out the alert was not enough: the first visit to a web server in
+             * the office then reported all the browsing before it as a scan. */
+            int pub_web = !ids_ip_is_private(pi->dst_ip) && ids_is_web_port(pi->dst_port);
             snprintf(key, sizeof(key), "Y|%u|%u", pi->src_ip, pi->dst_port);
-            t = ids_tracker_get(key);
+            t = pub_web ? NULL : ids_tracker_get(key);
             if (t) {
                 ids_tracker_bump(t, pi->dst_ip);
                 ids_tracker_long_bump(t, pi->dst_ip);     /* [18] uzun ufuk */
@@ -5505,21 +5425,7 @@ static void ids_check_rules(const IdsPktInfo *pi) {
                 int wk = (pi->dst_port < 1024);
                 uint32_t priv_thr = (uint32_t)((wk ? 30 : 15) * am);
                 uint32_t pub_thr  = (uint32_t)((wk ? 12 : 6) * am);
-                /* FP DUZELTMESI: genel (public) hedeflere WEB portlarinda
-                 * (80/443/8080/8443) yatay fan-out normal istemci
-                 * davranisidir - tarayicilar, guncelleyiciler ve CDN'ler
-                 * onlarca farkli genel IP'ye TLS baglantisi acar. Bu durum
-                 * "agda olmayan IP'lerin 443 portunda SYN taramasi"
-                 * seklinde YUKSEK yanlis pozitif uretiyordu (gercek
-                 * trafikle dogrulandi). Genel web hedefleri yatay tarama
-                 * sayimindan MUAF tutulur; ozel (LAN) hedefler ve genel
-                 * web-disi portlar (22/445/3389 vb.) eskisi gibi izlenir
-                 * (brute-force kuralindaki is_web && !dst_priv muafiyetiyle
-                 * ayni mantik). */
-                int pub_web = (!ids_ip_is_private(pi->dst_ip) &&
-                               ids_is_web_port(pi->dst_port));
-                if (!pub_web &&
-                    (priv >= (int)priv_thr || pub >= (int)pub_thr)) {
+                if (priv >= (int)priv_thr || pub >= (int)pub_thr) {
                     t->long_short_hit = 1;   /* [18] kisa pencere yakaladi */
                     char desc[192];
                     char s[46];
@@ -5537,7 +5443,7 @@ static void ids_check_rules(const IdsPktInfo *pi) {
                 /* Yavas yatay tarama (tek port, cok hedef):
                  * hedefler arasinda sn'lerce beklendiginde kisa pencere
                  * esigi (ozel 15 / genel 6) hic dolmuyordu. */
-                if (!pub_web && ids_tracker_long_scan(t)) {
+                if (ids_tracker_long_scan(t)) {
                     char ldesc[192];
                     char ls[46];
                     ids_ip_to_str(pi->src_ip, ls, sizeof(ls));

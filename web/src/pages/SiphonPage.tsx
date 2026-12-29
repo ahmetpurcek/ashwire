@@ -19,6 +19,7 @@ import {
 import { api } from '../lib/api';
 import { formatBytes, formatNum, hexToAscii } from '../lib/format';
 import type { DeviceItem, DevicesResponse, SiphonPacketDetail, SiphonPacketSummary } from '../lib/types';
+import { RISK_HIGH } from '../lib/risk';
 import { useToast } from '../components/ToastContext';
 
 interface PacketsResp {
@@ -583,7 +584,7 @@ export function SiphonPage({
                 onClick={() => setSelectedDevice(d.ip)}
               >
                 <span className="siphon-dev-main">
-                  <span className={`dot ${d.arp_blocked || d.risk >= 60 ? 'dot-ember' : 'dot-amber'}`} />
+                  <span className={`dot ${d.arp_blocked || d.risk >= RISK_HIGH ? 'dot-ember' : 'dot-amber'}`} />
                   <span className="mono">{d.ip}</span>
                 </span>
                 <span className="muted truncate siphon-dev-host">{d.hostname}</span>

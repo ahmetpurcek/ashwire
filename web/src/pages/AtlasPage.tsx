@@ -16,6 +16,7 @@ import { api } from '../lib/api';
 import { formatBps, formatBytes, formatNum } from '../lib/format';
 import type { NavKey } from '../App';
 import type { AtlasEdge, AtlasGraphResponse, AtlasNode, SystemStatus } from '../lib/types';
+import { RISK_HIGH, riskText } from '../lib/risk';
 import { REDIRECT_RISK, useConfirm } from '../components/ConfirmContext';
 import { useToast } from '../components/ToastContext';
 
@@ -55,7 +56,7 @@ function isExtNode(n: AtlasNode): boolean {
 }
 
 function isThreatNode(n: AtlasNode): boolean {
-  return (n.attack_score ?? 0) > 0 || (n.victim_score ?? 0) > 0 || (n.alert_count ?? 0) > 0 || n.risk_score >= 60;
+  return (n.attack_score ?? 0) > 0 || (n.victim_score ?? 0) > 0 || (n.alert_count ?? 0) > 0 || n.risk_score >= RISK_HIGH;
 }
 
 function kindLabel(n: AtlasNode): string {
@@ -771,7 +772,7 @@ export function AtlasPage({ status, isAdmin, onNavigate }: AtlasPageProps) {
               ? `${n.ip} · BLOCKED`
               : isExtNode(n)
                 ? n.domain || n.org || n.ip
-                : `${n.ip}${n.risk_score >= 60 ? ` · R${n.risk_score}` : ''}`;
+                : `${n.ip}${n.risk_score >= RISK_HIGH ? ` · R${n.risk_score}` : ''}`;
       labelsLayer.appendChild(div);
       sr.labelEls.set(n.id, div);
     });
@@ -1133,7 +1134,7 @@ export function AtlasPage({ status, isAdmin, onNavigate }: AtlasPageProps) {
               <div className="kv-row">
                 <span className="kv-label">Risk / Alerts / CVEs</span>
                 <span className="kv-val mono">
-                  {hovered.risk_score} / {hovered.alert_count ?? 0} / {hovered.vuln_count ?? 0}
+                  {riskText(hovered.risk_score, hovered.risk_label)} / {hovered.alert_count ?? 0} / {hovered.vuln_count ?? 0}
                 </span>
               </div>
               {hovered.country && (
@@ -1520,8 +1521,8 @@ export function AtlasPage({ status, isAdmin, onNavigate }: AtlasPageProps) {
               <div className="panel atlas-detail-panel">
                 <div className="panel-head-plain">
                   <span className="mono atlas-inspector-title">{selected.ip}</span>
-                  <span className={`pill mono ${selected.risk_score >= 60 ? 'pill-critical' : 'pill-amber'}`}>
-                    Risk {selected.risk_score}
+                  <span className={`pill mono ${selected.risk_score >= RISK_HIGH ? 'pill-critical' : 'pill-amber'}`}>
+                    Risk {riskText(selected.risk_score, selected.risk_label)}
                   </span>
                 </div>
                 <div className="mono muted atlas-meta-xs">{selected.mac || '—'}</div>

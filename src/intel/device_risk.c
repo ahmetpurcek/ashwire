@@ -1,0 +1,112 @@
+#include "device_risk.h"
+
+#include "app_config.h"
+#include "sonar.h"
+#include "warden.h"
+
+#include <stdlib.h>
+#include <string.h>
+
+void device_risk_score(const DeviceRiskInput *in, DeviceRisk *out) {
+    /* WARDEN (0-65) */
+    int rw = in->attack_score * 30 / 100;
+    rw += in->alert_crit * 14 + in->alert_high * 8 + in->alert_med * 3;
+    rw += in->alert_low < 3 ? in->alert_low : 3;   /* many minor findings are still minor */
+    if (in->ids_flags & (IDS_F_ARPSPOOF | IDS_F_MALWARE | IDS_F_TUNNEL | IDS_F_DHCP)) rw += 12;
+    if (in->ids_flags & (IDS_F_CRED | IDS_F_BRUTEFORCE)) rw += 8;
+    if (in->ids_flags & (IDS_F_SCAN | IDS_F_SWEEP | IDS_F_FLOOD)) rw += 5;
+    if (in->incidents > 0) rw += 8;
+    if (rw > 40) rw = 40;
+    out->warden = rw * 65 / 40;
+
+    /* SONAR (0-35) */
+    int rs = in->vuln_crit * 16 + in->vuln_high * 9 + in->vuln_med * 4 + in->vuln_low;
+    if (in->max_cvss >= 9.0f && rs < 22) rs = 22;
+    else if (in->max_cvss >= 7.0f && rs < 14) rs = 14;
+    rs += in->port_points;
+    if (in->open_ports >= 12) rs += 5;
+    else if (in->open_ports >= 5) rs += 2;
+    out->sonar = rs > 35 ? 35 : rs;
+
+    int t = out->total = out->warden + out->sonar;
+    out->grade = t >= 80 ? DOSSIER_RISK_CRITICAL : t >= 60 ? DOSSIER_RISK_HIGH : t >= 35 ? DOSSIER_RISK_MEDIUM
+               : t >= 15 ? DOSSIER_RISK_LOW : DOSSIER_RISK_CLEAN;
+    if (t == 0 && !in->traffic_seen && !in->port_scanned) out->grade = DOSSIER_RISK_UNKNOWN;
+}
+
+static uint32_t ip_hash(const char *s) {
+    uint32_t h = 2166136261u;
+    while (*s) h = (h ^ (uint8_t)*s++) * 16777619u;
+    return h;
+}
+
+static DeviceRiskInput *find(DeviceRiskInput *in, const uint32_t *hash, const ScanResults *scan, const char *ip) {
+    uint32_t h = ip_hash(ip);
+    for (int i = 0; ip[0] && i < scan->device_count; i++)
+        if (hash[i] == h && strcmp(scan->devices[i].ip, ip) == 0) return &in[i];
+    return NULL;
+}
+
+typedef struct {
+    IdsHostThreatSnapshot hosts;
+    IdsGuiAlert           alerts[IDS_MAX_GUI_ALERTS];
+    IdsIncident           incidents[64];
+    PortScanTargetSummary scans[PS_MAX_TARGETS];
+} RiskSources;
+
+void device_risk_table(const ScanResults *scan, DeviceRisk *out) {
+    int n = scan->device_count;
+    if (n <= 0) return;
+    memset(out, 0, (size_t)n * sizeof(*out));
+    for (int i = 0; i < n; i++) out[i].grade = DOSSIER_RISK_UNKNOWN;
+    DeviceRiskInput *in = calloc((size_t)n, sizeof(*in)), *d;
+    uint32_t *hash = calloc((size_t)n, sizeof(*hash));
+    RiskSources *src = calloc(1, sizeof(*src));
+    if (!in || !hash || !src) goto done;
+    for (int i = 0; i < n; i++) hash[i] = ip_hash(scan->devices[i].ip);
+
+    ids_get_host_threat_snapshot(&src->hosts);
+    for (int i = 0; i < src->hosts.count; i++)
+        if ((d = find(in, hash, scan, src->hosts.hosts[i].ip))) {
+            d->attack_score = (int)src->hosts.hosts[i].attack_score;
+            d->ids_flags    = src->hosts.hosts[i].flags;
+        }
+    int k = ids_get_alerts_snapshot(src->alerts, IDS_MAX_GUI_ALERTS);
+    for (int i = 0; i < k; i++) {
+        const IdsGuiAlert *a = &src->alerts[i];
+        if (a->status == IDS_ALERT_STATUS_FALSEPOS) continue;
+        int sev = ash_sev_parse(a->severity);
+        for (int side = strcmp(a->src_ip, a->dst_ip) == 0; side < 2; side++)
+            if ((d = find(in, hash, scan, side ? a->src_ip : a->dst_ip)))
+                (*(sev >= ASH_SEV_CRITICAL ? &d->alert_crit : sev == ASH_SEV_HIGH ? &d->alert_high
+                   : sev == ASH_SEV_MEDIUM ? &d->alert_med : &d->alert_low))++;
+    }
+    k = ids_get_incidents_snapshot(src->incidents, 64);
+    for (int i = 0; i < k; i++) {
+        if ((d = find(in, hash, scan, src->incidents[i].attacker_ip))) d->incidents++;
+        if ((d = find(in, hash, scan, src->incidents[i].victim_ip))) d->incidents++;
+    }
+    k = portscan_get_all_results(src->scans, PS_MAX_TARGETS);
+    for (int i = 0; i < k; i++) {
+        const PortScanTargetSummary *s = &src->scans[i];
+        if (!(d = find(in, hash, scan, s->target_ip))) continue;
+        d->vuln_crit = s->crit_vuln_count;
+        d->vuln_high = s->high_vuln_count;
+        d->vuln_med  = s->med_vuln_count;
+        d->vuln_low  = s->low_vuln_count;
+        d->max_cvss  = s->max_cvss;
+        d->open_ports   = s->open_count;
+        d->port_points  = s->port_points;
+        d->port_scanned = s->scan_complete && !s->cancelled && s->total_scanned > 0;
+    }
+    for (int i = 0; i < n; i++) {
+        const Device *dv = &scan->devices[i];
+        int local = dv->is_local || (scan->local_ip[0] && strcmp(dv->ip, scan->local_ip) == 0);
+        in[i].traffic_seen = local ? g_ids.total_pkts_processed > 0 : ids_host_traffic_seen(dv->ip);
+        device_risk_score(&in[i], &out[i]);
+    }
+done:
+    free(in);
+    free(hash);
+    free(src);
+}

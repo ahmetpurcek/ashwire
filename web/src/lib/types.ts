@@ -88,6 +88,7 @@ export interface DeviceItem {
   is_gateway: boolean;
   is_local: boolean;
   risk: number;
+  risk_label?: string;
   watched: boolean;
   arp_blocked: boolean;
   visibility: string;
@@ -172,6 +173,7 @@ export interface AtlasNode {
   ptr_host?: string;
   service_hint?: string;
   risk_score: number;
+  risk_label?: string;
   peer_count?: number;
   x: number;
   y: number;
@@ -264,6 +266,8 @@ export interface WardenRiskyResponse {
     hostname: string;
     attack_score: number;
     victim_score: number;
+    risk?: number;
+    risk_label?: string;
     flags: number;
     status: string;
     sent_pkts: number;

@@ -9,6 +9,7 @@
 #include "atlas.h"
 #include "app_config.h"
 #include "demo.h"
+#include "device_risk.h"
 #include "warden.h"
 #include "sonar.h"
 #include "arbiter.h"
@@ -1547,6 +1548,8 @@ void atlas_update(const ScanResults *scan,
 
     /* 4. LAN cihaz dugumleri (arp_scanner'dan) */
     int dev_count = scan ? scan->device_count : 0;
+    DeviceRisk *risks = dev_count > 0 ? calloc((size_t)dev_count, sizeof(*risks)) : NULL;
+    if (risks) device_risk_table(scan, risks);
     for (int i = 0; i < dev_count && out->node_count < ATLAS_MAX_NODES - ATLAS_MAX_EXT; i++) {
         const Device *d = &scan->devices[i];
         if (!d->ip[0]) continue;
@@ -1721,23 +1724,15 @@ void atlas_update(const ScanResults *scan,
             }
         }
 
-        /* Birlesik 0-100 risk skoru */
-        int rs = (int)nd->attack_score;
-        if ((int)nd->victim_score / 2 > rs) rs = (int)nd->victim_score / 2;
-        if (nd->max_sev == 4 && rs < 88) rs = 88;
-        else if (nd->max_sev == 3 && rs < 68) rs = 68;
-        else if (nd->max_sev == 2 && rs < 45) rs = 45;
-        if (nd->crit_vulns > 0 && rs < 75) rs = 75;
-        else if (nd->vuln_count > 0 && rs < 35 + nd->vuln_count * 6)
-            rs = 35 + nd->vuln_count * 6;
-        if (d->risk == RISK_HIGH && rs < 50) rs = 50;
-        else if (d->risk == RISK_MEDIUM && rs < 25) rs = 25;
-        if (rs > 100) rs = 100;
-        nd->risk_score = rs;
+        if (risks) {
+            nd->risk_score = risks[i].total;
+            snprintf(nd->risk_label, sizeof(nd->risk_label), "%s", dossier_risk_label(risks[i].grade));
+        }
 
         if (nd->max_sev >= 3 || nd->attack_score >= 45 || nd->crit_vulns > 0)
             out->threat_nodes++;
     }
+    free(risks);
 
     if (out->gw_idx < 0 && scan && scan->gateway_ip[0] &&
         out->node_count < ATLAS_MAX_NODES - ATLAS_MAX_EXT) {

@@ -234,6 +234,9 @@ typedef struct {
     int             vuln_ports_count;
     int             crit_vuln_count;
     int             high_vuln_count;
+    int             med_vuln_count;
+    int             low_vuln_count;
+    int             port_points;          /* portscan_port_points() */
     float           max_cvss;
     uint64_t        generation;
 } PortScanTargetSummary;
@@ -320,6 +323,8 @@ int  portscan_expand_targets(const char *text, char out[][MAX_IP_LEN], int max,
 
 /* ========== Görüntüleme yardımcıları ========== */
 const char *portscan_service_name(int port);
+int  portscan_risky_port(int port, const char **why_out, const char **fix_out);
+int  portscan_port_points(const PortScanResults *d);   /* for the risk score */
 const char *portscan_guess_os(int ttl);
 int         portscan_lookup_vulns(const char *service, const char *version,
                                   VulnerabilityNote *out, int max_vulns);

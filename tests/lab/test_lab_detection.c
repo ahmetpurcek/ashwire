@@ -616,6 +616,41 @@ static void t_slow_in_crowd(void) {
     slowscan_reset();
 }
 
+/* Risk without an alert cannot be checked, explained or dismissed by anybody. */
+static void t_ordinary_use(void) {
+    setup();
+    const double t = (double)time(NULL) - 60;
+    LabCap *c = lab_cap_new(t, 21);
+    char ip[16];
+    for (int i = 0; i < 40; i++) {                /* a laptop opens web pages: many addresses, parallel connections */
+        snprintf(ip, sizeof(ip), "198.18.3.%d", 1 + i % 20);
+        lab_tls(c, t + i * 0.2, lab_office[H_LAPTOP1].ip, ip, (uint16_t)(50000 + i), "site.example", 4000, 300);
+    }
+    static const int who[] = {H_LAPTOP1, H_LAPTOP2, H_DESKTOP, H_PHONE, H_TV, H_PRINTER};
+    for (int i = 0; i < 72; i++)                  /* everybody uses the web application in the office */
+        lab_tls(c, t + 10 + i * 0.5, lab_office[who[i % 6]].ip, lab_office[H_NAS].ip, (uint16_t)(52000 + i), "files.office.example", 4000, 300);
+    live(c, "ordinary_use.pcap");
+    platform_sleep_ms(1500);                      /* the tables are looked at once a second, when a packet arrives */
+    c = lab_cap_new(t + 50, 22);
+    lab_tls(c, t + 50, lab_office[H_LAPTOP1].ip, "198.18.3.1", 50999, "site.example", 400, 300);
+    live(c, "one_more_page.pcap");
+    static IdsHostThreatSnapshot ht;
+    static IdsGuiAlert all[IDS_MAX_GUI_ALERTS];
+    int n = ids_get_alerts_snapshot(all, IDS_MAX_GUI_ALERTS), odd = 0;
+    ids_get_host_threat_snapshot(&ht);
+    for (int i = 0; i < n; i++) lab_note("%s [%s] %s -> %s | %s", all[i].sig_name, all[i].severity, all[i].src_ip, all[i].dst_ip, all[i].description);
+    for (int i = 0; i < ht.count; i++) {
+        int rows = 0;
+        for (int k = 0; k < n; k++) rows += !strcmp(all[k].src_ip, ht.hosts[i].ip) || !strcmp(all[k].dst_ip, ht.hosts[i].ip);
+        if (rows || (!ht.hosts[i].flags && !ht.hosts[i].attack_score && !ht.hosts[i].victim_score)) continue;
+        odd++;
+        lab_note("%s: labels 0x%x, attack %u, target %u, no alert", ht.hosts[i].ip, ht.hosts[i].flags,
+                 (unsigned)ht.hosts[i].attack_score, (unsigned)ht.hosts[i].victim_score);
+    }
+    LAB_CHECK(ht.count >= 3 && n == 0, "%d devices, %d alerts from browsing and a busy web application", ht.count, n);
+    LAB_CHECK(!odd, "no device carries a threat label or score without an alert (%d do)", odd);
+}
+
 int main(void) {
     lab_isolate("lab_detection");
     /* One process per scenario: detector state must not carry over. */
@@ -654,5 +689,6 @@ int main(void) {
     lab_boot("uploads reported by NetFlow", t_netflow_upload, 0);
     lab_boot("upload spike rule and learned volume", t_spike_agrees, 0);
     lab_boot("slow scans among 300 busy devices", t_slow_in_crowd, 0);
+    lab_boot("ordinary use puts no label on a device", t_ordinary_use, 0);
     return lab_finish();
 }

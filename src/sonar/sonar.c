@@ -1408,6 +1408,54 @@ int portscan_get_audit_reports(PortAuditReport *out, int max) {
     return audit_store_get(out, max);
 }
 
+/* Services that should not be reachable by everybody. 0 = none of them, else severity 2-3. */
+int portscan_risky_port(int port, const char **why_out, const char **fix_out) {
+    switch (port) {
+    case 23:
+        if (why_out) *why_out = "Telnet (23) unencrypted remote access exposed";
+        if (fix_out) *fix_out = "Disable Telnet and enforce key-based SSH (22) only.";
+        return 3;
+    case 21:
+        if (why_out) *why_out = "FTP (21) cleartext credential exposure risk";
+        if (fix_out) *fix_out = "Replace plain FTP with SFTP/FTPS or disable the service if unused.";
+        return 2;
+    case 445:
+        if (why_out) *why_out = "SMB (445) lateral movement / ransomware surface";
+        if (fix_out) *fix_out = "Disable SMBv1, enforce SMB signing, and restrict port 445 to trusted VLANs.";
+        return 3;
+    case 3389:
+        if (why_out) *why_out = "RDP (3389) brute-force and exploit target";
+        if (fix_out) *fix_out = "Enable NLA, place RDP behind a VPN, and enforce account lockout policies.";
+        return 3;
+    case 5900:
+        if (why_out) *why_out = "VNC (5900) weak authentication exposure";
+        if (fix_out) *fix_out = "Restrict VNC to SSH tunnels only and require strong authentication.";
+        return 2;
+    case 6379:
+        if (why_out) *why_out = "Redis (6379) in-memory database exposed to LAN";
+        if (fix_out) *fix_out = "Bind Redis to 127.0.0.1 and enable ACL/requirepass with protected-mode.";
+        return 3;
+    case 3306:
+    case 5432:
+    case 27017:
+        if (why_out) *why_out = "Database port directly reachable on LAN";
+        if (fix_out) *fix_out = "Firewall the database listener to allow only authorized application server IPs.";
+        return 2;
+    default:
+        return 0;
+    }
+}
+
+int portscan_port_points(const PortScanResults *d) {
+    int pts = 0;
+    for (int i = 0; i < d->ports_count; i++) {
+        if (d->ports[i].status != PORT_OPEN && d->ports[i].status != PORT_OPEN_FILTERED) continue;
+        int lvl = portscan_risky_port(d->ports[i].port, NULL, NULL);
+        pts += lvl >= 3 ? 6 : lvl > 0 ? 3 : 0;
+    }
+    return pts;
+}
+
 static void _recalc_vuln_stats_locked(PortScanResults *d) {
     d->total_vulns_found = 0;
     d->vuln_ports_count  = 0;
@@ -4152,6 +4200,9 @@ int portscan_get_all_results(PortScanTargetSummary *out, int max) {
         s->vuln_ports_count   = r->data.vuln_ports_count;
         s->crit_vuln_count    = r->data.crit_vuln_count;
         s->high_vuln_count    = r->data.high_vuln_count;
+        s->med_vuln_count     = r->data.med_vuln_count;
+        s->low_vuln_count     = r->data.low_vuln_count;
+        s->port_points        = portscan_port_points(&r->data);
         s->max_cvss           = r->data.max_cvss;
         s->generation         = r->data.generation;
         platform_mutex_unlock(&r->lock);

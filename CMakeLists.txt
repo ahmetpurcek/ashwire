@@ -122,6 +122,7 @@ set(ASHWIRE_CORE_SOURCES
     src/intel/atlas.c
     src/intel/atlas_mmdb.c
     src/intel/dossier.c
+    src/intel/device_risk.c
 
     # sensors (agents, flows & remote probes)
     src/sensors/sensor_ca.c
