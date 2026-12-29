@@ -458,7 +458,7 @@ set(CPACK_DEBIAN_PACKAGE_CONTROL_EXTRA
     "${CMAKE_CURRENT_SOURCE_DIR}/packaging/debian/postinst;${CMAKE_CURRENT_SOURCE_DIR}/packaging/debian/prerm;${CMAKE_CURRENT_SOURCE_DIR}/packaging/debian/postrm"
 )
 set(CPACK_RPM_FILE_NAME RPM-DEFAULT)
-set(CPACK_RPM_PACKAGE_LICENSE "MIT")
+set(CPACK_RPM_PACKAGE_LICENSE "Not decided")     # the project has no licence yet; RPM wants the field
 set(CPACK_RPM_PACKAGE_GROUP "Applications/Internet")
 set(CPACK_RPM_PACKAGE_REQUIRES "sqlite-libs, iproute, nftables")     # libraries it links are found by rpmbuild
 set(CPACK_RPM_SPEC_MORE_DEFINE "%define __requires_exclude_from ^/usr/share/ashwire/binaries/.*$")
