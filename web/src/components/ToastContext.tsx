@@ -5,10 +5,17 @@ interface ToastItem {
   id: number;
   kind: 'ok' | 'error';
   text: string;
+  action?: ToastAction;
+}
+
+interface ToastAction {
+  label: string;
+  run: () => void;
 }
 
 interface ToastCtxValue {
-  push: (text: string, kind?: 'ok' | 'error') => void;
+  /** `action` is for a way back, such as Undo */
+  push: (text: string, kind?: 'ok' | 'error', action?: ToastAction) => void;
 }
 
 const ToastCtx = createContext<ToastCtxValue>({ push: () => {} });
@@ -56,10 +63,10 @@ export function ToastProvider({ children }: { children: React.ReactNode }) {
   }, []);
 
   const push = useCallback(
-    (text: string, kind: 'ok' | 'error' = 'ok') => {
+    (text: string, kind: 'ok' | 'error' = 'ok', action?: ToastAction) => {
       const id = Date.now() + Math.floor(Math.random() * 1000);
-      setItems((prev) => [...prev.slice(-3), { id, kind, text }]);
-      scheduleDismiss(id, 4200);
+      setItems((prev) => [...prev.slice(-3), { id, kind, text, action }]);
+      scheduleDismiss(id, action || kind === 'error' ? 9000 : 4200);
     },
     [scheduleDismiss],
   );
@@ -73,6 +80,7 @@ export function ToastProvider({ children }: { children: React.ReactNode }) {
             key={it.id}
             className={`toast ${it.kind === 'error' ? 'toast-error' : 'toast-ok'}`}
             onMouseEnter={() => pauseDismiss(it.id)}
+            onFocus={() => pauseDismiss(it.id)}
             onMouseLeave={() => scheduleDismiss(it.id, 1800)}
           >
             <span className="toast-body">
@@ -83,6 +91,18 @@ export function ToastProvider({ children }: { children: React.ReactNode }) {
               )}
               <span>{it.text}</span>
             </span>
+            {it.action && (
+              <button
+                type="button"
+                className="btn btn-sm btn-white"
+                onClick={() => {
+                  dismiss(it.id);
+                  it.action?.run();
+                }}
+              >
+                {it.action.label}
+              </button>
+            )}
             <button
               type="button"
               className="btn btn-ghost btn-sm toast-dismiss"

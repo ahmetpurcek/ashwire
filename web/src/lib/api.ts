@@ -17,6 +17,23 @@ export class ApiError extends Error {
   }
 }
 
+/** Countdowns run by the clock of the server: the one of this computer may be wrong. */
+let clockOffset = 0;
+export function setServerTime(ts: number) {
+  const d = ts - Date.now() / 1000;
+  clockOffset = Math.abs(d) > 5 ? d : 0;
+}
+export const serverNow = () => Date.now() / 1000 + clockOffset;
+
+/** Called after every successful change, so that the shell is up to date wherever it was made. */
+const changed = new Set<(path: string) => void>();
+export function onChanged(fn: (path: string) => void): () => void {
+  changed.add(fn);
+  return () => {
+    changed.delete(fn);
+  };
+}
+
 async function request<T>(
   path: string,
   opts: {
@@ -64,6 +81,7 @@ async function request<T>(
     throw err;
   }
 
+  if (method !== 'GET') changed.forEach((fn) => fn(path));
   return (json ?? {}) as T;
 }
 

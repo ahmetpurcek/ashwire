@@ -5,7 +5,8 @@ interface ConfirmDialogProps {
   open: boolean;
   onOpenChange: (open: boolean) => void;
   title: string;
-  description: string;
+  description?: string;
+  effects?: string[];
   confirmLabel: string;
   cancelLabel?: string;
   danger?: boolean;
@@ -18,6 +19,7 @@ export function ConfirmDialog({
   onOpenChange,
   title,
   description,
+  effects,
   confirmLabel,
   cancelLabel = 'Cancel',
   danger = false,
@@ -28,7 +30,7 @@ export function ConfirmDialog({
     <Dialog.Root open={open} onOpenChange={onOpenChange}>
       <Dialog.Portal>
         <Dialog.Overlay className="dialog-overlay" />
-        <Dialog.Content className="dialog-content" data-danger={danger}>
+        <Dialog.Content className="dialog-content" data-danger={danger} {...(description ? {} : { 'aria-describedby': undefined })}>
           <div className="dialog-header">
             <div className="dialog-title-row">
               {danger && <AlertTriangle size={17} strokeWidth={1.6} className="dialog-danger-icon" aria-hidden="true" />}
@@ -42,23 +44,27 @@ export function ConfirmDialog({
               </button>
             </Dialog.Close>
           </div>
-          <Dialog.Description asChild>
-            <p className="dialog-desc">{description}</p>
-          </Dialog.Description>
+          {description && (
+            <Dialog.Description asChild>
+              <p className="dialog-desc">{description}</p>
+            </Dialog.Description>
+          )}
+          {effects && (
+            <ul className="dialog-effects">
+              {effects.map((e) => (
+                <li key={e}>{e}</li>
+              ))}
+            </ul>
+          )}
           <div className="dialog-footer">
+            <button type="button" className="btn btn-white" disabled={busy} onClick={onConfirm}>
+              {busy ? 'Applying...' : confirmLabel}
+            </button>
             <Dialog.Close asChild>
               <button type="button" className="btn" disabled={busy}>
                 {cancelLabel}
               </button>
             </Dialog.Close>
-            <button
-              type="button"
-              className={`btn ${danger ? 'btn-ember-solid' : 'btn-white'}`}
-              disabled={busy}
-              onClick={onConfirm}
-            >
-              {busy ? 'Applying...' : confirmLabel}
-            </button>
           </div>
         </Dialog.Content>
       </Dialog.Portal>

@@ -1,5 +1,6 @@
 // Opens the console in demo mode in a real browser and uses it like a person.
 // node tests/ui/check.mjs <ashwire binary> [browser]     (Node 22, no packages needed)
+// PART=flows or PART=pages runs one half; both halves can run at the same time.
 import { spawn } from 'node:child_process';
 import { createHmac } from 'node:crypto';
 import { mkdtempSync, rmSync, openSync } from 'node:fs';
@@ -9,13 +10,14 @@ import { join } from 'node:path';
 
 const [bin = './build/ashwire', browser = 'google-chrome'] = process.argv.slice(2);
 const dir = mkdtempSync(join(tmpdir(), 'ashwire-ui-'));
-const PORT = 18556, DEBUG = 19334, URL_ = `https://127.0.0.1:${PORT}/`;
+const part = process.env.PART ?? '', shift = part === 'pages' ? 10 : 0;
+const PORT = 18556 + shift, DEBUG = 19334 + shift, URL_ = `https://127.0.0.1:${PORT}/`;
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const engine = spawn(bin, ['--demo', '--bind', '127.0.0.1', '--port', PORT, '--config-dir', join(dir, 'c'), '--data-dir', join(dir, 'd')],
   { stdio: ['ignore', openSync(join(dir, 'log'), 'a'), 'ignore'] });
 // The internet takes calls and never answers: the console has to work all the same.
-const silent = createServer(() => {}).listen(18557, '127.0.0.1');
-const chrome = spawn(browser, ['--headless=new', '--no-sandbox', '--host-resolver-rules=MAP * 127.0.0.1:18557, EXCLUDE 127.0.0.1', '--ignore-certificate-errors', `--remote-debugging-port=${DEBUG}`,
+const silent = createServer(() => {}).listen(PORT + 1, '127.0.0.1');
+const chrome = spawn(browser, ['--headless=new', '--no-sandbox', `--host-resolver-rules=MAP * 127.0.0.1:${PORT + 1}, EXCLUDE 127.0.0.1`, '--ignore-certificate-errors', `--remote-debugging-port=${DEBUG}`,
   `--user-data-dir=${join(dir, 'p')}`, '--window-size=1440,900', 'about:blank'], { stdio: 'ignore' });
 
 let failed = 0, id = 0;
@@ -78,13 +80,14 @@ try {
   await cdp('Page.reload');
   check('the dashboard says what to do', await until("document.querySelectorAll('.dash-todo-item').length > 0"));
 
+  if (part !== 'pages') {
   const list = await js("fetch('/api/warden/alerts?sort=urgency&limit=200').then((r) => r.json())");
   const status = await js("fetch('/api/system/status').then((r) => r.json())");
   const rank = { CRITICAL: 0, HIGH: 1, MEDIUM: 2, LOW: 3 };
   const key = (a) => (a.status === 3 ? 1e9 : 0) + rank[a.severity.toUpperCase()] * 1e6 - a.index;
   check('alerts: false alarms last, then by severity, then the newest', list.alerts.every((a, i) => !i || key(list.alerts[i - 1]) <= key(a)));
   const open = list.alerts.filter((a) => a.status !== 3).length;
-  const shown = [list.open.total, status.open_alerts, Number(await text('.nav-count')), await js("Number(document.querySelectorAll('.kpi-value')[1].innerText)")];
+  const shown = [list.open.total, status.open_alerts, parseInt(await text('.nav-count'), 10), await js("Number(document.querySelectorAll('.kpi-value')[1].innerText)")];
   check('the same number of open alerts everywhere', shown.every((n) => n === open), [open, shown]);
 
   await click('.dash-todo-item button');
@@ -126,6 +129,56 @@ try {
   check('deleting all alerts asks first', await until("document.querySelector('.dialog-content')?.innerText.includes('cannot be undone')"));
   await press('Cancel');
 
+  /* the frame: find, block, undo, keys, health */
+  const hit = async (k, ctrl = false) => {
+    for (const type of ['keyDown', 'keyUp']) await cdp('Input.dispatchKeyEvent', { type, key: k, code: k.length === 1 ? `Key${k.toUpperCase()}` : k, modifiers: ctrl ? 2 : 0, windowsVirtualKeyCode: { Enter: 13, Escape: 27, ArrowDown: 40, Backspace: 8 }[k] ?? k.toUpperCase().charCodeAt(0), ...(type === 'keyDown' && k.length === 1 && !ctrl ? { text: k } : {}), ...(type === 'keyDown' && k === 'Enter' ? { text: '\r' } : {}) });
+    await sleep(150);
+  };
+  const write = (t) => cdp('Input.insertText', { text: t });
+  const strip = (t) => until(`document.querySelector('.iv-strip')?.innerText.includes(${JSON.stringify(t)})`);
+  await go('#/dashboard');
+  await until("document.title.startsWith('Dashboard')");
+  check('what runs is on the screen with its way back', (await strip('cut off the network')) && (await js("[...document.querySelectorAll('.iv')].every((e) => /\\d:\\d\\d/.test(e.innerText) && e.innerText.includes('Undo'))")));
+  await hit('k', true);
+  await until("!!document.querySelector('.palette input')");
+  await write('smart-tv');
+  check('Ctrl+K finds a device', await until("document.querySelector('.palette-item[aria-selected=true]')?.innerText.includes('smart-tv-lounge')"));
+  await hit('Enter');
+  await write('block');
+  await until("document.querySelector('.palette-item[aria-selected=true]')?.innerText.includes('Block smart-tv-lounge')");
+  await hit('Enter');
+  check('and blocks it only after asking', await until("document.querySelector('.dialog-effects')?.innerText.includes('the local network and the internet')"));
+  await press('Block smart-tv-lounge');
+  await until("!!document.querySelector('.toast')");
+  await js("document.querySelector('.iv-more').click()");
+  check('a device blocked by hand is in the list of what runs', await until("document.querySelector('.iv-list')?.innerText.includes('smart-tv-lounge blocked by hand')"));
+  await js("[...document.querySelectorAll('.iv-row')].find((r) => r.innerText.includes('smart-tv-lounge')).querySelector('.btn-white').click()");
+  await until("document.querySelector('.dialog-content:last-child h2')?.innerText.includes('Put smart-tv-lounge back')");
+  await press('Put it back');
+  check('Undo puts it back', await until("fetch('/api/devices').then((r) => r.json()).then((d) => !d.blocked_devices.some((b) => b.ip === '10.42.0.72'))"));
+  await hit('Escape');
+  await sleep(300);
+  await js("document.querySelector('.iv-more')?.click()");
+  await until("[...document.querySelectorAll('.iv-row button')].some((b) => b.innerText === 'Keep blocked')");
+  await press('Keep blocked');
+  check('Keep blocked takes a timed cut over from AEGIS', await until("document.querySelector('.iv-list')?.innerText.includes('rogue-kali-99 blocked by hand')"));
+  await hit('Escape');
+  await sleep(400);
+  await js('document.activeElement.blur()');
+  await hit('g');
+  await hit('w');
+  check('G then W opens WARDEN', await until("document.title.startsWith('WARDEN')"));
+  await until("!!document.querySelector('.warden-filter-search input, input.input')");
+  await js("document.querySelector('.page-viewport input').focus()");
+  await hit('g');
+  await hit('d');
+  check('typing in a field is not a shortcut', (await hash()).startsWith('#/warden'));
+  await js('document.activeElement.blur()');
+  await click('.status-strip');
+  check('system health names version and storage', await until("/Version[\\s\\S]*2\\.0\\.0[\\s\\S]*Database/.test(document.querySelector('.health')?.innerText ?? '')"));
+  await hit('Escape');
+  await sleep(300);
+
   /* accounts: add somebody, change the role, sign in with a phone code, delete */
   const type = (q, v) => js(`(() => { const e = document.querySelector(${JSON.stringify(q)});
     Object.getOwnPropertyDescriptor(Object.getPrototypeOf(e), 'value').set.call(e, ${JSON.stringify(v)}); e.dispatchEvent(new Event('input', { bubbles: true })); })()`);
@@ -158,6 +211,7 @@ try {
   await go('#/settings/access');
   await until("!!document.querySelector('#pw-now')");
   check('an analyst sees the own account, not the others', await js("!document.querySelector('.users-table') && !!document.querySelector('#pw-now')"));
+  check('an analyst sees what runs, without Undo', (await until("!!document.querySelector('.iv')")) && await js("![...document.querySelectorAll('.iv-strip button')].some((b) => b.innerText.includes('Undo'))"));
   await press('Set up');
   await until("!!document.querySelector('.account-qr')");
   const secret = (await text('.panel code')).replace(/ /g, '');
@@ -187,6 +241,8 @@ try {
   await press('Delete user');
   check('the user is gone', await until("!document.querySelector('.users-table').innerText.includes('dilek')"));
 
+  }
+  if (part !== 'flows') {
   for (const [w, h, mobile] of [[1440, 900, false], [390, 844, true]]) {
     await size(w, h, mobile);
     for (const page of ['dashboard', 'atlas', 'warden', 'siphon', 'sonar', 'arbiter', 'aegis', 'dossier', 'sensors', 'settings', 'settings/access']) {
@@ -207,6 +263,7 @@ try {
       })()`);
       check(`${page} at ${w} px`, bad.length === 0, bad);
     }
+  }
   }
   check('no script error on any page', pageErrors.length === 0, pageErrors.slice(0, 3));
 } catch (e) {

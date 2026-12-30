@@ -1,0 +1,165 @@
+import * as Dialog from '@radix-ui/react-dialog';
+import { Copy, X } from 'lucide-react';
+import { useEffect, useState, type ReactNode } from 'react';
+import { useToast } from '../components/ToastContext';
+import { copyToClipboard, formatBytes, formatNum, formatUptime } from '../lib/format';
+import type { SystemStatus } from '../lib/types';
+import type { Extras } from './StatusStrip';
+
+const CAPTURE = ['Off', 'Connection list only, no packets', 'Packets'];
+const POLICY = { passive: 'Only devices you chose', mirror: 'None, a switch port sends a copy', redirect: 'Watched devices without an agent' };
+const RESTORED = { ok: 'back in force', waiting: 'not back yet', off: 'was off', failed: 'not restored' };
+
+function Row({ name, children, warn }: { name: string; children: ReactNode; warn?: boolean }) {
+  return (
+    <div className="hl-row" data-warn={warn || undefined}>
+      <dt>{name}</dt>
+      <dd>{children}</dd>
+    </div>
+  );
+}
+
+function Clock() {
+  const [now, setNow] = useState(() => new Date());
+  useEffect(() => {
+    const t = window.setInterval(() => setNow(new Date()), 1000);
+    return () => window.clearInterval(t);
+  }, []);
+  return <>{now.toLocaleString('en-GB', { hour12: false })}</>;
+}
+
+/** Everything about this Ashwire itself. */
+export function SystemHealth({
+  open,
+  onOpenChange,
+  status: s,
+  extras,
+  live,
+}: {
+  open: boolean;
+  onOpenChange: (open: boolean) => void;
+  status: SystemStatus | null;
+  extras: Extras;
+  live: boolean;
+}) {
+  const { push } = useToast();
+  const copy = (text: string, what: string) => (
+    <button
+      type="button"
+      className="btn btn-ghost btn-sm btn-icon"
+      aria-label={`Copy ${what}`}
+      onClick={async () => push((await copyToClipboard(text)) ? `Copied the ${what}` : 'Could not copy', 'ok')}
+    >
+      <Copy size={13} aria-hidden="true" />
+    </button>
+  );
+
+  return (
+    <Dialog.Root open={open} onOpenChange={onOpenChange}>
+      <Dialog.Portal>
+        <Dialog.Overlay className="dialog-overlay" />
+        <Dialog.Content className="drawer-panel health" aria-describedby={undefined}>
+          <div className="dialog-header">
+            <Dialog.Title asChild>
+              <h2>System health</h2>
+            </Dialog.Title>
+            <Dialog.Close asChild>
+              <button type="button" className="btn btn-ghost btn-icon" aria-label="Close">
+                <X size={15} aria-hidden="true" />
+              </button>
+            </Dialog.Close>
+          </div>
+          {s && (
+            <div className="health-body">
+              <h3>Watching</h3>
+              <dl>
+                <Row name="Capture" warn={!s.demo_mode && s.capture_mode < 2}>
+                  {s.demo_mode ? 'Sample traffic' : CAPTURE[s.capture_mode] ?? s.capture_mode}
+                </Row>
+                <Row name="Interface">{s.local_iface || 'none'}</Row>
+                <Row name="Network">{s.network_range || 'not known yet'}</Row>
+                <Row name="Router">{s.gateway_ip || 'not found yet'}</Row>
+                <Row name="Packets seen">{formatNum(s.packets_processed)}</Row>
+                <Row name="Capture filter">{extras.bpf || 'none'}</Row>
+                <Row name="Recording">{extras.recording ? formatBytes(extras.recordBytes) : 'off'}</Row>
+              </dl>
+              <h3>Redirection</h3>
+              <dl>
+                <Row name="Who may be redirected">{POLICY[s.capture_policy]}</Row>
+                <Row name="Now">{s.mitm_running ? `on, for up to ${s.redirect_limit} devices` : 'nobody'}</Row>
+                {s.redirect_skipped > 0 && (
+                  <Row name="Over the limit" warn>
+                    {s.redirect_skipped} devices. Site blocks and limits have no effect on them; use a mirror port or agents.
+                  </Row>
+                )}
+                {s.mirror_suspected && <Row name="Mirror port">traffic of other devices arrives by itself</Row>}
+              </dl>
+              <h3>Response</h3>
+              <dl>
+                <Row name="AEGIS">{MODE_TEXT[s.aegis_mode] ?? s.aegis_mode}</Row>
+                <Row name="ARBITER" warn={extras.arbiterOn === false}>
+                  {extras.arbiterOn === false ? 'paused, no site block is enforced' : 'enforcing'}
+                </Row>
+              </dl>
+              <h3>Connected</h3>
+              <dl>
+                <Row name="Agents">{s.agents_online}</Row>
+                <Row name="Probes">{s.probes_online}</Row>
+                <Row name="Router flow data">{s.netflow_running ? 'receiving' : 'off'}</Row>
+                <Row name="Open consoles">{s.ws_clients}</Row>
+                <Row name="This console" warn={!live}>
+                  {live ? 'live' : 'not live'}
+                </Row>
+              </dl>
+              <h3>This Ashwire</h3>
+              <dl>
+                <Row name="Version">
+                  {s.version} on {s.platform}
+                </Row>
+                <Row name="Running for">{formatUptime(s.uptime_sec)}</Row>
+                <Row name="Address">
+                  {s.lan_ip}:{s.https_port}
+                </Row>
+                <Row name="Database" warn={!s.storage_ready && !s.demo_mode}>
+                  {s.storage_ready ? formatBytes(s.db_bytes) : 'not available, nothing is kept after a restart'}
+                </Row>
+                <Row name="Your clock">
+                  <Clock />
+                </Row>
+                <Row name="Certificate">
+                  <code>{s.cert_fp}</code>
+                  {copy(s.cert_fp, 'certificate fingerprint')}
+                </Row>
+                <Row name="Key pin">
+                  <code>{s.key_pin}</code>
+                  {copy(s.key_pin, 'key pin')}
+                </Row>
+              </dl>
+              {s.restore && s.restore.items.length > 0 && (
+                <>
+                  <h3>After the last start</h3>
+                  <dl>
+                    {s.restore.items.map((i) => (
+                      <Row key={i.what} name={i.what} warn={i.state === 'failed'}>
+                        {i.state !== 'ok' && i.total > 1 ? `${i.done} of ${i.total} ` : ''}
+                        {RESTORED[i.state]}
+                        {i.detail && `: ${i.detail}`}
+                      </Row>
+                    ))}
+                  </dl>
+                </>
+              )}
+            </div>
+          )}
+        </Dialog.Content>
+      </Dialog.Portal>
+    </Dialog.Root>
+  );
+}
+
+export const MODE_TEXT: Record<string, string> = {
+  OFF: 'switched off',
+  SIMULATE: 'only simulates',
+  'ASK ME': 'asks before acting',
+  AUTO: 'acts by itself',
+};

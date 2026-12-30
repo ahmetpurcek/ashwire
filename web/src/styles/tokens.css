@@ -1,70 +1,72 @@
 /*
- * Ashwire Design System — Obsidian Dark + Crystal-Clear Zero-Blur Optical Glass
- * Dark base: #040406 / #0A0A0E (strictly dark, never light)
- * Brand accents (highlight-only, exact brand/README.md & brand/svg/ashwire-mark-dark.svg):
- *   Ember Crimson #F0343A | Ember Amber #FAB024 | Signal Green #26D67E
- * Glass: Near-full transparency (ZERO backdrop blur) + crisp specular glass bevels + 3D depth
+ * Ashwire design system. Colours come from brand/README.md and nowhere else; a
+ * paler tone is Ash White made transparent, not a new colour.
+ *   Ember Crimson: high and critical severity, an attack in progress. Never a
+ *                  selection, never small text (3.97:1 on a panel).
+ *   Ember Amber:   medium severity, needs attention.   Signal Green: working.
+ * Glass blurs and darkens what is behind it. Panels on a page stand on a backdrop
+ * that is blurred already; only what floats over moving content blurs for itself.
  */
 
 :root {
   color-scheme: dark;
 
   /* ==========================================================================
-     1. Obsidian Dark Neutral Ramp (Strictly Dark, Zero Green Cast)
+     1. Obsidian Dark Neutral Ramp 
      ========================================================================== */
-  --color-background: #040406;
-  --color-secondary: #0a0a0e;
+  --color-background: #0a0a0c;
+  --color-secondary: #0a0a0c;
   --color-on-secondary: #ffffff;
-  --color-card: #0e0e14;
-  --color-surface: #13131b;
-  --color-surface-elevated: #1a1a24;
-  --color-muted: #16161f;
-  --color-border: rgba(255, 255, 255, 0.1);
+  --color-card: #222226;
+  --color-surface: #222226;
+  --color-surface-elevated: #2e2e32;
+  --color-muted: #222226;
+  --color-border: rgba(236, 232, 226, 0.12);
 
   /* Three Text Roles (WCAG AA/AAA on dark obsidian) */
   --color-foreground: #ece8e2;
   --color-card-foreground: #ece8e2;
-  --color-secondary-foreground: #bab6c2;
-  --color-muted-foreground: #888593;
-  --color-subtle-foreground: #62606e;
+  --color-secondary-foreground: #d3cfca;
+  --color-muted-foreground: #b7b4af;
+  --color-subtle-foreground: #aaa7a3;
 
   /* Primary Interactive & Focus Ring */
   --color-primary: #ece8e2;
-  --color-on-primary: #07070a;
+  --color-on-primary: #0a0a0c;
   --color-primary-soft: rgba(236, 232, 226, 0.08);
   --color-primary-border: rgba(236, 232, 226, 0.24);
-  --color-ring: #fab024;
-  --color-ring-soft: rgba(250, 176, 36, 0.28);
+  --color-ring: #ece8e2;
+  --color-ring-soft: rgba(236, 232, 226, 0.28);
 
   /* Destructive */
-  --color-destructive: #ef4444;
-  --color-on-destructive: #ffffff;
+  --color-destructive: #f0343a;
+  --color-on-destructive: #0a0a0c;
 
   /* ==========================================================================
      2. Brand Accents (Exact brand/ Hexes — Highlight-Only)
      ========================================================================== */
   /* Ember Crimson — brand/svg/ashwire-mark-dark.svg */
   --color-accent: #f0343a;
-  --color-accent-bright: #ff565b;
-  --color-accent-text: #ff7075;
+  --color-accent-bright: #f0343a;
+  --color-accent-text: #ece8e2;
   --color-accent-soft: rgba(240, 52, 58, 0.14);
   --color-accent-soft-hover: rgba(240, 52, 58, 0.24);
   --color-accent-border: rgba(240, 52, 58, 0.44);
-  --color-on-accent: #ffffff;
+  --color-on-accent: #0a0a0c;
 
   /* Ember Amber — brand/svg/ashwire-mark-dark.svg */
   --color-accent-warm: #fab024;
-  --color-accent-warm-text: #ffd073;
+  --color-accent-warm-text: #fab024;
   --color-accent-warm-soft: rgba(250, 176, 36, 0.14);
   --color-accent-warm-soft-hover: rgba(250, 176, 36, 0.24);
   --color-accent-warm-border: rgba(250, 176, 36, 0.46);
 
-  /* High severity: between crimson (critical) and amber (medium) */
-  --color-high: #ff8a3d;
-  --color-high-border: rgba(255, 138, 61, 0.46);
+  /* High is crimson like critical; the filled and the open shape tell them apart. */
+  --color-high: #f0343a;
+  --color-high-border: rgba(240, 52, 58, 0.6);
 
   /* What is chosen or switched on. Never a severity colour. */
-  --selected-bg: linear-gradient(180deg, rgba(255, 255, 255, 0.15) 0%, rgba(255, 255, 255, 0.07) 100%);
+  --selected-bg: linear-gradient(180deg, rgba(236, 232, 226, 0.22), rgba(236, 232, 226, 0.1));
   --selected-border: rgba(236, 232, 226, 0.42);
 
   /* Signal Green — brand/README.md */
@@ -73,7 +75,7 @@
   --color-accent-signal-soft-hover: rgba(38, 214, 126, 0.22);
   --color-accent-signal-border: rgba(38, 214, 126, 0.4);
 
-  /* Auxiliary Telemetry Steel (external/DNS/TLS charts) */
+  /* Not a brand colour: only the protocol charts still use it, until those pages are renewed. */
   --color-accent-info: #7ba6d4;
   --color-accent-info-text: #b9d3f0;
   --color-accent-info-soft: rgba(123, 166, 212, 0.14);
@@ -85,46 +87,13 @@
   --gradient-brand: linear-gradient(90deg, #ece8e2 0%, #f0343a 48%, #fab024 100%);
   --gradient-brand-v: linear-gradient(180deg, #f0343a 0%, #fab024 100%);
 
-  /* ==========================================================================
-     3. Crystal-Clear Transparent Optical Glass (ZERO Blur, Near-Full Transparency)
-     Background grid & ambient ember light stay razor-sharp through the glass!
-     ========================================================================== */
-  --glass-bg: linear-gradient(
-    155deg,
-    rgba(255, 255, 255, 0.068) 0%,
-    rgba(255, 255, 255, 0.02) 46%,
-    rgba(0, 0, 0, 0.14) 100%
-  );
-  --glass-bg-card: linear-gradient(
-    150deg,
-    rgba(255, 255, 255, 0.088) 0%,
-    rgba(255, 255, 255, 0.024) 44%,
-    rgba(0, 0, 0, 0.16) 100%
-  );
-  --glass-bg-item: linear-gradient(
-    158deg,
-    rgba(255, 255, 255, 0.058) 0%,
-    rgba(255, 255, 255, 0.016) 52%,
-    rgba(0, 0, 0, 0.12) 100%
-  );
-  --glass-bg-item-hover: linear-gradient(
-    158deg,
-    rgba(255, 255, 255, 0.095) 0%,
-    rgba(255, 255, 255, 0.032) 52%,
-    rgba(0, 0, 0, 0.08) 100%
-  );
-  --glass-bg-btn: linear-gradient(
-    180deg,
-    rgba(255, 255, 255, 0.095) 0%,
-    rgba(255, 255, 255, 0.032) 52%,
-    rgba(0, 0, 0, 0.14) 100%
-  );
-  --glass-bg-btn-hover: linear-gradient(
-    180deg,
-    rgba(255, 255, 255, 0.15) 0%,
-    rgba(255, 255, 255, 0.055) 54%,
-    rgba(0, 0, 0, 0.1) 100%
-  );
+  /* Glass */
+  --glass-bg: linear-gradient(155deg, rgba(66, 66, 72, 0.5), rgba(28, 28, 33, 0.66) 38%, rgba(14, 14, 17, 0.74));
+  --glass-bg-card: linear-gradient(155deg, rgba(236, 232, 226, 0.1), rgba(236, 232, 226, 0.04));
+  --glass-bg-item: rgba(10, 10, 12, 0.34);
+  --glass-bg-item-hover: rgba(236, 232, 226, 0.09);
+  --glass-bg-btn: rgba(236, 232, 226, 0.13);
+  --glass-bg-btn-hover: rgba(236, 232, 226, 0.21);
   --glass-bg-btn-amber: linear-gradient(
     180deg,
     rgba(250, 176, 36, 0.22) 0%,
@@ -161,37 +130,24 @@
     rgba(38, 214, 126, 0.17) 56%,
     rgba(38, 214, 126, 0.09) 100%
   );
-  --glass-bg-btn-white: linear-gradient(180deg, #f7f4ef 0%, #e4dfd8 100%);
-  --glass-bg-btn-white-hover: linear-gradient(180deg, #ffffff 0%, #eeebe5 100%);
-  --glass-bg-btn-ember-solid: linear-gradient(180deg, #ff565b 0%, #f0343a 100%);
-  --glass-bg-btn-ember-solid-hover: linear-gradient(180deg, #ff6b70 0%, #ff565b 100%);
-  --glass-bg-input: linear-gradient(
-    180deg,
-    rgba(0, 0, 0, 0.22) 0%,
-    rgba(255, 255, 255, 0.038) 100%
-  );
-  --glass-bg-thead: linear-gradient(
-    180deg,
-    rgba(24, 24, 34, 0.86) 0%,
-    rgba(10, 10, 16, 0.82) 100%
-  );
-  --glass-bg-overlay: linear-gradient(
-    155deg,
-    rgba(26, 26, 36, 0.9) 0%,
-    rgba(12, 12, 18, 0.86) 52%,
-    rgba(6, 6, 10, 0.92) 100%
-  );
+  --glass-bg-btn-white: #ece8e2;
+  --glass-bg-btn-white-hover: #ffffff;
+  --glass-bg-btn-ember-solid: #f0343a;
+  --glass-bg-btn-ember-solid-hover: #f0343a;
+  --glass-bg-input: rgba(10, 10, 12, 0.42);
+  --glass-bg-thead: #26262a;
+  --glass-bg-overlay: linear-gradient(155deg, rgba(70, 70, 76, 0.72), rgba(34, 34, 38, 0.82) 38%, rgba(18, 18, 21, 0.88));
   --glass-bg-solid: rgba(16, 16, 22, 0.24);
-  --glass-bg-strong: rgba(10, 10, 15, 0.9);
-  --glass-bg-subtle: rgba(255, 255, 255, 0.04);
-  --glass-bg-hover: rgba(255, 255, 255, 0.085);
+  --glass-bg-strong: rgba(24, 24, 28, 0.92);
+  --glass-bg-subtle: rgba(236, 232, 226, 0.05);
+  --glass-bg-hover: rgba(236, 232, 226, 0.09);
   --glass-bg-deep: rgba(6, 6, 10, 0.34);
-  --glass-bg-scrim: rgba(2, 2, 5, 0.72);
+  --glass-bg-scrim: rgba(10, 10, 12, 0.58);
 
   /* Crisp Optical Glass Rim & Specular Edge Refraction */
-  --glass-border: rgba(255, 255, 255, 0.1);
-  --glass-border-hairline: rgba(255, 255, 255, 0.15);
-  --glass-border-strong: rgba(255, 255, 255, 0.26);
+  --glass-border: rgba(236, 232, 226, 0.12);
+  --glass-border-hairline: rgba(236, 232, 226, 0.14);
+  --glass-border-strong: rgba(236, 232, 226, 0.26);
   --glass-specular:
     inset 0 1px 0 rgba(255, 255, 255, 0.22),
     inset 1px 0 0 rgba(255, 255, 255, 0.08);
@@ -211,31 +167,22 @@
 
   /* 3D Perspective & Clean Neutral Elevation Shadows */
   --perspective-stage: 1200px;
-  --shadow-btn:
-    0 2px 8px rgba(0, 0, 0, 0.36),
-    inset 0 1px 0 rgba(255, 255, 255, 0.22),
-    inset 0 -1px 0 rgba(0, 0, 0, 0.24);
-  --shadow-btn-hover:
-    0 6px 16px rgba(0, 0, 0, 0.48),
-    inset 0 1px 0 rgba(255, 255, 255, 0.3),
-    inset 0 -1px 0 rgba(0, 0, 0, 0.2);
-  --shadow-item:
-    0 4px 12px rgba(0, 0, 0, 0.3),
-    var(--glass-specular-subtle);
-  --shadow-item-hover:
-    0 8px 20px rgba(0, 0, 0, 0.44),
-    var(--glass-specular);
+  --shadow-btn: inset 0 1px 0 rgba(255, 252, 246, 0.14);
+  --shadow-btn-hover: inset 0 1px 0 rgba(255, 252, 246, 0.2);
+  --shadow-item: none;
+  --shadow-item-hover: none;
   --shadow-sm: 0 4px 16px rgba(0, 0, 0, 0.4), var(--glass-specular);
-  --shadow-md: 0 14px 36px rgba(0, 0, 0, 0.54), 0 2px 8px rgba(0, 0, 0, 0.36), var(--glass-specular);
-  --shadow-lg: 0 20px 52px rgba(0, 0, 0, 0.68), 0 0 0 1px var(--glass-border-strong), var(--glass-specular-strong);
-  --shadow-xl: 0 28px 72px rgba(0, 0, 0, 0.8), 0 0 0 1px var(--glass-border-strong), var(--glass-specular-strong);
+  --shadow-md: 0 24px 60px -14px rgba(0, 0, 0, 0.6), inset 0 1px 0 rgba(255, 252, 246, 0.2);
+  --shadow-lg: 0 24px 60px -10px rgba(0, 0, 0, 0.7), inset 0 1px 0 rgba(255, 252, 246, 0.26);
+  --shadow-xl: 0 34px 80px -10px rgba(0, 0, 0, 0.8), inset 0 1px 0 rgba(255, 252, 246, 0.26);
 
-  /* ==========================================================================
-     4. Typography (Fira Sans interface + Fira Code tabular figures & meta)
-     ========================================================================== */
-  --font-heading: 'Fira Sans', -apple-system, BlinkMacSystemFont, 'Segoe UI', system-ui, sans-serif;
-  --font-sans: 'Fira Sans', -apple-system, BlinkMacSystemFont, 'Segoe UI', system-ui, sans-serif;
-  --font-mono: 'Fira Code', ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  /* Names, addresses and numbers are Inter with equal-width figures. Only packet
+     bytes and commands are monospaced. */
+  --font-code: ui-monospace, 'SF Mono', Menlo, Consolas, 'DejaVu Sans Mono', monospace;
+  --blur: blur(28px) saturate(1.5) brightness(0.62);
+  --font-heading: var(--font-sans);
+  --font-sans: 'Inter Variable', Inter, Roboto, system-ui, sans-serif;
+  --font-mono: var(--font-sans);
 
   /* ==========================================================================
      5. Strict 4px Spacing Scale & Nested Radii
@@ -248,10 +195,10 @@
   --space-2xl: 48px;
   --space-3xl: 64px;
 
-  --radius-sm: 6px;
-  --radius-md: 8px;
-  --radius-lg: 12px;
-  --radius-xl: 16px;
+  --radius-sm: 8px;
+  --radius-md: 11px;
+  --radius-lg: 18px;
+  --radius-xl: 20px;
   --radius-pill: 999px;
 
   /* ==========================================================================
@@ -270,8 +217,8 @@
   --dur-toast: 300ms;
 
   /* Layout Dimensions (4px Grid) */
-  --hud-h: 56px;
-  --sidebar-w: 248px;
+  --hud-h: 46px;
+  --sidebar-w: 204px;
 
   /* ==========================================================================
      7. Backward-Compatibility Aliases (Single Source of Truth)
@@ -282,7 +229,7 @@
   --bg-surface: var(--color-surface);
   --bg-surface-2: var(--color-muted);
   --bg-surface-3: var(--color-surface-elevated);
-  --bg-elevated: #22222c;
+  --bg-elevated: #2e2e32;
 
   --border-subtle: var(--glass-border);
   --border-hairline: var(--glass-border-hairline);

@@ -51,6 +51,9 @@ export interface SystemStatus {
   mitm_running: boolean;
   capture_policy: 'passive' | 'mirror' | 'redirect';
   redirect_candidates: number;
+  redirect_limit: number;
+  /** wanted, but over the limit: their rules have no effect */
+  redirect_skipped: number;
   device_count: number;
   watchlist_count: number;
   packets_processed: number;
@@ -100,6 +103,17 @@ export interface DeviceItem {
   passive_os_hint?: string;
   passive_services?: string;
   ipv6?: string[];
+  /** The rest is missing for a blocked address that the scan does not find. */
+  attack_score?: number;
+  bps_in?: number;
+  bps_out?: number;
+  zone_id?: number;
+  zone_by_hand?: boolean;
+  model?: string;
+  vendor_class?: string;
+  switch_name?: string;
+  switch_port?: string;
+  mgmt_ip?: string;
 }
 
 export interface BlockedDeviceEntry {

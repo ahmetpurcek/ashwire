@@ -1131,7 +1131,7 @@ int web_api_handle_core(struct mg_connection *conn, const WebReqCtx *ctx) {
                 AiJsonVal *body = web_read_json(conn, 4096);
                 int blk = ai_json_obj_bool(body, "block", 1);
                 const char *mac = ai_json_obj_str(body, "mac");
-                int rc = demo_is_active() ? 1 : arp_block_set(ip, mac ? mac : "", blk);
+                int rc = arp_block_set(ip, mac ? mac : "", blk);   /* in the demo nothing is sent */
                 if (rc >= 0) aegis_admin_took_over(AEGIS_ACT_ARP_BLOCK, ip, NULL);
                 ai_json_free(body);
                 char p[64]; snprintf(p, sizeof(p), "{\"block\":%s}", blk ? "true" : "false");

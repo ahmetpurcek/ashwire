@@ -1,33 +1,25 @@
-import { Suspense, lazy, useCallback, useEffect, useState } from 'react';
-import {
-  Activity,
-  Bot,
-  Crosshair,
-  FileBarChart2,
-  Globe,
-  LogOut,
-  Menu,
-  Play,
-  Radar,
-  Settings,
-  Shield,
-  ShieldAlert,
-  Sliders,
-  Square,
-  Waves,
-  X,
-} from 'lucide-react';
-import { api, setCsrfToken } from './lib/api';
+import { Suspense, lazy, useCallback, useEffect, useMemo, useState } from 'react';
+import { Activity, HeartPulse, Keyboard, LogOut, Menu, Play, Search, Sparkles, Square, Undo2, User } from 'lucide-react';
+import { api, setCsrfToken, setServerTime } from './lib/api';
+import { useDeviceActions } from './lib/actions';
+import { useInterventions, useLive } from './lib/live';
 import { ashWs, type WsChannel } from './lib/ws';
 import { readRoute, routeHash, type Route } from './lib/route';
-import { formatNum, formatUptime } from './lib/format';
 import type { AuthMe, SystemStatus } from './lib/types';
 import { BrandMark } from './components/BrandMark';
 import { AuthGate } from './components/AuthGate';
 import { AiDrawer } from './components/AiDrawer';
 import { RestoreNotice } from './components/RestoreNotice';
+import { PageGuard, Skeleton } from './components/State';
 import { REDIRECT_RISK, devicesText, useConfirm } from './components/ConfirmContext';
 import { useToast } from './components/ToastContext';
+import { Interventions } from './shell/Interventions';
+import { Nav } from './shell/Nav';
+import { Palette, type Command } from './shell/Palette';
+import { PAGES } from './shell/pages';
+import { ShortcutHelp, useShortcuts } from './shell/Shortcuts';
+import { StatusStrip, useExtras } from './shell/StatusStrip';
+import { SystemHealth } from './shell/SystemHealth';
 import { OverviewPage } from './pages/OverviewPage';
 
 const AtlasPage = lazy(() => import('./pages/AtlasPage').then((m) => ({ default: m.AtlasPage })));
@@ -52,27 +44,12 @@ export type NavKey =
   | 'dossier'
   | 'settings';
 
-const PAGE_TITLES: Record<NavKey, string> = {
-  dashboard: 'Dashboard',
-  atlas: 'ATLAS Topology',
-  warden: 'WARDEN Intrusion Detection',
-  siphon: 'SIPHON Packet Forensics',
-  sonar: 'SONAR Port & CVE Scanner',
-  arbiter: 'ARBITER Traffic Policy',
-  aegis: 'AEGIS Autonomous Response',
-  dossier: 'DOSSIER Security Reports',
-  sensors: 'Sensors & 1-Click Deployment',
-  settings: 'Settings & Security',
-};
-
 export function App() {
   const { push } = useToast();
   const confirm = useConfirm();
   const [me, setMe] = useState<AuthMe | null>(null);
   const [status, setStatus] = useState<SystemStatus | null>(null);
   const [wsLive, setWsLive] = useState(false);
-  const [clock, setClock] = useState(() => new Date().toLocaleTimeString('en-GB', { hour12: false }));
-  const [mobileOpen, setMobileOpen] = useState(false);
 
   const [{ page, param }, setRoute] = useState<Route>(readRoute);
   const [aiOpen, setAiOpen] = useState(false);
@@ -91,13 +68,17 @@ export function App() {
   }, []);
 
   const loadStatus = useCallback(() => {
-    api.get<SystemStatus>('/api/system/status').then(setStatus).catch(() => {});
+    api
+      .get<SystemStatus>('/api/system/status')
+      .then((s) => {
+        setStatus(s);
+        if (s.restore?.started_ts) setServerTime(s.restore.started_ts + s.uptime_sec);
+      })
+      .catch(() => {});
   }, []);
 
   useEffect(() => {
     loadAuth();
-    const ct = window.setInterval(() => setClock(new Date().toLocaleTimeString('en-GB', { hour12: false })), 1000);
-    return () => window.clearInterval(ct);
   }, [loadAuth]);
 
   useEffect(() => {
@@ -107,7 +88,7 @@ export function App() {
   }, []);
 
   useEffect(() => {
-    document.title = `${PAGE_TITLES[page]} · Ashwire`;
+    document.title = `${PAGES[page].name} | Ashwire`;
   }, [page]);
 
   useEffect(() => {
@@ -118,15 +99,6 @@ export function App() {
     else if (page === 'sonar') chs.push('sonar_progress');
     ashWs.setChannels(chs);
   }, [me?.authenticated, page]);
-
-  useEffect(() => {
-    if (!mobileOpen) return;
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') setMobileOpen(false);
-    };
-    window.addEventListener('keydown', onKey);
-    return () => window.removeEventListener('keydown', onKey);
-  }, [mobileOpen]);
 
   useEffect(() => {
     if (!me?.authenticated) {
@@ -169,7 +141,6 @@ export function App() {
     const hash = routeHash(next, param);
     if (window.location.hash === hash) setRoute({ page: next, param: param ?? '' });
     else window.location.hash = hash;
-    setMobileOpen(false);
   }
 
   function handleAskAi(prompt?: string) {
@@ -217,7 +188,7 @@ export function App() {
       <div className="auth-screen">
         <div className="app-boot-card">
           <BrandMark size={30} />
-          <span className="mono">Connecting to Ashwire engine...</span>
+          <span>Connecting to Ashwire</span>
         </div>
       </div>
     );
@@ -228,250 +199,38 @@ export function App() {
   }
 
   const isAdmin = me.role === 'admin';
-  const capturing = (status?.capture_mode ?? 0) > 0;
-  const monitoring = capturing || Boolean(status?.demo_mode);
-
-  const monitorNav: Array<{ key: NavKey; label: string; icon: typeof Activity; count?: number; countTone?: string }> = [
-    { key: 'dashboard', label: 'Dashboard', icon: Activity },
-    { key: 'atlas', label: 'ATLAS Topology', icon: Globe },
-    {
-      key: 'warden',
-      label: 'Warden IDS',
-      icon: ShieldAlert,
-      count: status?.open_alerts || undefined,
-      countTone: (status?.open_alerts ?? 0) > 0 ? 'nav-count-ember' : undefined,
-    },
-    { key: 'siphon', label: 'Siphon Forensics', icon: Waves },
-  ];
-
-  const controlNav: Array<{ key: NavKey; label: string; icon: typeof Activity; count?: number; countTone?: string }> = [
-    { key: 'sonar', label: 'Sonar Scanner', icon: Crosshair },
-    { key: 'arbiter', label: 'Arbiter Policy', icon: Sliders },
-    {
-      key: 'aegis',
-      label: 'Aegis SOAR',
-      icon: Shield,
-      count: status?.aegis_pending || undefined,
-      countTone: (status?.aegis_pending ?? 0) > 0 ? 'nav-count-amber' : undefined,
-    },
-  ];
-
-  const opsNav: Array<{ key: NavKey; label: string; icon: typeof Activity; count?: number }> = [
-    { key: 'dossier', label: 'Dossier Reports', icon: FileBarChart2 },
-    { key: 'sensors', label: 'Sensors & Agents', icon: Radar },
-    { key: 'settings', label: 'Settings', icon: Settings },
-  ];
-
   return (
-    <div className="app-shell">
-      <div
-        className="mobile-backdrop"
-        data-open={mobileOpen}
-        onClick={() => setMobileOpen(false)}
-        aria-hidden="true"
-      />
-
-      {/* Left Brand Navigation Sidebar */}
-      <aside className="nav-sidebar" data-open={mobileOpen}>
-        <div className="nav-header">
-          <button type="button" className="nav-brand" onClick={() => handleNavigate('dashboard')}>
-            <BrandMark size={28} />
-            <div className="nav-brand-text">
-              <span className="nav-wordmark">Ashwire</span>
-              <span className="nav-tagline">v{status?.version || '2.0'} · LAN defense</span>
-            </div>
-          </button>
-          <button
-            type="button"
-            className="btn btn-ghost btn-icon mobile-menu-close"
-            onClick={() => setMobileOpen(false)}
-            aria-label="Close navigation"
-          >
-            <X size={16} strokeWidth={1.5} aria-hidden="true" />
-          </button>
-        </div>
-
-        <nav className="nav-group" aria-label="Detection">
-          <span className="nav-group-label">Monitor &amp; detect</span>
-          {monitorNav.map((item) => {
-            const Icon = item.icon;
-            const active = page === item.key;
-            return (
-              <button
-                key={item.key}
-                type="button"
-                className="nav-link"
-                data-active={active}
-                aria-current={active ? 'page' : undefined}
-                onClick={() => handleNavigate(item.key)}
-              >
-                <Icon size={16} strokeWidth={1.5} aria-hidden="true" />
-                <span>{item.label}</span>
-                {item.count !== undefined && <span className={`nav-count ${item.countTone || ''}`}>{item.count}</span>}
-              </button>
-            );
-          })}
-        </nav>
-
-        <nav className="nav-group" aria-label="Defense">
-          <span className="nav-group-label">Scan &amp; respond</span>
-          {controlNav.map((item) => {
-            const Icon = item.icon;
-            const active = page === item.key;
-            return (
-              <button
-                key={item.key}
-                type="button"
-                className="nav-link"
-                data-active={active}
-                aria-current={active ? 'page' : undefined}
-                onClick={() => handleNavigate(item.key)}
-              >
-                <Icon size={16} strokeWidth={1.5} aria-hidden="true" />
-                <span>{item.label}</span>
-                {item.count !== undefined && <span className={`nav-count ${item.countTone || ''}`}>{item.count}</span>}
-              </button>
-            );
-          })}
-        </nav>
-
-        <nav className="nav-group" aria-label="Operations">
-          <span className="nav-group-label">Operations</span>
-          {opsNav.map((item) => {
-            const Icon = item.icon;
-            const active = page === item.key;
-            return (
-              <button
-                key={item.key}
-                type="button"
-                className="nav-link"
-                data-active={active}
-                aria-current={active ? 'page' : undefined}
-                onClick={() => handleNavigate(item.key)}
-              >
-                <Icon size={16} strokeWidth={1.5} aria-hidden="true" />
-                <span>{item.label}</span>
-                {item.count !== undefined && <span className="nav-count nav-count-ember">{item.count}</span>}
-              </button>
-            );
-          })}
-        </nav>
-
-        <div className="nav-footer">
-          <div className="engine-card">
-            <div className="kv-row">
-              <span className="engine-status-row">
-                <span className={`dot ${monitoring ? 'dot-signal' : wsLive ? 'dot-amber' : ''}`} aria-hidden="true" />
-                {monitoring ? 'Engine active' : 'Engine standby'}
-              </span>
-              <span className="mono muted engine-uptime">up {formatUptime(status?.uptime_sec ?? 0)}</span>
-            </div>
-            <div className="mono muted truncate engine-meta-line">
-              {status?.local_iface || 'eth0'} · {status?.network_range || status?.lan_ip || 'LAN'}
-            </div>
-            <div className="mono muted engine-stats-line">
-              {formatNum(status?.packets_processed ?? 0)} pkts · {status?.device_count ?? 0} hosts
-            </div>
-          </div>
-
-          <div className="kv-row nav-user-row">
-            <a className="mono secondary nav-user-name" href="#/settings/access" title="My account">
-              {me.username}
-              {me.role && me.role !== me.username ? ` · ${me.role}` : ''}
-            </a>
-            <button
-              type="button"
-              className="btn btn-ghost btn-sm"
-              onClick={handleLogout}
-              title="Sign out"
-              aria-label="Sign out"
-            >
-              <LogOut size={13} strokeWidth={1.6} aria-hidden="true" />
-              Sign out
-            </button>
-          </div>
-        </div>
-      </aside>
-
-      {/* Right Main Column */}
-      <div className="app-main">
-        <header className="topbar">
-          <div className="topbar-left">
-            <button
-              type="button"
-              className="btn btn-icon mobile-menu-btn"
-              onClick={() => setMobileOpen(true)}
-              aria-label="Open navigation"
-            >
-              <Menu size={16} aria-hidden="true" />
-            </button>
-            <span className="topbar-title">{PAGE_TITLES[page]}</span>
-            <span className="topbar-meta">
-              <span>{status?.local_iface || 'eth0'}</span>
-              <span>·</span>
-              <span>{status?.network_range || 'LAN'}</span>
-              {status?.demo_mode && <span className="pill pill-amber">Demo</span>}
-              {status?.mitm_running && <span className="pill pill-amber">MITM Active</span>}
-            </span>
-          </div>
-
-          <div className="topbar-right">
-            {isAdmin &&
-              (status?.demo_mode ? (
-                <span className="pill pill-amber topbar-demo-pill">
-                  <span className="dot dot-amber" aria-hidden="true" />
-                  Demo<span className="topbar-btn-label"> live feed</span>
-                </span>
-              ) : (
-                <button
-                  type="button"
-                  className={`btn btn-sm topbar-action-btn ${capturing ? 'btn-ember' : 'btn-white'}`}
-                  onClick={toggleMonitoring}
-                >
-                  {capturing ? <Square size={11} aria-hidden="true" /> : <Play size={11} aria-hidden="true" />}
-                  {capturing ? 'Stop' : 'Start'}
-                  <span className="topbar-btn-label">monitoring</span>
-                </button>
-              ))}
-
-            <button
-              type="button"
-              className="btn btn-sm topbar-action-btn"
-              onClick={() => setAiOpen(true)}
-              aria-label="AI Analyst"
-            >
-              <Bot size={14} strokeWidth={1.5} aria-hidden="true" />
-              <span className="topbar-btn-label">AI Analyst</span>
-            </button>
-
-            <span className="hud-clock" aria-label="Local console time">
-              <span className={`dot ${wsLive ? 'dot-primary' : 'dot-amber'}`} aria-hidden="true" />
-              {clock}
-            </span>
-          </div>
-        </header>
-
-        <main className="page-viewport">
-          <RestoreNotice report={status?.restore} uptimeSec={status?.uptime_sec ?? 0} />
-          <div key={page} className="page-stage-view">
-            <Suspense fallback={<div className="panel muted">Loading view...</div>}>
-              {page === 'dashboard' && <OverviewPage status={status} isAdmin={isAdmin} onNavigate={handleNavigate} />}
-              {page === 'atlas' && <AtlasPage status={status} isAdmin={isAdmin} onNavigate={handleNavigate} />}
-              {page === 'warden' && <WardenPage isAdmin={isAdmin} param={param} onNavigate={handleNavigate} onAskAi={handleAskAi} />}
-              {page === 'sensors' && <SensorsPage isAdmin={isAdmin} />}
-              {page === 'siphon' && <SiphonPage status={status} isAdmin={isAdmin} initialFilter={param} confirmStart={confirmStart} />}
-              {page === 'sonar' && <SonarPage isAdmin={isAdmin} initialTarget={param} />}
-              {page === 'arbiter' && <ArbiterPage isAdmin={isAdmin} />}
-              {page === 'aegis' && <AegisPage isAdmin={isAdmin} />}
-              {page === 'dossier' && (
-                <ReportsPage isAdmin={isAdmin} initialTarget={param} onNavigate={handleNavigate} onAskAi={handleAskAi} />
-              )}
-              {page === 'settings' && <SettingsPage status={status} isAdmin={isAdmin} me={me} param={param} onAccountChanged={loadAuth} />}
-            </Suspense>
-          </div>
-        </main>
+    <Shell
+      me={me}
+      status={status}
+      wsLive={wsLive}
+      page={page}
+      param={param}
+      isAdmin={isAdmin}
+      onGo={handleNavigate}
+      onAi={handleAskAi}
+      onSignOut={handleLogout}
+      onToggleMonitoring={toggleMonitoring}
+    >
+      <RestoreNotice report={status?.restore} uptimeSec={status?.uptime_sec ?? 0} />
+      <div key={page} className="page-stage-view">
+        <PageGuard>
+          <Suspense fallback={<Skeleton />}>
+            {page === 'dashboard' && <OverviewPage status={status} isAdmin={isAdmin} onNavigate={handleNavigate} />}
+            {page === 'atlas' && <AtlasPage status={status} isAdmin={isAdmin} onNavigate={handleNavigate} />}
+            {page === 'warden' && <WardenPage isAdmin={isAdmin} param={param} onNavigate={handleNavigate} onAskAi={handleAskAi} />}
+            {page === 'sensors' && <SensorsPage isAdmin={isAdmin} />}
+            {page === 'siphon' && <SiphonPage status={status} isAdmin={isAdmin} initialFilter={param} confirmStart={confirmStart} />}
+            {page === 'sonar' && <SonarPage isAdmin={isAdmin} initialTarget={param} />}
+            {page === 'arbiter' && <ArbiterPage isAdmin={isAdmin} />}
+            {page === 'aegis' && <AegisPage isAdmin={isAdmin} />}
+            {page === 'dossier' && (
+              <ReportsPage isAdmin={isAdmin} initialTarget={param} onNavigate={handleNavigate} onAskAi={handleAskAi} />
+            )}
+            {page === 'settings' && <SettingsPage status={status} isAdmin={isAdmin} me={me} param={param} onAccountChanged={loadAuth} />}
+          </Suspense>
+        </PageGuard>
       </div>
-
       <AiDrawer
         open={aiOpen}
         onOpenChange={setAiOpen}
@@ -482,6 +241,140 @@ export function App() {
         initialPrompt={aiSeedPrompt}
         onConsumedPrompt={() => setAiSeedPrompt('')}
       />
+    </Shell>
+  );
+}
+
+/** Everything around a page. Mounted only while somebody is signed in. */
+function Shell({
+  me,
+  status,
+  wsLive,
+  page,
+  param,
+  isAdmin,
+  onGo,
+  onAi,
+  onSignOut,
+  onToggleMonitoring,
+  children,
+}: {
+  me: AuthMe;
+  status: SystemStatus | null;
+  wsLive: boolean;
+  page: NavKey;
+  param: string;
+  isAdmin: boolean;
+  onGo: (page: NavKey, param?: string) => void;
+  onAi: () => void;
+  onSignOut: () => void;
+  onToggleMonitoring: () => void;
+  children: React.ReactNode;
+}) {
+  useLive();
+  const extras = useExtras();
+  const running = useInterventions();
+  const { block, unblock, undo } = useDeviceActions();
+  const [open, setOpen] = useState<'' | 'nav' | 'palette' | 'health' | 'running' | 'keys'>('');
+  const only = (what: typeof open) => (o: boolean) => setOpen(o ? what : '');
+
+  /* A short gap is normal, for example when the computer wakes up. */
+  const [lostAt, setLostAt] = useState<Date | null>(null);
+  useEffect(() => {
+    if (wsLive) {
+      setLostAt(null);
+      return;
+    }
+    const since = new Date();
+    const t = window.setTimeout(() => setLostAt(since), 4000);
+    return () => window.clearTimeout(t);
+  }, [wsLive]);
+
+  useEffect(() => setOpen(''), [page, param]);
+
+  useEffect(() => {
+    if (open !== 'nav') return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setOpen('');
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [open]);
+
+  const capturing = (status?.capture_mode ?? 0) > 0;
+  const undoNext = () => {
+    if (isAdmin && running[0] && !lostAt) void undo(running[0]);
+  };
+  useShortcuts({ palette: () => setOpen('palette'), help: () => setOpen('keys'), go: onGo, undo: undoNext });
+
+  const commands = useMemo<Command[]>(() => {
+    const c: Command[] = [];
+    if (isAdmin && status && !status.demo_mode)
+      c.push({ id: 'watch', label: capturing ? 'Stop monitoring' : 'Start monitoring', also: 'capture', icon: capturing ? Square : Play, run: onToggleMonitoring });
+    c.push(
+      { id: 'running', label: 'Running now', hint: `${running.length} blocks and limits`, also: 'undo block limit', icon: Undo2, run: () => setOpen('running') },
+      { id: 'ai', label: 'Ask the AI Analyst', icon: Sparkles, run: onAi },
+      { id: 'health', label: 'System health', hint: 'Capture, storage, certificate, last start', also: 'version uptime', icon: HeartPulse, run: () => setOpen('health') },
+      { id: 'keys', label: 'Keyboard', keys: '?', also: 'shortcuts', icon: Keyboard, run: () => setOpen('keys') },
+      { id: 'me', label: 'My account', also: 'password two-step', icon: User, run: () => onGo('settings', 'access') },
+      { id: 'out', label: 'Sign out', icon: LogOut, run: onSignOut },
+    );
+    return c;
+  }, [isAdmin, status, capturing, running.length, onToggleMonitoring, onAi, onGo, onSignOut]);
+
+  return (
+    <div className="app-shell" data-offline={Boolean(lostAt)}>
+      <div className="mobile-backdrop" data-open={open === 'nav'} onClick={() => setOpen('')} aria-hidden="true" />
+      <Nav page={page} status={status} me={me} open={open === 'nav'} onClose={() => setOpen('')} onGo={onGo} onAi={onAi} onSignOut={onSignOut} />
+
+      <div className="app-main">
+        <header className="topbar">
+          <button type="button" className="btn btn-icon mobile-only" onClick={() => setOpen('nav')} aria-label="Open navigation">
+            <Menu size={17} aria-hidden="true" />
+          </button>
+          <h1 className="topbar-title">
+            {PAGES[page].name}
+            {PAGES[page].about && <small>{PAGES[page].about}</small>}
+          </h1>
+          <button type="button" className="find glass" onClick={() => setOpen('palette')}>
+            <Search size={16} strokeWidth={1.8} aria-hidden="true" />
+            <span>Find a device, alert or action</span>
+            <kbd>Ctrl K</kbd>
+          </button>
+          <StatusStrip status={status} extras={extras} live={!lostAt} onOpen={() => setOpen('health')} />
+          {isAdmin && status && !status.demo_mode && (
+            <button type="button" className={`btn topbar-watch ${capturing ? '' : 'btn-white'}`} onClick={onToggleMonitoring} disabled={Boolean(lostAt)}>
+              {capturing ? <Square size={12} aria-hidden="true" /> : <Activity size={14} aria-hidden="true" />}
+              {capturing ? 'Stop monitoring' : 'Start monitoring'}
+            </button>
+          )}
+        </header>
+
+        {lostAt && (
+          <div className="lost" role="alert">
+            <strong>Connection to Ashwire lost.</strong> Nothing here is live since {lostAt.toLocaleTimeString('en-GB', { hour12: false })}. If Ashwire
+            is still running, blocks and limits go on and end on time. Trying again.
+          </div>
+        )}
+
+        <main className="page-viewport">{children}</main>
+        <Interventions items={running} isAdmin={isAdmin} offline={Boolean(lostAt)} listOpen={open === 'running'} onList={only('running')} />
+      </div>
+
+      <Palette
+        open={open === 'palette'}
+        onOpenChange={only('palette')}
+        commands={commands}
+        onGo={onGo}
+        isAdmin={isAdmin}
+        onBlock={(d) => void block(d)}
+        onUnblock={(d) => {
+          const i = running.find((x) => x.ip === d.ip && x.cut);
+          void (i ? undo(i) : unblock(d.ip, d.mac, d.hostname || d.ip));
+        }}
+      />
+      <SystemHealth open={open === 'health'} onOpenChange={only('health')} status={status} extras={extras} live={!lostAt} />
+      <ShortcutHelp open={open === 'keys'} onOpenChange={only('keys')} />
     </div>
   );
 }

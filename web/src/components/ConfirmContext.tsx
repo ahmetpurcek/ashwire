@@ -3,9 +3,12 @@ import { ConfirmDialog } from './ConfirmDialog';
 
 interface Question {
   title: string;
-  description: string;
+  description?: string;
+  /** what happens, one consequence per line */
+  effects?: string[];
   confirmLabel: string;
   cancelLabel?: string;
+  /** cannot be undone, or reaches other people's devices */
   danger?: boolean;
 }
 
@@ -16,6 +19,7 @@ export const useConfirm = () => useContext(ConfirmContext);
 
 export function ConfirmProvider({ children }: { children: ReactNode }) {
   const [question, setQuestion] = useState<Question | null>(null);
+  const [open, setOpen] = useState(false);
   const answerRef = useRef<((yes: boolean) => void) | null>(null);
 
   const confirm = useCallback(
@@ -24,6 +28,7 @@ export function ConfirmProvider({ children }: { children: ReactNode }) {
         answerRef.current?.(false);
         answerRef.current = resolve;
         setQuestion(q);
+        setOpen(true);
       }),
     [],
   );
@@ -31,17 +36,18 @@ export function ConfirmProvider({ children }: { children: ReactNode }) {
   function answer(yes: boolean) {
     answerRef.current?.(yes);
     answerRef.current = null;
-    setQuestion(null);
+    setOpen(false);
   }
 
   return (
     <ConfirmContext.Provider value={confirm}>
       {children}
       <ConfirmDialog
-        open={!!question}
+        open={open}
         onOpenChange={(o) => !o && answer(false)}
         title={question?.title ?? ''}
-        description={question?.description ?? ''}
+        description={question?.description}
+        effects={question?.effects}
         confirmLabel={question?.confirmLabel ?? ''}
         cancelLabel={question?.cancelLabel}
         danger={question?.danger}

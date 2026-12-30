@@ -1,8 +1,4 @@
-/*
- * Ashwire — Unslopped Clear Transparent Dark Glass Components
- * Near-full transparency with ZERO blur haze, ZERO colored glows, ZERO hue gradients.
- * Strict 4px spacing scale, nested radii (12 / 8 / 6), single ease-out curve.
- */
+/* Components used by the pages. Colours, glass and radii come from tokens.css. */
 
 /* ==========================================================================
    Crystal-Clear Transparent Dark Optical Glass Panels & Cards (ZERO blur)
@@ -151,7 +147,7 @@
 }
 
 .dot-steel {
-  background-color: var(--color-accent-info);
+  background-color: var(--color-subtle-foreground);
 }
 
 .dot-warm {
@@ -173,7 +169,7 @@
   height: 32px;
   padding: 0 12px;
   border-radius: var(--radius-md);
-  border: 1px solid var(--glass-border-hairline);
+  border: 1px solid transparent;
   background: var(--glass-bg-btn);
   box-shadow: var(--shadow-btn);
   color: var(--color-foreground);
@@ -191,7 +187,7 @@
 @media (hover: hover) and (pointer: fine) {
   .btn:hover:not(:disabled) {
     background: var(--glass-bg-btn-hover);
-    border-color: var(--glass-border-strong);
+    border-color: transparent;
     box-shadow: var(--shadow-btn-hover);
   }
 }
@@ -239,42 +235,23 @@
   }
 }
 
+/* Blocks or removes something. The dialog behind it says what. */
 .btn-ember {
-  background: var(--glass-bg-btn-ember);
-  border-color: var(--color-accent-border);
-  box-shadow:
-    0 2px 10px rgba(0, 0, 0, 0.36),
-    inset 0 1px 0 rgba(255, 160, 164, 0.28);
-  color: var(--color-accent-text);
+  box-shadow: inset 0 0 0 1px var(--glass-border-strong);
 }
 
-@media (hover: hover) and (pointer: fine) {
-  .btn-ember:hover:not(:disabled) {
-    background: var(--glass-bg-btn-ember-hover);
-    border-color: var(--color-accent);
-    box-shadow:
-      0 6px 16px rgba(0, 0, 0, 0.48),
-      inset 0 1px 0 rgba(255, 180, 184, 0.4);
-  }
-}
-
+/* The last step of a serious action. Its words say what happens; the red stays with attacks. */
 .btn-ember-solid {
-  background: var(--glass-bg-btn-ember-solid);
-  border-color: rgba(255, 130, 135, 0.65);
-  color: var(--color-on-accent);
-  font-weight: 500;
-  box-shadow:
-    0 4px 14px rgba(0, 0, 0, 0.44),
-    inset 0 1px 0 rgba(255, 220, 222, 0.38);
+  background: var(--glass-bg-btn-white);
+  border-color: transparent;
+  color: var(--color-on-primary);
+  font-weight: 600;
 }
 
 @media (hover: hover) and (pointer: fine) {
   .btn-ember-solid:hover:not(:disabled) {
-    background: var(--glass-bg-btn-ember-solid-hover);
-    border-color: rgba(255, 170, 174, 0.8);
-    box-shadow:
-      0 6px 18px rgba(0, 0, 0, 0.54),
-      inset 0 1px 0 rgba(255, 230, 232, 0.5);
+    background: var(--glass-bg-btn-white-hover);
+    border-color: transparent;
   }
 }
 
@@ -353,24 +330,25 @@
 
 .pill-critical,
 .pill-ember {
-  background: var(--glass-bg-btn-ember);
-  border-color: var(--color-accent-border);
-  box-shadow: inset 0 1px 0 rgba(255, 160, 164, 0.24);
-  color: var(--color-accent-text);
-}
-
-.pill-high,
-.pill-amber {
-  background: var(--glass-bg-btn-amber);
-  border-color: var(--color-accent-warm-border);
-  box-shadow: inset 0 1px 0 rgba(255, 224, 150, 0.26);
-  color: var(--color-accent-warm);
+  background: var(--color-accent);
+  border-color: transparent;
+  box-shadow: none;
+  color: var(--color-on-accent);
+  font-weight: 600;
 }
 
 .pill-high {
-  background: linear-gradient(180deg, rgba(255, 138, 61, 0.24) 0%, rgba(255, 138, 61, 0.08) 100%);
-  border-color: var(--color-high-border);
-  color: var(--color-high);
+  background: transparent;
+  border-color: var(--color-accent);
+  box-shadow: none;
+  color: var(--color-foreground);
+}
+
+.pill-amber {
+  background: transparent;
+  border-color: var(--color-accent-warm-border);
+  box-shadow: none;
+  color: var(--color-accent-warm);
 }
 
 .pill-signal {
@@ -381,10 +359,9 @@
 }
 
 .pill-steel {
-  background: linear-gradient(180deg, rgba(123, 166, 212, 0.2) 0%, rgba(123, 166, 212, 0.08) 100%);
-  border-color: var(--color-accent-info-border);
-  box-shadow: inset 0 1px 0 rgba(185, 211, 240, 0.24);
-  color: var(--color-accent-info-text);
+  background: var(--glass-bg-btn);
+  border-color: transparent;
+  color: var(--color-secondary-foreground);
 }
 
 /* Interactive filter chips */
@@ -438,7 +415,7 @@
 .tab-strip {
   display: inline-flex;
   align-items: center;
-  gap: 16px;
+  gap: 2px;
   flex-wrap: wrap;
 }
 
@@ -447,10 +424,11 @@
   display: inline-flex;
   align-items: center;
   gap: 6px;
-  padding: 4px 0 6px;
+  padding: 4px 10px;
   border: 0;
+  border-radius: 9px;
   background: transparent;
-  color: var(--color-muted-foreground);
+  color: var(--color-secondary-foreground);
   font-size: 13px;
   font-weight: 400;
   white-space: nowrap;
@@ -468,18 +446,9 @@
 }
 
 .tab-strip-btn[data-active='true'] {
+  background: var(--selected-bg);
   color: var(--color-foreground);
-  font-weight: 500;
-}
-
-.tab-strip-btn[data-active='true']::after {
-  content: '';
-  position: absolute;
-  left: 0;
-  right: 0;
-  bottom: 0;
-  height: 2px;
-  background: var(--color-primary);
+  font-weight: 600;
 }
 
 .tab-strip-count {
@@ -805,7 +774,7 @@
   background: var(--glass-bg-input);
   border: 1px solid var(--glass-border-hairline);
   box-shadow: var(--glass-specular-subtle);
-  font-family: var(--font-mono);
+  font-family: var(--font-code);
   font-size: 12px;
   color: var(--color-foreground);
   overflow-x: auto;
@@ -818,7 +787,7 @@
 }
 
 .hex-dump {
-  font-family: var(--font-mono);
+  font-family: var(--font-code);
   font-size: 12px;
   line-height: 1.5;
   color: var(--color-secondary-foreground);
@@ -845,8 +814,14 @@
   color: var(--color-secondary-foreground);
 }
 
+@media (max-width: 900px) {
+  .restore-notice {
+    margin-right: 0;
+  }
+}
+
 .restore-notice {
-  margin: 16px 24px 0;
+  margin: 0 2px 12px;
 }
 
 .restore-notice-body {
@@ -901,6 +876,7 @@
   max-height: calc(100vh - 48px);
   overflow-y: auto;
   background: var(--glass-bg-overlay);
+  backdrop-filter: var(--blur);
   border: 1px solid var(--glass-border-strong);
   border-radius: var(--radius-lg);
   box-shadow: var(--shadow-xl);
@@ -932,10 +908,6 @@
   }
 }
 
-.dialog-content[data-danger='true'] {
-  border-color: var(--color-accent-border);
-}
-
 .dialog-header {
   display: flex;
   align-items: flex-start;
@@ -950,7 +922,7 @@
 }
 
 .dialog-danger-icon {
-  color: var(--color-accent-text);
+  color: var(--color-accent-warm);
   flex-shrink: 0;
 }
 
@@ -978,6 +950,7 @@
   z-index: 61;
   width: min(440px, 100vw);
   background: var(--glass-bg-overlay);
+  backdrop-filter: var(--blur);
   border-left: 1px solid var(--glass-border-strong);
   box-shadow: var(--shadow-xl);
   display: flex;
@@ -1146,76 +1119,6 @@
   border-top: 1px solid var(--glass-border);
   display: flex;
   gap: 8px;
-}
-
-/* Toast Stack */
-.toast-stack {
-  position: fixed;
-  right: 24px;
-  bottom: 24px;
-  z-index: 80;
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
-  max-width: 384px;
-}
-
-.toast {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 12px;
-  padding: 10px 12px;
-  border-radius: var(--radius-md);
-  background: var(--glass-bg-overlay);
-  border: 1px solid var(--glass-border-strong);
-  box-shadow: var(--shadow-lg);
-  font-size: 13px;
-  color: var(--color-foreground);
-  opacity: 1;
-  transform: translate3d(0, 0, 0);
-  transition:
-    transform var(--dur-toast) var(--ease-out),
-    opacity var(--dur-enter) var(--ease-out);
-}
-
-@starting-style {
-  .toast {
-    opacity: 0;
-    transform: translate3d(0, 10px, 0);
-  }
-}
-
-.toast-body {
-  display: inline-flex;
-  align-items: center;
-  gap: 8px;
-  min-width: 0;
-}
-
-.toast-icon {
-  flex-shrink: 0;
-}
-
-.toast-error {
-  border-left: 2px solid var(--color-accent);
-}
-
-.toast-error .toast-icon {
-  color: var(--color-accent-text);
-}
-
-.toast-ok {
-  border-left: 2px solid var(--color-accent-signal);
-}
-
-.toast-ok .toast-icon {
-  color: var(--color-accent-signal);
-}
-
-.toast-dismiss {
-  padding: 0 4px;
-  flex-shrink: 0;
 }
 
 /* ==========================================================================
@@ -2133,8 +2036,8 @@
   flex-direction: column;
   flex: 1;
   min-height: 0;
-  padding: 20px 24px;
-  gap: 16px;
+  padding: 0 2px 2px;
+  gap: 14px;
 }
 
 .dash-split {
@@ -5456,7 +5359,8 @@
   min-width: 200px;
   border: 1px solid var(--glass-border-strong);
   border-radius: var(--radius-md);
-  background: var(--color-surface-elevated);
+  background: var(--glass-bg-overlay);
+  backdrop-filter: var(--blur);
   box-shadow: var(--shadow-popover);
   color: var(--color-foreground);
 }
