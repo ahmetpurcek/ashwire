@@ -276,8 +276,8 @@ int  ids_get_incidents_snapshot(IdsIncident *out, int max_count);
 
 /* ========== Faz 2: Graph-Based Attack Storylines & MITRE ATT&CK 14-Tactic Heatmap ========== */
 #define IDS_MAX_STORYLINES     64
-#define IDS_STORY_MAX_HOSTS    16
-#define IDS_STORY_MAX_HOPS     16
+#define IDS_STORY_MAX_HOSTS    64      /* one attacker can reach a whole floor */
+#define IDS_STORY_MAX_HOPS     32
 #define IDS_MITRE_TACTIC_COUNT 14
 
 typedef struct {
@@ -287,7 +287,8 @@ typedef struct {
     char     tactic[32];
     char     mitre_id[16];
     char     severity[16];
-    time_t   ts;
+    time_t   first_ts;
+    time_t   ts;                    /* last time this step was seen */
 } IdsStoryHop;
 
 typedef struct {
@@ -295,7 +296,9 @@ typedef struct {
     char        root_attacker[46];
     char        hosts[IDS_STORY_MAX_HOSTS][46];
     int         host_count;
+    int         hosts_more;         /* 1 = further devices did not fit */
     IdsStoryHop hops[IDS_STORY_MAX_HOPS];
+    int         hops_dropped;       /* 1 = older steps made room for newer ones */
     int         hop_count;
     uint32_t    tactic_mask;
     int         tactic_count;

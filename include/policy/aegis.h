@@ -25,7 +25,7 @@
 
 #define AEGIS_MAX_RULES      64
 #define AEGIS_MAX_EVENTS     256
-#define AEGIS_MAX_SAFELIST   64
+#define AEGIS_MAX_SAFELIST   512
 #define AEGIS_MAX_BASELINE   8192   /* known devices; twice the largest scan */
 
 /* ===== Calisma Modlari ===== */
@@ -170,6 +170,9 @@ int  aegis_enqueue_webhook(const AegisEvent *ev);
 int  aegis_run_playbook_chain(const char *target_ip, const char *target_mac,
                               const char *reason, char *summary_out, size_t sz);
 int  aegis_action_refcount(unsigned action_bit, const char *target_ip, const char *domain);
+/* The administrator set or removed the same block, limit or rule by hand: from now
+ * on it is theirs, and the end of an AEGIS action no longer changes it. */
+void aegis_admin_took_over(unsigned action_bit, const char *target_ip, const char *domain);
 
 /* ===== Calisma Modu & Kalicilik ===== */
 void      aegis_set_mode(AegisMode mode);

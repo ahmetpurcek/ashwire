@@ -10,7 +10,7 @@
 #include "siphon.h"
 #include <stdint.h>
 
-#define SIPHON_CONV_MAX     256
+#define SIPHON_CONV_MAX     1024
 #define SIPHON_IO_BUCKETS    60
 
 typedef struct {

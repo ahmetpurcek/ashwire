@@ -160,6 +160,61 @@ int main(void) {
     lab_api(&g_api, "DELETE", "/api/arbiter/rules/0", NULL);
     scope_clear();
 
+    lab_section("a large site: more devices than can be redirected");
+    const int before = g_scan.device_count;
+    static char many[600][MAX_IP_LEN];
+    for (int i = 0; i < 600; i++) {
+        Device *d = &g_scan.devices[g_scan.device_count++];
+        *d = g_scan.devices[1];
+        d->is_gateway = d->is_local = 0;
+        snprintf(d->ip, sizeof(d->ip), "192.168.%d.%d", 60 + i / 200, 1 + i % 200);
+        snprintf(d->mac, sizeof(d->mac), "00:50:56:00:%02x:%02x", i >> 8, i & 255);
+        snprintf(many[i], sizeof(many[i]), "%s", d->ip);
+    }
+    lab_engine_set_devices(&g_scan);
+    put_mode("redirect");
+    LAB_CHECK(scope_add_many((const char (*)[MAX_IP_LEN])many, 600, 0) == 600, "600 devices watched");
+    LAB_CHECK(lab_api(&g_api, "POST", "/api/siphon/start", "{}") == 200, "Start: %.120s", g_api.body);
+    const char *last = many[599];
+    LAB_CHECK(arp_spoof_get_target_count() == ARP_SPOOF_MAX_TARGETS && scope_redirect_active(many[0]) && !scope_redirect_active(last),
+              "%d are redirected, and the last one is not shown as if it were", arp_spoof_get_target_count());
+    lab_api(&g_api, "GET", "/api/system/status", NULL);
+    LAB_CHECK(strstr(g_api.body, "\"redirect_skipped\":344"), "the status has the number as well");
+    snprintf(body, sizeof(body), "{\"ip\":\"%s\",\"domain\":\"ads.example\",\"mode\":3}", last);
+    LAB_CHECK(lab_api(&g_api, "POST", "/api/arbiter/rules", body) == 200 &&
+              strstr(g_api.body, "\"over_limit\":false") && scope_redirect_active(last) &&
+              arp_spoof_get_target_count() == ARP_SPOOF_MAX_TARGETS, "a device with a rule goes first: %.150s", g_api.body);
+    for (int i = 0; i < ARP_SPOOF_MAX_TARGETS; i++) scope_set_redirect(many[i], 1);
+    snprintf(body, sizeof(body), "{\"ip\":\"%s\",\"domain\":\"ads.example\",\"mode\":3}", many[500]);
+    LAB_CHECK(lab_api(&g_api, "POST", "/api/arbiter/rules", body) == 200 &&
+              strstr(g_api.body, "\"over_limit\":true") && strstr(g_api.body, "no effect yet"),
+              "with all places taken the answer is honest: %.200s", g_api.body);
+    lab_api(&g_api, "POST", "/api/siphon/stop", "{}");
+    scope_clear();
+    put_mode("passive");
+    g_scan.device_count = before;
+    lab_engine_set_devices(&g_scan);
+
+    lab_section("zones: where the devices are");
+    LAB_CHECK(lab_api(&g_api, "GET", "/api/zones", NULL) == 200 && strstr(g_api.body, "\"zones\":[]"), "none at first: %.80s", g_api.body);
+    LAB_CHECK(lab_api(&g_api, "POST", "/api/zones", "{\"name\":\"Office\",\"building\":\"Main\",\"level\":1,\"ranges\":[\"192.168.50.0/24\"]}") == 200 &&
+              strstr(g_api.body, "\"id\":1"), "a zone with a range: %.140s", g_api.body);
+    LAB_CHECK(lab_api(&g_api, "POST", "/api/zones", "{\"name\":\"Lab\",\"ranges\":[\"192.168.50.0/99\"]}") == 400 &&
+              strstr(g_api.body, "Not an address range"), "a wrong range is refused: %.100s", g_api.body);
+    LAB_CHECK(lab_api(&g_api, "POST", "/api/zones", "{\"name\":\"Lobby\",\"level\":0}") == 200, "a zone without a range");
+    char assign[96];
+    snprintf(assign, sizeof(assign), "{\"macs\":[\"%s\",\"nonsense\"]}", lab_office[H_PHONE].mac);
+    LAB_CHECK(lab_api(&g_api, "POST", "/api/zones/2/devices", assign) == 200 && strstr(g_api.body, "1 of 2"),
+              "the phone is put into the lobby by hand: %.100s", g_api.body);
+    LAB_CHECK(lab_api(&g_api, "POST", "/api/zones/9/devices", assign) == 400, "but not into a zone that does not exist");
+    lab_api(&g_api, "GET", "/api/zones", NULL);
+    LAB_CHECK(strstr(g_api.body, "\"name\":\"Lobby\",\"building\":\"\",\"level\":0,\"devices\":1"), "it is counted there: %.300s", g_api.body);
+    lab_api(&g_api, "GET", "/api/devices", NULL);
+    LAB_CHECK(strstr(g_api.body, "\"zone_id\":2,\"zone_by_hand\":true") && strstr(g_api.body, "\"zone_id\":1,\"zone_by_hand\":false") &&
+              strstr(g_api.body, "\"switch_port\":") && strstr(g_api.body, "\"attack_score\":"), "the device list has zone, switch and attack score");
+    LAB_CHECK(lab_api(&g_api, "PUT", "/api/zones/1", "{\"name\":\"Open office\",\"level\":3}") == 200 && strstr(g_api.body, "\"level\":3"), "renamed");
+    LAB_CHECK(lab_api(&g_api, "DELETE", "/api/zones/2", NULL) == 200 && lab_api(&g_api, "DELETE", "/api/zones/2", NULL) == 404, "deleted once");
+
     web_server_stop();
     lab_engine_stop();
     return lab_finish();

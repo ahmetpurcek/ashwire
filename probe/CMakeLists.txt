@@ -28,6 +28,7 @@ set(PROBE_CORE_SOURCES
     ${ASHWIRE_ROOT}/src/core/oui_db.c
     ${ASHWIRE_ROOT}/src/core/storage.c
     ${ASHWIRE_ROOT}/src/core/scope_manager.c
+    ${ASHWIRE_ROOT}/src/core/zones.c
     ${ASHWIRE_ROOT}/src/core/demo.c
     ${ASHWIRE_ROOT}/src/discovery/arp_scanner.c
     ${ASHWIRE_ROOT}/src/discovery/arp_block.c

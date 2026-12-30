@@ -34,6 +34,7 @@
 #include "siphon.h"
 #include "storage.h"
 #include "warden.h"
+#include "zones.h"
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -433,6 +434,8 @@ static int handle_system_status(struct mg_connection *conn) {
     web_jb_kv_str(&b, &f, "capture_policy", pol_name[scope_capture_policy()]);
     /* Devices whose traffic is, or with the setting "redirect" would be, redirected. */
     web_jb_kv_int(&b, &f, "redirect_candidates", scope_redirect_targets(scan, CAPTURE_REDIRECT, NULL));
+    web_jb_kv_int(&b, &f, "redirect_limit", ARP_SPOOF_MAX_TARGETS);
+    web_jb_kv_int(&b, &f, "redirect_skipped", scope_redirect_skipped(scan));
     web_jb_kv_int(&b, &f, "device_count", scan->device_count);
     free(scan);
     web_jb_kv_int(&b, &f, "watchlist_count", scope_count());
@@ -479,6 +482,10 @@ static int handle_system_status(struct mg_connection *conn) {
     return rc;
 }
 
+static int rate_by_ip(const void *a, const void *b) {
+    return strcmp(((const AtlasHostRate *)a)->ip, ((const AtlasHostRate *)b)->ip);
+}
+
 static int handle_devices_list(struct mg_connection *conn) {
     ScanResults *scan = (ScanResults *)calloc(1, sizeof(*scan));
     if (!scan) return web_send_error(conn, 500, "OOM");
@@ -515,6 +522,9 @@ static int handle_devices_list(struct mg_connection *conn) {
     int pn = ph ? passive_discovery_snapshot(ph, PASSIVE_MAX_HOSTS) : 0;
     DeviceRisk *risks = calloc(MAX_DEVICES, sizeof(*risks));
     if (risks) device_risk_table(scan, risks);
+    AtlasHostRate *rates = calloc(ATLAS_MAX_RATES, sizeof(*rates));
+    int rn = rates ? atlas_get_host_rates(rates, ATLAS_MAX_RATES) : 0;
+    qsort(rates, (size_t)rn, sizeof(*rates), rate_by_ip);
 
     for (int i = 0; i < scan->device_count; i++) {
         const Device *d = &scan->devices[i];
@@ -549,10 +559,27 @@ static int handle_devices_list(struct mg_connection *conn) {
         web_jb_kv_str(&b, &f, "passive_os_hint", pm ? pm->os_hint : "");
         web_jb_kv_str(&b, &f, "passive_services", pm ? pm->services : "");
         web_jb_kv_ipv6(&b, &f, d->mac);
+        web_jb_kv_int(&b, &f, "attack_score", risks ? risks[i].attack_score : 0);
+        AtlasHostRate key;
+        snprintf(key.ip, sizeof(key.ip), "%s", d->ip);
+        const AtlasHostRate *rate = rn ? bsearch(&key, rates, (size_t)rn, sizeof(key), rate_by_ip) : NULL;
+        web_jb_kv_dbl(&b, &f, "bps_in", rate ? rate->bps_in : 0.0);
+        web_jb_kv_dbl(&b, &f, "bps_out", rate ? rate->bps_out : 0.0);
+        int by_hand = 0;
+        web_jb_kv_int(&b, &f, "zone_id", zones_of(d->ip, d->mac, &by_hand));
+        web_jb_kv_bool(&b, &f, "zone_by_hand", by_hand);
+        web_jb_kv_str(&b, &f, "model", pm ? pm->model : "");
+        web_jb_kv_str(&b, &f, "vendor_class", pm ? pm->vendor_class : "");
+        /* Only a switch that announces itself (LLDP, CDP) has these: its own name and
+         * the port this machine is plugged into. Not the port of the other devices. */
+        web_jb_kv_str(&b, &f, "switch_name", pm ? pm->switch_name : "");
+        web_jb_kv_str(&b, &f, "switch_port", pm ? pm->switch_port : "");
+        web_jb_kv_str(&b, &f, "mgmt_ip", pm ? pm->mgmt_ip : "");
         ai_buf_append_char(&b, '}');
     }
     free(ph);
     free(risks);
+    free(rates);
     int scan_count = scan->scan_count;
     free(scan);
     ai_buf_append_str(&b, "],\"scan_stats\":{");
@@ -589,6 +616,106 @@ static int handle_devices_list(struct mg_connection *conn) {
     int rc = web_send_buf(conn, 200, &b);
     ai_buf_free(&b);
     return rc;
+}
+
+/* ==================== Zones: where the devices are ==================== */
+
+static void zone_json(AiBuf *b, const Zone *z, int devices) {
+    int f = 1;
+    ai_buf_append_char(b, '{');
+    web_jb_kv_int(b, &f, "id", z->id);
+    web_jb_kv_str(b, &f, "name", z->name);
+    web_jb_kv_str(b, &f, "building", z->building);
+    web_jb_kv_int(b, &f, "level", z->level);
+    if (devices >= 0) web_jb_kv_int(b, &f, "devices", devices);
+    ai_buf_append_str(b, ",\"ranges\":[");
+    for (int i = 0; i < z->range_n; i++) {
+        if (i) ai_buf_append_char(b, ',');
+        ai_buf_append_json_str(b, z->range[i]);
+    }
+    ai_buf_append_str(b, "]}");
+}
+
+static int handle_zones_list(struct mg_connection *conn) {
+    Zone *z = calloc(ZONE_MAX, sizeof(*z));
+    ScanResults *scan = calloc(1, sizeof(*scan));
+    if (!z || !scan) { free(z); free(scan); return web_send_error(conn, 500, "OOM"); }
+    engine_runtime_get_scan(scan);
+    int n = zones_list(z, ZONE_MAX), count[ZONE_MAX] = {0}, none = 0;
+    for (int d = 0; d < scan->device_count; d++) {
+        int id = zones_of(scan->devices[d].ip, scan->devices[d].mac, NULL), i = 0;
+        while (i < n && z[i].id != id) i++;
+        if (i < n) count[i]++; else none++;
+    }
+    AiBuf b;
+    ai_buf_init(&b);
+    ai_buf_append_str(&b, "{\"zones\":[");
+    for (int i = 0; i < n; i++) {
+        if (i) ai_buf_append_char(&b, ',');
+        zone_json(&b, &z[i], count[i]);
+    }
+    ai_buf_appendf(&b, "],\"unassigned\":%d}", none);
+    free(z);
+    free(scan);
+    int rc = web_send_buf(conn, 200, &b);
+    ai_buf_free(&b);
+    return rc;
+}
+
+/* POST /api/zones, PUT /api/zones/:id {name, building, level, ranges[]} */
+static int handle_zone_save(struct mg_connection *conn, const WebReqCtx *ctx, int id) {
+    AiJsonVal *body = web_read_json(conn, 8192);
+    if (!body) return web_send_error(conn, 400, "Invalid JSON");
+    Zone z = {.id = id, .level = ai_json_obj_int(body, "level", 0)};
+    const char *name = ai_json_obj_str(body, "name"), *bld = ai_json_obj_str(body, "building");
+    const AiJsonVal *r = ai_json_obj_get(body, "ranges");
+    char err[160] = "";
+    if ((name && strlen(name) >= sizeof(z.name)) || (bld && strlen(bld) >= sizeof(z.building)))
+        snprintf(err, sizeof(err), "Names can have at most %d characters", (int)sizeof(z.name) - 1);
+    snprintf(z.name, sizeof(z.name), "%s", name ? name : "");
+    snprintf(z.building, sizeof(z.building), "%s", bld ? bld : "");
+    size_t n = ai_json_arr_len(r);
+    if (n > ZONE_MAX_RANGES) snprintf(err, sizeof(err), "At most %d address ranges", ZONE_MAX_RANGES);
+    for (size_t i = 0; i < n && !err[0]; i++) {
+        const AiJsonVal *v = ai_json_arr_get(r, i);
+        const char *s = v && v->type == AI_JSON_STRING ? v->u.str.s : "";
+        if (strlen(s) >= ZONE_RANGE_LEN) snprintf(err, sizeof(err), "Not an address range: %.50s", s);
+        snprintf(z.range[z.range_n++], ZONE_RANGE_LEN, "%s", s);
+    }
+    ai_json_free(body);
+    int rc = err[0] ? -1 : zones_save(&z, err, sizeof(err));
+    web_auth_audit(&ctx->session, ctx->client_ip, id ? "zone.update" : "zone.create", z.name, "", rc > 0 ? 200 : 400);
+    if (rc < 0) return web_send_error(conn, 400, err);
+    AiBuf b;
+    ai_buf_init(&b);
+    ai_buf_append_str(&b, "{\"ok\":true,\"zone\":");
+    zone_json(&b, &z, -1);
+    ai_buf_append_char(&b, '}');
+    rc = web_send_buf(conn, 200, &b);
+    ai_buf_free(&b);
+    return rc;
+}
+
+/* POST /api/zones/:id/devices {macs[]}; id 0 = back to the address ranges */
+static int handle_zone_assign(struct mg_connection *conn, const WebReqCtx *ctx, int id) {
+    AiJsonVal *body = web_read_json(conn, 262144);
+    const AiJsonVal *macs = body ? ai_json_obj_get(body, "macs") : NULL;
+    size_t n = ai_json_arr_len(macs);
+    int done = 0;
+    for (size_t i = 0; i < n; i++) {
+        const AiJsonVal *v = ai_json_arr_get(macs, i);
+        if (v && v->type == AI_JSON_STRING && zones_assign(v->u.str.s, id) == 0) done++;
+    }
+    ai_json_free(body);
+    char p[80], target[16];
+    snprintf(p, sizeof(p), "{\"devices\":%zu,\"done\":%d}", n, done);
+    snprintf(target, sizeof(target), "%d", id);
+    web_auth_audit(&ctx->session, ctx->client_ip, "zone.assign", target, p, done || !n ? 200 : 400);
+    if (!n) return web_send_error(conn, 400, "macs is required");
+    if (!done) return web_send_error(conn, 400, "No device was assigned: there is no such zone, or no valid MAC address");
+    char msg[96];
+    snprintf(msg, sizeof(msg), "%d of %zu device%s assigned", done, n, n == 1 ? "" : "s");
+    return web_send_ok(conn, msg);
 }
 
 static int handle_visibility_summary(struct mg_connection *conn) {
@@ -918,6 +1045,23 @@ int web_api_handle_core(struct mg_connection *conn, const WebReqCtx *ctx) {
         return handle_devices_list(conn);
     }
 
+    if (strcmp(u, "/api/zones") == 0 && strcmp(m, "GET") == 0) return handle_zones_list(conn);
+    if (strncmp(u, "/api/zones", 10) == 0 && (!u[10] || u[10] == '/')) {
+        if (!require_admin(conn, ctx)) return 403;
+        if (!u[10]) return strcmp(m, "POST") == 0 ? handle_zone_save(conn, ctx, 0) : web_send_error(conn, 405, "Method not allowed");
+        char *end;
+        long id = strtol(u + 11, &end, 10);
+        if (end == u + 11 || id < 0 || id > 1000000) return web_send_error(conn, 404, "There is no such zone");
+        if (strcmp(end, "/devices") == 0 && strcmp(m, "POST") == 0) return handle_zone_assign(conn, ctx, (int)id);
+        if (!*end && id > 0 && strcmp(m, "PUT") == 0) return handle_zone_save(conn, ctx, (int)id);
+        if (!*end && strcmp(m, "DELETE") == 0) {
+            int gone = zones_delete((int)id);
+            web_auth_audit(&ctx->session, ctx->client_ip, "zone.delete", u + 11, "", gone ? 200 : 404);
+            return gone ? web_send_ok(conn, "Zone deleted. Its devices are kept") : web_send_error(conn, 404, "There is no such zone");
+        }
+        return web_send_error(conn, 405, "Method not allowed");
+    }
+
     if (strcmp(u, "/api/scope/watchlist") == 0 && strcmp(m, "GET") == 0) {
         char (*ips)[MAX_IP_LEN] = calloc(SCOPE_LIST_MAX, sizeof(*ips));
         if (!ips) return web_send_error(conn, 500, "OOM");
@@ -988,6 +1132,7 @@ int web_api_handle_core(struct mg_connection *conn, const WebReqCtx *ctx) {
                 int blk = ai_json_obj_bool(body, "block", 1);
                 const char *mac = ai_json_obj_str(body, "mac");
                 int rc = demo_is_active() ? 1 : arp_block_set(ip, mac ? mac : "", blk);
+                if (rc >= 0) aegis_admin_took_over(AEGIS_ACT_ARP_BLOCK, ip, NULL);
                 ai_json_free(body);
                 char p[64]; snprintf(p, sizeof(p), "{\"block\":%s}", blk ? "true" : "false");
                 web_auth_audit(&ctx->session, ctx->client_ip, "device.arp_block", ip, p, rc >= 0 ? 200 : 500);

@@ -106,6 +106,7 @@ void device_risk_table(const ScanResults *scan, DeviceRisk *out) {
         int local = dv->is_local || (scan->local_ip[0] && strcmp(dv->ip, scan->local_ip) == 0);
         in[i].traffic_seen = local ? ids.total_pkts_processed > 0 : ids_host_traffic_seen(dv->ip);
         device_risk_score(&in[i], &out[i]);
+        out[i].attack_score = in[i].attack_score;
     }
 done:
     free(in);

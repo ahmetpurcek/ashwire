@@ -58,7 +58,10 @@ int           scope_capture_policy_valid(const char *name);
 int           scope_set_redirect(const char *ip, int on);   /* choose one device (adds it to the watchlist) */
 void          scope_clear_redirects(void);
 int           scope_redirect_wanted(void);
+/* Devices to redirect, those with a rule, a limit or the administrator's own choice
+ * first: only the first ARP_SPOOF_MAX_TARGETS are. */
 int           scope_redirect_targets(const ScanResults *scan, CapturePolicy pol, Device *out /* MAX_DEVICES or NULL */);
+int           scope_redirect_skipped(const ScanResults *scan);   /* wanted, but over that number */
 int           scope_redirect_active(const char *ip);
 
 /* Zero-Spoof classification */

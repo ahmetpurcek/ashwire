@@ -10,6 +10,7 @@
 #include "arp_block.h"
 #include "siphon.h"
 #include "warden.h"
+#include "zones.h"
 #include "behavior.h"
 #include "arbiter.h"
 #include "arbiter_ratelimit.h"
@@ -310,6 +311,25 @@ static const DemoDevSpec k_demo_devs[] = {
     { "10.42.0.199", "02:DE:AD:99:19:90", "VMware / Spoofed",    "rogue-kali-99",   "Bilinmeyen",     RISK_CRITICAL, 0, 0 },
 };
 #define DEMO_DEV_COUNT ((int)(sizeof(k_demo_devs) / sizeof(k_demo_devs[0])))
+
+/* One range covers the whole demo office, so the devices are assigned by hand. */
+static void demo_seed_zones(void) {
+    static const struct { const char *name; int level; const char *ips[7]; } k_zones[] = {
+        { "Server room", 2, { "10.42.0.1", "10.42.0.5", "10.42.0.10", "10.42.0.15", "10.42.0.35" } },
+        { "Office",      1, { "10.42.0.41", "10.42.0.48" } },
+        { "Lobby",       0, { "10.42.0.22", "10.42.0.64", "10.42.0.72", "10.42.0.88", "10.42.0.199" } },
+    };
+    zones_reload();
+    for (size_t i = 0; i < sizeof(k_zones) / sizeof(k_zones[0]); i++) {
+        Zone z = { .level = k_zones[i].level };
+        char err[96];
+        snprintf(z.name, sizeof(z.name), "%s", k_zones[i].name);
+        int id = zones_save(&z, err, sizeof(err));
+        for (int k = 0; k < 7 && k_zones[i].ips[k]; k++)
+            for (int d = 0; d < DEMO_DEV_COUNT; d++)
+                if (strcmp(k_demo_devs[d].ip, k_zones[i].ips[k]) == 0) zones_assign(k_demo_devs[d].mac, id);
+    }
+}
 
 static void demo_seed_scanner(void) {
     static ScanResults sr;   /* MAX_DEVICES=4096: 2.2MB stack yerine BSS */
@@ -1150,6 +1170,7 @@ void demo_init_all(void) {
     demo_seed_sonar();
     demo_seed_arbiter_and_block();
     demo_seed_aegis();
+    demo_seed_zones();
     demo_seed_dossier_notes();
     demo_seed_storage_history();
     demo_seed_telemetry();

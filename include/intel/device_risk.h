@@ -26,6 +26,7 @@ typedef struct {
 typedef struct {
     int              warden, sonar, total;
     DossierRiskGrade grade;
+    int              attack_score;            /* what it does to others, 0-100; only from device_risk_table() */
 } DeviceRisk;
 
 void device_risk_score(const DeviceRiskInput *in, DeviceRisk *out);

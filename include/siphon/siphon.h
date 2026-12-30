@@ -156,6 +156,10 @@ void arp_spoof_start_all(const char *gateway_ip, const char *iface);
 void arp_spoof_sync_targets(const Device *devices, int count,
                             const char *gateway_ip, const char *local_ip);
 int  arp_spoof_get_target_count(void);
+/* All their traffic crosses this one machine, and all of them need their true
+ * router address back at once when it stops: that bounds the number. */
+#define ARP_SPOOF_MAX_TARGETS 256
+int  arp_spoof_has_target(const char *ip);   /* 1 = really on the list, not only wanted */
 void enable_ip_forward(void);
 void disable_ip_forward(void);
 

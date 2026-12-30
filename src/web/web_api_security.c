@@ -1032,6 +1032,7 @@ static int handle_warden(struct mg_connection *conn, const WebReqCtx *ctx) {
             web_jb_kv_uint(&b, &f, "story_id", st->story_id);
             web_jb_kv_str(&b, &f, "root_attacker", st->root_attacker);
             web_jb_kv_int(&b, &f, "host_count", st->host_count);
+            web_jb_kv_bool(&b, &f, "hosts_more", st->hosts_more);
             web_jb_kv_int(&b, &f, "tactic_count", st->tactic_count);
             web_jb_kv_int(&b, &f, "killchain", st->killchain);
             web_jb_kv_uint(&b, &f, "alert_count", st->alert_count);
@@ -1263,7 +1264,7 @@ static int handle_siphon(struct mg_connection *conn, const WebReqCtx *ctx) {
         ScanResults *scan = (ScanResults *)calloc(1, sizeof(*scan));
         if (scan) engine_runtime_get_scan(scan);
         int ok = 1;
-        int cap_mode = 2, redirected = 0;
+        int cap_mode = 2, redirected = 0, over = 0;
         if (!demo_is_active() && scan) {
             if (iface && iface[0]) snprintf(scan->local_iface, sizeof(scan->local_iface), "%s", iface);
             if (!scan->local_iface[0]) platform_get_default_interface(scan->local_iface, sizeof(scan->local_iface));
@@ -1278,6 +1279,7 @@ static int handle_siphon(struct mg_connection *conn, const WebReqCtx *ctx) {
             int listen_only = passive_only || !scope_redirect_wanted();
             scope_capture_start(scan, listen_only);
             if (!listen_only) redirected = scope_redirect_targets(scan, pol, NULL);
+            if (redirected > ARP_SPOOF_MAX_TARGETS) over = redirected - ARP_SPOOF_MAX_TARGETS, redirected = ARP_SPOOF_MAX_TARGETS;
             /* monitor_thread opens pcap asynchronously; wait up to 1.5s for it to initialize */
             for (int w = 0; w < 150 && full_monitor_get_mode() == 0; w++)
                 platform_sleep_ms(10);
@@ -1292,9 +1294,11 @@ static int handle_siphon(struct mg_connection *conn, const WebReqCtx *ctx) {
         siphon_loaded_pcap_clear();
         if (cap_mode == 1)
             return web_send_ok(conn, "Capture started in /proc/net fallback mode (run with sudo for full pcap/MITM)");
-        char msg[160] = "Listening started. No traffic is redirected";
-        if (redirected) snprintf(msg, sizeof(msg), "Monitoring started. Traffic of %d device%s is redirected through Ashwire",
-                                 redirected, redirected == 1 ? "" : "s");
+        char msg[240] = "Listening started. No traffic is redirected";
+        int ml = 0;
+        if (redirected) ml = snprintf(msg, sizeof(msg), "Monitoring started. Traffic of %d device%s is redirected through Ashwire",
+                                      redirected, redirected == 1 ? "" : "s");
+        if (over) snprintf(msg + ml, sizeof(msg) - (size_t)ml, ". %d more are over the limit: use a mirror port or agents for them", over);
         return web_send_ok(conn, msg);
     }
 
@@ -2645,7 +2649,7 @@ static int handle_sonar(struct mg_connection *conn, const WebReqCtx *ctx) {
 
 /* A rule for another device acts only while its traffic passes through here.
  * Redirecting it is the administrator's decision: tell them, do not just do it. */
-enum { ROUTE_OK, ROUTE_NEEDS_REDIRECT, ROUTE_REDIRECTED, ROUTE_IMPOSSIBLE, ROUTE_LOCAL_ONLY };
+enum { ROUTE_OK, ROUTE_NEEDS_REDIRECT, ROUTE_REDIRECTED, ROUTE_IMPOSSIBLE, ROUTE_LOCAL_ONLY, ROUTE_LIMIT };
 
 static int policy_route(const char *ip, ScanResults *scan) {
     if (demo_is_active() || !scan) return ROUTE_OK;
@@ -2671,7 +2675,8 @@ static int policy_route(const char *ip, ScanResults *scan) {
     if (!remote || scope_redirect_active(ip) || full_monitor_mirror_suspected()) return ROUTE_OK;
     if (!redirect) return ROUTE_NEEDS_REDIRECT;
     scope_capture_refresh(scan, 1);
-    return scope_redirect_active(ip) ? ROUTE_REDIRECTED : ROUTE_OK;
+    if (scope_redirect_active(ip)) return ROUTE_REDIRECTED;
+    return arp_spoof_get_target_count() >= ARP_SPOOF_MAX_TARGETS ? ROUTE_LIMIT : ROUTE_OK;
 }
 
 static int send_policy_ok(struct mg_connection *conn, const char *what, int route) {
@@ -2681,6 +2686,7 @@ static int send_policy_ok(struct mg_connection *conn, const char *what, int rout
         ". The device's traffic is now redirected through Ashwire (ARP)",
         ", but it cannot be enforced inline (device is outside local L2 ARP reach or SPAN/Mirror mode is active)",
         " (passive mode: applies to this host only until remote LAN devices are redirected or a router API backend is configured)",
+        ", but it has no effect yet: the largest number of devices is already redirected. Use a mirror port, an agent or a router backend for this one",
     };
     char msg[256];
     snprintf(msg, sizeof(msg), "%s%s", what, more[route]);
@@ -2691,6 +2697,7 @@ static int send_policy_ok(struct mg_connection *conn, const char *what, int rout
     web_jb_kv_str(&b, &f, "message", msg);
     web_jb_kv_bool(&b, &f, "needs_redirect", route == ROUTE_NEEDS_REDIRECT);
     web_jb_kv_bool(&b, &f, "local_only", route == ROUTE_LOCAL_ONLY);
+    web_jb_kv_bool(&b, &f, "over_limit", route == ROUTE_LIMIT);
     ai_buf_append_char(&b, '}');
     int rc = web_send_buf(conn, 200, &b);
     ai_buf_free(&b);
@@ -2758,6 +2765,7 @@ static int handle_arbiter(struct mg_connection *conn, const WebReqCtx *ctx) {
 
             /* arbiter_add_rule() handles priming iptables/nftables and SQLite persistence */
             int rc = arbiter_add_rule(use_ip, dom, mode);
+            if (rc >= 0) aegis_admin_took_over(AEGIS_ACT_ARBITER_BLK, use_ip, dom);
 
             /* Live enforcement bridge: remote LAN hosts need traffic routed via this
              * engine (MITM or SPAN) for DNS sinkhole / TCP RST / FORWARD DROP to act. */
@@ -2779,6 +2787,7 @@ static int handle_arbiter(struct mg_connection *conn, const WebReqCtx *ctx) {
             int idx = arbiter_find_rule(qip[0] ? qip : "*", qdom);
             if (idx < 0) return web_send_error(conn, 404, "Rule not found");
             arbiter_remove_rule(idx);
+            aegis_admin_took_over(AEGIS_ACT_ARBITER_BLK, qip[0] ? qip : "*", qdom);
             web_auth_audit(&ctx->session, ctx->client_ip, "arbiter.rule_del", qdom, qip[0] ? qip : "*", 200);
             return web_send_ok(conn, "Rule removed");
         }
@@ -2899,6 +2908,7 @@ static int handle_arbiter(struct mg_connection *conn, const WebReqCtx *ctx) {
             }
 
             int rc = arbiter_ratelimit_set(ip, dn, up);
+            if (rc == ARB_RL_OK) aegis_admin_took_over(AEGIS_ACT_RATE_LIMIT, ip, NULL);
             int route = rc == ARB_RL_OK && (dn > 0 || up > 0) ? policy_route(ip, scan) : ROUTE_OK;
             free(scan);
             char p[96]; snprintf(p, sizeof(p), "{\"down\":%d,\"up\":%d}", dn, up);
@@ -2913,6 +2923,7 @@ static int handle_arbiter(struct mg_connection *conn, const WebReqCtx *ctx) {
         if (!require_admin(conn, ctx)) return 403;
         const char *ip = u + 24;
         arbiter_ratelimit_remove(ip);
+        aegis_admin_took_over(AEGIS_ACT_RATE_LIMIT, ip, NULL);
         web_auth_audit(&ctx->session, ctx->client_ip, "arbiter.ratelimit_del", ip, "", 200);
         return web_send_ok(conn, "Rate limit removed");
     }
@@ -3292,7 +3303,8 @@ static int handle_aegis(struct mg_connection *conn, const WebReqCtx *ctx) {
 
     if (strcmp(u, "/api/aegis/safelist") == 0) {
         if (strcmp(m, "GET") == 0) {
-            AegisSafeEntry list[AEGIS_MAX_SAFELIST];
+            AegisSafeEntry *list = calloc(AEGIS_MAX_SAFELIST, sizeof(*list));
+            if (!list) return web_send_error(conn, 500, "OOM");
             int n = aegis_get_safelist(list, AEGIS_MAX_SAFELIST);
             AiBuf b; ai_buf_init(&b);
             ai_buf_append_str(&b, "{\"safelist\":[");
@@ -3305,6 +3317,7 @@ static int handle_aegis(struct mg_connection *conn, const WebReqCtx *ctx) {
                 web_jb_kv_str(&b, &f, "note", list[i].note);
                 ai_buf_append_char(&b, '}');
             }
+            free(list);
             ai_buf_append_str(&b, "]}");
             int rc = web_send_buf(conn, 200, &b);
             ai_buf_free(&b);
@@ -3316,9 +3329,10 @@ static int handle_aegis(struct mg_connection *conn, const WebReqCtx *ctx) {
             if (!body) return web_send_error(conn, 400, "Invalid JSON");
             const char *val = ai_json_obj_str(body, "value");
             const char *note = ai_json_obj_str(body, "note");
-            if (val && val[0]) aegis_safelist_add(val, note ? note : "");
-            web_auth_audit(&ctx->session, ctx->client_ip, "aegis.safelist_add", val ? val : "", "", 200);
+            int added = aegis_safelist_add(val, note ? note : "");
+            web_auth_audit(&ctx->session, ctx->client_ip, "aegis.safelist_add", val ? val : "", "", added >= 0 ? 200 : 400);
             ai_json_free(body);
+            if (added < 0) return web_send_error(conn, 400, "Not added: the address is missing or the list is full");
             return web_send_ok(conn, "Added to safe devices");
         }
     }

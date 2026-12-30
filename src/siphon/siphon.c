@@ -3340,7 +3340,7 @@ static int     g_gateway_v6_mac_valid = 0;
 static atomic_int g_ndp_raw_fd = -1;
 
 /* ---- Coklu hedef spoof (tum ag MITM) ---- */
-#define MAX_SPOOF_TARGETS 256
+#define MAX_SPOOF_TARGETS ARP_SPOOF_MAX_TARGETS
 typedef struct {
     char ip[MAX_IP_LEN];
     unsigned char mac[6];
@@ -4639,6 +4639,14 @@ int arp_spoof_get_target_count(void) {
     int n = g_spoof_target_count;
     platform_mutex_unlock(&g_spoof_lock);
     return n;
+}
+
+int arp_spoof_has_target(const char *ip) {
+    spoof_lock_ensure_init();
+    platform_mutex_lock(&g_spoof_lock);
+    int yes = spoof_is_target_ip(ip);
+    platform_mutex_unlock(&g_spoof_lock);
+    return yes;
 }
 
 /* TAM MITM partner listesini tarayici sonuclarindan doldur.

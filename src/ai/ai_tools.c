@@ -1062,6 +1062,7 @@ static int ai_tools_execute_action_impl(const char *action_json,
         }
         int idx = arbiter_add_rule(ip, dom, ARB_MODE_BOTH);
         if (idx >= 0) {
+            aegis_admin_took_over(AEGIS_ACT_ARBITER_BLK, ip, dom);
             if (hooks && hooks->on_focus_host) hooks->on_focus_host("ARBITER", strcmp(ip, "*") != 0 ? ip : "");
             if (msg_out) snprintf(msg_out, msg_sz, "Added ARBITER rule: %s -> %s", ip, dom);
             rc = 0;

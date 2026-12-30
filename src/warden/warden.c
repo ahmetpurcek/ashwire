@@ -6836,6 +6836,8 @@ static void ids_story_add_host(IdsStoryline *st, const char *ip) {
     if (ids_story_has_host(st, ip)) return;
     if (st->host_count < IDS_STORY_MAX_HOSTS) {
         snprintf(st->hosts[st->host_count++], sizeof(st->hosts[0]), "%.45s", ip);
+    } else {
+        st->hosts_more = 1;
     }
 }
 
@@ -6846,20 +6848,57 @@ static void ids_story_add_hop(IdsStoryline *st, const IdsStoryHop *hop) {
             strcmp(st->hops[i].dst_ip, hop->dst_ip) == 0 &&
             strcmp(st->hops[i].sig, hop->sig) == 0) {
             if (hop->ts > st->hops[i].ts) st->hops[i].ts = hop->ts;
+            if (hop->first_ts < st->hops[i].first_ts) st->hops[i].first_ts = hop->first_ts;
             if (ash_sev_parse(hop->severity) > ash_sev_parse(st->hops[i].severity))
                 snprintf(st->hops[i].severity, sizeof(st->hops[i].severity), "%.15s", hop->severity);
             return;
         }
     }
-    if (st->hop_count < IDS_STORY_MAX_HOPS) {
-        st->hops[st->hop_count++] = *hop;
-    } else {
-        memmove(&st->hops[0], &st->hops[1], sizeof(IdsStoryHop) * (IDS_STORY_MAX_HOPS - 1));
-        st->hops[IDS_STORY_MAX_HOPS - 1] = *hop;
+    if (st->hop_count >= IDS_STORY_MAX_HOPS) {
+        /* The least serious step goes, the oldest of them first: how it began stays readable. */
+        int out = 0;
+        for (int i = 1; i < st->hop_count; i++)
+            if (ash_sev_parse(st->hops[i].severity) < ash_sev_parse(st->hops[out].severity)) out = i;
+        memmove(&st->hops[out], &st->hops[out + 1], sizeof(IdsStoryHop) * (size_t)(st->hop_count - out - 1));
+        st->hop_count--;
+        st->hops_dropped = 1;
     }
+    st->hops[st->hop_count++] = *hop;
+}
+
+/* Who is behind it: not simply the source of the first alert, which may be a
+ * harmless scan that touched the same devices. Among the sources of serious steps
+ * it is the one that no other of them attacked before; several: the most serious. */
+static void ids_story_find_root(IdsStoryline *st) {
+    static const int weight[] = { 1, 1, 4, 10, 20 };   /* by ash_sev_parse() */
+    int serious = 0, best = -1, best_w = 0;
+    for (int i = 0; i < st->hop_count; i++)
+        if (st->hops[i].src_ip[0] && ash_sev_parse(st->hops[i].severity) >= ASH_SEV_MEDIUM) serious = 1;
+    for (int pass = 0; pass < 2 && best < 0; pass++) {   /* 2nd: they attack each other in a circle */
+        for (int i = 0; i < st->hop_count; i++) {
+            const IdsStoryHop *h = &st->hops[i];
+            if (!h->src_ip[0] || (serious && ash_sev_parse(h->severity) < ASH_SEV_MEDIUM)) continue;
+            int w = 0, first = 1, hit_before = 0;
+            for (int k = 0; k < st->hop_count; k++) {
+                const IdsStoryHop *o = &st->hops[k];
+                int sev = (int)ash_sev_parse(o->severity);
+                int earlier = o->first_ts != h->first_ts ? o->first_ts < h->first_ts : k < i;
+                if (strcmp(o->src_ip, h->src_ip) == 0) {
+                    if (earlier && !(serious && sev < ASH_SEV_MEDIUM)) first = 0;
+                    w += weight[sev < 0 ? 0 : sev > 4 ? 4 : sev];
+                } else if (earlier && o->src_ip[0] && sev >= ASH_SEV_HIGH && strcmp(o->dst_ip, h->src_ip) == 0) {
+                    hit_before = 1;
+                }
+            }
+            if (!first || (hit_before && pass == 0)) continue;   /* judged at its first step */
+            if (w > best_w) { best_w = w; best = i; }
+        }
+    }
+    if (best >= 0) snprintf(st->root_attacker, sizeof(st->root_attacker), "%.45s", st->hops[best].src_ip);
 }
 
 static void ids_story_rebuild_narrative(IdsStoryline *st) {
+    ids_story_find_root(st);
     int tc = 0;
     char tlist[160] = "";
     size_t off = 0;
@@ -6876,15 +6915,15 @@ static void ids_story_rebuild_narrative(IdsStoryline *st) {
     st->tactic_count = tc;
     if (tlist[0]) {
         snprintf(st->narrative, sizeof(st->narrative),
-                 "%s -> %d host%s · %d ATT&CK tactic%s (%s)",
+                 "%s -> %d%s host%s · %d ATT&CK tactic%s (%s)",
                  st->root_attacker[0] ? st->root_attacker : "unknown",
-                 st->host_count, st->host_count == 1 ? "" : "s",
+                 st->host_count, st->hosts_more ? "+" : "", st->host_count == 1 ? "" : "s",
                  tc, tc == 1 ? "" : "s", tlist);
     } else {
         snprintf(st->narrative, sizeof(st->narrative),
-                 "%s -> %d host%s · %u correlated alert%s",
+                 "%s -> %d%s host%s · %u correlated alert%s",
                  st->root_attacker[0] ? st->root_attacker : "unknown",
-                 st->host_count, st->host_count == 1 ? "" : "s",
+                 st->host_count, st->hosts_more ? "+" : "", st->host_count == 1 ? "" : "s",
                  (unsigned)st->alert_count, st->alert_count == 1 ? "" : "s");
     }
 }
@@ -7044,11 +7083,9 @@ static void ids_storyline_correlate_locked(const char *src_ip, const char *dst_i
             if (sec->max_score > pri->max_score) pri->max_score = sec->max_score;
             if (ash_sev_parse(sec->worst_severity) > ash_sev_parse(pri->worst_severity))
                 snprintf(pri->worst_severity, sizeof(pri->worst_severity), "%.15s", sec->worst_severity);
-            if (sec->first_seen < pri->first_seen) {
-                pri->first_seen = sec->first_seen;
-                if (sec->root_attacker[0])
-                    snprintf(pri->root_attacker, sizeof(pri->root_attacker), "%.45s", sec->root_attacker);
-            }
+            if (sec->first_seen < pri->first_seen) pri->first_seen = sec->first_seen;
+            pri->hosts_more |= sec->hosts_more;
+            pri->hops_dropped |= sec->hops_dropped;
             if (sec->last_seen > pri->last_seen) pri->last_seen = sec->last_seen;
             /* Remove secondary by shifting */
             if (sec_idx + 1 < g_story_count) {
@@ -7072,7 +7109,7 @@ static void ids_storyline_correlate_locked(const char *src_ip, const char *dst_i
     if (mitre_id && mitre_id[0]) snprintf(hop.mitre_id, sizeof(hop.mitre_id), "%.15s", mitre_id);
     const char *csev = ash_sev_canonical(ash_sev_parse(sev ? sev : "MEDIUM"));
     snprintf(hop.severity, sizeof(hop.severity), "%.15s", csev);
-    hop.ts = ts;
+    hop.ts = hop.first_ts = ts;
     ids_story_add_hop(st, &hop);
     ids_story_sort_hops_chronological(st);
 
@@ -7088,6 +7125,59 @@ static void ids_storyline_correlate_locked(const char *src_ip, const char *dst_i
     if (ts > st->last_seen)  st->last_seen  = ts;
 
     ids_story_rebuild_narrative(st);
+}
+
+/* An alert was marked a false positive: its step no longer belongs to a story. */
+static void ids_story_forget_locked(const IdsGuiAlert *a) {
+    for (int i = 0; i < g_alert_count; i++) {
+        const IdsGuiAlert *o = &g_alert_buf[i];
+        if (o->status != IDS_ALERT_STATUS_FALSEPOS && strcmp(o->sig_name, a->sig_name) == 0 &&
+            strcmp(o->src_ip, a->src_ip) == 0 && strcmp(o->dst_ip, a->dst_ip) == 0)
+            return;   /* the same step also stands on an alert that is still open */
+    }
+    for (int s = 0; s < g_story_count; s++) {
+        IdsStoryline *st = &g_storylines[s];
+        int at = -1;
+        for (int i = 0; i < st->hop_count && at < 0; i++)
+            if (strncmp(st->hops[i].sig, a->sig_name, sizeof(st->hops[i].sig) - 1) == 0 &&
+                strcmp(st->hops[i].src_ip, a->src_ip) == 0 && strcmp(st->hops[i].dst_ip, a->dst_ip) == 0)
+                at = i;
+        if (at < 0) continue;
+        memmove(&st->hops[at], &st->hops[at + 1], sizeof(IdsStoryHop) * (size_t)(st->hop_count - at - 1));
+        st->hop_count--;
+        if (st->alert_count > 1) st->alert_count--;
+        if (st->hop_count == 0) {
+            memmove(st, st + 1, sizeof(*st) * (size_t)(g_story_count - s - 1));
+            g_story_count--;
+            return;
+        }
+        if (!st->hops_dropped) {   /* every step is still here: the summary follows from them */
+            st->host_count = st->hosts_more = st->killchain = 0;
+            st->tactic_mask = 0;
+            st->worst_severity[0] = '\0';
+            for (int i = 0; i < st->hop_count; i++) {
+                const IdsStoryHop *h = &st->hops[i];
+                ids_story_add_host(st, h->src_ip);
+                ids_story_add_host(st, h->dst_ip);
+                int ti = ids_mitre_tactic_index(h->tactic), kc = ids_killchain_for_tactic_or_sig(h->tactic, h->sig);
+                if (ti >= 0) st->tactic_mask |= (1u << ti);
+                if (kc > st->killchain) st->killchain = kc;
+                if (!st->worst_severity[0] || ash_sev_parse(h->severity) > ash_sev_parse(st->worst_severity))
+                    snprintf(st->worst_severity, sizeof(st->worst_severity), "%s", h->severity);
+            }
+        }
+        ids_story_rebuild_narrative(st);
+        return;
+    }
+}
+
+/* The analyst changed the status of one alert. */
+static void ids_story_status_changed_locked(const IdsGuiAlert *a, int before) {
+    int was = before == IDS_ALERT_STATUS_FALSEPOS, is = a->status == IDS_ALERT_STATUS_FALSEPOS;
+    if (was == is || ids_is_context_row(a->sig_name, a->severity)) return;
+    if (is) ids_story_forget_locked(a);
+    else    ids_storyline_correlate_locked(a->src_ip, a->dst_ip, a->sig_name, a->mitre_tactic, a->mitre_id,
+                                           a->severity, a->score, time(NULL));
 }
 
 static int ids_storyline_cmp(const void *a, const void *b) {
@@ -7179,8 +7269,10 @@ int ids_set_alert_status(int index, int status) {
     memset(&cp, 0, sizeof(cp));
     ids_lock();
     if (index >= 0 && index < g_alert_count) {
+        int before = g_alert_buf[index].status;
         g_alert_buf[index].status = status;
         cp = g_alert_buf[index];
+        ids_story_status_changed_locked(&cp, before);
         ok = 1;
     }
     ids_unlock();
@@ -7216,8 +7308,10 @@ int ids_set_alert_status_by_seq(uint64_t seq, int status) {
     ids_lock();
     for (int i = g_alert_count - 1; i >= 0; i--) {
         if (g_alert_buf[i].alert_seq == seq) {
+            int before = g_alert_buf[i].status;
             g_alert_buf[i].status = status;
             cp = g_alert_buf[i];
+            ids_story_status_changed_locked(&cp, before);
             ok = 1;
             break;
         }
@@ -7314,9 +7408,10 @@ void ids_demo_seed_alert(const IdsGuiAlert *a) {
                              dst->mitre_id, sizeof(dst->mitre_id));
         if (!dst->sensor_id[0])
             snprintf(dst->sensor_id, sizeof(dst->sensor_id), "local");
-        ids_storyline_correlate_locked(dst->src_ip, dst->dst_ip, dst->sig_name,
-                                       dst->mitre_tactic, dst->mitre_id,
-                                       dst->severity, dst->score, time(NULL));
+        if (dst->status != IDS_ALERT_STATUS_FALSEPOS)
+            ids_storyline_correlate_locked(dst->src_ip, dst->dst_ip, dst->sig_name,
+                                           dst->mitre_tactic, dst->mitre_id,
+                                           dst->severity, dst->score, time(NULL));
     }
     ids_unlock();
 }

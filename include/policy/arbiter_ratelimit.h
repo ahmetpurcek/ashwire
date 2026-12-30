@@ -25,7 +25,7 @@
 
 #include "siphon.h"   /* MAX_IP_LEN */
 
-#define ARB_RL_MAX          256      /* ayni anda izlenen IP kurali */
+#define ARB_RL_MAX          1024     /* ayni anda izlenen IP kurali */
 #define ARB_RL_IP_LEN       MAX_IP_LEN
 #define ARB_RL_MAX_KBPS     100000000 /* 100 Gbit: ust sinir (kbit/s) */
 

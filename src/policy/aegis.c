@@ -656,9 +656,111 @@ int aegis_dispatch_webhook(const AegisEvent *ev, char *err_out, size_t err_sz) {
     return 0;
 }
 
+/* ===== What the administrator set by hand =====
+ * AEGIS lifts only what it put in place itself. A block, limit or rule that was
+ * there before it acted, or that the administrator took over since, stays. */
+
+#define AG_UNDOABLE (AEGIS_ACT_WATCHLIST | AEGIS_ACT_ARP_BLOCK | AEGIS_ACT_RATE_LIMIT | \
+                     AEGIS_ACT_ARBITER_BLK | AEGIS_ACT_PCAP_REC)
+
+static int ag_blocked_by_hand(const char *ip) {
+    if (aegis_action_refcount(AEGIS_ACT_ARP_BLOCK, ip, NULL) > 0) return 0;
+    if (arp_block_is_blocked(ip)) return 1;
+    StorageState row;   /* after a start: known, but not applied again yet */
+    return !demo_is_active() && storage_state_load("quarantine", ip, &row, 1) == 1;
+}
+
+typedef struct { char ip[MAX_IP_LEN]; int down, up; } AgLimit;
+static AgLimit g_ag_hand_limit[ARB_RL_MAX];   /* limits waiting behind a stricter one from AEGIS */
+
+static void ag_hand_limit_put(const char *ip, int down, int up) {
+    platform_mutex_lock(&g_ag_lock);
+    int at = -1;
+    for (int i = 0; i < ARB_RL_MAX; i++) {
+        if (strcmp(g_ag_hand_limit[i].ip, ip) == 0) { at = i; break; }
+        if (at < 0 && !g_ag_hand_limit[i].ip[0]) at = i;
+    }
+    if (at >= 0) {
+        snprintf(g_ag_hand_limit[at].ip, sizeof(g_ag_hand_limit[at].ip), "%s", down || up ? ip : "");
+        g_ag_hand_limit[at].down = down;
+        g_ag_hand_limit[at].up = up;
+    }
+    platform_mutex_unlock(&g_ag_lock);
+    if (demo_is_active()) return;
+    char v[32];
+    snprintf(v, sizeof(v), "%d %d", down, up);
+    if (down || up) storage_state_put("limit_by_hand", ip, v);
+    else            storage_state_delete("limit_by_hand", ip);
+}
+
+static int ag_hand_limit_get(const char *ip, int *down, int *up) {
+    int found = 0;
+    platform_mutex_lock(&g_ag_lock);
+    for (int i = 0; i < ARB_RL_MAX && !found; i++) {
+        if (!g_ag_hand_limit[i].ip[0] || strcmp(g_ag_hand_limit[i].ip, ip) != 0) continue;
+        *down = g_ag_hand_limit[i].down;
+        *up = g_ag_hand_limit[i].up;
+        found = 1;
+    }
+    platform_mutex_unlock(&g_ag_lock);
+    StorageState row;
+    if (!found && !demo_is_active() && storage_state_load("limit_by_hand", ip, &row, 1) == 1)
+        found = sscanf(row.val, "%d %d", down, up) == 2;
+    return found;
+}
+
+/* The limit in force that AEGIS did not set. */
+static int ag_limited_by_hand(const char *ip, int *down, int *up) {
+    if (aegis_action_refcount(AEGIS_ACT_RATE_LIMIT, ip, NULL) > 0) return 0;
+    ArbiterRateLimitRule r;
+    if (arbiter_ratelimit_get(ip, &r)) {
+        *down = r.down_kbps;
+        *up = r.up_kbps;
+        return *down > 0 || *up > 0;
+    }
+    if (demo_is_active()) return 0;
+    int found = 0;
+    StorageRateLimit *saved = calloc(ARB_RL_MAX, sizeof(*saved));
+    int n = saved ? storage_load_ratelimits(saved, ARB_RL_MAX) : 0;
+    for (int i = 0; i < n && !found; i++) {
+        if (strcmp(saved[i].ip, ip) != 0) continue;
+        *down = (int)saved[i].down_kbps;
+        *up = (int)saved[i].up_kbps;
+        found = 1;
+    }
+    free(saved);
+    return found;
+}
+
+static int ag_stricter(int a, int b) { return !a ? b : !b ? a : a < b ? a : b; }   /* 0 = no limit */
+
+void aegis_admin_took_over(unsigned action_bit, const char *target_ip, const char *domain) {
+    if (!g_ag_inited || !target_ip || !target_ip[0]) return;
+    if (action_bit & AEGIS_ACT_RATE_LIMIT) ag_hand_limit_put(target_ip, 0, 0);
+    AegisEvent *changed = calloc(AEGIS_MAX_EVENTS, sizeof(*changed));
+    int n = 0;
+    platform_mutex_lock(&g_ag_lock);
+    for (int i = 0; i < g_ag_event_n; i++) {
+        AegisEvent *e = &g_ag_events[i];
+        if (e->status != AEGIS_EV_ACTIVE || !(e->applied_actions & action_bit)) continue;
+        if (strcmp(e->target_ip, target_ip) != 0) continue;
+        if (action_bit == AEGIS_ACT_ARBITER_BLK && (!domain || strcasecmp(e->domain, domain) != 0)) continue;
+        e->applied_actions &= ~action_bit;
+        if (!(e->applied_actions & AG_UNDOABLE)) {
+            e->status = AEGIS_EV_EXPIRED;
+            e->expires_ts = 0;
+            snprintf(e->outcome, sizeof(e->outcome), "Taken over by an administrator");
+        }
+        if (changed) changed[n++] = *e;
+    }
+    platform_mutex_unlock(&g_ag_lock);
+    for (int i = 0; i < n; i++) ag_persist_event_sqlite(&changed[i]);
+    free(changed);
+}
+
 static void ag_execute_actions_unlocked(AegisEvent *ev) {
     unsigned applied = 0;
-    int any_fail = 0;
+    int any_fail = 0, by_hand = 0;
     char out[128] = "";
 
     /* 1. Izleme listesi */
@@ -678,8 +780,12 @@ static void ag_execute_actions_unlocked(AegisEvent *ev) {
 
     /* 2. ARP KES (kara delik karantina) */
     if ((ev->actions & AEGIS_ACT_ARP_BLOCK) && ev->target_ip[0]) {
+        int mine = !ag_blocked_by_hand(ev->target_ip);
         int rc = arp_block_set(ev->target_ip, ev->target_mac, 1);
-        if (rc >= 0) {
+        if (rc >= 0 && !mine) {
+            by_hand = 1;
+            ag_append_txt(out, sizeof(out), "Already blocked by hand");
+        } else if (rc >= 0) {
             applied |= AEGIS_ACT_ARP_BLOCK;
             ag_append_txt(out, sizeof(out), "ARP Cut");
         } else {
@@ -704,6 +810,11 @@ static void ag_execute_actions_unlocked(AegisEvent *ev) {
         } else {
             int dn = ev->rl_down_kbps > 0 ? ev->rl_down_kbps : 1000;
             int up = ev->rl_up_kbps > 0 ? ev->rl_up_kbps : 500;
+            int hdn = 0, hup = 0;
+            if (ag_limited_by_hand(ev->target_ip, &hdn, &hup)) ag_hand_limit_put(ev->target_ip, hdn, hup);
+            else if (!ag_hand_limit_get(ev->target_ip, &hdn, &hup)) hdn = hup = 0;
+            dn = ag_stricter(dn, hdn);
+            up = ag_stricter(up, hup);
             int rc = arbiter_ratelimit_set(ev->target_ip, dn, up);
             if (rc == ARB_RL_OK) {
                 applied |= AEGIS_ACT_RATE_LIMIT;
@@ -720,8 +831,13 @@ static void ag_execute_actions_unlocked(AegisEvent *ev) {
     /* 4. ARBITER domain engeli */
     if ((ev->actions & AEGIS_ACT_ARBITER_BLK) && ev->target_ip[0] && ev->domain[0]) {
         arbiter_set_enabled(1);
-        int rc = arbiter_add_rule(ev->target_ip, ev->domain, ARB_MODE_BOTH);
-        if (rc >= 0) {
+        int mine = arbiter_find_rule(ev->target_ip, ev->domain) < 0 ||
+                   aegis_action_refcount(AEGIS_ACT_ARBITER_BLK, ev->target_ip, ev->domain) > 0;
+        int rc = mine ? arbiter_add_rule(ev->target_ip, ev->domain, ARB_MODE_BOTH) : 0;
+        if (!mine) {
+            by_hand = 1;
+            ag_append_txt(out, sizeof(out), "Site already blocked by hand");
+        } else if (rc >= 0) {
             applied |= AEGIS_ACT_ARBITER_BLK;
             if (!inline_routed && scope_capture_policy() != CAPTURE_MIRROR)
                 ag_append_txt(out, sizeof(out), "ARBITER saved (passive: needs redirect)");
@@ -810,6 +926,9 @@ static void ag_execute_actions_unlocked(AegisEvent *ev) {
     ev->applied_actions = applied;
     if (applied == 0 && any_fail) {
         ev->status = AEGIS_EV_FAILED;
+    } else if (by_hand && !(applied & AG_UNDOABLE)) {
+        ev->status = AEGIS_EV_EXPIRED;   /* nothing of ours to undo */
+        ev->expires_ts = 0;
     } else {
         ev->status = AEGIS_EV_ACTIVE;
     }
@@ -877,9 +996,11 @@ int aegis_run_playbook_chain(const char *target_ip, const char *target_mac,
         snprintf(loc_cp, sizeof(loc_cp), "%s", g_ag_local_ip);
         platform_mutex_unlock(&g_ag_lock);
         if (!aegis_is_protected(target_ip, resolved_mac, gw_cp, loc_cp)) {
+            int mine = !ag_blocked_by_hand(target_ip);
             if (arp_block_set(target_ip, resolved_mac, 1) >= 0) {
-                quarantined = 1;
-                ag_append_txt(steps, sizeof(steps), has_kev ? "KEV Quarantine" : "CVSS9+ Quarantine");
+                quarantined = mine;
+                ag_append_txt(steps, sizeof(steps), !mine ? "Already blocked by hand"
+                                                          : has_kev ? "KEV Quarantine" : "CVSS9+ Quarantine");
             }
         } else {
             ag_append_txt(steps, sizeof(steps), "Protected by safelist");
@@ -951,8 +1072,17 @@ static void ag_revert_actions_unlocked(const AegisEvent *ev, char *out_msg, size
     if (ev->applied_actions & AEGIS_ACT_RATE_LIMIT) {
         if (hold_rl > 0) ag_append_txt(out_msg, out_sz, "Rate held (ref>1)");
         else {
-            arbiter_ratelimit_remove(ev->target_ip);
-            ag_append_txt(out_msg, out_sz, "Rate limit removed");
+            int dn = 0, up = 0;
+            if (ag_hand_limit_get(ev->target_ip, &dn, &up)) {
+                /* Saved first: before the network is up the kernel rule cannot be set. */
+                if (!demo_is_active()) storage_save_ratelimit(ev->target_ip, (uint32_t)dn, (uint32_t)up);
+                arbiter_ratelimit_set(ev->target_ip, dn, up);
+                ag_hand_limit_put(ev->target_ip, 0, 0);
+                ag_append_txt(out_msg, out_sz, "Earlier limit back");
+            } else {
+                arbiter_ratelimit_remove(ev->target_ip);
+                ag_append_txt(out_msg, out_sz, "Rate limit removed");
+            }
         }
     }
     if ((ev->applied_actions & AEGIS_ACT_ARBITER_BLK) && ev->domain[0]) {
@@ -1457,7 +1587,7 @@ int aegis_load_config(void) {
 
     AegisRule loaded_rules[AEGIS_MAX_RULES];
     int rn = 0, max_id = 0;
-    AegisSafeEntry loaded_safe[AEGIS_MAX_SAFELIST];
+    static AegisSafeEntry loaded_safe[AEGIS_MAX_SAFELIST];   /* read once, at the start */
     int sn = 0;
     int loaded_mode = -1;
 

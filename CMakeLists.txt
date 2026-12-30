@@ -76,6 +76,7 @@ set(ASHWIRE_CORE_SOURCES
     src/core/utils.c
     src/core/app_config.c
     src/core/scope_manager.c
+    src/core/zones.c
     src/core/engine_runtime.c
     src/core/restore.c
     src/core/feed_update.c
@@ -365,6 +366,7 @@ if(BUILD_TESTING)
         test_siphon_fixes
         test_warden_fixes
         test_policy_fixes
+        test_scale_fixes
         test_phase4_fixes
         test_phase5_fixes
     )

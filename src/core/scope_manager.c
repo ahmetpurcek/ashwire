@@ -301,15 +301,17 @@ static int redirect_count(char *first) {
     return n;
 }
 
+/* 0 = no, 1 = only watched, 2 = chosen one by one or has a rule or limit of its own */
 static int redirect_target(const char *ip, CapturePolicy pol) {
     if (pol == CAPTURE_MIRROR) return 0;
     platform_mutex_lock(&g_scope_lock);
     int at = scope_find_locked(ip), chosen = at >= 0 && g_scope_redirect[at];
     platform_mutex_unlock(&g_scope_lock);
-    if (chosen) return 1;
-    return pol == CAPTURE_REDIRECT &&
-           (scope_host_needs_arp_spoof(ip) ||
-            (arbiter_has_host_policy(ip) && !agent_server_has_host(ip) && !flow_collector_has_host(ip)));
+    if (chosen) return 2;
+    if (pol != CAPTURE_REDIRECT) return 0;
+    int policy = arbiter_has_host_policy(ip);
+    if (scope_host_needs_arp_spoof(ip)) return policy ? 2 : 1;
+    return policy && !agent_server_has_host(ip) && !flow_collector_has_host(ip) ? 2 : 0;
 }
 
 int scope_redirect_wanted(void) {
@@ -319,16 +321,28 @@ int scope_redirect_wanted(void) {
 }
 
 int scope_redirect_targets(const ScanResults *scan, CapturePolicy pol, Device *out) {
-    int n = 0;
+    int n = 0, first = 0;
     scope_lock_ensure();
     for (int i = 0; scan && i < scan->device_count && n < MAX_DEVICES; i++) {
         const Device *d = &scan->devices[i];
         if (!strcmp(d->ip, scan->gateway_ip) || !strcmp(d->ip, scan->local_ip)) continue;
-        if (!redirect_target(d->ip, pol)) continue;
-        if (out) out[n] = *d;
+        int want = redirect_target(d->ip, pol);
+        if (!want) continue;
+        if (out && want == 2) {   /* moves the first of the others to the end */
+            out[n] = out[first];
+            out[first++] = *d;
+        } else if (out) {
+            out[n] = *d;
+        }
         n++;
     }
     return n;
+}
+
+int scope_redirect_skipped(const ScanResults *scan) {
+    if (demo_is_active() || !arp_spoof_is_running()) return 0;
+    int over = scope_redirect_targets(scan, scope_capture_policy(), NULL) - ARP_SPOOF_MAX_TARGETS;
+    return over > 0 ? over : 0;
 }
 
 int scope_redirect_active(const char *ip) {
@@ -337,7 +351,7 @@ int scope_redirect_active(const char *ip) {
     ScopeCaptureState c;
     scope_capture_get_state(&c);
     if (c.active_ip[0]) return strcmp(c.active_ip, ip) == 0;
-    return c.capture_all && redirect_target(ip, scope_capture_policy());
+    return c.capture_all && redirect_target(ip, scope_capture_policy()) && arp_spoof_has_target(ip);
 }
 
 /* ----------------------------------------------------------------- capture
@@ -408,7 +422,15 @@ static void refresh_locked(const ScanResults *scan, int begin) {
          * that the first round has all devices. */
         arp_spoof_start_all(scan->gateway_ip, scan->local_iface);
     }
-    if (arp_spoof_is_running()) arp_spoof_sync_targets(devs, n, scan->gateway_ip, scan->local_ip);
+    if (arp_spoof_is_running()) {
+        arp_spoof_sync_targets(devs, n, scan->gateway_ip, scan->local_ip);
+        static int told;   /* g_op_lock is held */
+        int over = n > ARP_SPOOF_MAX_TARGETS ? n - ARP_SPOOF_MAX_TARGETS : 0;
+        if (over != told && over)
+            fprintf(stderr, "[SCOPE] %d devices are not redirected: at most %d can be. Use a mirror port, agents or the router for the rest\n",
+                    over, ARP_SPOOF_MAX_TARGETS);
+        told = over;
+    }
     free(devs);
 }
 
