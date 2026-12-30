@@ -25,10 +25,12 @@ function gradePill(grade?: string): string {
 }
 
 export function ReportsPage({
+  isAdmin,
   initialTarget = '',
   onNavigate,
   onAskAi,
 }: {
+  isAdmin: boolean;
   initialTarget?: string;
   onNavigate: (page: NavKey, param?: string) => void;
   onAskAi: (prompt?: string) => void;
@@ -324,7 +326,7 @@ export function ReportsPage({
                         className="btn btn-sm btn-amber"
                         onClick={() =>
                           onAskAi(
-                            `Provide a concise risk triage and hardening checklist for host ${activeHost.ip} (${activeHost.hostname}, OS ${activeHost.os_guess || 'unknown'}, risk ${activeHost.risk_total}/100, ${activeHost.alert_total} alerts, ${activeHost.vuln_total} CVEs).`,
+                            `Provide a concise risk triage and hardening checklist for host ${activeHost.ip} (${activeHost.hostname}, OS ${activeHost.os_guess || 'unknown'}, risk ${activeHost.measured === false ? 'Not measured' : `${activeHost.risk_total}/100`}, ${activeHost.alert_total} alerts, ${activeHost.vuln_total} CVEs).`,
                           )
                         }
                       >
@@ -386,46 +388,85 @@ export function ReportsPage({
                   <div className="dossier-section">
                     <div className="panel-head-plain">
                       <span className="panel-title">Device Label &amp; Notes</span>
-                      <span className="muted dossier-meta-xs">saved locally</span>
+                      <span className="muted dossier-meta-xs">{isAdmin ? 'saved locally' : 'read-only'}</span>
                     </div>
-                    <div className="dossier-note-row">
-                      <input
-                        className="input mono dossier-tag-input"
-                        value={tagDraft}
-                        onChange={(e) => setTagDraft(e.target.value)}
-                        placeholder="TAG (e.g. ISOLATED IOT)"
-                      />
-                      <input
-                        className="input dossier-note-input"
-                        value={noteDraft}
-                        onChange={(e) => setNoteDraft(e.target.value)}
-                        placeholder="Analyst note for this device..."
-                      />
-                      <button type="button" className="btn btn-amber" onClick={saveNote}>
-                        Save
-                      </button>
-                      <button
-                        type="button"
-                        className="btn btn-icon"
-                        title="Clear device label & notes"
-                        onClick={async () => {
-                          setTagDraft('');
-                          setNoteDraft('');
-                          const key = activeHost.mac || activeHost.ip;
-                          try {
-                            await api.put(`/api/dossier/notes/${encodeURIComponent(key)}`, { tag: '', note: '' });
-                            push('Cleared device label & notes');
-                            loadAll();
-                          } catch (err) {
-                            push(err instanceof Error ? err.message : 'Clear failed', 'error');
-                          }
-                        }}
-                      >
-                        <X size={13} />
-                      </button>
-                    </div>
+                    {isAdmin ? (
+                      <div className="dossier-note-row">
+                        <input
+                          className="input mono dossier-tag-input"
+                          value={tagDraft}
+                          onChange={(e) => setTagDraft(e.target.value)}
+                          placeholder="TAG (e.g. ISOLATED IOT)"
+                        />
+                        <input
+                          className="input dossier-note-input"
+                          value={noteDraft}
+                          onChange={(e) => setNoteDraft(e.target.value)}
+                          placeholder="Analyst note for this device..."
+                        />
+                        <button type="button" className="btn btn-amber" onClick={saveNote}>
+                          Save
+                        </button>
+                        <button
+                          type="button"
+                          className="btn btn-icon"
+                          title="Clear device label & notes"
+                          onClick={async () => {
+                            setTagDraft('');
+                            setNoteDraft('');
+                            const key = activeHost.mac || activeHost.ip;
+                            try {
+                              await api.put(`/api/dossier/notes/${encodeURIComponent(key)}`, { tag: '', note: '' });
+                              push('Cleared device label & notes');
+                              loadAll();
+                            } catch (err) {
+                              push(err instanceof Error ? err.message : 'Clear failed', 'error');
+                            }
+                          }}
+                        >
+                          <X size={13} />
+                        </button>
+                      </div>
+                    ) : (
+                      <div className="secondary dossier-meta-sm">
+                        {activeHost.analyst_tag || activeHost.analyst_note
+                          ? `${activeHost.analyst_tag ? `[${activeHost.analyst_tag}] ` : ''}${activeHost.analyst_note || ''}`
+                          : 'No analyst note recorded for this device.'}
+                      </div>
+                    )}
                   </div>
                 </div>
+
+                {/* Prioritized Hardening Recommendations for this host */}
+                {(() => {
+                  const hostRecs = (summary?.recommendations || []).filter(
+                    (r) => r.host_ip === activeHost.ip || r.host_ip === '*',
+                  );
+                  if (hostRecs.length === 0) return null;
+                  return (
+                    <div className="panel dossier-sonar-panel">
+                      <div className="panel-head-plain">
+                        <span className="panel-title">Hardening Recommendations</span>
+                        <span className="mono muted dossier-meta-sm">{hostRecs.length} action(s)</span>
+                      </div>
+                      <div className="dossier-cve-section">
+                        {hostRecs.slice(0, 8).map((r, idx) => (
+                          <div key={idx} className="dossier-cve-card">
+                            <div className="dossier-cve-head">
+                              <span
+                                className={`pill ${r.priority >= 4 ? 'pill-critical' : r.priority === 3 ? 'pill-high' : 'pill-amber'}`}
+                              >
+                                {r.category}
+                              </span>
+                              <span className="mono dossier-cve-id">{r.title}</span>
+                            </div>
+                            <div className="dossier-cve-fix">{r.action}</div>
+                          </div>
+                        ))}
+                      </div>
+                    </div>
+                  );
+                })()}
 
                 {/* Open Ports & Known Vulnerabilities (SONAR) */}
                 <div className="panel dossier-sonar-panel">

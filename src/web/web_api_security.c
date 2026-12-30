@@ -59,6 +59,16 @@ static void *web_dbip_worker(void *arg) {
     return NULL;
 }
 
+/* Async background runner for SONAR custom YAML probes */
+static volatile int g_web_probes_busy = 0;
+static int          g_web_probes_last_findings = 0;
+static void *web_sonar_probes_worker(void *arg) {
+    (void)arg;
+    g_web_probes_last_findings = sonar_yaml_run_all_targets(1200);
+    g_web_probes_busy = 0;
+    return NULL;
+}
+
 static int require_admin(struct mg_connection *conn, const WebReqCtx *ctx) {
     if (!ctx->is_admin) {
         web_send_error(conn, 403, "Admin role required for this action");
@@ -349,8 +359,15 @@ static int handle_warden(struct mg_connection *conn, const WebReqCtx *ctx) {
                     break;
                 }
             }
-            if (!matched_dev && (h->attack_score >= 15 || h->victim_score >= 15))
-                at_risk++;
+            if (!matched_dev) {
+                DeviceRiskInput din = {0};
+                din.attack_score = (int)h->attack_score;
+                din.ids_flags = h->flags;
+                din.traffic_seen = 1;
+                DeviceRisk dr = {0};
+                device_risk_score(&din, &dr);
+                if (dr.grade >= DOSSIER_RISK_MEDIUM || h->victim_score >= 15) at_risk++;
+            }
         }
 
         AiBuf b; ai_buf_init(&b);
@@ -364,12 +381,24 @@ static int handle_warden(struct mg_connection *conn, const WebReqCtx *ctx) {
             web_jb_kv_str(&b, &f, "hostname", h->hostname);
             web_jb_kv_uint(&b, &f, "attack_score", h->attack_score);
             web_jb_kv_uint(&b, &f, "victim_score", h->victim_score);
+            int matched_dev = 0;
             for (int d = 0; scan && risks && d < scan->device_count; d++)
                 if (strcmp(scan->devices[d].ip, h->ip) == 0) {
                     web_jb_kv_int(&b, &f, "risk", risks[d].total);
                     web_jb_kv_str(&b, &f, "risk_label", dossier_risk_label(risks[d].grade));
+                    matched_dev = 1;
                     break;
                 }
+            if (!matched_dev) {
+                DeviceRiskInput din = {0};
+                din.attack_score = (int)h->attack_score;
+                din.ids_flags = h->flags;
+                din.traffic_seen = 1;
+                DeviceRisk dr = {0};
+                device_risk_score(&din, &dr);
+                web_jb_kv_int(&b, &f, "risk", dr.total);
+                web_jb_kv_str(&b, &f, "risk_label", dossier_risk_label(dr.grade));
+            }
             web_jb_kv_uint(&b, &f, "flags", h->flags);
             web_jb_kv_str(&b, &f, "status", h->status);
             web_jb_kv_uint(&b, &f, "sent_pkts", (unsigned long long)h->total_sent);
@@ -2082,8 +2111,6 @@ static int handle_atlas(struct mg_connection *conn, const WebReqCtx *ctx) {
         atlas_update(scan, mips, mcnt, cst.capture_all, cst.active_ip,
                      show_ext, (AtlasLayoutMode)layout, 0.05f, g);
         free(mips);
-        for (int i = 0; !demo_is_active() && i < g->node_count; i++)
-            g->nodes[i].is_mitm_target = g->nodes[i].is_monitored && scope_redirect_active(g->nodes[i].ip);
         free(scan);
 
         AtlasAttackPath paths[ATLAS_MAX_ATTACK_PATHS];
@@ -2232,6 +2259,7 @@ static int handle_atlas(struct mg_connection *conn, const WebReqCtx *ctx) {
     }
 
     if (strncmp(u, "/api/atlas/geoip/", 17) == 0 && strcmp(m, "POST") == 0) {
+        if (!require_admin(conn, ctx)) return 403;
         const char *ip = u + 17;
         atlas_request_geoip(ip);
         char country[48] = "", org[64] = "", asn[64] = "";
@@ -2324,13 +2352,19 @@ static int handle_sonar(struct mg_connection *conn, const WebReqCtx *ctx) {
             portscan_set_stealth(sc);
 
             for (int i = 0; i < tn; i++) ptrs[i] = expanded[i];
-            int started = demo_is_active() || portscan_start_multi(ptrs, tn, (PortScanType)scan_type, &spec,
-                                                                   seq_mode ? PS_MODE_SEQUENTIAL : PS_MODE_PARALLEL);
+            if (demo_is_active()) {
+                free(expanded);
+                free(ptrs);
+                ai_json_free(body);
+                return web_send_error(conn, 409, "Active SONAR scans are disabled in demo mode");
+            }
+            int started = portscan_start_multi(ptrs, tn, (PortScanType)scan_type, &spec,
+                                               seq_mode ? PS_MODE_SEQUENTIAL : PS_MODE_PARALLEL);
             free(expanded);
             free(ptrs);
-            web_auth_audit(&ctx->session, ctx->client_ip, "sonar.scan_start", target, "", started ? 200 : 500);
+            web_auth_audit(&ctx->session, ctx->client_ip, "sonar.scan_start", target, "", started ? 200 : 409);
             ai_json_free(body);
-            if (!started) return web_send_error(conn, 500, "Failed to start SONAR scan (already running or invalid options)");
+            if (!started) return web_send_error(conn, 409, "Failed to start SONAR scan (already running or invalid options)");
             return web_send_ok(conn, "SONAR scan started");
         }
         if (strcmp(m, "DELETE") == 0) {
@@ -2382,10 +2416,10 @@ static int handle_sonar(struct mg_connection *conn, const WebReqCtx *ctx) {
                 web_jb_kv_str(&b, &pf, "banner", pr->banner);
                 web_jb_kv_dbl(&b, &pf, "rtt_ms", pr->rtt_ms);
                 web_jb_kv_int(&b, &pf, "ttl", pr->ttl);
-                web_jb_kv_str(&b, &pf, "method",
-                              pr->actual_method == PS_METHOD_RAW_IP ? "raw-ip" :
-                              pr->actual_method == PS_METHOD_RAW_L2 ? "raw-l2" :
-                              pr->actual_method == PS_METHOD_UDP ? "udp" : "connect");
+                web_jb_kv_str(&b, &pf, "method", portscan_method_name(pr->actual_method));
+                web_jb_kv_str(&b, &pf, "protocol",
+                              pr->actual_method == PS_METHOD_UDP ? "udp" :
+                              pr->actual_method == PS_METHOD_IP_PROTO ? "ip" : "tcp");
                 web_jb_kv_int(&b, &pf, "version_confidence", pr->version_confidence);
                 web_jb_kv_bool(&b, &pf, "is_ssl", pr->is_ssl);
                 ai_buf_append_str(&b, ",\"vulns\":[");
@@ -2431,7 +2465,7 @@ static int handle_sonar(struct mg_connection *conn, const WebReqCtx *ctx) {
                        (long long)cu.updated, portscan_is_running() ? "true" : "false",
                        cinfo.rule_count, cinfo.user_rule_count,
                        ninfo.rule_count, ninfo.kev_count,
-                       portscan_audit_count(),
+                       audit_store_finding_count(),
                        cu.running ? "true" : "false");
         ai_buf_append_json_str(&b, cu.message);
         ai_buf_appendf(&b, ",\"target_count\":%d,\"targets\":[", all);
@@ -2510,10 +2544,19 @@ static int handle_sonar(struct mg_connection *conn, const WebReqCtx *ctx) {
 
     if (strcmp(u, "/api/sonar/probes/run") == 0 && strcmp(m, "POST") == 0) {
         if (!require_admin(conn, ctx)) return 403;
-        int nf = sonar_yaml_run_all_targets(1200);
+        if (demo_is_active()) return web_send_error(conn, 409, "Active YAML probes are disabled in demo mode");
+        if (g_web_probes_busy) return web_send_error(conn, 409, "Custom YAML probe run already in progress");
+        g_web_probes_busy = 1;
+        pthread_t th;
+        if (pthread_create(&th, NULL, web_sonar_probes_worker, NULL) == 0) {
+            pthread_detach(th);
+        } else {
+            g_web_probes_busy = 0;
+            return web_send_error(conn, 500, "Failed to launch probe worker");
+        }
         AiBuf b; ai_buf_init(&b);
-        ai_buf_appendf(&b, "{\"ok\":true,\"findings\":%d}", nf);
-        int rc = web_send_buf(conn, 200, &b);
+        ai_buf_appendf(&b, "{\"ok\":true,\"started\":true,\"findings\":%d}", g_web_probes_last_findings);
+        int rc = web_send_buf(conn, 202, &b);
         ai_buf_free(&b);
         return rc;
     }
@@ -2521,15 +2564,17 @@ static int handle_sonar(struct mg_connection *conn, const WebReqCtx *ctx) {
     if (strcmp(u, "/api/sonar/cve/reload") == 0 && strcmp(m, "POST") == 0) {
         if (!require_admin(conn, ctx)) return 403;
         cve_db_reload();
-        cve_nvd_reload();
         portscan_recheck_vulns();
         return web_send_ok(conn, "CVE database reloaded");
     }
 
     if (strcmp(u, "/api/sonar/cve/update") == 0 && strcmp(m, "POST") == 0) {
         if (!require_admin(conn, ctx)) return 403;
-        feed_update_cve_start();
-        web_auth_audit(&ctx->session, ctx->client_ip, "sonar.cve_update", "cve_nvd", "", 200);
+        if (demo_is_active()) return web_send_error(conn, 409, "CVE feed updates are disabled in demo mode");
+        int rc_u = feed_update_cve_start();
+        web_auth_audit(&ctx->session, ctx->client_ip, "sonar.cve_update", "cve_nvd", "", rc_u == 0 ? 200 : 409);
+        if (rc_u < 0) return web_send_error(conn, 500, "Failed to start CVE feed update");
+        if (rc_u > 0) return web_send_error(conn, 409, "CVE feed update already in progress");
         return web_send_ok(conn, "NVD/KEV/EPSS update started in background");
     }
 
@@ -2562,9 +2607,21 @@ static int handle_sonar(struct mg_connection *conn, const WebReqCtx *ctx) {
             if (!body) return web_send_error(conn, 400, "Invalid JSON");
             const char *fname = ai_json_obj_str(body, "filename");
             const char *yaml = ai_json_obj_str(body, "content");
-            if (!fname || !web_valid_filename(fname) || !yaml) {
+            if (!fname || !web_valid_filename(fname) || !yaml || !yaml[0]) {
                 ai_json_free(body);
                 return web_send_error(conn, 400, "Valid filename and YAML content required");
+            }
+            size_t fnlen = strlen(fname);
+            int yext_ok = (fnlen > 5 && strcasecmp(fname + fnlen - 5, ".yaml") == 0) ||
+                          (fnlen > 4 && strcasecmp(fname + fnlen - 4, ".yml") == 0);
+            if (!yext_ok) {
+                ai_json_free(body);
+                return web_send_error(conn, 400, "Probe filename must end with .yaml or .yml");
+            }
+            SonarYamlProbe parsed_probe;
+            if (sonar_yaml_parse_buffer(yaml, strlen(yaml), fname, &parsed_probe) != 0) {
+                ai_json_free(body);
+                return web_send_error(conn, 400, "Invalid YAML probe syntax (requires id, name, protocol, path/payload)");
             }
             char pdir[448], fpath[512];
             ash_config_path("probes", pdir, sizeof(pdir));
@@ -3299,6 +3356,10 @@ static int handle_dossier(struct mg_connection *conn, const WebReqCtx *ctx) {
     const char *u = ctx->uri;
 
     if (strcmp(u, "/api/dossier/summary") == 0 && strcmp(m, "GET") == 0) {
+        int offset = web_get_query_int(conn, "offset", 0);
+        int limit  = web_get_query_int(conn, "limit", 0);
+        if (offset < 0) offset = 0;
+        if (limit < 0) limit = 0;
         DossierSnapshot *snap = build_live_dossier();
         if (!snap) return web_send_error(conn, 500, "OOM");
         AiBuf b; ai_buf_init(&b);
@@ -3309,6 +3370,9 @@ static int handle_dossier(struct mg_connection *conn, const WebReqCtx *ctx) {
         web_jb_kv_int(&b, &f, "risk_avg", snap->risk_avg);
         web_jb_kv_int(&b, &f, "risk_max", snap->risk_max);
         web_jb_kv_int(&b, &f, "host_count", snap->host_count);
+        web_jb_kv_int(&b, &f, "total_hosts", snap->host_count);
+        web_jb_kv_int(&b, &f, "offset", offset);
+        web_jb_kv_int(&b, &f, "limit", limit);
         web_jb_kv_int(&b, &f, "cnt_critical", snap->cnt_critical);
         web_jb_kv_int(&b, &f, "cnt_high", snap->cnt_high);
         web_jb_kv_int(&b, &f, "cnt_medium", snap->cnt_medium);
@@ -3319,9 +3383,11 @@ static int handle_dossier(struct mg_connection *conn, const WebReqCtx *ctx) {
         web_jb_kv_int(&b, &f, "total_vulns", snap->total_vulns);
         web_jb_kv_int(&b, &f, "total_alerts", snap->total_alerts);
         ai_buf_append_str(&b, ",\"hosts\":[");
-        for (int i = 0; i < snap->host_count; i++) {
+        int start = offset < snap->host_count ? offset : snap->host_count;
+        int end = (limit > 0 && start + limit < snap->host_count) ? (start + limit) : snap->host_count;
+        for (int i = start; i < end; i++) {
             const DossierHost *h = &snap->hosts[i];
-            if (i > 0) ai_buf_append_char(&b, ',');
+            if (i > start) ai_buf_append_char(&b, ',');
             ai_buf_append_char(&b, '{');
             int hf = 1;
             web_jb_kv_str(&b, &hf, "ip", h->ip);
@@ -3467,6 +3533,7 @@ static int handle_dossier(struct mg_connection *conn, const WebReqCtx *ctx) {
     }
 
     if (strncmp(u, "/api/dossier/notes/", 19) == 0 && strcmp(m, "PUT") == 0) {
+        if (!require_admin(conn, ctx)) return 403;
         const char *key = u + 19;
         AiJsonVal *body = web_read_json(conn, 8192);
         if (!body) return web_send_error(conn, 400, "Invalid JSON");
@@ -3495,6 +3562,23 @@ static int handle_dossier(struct mg_connection *conn, const WebReqCtx *ctx) {
         if (host_ip && host_ip[0]) {
             opts.scope = DOSSIER_SCOPE_HOST;
             snprintf(opts.target_ip, sizeof(opts.target_ip), "%s", host_ip);
+        }
+        if (body) {
+            const char *s;
+            if ((s = ai_json_obj_str(body, "company")) && s[0]) snprintf(opts.company, sizeof(opts.company), "%s", s);
+            if ((s = ai_json_obj_str(body, "client")) && s[0]) snprintf(opts.client, sizeof(opts.client), "%s", s);
+            if ((s = ai_json_obj_str(body, "analyst")) && s[0]) snprintf(opts.analyst, sizeof(opts.analyst), "%s", s);
+            if ((s = ai_json_obj_str(body, "classification")) && s[0]) snprintf(opts.classification, sizeof(opts.classification), "%s", s);
+            if ((s = ai_json_obj_str(body, "exec_summary")) && s[0]) snprintf(opts.exec_summary, sizeof(opts.exec_summary), "%s", s);
+            if (ai_json_obj_get(body, "inc_inventory"))       opts.inc_inventory       = ai_json_obj_bool(body, "inc_inventory", 1);
+            if (ai_json_obj_get(body, "inc_warden"))          opts.inc_warden          = ai_json_obj_bool(body, "inc_warden", 1);
+            if (ai_json_obj_get(body, "inc_sonar"))           opts.inc_sonar           = ai_json_obj_bool(body, "inc_sonar", 1);
+            if (ai_json_obj_get(body, "inc_arbiter"))         opts.inc_arbiter         = ai_json_obj_bool(body, "inc_arbiter", 1);
+            if (ai_json_obj_get(body, "inc_aegis"))           opts.inc_aegis           = ai_json_obj_bool(body, "inc_aegis", 1);
+            if (ai_json_obj_get(body, "inc_timeline"))        opts.inc_timeline        = ai_json_obj_bool(body, "inc_timeline", 1);
+            if (ai_json_obj_get(body, "inc_recommendations")) opts.inc_recommendations = ai_json_obj_bool(body, "inc_recommendations", 1);
+            if (ai_json_obj_get(body, "inc_notes"))           opts.inc_notes           = ai_json_obj_bool(body, "inc_notes", 1);
+            if (ai_json_obj_get(body, "inc_compliance"))      opts.inc_compliance      = ai_json_obj_bool(body, "inc_compliance", 1);
         }
 
         const char *ctype = "text/html; charset=utf-8";

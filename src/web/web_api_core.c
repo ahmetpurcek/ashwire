@@ -11,6 +11,7 @@
 #include "web_ws.h"
 
 #include "aegis.h"
+#include "atlas.h"
 #include "agent_server.h"
 #include "ai_analyst.h"
 #include "ai_llm.h"
@@ -1604,6 +1605,7 @@ int web_api_handle_core(struct mg_connection *conn, const WebReqCtx *ctx) {
     }
 
     if (strcmp(u, "/api/ai/test") == 0 && strcmp(m, "POST") == 0) {
+        if (!require_admin(conn, ctx)) return 403;
         AiConfig cfg; ai_analyst_get_config(&cfg);
         char msg[256] = "";
         int rc = ai_analyst_test(&cfg, msg, sizeof(msg));
@@ -1628,6 +1630,25 @@ int web_api_handle_core(struct mg_connection *conn, const WebReqCtx *ctx) {
         if (!require_admin(conn, ctx)) return 403;
         ai_llm_stop_now();
         return web_send_ok(conn, "Local AI stopped (0 MB RAM)");
+    }
+
+    if ((strcmp(u, "/api/ai/llm/unload") == 0 || strcmp(u, "/api/ai/local/unload") == 0) &&
+        strcmp(m, "POST") == 0) {
+        AiJsonVal *body = web_read_json(conn, 1024);
+        int grace = body ? ai_json_obj_int(body, "grace_sec", 30) : 30;
+        if (body) ai_json_free(body);
+        if (grace < 0) grace = 0;
+        if (grace > 600) grace = 600;
+        ai_llm_schedule_unload(grace);
+        return web_send_ok(conn, grace > 0 ? "Local AI unload scheduled" : "Local AI unloaded");
+    }
+
+    if (strcmp(u, "/api/ai/cancel") == 0 && strcmp(m, "POST") == 0) {
+        AiJsonVal *body = web_read_json(conn, 1024);
+        uint64_t rid = body ? (uint64_t)ai_json_obj_int(body, "req_id", 0) : 0;
+        if (body) ai_json_free(body);
+        ai_analyst_cancel(rid);
+        return web_send_ok(conn, "AI request cancelled");
     }
 
     if (strcmp(u, "/api/ai/local/cancel") == 0 && strcmp(m, "POST") == 0) {
@@ -1697,6 +1718,7 @@ int web_api_handle_core(struct mg_connection *conn, const WebReqCtx *ctx) {
 
     /* Faz 4: 1-Click Server-Signed Suricata Rule + FP Suppression + Telemetry KQL Hunt Generator */
     if (strcmp(u, "/api/ai/alert-proposals") == 0 && strcmp(m, "POST") == 0) {
+        if (!require_admin(conn, ctx)) return 403;
         AiJsonVal *body = web_read_json(conn, 4096);
         if (!body) return web_send_error(conn, 400, "Invalid JSON");
         uint64_t aseq = (uint64_t)ai_json_obj_int(body, "alert_seq", 0);
@@ -1723,7 +1745,7 @@ int web_api_handle_core(struct mg_connection *conn, const WebReqCtx *ctx) {
         if ((!ip || !ip[0]) && body) ip = ai_json_obj_str(body, "host");
         const char *lang = body ? ai_json_obj_str(body, "lang") : NULL;
         int max_a        = body ? ai_json_obj_int(body, "max_alerts", 50) : 50;
-        char ip_cp[46] = "", lang_cp[8] = "tr";
+        char ip_cp[46] = "", lang_cp[8] = "en";
         if (ip) snprintf(ip_cp, sizeof(ip_cp), "%.45s", ip);
         if (lang && lang[0]) snprintf(lang_cp, sizeof(lang_cp), "%.7s", lang);
         if (body) ai_json_free(body);
@@ -1810,6 +1832,9 @@ int web_api_handle_core(struct mg_connection *conn, const WebReqCtx *ctx) {
         uint64_t req_id = ai_analyst_next_req_id();
         int rc = ai_analyst_chat_stream(req_id, sys_prompt, hist, hcnt, &cb, reply, 16384);
         ai_json_free(body);
+        AiConfig acfg;
+        ai_analyst_get_config(&acfg);
+        if (acfg.provider == AI_PROVIDER_BUILTIN) ai_llm_schedule_unload(60);
 
         AiBuf b; ai_buf_init(&b);
         ai_buf_append_char(&b, '{');
@@ -1871,8 +1896,11 @@ int web_api_handle_core(struct mg_connection *conn, const WebReqCtx *ctx) {
             if (!body) return web_send_error(conn, 400, "Invalid JSON");
             if (ai_json_obj_get(body, "retention_days"))
                 ash_settings_set_int("retention_days", ai_json_obj_int(body, "retention_days", 90));
-            if (ai_json_obj_get(body, "geoip_online"))
-                ash_settings_set_int("geoip_online", ai_json_obj_bool(body, "geoip_online", 0));
+            if (ai_json_obj_get(body, "geoip_online")) {
+                int geo_on = ai_json_obj_bool(body, "geoip_online", 0);
+                ash_settings_set_int("geoip_online", geo_on);
+                atlas_set_geoip_online(geo_on);
+            }
             if (ai_json_obj_get(body, RESTORE_KEY_BLOCKS))
                 ash_settings_set_int(RESTORE_KEY_BLOCKS, ai_json_obj_bool(body, RESTORE_KEY_BLOCKS, 1));
             if (ai_json_obj_get(body, RESTORE_KEY_REDIRECT))

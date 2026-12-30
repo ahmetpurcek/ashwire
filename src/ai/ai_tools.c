@@ -14,6 +14,7 @@
 #include "arp_scanner.h"
 #include "atlas.h"
 #include "dossier.h"
+#include "demo.h"
 #include "filter_engine.h"
 #include "flow_collector.h"
 #include "probe_client.h"
@@ -25,6 +26,7 @@
 #include "warden_sig.h"
 #include "platform.h"
 
+#include <arpa/inet.h>
 #include <ctype.h>
 #include <pthread.h>
 #include <stdio.h>
@@ -175,6 +177,13 @@ static void copy_buf_out(const AiBuf *b, char *out, size_t sz) {
     snprintf(out, sz, "%s", b->data);
 }
 
+static int ai_valid_ip(const char *ip) {
+    if (!ip || !ip[0]) return 0;
+    struct in_addr a4;
+    struct in6_addr a6;
+    return inet_pton(AF_INET, ip, &a4) == 1 || inet_pton(AF_INET6, ip, &a6) == 1;
+}
+
 static void tool_get_network_overview(char *out, size_t sz) {
     ScanResults *sr = (ScanResults *)calloc(1, sizeof(*sr));
     if (!sr) { snprintf(out, sz, "{\"error\":\"OOM\"}"); return; }
@@ -183,17 +192,8 @@ static void tool_get_network_overview(char *out, size_t sz) {
     StorageStats st;
     storage_get_stats(&st);
 
-    IdsGuiAlert *alerts = (IdsGuiAlert *)calloc(IDS_MAX_GUI_ALERTS, sizeof(IdsGuiAlert));
-    int acnt = alerts ? ids_get_alerts_snapshot(alerts, IDS_MAX_GUI_ALERTS) : 0;
-    int crit = 0, high = 0, med = 0;
-    for (int i = 0; i < acnt; i++) {
-        if (alerts[i].status == IDS_ALERT_STATUS_FALSEPOS) continue;
-        AshSeverity sv = ash_sev_parse(alerts[i].severity);
-        if (sv == ASH_SEV_CRITICAL) crit++;
-        else if (sv == ASH_SEV_HIGH) high++;
-        else if (sv == ASH_SEV_MEDIUM) med++;
-    }
-    free(alerts);
+    IdsOpenAlerts oa;
+    ids_get_open_alerts(&oa);
 
     AegisStats ag;
     aegis_get_stats(&ag);
@@ -229,7 +229,7 @@ static void tool_get_network_overview(char *out, size_t sz) {
         ",\"aegis\":{\"mode\":\"%s\",\"rules\":%d,\"active\":%d,\"pending\":%d}"
         ",\"sensors\":{\"agents_online\":%d,\"probes_online\":%d,\"netflow_running\":%d}}",
         sr->device_count, st.device_count, st.alert_count, st.scan_count,
-        acnt, crit, high, med,
+        oa.total, oa.critical, oa.high, oa.medium,
         (unsigned long long)fs.total, full_monitor_get_mode(),
         ts.flow_count, ts.dns_count, ts.tls_count, ts.http_count, ts.smb_count,
         arbiter_rule_count(), ar.sinkholed + ar.rst_sent,
@@ -262,7 +262,7 @@ static void tool_list_hosts(const AiJsonVal *args, char *out, size_t sz) {
                 continue;
         }
         if (emitted++ > 0) ai_buf_append_char(&b, ',');
-        char tag[40] = "", note[256] = "";
+        char tag[40] = "", note[1024] = "";
         dossier_get_note(d->mac, d->ip, tag, sizeof(tag), note, sizeof(note));
         ai_buf_append_str(&b, "{\"ip\":");
         ai_buf_append_json_str(&b, d->ip);
@@ -286,8 +286,8 @@ static void tool_list_hosts(const AiJsonVal *args, char *out, size_t sz) {
     }
     ai_buf_append_str(&b, "],\"historical_db_hosts\":[");
 
-    StorageDeviceRecord *db = (StorageDeviceRecord *)calloc(64, sizeof(StorageDeviceRecord));
-    int dbn = db ? storage_load_devices(db, 64) : 0;
+    StorageDeviceRecord *db = (StorageDeviceRecord *)calloc(MAX_DEVICES, sizeof(StorageDeviceRecord));
+    int dbn = db ? storage_load_devices(db, MAX_DEVICES) : 0;
     int dem = 0;
     for (int i = 0; i < dbn && dem < limit; i++) {
         if (q && q[0]) {
@@ -457,8 +457,8 @@ static void tool_get_warden_alerts(const AiJsonVal *args, char *out, size_t sz) 
     free(live);
 
     ai_buf_append_str(&b, "],\"historical_db_alerts\":[");
-    StorageAlertRecord *hist = (StorageAlertRecord *)calloc(48, sizeof(StorageAlertRecord));
-    int hn = hist ? storage_load_alerts(days, (sev && sev[0]) ? sev : NULL, hist, 48) : 0;
+    StorageAlertRecord *hist = (StorageAlertRecord *)calloc(512, sizeof(StorageAlertRecord));
+    int hn = hist ? storage_load_alerts(days, (sev && sev[0]) ? sev : NULL, hist, 512) : 0;
     int hem = 0;
     for (int i = 0; i < hn && hem < limit; i++) {
         if (ip && ip[0] && strcmp(hist[i].src_ip, ip) != 0 && strcmp(hist[i].dst_ip, ip) != 0) continue;
@@ -510,8 +510,8 @@ static void tool_get_sonar_findings(const AiJsonVal *args, char *out, size_t sz)
         }
         portscan_free_results(&pr);
         ai_buf_append_str(&b, "],\"past_scans\":[");
-        StorageSonarScanRecord scans[12];
-        int sn = storage_load_sonar_scans(scans, 12);
+        StorageSonarScanRecord *scans = (StorageSonarScanRecord *)calloc(256, sizeof(*scans));
+        int sn = scans ? storage_load_sonar_scans(scans, 256) : 0;
         int sem = 0;
         for (int i = 0; i < sn && sem < 6; i++) {
             if (strcmp(scans[i].target_ip, ip) != 0) continue;
@@ -520,12 +520,14 @@ static void tool_get_sonar_findings(const AiJsonVal *args, char *out, size_t sz)
                            scans[i].scan_id, (long long)scans[i].started_at,
                            scans[i].open_ports, scans[i].vuln_count);
         }
+        free(scans);
         ai_buf_append_str(&b, "]}");
     } else {
-        PortScanTargetSummary sums[24];
-        int n = portscan_get_all_results(sums, 24);
+        PortScanTargetSummary *sums = (PortScanTargetSummary *)calloc(PS_MAX_TARGETS, sizeof(*sums));
+        int n = sums ? portscan_get_all_results(sums, PS_MAX_TARGETS) : 0;
+        int show_n = n > 24 ? 24 : n;
         ai_buf_appendf(&b, "{\"live_target_count\":%d,\"live_targets\":[", portscan_session_target_count());
-        for (int i = 0; i < n; i++) {
+        for (int i = 0; i < show_n; i++) {
             if (i > 0) ai_buf_append_char(&b, ',');
             ai_buf_append_str(&b, "{\"ip\":");
             ai_buf_append_json_str(&b, sums[i].target_ip);
@@ -533,6 +535,7 @@ static void tool_get_sonar_findings(const AiJsonVal *args, char *out, size_t sz)
                            sums[i].open_count, sums[i].total_vulns_found,
                            sums[i].crit_vuln_count, sums[i].high_vuln_count, sums[i].max_cvss);
         }
+        free(sums);
         ai_buf_append_str(&b, "],\"recent_db_scans\":[");
         StorageSonarScanRecord scans[12];
         int sn = storage_load_sonar_scans(scans, 12);
@@ -621,12 +624,12 @@ static void tool_get_siphon_traffic(const AiJsonVal *args, char *out, size_t sz)
 
 static void tool_get_topology_neighbors(const AiJsonVal *args, char *out, size_t sz) {
     const char *ip = ai_json_obj_str(args, "ip");
-    AtlasHostRate rates[24];
-    int rn = atlas_get_host_rates(rates, 24);
+    AtlasHostRate *rates = (AtlasHostRate *)calloc(ATLAS_MAX_RATES, sizeof(*rates));
+    int rn = rates ? atlas_get_host_rates(rates, ATLAS_MAX_RATES) : 0;
     AtlasAttackPath paths[8];
     int pn = atlas_get_attack_paths(paths, 8);
-    StorageBehEdge edges[32];
-    int en = storage_load_behavior_edges(edges, 32);
+    StorageBehEdge *edges = (StorageBehEdge *)calloc(512, sizeof(*edges));
+    int en = edges ? storage_load_behavior_edges(edges, 512) : 0;
 
     AiBuf b;
     ai_buf_init(&b);
@@ -658,6 +661,8 @@ static void tool_get_topology_neighbors(const AiJsonVal *args, char *out, size_t
         ai_buf_append_json_str(&b, edges[i].peer_ip);
         ai_buf_appendf(&b, ",\"port\":%d}", edges[i].dst_port);
     }
+    free(rates);
+    free(edges);
     ai_buf_append_str(&b, "]}");
     copy_buf_out(&b, out, sz);
     ai_buf_free(&b);
@@ -724,8 +729,8 @@ static void tool_get_host_history(const AiJsonVal *args, char *out, size_t sz) {
     AiBuf b;
     ai_buf_init(&b);
 
-    StorageIpHistoryRecord iph[24];
-    int hn = storage_load_ip_history(NULL, iph, 24);
+    StorageIpHistoryRecord *iph = (StorageIpHistoryRecord *)calloc(512, sizeof(*iph));
+    int hn = iph ? storage_load_ip_history(NULL, iph, 512) : 0;
     ai_buf_append_str(&b, "{\"ip_history\":[");
     int em = 0;
     for (int i = 0; i < hn && em < 12; i++) {
@@ -737,6 +742,7 @@ static void tool_get_host_history(const AiJsonVal *args, char *out, size_t sz) {
         ai_buf_append_json_str(&b, iph[i].ip);
         ai_buf_appendf(&b, ",\"seen_at\":%lld}", (long long)iph[i].seen_at);
     }
+    free(iph);
 
     StorageRiskPoint rps[12];
     int rn = storage_load_risk_snapshots(rps, 12);
@@ -748,8 +754,8 @@ static void tool_get_host_history(const AiJsonVal *args, char *out, size_t sz) {
                        rps[i].crit_cves, rps[i].active_alerts, rps[i].host_count);
     }
 
-    StorageBehProfile bps[16];
-    int bn = storage_load_behavior_profiles(bps, 16);
+    StorageBehProfile *bps = (StorageBehProfile *)calloc(256, sizeof(*bps));
+    int bn = bps ? storage_load_behavior_profiles(bps, 256) : 0;
     ai_buf_append_str(&b, "],\"behavior_profiles\":[");
     int bem = 0;
     for (int i = 0; i < bn && bem < 10; i++) {
@@ -760,6 +766,7 @@ static void tool_get_host_history(const AiJsonVal *args, char *out, size_t sz) {
         ai_buf_appendf(&b, ",\"samples\":%d,\"uploads\":%d,\"mean_bytes\":%.0f}",
                        bps[i].samples, bps[i].upload_count, bps[i].upload_mean);
     }
+    free(bps);
     ai_buf_append_str(&b, "]}");
     copy_buf_out(&b, out, sz);
     ai_buf_free(&b);
@@ -943,6 +950,11 @@ static int ai_tools_execute_action_impl(const char *action_json,
     int is_readonly = (strcmp(atype, "focus_host") == 0 ||
                        strcmp(atype, "apply_siphon_filter") == 0 ||
                        strcmp(atype, "telemetry_hunt") == 0);
+    if (!is_readonly && require_proposal_id && demo_is_active()) {
+        if (msg_out) snprintf(msg_out, msg_sz, "Mutating AI actions are disabled in demo mode");
+        ai_json_free(root);
+        return -1;
+    }
     if ((pid && pid[0]) || (require_proposal_id && !is_readonly)) {
         if (ai_tools_consume_proposal(pid, atype, tip, val, extra) != 0) {
             if (msg_out) snprintf(msg_out, msg_sz,
@@ -961,9 +973,10 @@ static int ai_tools_execute_action_impl(const char *action_json,
             rc = 0;
         }
     } else if (strcmp(atype, "telemetry_hunt") == 0) {
-        if (hooks && hooks->on_siphon_filter) hooks->on_siphon_filter(val);
-        if (hooks && hooks->on_focus_host) hooks->on_focus_host("SIPHON", val);
-        if (msg_out) snprintf(msg_out, msg_sz, "Telemetry KQL Hunt ready: %.120s", val);
+        char kql_param[256];
+        snprintf(kql_param, sizeof(kql_param), "kql:%.240s", val);
+        if (hooks && hooks->on_focus_host) hooks->on_focus_host("WARDEN", kql_param);
+        if (msg_out) snprintf(msg_out, msg_sz, "Opened WARDEN Traffic Log KQL hunt: %.120s", val);
         rc = 0;
     } else if (strcmp(atype, "add_suricata_rule") == 0) {
         int matched = 0;
@@ -1002,13 +1015,21 @@ static int ai_tools_execute_action_impl(const char *action_json,
         }
     } else if (strcmp(atype, "start_sonar_scan") == 0) {
         const char *ip = (tip && tip[0]) ? tip : val;
-        if (!arbiter_validate_ipv4(ip)) {
-            if (msg_out) snprintf(msg_out, msg_sz, "Invalid target IPv4: %.64s", ip ? ip : "");
+        if (!ai_valid_ip(ip)) {
+            if (msg_out) snprintf(msg_out, msg_sz, "Invalid target IP: %.64s", ip ? ip : "");
         } else {
-            portscan_start_top(ip, PS_SCAN_CONNECT);
-            if (hooks && hooks->on_focus_host) hooks->on_focus_host("SONAR", ip);
-            if (msg_out) snprintf(msg_out, msg_sz, "Started SONAR top-port scan on %s", ip);
-            rc = 0;
+            PortSpec spec;
+            portscan_spec_top(&spec, 100);
+            const char *targets[1] = { ip };
+            int started = portscan_start_multi(targets, 1, PS_SCAN_CONNECT, &spec, PS_MODE_PARALLEL);
+            if (started) {
+                if (hooks && hooks->on_focus_host) hooks->on_focus_host("SONAR", ip);
+                if (msg_out) snprintf(msg_out, msg_sz, "Started SONAR top-port scan on %s", ip);
+                rc = 0;
+            } else {
+                if (msg_out) snprintf(msg_out, msg_sz, "SONAR scan busy or could not start for %s", ip);
+                rc = -1;
+            }
         }
     } else if (strcmp(atype, "arbiter_block") == 0) {
         ScanResults *sr = (ScanResults *)calloc(1, sizeof(*sr));
@@ -1018,9 +1039,9 @@ static int ai_tools_execute_action_impl(const char *action_json,
         const char *dom = (val && val[0]) ? val : "*";
         /* Safety guard: NEVER allow blocking gateway or local console IP */
         if (strcmp(ip, "*") != 0) {
-            if (!arbiter_validate_ipv4(ip)) {
+            if (!ai_valid_ip(ip)) {
                 free(sr);
-                if (msg_out) snprintf(msg_out, msg_sz, "Invalid IPv4 for ARBITER rule: %.64s", ip);
+                if (msg_out) snprintf(msg_out, msg_sz, "Invalid IP for ARBITER rule: %.64s", ip);
                 goto done;
             }
             if (sr && ((sr->gateway_ip[0] && strcmp(ip, sr->gateway_ip) == 0) ||
@@ -1031,8 +1052,8 @@ static int ai_tools_execute_action_impl(const char *action_json,
             }
         }
         free(sr);
-        if (strcmp(dom, "*") != 0 && !arbiter_validate_domain(dom)) {
-            if (msg_out) snprintf(msg_out, msg_sz, "Invalid domain for ARBITER rule: %.80s", dom);
+        if (strcmp(dom, "*") != 0 && !arbiter_validate_domain(dom) && !ai_valid_ip(dom)) {
+            if (msg_out) snprintf(msg_out, msg_sz, "Invalid domain/IP for ARBITER rule: %.80s", dom);
             goto done;
         }
         if (strcmp(ip, "*") == 0 && strcmp(dom, "*") == 0) {
@@ -1057,7 +1078,7 @@ static int ai_tools_execute_action_impl(const char *action_json,
         r.min_sev = 3;
         r.min_conf = 70;
         snprintf(r.pattern, sizeof(r.pattern), "%.127s", (extra && extra[0]) ? extra : "");
-        if (tip && tip[0] && arbiter_validate_ipv4(tip))
+        if (tip && tip[0] && ai_valid_ip(tip))
             snprintf(r.target_ip, sizeof(r.target_ip), "%s", tip);
         r.actions = AEGIS_ACT_WATCHLIST | AEGIS_ACT_PCAP_REC;
         r.ttl_sec = 900;
@@ -1178,30 +1199,45 @@ int ai_tools_generate_alert_proposals(uint64_t alert_seq,
     }
     clean_sig[k] = '\0';
 
-    char content_tok[48] = "GET ";
-    const char *dp_eq = strstr(desc, "DNS=");
-    if (dp_eq) {
+    /* Extract a specific IOC from description; NEVER fall back to generic protocol tokens
+     * ("GET ", "SSH-2.0", "SMB", "dns") which would flood WARDEN with false positives. */
+    char ioc_tok[96] = "";
+    const char *ioc_buf_kw = "";
+    const char *ioc_proto  = "tcp";
+    static const struct { const char *pfx; const char *kw; const char *proto; } k_ioc_tags[] = {
+        { "DNS=",     "dns.query; ", "udp" },
+        { "DOMAIN=",  "dns.query; ", "udp" },
+        { "SNI=",     "tls.sni; ",   "tcp" },
+        { "HOST=",    "http.host; ", "tcp" },
+        { "URI=",     "http.uri; ",  "tcp" },
+        { "URL=",     "http.uri; ",  "tcp" },
+        { "PAYLOAD=", "",            "tcp" },
+        { "HASH=",    "",            "tcp" },
+        { "SHA256=",  "",            "tcp" },
+    };
+    for (size_t ti = 0; ti < sizeof(k_ioc_tags) / sizeof(k_ioc_tags[0]); ti++) {
+        const char *hit = strcasestr(desc, k_ioc_tags[ti].pfx);
+        if (!hit) continue;
+        hit += strlen(k_ioc_tags[ti].pfx);
+        while (*hit == ' ' || *hit == '\t') hit++;
         size_t o = 0;
-        for (const char *p = dp_eq + 4; *p && *p != ' ' && *p != '|' && *p != '"' && *p != ';' && o + 1 < sizeof(content_tok); p++)
-            content_tok[o++] = *p;
-        if (o > 0) content_tok[o] = '\0';
-    } else if (dport == 22) {
-        snprintf(content_tok, sizeof(content_tok), "SSH-2.0");
-    } else if (dport == 445) {
-        snprintf(content_tok, sizeof(content_tok), "SMB");
-    } else if (dport == 53) {
-        snprintf(content_tok, sizeof(content_tok), "dns");
+        while (hit[o] && hit[o] != ' ' && hit[o] != '|' && hit[o] != '"' &&
+               hit[o] != ';' && hit[o] != '\r' && hit[o] != '\n' &&
+               o + 1 < sizeof(ioc_tok)) {
+            ioc_tok[o] = hit[o];
+            o++;
+        }
+        ioc_tok[o] = '\0';
+        if (o >= 4 &&
+            strcasecmp(ioc_tok, "GET") != 0 && strcasecmp(ioc_tok, "POST") != 0 &&
+            strcasecmp(ioc_tok, "HTTP") != 0 && strcasecmp(ioc_tok, "SSH-2.0") != 0 &&
+            strcasecmp(ioc_tok, "SMB") != 0 && strcasecmp(ioc_tok, "dns") != 0) {
+            ioc_buf_kw = k_ioc_tags[ti].kw;
+            ioc_proto  = k_ioc_tags[ti].proto;
+            break;
+        }
+        ioc_tok[0] = '\0';
     }
-
-    uint32_t sid = 9900000u + (uint32_t)((alert_seq ? alert_seq : (uint64_t)time(NULL)) % 90000u);
-    char port_s[16];
-    if (dport > 0) snprintf(port_s, sizeof(port_s), "%u", (unsigned)dport);
-    else snprintf(port_s, sizeof(port_s), "any");
-
-    char suricata_rule[384];
-    snprintf(suricata_rule, sizeof(suricata_rule),
-             "alert tcp any any -> any %s (msg:\"Ashwire AI: %s\"; content:\"%s\"; nocase; classtype:trojan-activity; sid:%u; rev:1;)",
-             port_s, clean_sig, content_tok, sid);
 
     char hunt_q[192];
     if (sip[0] && dport > 0)
@@ -1220,25 +1256,54 @@ int ai_tools_generate_alert_proposals(uint64_t alert_seq,
     ai_buf_init(&b);
     ai_buf_append_str(&b, "{\"ok\":true,\"proposals\":[");
     int first = 1;
-    append_signed_proposal(&b, &first,
-                           "add_suricata_rule",
-                           "Activate Custom Suricata Rule",
-                           "Install and hot-reload a tailored WARDEN Suricata detection rule.",
-                           sip, suricata_rule, "AI-Generated");
+    int emitted = 0;
+
+    if (ioc_tok[0]) {
+        uint32_t sid = 9900000u + (uint32_t)((alert_seq ? alert_seq : (uint64_t)time(NULL)) % 90000u);
+        char port_s[16];
+        if (dport > 0) snprintf(port_s, sizeof(port_s), "%u", (unsigned)dport);
+        else snprintf(port_s, sizeof(port_s), "any");
+
+        char suricata_rule[512];
+        snprintf(suricata_rule, sizeof(suricata_rule),
+                 "alert %s any any -> %s %s (msg:\"Ashwire AI: %s\"; %scontent:\"%s\"; nocase; classtype:trojan-activity; sid:%u; rev:1;)",
+                 ioc_proto, ai_valid_ip(dip) ? dip : "any", port_s,
+                 clean_sig, ioc_buf_kw, ioc_tok, sid);
+        append_signed_proposal(&b, &first,
+                               "add_suricata_rule",
+                               "Activate Custom Suricata Rule",
+                               "Install and hot-reload an IOC-scoped WARDEN Suricata rule.",
+                               sip, suricata_rule, "AI-Generated");
+        emitted++;
+    } else if (ai_valid_ip(dip)) {
+        char blk_sum[160];
+        snprintf(blk_sum, sizeof(blk_sum),
+                 "Block traffic from %s to peer %s in ARBITER (no payload IOC for Suricata rule).",
+                 sip[0] ? sip : "all hosts", dip);
+        append_signed_proposal(&b, &first,
+                               "arbiter_block",
+                               "Block Suspicious Peer in ARBITER",
+                               blk_sum,
+                               sip[0] ? sip : "*", dip, "AI-Proposed");
+        emitted++;
+    }
+
     append_signed_proposal(&b, &first,
                            "add_suppression",
                            "Suppress False Positive",
                            sup_summary,
                            sip, clean_sig, "AI FP suppression");
+    emitted++;
     append_signed_proposal(&b, &first,
                            "telemetry_hunt",
-                           "Pivot Hunt in Telemetry X-Ray",
+                           "Pivot Hunt in Traffic Log",
                            "Run a KQL threat-hunting query across live & archived flows/DNS/TLS.",
                            sip, hunt_q, "");
+    emitted++;
     ai_buf_append_str(&b, "]}");
     copy_buf_out(&b, json_out, out_sz);
     ai_buf_free(&b);
-    return 3;
+    return emitted;
 }
 
 /* ======================== Faz 4: Alert Story Summarizer (TR / EN SOC Brief) ======================== */

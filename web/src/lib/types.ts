@@ -685,6 +685,7 @@ export interface DossierSummary {
   risk_avg: number;
   risk_max: number;
   host_count: number;
+  total_hosts?: number;
   cnt_critical: number;
   cnt_high: number;
   cnt_medium: number;

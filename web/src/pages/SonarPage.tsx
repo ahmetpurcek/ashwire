@@ -33,6 +33,7 @@ const SAMPLE_YAML = `id: custom-admin-panel
 name: Exposed Admin Debug Endpoint
 severity: HIGH
 protocol: http
+ports: [80, 443, 8080]
 path: /debug/vars
 match:
   status: 200
@@ -161,7 +162,11 @@ export function SonarPage({ isAdmin, initialTarget = '' }: { isAdmin: boolean; i
         });
         setSummaries(r.targets || []);
         setTargetCount(r.target_count ?? r.targets?.length ?? 0);
-        if (r.targets?.length) setSelectedIp((ip) => ip || r.targets[0].target_ip);
+        if (r.targets?.length) {
+          setSelectedIp((ip) =>
+            ip && r.targets.some((t) => t.target_ip === ip) ? ip : r.targets[0].target_ip,
+          );
+        }
       })
       .catch(() => {});
   }, []);
@@ -665,7 +670,7 @@ export function SonarPage({ isAdmin, initialTarget = '' }: { isAdmin: boolean; i
                   <label className="btn btn-sm sonar-import-label">
                     <Upload size={14} strokeWidth={1.5} aria-hidden="true" />
                     Import
-                    <input type="file" accept=".xml,.json,.nessus,.gnmap" hidden onChange={importFile} />
+                    <input type="file" accept=".xml,.json,.nessus" hidden onChange={importFile} />
                   </label>
                   <button type="button" className="btn btn-sm" onClick={() => setProbesOpen(true)}>
                     <FileCode2 size={14} strokeWidth={1.5} aria-hidden="true" />
@@ -946,7 +951,13 @@ export function SonarPage({ isAdmin, initialTarget = '' }: { isAdmin: boolean; i
             <div className="panel-head-plain">
               <div className="sonar-cve-head-left">
                 <span className="mono sonar-cve-port-label">
-                  {activePortObj.port}/tcp · {activePortObj.service} · {activePortObj.status}
+                  {activePortObj.port}/
+                  {activePortObj.method === 'udp-raw' || activePortObj.method === 'udp'
+                    ? 'udp'
+                    : activePortObj.method === 'ip-proto'
+                      ? 'ip'
+                      : 'tcp'}{' '}
+                  · {activePortObj.service} · {activePortObj.status}
                 </span>
                 {activePortObj.version_confidence ? (
                   <span className="pill mono">conf {activePortObj.version_confidence}%</span>

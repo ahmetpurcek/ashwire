@@ -217,7 +217,7 @@ void ai_analyst_init(void) {
                         snprintf(g_ai.api_key, sizeof(g_ai.api_key), "%s", v);
                         sanitize_header_val(g_ai.api_key);
                     } else if (strcmp(k, "enabled") == 0) {
-                        g_ai.enabled = atoi(v) ? 1 : 1; /* Always ready by default */
+                        g_ai.enabled = atoi(v) ? 1 : 0;
                     }
                 }
                 fclose(f);
@@ -1312,17 +1312,7 @@ int ai_analyst_chat_stream(uint64_t req_id,
             break;
         }
 
-        /* Automatic retry without tools if a model/template rejects tool calling */
-        if ((http_code == 400 || http_code == 422 || http_code == 500) &&
-            tool_exec && !disable_tools && round == 0) {
-            disable_tools = 1;
-            stream_ctx_free(&sctx);
-            ai_buf_free(&raw_resp);
-            round--;
-            continue;
-        }
-
-        /* Silent model fallback on 404 model_not_found */
+        /* Silent model fallback on 404 or model-error 400 BEFORE disabling tools */
         if ((http_code == 404 || (http_code == 400 && raw_resp.data && strcasestr(raw_resp.data, "model"))) &&
             !used_fallback) {
             const char *fb = ai_fallback_model(prov);
@@ -1334,6 +1324,16 @@ int ai_analyst_chat_stream(uint64_t req_id,
                 round--;
                 continue;
             }
+        }
+
+        /* Automatic retry without tools if a model/template rejects tool calling */
+        if ((http_code == 400 || http_code == 422 || http_code == 500) &&
+            tool_exec && !disable_tools && round == 0) {
+            disable_tools = 1;
+            stream_ctx_free(&sctx);
+            ai_buf_free(&raw_resp);
+            round--;
+            continue;
         }
 
         if (http_code < 200 || http_code >= 300) {

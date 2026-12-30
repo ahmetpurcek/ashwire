@@ -242,23 +242,28 @@ static char *dechunk_body(const char *body, size_t blen, size_t *out_len) {
     GrowBuf out;
     memset(&out, 0, sizeof(out));
     size_t i = 0;
+    int got_eof = 0;
     while (i < blen) {
         size_t j = i;
         while (j < blen && body[j] != '\r' && body[j] != '\n') j++;
+        if (j >= blen) break; /* truncated chunk header */
         char line[32];
         size_t ll = j - i;
         if (ll >= sizeof(line)) ll = sizeof(line) - 1;
         memcpy(line, body + i, ll);
         line[ll] = '\0';
-        unsigned long sz = strtoul(line, NULL, 16);
+        char *ep = NULL;
+        unsigned long sz = strtoul(line, &ep, 16);
+        if (ep == line) { free(out.p); return NULL; }
         i = j;
         while (i < blen && (body[i] == '\r' || body[i] == '\n')) i++;
-        if (sz == 0) break;
-        if (sz > blen - i) sz = blen - i;
+        if (sz == 0) { got_eof = 1; break; }
+        if (sz > blen - i) { free(out.p); return NULL; } /* truncated chunk body */
         if (gb_append(&out, body + i, sz) != 0) { free(out.p); return NULL; }
         i += sz;
         while (i < blen && (body[i] == '\r' || body[i] == '\n')) i++;
     }
+    if (!got_eof) { free(out.p); return NULL; }
     if (!out.p) { out.p = (char *)malloc(1); if (out.p) out.p[0] = '\0'; }
     *out_len = out.len;
     return out.p;
@@ -826,11 +831,12 @@ static int stream_array_objects(const char *json, size_t len, const char *key,
                 if (depth == 0) { p++; break; }
             }
         }
-        if (depth != 0) break;
+        if (depth != 0) return -1; /* truncated JSON object */
         size_t olen = (size_t)(p - start);
         if (cb(start, olen, ud) != 0) break;
         count++;
     }
+    if (p >= end || *p != ']') return -1; /* truncated array without closing ']' */
     return count;
 }
 
@@ -1669,7 +1675,7 @@ int cve_update_run_until(const char *nvd_src, const char *kev_src,
         int ei = map_get(&epss_map, kev_arr[i].cve);
         if (ei >= 0 && ei < epss_count) epss = epss_arr[ei].epss;
         char desc[260];
-        snprintf(desc, sizeof(desc), "[KEV] %s%s%s",
+        snprintf(desc, sizeof(desc), "%s%s%s",
                  kev_arr[i].name[0] ? kev_arr[i].name : kev_arr[i].cve,
                  kev_arr[i].desc[0] ? " - " : "",
                  kev_arr[i].desc[0] ? kev_arr[i].desc : "");
@@ -1686,8 +1692,13 @@ int cve_update_run_until(const char *nvd_src, const char *kev_src,
         fclose(fp); unlink(tmp_path);
         goto fail;
     }
-    if (fseek(fp, 0, SEEK_SET) == 0)              /* over the placeholder, same length */
-        fprintf(fp, "# ashwire-nvd v1\n# complete to: %-12lld\n", complete && recent ? (long long)started : 0LL);
+    if (fseek(fp, 0, SEEK_SET) == 0) {             /* over the placeholder, same length */
+        char vdate[16] = "2026-01-01";
+        time_t now_v = time(NULL);
+        struct tm gtm;
+        if (gmtime_r(&now_v, &gtm)) strftime(vdate, sizeof(vdate), "%Y-%m-%d", &gtm);
+        fprintf(fp, "# version: %s\n# complete to: %-12lld\n", vdate, complete && recent ? (long long)started : 0LL);
+    }
     if (fclose(fp) != 0 || werr) {
         snprintf(err, errsz, "output write error: %s", tmp_path);
         unlink(tmp_path);

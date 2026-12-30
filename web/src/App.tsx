@@ -458,7 +458,7 @@ export function App() {
             {page === 'arbiter' && <ArbiterPage isAdmin={isAdmin} />}
             {page === 'aegis' && <AegisPage isAdmin={isAdmin} />}
             {page === 'dossier' && (
-              <ReportsPage initialTarget={param} onNavigate={handleNavigate} onAskAi={handleAskAi} />
+              <ReportsPage isAdmin={isAdmin} initialTarget={param} onNavigate={handleNavigate} onAskAi={handleAskAi} />
             )}
             {page === 'sites' && <SitesPage isAdmin={isAdmin} />}
             {page === 'settings' && <SettingsPage status={status} isAdmin={isAdmin} me={me} param={param} onAccountChanged={loadAuth} />}
@@ -471,6 +471,7 @@ export function App() {
         onOpenChange={setAiOpen}
         isAdmin={isAdmin}
         activeTab={page}
+        selectedIp={param && /^[0-9a-fA-F:.]+$/.test(param) && !/^\d+$/.test(param) ? param : ''}
         onNavigate={handleNavigate}
         initialPrompt={aiSeedPrompt}
         onConsumedPrompt={() => setAiSeedPrompt('')}

@@ -247,7 +247,7 @@ typedef struct {
 
     /* Kalici Analist Notu & Etiketi */
     char            analyst_tag[40];
-    char            analyst_note[256];
+    char            analyst_note[1024];
 } DossierHost;
 
 /* ===== Birlesik Zaman Cizelgesi Olayi ===== */

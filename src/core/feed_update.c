@@ -52,8 +52,7 @@ static void *cve_worker(void *arg) {
     int rc = cve_update_run_until(CVE_NVD_DEFAULT_URL, CVE_KEV_DEFAULT_URL, CVE_EPSS_DEFAULT_URL,
                                   path, 0, 0, &g_cancel, &st, err, sizeof(err));
     if (rc == 0 && !g_cancel) {
-        cve_db_reload();
-        cve_nvd_reload();
+        cve_db_reload(); /* also reloads cve_nvd */
         portscan_recheck_vulns();
         snprintf(msg, sizeof(msg), "Updated: %d new or changed CVEs, %d rules in all (%d known to be exploited)",
                  st.nvd_cves, st.rules, st.kev_rules);

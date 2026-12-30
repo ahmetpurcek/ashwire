@@ -332,6 +332,10 @@ static int find_nvd_db_path(char *out, size_t n) {
         return 1;
     }
 
+    /* Package-installed or build-dir asset resolution */
+    if (ash_resolve_asset("cve_nvd_sample.tsv", out, n) == 0 && access(out, R_OK) == 0)
+        return 1;
+
     char exe_dir[512];
     char cand[700];
     if (get_exe_dir(exe_dir, sizeof(exe_dir))) {
@@ -402,8 +406,11 @@ static void note_add_or_enrich(const NvdRule *r, VulnerabilityNote *out,
     copy_str(note.affected_range, sizeof(note.affected_range), r->version_range);
     copy_str(note.recommendation, sizeof(note.recommendation), r->recommendation);
     if (r->kev) {
+        const char *d = r->description ? r->description : "";
+        if (strncmp(d, "[KEV] ", 6) == 0) d += 6;
+        else if (strncmp(d, "[CISA KEV] ", 11) == 0) d += 11;
         char tmp[256];
-        snprintf(tmp, sizeof(tmp), "[CISA KEV] %s", r->description);
+        snprintf(tmp, sizeof(tmp), "[CISA KEV] %s", d);
         copy_str(note.description, sizeof(note.description), tmp);
     } else {
         copy_str(note.description, sizeof(note.description), r->description);
@@ -500,19 +507,23 @@ int cve_nvd_match(const char *product, const char *service,
                   const char *version, const char *extra_info,
                   VulnerabilityNote *out, int *found, int max_out) {
     if (!out || !found || max_out <= 0) return 0;
-    if (!product || !product[0] || !version || !version[0]) return 0;
+    int has_primary = (product && product[0] && version && version[0]);
+    int has_extra   = (extra_info && extra_info[0]);
+    if (!has_primary && !has_extra) return 0;
     if (!g_lock_ready) cve_nvd_init();
     if (!g_lock_ready) return 0;
 
     char prod_lo[96], svc_lo[48];
-    to_lower_copy(prod_lo, sizeof(prod_lo), product);
+    to_lower_copy(prod_lo, sizeof(prod_lo), product ? product : "");
     to_lower_copy(svc_lo, sizeof(svc_lo), service ? service : "");
 
     int added = 0;
     platform_mutex_lock(&g_lock);
     if (g_count > 0) {
-        match_primary_locked(prod_lo, svc_lo, version, out, found, max_out, &added);
-        match_extra_locked(extra_info, svc_lo, out, found, max_out, &added);
+        if (has_primary)
+            match_primary_locked(prod_lo, svc_lo, version, out, found, max_out, &added);
+        if (has_extra)
+            match_extra_locked(extra_info, svc_lo, out, found, max_out, &added);
     }
     platform_mutex_unlock(&g_lock);
     return added;

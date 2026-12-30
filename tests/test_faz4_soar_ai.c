@@ -510,10 +510,23 @@ int main(void) {
         assert(ai_tools_schemas_valid() == 1);
 
         char prop_json[8192] = "";
+        /* With an explicit IOC (SNI=), propose an IOC-scoped Suricata rule + suppression + hunt */
         assert(ai_tools_generate_alert_proposals(101, "Suspicious C2 Beacon",
                                                  "10.77.0.5", "198.51.100.88", 443,
-                                                 "Command and Control T1071 periodic beacon",
+                                                 "Command and Control T1071 SNI=c2.evil-faz4.test periodic beacon",
                                                  prop_json, sizeof(prop_json)) == 3);
+        assert(strstr(prop_json, "c2.evil-faz4.test") != NULL);
+        assert(strstr(prop_json, "\"GET \"") == NULL);
+
+        /* Without any IOC, NEVER emit generic GET/SSH-2.0/SMB/dns Suricata rules! */
+        char no_ioc_json[8192] = "";
+        assert(ai_tools_generate_alert_proposals(102, "Generic Port 80 Anomaly",
+                                                 "10.77.0.5", "198.51.100.88", 80,
+                                                 "Unusual connection burst",
+                                                 no_ioc_json, sizeof(no_ioc_json)) == 3);
+        assert(strstr(no_ioc_json, "\"add_suricata_rule\"") == NULL);
+        assert(strstr(no_ioc_json, "GET ") == NULL);
+        assert(strstr(no_ioc_json, "\"arbiter_block\"") != NULL);
         AiJsonVal *root = ai_json_parse(prop_json);
         assert(root != NULL);
         const AiJsonVal *arr = ai_json_obj_get(root, "proposals");
@@ -657,7 +670,7 @@ int main(void) {
 
         /* 6e. POST /api/ai/alert-proposals, signed execute-action enforcement & /api/ai/summarize-story */
         assert(https_json(web_port, "POST", "/api/ai/alert-proposals", cookie, csrf,
-                          "{\"sig\":\"C2 Beacon\",\"severity\":\"HIGH\",\"src_ip\":\"10.77.0.5\",\"dst_ip\":\"198.51.100.88\",\"dst_port\":443}",
+                          "{\"sig\":\"C2 Beacon\",\"severity\":\"HIGH\",\"src_ip\":\"10.77.0.5\",\"dst_ip\":\"198.51.100.88\",\"dst_port\":443,\"description\":\"SNI=c2.evil-faz4.test\"}",
                           &st, resp, sizeof(resp)) == 0);
         assert(st == 200 && strstr(resp, "\"add_suricata_rule\"") != NULL && strstr(resp, "\"proposal_id\"") != NULL);
 

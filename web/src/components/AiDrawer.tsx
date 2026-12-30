@@ -41,11 +41,67 @@ interface ChatEntry {
   actions?: AiActionProposal[];
 }
 
+function renderInlineMd(text: string): React.ReactNode[] {
+  const out: React.ReactNode[] = [];
+  const re = /(\*\*[^*]+\*\*|`[^`]+`)/g;
+  let last = 0;
+  let m: RegExpExecArray | null;
+  let k = 0;
+  while ((m = re.exec(text)) !== null) {
+    if (m.index > last) out.push(text.slice(last, m.index));
+    const tok = m[0];
+    if (tok.startsWith('**') && tok.endsWith('**')) {
+      out.push(<strong key={`b${k++}`}>{tok.slice(2, -2)}</strong>);
+    } else if (tok.startsWith('`') && tok.endsWith('`')) {
+      out.push(
+        <code key={`c${k++}`} className="mono">
+          {tok.slice(1, -1)}
+        </code>,
+      );
+    }
+    last = m.index + tok.length;
+  }
+  if (last < text.length) out.push(text.slice(last));
+  return out;
+}
+
+function SafeMarkdown({ text }: { text: string }) {
+  const lines = text.split('\n');
+  return (
+    <div className="drawer-md">
+      {lines.map((line, idx) => {
+        const trimmed = line.trim();
+        if (!trimmed) return <div key={idx} style={{ height: 6 }} />;
+        if (trimmed.startsWith('### '))
+          return (
+            <div key={idx} style={{ fontWeight: 600, marginTop: 6, marginBottom: 2 }}>
+              {renderInlineMd(trimmed.slice(4))}
+            </div>
+          );
+        if (trimmed.startsWith('## '))
+          return (
+            <div key={idx} style={{ fontWeight: 700, marginTop: 8, marginBottom: 2 }}>
+              {renderInlineMd(trimmed.slice(3))}
+            </div>
+          );
+        if (trimmed.startsWith('- ') || trimmed.startsWith('* '))
+          return (
+            <div key={idx} style={{ paddingLeft: 12 }}>
+              • {renderInlineMd(trimmed.slice(2))}
+            </div>
+          );
+        return <div key={idx}>{renderInlineMd(line)}</div>;
+      })}
+    </div>
+  );
+}
+
 export function AiDrawer({
   open,
   onOpenChange,
   isAdmin,
   activeTab = 'dashboard',
+  selectedIp = '',
   onNavigate,
   initialPrompt = '',
   onConsumedPrompt,
@@ -54,6 +110,7 @@ export function AiDrawer({
   onOpenChange: (v: boolean) => void;
   isAdmin: boolean;
   activeTab?: NavKey;
+  selectedIp?: string;
   onNavigate?: (tab: NavKey, param?: string) => void;
   initialPrompt?: string;
   onConsumedPrompt?: () => void;
@@ -76,8 +133,15 @@ export function AiDrawer({
     api.get<AiStatus>('/api/ai/status').then(setStatus).catch(() => {});
   };
 
+  const wasOpenRef = useRef(false);
   useEffect(() => {
-    if (open) loadStatus();
+    if (open) {
+      wasOpenRef.current = true;
+      loadStatus();
+    } else if (wasOpenRef.current) {
+      wasOpenRef.current = false;
+      api.post('/api/ai/llm/unload', { grace_sec: 30 }).catch(() => {});
+    }
   }, [open]);
 
   useEffect(() => {
@@ -119,6 +183,7 @@ export function AiDrawer({
       }>('/api/ai/chat', {
         message: prompt,
         active_tab: activeTab.toUpperCase(),
+        ...(selectedIp ? { selected_ip: selectedIp } : {}),
         history,
       });
       setMessages((prev) => [
@@ -207,19 +272,19 @@ export function AiDrawer({
                 className="btn btn-sm"
                 style={{ marginLeft: 8 }}
                 disabled={sending}
-                onClick={() => summarizeIncident('tr')}
-                title="Condense up to 50 alerts into a Turkish SOC Incident Brief"
+                onClick={() => summarizeIncident('en')}
+                title="Condense up to 50 alerts into an English SOC Incident Brief"
               >
-                SOC Brief (TR)
+                SOC Brief
               </button>
               <button
                 type="button"
                 className="btn btn-sm btn-ghost"
                 disabled={sending}
-                onClick={() => summarizeIncident('en')}
-                title="Condense up to 50 alerts into an English SOC Incident Brief"
+                onClick={() => summarizeIncident('tr')}
+                title="Condense up to 50 alerts into a Turkish SOC Incident Brief"
               >
-                EN
+                TR
               </button>
             </div>
             <Dialog.Close asChild>
@@ -265,7 +330,7 @@ export function AiDrawer({
                   </button>
                 ) : (
                   <>
-                    {!status?.model_present && (
+                    {(!status?.model_present || status?.engine_found === false) && (
                       <button
                         type="button"
                         className="btn btn-sm"
@@ -279,7 +344,8 @@ export function AiDrawer({
                             .catch((err) => push(err.message, 'error'))
                         }
                       >
-                        <Download size={12} aria-hidden="true" /> Model
+                        <Download size={12} aria-hidden="true" />{' '}
+                        {status?.engine_found === false ? 'Engine' : 'Model'}
                       </button>
                     )}
                     <button
@@ -334,14 +400,16 @@ export function AiDrawer({
                     ))}
                   </div>
                 )}
-                <div>{m.text}</div>
+                <SafeMarkdown text={m.text} />
                 {m.actions && m.actions.length > 0 && (
                   <div className="drawer-actions-stack">
                     {m.actions.map((act, ai) => {
                       const aKey = `${idx}-${ai}`;
                       const done = Boolean(appliedKeys[aKey]);
                       const readonlyAct =
-                        act.action_type === 'focus_host' || act.action_type === 'apply_siphon_filter';
+                        act.action_type === 'focus_host' ||
+                        act.action_type === 'apply_siphon_filter' ||
+                        act.action_type === 'telemetry_hunt';
                       const canApply = isAdmin || readonlyAct;
                       return (
                         <div key={aKey} className="drawer-action-card">
@@ -391,14 +459,25 @@ export function AiDrawer({
               aria-label="Ask AI Security Analyst"
               disabled={sending}
             />
-            <button
-              type="submit"
-              className="btn btn-white"
-              disabled={sending || !input.trim()}
-              aria-label="Send prompt"
-            >
-              <Send size={14} strokeWidth={1.5} aria-hidden="true" />
-            </button>
+            {sending ? (
+              <button
+                type="button"
+                className="btn btn-ember"
+                onClick={() => api.post('/api/ai/cancel', {}).catch(() => {})}
+                aria-label="Cancel AI request"
+              >
+                <Square size={12} aria-hidden="true" />
+              </button>
+            ) : (
+              <button
+                type="submit"
+                className="btn btn-white"
+                disabled={!input.trim()}
+                aria-label="Send prompt"
+              >
+                <Send size={14} strokeWidth={1.5} aria-hidden="true" />
+              </button>
+            )}
           </form>
         </Dialog.Content>
       </Dialog.Portal>

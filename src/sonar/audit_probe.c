@@ -647,10 +647,11 @@ static void ap_check_web(const char *ip, int port, int tmo, PortAuditReport *out
 
 /* ================= TLS denetimi (opsiyonel flag) ================= */
 
-static unsigned int g_ap_rng = 0;
+static _Thread_local unsigned int g_ap_rng = 0;
 static unsigned int ap_rand(void) {
     if (!g_ap_rng)
-        g_ap_rng = (unsigned int)time(NULL) ^ ((unsigned int)getpid() << 16) ^ 0x9e3779b9u;
+        g_ap_rng = (unsigned int)time(NULL) ^ ((unsigned int)getpid() << 16) ^
+                   (unsigned int)(uintptr_t)&g_ap_rng ^ 0x9e3779b9u;
     g_ap_rng ^= g_ap_rng << 13;
     g_ap_rng ^= g_ap_rng >> 17;
     g_ap_rng ^= g_ap_rng << 5;
@@ -980,43 +981,60 @@ static int ap_check_tls(const char *ip, int port, int tmo, PortAuditReport *out)
 
 /* ================= Depo ================= */
 
-#define AUDIT_STORE_MAX 128
+#define AUDIT_STORE_MAX 4096
 
-static platform_mutex_t g_store_lock;
-static int              g_store_lock_ready = 0;
-static PortAuditReport  g_store[AUDIT_STORE_MAX];
+static platform_mutex_t g_store_lock = PTHREAD_MUTEX_INITIALIZER;
+static PortAuditReport *g_store = NULL;
 static int              g_store_count = 0;
 static int              g_checked = 0, g_checked_tls = 0;
 
-static void store_lock_ensure(void) {
-    if (!g_store_lock_ready) {
-        platform_mutex_init(&g_store_lock);
-        g_store_lock_ready = 1;
-    }
+static void store_alloc_locked(void) {
+    if (!g_store) g_store = (PortAuditReport *)calloc(AUDIT_STORE_MAX, sizeof(PortAuditReport));
 }
 
 void audit_store_clear(void) {
-    store_lock_ensure();
     platform_mutex_lock(&g_store_lock);
     g_store_count = g_checked = g_checked_tls = 0;
     platform_mutex_unlock(&g_store_lock);
 }
 
+void audit_store_clear_ip(const char *ip) {
+    if (!ip || !ip[0]) return;
+    platform_mutex_lock(&g_store_lock);
+    if (g_store) {
+        int w = 0;
+        for (int i = 0; i < g_store_count; i++) {
+            if (strcmp(g_store[i].target_ip, ip) != 0)
+                g_store[w++] = g_store[i];
+        }
+        g_store_count = w;
+    }
+    platform_mutex_unlock(&g_store_lock);
+}
+
 int audit_store_add(const PortAuditReport *r) {
     if (!r) return 0;
-    store_lock_ensure();
     platform_mutex_lock(&g_store_lock);
+    store_alloc_locked();
     int added = 0;
-    if (g_store_count < AUDIT_STORE_MAX) {
-        g_store[g_store_count++] = *r;
-        added = 1;
+    if (g_store) {
+        for (int i = 0; i < g_store_count; i++) {
+            if (g_store[i].port == r->port && strcmp(g_store[i].target_ip, r->target_ip) == 0) {
+                g_store[i] = *r;
+                platform_mutex_unlock(&g_store_lock);
+                return 1;
+            }
+        }
+        if (g_store_count < AUDIT_STORE_MAX) {
+            g_store[g_store_count++] = *r;
+            added = 1;
+        }
     }
     platform_mutex_unlock(&g_store_lock);
     return added;
 }
 
 static void audit_store_note_checked(int tls) {
-    store_lock_ensure();
     platform_mutex_lock(&g_store_lock);
     g_checked++;
     g_checked_tls += tls;
@@ -1024,7 +1042,6 @@ static void audit_store_note_checked(int tls) {
 }
 
 void audit_store_checked(int *ports, int *tls_ports) {
-    store_lock_ensure();
     platform_mutex_lock(&g_store_lock);
     *ports = g_checked;
     *tls_ports = g_checked_tls;
@@ -1032,18 +1049,31 @@ void audit_store_checked(int *ports, int *tls_ports) {
 }
 
 int audit_store_count(void) {
-    if (!g_store_lock_ready) return 0;
     platform_mutex_lock(&g_store_lock);
     int n = g_store_count;
     platform_mutex_unlock(&g_store_lock);
     return n;
 }
 
-int audit_store_get(PortAuditReport *out, int max) {
-    if (!out || max <= 0 || !g_store_lock_ready) return 0;
+int audit_store_finding_count(void) {
     platform_mutex_lock(&g_store_lock);
-    int n = g_store_count < max ? g_store_count : max;
-    for (int i = 0; i < n; i++) out[i] = g_store[i];
+    int total = 0;
+    if (g_store) {
+        for (int i = 0; i < g_store_count; i++)
+            total += g_store[i].finding_count;
+    }
+    platform_mutex_unlock(&g_store_lock);
+    return total;
+}
+
+int audit_store_get(PortAuditReport *out, int max) {
+    if (!out || max <= 0) return 0;
+    platform_mutex_lock(&g_store_lock);
+    int n = 0;
+    if (g_store) {
+        n = g_store_count < max ? g_store_count : max;
+        for (int i = 0; i < n; i++) out[i] = g_store[i];
+    }
     platform_mutex_unlock(&g_store_lock);
     return n;
 }

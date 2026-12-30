@@ -150,7 +150,7 @@ static int dos_save_notes_locked(void) {
     if (!fp) return -1;
     fprintf(fp, "# Ashwire DOSSIER Analist Notlari (key|tag|note)\n");
     for (int i = 0; i < g_dos_note_n; i++) {
-        char k[64], t[40], n[256];
+        char k[64], t[40], n[1024];
         dos_sanitize_pipe(g_dos_notes[i].key, k, sizeof(k));
         dos_sanitize_pipe(g_dos_notes[i].tag, t, sizeof(t));
         dos_sanitize_pipe(g_dos_notes[i].note, n, sizeof(n));
@@ -661,13 +661,13 @@ void dossier_build_snapshot(const ScanResults *scan,
 
             if (is_fp) {
                 h->alert_fp++;
-            } else {
-                h->alert_total++;
-                if (sr >= 4) h->alert_crit++;
-                else if (sr == 3) h->alert_high++;
-                else if (sr == 2) h->alert_med++;
-                else h->alert_low++;
+                continue;
             }
+            h->alert_total++;
+            if (sr >= 4) h->alert_crit++;
+            else if (sr == 3) h->alert_high++;
+            else if (sr == 2) h->alert_med++;
+            else h->alert_low++;
             DossierAlert *da = DOS_LIST_ADD(h->alerts, h->alert_count, DOSSIER_HOST_ALERTS);
             if (da) {
                 snprintf(da->sig_name, sizeof(da->sig_name), "%.63s", a->sig_name);
@@ -1188,14 +1188,20 @@ static void dos_auto_exec_summary(const DossierSnapshot *snap,
                                   const DossierHost *single,
                                   char *out, size_t sz) {
     if (single) {
+        char risk_buf[48];
+        if (single->risk_grade == DOSSIER_RISK_UNKNOWN)
+            snprintf(risk_buf, sizeof(risk_buf), "Not measured");
+        else
+            snprintf(risk_buf, sizeof(risk_buf), "%d/100 (%s)",
+                     single->risk_total, dossier_risk_label(single->risk_grade));
         snprintf(out, sz,
                  "360° security assessment for %.45s (%.32s%s%.32s) calculated a composite risk score of "
-                 "%d/100 (%s). Recorded %d open ports, %d CVEs (%d critical), "
+                 "%s. Recorded %d open ports, %d CVEs (%d critical), "
                  "%d WARDEN IDS alerts, %d ARBITER domain observations (%d blocked), and %d AEGIS events. "
                  "Primary risk driver: %.120s.",
                  single->ip, single->device_type,
                  single->vendor[0] ? " / " : "", single->vendor,
-                 single->risk_total, dossier_risk_label(single->risk_grade),
+                 risk_buf,
                  single->open_ports_total, single->vuln_total, single->vuln_crit,
                  single->alert_total, single->domain_total, single->domain_blocked,
                  single->aegis_event_count, single->risk_reasons);
@@ -1500,9 +1506,13 @@ static int dos_export_html(FILE *fp, const DossierSnapshot *snap,
                 dos_fputs_html(fp, h->os_guess);
                 fputs("</span>", fp);
             }
-            fprintf(fp, "</td><td><span class=\"pill %s\">%d · %s</span></td>"
-                        "<td>%d ports · %d CVEs</td><td>%d alerts</td><td>%s%s%s%s</td></tr>\n",
-                    dos_grade_css(h->risk_grade), h->risk_total, dossier_risk_label(h->risk_grade),
+            if (h->risk_grade == DOSSIER_RISK_UNKNOWN) {
+                fprintf(fp, "</td><td><span class=\"pill info\">NOT MEASURED</span></td>");
+            } else {
+                fprintf(fp, "</td><td><span class=\"pill %s\">%d · %s</span></td>",
+                        dos_grade_css(h->risk_grade), h->risk_total, dossier_risk_label(h->risk_grade));
+            }
+            fprintf(fp, "<td>%d ports · %d CVEs</td><td>%d alerts</td><td>%s%s%s%s</td></tr>\n",
                     h->open_ports_total, h->vuln_total, h->alert_total,
                     h->is_gateway ? "GW " : "",
                     h->is_local ? "LOCAL " : "",
@@ -1540,8 +1550,12 @@ static int dos_export_html(FILE *fp, const DossierSnapshot *snap,
         if (h->mac[0]) { fputs(" · ", fp); dos_fputs_html(fp, h->mac); }
         if (h->vendor[0]) { fputs(" · ", fp); dos_fputs_html(fp, h->vendor); }
         if (h->os_guess[0]) { fputs(" · OS: ", fp); dos_fputs_html(fp, h->os_guess); }
-        fprintf(fp, "</div></div><div><span class=\"pill %s\" style=\"font-size:13px\">RISK %d/100 · %s</span></div></div>\n",
-                dos_grade_css(h->risk_grade), h->risk_total, dossier_risk_label(h->risk_grade));
+        if (h->risk_grade == DOSSIER_RISK_UNKNOWN) {
+            fputs("</div></div><div><span class=\"pill info\" style=\"font-size:13px\">RISK NOT MEASURED</span></div></div>\n", fp);
+        } else {
+            fprintf(fp, "</div></div><div><span class=\"pill %s\" style=\"font-size:13px\">RISK %d/100 · %s</span></div></div>\n",
+                    dos_grade_css(h->risk_grade), h->risk_total, dossier_risk_label(h->risk_grade));
+        }
 
         /* 4-component risk breakdown */
         fprintf(fp,
@@ -1751,14 +1765,35 @@ static int dos_export_md(FILE *fp, const DossierSnapshot *snap,
             snap->network_range[0] ? snap->network_range : "-",
             snap->local_iface[0] ? snap->local_iface : "-");
     if (single) {
-        fprintf(fp, "- **Scope:** Single Host (`%s` · Risk `%d/100` — **%s**)\n\n",
-                single->ip, single->risk_total, dossier_risk_label(single->risk_grade));
+        if (single->risk_grade == DOSSIER_RISK_UNKNOWN)
+            fprintf(fp, "- **Scope:** Single Host (`%s` · Risk **Not measured**)\n\n", single->ip);
+        else
+            fprintf(fp, "- **Scope:** Single Host (`%s` · Risk `%d/100` — **%s**)\n\n",
+                    single->ip, single->risk_total, dossier_risk_label(single->risk_grade));
     } else {
         fprintf(fp, "- **Scope:** Full Network (%d hosts · Posture **%s** · Avg Risk `%d/100` · Peak `%d/100`)\n\n",
                 snap->host_count, snap->posture_letter, snap->risk_avg, snap->risk_max);
     }
 
     fprintf(fp, "## Executive Summary\n\n%s\n\n", exec_txt);
+
+    if (opts->inc_compliance) {
+        DossierComplianceRow crows[20];
+        int cn = dossier_build_compliance(snap, crows, 20);
+        fprintf(fp, "## Compliance Control Matrix (CIS v8 · ISO 27001:2022 · NIS2 · KVKK)\n\n"
+                    "| Control Domain | CIS v8 | ISO 27001 | NIS2 / KVKK | Status | Evidence |\n"
+                    "|---|---|---|---|---|---|\n");
+        for (int ci = 0; ci < cn; ci++) {
+            fputs("| ", fp); dos_fputs_md(fp, crows[ci].domain);
+            fputs(" | `", fp); dos_fputs_md(fp, crows[ci].cis_v8);
+            fputs("` | `", fp); dos_fputs_md(fp, crows[ci].iso_27001);
+            fputs("` | `", fp); dos_fputs_md(fp, crows[ci].nis2_kvkk);
+            fputs("` | **", fp); dos_fputs_md(fp, crows[ci].status);
+            fputs("** | ", fp); dos_fputs_md(fp, crows[ci].evidence);
+            fputs(" |\n", fp);
+        }
+        fputc('\n', fp);
+    }
 
     if (!single) {
         fprintf(fp, "| Metric | Value |\n|---|---|\n");
@@ -1781,10 +1816,16 @@ static int dos_export_md(FILE *fp, const DossierSnapshot *snap,
             const DossierHost *h = &snap->hosts[i];
             fprintf(fp, "| `%s` | `%s` | ", h->ip, h->mac[0] ? h->mac : "-");
             dos_fputs_md(fp, h->vendor[0] ? h->vendor : h->device_type);
-            fprintf(fp, " | **%d** (%s) | %d / %d | %d | %s |\n",
-                    h->risk_total, dossier_risk_label(h->risk_grade),
-                    h->open_ports_total, h->vuln_total, h->alert_total,
-                    h->is_arp_blocked ? "ARP CUT" : (h->is_monitored ? "WATCHED" : "UNWATCHED"));
+            if (h->risk_grade == DOSSIER_RISK_UNKNOWN) {
+                fprintf(fp, " | Not measured | %d / %d | %d | %s |\n",
+                        h->open_ports_total, h->vuln_total, h->alert_total,
+                        h->is_arp_blocked ? "ARP CUT" : (h->is_monitored ? "WATCHED" : "UNWATCHED"));
+            } else {
+                fprintf(fp, " | **%d** (%s) | %d / %d | %d | %s |\n",
+                        h->risk_total, dossier_risk_label(h->risk_grade),
+                        h->open_ports_total, h->vuln_total, h->alert_total,
+                        h->is_arp_blocked ? "ARP CUT" : (h->is_monitored ? "WATCHED" : "UNWATCHED"));
+            }
         }
         fputc('\n', fp);
     }
@@ -1793,8 +1834,11 @@ static int dos_export_md(FILE *fp, const DossierSnapshot *snap,
     for (int i = 0; i < snap->host_count; i++) {
         const DossierHost *h = &snap->hosts[i];
         if (single && h != single) continue;
-        fprintf(fp, "### `%s` — %s (Risk: %d/100 · %s)\n\n",
-                h->ip, h->device_type, h->risk_total, dossier_risk_label(h->risk_grade));
+        if (h->risk_grade == DOSSIER_RISK_UNKNOWN)
+            fprintf(fp, "### `%s` — %s (Risk: Not measured)\n\n", h->ip, h->device_type);
+        else
+            fprintf(fp, "### `%s` — %s (Risk: %d/100 · %s)\n\n",
+                    h->ip, h->device_type, h->risk_total, dossier_risk_label(h->risk_grade));
         fprintf(fp, "- **Identity:** MAC `%s` · Vendor: %s · Hostname: %s · OS: %s\n",
                 h->mac[0] ? h->mac : "-", h->vendor[0] ? h->vendor : "-",
                 h->hostname[0] ? h->hostname : "-", h->os_guess[0] ? h->os_guess : "-");
@@ -1950,7 +1994,8 @@ static int dos_export_json(FILE *fp, const DossierSnapshot *snap,
         fputs(", \"hostname\": ", fp); dos_fputs_json(fp, h->hostname);
         fputs(", \"device_type\": ", fp); dos_fputs_json(fp, h->device_type);
         fputs(", \"os_guess\": ", fp); dos_fputs_json(fp, h->os_guess);
-        fprintf(fp, ",\n      \"risk\": {\"total\": %d, \"grade\": \"%s\", \"warden\": %d, \"sonar\": %d, \"reasons\": ",
+        fprintf(fp, ",\n      \"risk\": {\"measured\": %s, \"total\": %d, \"grade\": \"%s\", \"warden\": %d, \"sonar\": %d, \"reasons\": ",
+                h->risk_grade != DOSSIER_RISK_UNKNOWN ? "true" : "false",
                 h->risk_total, dossier_risk_label(h->risk_grade),
                 h->risk_warden, h->risk_sonar);
         dos_fputs_json(fp, h->risk_reasons);
@@ -2027,6 +2072,22 @@ static int dos_export_json(FILE *fp, const DossierSnapshot *snap,
             fputs(", \"host_ip\": ", fp); dos_fputs_json(fp, r->host_ip);
             fputs(", \"title\": ", fp); dos_fputs_json(fp, r->title);
             fputs(", \"action\": ", fp); dos_fputs_json(fp, r->action);
+            fputc('}', fp);
+        }
+    }
+    fputs("\n  ],\n  \"compliance\": [\n", fp);
+    if (opts->inc_compliance) {
+        DossierComplianceRow crows[20];
+        int cn = dossier_build_compliance(snap, crows, 20);
+        for (int ci = 0; ci < cn; ci++) {
+            if (ci > 0) fputs(",\n", fp);
+            fputs("    {\"domain\": ", fp); dos_fputs_json(fp, crows[ci].domain);
+            fputs(", \"cis_v8\": ", fp); dos_fputs_json(fp, crows[ci].cis_v8);
+            fputs(", \"iso_27001\": ", fp); dos_fputs_json(fp, crows[ci].iso_27001);
+            fputs(", \"nis2_kvkk\": ", fp); dos_fputs_json(fp, crows[ci].nis2_kvkk);
+            fputs(", \"status\": ", fp); dos_fputs_json(fp, crows[ci].status);
+            fputs(", \"evidence\": ", fp); dos_fputs_json(fp, crows[ci].evidence);
+            fputs(", \"remediation\": ", fp); dos_fputs_json(fp, crows[ci].remediation);
             fputc('}', fp);
         }
     }
@@ -2287,7 +2348,10 @@ static int dos_export_csv(FILE *fp, const DossierSnapshot *snap,
         dos_fputs_csv(fp, h->mac); fputc(',', fp);
         dos_fputs_csv(fp, h->hostname); fputc(',', fp);
         dos_fputs_csv(fp, h->vendor); fputc(',', fp);
-        fprintf(fp, "%d,", h->risk_total);
+        if (h->risk_grade == DOSSIER_RISK_UNKNOWN)
+            fputs("\"Not measured\",", fp);
+        else
+            fprintf(fp, "%d,", h->risk_total);
         dos_fputs_csv(fp, dossier_risk_label(h->risk_grade)); fputc(',', fp);
         dos_fputs_csv(fp, h->ids_status); fputc(',', fp);
         dos_fputs_csv(fp, h->device_type); fputc(',', fp);
@@ -2304,7 +2368,10 @@ static int dos_export_csv(FILE *fp, const DossierSnapshot *snap,
                 dos_fputs_csv(fp, h->mac); fputc(',', fp);
                 dos_fputs_csv(fp, h->hostname); fputc(',', fp);
                 dos_fputs_csv(fp, al->other_ip); fputc(',', fp);
-                fprintf(fp, "%d,", h->risk_total);
+                if (h->risk_grade == DOSSIER_RISK_UNKNOWN)
+            fputs("\"Not measured\",", fp);
+        else
+            fprintf(fp, "%d,", h->risk_total);
                 dos_fputs_csv(fp, dossier_risk_label(h->risk_grade)); fputc(',', fp);
                 dos_fputs_csv(fp, dossier_sev_label(al->sev_rank)); fputc(',', fp);
                 dos_fputs_csv(fp, al->sig_name); fputc(',', fp);
@@ -2520,56 +2587,129 @@ static void pdf_esc_text(const char *in, char *out, size_t sz) {
     out[j] = '\0';
 }
 
-/* Built-in native PDF 1.4 fallback when weasyprint/chromium/wkhtmltopdf are unavailable */
+static int dos_find_exe(const char *name, char *out, size_t out_sz) {
+    if (!name || !name[0] || !out || out_sz == 0) return -1;
+    static const char *dirs[] = { "/usr/bin", "/usr/local/bin", "/bin", "/snap/bin" };
+    for (size_t i = 0; i < sizeof(dirs) / sizeof(dirs[0]); i++) {
+        snprintf(out, out_sz, "%s/%s", dirs[i], name);
+        if (access(out, X_OK) == 0) return 0;
+    }
+    const char *path_env = getenv("PATH");
+    if (path_env && path_env[0]) {
+        const char *p = path_env;
+        while (*p) {
+            const char *colon = strchr(p, ':');
+            size_t dlen = colon ? (size_t)(colon - p) : strlen(p);
+            if (dlen > 0 && dlen + strlen(name) + 2 < out_sz) {
+                memcpy(out, p, dlen);
+                out[dlen] = '/';
+                snprintf(out + dlen + 1, out_sz - dlen - 1, "%s", name);
+                if (access(out, X_OK) == 0) return 0;
+            }
+            if (!colon) break;
+            p = colon + 1;
+        }
+    }
+    out[0] = '\0';
+    return -1;
+}
+
+/* Built-in multi-page native PDF 1.4 fallback when weasyprint/chromium/wkhtmltopdf are unavailable */
 static int dos_write_native_pdf(const char *pdf_path, const DossierSnapshot *snap,
                                 const DossierExportOpts *opts, const DossierHost *single) {
     FILE *f = fopen(pdf_path, "wb");
     if (!f) return -1;
-    char stream[8192];
-    size_t sp = 0;
+
+    int total_hosts = single ? 1 : snap->host_count;
+    const int per_first = 40;
+    const int per_next  = 46;
+    int pages = 1;
+    if (total_hosts > per_first) {
+        pages += (total_hosts - per_first + per_next - 1) / per_next;
+    }
+    if (pages > 128) pages = 128;
+
+    int total_objs = 3 + pages * 2; /* 1:Catalog, 2:Pages, 3:Font, then pairs (Page, Content) */
+    long *off = (long *)calloc((size_t)total_objs + 1, sizeof(long));
+    if (!off) { fclose(f); return -1; }
+
+    fputs("%PDF-1.4\n", f);
+    off[1] = ftell(f);
+    fputs("1 0 obj << /Type /Catalog /Pages 2 0 R >> endobj\n", f);
+
+    off[2] = ftell(f);
+    fprintf(f, "2 0 obj << /Type /Pages /Kids [");
+    for (int p = 0; p < pages; p++) {
+        fprintf(f, "%s%d 0 R", p ? " " : "", 4 + p * 2);
+    }
+    fprintf(f, "] /Count %d >> endobj\n", pages);
+
+    off[3] = ftell(f);
+    fputs("3 0 obj << /Type /Font /Subtype /Type1 /BaseFont /Helvetica >> endobj\n", f);
+
     char t1[160], t2[160], t3[160];
     pdf_esc_text(opts->title[0] ? opts->title : "Ashwire Security Report", t1, sizeof(t1));
     pdf_esc_text(opts->company[0] ? opts->company : "Ashwire SOC", t2, sizeof(t2));
     pdf_esc_text(opts->classification[0] ? opts->classification : "CONFIDENTIAL", t3, sizeof(t3));
 
-    int nw = snprintf(stream + sp, sizeof(stream) - sp,
-        "BT /F1 16 Tf 48 760 Td (%s) Tj /F1 10 Tf 0 -20 Td (%s | %s) Tj "
-        "0 -22 Td (Network: %s | Grade: %s | Hosts: %d | Alerts: %d | CVEs: %d [%d crit]) Tj ",
-        t1, t2, t3,
-        snap->network_range[0] ? snap->network_range : "LAN",
-        snap->posture_letter, snap->host_count, snap->total_alerts,
-        snap->total_vulns, snap->total_crit_vulns);
-    if (nw > 0) sp += ((size_t)nw < sizeof(stream) - sp) ? (size_t)nw : (sizeof(stream) - 1 - sp);
+    int h_idx = 0;
+    for (int p = 0; p < pages; p++) {
+        int page_obj = 4 + p * 2;
+        int cont_obj = 5 + p * 2;
+        char stream[16384];
+        size_t sp = 0;
+        int nw = 0;
+        if (p == 0) {
+            nw = snprintf(stream + sp, sizeof(stream) - sp,
+                "BT /F1 15 Tf 44 760 Td (%s) Tj /F1 9 Tf 0 -18 Td (%s | %s | Page 1/%d) Tj "
+                "0 -18 Td (Network: %s | Grade: %s | Hosts: %d | Alerts: %d | CVEs: %d [%d crit]) Tj 0 -10 Td () Tj ",
+                t1, t2, t3, pages,
+                snap->network_range[0] ? snap->network_range : "LAN",
+                snap->posture_letter, snap->host_count, snap->total_alerts,
+                snap->total_vulns, snap->total_crit_vulns);
+        } else {
+            nw = snprintf(stream + sp, sizeof(stream) - sp,
+                "BT /F1 9 Tf 44 760 Td (%s - Hosts continued | Page %d/%d) Tj 0 -10 Td () Tj ",
+                t1, p + 1, pages);
+        }
+        if (nw > 0 && (size_t)nw < sizeof(stream) - sp) sp += (size_t)nw;
 
-    int maxh = single ? 1 : (snap->host_count < 24 ? snap->host_count : 24);
-    for (int i = 0; i < maxh && sp + 200 < sizeof(stream); i++) {
-        const DossierHost *h = single ? single : &snap->hosts[i];
-        char line[192], esc[256];
-        snprintf(line, sizeof(line), "%.45s  (%.48s)  Risk:%d/100  Ports:%d  CVEs:%d  Alerts:%d",
-                 h->ip, h->hostname[0] ? h->hostname : h->device_type,
-                 h->risk_total, h->open_ports_total, h->vuln_total, h->alert_total);
-        pdf_esc_text(line, esc, sizeof(esc));
-        nw = snprintf(stream + sp, sizeof(stream) - sp, "0 -15 Td (%s) Tj ", esc);
-        if (nw > 0 && sp + (size_t)nw < sizeof(stream)) sp += (size_t)nw;
-        else break;
-    }
-    if (sp + 4 < sizeof(stream)) {
-        nw = snprintf(stream + sp, sizeof(stream) - sp, "ET\n");
-        if (nw > 0 && sp + (size_t)nw < sizeof(stream)) sp += (size_t)nw;
+        int limit = (p == 0) ? per_first : per_next;
+        for (int row = 0; row < limit && h_idx < total_hosts && sp + 240 < sizeof(stream); row++, h_idx++) {
+            const DossierHost *h = single ? single : &snap->hosts[h_idx];
+            char line[224], esc[280], rstr[32];
+            if (h->risk_grade == DOSSIER_RISK_UNKNOWN)
+                snprintf(rstr, sizeof(rstr), "Not measured");
+            else
+                snprintf(rstr, sizeof(rstr), "%d/100 (%s)", h->risk_total, dossier_risk_label(h->risk_grade));
+            snprintf(line, sizeof(line), "%.45s  (%.40s)  Risk:%s  Ports:%d  CVEs:%d  Alerts:%d",
+                     h->ip, h->hostname[0] ? h->hostname : h->device_type,
+                     rstr, h->open_ports_total, h->vuln_total, h->alert_total);
+            pdf_esc_text(line, esc, sizeof(esc));
+            nw = snprintf(stream + sp, sizeof(stream) - sp, "0 -15 Td (%s) Tj ", esc);
+            if (nw > 0 && sp + (size_t)nw < sizeof(stream)) sp += (size_t)nw;
+            else break;
+        }
+        if (sp + 4 < sizeof(stream)) {
+            nw = snprintf(stream + sp, sizeof(stream) - sp, "ET\n");
+            if (nw > 0 && sp + (size_t)nw < sizeof(stream)) sp += (size_t)nw;
+        }
+
+        off[page_obj] = ftell(f);
+        fprintf(f, "%d 0 obj << /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] "
+                   "/Resources << /Font << /F1 3 0 R >> >> /Contents %d 0 R >> endobj\n",
+                page_obj, cont_obj);
+        off[cont_obj] = ftell(f);
+        fprintf(f, "%d 0 obj << /Length %zu >> stream\n%sendstream\nendobj\n",
+                cont_obj, sp, stream);
     }
 
-    long off[6];
-    fputs("%PDF-1.4\n", f);
-    off[1] = ftell(f); fputs("1 0 obj << /Type /Catalog /Pages 2 0 R >> endobj\n", f);
-    off[2] = ftell(f); fputs("2 0 obj << /Type /Pages /Kids [3 0 R] /Count 1 >> endobj\n", f);
-    off[3] = ftell(f); fputs("3 0 obj << /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F1 4 0 R >> >> /Contents 5 0 R >> endobj\n", f);
-    off[4] = ftell(f); fputs("4 0 obj << /Type /Font /Subtype /Type1 /BaseFont /Helvetica >> endobj\n", f);
-    off[5] = ftell(f);
-    fprintf(f, "5 0 obj << /Length %zu >> stream\n%sendstream\nendobj\n", sp, stream);
     long xref = ftell(f);
-    fputs("xref\n0 6\n0000000000 65535 f \n", f);
-    for (int i = 1; i <= 5; i++) fprintf(f, "%010ld 00000 n \n", off[i]);
-    fprintf(f, "trailer << /Size 6 /Root 1 0 R >>\nstartxref\n%ld\n%%%%EOF\n", xref);
+    fprintf(f, "xref\n0 %d\n0000000000 65535 f \n", total_objs + 1);
+    for (int i = 1; i <= total_objs; i++) fprintf(f, "%010ld 00000 n \n", off[i]);
+    fprintf(f, "trailer << /Size %d /Root 1 0 R >>\nstartxref\n%ld\n%%%%EOF\n",
+            total_objs + 1, xref);
+    free(off);
     fclose(f);
     return 0;
 }
@@ -2675,21 +2815,25 @@ int dossier_export_report(const DossierSnapshot *snap,
         int pdf_ok = -1;
         /* Guard against leading '-' argument injection into external CLI tools */
         if (full[0] != '-' && tmp_html[0] != '-') {
-            if (access("/usr/bin/weasyprint", X_OK) == 0) {
-                char *av[] = {"/usr/bin/weasyprint", tmp_html, full, NULL};
+            char exe[256] = "";
+            if (dos_find_exe("weasyprint", exe, sizeof(exe)) == 0) {
+                char *av[] = {exe, tmp_html, full, NULL};
                 pdf_ok = dos_exec_pdf_tool(av);
             }
-            if (pdf_ok != 0 && access("/usr/bin/wkhtmltopdf", X_OK) == 0) {
-                char *av[] = {"/usr/bin/wkhtmltopdf", "--quiet", tmp_html, full, NULL};
+            if (pdf_ok != 0 && dos_find_exe("wkhtmltopdf", exe, sizeof(exe)) == 0) {
+                char *av[] = {exe, "--quiet", tmp_html, full, NULL};
                 pdf_ok = dos_exec_pdf_tool(av);
             }
-            if (pdf_ok != 0 && access("/usr/bin/chromium", X_OK) == 0) {
-                char pdf_arg[460], url_arg[460];
-                snprintf(pdf_arg, sizeof(pdf_arg), "--print-to-pdf=%s", full);
-                snprintf(url_arg, sizeof(url_arg), "file://%s", tmp_html);
-                char *av[] = {"/usr/bin/chromium", "--headless", "--disable-gpu",
-                              pdf_arg, url_arg, NULL};
-                pdf_ok = dos_exec_pdf_tool(av);
+            static const char *chromes[] = { "google-chrome", "chromium", "chromium-browser" };
+            for (size_t ci = 0; pdf_ok != 0 && ci < sizeof(chromes) / sizeof(chromes[0]); ci++) {
+                if (dos_find_exe(chromes[ci], exe, sizeof(exe)) == 0) {
+                    char pdf_arg[460], url_arg[460];
+                    snprintf(pdf_arg, sizeof(pdf_arg), "--print-to-pdf=%s", full);
+                    snprintf(url_arg, sizeof(url_arg), "file://%s", tmp_html);
+                    char *av[] = {exe, "--headless", "--disable-gpu", "--no-sandbox",
+                                  pdf_arg, url_arg, NULL};
+                    pdf_ok = dos_exec_pdf_tool(av);
+                }
             }
         }
         unlink(tmp_html);

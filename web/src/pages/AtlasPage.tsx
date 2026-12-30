@@ -47,6 +47,26 @@ interface EdgeRuntime {
   phase: number;
 }
 
+function nodeStableKey(n: AtlasNode): string {
+  return n.key || n.ip || String(n.id);
+}
+
+function disposeObject3D(root: THREE.Object3D): void {
+  root.traverse((obj) => {
+    const anyObj = obj as THREE.Mesh | THREE.LineSegments;
+    if (anyObj.geometry) {
+      anyObj.geometry.dispose();
+    }
+    if (anyObj.material) {
+      if (Array.isArray(anyObj.material)) {
+        for (const m of anyObj.material) m.dispose();
+      } else {
+        anyObj.material.dispose();
+      }
+    }
+  });
+}
+
 function isWanNode(n: AtlasNode): boolean {
   return n.kind === 0 || n.label.toUpperCase().includes('INTERNET') || n.label.toUpperCase().includes('WAN');
 }
@@ -315,7 +335,7 @@ function buildNodeMesh(n: AtlasNode): {
     new THREE.MeshBasicMaterial({ visible: false }),
   );
   hitMesh.position.y = wan || ext ? 0 : 0.95;
-  hitMesh.userData = { nodeId: n.id };
+  hitMesh.userData = { nodeKey: nodeStableKey(n) };
   group.add(hitMesh);
 
   return { group, hitMesh, ringMesh, selectRing, labelHeight, spinPart };
@@ -342,7 +362,7 @@ export function AtlasPage({ status, isAdmin, onNavigate }: AtlasPageProps) {
 
   const [search, setSearch] = useState('');
   const [filterCat, setFilterCat] = useState<FilterCat>('all');
-  const [selectedId, setSelectedId] = useState<number | null>(null);
+  const [selectedKey, setSelectedKey] = useState<string | null>(null);
   const [hovered, setHovered] = useState<AtlasNode | null>(null);
   const [geoInfo, setGeoInfo] = useState<{ country: string; org: string; asn: string } | null>(null);
   const [busyAction, setBusyAction] = useState(false);
@@ -374,11 +394,11 @@ export function AtlasPage({ status, isAdmin, onNavigate }: AtlasPageProps) {
     camera: THREE.PerspectiveCamera;
     renderer: THREE.WebGLRenderer;
     worldGroup: THREE.Group;
-    nodeMap: Map<number, NodeRuntime>;
+    nodeMap: Map<string, NodeRuntime>;
     edgeList: EdgeRuntime[];
     hitMeshes: THREE.Object3D[];
     raycaster: THREE.Raycaster;
-    labelEls: Map<number, HTMLDivElement>;
+    labelEls: Map<string, HTMLDivElement>;
   } | null>(null);
 
   // Keep reactive options synced to the 60fps loop without rebuilding WebGL context
@@ -386,19 +406,19 @@ export function AtlasPage({ status, isAdmin, onNavigate }: AtlasPageProps) {
     liveTraffic: true,
     autoSpin: false,
     labelMode: 'all' as 'all' | 'threats' | 'off',
-    selectedId: null as number | null,
-    hoveredId: null as number | null,
+    selectedKey: null as string | null,
+    hoveredKey: null as string | null,
   });
 
   useEffect(() => {
     optsRef.current.liveTraffic = liveTraffic;
     optsRef.current.autoSpin = autoSpin;
     optsRef.current.labelMode = labelMode;
-    optsRef.current.selectedId = selectedId;
-  }, [liveTraffic, autoSpin, labelMode, selectedId]);
+    optsRef.current.selectedKey = selectedKey;
+  }, [liveTraffic, autoSpin, labelMode, selectedKey]);
 
   useEffect(() => {
-    optsRef.current.hoveredId = hovered?.id ?? null;
+    optsRef.current.hoveredKey = hovered ? nodeStableKey(hovered) : null;
   }, [hovered]);
 
   const loadGraph = useCallback(() => {
@@ -415,36 +435,40 @@ export function AtlasPage({ status, isAdmin, onNavigate }: AtlasPageProps) {
   }, [loadGraph]);
 
   const selected = useMemo(
-    () => (selectedId !== null ? graph?.nodes.find((n) => n.id === selectedId) ?? null : null),
-    [graph, selectedId],
+    () => (selectedKey !== null ? graph?.nodes.find((n) => nodeStableKey(n) === selectedKey) ?? null : null),
+    [graph, selectedKey],
   );
 
-  const flyToNode = useCallback((node: AtlasNode | null) => {
-    setSelectedId(node ? node.id : null);
-    setGeoInfo(null);
-    if (!node) return;
+  const flyToNode = useCallback(
+    (node: AtlasNode | null) => {
+      const key = node ? nodeStableKey(node) : null;
+      setSelectedKey(key);
+      setGeoInfo(null);
+      if (!node || !key) return;
 
-    const rt = sceneRefs.current?.nodeMap.get(node.id);
-    if (rt) {
-      camStateRef.current.goalTarget.copy(rt.pos);
-      camStateRef.current.goalDist = isWanNode(node) ? 18 : 14;
-      if (!isWanNode(node) && !isExtNode(node)) {
-        // Angle camera from outside inward so elevated WAN globe stays behind target, never blocking view
-        const ang = Math.atan2(rt.pos.x, rt.pos.z);
-        if (Number.isFinite(ang) && (Math.abs(rt.pos.x) > 0.2 || Math.abs(rt.pos.z) > 0.2)) {
-          camStateRef.current.goalYaw = ang + 0.35;
+      const rt = sceneRefs.current?.nodeMap.get(key);
+      if (rt) {
+        camStateRef.current.goalTarget.copy(rt.pos);
+        camStateRef.current.goalDist = isWanNode(node) ? 18 : 14;
+        if (!isWanNode(node) && !isExtNode(node)) {
+          // Angle camera from outside inward so elevated WAN globe stays behind target, never blocking view
+          const ang = Math.atan2(rt.pos.x, rt.pos.z);
+          if (Number.isFinite(ang) && (Math.abs(rt.pos.x) > 0.2 || Math.abs(rt.pos.z) > 0.2)) {
+            camStateRef.current.goalYaw = ang + 0.35;
+          }
+          camStateRef.current.goalPitch = 0.48;
         }
-        camStateRef.current.goalPitch = 0.48;
       }
-    }
 
-    if (node.ip && !isWanNode(node)) {
-      api
-        .post<{ country: string; org: string; asn: string }>(`/api/atlas/geoip/${encodeURIComponent(node.ip)}`)
-        .then(setGeoInfo)
-        .catch(() => {});
-    }
-  }, []);
+      if (isAdmin && node.ip && !isWanNode(node) && isExtNode(node)) {
+        api
+          .post<{ country: string; org: string; asn: string }>(`/api/atlas/geoip/${encodeURIComponent(node.ip)}`)
+          .then(setGeoInfo)
+          .catch(() => {});
+      }
+    },
+    [isAdmin],
+  );
 
   const resetCamera = useCallback((mode: '3d' | 'top' = viewMode) => {
     camStateRef.current.goalTarget.set(0, 1.2, 0);
@@ -543,11 +567,11 @@ export function AtlasPage({ status, isAdmin, onNavigate }: AtlasPageProps) {
     const worldGroup = new THREE.Group();
     scene.add(worldGroup);
 
-    const nodeMap = new Map<number, NodeRuntime>();
+    const nodeMap = new Map<string, NodeRuntime>();
     const edgeList: EdgeRuntime[] = [];
     const hitMeshes: THREE.Object3D[] = [];
     const raycaster = new THREE.Raycaster();
-    const labelEls = new Map<number, HTMLDivElement>();
+    const labelEls = new Map<string, HTMLDivElement>();
 
     sceneRefs.current = {
       scene,
@@ -602,12 +626,12 @@ export function AtlasPage({ status, isAdmin, onNavigate }: AtlasPageProps) {
       camera.lookAt(cs.target);
 
       // Animate node spin parts + selection/hover rings
-      for (const [id, rt] of nodeMap.entries()) {
+      for (const [key, rt] of nodeMap.entries()) {
         if (rt.spinPart) {
           rt.spinPart.rotation.y = tSec * 0.35;
         }
-        const isSel = opts.selectedId === id;
-        const isHov = opts.hoveredId === id;
+        const isSel = opts.selectedKey === key;
+        const isHov = opts.hoveredKey === key;
         const selMat = rt.selectRing.material as THREE.MeshBasicMaterial;
         if (isSel) {
           selMat.opacity = 0.72 + Math.sin(tSec * 5.0) * 0.22;
@@ -637,12 +661,12 @@ export function AtlasPage({ status, isAdmin, onNavigate }: AtlasPageProps) {
       // Project crisp HTML pill labels directly without React state re-renders
       const w = stage.clientWidth;
       const h = stage.clientHeight;
-      for (const [id, rt] of nodeMap.entries()) {
-        const el = labelEls.get(id);
+      for (const [key, rt] of nodeMap.entries()) {
+        const el = labelEls.get(key);
         if (!el) continue;
         const n = rt.node;
-        const isSel = opts.selectedId === id;
-        const isHov = opts.hoveredId === id;
+        const isSel = opts.selectedKey === key;
+        const isHov = opts.hoveredKey === key;
         const show =
           isSel ||
           isHov ||
@@ -681,6 +705,8 @@ export function AtlasPage({ status, isAdmin, onNavigate }: AtlasPageProps) {
       window.cancelAnimationFrame(raf);
       window.cancelAnimationFrame(resizeRaf);
       ro.disconnect();
+      disposeObject3D(worldGroup);
+      disposeObject3D(floorGroup);
       renderer.dispose();
       sceneRefs.current = null;
     };
@@ -692,9 +718,10 @@ export function AtlasPage({ status, isAdmin, onNavigate }: AtlasPageProps) {
     const labelsLayer = labelsLayerRef.current;
     if (!sr || !labelsLayer) return;
 
-    // Clear previous world children & labels
+    // Dispose GPU geometries & materials before clearing previous world children
     while (sr.worldGroup.children.length > 0) {
       const child = sr.worldGroup.children[0];
+      disposeObject3D(child);
       sr.worldGroup.remove(child);
     }
     sr.nodeMap.clear();
@@ -754,7 +781,8 @@ export function AtlasPage({ status, isAdmin, onNavigate }: AtlasPageProps) {
       built.group.position.set(x, y, z);
       sr.worldGroup.add(built.group);
 
-      sr.nodeMap.set(n.id, {
+      const nkey = nodeStableKey(n);
+      sr.nodeMap.set(nkey, {
         node: n,
         ...built,
         pos: new THREE.Vector3(x, y, z),
@@ -778,14 +806,20 @@ export function AtlasPage({ status, isAdmin, onNavigate }: AtlasPageProps) {
                 ? n.domain || n.org || n.ip
                 : `${n.ip}${n.risk_score >= RISK_HIGH ? ` · R${n.risk_score}` : ''}`;
       labelsLayer.appendChild(div);
-      sr.labelEls.set(n.id, div);
+      sr.labelEls.set(nkey, div);
     });
 
+    const idToKey = new Map<number, string>();
+    for (const n of nodes) idToKey.set(n.id, nodeStableKey(n));
+
     // Build 3D curved Bezier arcs + flowing packet pulse orbs
-    const pulseGeo = new THREE.SphereGeometry(0.16, 10, 10);
+    const pulseGeo = edges.length > 0 ? new THREE.SphereGeometry(0.16, 10, 10) : null;
     edges.forEach((e, idx) => {
-      const a = sr.nodeMap.get(e.src);
-      const b = sr.nodeMap.get(e.dst);
+      if (!pulseGeo) return;
+      const aKey = idToKey.get(e.src);
+      const bKey = idToKey.get(e.dst);
+      const a = aKey ? sr.nodeMap.get(aKey) : undefined;
+      const b = bKey ? sr.nodeMap.get(bKey) : undefined;
       if (!a || !b) return;
 
       const pA = a.pos.clone();
@@ -836,8 +870,8 @@ export function AtlasPage({ status, isAdmin, onNavigate }: AtlasPageProps) {
     sr.raycaster.setFromCamera(new THREE.Vector2(nx, ny), sr.camera);
     const hits = sr.raycaster.intersectObjects(sr.hitMeshes, false);
     if (hits.length === 0) return null;
-    const nodeId = hits[0].object.userData?.nodeId;
-    return sr.nodeMap.get(nodeId)?.node ?? null;
+    const nodeKey = hits[0].object.userData?.nodeKey as string | undefined;
+    return nodeKey ? sr.nodeMap.get(nodeKey)?.node ?? null : null;
   }
 
   function onPointerDown(e: React.PointerEvent<HTMLCanvasElement>) {
@@ -858,7 +892,9 @@ export function AtlasPage({ status, isAdmin, onNavigate }: AtlasPageProps) {
     const d = dragRef.current;
     if (d.mode === 'none') {
       const hit = raycastNode(e.clientX, e.clientY);
-      setHovered((prev) => (prev?.id === hit?.id ? prev : hit));
+      setHovered((prev) =>
+        (prev ? nodeStableKey(prev) : null) === (hit ? nodeStableKey(hit) : null) ? prev : hit,
+      );
       return;
     }
     const dx = e.clientX - d.sx;
@@ -1201,11 +1237,11 @@ export function AtlasPage({ status, isAdmin, onNavigate }: AtlasPageProps) {
                   </span>
                 </div>
                 <div className="kpi-card atlas-kpi-card">
-                  <span className="kpi-label">With alerts</span>
+                  <span className="kpi-label">Threat hosts</span>
                   <span className="kpi-value atlas-kpi-num atlas-kpi-ember">
                     {graph?.summary.threat_nodes ?? 0}
                   </span>
-                  <span className="kpi-sub">devices and outside addresses</span>
+                  <span className="kpi-sub">high alerts, attacks or crit CVEs</span>
                 </div>
                 <div className="kpi-card atlas-kpi-card">
                   <span className="kpi-label">Blocked</span>
@@ -1346,7 +1382,7 @@ export function AtlasPage({ status, isAdmin, onNavigate }: AtlasPageProps) {
             /* MODE 2: WAN GLOBE INSPECTOR */
             <>
               <div className="panel-head-plain">
-                <button type="button" className="btn btn-sm" onClick={() => setSelectedId(null)}>
+                <button type="button" className="btn btn-sm" onClick={() => setSelectedKey(null)}>
                   <ArrowLeft size={13} /> Overview
                 </button>
                 <span className="pill pill-amber">
@@ -1417,7 +1453,7 @@ export function AtlasPage({ status, isAdmin, onNavigate }: AtlasPageProps) {
             /* MODE 3: EXTERNAL NODE INSPECTOR */
             <>
               <div className="panel-head-plain">
-                <button type="button" className="btn btn-sm" onClick={() => setSelectedId(null)}>
+                <button type="button" className="btn btn-sm" onClick={() => setSelectedKey(null)}>
                   <ArrowLeft size={13} /> Overview
                 </button>
                 <span className="pill pill-steel">External</span>
@@ -1480,21 +1516,23 @@ export function AtlasPage({ status, isAdmin, onNavigate }: AtlasPageProps) {
               )}
 
               <div className="atlas-actions-stack">
-                <button
-                  type="button"
-                  className="btn btn-sm"
-                  onClick={() =>
-                    api
-                      .post<{ country: string; org: string; asn: string }>(`/api/atlas/geoip/${encodeURIComponent(selected.ip)}`)
-                      .then((r) => {
-                        setGeoInfo(r);
-                        push(`GeoIP refreshed for ${selected.ip}`);
-                      })
-                      .catch((err) => push(err.message, 'error'))
-                  }
-                >
-                  <Globe size={12} /> Lookup GeoIP
-                </button>
+                {isAdmin && (
+                  <button
+                    type="button"
+                    className="btn btn-sm"
+                    onClick={() =>
+                      api
+                        .post<{ country: string; org: string; asn: string }>(`/api/atlas/geoip/${encodeURIComponent(selected.ip)}`)
+                        .then((r) => {
+                          setGeoInfo(r);
+                          push(`GeoIP refreshed for ${selected.ip}`);
+                        })
+                        .catch((err) => push(err.message, 'error'))
+                    }
+                  >
+                    <Globe size={12} /> Lookup GeoIP
+                  </button>
+                )}
                 {isAdmin && (
                   <button
                     type="button"
@@ -1518,7 +1556,7 @@ export function AtlasPage({ status, isAdmin, onNavigate }: AtlasPageProps) {
             /* MODE 4: LAN NODE FULL INSPECTOR */
             <>
               <div className="panel-head-plain">
-                <button type="button" className="btn btn-sm" onClick={() => setSelectedId(null)}>
+                <button type="button" className="btn btn-sm" onClick={() => setSelectedKey(null)}>
                   <ArrowLeft size={13} /> Overview
                 </button>
                 <span className={`pill ${isThreatNode(selected) || selected.is_blocked ? 'pill-critical' : 'pill-amber'}`}>

@@ -175,6 +175,12 @@ export function WardenPage({
   const paramRef = useRef(param);
   paramRef.current = param;
   useEffect(() => {
+    if (!param) return;
+    if (param.startsWith('kql:')) {
+      setMainTab('traffic');
+      setLogQ(param.slice(4));
+      return;
+    }
     if (!/^\d+$/.test(param)) {
       setIpFilter(param);
       return;

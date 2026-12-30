@@ -372,7 +372,7 @@ int atlas_mmdb_is_loaded(const AtlasMmdb *db) {
     return (db && db->buf && db->node_count > 0) ? 1 : 0;
 }
 
-int atlas_mmdb_lookup(AtlasMmdb *db, const char *ipv4,
+int atlas_mmdb_lookup(AtlasMmdb *db, const char *ip,
                       char *country, size_t country_sz,
                       char *city, size_t city_sz,
                       char *isp, size_t isp_sz,
@@ -381,19 +381,37 @@ int atlas_mmdb_lookup(AtlasMmdb *db, const char *ipv4,
     if (city && city_sz) city[0] = '\0';
     if (isp && isp_sz) isp[0] = '\0';
     if (asn && asn_sz) asn[0] = '\0';
-    if (!atlas_mmdb_is_loaded(db) || !ipv4 || !ipv4[0]) return -1;
+    if (!atlas_mmdb_is_loaded(db) || !ip || !ip[0]) return -1;
 
-    struct in_addr in;
-    if (inet_pton(AF_INET, ipv4, &in) != 1) return -1;
     unsigned char addr[16];
-    int bits;
-    if (db->ip_version == 6) {
-        memset(addr, 0, 12);
-        memcpy(addr + 12, &in, 4);
-        bits = 128;
+    int bits = 0;
+    struct in_addr in4;
+    struct in6_addr in6;
+    if (inet_pton(AF_INET, ip, &in4) == 1) {
+        if (db->ip_version == 6) {
+            memset(addr, 0, 12);
+            memcpy(addr + 12, &in4, 4);
+            bits = 128;
+        } else {
+            memcpy(addr, &in4, 4);
+            bits = 32;
+        }
+    } else if (inet_pton(AF_INET6, ip, &in6) == 1) {
+        if (db->ip_version == 6) {
+            memcpy(addr, &in6, 16);
+            bits = 128;
+        } else {
+            /* IPv4-mapped IPv6 (::ffff:a.b.c.d) can still query IPv4-only MMDBs */
+            static const unsigned char v4map[12] = {0,0,0,0,0,0,0,0,0,0,0xff,0xff};
+            if (memcmp(&in6, v4map, 12) == 0) {
+                memcpy(addr, ((const unsigned char *)&in6) + 12, 4);
+                bits = 32;
+            } else {
+                return -1;
+            }
+        }
     } else {
-        memcpy(addr, &in, 4);
-        bits = 32;
+        return -1;
     }
 
     uint32_t node = 0;

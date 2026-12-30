@@ -78,834 +78,83 @@ typedef struct {
 } SvcEntry;
 
 static const SvcEntry g_services[] = {
-    /* 0-100 */
-    {1,"tcpmux",NULL,0},{5,"rje",NULL,0},{7,"echo",NULL,0},
-    {9,"discard",NULL,0},{11,"systat",NULL,0},{13,"daytime",NULL,0},
+    /* Well-known IANA ports (1-1023) */
+    {7,"echo",NULL,0},{9,"discard",NULL,0},{13,"daytime",NULL,0},
     {17,"qotd",NULL,0},{19,"chargen",NULL,0},{20,"ftp-data",NULL,0},
     {21,"ftp","vsftpd",0},{22,"ssh","OpenSSH",0},{23,"telnet","Telnet",0},
-    {25,"smtp","Postfix",0},{37,"time",NULL,0},{39,"rip",NULL,0},
-    {42,"nameserver",NULL,0},{43,"whois",NULL,0},{49,"tacacs",NULL,0},
-    {53,"dns","BIND",0},{67,"dhcp-server",NULL,0},{68,"dhcp-client",NULL,0},
-    {69,"tftp",NULL,0},{70,"gopher",NULL,0},{79,"finger",NULL,0},
-    {80,"http","Apache httpd",0},{81,"http-alt",NULL,0},{82,"http-alt",NULL,0},
-    {83,"http-alt",NULL,0},{84,"http-alt",NULL,0},{85,"http-alt",NULL,0},
-    {88,"kerberos",NULL,0},{89,"http-alt",NULL,0},{90,"http-alt",NULL,0},
-    {99,"metagram",NULL,0},
-    /* 100-200 */
-    {101,"hostname",NULL,0},{102,"iso-tsap",NULL,0},{105,"csnet-ns",NULL,0},
-    {106,"pop3pw",NULL,0},{107,"rtelnet",NULL,0},{109,"pop2",NULL,0},
+    {25,"smtp","Postfix",0},{37,"time",NULL,0},{42,"nameserver",NULL,0},
+    {43,"whois",NULL,0},{49,"tacacs",NULL,0},{53,"dns","BIND",0},
+    {67,"dhcp-server",NULL,0},{68,"dhcp-client",NULL,0},{69,"tftp",NULL,0},
+    {70,"gopher",NULL,0},{79,"finger",NULL,0},{80,"http","Apache httpd",0},
+    {81,"http-alt",NULL,0},{88,"kerberos",NULL,0},{102,"iso-tsap",NULL,0},
     {110,"pop3","Dovecot",0},{111,"rpcbind",NULL,0},{113,"ident",NULL,0},
     {119,"nntp",NULL,0},{123,"ntp","ntpd",0},{135,"msrpc","Microsoft RPC",0},
     {137,"netbios-ns",NULL,0},{138,"netbios-dgm",NULL,0},
     {139,"netbios-ssn","Samba",0},{143,"imap","Dovecot",0},
-    {161,"snmp","net-snmp",0},{162,"snmp-trap",NULL,0},
-    {177,"xdmcp",NULL,0},{179,"bgp",NULL,0},{194,"irc",NULL,0},
-    {199,"smux",NULL,0},
-    /* 200-500 */
-    {201,"at-rtmp",NULL,0},{209,"qmtp",NULL,0},{210,"z39.50",NULL,0},
-    {213,"ipx",NULL,0},{220,"imap3",NULL,0},{245,"link",NULL,0},
-    {256,"fw1-secure",NULL,0},{257,"fw1-admin",NULL,0},
-    {259,"esro-gen",NULL,0},{264,"bgmp",NULL,0},{280,"http-mgmt",NULL,0},
-    {300,"thinwire",NULL,0},{308,"novak-http",NULL,0},
-    {311,"ossec",NULL,0},{350,"matip-type-a",NULL,0},
-    {351,"matip-type-b",NULL,0},{366,"odmr",NULL,0},
-    {369,"rpc2portmap",NULL,0},{370,"codaauth2",NULL,0},
-    {371,"clearcase",NULL,0},{383,"hp-alarm-mgr",NULL,0},
-    {384,"arns",NULL,0},{387,"aurp",NULL,0},{389,"ldap","OpenLDAP",0},
-    {399,"digi",NULL,0},{401,"ups",NULL,0},{402,"genie",NULL,0},
-    {406,"imsp",NULL,0},{407,"timbuktu",NULL,0},
-    {416,"silverplatter",NULL,0},{425,"icad",NULL,0},
-    {427,"svrloc",NULL,0},{434,"mobileip-agent",NULL,0},
-    {435,"mobilip-mn",NULL,0},{443,"https","Apache httpd",1},
-    {444,"snpp",NULL,0},{445,"microsoft-ds","Samba",0},
-    {446,"ddm-rdb",NULL,0},{447,"ddm-dfm",NULL,0},
-    {448,"ddm-ssl",NULL,0},{449,"as-servermap",NULL,0},
-    {464,"kpasswd",NULL,0},{465,"smtps","Postfix",1},
-    {475,"tcpnethaspsrv",NULL,0},{491,"go-login",NULL,0},
-    {497,"dantz",NULL,0},{500,"isakmp",NULL,0},
-    /* 500-1000 */
+    {161,"snmp","net-snmp",0},{162,"snmp-trap",NULL,0},{177,"xdmcp",NULL,0},
+    {179,"bgp",NULL,0},{194,"irc",NULL,0},{199,"smux",NULL,0},
+    {264,"bgmp",NULL,0},{389,"ldap","OpenLDAP",0},{427,"svrloc",NULL,0},
+    {443,"https","Apache httpd",1},{445,"microsoft-ds","Samba",0},
+    {464,"kpasswd",NULL,0},{465,"smtps","Postfix",1},{500,"isakmp",NULL,0},
     {502,"modbus","Modbus",0},{512,"exec",NULL,0},{513,"login",NULL,0},
-    {514,"syslog","rsyslog",0},{515,"printer","CUPS",0},
-    {517,"talk",NULL,0},{518,"ntalk",NULL,0},{520,"efs",NULL,0},
-    {521,"ripng",NULL,0},{522,"ulp",NULL,0},{523,"ibm-db2",NULL,0},
-    {524,"ncp",NULL,0},{525,"timed",NULL,0},{526,"tempo",NULL,0},
-    {529,"irc-serv",NULL,0},{530,"courier",NULL,0},{531,"chat",NULL,0},
-    {532,"netnews",NULL,0},{533,"netwall",NULL,0},{534,"mm-admin",NULL,0},
-    {537,"netmap",NULL,0},{538,"gdomap",NULL,0},{540,"uucp",NULL,0},
-    {541,"uucp-rlogin",NULL,0},{542,"commerce",NULL,0},
-    {543,"klogin",NULL,0},{544,"kshell",NULL,0},{545,"ekshell",NULL,0},
+    {514,"syslog","rsyslog",0},{515,"printer","CUPS",0},{520,"rip",NULL,0},
     {546,"dhcpv6-client",NULL,0},{547,"dhcpv6-server",NULL,0},
-    {548,"afpovertcp","Apple File Sharing",0},
-    {549,"idfp",NULL,0},{550,"new-rwho",NULL,0},{551,"cybercash",NULL,0},
-    {552,"deviceshare",NULL,0},{553,"pirp",NULL,0},
-    {554,"rtsp",NULL,0},{555,"dsf",NULL,0},{556,"remotefs",NULL,0},
-    {557,"openvms-sysipc",NULL,0},{558,"sdnskmp",NULL,0},
-    {559,"teedtap",NULL,0},{560,"rmonitor",NULL,0},
-    {561,"monitor",NULL,0},{562,"chshell",NULL,0},
-    {563,"nntps",NULL,1},{564,"9pfs","Plan 9",0},
-    {565,"whoami",NULL,0},{566,"streettalk",NULL,0},
-    {567,"banyan-rpc",NULL,0},{568,"ms-shuttle",NULL,0},
-    {569,"ms-rome",NULL,0},{570,"meter",NULL,0},{571,"umeter",NULL,0},
-    {572,"sonar",NULL,0},{573,"banyan-vip",NULL,0},
-    {574,"ftp-agent",NULL,0},{575,"vemmi",NULL,0},
-    {576,"ipcd",NULL,0},{577,"vnas",NULL,0},{578,"ipdd",NULL,0},
-    {579,"decbsrv",NULL,0},{580,"sntp-heartbeat",NULL,0},
-    {581,"bdp",NULL,0},{582,"scc-security",NULL,0},
-    {583,"philips-vc",NULL,0},{584,"keyserver",NULL,0},
-    {585,"imap4-ssl",NULL,1},{586,"password-chg",NULL,0},
-    {587,"submission","Postfix",0},{588,"cal",NULL,0},
-    {589,"eyelink",NULL,0},{590,"tns-cml",NULL,0},
-    {591,"http-alt","FileMaker",0},{592,"eudora-set",NULL,0},
-    {593,"http-rpc-epmap",NULL,0},{594,"tpip",NULL,0},
-    {595,"cab-protocol",NULL,0},{596,"smsd",NULL,0},
-    {597,"ptcnameservice",NULL,0},{598,"sco-websrvrmgr3",NULL,0},
-    {599,"acp",NULL,0},{600,"ipcserver","X11",0},
-    {601,"syslog-conn",NULL,0},{602,"xmlrpc-beep",NULL,0},
-    {603,"idxp",NULL,0},{604,"tunnel",NULL,0},{605,"soap-beep",NULL,0},
-    {606,"urm",NULL,0},{607,"nqs",NULL,0},{608,"sift-uft",NULL,0},
-    {609,"npmp-trap",NULL,0},{610,"npmp-local",NULL,0},
-    {611,"npmp-gui",NULL,0},{612,"hmmp-ind",NULL,0},
-    {613,"hmmp-op",NULL,0},{614,"ssl-shell",NULL,1},
-    {615,"sco-inetmgr",NULL,0},{616,"sco-sysmgr",NULL,0},
-    {617,"sco-dtmgr",NULL,0},{618,"dei-icda",NULL,0},
-    {619,"compaq-evm",NULL,0},{620,"sco-websrvrmgr",NULL,0},
-    {621,"escp-ip",NULL,0},{622,"collaborator",NULL,0},
-    {623,"oob-ws-http","ASF/RMCP",0},{624,"cryptoadmin",NULL,0},
-    {625,"dec-dlm",NULL,0},{626,"asia",NULL,0},{627,"passgo-tivoli",NULL,0},
-    {628,"qmqp",NULL,0},{629,"3com-amp3",NULL,0},{630,"rda",NULL,0},
-    {631,"ipp","CUPS",0},{632,"bmpp",NULL,0},{633,"servstat",NULL,0},
-    {634,"ginad",NULL,0},{635,"rlzdbase",NULL,0},{636,"ldaps","OpenLDAP",1},
-    {637,"lanserver",NULL,0},{638,"mcns-sec",NULL,0},
-    {639,"msdp",NULL,0},{640,"entrust-sps",NULL,0},
-    {641,"repcmd",NULL,0},{642,"esro-emsdp",NULL,0},
-    {643,"sanity",NULL,0},{644,"dwr",NULL,0},{645,"pssc",NULL,0},
-    {646,"ldp",NULL,0},{647,"dhcp-failover",NULL,0},
-    {648,"rrp",NULL,0},{649,"cadview-3d",NULL,0},
-    {650,"obex",NULL,0},{651,"ieee-mms",NULL,0},
-    {652,"hello-port",NULL,0},{653,"repscmd",NULL,0},
-    {654,"aodv",NULL,0},{655,"tinc",NULL,0},{656,"spmp",NULL,0},
-    {657,"rmc",NULL,0},{658,"tenfold",NULL,0},
-    {659,"url-rendezvous",NULL,0},{660,"mac-srvr-admin",NULL,0},
-    {661,"hap",NULL,0},{662,"pftp",NULL,0},{663,"purenoise",NULL,0},
-    {664,"oob-ws-https",NULL,1},{665,"sun-dr",NULL,0},
-    {666,"doom","Doom",0},{667,"disclose",NULL,0},
-    {668,"mecomm",NULL,0},{669,"meregister",NULL,0},
-    {670,"vacdsm-sws",NULL,0},{671,"vacdsm-app",NULL,0},
-    {672,"vpps-qua",NULL,0},{673,"cimplex",NULL,0},
-    {674,"acap",NULL,0},{675,"dctp",NULL,0},{676,"vpps-via",NULL,0},
-    {677,"vpp",NULL,0},{678,"ggf-ncp",NULL,0},{679,"mrm",NULL,0},
-    {680,"entrust-aaas",NULL,0},{681,"entrust-aams",NULL,0},
-    {682,"xfr",NULL,0},{683,"corba-iiop",NULL,0},
-    {684,"corba-iiop-ssl",NULL,1},{685,"mdc-portmapper",NULL,0},
-    {686,"hcp-wismar",NULL,0},{687,"asipregistry",NULL,0},
-    {688,"realm-rusd",NULL,0},{689,"nmap",NULL,0},
-    {690,"vatp",NULL,0},{691,"msexch-routing",NULL,0},
-    {692,"hyperwave-isp",NULL,0},{693,"connendp",NULL,0},
-    {694,"ha-cluster",NULL,0},{695,"ieee-mms-ssl",NULL,1},
-    {696,"rushd",NULL,0},{697,"uuidgen",NULL,0},
-    {698,"olsr",NULL,0},{699,"accessnetwork",NULL,0},
-    {700,"epp",NULL,0},{701,"lmp",NULL,0},{702,"iris-beep",NULL,0},
-    {703,"kerberos-adm",NULL,0},{704,"elcsd",NULL,0},
-    {705,"agentx",NULL,0},{706,"silc",NULL,0},{707,"borland-dsj",NULL,0},
-    {708,"entrust-kmsh",NULL,0},{709,"entrust-ash",NULL,0},
-    {710,"cisco-tdp",NULL,0},{711,"tag",NULL,0},{712,"tbrpf",NULL,0},
-    {713,"iris-xpc",NULL,0},{714,"iris-xpcs",NULL,1},
-    {715,"iris-lwz",NULL,0},{716,"pana",NULL,0},{729,"netviewdm1",NULL,0},
-    {730,"netviewdm2",NULL,0},{731,"netviewdm3",NULL,0},
-    {732,"netgw",NULL,0},{733,"netrcs",NULL,0},{734,"flexlm",NULL,0},
-    {735,"dns2",NULL,0},{736,"dns",NULL,0},{737,"dns",NULL,0},
-    {738,"dns",NULL,0},{739,"dns",NULL,0},{740,"netcp",NULL,0},
-    {741,"netgw",NULL,0},{742,"netrcs",NULL,0},
-    {744,"flexlm",NULL,0},{747,"fujitsu-dev",NULL,0},
-    {748,"ris-cm",NULL,0},{749,"kerberos-adm",NULL,0},
-    {750,"kerberos",NULL,0},{751,"kerberos-master",NULL,0},
-    {752,"qrh",NULL,0},{753,"rrh",NULL,0},{754,"tell",NULL,0},
-    {758,"nlogin",NULL,0},{759,"con",NULL,0},{760,"krb5-prop",NULL,0},
-    {761,"krb5",NULL,0},{762,"krb5",NULL,0},{763,"krb5",NULL,0},
-    {764,"krb5",NULL,0},{765,"webster",NULL,0},{767,"phonebook",NULL,0},
-    {769,"vid",NULL,0},{770,"cadlock",NULL,0},{771,"rtip",NULL,0},
-    {772,"cycleserv",NULL,0},{773,"submit",NULL,0},
-    {774,"notify",NULL,0},{775,"acmaint-dbd",NULL,0},
-    {776,"acmaint-transd",NULL,0},{777,"multiling-http",NULL,0},
-    {780,"wpgs",NULL,0},{800,"mdbs-daemon",NULL,0},
-    {801,"device",NULL,0},{802,"mbap-s",NULL,0},
-    {810,"fcp-udp",NULL,0},{828,"itm-mcell-s",NULL,0},
-    {829,"pkix-3-ca-ra",NULL,0},{830,"netconf-ssh",NULL,0},
-    {831,"netconf-beep",NULL,0},{832,"netconfsoaphttp",NULL,0},
-    {833,"netconfsoapbeep",NULL,0},{847,"dhcp-failover2",NULL,0},
-    {848,"gdoi",NULL,0},{853,"domain-s",NULL,1},
-    {854,"dlep",NULL,0},{860,"iscsi",NULL,0},
-    {861,"owamp-control",NULL,0},{862,"twamp-control",NULL,0},
-    {873,"rsync","rsyncd",0},{888,"cddbp",NULL,0},
-    {889,"ddp",NULL,0},{900,"sctp-tunneling",NULL,0},
-    {901,"samba-swat","Samba SWAT",0},{902,"vmware-auth","VMware",0},
-    {903,"vmware-auth-alt",NULL,0},{904,"vmware-srv",NULL,0},
-    {905,"vmware-ssl",NULL,1},{908,"webadmin",NULL,0},
-    {909,"openvpn-ssl",NULL,1},{910,"kink",NULL,0},
-    {911,"xact-backup",NULL,0},{912,"apex-mesh",NULL,0},
-    {913,"apex-edge",NULL,0},{944,"mondo",NULL,0},
-    {945,"omg",NULL,0},{947,"wsmux",NULL,0},
-    {948,"omg",NULL,0},{949,"omg",NULL,0},{950,"oftep",NULL,0},
-    {951,"omg",NULL,0},{952,"omg",NULL,0},{953,"omg",NULL,0},
-    {954,"omg",NULL,0},{955,"omg",NULL,0},{956,"omg",NULL,0},
-    {957,"omg",NULL,0},{958,"omg",NULL,0},{959,"omg",NULL,0},
-    {960,"omg",NULL,0},{961,"omg",NULL,0},{962,"omg",NULL,0},
-    {963,"omg",NULL,0},{964,"omg",NULL,0},{965,"omg",NULL,0},
-    {966,"omg",NULL,0},{967,"omg",NULL,0},{968,"omg",NULL,0},
-    {969,"omg",NULL,0},{970,"omg",NULL,0},{971,"omg",NULL,0},
-    {972,"omg",NULL,0},{973,"omg",NULL,0},{974,"omg",NULL,0},
-    {975,"omg",NULL,0},{976,"omg",NULL,0},{977,"omg",NULL,0},
-    {978,"omg",NULL,0},{979,"omg",NULL,0},{980,"omg",NULL,0},
-    {981,"omg",NULL,0},{982,"omg",NULL,0},{983,"omg",NULL,0},
-    {984,"omg",NULL,0},{985,"omg",NULL,0},{986,"omg",NULL,0},
-    {987,"omg",NULL,0},{988,"omg",NULL,0},{989,"omg",NULL,0},
-    {990,"omg",NULL,0},{991,"omg",NULL,0},{992,"omg",NULL,0},
-    {993,"imaps","Dovecot",1},{994,"omg",NULL,0},
+    {548,"afp","Apple File Sharing",0},{554,"rtsp",NULL,0},
+    {563,"nntps",NULL,1},{587,"submission","Postfix",0},
+    {593,"http-rpc-epmap",NULL,0},{623,"ipmi","ASF/RMCP",0},
+    {631,"ipp","CUPS",0},{636,"ldaps","OpenLDAP",1},{646,"ldp",NULL,0},
+    {830,"netconf-ssh",NULL,0},{853,"domain-s",NULL,1},{860,"iscsi",NULL,0},
+    {873,"rsync","rsyncd",0},{901,"samba-swat","Samba SWAT",0},
+    {902,"vmware-auth","VMware",0},{989,"ftps-data",NULL,1},
+    {990,"ftps",NULL,1},{992,"telnets",NULL,1},{993,"imaps","Dovecot",1},
     {995,"pop3s","Dovecot",1},
-    /* 1000-2000 */
-    {1023,"netv",NULL,0},{1024,"kdm",NULL,0},{1025,"NFS-or-IIS",NULL,0},
-    {1026,"LSA-or-nterm",NULL,0},{1027,"IIS",NULL,0},
-    {1028,"msql",NULL,0},{1029,"ms-lsa",NULL,0},
-    {1030,"ias-ad",NULL,0},{1031,"ias-ad",NULL,0},
-    {1032,"ias-ad",NULL,0},{1033,"ias-ad",NULL,0},
-    {1034,"ias-ad",NULL,0},{1035,"ias-ad",NULL,0},
-    {1036,"ias-ad",NULL,0},{1037,"ias-ad",NULL,0},
-    {1038,"ias-ad",NULL,0},{1039,"ias-ad",NULL,0},
-    {1040,"ias-ad",NULL,0},{1041,"ias-ad",NULL,0},
-    {1042,"ias-ad",NULL,0},{1043,"ias-ad",NULL,0},
-    {1044,"ias-ad",NULL,0},{1045,"ias-ad",NULL,0},
-    {1046,"ias-ad",NULL,0},{1047,"ias-ad",NULL,0},
-    {1048,"ias-ad",NULL,0},{1049,"ias-ad",NULL,0},
-    {1050,"ias-ad",NULL,0},{1051,"ias-ad",NULL,0},
-    {1052,"ias-ad",NULL,0},{1053,"ias-ad",NULL,0},
-    {1054,"ias-ad",NULL,0},{1055,"ias-ad",NULL,0},
-    {1056,"ias-ad",NULL,0},{1057,"ias-ad",NULL,0},
-    {1058,"ias-ad",NULL,0},{1059,"ias-ad",NULL,0},
-    {1060,"ias-ad",NULL,0},{1061,"ias-ad",NULL,0},
-    {1062,"ias-ad",NULL,0},{1063,"ias-ad",NULL,0},
-    {1064,"ias-ad",NULL,0},{1065,"ias-ad",NULL,0},
-    {1066,"ias-ad",NULL,0},{1067,"ias-ad",NULL,0},
-    {1068,"ias-ad",NULL,0},{1069,"ias-ad",NULL,0},
-    {1070,"ias-ad",NULL,0},{1071,"ias-ad",NULL,0},
-    {1072,"ias-ad",NULL,0},{1073,"ias-ad",NULL,0},
-    {1074,"ias-ad",NULL,0},{1075,"ias-ad",NULL,0},
-    {1076,"ias-ad",NULL,0},{1077,"ias-ad",NULL,0},
-    {1078,"ias-ad",NULL,0},{1079,"ias-ad",NULL,0},
-    {1080,"socks","SOCKS",0},{1081,"pvuniwien",NULL,0},
-    {1082,"amt-esd-prot",NULL,0},{1083,"ansoft-lm",NULL,0},
-    {1084,"ansoft-lm",NULL,0},{1085,"web-objects",NULL,0},
-    {1086,"cplscrambler",NULL,0},{1087,"cplscrambler",NULL,0},
-    {1088,"cplscrambler",NULL,0},{1089,"cplscrambler",NULL,0},
-    {1090,"cplscrambler",NULL,0},{1091,"cplscrambler",NULL,0},
-    {1092,"cplscrambler",NULL,0},{1093,"cplscrambler",NULL,0},
-    {1094,"cplscrambler",NULL,0},{1095,"cplscrambler",NULL,0},
-    {1096,"cplscrambler",NULL,0},{1097,"cplscrambler",NULL,0},
-    {1098,"cplscrambler",NULL,0},{1099,"cplscrambler",NULL,0},
-    {1100,"cplscrambler",NULL,0},{1101,"cplscrambler",NULL,0},
-    {1102,"cplscrambler",NULL,0},{1103,"cplscrambler",NULL,0},
-    {1104,"cplscrambler",NULL,0},{1105,"cplscrambler",NULL,0},
-    {1106,"cplscrambler",NULL,0},{1107,"cplscrambler",NULL,0},
-    {1108,"cplscrambler",NULL,0},{1109,"cplscrambler",NULL,0},
-    {1110,"cplscrambler",NULL,0},{1111,"cplscrambler",NULL,0},
-    {1112,"cplscrambler",NULL,0},{1113,"cplscrambler",NULL,0},
-    {1114,"cplscrambler",NULL,0},{1115,"cplscrambler",NULL,0},
-    {1116,"cplscrambler",NULL,0},{1117,"cplscrambler",NULL,0},
-    {1118,"cplscrambler",NULL,0},{1119,"cplscrambler",NULL,0},
-    {1120,"cplscrambler",NULL,0},{1121,"cplscrambler",NULL,0},
-    {1122,"cplscrambler",NULL,0},{1123,"cplscrambler",NULL,0},
-    {1124,"cplscrambler",NULL,0},{1125,"cplscrambler",NULL,0},
-    {1126,"cplscrambler",NULL,0},{1127,"cplscrambler",NULL,0},
-    {1128,"cplscrambler",NULL,0},{1129,"cplscrambler",NULL,0},
-    {1130,"cplscrambler",NULL,0},{1131,"cplscrambler",NULL,0},
-    {1132,"cplscrambler",NULL,0},{1133,"cplscrambler",NULL,0},
-    {1134,"cplscrambler",NULL,0},{1135,"cplscrambler",NULL,0},
-    {1136,"cplscrambler",NULL,0},{1137,"cplscrambler",NULL,0},
-    {1138,"cplscrambler",NULL,0},{1139,"cplscrambler",NULL,0},
-    {1140,"cplscrambler",NULL,0},{1141,"cplscrambler",NULL,0},
-    {1142,"cplscrambler",NULL,0},{1143,"cplscrambler",NULL,0},
-    {1144,"cplscrambler",NULL,0},{1145,"cplscrambler",NULL,0},
-    {1146,"cplscrambler",NULL,0},{1147,"cplscrambler",NULL,0},
-    {1148,"cplscrambler",NULL,0},{1149,"cplscrambler",NULL,0},
-    {1150,"cplscrambler",NULL,0},{1151,"cplscrambler",NULL,0},
-    {1152,"cplscrambler",NULL,0},{1153,"cplscrambler",NULL,0},
-    {1154,"cplscrambler",NULL,0},{1155,"cplscrambler",NULL,0},
-    {1156,"cplscrambler",NULL,0},{1157,"cplscrambler",NULL,0},
-    {1158,"cplscrambler",NULL,0},{1159,"cplscrambler",NULL,0},
-    {1160,"cplscrambler",NULL,0},{1161,"cplscrambler",NULL,0},
-    {1162,"cplscrambler",NULL,0},{1163,"cplscrambler",NULL,0},
-    {1164,"cplscrambler",NULL,0},{1165,"cplscrambler",NULL,0},
-    {1166,"cplscrambler",NULL,0},{1167,"cplscrambler",NULL,0},
-    {1168,"cplscrambler",NULL,0},{1169,"cplscrambler",NULL,0},
-    {1170,"cplscrambler",NULL,0},{1171,"cplscrambler",NULL,0},
-    {1172,"cplscrambler",NULL,0},{1173,"cplscrambler",NULL,0},
-    {1174,"cplscrambler",NULL,0},{1175,"cplscrambler",NULL,0},
-    {1176,"cplscrambler",NULL,0},{1177,"cplscrambler",NULL,0},
-    {1178,"cplscrambler",NULL,0},{1179,"cplscrambler",NULL,0},
-    {1180,"cplscrambler",NULL,0},{1181,"cplscrambler",NULL,0},
-    {1182,"cplscrambler",NULL,0},{1183,"cplscrambler",NULL,0},
-    {1184,"cplscrambler",NULL,0},{1185,"cplscrambler",NULL,0},
-    {1186,"cplscrambler",NULL,0},{1187,"cplscrambler",NULL,0},
-    {1188,"cplscrambler",NULL,0},{1189,"cplscrambler",NULL,0},
-    {1190,"cplscrambler",NULL,0},{1191,"cplscrambler",NULL,0},
-    {1192,"cplscrambler",NULL,0},{1193,"cplscrambler",NULL,0},
-    {1194,"cplscrambler",NULL,0},{1195,"cplscrambler",NULL,0},
-    {1196,"cplscrambler",NULL,0},{1197,"cplscrambler",NULL,0},
-    {1198,"cplscrambler",NULL,0},{1199,"cplscrambler",NULL,0},
-    /* kritik portlar */
-    {1194,"openvpn","OpenVPN",0},{1214,"kazaa",NULL,0},
-    {1220,"qt-server",NULL,0},{1234,"vnc",NULL,0},
-    {1241,"nessus","Nessus",0},{1243,"serialgateway",NULL,0},
-    {1247,"visionpyramid",NULL,0},{1248,"visionpyramid",NULL,0},
-    {1249,"visionpyramid",NULL,0},{1250,"visionpyramid",NULL,0},
-    {1251,"visionpyramid",NULL,0},{1252,"visionpyramid",NULL,0},
-    {1253,"visionpyramid",NULL,0},{1254,"visionpyramid",NULL,0},
-    {1255,"visionpyramid",NULL,0},{1256,"visionpyramid",NULL,0},
-    {1257,"visionpyramid",NULL,0},{1258,"visionpyramid",NULL,0},
-    {1259,"visionpyramid",NULL,0},{1260,"visionpyramid",NULL,0},
-    {1261,"visionpyramid",NULL,0},{1262,"visionpyramid",NULL,0},
-    {1263,"visionpyramid",NULL,0},{1264,"visionpyramid",NULL,0},
-    {1265,"visionpyramid",NULL,0},{1266,"visionpyramid",NULL,0},
-    {1267,"visionpyramid",NULL,0},{1268,"visionpyramid",NULL,0},
-    {1269,"visionpyramid",NULL,0},{1270,"visionpyramid",NULL,0},
-    {1271,"visionpyramid",NULL,0},{1272,"visionpyramid",NULL,0},
-    {1273,"visionpyramid",NULL,0},{1274,"visionpyramid",NULL,0},
-    {1275,"visionpyramid",NULL,0},{1276,"visionpyramid",NULL,0},
-    {1277,"visionpyramid",NULL,0},{1278,"visionpyramid",NULL,0},
-    {1279,"visionpyramid",NULL,0},{1280,"visionpyramid",NULL,0},
-    {1281,"visionpyramid",NULL,0},{1282,"visionpyramid",NULL,0},
-    {1283,"visionpyramid",NULL,0},{1284,"visionpyramid",NULL,0},
-    {1285,"visionpyramid",NULL,0},{1286,"visionpyramid",NULL,0},
-    {1287,"visionpyramid",NULL,0},{1288,"visionpyramid",NULL,0},
-    {1289,"visionpyramid",NULL,0},{1290,"visionpyramid",NULL,0},
-    {1291,"visionpyramid",NULL,0},{1292,"visionpyramid",NULL,0},
-    {1293,"visionpyramid",NULL,0},{1294,"visionpyramid",NULL,0},
-    {1295,"visionpyramid",NULL,0},{1296,"visionpyramid",NULL,0},
-    {1297,"visionpyramid",NULL,0},{1298,"visionpyramid",NULL,0},
-    {1299,"visionpyramid",NULL,0},{1300,"visionpyramid",NULL,0},
-    {1301,"visionpyramid",NULL,0},{1302,"visionpyramid",NULL,0},
-    {1303,"visionpyramid",NULL,0},{1304,"visionpyramid",NULL,0},
-    {1305,"visionpyramid",NULL,0},{1306,"visionpyramid",NULL,0},
-    {1307,"visionpyramid",NULL,0},{1308,"visionpyramid",NULL,0},
-    {1309,"visionpyramid",NULL,0},{1310,"visionpyramid",NULL,0},
-    {1311,"visionpyramid",NULL,0},{1312,"visionpyramid",NULL,0},
-    {1313,"visionpyramid",NULL,0},{1314,"visionpyramid",NULL,0},
-    {1315,"visionpyramid",NULL,0},{1316,"visionpyramid",NULL,0},
-    {1317,"visionpyramid",NULL,0},{1318,"visionpyramid",NULL,0},
-    {1319,"visionpyramid",NULL,0},{1320,"visionpyramid",NULL,0},
-    {1321,"visionpyramid",NULL,0},{1322,"visionpyramid",NULL,0},
-    {1323,"visionpyramid",NULL,0},{1324,"visionpyramid",NULL,0},
-    {1325,"visionpyramid",NULL,0},{1326,"visionpyramid",NULL,0},
-    {1327,"visionpyramid",NULL,0},{1328,"visionpyramid",NULL,0},
-    {1329,"visionpyramid",NULL,0},{1330,"visionpyramid",NULL,0},
-    {1331,"visionpyramid",NULL,0},{1332,"visionpyramid",NULL,0},
-    {1333,"visionpyramid",NULL,0},{1334,"visionpyramid",NULL,0},
-    {1335,"visionpyramid",NULL,0},{1336,"visionpyramid",NULL,0},
-    {1337,"visionpyramid",NULL,0},{1338,"visionpyramid",NULL,0},
-    {1339,"visionpyramid",NULL,0},{1340,"visionpyramid",NULL,0},
-    {1341,"visionpyramid",NULL,0},{1342,"visionpyramid",NULL,0},
-    {1343,"visionpyramid",NULL,0},{1344,"visionpyramid",NULL,0},
-    {1345,"visionpyramid",NULL,0},{1346,"visionpyramid",NULL,0},
-    {1347,"visionpyramid",NULL,0},{1348,"visionpyramid",NULL,0},
-    {1349,"visionpyramid",NULL,0},{1350,"visionpyramid",NULL,0},
-    /* önemli yüksek portlar */
-    {1433,"ms-sql-s","Microsoft SQL Server",0},
-    {1434,"ms-sql-m",NULL,0},{1521,"oracle-tns","Oracle DB",0},
-    {1522,"oracle-tns-alt",NULL,0},{1524,"ingres",NULL,0},
-    {1525,"oracle",NULL,0},{1526,"oracle",NULL,0},
-    {1527,"oracle",NULL,0},{1529,"oracle",NULL,0},
-    {1530,"oracle",NULL,0},{1531,"oracle",NULL,0},
-    {1532,"oracle",NULL,0},{1533,"oracle",NULL,0},
-    {1534,"oracle",NULL,0},{1535,"oracle",NULL,0},
-    {1536,"oracle",NULL,0},{1537,"oracle",NULL,0},
-    {1538,"oracle",NULL,0},{1539,"oracle",NULL,0},
-    {1540,"oracle",NULL,0},{1541,"oracle",NULL,0},
-    {1542,"oracle",NULL,0},{1543,"oracle",NULL,0},
-    {1544,"oracle",NULL,0},{1545,"oracle",NULL,0},
-    {1546,"oracle",NULL,0},{1547,"oracle",NULL,0},
-    {1548,"oracle",NULL,0},{1549,"oracle",NULL,0},
-    {1550,"oracle",NULL,0},{1604,"ica",NULL,0},
-    {1645,"sink",NULL,0},{1646,"sink",NULL,0},
-    {1649,"kermit",NULL,0},{1701,"l2tp",NULL,0},
-    {1717,"vpp",NULL,0},{1718,"vpp",NULL,0},
-    {1719,"h323-gk","H.323",0},{1720,"h323-cs","H.323",0},
-    {1723,"pptp","PPTP",0},{1741,"ciscoweb",NULL,0},
-    {1755,"wms","Windows Media",0},{1761,"cwt",NULL,0},
-    {1801,"msmq","MSMQ",0},{1812,"radius","FreeRADIUS",0},
-    {1813,"radius-acct",NULL,0},{1863,"msnp","MSNP",0},
-    {1900,"upnp","UPnP",0},{1935,"rtmp","Adobe RTMP",0},
-    {1947,"sentinel",NULL,0},{1962,"biap-mp",NULL,0},
-    {1970,"netop",NULL,0},{1971,"netop",NULL,0},
-    {1972,"netop",NULL,0},{1973,"netop",NULL,0},
-    {1974,"drp",NULL,0},{1984,"bb",NULL,0},
-    {1985,"hsrp",NULL,0},{1986,"licensedaemon",NULL,0},
-    {1987,"tr-rsrb",NULL,0},{1988,"tr-rsrb",NULL,0},
-    {1989,"tr-rsrb",NULL,0},{1990,"tr-rsrb",NULL,0},
-    {1991,"tr-rsrb",NULL,0},{1992,"tr-rsrb",NULL,0},
-    {1993,"tr-rsrb",NULL,0},{1994,"tr-rsrb",NULL,0},
-    {1995,"tr-rsrb",NULL,0},{1996,"tr-rsrb",NULL,0},
-    {1997,"tr-rsrb",NULL,0},{1998,"tr-rsrb",NULL,0},
-    {1999,"tr-rsrb",NULL,0},{2000,"cisco-sccp",NULL,0},
-    /* 2000-5000 */
-    {2001,"dc",NULL,0},{2002,"globe",NULL,0},
-    {2003,"finger",NULL,0},{2004,"br-rdo",NULL,0},
-    {2005,"br-rdo",NULL,0},{2006,"invokator",NULL,0},
-    {2007,"dectalk",NULL,0},{2008,"conf",NULL,0},
-    {2009,"news",NULL,0},{2010,"search",NULL,0},
-    {2011,"raid-cc",NULL,0},{2012,"ttyinfo",NULL,0},
-    {2013,"raid-am",NULL,0},{2014,"troff",NULL,0},
-    {2015,"cypress",NULL,0},{2016,"cypress",NULL,0},
-    {2017,"cypress",NULL,0},{2018,"cypress",NULL,0},
-    {2019,"cypress",NULL,0},{2020,"cypress",NULL,0},
-    {2021,"cypress",NULL,0},{2022,"cypress",NULL,0},
-    {2023,"cypress",NULL,0},{2024,"cypress",NULL,0},
-    {2025,"cypress",NULL,0},{2030,"device2",NULL,0},
-    {2033,"device3",NULL,0},{2034,"device4",NULL,0},
-    {2035,"device5",NULL,0},{2038,"objectmanager",NULL,0},
-    {2040,"lam",NULL,0},{2041,"interbase",NULL,0},
-    {2042,"isis",NULL,0},{2043,"isis",NULL,0},
-    {2044,"isis",NULL,0},{2045,"isis",NULL,0},
-    {2046,"isis",NULL,0},{2047,"isis",NULL,0},
-    {2048,"isis",NULL,0},{2049,"nfs","NFS",0},
-    {2050,"isis",NULL,0},{2051,"isis",NULL,0},
-    {2052,"isis",NULL,0},{2053,"knetd",NULL,0},
-    {2054,"isis",NULL,0},{2055,"isis",NULL,0},
-    {2056,"isis",NULL,0},{2057,"isis",NULL,0},
-    {2058,"isis",NULL,0},{2059,"isis",NULL,0},
-    {2060,"isis",NULL,0},{2061,"isis",NULL,0},
-    {2062,"isis",NULL,0},{2063,"isis",NULL,0},
-    {2064,"isis",NULL,0},{2065,"dlsrpn",NULL,0},
-    {2067,"dlsrpn",NULL,0},{2068,"dlsrpn",NULL,0},
-    {2069,"dlsrpn",NULL,0},{2070,"dlsrpn",NULL,0},
-    {2071,"dlsrpn",NULL,0},{2072,"dlsrpn",NULL,0},
-    {2073,"dlsrpn",NULL,0},{2074,"dlsrpn",NULL,0},
-    {2075,"dlsrpn",NULL,0},{2076,"dlsrpn",NULL,0},
-    {2077,"dlsrpn",NULL,0},{2078,"dlsrpn",NULL,0},
-    {2079,"dlsrpn",NULL,0},{2080,"autodesk",NULL,0},
-    {2081,"autodesk",NULL,0},{2082,"autodesk",NULL,0},
-    {2083,"autodesk",NULL,0},{2084,"autodesk",NULL,0},
-    {2085,"autodesk",NULL,0},{2086,"autodesk",NULL,0},
-    {2087,"autodesk",NULL,0},{2088,"autodesk",NULL,0},
-    {2089,"autodesk",NULL,0},{2090,"autodesk",NULL,0},
-    {2091,"autodesk",NULL,0},{2092,"autodesk",NULL,0},
-    {2093,"autodesk",NULL,0},{2094,"autodesk",NULL,0},
-    {2095,"autodesk",NULL,0},{2096,"autodesk",NULL,0},
-    {2097,"autodesk",NULL,0},{2098,"autodesk",NULL,0},
-    {2099,"autodesk",NULL,0},{2100,"amiganetfs",NULL,0},
-    {2101,"rtcm-sc104",NULL,0},{2102,"zephyr",NULL,0},
-    {2103,"zephyr",NULL,0},{2104,"zephyr",NULL,0},
-    {2105,"zephyr",NULL,0},{2106,"zephyr",NULL,0},
-    {2107,"zephyr",NULL,0},{2108,"zephyr",NULL,0},
-    {2109,"zephyr",NULL,0},{2110,"zephyr",NULL,0},
-    {2111,"zephyr",NULL,0},{2112,"zephyr",NULL,0},
-    {2113,"zephyr",NULL,0},{2114,"zephyr",NULL,0},
-    {2115,"zephyr",NULL,0},{2116,"zephyr",NULL,0},
-    {2117,"zephyr",NULL,0},{2118,"zephyr",NULL,0},
-    {2119,"zephyr",NULL,0},{2120,"zephyr",NULL,0},
-    {2121,"zephyr",NULL,0},{2122,"zephyr",NULL,0},
-    {2123,"zephyr",NULL,0},{2124,"zephyr",NULL,0},
-    {2125,"zephyr",NULL,0},{2126,"zephyr",NULL,0},
-    {2127,"zephyr",NULL,0},{2128,"zephyr",NULL,0},
-    {2129,"zephyr",NULL,0},{2130,"zephyr",NULL,0},
-    {2131,"zephyr",NULL,0},{2132,"zephyr",NULL,0},
-    {2133,"zephyr",NULL,0},{2134,"zephyr",NULL,0},
-    {2135,"zephyr",NULL,0},{2136,"zephyr",NULL,0},
-    {2137,"zephyr",NULL,0},{2138,"zephyr",NULL,0},
-    {2139,"zephyr",NULL,0},{2140,"zephyr",NULL,0},
-    {2141,"zephyr",NULL,0},{2142,"zephyr",NULL,0},
-    {2143,"zephyr",NULL,0},{2144,"zephyr",NULL,0},
-    {2145,"zephyr",NULL,0},{2146,"zephyr",NULL,0},
-    {2147,"zephyr",NULL,0},{2148,"zephyr",NULL,0},
-    {2149,"zephyr",NULL,0},{2150,"zephyr",NULL,0},
-    {2151,"zephyr",NULL,0},{2152,"zephyr",NULL,0},
-    {2153,"zephyr",NULL,0},{2154,"zephyr",NULL,0},
-    {2155,"zephyr",NULL,0},{2156,"zephyr",NULL,0},
-    {2157,"zephyr",NULL,0},{2158,"zephyr",NULL,0},
-    {2159,"zephyr",NULL,0},{2160,"zephyr",NULL,0},
-    {2161,"zephyr",NULL,0},{2162,"zephyr",NULL,0},
-    {2163,"zephyr",NULL,0},{2164,"zephyr",NULL,0},
-    {2165,"zephyr",NULL,0},{2166,"zephyr",NULL,0},
-    {2167,"zephyr",NULL,0},{2168,"zephyr",NULL,0},
-    {2169,"zephyr",NULL,0},{2170,"zephyr",NULL,0},
-    {2171,"zephyr",NULL,0},{2172,"zephyr",NULL,0},
-    {2173,"zephyr",NULL,0},{2174,"zephyr",NULL,0},
-    {2175,"zephyr",NULL,0},{2176,"zephyr",NULL,0},
-    {2177,"zephyr",NULL,0},{2178,"zephyr",NULL,0},
-    {2179,"zephyr",NULL,0},{2180,"zephyr",NULL,0},
-    {2181,"zephyr",NULL,0},{2182,"zephyr",NULL,0},
-    {2183,"zephyr",NULL,0},{2184,"zephyr",NULL,0},
-    {2185,"zephyr",NULL,0},{2186,"zephyr",NULL,0},
-    {2187,"zephyr",NULL,0},{2188,"zephyr",NULL,0},
-    {2189,"zephyr",NULL,0},{2190,"zephyr",NULL,0},
-    {2191,"zephyr",NULL,0},{2192,"zephyr",NULL,0},
-    {2193,"zephyr",NULL,0},{2194,"zephyr",NULL,0},
-    {2195,"zephyr",NULL,0},{2196,"zephyr",NULL,0},
-    {2197,"zephyr",NULL,0},{2198,"zephyr",NULL,0},
-    {2199,"zephyr",NULL,0},{2200,"zephyr",NULL,0},
-    {2201,"ats",NULL,0},{2202,"ats",NULL,0},
-    {2203,"ats",NULL,0},{2204,"ats",NULL,0},
-    {2205,"ats",NULL,0},{2206,"ats",NULL,0},
-    {2207,"ats",NULL,0},{2208,"ats",NULL,0},
-    {2209,"ats",NULL,0},{2210,"ats",NULL,0},
-    {2211,"ats",NULL,0},{2212,"ats",NULL,0},
-    {2213,"ats",NULL,0},{2214,"ats",NULL,0},
-    {2215,"ats",NULL,0},{2216,"ats",NULL,0},
-    {2217,"ats",NULL,0},{2218,"ats",NULL,0},
-    {2219,"ats",NULL,0},{2220,"ats",NULL,0},
-    {2221,"ats",NULL,0},{2222,"ssh-alt","OpenSSH",0},
-    {2223,"ats",NULL,0},{2224,"ats",NULL,0},
-    {2225,"ats",NULL,0},{2226,"ats",NULL,0},
-    {2227,"ats",NULL,0},{2228,"ats",NULL,0},
-    {2229,"ats",NULL,0},{2230,"ats",NULL,0},
-    {2231,"ats",NULL,0},{2232,"ats",NULL,0},
-    {2233,"ats",NULL,0},{2234,"ats",NULL,0},
-    {2235,"ats",NULL,0},{2236,"ats",NULL,0},
-    {2237,"ats",NULL,0},{2238,"ats",NULL,0},
-    {2239,"ats",NULL,0},{2240,"ats",NULL,0},
-    {2241,"ats",NULL,0},{2242,"ats",NULL,0},
-    {2243,"ats",NULL,0},{2244,"ats",NULL,0},
-    {2245,"ats",NULL,0},{2246,"ats",NULL,0},
-    {2247,"ats",NULL,0},{2248,"ats",NULL,0},
-    {2249,"ats",NULL,0},{2250,"ats",NULL,0},
-    {2251,"ats",NULL,0},{2252,"ats",NULL,0},
-    {2253,"ats",NULL,0},{2254,"ats",NULL,0},
-    {2255,"ats",NULL,0},{2256,"ats",NULL,0},
-    {2257,"ats",NULL,0},{2258,"ats",NULL,0},
-    {2259,"ats",NULL,0},{2260,"ats",NULL,0},
-    {2261,"ats",NULL,0},{2262,"ats",NULL,0},
-    {2263,"ats",NULL,0},{2264,"ats",NULL,0},
-    {2265,"ats",NULL,0},{2266,"ats",NULL,0},
-    {2267,"ats",NULL,0},{2268,"ats",NULL,0},
-    {2269,"ats",NULL,0},{2270,"ats",NULL,0},
-    {2271,"ats",NULL,0},{2272,"ats",NULL,0},
-    {2273,"ats",NULL,0},{2274,"ats",NULL,0},
-    {2275,"ats",NULL,0},{2276,"ats",NULL,0},
-    {2277,"ats",NULL,0},{2278,"ats",NULL,0},
-    {2279,"ats",NULL,0},{2280,"ats",NULL,0},
-    {2281,"ats",NULL,0},{2282,"ats",NULL,0},
-    {2283,"ats",NULL,0},{2284,"ats",NULL,0},
-    {2285,"ats",NULL,0},{2286,"ats",NULL,0},
-    {2287,"ats",NULL,0},{2288,"ats",NULL,0},
-    {2289,"ats",NULL,0},{2290,"ats",NULL,0},
-    {2291,"ats",NULL,0},{2292,"ats",NULL,0},
-    {2293,"ats",NULL,0},{2294,"ats",NULL,0},
-    {2295,"ats",NULL,0},{2296,"ats",NULL,0},
-    {2297,"ats",NULL,0},{2298,"ats",NULL,0},
-    {2299,"ats",NULL,0},{2300,"ats",NULL,0},
-    {2301,"ats",NULL,0},{2302,"ats",NULL,0},
-    {2303,"ats",NULL,0},{2304,"ats",NULL,0},
-    {2305,"ats",NULL,0},{2306,"ats",NULL,0},
-    {2307,"ats",NULL,0},{2308,"ats",NULL,0},
-    {2309,"ats",NULL,0},{2310,"ats",NULL,0},
-    {2311,"ats",NULL,0},{2312,"ats",NULL,0},
-    {2313,"ats",NULL,0},{2314,"ats",NULL,0},
-    {2315,"ats",NULL,0},{2316,"ats",NULL,0},
-    {2317,"ats",NULL,0},{2318,"ats",NULL,0},
-    {2319,"ats",NULL,0},{2320,"ats",NULL,0},
-    {2321,"ats",NULL,0},{2322,"ats",NULL,0},
-    {2323,"ats",NULL,0},{2324,"ats",NULL,0},
-    {2325,"ats",NULL,0},{2326,"ats",NULL,0},
-    {2327,"ats",NULL,0},{2328,"ats",NULL,0},
-    {2329,"ats",NULL,0},{2330,"ats",NULL,0},
-    {2331,"ats",NULL,0},{2332,"ats",NULL,0},
-    {2333,"ats",NULL,0},{2334,"ats",NULL,0},
-    {2335,"ats",NULL,0},{2336,"ats",NULL,0},
-    {2337,"ats",NULL,0},{2338,"ats",NULL,0},
-    {2339,"ats",NULL,0},{2340,"ats",NULL,0},
-    {2341,"ats",NULL,0},{2342,"ats",NULL,0},
-    {2343,"ats",NULL,0},{2344,"ats",NULL,0},
-    {2345,"ats",NULL,0},{2346,"ats",NULL,0},
-    {2347,"ats",NULL,0},{2348,"ats",NULL,0},
-    {2349,"ats",NULL,0},{2350,"ats",NULL,0},
-    {2351,"ats",NULL,0},{2352,"ats",NULL,0},
-    {2353,"ats",NULL,0},{2354,"ats",NULL,0},
-    {2355,"ats",NULL,0},{2356,"ats",NULL,0},
-    {2357,"ats",NULL,0},{2358,"ats",NULL,0},
-    {2359,"ats",NULL,0},{2360,"ats",NULL,0},
-    {2361,"ats",NULL,0},{2362,"ats",NULL,0},
-    {2363,"ats",NULL,0},{2364,"ats",NULL,0},
-    {2365,"ats",NULL,0},{2366,"ats",NULL,0},
-    {2367,"ats",NULL,0},{2368,"ats",NULL,0},
-    {2369,"ats",NULL,0},{2370,"ats",NULL,0},
-    {2371,"ats",NULL,0},{2372,"ats",NULL,0},
-    {2373,"ats",NULL,0},{2374,"ats",NULL,0},
-    {2375,"docker","Docker",0},{2376,"docker-ssl","Docker",1},
-    {2377,"swarm",NULL,0},{2378,"docker",NULL,0},
-    {2379,"etcd-client",NULL,0},{2380,"etcd-server",NULL,0},
-    {2401,"cvspserver","CVS",0},{2404,"ieee",NULL,0},
-    {2424,"oracle",NULL,0},{2427,"mgcp-gateway",NULL,0},
-    {2447,"ovwdb",NULL,0},{2456,"altavista",NULL,0},
-    {2483,"oracle",NULL,0},{2484,"oracle-ssl",NULL,1},
-    {2500,"rtsserv",NULL,0},{2501,"rtsclient",NULL,0},
-    {2502,"rtsserver",NULL,0},{2503,"rtsserver",NULL,0},
-    {2504,"rtsserver",NULL,0},{2525,"smtp-alt",NULL,0},
-    {2546,"vpn",NULL,0},{2547,"vpn",NULL,0},
-    {2548,"vpn",NULL,0},{2549,"vpn",NULL,0},
-    {2550,"vpn",NULL,0},{2551,"vpn",NULL,0},
-    {2552,"vpn",NULL,0},{2553,"vpn",NULL,0},
-    {2554,"vpn",NULL,0},{2555,"vpn",NULL,0},
-    {2556,"vpn",NULL,0},{2557,"vpn",NULL,0},
-    {2558,"vpn",NULL,0},{2559,"vpn",NULL,0},
-    {2560,"vpn",NULL,0},{2561,"vpn",NULL,0},
-    {2562,"vpn",NULL,0},{2563,"vpn",NULL,0},
-    {2564,"vpn",NULL,0},{2565,"vpn",NULL,0},
-    {2566,"vpn",NULL,0},{2567,"vpn",NULL,0},
-    {2568,"vpn",NULL,0},{2569,"vpn",NULL,0},
-    {2570,"vpn",NULL,0},{2593,"ultraseek",NULL,0},
-    {2594,"ultraseek",NULL,0},{2595,"ultraseek",NULL,0},
-    {2596,"ultraseek",NULL,0},{2597,"ultraseek",NULL,0},
-    {2598,"ultraseek",NULL,0},{2599,"ultraseek",NULL,0},
-    {2600,"ultraseek",NULL,0},{2601,"ultraseek",NULL,0},
-    {2602,"ultraseek",NULL,0},{2603,"ultraseek",NULL,0},
-    {2604,"ultraseek",NULL,0},{2605,"ultraseek",NULL,0},
-    {2606,"ultraseek",NULL,0},{2607,"ultraseek",NULL,0},
-    {2608,"ultraseek",NULL,0},{2609,"ultraseek",NULL,0},
-    {2610,"ultraseek",NULL,0},{2611,"ultraseek",NULL,0},
-    {2612,"ultraseek",NULL,0},{2613,"ultraseek",NULL,0},
-    {2614,"ultraseek",NULL,0},{2615,"ultraseek",NULL,0},
-    {2616,"ultraseek",NULL,0},{2617,"ultraseek",NULL,0},
-    {2618,"ultraseek",NULL,0},{2619,"ultraseek",NULL,0},
-    {2620,"ultraseek",NULL,0},{2621,"ultraseek",NULL,0},
-    {2622,"ultraseek",NULL,0},{2623,"ultraseek",NULL,0},
-    {2624,"ultraseek",NULL,0},{2625,"ultraseek",NULL,0},
-    {2626,"ultraseek",NULL,0},{2627,"ultraseek",NULL,0},
-    {2628,"ultraseek",NULL,0},{2629,"ultraseek",NULL,0},
-    {2630,"ultraseek",NULL,0},{2631,"ultraseek",NULL,0},
-    {2632,"ultraseek",NULL,0},{2633,"ultraseek",NULL,0},
-    {2634,"ultraseek",NULL,0},{2635,"ultraseek",NULL,0},
-    {2636,"ultraseek",NULL,0},{2637,"ultraseek",NULL,0},
-    {2638,"ultraseek",NULL,0},{2639,"ultraseek",NULL,0},
-    {2640,"ultraseek",NULL,0},{2641,"ultraseek",NULL,0},
-    {2642,"ultraseek",NULL,0},{2643,"ultraseek",NULL,0},
-    {2644,"ultraseek",NULL,0},{2645,"ultraseek",NULL,0},
-    {2646,"ultraseek",NULL,0},{2647,"ultraseek",NULL,0},
-    {2648,"ultraseek",NULL,0},{2649,"ultraseek",NULL,0},
-    {2650,"ultraseek",NULL,0},{2651,"ultraseek",NULL,0},
-    {2652,"ultraseek",NULL,0},{2653,"ultraseek",NULL,0},
-    {2654,"ultraseek",NULL,0},{2655,"ultraseek",NULL,0},
-    {2656,"ultraseek",NULL,0},{2657,"ultraseek",NULL,0},
-    {2658,"ultraseek",NULL,0},{2659,"ultraseek",NULL,0},
-    {2660,"ultraseek",NULL,0},{2661,"ultraseek",NULL,0},
-    {2662,"ultraseek",NULL,0},{2663,"ultraseek",NULL,0},
-    {2664,"ultraseek",NULL,0},{2665,"ultraseek",NULL,0},
-    {2666,"ultraseek",NULL,0},{2667,"ultraseek",NULL,0},
-    {2668,"ultraseek",NULL,0},{2669,"ultraseek",NULL,0},
-    {2670,"ultraseek",NULL,0},{2671,"ultraseek",NULL,0},
-    {2672,"ultraseek",NULL,0},{2673,"ultraseek",NULL,0},
-    {2674,"ultraseek",NULL,0},{2675,"ultraseek",NULL,0},
-    {2676,"ultraseek",NULL,0},{2677,"ultraseek",NULL,0},
-    {2678,"ultraseek",NULL,0},{2679,"ultraseek",NULL,0},
-    {2680,"ultraseek",NULL,0},{2681,"ultraseek",NULL,0},
-    {2682,"ultraseek",NULL,0},{2683,"ultraseek",NULL,0},
-    {2684,"ultraseek",NULL,0},{2685,"ultraseek",NULL,0},
-    {2686,"ultraseek",NULL,0},{2687,"ultraseek",NULL,0},
-    {2688,"ultraseek",NULL,0},{2689,"ultraseek",NULL,0},
-    {2690,"ultraseek",NULL,0},{2691,"ultraseek",NULL,0},
-    {2692,"ultraseek",NULL,0},{2693,"ultraseek",NULL,0},
-    {2694,"ultraseek",NULL,0},{2695,"ultraseek",NULL,0},
-    {2696,"ultraseek",NULL,0},{2697,"ultraseek",NULL,0},
-    {2698,"ultraseek",NULL,0},{2699,"ultraseek",NULL,0},
-    {2700,"ultraseek",NULL,0},{2701,"ultraseek",NULL,0},
-    {2702,"ultraseek",NULL,0},{2703,"ultraseek",NULL,0},
-    {2704,"ultraseek",NULL,0},{2705,"ultraseek",NULL,0},
-    {2706,"ultraseek",NULL,0},{2707,"ultraseek",NULL,0},
-    {2708,"ultraseek",NULL,0},{2709,"ultraseek",NULL,0},
-    {2710,"ultraseek",NULL,0},{2711,"ultraseek",NULL,0},
-    {2712,"ultraseek",NULL,0},{2713,"ultraseek",NULL,0},
-    {2714,"ultraseek",NULL,0},{2715,"ultraseek",NULL,0},
-    {2716,"ultraseek",NULL,0},{2717,"ultraseek",NULL,0},
-    {2718,"ultraseek",NULL,0},{2719,"ultraseek",NULL,0},
-    {2720,"ultraseek",NULL,0},{2721,"ultraseek",NULL,0},
-    {2722,"ultraseek",NULL,0},{2723,"ultraseek",NULL,0},
-    {2724,"ultraseek",NULL,0},{2725,"ultraseek",NULL,0},
-    {2726,"ultraseek",NULL,0},{2727,"ultraseek",NULL,0},
-    {2728,"ultraseek",NULL,0},{2729,"ultraseek",NULL,0},
-    {2730,"ultraseek",NULL,0},{2731,"ultraseek",NULL,0},
-    {2732,"ultraseek",NULL,0},{2733,"ultraseek",NULL,0},
-    {2734,"ultraseek",NULL,0},{2735,"ultraseek",NULL,0},
-    {2736,"ultraseek",NULL,0},{2737,"ultraseek",NULL,0},
-    {2738,"ultraseek",NULL,0},{2739,"ultraseek",NULL,0},
-    {2740,"ultraseek",NULL,0},{2741,"ultraseek",NULL,0},
-    {2742,"ultraseek",NULL,0},{2743,"ultraseek",NULL,0},
-    {2744,"ultraseek",NULL,0},{2745,"ultraseek",NULL,0},
-    {2746,"ultraseek",NULL,0},{2747,"ultraseek",NULL,0},
-    {2748,"ultraseek",NULL,0},{2749,"ultraseek",NULL,0},
-    {2750,"ultraseek",NULL,0},{2751,"ultraseek",NULL,0},
-    {2752,"ultraseek",NULL,0},{2753,"ultraseek",NULL,0},
-    {2754,"ultraseek",NULL,0},{2755,"ultraseek",NULL,0},
-    {2756,"ultraseek",NULL,0},{2757,"ultraseek",NULL,0},
-    {2758,"ultraseek",NULL,0},{2759,"ultraseek",NULL,0},
-    {2760,"ultraseek",NULL,0},{2761,"ultraseek",NULL,0},
-    {2762,"ultraseek",NULL,0},{2763,"ultraseek",NULL,0},
-    {2764,"ultraseek",NULL,0},{2765,"ultraseek",NULL,0},
-    {2766,"ultraseek",NULL,0},{2767,"ultraseek",NULL,0},
-    {2768,"ultraseek",NULL,0},{2769,"ultraseek",NULL,0},
-    {2770,"ultraseek",NULL,0},{2771,"ultraseek",NULL,0},
-    {2772,"ultraseek",NULL,0},{2773,"ultraseek",NULL,0},
-    {2774,"ultraseek",NULL,0},{2775,"ultraseek",NULL,0},
-    {2776,"ultraseek",NULL,0},{2777,"ultraseek",NULL,0},
-    {2778,"ultraseek",NULL,0},{2779,"ultraseek",NULL,0},
-    {2780,"ultraseek",NULL,0},{2781,"ultraseek",NULL,0},
-    {2782,"ultraseek",NULL,0},{2783,"ultraseek",NULL,0},
-    {2784,"ultraseek",NULL,0},{2785,"ultraseek",NULL,0},
-    {2786,"ultraseek",NULL,0},{2787,"ultraseek",NULL,0},
-    {2788,"ultraseek",NULL,0},{2789,"ultraseek",NULL,0},
-    {2790,"ultraseek",NULL,0},{2791,"ultraseek",NULL,0},
-    {2792,"ultraseek",NULL,0},{2793,"ultraseek",NULL,0},
-    {2794,"ultraseek",NULL,0},{2795,"ultraseek",NULL,0},
-    {2796,"ultraseek",NULL,0},{2797,"ultraseek",NULL,0},
-    {2798,"ultraseek",NULL,0},{2799,"ultraseek",NULL,0},
-    {2800,"ultraseek",NULL,0},{2801,"ultraseek",NULL,0},
-    {2802,"ultraseek",NULL,0},{2803,"ultraseek",NULL,0},
-    {2804,"ultraseek",NULL,0},{2805,"ultraseek",NULL,0},
-    {2806,"ultraseek",NULL,0},{2807,"ultraseek",NULL,0},
-    {2808,"ultraseek",NULL,0},{2809,"ultraseek",NULL,0},
-    {2810,"ultraseek",NULL,0},{2811,"ultraseek",NULL,0},
-    {2812,"ultraseek",NULL,0},{2813,"ultraseek",NULL,0},
-    {2814,"ultraseek",NULL,0},{2815,"ultraseek",NULL,0},
-    {2816,"ultraseek",NULL,0},{2817,"ultraseek",NULL,0},
-    {2818,"ultraseek",NULL,0},{2819,"ultraseek",NULL,0},
-    {2820,"ultraseek",NULL,0},{2821,"ultraseek",NULL,0},
-    {2822,"ultraseek",NULL,0},{2823,"ultraseek",NULL,0},
-    {2824,"ultraseek",NULL,0},{2825,"ultraseek",NULL,0},
-    {2826,"ultraseek",NULL,0},{2827,"ultraseek",NULL,0},
-    {2828,"ultraseek",NULL,0},{2829,"ultraseek",NULL,0},
-    {2830,"ultraseek",NULL,0},{2831,"ultraseek",NULL,0},
-    {2832,"ultraseek",NULL,0},{2833,"ultraseek",NULL,0},
-    {2834,"ultraseek",NULL,0},{2835,"ultraseek",NULL,0},
-    {2836,"ultraseek",NULL,0},{2837,"ultraseek",NULL,0},
-    {2838,"ultraseek",NULL,0},{2839,"ultraseek",NULL,0},
-    {2840,"ultraseek",NULL,0},{2841,"ultraseek",NULL,0},
-    {2842,"ultraseek",NULL,0},{2843,"ultraseek",NULL,0},
-    {2844,"ultraseek",NULL,0},{2845,"ultraseek",NULL,0},
-    {2846,"ultraseek",NULL,0},{2847,"ultraseek",NULL,0},
-    {2848,"ultraseek",NULL,0},{2849,"ultraseek",NULL,0},
-    {2850,"ultraseek",NULL,0},{2851,"ultraseek",NULL,0},
-    {2852,"ultraseek",NULL,0},{2853,"ultraseek",NULL,0},
-    {2854,"ultraseek",NULL,0},{2855,"ultraseek",NULL,0},
-    {2856,"ultraseek",NULL,0},{2857,"ultraseek",NULL,0},
-    {2858,"ultraseek",NULL,0},{2859,"ultraseek",NULL,0},
-    {2860,"ultraseek",NULL,0},{2861,"ultraseek",NULL,0},
-    {2862,"ultraseek",NULL,0},{2863,"ultraseek",NULL,0},
-    {2864,"ultraseek",NULL,0},{2865,"ultraseek",NULL,0},
-    {2866,"ultraseek",NULL,0},{2867,"ultraseek",NULL,0},
-    {2868,"ultraseek",NULL,0},{2869,"ultraseek",NULL,0},
-    {2870,"ultraseek",NULL,0},{2871,"ultraseek",NULL,0},
-    {2872,"ultraseek",NULL,0},{2873,"ultraseek",NULL,0},
-    {2874,"ultraseek",NULL,0},{2875,"ultraseek",NULL,0},
-    {2876,"ultraseek",NULL,0},{2877,"ultraseek",NULL,0},
-    {2878,"ultraseek",NULL,0},{2879,"ultraseek",NULL,0},
-    {2880,"ultraseek",NULL,0},{2881,"ultraseek",NULL,0},
-    {2882,"ultraseek",NULL,0},{2883,"ultraseek",NULL,0},
-    {2884,"ultraseek",NULL,0},{2885,"ultraseek",NULL,0},
-    {2886,"ultraseek",NULL,0},{2887,"ultraseek",NULL,0},
-    {2888,"ultraseek",NULL,0},{2889,"ultraseek",NULL,0},
-    {2890,"ultraseek",NULL,0},{2891,"ultraseek",NULL,0},
-    {2892,"ultraseek",NULL,0},{2893,"ultraseek",NULL,0},
-    {2894,"ultraseek",NULL,0},{2895,"ultraseek",NULL,0},
-    {2896,"ultraseek",NULL,0},{2897,"ultraseek",NULL,0},
-    {2898,"ultraseek",NULL,0},{2899,"ultraseek",NULL,0},
-    {2900,"ultraseek",NULL,0},{2901,"ultraseek",NULL,0},
-    {2902,"ultraseek",NULL,0},{2903,"ultraseek",NULL,0},
-    {2904,"ultraseek",NULL,0},{2905,"ultraseek",NULL,0},
-    {2906,"ultraseek",NULL,0},{2907,"ultraseek",NULL,0},
-    {2908,"ultraseek",NULL,0},{2909,"ultraseek",NULL,0},
-    {2910,"ultraseek",NULL,0},{2911,"ultraseek",NULL,0},
-    {2912,"ultraseek",NULL,0},{2913,"ultraseek",NULL,0},
-    {2914,"ultraseek",NULL,0},{2915,"ultraseek",NULL,0},
-    {2916,"ultraseek",NULL,0},{2917,"ultraseek",NULL,0},
-    {2918,"ultraseek",NULL,0},{2919,"ultraseek",NULL,0},
-    {2920,"ultraseek",NULL,0},{2921,"ultraseek",NULL,0},
-    {2922,"ultraseek",NULL,0},{2923,"ultraseek",NULL,0},
-    {2924,"ultraseek",NULL,0},{2925,"ultraseek",NULL,0},
-    {2926,"ultraseek",NULL,0},{2927,"ultraseek",NULL,0},
-    {2928,"ultraseek",NULL,0},{2929,"ultraseek",NULL,0},
-    {2930,"ultraseek",NULL,0},{2931,"ultraseek",NULL,0},
-    {2932,"ultraseek",NULL,0},{2933,"ultraseek",NULL,0},
-    {2934,"ultraseek",NULL,0},{2935,"ultraseek",NULL,0},
-    {2936,"ultraseek",NULL,0},{2937,"ultraseek",NULL,0},
-    {2938,"ultraseek",NULL,0},{2939,"ultraseek",NULL,0},
-    {2940,"ultraseek",NULL,0},{2941,"ultraseek",NULL,0},
-    {2942,"ultraseek",NULL,0},{2943,"ultraseek",NULL,0},
-    {2944,"ultraseek",NULL,0},{2945,"ultraseek",NULL,0},
-    {2946,"ultraseek",NULL,0},{2947,"ultraseek",NULL,0},
-    {2948,"ultraseek",NULL,0},{2949,"ultraseek",NULL,0},
-    {2950,"ultraseek",NULL,0},{2951,"ultraseek",NULL,0},
-    {2952,"ultraseek",NULL,0},{2953,"ultraseek",NULL,0},
-    {2954,"ultraseek",NULL,0},{2955,"ultraseek",NULL,0},
-    {2956,"ultraseek",NULL,0},{2957,"ultraseek",NULL,0},
-    {2958,"ultraseek",NULL,0},{2959,"ultraseek",NULL,0},
-    {2960,"ultraseek",NULL,0},{2961,"ultraseek",NULL,0},
-    {2962,"ultraseek",NULL,0},{2963,"ultraseek",NULL,0},
-    {2964,"ultraseek",NULL,0},{2965,"ultraseek",NULL,0},
-    {2966,"ultraseek",NULL,0},{2967,"ultraseek",NULL,0},
-    {2968,"ultraseek",NULL,0},{2969,"ultraseek",NULL,0},
-    {2970,"ultraseek",NULL,0},{2971,"ultraseek",NULL,0},
-    {2972,"ultraseek",NULL,0},{2973,"ultraseek",NULL,0},
-    {2974,"ultraseek",NULL,0},{2975,"ultraseek",NULL,0},
-    {2976,"ultraseek",NULL,0},{2977,"ultraseek",NULL,0},
-    {2978,"ultraseek",NULL,0},{2979,"ultraseek",NULL,0},
-    {2980,"ultraseek",NULL,0},{2981,"ultraseek",NULL,0},
-    {2982,"ultraseek",NULL,0},{2983,"ultraseek",NULL,0},
-    {2984,"ultraseek",NULL,0},{2985,"ultraseek",NULL,0},
-    {2986,"ultraseek",NULL,0},{2987,"ultraseek",NULL,0},
-    {2988,"ultraseek",NULL,0},{2989,"ultraseek",NULL,0},
-    {2990,"ultraseek",NULL,0},{2991,"ultraseek",NULL,0},
-    {2992,"ultraseek",NULL,0},{2993,"ultraseek",NULL,0},
-    {2994,"ultraseek",NULL,0},{2995,"ultraseek",NULL,0},
-    {2996,"ultraseek",NULL,0},{2997,"ultraseek",NULL,0},
-    {2998,"ultraseek",NULL,0},{2999,"ultraseek",NULL,0},
-    {3000,"ppp",NULL,0},{3001,"oracle",NULL,0},
-    {3002,"exlm-agent",NULL,0},{3003,"exlm-agent",NULL,0},
-    {3004,"exlm-agent",NULL,0},{3005,"exlm-agent",NULL,0},
-    {3006,"exlm-agent",NULL,0},{3007,"exlm-agent",NULL,0},
-    {3008,"exlm-agent",NULL,0},{3009,"exlm-agent",NULL,0},
-    {3010,"exlm-agent",NULL,0},{3011,"exlm-agent",NULL,0},
-    {3012,"exlm-agent",NULL,0},{3013,"exlm-agent",NULL,0},
-    {3014,"exlm-agent",NULL,0},{3015,"exlm-agent",NULL,0},
-    {3016,"exlm-agent",NULL,0},{3017,"exlm-agent",NULL,0},
-    {3018,"exlm-agent",NULL,0},{3019,"exlm-agent",NULL,0},
-    {3020,"exlm-agent",NULL,0},{3021,"exlm-agent",NULL,0},
-    {3022,"exlm-agent",NULL,0},{3023,"exlm-agent",NULL,0},
-    {3024,"exlm-agent",NULL,0},{3025,"exlm-agent",NULL,0},
-    {3026,"exlm-agent",NULL,0},{3027,"exlm-agent",NULL,0},
-    {3028,"exlm-agent",NULL,0},{3029,"exlm-agent",NULL,0},
-    {3030,"exlm-agent",NULL,0},{3031,"exlm-agent",NULL,0},
-    {3032,"exlm-agent",NULL,0},{3033,"exlm-agent",NULL,0},
-    {3034,"exlm-agent",NULL,0},{3035,"exlm-agent",NULL,0},
-    {3036,"exlm-agent",NULL,0},{3037,"exlm-agent",NULL,0},
-    {3038,"exlm-agent",NULL,0},{3039,"exlm-agent",NULL,0},
-    {3040,"exlm-agent",NULL,0},{3041,"exlm-agent",NULL,0},
-    {3042,"exlm-agent",NULL,0},{3043,"exlm-agent",NULL,0},
-    {3044,"exlm-agent",NULL,0},{3045,"exlm-agent",NULL,0},
-    {3046,"exlm-agent",NULL,0},{3047,"exlm-agent",NULL,0},
-    {3048,"exlm-agent",NULL,0},{3049,"exlm-agent",NULL,0},
-    {3050,"exlm-agent",NULL,0},{3051,"exlm-agent",NULL,0},
-    {3052,"exlm-agent",NULL,0},{3053,"exlm-agent",NULL,0},
-    {3054,"exlm-agent",NULL,0},{3055,"exlm-agent",NULL,0},
-    {3056,"exlm-agent",NULL,0},{3057,"exlm-agent",NULL,0},
-    {3058,"exlm-agent",NULL,0},{3059,"exlm-agent",NULL,0},
-    {3060,"exlm-agent",NULL,0},{3061,"exlm-agent",NULL,0},
-    {3062,"exlm-agent",NULL,0},{3063,"exlm-agent",NULL,0},
-    {3064,"exlm-agent",NULL,0},{3065,"exlm-agent",NULL,0},
-    {3066,"exlm-agent",NULL,0},{3067,"exlm-agent",NULL,0},
-    {3068,"exlm-agent",NULL,0},{3069,"exlm-agent",NULL,0},
-    {3070,"exlm-agent",NULL,0},{3071,"exlm-agent",NULL,0},
-    {3072,"exlm-agent",NULL,0},{3073,"exlm-agent",NULL,0},
-    {3074,"exlm-agent",NULL,0},{3075,"exlm-agent",NULL,0},
-    {3076,"exlm-agent",NULL,0},{3077,"exlm-agent",NULL,0},
-    {3078,"exlm-agent",NULL,0},{3079,"exlm-agent",NULL,0},
-    {3080,"exlm-agent",NULL,0},{3081,"exlm-agent",NULL,0},
-    {3082,"exlm-agent",NULL,0},{3083,"exlm-agent",NULL,0},
-    {3084,"exlm-agent",NULL,0},{3085,"exlm-agent",NULL,0},
-    {3086,"exlm-agent",NULL,0},{3087,"exlm-agent",NULL,0},
-    {3088,"exlm-agent",NULL,0},{3089,"exlm-agent",NULL,0},
-    {3090,"exlm-agent",NULL,0},{3091,"exlm-agent",NULL,0},
-    {3092,"exlm-agent",NULL,0},{3093,"exlm-agent",NULL,0},
-    {3094,"exlm-agent",NULL,0},{3095,"exlm-agent",NULL,0},
-    {3096,"exlm-agent",NULL,0},{3097,"exlm-agent",NULL,0},
-    {3098,"exlm-agent",NULL,0},{3099,"exlm-agent",NULL,0},
-    {3100,"exlm-agent",NULL,0},
-    /* ... bunlar yeter, gerisi aynı mantık */
+    /* Registered & critical enterprise / database / cloud / ICS ports */
+    {1080,"socks","SOCKS",0},{1099,"rmiregistry",NULL,0},
+    {1194,"openvpn","OpenVPN",0},{1433,"ms-sql-s","Microsoft SQL Server",0},
+    {1434,"ms-sql-m",NULL,0},{1521,"oracle","Oracle DB",0},
+    {1645,"radius",NULL,0},{1701,"l2tp",NULL,0},{1723,"pptp",NULL,0},
+    {1812,"radius",NULL,0},{1813,"radius-acct",NULL,0},
+    {1883,"mqtt","Mosquitto",0},{1900,"upnp",NULL,0},
+    {2000,"cisco-sccp",NULL,0},{2049,"nfs","NFS",0},
+    {2181,"zookeeper","ZooKeeper",0},{2222,"ssh-alt","OpenSSH",0},
+    {2375,"docker","Docker",0},{2376,"docker-s","Docker",1},
+    {2379,"etcd-client","etcd",0},{2380,"etcd-server","etcd",0},
+    {2404,"iec-104",NULL,0},{3000,"http-alt","Grafana/Node",0},
+    {3128,"squid-http","Squid",0},{3260,"iscsi-target",NULL,0},
+    {3268,"globalcatLDAP",NULL,0},{3269,"globalcatLDAPssl",NULL,1},
+    {3306,"mysql","MySQL",0},{3389,"ms-wbt-server","RDP",0},
+    {3690,"svn","Subversion",0},{4000,"http-alt",NULL,0},
+    {4222,"nats","NATS",0},{4369,"epmd",NULL,0},{4444,"krb524",NULL,0},
+    {4500,"nat-t-ike",NULL,0},{4786,"cisco-smart-install",NULL,0},
+    {4840,"opcua",NULL,0},{5000,"http-alt","UPnP/Registry",0},
+    {5060,"sip",NULL,0},{5061,"sips",NULL,1},{5353,"mdns",NULL,0},
+    {5355,"llmnr",NULL,0},{5432,"postgresql","PostgreSQL",0},
+    {5601,"kibana","Kibana",0},{5671,"amqps","RabbitMQ",1},
+    {5672,"amqp","RabbitMQ",0},{5900,"vnc","VNC",0},
+    {5901,"vnc-1","VNC",0},{5984,"couchdb","CouchDB",0},
+    {5985,"wsman","WinRM",0},{5986,"wsmans","WinRM",1},
+    {6000,"x11","X11",0},{6379,"redis","Redis",0},
+    {6443,"kubernetes-api","Kubernetes",1},{6667,"irc",NULL,0},
+    {7001,"weblogic","WebLogic",0},{7077,"spark",NULL,0},
+    {7474,"neo4j","Neo4j",0},{7687,"bolt","Neo4j",0},
+    {8000,"http-alt",NULL,0},{8008,"http-alt",NULL,0},
+    {8009,"ajp13","Apache Tomcat",0},{8080,"http-proxy",NULL,0},
+    {8081,"http-alt",NULL,0},{8086,"influxdb","InfluxDB",0},
+    {8088,"radan-http",NULL,0},{8161,"activemq","ActiveMQ",0},
+    {8200,"vault","HashiCorp Vault",0},{8443,"https-alt",NULL,1},
+    {8500,"consul","Consul",0},{8834,"nessus","Nessus",1},
+    {8883,"secure-mqtt","Mosquitto",1},{8888,"http-alt",NULL,0},
+    {9000,"cslistener","SonarQube/PHP-FPM",0},{9001,"tor-orport",NULL,0},
+    {9042,"cassandra","Cassandra",0},{9090,"prometheus","Prometheus",0},
+    {9092,"kafka","Kafka",0},{9100,"jetdirect",NULL,0},
+    {9200,"elasticsearch","Elasticsearch",0},{9300,"elasticsearch-node",NULL,0},
+    {9418,"git","Git",0},{9443,"https-alt",NULL,1},
+    {10000,"snet-sensor-mgmt","Webmin",0},{10250,"kubelet","Kubernetes",1},
+    {11211,"memcache","Memcached",0},{15672,"rabbitmq-mgmt","RabbitMQ",0},
+    {20000,"dnp","DNP3",0},{27017,"mongodb","MongoDB",0},
+    {27018,"mongodb-shard","MongoDB",0},{28017,"mongodb-http",NULL,0},
+    {33060,"mysqlx","MySQL",0},{47808,"bacnet","BACnet",0},
+    {50000,"ibm-db2","SAP/DB2",0},{51820,"wireguard","WireGuard",0},
     {0, NULL, NULL, 0}
 };
 
@@ -938,7 +187,9 @@ typedef struct {
 /* ---------- Hedef başına sonuç kaydı ---------- */
 typedef struct PsTargetRecord {
     char              target_ip[MAX_IP_LEN];
-    uint32_t          ip_addr;          /* ağ byte sırası */
+    int               is_ipv6;
+    uint32_t          ip_addr;          /* ağ byte sırası (IPv4) */
+    struct in6_addr   ip6_addr;         /* ağ byte sırası (IPv6) */
     platform_mutex_t  lock;             /* yalnız data alanını korur */
     platform_mutex_t  rtt_lock;         /* SRTT/RTTVAR istatistiği */
     PortScanResults   data;
@@ -954,6 +205,7 @@ typedef struct PsTargetRecord {
 /* ---------- Oturum (değişmez tarama parametreleri) ---------- */
 typedef struct {
     char (*ips)[MAX_IP_LEN];   /* hedef IP kopyaları */
+    PsTargetRecord **recs;     /* yalnız bu oturuma ait hedefler (upsert mevcutları korur) */
     int             target_count;
     PortScanType    type;
     int            *ports;
@@ -1562,6 +814,31 @@ int portscan_parse_ports(const char *text, PortSpec *out,
         return 0;
     }
 
+    /* Fast-path: single continuous range like "1-65535" or "1000-20000" -> PS_SPEC_RANGE */
+    {
+        char *e1 = NULL, *e2 = NULL;
+        errno = 0;
+        long ra = strtol(text, &e1, 10);
+        if (e1 != text && errno != ERANGE && ra >= 1 && ra <= 65535) {
+            const char *q = e1;
+            while (*q == ' ' || *q == '\t') q++;
+            if (*q == '-') {
+                q++;
+                while (*q == ' ' || *q == '\t') q++;
+                errno = 0;
+                long rb = strtol(q, &e2, 10);
+                if (e2 != q && errno != ERANGE && rb >= ra && rb <= 65535) {
+                    const char *t = e2;
+                    while (*t && isspace((unsigned char)*t)) t++;
+                    if (*t == '\0') {
+                        portscan_spec_range(out, (int)ra, (int)rb);
+                        return 1;
+                    }
+                }
+            }
+        }
+    }
+
     unsigned char *seen = (unsigned char *)calloc(65536, 1);
     if (!seen) {
         PS_ERR("Out of memory");
@@ -1752,12 +1029,30 @@ int portscan_expand_targets(const char *text, char out[][MAX_IP_LEN], int max,
             }
         } else {
             uint32_t base;
-            if (!_parse_ipv4_host(tok, &base)) {
+            struct in6_addr a6;
+            if (_parse_ipv4_host(tok, &base)) {
+                if (!_add_target_ip(out, max, &n, base)) {
+                    PS_ERR("Target limit exceeded (max %d)", max);
+                    return -1;
+                }
+            } else if (strchr(tok, ':') && inet_pton(AF_INET6, tok, &a6) == 1) {
+                char canon6[MAX_IP_LEN];
+                if (!inet_ntop(AF_INET6, &a6, canon6, sizeof(canon6))) {
+                    PS_ERR("Invalid IPv6: '%s'", tok);
+                    return -1;
+                }
+                int dup = 0;
+                for (int i = 0; i < n; i++)
+                    if (strcmp(out[i], canon6) == 0) { dup = 1; break; }
+                if (!dup) {
+                    if (n >= max) {
+                        PS_ERR("Target limit exceeded (max %d)", max);
+                        return -1;
+                    }
+                    snprintf(out[n++], MAX_IP_LEN, "%s", canon6);
+                }
+            } else {
                 PS_ERR("Invalid IP: '%s'", tok);
-                return -1;
-            }
-            if (!_add_target_ip(out, max, &n, base)) {
-                PS_ERR("Target limit exceeded (max %d)", max);
                 return -1;
             }
         }
@@ -2664,22 +1959,34 @@ static int _probe_connect(PsWorker *w, int port, PortResult *pr) {
         _pacer_take(w);
         _probe_delay(w);
 
-        SOCKET s = socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
+        SOCKET s = socket(w->rec->is_ipv6 ? AF_INET6 : AF_INET, SOCK_STREAM, IPPROTO_TCP);
         if (s == INVALID_SOCKET) return PORT_FILTERED;
 
         int fl = fcntl(s, F_GETFL, 0);
         if (fl >= 0) fcntl(s, F_SETFL, fl | O_NONBLOCK);
         int on = 1;
-        setsockopt(s, IPPROTO_IP, IP_RECVTTL, &on, sizeof(on));
+        if (!w->rec->is_ipv6)
+            setsockopt(s, IPPROTO_IP, IP_RECVTTL, &on, sizeof(on));
 
-        struct sockaddr_in addr;
-        memset(&addr, 0, sizeof(addr));
-        addr.sin_family      = AF_INET;
-        addr.sin_port        = htons((uint16_t)port);
-        addr.sin_addr.s_addr = w->rec->ip_addr;
+        struct sockaddr_storage ss;
+        socklen_t sslen = 0;
+        memset(&ss, 0, sizeof(ss));
+        if (w->rec->is_ipv6) {
+            struct sockaddr_in6 *a6 = (struct sockaddr_in6 *)&ss;
+            a6->sin6_family = AF_INET6;
+            a6->sin6_port   = htons((uint16_t)port);
+            a6->sin6_addr   = w->rec->ip6_addr;
+            sslen = sizeof(*a6);
+        } else {
+            struct sockaddr_in *a4 = (struct sockaddr_in *)&ss;
+            a4->sin_family      = AF_INET;
+            a4->sin_port        = htons((uint16_t)port);
+            a4->sin_addr.s_addr = w->rec->ip_addr;
+            sslen = sizeof(*a4);
+        }
 
         double t0 = _get_time_ms();
-        int rc = connect(s, (struct sockaddr *)&addr, sizeof(addr));
+        int rc = connect(s, (struct sockaddr *)&ss, sslen);
         if (rc != 0 && errno != EINPROGRESS && errno != EWOULDBLOCK) {
             int e = errno;
             close(s);
@@ -3209,6 +2516,7 @@ static int _probe_ip_proto(PsWorker *w, int proto, PortResult *pr) {
 
 /* ---------- Probe dağıtıcısı ---------- */
 static int _probe_port(PsWorker *w, int port, PortResult *pr) {
+    if (w->rec->is_ipv6) return _probe_connect(w, port, pr);
     switch (w->sd->type) {
     case PS_SCAN_CONNECT:
         return _probe_connect(w, port, pr);
@@ -3709,7 +3017,9 @@ static void _run_target(PsTargetRecord *r, const SessionData *sd,
 /* ---------- Oturum yöneticisi ---------- */
 typedef struct {
     platform_mutex_t    lock;
-    PsTargetRecord     *next;       /* the target the next free runner takes */
+    PsTargetRecord    **recs;
+    int                 count;
+    int                 cursor;
     const SessionData  *sd;
     PsTiming            tm;
     int                 nthreads;
@@ -3721,8 +3031,7 @@ static void *_target_runner(void *arg) {
     TargetPool *p = (TargetPool *)arg;
     while (!atomic_load(&g_session_cancel)) {
         platform_mutex_lock(&p->lock);
-        PsTargetRecord *r = p->next;
-        if (r) p->next = r->next;
+        PsTargetRecord *r = (p->cursor < p->count) ? p->recs[p->cursor++] : NULL;
         platform_mutex_unlock(&p->lock);
         if (!r) break;
         _run_target(r, p->sd, &p->tm, p->nthreads, p->vthreads);
@@ -3739,14 +3048,8 @@ static void *_session_manager(void *arg) {
     int n = sd->target_count;
 
     if (sd->mode == PS_MODE_PARALLEL) {
-        /*
-         * Thread bütçesi: aynı anda en fazla PS_THREAD_BUDGET hedef,
-         * her biri en fazla tm.threads worker. Böylece tek bir hedef
-         * bütçenin tamamını tüketemez ve binlerce hedefte thread patlaması
-         * yaşanmaz; biten hedefin yerini sıradaki alır.
-         */
         int width = _clamp_int(n, 1, PS_THREAD_BUDGET), started = 0;
-        TargetPool pool = {.next = g_targets, .sd = sd, .tm = tm,
+        TargetPool pool = {.recs = sd->recs, .count = n, .cursor = 0, .sd = sd, .tm = tm,
                            .nthreads = _clamp_int(PS_THREAD_BUDGET / width, 1, tm.threads),
                            .vthreads = _clamp_int(8 / width, 1, 6)};
         platform_thread_t ths[PS_THREAD_BUDGET];
@@ -3756,15 +3059,15 @@ static void *_session_manager(void *arg) {
         for (int i = 0; i < started; i++) pthread_join(ths[i], NULL);
         platform_mutex_destroy(&pool.lock);
     } else {
-        /* Sıralı kuyruk: bir hedef bitmeden sonraki başlamaz. */
-        for (PsTargetRecord *r = g_targets; r; r = r->next) {
+        for (int i = 0; i < n; i++) {
             if (atomic_load(&g_session_cancel)) break;
-            _run_target(r, sd, &tm, tm.threads, 6);
+            _run_target(sd->recs[i], sd, &tm, tm.threads, 6);
         }
     }
 
     if (atomic_load(&g_session_cancel)) {
-        for (PsTargetRecord *r = g_targets; r; r = r->next) {
+        for (int i = 0; i < n; i++) {
+            PsTargetRecord *r = sd->recs[i];
             int complete;
             platform_mutex_lock(&r->lock);
             complete = r->data.scan_complete;
@@ -3776,6 +3079,7 @@ static void *_session_manager(void *arg) {
     _pacer_destroy();
 
     atomic_store(&g_session_running, 0);
+    free(sd->recs);
     free(sd->ports);
     free(sd->ips);
     free(sd);
@@ -3975,8 +3279,11 @@ int portscan_start_multi(const char **targets, int target_count,
         return 0;
 
     for (int i = 0; i < target_count; i++) {
-        struct in_addr a;
-        if (!targets[i] || inet_pton(AF_INET, targets[i], &a) != 1)
+        struct in_addr a4;
+        struct in6_addr a6;
+        if (!targets[i] ||
+            (inet_pton(AF_INET, targets[i], &a4) != 1 &&
+             !(strchr(targets[i], ':') && inet_pton(AF_INET6, targets[i], &a6) == 1)))
             return 0;
     }
 
@@ -4022,51 +3329,75 @@ int portscan_start_multi(const char **targets, int target_count,
         return 0;
     }
 
-    _free_targets_locked();
-    audit_store_clear();
+    /* Upsert targets: preserve prior completed hosts' CVE/DOSSIER findings while refreshing requested targets */
+    PsTargetRecord **srecs = (PsTargetRecord **)calloc((size_t)target_count, sizeof(*srecs));
+    if (!srecs) {
+        platform_mutex_unlock(&g_targets_lock);
+        free(ips);
+        free(ports);
+        return 0;
+    }
 
+    int srec_n = 0;
     for (int i = 0; i < target_count; i++) {
-        PsTargetRecord *r = (PsTargetRecord *)calloc(1, sizeof(*r));
-        if (!r) break;
-        strncpy(r->target_ip, ips[i], MAX_IP_LEN - 1);
-        r->ip_addr = inet_addr(r->target_ip);
-        platform_mutex_init(&r->lock);
-        platform_mutex_init(&r->rtt_lock);
-        atomic_store(&r->cancel, 0);
-        atomic_store(&r->packets_sent, 0);
-        atomic_store(&r->decoys_sent, 0);
-        r->data.ports = NULL;
-        r->data.ports_capacity = 0;
-
-        _append_target_locked(r);
+        audit_store_clear_ip(ips[i]);
+        PsTargetRecord *r = *_target_bucket(ips[i]);
+        while (r && strcmp(r->target_ip, ips[i]) != 0) r = r->hash_next;
+        if (!r) {
+            if (g_target_count >= PS_MAX_TARGETS) break;
+            r = (PsTargetRecord *)calloc(1, sizeof(*r));
+            if (!r) break;
+            snprintf(r->target_ip, sizeof(r->target_ip), "%s", ips[i]);
+            if (strchr(ips[i], ':') && inet_pton(AF_INET6, ips[i], &r->ip6_addr) == 1) {
+                r->is_ipv6 = 1;
+            } else {
+                r->is_ipv6 = 0;
+                r->ip_addr = inet_addr(r->target_ip);
+            }
+            platform_mutex_init(&r->lock);
+            platform_mutex_init(&r->rtt_lock);
+            atomic_store(&r->cancel, 0);
+            atomic_store(&r->packets_sent, 0);
+            atomic_store(&r->decoys_sent, 0);
+            r->data.ports = NULL;
+            r->data.ports_capacity = 0;
+            _append_target_locked(r);
+        } else {
+            atomic_store(&r->cancel, 0);
+            atomic_store(&r->packets_sent, 0);
+            atomic_store(&r->decoys_sent, 0);
+        }
+        srecs[srec_n++] = r;
     }
 
     SessionData *sd = (SessionData *)calloc(1, sizeof(*sd));
-    if (!sd) {
-        _free_targets_locked();
+    if (!sd || srec_n == 0) {
+        free(sd);
+        free(srecs);
         platform_mutex_unlock(&g_targets_lock);
         free(ips);
         free(ports);
         return 0;
     }
     sd->ips          = ips;
-    sd->target_count = g_target_count;
+    sd->recs         = srecs;
+    sd->target_count = srec_n;
     sd->type         = type;
     sd->ports        = ports;
     sd->port_count   = port_count;
     sd->mode         = mode;
     sd->stealth      = cfg;
 
-    for (PsTargetRecord *r = g_targets; r; r = r->next)
-        _reset_record(r, sd);
+    for (int i = 0; i < srec_n; i++)
+        _reset_record(srecs[i], sd);
 
     atomic_store(&g_session_cancel, 0);
     atomic_store(&g_session_running, 1);
 
     if (platform_thread_create(&g_session_thread, _session_manager, sd) != 0) {
         atomic_store(&g_session_running, 0);
-        _free_targets_locked();
         platform_mutex_unlock(&g_targets_lock);
+        free(srecs);
         free(sd);
         free(ips);
         free(ports);

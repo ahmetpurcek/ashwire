@@ -18,6 +18,8 @@
 #include "arp_block.h"
 #include "aegis.h"
 #include "atlas_mmdb.h"
+#include "scope_manager.h"
+#include "device_addr.h"
 
 #include <arpa/inet.h>
 #include <ctype.h>
@@ -178,7 +180,8 @@ static AtQueuedPulse g_at_qpulses[AT_QPULSE_CAP];
 static int           g_at_qpulse_head = 0;
 static int           g_at_qpulse_tail = 0;
 
-static double        g_at_last_rate_ts = 0.0;
+static double        g_at_last_host_rate_ts = 0.0;
+static double        g_at_last_flow_rate_ts = 0.0;
 
 /* Kalici 3D pozisyon, sabit dis-hedef yuvasi & aktif nabiz listesi (GUI thread'i) */
 typedef struct {
@@ -215,24 +218,66 @@ static int at_parse_ipv4_u32(const char *ip, uint32_t *out) {
     return 1;
 }
 
-static int at_is_private_ipv4(const char *ip) {
+static int at_is_private_ip(const char *ip) {
+    if (!ip || !ip[0]) return 0;
     uint32_t v = 0;
-    if (!at_parse_ipv4_u32(ip, &v)) return 0;
-    unsigned a = (v >> 24) & 0xFF, b = (v >> 16) & 0xFF;
-    if (a == 10 || a == 127) return 1;
-    if (a == 172 && b >= 16 && b <= 31) return 1;
-    if (a == 192 && b == 168) return 1;
-    if (a == 169 && b == 254) return 1;
+    if (at_parse_ipv4_u32(ip, &v)) {
+        unsigned a = (v >> 24) & 0xFF, b = (v >> 16) & 0xFF;
+        if (a == 10 || a == 127) return 1;
+        if (a == 172 && b >= 16 && b <= 31) return 1;
+        if (a == 192 && b == 168) return 1;
+        if (a == 169 && b == 254) return 1;
+        return 0;
+    }
+    struct in6_addr in6;
+    if (inet_pton(AF_INET6, ip, &in6) == 1) {
+        const uint8_t *b = (const uint8_t *)&in6;
+        /* ::1 loopback */
+        int is_lo = 1;
+        for (int i = 0; i < 15; i++) if (b[i] != 0) { is_lo = 0; break; }
+        if (is_lo && b[15] == 1) return 1;
+        /* fe80::/10 link-local */
+        if (b[0] == 0xfe && (b[1] & 0xc0) == 0x80) return 1;
+        /* fc00::/7 unique local */
+        if ((b[0] & 0xfe) == 0xfc) return 1;
+        /* IPv4-mapped ::ffff:a.b.c.d */
+        static const uint8_t v4m[12] = {0,0,0,0,0,0,0,0,0,0,0xff,0xff};
+        if (memcmp(b, v4m, 12) == 0) {
+            unsigned a0 = b[12], a1 = b[13];
+            if (a0 == 10 || a0 == 127 || (a0 == 172 && a1 >= 16 && a1 <= 31) ||
+                (a0 == 192 && a1 == 168) || (a0 == 169 && a1 == 254))
+                return 1;
+            return 0;
+        }
+        /* Known local-link GUA IPv6 device learned via NDP/local prefix */
+        uint32_t did = devaddr_id(b);
+        if (!devaddr_is_id(did) || devaddr_id_is_device(did)) return 1;
+        return 0;
+    }
     return 0;
 }
 
 static int at_is_multicast_or_bcast(const char *ip) {
+    if (!ip || !ip[0]) return 1;
     uint32_t v = 0;
-    if (!at_parse_ipv4_u32(ip, &v)) return 1;
-    unsigned a = (v >> 24) & 0xFF, d = v & 0xFF;
-    if (a == 0 || a >= 224) return 1;
-    if (d == 255 || v == 0xFFFFFFFFu) return 1;
-    return 0;
+    if (at_parse_ipv4_u32(ip, &v)) {
+        unsigned a = (v >> 24) & 0xFF, d = v & 0xFF;
+        if (a == 0 || a >= 224) return 1;
+        if (d == 255 || v == 0xFFFFFFFFu) return 1;
+        return 0;
+    }
+    struct in6_addr in6;
+    if (inet_pton(AF_INET6, ip, &in6) == 1) {
+        const uint8_t *b = (const uint8_t *)&in6;
+        /* ff00::/8 multicast */
+        if (b[0] == 0xff) return 1;
+        /* :: unspecified */
+        int all0 = 1;
+        for (int i = 0; i < 16; i++) if (b[i] != 0) { all0 = 0; break; }
+        if (all0) return 1;
+        return 0;
+    }
+    return 1;
 }
 
 static int at_ci_contains(const char *hay, const char *needle) {
@@ -461,7 +506,7 @@ static const char *at_dns_map_get_locked(const char *ip) {
 /* ===== Arka Plan rDNS (PTR) + Istege Bagli GeoIP/ASN Iscisi ===== */
 static void at_queue_rdns_locked(const char *ip) {
     if (g_at_offline) return;
-    if (!ip || !ip[0] || at_is_private_ipv4(ip) || at_is_multicast_or_bcast(ip)) return;
+    if (!ip || !ip[0] || at_is_private_ip(ip) || at_is_multicast_or_bcast(ip)) return;
     for (int i = 0; i < g_at_rdns_n; i++) {
         if (strcmp(g_at_rdns[i].ip, ip) == 0) return; /* zaten sorgulandi veya sirada */
     }
@@ -494,45 +539,86 @@ static int at_json_str_field(const char *json, const char *key, char *out, size_
     return j > 0;
 }
 
-static int at_fetch_geoip_http(const char *ip, AtGeoEntry *out) {
+static int at_json_num_field(const char *json, const char *key, long long *out) {
+    if (!json || !key || !out) return 0;
+    char pat[64];
+    snprintf(pat, sizeof(pat), "\"%s\":", key);
+    const char *p = strstr(json, pat);
+    if (!p) return 0;
+    p += strlen(pat);
+    while (*p == ' ' || *p == '\t') p++;
+    if (!isdigit((unsigned char)*p) && *p != '-') return 0;
+    *out = strtoll(p, NULL, 10);
+    return 1;
+}
+
+static int at_fetch_geoip_https(const char *ip, AtGeoEntry *out) {
+#ifndef HAVE_OPENSSL
+    (void)ip; (void)out;
+    return -1;
+#else
+    if (!ip || !ip[0] || !out) return -1;
+    /* Only allow safe IP characters (IPv4/IPv6 literal) in request path */
+    for (const char *q = ip; *q; q++) {
+        if (!isxdigit((unsigned char)*q) && *q != '.' && *q != ':') return -1;
+    }
+
     struct addrinfo hints, *res = NULL;
     memset(&hints, 0, sizeof(hints));
-    hints.ai_family = AF_INET;
+    hints.ai_family = AF_UNSPEC;
     hints.ai_socktype = SOCK_STREAM;
-    if (getaddrinfo("ip-api.com", "80", &hints, &res) != 0 || !res) return -1;
+    if (getaddrinfo("ipwho.is", "443", &hints, &res) != 0 || !res) return -1;
 
-    int fd = socket(res->ai_family, res->ai_socktype, res->ai_protocol);
-    if (fd < 0) { freeaddrinfo(res); return -1; }
+    int fd = -1;
+    for (struct addrinfo *p = res; p; p = p->ai_next) {
+        fd = socket(p->ai_family, p->ai_socktype, p->ai_protocol);
+        if (fd < 0) continue;
+        struct timeval tv = { .tv_sec = 4, .tv_usec = 0 };
+        setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv));
+        setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &tv, sizeof(tv));
+        if (connect(fd, p->ai_addr, p->ai_addrlen) == 0) break;
+        close(fd);
+        fd = -1;
+    }
+    freeaddrinfo(res);
+    if (fd < 0) return -1;
 
-    struct timeval tv = { .tv_sec = 3, .tv_usec = 0 };
-    setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv));
-    setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &tv, sizeof(tv));
+    SSL_CTX *ctx = SSL_CTX_new(TLS_client_method());
+    if (!ctx) { close(fd); return -1; }
+    SSL_CTX_set_default_verify_paths(ctx);
+    SSL_CTX_set_verify(ctx, SSL_VERIFY_PEER, NULL);
+    SSL *ssl = SSL_new(ctx);
+    if (!ssl) { SSL_CTX_free(ctx); close(fd); return -1; }
+    SSL_set_fd(ssl, fd);
+    SSL_set_tlsext_host_name(ssl, "ipwho.is");
+    SSL_set1_host(ssl, "ipwho.is");
 
     int ok = -1;
-    if (connect(fd, res->ai_addr, res->ai_addrlen) == 0) {
+    if (SSL_connect(ssl) == 1 && SSL_get_verify_result(ssl) == X509_V_OK) {
         char req[256];
         int rlen = snprintf(req, sizeof(req),
-            "GET /json/%.45s?fields=status,country,countryCode,city,isp,org,as HTTP/1.0\r\n"
-            "Host: ip-api.com\r\n"
+            "GET /%.45s HTTP/1.1\r\n"
+            "Host: ipwho.is\r\n"
             "User-Agent: Ashwire-Atlas/1.0\r\n"
+            "Accept: application/json\r\n"
+            "Accept-Encoding: identity\r\n"
             "Connection: close\r\n\r\n", ip);
-        if (send(fd, req, (size_t)rlen, 0) > 0) {
-            char resp[2048];
-            ssize_t tot = 0, n;
-            while (tot < (ssize_t)sizeof(resp) - 1 &&
-                   (n = recv(fd, resp + tot, sizeof(resp) - 1 - (size_t)tot, 0)) > 0) {
-                tot += n;
+        if (rlen > 0 && (size_t)rlen < sizeof(req) && SSL_write(ssl, req, rlen) > 0) {
+            char resp[4096];
+            size_t tot = 0;
+            while (tot < sizeof(resp) - 1) {
+                int n = SSL_read(ssl, resp + tot, (int)(sizeof(resp) - 1 - tot));
+                if (n <= 0) break;
+                tot += (size_t)n;
             }
             resp[tot] = '\0';
             const char *body = strstr(resp, "\r\n\r\n");
             if (body) {
                 body += 4;
-                char st[16] = "";
-                if (at_json_str_field(body, "status", st, sizeof(st)) &&
-                    strcmp(st, "success") == 0) {
+                if (strstr(body, "\"success\":true")) {
                     char cc[8] = "", cn[32] = "";
                     at_json_str_field(body, "country", cn, sizeof(cn));
-                    at_json_str_field(body, "countryCode", cc, sizeof(cc));
+                    at_json_str_field(body, "country_code", cc, sizeof(cc));
                     if (cn[0] && cc[0])
                         snprintf(out->country, sizeof(out->country), "%.28s (%.4s)", cn, cc);
                     else
@@ -540,15 +626,24 @@ static int at_fetch_geoip_http(const char *ip, AtGeoEntry *out) {
                     at_json_str_field(body, "city", out->city, sizeof(out->city));
                     at_json_str_field(body, "isp",  out->isp,  sizeof(out->isp));
                     at_json_str_field(body, "org",  out->org,  sizeof(out->org));
-                    at_json_str_field(body, "as",   out->asn,  sizeof(out->asn));
+                    long long asn_num = 0;
+                    if (at_json_num_field(body, "asn", &asn_num) && asn_num > 0) {
+                        if (out->org[0])
+                            snprintf(out->asn, sizeof(out->asn), "AS%lld %.48s", asn_num, out->org);
+                        else
+                            snprintf(out->asn, sizeof(out->asn), "AS%lld", asn_num);
+                    }
                     ok = 0;
                 }
             }
         }
     }
+    SSL_shutdown(ssl);
+    SSL_free(ssl);
+    SSL_CTX_free(ctx);
     close(fd);
-    freeaddrinfo(res);
     return ok;
+#endif
 }
 
 /* Built-in offline GeoIP / ASN prefix fallback so ATLAS works out-of-the-box
@@ -632,16 +727,47 @@ static int at_geo_cidr_match(uint32_t iph, const char *cidr) {
 static int at_fetch_geoip_builtin(const char *ip, AtGeoEntry *out) {
     if (!ip || !out) return -1;
     struct in_addr a;
-    if (inet_pton(AF_INET, ip, &a) != 1) return -1;
-    uint32_t iph = ntohl(a.s_addr);
-    for (int i = 0; k_builtin_geo[i].cidr; i++) {
-        if (at_geo_cidr_match(iph, k_builtin_geo[i].cidr)) {
-            snprintf(out->country, sizeof(out->country), "%.39s", k_builtin_geo[i].country);
-            snprintf(out->city,    sizeof(out->city),    "%.39s", k_builtin_geo[i].city);
-            snprintf(out->isp,     sizeof(out->isp),     "%.63s", k_builtin_geo[i].org);
-            snprintf(out->org,     sizeof(out->org),     "%.47s", k_builtin_geo[i].org);
-            snprintf(out->asn,     sizeof(out->asn),     "%.63s", k_builtin_geo[i].asn);
-            return 0;
+    if (inet_pton(AF_INET, ip, &a) == 1) {
+        uint32_t iph = ntohl(a.s_addr);
+        for (int i = 0; k_builtin_geo[i].cidr; i++) {
+            if (at_geo_cidr_match(iph, k_builtin_geo[i].cidr)) {
+                snprintf(out->country, sizeof(out->country), "%.39s", k_builtin_geo[i].country);
+                snprintf(out->city,    sizeof(out->city),    "%.39s", k_builtin_geo[i].city);
+                snprintf(out->isp,     sizeof(out->isp),     "%.63s", k_builtin_geo[i].org);
+                snprintf(out->org,     sizeof(out->org),     "%.47s", k_builtin_geo[i].org);
+                snprintf(out->asn,     sizeof(out->asn),     "%.63s", k_builtin_geo[i].asn);
+                return 0;
+            }
+        }
+        return -1;
+    }
+    struct in6_addr a6;
+    if (inet_pton(AF_INET6, ip, &a6) == 1) {
+        static const struct {
+            const char *cidr; const char *cc; const char *city; const char *org; const char *asn;
+        } k_v6_geo[] = {
+            { "2606:4700::/32", "US", "San Francisco", "Cloudflare",      "AS13335 Cloudflare, Inc." },
+            { "2001:4860::/32", "US", "Mountain View", "Google LLC",      "AS15169 Google LLC" },
+            { "2607:f8b0::/32", "US", "Mountain View", "Google LLC",      "AS15169 Google LLC" },
+            { "2a00:1450::/32", "IE", "Dublin",        "Google LLC",      "AS15169 Google LLC" },
+            { "2a03:2880::/32", "IE", "Dublin",        "Meta Platforms",  "AS32934 Meta" },
+            { "2620:fe::/48",   "CH", "Zurich",        "Quad9 DNS",       "AS19281 Quad9" },
+            { "2600:1400::/24", "US", "Cambridge",     "Akamai CDN",      "AS20940 Akamai" },
+            { "2a04:4e40::/32", "US", "San Francisco", "Fastly CDN",      "AS54113 Fastly" },
+            { "2603:1000::/24", "US", "Redmond",       "Microsoft Azure", "AS8075 Microsoft Corp" },
+            { "2600:1f00::/24", "US", "Seattle",       "Amazon AWS",      "AS16509 Amazon.com" },
+        };
+        const uint8_t *b = (const uint8_t *)&a6;
+        for (size_t i = 0; i < sizeof(k_v6_geo) / sizeof(k_v6_geo[0]); i++) {
+            DevAddrNet net;
+            if (devaddr_net_parse(k_v6_geo[i].cidr, &net) && devaddr_net_has(&net, b)) {
+                snprintf(out->country, sizeof(out->country), "%.39s", k_v6_geo[i].cc);
+                snprintf(out->city,    sizeof(out->city),    "%.39s", k_v6_geo[i].city);
+                snprintf(out->isp,     sizeof(out->isp),     "%.63s", k_v6_geo[i].org);
+                snprintf(out->org,     sizeof(out->org),     "%.47s", k_v6_geo[i].org);
+                snprintf(out->asn,     sizeof(out->asn),     "%.63s", k_v6_geo[i].asn);
+                return 0;
+            }
         }
     }
     return -1;
@@ -777,6 +903,63 @@ static int at_extract_location(const char *hdr, const char *hdr_end,
     return -1;
 }
 
+typedef struct {
+    int    state; /* 0=size line, 1=data, 2=trailing CRLF, 3=done, -1=err */
+    size_t rem;
+    char   line[32];
+    int    llen;
+    size_t written;
+} AtChunkDec;
+
+static int at_chunk_write(AtChunkDec *cd, const unsigned char *data, size_t len, FILE *fp) {
+    size_t i = 0;
+    while (i < len && cd->state >= 0 && cd->state != 3) {
+        if (cd->state == 0) {
+            unsigned char c = data[i++];
+            if (c == '\n') {
+                cd->line[cd->llen] = '\0';
+                char *endp = NULL;
+                unsigned long sz = strtoul(cd->line, &endp, 16);
+                if (endp == cd->line) { cd->state = -1; return -1; }
+                cd->llen = 0;
+                if (sz == 0) { cd->state = 3; break; }
+                cd->rem = (size_t)sz;
+                cd->state = 1;
+            } else if (c != '\r') {
+                if (cd->llen + 1 < (int)sizeof(cd->line)) cd->line[cd->llen++] = (char)c;
+            }
+        } else if (cd->state == 1) {
+            size_t take = (len - i < cd->rem) ? (len - i) : cd->rem;
+            cd->written += fwrite(data + i, 1, take, fp);
+            i += take;
+            cd->rem -= take;
+            if (cd->rem == 0) cd->state = 2;
+        } else if (cd->state == 2) {
+            unsigned char c = data[i++];
+            if (c == '\n') cd->state = 0;
+        }
+    }
+    return (cd->state < 0) ? -1 : 0;
+}
+
+static int at_hdr_is_chunked(const char *hdr, const char *hdr_end) {
+    const char *p = hdr;
+    while (p < hdr_end) {
+        const char *nl = (const char *)memchr(p, '\n', (size_t)(hdr_end - p));
+        size_t ll = nl ? (size_t)(nl - p) : (size_t)(hdr_end - p);
+        if (ll > 18 && strncasecmp(p, "Transfer-Encoding:", 18) == 0) {
+            char val[64];
+            size_t vl = ll - 18 < sizeof(val) - 1 ? ll - 18 : sizeof(val) - 1;
+            memcpy(val, p + 18, vl);
+            val[vl] = '\0';
+            if (at_ci_contains(val, "chunked")) return 1;
+        }
+        if (!nl) break;
+        p = nl + 1;
+    }
+    return 0;
+}
+
 static int at_https_download_file_depth(const char *host, const char *path,
                                         const char *dest_path, int depth) {
     if (depth > 5 || !host || !host[0] || !path || path[0] != '/') return -1;
@@ -826,7 +1009,9 @@ static int at_https_download_file_depth(const char *host, const char *path,
     FILE *fp = NULL;
     char hdr[4096];
     char redir_loc[512] = "";
-    int hlen = 0, body_started = 0, status_code = 0;
+    int hlen = 0, body_started = 0, status_code = 0, is_chunked = 0;
+    AtChunkDec cdec;
+    memset(&cdec, 0, sizeof(cdec));
     size_t total_written = 0;
     unsigned char buf[16384];
     for (;;) {
@@ -847,21 +1032,30 @@ static int at_https_download_file_depth(const char *host, const char *path,
                     break;
                 }
                 if (status_code != 200) break;
+                is_chunked = at_hdr_is_chunked(hdr, sep);
                 fp = fopen(dest_path, "wb");
                 if (!fp) break;
                 body_started = 1;
                 size_t hdr_bytes = (size_t)(sep - hdr) + 4;
                 if ((size_t)hlen > hdr_bytes) {
                     size_t rem = (size_t)hlen - hdr_bytes;
-                    total_written += fwrite(hdr + hdr_bytes, 1, rem, fp);
+                    if (is_chunked) at_chunk_write(&cdec, (const unsigned char *)(hdr + hdr_bytes), rem, fp);
+                    else total_written += fwrite(hdr + hdr_bytes, 1, rem, fp);
                 }
-                if (n > take)
-                    total_written += fwrite(buf + take, 1, (size_t)(n - take), fp);
+                if (n > take) {
+                    if (is_chunked) at_chunk_write(&cdec, buf + take, (size_t)(n - take), fp);
+                    else total_written += fwrite(buf + take, 1, (size_t)(n - take), fp);
+                }
             }
         } else if (fp) {
-            total_written += fwrite(buf, 1, (size_t)n, fp);
+            if (is_chunked) {
+                if (at_chunk_write(&cdec, buf, (size_t)n, fp) != 0) break;
+            } else {
+                total_written += fwrite(buf, 1, (size_t)n, fp);
+            }
         }
     }
+    if (is_chunked) total_written = cdec.written;
     if (fp) fclose(fp);
     SSL_shutdown(ssl); SSL_free(ssl); SSL_CTX_free(ctx); close(fd);
 
@@ -882,7 +1076,7 @@ static int at_https_download_file_depth(const char *host, const char *path,
         return -1;
     }
 
-    if (status_code != 200 || total_written < 1024) {
+    if (status_code != 200 || total_written < 1024 || (is_chunked && cdec.state != 3)) {
         unlink(dest_path);
         return -1;
     }
@@ -1007,10 +1201,10 @@ static void *at_enrich_worker(void *arg) {
             memset(&res, 0, sizeof(res));
             snprintf(res.ip, sizeof(res.ip), "%s", geo_ip);
             /* Sprint 5: once cevrimdisi MMDB; yoksa/cozulmezse ve online aciksa
-             * mevcut ip-api.com HTTP yolu aynen calisir. */
+             * HTTPS ipwho.is yolu calisir (cleartext HTTP kaldirildi). */
             int rc = at_fetch_geoip_offline(geo_ip, &res);
             if (rc != 0 && g_at_geoip_online && !g_at_offline)
-                rc = at_fetch_geoip_http(geo_ip, &res);
+                rc = at_fetch_geoip_https(geo_ip, &res);
             res.state = (rc == 0) ? 2 : -1;
 
             platform_mutex_lock(&g_at_lock);
@@ -1025,13 +1219,22 @@ static void *at_enrich_worker(void *arg) {
         }
 
         if (rdns_ip[0]) {
-            struct sockaddr_in sa;
-            memset(&sa, 0, sizeof(sa));
-            sa.sin_family = AF_INET;
             char host[128] = "";
             int ok = 0;
-            if (inet_pton(AF_INET, rdns_ip, &sa.sin_addr) == 1) {
-                if (getnameinfo((struct sockaddr *)&sa, sizeof(sa),
+            struct sockaddr_in sa4;
+            struct sockaddr_in6 sa6;
+            memset(&sa4, 0, sizeof(sa4));
+            memset(&sa6, 0, sizeof(sa6));
+            if (inet_pton(AF_INET, rdns_ip, &sa4.sin_addr) == 1) {
+                sa4.sin_family = AF_INET;
+                if (getnameinfo((struct sockaddr *)&sa4, sizeof(sa4),
+                                host, sizeof(host), NULL, 0, NI_NAMEREQD) == 0 &&
+                    host[0] && strcmp(host, rdns_ip) != 0) {
+                    ok = 1;
+                }
+            } else if (inet_pton(AF_INET6, rdns_ip, &sa6.sin6_addr) == 1) {
+                sa6.sin6_family = AF_INET6;
+                if (getnameinfo((struct sockaddr *)&sa6, sizeof(sa6),
                                 host, sizeof(host), NULL, 0, NI_NAMEREQD) == 0 &&
                     host[0] && strcmp(host, rdns_ip) != 0) {
                     ok = 1;
@@ -1166,7 +1369,9 @@ void atlas_init(void) {
         slotidx_init(&g_pos_ix, AT_POS_CAP) != 0) return;
     platform_mutex_init(&g_at_lock);
     g_at_inited = 1;
-    g_at_last_rate_ts = at_now_sec();
+    double t0 = at_now_sec();
+    g_at_last_host_rate_ts = t0;
+    g_at_last_flow_rate_ts = t0;
     memset(g_live_pulses, 0, sizeof(g_live_pulses));
     memset(g_ext_slots, 0, sizeof(g_ext_slots));
     slotidx_clear(&g_pos_ix);
@@ -1184,6 +1389,9 @@ void atlas_cleanup(void) {
         g_enrich_started = 0;
     }
     platform_mutex_destroy(&g_at_lock);
+    slotidx_free(&g_at_host_ix);
+    slotidx_free(&g_at_flow_ix);
+    slotidx_free(&g_pos_ix);
     if (g_at_mmdb) { atlas_mmdb_close(g_at_mmdb); g_at_mmdb = NULL; }
     g_at_mmdb_tried = 0;
     g_at_inited = 0;
@@ -1230,13 +1438,13 @@ void atlas_set_geoip_online(int enable) {
 void atlas_request_geoip(const char *ip) {
     /* Built-in offline prefix GeoIP + MMDB always work offline with zero network calls */
     if (!g_at_inited || !ip || !ip[0]) return;
-    if (at_is_private_ipv4(ip) || at_is_multicast_or_bcast(ip)) return;
+    if (at_is_private_ip(ip) || at_is_multicast_or_bcast(ip)) return;
 
     platform_mutex_lock(&g_at_lock);
     int slot = -1;
     for (int i = 0; i < g_at_geo_n; i++) {
         if (strcmp(g_at_geo[i].ip, ip) == 0) {
-            if (g_at_geo[i].state == 1 || (demo_is_active() && g_at_geo[i].state == 2)) {
+            if (g_at_geo[i].state == 1 || g_at_geo[i].state == 2) {
                 platform_mutex_unlock(&g_at_lock);
                 return;
             }
@@ -1269,11 +1477,28 @@ void atlas_ingest_packet(const PacketRecord *pkt) {
     if (!pkt->src_ip[0] || !pkt->dst_ip[0]) return;
     if (strcmp(pkt->src_ip, pkt->dst_ip) == 0) return;
 
-    int src_priv = at_is_private_ipv4(pkt->src_ip);
-    int dst_priv = at_is_private_ipv4(pkt->dst_ip);
     int src_mc   = at_is_multicast_or_bcast(pkt->src_ip);
     int dst_mc   = at_is_multicast_or_bcast(pkt->dst_ip);
     if (src_mc || dst_mc) return;
+
+    int src_priv = at_is_private_ip(pkt->src_ip);
+    int dst_priv = at_is_private_ip(pkt->dst_ip);
+
+    /* Map dual-stack IPv6 LAN addresses onto their canonical device IP so traffic merges cleanly */
+    char src_key[MAX_IP_LEN], dst_key[MAX_IP_LEN];
+    snprintf(src_key, sizeof(src_key), "%.45s", pkt->src_ip);
+    snprintf(dst_key, sizeof(dst_key), "%.45s", pkt->dst_ip);
+    if (src_priv && strchr(pkt->src_ip, ':')) {
+        char mapped[46] = "";
+        devaddr_device(pkt->src_ip, mapped);
+        if (mapped[0]) snprintf(src_key, sizeof(src_key), "%.45s", mapped);
+    }
+    if (dst_priv && strchr(pkt->dst_ip, ':')) {
+        char mapped[46] = "";
+        devaddr_device(pkt->dst_ip, mapped);
+        if (mapped[0]) snprintf(dst_key, sizeof(dst_key), "%.45s", mapped);
+    }
+    if (strcmp(src_key, dst_key) == 0) return;
 
     double now = at_now_sec();
     uint64_t plen = (pkt->length > 0) ? (uint64_t)pkt->length : 64;
@@ -1284,7 +1509,7 @@ void atlas_ingest_packet(const PacketRecord *pkt) {
     platform_mutex_lock(&g_at_lock);
 
     if (src_priv) {
-        AtHostTraffic *h = at_host_get_or_add(pkt->src_ip, now);
+        AtHostTraffic *h = at_host_get_or_add(src_key, now);
         if (h) {
             h->tx_bytes += plen;
             h->tx_pkts++;
@@ -1295,7 +1520,7 @@ void atlas_ingest_packet(const PacketRecord *pkt) {
         }
     }
     if (dst_priv) {
-        AtHostTraffic *h = at_host_get_or_add(pkt->dst_ip, now);
+        AtHostTraffic *h = at_host_get_or_add(dst_key, now);
         if (h) {
             h->rx_bytes += plen;
             h->rx_pkts++;
@@ -1307,7 +1532,7 @@ void atlas_ingest_packet(const PacketRecord *pkt) {
     }
 
     if (src_priv && dst_priv) {
-        AtFlowEntry *f = at_flow_get_or_add(pkt->src_ip, pkt->dst_ip, now);
+        AtFlowEntry *f = at_flow_get_or_add(src_key, dst_key, now);
         if (f) {
             f->bytes += plen;
             f->pkts++;
@@ -1316,45 +1541,45 @@ void atlas_ingest_packet(const PacketRecord *pkt) {
             snprintf(f->proto, sizeof(f->proto), "%.15s", proto);
             f->last_ts = now;
         }
-        at_queue_pulse_locked(pkt->src_ip, pkt->dst_ip, proto, (int)plen, 0);
+        at_queue_pulse_locked(src_key, dst_key, proto, (int)plen, 0);
     } else if (src_priv && !dst_priv) {
         const char *dom = at_is_local_dns_noise(pkt->app_domain) ? "" : pkt->app_domain;
-        if (dom[0]) at_dns_map_put_locked(pkt->dst_ip, dom, now);
+        if (dom[0]) at_dns_map_put_locked(dst_key, dom, now);
         else {
-            const char *mapped = at_dns_map_get_locked(pkt->dst_ip);
+            const char *mapped = at_dns_map_get_locked(dst_key);
             if (mapped) dom = mapped;
         }
-        AtExtEntry *e = at_ext_get_or_add_locked(pkt->dst_ip, dom, now);
+        AtExtEntry *e = at_ext_get_or_add_locked(dst_key, dom, now);
         if (e) {
             e->bytes += plen;
             e->pkts++;
             e->win_bytes += plen;
             e->win_pkts++;
             snprintf(e->proto, sizeof(e->proto), "%.15s", proto);
-            at_ext_note_peer_port_locked(e, pkt->src_ip, dport);
+            at_ext_note_peer_port_locked(e, src_key, dport);
             e->last_ts = now;
-            if (!e->domain[0]) at_queue_rdns_locked(pkt->dst_ip);
-            at_queue_pulse_locked(pkt->src_ip, "WAN", proto, (int)plen, 0);
+            if (!e->domain[0]) at_queue_rdns_locked(dst_key);
+            at_queue_pulse_locked(src_key, "WAN", proto, (int)plen, 0);
             at_queue_pulse_locked("WAN", e->key, proto, (int)plen, 0);
         }
     } else if (!src_priv && dst_priv) {
         const char *dom = at_is_local_dns_noise(pkt->app_domain) ? "" : pkt->app_domain;
-        if (dom[0]) at_dns_map_put_locked(pkt->src_ip, dom, now);
+        if (dom[0]) at_dns_map_put_locked(src_key, dom, now);
         else {
-            const char *mapped = at_dns_map_get_locked(pkt->src_ip);
+            const char *mapped = at_dns_map_get_locked(src_key);
             if (mapped) dom = mapped;
         }
-        AtExtEntry *e = at_ext_get_or_add_locked(pkt->src_ip, dom, now);
+        AtExtEntry *e = at_ext_get_or_add_locked(src_key, dom, now);
         if (e) {
             e->bytes += plen;
             e->pkts++;
             e->win_bytes += plen;
             e->win_pkts++;
             snprintf(e->proto, sizeof(e->proto), "%.15s", proto);
-            at_ext_note_peer_port_locked(e, pkt->dst_ip, sport);
+            at_ext_note_peer_port_locked(e, dst_key, sport);
             e->last_ts = now;
-            if (!e->domain[0]) at_queue_rdns_locked(pkt->src_ip);
-            at_queue_pulse_locked("WAN", pkt->dst_ip, proto, (int)plen, 0);
+            if (!e->domain[0]) at_queue_rdns_locked(src_key);
+            at_queue_pulse_locked("WAN", dst_key, proto, (int)plen, 0);
         }
     }
 
@@ -1511,9 +1736,9 @@ static void at_update(const ScanResults *scan,
     int hn = 0, fn = 0, en = 0, rdn = 0, gn = 0, qn = 0;
 
     platform_mutex_lock(&g_at_lock);
-    double rdt = now - g_at_last_rate_ts;
-    if (rdt >= 0.8) {
-        float inv = (float)(1.0 / rdt);
+    double hdt = now - g_at_last_host_rate_ts;
+    if (hdt >= 0.8) {
+        float inv = (float)(1.0 / hdt);
         for (int i = 0; i < g_at_host_ix.used; i++) {
             g_at_hosts[i].bps_out = g_at_hosts[i].bps_out * 0.45f +
                                     ((float)g_at_hosts[i].win_tx_bytes * inv) * 0.55f;
@@ -1525,6 +1750,11 @@ static void at_update(const ScanResults *scan,
             g_at_hosts[i].win_rx_bytes = 0;
             g_at_hosts[i].win_pkts = 0;
         }
+        g_at_last_host_rate_ts = now;
+    }
+    double fdt = now - g_at_last_flow_rate_ts;
+    if (fdt >= 0.8) {
+        float inv = (float)(1.0 / fdt);
         for (int i = 0; i < g_at_flow_ix.used; i++) {
             g_at_flows[i].bps = g_at_flows[i].bps * 0.45f +
                                 ((float)g_at_flows[i].win_bytes * inv) * 0.55f;
@@ -1541,7 +1771,7 @@ static void at_update(const ScanResults *scan,
             g_at_exts[i].win_bytes = 0;
             g_at_exts[i].win_pkts = 0;
         }
-        g_at_last_rate_ts = now;
+        g_at_last_flow_rate_ts = now;
     }
 
     hn  = g_at_host_ix.used; if (hn  > 0) memcpy(hsnap, g_at_hosts, (size_t)hn  * sizeof(AtHostTraffic));
@@ -1559,9 +1789,9 @@ static void at_update(const ScanResults *scan,
     static IdsHostThreatSnapshot ids_hosts;
     static IdsGuiAlert           ids_alerts[IDS_MAX_GUI_ALERTS];
     static PortScanTargetSummary ps_sums[PS_MAX_TARGETS];
-    static ArbiterObs            arb_obs[1024];
+    static ArbiterObs            arb_obs[ARB_OBS_MAX];
     static ArbiterRateLimitRule  rl_rules[ARB_RL_MAX];
-    static ArbiterRule           arb_rules[256];
+    static ArbiterRule           arb_rules[ARB_MAX_RULES];
     static AegisEvent            ag_events[AEGIS_MAX_EVENTS];
     static double                last_aux_ts = -10.0;
     static int                   ids_alert_n = 0, ps_n = 0, obs_n = 0, rl_n = 0, rule_n = 0, ag_ev_n = 0;
@@ -1570,10 +1800,10 @@ static void at_update(const ScanResults *scan,
         ids_get_host_threat_snapshot(&ids_hosts);
         ids_alert_n = ids_get_alerts_snapshot(ids_alerts, IDS_MAX_GUI_ALERTS);
         ps_n = portscan_get_all_results(ps_sums, PS_MAX_TARGETS);
-        obs_n = arbiter_observations(arb_obs, 1024);
+        obs_n = arbiter_observations(arb_obs, ARB_OBS_MAX);
         rl_n = arbiter_ratelimit_list(rl_rules, ARB_RL_MAX, NULL);
         int rc = arbiter_rule_count();
-        if (rc > 256) rc = 256;
+        if (rc > ARB_MAX_RULES) rc = ARB_MAX_RULES;
         rule_n = 0;
         for (int i = 0; i < rc; i++) {
             if (arbiter_get_rule(i, &arb_rules[rule_n]) == 0) rule_n++;
@@ -1587,7 +1817,7 @@ static void at_update(const ScanResults *scan,
             int ret = 0, th = 0;
             if (arbiter_obs_events(arb_obs[o].ip, arb_obs[o].domain, ev1, 1, &ret, &th) &&
                 ret > 0 && ev1[0].resolved_ip[0] &&
-                !at_is_private_ipv4(ev1[0].resolved_ip)) {
+                !at_is_private_ip(ev1[0].resolved_ip)) {
                 atlas_note_dns_answer(arb_obs[o].domain, ev1[0].resolved_ip);
             }
         }
@@ -1691,10 +1921,14 @@ static void at_update(const ScanResults *scan,
         for (int m = 0; m < mon_count; m++) {
             if (strcmp(mon_ips[m], d->ip) == 0) { nd->is_monitored = 1; break; }
         }
-        if (spoof_running && !d->is_gateway && !d->is_local) {
-            if (capture_all && nd->is_monitored) nd->is_mitm_target = 1;
-            else if (capture_ip && capture_ip[0] && strcmp(capture_ip, d->ip) == 0)
-                nd->is_mitm_target = 1;
+        if (!d->is_gateway && !d->is_local) {
+            if (!demo_is_active()) {
+                nd->is_mitm_target = (nd->is_monitored && scope_redirect_active(d->ip)) ? 1 : 0;
+            } else if (spoof_running) {
+                if (capture_all && nd->is_monitored) nd->is_mitm_target = 1;
+                else if (capture_ip && capture_ip[0] && strcmp(capture_ip, d->ip) == 0)
+                    nd->is_mitm_target = 1;
+            }
         }
         nd->is_blocked = arp_block_is_blocked(d->ip);
         if (nd->is_blocked) out->blocked_nodes++;
@@ -1820,6 +2054,7 @@ static void at_update(const ScanResults *scan,
         gw->aegis_protected = 1;
         gw->kind = ATLAS_NODE_GATEWAY;
         gw->radius = 1.05f;
+        snprintf(gw->risk_label, sizeof(gw->risk_label), "NOT MEASURED");
     }
 
     /* 5. Dis hedefler (siphon + arbiter birlestirilmis, sabit 3D yuva sabitlemeli) */
@@ -2151,7 +2386,22 @@ static void at_update(const ScanResults *scan,
             if (ei >= 0) {
                 out->edges[ei].is_attack = 1;
                 out->edges[ei].activity = 1.0f;
-                snprintf(out->edges[ei].dominant_proto, 16, "ICMP");
+                if (out->edges[ei].bytes_total == 0) {
+                    const char *ap = "TCP";
+                    const char *sn = ids_alerts[a].sig_name;
+                    uint16_t dp = ids_alerts[a].dst_port;
+                    if (at_ci_contains(sn, "ARP"))       ap = "ARP";
+                    else if (at_ci_contains(sn, "ICMP")) ap = "ICMP";
+                    else if (at_ci_contains(sn, "DNS") || dp == 53) ap = "DNS";
+                    else if (at_ci_contains(sn, "QUIC")) ap = "QUIC";
+                    else if (at_ci_contains(sn, "UDP"))  ap = "UDP";
+                    else if (at_ci_contains(sn, "DHCP") || dp == 67 || dp == 68) ap = "DHCP";
+                    else if (at_ci_contains(sn, "SMB") || dp == 445 || dp == 139) ap = "SMB";
+                    else if (at_ci_contains(sn, "SSH") || dp == 22) ap = "SSH";
+                    else if (at_ci_contains(sn, "TLS") || at_ci_contains(sn, "SSL") || dp == 443) ap = "TLS";
+                    else if (at_ci_contains(sn, "HTTP") || dp == 80 || dp == 8080) ap = "HTTP";
+                    snprintf(out->edges[ei].dominant_proto, 16, "%s", ap);
+                }
             }
         }
     }
@@ -2372,8 +2622,9 @@ static void at_update(const ScanResults *scan,
                 if (!g_live_pulses[slot].active) {
                     g_live_pulses[slot].src = out->edges[e].src;
                     g_live_pulses[slot].dst = out->edges[e].dst;
-                    snprintf(g_live_pulses[slot].proto, 16, "%s",
-                             out->edges[e].is_attack ? "ICMP" : "UDP");
+                    snprintf(g_live_pulses[slot].proto, 16, "%.15s",
+                             out->edges[e].dominant_proto[0] ? out->edges[e].dominant_proto
+                             : (out->edges[e].is_attack ? "TCP" : "UDP"));
                     g_live_pulses[slot].t = 0.0f;
                     g_live_pulses[slot].speed = out->edges[e].is_attack ? 1.35f : 0.75f;
                     g_live_pulses[slot].size = out->edges[e].is_attack ? 0.9f : 0.55f;
@@ -2395,7 +2646,7 @@ int atlas_get_host_rates(AtlasHostRate *out, int max_count) {
     if (!g_at_inited || !out || max_count <= 0) return 0;
     double now = at_now_sec();
     platform_mutex_lock(&g_at_lock);
-    double rdt = now - g_at_last_rate_ts;
+    double rdt = now - g_at_last_host_rate_ts;
     if (rdt >= 0.9) {
         float inv = (float)(1.0 / rdt);
         for (int i = 0; i < g_at_host_ix.used; i++) {
@@ -2409,7 +2660,7 @@ int atlas_get_host_rates(AtlasHostRate *out, int max_count) {
             g_at_hosts[i].win_rx_bytes = 0;
             g_at_hosts[i].win_pkts = 0;
         }
-        g_at_last_rate_ts = now;
+        g_at_last_host_rate_ts = now;
     }
     int n = 0;
     for (int i = 0; i < g_at_host_ix.used && n < max_count; i++) {
@@ -2426,9 +2677,10 @@ int atlas_get_host_rates(AtlasHostRate *out, int max_count) {
 
 int atlas_get_attack_paths(AtlasAttackPath *out, int max_paths) {
     if (!out || max_paths <= 0) return 0;
-    IdsIncident incs[32];
-    int in = ids_get_incidents_snapshot(incs, 32);
-    if (in <= 0) return 0;
+    IdsIncident *incs = (IdsIncident *)calloc(IDS_MAX_INCIDENTS, sizeof(*incs));
+    if (!incs) return 0;
+    int in = ids_get_incidents_snapshot(incs, IDS_MAX_INCIDENTS);
+    if (in <= 0) { free(incs); return 0; }
     int np = 0;
     for (int i = 0; i < in && np < max_paths; i++) {
         if (!incs[i].attacker_ip[0] || !incs[i].victim_ip[0]) continue;
@@ -2465,6 +2717,7 @@ int atlas_get_attack_paths(AtlasAttackPath *out, int max_paths) {
                  incs[i].last_sig[0] ? incs[i].last_sig : "correlated incident");
         np++;
     }
+    free(incs);
     return np;
 }
 

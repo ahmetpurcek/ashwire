@@ -32,6 +32,7 @@
 #include <sys/prctl.h>
 #include <sys/socket.h>
 #include <sys/stat.h>
+#include <sys/utsname.h>
 #include <sys/wait.h>
 #include <time.h>
 #include <unistd.h>
@@ -42,9 +43,11 @@
 #include <openssl/x509v3.h>
 #endif
 
-/* Official prebuilt Linux x86_64 llama.cpp server release (~24.8 MB) */
+/* Official prebuilt Linux llama.cpp server releases */
 #define AI_LLM_ENGINE_URL_X64 \
     "https://github.com/ggml-org/llama.cpp/releases/download/b13665/llama-b13665-bin-ubuntu-x64.tar.gz"
+#define AI_LLM_ENGINE_URL_ARM64 \
+    "https://github.com/ggml-org/llama.cpp/releases/download/b13665/llama-b13665-bin-ubuntu-arm64.tar.gz"
 
 static platform_mutex_t g_llm_lock;
 static int              g_llm_lock_init = 0;
@@ -66,7 +69,7 @@ static char             g_session_token[64] = "";
 static uint64_t         g_unload_deadline_ms = 0;
 static char             g_status_msg[256] = "";
 
-static volatile int     g_dl_cancel = 0;
+static _Atomic int      g_dl_cancel = 0;
 static uint64_t         g_dl_bytes = 0;
 static uint64_t         g_dl_total = 0;
 
@@ -335,34 +338,32 @@ static void read_last_log_line(const char *path, char *out, size_t out_sz) {
     fclose(f);
 }
 
-static void stop_child_locked(void) {
-    if (g_child_pid > 0) {
-        pid_t pid = g_child_pid;
-        g_child_pid = -1;
-        g_port = 0;
-        g_session_token[0] = '\0';
-        g_unload_deadline_ms = 0;
-        kill(pid, SIGTERM);
-        int status = 0;
-        for (int i = 0; i < 20; i++) {
-            pid_t r = waitpid(pid, &status, WNOHANG);
-            if (r == pid || r < 0) {
-                pid = -1;
-                break;
-            }
-            platform_sleep_ms(50);
-        }
-        if (pid > 0) {
-            kill(pid, SIGKILL);
-            waitpid(pid, &status, 0);
-        }
-    }
+static pid_t detach_child_locked(void) {
+    pid_t pid = g_child_pid;
+    g_child_pid = -1;
+    g_port = 0;
+    g_session_token[0] = '\0';
+    g_unload_deadline_ms = 0;
     if (g_state == AI_LLM_STATE_READY || g_state == AI_LLM_STATE_STARTING) {
         int ready_disk = model_file_exists_valid(g_model_path) && (g_bin_path[0] != '\0');
         g_state = ready_disk ? AI_LLM_STATE_IDLE : AI_LLM_STATE_UNINSTALLED;
         snprintf(g_status_msg, sizeof(g_status_msg),
                  ready_disk ? "Idle (0 MB RAM)" : "Not installed yet");
     }
+    return pid;
+}
+
+static void reap_child_unlocked(pid_t pid) {
+    if (pid <= 0) return;
+    kill(pid, SIGTERM);
+    int status = 0;
+    for (int i = 0; i < 20; i++) {
+        pid_t r = waitpid(pid, &status, WNOHANG);
+        if (r == pid || r < 0) return;
+        platform_sleep_ms(50);
+    }
+    kill(pid, SIGKILL);
+    while (waitpid(pid, &status, 0) < 0 && errno == EINTR) {}
 }
 
 /* Dedicated supervisor thread: forks ashwire-llm/llama-server and STAYS ALIVE for the
@@ -459,7 +460,7 @@ static void *llm_supervisor_thread(void *arg) {
         if (maxfd <= 0 || maxfd > 4096) maxfd = 4096;
         for (int fd = 3; fd < (int)maxfd; fd++) close(fd);
 
-        /* Drop root privileges if running under sudo or owning user is non-root */
+        /* Drop root privileges: sudo user -> binary owner -> nobody (65534:65534) */
         if (geteuid() == 0) {
             uid_t drop_u = 0;
             gid_t drop_g = 0;
@@ -477,13 +478,15 @@ static void *llm_supervisor_thread(void *arg) {
                     drop_g = bst.st_gid;
                 }
             }
-            if (drop_u > 0) {
-                if (logp[0]) {
-                    if (chown(logp, drop_u, drop_g) != 0) { /* best effort */ }
-                }
-                if (setgroups(0, NULL) != 0 || setgid(drop_g) != 0 || setuid(drop_u) != 0)
-                    _exit(126);
+            if (drop_u == 0) {
+                drop_u = 65534; /* nobody */
+                drop_g = 65534; /* nogroup */
             }
+            if (logp[0]) {
+                if (chown(logp, drop_u, drop_g) != 0) { /* best effort */ }
+            }
+            if (setgroups(0, NULL) != 0 || setgid(drop_g) != 0 || setuid(drop_u) != 0)
+                _exit(126);
         }
 
         /* Pass API key via environment variable so it is not leaked in /proc/<pid>/cmdline */
@@ -550,13 +553,16 @@ static void *llm_supervisor_thread(void *arg) {
         return NULL;
     }
     if (!healthy) {
-        stop_child_locked();
+        pid_t to_reap = detach_child_locked();
         g_state = AI_LLM_STATE_ERROR;
         snprintf(g_status_msg, sizeof(g_status_msg), "Timed out loading local AI model.");
         platform_mutex_unlock(&g_llm_lock);
+        reap_child_unlocked(to_reap);
         return NULL;
     }
     g_state = AI_LLM_STATE_READY;
+    /* Safety auto-unload after 5 minutes of complete inactivity even if UI drops */
+    if (g_unload_deadline_ms == 0) g_unload_deadline_ms = llm_now_ms() + 300000ULL;
     snprintf(g_status_msg, sizeof(g_status_msg), "Ready (%s)", g_profile_name);
     platform_mutex_unlock(&g_llm_lock);
 
@@ -590,8 +596,9 @@ static void *llm_supervisor_thread(void *arg) {
             return NULL;
         }
         if (g_unload_deadline_ms > 0 && llm_now_ms() >= g_unload_deadline_ms) {
-            stop_child_locked();
+            pid_t to_reap = detach_child_locked();
             platform_mutex_unlock(&g_llm_lock);
+            reap_child_unlocked(to_reap);
             return NULL;
         }
         platform_mutex_unlock(&g_llm_lock);
@@ -957,8 +964,11 @@ static int validate_tar_gz_entries(const char *tar_path) {
 }
 
 static int verify_file_sha256(const char *path, const char *expected_hex) {
-    if (!expected_hex || !expected_hex[0]) return 0; /* no pin configured */
-    if (strlen(expected_hex) != 64) return -1;
+    /* Refuse to execute unverified remote archives when no valid 64-hex SHA-256 pin is configured */
+    if (!expected_hex || strlen(expected_hex) != 64) return -1;
+    for (size_t i = 0; i < 64; i++) {
+        if (!isxdigit((unsigned char)expected_hex[i])) return -1;
+    }
 #ifdef HAVE_OPENSSL
     FILE *f = fopen(path, "rb");
     if (!f) return -1;
@@ -1054,40 +1064,60 @@ static void *llm_download_thread(void *arg) {
 
     /* Step 1: Download & extract official prebuilt llama-server engine (~25 MB) if missing */
     if (need_engine && !g_dl_cancel) {
-        platform_mutex_lock(&g_llm_lock);
-        g_dl_bytes = 0;
-        g_dl_total = 0;
-        snprintf(g_status_msg, sizeof(g_status_msg),
-                 need_model ? "Step 1/2: Downloading AI engine (~25 MB)..."
-                            : "Downloading AI engine (~25 MB)...");
-        platform_mutex_unlock(&g_llm_lock);
-
-        char tgz[560];
-        snprintf(tgz, sizeof(tgz), "%s/llama-engine.tar.gz", llm_dir);
-        if (https_download_file(AI_LLM_ENGINE_URL_X64, tgz, 1024ULL * 1024, err, sizeof(err)) != 0) {
+        struct utsname ut;
+        const char *eng_url = NULL;
+        const char *eng_pin = getenv("ASHWIRE_LLM_ENGINE_SHA256");
+        if (uname(&ut) == 0) {
+            if (strcmp(ut.machine, "x86_64") == 0 || strcmp(ut.machine, "amd64") == 0) {
+                eng_url = AI_LLM_ENGINE_URL_X64;
+            } else if (strcmp(ut.machine, "aarch64") == 0 || strcmp(ut.machine, "arm64") == 0) {
+                eng_url = AI_LLM_ENGINE_URL_ARM64;
+            }
+        }
+        if (!eng_url) {
+            snprintf(err, sizeof(err),
+                     "Unsupported CPU architecture for prebuilt AI engine; install system llama-server");
             ok = 0;
-        } else if (verify_file_sha256(tgz, getenv("ASHWIRE_LLM_ENGINE_SHA256")) != 0) {
-            unlink(tgz);
-            snprintf(err, sizeof(err), "AI engine SHA-256 verification failed");
+        } else if (!eng_pin || strlen(eng_pin) != 64) {
+            snprintf(err, sizeof(err),
+                     "Refused unverified AI engine download: install system llama-server or set ASHWIRE_LLM_ENGINE_SHA256");
             ok = 0;
         } else {
             platform_mutex_lock(&g_llm_lock);
-            snprintf(g_status_msg, sizeof(g_status_msg), "Extracting AI engine...");
+            g_dl_bytes = 0;
+            g_dl_total = 0;
+            snprintf(g_status_msg, sizeof(g_status_msg),
+                     need_model ? "Step 1/2: Downloading AI engine (~25 MB)..."
+                                : "Downloading AI engine (~25 MB)...");
             platform_mutex_unlock(&g_llm_lock);
-            int ex_rc = extract_tar_gz(tgz, llm_dir);
-            unlink(tgz);
-            if (ex_rc != 0) {
-                snprintf(err, sizeof(err), "Failed extracting AI engine archive (tar)");
+
+            char tgz[560];
+            snprintf(tgz, sizeof(tgz), "%s/llama-engine.tar.gz", llm_dir);
+            if (https_download_file(eng_url, tgz, 1024ULL * 1024, err, sizeof(err)) != 0) {
+                ok = 0;
+            } else if (verify_file_sha256(tgz, eng_pin) != 0) {
+                unlink(tgz);
+                snprintf(err, sizeof(err), "AI engine SHA-256 verification failed");
                 ok = 0;
             } else {
-                char bin_chk[512] = "";
                 platform_mutex_lock(&g_llm_lock);
-                int found = find_llm_binary(g_bin_path, sizeof(g_bin_path));
-                if (found) snprintf(bin_chk, sizeof(bin_chk), "%s", g_bin_path);
+                snprintf(g_status_msg, sizeof(g_status_msg), "Extracting AI engine...");
                 platform_mutex_unlock(&g_llm_lock);
-                if (!found || !file_has_elf_magic(bin_chk)) {
-                    snprintf(err, sizeof(err), "Valid llama-server ELF binary not found after extraction");
+                int ex_rc = extract_tar_gz(tgz, llm_dir);
+                unlink(tgz);
+                if (ex_rc != 0) {
+                    snprintf(err, sizeof(err), "Failed extracting AI engine archive (tar)");
                     ok = 0;
+                } else {
+                    char bin_chk[512] = "";
+                    platform_mutex_lock(&g_llm_lock);
+                    int found = find_llm_binary(g_bin_path, sizeof(g_bin_path));
+                    if (found) snprintf(bin_chk, sizeof(bin_chk), "%s", g_bin_path);
+                    platform_mutex_unlock(&g_llm_lock);
+                    if (!found || !file_has_elf_magic(bin_chk)) {
+                        snprintf(err, sizeof(err), "Valid llama-server ELF binary not found after extraction");
+                        ok = 0;
+                    }
                 }
             }
         }
@@ -1175,8 +1205,9 @@ void ai_llm_cleanup(void) {
     llm_lock_ensure();
     g_dl_cancel = 1;
     platform_mutex_lock(&g_llm_lock);
-    stop_child_locked();
+    pid_t pid = detach_child_locked();
     platform_mutex_unlock(&g_llm_lock);
+    reap_child_unlocked(pid);
 }
 
 void ai_llm_get_status(AiLlmStatus *out) {
@@ -1207,11 +1238,13 @@ void ai_llm_get_status(AiLlmStatus *out) {
 
 void ai_llm_tick(void) {
     llm_lock_ensure();
+    pid_t pid = -1;
     platform_mutex_lock(&g_llm_lock);
     if (g_unload_deadline_ms > 0 && g_child_pid > 0 && llm_now_ms() >= g_unload_deadline_ms) {
-        stop_child_locked();
+        pid = detach_child_locked();
     }
     platform_mutex_unlock(&g_llm_lock);
+    reap_child_unlocked(pid);
 }
 
 int ai_llm_ensure_started(void) {
@@ -1249,28 +1282,31 @@ int ai_llm_ensure_started(void) {
 void ai_llm_touch(void) {
     llm_lock_ensure();
     platform_mutex_lock(&g_llm_lock);
-    g_unload_deadline_ms = 0;
+    g_unload_deadline_ms = (g_child_pid > 0) ? (llm_now_ms() + 300000ULL) : 0;
     platform_mutex_unlock(&g_llm_lock);
 }
 
 void ai_llm_schedule_unload(int grace_sec) {
     llm_lock_ensure();
+    pid_t pid = -1;
     platform_mutex_lock(&g_llm_lock);
     if (g_child_pid > 0) {
         if (grace_sec <= 0) {
-            stop_child_locked();
+            pid = detach_child_locked();
         } else {
             g_unload_deadline_ms = llm_now_ms() + (uint64_t)grace_sec * 1000ULL;
         }
     }
     platform_mutex_unlock(&g_llm_lock);
+    reap_child_unlocked(pid);
 }
 
 void ai_llm_stop_now(void) {
     llm_lock_ensure();
     platform_mutex_lock(&g_llm_lock);
-    stop_child_locked();
+    pid_t pid = detach_child_locked();
     platform_mutex_unlock(&g_llm_lock);
+    reap_child_unlocked(pid);
 }
 
 int ai_llm_start_download(void) {
@@ -1314,7 +1350,10 @@ int ai_llm_remove_model(void) {
     llm_lock_ensure();
     g_dl_cancel = 1;
     platform_mutex_lock(&g_llm_lock);
-    stop_child_locked();
+    pid_t pid = detach_child_locked();
+    platform_mutex_unlock(&g_llm_lock);
+    reap_child_unlocked(pid);
+    platform_mutex_lock(&g_llm_lock);
     if (g_model_path[0]) {
         unlink(g_model_path);
         char part[544];

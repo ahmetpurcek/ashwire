@@ -153,13 +153,31 @@ static void *mock_http_thread(void *arg) {
                     "Content-Length: 11\r\n"
                     "Connection: close\r\n\r\n{\"ok\":true}");
             } else if (strncmp(r.path, "/rest/ip/firewall/address-list?", 31) == 0 && strcmp(r.method, "GET") == 0) {
-                const char *jb = "[{\".id\":\"*7A\",\"list\":\"ashwire_block\",\"address\":\"203.0.113.77\"}]";
+                const char *jb = "[{\".id\":\"*7A\",\"list\":\"ashwire_sb\",\"address\":\"203.0.113.77\"}]";
+                snprintf(resp, sizeof(resp),
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n"
+                    "Content-Length: %zu\r\nConnection: close\r\n\r\n%s",
+                    strlen(jb), jb);
+            } else if (strncmp(r.path, "/rest/ip/firewall/filter?", 25) == 0 && strcmp(r.method, "GET") == 0) {
+                const char *jb = "[{\".id\":\"*9B\",\"comment\":\"ashwire_sb:10.0.0.5:203.0.113.77\"}]";
+                snprintf(resp, sizeof(resp),
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n"
+                    "Content-Length: %zu\r\nConnection: close\r\n\r\n%s",
+                    strlen(jb), jb);
+            } else if (strcmp(r.path, "/api/firewall/filter/searchRule") == 0 && strcmp(r.method, "GET") == 0) {
+                const char *jb = "{\"rows\":[{\"uuid\":\"opn-uuid-1\",\"description\":\"ashwire_sb:10.0.0.5:203.0.113.77\"}]}";
+                snprintf(resp, sizeof(resp),
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n"
+                    "Content-Length: %zu\r\nConnection: close\r\n\r\n%s",
+                    strlen(jb), jb);
+            } else if (strcmp(r.path, "/api/v2/firewall/rules") == 0 && strcmp(r.method, "GET") == 0) {
+                const char *jb = "{\"data\":[{\"id\":\"42\",\"descr\":\"ashwire_sb:10.0.0.5:203.0.113.77\"}]}";
                 snprintf(resp, sizeof(resp),
                     "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n"
                     "Content-Length: %zu\r\nConnection: close\r\n\r\n%s",
                     strlen(jb), jb);
             } else if (strcmp(r.path, "/proxy/network/api/s/default/rest/firewallrule") == 0 && strcmp(r.method, "GET") == 0) {
-                const char *jb = "{\"data\":[{\"_id\":\"uf_rule_881\",\"name\":\"ashwire_203.0.113.77\",\"dst_address\":\"203.0.113.77\"}]}";
+                const char *jb = "{\"data\":[{\"_id\":\"uf_other_1\",\"name\":\"user_rule\",\"dst_address\":\"1.2.3.4\"},{\"_id\":\"uf_rule_881\",\"name\":\"ashwire_sb_10.0.0.5_203.0.113.77\",\"dst_address\":\"203.0.113.77\"}]}";
                 snprintf(resp, sizeof(resp),
                     "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n"
                     "Content-Length: %zu\r\nConnection: close\r\n\r\n%s",
@@ -439,7 +457,7 @@ static void test_routers_and_webhooks(void) {
     char ep[128];
     snprintf(ep, sizeof(ep), "http://127.0.0.1:%d", srv.port);
 
-    /* 3A) OPNsense: block (add + reconfigure) + unblock (del + reconfigure) */
+    /* 3A) OPNsense: wildcard alias + per-victim filter rule */
     mock_http_reset(&srv);
     ArbiterBackendConfig cfg;
     memset(&cfg, 0, sizeof(cfg));
@@ -448,38 +466,55 @@ static void test_routers_and_webhooks(void) {
     snprintf(cfg.username, sizeof(cfg.username), "key1");
     snprintf(cfg.password, sizeof(cfg.password), "sec1");
     assert(arbiter_backend_configure(&cfg) == 0);
-    assert(arbiter_backend_block_ip("10.0.0.5", "203.0.113.77", "evil.example") == 0);
-    assert(arbiter_backend_unblock_ip("10.0.0.5", "203.0.113.77") == 0);
+    assert(arbiter_backend_block_ip("*", "203.0.113.77", "evil.example") == 0);
+    assert(arbiter_backend_unblock_ip("*", "203.0.113.77") == 0);
     assert(srv.req_count == 4);
     assert(strstr(srv.reqs[0].path, "/api/firewall/alias_util/add/ashwire_sb") != NULL);
     assert(strstr(srv.reqs[1].path, "/api/firewall/alias/reconfigure") != NULL);
     assert(strstr(srv.reqs[2].path, "/api/firewall/alias_util/delete/ashwire_sb") != NULL);
     assert(strstr(srv.reqs[3].path, "/api/firewall/alias/reconfigure") != NULL);
+    mock_http_reset(&srv);
+    assert(arbiter_backend_block_ip("10.0.0.5", "203.0.113.77", "evil.example") == 0);
+    assert(arbiter_backend_unblock_ip("10.0.0.5", "203.0.113.77") == 0);
+    assert(srv.req_count == 5);
+    assert(strstr(srv.reqs[0].path, "/api/firewall/filter/addRule") != NULL);
+    assert(strstr(srv.reqs[3].path, "/api/firewall/filter/delRule/opn-uuid-1") != NULL);
 
-    /* 3B) pfSense: block (POST + apply) + unblock (DELETE + apply) */
+    /* 3B) pfSense: wildcard alias + per-victim firewall rule */
     mock_http_reset(&srv);
     cfg.type = ARB_BACKEND_PFSENSE;
     snprintf(cfg.token, sizeof(cfg.token), "pfs_api_tok");
     assert(arbiter_backend_configure(&cfg) == 0);
-    assert(arbiter_backend_block_ip("10.0.0.5", "203.0.113.77", "evil.example") == 0);
-    assert(arbiter_backend_unblock_ip("10.0.0.5", "203.0.113.77") == 0);
+    assert(arbiter_backend_block_ip("*", "203.0.113.77", "evil.example") == 0);
+    assert(arbiter_backend_unblock_ip("*", "203.0.113.77") == 0);
     assert(srv.req_count == 4);
     assert(strcmp(srv.reqs[0].method, "POST") == 0);
     assert(strstr(srv.reqs[1].path, "/api/v2/firewall/apply") != NULL);
     assert(strcmp(srv.reqs[2].method, "DELETE") == 0);
     assert(strstr(srv.reqs[3].path, "/api/v2/firewall/apply") != NULL);
+    mock_http_reset(&srv);
+    assert(arbiter_backend_block_ip("10.0.0.5", "203.0.113.77", "evil.example") == 0);
+    assert(arbiter_backend_unblock_ip("10.0.0.5", "203.0.113.77") == 0);
+    assert(srv.req_count == 5);
+    assert(strstr(srv.reqs[0].path, "/api/v2/firewall/rule") != NULL);
+    assert(strstr(srv.reqs[3].path, "/api/v2/firewall/rule?id=42") != NULL);
 
-    /* 3C) MikroTik: block (POST /add) + unblock (GET .id -> DELETE *7A) */
+    /* 3C) MikroTik: wildcard address-list + per-victim filter rule */
     mock_http_reset(&srv);
     cfg.type = ARB_BACKEND_MIKROTIK;
     assert(arbiter_backend_configure(&cfg) == 0);
-    assert(arbiter_backend_block_ip("10.0.0.5", "203.0.113.77", "evil.example") == 0);
-    assert(arbiter_backend_unblock_ip("10.0.0.5", "203.0.113.77") == 0);
+    assert(arbiter_backend_block_ip("*", "203.0.113.77", "evil.example") == 0);
+    assert(arbiter_backend_unblock_ip("*", "203.0.113.77") == 0);
     assert(srv.req_count == 3);
     assert(strcmp(srv.reqs[0].method, "POST") == 0);
     assert(strcmp(srv.reqs[1].method, "GET") == 0);
     assert(strcmp(srv.reqs[2].method, "DELETE") == 0);
     assert(strstr(srv.reqs[2].path, "/rest/ip/firewall/address-list/*7A") != NULL);
+    mock_http_reset(&srv);
+    assert(arbiter_backend_block_ip("10.0.0.5", "203.0.113.77", "evil.example") == 0);
+    assert(arbiter_backend_unblock_ip("10.0.0.5", "203.0.113.77") == 0);
+    assert(srv.req_count == 3);
+    assert(strstr(srv.reqs[2].path, "/rest/ip/firewall/filter/*9B") != NULL);
 
     /* 3D) UniFi: login (Cookie+CSRF) + block (POST) + unblock (login + GET _id + DELETE) */
     mock_http_reset(&srv);
