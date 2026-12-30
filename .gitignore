@@ -73,6 +73,10 @@ settings.conf
 aegis.conf
 dossier_notes.conf
 
+# ===== Working notes and drafts of the redesign: text, sketches, screenshots =====
+/ASHWIRE_REDESIGN_PROMPT.md
+/docs/redesign/
+
 # ===== Local tooling, brand sources, IDE & OS =====
 web/node_modules/
 web/dist/
