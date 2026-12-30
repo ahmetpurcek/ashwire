@@ -4249,12 +4249,12 @@ static WsExf *ws_exf_track(uint32_t src_ip, uint32_t dst_ip, int payload_len, do
 }
 
 static int ws_exf_large(const WsExf *e) {
-    uint64_t min_b = WS_EXF_BYTES_MIN;
-    behavior_get_params(NULL, NULL, &min_b);
-    if (min_b == 0) min_b = WS_EXF_BYTES_MIN;
-    uint64_t hard_b = min_b * 5ULL;
-    if (hard_b < WS_EXF_BYTES_HARD) hard_b = WS_EXF_BYTES_HARD;
-    return e->out_bytes >= hard_b ||
+    uint64_t beh_min = 0;
+    behavior_get_params(NULL, NULL, &beh_min);
+    /* Keep the 2 MB pre-filter floor so quiet IoT devices (<1 MB/day) sending
+     * 5-6 MB still reach ids_judge_upload(); honor lower user-configured floors. */
+    uint64_t min_b = (beh_min > 0 && beh_min < WS_EXF_BYTES_MIN) ? beh_min : WS_EXF_BYTES_MIN;
+    return e->out_bytes >= WS_EXF_BYTES_HARD ||
            (e->out_bytes >= min_b &&
             e->out_bytes >= (uint64_t)WS_EXF_RATIO * (e->in_bytes + 1));
 }
