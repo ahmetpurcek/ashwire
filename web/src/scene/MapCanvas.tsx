@@ -191,7 +191,7 @@ export default function MapCanvas({
       const weight = mine ? 100 : hot ? 95 : linked.has(d.ip) ? 80 : warm ? 75 : d.router ? 72 : targets.has(d.ip) ? 60 : d.cut ? 55 : d.important ? 20 + d.risk / 10 : 1 + d.risk / 100;
       const show = mine || (names === 'all' ? true : names === 'important' && (weight >= 55 || Boolean(only && only.size <= 40 && only.has(d.ip))));
       const at = show && m.headOf(d.ip);
-      if (at) tags.push({ key: d.ip, text: d.name, at, tone: mine ? 'chosen' : hot ? 'hot' : warm ? 'warm' : undefined, weight, onClick: () => now.current.onPick(d.ip) });
+      if (at) tags.push({ key: d.ip, text: d.cut ? `${d.name}, cut off` : d.name, at, tone: mine ? 'chosen' : hot ? 'hot' : warm ? 'warm' : undefined, weight, onClick: () => now.current.onPick(d.ip) });
     }
     if (names !== 'off' || chosen)
       for (const s of data.sites) {

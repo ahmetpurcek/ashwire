@@ -5,11 +5,11 @@
 import * as T from 'three';
 import { BRAND } from './deviceModels';
 import { MapView, type MapData } from './mapView';
-import { Devices, dark, glass, hash, instances, metal, seats, streamOf, type MapDevice, type Spot, type Stream } from './parts';
+import { Cables, type Cable, type Load } from './cables';
+import { Devices, dark, glass, hash, instances, metal, seats, type MapDevice, type Spot } from './parts';
 import { LIVELY } from './scenePass';
 import { glow, v3, type Lens, type Stage } from './stage';
 
-const FH = 4.7;   /* height of a storey */
 
 /** `key` of a group in this view: `<floor>/<zone id>` */
 export const floorOf = (key: string) => Number(key.split('/')[0]);
@@ -32,6 +32,8 @@ export class BuildingView extends MapView {
   private W = 27;
   private D = 15.5;
   private H = 0;
+  /** height of a storey */
+  private fh = 4.7;
   private router = '';
   private edges: Array<{ keys: string[]; mat: T.MeshBasicMaterial; hot?: boolean }> = [];
 
@@ -40,15 +42,26 @@ export class BuildingView extends MapView {
     this.router = data.devices.find((d) => d.router)?.ip ?? '';
     this.plan(data);
     const furniture = this.furnish();
-    this.devices = new Devices(stage, data.groups.flatMap((g) => g.devices), (d) => this.spots.get(d.ip)!, false, 19);
+    this.devices = new Devices(stage, data.groups.flatMap((g) => g.devices), (d) => this.spots.get(d.ip)!, false, 19, 0.7);
     this.root.add(this.devices.group, furniture);
     const { W, D, H } = this, k = Math.max(H / 33, W / 40, 0.55);
     this.lens = {
       fov: 29, look: v3(0, H * 0.5 + 0.3, 0), fog: 0.0042 / Math.max(1, k), exposure: 1.3, light: 0.42, bloom: [0.42, 0.55, 0.88],
-      from: () => ({ way: v3(0.4, 0.2, 0.9), width: W * 0.98 + D * 0.62, height: H + 5 + D * 0.32 }),
+      from: () => ({ way: v3(0.42, 0.235, 0.88), width: W * 0.98 + D * 0.62, height: H + 5 + D * 0.32 }),
     };
     this.house();
-    this.streamSize = 0.17;
+    const all = data.groups.flatMap((g) => g.devices), many = all.length > 100;
+    this.thick = many ? 0.055 : 0.075;
+    /* every device to the shaft, and inside the shaft one riser per floor to the floor of the router */
+    const list: Cable[] = all.map((d) => ({ key: d.ip, way: this.wayIn(d.ip)! }));
+    const home = this.spots.get(this.router)?.floorY;
+    if (home !== undefined)
+      [...new Set([...this.spots.values()].map((x) => x.floorY))].forEach((y, i) => {
+        const a = 0.9 + i * 0.55, x = Math.cos(a) * 0.95, z = Math.sin(a) * 0.95;
+        if (y !== home) list.push({ key: `floor${y}`, way: [v3(x, y, z), v3(x, home, z)] });
+      });
+    this.cables = new Cables(list, many ? 0.02 : 0.03, many ? 0.8 : 1.25);
+    this.root.add(this.cables.group);
     this.live();
   }
 
@@ -59,9 +72,10 @@ export class BuildingView extends MapView {
     const grow = Math.min(2, Math.max(1, Math.sqrt(most / 95)));
     this.W = 27 * grow;
     this.D = 15.5 * grow;
-    this.H = floors.length * FH + 1;
+    if (floors.length <= 4) this.fh = 5.9;   /* a low house has room to look into */
+    this.H = floors.length * this.fh + 1;
     floors.forEach((f, fi) => {
-      const here = data.groups.filter((g) => floorOf(g.key) === f), y = fi * FH + 1, all = here.reduce((n, g) => n + g.devices.length + 6, 0);
+      const here = data.groups.filter((g) => floorOf(g.key) === f), y = fi * this.fh + 1, all = here.reduce((n, g) => n + g.devices.length + 6, 0);
       let x = -this.W / 2;
       for (const g of here) {
         const w = (this.W * (g.devices.length + 6)) / all, room = { key: g.key, name: g.name, floor: f, x0: x, x1: x + w, y };
@@ -150,17 +164,17 @@ export class BuildingView extends MapView {
       this.edges.push({ keys: here.map((r) => r.key), mat: edge });
       for (const [w, d, x, z] of [[W + 0.54, 0.05, 0, D / 2 + 0.26], [0.05, D + 0.54, W / 2 + 0.26, 0], [0.05, D + 0.54, -W / 2 - 0.26, 0]]) this.box(w, 0.05, d, x, y - 0.13, z, edge, false);
       const n = Math.round(W / 6.5);
-      for (let i = 0; i < n; i++) lamps.push({ at: v3(-W / 2 + ((i + 0.5) * W) / n, y + FH - 0.42, -1.2) });
+      for (let i = 0; i < n; i++) lamps.push({ at: v3(-W / 2 + ((i + 0.5) * W) / n, y + this.fh - 0.42, -1.2) });
       if (rich && floors.length <= 9)
         for (const x of [-W * 0.24, W * 0.26]) {
           const l = new T.PointLight(BRAND.warm, 56, 20, 1.6);
           l.position.set(x, y + 3, 3.2);
           this.root.add(l);
         }
-      for (let i = 0; i <= 9; i++) posts.push({ at: v3(-W / 2 + (i * W) / 9, y + FH / 2, -D / 2) });
+      for (let i = 0; i <= 9; i++) posts.push({ at: v3(-W / 2 + (i * W) / 9, y + this.fh / 2, -D / 2) });
       for (let i = 1; i <= 5; i++) {
-        posts.push({ at: v3(-W / 2, y + FH / 2, -D / 2 + (i * D) / 5) });
-        if (i < 3) posts.push({ at: v3(W / 2, y + FH / 2, -D / 2 + (i * D) / 5) });
+        posts.push({ at: v3(-W / 2, y + this.fh / 2, -D / 2 + (i * D) / 5) });
+        if (i < 3) posts.push({ at: v3(W / 2, y + this.fh / 2, -D / 2 + (i * D) / 5) });
       }
       const wall = (w: number, h: number, x: number, yy: number, z: number, turn: number) => {
         const m = new T.Mesh(new T.PlaneGeometry(w, h), pane);
@@ -168,19 +182,19 @@ export class BuildingView extends MapView {
         m.rotation.y = turn;
         this.root.add(m);
       };
-      wall(W, FH - 0.3, 0, y + FH / 2, -D / 2, 0);
-      wall(D, FH - 0.3, -W / 2, y + FH / 2, 0, Math.PI / 2);
-      wall(D, FH - 0.3, W / 2, y + FH / 2, 0, Math.PI / 2);
+      wall(W, this.fh - 0.3, 0, y + this.fh / 2, -D / 2, 0);
+      wall(D, this.fh - 0.3, -W / 2, y + this.fh / 2, 0, Math.PI / 2);
+      wall(D, this.fh - 0.3, W / 2, y + this.fh / 2, 0, Math.PI / 2);
       wall(W, 1.05, 0, y + 0.6, D / 2, 0);
       this.box(W, 0.04, 0.05, 0, y + 1.14, D / 2, steel, false);
       /* glass between two rooms */
       for (const r of here.slice(1)) {
-        wall(D, FH - 0.5, r.x0, y + FH / 2, 0, Math.PI / 2);
-        this.box(0.07, FH - 0.4, 0.07, r.x0, y + FH / 2, D / 2, steel, false);
+        wall(D, this.fh - 0.5, r.x0, y + this.fh / 2, 0, Math.PI / 2);
+        this.box(0.07, this.fh - 0.4, 0.07, r.x0, y + this.fh / 2, D / 2, steel, false);
         this.box(0.05, 0.05, D, r.x0, y + 0.14, 0, steel, false);
       }
     });
-    this.root.add(instances(new T.BoxGeometry(0.09, FH - 0.2, 0.09), steel, posts, true));
+    this.root.add(instances(new T.BoxGeometry(0.09, this.fh - 0.2, 0.09), steel, posts, true));
     this.root.add(instances(new T.BoxGeometry(4.2, 0.05, 0.14), new T.MeshBasicMaterial({ color: glow(BRAND.warm, 1.7) }), lamps));
     for (const x of [-W / 2 + 0.1, W / 2 - 0.1]) for (const z of [-D / 2 + 0.1, D / 2 - 0.1]) this.box(0.34, H - 0.6, 0.34, x, (H + 1) / 2, z, steel);
 
@@ -240,7 +254,7 @@ const hot = here.some((d) => d.attack >= 80);
     const s = this.spots.get(key);
     if (!s) return null;
     const p = s.at.clone().add(v3(0, 0.6 * s.size, 0));
-    return [p.clone().add(v3(4.2, 2.4, 10.5).multiplyScalar(Math.max(0.7, s.size))), p];
+    return [p.clone().add(v3(6, 3.4, 15).multiplyScalar(Math.max(0.75, s.size))), p];
   }
 
   viewOfGroup(key: string): [T.Vector3, T.Vector3] | null {
@@ -250,20 +264,37 @@ const hot = here.some((d) => d.attack >= 80);
     return [v3(x + w * 0.45, r.y + 6 + w * 0.2, this.D * 0.7 + w * 1.05 + 6), v3(x, r.y + 0.6, 0)];
   }
 
-  protected bow(from: T.Vector3, to: T.Vector3, i: number) {
-    /* out through the open front, so that no floor hides it */
-    const far = Math.abs(from.y - to.y) > 2;
-    return far ? v3(3 + (i % 4) * 2.2, 0, 15 + (i % 5) * 2.1) : v3(0, 2.4 + (i % 3) * 0.5, 0);
+  /** From a device down its table, over the floor to the line of the shaft, and into the shaft. */
+  private wayIn(ip: string): T.Vector3[] | null {
+    const s = this.spots.get(ip);
+    if (!s) return null;
+    const { x, z } = s.at, y = s.floorY + 0.05, side = x < 0 ? -1 : 1;
+    if (Math.abs(x) < 1.7) return [s.at.clone(), v3(x, y, z), v3(x, y, Math.sign(z) * 1.5), v3(0, y, Math.sign(z) * 0.95)];
+    return [s.at.clone(), v3(x, y, z), v3(x, y, 0), v3(side * 1.5, y, 0), v3(side * 0.5, y, 0.85), v3(0, y, 0.95)];
   }
 
-  protected streamsOf(): Stream[] {
-    const out: Stream[] = [], end = this.spots.get(this.router)?.floorY ?? this.H - 2;
-    const busy = this.data.groups.flatMap((g) => g.devices).filter((d) => d.measured && !d.cut && d.traffic > 0).sort((a, b) => b.traffic - a.traffic).slice(0, 320);
-    for (const d of busy) {
-      const s = this.spots.get(d.ip)!, a = ((hash(d.id) % 628) / 100), x = Math.cos(a) * 0.7, z = Math.sin(a) * 0.7, y = s.floorY + 3.6, k = streamOf(d);
-      const path = [s.at.clone().add(v3(0, 0.4, 0)), v3(s.at.x, y, s.at.z), v3(x, y, s.at.z), v3(x, y, z), v3(x, end + 2.4, z)];
-      for (let i = 0; i < k.count; i++) out.push({ path, speed: k.speed, back: i % 2 === 1, color: k.color, power: k.power });
+  protected edgeOf(key: string) {
+    const s = this.spots.get(key);
+    return s && s.at.y - s.floorY < 0.1 ? 0.62 * s.size : 0;   /* on a table the cable goes down behind it */
+  }
+
+  protected route(from: string, to: string): T.Vector3[] | null {
+    const a = this.wayIn(from), b = this.wayIn(to);
+    if (!a || !b) return null;
+    const lift = (p: T.Vector3) => p.clone().add(v3(0, 0.04, 0));
+    /* on one floor it need not go through the shaft */
+    const near = this.spots.get(from)!.floorY === this.spots.get(to)!.floorY && a.length === 6 && b.length === 6;
+    return [...(near ? a.slice(0, 3) : a), ...(near ? b.slice(0, 3) : b).reverse()].map(lift);
+  }
+
+  protected loadOfMore(key: string): Load | undefined {
+    const load = { out: 0, in: 0, warm: false, dead: false };
+    for (const d of this.data.devices) {
+      const s = this.spots.get(d.ip);
+      if (!s || d.cut || key !== `floor${s.floorY}`) continue;
+      load.out += d.sends;
+      load.in += d.gets;
     }
-    return out;
+    return load;
   }
 }

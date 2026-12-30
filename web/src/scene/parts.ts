@@ -1,4 +1,4 @@
-/* What both views of the map are made of: devices, streams of traffic, attack arcs. */
+/* What both views of the map are made of: devices, materials, places to stand. */
 import * as T from 'three';
 import type { DeviceKind } from '../lib/device';
 import { ATTACKING, SUSPICIOUS } from '../lib/device';
@@ -20,6 +20,8 @@ export interface MapDevice {
   measured: boolean;
   /** bytes per second, both ways */
   traffic: number;
+  sends: number;
+  gets: number;
   cut: boolean;
   router: boolean;
   /** its name is among the first to be written */
@@ -102,7 +104,7 @@ export class Devices {
   private key = '';
   private look = '';
 
-  constructor(private stage: Stage, list: MapDevice[], place: (d: MapDevice) => Spot, halos: boolean, private reach: number) {
+  constructor(private stage: Stage, list: MapDevice[], place: (d: MapDevice) => Spot, halos: boolean, private reach: number, private rock = 0.95) {
     this.order = list;
     for (const d of list) this.spots.set(d.ip, place(d));
     const shell = new T.MeshStandardMaterial({ vertexColors: true, roughness: 0.42, metalness: 0.45 }), lit = new T.MeshBasicMaterial({ vertexColors: true });
@@ -167,8 +169,8 @@ export class Devices {
       }
     for (const d of attackers) {
       if (this.rocks.has(d.ip)) continue;
-      const s = this.spots.get(d.ip)!, { mesh, time } = emberRock(0.95 * s.size, 5);
-      mesh.position.copy(s.at).y += 1.05 * s.size;
+      const s = this.spots.get(d.ip)!, { mesh, time } = emberRock(this.rock * s.size, 5);
+      mesh.position.copy(s.at).y += (this.rock + 0.1) * s.size;
       mesh.layers.set(LIVELY);
       const light = new T.PointLight('#ff3a2a', 24, 14, 1.7);
       light.position.copy(mesh.position).add(v3(0, 0.9, 0.9));
@@ -268,95 +270,6 @@ export class Devices {
     if (this.halos)
       write(this.halos, this.order.filter((d) => !d.cut), (d) => (d.attack >= SUSPICIOUS ? lightOf(d) : !d.measured ? new T.Color('#1a1a1d') : glow(BRAND.ash, Math.min(0.82, 0.3 + busyness(d) * 0.22))));
   }
-}
-
-/** A bow between two places. Cut: it ends in the middle, and the rest is ash. */
-export function attackArc(from: T.Vector3, to: T.Vector3, over: T.Vector3, cut: boolean, width = 0.06) {
-  const curve = new T.QuadraticBezierCurve3(from, from.clone().lerp(to, 0.5).add(over), to);
-  const uniforms = { uTime: { value: 0 }, uHot: { value: new T.Color(BRAND.crimson) }, uTip: { value: new T.Color(BRAND.amber) }, uAsh: { value: new T.Color('#5a5753') }, uCut: { value: cut ? 0.5 : 0 } };
-  const mat = new T.ShaderMaterial({
-    uniforms, transparent: true, depthWrite: false,
-    vertexShader: 'varying vec2 vAt;varying vec3 vN,vE;void main(){vAt=uv;vec4 p=modelViewMatrix*vec4(position,1.);vN=normalMatrix*normal;vE=-p.xyz;gl_Position=projectionMatrix*p;}',
-    fragmentShader: `varying vec2 vAt;varying vec3 vN,vE;uniform float uTime,uCut;uniform vec3 uHot,uTip,uAsh;void main(){float x=vAt.x;
-      if(uCut>0.&&x>uCut&&x<uCut+.07)discard;
-      bool dead=uCut>0.&&x>=uCut+.07;
-      float p=pow(fract(x*3.-uTime*.9),6.);
-      vec3 c=dead?uAsh*.55:mix(uHot,uTip,p*.7)*(2.*(.55+p*1.6));
-      if(uCut>0.&&!dead)c+=uTip*4.*smoothstep(.05,.0,uCut-x);
-      float soft=smoothstep(.0,.55,abs(dot(normalize(vN),normalize(vE))));   /* no hard edge */
-      gl_FragColor=vec4(c,(dead?.75:.96)*soft);}`,
-  });
-  const mesh = new T.Mesh(new T.TubeGeometry(curve, 90, width, 6), mat);
-  mesh.renderOrder = 5;
-  mesh.layers.set(LIVELY);
-  return { mesh, time: uniforms.uTime };
-}
-
-export interface Stream {
-  path: T.Vector3[];
-  /** units per second */
-  speed: number;
-  back: boolean;
-  color: string;
-  power: number;
-}
-
-/** Sparks that run along paths. Each stands for the traffic of a real device; the busier, the faster. */
-export class Streams {
-  readonly mesh: T.Points;
-  private at: Float32Array;
-  private runs: Array<Stream & { lengths: number[]; start: number }>;
-
-  constructor(list: Stream[], size: number) {
-    this.runs = list.map((s, i) => {
-      const lengths = [0];
-      for (let k = 1; k < s.path.length; k++) lengths[k] = lengths[k - 1] + s.path[k].distanceTo(s.path[k - 1]);
-      return { ...s, lengths, start: (i * 0.618) % 1 };
-    });
-    this.at = new Float32Array(list.length * 3);
-    const rgb = new Float32Array(list.length * 3);
-    list.forEach((s, i) => glow(s.color, s.power).toArray(rgb, i * 3));
-    const g = new T.BufferGeometry();
-    g.setAttribute('position', new T.BufferAttribute(this.at, 3));
-    g.setAttribute('color', new T.BufferAttribute(rgb, 3));
-    this.mesh = new T.Points(g, new T.PointsMaterial({ size, vertexColors: true, map: softDot(), transparent: true, depthWrite: false, blending: T.AdditiveBlending }));
-    this.mesh.frustumCulled = false;
-    this.mesh.layers.set(LIVELY);
-    this.frame(0);
-  }
-
-  frame(time: number) {
-    this.runs.forEach((s, i) => {
-      const all = s.lengths[s.lengths.length - 1] || 1;
-      let x = ((s.start + (time * s.speed) / all) % 1) * all;
-      if (s.back) x = all - x;
-      let k = 1;
-      while (k < s.lengths.length - 1 && s.lengths[k] < x) k++;
-      const u = (x - s.lengths[k - 1]) / (s.lengths[k] - s.lengths[k - 1] || 1), a = s.path[k - 1], b = s.path[k];
-      this.at[i * 3] = a.x + (b.x - a.x) * u;
-      this.at[i * 3 + 1] = a.y + (b.y - a.y) * u;
-      this.at[i * 3 + 2] = a.z + (b.z - a.z) * u;
-    });
-    this.mesh.geometry.attributes.position.needsUpdate = true;
-  }
-}
-
-function softDot(): T.Texture {
-  const c = document.createElement('canvas');
-  c.width = c.height = 32;
-  const x = c.getContext('2d')!, g = x.createRadialGradient(16, 16, 0, 16, 16, 16);
-  g.addColorStop(0, '#fff');
-  g.addColorStop(0.4, '#ffffffcc');
-  g.addColorStop(1, '#fff0');
-  x.fillStyle = g;
-  x.fillRect(0, 0, 32, 32);
-  return new T.CanvasTexture(c);
-}
-
-/** How many sparks a device sends, and how fast they are. */
-export function streamOf(d: MapDevice): { count: number; speed: number; color: string; power: number } {
-  const mbit = (d.traffic * 8) / 1e6, warm = d.attack >= SUSPICIOUS;
-  return { count: mbit > 20 ? 3 : mbit > 4 ? 2 : 1, speed: 2.2 + Math.min(12, Math.log10(1 + mbit) * 3.2 + Math.log10(1 + d.traffic) * 0.5), color: warm ? BRAND.amber : BRAND.ash, power: warm ? 2.5 : 1.35 };
 }
 
 /** The same text gives the same number, so nothing changes its place by chance. */

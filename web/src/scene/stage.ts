@@ -16,6 +16,9 @@ export const v3 = (x = 0, y = 0, z = 0) => new T.Vector3(x, y, z);
 export const glow = (color: string, power: number) => new T.Color(color).multiplyScalar(power);
 export const calmMotion = () => window.matchMedia('(prefers-reduced-motion: reduce)').matches;
 
+/** The size of one pixel of the screen, at a distance of 1. Lines are never thinner than that. */
+export const PIXEL = { value: 0.001 };
+
 export interface Tag {
   key: string;
   text: string;
@@ -148,6 +151,7 @@ export class Stage {
     this.camera.aspect = w / h;
     this.camera.setViewOffset(w, h, (f.right - f.left) / 2, (f.bottom - f.top) / 2, w, h);
     this.camera.updateProjectionMatrix();
+    PIXEL.value = (2 * Math.tan((this.camera.fov * Math.PI) / 360)) / (h * this.ratio);
   }
 
   fly(position: T.Vector3, look: T.Vector3, ms = 1300) {

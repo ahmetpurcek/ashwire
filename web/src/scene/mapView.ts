@@ -1,9 +1,9 @@
 /* What the two views of the map have in common. */
 import * as T from 'three';
 import { BRAND } from './deviceModels';
-import { Devices, Streams, attackArc, type MapDevice, type Stream } from './parts';
-import { LIVELY } from './scenePass';
-import { disposeTree, glow, v3, type Lens, type Stage } from './stage';
+import { Cables, Line, beside, loadOf, trimmed, type Load } from './cables';
+import type { Devices, MapDevice } from './parts';
+import { disposeTree, v3, type Lens, type Stage } from './stage';
 
 /** A place on the internet that devices talk to. */
 export interface MapSite {
@@ -40,24 +40,40 @@ export abstract class MapView {
   /** where the name of a ring or a room is written */
   abstract groupTags: Array<{ key: string; name: string; at: T.Vector3 }>;
   protected clocks: Array<(time: number) => void> = [];
-  private arcs = new T.Group();
+  protected cables: Cables | null = null;
+  /** thickness of a line on this map */
+  protected thick = 0.07;
+  private attacks = new T.Group();
   private wires = new T.Group();
-  private streams: Streams | null = null;
-  private arcClocks: Array<{ value: number }> = [];
-  private traffic = true;
+  private attackKey = '';
+  private wireKey = '';
+  private times: Array<{ value: number }> = [];
 
   constructor(protected stage: Stage, protected data: MapData) {
-    this.root.add(this.arcs, this.wires);
+    this.root.add(this.attacks, this.wires);
   }
 
-  /** the head of a device or a site, for tags and lines; null when it is not drawn */
+  /** the head of a device or a site, for names; null when it is not drawn */
   abstract headOf(key: string): T.Vector3 | null;
   /** camera and target for one device or site */
   abstract viewOf(key: string): [T.Vector3, T.Vector3] | null;
   abstract viewOfGroup(key: string): [T.Vector3, T.Vector3] | null;
-  protected abstract streamsOf(): Stream[];
-  protected abstract bow(from: T.Vector3, to: T.Vector3, i: number): T.Vector3;
-  protected streamSize = 0.2;
+  /** the way a packet takes from one to the other, through the middle of the network */
+  protected abstract route(from: string, to: string): T.Vector3[] | null;
+  /** how far the edge of a device or site is from its middle, on the ground */
+  protected edgeOf(_key: string): number {
+    return 0;
+  }
+
+  private lineOf(from: string, to: string, lane: number): T.Vector3[] | null {
+    const way = this.route(from, to);
+    return way && beside(trimmed(way, this.edgeOf(from), this.edgeOf(to)), lane * this.thick * 3.4);
+  }
+
+  /** what runs through a cable that is not one of a device */
+  protected loadOfMore(_key: string): Load | undefined {
+    return undefined;
+  }
 
   update(data: MapData) {
     this.data = data;
@@ -65,51 +81,50 @@ export abstract class MapView {
     this.live();
   }
 
-  /** What moves: attacks and traffic. Drawn anew with every answer of the engine. */
+  /** Traffic and attacks, with every answer of the engine. */
   protected live() {
-    disposeTree(this.arcs);
-    this.arcs.clear();
-    this.arcClocks = [];
-    this.data.attacks.slice(0, 24).forEach((a, i) => {
-      const from = this.headOf(a.from), to = this.headOf(a.to);
-      if (!from || !to) return;
-      const { mesh, time } = attackArc(from, to, this.bow(from, to, i), a.cut);
-      this.arcs.add(mesh);
-      this.arcClocks.push(time);
-    });
-    if (this.streams) {
-      this.root.remove(this.streams.mesh);
-      disposeTree(this.streams.mesh);
-      this.streams = null;
+    const by = new Map(this.data.devices.map((d) => [d.ip, d]));
+    if (this.cables?.load((k) => (by.has(k) ? loadOf(by.get(k)!) : this.loadOfMore(k)))) this.stage.changed();
+
+    const list = this.data.attacks.slice(0, 24), key = list.map((a) => `${a.from}>${a.to}${a.cut}`).sort().join();
+    if (key === this.attackKey) return;
+    this.attackKey = key;
+    disposeTree(this.attacks);
+    this.attacks.clear();
+    this.times = [];
+    /* every attacker has a lane of its own */
+    const lanes = [...new Set(list.map((a) => a.from))].sort();
+    for (const a of list) {
+      const way = this.lineOf(a.from, a.to, lanes.indexOf(a.from));
+      if (!way) continue;
+      const line = new Line(way, { color: BRAND.crimson, radius: this.thick, glow: 0.95, arrow: true, pulse: BRAND.amber, stop: a.cut ? this.cutAt(a.from) : undefined });
+      this.attacks.add(line.group);
+      this.times.push(line.time);
     }
-    const list = this.streamsOf().slice(0, 700);
-    if (list.length) {
-      this.streams = new Streams(list, this.streamSize);
-      this.streams.mesh.visible = this.traffic;
-      this.root.add(this.streams.mesh);
-    }
+    this.stage.changed();
+  }
+
+  /** Close to the attacker: that is where Ashwire stops it. */
+  protected cutAt(ip: string): number {
+    return 1.1 * (this.devices.spots.get(ip)?.size ?? 1) + 0.5;
   }
 
   showTraffic(on: boolean) {
-    this.traffic = on;
-    if (this.streams) this.streams.mesh.visible = on;
+    this.cables?.show(on);
   }
 
   /** The connections of the chosen device or site. */
   connect(from: string, to: string[]) {
+    const now = `${from}>${to.join()}>${this.attackKey}`;
+    if (now === this.wireKey) return;
+    this.wireKey = now;
+    this.stage.changed();
     disposeTree(this.wires);
     this.wires.clear();
-    const a = this.headOf(from);
-    if (!a) return;
-    const mat = new T.MeshBasicMaterial({ color: glow(BRAND.ash, 1.1), transparent: true, opacity: 0.75, depthWrite: false });
-    for (const [i, key] of to.slice(0, 40).entries()) {
-      const b = this.headOf(key);
-      if (!b || key === from) continue;
-      const curve = new T.QuadraticBezierCurve3(a, a.clone().lerp(b, 0.5).add(this.bow(a, b, i).multiplyScalar(0.7)), b);
-      const line = new T.Mesh(new T.TubeGeometry(curve, 48, 0.028, 5), mat);
-      line.renderOrder = 4;
-      line.layers.set(LIVELY);
-      this.wires.add(line);
+    const attacked = new Set(this.data.attacks.flatMap((a) => [`${a.from}>${a.to}`, `${a.to}>${a.from}`]));
+    for (const key of to.slice(0, 40)) {
+      const way = key !== from && !attacked.has(`${from}>${key}`) ? this.lineOf(from, key, -1) : null;
+      if (way) this.wires.add(new Line(way.map((p) => p.clone().add(v3(0, 0.02, 0))), { color: BRAND.ash, radius: this.thick * 0.6 }).group);
     }
   }
 
@@ -119,8 +134,8 @@ export abstract class MapView {
 
   frame(time: number, chosen: string) {
     this.devices.frame(time, chosen);
-    if (this.streams?.mesh.visible) this.streams.frame(time);
-    for (const c of this.arcClocks) c.value = time;
+    this.cables?.frame(time);
+    for (const t of this.times) t.value = time;
     for (const c of this.clocks) c(time);
   }
 

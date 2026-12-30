@@ -130,7 +130,7 @@ export function AtlasPage({ status, isAdmin, current, onGo, onCloseDevice }: { s
     const make = (d: DeviceItem): MapDevice => {
       const kind = kindOf(d), attack = d.attack_score ?? 0, risk = measured(d) ? d.risk : 0;
       return {
-        ip: d.ip, id: d.mac || d.ip, name: nameOf(d), kind, group: '', attack, risk, measured: measured(d), traffic: trafficOf(d), cut: d.arp_blocked, router: d.is_gateway,
+        ip: d.ip, id: d.mac || d.ip, name: nameOf(d), kind, group: '', attack, risk, measured: measured(d), traffic: trafficOf(d), sends: d.bps_out ?? 0, gets: d.bps_in ?? 0, cut: d.arp_blocked, router: d.is_gateway,
         important: few || attack >= SUSPICIOUS || risk >= RISK_HIGH || kind === 'server' || kind === 'nas' || hit.has(d.ip) || busy.has(d.ip) || d.arp_blocked,
       };
     };

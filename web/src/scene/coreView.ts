@@ -7,13 +7,19 @@ import * as T from 'three';
 import { SUSPICIOUS } from '../lib/device';
 import { BRAND, emberRock } from './deviceModels';
 import { MapView, facing, type MapData, type MapSite } from './mapView';
-import { Devices, dark, glass, metal, seats, streamOf, type MapDevice, type Spot, type Stream } from './parts';
+import { Cables, Line, type Cable, type Load } from './cables';
+import { Devices, dark, glass, metal, seats, type MapDevice, type Spot } from './parts';
 import { LIVELY } from './scenePass';
 import { glow, v3, type Lens, type Stage } from './stage';
 import { wetFloor } from './wetFloor';
 
 const GAP = 0.62;   /* half of the opening towards the viewer, in radians */
 const CORE_Y = 4.9;
+const HUB = 6.05;       /* radius of the collar on which all cables meet */
+const HUB_Y = 0.1;
+const LIFT = 0.17;      /* cables lie on the plates */
+const FEEDS = 9;
+const feedAngle = (i: number) => Math.PI / 2 + GAP + ((i + 0.5) / FEEDS) * (Math.PI * 2 - 2 * GAP);
 
 interface Ring {
   key: string;
@@ -41,6 +47,11 @@ export class CoreView extends MapView {
   private heartTone = '';
   private heartLight = new T.PointLight(BRAND.warm, 95, 32, 1.6);
   private edge = 25;
+  /** the lane in front of a device's row, and the angle at which it runs to the core */
+  private lanes = new Map<string, { lane: number; trunk: number }>();
+  private siteTimes: Array<{ value: number }> = [];
+  private siteLines: T.Group[] = [];
+  private alone = false;
 
   constructor(stage: Stage, data: MapData) {
     super(stage, data);
@@ -70,6 +81,12 @@ export class CoreView extends MapView {
     this.root.add(key, sky);
     this.root.add(wetFloor(stage, far * 8, far * 2.1, -0.5));
     this.corePick = this.buildCore();
+    this.thick = list.length > 100 ? 0.06 : 0.085;
+    /* A few devices run into the core by themselves; the trunks of many are joined on the collar. */
+    const many = list.length > 60, ways: Cable[] = list.map((d) => ({ key: d.ip, way: many ? this.wayIn(d.ip)! : [...this.wayIn(d.ip)!, ...this.intoCore(this.lanes.get(d.ip)!.trunk)] }));
+    if (many) for (let i = 0; i < FEEDS; i++) ways.push({ key: `feed${i}`, way: [v3(Math.cos(feedAngle(i)) * HUB, HUB_Y + 0.04, Math.sin(feedAngle(i)) * HUB), ...this.intoCore(feedAngle(i))] });
+    this.cables = new Cables(ways, many ? 0.022 : 0.034, many ? 0.8 : 1.25);
+    this.root.add(this.cables.group);
     this.buildSites();
     this.live();
   }
@@ -98,6 +115,8 @@ export class CoreView extends MapView {
       }
     }
 
+    /* Many devices share trunks, like cables in a duct; in a small network each has its own way. */
+    const trunks = total > 60 ? 26 : 0;
     let r = start;
     plan.forEach(({ parts, want }, i) => {
       const y = i * 0.95, alone = parts.length === 1, rows: number[] = [];
@@ -117,6 +136,8 @@ export class CoreView extends MapView {
           let k = seatOf.get(d.ip)!, line = 0;
           while (line < share.length - 1 && k >= share[line]) k -= share[line++];
           const a = a0 + ((k + 0.5) / share[line]) * wide, x = Math.cos(a) * rows[line];
+          const slot = trunks ? (Math.min(trunks - 1, Math.floor(((a - Math.PI / 2 - GAP) / span) * trunks)) + 0.5) / trunks : 0;
+          this.lanes.set(d.ip, { lane: rows[line] - row * 0.5, trunk: trunks ? Math.PI / 2 + GAP + slot * span : a });
           this.spots.set(d.ip, { at: v3(x, y + 0.12, Math.sin(a) * rows[line]), turn: -x * 0.028, size: size * (scale[d.kind] ?? 0.9) });
         }
         /* the name: at the opening for a whole ring, in front of its arc for a part of one */
@@ -200,6 +221,11 @@ export class CoreView extends MapView {
       m.position.y = y;
       this.root.add(m);
     }
+    /* the collar between the core and the first ring: here the cables meet */
+    const collar = new T.Mesh(new T.CylinderGeometry(6.95, 7.05, 0.5, 96), black);
+    collar.position.y = HUB_Y - 0.27;
+    collar.receiveShadow = true;
+    this.root.add(collar);
     const pick = new T.Mesh(new T.SphereGeometry(4.2, 12, 8), new T.MeshBasicMaterial());
     pick.position.y = CORE_Y;
     pick.layers.set(2);
@@ -230,7 +256,7 @@ export class CoreView extends MapView {
   }
 
   private buildSites() {
-    const key = this.data.sites.map((s) => `${s.key}${s.blocked}`).join();
+    const key = this.data.sites.map((s) => `${s.key}${s.blocked}${s.traffic > 0}`).join();
     if (key === this.siteKey) return;
     this.siteKey = key;
     this.stage.changed();
@@ -243,6 +269,8 @@ export class CoreView extends MapView {
     this.siteGroup.clear();
     this.siteAt.clear();
     this.sitePicks = [];
+    this.siteTimes = [];
+    this.siteLines = [];
     const n = this.data.sites.length, r = this.edge * 1.04, step = Math.min(0.2, 1.75 / Math.max(1, n));
     this.data.sites.forEach((s, i) => {
       /* Behind the rings and above them, busy ones in the middle. */
@@ -270,11 +298,18 @@ export class CoreView extends MapView {
     hit.layers.set(2);
     this.siteGroup.add(hit);
     this.sitePicks.push({ mesh: hit, key: s.key });
-    /* the line to the core; a blocked place has only its end */
-    const from = v3(0, CORE_Y + 2.6, -1.4), curve = new T.QuadraticBezierCurve3(from, from.clone().lerp(at, 0.5).add(v3(0, 5 * k, 0)), at);
-    const pts = curve.getPoints(40).slice(s.blocked ? 33 : 0);
-    const line = new T.Mesh(new T.TubeGeometry(new T.CatmullRomCurve3(pts), 40, 0.03 * k, 4), new T.MeshBasicMaterial({ color: glow(BRAND.ash, s.blocked ? 0.22 : 0.3) }));
-    this.siteGroup.add(line);
+    /* Blocked: it ends at the router, which is where the packets are dropped. */
+    const line = new Line(this.up(at), s.blocked ? { color: BRAND.ash, radius: 0.034 * k, glow: 0.4, stop: 2.4 } : { color: BRAND.ash, radius: 0.034 * k, glow: 0.4, pulse: s.traffic > 0 ? BRAND.ash : undefined });
+    this.siteGroup.add(line.group);
+    this.siteTimes.push(line.time);
+    this.siteLines.push(line.group);
+    line.group.visible = !this.alone;
+  }
+
+  /** From the top of the core to a place on the internet. */
+  private up(at: T.Vector3): T.Vector3[] {
+    const from = v3(at.x * 0.04, CORE_Y + 3, -0.9);
+    return new T.QuadraticBezierCurve3(from, v3(at.x * 0.32, Math.max(at.y, CORE_Y + 5.5), at.z * 0.5), at.clone().add(v3(0, 0, 0.3))).getPoints(30);
   }
 
   update(data: MapData) {
@@ -307,9 +342,9 @@ export class CoreView extends MapView {
       /* a small network: from the side, or the core would stand in between */
       const side = v3(-out.z, 0, out.x).multiplyScalar(p.x > 0 ? -1 : 1);
       if (side.z < 0) side.negate();
-      return [p.clone().add(side.multiplyScalar(6.5 * s.size)).add(out.multiplyScalar(2)).add(v3(0, 4.5 * s.size, 2)), p];
+      return [p.clone().add(side.multiplyScalar(9 * s.size)).add(out.multiplyScalar(4)).add(v3(0, 7 * s.size, 4)), p];
     }
-    return [p.clone().add(out.multiplyScalar((front ? 10 : -7.5) * s.size + (front ? 3 : -2))).add(v3(0, 5 * s.size + 1.5, (front ? 2 : 5) * s.size)), p];
+    return [p.clone().add(out.multiplyScalar((front ? 13 : -9) * s.size + (front ? 3 : -2))).add(v3(0, 7.5 * s.size + 1.5, (front ? 2 : 5) * s.size)), p];
   }
 
   viewOfGroup(key: string): [T.Vector3, T.Vector3] | null {
@@ -323,39 +358,81 @@ export class CoreView extends MapView {
     return [v3(0, g.y + 11 + r * 0.25, r * 0.3 + 15), v3(0, g.y, -r * 0.6)];
   }
 
-  protected bow(from: T.Vector3, to: T.Vector3, i: number) {
-    return v3(0, 3 + from.distanceTo(to) * 0.16 + (i % 4) * 0.7, 0);
-  }
-
-  protected streamsOf(): Stream[] {
-    const out: Stream[] = [], steps = this.rings.filter((x, i) => !i || x.inner !== this.rings[i - 1].inner);
-    const busy = this.data.devices.filter((d) => d.ip !== this.router && d.measured && !d.cut && d.traffic > 0).sort((a, b) => b.traffic - a.traffic).slice(0, 320);
-    for (const d of busy) {
-      const p = this.spots.get(d.ip)?.at;
-      if (!p) continue;
-      const out1 = facing(p), r = Math.hypot(p.x, p.z), path = [p.clone().add(v3(0, 0.05, 0))];
-      /* down the steps of the rings, then into the core */
-      for (let i = steps.length - 1; i > 0; i--) {
-        const ring = steps[i];
-        if (ring.inner < r) path.push(out1.clone().multiplyScalar(ring.inner + 0.05).setY(ring.y + 0.16), out1.clone().multiplyScalar(ring.inner - 0.2).setY(steps[i - 1].y + 0.16));
-      }
-      path.push(out1.clone().multiplyScalar(5.3).setY(0.2), out1.clone().multiplyScalar(1.2).setY(1.8));
-      const s = streamOf(d);
-      for (let k = 0; k < s.count; k++) out.push({ path, speed: s.speed, back: k % 2 === 1, color: s.color, power: s.power });
+  /** From a device over its lane and trunk, down the steps, to the collar around the core. */
+  private wayIn(ip: string): T.Vector3[] | null {
+    const s = this.spots.get(ip), l = this.lanes.get(ip);
+    if (!s || !l) return null;
+    const own = Math.atan2(s.at.z, s.at.x), r = Math.hypot(s.at.x, s.at.z), steps = this.rings.filter((x, i) => !i || x.inner !== this.rings[i - 1].inner);
+    const on = (a: number, rr: number, y: number) => v3(Math.cos(a) * rr, y + LIFT, Math.sin(a) * rr);
+    let at = steps.length - 1;
+    while (at > 0 && steps[at].inner > r) at--;
+    const lane = Math.max(l.lane, steps[at].inner + 0.12), way = [on(own, r, steps[at].y), on(own, lane, steps[at].y)];
+    let turn = l.trunk - own;
+    turn = Math.atan2(Math.sin(turn), Math.cos(turn));
+    const bits = Math.ceil(Math.abs(turn) / 0.06);
+    for (let i = 1; i <= bits; i++) way.push(on(own + (turn * i) / bits, lane, steps[at].y));
+    for (; at >= 0; at--) {
+      const edge = steps[at].inner - 0.06, below = at ? steps[at - 1].y : HUB_Y - LIFT + 0.04;
+      way.push(on(l.trunk, edge, steps[at].y), on(l.trunk, edge, below));
     }
-    if (this.siteGroup.visible)
-      for (const s of this.data.sites) {
-        const at = this.siteAt.get(s.key);
-        if (!at || s.blocked || !s.traffic) continue;
-        const from = v3(0, CORE_Y + 2.6, -1.4), path = new T.QuadraticBezierCurve3(from, from.clone().lerp(at, 0.5).add(v3(0, (5 * this.edge) / 25, 0)), at).getPoints(24);
-        for (let k = 0; k < 4; k++) out.push({ path, speed: 6, back: k % 2 === 1, color: BRAND.ash, power: 1.5 });
-      }
-    return out;
+    way.push(v3(Math.cos(l.trunk) * HUB, HUB_Y + 0.04, Math.sin(l.trunk) * HUB));
+    return way;
   }
 
-  protected live() {
-    if (this.siteAt) this.buildSites();
-    super.live();
+  /** From the collar over the foot into the glass. */
+  private intoCore(a: number): T.Vector3[] {
+    return [[5.25, HUB_Y + 0.04], [4.62, 0.33], [4.3, 0.36], [3.45, 0.82], [2.65, 0.86], [1.15, 1.62], [0.75, CORE_Y - 2.5]].map(([r, y]) => v3(Math.cos(a) * r, y, Math.sin(a) * r));
+  }
+
+  protected edgeOf(key: string) {
+    return 0.72 * (this.spots.get(key)?.size ?? 0);
+  }
+
+  protected route(from: string, to: string): T.Vector3[] | null {
+    const half = (key: string): { way: T.Vector3[]; angle: number | null } | null => {
+      if (key === this.router) return { way: [], angle: null };
+      const site = this.siteGroup.visible ? this.siteAt.get(key) : undefined;
+      if (site) return { way: this.up(site).reverse(), angle: null };
+      const way = this.wayIn(key);
+      return way && { way, angle: this.lanes.get(key)!.trunk };
+    };
+    const a = half(from), b = half(to);
+    if (!a || !b) return null;
+    const lift = (p: T.Vector3) => p.clone().add(v3(0, 0.03, 0)), out = a.way.map(lift), back = [...b.way].reverse().map(lift);
+    if (a.angle !== null && b.angle !== null) {
+      /* around the core on the collar, the shorter way */
+      let turn = b.angle - a.angle;
+      turn = Math.atan2(Math.sin(turn), Math.cos(turn));
+      const n = Math.ceil(Math.abs(turn) / 0.08);
+      const around = Array.from({ length: Math.max(0, n - 1) }, (_, i) => a.angle! + (turn * (i + 1)) / n).map((t) => v3(Math.cos(t) * HUB, HUB_Y + 0.07, Math.sin(t) * HUB));
+      return [...out, ...around, ...back];
+    }
+    if (a.angle !== null) out.push(...this.intoCore(a.angle).map(lift));
+    if (b.angle !== null) back.unshift(...this.intoCore(b.angle).reverse().map(lift));
+    return [...out, ...back];
+  }
+
+  /** With something chosen only its own connections are drawn: the others would run past in front of it. */
+  connect(from: string, to: string[]) {
+    this.alone = from !== '';
+    for (const l of this.siteLines) l.visible = !this.alone;
+    super.connect(from, to);
+  }
+
+  protected loadOfMore(key: string): Load | undefined {
+    const mine = Number(key.slice(4)), load = { out: 0, in: 0, warm: false, dead: false };
+    for (const d of this.data.devices) {
+      const l = this.lanes.get(d.ip);
+      if (!l || d.cut || Math.min(FEEDS - 1, Math.floor(((l.trunk - Math.PI / 2 - GAP) / (Math.PI * 2 - 2 * GAP)) * FEEDS)) !== mine) continue;
+      load.out += d.sends;
+      load.in += d.gets;
+    }
+    return load;
+  }
+
+  frame(time: number, chosen: string) {
+    super.frame(time, chosen);
+    for (const t of this.siteTimes) t.value = time;
   }
 
   pick(ray: T.Raycaster): string {
