@@ -19,8 +19,9 @@ import {
 import { LongList } from '../components/LongList';
 import { api } from '../lib/api';
 import { formatBytes, formatNum, hexToAscii } from '../lib/format';
-import type { DeviceItem, DevicesResponse, SiphonPacketDetail, SiphonPacketSummary } from '../lib/types';
+import type { DeviceItem, DevicesResponse, SiphonPacketDetail, SiphonPacketSummary, SystemStatus } from '../lib/types';
 import { RISK_HIGH } from '../lib/risk';
+import { useConfirm } from '../components/ConfirmContext';
 import { useToast } from '../components/ToastContext';
 
 interface PacketsResp {
@@ -174,15 +175,18 @@ function renderHighlightedHex(hex: string, hlOffset: number, hlLen: number): Rea
 }
 
 export function SiphonPage({
+  status,
   isAdmin,
   initialFilter = '',
   confirmStart,
 }: {
+  status?: SystemStatus | null;
   isAdmin: boolean;
   initialFilter?: string;
   confirmStart: () => Promise<boolean>;
 }) {
   const { push } = useToast();
+  const confirm = useConfirm();
   const tableWrapRef = useRef<HTMLDivElement | null>(null);
 
   const [view, setView] = useState<'packets' | 'conversations' | 'graph' | 'files' | 'stream'>('packets');
@@ -200,8 +204,8 @@ export function SiphonPage({
   const [bpfInput, setBpfInput] = useState('');
   const bpfLoadedRef = useRef(false);
 
-  // Live PCAP Disk Recording
-  const [recordPath, setRecordPath] = useState('/tmp/ashwire.pcap');
+  // Live PCAP Disk Recording (basename stored under Ashwire captures directory)
+  const [recordPath, setRecordPath] = useState('ashwire.pcap');
 
   // Open File / Evidence Modal
   const [openModal, setOpenModal] = useState(false);
@@ -360,18 +364,41 @@ export function SiphonPage({
     api.get<SiphonPacketDetail>(`/api/siphon/packets/${num}`).then(setDetail).catch(() => {});
   }
 
+  const selectedDevObj = devices.find((d) => d.ip === selectedDevice);
+  const selectedIsRemoteLan = Boolean(
+    selectedDevice &&
+      !selectedDevObj?.is_local &&
+      !selectedDevObj?.is_gateway &&
+      selectedDevObj?.scope_mode !== 'Agent' &&
+      selectedDevObj?.scope_mode !== 'Router Flow' &&
+      selectedDevice !== status?.lan_ip,
+  );
+
   async function toggleLiveCapture() {
     const active = (pktResp?.capture_mode ?? 0) > 0;
-    if (!active && !(await confirmStart())) return;
     try {
       if (active) {
         await api.post('/api/siphon/stop', {});
         push('Packet capture stopped');
       } else {
-        const { message } = await api.post<{ message?: string }>(
-          '/api/siphon/start',
-          selectedDevice ? { target_ip: selectedDevice } : {},
-        );
+        let redirectTarget = false;
+        const passiveMode = (status?.capture_policy ?? 'passive') === 'passive';
+        if (selectedIsRemoteLan && passiveMode && !status?.demo_mode && !pktResp?.mirror_suspected) {
+          redirectTarget = await confirm({
+            title: `Redirect traffic for ${selectedDevice}?`,
+            description:
+              'Capture policy is Passive (local host only). To capture unicast traffic from another LAN device without a switch mirror or agent, enable single-device ARP redirection for this host.',
+            confirmLabel: 'Redirect this device',
+            cancelLabel: 'Listen passively only',
+            danger: true,
+          });
+        } else if (!(await confirmStart())) {
+          return;
+        }
+        const payload: Record<string, unknown> = {};
+        if (selectedDevice) payload.target_ip = selectedDevice;
+        if (redirectTarget) payload.redirect_target = true;
+        const { message } = await api.post<{ message?: string }>('/api/siphon/start', payload);
         push(message || 'Packet capture started');
       }
       loadPackets();
@@ -380,11 +407,34 @@ export function SiphonPage({
     }
   }
 
+  async function redirectSelectedDevice() {
+    if (!selectedDevice) return;
+    const ok = await confirm({
+      title: `Redirect traffic for ${selectedDevice}?`,
+      description:
+        'Single-device ARP redirection routes this device through Ashwire so SIPHON can inspect its unicast packets.',
+      confirmLabel: 'Redirect this device',
+      danger: true,
+    });
+    if (!ok) return;
+    try {
+      await api.post(`/api/devices/${encodeURIComponent(selectedDevice)}/mitm`, { enable: true });
+      push(`Traffic redirection enabled for ${selectedDevice}`);
+      loadPackets();
+    } catch (err) {
+      push(err instanceof Error ? err.message : 'Failed to enable redirection', 'error');
+    }
+  }
+
   async function toggleRecord() {
     const rec = Boolean(pktResp?.recording);
+    const fname = (recordPath.trim() || 'ashwire.pcap').split('/').pop() || 'ashwire.pcap';
     try {
-      await api.post('/api/siphon/record', { start: !rec, path: recordPath.trim() || '/tmp/ashwire.pcap' });
-      push(rec ? 'PCAP recording saved' : `Recording packets to ${recordPath.trim() || '/tmp/ashwire.pcap'}`);
+      const res = await api.post<{ message?: string; saved_path?: string }>('/api/siphon/record', {
+        start: !rec,
+        path: fname,
+      });
+      push(rec ? 'PCAP recording saved' : `Recording packets to ${res.saved_path || fname}`);
       loadPackets();
     } catch (err) {
       push(err instanceof Error ? err.message : 'PCAP recording failed', 'error');
@@ -395,7 +445,7 @@ export function SiphonPage({
     const d = new Date();
     const pad = (n: number) => String(n).padStart(2, '0');
     const stamp = `${d.getFullYear()}${pad(d.getMonth() + 1)}${pad(d.getDate())}_${pad(d.getHours())}${pad(d.getMinutes())}${pad(d.getSeconds())}`;
-    setRecordPath(`/tmp/ashwire_${stamp}.pcap`);
+    setRecordPath(`ashwire_${stamp}.pcap`);
   }
 
   async function runAiFilter() {
@@ -555,7 +605,13 @@ export function SiphonPage({
           </div>
           <span className={`pill ${capturing || loadedPcap ? 'pill-amber' : ''}`}>
             <span className={`dot ${capturing || loadedPcap ? 'dot-amber' : ''}`} />
-            {capturing ? 'Live Capture' : loadedPcap ? 'PCAP File' : 'Standby'}
+            {pktResp?.capture_mode === 1
+              ? '/proc/net Fallback'
+              : capturing
+                ? 'Live Capture'
+                : loadedPcap
+                  ? 'PCAP File'
+                  : 'Standby'}
           </span>
         </div>
 
@@ -674,6 +730,28 @@ export function SiphonPage({
                       : 'Local NIC'}
               </span>
             </div>
+            {pktResp?.capture_mode === 1 && (
+              <span className="siphon-dai-warn">
+                Running in /proc/net fallback (no raw payloads). Start ashwire with sudo or CAP_NET_RAW for full capture.
+              </span>
+            )}
+            {capturing &&
+              selectedIsRemoteLan &&
+              !status?.demo_mode &&
+              !pktResp?.arp_spoof_running &&
+              !pktResp?.mirror_suspected &&
+              (status?.capture_policy ?? 'passive') === 'passive' && (
+                <div className="siphon-dai-warn" style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
+                  <span>
+                    Passive mode only sees this host&apos;s traffic. Redirect {selectedDevice} to capture its unicast packets.
+                  </span>
+                  {isAdmin && (
+                    <button type="button" className="btn btn-sm btn-amber" onClick={redirectSelectedDevice}>
+                      Redirect {selectedDevice}
+                    </button>
+                  )}
+                </div>
+              )}
             {pktResp?.dai_warning && pktResp.dai_text && (
               <span className="siphon-dai-warn">DAI Warning: {pktResp.dai_text}</span>
             )}
@@ -697,7 +775,7 @@ export function SiphonPage({
                 value={recordPath}
                 onChange={(e) => setRecordPath(e.target.value)}
                 disabled={recording}
-                placeholder="/tmp/ashwire.pcap"
+                placeholder="ashwire.pcap"
               />
               <button
                 type="button"

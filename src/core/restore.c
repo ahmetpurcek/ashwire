@@ -7,7 +7,9 @@
 #include "agent_server.h"
 #include "app_config.h"
 #include "arbiter.h"
+#include "arbiter_backend.h"
 #include "arbiter_ratelimit.h"
+#include "aegis.h"
 #include "arp_block.h"
 #include "demo.h"
 #include "flow_collector.h"
@@ -51,7 +53,13 @@ static int               g_redirect_tries, g_redirect_stable;
 
 static platform_thread_t g_prime_thr;
 static int               g_prime_started;
+static int               g_prime_total;
 static atomic_int        g_prime_stop, g_prime_done;
+
+/* Resettable per-session tick counters (no stale function-local statics across restarts). */
+static int               g_quar_ok, g_quar_moved, g_quar_failed, g_quar_wait;
+static int               g_cap_cycles, g_cap_waited, g_cap_attempts;
+static int               g_tick_cycle;
 
 static void item_set(const char *what, RestoreState st, int done, int total, const char *detail) {
     platform_mutex_lock(&g_lock);
@@ -88,10 +96,12 @@ static int run_get(const char *key, char *out, size_t sz) {
 static void start_watchlist(void) {
     StorageState *w = calloc(SCOPE_LIST_MAX, sizeof(*w));
     if (!w) return;
+    int allow_redir = ash_settings_get_int(RESTORE_KEY_REDIRECT, 1);
     int n = storage_state_load("watch", NULL, w, SCOPE_LIST_MAX), ok = 0;
     for (int i = 0; i < n; i++)
-        ok += (strcmp(w[i].val, SCOPE_WATCH_REDIRECT) == 0 ? scope_set_redirect(w[i].key, 1)
-                                                           : scope_add(w[i].key)) >= 0;
+        ok += (allow_redir && strcmp(w[i].val, SCOPE_WATCH_REDIRECT) == 0
+                   ? scope_set_redirect(w[i].key, 1)
+                   : scope_add(w[i].key)) >= 0;
     free(w);
     if (n) item_set("watchlist", ok == n ? RESTORE_OK : RESTORE_FAILED, ok, n, "");
 }
@@ -135,6 +145,9 @@ static void start_sensors(void) {
 static void *prime_thread(void *arg) {
     (void)arg;
     arbiter_prime_rules(&g_prime_stop);
+    if (!atomic_load(&g_prime_stop)) {
+        item_set("blocking rules", RESTORE_OK, g_prime_total, g_prime_total, "");
+    }
     g_prime_done = 1;
     return NULL;
 }
@@ -166,17 +179,46 @@ static void start_blocks(void) {
     int paused = run_get("arbiter_paused", v, sizeof(v)) && atoi(v);
     if (paused) arbiter_set_enabled(0);
 
+    /* Restore persisted DoH/DoT block preference and router backend configuration */
+    if (ash_settings_get_int("arbiter_doh_block", 0)) {
+        arbiter_doh_block_set(1);
+    }
+    char btype[32] = "";
+    if (ash_settings_get("arbiter_backend_type", btype, sizeof(btype)) == 0 && btype[0]) {
+        int parsed = arbiter_backend_parse_type(btype);
+        if (parsed >= 0 && parsed != ARB_BACKEND_AUTO) {
+            ArbiterBackendConfig bcfg;
+            memset(&bcfg, 0, sizeof(bcfg));
+            bcfg.type = (ArbiterBackendType)parsed;
+            ash_settings_get("arbiter_backend_endpoint", bcfg.endpoint, sizeof(bcfg.endpoint));
+            ash_settings_get("arbiter_backend_user", bcfg.username, sizeof(bcfg.username));
+            ash_settings_get("arbiter_backend_pass", bcfg.password, sizeof(bcfg.password));
+            ash_settings_get("arbiter_backend_token", bcfg.token, sizeof(bcfg.token));
+            bcfg.tls_verify = ash_settings_get_int("arbiter_backend_tls_verify", 1);
+            bcfg.timeout_ms = 2500;
+            arbiter_backend_configure(&bcfg);
+        }
+    }
+
     if (!ash_settings_get_int(RESTORE_KEY_BLOCKS, 1)) {
         const char *off = "turned off in Settings";
         if (n) item_set("blocking rules", RESTORE_OFF, 0, n, off);
         if (g_limit_n) item_set("rate limits", RESTORE_OFF, 0, g_limit_n, off);
         if (g_quar_n) item_set("quarantines", RESTORE_OFF, 0, g_quar_n, off);
         g_limit_n = g_quar_n = 0;
+        aegis_revert_all_active();
     } else {
         int ok = 0;
         for (int i = 0; i < n; i++) ok += arbiter_restore_rule(r[i].ip, r[i].domain, r[i].mode) >= 0;
-        if (n) item_set("blocking rules", ok == n ? RESTORE_OK : RESTORE_FAILED, ok, n,
-                        paused ? "blocking was paused before the restart and still is" : "");
+        g_prime_total = ok;
+        if (n) {
+            if (ok != n)
+                item_set("blocking rules", RESTORE_FAILED, ok, n, "some rules could not be loaded");
+            else if (paused)
+                item_set("blocking rules", RESTORE_OK, ok, n, "blocking was paused before the restart and still is");
+            else
+                item_set("blocking rules", RESTORE_WAITING, 0, n, "waiting to prime firewall rules");
+        }
         if (g_limit_n) item_set("rate limits", RESTORE_WAITING, 0, g_limit_n, "waiting for the network");
         if (g_quar_n) item_set("quarantines", RESTORE_WAITING, 0, g_quar_n, "waiting for the network");
     }
@@ -207,6 +249,13 @@ void restore_start(void) {
     if (!g_lock_init) { platform_mutex_init(&g_lock); g_lock_init = 1; }
     if (demo_is_active() || !storage_is_ready() || g_active) return;
     memset(&g_rep, 0, sizeof(g_rep));
+    g_quar_ok = g_quar_moved = g_quar_failed = g_quar_wait = 0;
+    g_cap_cycles = g_cap_waited = g_cap_attempts = 0;
+    g_tick_cycle = 0;
+    g_prime_started = 0;
+    g_prime_total = 0;
+    atomic_store(&g_prime_stop, 0);
+    atomic_store(&g_prime_done, 0);
     g_rep.started_ts = time(NULL);
 
     StorageState hb;
@@ -237,13 +286,27 @@ void restore_start(void) {
 
 static void tick_limits(const ScanResults *s) {
     if (!g_limit_n || !s->local_iface[0]) return;
-    int ok = 0, err = 0, n = load_limits();   /* again: some may have ended meanwhile */
+    int ok = 0, err = 0, passive_remote = 0, n = load_limits();   /* again: some may have ended meanwhile */
+    CapturePolicy pol = scope_capture_policy();
     for (int i = 0; i < n; i++) {
         int rc = arbiter_ratelimit_set(g_limits[i].ip, (int)g_limits[i].down_kbps, (int)g_limits[i].up_kbps);
-        if (rc == ARB_RL_OK) ok++; else err = rc;
+        if (rc == ARB_RL_OK) {
+            ok++;
+            if (pol == CAPTURE_PASSIVE && s->local_ip[0] &&
+                strcmp(g_limits[i].ip, s->local_ip) != 0 && !scope_redirect_active(g_limits[i].ip))
+                passive_remote++;
+        } else {
+            err = rc;
+        }
     }
-    item_set("rate limits", err ? RESTORE_FAILED : RESTORE_OK, ok, n,
-             err ? arbiter_ratelimit_strerror(err) : "");
+    if (err) {
+        item_set("rate limits", RESTORE_FAILED, ok, n, arbiter_ratelimit_strerror(err));
+    } else if (passive_remote > 0) {
+        item_set("rate limits", RESTORE_WAITING, ok, n,
+                 "tc rules loaded, but traffic for remote devices is not redirected in passive mode");
+    } else {
+        item_set("rate limits", RESTORE_OK, ok, n, "");
+    }
     g_limit_n = 0;
 }
 
@@ -251,7 +314,14 @@ static void tick_limits(const ScanResults *s) {
  * only while the address still belongs to the same device. */
 static void tick_quarantines(const ScanResults *s) {
     if (!g_quar_n || !s->gateway_mac[0]) return;
-    static int ok, moved, failed;
+    if (!arp_block_engine_ok()) {
+        if (++g_quar_wait >= 5) {
+            item_set("quarantines", RESTORE_FAILED, 0, g_quar_n,
+                     "ARP quarantine requires root or CAP_NET_RAW");
+            g_quar_n = 0;
+        }
+        return;
+    }
     int left = 0;
     for (int i = 0; i < g_quar_n; i++) {
         StorageState now;
@@ -270,21 +340,21 @@ static void tick_quarantines(const ScanResults *s) {
         }
         /* Network not known when it was set: then the device itself must be here. */
         if (gw[0] ? strcasecmp(gw, s->gateway_mac) != 0 : !same) { g_quar[left++] = g_quar[i]; continue; }
-        if (other) moved++;
-        else if (arp_block_set(g_quar[i].key, mac, 1) > 0) ok++;
-        else failed++;
+        if (other) g_quar_moved++;
+        else if (arp_block_set(g_quar[i].key, mac, 1) > 0) g_quar_ok++;
+        else g_quar_failed++;
     }
     g_quar_n = left;
-    int total = left + ok + moved + failed;
+    int total = left + g_quar_ok + g_quar_moved + g_quar_failed;
     char d[160] = "";
     if (left) snprintf(d, sizeof(d), "%d not applied: set in another network, or the network is not known", left);
-    else if (moved) snprintf(d, sizeof(d), "%d addresses are now used by a different device", moved);
-    item_set("quarantines", left ? RESTORE_WAITING : (moved || failed) ? RESTORE_FAILED : RESTORE_OK, ok, total, d);
+    else if (g_quar_moved) snprintf(d, sizeof(d), "%d addresses are now used by a different device", g_quar_moved);
+    item_set("quarantines", left ? RESTORE_WAITING : (g_quar_moved || g_quar_failed) ? RESTORE_FAILED : RESTORE_OK,
+             g_quar_ok, total, d);
 }
 
 static void tick_capture(const ScanResults *s) {
-    static int cycles, waited, attempts;
-    waited++;
+    g_cap_waited++;
     int mode = full_monitor_get_mode();   /* 0 off, 1 only /proc/net, 2 packets */
 
     switch (g_cap_pending) {
@@ -293,12 +363,12 @@ static void tick_capture(const ScanResults *s) {
             if (g_cap_iface[0] && strcmp(g_cap_iface, "any") != 0 && !platform_iface_is_valid(g_cap_iface)) return;
             full_monitor_start(g_cap_iface[0] ? g_cap_iface : NULL);
         }
-        cycles = 0;
+        g_cap_cycles = 0;
         g_cap_pending = CAP_CONFIRM;
         return;
 
     case CAP_CONFIRM:
-        cycles++;
+        g_cap_cycles++;
         if (mode == 0) {
             if (full_monitor_is_on()) return;   /* still opening */
             g_cap_pending = CAP_IDLE;
@@ -308,7 +378,7 @@ static void tick_capture(const ScanResults *s) {
         if (mode == 1 && strcmp(g_cap_want, "proc") != 0) {
             item_set("packet capture", RESTORE_WAITING, 0, 1,
                      "the interface cannot be read: it is down, or root / CAP_NET_RAW is missing");
-            if (cycles < 10) return;
+            if (g_cap_cycles < 10) return;
             full_monitor_stop();
             g_cap_pending = CAP_START;
             return;
@@ -346,7 +416,7 @@ static void tick_capture(const ScanResults *s) {
                 item_set("traffic redirection", RESTORE_WAITING, 0, 1, "this is another network (different gateway)");
                 return;
             }
-            if ((g_agent_port > 0 || g_flow_nf > 0 || g_flow_sf > 0) && waited < SENSOR_WAIT_CYCLES) {
+            if ((g_agent_port > 0 || g_flow_nf > 0 || g_flow_sf > 0) && g_cap_waited < SENSOR_WAIT_CYCLES) {
                 item_set("traffic redirection", RESTORE_WAITING, 0, 1, "giving agents and routers a minute to report first");
                 return;
             }
@@ -354,14 +424,14 @@ static void tick_capture(const ScanResults *s) {
                 item_set("traffic redirection", RESTORE_WAITING, 0, 1, "no watched device that needs it has been seen yet");
                 return;
             }
-            if (attempts > 0 && ++cycles < 15) return;   /* 30 s between attempts */
-            attempts++;
+            if (g_cap_attempts > 0 && ++g_cap_cycles < 15) return;   /* 30 s between attempts */
+            g_cap_attempts++;
             char v[16];
             snprintf(v, sizeof(v), "%d", g_redirect_tries + 1);
             storage_state_put("run", "redirect_tries", v);
             scope_capture_refresh(s, 1);
         }
-        cycles = 0;
+        g_cap_cycles = 0;
         g_cap_pending = CAP_VERIFY;
         return;
 
@@ -373,12 +443,12 @@ static void tick_capture(const ScanResults *s) {
             g_cap_pending = CAP_IDLE;
             item_set("traffic redirection", RESTORE_OFF, 0, 1, "monitoring was stopped");
         } else if (!arp_spoof_is_running()) {
-            int again = attempts < 5;
+            int again = g_cap_attempts < 5;
             item_set("traffic redirection", again ? RESTORE_WAITING : RESTORE_FAILED, 0, 1,
                      again ? "it could not be started, trying again" : "it could not be started");
-            cycles = 0;
+            g_cap_cycles = 0;
             g_cap_pending = again ? CAP_REDIRECT : CAP_IDLE;
-        } else if (++cycles >= 5) {
+        } else if (++g_cap_cycles >= 5) {
             item_set("traffic redirection", RESTORE_OK, 1, 1, "");
             g_cap_pending = CAP_IDLE;
         }
@@ -418,8 +488,7 @@ static void remember_capture(const ScanResults *s) {
 
 void restore_tick(const ScanResults *scan) {
     if (!g_active || !scan) return;
-    static int cycle;
-    if (++cycle % 5 == 0) {
+    if (++g_tick_cycle % 5 == 0) {
         if (g_agent_wait) {
             AgentServerStats st;
             agent_server_get_stats(&st);
@@ -437,11 +506,12 @@ void restore_tick(const ScanResults *scan) {
             else { g_flow_wait = 0; item_set("flow collector", RESTORE_OFF, 0, 1, "stopped by an administrator"); }
         }
     }
-    /* Name lookups can take long and must not hold up the engine. As root, the
-     * firewall chain is created (and emptied) first by the engine loop. */
+    /* Name lookups can take long and must not hold up the engine. Start priming
+     * once the firewall chain is ready (or after a tick if running without cap_net_admin). */
     if (!g_prime_started && arbiter_rule_count() > 0 && arbiter_is_enabled() && scan->local_iface[0] &&
-        (geteuid() != 0 || arbiter_fw_active())) {
+        (arbiter_fw_active() || g_tick_cycle >= 2)) {
         g_prime_stop = 0;
+        g_prime_done = 0;
         g_prime_started = platform_thread_create(&g_prime_thr, prime_thread, NULL) == 0;
     }
     tick_limits(scan);

@@ -453,7 +453,7 @@ export function App() {
             {page === 'atlas' && <AtlasPage status={status} isAdmin={isAdmin} onNavigate={handleNavigate} />}
             {page === 'warden' && <WardenPage isAdmin={isAdmin} param={param} onNavigate={handleNavigate} onAskAi={handleAskAi} />}
             {page === 'sensors' && <SensorsPage isAdmin={isAdmin} />}
-            {page === 'siphon' && <SiphonPage isAdmin={isAdmin} initialFilter={param} confirmStart={confirmStart} />}
+            {page === 'siphon' && <SiphonPage status={status} isAdmin={isAdmin} initialFilter={param} confirmStart={confirmStart} />}
             {page === 'sonar' && <SonarPage isAdmin={isAdmin} initialTarget={param} />}
             {page === 'arbiter' && <ArbiterPage isAdmin={isAdmin} />}
             {page === 'aegis' && <AegisPage isAdmin={isAdmin} />}

@@ -5,6 +5,7 @@ interface Question {
   title: string;
   description: string;
   confirmLabel: string;
+  cancelLabel?: string;
   danger?: boolean;
 }
 
@@ -42,6 +43,7 @@ export function ConfirmProvider({ children }: { children: ReactNode }) {
         title={question?.title ?? ''}
         description={question?.description ?? ''}
         confirmLabel={question?.confirmLabel ?? ''}
+        cancelLabel={question?.cancelLabel}
         danger={question?.danger}
         onConfirm={() => answer(true)}
       />

@@ -768,14 +768,17 @@ int web_api_handle_core(struct mg_connection *conn, const WebReqCtx *ctx) {
         snprintf(ifcopy, sizeof(ifcopy), "%s", iface);
         ai_json_free(body);
 
+        int was_on = (!demo_is_active() && full_monitor_is_on());
+        if (was_on) {
+            scope_clear_redirects();   /* chosen on the network we leave */
+            scope_capture_stop_all();
+        }
         ash_settings_set("capture_iface", ifcopy);
         scanner_set_interface(ifcopy);
         passive_discovery_set_listener_iface(ifcopy);
         arbiter_set_iface(ifcopy);
         full_monitor_set_interface(ifcopy);
-        if (!demo_is_active() && full_monitor_get_mode() > 0) {
-            scope_clear_redirects();   /* chosen on the network we leave */
-            scope_capture_stop_all();
+        if (was_on) {
             full_monitor_start(ifcopy);
         }
         web_auth_audit(&ctx->session, ctx->client_ip, "system.iface_switch", ifcopy, "", 200);

@@ -106,9 +106,13 @@ static void rt_sync_contexts(const ScanResults *snap) {
         arbiter_set_own_mac(mac);
     if (rt_parse_mac(snap->gateway_mac, mac) == 0)
         arbiter_set_gateway_mac(mac);
-    if (!demo_is_active() && snap->local_iface[0] &&
-        !arbiter_fw_active() && geteuid() == 0) {
-        arbiter_fw_init();
+    if (!demo_is_active() && snap->local_iface[0] && !arbiter_fw_active()) {
+        static time_t last_fw_try = 0;
+        time_t now_fw = time(NULL);
+        if (last_fw_try == 0 || (now_fw - last_fw_try) >= 60) {
+            last_fw_try = now_fw;
+            arbiter_fw_init();
+        }
     }
 }
 

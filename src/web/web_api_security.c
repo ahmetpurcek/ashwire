@@ -1165,6 +1165,7 @@ static int handle_siphon(struct mg_connection *conn, const WebReqCtx *ctx) {
         const char *iface = body ? ai_json_obj_str(body, "iface") : NULL;
         const char *target = body ? ai_json_obj_str(body, "target_ip") : NULL;
         int passive_only = body ? ai_json_obj_bool(body, "passive", 0) : 0;
+        int redirect_target = body ? ai_json_obj_bool(body, "redirect_target", 0) : 0;
         char target_cp[64] = "";
         if (target) snprintf(target_cp, sizeof(target_cp), "%.63s", target);
         ScanResults *scan = (ScanResults *)calloc(1, sizeof(*scan));
@@ -1174,11 +1175,17 @@ static int handle_siphon(struct mg_connection *conn, const WebReqCtx *ctx) {
         if (!demo_is_active() && scan) {
             if (iface && iface[0]) snprintf(scan->local_iface, sizeof(scan->local_iface), "%s", iface);
             if (!scan->local_iface[0]) platform_get_default_interface(scan->local_iface, sizeof(scan->local_iface));
-            /* The setting decides whether traffic is redirected, never this button. */
-            if (scope_capture_policy() != CAPTURE_REDIRECT) passive_only = 1;
-            else if (target_cp[0] && !passive_only) scope_add(target_cp);
-            scope_capture_start(scan, passive_only);
-            if (!passive_only) redirected = scope_redirect_targets(scan, CAPTURE_REDIRECT, NULL);
+            CapturePolicy pol = scope_capture_policy();
+            if (redirect_target && target_cp[0] && !passive_only && pol != CAPTURE_MIRROR) {
+                /* K1=A: user explicitly confirmed single-device ARP redirection from Siphon */
+                scope_set_redirect(target_cp, 1);
+            } else if (pol == CAPTURE_REDIRECT && target_cp[0] && !passive_only) {
+                scope_add(target_cp);
+            }
+            /* Preserve already-enabled per-device redirects in passive mode instead of silently killing them. */
+            int listen_only = passive_only || !scope_redirect_wanted();
+            scope_capture_start(scan, listen_only);
+            if (!listen_only) redirected = scope_redirect_targets(scan, pol, NULL);
             /* monitor_thread opens pcap asynchronously; wait up to 1.5s for it to initialize */
             for (int w = 0; w < 150 && full_monitor_get_mode() == 0; w++)
                 platform_sleep_ms(10);
@@ -1245,7 +1252,15 @@ static int handle_siphon(struct mg_connection *conn, const WebReqCtx *ctx) {
         web_auth_audit(&ctx->session, ctx->client_ip, start ? "siphon.record_start" : "siphon.record_stop",
                        full_path[0] ? full_path : "", "", rc == 0 ? 200 : 500);
         if (start && rc != 0) return web_send_error(conn, 500, "Failed to open PCAP file for recording");
-        return web_send_ok(conn, start ? "PCAP disk recording started" : "PCAP disk recording stopped");
+        AiBuf b; ai_buf_init(&b);
+        ai_buf_append_str(&b, "{\"ok\":true,\"message\":");
+        ai_buf_append_json_str(&b, start ? "PCAP disk recording started" : "PCAP disk recording stopped");
+        ai_buf_append_str(&b, ",\"saved_path\":");
+        ai_buf_append_json_str(&b, full_path);
+        ai_buf_append_char(&b, '}');
+        int sr = web_send_buf(conn, 200, &b);
+        ai_buf_free(&b);
+        return sr;
     }
 
     if (strcmp(u, "/api/siphon/evidence") == 0 && strcmp(m, "GET") == 0) {
@@ -1373,15 +1388,18 @@ static int handle_siphon(struct mg_connection *conn, const WebReqCtx *ctx) {
 
     if (strcmp(u, "/api/siphon/export") == 0 && strcmp(m, "GET") == 0) {
         int total_in_ring = full_monitor_packet_count();
-        int fetch_n = total_in_ring > 2000 ? 2000 : total_in_ring;
+        int fetch_n = total_in_ring;
         PacketRecord *pkts = fetch_n > 0 ? (PacketRecord *)calloc((size_t)fetch_n, sizeof(*pkts)) : NULL;
         int got = (pkts && fetch_n > 0) ? full_monitor_get_packets(pkts, fetch_n, 0) : 0;
         if (!pkts || got <= 0) { free(pkts); return web_send_error(conn, 404, "No packets in buffer to export"); }
-        char tmp[256], err[160] = "";
-        snprintf(tmp, sizeof(tmp), "/tmp/ashwire_siphon_%ld.pcap", (long)time(NULL));
+        char tmp[] = "/tmp/ashwire_siphon_XXXXXX";
+        int efd = mkstemp(tmp);
+        if (efd < 0) { free(pkts); return web_send_error(conn, 500, "Unable to create temp PCAP"); }
+        close(efd);
+        char err[160] = "";
         int rc = siphon_export_pcap(tmp, pkts, got, err, sizeof(err));
         free(pkts);
-        if (rc <= 0) return web_send_error(conn, 500, err[0] ? err : "PCAP export failed");
+        if (rc <= 0) { unlink(tmp); return web_send_error(conn, 500, err[0] ? err : "PCAP export failed"); }
         int sr = web_send_file_download(conn, tmp, "application/vnd.tcpdump.pcap", "ashwire-capture.pcap");
         unlink(tmp);
         return sr;
@@ -1398,7 +1416,7 @@ static int handle_siphon(struct mg_connection *conn, const WebReqCtx *ctx) {
 
         int valid_expr = filter_engine_expr_valid(expr);
         int total_in_ring = full_monitor_packet_count();
-        int fetch_n = total_in_ring > 2000 ? 2000 : total_in_ring;
+        int fetch_n = total_in_ring;
         PacketRecord *pkts = fetch_n > 0 ? (PacketRecord *)calloc((size_t)fetch_n, sizeof(*pkts)) : NULL;
         int got = (pkts && fetch_n > 0) ? full_monitor_get_packets(pkts, fetch_n, 0) : 0;
 
@@ -1495,15 +1513,12 @@ static int handle_siphon(struct mg_connection *conn, const WebReqCtx *ctx) {
 
     if (strncmp(u, "/api/siphon/packets/", 20) == 0 && strcmp(m, "GET") == 0) {
         int want_num = atoi(u + 20);
-        int total_in_ring = full_monitor_packet_count();
-        int fetch_n = total_in_ring > 2000 ? 2000 : total_in_ring;
-        PacketRecord *pkts = fetch_n > 0 ? (PacketRecord *)calloc((size_t)fetch_n, sizeof(*pkts)) : NULL;
-        int got = (pkts && fetch_n > 0) ? full_monitor_get_packets(pkts, fetch_n, 0) : 0;
-        const PacketRecord *found = NULL;
-        for (int i = 0; i < got; i++) {
-            if (pkts[i].packet_number == want_num) { found = &pkts[i]; break; }
+        PacketRecord *found = (PacketRecord *)calloc(1, sizeof(*found));
+        if (!found) return web_send_error(conn, 500, "OOM");
+        if (!full_monitor_get_packet_by_num(want_num, found)) {
+            free(found);
+            return web_send_error(conn, 404, "Packet not found in ring buffer");
         }
-        if (!found) { free(pkts); return web_send_error(conn, 404, "Packet not found in ring buffer"); }
 
         AiBuf b; ai_buf_init(&b);
         ai_buf_append_char(&b, '{');
@@ -1535,7 +1550,7 @@ static int handle_siphon(struct mg_connection *conn, const WebReqCtx *ctx) {
         ai_buf_append_str(&b, "],\"raw_hex\":");
         append_hex(&b, found->raw_data, found->raw_len > 0 ? (size_t)found->raw_len : 0, MAX_RAW_SIZE);
         ai_buf_append_char(&b, '}');
-        free(pkts);
+        free(found);
         int rc = web_send_buf(conn, 200, &b);
         ai_buf_free(&b);
         return rc;
@@ -1544,7 +1559,7 @@ static int handle_siphon(struct mg_connection *conn, const WebReqCtx *ctx) {
     if (strcmp(u, "/api/siphon/conversations") == 0 && strcmp(m, "GET") == 0) {
         int sort_mode = web_get_query_int(conn, "sort", 0);
         int total_in_ring = full_monitor_packet_count();
-        int fetch_n = total_in_ring > 2000 ? 2000 : total_in_ring;
+        int fetch_n = total_in_ring;
         PacketRecord *pkts = fetch_n > 0 ? (PacketRecord *)calloc((size_t)fetch_n, sizeof(*pkts)) : NULL;
         int got = (pkts && fetch_n > 0) ? full_monitor_get_packets(pkts, fetch_n, 0) : 0;
         SiphonConversation *convs = (SiphonConversation *)calloc(SIPHON_CONV_MAX, sizeof(*convs));
@@ -1575,7 +1590,7 @@ static int handle_siphon(struct mg_connection *conn, const WebReqCtx *ctx) {
 
     if (strcmp(u, "/api/siphon/iograph") == 0 && strcmp(m, "GET") == 0) {
         int total_in_ring = full_monitor_packet_count();
-        int fetch_n = total_in_ring > 2000 ? 2000 : total_in_ring;
+        int fetch_n = total_in_ring;
         PacketRecord *pkts = fetch_n > 0 ? (PacketRecord *)calloc((size_t)fetch_n, sizeof(*pkts)) : NULL;
         int got = (pkts && fetch_n > 0) ? full_monitor_get_packets(pkts, fetch_n, 0) : 0;
         SiphonIoGraph g;
@@ -1608,7 +1623,7 @@ static int handle_siphon(struct mg_connection *conn, const WebReqCtx *ctx) {
             return web_send_error(conn, 400, "ip_a, port_a, ip_b, port_b required");
 
         int total_in_ring = full_monitor_packet_count();
-        int fetch_n = total_in_ring > 2000 ? 2000 : total_in_ring;
+        int fetch_n = total_in_ring;
         PacketRecord *pkts = fetch_n > 0 ? (PacketRecord *)calloc((size_t)fetch_n, sizeof(*pkts)) : NULL;
         int got = (pkts && fetch_n > 0) ? full_monitor_get_packets(pkts, fetch_n, 0) : 0;
 
@@ -1786,7 +1801,7 @@ static int handle_siphon(struct mg_connection *conn, const WebReqCtx *ctx) {
 
     if (strcmp(u, "/api/siphon/objects") == 0 && strcmp(m, "GET") == 0) {
         int total_in_ring = full_monitor_packet_count();
-        int fetch_n = total_in_ring > 2000 ? 2000 : total_in_ring;
+        int fetch_n = total_in_ring;
         PacketRecord *pkts = fetch_n > 0 ? (PacketRecord *)calloc((size_t)fetch_n, sizeof(*pkts)) : NULL;
         int got = (pkts && fetch_n > 0) ? full_monitor_get_packets(pkts, fetch_n, 0) : 0;
         CarvedObjectList list;
@@ -1818,9 +1833,12 @@ static int handle_siphon(struct mg_connection *conn, const WebReqCtx *ctx) {
     }
 
     if (strncmp(u, "/api/siphon/objects/", 20) == 0 && strcmp(m, "GET") == 0) {
-        int idx = atoi(u + 20);
+        int idx = -1;
+        char trail = 0;
+        if (sscanf(u + 20, "%d/download%c", &idx, &trail) != 1 || idx < 0)
+            return web_send_error(conn, 404, "Carved object not found");
         int total_in_ring = full_monitor_packet_count();
-        int fetch_n = total_in_ring > 2000 ? 2000 : total_in_ring;
+        int fetch_n = total_in_ring;
         PacketRecord *pkts = fetch_n > 0 ? (PacketRecord *)calloc((size_t)fetch_n, sizeof(*pkts)) : NULL;
         int got = (pkts && fetch_n > 0) ? full_monitor_get_packets(pkts, fetch_n, 0) : 0;
         CarvedObjectList list;
@@ -2764,7 +2782,10 @@ static int handle_arbiter(struct mg_connection *conn, const WebReqCtx *ctx) {
             if (ai_json_obj_get(body, "doh_block")) {
                 int doh = ai_json_obj_bool(body, "doh_block", 0);
                 arbiter_doh_block_set(doh);
-                if (!demo_is_active() && arbiter_doh_block_apply(doh) != 0) doh_err = 1;
+                if (!demo_is_active()) {
+                    ash_settings_set_int("arbiter_doh_block", doh ? 1 : 0);
+                    if (arbiter_doh_block_apply(doh) != 0) doh_err = 1;
+                }
             }
             const char *btype = ai_json_obj_str(body, "type");
             int cfg_err = 0;
@@ -2783,7 +2804,16 @@ static int handle_arbiter(struct mg_connection *conn, const WebReqCtx *ctx) {
                     if ((s = ai_json_obj_str(body, "token")) != NULL) snprintf(cfg.token, sizeof(cfg.token), "%s", s);
                     cfg.tls_verify = ai_json_obj_bool(body, "tls_verify", 1);
                     cfg.timeout_ms = 2500;
-                    if (arbiter_backend_configure(&cfg) != 0) cfg_err = 1;
+                    if (arbiter_backend_configure(&cfg) != 0) {
+                        cfg_err = 1;
+                    } else if (!demo_is_active()) {
+                        ash_settings_set("arbiter_backend_type", arbiter_backend_type_name(cfg.type));
+                        ash_settings_set("arbiter_backend_endpoint", cfg.endpoint);
+                        ash_settings_set("arbiter_backend_user", cfg.username);
+                        ash_settings_set("arbiter_backend_pass", cfg.password);
+                        ash_settings_set("arbiter_backend_token", cfg.token);
+                        ash_settings_set_int("arbiter_backend_tls_verify", cfg.tls_verify ? 1 : 0);
+                    }
                 }
             }
             web_auth_audit(&ctx->session, ctx->client_ip, "arbiter.backend_update", btype ? btype : "doh", "",

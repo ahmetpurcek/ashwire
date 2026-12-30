@@ -7,6 +7,7 @@ interface ConfirmDialogProps {
   title: string;
   description: string;
   confirmLabel: string;
+  cancelLabel?: string;
   danger?: boolean;
   busy?: boolean;
   onConfirm: () => void | Promise<void>;
@@ -18,6 +19,7 @@ export function ConfirmDialog({
   title,
   description,
   confirmLabel,
+  cancelLabel = 'Cancel',
   danger = false,
   busy = false,
   onConfirm,
@@ -46,7 +48,7 @@ export function ConfirmDialog({
           <div className="dialog-footer">
             <Dialog.Close asChild>
               <button type="button" className="btn" disabled={busy}>
-                Cancel
+                {cancelLabel}
               </button>
             </Dialog.Close>
             <button

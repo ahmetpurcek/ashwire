@@ -128,6 +128,7 @@ int  full_monitor_get_mode(void);  /* 0=kapalı, 1=procfs fallback, 2=pcap */
 int  full_monitor_is_on(void);      /* started and not stopped; the interface may still be opening */
 void full_monitor_clear(void);
 int  full_monitor_get_packets(PacketRecord *out, int max_count, int offset);
+int  full_monitor_get_packet_by_num(int num, PacketRecord *out);
 int  full_monitor_get_filtered(PacketRecord *out, int max_count, const char *filter_proto);
 /* Delta cekme: cursor'dan sonra gelen yeni paketleri dondurur (kronolojik).
  * Ring tasarsa en yeni max_count paket doldurulur. cursor giris/cikis olarak

@@ -372,6 +372,7 @@ if(BUILD_TESTING)
         test_faz4_soar_ai
         test_faz5_benchmark
         test_arp_discovery
+        test_siphon_fixes
     )
     foreach(t ${ASHWIRE_TESTS})
         add_executable(${t} tests/${t}.c)

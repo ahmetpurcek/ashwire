@@ -34,6 +34,7 @@
 #include <netpacket/packet.h>
 #include <net/ethernet.h>
 #include <fcntl.h>
+#include <ifaddrs.h>
 #include <net/if.h>
 #include <poll.h>
 #include <sys/stat.h>
@@ -43,6 +44,15 @@
 
 #ifndef DLT_LINUX_SLL2
 #define DLT_LINUX_SLL2 276
+#endif
+#ifndef DLT_RAW
+#define DLT_RAW 12
+#endif
+#ifndef DLT_IPV4
+#define DLT_IPV4 228
+#endif
+#ifndef DLT_IPV6
+#define DLT_IPV6 229
 #endif
 
 
@@ -56,6 +66,9 @@ static atomic_int g_capture_mode = 0;
 /* ---- Canli NIC gecisi ---- */
 static char g_desired_iface[MAX_IFACE_LEN] = {0};
 static atomic_int g_monitor_thread_alive = 0;
+static platform_thread_t g_monitor_thread;
+static int g_monitor_thread_joinable = 0;
+static pthread_mutex_t g_mon_thr_lock = PTHREAD_MUTEX_INITIALIZER;
 
 /* ---- DYNAMIC CIRCULAR PACKET BUFFER (heap-allocated; eliminates 750 MB static .bss) ---- */
 #define PACKET_BUFFER_DEFAULT_CAP 4096
@@ -117,14 +130,22 @@ static int  g_own_mac_mirror_valid = 0;
  * src IP kurban oldugu icin bu ayrim relay kopyalarini disarida tutar. */
 static char g_own_ip_monitor[16] = {0};
 static int  g_own_ip_monitor_valid = 0;
+#define OWN_IPS_MAX 32
+typedef struct {
+    int     family;
+    uint8_t addr[16];
+} OwnLocalIp;
+static OwnLocalIp g_own_ips[OWN_IPS_MAX];
+static int        g_own_ip_count = 0;
+static pthread_mutex_t g_own_ips_lock = PTHREAD_MUTEX_INITIALIZER;
 
 /* ---- PCAP disk kaydi ---- */
 static pcap_dumper_t *g_pcap_dumper = NULL;
 static char g_pcap_dump_path[512] = {0};
 static unsigned long long g_pcap_dump_bytes = 0;
 static unsigned long long g_pcap_dump_packets = 0;
-static platform_mutex_t g_dump_lock;
-static int  g_dump_lock_init = 0;
+static platform_mutex_t g_dump_lock = PTHREAD_MUTEX_INITIALIZER;
+static int  g_dump_lock_init = 1;
 
 /* ---- Cihaz aktivite halka tamponu ---- */
 #define ACT_RING_SIZE 64
@@ -1870,38 +1891,92 @@ static int parse_dns_name(char *out, int out_len, const u_char *data, int off, i
  *   SPAN / MIRROR TESPITI + CIHAZ AKTIVITESI + TEK KARE DISSECT
  * ================================================================== */
 
-/* Kendi MAC'imizi arayuzden al (mirror karsilastirmasi icin) */
+/* Kendi MAC'imizi ve tum yerel IPv4/IPv6 adreslerimizi arayuzden al */
 static void mirror_init_own_mac(const char *iface) {
+    int is_any = (iface && strcmp(iface, "any") == 0);
     g_own_mac_mirror_valid = 0;
     const char *real = iface;
     char fallback[MAX_IFACE_LEN] = {0};
-    if (!real || !real[0] || strcmp(real, "any") == 0) {
+    if (!real || !real[0] || is_any) {
         platform_get_default_interface(fallback, sizeof(fallback));
         real = fallback;
     }
     if (real && real[0] && spoof_get_own_mac(real, g_own_mac_mirror) == 0) {
         g_own_mac_mirror_valid = 1;
-        fprintf(stderr, "[FULL_MONITOR] Kendi MAC (mirror tespiti): %02x:%02x:%02x:%02x:%02x:%02x (%s)\n",
+        fprintf(stderr, "[FULL_MONITOR] Own MAC (mirror detection): %02x:%02x:%02x:%02x:%02x:%02x (%s)\n",
                 g_own_mac_mirror[0], g_own_mac_mirror[1], g_own_mac_mirror[2],
                 g_own_mac_mirror[3], g_own_mac_mirror[4], g_own_mac_mirror[5], real);
     }
-    /* Kendi IP adresimizi de coz: IDS'e beslenecek yerel TX karelerini
-     * ayirt etmek icin gerekli. Cozulemezse ozellik devre disi kalir. */
     g_own_ip_monitor_valid = 0;
     g_own_ip_monitor[0] = '\0';
     if (real && real[0] &&
         spoof_get_own_ip(real, g_own_ip_monitor, sizeof(g_own_ip_monitor)) == 0 &&
         g_own_ip_monitor[0]) {
         g_own_ip_monitor_valid = 1;
-        fprintf(stderr, "[FULL_MONITOR] Kendi IP (yerel TX IDS beslemesi): %s\n",
+        fprintf(stderr, "[FULL_MONITOR] Own IPv4 (local TX IDS feed): %s\n",
                 g_own_ip_monitor);
     }
+
+    /* Enumerate ALL local IPv4 + IPv6 addresses (primary, aliases, link-local, GUA)
+     * so local IPv6 & multi-IPv4 outbound packets are never dropped as MITM relays. */
+    pthread_mutex_lock(&g_own_ips_lock);
+    g_own_ip_count = 0;
+    struct ifaddrs *ifa = NULL;
+    if (getifaddrs(&ifa) == 0 && ifa) {
+        for (struct ifaddrs *p = ifa; p && g_own_ip_count < OWN_IPS_MAX; p = p->ifa_next) {
+            if (!p->ifa_addr) continue;
+            if (p->ifa_flags & IFF_LOOPBACK) continue;
+            if (!is_any && real && real[0] && strcmp(p->ifa_name, real) != 0) continue;
+            int fam = p->ifa_addr->sa_family;
+            if (fam == AF_INET) {
+                const struct sockaddr_in *s4 = (const struct sockaddr_in *)p->ifa_addr;
+                g_own_ips[g_own_ip_count].family = AF_INET;
+                memcpy(g_own_ips[g_own_ip_count].addr, &s4->sin_addr, 4);
+                g_own_ip_count++;
+            } else if (fam == AF_INET6) {
+                const struct sockaddr_in6 *s6 = (const struct sockaddr_in6 *)p->ifa_addr;
+                g_own_ips[g_own_ip_count].family = AF_INET6;
+                memcpy(g_own_ips[g_own_ip_count].addr, &s6->sin6_addr, 16);
+                g_own_ip_count++;
+            }
+        }
+        freeifaddrs(ifa);
+    }
+    pthread_mutex_unlock(&g_own_ips_lock);
 
     /* Arbiter motoruna ag baglamini besle: ham enjeksiyon arayuzu,
      * kendi MAC (kaynak MAC olarak), kendi IP (yerel TX ayirt etmek icin). */
     if (real && real[0] && strcmp(real, "any") != 0) arbiter_set_iface(real);
     if (g_own_mac_mirror_valid) arbiter_set_own_mac(g_own_mac_mirror);
     if (g_own_ip_monitor_valid) arbiter_set_own_ip(g_own_ip_monitor);
+}
+
+static int is_own_local_ip(const char *ip) {
+    if (!ip || !ip[0]) return 0;
+    if (g_own_ip_monitor_valid && strcmp(ip, g_own_ip_monitor) == 0) return 1;
+    uint8_t bin[16];
+    int fam = 0;
+    if (inet_pton(AF_INET, ip, bin) == 1) fam = AF_INET;
+    else if (inet_pton(AF_INET6, ip, bin) == 1) fam = AF_INET6;
+    else return 0;
+    size_t sz = (fam == AF_INET) ? 4 : 16;
+    int hit = 0;
+    pthread_mutex_lock(&g_own_ips_lock);
+    for (int i = 0; i < g_own_ip_count; i++) {
+        if (g_own_ips[i].family == fam && memcmp(g_own_ips[i].addr, bin, sz) == 0) {
+            hit = 1;
+            break;
+        }
+    }
+    pthread_mutex_unlock(&g_own_ips_lock);
+    return hit;
+}
+
+static void dissect_raw_ip(PacketRecord *pkt, const u_char *data, int len) {
+    if (!pkt || !data || len < 1) return;
+    int ver = (data[0] >> 4) & 0x0F;
+    if (ver == 4) dissect_ipv4(pkt, data, len, 0);
+    else if (ver == 6) dissect_ipv6(pkt, data, len, 0);
 }
 
 /* SPAN/mirror algilama: bize gonderilmeyen (foreign) kareleri say.
@@ -2019,6 +2094,8 @@ int full_monitor_dissect_frame(int datalink_type, const unsigned char *data,
         dissect_linux_sll(out, data, caplen);
     else if (datalink_type == DLT_LINUX_SLL2)
         dissect_linux_sll2(out, data, caplen);
+    else if (datalink_type == DLT_RAW || datalink_type == DLT_IPV4 || datalink_type == DLT_IPV6)
+        dissect_raw_ip(out, data, caplen);
     else
         dissect_ethernet(out, data, caplen);
     if (out->protocol[0] == '\0') {
@@ -2054,6 +2131,8 @@ int full_monitor_feed_frame(int datalink_type, const unsigned char *data,
         dissect_linux_sll(&pkt, data, caplen);
     else if (datalink_type == DLT_LINUX_SLL2)
         dissect_linux_sll2(&pkt, data, caplen);
+    else if (datalink_type == DLT_RAW || datalink_type == DLT_IPV4 || datalink_type == DLT_IPV6)
+        dissect_raw_ip(&pkt, data, caplen);
     else
         dissect_ethernet(&pkt, data, caplen);
     if (pkt.protocol[0] == '\0') {
@@ -2198,16 +2277,15 @@ void full_monitor_cleanup(void) {
     if (!initialized) return;
     running = 0;
     monitor_break_loop();
-    for (int i = 0; i < 200 && g_monitor_thread_alive; i++)
-        platform_sleep_ms(10);
-    platform_sleep_ms(50);
+    pthread_mutex_lock(&g_mon_thr_lock);
+    int join_it = g_monitor_thread_joinable;
+    platform_thread_t mt = g_monitor_thread;
+    g_monitor_thread_joinable = 0;
+    pthread_mutex_unlock(&g_mon_thr_lock);
+    if (join_it) platform_thread_join(mt);
     flight_rec_cleanup();
     arbiter_cleanup();
     full_monitor_pcap_record_stop();
-    if (g_dump_lock_init) {
-        platform_mutex_destroy(&g_dump_lock);
-        g_dump_lock_init = 0;
-    }
     platform_mutex_lock(&global_lock);
     if (g_view_bpf_active) {
         pcap_freecode(&g_view_bpf);
@@ -2249,19 +2327,17 @@ static void handle_packet(const struct pcap_pkthdr *header, const u_char *packet
         dissect_linux_sll(&pkt, packet, header->caplen);
     } else if (g_datalink_type == DLT_LINUX_SLL2) {
         dissect_linux_sll2(&pkt, packet, header->caplen);
+    } else if (g_datalink_type == DLT_RAW || g_datalink_type == DLT_IPV4 || g_datalink_type == DLT_IPV6) {
+        dissect_raw_ip(&pkt, packet, header->caplen);
     } else {
         dissect_ethernet(&pkt, packet, header->caplen);
     }
-    /* DÜZELTME: SLL kareleri ikinci kez Ethernet olarak dissect ediliyordu
-       (fazladan dissect_ethernet çağrısı) -> kaldırıldı. */
 
     /* Kendi karelerimizi ayirt et (kaynak MAC = bizim MAC). */
     int own_src = own_src_mac(&pkt);
 
-    /* IDS besleme: Ethernet, SLL ve SLL2 ("any") datalink'lerinin tamami desteklenir. */
-    int own_local_out = own_src && g_own_ip_monitor_valid &&
-                        pkt.src_ip[0] &&
-                        strcmp(pkt.src_ip, g_own_ip_monitor) == 0;
+    /* IDS besleme: Ethernet, SLL, SLL2 ("any"), ve RAW IP (VPN/TUN) datalink'lerinin tamami desteklenir. */
+    int own_local_out = own_src && is_own_local_ip(pkt.src_ip);
 
     /* Push frame into Flight Recorder ring BEFORE WARDEN evaluates it so the
      * exact triggering packet is always included in the sealed evidence PCAP. */
@@ -2271,7 +2347,9 @@ static void handle_packet(const struct pcap_pkthdr *header, const u_char *packet
     }
 
     if ((g_datalink_type == DLT_EN10MB || g_datalink_type == DLT_LINUX_SLL ||
-         g_datalink_type == DLT_LINUX_SLL2) && (!own_src || own_local_out)) {
+         g_datalink_type == DLT_LINUX_SLL2 || g_datalink_type == DLT_RAW ||
+         g_datalink_type == DLT_IPV4 || g_datalink_type == DLT_IPV6) &&
+        (!own_src || own_local_out)) {
         ids_process_packet_dlt(g_datalink_type, &pkt, packet, (int)header->caplen);
         atlas_ingest_packet(&pkt);
     }
@@ -2284,14 +2362,17 @@ static void handle_packet(const struct pcap_pkthdr *header, const u_char *packet
     }
     platform_mutex_unlock(&global_lock);
 
-    /* SPAN/mirror algilama + cihaz aktivitesi + ARP spoof watchdog + PCAP
-     * kaydi yalnizca bize AIT OLMAYAN kareler icin: MITM ile ilerlettigimiz
-     * TX kopyalari burada ikinci kez sayilmaz (eski IN-only davranisi). */
+    /* Record both external frames and our own local TX (excluding MITM relay duplicates). */
+    if ((!own_src || own_local_out) && view_match)
+        pcap_dump_record(header, packet);
+
+    /* SPAN/mirror algilama + cihaz aktivitesi + ARP spoof watchdog yalnizca
+     * bize AIT OLMAYAN kareler icin: MITM ile ilerlettigimiz TX kopyalari
+     * burada ikinci kez sayilmaz. */
     if (!own_src) {
         mirror_note_frame(&pkt);
         act_note(&pkt);
         arp_spoof_note_seen(&pkt);   /* iceride calisma durumu kontrol edilir */
-        if (view_match) pcap_dump_record(header, packet);
         /* Arbiter: kurban (bize ait olmayan) trafigini gozle ve kural
          * varsa DNS sinkhole / TCP RST ile uygula. */
         arbiter_observe(&pkt);
@@ -2641,8 +2722,8 @@ static void *monitor_thread(void *arg) {
                         handle = pcap_open_live(d->name, 65535, 1, 100, errbuf);
                         if (handle) {
                             int dlt = pcap_datalink(handle);
-                            /* Only accept Ethernet or Linux SLL */
-                            if (dlt != DLT_EN10MB && dlt != DLT_LINUX_SLL) {
+                            /* Accept Ethernet, Linux SLL, and Linux SLL2 (libpcap >= 1.10 "any") */
+                            if (dlt != DLT_EN10MB && dlt != DLT_LINUX_SLL && dlt != DLT_LINUX_SLL2) {
                                 pcap_close(handle);
                                 handle = NULL;
                             } else {
@@ -2822,6 +2903,13 @@ static int monitor_iface_name_ok(const char *iface) {
 static int monitor_launch_locked_thread(const char *iface) {
     char *copy = (iface && iface[0]) ? strdup(iface) : NULL;
     if (iface && iface[0] && !copy) return -1;
+    pthread_mutex_lock(&g_mon_thr_lock);
+    int had_old = g_monitor_thread_joinable;
+    platform_thread_t old_t = g_monitor_thread;
+    g_monitor_thread_joinable = 0;
+    pthread_mutex_unlock(&g_mon_thr_lock);
+    if (had_old) platform_thread_join(old_t);
+
     platform_thread_t t;
     g_monitor_thread_alive = 1;   /* before it runs: a stop right after the start must wait for it */
     if (platform_thread_create(&t, monitor_thread, copy) != 0) {
@@ -2829,7 +2917,10 @@ static int monitor_launch_locked_thread(const char *iface) {
         free(copy);
         return -1;
     }
-    platform_thread_detach(t);
+    pthread_mutex_lock(&g_mon_thr_lock);
+    g_monitor_thread = t;
+    g_monitor_thread_joinable = 1;
+    pthread_mutex_unlock(&g_mon_thr_lock);
     return 0;
 }
 
@@ -2867,8 +2958,12 @@ void full_monitor_stop(void) {
     }
     running = 0;
     monitor_break_loop();
-    for (int i = 0; i < 50 && g_monitor_thread_alive; i++)
-        platform_sleep_ms(10);  /* thread'in kapanmasi icin kisa bekle */
+    pthread_mutex_lock(&g_mon_thr_lock);
+    int join_it = g_monitor_thread_joinable;
+    platform_thread_t mt = g_monitor_thread;
+    g_monitor_thread_joinable = 0;
+    pthread_mutex_unlock(&g_mon_thr_lock);
+    if (join_it) platform_thread_join(mt);
     full_monitor_pcap_record_stop();
     flight_rec_cleanup();
     g_capture_mode = 0;
@@ -2877,7 +2972,7 @@ void full_monitor_stop(void) {
 /* ---- Canli NIC gecisi ---- */
 int full_monitor_set_interface(const char *iface) {
     if (!monitor_iface_name_ok(iface)) {
-        fprintf(stderr, "[FULL_MONITOR] Gecersiz arayuz: %s\n", iface ? iface : "");
+        fprintf(stderr, "[FULL_MONITOR] Invalid interface: %s\n", iface ? iface : "");
         return -1;
     }
     if (!iface) iface = "";
@@ -2890,25 +2985,24 @@ int full_monitor_set_interface(const char *iface) {
     }
     if (!running) return 0;
 
-    /* Canli gecis: eski yakalama thread'ini durdur, yenisini yeni NIC ile ac */
+    /* Live switch: stop and join old capture thread, then open new NIC */
     running = 0;
     monitor_break_loop();
-    for (int i = 0; i < 150 && g_monitor_thread_alive; i++)
-        platform_sleep_ms(10);
-    if (g_monitor_thread_alive) {
-        fprintf(stderr, "[FULL_MONITOR] Canli NIC gecisi basarisiz: eski thread kapanmadi\n");
-        running = 1;
-        return -1;
-    }
+    pthread_mutex_lock(&g_mon_thr_lock);
+    int join_it = g_monitor_thread_joinable;
+    platform_thread_t mt = g_monitor_thread;
+    g_monitor_thread_joinable = 0;
+    pthread_mutex_unlock(&g_mon_thr_lock);
+    if (join_it) platform_thread_join(mt);
     g_capture_mode = 0;
     g_capture_opened_iface[0] = '\0';
     running = 1;
     if (monitor_launch_locked_thread(iface[0] ? iface : NULL) != 0) {
         running = 0;
-        fprintf(stderr, "[FULL_MONITOR] Canli NIC gecisi baslatilamadi: %s\n", iface);
+        fprintf(stderr, "[FULL_MONITOR] Live NIC switch failed to start: %s\n", iface);
         return -1;
     }
-    fprintf(stderr, "[FULL_MONITOR] Canli NIC gecisi: %s\n", iface[0] ? iface : "(otomatik)");
+    fprintf(stderr, "[FULL_MONITOR] Live NIC switch: %s\n", iface[0] ? iface : "(auto)");
     return 0;
 }
 
@@ -2952,21 +3046,53 @@ void full_monitor_clear(void) {
 }
 
 int full_monitor_get_packets(PacketRecord *out, int max_count, int offset) {
-    (void)offset;
     if (!out || max_count <= 0) return 0;
+    if (offset < 0) offset = 0;
     platform_mutex_lock(&global_lock);
-    if (!packet_buffer || packet_count <= 0) {
+    if (!packet_buffer || packet_count <= 0 || offset >= packet_count) {
         platform_mutex_unlock(&global_lock);
         return 0;
     }
-    int avail = packet_count;
+    int avail = packet_count - offset;
     int count = (avail < max_count) ? avail : max_count;
-    int start = (write_idx - count + g_pkt_buf_cap) % g_pkt_buf_cap;
+    int start = (write_idx - offset - count) % g_pkt_buf_cap;
+    if (start < 0) start += g_pkt_buf_cap;
     for (int i = 0; i < count; i++) {
         out[i] = packet_buffer[(start + i) % g_pkt_buf_cap];
     }
     platform_mutex_unlock(&global_lock);
     return count;
+}
+
+int full_monitor_get_packet_by_num(int num, PacketRecord *out) {
+    if (num <= 0 || !out) return 0;
+    platform_mutex_lock(&global_lock);
+    if (!packet_buffer || packet_count <= 0) {
+        platform_mutex_unlock(&global_lock);
+        return 0;
+    }
+    int oldest_idx = (packet_count < g_pkt_buf_cap) ? 0 : write_idx;
+    int oldest_num = packet_buffer[oldest_idx].packet_number;
+    int newest_idx = (write_idx - 1 + g_pkt_buf_cap) % g_pkt_buf_cap;
+    int newest_num = packet_buffer[newest_idx].packet_number;
+    if (num >= oldest_num && num <= newest_num) {
+        int guess = (oldest_idx + (num - oldest_num)) % g_pkt_buf_cap;
+        if (packet_buffer[guess].packet_number == num) {
+            *out = packet_buffer[guess];
+            platform_mutex_unlock(&global_lock);
+            return 1;
+        }
+    }
+    for (int k = 0; k < packet_count; k++) {
+        int idx = (newest_idx - k + g_pkt_buf_cap) % g_pkt_buf_cap;
+        if (packet_buffer[idx].packet_number == num) {
+            *out = packet_buffer[idx];
+            platform_mutex_unlock(&global_lock);
+            return 1;
+        }
+    }
+    platform_mutex_unlock(&global_lock);
+    return 0;
 }
 
 int full_monitor_get_new_packets(int *cursor, PacketRecord *out, int max_count) {
