@@ -37,7 +37,7 @@
  * ================================================================== */
 
 static atomic_int dc_inited = 0;
-static platform_mutex_t dc_lock;
+static platform_mutex_t dc_lock = PTHREAD_MUTEX_INITIALIZER;
 
 static ArbiterRule dc_rules[ARB_MAX_RULES];
 static int  dc_rule_count = 0;
@@ -92,7 +92,7 @@ typedef struct {
 static DecFwEnt dc_fw[ARB_FW_MAX];
 static int  dc_fw_count = 0;
 static atomic_int dc_fw_ready = 0;
-static platform_mutex_t dc_fw_lock;
+static platform_mutex_t dc_fw_lock = PTHREAD_MUTEX_INITIALIZER;
 static const char *dc_ipt_bin = NULL;
 
 /* Gozlem aninda cozumleme onbellegi: ayni (kurban,alan adi) cifti icin
@@ -143,8 +143,6 @@ void arbiter_init(void) {
     dc_ipt_bin = NULL;
     memset(dc_primed_key, 0, sizeof(dc_primed_key));
     dc_primed_count = 0;
-    platform_mutex_init(&dc_lock);
-    platform_mutex_init(&dc_fw_lock);
     dc_inited = 1;
     /* Rate limiter alt sistemi (tc/htb) kendi mutex'ini burada kurar. */
     arbiter_ratelimit_init();
@@ -152,13 +150,19 @@ void arbiter_init(void) {
 
 void arbiter_cleanup(void) {
     if (!dc_inited) return;
+    dc_inited = 0;
     /* Cekirdek kurallarini kaldir + zinciri temizle (yetim kural birakma) */
     arbiter_ratelimit_cleanup();
     arbiter_fw_cleanup();
+    platform_mutex_lock(&dc_lock);
     raw_inject_close(&dc_ri);
-    platform_mutex_destroy(&dc_fw_lock);
-    platform_mutex_destroy(&dc_lock);
-    dc_inited = 0;
+    for (int i = 0; i < ARB_OBS_MAX; i++) {
+        free(dc_obs_ring[i].ev);
+        dc_obs_ring[i].ev = NULL;
+        dc_obs_ring[i].cap = dc_obs_ring[i].head = dc_obs_ring[i].count = 0;
+    }
+    slotidx_free(&dc_obs_ix);
+    platform_mutex_unlock(&dc_lock);
 }
 
 /* ==================================================================
@@ -414,14 +418,16 @@ int arbiter_restore_rule(const char *ip, const char *domain, int mode) {
 }
 
 void arbiter_prime_rules(atomic_int *stop) {
+    if (!dc_inited) return;
     ArbiterRule *copy = calloc(ARB_MAX_RULES, sizeof(*copy));
     if (!copy) return;
     platform_mutex_lock(&dc_lock);
-    int n = dc_rule_count;
-    memcpy(copy, dc_rules, (size_t)n * sizeof(*copy));
+    int n = dc_inited ? dc_rule_count : 0;
+    if (n > 0) memcpy(copy, dc_rules, (size_t)n * sizeof(*copy));
     platform_mutex_unlock(&dc_lock);
-    for (int i = 0; i < n && !*stop && dc_enabled; i++) {
+    for (int i = 0; i < n && dc_inited && (!stop || !*stop) && dc_enabled; i++) {
         arbiter_fw_prime(copy[i].ip, copy[i].domain);
+        if (!dc_inited) break;
         /* Removed or paused during the name lookup? */
         int there = 0;
         platform_mutex_lock(&dc_lock);

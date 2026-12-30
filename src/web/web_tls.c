@@ -127,7 +127,7 @@ static int load_or_create_ca(const char *ca_crt_path, const char *ca_key_path,
     }
 
     FILE *wc = fopen(ca_crt_path, "w");
-    FILE *wk = fopen(ca_key_path, "w");
+    FILE *wk = ash_fopen_private(ca_key_path, "w");
     if (!wc || !wk) {
         if (wc) fclose(wc);
         if (wk) fclose(wk);
@@ -203,7 +203,7 @@ static int write_leaf_bundle(const char *server_pem_path, X509 *ca_cert, EVP_PKE
 
     compute_cert_fp(cert, fp_out);
 
-    FILE *f = fopen(server_pem_path, "w");
+    FILE *f = ash_fopen_private(server_pem_path, "w");
     if (!f) {
         X509_free(cert);
         EVP_PKEY_free(key);
@@ -259,7 +259,7 @@ int web_tls_ensure(const char *lan_ip, WebTlsInfo *out_info) {
         if (fc) fclose(fc);
         if (fk) fclose(fk);
         if (xc && xk && X509_check_private_key(xc, xk) == 1) {
-            FILE *out = fopen(custom_pem, "w");
+            FILE *out = ash_fopen_private(custom_pem, "w");
             if (out) {
                 FILE *rc = fopen(custom_crt, "r");
                 FILE *rk = fopen(custom_key, "r");

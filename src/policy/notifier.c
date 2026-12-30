@@ -137,7 +137,7 @@ static int cfg_save_locked(void) {
         ash_ensure_dir(d, 0700);
     if (conf_path(p, sizeof(p)) != 0) return -1;
     snprintf(tmp, sizeof(tmp), "%s.tmp", p);
-    FILE *f = fopen(tmp, "w");
+    FILE *f = ash_fopen_private(tmp, "w");
     if (!f) return -1;
     fprintf(f, "# Ashwire Notifier & SIEM config (chmod 600)\n");
     fprintf(f, "enabled=%d\ntrig_crit_high=%d\ntrig_new_mac=%d\ntrig_crit_cve=%d\ntrig_aegis=%d\n",
@@ -156,7 +156,6 @@ static int cfg_save_locked(void) {
             g_cfg.syslog_enabled, g_cfg.syslog_host, g_cfg.syslog_port, g_cfg.syslog_tcp);
     fprintf(f, "jsonl_enabled=%d\njsonl_path=%s\n", g_cfg.jsonl_enabled, g_cfg.jsonl_path);
     fclose(f);
-    chmod(tmp, 0600);
     if (rename(tmp, p) != 0) { unlink(tmp); return -1; }
     return 0;
 }
@@ -297,7 +296,7 @@ static int http_post_json(const char *url, const char *body,
         return -1;
 #endif
     } else {
-        if (send(fd, req, (size_t)rlen, 0) == rlen)
+        if (send(fd, req, (size_t)rlen, MSG_NOSIGNAL) == rlen)
             got = (int)recv(fd, resp, sizeof(resp) - 1, 0);
     }
     close(fd);
@@ -349,7 +348,7 @@ static int send_syslog_cef(const NotifierConfig *c, const NotifItem *it) {
         setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &tv, sizeof(tv));
         if (c->syslog_tcp) {
             if (connect(fd, res->ai_addr, res->ai_addrlen) == 0 &&
-                send(fd, msg, (size_t)mlen, 0) == mlen)
+                send(fd, msg, (size_t)mlen, MSG_NOSIGNAL) == mlen)
                 ok = 0;
         } else {
             if (sendto(fd, msg, (size_t)mlen, 0, res->ai_addr, res->ai_addrlen) == mlen)
@@ -370,7 +369,7 @@ static int append_jsonl(const NotifierConfig *c, const NotifItem *it) {
         snprintf(rot, sizeof(rot), "%s.1", c->jsonl_path);
         rename(c->jsonl_path, rot);
     }
-    FILE *f = fopen(c->jsonl_path, "a");
+    FILE *f = ash_fopen_private(c->jsonl_path, "a");
     if (!f) return -1;
     char et[256], ed[512];
     json_esc(it->title, et, sizeof(et));
@@ -392,18 +391,18 @@ static int send_smtp_alert(const NotifierConfig *c, const NotifItem *it) {
     char buf[512];
     if (recv(fd, buf, sizeof(buf) - 1, 0) <= 0) { close(fd); return -1; }
     const char *ehlo = "EHLO ashwire.local\r\n";
-    send(fd, ehlo, strlen(ehlo), 0);
+    send(fd, ehlo, strlen(ehlo), MSG_NOSIGNAL);
     recv(fd, buf, sizeof(buf) - 1, 0);
 
     /* Minimal SMTP MAIL/RCPT/DATA (works on local relay / unauth MTA; STARTTLS when supported) */
     char cmd[512];
     snprintf(cmd, sizeof(cmd), "MAIL FROM:<%s>\r\n", c->smtp_from);
-    send(fd, cmd, strlen(cmd), 0);
+    send(fd, cmd, strlen(cmd), MSG_NOSIGNAL);
     if (recv(fd, buf, sizeof(buf) - 1, 0) <= 0) { close(fd); return -1; }
     snprintf(cmd, sizeof(cmd), "RCPT TO:<%s>\r\n", c->smtp_to);
-    send(fd, cmd, strlen(cmd), 0);
+    send(fd, cmd, strlen(cmd), MSG_NOSIGNAL);
     if (recv(fd, buf, sizeof(buf) - 1, 0) <= 0) { close(fd); return -1; }
-    send(fd, "DATA\r\n", 6, 0);
+    send(fd, "DATA\r\n", 6, MSG_NOSIGNAL);
     if (recv(fd, buf, sizeof(buf) - 1, 0) <= 0) { close(fd); return -1; }
     char body[1024];
     snprintf(body, sizeof(body),
@@ -411,9 +410,9 @@ static int send_smtp_alert(const NotifierConfig *c, const NotifItem *it) {
         "Severity: %s\r\nSource: %s -> Target: %s\r\nDetail: %s\r\n.\r\n",
         c->smtp_from, c->smtp_to, it->severity, it->title,
         it->severity, it->src_ip, it->dst_ip, it->detail);
-    send(fd, body, strlen(body), 0);
+    send(fd, body, strlen(body), MSG_NOSIGNAL);
     int n = (int)recv(fd, buf, sizeof(buf) - 1, 0);
-    send(fd, "QUIT\r\n", 6, 0);
+    send(fd, "QUIT\r\n", 6, MSG_NOSIGNAL);
     close(fd);
     return (n > 0 && buf[0] == '2') ? 0 : -1;
 }

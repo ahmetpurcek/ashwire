@@ -66,7 +66,11 @@ static pthread_mutex_t g_quic_lock = PTHREAD_MUTEX_INITIALIZER;
 static WardenSwap g_sandbox_swap[] = {{g_quic_reasm, sizeof(g_quic_reasm), NULL}};
 
 int  quic_sni_sandbox_alloc(void) { return warden_swap_alloc(g_sandbox_swap, 1); }
-void quic_sni_sandbox_exchange(void) { warden_swap_exchange(g_sandbox_swap, 1); }
+void quic_sni_sandbox_exchange(void) {
+    pthread_mutex_lock(&g_quic_lock);
+    warden_swap_exchange(g_sandbox_swap, 1);
+    pthread_mutex_unlock(&g_quic_lock);
+}
 void quic_sni_sandbox_free(void) { warden_swap_free(g_sandbox_swap, 1); }
 
 void quic_sni_reset(void) {

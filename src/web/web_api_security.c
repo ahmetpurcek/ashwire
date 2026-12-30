@@ -39,12 +39,15 @@
 
 #include <ctype.h>
 #include <dirent.h>
+#include <pthread.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <strings.h>
 #include <time.h>
 #include <unistd.h>
+
+static pthread_mutex_t g_web_pcap_upload_mu = PTHREAD_MUTEX_INITIALIZER;
 
 /* Async background jobs for GeoIP DB download */
 static volatile int g_web_dbip_busy = 0;
@@ -1839,19 +1842,23 @@ static int handle_siphon(struct mg_connection *conn, const WebReqCtx *ctx) {
         size_t blen = 0;
         char *body = web_read_body(conn, WEB_MAX_UPLOAD_PCAP, &blen);
         if (!body || blen < 24) { free(body); return web_send_error(conn, 400, "Invalid or too large PCAP upload"); }
-        char tmp[256];
-        snprintf(tmp, sizeof(tmp), "/tmp/ashwire_upload_%ld.pcap", (long)time(NULL));
-        FILE *f = fopen(tmp, "wb");
-        if (!f) { free(body); return web_send_error(conn, 500, "Unable to stage PCAP"); }
-        fwrite(body, 1, blen, f);
+        char tmp[] = "/tmp/ashwire_upload_XXXXXX";
+        int ufd = mkstemp(tmp);
+        if (ufd < 0) { free(body); return web_send_error(conn, 500, "Unable to stage PCAP"); }
+        FILE *f = fdopen(ufd, "wb");
+        if (!f) { close(ufd); unlink(tmp); free(body); return web_send_error(conn, 500, "Unable to stage PCAP"); }
+        size_t wr = fwrite(body, 1, blen, f);
         fclose(f);
         free(body);
+        if (wr != blen) { unlink(tmp); return web_send_error(conn, 500, "Unable to stage PCAP"); }
 
         int run_ids = web_get_query_int(conn, "run_ids", 1);
         char orig_name[180] = "";
         web_get_query_param(conn, "filename", orig_name, sizeof(orig_name));
         SiphonReplayStats st;
+        pthread_mutex_lock(&g_web_pcap_upload_mu);
         int rc = siphon_replay_file_ex(tmp, 0, 1, run_ids, &st);
+        pthread_mutex_unlock(&g_web_pcap_upload_mu);
         unlink(tmp);
         web_auth_audit(&ctx->session, ctx->client_ip, "siphon.pcap_upload",
                        orig_name[0] ? orig_name : "pcap", "", rc == 0 ? 200 : 400);
@@ -1890,13 +1897,15 @@ static int handle_siphon(struct mg_connection *conn, const WebReqCtx *ctx) {
             size_t blen = 0;
             char *body = web_read_body(conn, WEB_MAX_UPLOAD_PCAP, &blen);
             if (!body || blen < 24) { free(body); return web_send_error(conn, 400, "Invalid or too large PCAP upload"); }
-            snprintf(target_path, sizeof(target_path), "/tmp/ashwire_sandbox_%u_%lld.pcap",
-                     (unsigned)getpid(), (long long)time(NULL));
-            FILE *f = fopen(target_path, "wb");
-            if (!f) { free(body); return web_send_error(conn, 500, "Unable to stage sandbox PCAP"); }
-            fwrite(body, 1, blen, f);
+            snprintf(target_path, sizeof(target_path), "/tmp/ashwire_sandbox_XXXXXX");
+            int sfd = mkstemp(target_path);
+            if (sfd < 0) { free(body); return web_send_error(conn, 500, "Unable to stage sandbox PCAP"); }
+            FILE *f = fdopen(sfd, "wb");
+            if (!f) { close(sfd); unlink(target_path); free(body); return web_send_error(conn, 500, "Unable to stage sandbox PCAP"); }
+            size_t wr = fwrite(body, 1, blen, f);
             fclose(f);
             free(body);
+            if (wr != blen) { unlink(target_path); return web_send_error(conn, 500, "Unable to stage sandbox PCAP"); }
             unlink_after = 1;
         }
 
@@ -1983,13 +1992,15 @@ static int handle_atlas(struct mg_connection *conn, const WebReqCtx *ctx) {
         engine_runtime_get_scan(scan);
         ScopeCaptureState cst;
         scope_capture_get_state(&cst);
-        char mips[SCOPE_LIST_MAX][MAX_IP_LEN];
+        char (*mips)[MAX_IP_LEN] = calloc(SCOPE_LIST_MAX, sizeof(*mips));
+        if (!mips) { free(scan); return web_send_error(conn, 500, "OOM"); }
         int mcnt = scope_list(mips, SCOPE_LIST_MAX);
 
         AtlasGraph *g = (AtlasGraph *)calloc(1, sizeof(*g));
-        if (!g) { free(scan); return web_send_error(conn, 500, "OOM"); }
+        if (!g) { free(mips); free(scan); return web_send_error(conn, 500, "OOM"); }
         atlas_update(scan, mips, mcnt, cst.capture_all, cst.active_ip,
                      show_ext, (AtlasLayoutMode)layout, 0.05f, g);
+        free(mips);
         for (int i = 0; !demo_is_active() && i < g->node_count; i++)
             g->nodes[i].is_mitm_target = g->nodes[i].is_monitored && scope_redirect_active(g->nodes[i].ip);
         free(scan);
@@ -2386,7 +2397,8 @@ static int handle_sonar(struct mg_connection *conn, const WebReqCtx *ctx) {
     }
 
     if (strcmp(u, "/api/sonar/findings") == 0 && strcmp(m, "GET") == 0) {
-        PortAuditReport reps[128];
+        PortAuditReport *reps = calloc(128, sizeof(*reps));
+        if (!reps) return web_send_error(conn, 500, "OOM");
         int n = portscan_get_audit_reports(reps, 128);
         AiBuf b; ai_buf_init(&b);
         ai_buf_append_str(&b, "{\"findings\":[");
@@ -2408,6 +2420,7 @@ static int handle_sonar(struct mg_connection *conn, const WebReqCtx *ctx) {
                 emitted++;
             }
         }
+        free(reps);
         ai_buf_append_str(&b, "]}");
         int rc = web_send_buf(conn, 200, &b);
         ai_buf_free(&b);
@@ -2661,12 +2674,13 @@ static int handle_arbiter(struct mg_connection *conn, const WebReqCtx *ctx) {
 
     if (strcmp(u, "/api/arbiter/ratelimits") == 0) {
         if (strcmp(m, "GET") == 0) {
-            ArbiterRateLimitRule list[128];
-            int cnt = 0;
-            arbiter_ratelimit_list(list, 128, &cnt);
+            ArbiterRateLimitRule *list = calloc(ARB_RL_MAX, sizeof(*list));
+            if (!list) return web_send_error(conn, 500, "OOM");
+            int total = 0;
+            int n = arbiter_ratelimit_list(list, ARB_RL_MAX, &total);
             AiBuf b; ai_buf_init(&b);
             ai_buf_append_str(&b, "{\"ratelimits\":[");
-            for (int i = 0; i < cnt; i++) {
+            for (int i = 0; i < n; i++) {
                 if (i > 0) ai_buf_append_char(&b, ',');
                 ai_buf_append_char(&b, '{');
                 int f = 1;
@@ -2678,6 +2692,7 @@ static int handle_arbiter(struct mg_connection *conn, const WebReqCtx *ctx) {
                 web_jb_kv_str(&b, &f, "error_text", arbiter_ratelimit_strerror(list[i].error));
                 ai_buf_append_char(&b, '}');
             }
+            free(list);
             ai_buf_append_str(&b, "]}");
             int rc = web_send_buf(conn, 200, &b);
             ai_buf_free(&b);
@@ -3126,9 +3141,11 @@ static DossierSnapshot *build_live_dossier(void) {
     engine_runtime_get_scan(scan);
     ScopeCaptureState cst;
     scope_capture_get_state(&cst);
-    char mips[SCOPE_LIST_MAX][MAX_IP_LEN];
+    char (*mips)[MAX_IP_LEN] = calloc(SCOPE_LIST_MAX, sizeof(*mips));
+    if (!mips) { free(scan); dossier_free_snapshot(snap); return NULL; }
     int mcnt = scope_list(mips, SCOPE_LIST_MAX);
     dossier_build_snapshot(scan, mips, mcnt, cst.capture_all, cst.active_ip, snap);
+    free(mips);
     free(scan);
     return snap;
 }
@@ -3321,7 +3338,12 @@ static int handle_dossier(struct mg_connection *conn, const WebReqCtx *ctx) {
         AiJsonVal *body = web_read_json(conn, 8192);
         DossierExportOpts opts;
         dossier_default_export_opts(&opts);
-        snprintf(opts.output_dir, sizeof(opts.output_dir), "/tmp");
+        char export_dir[] = "/tmp/ashwire_export_XXXXXX";
+        if (!mkdtemp(export_dir)) {
+            if (body) ai_json_free(body);
+            return web_send_error(conn, 500, "Failed to create secure temp directory");
+        }
+        snprintf(opts.output_dir, sizeof(opts.output_dir), "%s", export_dir);
         const char *fmt = body ? ai_json_obj_str(body, "format") : "html";
         const char *title = body ? ai_json_obj_str(body, "title") : NULL;
         const char *host_ip = body ? ai_json_obj_str(body, "host_ip") : NULL;
@@ -3342,15 +3364,19 @@ static int handle_dossier(struct mg_connection *conn, const WebReqCtx *ctx) {
         if (body) ai_json_free(body);
 
         DossierSnapshot *snap = build_live_dossier();
-        if (!snap) return web_send_error(conn, 500, "OOM");
+        if (!snap) { rmdir(export_dir); return web_send_error(conn, 500, "OOM"); }
         char produced[512] = "", err[256] = "";
         int rc = dossier_export_report(snap, &opts, produced, sizeof(produced), err, sizeof(err));
         dossier_free_snapshot(snap);
         web_auth_audit(&ctx->session, ctx->client_ip, "dossier.export", dl, "", rc == 0 ? 200 : 500);
-        if (rc != 0 || !produced[0])
+        if (rc != 0 || !produced[0]) {
+            if (produced[0]) unlink(produced);
+            rmdir(export_dir);
             return web_send_error(conn, 500, err[0] ? err : "Report export failed");
+        }
         int sr = web_send_file_download(conn, produced, ctype, dl);
         unlink(produced);
+        rmdir(export_dir);
         return sr;
     }
 

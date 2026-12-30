@@ -393,6 +393,7 @@ static int cmd_scan(int argc, char *argv[]);
 static int cmd_update_db(int argc, char *argv[]);
 
 int main(int argc, char *argv[]) {
+    signal(SIGPIPE, SIG_IGN);
     int demo_mode = 0;
     int web_port = 8443;
     int web_http_port = 0;

@@ -153,6 +153,12 @@ static uint64_t         g_min_exfil_b   = 10ULL * 1024ULL * 1024ULL; /* 10 MB fl
 static uint64_t         g_anomalies     = 0;
 static uint64_t         g_batch_flushes = 0;
 
+/* Pending batched SQLite queues */
+static StorageBehEdge   g_pend_edges[BEH_PEND_EDGES];
+static int              g_pend_edge_n = 0;
+static StorageBehAttr   g_pend_attrs[BEH_PEND_ATTRS];
+static int              g_pend_attr_n = 0;
+
 /* Faz 4: Virtual clock & isolated sandbox swap */
 static double           g_beh_virtual_ts = 0.0;
 static int              g_beh_sandbox    = 0;
@@ -160,6 +166,9 @@ static WardenSwap       g_sandbox_swap[] = {
     {&g_hosts, sizeof(g_hosts), NULL},         {&g_beacons, sizeof(g_beacons), NULL},
     {&g_anomalies, sizeof(g_anomalies), NULL}, {&g_beh_virtual_ts, sizeof(g_beh_virtual_ts), NULL},
     {&g_beh_sandbox, sizeof(g_beh_sandbox), NULL}, {&g_host_ix, sizeof(g_host_ix), NULL},
+    {&g_pend_edges, sizeof(g_pend_edges), NULL}, {&g_pend_edge_n, sizeof(g_pend_edge_n), NULL},
+    {&g_pend_attrs, sizeof(g_pend_attrs), NULL}, {&g_pend_attr_n, sizeof(g_pend_attr_n), NULL},
+    {&g_batch_flushes, sizeof(g_batch_flushes), NULL},
 };
 #define SANDBOX_SWAP_N ((int)(sizeof(g_sandbox_swap) / sizeof(g_sandbox_swap[0])))
 
@@ -203,12 +212,6 @@ void behavior_sandbox_free(void) {
     if (g_sandbox_swap[5].shadow) slotidx_free(g_sandbox_swap[5].shadow);
     warden_swap_free(g_sandbox_swap, SANDBOX_SWAP_N);
 }
-
-/* Pending batched SQLite queues */
-static StorageBehEdge   g_pend_edges[BEH_PEND_EDGES];
-static int              g_pend_edge_n = 0;
-static StorageBehAttr   g_pend_attrs[BEH_PEND_ATTRS];
-static int              g_pend_attr_n = 0;
 
 /* Persistent benign beacon whitelist */
 static char             g_beacon_wl[BEH_MAX_WL][64];
@@ -393,6 +396,9 @@ static void beh_restore_failed_batch_locked(const StorageBehProfile *profs, int 
 
 void behavior_flush(void) {
     if (!storage_is_ready()) return;
+    beh_lock();
+    if (g_beh_sandbox) { beh_unlock(); return; }
+    beh_unlock();
     StorageBehProfile *profs = (StorageBehProfile *)malloc(sizeof(StorageBehProfile) * BEH_MAX_HOSTS);
     StorageBehEdge    *edges = (StorageBehEdge *)malloc(sizeof(StorageBehEdge) * BEH_PEND_EDGES);
     StorageBehAttr    *attrs = (StorageBehAttr *)malloc(sizeof(StorageBehAttr) * (BEH_PEND_ATTRS + BEH_MAX_HOSTS));
@@ -402,6 +408,11 @@ void behavior_flush(void) {
     }
     int np = 0, ne = 0, na = 0;
     beh_lock();
+    if (g_beh_sandbox) {
+        beh_unlock();
+        free(profs); free(edges); free(attrs);
+        return;
+    }
     beh_collect_batch_locked(profs, &np, BEH_MAX_HOSTS,
                              edges, &ne, BEH_PEND_EDGES,
                              attrs, &na, BEH_PEND_ATTRS + BEH_MAX_HOSTS);
@@ -577,7 +588,7 @@ void behavior_reset(void) {
 
 void behavior_reset_persistent(void) {
     behavior_reset();
-    if (storage_is_ready()) {
+    if (storage_is_ready() && !g_beh_sandbox) {
         storage_clear_behavior();
         /* Re-persist custom beacon whitelist entries so baseline reset doesn't erase admin whitelist */
         beh_lock();
@@ -896,7 +907,7 @@ void behavior_observe_flow_at(const char *src_ip, const char *dst_ip,
 
     /* Normal traffic flushes asynchronously on the background thread (wake if queue >= 75%).
      * Rare anomaly events commit synchronously so crash/immediate queries never lose state. */
-    if (storage_is_ready()) {
+    if (storage_is_ready() && !g_beh_sandbox) {
         if (raise_lat || raise_exf || raise_offhours || raise_proc || raise_geo) {
             sync_flush = 1;
         } else if (g_pend_edge_n >= (BEH_PEND_EDGES * 3) / 4 ||
@@ -1034,7 +1045,7 @@ int behavior_beacon_whitelist_add(const char *domain_or_ip) {
     snprintf(g_beacon_wl[g_beacon_wl_n++], sizeof(g_beacon_wl[0]), "%.63s", domain_or_ip);
     beh_unlock();
 
-    if (storage_is_ready()) {
+    if (storage_is_ready() && !g_beh_sandbox) {
         StorageBehAttr a;
         memset(&a, 0, sizeof(a));
         snprintf(a.host_ip, sizeof(a.host_ip), "%s", BEH_WL_HOST_KEY);
@@ -1066,7 +1077,7 @@ int behavior_beacon_whitelist_remove(const char *domain_or_ip) {
     }
     beh_unlock();
     if (!found) return -1;
-    if (storage_is_ready()) {
+    if (storage_is_ready() && !g_beh_sandbox) {
         storage_delete_behavior_attr(BEH_WL_HOST_KEY, "wl", removed_val);
     }
     return 0;
@@ -1088,7 +1099,7 @@ void behavior_beacon_whitelist_clear(void) {
     g_beacon_wl_n = 0;
     memset(g_beacon_wl, 0, sizeof(g_beacon_wl));
     beh_unlock();
-    if (storage_is_ready()) {
+    if (storage_is_ready() && !g_beh_sandbox) {
         storage_delete_behavior_attr(BEH_WL_HOST_KEY, "wl", NULL);
     }
 }

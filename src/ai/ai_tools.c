@@ -682,8 +682,7 @@ static void tool_get_policies_state(char *out, size_t sz) {
     }
     ai_buf_append_str(&b, "],\"rate_limits\":[");
     ArbiterRateLimitRule rls[16];
-    int rln = 0;
-    arbiter_ratelimit_list(rls, 16, &rln);
+    int rln = arbiter_ratelimit_list(rls, 16, NULL);
     for (int i = 0; i < rln; i++) {
         if (i > 0) ai_buf_append_char(&b, ',');
         ai_buf_append_str(&b, "{\"ip\":");

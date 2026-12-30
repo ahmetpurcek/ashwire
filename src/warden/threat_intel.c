@@ -92,8 +92,10 @@ static int              g_ti_syncing = 0;
 static int              g_ti_feeds_ok = 0;
 static int              g_ti_feeds_fail = 0;
 static int              g_ti_et_dl = 0;
-static int              g_ti_stop = 0;          /* engine is shutting down: a running sync must not publish */
+static atomic_int       g_ti_stop = 0;          /* engine is shutting down: a running sync must not publish */
 static int              g_ti_in_cb = 0;
+static platform_thread_t g_ti_thr;
+static int              g_ti_thr_live = 0;
 static ThreatIntelFeed  g_ti_feeds[TI_FEED_COUNT];
 static char             g_ti_status[160] = "Built-in baseline loaded";
 static ti_rules_updated_cb_t g_ti_rules_cb = NULL;
@@ -627,10 +629,10 @@ static int ti_http_get(const char *url, char **out_buf, size_t *out_len, int *ht
         if (getaddrinfo(host, port, &hints, &res) != 0 || !res) return -1;
 
         int fd = -1;
-        for (struct addrinfo *ai = res; ai; ai = ai->ai_next) {
+        for (struct addrinfo *ai = res; ai && !atomic_load(&g_ti_stop); ai = ai->ai_next) {
             fd = socket(ai->ai_family, ai->ai_socktype, ai->ai_protocol);
             if (fd < 0) continue;
-            struct timeval tv = {8, 0};
+            struct timeval tv = {1, 0};
             setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv));
             setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &tv, sizeof(tv));
             if (connect(fd, ai->ai_addr, ai->ai_addrlen) == 0) break;
@@ -638,7 +640,7 @@ static int ti_http_get(const char *url, char **out_buf, size_t *out_len, int *ht
             fd = -1;
         }
         freeaddrinfo(res);
-        if (fd < 0) return -1;
+        if (fd < 0 || atomic_load(&g_ti_stop)) { if (fd >= 0) close(fd); return -1; }
 
         char req[1024];
         int rlen = snprintf(req, sizeof(req),
@@ -676,7 +678,7 @@ static int ti_http_get(const char *url, char **out_buf, size_t *out_len, int *ht
                 SSL_free(ssl); SSL_CTX_free(ctx); free(raw); close(fd); return -1;
             }
             if (SSL_write(ssl, req, rlen) <= 0) ok = 0;
-            while (ok) {
+            while (ok && !atomic_load(&g_ti_stop)) {
                 if (used + 8192 > cap) {
                     if (cap >= TI_MAX_DOWNLOAD) { ok = 0; break; }
                     size_t nc = cap * 2;
@@ -686,7 +688,12 @@ static int ti_http_get(const char *url, char **out_buf, size_t *out_len, int *ht
                     raw = nr; cap = nc;
                 }
                 int n = SSL_read(ssl, raw + used, (int)(cap - used - 1));
-                if (n <= 0) break;
+                if (n <= 0) {
+                    if (SSL_get_error(ssl, n) == SSL_ERROR_SYSCALL && (errno == EAGAIN || errno == EWOULDBLOCK || errno == EINTR)) {
+                        if (!atomic_load(&g_ti_stop)) continue;
+                    }
+                    break;
+                }
                 used += (size_t)n;
             }
             SSL_shutdown(ssl);
@@ -695,8 +702,8 @@ static int ti_http_get(const char *url, char **out_buf, size_t *out_len, int *ht
         } else
 #endif
         {
-            if (send(fd, req, (size_t)rlen, 0) <= 0) ok = 0;
-            while (ok) {
+            if (send(fd, req, (size_t)rlen, MSG_NOSIGNAL) <= 0) ok = 0;
+            while (ok && !atomic_load(&g_ti_stop)) {
                 if (used + 8192 > cap) {
                     if (cap >= TI_MAX_DOWNLOAD) { ok = 0; break; }
                     size_t nc = cap * 2;
@@ -706,11 +713,13 @@ static int ti_http_get(const char *url, char **out_buf, size_t *out_len, int *ht
                     raw = nr; cap = nc;
                 }
                 ssize_t n = recv(fd, raw + used, cap - used - 1, 0);
+                if (n < 0 && (errno == EAGAIN || errno == EWOULDBLOCK || errno == EINTR)) continue;
                 if (n <= 0) break;
                 used += (size_t)n;
             }
         }
         close(fd);
+        if (atomic_load(&g_ti_stop)) { free(raw); return -1; }
         if (!ok || used < 12) { free(raw); return -1; }
         raw[used] = '\0';
 
@@ -960,9 +969,17 @@ void threat_intel_init(void) {
 
 void threat_intel_cleanup(void) {
     if (!g_ti_lock_init) return;
+    atomic_store(&g_ti_stop, 1);
     platform_mutex_lock(&g_ti_lock);
-    g_ti_stop = 1;
-    while (g_ti_in_cb) {                /* a sync is handing its rules to WARDEN */
+    int join_thr = g_ti_thr_live;
+    platform_thread_t th = g_ti_thr;
+    g_ti_thr_live = 0;
+    platform_mutex_unlock(&g_ti_lock);
+
+    if (join_thr) platform_thread_join(th);
+
+    platform_mutex_lock(&g_ti_lock);
+    while (g_ti_in_cb) {
         platform_mutex_unlock(&g_ti_lock);
         platform_sleep_ms(10);
         platform_mutex_lock(&g_ti_lock);
@@ -1134,9 +1151,19 @@ static void *ti_sync_thread(void *arg) {
 int threat_intel_sync_async(int min_age_sec) {
     if (!ti_begin()) return 1;
     if (min_age_sec < TI_FLOOR_SEC) min_age_sec = TI_FLOOR_SEC;
+    platform_mutex_lock(&g_ti_lock);
+    int had_old = g_ti_thr_live;
+    platform_thread_t old_th = g_ti_thr;
+    g_ti_thr_live = 0;
+    platform_mutex_unlock(&g_ti_lock);
+    if (had_old) platform_thread_join(old_th);
+
     platform_thread_t th;
     if (platform_thread_create(&th, ti_sync_thread, (void *)(intptr_t)min_age_sec) == 0) {
-        pthread_detach(th);
+        platform_mutex_lock(&g_ti_lock);
+        g_ti_thr = th;
+        g_ti_thr_live = 1;
+        platform_mutex_unlock(&g_ti_lock);
         return 0;
     }
     platform_mutex_lock(&g_ti_lock);

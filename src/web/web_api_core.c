@@ -922,7 +922,8 @@ int web_api_handle_core(struct mg_connection *conn, const WebReqCtx *ctx) {
     }
 
     if (strcmp(u, "/api/scope/watchlist") == 0 && strcmp(m, "GET") == 0) {
-        char ips[SCOPE_LIST_MAX][MAX_IP_LEN];
+        char (*ips)[MAX_IP_LEN] = calloc(SCOPE_LIST_MAX, sizeof(*ips));
+        if (!ips) return web_send_error(conn, 500, "OOM");
         int n = scope_list(ips, SCOPE_LIST_MAX);
         AiBuf b; ai_buf_init(&b);
         ai_buf_append_str(&b, "{\"ips\":[");
@@ -930,6 +931,7 @@ int web_api_handle_core(struct mg_connection *conn, const WebReqCtx *ctx) {
             if (i > 0) ai_buf_append_char(&b, ',');
             ai_buf_append_json_str(&b, ips[i]);
         }
+        free(ips);
         ai_buf_append_str(&b, "]}");
         int rc = web_send_buf(conn, 200, &b);
         ai_buf_free(&b);

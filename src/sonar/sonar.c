@@ -4008,6 +4008,7 @@ int portscan_start_multi(const char **targets, int target_count,
     }
     int has_old = g_session_thread_valid;
     platform_thread_t old_thread = g_session_thread;
+    g_session_thread_valid = 0;
     platform_mutex_unlock(&g_targets_lock);
 
     /* Önceki (bitmiş) yönetici thread'inin kaynaklarını topla. */

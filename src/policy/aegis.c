@@ -1400,7 +1400,7 @@ int aegis_save_config(void) {
     char tmp_path[280];
     snprintf(tmp_path, sizeof(tmp_path), "%.255s.tmp", g_ag_cfg_path);
 
-    FILE *fp = fopen(tmp_path, "w");
+    FILE *fp = ash_fopen_private(tmp_path, "w");
     if (!fp) return -1;
 
     platform_mutex_lock(&g_ag_lock);

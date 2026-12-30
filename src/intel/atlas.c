@@ -1571,8 +1571,7 @@ static void at_update(const ScanResults *scan,
         ids_alert_n = ids_get_alerts_snapshot(ids_alerts, IDS_MAX_GUI_ALERTS);
         ps_n = portscan_get_all_results(ps_sums, PS_MAX_TARGETS);
         obs_n = arbiter_observations(arb_obs, 1024);
-        rl_n = 0;
-        arbiter_ratelimit_list(rl_rules, ARB_RL_MAX, &rl_n);
+        rl_n = arbiter_ratelimit_list(rl_rules, ARB_RL_MAX, NULL);
         int rc = arbiter_rule_count();
         if (rc > 256) rc = 256;
         rule_n = 0;

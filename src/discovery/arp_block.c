@@ -25,6 +25,7 @@
 #include <time.h>
 
 #include <unistd.h>
+#include <poll.h>
 #include <sys/socket.h>
 #include <sys/ioctl.h>
 #include <netinet/in.h>
@@ -59,6 +60,7 @@ static int               g_lock_init = 0;
 
 static _Atomic int g_running = 0;
 static platform_thread_t g_thread;
+static int g_thread_live = 0;
 static _Atomic int g_raw_fd = -1;
 static _Atomic int g_engine_ok = 0;
 
@@ -207,14 +209,17 @@ static int block_resolve_mac(const char *ip, unsigned char *mac_out, const char 
         return -1;
     }
 
-    struct timeval tv = {2, 0};
-    setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv));
-
+    long long deadline = now_ms() + 2000;
     unsigned char resp[128];
     int result = -1;
-    for (int attempt = 0; attempt < 80; attempt++) {
-        int n = recvfrom(fd, resp, sizeof(resp), 0, NULL, NULL);
-        if (n <= 0) break;
+    for (int attempt = 0; attempt < 80 && g_running; attempt++) {
+        long long rem = deadline - now_ms();
+        if (rem <= 0) break;
+        struct pollfd pfd = { .fd = fd, .events = POLLIN };
+        int pr = poll(&pfd, 1, rem > 150 ? 150 : (int)rem);
+        if (pr <= 0) continue;
+        int n = recvfrom(fd, resp, sizeof(resp), MSG_DONTWAIT, NULL, NULL);
+        if (n <= 0) continue;
         if (n < 42) continue;
         int op = (resp[20] << 8) | resp[21];
         if (op != 2) continue;
@@ -429,8 +434,8 @@ void arp_block_init(void) {
         g_engine_ok = 1;
         return;
     }
-    platform_thread_create(&g_thread, arp_block_worker, NULL);
-    platform_thread_detach(g_thread);
+    if (platform_thread_create(&g_thread, arp_block_worker, NULL) == 0)
+        g_thread_live = 1;
     fprintf(stderr, "[ARP_BLOCK] Motor baslatildi.\n");
 }
 
@@ -438,7 +443,10 @@ void arp_block_cleanup(void) {
     if (!g_running) return;
     g_running = 0;
     if (demo_is_active()) return;
-    platform_sleep_ms(1500);   /* işçi restore paketlerini göndersin */
+    if (g_thread_live) {
+        platform_thread_join(g_thread);
+        g_thread_live = 0;
+    }
 }
 
 int arp_block_set_context(const char *iface, const char *local_mac,

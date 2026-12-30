@@ -240,7 +240,7 @@ void ids_set_network_range(const char *cidr);
 /* ========== İzleme kapsamı API ==========
  * GUI'deki izleme listesinin motor kopyası. Boş = hiçbir paket işlenmez;
  * dolu = yalnız listedeki IP'lere ait paketler işlenir. */
-#define IDS_SCOPE_MAX 4096
+#define IDS_SCOPE_MAX 8192
 void ids_scope_set(const char *ips[], int n);
 void ids_scope_clear(void);
 /* Sprint 3: kapsam listesinden bagimsiz TUM IPv4/ARP paketlerini isle

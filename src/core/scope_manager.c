@@ -89,11 +89,13 @@ int scope_has(const char *ip) {
 
 void scope_sync_engines(void) {
     scope_lock_ensure();
-    char copy[SCOPE_LIST_MAX][MAX_IP_LEN];
+    char (*copy)[MAX_IP_LEN] = calloc(SCOPE_LIST_MAX, sizeof(*copy));
+    if (!copy) return;
     int n = 0;
     platform_mutex_lock(&g_scope_lock);
     n = g_scope_count;
     if (n > IDS_SCOPE_MAX) n = IDS_SCOPE_MAX;
+    if (n > SCOPE_LIST_MAX) n = SCOPE_LIST_MAX;
     for (int i = 0; i < n; i++) {
         memcpy(copy[i], g_scope_ips[i], MAX_IP_LEN);
         copy[i][MAX_IP_LEN - 1] = '\0';
@@ -104,11 +106,15 @@ void scope_sync_engines(void) {
         ids_scope_clear();
         arbiter_clear_scope();
     } else {
-        const char *ptrs[IDS_SCOPE_MAX];
-        for (int i = 0; i < n; i++) ptrs[i] = copy[i];
-        ids_scope_set(ptrs, n);
-        arbiter_set_scope(ptrs, n);
+        const char **ptrs = malloc((size_t)n * sizeof(*ptrs));
+        if (ptrs) {
+            for (int i = 0; i < n; i++) ptrs[i] = copy[i];
+            ids_scope_set(ptrs, n);
+            arbiter_set_scope(ptrs, n);
+            free(ptrs);
+        }
     }
+    free(copy);
 }
 
 int scope_add(const char *ip) {

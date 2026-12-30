@@ -226,20 +226,38 @@ static void settings_load_locked(void) {
     fclose(f);
 }
 
+#include <fcntl.h>
+
+FILE *ash_fopen_private(const char *path, const char *mode) {
+    if (!path || !path[0] || !mode || !mode[0]) return NULL;
+    int flags = O_WRONLY | O_CREAT;
+    if (mode[0] == 'a') flags |= O_APPEND;
+    else if (mode[0] == 'w') flags |= O_TRUNC;
+    else return NULL;
+    int fd = open(path, flags, 0600);
+    if (fd < 0) return NULL;
+    fchmod(fd, 0600);
+    FILE *fp = fdopen(fd, mode);
+    if (!fp) {
+        close(fd);
+        return NULL;
+    }
+    return fp;
+}
+
 static int settings_save_locked(void) {
     if (demo_is_active()) return 0;
     settings_ensure_dir();
     char p[512], tmp[528];
     if (settings_path(p, sizeof(p)) != 0) return -1;
     snprintf(tmp, sizeof(tmp), "%s.tmp", p);
-    FILE *f = fopen(tmp, "w");
+    FILE *f = ash_fopen_private(tmp, "w");
     if (!f) return -1;
     fprintf(f, "# Ashwire user settings\n");
     for (int i = 0; i < g_setting_count; i++) {
         fprintf(f, "%s=%s\n", g_settings[i].key, g_settings[i].val);
     }
     fclose(f);
-    chmod(tmp, 0600);
     if (rename(tmp, p) != 0) {
         unlink(tmp);
         return -1;

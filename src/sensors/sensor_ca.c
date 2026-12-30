@@ -132,12 +132,12 @@ static int ca_write_x509_file(const char *path, X509 *cert, mode_t mode) {
 }
 
 static int ca_write_pkey_file(const char *path, EVP_PKEY *pkey, mode_t mode) {
-    FILE *f = fopen(path, "w");
+    FILE *f = ash_fopen_private(path, "w");
     if (!f) return -1;
     int ok = PEM_write_PrivateKey(f, pkey, NULL, NULL, 0, NULL, NULL);
     fclose(f);
     if (ok != 1) return -1;
-    chmod(path, mode);
+    if (mode != 0600) chmod(path, mode);
     return 0;
 }
 

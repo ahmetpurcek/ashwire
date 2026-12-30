@@ -13,6 +13,7 @@
 #define ASHWIRE_APP_CONFIG_H
 
 #include <stddef.h>
+#include <stdio.h>
 
 typedef enum {
     ASH_SEV_INFO     = 0,
@@ -40,6 +41,10 @@ int         ash_data_path(const char *rel, char *out, size_t out_sz);
 
 /* Recursive mkdir -p helper (returns 0 if dir exists or was created) */
 int         ash_ensure_dir(const char *path, unsigned mode);
+
+/* Create/open a file atomically with mode 0600 (eliminates 0644 TOCTOU window
+ * for private keys, tokens, and configs). mode may be "w", "wb", "a", or "ab". */
+FILE       *ash_fopen_private(const char *path, const char *mode);
 
 /* Canonical English severity helpers */
 AshSeverity ash_sev_parse(const char *sev);

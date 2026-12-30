@@ -45,6 +45,8 @@
  * ================================================================== */
 
 static pthread_rwlock_t g_ws_rwlock = PTHREAD_RWLOCK_INITIALIZER;
+static pthread_mutex_t  g_ws_state_lock = PTHREAD_MUTEX_INITIALIZER;
+static int              g_ws_sandbox = 0;
 
 void wardensig_lock(void) {
     pthread_rwlock_wrlock(&g_ws_rwlock);
@@ -2451,7 +2453,7 @@ static int ws_match_rule_locked(WsExtRule *r, const WsPktView *pv, int dry_run) 
         if (!ws_df_check(r, pv)) return 0;
         /* Apply flowbits mutations (set/unset/toggle) */
         ws_fb_apply_post(r, pv);
-        __sync_fetch_and_add(&r->hits, 1);
+        if (!g_ws_sandbox) __sync_fetch_and_add(&r->hits, 1);
         if (r->flowbits_noalert) return 0;
     }
 
@@ -3679,12 +3681,15 @@ typedef struct {
 static WsResp g_resp[3][WS_RESP_MAX];
 
 void wardensig_responder_reset(void) {
+    pthread_mutex_lock(&g_ws_state_lock);
     memset(g_resp, 0, sizeof(g_resp));
+    pthread_mutex_unlock(&g_ws_state_lock);
 }
 
 int wardensig_responder_response(uint32_t src_ip, int kind, double ts,
                                  char *desc, size_t desclen) {
     if (!src_ip || ts <= 0.0 || kind < 0 || kind > 2) return 0;
+    pthread_mutex_lock(&g_ws_state_lock);
     WsResp *arr = g_resp[kind];
     int slot = -1, empty = -1, oldest = 0;
     for (int i = 0; i < WS_RESP_MAX; i++) {
@@ -3702,7 +3707,9 @@ int wardensig_responder_response(uint32_t src_ip, int kind, double ts,
     r->count++;
     r->last = ts;
     int thr = (kind == 2) ? 5 : 3;
-    if (r->count == thr) {
+    int hit = (r->count == thr);
+    pthread_mutex_unlock(&g_ws_state_lock);
+    if (hit) {
         const char *what = kind == 0 ? "LLMNR" : (kind == 1 ? "NBT-NS" : "mDNS");
         if (desc && desclen)
             snprintf(desc, desclen,
@@ -4176,7 +4183,9 @@ typedef struct {
 static WsExf g_exf[WS_EXF_MAX];
 
 void wardensig_exfil_reset(void) {
+    pthread_mutex_lock(&g_ws_state_lock);
     memset(g_exf, 0, sizeof(g_exf));
+    pthread_mutex_unlock(&g_ws_state_lock);
 }
 
 /* Books one packet; NULL when it does not cross the network border. */
@@ -4227,26 +4236,36 @@ static int ws_exf_large(const WsExf *e) {
 
 int wardensig_exfil_step(uint32_t src_ip, uint32_t dst_ip, int payload_len,
                          double ts, uint64_t *fresh) {
+    pthread_mutex_lock(&g_ws_state_lock);
     WsExf *e = ws_exf_track(src_ip, dst_ip, payload_len, ts);
-    if (!e || e->src != src_ip || e->fresh < WS_EXF_STEP) return 0;
+    if (!e || e->src != src_ip || e->fresh < WS_EXF_STEP) {
+        pthread_mutex_unlock(&g_ws_state_lock);
+        return 0;
+    }
     *fresh = e->fresh;
     e->fresh = 0;
-    return ws_exf_large(e) ? 2 : 1;
+    int rc = ws_exf_large(e) ? 2 : 1;
+    pthread_mutex_unlock(&g_ws_state_lock);
+    return rc;
 }
 
 int wardensig_exfil_observe(uint32_t src_ip, uint32_t dst_ip, int payload_len,
                             double ts, char *desc, size_t desclen) {
+    pthread_mutex_lock(&g_ws_state_lock);
     WsExf *e = ws_exf_track(src_ip, dst_ip, payload_len, ts);
-    if (!e || !ws_exf_large(e)) return 0;
-    if (e->last_alert > 0 && ts - e->last_alert < WS_EXF_COOLDOWN) return 0;
+    if (!e || !ws_exf_large(e)) { pthread_mutex_unlock(&g_ws_state_lock); return 0; }
+    if (e->last_alert > 0 && ts - e->last_alert < WS_EXF_COOLDOWN) { pthread_mutex_unlock(&g_ws_state_lock); return 0; }
     e->last_alert = ts;
+    uint64_t out_b = e->out_bytes, in_b = e->in_bytes;
+    double dur = ts - e->first;
+    pthread_mutex_unlock(&g_ws_state_lock);
     if (desc && desclen)
         snprintf(desc, desclen,
                  "Anomalous outbound transfer: %.1f MB out / %.1f MB in "
                  "(%.0fs window)",
-                 (double)e->out_bytes / (1024.0 * 1024.0),
-                 (double)e->in_bytes / (1024.0 * 1024.0),
-                 ts - e->first);
+                 (double)out_b / (1024.0 * 1024.0),
+                 (double)in_b / (1024.0 * 1024.0),
+                 dur);
     return 1;
 }
 
@@ -4275,7 +4294,9 @@ typedef struct {
 static WsKrb g_krb[WS_KRB_MAX];
 
 void wardensig_kerberos_reset(void) {
+    pthread_mutex_lock(&g_ws_state_lock);
     memset(g_krb, 0, sizeof(g_krb));
+    pthread_mutex_unlock(&g_ws_state_lock);
 }
 
 static int ws_krb_has_etype23(const uint8_t *p, int len) {
@@ -4306,6 +4327,7 @@ int wardensig_kerberos_observe(uint32_t src_ip, uint32_t dst_ip,
     uint32_t client = is_tgs ? src_ip : dst_ip;
     if (!client) return 0;
 
+    pthread_mutex_lock(&g_ws_state_lock);
     int slot = -1, empty = -1, oldest = -1;
     for (int i = 0; i < WS_KRB_MAX; i++) {
         WsKrb *k = &g_krb[i];
@@ -4314,7 +4336,7 @@ int wardensig_kerberos_observe(uint32_t src_ip, uint32_t dst_ip,
         if (k->used && (oldest < 0 || k->last < g_krb[oldest].last)) oldest = i;
     }
     if (slot < 0) slot = (empty >= 0) ? empty : oldest;
-    if (slot < 0) return 0;
+    if (slot < 0) { pthread_mutex_unlock(&g_ws_state_lock); return 0; }
     WsKrb *k = &g_krb[slot];
     if (!k->used || k->client != client || ts - k->first > WS_KRB_WINDOW ||
         ts < k->first) {
@@ -4330,19 +4352,17 @@ int wardensig_kerberos_observe(uint32_t src_ip, uint32_t dst_ip,
                                ts - laa < WS_KRB_COOLDOWN) ? laa : 0.0;
     }
     k->last = ts;
+    int ret = 0, out_kind = 0, out_cnt = 0;
+    double out_dur = ts - k->first;
     if (is_tgs) {
         k->tgs23++;
         if (k->tgs23 == WS_KRB_TGS_THR &&
             (k->last_alert_tgs <= 0 ||
              ts - k->last_alert_tgs >= WS_KRB_COOLDOWN)) {
             k->last_alert_tgs = ts;
-            if (kind) *kind = 1;
-            if (desc && desclen)
-                snprintf(desc, desclen,
-                         "TGS-REQ RC4-HMAC (etype 23) burst: %d requests / "
-                         "%.0fs - suspected Kerberoasting",
-                         k->tgs23, ts - k->first);
-            return 1;
+            out_kind = 1;
+            out_cnt = k->tgs23;
+            ret = 1;
         }
     } else {
         k->asrep23++;
@@ -4350,16 +4370,26 @@ int wardensig_kerberos_observe(uint32_t src_ip, uint32_t dst_ip,
             (k->last_alert_asrep <= 0 ||
              ts - k->last_alert_asrep >= WS_KRB_COOLDOWN)) {
             k->last_alert_asrep = ts;
-            if (kind) *kind = 2;
-            if (desc && desclen)
-                snprintf(desc, desclen,
-                         "AS-REP etype 23 burst: %d replies / %.0fs - "
-                         "suspected AS-REP roasting",
-                         k->asrep23, ts - k->first);
-            return 1;
+            out_kind = 2;
+            out_cnt = k->asrep23;
+            ret = 1;
         }
     }
-    return 0;
+    pthread_mutex_unlock(&g_ws_state_lock);
+    if (ret) {
+        if (kind) *kind = out_kind;
+        if (desc && desclen) {
+            if (out_kind == 1)
+                snprintf(desc, desclen,
+                         "TGS-REQ RC4-HMAC (etype 23) burst: %d requests / "
+                         "%.0fs - suspected Kerberoasting", out_cnt, out_dur);
+            else
+                snprintf(desc, desclen,
+                         "AS-REP etype 23 burst: %d replies / %.0fs - "
+                         "suspected AS-REP roasting", out_cnt, out_dur);
+        }
+    }
+    return ret;
 }
 
 /* Detector state that must not be shared between live traffic and a sandbox. */
@@ -4369,12 +4399,21 @@ static WardenSwap g_sandbox_swap[] = {
     {&g_ja4ssh, sizeof(g_ja4ssh), NULL},
     {&g_resp, sizeof(g_resp), NULL},
     {&g_exf, sizeof(g_exf), NULL},
-    {&g_krb, sizeof(g_krb), NULL}
+    {&g_krb, sizeof(g_krb), NULL},
+    {&g_ws_sandbox, sizeof(g_ws_sandbox), NULL}
 };
 #define SANDBOX_SWAP_N (int)(sizeof(g_sandbox_swap) / sizeof(g_sandbox_swap[0]))
 
-int wardensig_sandbox_alloc(void) { return warden_swap_alloc(g_sandbox_swap, SANDBOX_SWAP_N); }
-void wardensig_sandbox_exchange(void) { warden_swap_exchange(g_sandbox_swap, SANDBOX_SWAP_N); }
+int wardensig_sandbox_alloc(void) {
+    if (warden_swap_alloc(g_sandbox_swap, SANDBOX_SWAP_N) != 0) return -1;
+    *(int *)g_sandbox_swap[8].shadow = 1;
+    return 0;
+}
+void wardensig_sandbox_exchange(void) {
+    pthread_mutex_lock(&g_ws_state_lock);
+    warden_swap_exchange(g_sandbox_swap, SANDBOX_SWAP_N);
+    pthread_mutex_unlock(&g_ws_state_lock);
+}
 void wardensig_sandbox_free(void) {
     if (g_sandbox_swap[0].shadow) free(*(WsFlowbitSlot **)g_sandbox_swap[0].shadow);
     if (g_sandbox_swap[1].shadow) slotidx_free(g_sandbox_swap[1].shadow);

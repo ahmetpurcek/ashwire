@@ -97,6 +97,32 @@ static char              g_as_ca_fp[65] = "";
 #ifdef HAVE_OPENSSL
 static SSL_CTX          *g_as_ssl_ctx = NULL;
 #endif
+static pthread_mutex_t   g_as_conn_mu = PTHREAD_MUTEX_INITIALIZER;
+static pthread_cond_t    g_as_conn_cv = PTHREAD_COND_INITIALIZER;
+static int               g_as_active_conns = 0;
+static int               g_as_conn_fds[AGENT_MAX_HOSTS * 2];
+static int               g_as_conn_fd_n = 0;
+
+static void as_conn_register(int fd) {
+    pthread_mutex_lock(&g_as_conn_mu);
+    g_as_active_conns++;
+    if (g_as_conn_fd_n < (int)(sizeof(g_as_conn_fds) / sizeof(g_as_conn_fds[0])))
+        g_as_conn_fds[g_as_conn_fd_n++] = fd;
+    pthread_mutex_unlock(&g_as_conn_mu);
+}
+
+static void as_conn_unregister(int fd) {
+    pthread_mutex_lock(&g_as_conn_mu);
+    for (int i = 0; i < g_as_conn_fd_n; i++) {
+        if (g_as_conn_fds[i] == fd) {
+            g_as_conn_fds[i] = g_as_conn_fds[--g_as_conn_fd_n];
+            break;
+        }
+    }
+    if (g_as_active_conns > 0) g_as_active_conns--;
+    if (g_as_active_conns == 0) pthread_cond_broadcast(&g_as_conn_cv);
+    pthread_mutex_unlock(&g_as_conn_mu);
+}
 
 static void as_lock_ensure(void) {
     if (!g_as_lock_init) {
@@ -992,11 +1018,12 @@ static void *as_client_thread(void *arg) {
     void *ssl_ptr = NULL;
 #ifdef HAVE_OPENSSL
     SSL *ssl = SSL_new(g_as_ssl_ctx);
-    if (!ssl) { close(fd); return NULL; }
+    if (!ssl) { close(fd); as_conn_unregister(fd); return NULL; }
     SSL_set_fd(ssl, fd);
     if (SSL_accept(ssl) != 1) {
         SSL_free(ssl);
         close(fd);
+        as_conn_unregister(fd);
         return NULL;
     }
     ssl_ptr = ssl;
@@ -1190,6 +1217,7 @@ cleanup:
     (void)ssl_ptr;
 #endif
     close(fd);
+    as_conn_unregister(fd);
     return NULL;
 }
 
@@ -1224,10 +1252,12 @@ static void *as_accept_thread(void *arg) {
         if (!ca) { close(cfd); continue; }
         ca->fd = cfd;
         as_sockaddr_to_ip(&sa, ca->peer_ip, sizeof(ca->peer_ip));
+        as_conn_register(cfd);
         platform_thread_t cth;
         if (platform_thread_create(&cth, as_client_thread, ca) == 0) {
             pthread_detach(cth);
         } else {
+            as_conn_unregister(cfd);
             free(ca);
             close(cfd);
         }
@@ -1305,11 +1335,10 @@ static void as_load_or_persist_token(void) {
     snprintf(g_as_token, sizeof(g_as_token), "ashwire-local-token");
 #endif
     if (path[0]) {
-        FILE *f = fopen(path, "w");
+        FILE *f = ash_fopen_private(path, "w");
         if (f) {
             fprintf(f, "%s\n", g_as_token);
             fclose(f);
-            chmod(path, 0600);
         }
     }
 }
@@ -1580,6 +1609,22 @@ void agent_server_stop(void) {
     }
     lfd = g_as_fd;
     if (lfd >= 0) { close(lfd); g_as_fd = -1; }
+    /* Shut down all active client sockets and wait for client workers to exit
+     * before freeing g_as_ssl_ctx (prevents UAF on SSL_CTX during shutdown). */
+    pthread_mutex_lock(&g_as_conn_mu);
+    for (int i = 0; i < g_as_conn_fd_n; i++) {
+        if (g_as_conn_fds[i] >= 0) shutdown(g_as_conn_fds[i], SHUT_RDWR);
+    }
+    while (g_as_active_conns > 0) {
+        struct timespec ts;
+        clock_gettime(CLOCK_REALTIME, &ts);
+        ts.tv_sec += 1;
+        pthread_cond_timedwait(&g_as_conn_cv, &g_as_conn_mu, &ts);
+        for (int i = 0; i < g_as_conn_fd_n; i++) {
+            if (g_as_conn_fds[i] >= 0) shutdown(g_as_conn_fds[i], SHUT_RDWR);
+        }
+    }
+    pthread_mutex_unlock(&g_as_conn_mu);
 #ifdef HAVE_OPENSSL
     if (g_as_ssl_ctx) { SSL_CTX_free(g_as_ssl_ctx); g_as_ssl_ctx = NULL; }
 #endif

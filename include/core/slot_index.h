@@ -85,8 +85,8 @@ static inline void slotidx_newest_(SlotIndex *x, int i) {
 static inline void slotidx_unchain_(SlotIndex *x, int i) {
     if (x->home[i] < 0) return;
     int32_t *p = &x->bucket[x->home[i]];
-    while (*p != i) p = &x->chain[*p];
-    *p = x->chain[i];
+    while (*p >= 0 && *p != i) p = &x->chain[*p];
+    if (*p == i) *p = x->chain[i];
     x->home[i] = -1;
 }
 
