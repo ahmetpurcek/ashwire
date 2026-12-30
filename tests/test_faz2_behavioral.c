@@ -5,7 +5,7 @@
  *   1. 16,384-slot Multi-Signal C2 Beaconing (FFT/DFT + IQR/CV + payload size CV +
  *      benign whitelist): catches +/-45% jittered C2 beacon, whitelists NTP/OCSP/custom
  *      domains, rejects random human traffic (0 FP), scales past 256 flows, and
- *      unifies wardensig_beacon_observe() with behavior.c.
+ *      via behavior_observe_beacon_ex() / behavior_observe_beacon_str().
  *   2. Behavioral Baseline v2:
  *      - Time-of-Day / Day-of-Week Off-Hours Sensitive Access (T1078)
  *      - Process-Network LOLBin Anomaly (T1059)

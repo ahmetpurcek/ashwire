@@ -14,7 +14,7 @@ NoNewPrivileges=true
 ProtectSystem=strict
 ProtectHome=read-only
 RuntimeDirectory=ashwire-probe
-ReadWritePaths=/var/log/ashwire /run/ashwire-probe
+LogsDirectory=ashwire
 
 [Install]
 WantedBy=multi-user.target
