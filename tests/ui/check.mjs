@@ -78,7 +78,7 @@ try {
     body: JSON.stringify({ username: 'admin', password: 'ashwire-demo' }) }).then((r) => r.status)`);
   await cdp('Page.navigate', { url: `${URL_}#/dashboard` });
   await cdp('Page.reload');
-  check('the dashboard says what to do', await until("document.querySelectorAll('.dash-todo-item').length > 0"));
+  check('the dashboard says what to do', await until("document.querySelectorAll('.need-main').length > 0"));
 
   if (part !== 'pages') {
   const list = await js("fetch('/api/warden/alerts?sort=urgency&limit=200').then((r) => r.json())");
@@ -87,11 +87,54 @@ try {
   const key = (a) => (a.status === 3 ? 1e9 : 0) + rank[a.severity.toUpperCase()] * 1e6 - a.index;
   check('alerts: false alarms last, then by severity, then the newest', list.alerts.every((a, i) => !i || key(list.alerts[i - 1]) <= key(a)));
   const open = list.alerts.filter((a) => a.status !== 3).length;
-  const shown = [list.open.total, status.open_alerts, parseInt(await text('.nav-count'), 10), await js("Number(document.querySelectorAll('.kpi-value')[1].innerText)")];
+  const shown = [list.open.total, status.open_alerts, parseInt(await text('.nav-count'), 10), await js("Number(document.querySelector('.kpi-value').innerText)")];
   check('the same number of open alerts everywhere', shown.every((n) => n === open), [open, shown]);
 
-  await click('.dash-todo-item button');
-  check('the most urgent device opens in WARDEN', await until("/^#\\/warden\\/\\d+\\.\\d+/.test(location.hash) && document.querySelectorAll('.warden-alert-row').length > 0"), await hash());
+  /* the device panel */
+  await js("[...document.querySelectorAll('.need-main')].find((b) => b.innerText.includes('critical')).click()");
+  check('one click shows the alerts of a device', await until("document.querySelectorAll('.dv .dv-item').length > 3 && location.hash.endsWith('?d=10.42.0.199')"), await hash());
+  await click('.dv-item summary');
+  await js("document.querySelector('.dv-item .btn').click()");
+  check('the second click shows the evidence', await until("/^#\\/warden\\/\\d+$/.test(location.hash) && !!document.querySelector('.warden-inspector-sig')"), await hash());
+  await go('#/siphon?d=10.42.0.22');
+  check('a device opens next to any page', await until("document.title.startsWith('SIPHON') && document.querySelector('.dv h2')?.innerText === 'cam-lobby-02'"));
+  const tab = (t) => js(`[...document.querySelectorAll('.dv-list button')].find((b) => b.innerText.startsWith('${t}')).dispatchEvent(new MouseEvent('mousedown', { bubbles: true, button: 0 }))`);
+  for (const [t, says] of [['Alerts', 'Slow \\(Stealth\\) Port Scan'], ['Packets', '185\\.220\\.101\\.42'], ['Ports', 'lighttpd'], ['Policy', 'telemetry\\.c2-relay\\.net'], ['History', 'Address changed to 10\\.42\\.0\\.22'], ['Report', 'What to do']]) {
+    await tab(t);
+    check(`its ${t.toLowerCase()} are there`, await until(`/${says}/.test(document.querySelector('.dv-body').innerText)`), await text('.dv-body'));
+  }
+  await js(`(() => { const e = document.querySelector('.dv textarea'); Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value').set.call(e, 'Moved to the store room'); e.dispatchEvent(new Event('input', { bubbles: true })); })()`);
+  await sleep(100);
+  await press('Save');
+  check('a note is stored', await until("fetch('/api/dossier/summary?ip=10.42.0.22').then((r) => r.json()).then((d) => d.hosts.length === 1 && d.hosts[0].analyst_note === 'Moved to the store room')"));
+  await cdp('Input.dispatchKeyEvent', { type: 'keyDown', key: 'Escape', code: 'Escape', windowsVirtualKeyCode: 27 });
+  check('Esc closes the panel, not the page', await until("!document.querySelector('.dv') && location.hash === '#/siphon'"), await hash());
+
+  /* the list */
+  await go('#/dashboard');
+  await until("document.querySelectorAll('.dt-body .dt-row').length > 8");
+  await js("document.querySelector('.dt-body .dt-name').focus()");
+  for (let i = 0; i < 2; i++) await cdp('Input.dispatchKeyEvent', { type: 'keyDown', key: 'ArrowDown', code: 'ArrowDown', windowsVirtualKeyCode: 40 });
+  await sleep(150);
+  check('arrow keys move through the list', await js("document.activeElement.closest('[data-row]')?.dataset.row === '2'"));
+  await click('.dt-head .tick');
+  await until("!!document.querySelector('.bulk')");
+  await js("document.querySelector('.bulk .btn-white').click()");
+  check('blocking many names how many, and what stays', await until("(() => { const t = document.querySelector('.dialog-content')?.innerText ?? ''; return /Block 9 devices\\?/.test(t) && /3 devices of your selection stay/.test(t); })()"), await text('.dialog-content'));
+  await press('Cancel');
+  await sleep(300);
+  await js("document.querySelector('.bulk [aria-label=\"Clear the selection\"]').click()");
+  await js("[...document.querySelectorAll('.ask button')].find((b) => b.innerText.startsWith('Block telemetry')).click()");
+  check('a question of AEGIS is answered on the dashboard', await until("fetch('/api/aegis/events').then((r) => r.json()).then((d) => d.events.find((e) => e.id === 5).status !== 0)"));
+
+  await js("document.querySelector('[aria-label=\"Actions for smart-tv-lounge\"]').click()");
+  await sleep(200);
+  await press('Stop redirecting');
+  await until("!!document.querySelector('.dialog-effects')");
+  await press('Stop redirecting');
+  check('redirection of one device ends', await until("fetch('/api/devices').then((r) => r.json()).then((d) => d.devices.find((x) => x.ip === '10.42.0.72').redirected === false && d.devices.find((x) => x.ip === '10.42.0.48').redirected)"));
+  await go('#/warden');
+  await until("document.querySelectorAll('.warden-alert-row').length > 2");
   await click('.warden-alert-row', 2);
   await until("/warden\\/\\d+$/.test(location.hash)");
   const address = await hash(), name = await text('.warden-inspector-sig');
@@ -119,7 +162,7 @@ try {
   check('blocking a device asks first', await until("!!document.querySelector('.dialog-content')"));
   await press('Cancel');
   await sleep(300);
-  await click('.action-menu-btn', 0);
+  await js("document.querySelector('[aria-label=\"Actions for gw-core-01\"]').click()");
   await sleep(200);
   check('the router cannot be blocked', await js("[...document.querySelectorAll('.action-menu-item')].find((b) => b.innerText.trim() === 'Block').disabled"));
   await js("document.querySelector('.action-menu').hidePopover()");
@@ -245,9 +288,9 @@ try {
   if (part !== 'flows') {
   for (const [w, h, mobile] of [[1440, 900, false], [390, 844, true]]) {
     await size(w, h, mobile);
-    for (const page of ['dashboard', 'atlas', 'warden', 'siphon', 'sonar', 'arbiter', 'aegis', 'dossier', 'sensors', 'settings', 'settings/access']) {
+    for (const page of ['dashboard', 'dashboard?d=10.42.0.22', 'atlas', 'warden', 'siphon', 'sonar', 'arbiter', 'aegis', 'dossier', 'sensors', 'settings', 'settings/access']) {
       await go(`#/${page}`);
-      await sleep(700);
+      await sleep(page.includes('?') ? 1500 : 700);
       const bad = await js(`(() => {
         const box = (e) => e.getBoundingClientRect(), out = [];
         if (document.documentElement.scrollWidth > innerWidth) out.push('page wider than the screen');

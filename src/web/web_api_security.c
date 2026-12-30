@@ -1654,6 +1654,8 @@ static int handle_siphon(struct mg_connection *conn, const WebReqCtx *ctx) {
 
     if (strcmp(u, "/api/siphon/conversations") == 0 && strcmp(m, "GET") == 0) {
         int sort_mode = web_get_query_int(conn, "sort", 0);
+        char only[MAX_IP_LEN] = "";
+        web_get_query_param(conn, "ip", only, sizeof(only));
         int total_in_ring = full_monitor_packet_count();
         int fetch_n = total_in_ring;
         PacketRecord *pkts = fetch_n > 0 ? (PacketRecord *)calloc((size_t)fetch_n, sizeof(*pkts)) : NULL;
@@ -1663,8 +1665,9 @@ static int handle_siphon(struct mg_connection *conn, const WebReqCtx *ctx) {
 
         AiBuf b; ai_buf_init(&b);
         ai_buf_append_str(&b, "{\"conversations\":[");
-        for (int i = 0; i < n; i++) {
-            if (i > 0) ai_buf_append_char(&b, ',');
+        for (int i = 0, sent = 0; i < n; i++) {
+            if (only[0] && strcmp(convs[i].ip_a, only) != 0 && strcmp(convs[i].ip_b, only) != 0) continue;
+            if (sent++) ai_buf_append_char(&b, ',');
             ai_buf_append_char(&b, '{');
             int f = 1;
             web_jb_kv_str(&b, &f, "ip_a", convs[i].ip_a);
@@ -3372,6 +3375,8 @@ static int handle_dossier(struct mg_connection *conn, const WebReqCtx *ctx) {
     if (strcmp(u, "/api/dossier/summary") == 0 && strcmp(m, "GET") == 0) {
         int offset = web_get_query_int(conn, "offset", 0);
         int limit  = web_get_query_int(conn, "limit", 0);
+        char only[MAX_IP_LEN] = "";   /* one device: its report, advice and events */
+        web_get_query_param(conn, "ip", only, sizeof(only));
         if (offset < 0) offset = 0;
         if (limit < 0) limit = 0;
         DossierSnapshot *snap = build_live_dossier();
@@ -3399,9 +3404,10 @@ static int handle_dossier(struct mg_connection *conn, const WebReqCtx *ctx) {
         ai_buf_append_str(&b, ",\"hosts\":[");
         int start = offset < snap->host_count ? offset : snap->host_count;
         int end = (limit > 0 && start + limit < snap->host_count) ? (start + limit) : snap->host_count;
-        for (int i = start; i < end; i++) {
+        for (int i = start, sent = 0; i < end; i++) {
             const DossierHost *h = &snap->hosts[i];
-            if (i > start) ai_buf_append_char(&b, ',');
+            if (only[0] && strcmp(h->ip, only) != 0) continue;
+            if (sent++) ai_buf_append_char(&b, ',');
             ai_buf_append_char(&b, '{');
             int hf = 1;
             web_jb_kv_str(&b, &hf, "ip", h->ip);
@@ -3462,8 +3468,9 @@ static int handle_dossier(struct mg_connection *conn, const WebReqCtx *ctx) {
             ai_buf_append_str(&b, "]}");
         }
         ai_buf_append_str(&b, "],\"recommendations\":[");
-        for (int i = 0; i < snap->rec_count; i++) {
-            if (i > 0) ai_buf_append_char(&b, ',');
+        for (int i = 0, sent = 0; i < snap->rec_count; i++) {
+            if (only[0] && strcmp(snap->recs[i].host_ip, only) != 0) continue;
+            if (sent++) ai_buf_append_char(&b, ',');
             ai_buf_append_char(&b, '{');
             int rf = 1;
             web_jb_kv_int(&b, &rf, "priority", snap->recs[i].priority);
@@ -3474,9 +3481,9 @@ static int handle_dossier(struct mg_connection *conn, const WebReqCtx *ctx) {
             ai_buf_append_char(&b, '}');
         }
         ai_buf_append_str(&b, "],\"timeline\":[");
-        int tlimit = snap->timeline_count > 60 ? 60 : snap->timeline_count;
-        for (int i = 0; i < tlimit; i++) {
-            if (i > 0) ai_buf_append_char(&b, ',');
+        for (int i = 0, sent = 0; i < snap->timeline_count && sent < 60; i++) {
+            if (only[0] && strcmp(snap->timeline[i].host_ip, only) != 0) continue;
+            if (sent++) ai_buf_append_char(&b, ',');
             ai_buf_append_char(&b, '{');
             int tf = 1;
             web_jb_kv_int(&b, &tf, "ts", (long long)snap->timeline[i].ts);

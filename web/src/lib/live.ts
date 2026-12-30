@@ -1,11 +1,11 @@
 import { useEffect, useMemo, useSyncExternalStore } from 'react';
 import { api, onChanged } from './api';
 import { ashWs } from './ws';
-import type { AegisEvent, BlockedDeviceEntry, DeviceItem, DevicesResponse } from './types';
+import type { AegisEvent, BlockedDeviceEntry, DeviceItem, DevicesResponse, Zone } from './types';
 
 /** One copy of a list the shell and several pages need, loaded once and kept fresh. */
-function store<T>(load: () => Promise<T>, empty: T) {
-  let value = empty, timer = 0, users = 0;
+function store<T extends object>(load: () => Promise<T>, empty: T) {
+  let value = empty, timer = 0, users = 0, failed = '';
   const listeners = new Set<() => void>();
   const refresh = () => {
     window.clearTimeout(timer);
@@ -13,14 +13,20 @@ function store<T>(load: () => Promise<T>, empty: T) {
       load()
         .then((v) => {
           value = v;
+          failed = '';
           listeners.forEach((fn) => fn());
         })
-        .catch(() => {});
+        .catch((err) => {
+          failed = err instanceof Error ? err.message : 'No answer';
+          value = { ...value };   /* a new object, so that it is drawn again */
+          listeners.forEach((fn) => fn());
+        });
     }, 120);
   };
   return {
     refresh,
     get: () => value,
+    error: () => failed,
     clear: () => {
       value = empty;
     },
@@ -36,6 +42,12 @@ function store<T>(load: () => Promise<T>, empty: T) {
 }
 
 interface Devices {
+  loaded: boolean;
+  scan?: DevicesResponse['scan_stats'];
+  log: string[];
+  range: string;
+  /** false: Ashwire has not the rights to cut a device off */
+  blockReady: boolean;
   list: DeviceItem[];
   blocked: BlockedDeviceEntry[];
   byIp: Map<string, DeviceItem>;
@@ -44,15 +56,31 @@ interface Devices {
 const devices = store<Devices>(
   () =>
     api.get<DevicesResponse>('/api/devices').then((r) => ({
+      loaded: true,
+      scan: r.scan_stats,
+      log: r.scan_log ?? [],
+      range: r.network_range,
+      blockReady: r.arp_block_ready !== false,
       list: r.devices ?? [],
       blocked: r.blocked_devices ?? [],
       byIp: new Map((r.devices ?? []).map((d) => [d.ip, d])),
     })),
-  { list: [], blocked: [], byIp: new Map() },
+  { loaded: false, log: [], range: '', blockReady: true, list: [], blocked: [], byIp: new Map() },
 );
-const events = store<AegisEvent[]>(() => api.get<{ events: AegisEvent[] }>('/api/aegis/events').then((r) => r.events ?? []), []);
+const events = store<{ list: AegisEvent[] }>(() => api.get<{ events: AegisEvent[] }>('/api/aegis/events').then((r) => ({ list: r.events ?? [] })), { list: [] });
+const zones = store<{ list: Zone[] }>(() => api.get<{ zones: Zone[] }>('/api/zones').then((r) => ({ list: r.zones ?? [] })), { list: [] });
 
 export const useDevices = () => useSyncExternalStore(devices.subscribe, devices.get);
+export const devicesError = devices.error;
+export const refreshDevices = devices.refresh;
+export const useAegisEvents = () => useSyncExternalStore(events.subscribe, events.get).list;
+export const useZones = () => useSyncExternalStore(zones.subscribe, zones.get).list;
+
+/** "Floor 2, Finance" */
+export function placeOf(z?: Zone): string {
+  if (!z) return '';
+  return `${z.building ? `${z.building}, ` : ''}${z.level === 0 ? 'Ground' : z.level < 0 ? `Basement ${-z.level}` : `Floor ${z.level}`}, ${z.name}`;
+}
 
 /** Keeps the shared lists fresh while somebody is signed in. */
 export function useLive() {
@@ -69,6 +97,7 @@ export function useLive() {
     });
     const offChange = onChanged((path) => {
       if (/^\/api\/(devices|aegis|scope|arbiter|zones)/.test(path)) all();
+      if (path.startsWith('/api/zones')) zones.refresh();
     });
     document.addEventListener('visibilitychange', all);
     return () => {
@@ -78,6 +107,7 @@ export function useLive() {
       document.removeEventListener('visibilitychange', all);
       devices.clear();
       events.clear();
+      zones.clear();
     };
   }, []);
 }
@@ -100,7 +130,7 @@ export interface Intervention {
 
 export function useInterventions(): Intervention[] {
   const dev = useDevices();
-  const evs = useSyncExternalStore(events.subscribe, events.get);
+  const evs = useAegisEvents();
   return useMemo(() => {
     const name = (ip: string) => dev.byIp.get(ip)?.hostname || ip;
     const out: Intervention[] = evs

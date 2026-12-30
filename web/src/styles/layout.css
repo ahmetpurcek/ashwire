@@ -91,10 +91,6 @@
   grid-template-columns: minmax(0, 1fr) 336px;
 }
 
-.console-split-dash {
-  grid-template-columns: minmax(0, 1.78fr) minmax(336px, 0.92fr);
-}
-
 .console-rail {
   position: relative;
   height: 100%;
@@ -219,8 +215,7 @@
 @media (max-width: 1160px) {
   .console-split,
   .console-split-wide-left,
-  .console-split-atlas,
-  .console-split-dash {
+  .console-split-atlas {
     grid-template-columns: minmax(0, 1fr);
     overflow-y: auto;
   }
@@ -234,23 +229,12 @@
     height: auto;
     overflow: visible;
   }
-  .console-work > .panel-grow,
-  .dash-split > .panel-grow {
+  .console-work > .panel-grow {
     flex: none;
   }
   .panel-scroll-body {
     flex: none;
     max-height: 75vh;
-  }
-  .dash-shell {
-    overflow-y: auto;
-  }
-  .dash-shell > .dash-split {
-    flex: none;
-    overflow: visible;
-  }
-  .dash-todo {
-    order: -1;
   }
   .warden-page > .console-rail {
     order: 1;
@@ -269,13 +253,9 @@
 
 @media (max-width: 640px) {
   .console-split,
-  .page-scroll,
-  .dash-shell {
+  .page-scroll {
     padding: 0;
     gap: 12px;
-  }
-  .dash-shell > .dash-split {
-    padding: 0;
   }
   .panel-head {
     flex-wrap: wrap;
@@ -321,19 +301,6 @@
   .table-cards td[colspan] {
     flex: 1 1 100%;
   }
-  .dash-devices-table td:first-child {
-    flex: 1 1 60%;
-  }
-  .dash-devices-table .dash-cell-controls {
-    order: 1;
-    margin-left: auto;
-  }
-  .dash-devices-table .dash-cell-vendor {
-    display: none;
-  }
-  .dash-devices-table .dash-cell-later {
-    order: 2;
-  }
   .warden-alert-row .warden-threat-name,
   .warden-alert-row .warden-route {
     flex: 1 1 100%;
@@ -351,9 +318,6 @@
     gap: 4px;
     border: 0;
     box-shadow: 0 0 0 0.5px var(--glass-border);
-  }
-  .page-viewport .dash-metric-cell .kpi-head {
-    flex-wrap: wrap;
   }
   .subnav-bar {
     padding: 0 12px 8px;

@@ -185,6 +185,7 @@ int  storage_load_ip_history(const char *mac_or_null, StorageIpHistoryRecord *ou
 int  storage_load_alerts(int days_back, const char *severity_or_null,
                          StorageAlertRecord *out, int max);
 int  storage_load_sonar_scans(StorageSonarScanRecord *out, int max);
+int  storage_load_sonar_scans_of(const char *ip_or_null, StorageSonarScanRecord *out, int max);
 int  storage_load_sonar_ports(long long scan_id, StoragePortEntry *out, int max);
 
 /* ARBITER rules & rate limits */

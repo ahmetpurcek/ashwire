@@ -64,6 +64,8 @@ async function request<T>(
     credentials: 'include',
     headers,
     body: payload,
+  }).catch(() => {
+    throw new ApiError('Ashwire does not answer', 0);
   });
 
   const text = await res.text();

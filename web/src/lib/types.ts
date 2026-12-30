@@ -104,7 +104,11 @@ export interface DeviceItem {
   passive_services?: string;
   ipv6?: string[];
   /** The rest is missing for a blocked address that the scan does not find. */
+  redirected?: boolean;
   attack_score?: number;
+  /** the two parts of `risk`: up to 65 for behaviour, up to 35 for ports and CVEs */
+  risk_warden?: number;
+  risk_sonar?: number;
   bps_in?: number;
   bps_out?: number;
   zone_id?: number;
@@ -114,6 +118,36 @@ export interface DeviceItem {
   switch_name?: string;
   switch_port?: string;
   mgmt_ip?: string;
+}
+
+/** Where devices are: a floor or a department. */
+export interface Zone {
+  id: number;
+  name: string;
+  building: string;
+  level: number;
+  devices: number;
+  ranges: string[];
+}
+
+export interface DeviceHistory {
+  ip: string;
+  mac: string;
+  first_seen: number;
+  last_seen: number;
+  addresses: Array<{ ip: string; since: number }>;
+  scans: Array<{
+    ts: number;
+    ip: string;
+    open_ports: number;
+    vulns: number;
+    os_guess: string;
+    /** false: nothing earlier of this device to compare with */
+    compared: boolean;
+    vulns_change: number;
+    opened: number[];
+    closed: number[];
+  }>;
 }
 
 export interface BlockedDeviceEntry {
@@ -743,4 +777,40 @@ export interface BootstrapTokenResp {
   linux_cmd: string;
   macos_cmd?: string;
   probe_cmd: string;
+}
+
+export interface AgentHost {
+  agent_id: string;
+  reported_ip?: string;
+  connected: boolean;
+  hostname: string;
+  os: string;
+  ip: string;
+  mac: string;
+  mtls_verified?: boolean;
+  cert_serial?: string;
+  cert_cn?: string;
+  telemetry_mode?: string;
+  active_conns: number;
+  listen_ports: number;
+  events_rx: number;
+  alerts_raised: number;
+  tx_bytes?: number;
+  rx_bytes?: number;
+  last_seen: number;
+}
+
+export interface AgentExecItem {
+  ts: number;
+  hostname: string;
+  agent_ip: string;
+  pid: number;
+  ppid: number;
+  proc: string;
+  pproc: string;
+  user: string;
+  exe: string;
+  cmdline: string;
+  sha256: string;
+  suspicious: boolean;
 }

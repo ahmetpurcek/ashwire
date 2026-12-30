@@ -4,11 +4,13 @@ import { api, setCsrfToken, setServerTime } from './lib/api';
 import { useDeviceActions } from './lib/actions';
 import { useInterventions, useLive } from './lib/live';
 import { ashWs, type WsChannel } from './lib/ws';
+import { OpenDevice, type DeviceTab } from './lib/openDevice';
 import { readRoute, routeHash, type Route } from './lib/route';
 import type { AuthMe, SystemStatus } from './lib/types';
 import { BrandMark } from './components/BrandMark';
 import { AuthGate } from './components/AuthGate';
 import { AiDrawer } from './components/AiDrawer';
+import { DevicePanel } from './components/DevicePanel';
 import { RestoreNotice } from './components/RestoreNotice';
 import { PageGuard, Skeleton } from './components/State';
 import { REDIRECT_RISK, devicesText, useConfirm } from './components/ConfirmContext';
@@ -20,7 +22,7 @@ import { PAGES } from './shell/pages';
 import { ShortcutHelp, useShortcuts } from './shell/Shortcuts';
 import { StatusStrip, useExtras } from './shell/StatusStrip';
 import { SystemHealth } from './shell/SystemHealth';
-import { OverviewPage } from './pages/OverviewPage';
+import { DashboardPage } from './pages/DashboardPage';
 
 const AtlasPage = lazy(() => import('./pages/AtlasPage').then((m) => ({ default: m.AtlasPage })));
 const WardenPage = lazy(() => import('./pages/WardenPage').then((m) => ({ default: m.WardenPage })));
@@ -51,7 +53,8 @@ export function App() {
   const [status, setStatus] = useState<SystemStatus | null>(null);
   const [wsLive, setWsLive] = useState(false);
 
-  const [{ page, param }, setRoute] = useState<Route>(readRoute);
+  const [{ page, param, device }, setRoute] = useState<Route>(readRoute);
+  const [deviceTab, setDeviceTab] = useState<DeviceTab>('overview');
   const [aiOpen, setAiOpen] = useState(false);
   const [aiSeedPrompt, setAiSeedPrompt] = useState('');
 
@@ -139,9 +142,19 @@ export function App() {
 
   function handleNavigate(next: NavKey, param?: string) {
     const hash = routeHash(next, param);
-    if (window.location.hash === hash) setRoute({ page: next, param: param ?? '' });
+    if (window.location.hash === hash) setRoute({ page: next, param: param ?? '', device: '' });
     else window.location.hash = hash;
   }
+
+  const openDevice = useCallback((ip: string, tab: DeviceTab = 'overview') => {
+    const now = readRoute();
+    setDeviceTab(tab);
+    window.location.hash = routeHash(now.page, now.param, ip);
+  }, []);
+  const closeDevice = useCallback(() => {
+    const now = readRoute();
+    window.location.hash = routeHash(now.page, now.param);
+  }, []);
 
   function handleAskAi(prompt?: string) {
     if (prompt) setAiSeedPrompt(prompt);
@@ -200,48 +213,65 @@ export function App() {
 
   const isAdmin = me.role === 'admin';
   return (
-    <Shell
-      me={me}
-      status={status}
-      wsLive={wsLive}
-      page={page}
-      param={param}
-      isAdmin={isAdmin}
-      onGo={handleNavigate}
-      onAi={handleAskAi}
-      onSignOut={handleLogout}
-      onToggleMonitoring={toggleMonitoring}
-    >
-      <RestoreNotice report={status?.restore} uptimeSec={status?.uptime_sec ?? 0} />
-      <div key={page} className="page-stage-view">
-        <PageGuard>
-          <Suspense fallback={<Skeleton />}>
-            {page === 'dashboard' && <OverviewPage status={status} isAdmin={isAdmin} onNavigate={handleNavigate} />}
-            {page === 'atlas' && <AtlasPage status={status} isAdmin={isAdmin} onNavigate={handleNavigate} />}
-            {page === 'warden' && <WardenPage isAdmin={isAdmin} param={param} onNavigate={handleNavigate} onAskAi={handleAskAi} />}
-            {page === 'sensors' && <SensorsPage isAdmin={isAdmin} />}
-            {page === 'siphon' && <SiphonPage status={status} isAdmin={isAdmin} initialFilter={param} confirmStart={confirmStart} />}
-            {page === 'sonar' && <SonarPage isAdmin={isAdmin} initialTarget={param} />}
-            {page === 'arbiter' && <ArbiterPage isAdmin={isAdmin} />}
-            {page === 'aegis' && <AegisPage isAdmin={isAdmin} />}
-            {page === 'dossier' && (
-              <ReportsPage isAdmin={isAdmin} initialTarget={param} onNavigate={handleNavigate} onAskAi={handleAskAi} />
-            )}
-            {page === 'settings' && <SettingsPage status={status} isAdmin={isAdmin} me={me} param={param} onAccountChanged={loadAuth} />}
-          </Suspense>
-        </PageGuard>
-      </div>
-      <AiDrawer
-        open={aiOpen}
-        onOpenChange={setAiOpen}
+    <OpenDevice.Provider value={openDevice}>
+      <Shell
+        me={me}
+        status={status}
+        wsLive={wsLive}
+        page={page}
+        param={param}
+        device={device}
         isAdmin={isAdmin}
-        activeTab={page}
-        selectedIp={param && /^[0-9a-fA-F:.]+$/.test(param) && !/^\d+$/.test(param) ? param : ''}
-        onNavigate={handleNavigate}
-        initialPrompt={aiSeedPrompt}
-        onConsumedPrompt={() => setAiSeedPrompt('')}
-      />
-    </Shell>
+        onGo={handleNavigate}
+        onAi={handleAskAi}
+        onSignOut={handleLogout}
+        onToggleMonitoring={toggleMonitoring}
+        side={
+          device && (
+            <DevicePanel
+              ip={device}
+              tab={deviceTab}
+              onTab={setDeviceTab}
+              status={status}
+              isAdmin={isAdmin}
+              onClose={closeDevice}
+              onGo={handleNavigate}
+              onAskAi={handleAskAi}
+            />
+          )
+        }
+      >
+        <RestoreNotice report={status?.restore} uptimeSec={status?.uptime_sec ?? 0} />
+        <div key={page} className="page-stage-view">
+          <PageGuard>
+            <Suspense fallback={<Skeleton />}>
+              {page === 'dashboard' && <DashboardPage status={status} isAdmin={isAdmin} current={device} onGo={handleNavigate} />}
+              {page === 'atlas' && <AtlasPage status={status} isAdmin={isAdmin} onNavigate={handleNavigate} />}
+              {page === 'warden' && <WardenPage isAdmin={isAdmin} param={param} onNavigate={handleNavigate} onAskAi={handleAskAi} />}
+              {page === 'sensors' && <SensorsPage isAdmin={isAdmin} />}
+              {page === 'siphon' && <SiphonPage status={status} isAdmin={isAdmin} initialFilter={param} confirmStart={confirmStart} />}
+              {page === 'sonar' && <SonarPage isAdmin={isAdmin} initialTarget={param} />}
+              {page === 'arbiter' && <ArbiterPage isAdmin={isAdmin} />}
+              {page === 'aegis' && <AegisPage isAdmin={isAdmin} />}
+              {page === 'dossier' && (
+                <ReportsPage isAdmin={isAdmin} initialTarget={param} onNavigate={handleNavigate} onAskAi={handleAskAi} />
+              )}
+              {page === 'settings' && <SettingsPage status={status} isAdmin={isAdmin} me={me} param={param} onAccountChanged={loadAuth} />}
+            </Suspense>
+          </PageGuard>
+        </div>
+        <AiDrawer
+          open={aiOpen}
+          onOpenChange={setAiOpen}
+          isAdmin={isAdmin}
+          activeTab={page}
+          selectedIp={device ? device : param && /^[0-9a-fA-F:.]+$/.test(param) && !/^\d+$/.test(param) ? param : ''}
+          onNavigate={handleNavigate}
+          initialPrompt={aiSeedPrompt}
+          onConsumedPrompt={() => setAiSeedPrompt('')}
+        />
+      </Shell>
+    </OpenDevice.Provider>
   );
 }
 
@@ -252,11 +282,13 @@ function Shell({
   wsLive,
   page,
   param,
+  device,
   isAdmin,
   onGo,
   onAi,
   onSignOut,
   onToggleMonitoring,
+  side,
   children,
 }: {
   me: AuthMe;
@@ -264,11 +296,14 @@ function Shell({
   wsLive: boolean;
   page: NavKey;
   param: string;
+  device: string;
   isAdmin: boolean;
   onGo: (page: NavKey, param?: string) => void;
   onAi: () => void;
   onSignOut: () => void;
   onToggleMonitoring: () => void;
+  /** stands next to the page, whichever it is */
+  side: React.ReactNode;
   children: React.ReactNode;
 }) {
   useLive();
@@ -290,7 +325,7 @@ function Shell({
     return () => window.clearTimeout(t);
   }, [wsLive]);
 
-  useEffect(() => setOpen(''), [page, param]);
+  useEffect(() => setOpen(''), [page, param, device]);
 
   useEffect(() => {
     if (open !== 'nav') return;
@@ -357,7 +392,10 @@ function Shell({
           </div>
         )}
 
-        <main className="page-viewport">{children}</main>
+        <div className="page-row" data-side={Boolean(side)}>
+          <main className="page-viewport">{children}</main>
+          {side}
+        </div>
         <Interventions items={running} isAdmin={isAdmin} offline={Boolean(lostAt)} listOpen={open === 'running'} onList={only('running')} />
       </div>
 

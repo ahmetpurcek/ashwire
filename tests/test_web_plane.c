@@ -408,6 +408,39 @@ int main(void) {
     REQ(200, "GET", "/api/system/status", sid, NULL, NULL);
     assert(strstr(body, "\"open_alerts\":"));
 
+    /* 7e) One device: its history without that of whoever had the address before, its report alone */
+    ScanResults *lan = calloc(1, sizeof(*lan));
+    assert(lan);
+    const char *who[2][2] = { { "10.77.0.10", "02:AA:00:00:00:01" }, { "10.77.0.20", "02:AA:00:00:00:02" } };
+    for (int i = 0; i < 2; i++) {
+        snprintf(lan->devices[i].ip, sizeof(lan->devices[i].ip), "%s", who[i][0]);
+        snprintf(lan->devices[i].mac, sizeof(lan->devices[i].mac), "%s", who[i][1]);
+    }
+    lan->device_count = 2;
+    scanner_demo_set_results(lan);
+    engine_runtime_refresh_scan();
+    free(lan);
+    time_t t0 = time(NULL);
+    storage_upsert_device(who[0][1], "10.77.0.9", "printer", "", "", "", t0 - 7200);
+    storage_upsert_device(who[0][1], who[0][0], "printer", "", "", "", t0 - 3600);
+    storage_upsert_device(who[1][1], who[1][0], "newcomer", "", "", "", t0 + 60);
+    StoragePortEntry pe[2] = { { 80, "tcp", "http", "", "", 0 }, { 9100, "tcp", "jetdirect", "", "", 0 } };
+    assert(storage_save_sonar_scan(who[0][0], "", pe, 1, 0, NULL) == 0);
+    assert(storage_save_sonar_scan(who[0][0], "", pe, 2, 1, NULL) == 0);
+    assert(storage_save_sonar_scan(who[1][0], "", pe, 2, 9, NULL) == 0);
+    REQ(200, "GET", "/api/devices/10.77.0.10/history", sid, NULL, NULL);
+    assert(strstr(body, "\"ip\":\"10.77.0.9\"") && strstr(body, "\"opened\":[9100]") && strstr(body, "\"vulns_change\":1"));
+    REQ(200, "GET", "/api/devices/10.77.0.20/history", sid, NULL, NULL);
+    assert(strstr(body, "\"mac\":\"02:AA:00:00:00:02\"") && strstr(body, "\"scans\":[]"));
+    REQ(200, "GET", "/api/devices/10.9.9.9/history", sid, NULL, NULL);
+    assert(strstr(body, "\"addresses\":[],\"scans\":[]"));
+    REQ(401, "GET", "/api/devices/10.77.0.10/history", NULL, NULL, NULL);
+    REQ(200, "GET", "/api/dossier/summary?ip=10.77.0.10", sid, NULL, NULL);
+    assert(strstr(body, "10.77.0.10") && !strstr(body, "10.77.0.20"));
+    REQ(200, "GET", "/api/devices", sid, NULL, NULL);
+    assert(strstr(body, "\"risk_warden\":") && strstr(body, "\"risk_sonar\":"));
+    printf("[PASS] One device: history, earlier addresses, scans of its own time, own report\n");
+
     /* 8) Brute-force lockout check (5 bad attempts -> 429) */
     for (int k = 0; k < 5; k++) {
         assert(https_request(port, "POST", "/api/auth/login", NULL, NULL,

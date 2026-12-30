@@ -4,7 +4,7 @@ import { Copy, Download, Plus, RefreshCw, Shield, Trash2 } from 'lucide-react';
 import { LongList } from '../components/LongList';
 import { api } from '../lib/api';
 import { copyToClipboard, formatBytes, formatNum, formatUnixTime } from '../lib/format';
-import type { BootstrapTokenResp } from '../lib/types';
+import type { AgentExecItem, AgentHost, BootstrapTokenResp } from '../lib/types';
 import { useToast } from '../components/ToastContext';
 
 interface AgentServerInfo {
@@ -20,42 +20,6 @@ interface AgentServerInfo {
   cert_fp: string;
   ca_fp?: string;
   status: string;
-}
-
-interface AgentHost {
-  agent_id: string;
-  reported_ip?: string;
-  connected: boolean;
-  hostname: string;
-  os: string;
-  ip: string;
-  mac: string;
-  mtls_verified?: boolean;
-  cert_serial?: string;
-  cert_cn?: string;
-  telemetry_mode?: string;
-  active_conns: number;
-  listen_ports: number;
-  events_rx: number;
-  alerts_raised: number;
-  tx_bytes?: number;
-  rx_bytes?: number;
-  last_seen: number;
-}
-
-interface AgentExecItem {
-  ts: number;
-  hostname: string;
-  agent_ip: string;
-  pid: number;
-  ppid: number;
-  proc: string;
-  pproc: string;
-  user: string;
-  exe: string;
-  cmdline: string;
-  sha256: string;
-  suspicious: boolean;
 }
 
 interface SensorPkiResp {

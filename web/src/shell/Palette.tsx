@@ -1,9 +1,10 @@
 import * as Dialog from '@radix-ui/react-dialog';
-import { Bell, ChevronRight, Search, type LucideIcon } from 'lucide-react';
+import { Bell, ChevronRight, LayoutPanelTop, Search, type LucideIcon } from 'lucide-react';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import type { NavKey } from '../App';
 import { api } from '../lib/api';
 import { useDevices } from '../lib/live';
+import { useOpenDevice } from '../lib/openDevice';
 import { riskText } from '../lib/risk';
 import type { DeviceItem, WardenAlert, WardenAlertsResponse } from '../lib/types';
 import { PAGES } from './pages';
@@ -54,6 +55,7 @@ export function Palette({
   isAdmin: boolean;
 }) {
   const devices = useDevices();
+  const openDevice = useOpenDevice();
   const [query, setQuery] = useState('');
   const [device, setDevice] = useState<DeviceItem | null>(null);
   const [alerts, setAlerts] = useState<WardenAlert[]>([]);
@@ -85,10 +87,11 @@ export function Palette({
     if (device) {
       const d = device, name = d.hostname || d.ip, fixed = d.is_gateway || d.is_local;
       const acts: Command[] = [
+        { id: 'open', label: 'Open', hint: 'Risk, traffic and place', icon: LayoutPanelTop, run: () => openDevice(d.ip) },
+        { id: 'alerts', label: 'Show its alerts', icon: PAGES.warden.icon, run: () => openDevice(d.ip, 'alerts') },
+        { id: 'packets', label: 'Show its packets', icon: PAGES.siphon.icon, run: () => openDevice(d.ip, 'packets') },
+        { id: 'ports', label: 'Show its ports', icon: PAGES.sonar.icon, run: () => openDevice(d.ip, 'ports') },
         { id: 'report', label: 'Open its report', icon: PAGES.dossier.icon, run: () => onGo('dossier', d.ip) },
-        { id: 'alerts', label: 'Show its alerts', icon: PAGES.warden.icon, run: () => onGo('warden', d.ip) },
-        { id: 'packets', label: 'Show its packets', icon: PAGES.siphon.icon, run: () => onGo('siphon', `ip == ${d.ip}`) },
-        { id: 'ports', label: 'Scan its ports', icon: PAGES.sonar.icon, run: () => onGo('sonar', d.ip) },
       ];
       if (isAdmin)
         acts.push(
@@ -137,7 +140,7 @@ export function Palette({
     if (cmds.length) out.push(['Actions', cmds]);
     if (pages.length) out.push(['Go to', pages]);
     return out;
-  }, [query, device, devices, alerts, commands, isAdmin, onGo, onBlock, onUnblock]);
+  }, [query, device, devices, alerts, commands, isAdmin, onGo, onBlock, onUnblock, openDevice]);
 
   const flat = sections.flatMap(([, c]) => c);
   const current = Math.min(at, flat.length - 1);

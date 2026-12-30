@@ -1,9 +1,34 @@
 import { useCallback } from 'react';
-import { useConfirm } from '../components/ConfirmContext';
+import { devicesText, useConfirm } from '../components/ConfirmContext';
 import { useToast } from '../components/ToastContext';
 import { api } from './api';
 import type { Intervention } from './live';
-import type { DeviceItem } from './types';
+import { isFixed, nameOf } from './device';
+import type { AegisEvent, DeviceItem, SystemStatus } from './types';
+
+interface PolicyReply {
+  message?: string;
+  needs_redirect?: boolean;
+  over_limit?: boolean;
+}
+
+/** Runs the work for every item, four at a time. Returns the reasons of those that failed. */
+async function each<T>(items: T[], work: (t: T) => Promise<unknown>): Promise<string[]> {
+  const failed: string[] = [], left = [...items];
+  await Promise.all(
+    Array.from({ length: 4 }, async () => {
+      for (let t = left.shift(); t !== undefined; t = left.shift())
+        await work(t).catch((e) => failed.push(e instanceof Error ? e.message : 'no answer'));
+    }),
+  );
+  return failed;
+}
+
+const REDIRECT_EFFECTS = [
+  'Its traffic passes through this computer (ARP redirection).',
+  'If this computer is slow or stops suddenly, the device can lose its connection for a while.',
+  'Only for networks you are allowed to manage. Some switches block it.',
+];
 
 /** Blocking and its way back, with the same words wherever they are used. */
 export function useDeviceActions() {
@@ -71,6 +96,151 @@ export function useDeviceActions() {
     [run, setBlock],
   );
 
+  /** "12 of 14 done" and why the others were not */
+  const report = useCallback(
+    (total: number, failed: string[], done: string) => {
+      if (!failed.length) push(done);
+      else push(`${total - failed.length} of ${total} done. ${failed[0]}`, 'error');
+    },
+    [push],
+  );
+
+  const blockMany = useCallback(
+    async (all: DeviceItem[]) => {
+      const list = all.filter((d) => !isFixed(d) && !d.arp_blocked), left = all.length - list.length;
+      if (!list.length) {
+        push('None of these can be blocked: they already are, or they are the router or this computer', 'error');
+        return false;
+      }
+      if (list.length === 1 && !left) return block(list[0]);
+      const names = list.slice(0, 4).map(nameOf).join(', ');
+      if (
+        !(await confirm({
+          title: `Block ${devicesText(list.length)}?`,
+          effects: [
+            `${names}${list.length > 4 ? ` and ${list.length - 4} more` : ''}.`,
+            'They lose the local network and the internet.',
+            'They stay blocked until somebody ends it.',
+            ...(left ? [`${devicesText(left)} of your selection stay as they are: already blocked, the router or this computer.`] : []),
+          ],
+          confirmLabel: `Block ${devicesText(list.length)}`,
+        }))
+      )
+        return false;
+      report(list.length, await each(list, (d) => setBlock(d.ip, d.mac, true)), `${devicesText(list.length)} blocked`);
+      return true;
+    },
+    [block, confirm, push, report, setBlock],
+  );
+
+  const watch = useCallback(
+    async (list: DeviceItem[], on: boolean, status: SystemStatus | null, everyone = false) => {
+      const todo = list.filter((d) => d.watched !== on);
+      if (!todo.length) return;
+      if (
+        on && status?.capture_policy === 'redirect' && !status.demo_mode &&
+        !(await confirm({
+          title: `Watch and redirect ${devicesText(todo.length)}?`,
+          effects: ['Settings redirect every watched device without an agent.', 'Their traffic passes through this computer (ARP redirection).', REDIRECT_EFFECTS[1].replace('the device', 'they'), REDIRECT_EFFECTS[2]],
+          confirmLabel: 'Watch and redirect',
+          danger: true,
+        }))
+      )
+        return;
+      if (
+        !on && todo.length > 1 &&
+        !(await confirm({
+          title: `Stop watching ${devicesText(todo.length)}?`,
+          effects: ['WARDEN raises no alerts for them any more.', 'Blocks and limits stay.'],
+          confirmLabel: 'Stop watching',
+        }))
+      )
+        return;
+      const failed = everyone
+        ? await each(['all'], () => (on ? api.post('/api/scope/watchlist', { all: true }) : api.del('/api/scope/watchlist/all')))
+        : await each(todo, (d) => (on ? api.post('/api/scope/watchlist', { ip: d.ip }) : api.del(`/api/scope/watchlist/${encodeURIComponent(d.ip)}`)));
+      report(todo.length, failed, todo.length === 1 ? `${nameOf(todo[0])} is ${on ? 'watched' : 'no longer watched'}` : `${devicesText(todo.length)} ${on ? 'watched' : 'no longer watched'}`);
+    },
+    [confirm, report],
+  );
+
+  const redirect = useCallback(
+    async (d: DeviceItem, on: boolean) => {
+      const name = nameOf(d);
+      if (
+        !(await confirm(
+          on
+            ? { title: `Redirect the traffic of ${name}?`, effects: ['Ashwire can then see its packets, and site blocks and limits take effect.', ...REDIRECT_EFFECTS], confirmLabel: 'Redirect its traffic', danger: true }
+            : {
+                title: `Stop redirecting ${name}?`,
+                effects: ['It gets its direct route to the router back.', 'Site blocks and limits for it have no effect until it is redirected again.', 'If Settings redirect all watched devices, it is no longer watched.'],
+                confirmLabel: 'Stop redirecting',
+              },
+        ))
+      )
+        return;
+      await run(() => api.post(`/api/devices/${encodeURIComponent(d.ip)}/mitm`, { enable: on }), on ? `Traffic of ${name} passes through Ashwire` : `${name} has its direct route back`);
+    },
+    [confirm, run],
+  );
+
+  /** A rule or limit for these devices. When their traffic does not pass here, says so and offers it. */
+  const policy = useCallback(
+    async (list: DeviceItem[], send: (d: DeviceItem) => Promise<PolicyReply>, done: string) => {
+      const waiting: DeviceItem[] = [];
+      let over = 0;
+      const failed = await each(list, async (d) => {
+        const r = await send(d);
+        if (r.needs_redirect) waiting.push(d);
+        if (r.over_limit) over++;
+      });
+      if (failed.length) report(list.length, failed, done);
+      else if (over) push(`Saved, but without effect for ${devicesText(over)}: the largest number of devices is already redirected`, 'error');
+      else if (!waiting.length) push(done);
+      if (!waiting.length) return;
+      if (
+        await confirm({
+          title: `Redirect ${waiting.length === 1 ? nameOf(waiting[0]) : devicesText(waiting.length)} to enforce it?`,
+          effects: ['The rule is saved, but has no effect yet: the traffic does not pass through Ashwire.', ...REDIRECT_EFFECTS],
+          confirmLabel: 'Redirect and enforce',
+          cancelLabel: 'Leave it saved',
+          danger: true,
+        })
+      )
+        report(waiting.length, await each(waiting, (d) => api.post(`/api/devices/${encodeURIComponent(d.ip)}/mitm`, { enable: true })), 'Redirected, the rule is in force');
+    },
+    [confirm, push, report],
+  );
+
+  const decide = useCallback(
+    async (id: number, yes: boolean, cut: boolean, name: string) => {
+      if (
+        yes && cut &&
+        !(await confirm({
+          title: `Cut ${name} off the network?`,
+          effects: ['It loses the local network and the internet.', 'The rule sets when it ends. Undo stays at the bottom of every screen.'],
+          confirmLabel: `Cut ${name} off`,
+        }))
+      )
+        return;
+      try {
+        await api.post(`/api/aegis/events/${id}/${yes ? 'approve' : 'reject'}`);
+        /* A yes can still change nothing, for example when the site is blocked already. */
+        const now = yes && (await api.get<{ events: AegisEvent[] }>('/api/aegis/events')).events.find((e) => e.id === id);
+        push(now ? `${name}: ${now.outcome}` : `Rejected. Nothing was changed for ${name}`, now && now.status === 7 ? 'error' : 'ok');
+      } catch (err) {
+        push(err instanceof Error ? err.message : 'That did not work', 'error');
+      }
+    },
+    [confirm, push],
+  );
+
+  const assign = useCallback(
+    (list: DeviceItem[], zone: number, where: string) =>
+      run(() => api.post(`/api/zones/${zone}/devices`, { macs: list.map((d) => d.mac).filter(Boolean) }), zone ? `${list.length === 1 ? nameOf(list[0]) : devicesText(list.length)}: ${where}` : 'Back to the address ranges'),
+    [run],
+  );
+
   const undoAll = useCallback(
     async (n: number) => {
       if (
@@ -86,5 +256,5 @@ export function useDeviceActions() {
     [confirm, run],
   );
 
-  return { block, unblock, undo, keepBlocked, undoAll };
+  return { run, block, blockMany, unblock, undo, keepBlocked, undoAll, watch, redirect, policy, decide, assign };
 }

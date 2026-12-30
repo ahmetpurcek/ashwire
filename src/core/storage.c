@@ -1222,15 +1222,20 @@ static int st_load_ports_for_scan_locked(long long scan_id, int *ports_out, int 
 }
 
 int storage_load_sonar_scans(StorageSonarScanRecord *out, int max) {
+    return storage_load_sonar_scans_of(NULL, out, max);
+}
+
+int storage_load_sonar_scans_of(const char *ip, StorageSonarScanRecord *out, int max) {
     if (!out || max <= 0 || !g_db) return 0;
     platform_mutex_lock(&g_st_lock);
     sqlite3_stmt *st = NULL;
     int n = 0;
     const char *sql =
         "SELECT id, started_at, target_ip, open_ports, vuln_count, os_guess "
-        "FROM sonar_scans ORDER BY started_at DESC, id DESC LIMIT ?";
+        "FROM sonar_scans WHERE ?1 = '' OR target_ip = ?1 ORDER BY started_at DESC, id DESC LIMIT ?2";
     if (g_db && p_prepare(g_db, sql, -1, &st, NULL) == SQLITE_OK) {
-        p_bind_int(st, 1, max);
+        p_bind_text(st, 1, ip ? ip : "", -1, SQLITE_TRANSIENT);
+        p_bind_int(st, 2, max);
         while (p_step(st) == SQLITE_ROW && n < max) {
             StorageSonarScanRecord *r = &out[n];
             memset(r, 0, sizeof(*r));

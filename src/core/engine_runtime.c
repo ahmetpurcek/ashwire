@@ -130,6 +130,7 @@ void engine_runtime_setup_demo(void) {
 
     for (int i = 0; i < snap->device_count; i++) {
         scope_add(snap->devices[i].ip);
+        scope_set_redirect(snap->devices[i].ip, 1);
     }
     scope_capture_set_demo_state(snap->local_iface);
 

@@ -347,7 +347,7 @@ int scope_redirect_skipped(const ScanResults *scan) {
 
 int scope_redirect_active(const char *ip) {
     if (!arp_spoof_is_running()) return 0;
-    if (demo_is_active()) return scope_has(ip);
+    if (demo_is_active()) return redirect_target(ip, CAPTURE_PASSIVE) == 2;   /* chosen one by one */
     ScopeCaptureState c;
     scope_capture_get_state(&c);
     if (c.active_ip[0]) return strcmp(c.active_ip, ip) == 0;

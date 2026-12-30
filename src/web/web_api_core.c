@@ -36,6 +36,7 @@
 #include "warden.h"
 #include "zones.h"
 
+#include <ctype.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -554,12 +555,15 @@ static int handle_devices_list(struct mg_connection *conn) {
         web_jb_kv_bool(&b, &f, "watched", scope_has(d->ip));
         web_jb_kv_bool(&b, &f, "arp_blocked", arp_block_is_blocked(d->ip));
         web_jb_kv_str(&b, &f, "visibility", device_visibility_source(d, mirror));
+        web_jb_kv_bool(&b, &f, "redirected", scope_redirect_active(d->ip));   /* also when an agent sees it */
         web_jb_kv_str(&b, &f, "scope_mode", scope_host_mode_label(scope_host_mode(d->ip)));
         web_jb_kv_str(&b, &f, "passive_sources", psrc);
         web_jb_kv_str(&b, &f, "passive_os_hint", pm ? pm->os_hint : "");
         web_jb_kv_str(&b, &f, "passive_services", pm ? pm->services : "");
         web_jb_kv_ipv6(&b, &f, d->mac);
         web_jb_kv_int(&b, &f, "attack_score", risks ? risks[i].attack_score : 0);
+        web_jb_kv_int(&b, &f, "risk_warden", risks ? risks[i].warden : 0);
+        web_jb_kv_int(&b, &f, "risk_sonar", risks ? risks[i].sonar : 0);
         AtlasHostRate key;
         snprintf(key.ip, sizeof(key.ip), "%s", d->ip);
         const AtlasHostRate *rate = rn ? bsearch(&key, rates, (size_t)rn, sizeof(key), rate_by_ip) : NULL;
@@ -613,6 +617,89 @@ static int handle_devices_list(struct mg_connection *conn) {
         free(slog);
     }
     ai_buf_append_str(&b, "]}");
+    int rc = web_send_buf(conn, 200, &b);
+    ai_buf_free(&b);
+    return rc;
+}
+
+/* GET /api/devices/:ip/history: since when it is known, its earlier addresses and scans.
+ * Scans are stored by address. One counts only for the time this device had it. */
+static int handle_device_history(struct mg_connection *conn, const char *ip) {
+    enum { MAX_ADDR = 64, MAX_SCANS = 40 };
+    ScanResults *scan = calloc(1, sizeof(*scan));
+    ArpBlockSnapshot *blocked = calloc(1, sizeof(*blocked));
+    StorageIpHistoryRecord *addr = calloc(MAX_ADDR, sizeof(*addr));
+    StorageSonarScanRecord *past = calloc(MAX_SCANS, sizeof(*past));
+    if (!scan || !blocked || !addr || !past) {
+        free(scan); free(blocked); free(addr); free(past);
+        return web_send_error(conn, 500, "OOM");
+    }
+    char mac[MAX_MAC_LEN] = "";
+    long long first = 0, last = 0;
+    engine_runtime_get_scan(scan);
+    arp_block_get_snapshot(blocked);
+    for (int i = 0; i < scan->device_count && !mac[0]; i++) {
+        if (strcmp(scan->devices[i].ip, ip) != 0) continue;
+        snprintf(mac, sizeof(mac), "%s", scan->devices[i].mac);
+        first = (long long)scan->devices[i].discovered_at;
+        last = (long long)scan->devices[i].last_seen;
+    }
+    for (int i = 0; i < blocked->count && !mac[0]; i++)
+        if (strcmp(blocked->entries[i].ip, ip) == 0) snprintf(mac, sizeof(mac), "%s", blocked->entries[i].mac);
+    free(scan);
+    free(blocked);
+    for (char *c = mac; *c; c++) *c = (char)toupper((unsigned char)*c);
+    int an = mac[0] ? storage_load_ip_history(mac, addr, MAX_ADDR) : 0;   /* newest first */
+    long long known = mac[0] ? (long long)storage_get_device_first_seen(mac) : 0;
+    if (known > 0) first = known;
+
+    AiBuf b;
+    ai_buf_init(&b);
+    int f = 1;
+    ai_buf_append_char(&b, '{');
+    web_jb_kv_str(&b, &f, "ip", ip);
+    web_jb_kv_str(&b, &f, "mac", mac);
+    web_jb_kv_int(&b, &f, "first_seen", first);
+    web_jb_kv_int(&b, &f, "last_seen", last);
+    ai_buf_append_str(&b, ",\"addresses\":[");
+    for (int i = 0; i < an; i++) {
+        int g = 1;
+        ai_buf_append_str(&b, i ? ",{" : "{");
+        web_jb_kv_str(&b, &g, "ip", addr[i].ip);
+        web_jb_kv_int(&b, &g, "since", (long long)addr[i].seen_at);
+        ai_buf_append_char(&b, '}');
+    }
+    ai_buf_append_str(&b, "],\"scans\":[");
+    int sent = 0;
+    for (int a = 0; a < (an ? an : 1) && sent < MAX_SCANS; a++) {
+        long long from = an ? (long long)addr[a].seen_at : 0, to = an && a ? (long long)addr[a - 1].seen_at : 0;
+        int n = storage_load_sonar_scans_of(an ? addr[a].ip : ip, past, MAX_SCANS);
+        for (int i = 0; i < n && sent < MAX_SCANS; i++) {
+            const StorageSonarScanRecord *s = &past[i];
+            if (s->started_at < from || (to && s->started_at >= to)) continue;
+            /* The scan before it may be of whoever had the address earlier. */
+            int same = s->diff.prev_scan_exists && i + 1 < n && past[i + 1].started_at >= from, g = 1;
+            ai_buf_append_str(&b, sent++ ? ",{" : "{");
+            web_jb_kv_int(&b, &g, "ts", (long long)s->started_at);
+            web_jb_kv_str(&b, &g, "ip", s->target_ip);
+            web_jb_kv_int(&b, &g, "open_ports", s->open_ports);
+            web_jb_kv_int(&b, &g, "vulns", s->vuln_count);
+            web_jb_kv_str(&b, &g, "os_guess", s->os_guess);
+            web_jb_kv_bool(&b, &g, "compared", same);
+            web_jb_kv_int(&b, &g, "vulns_change", same ? s->diff.new_cves : 0);
+            const int *list[2] = { s->diff.new_ports_list, s->diff.closed_ports_list };
+            const int count[2] = { s->diff.new_ports_n, s->diff.closed_ports_n };
+            for (int k = 0; k < 2; k++) {
+                ai_buf_appendf(&b, ",\"%s\":[", k ? "closed" : "opened");
+                for (int p = 0; same && p < count[k]; p++) ai_buf_appendf(&b, "%s%d", p ? "," : "", list[k][p]);
+                ai_buf_append_char(&b, ']');
+            }
+            ai_buf_append_char(&b, '}');
+        }
+    }
+    ai_buf_append_str(&b, "]}");
+    free(addr);
+    free(past);
     int rc = web_send_buf(conn, 200, &b);
     ai_buf_free(&b);
     return rc;
@@ -1025,6 +1112,10 @@ int web_api_handle_core(struct mg_connection *conn, const WebReqCtx *ctx) {
             const char *iface = ai_json_obj_str(body, "iface");
             const char *cidr = ai_json_obj_str(body, "cidr");
             int pps = ai_json_obj_int(body, "pps", 0);
+            if (iface && iface[0] && !demo_is_active() && !platform_iface_is_valid(iface)) {
+                ai_json_free(body);
+                return web_send_error(conn, 400, "There is no network interface with this name");
+            }
             if (iface) scanner_set_interface(iface);
             if (cidr) scanner_set_cidr(cidr);
             if (pps > 0) scanner_set_pps(pps);
@@ -1114,6 +1205,15 @@ int web_api_handle_core(struct mg_connection *conn, const WebReqCtx *ctx) {
         return web_send_ok(conn, "Removed from watchlist");
     }
 
+    if (strncmp(u, "/api/devices/", 13) == 0 && strcmp(m, "GET") == 0) {
+        const char *end = strstr(u + 13, "/history");
+        if (end && !end[8] && end > u + 13 && end - (u + 13) < MAX_IP_LEN) {
+            char ip[MAX_IP_LEN];
+            snprintf(ip, sizeof(ip), "%.*s", (int)(end - (u + 13)), u + 13);
+            return handle_device_history(conn, ip);
+        }
+    }
+
     /* /api/devices/:ip/arp-block  and  /api/devices/:ip/mitm */
     if (strncmp(u, "/api/devices/", 13) == 0 && strcmp(m, "POST") == 0) {
         const char *rest = u + 13;
@@ -1163,7 +1263,9 @@ int web_api_handle_core(struct mg_connection *conn, const WebReqCtx *ctx) {
                             platform_sleep_ms(10);
                         if (full_monitor_get_mode() == 0) ok = 0;
                     }
-                } else if (!demo_is_active()) {
+                } else if (demo_is_active()) {
+                    scope_set_redirect(ip, enable);
+                } else {
                     /* Only this device; capture and the other devices go on. */
                     if (scope_capture_policy() == CAPTURE_REDIRECT) scope_remove(ip);
                     else scope_set_redirect(ip, 0);

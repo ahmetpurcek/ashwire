@@ -13,6 +13,13 @@ export function formatBps(bps: number): string {
   return `${(bps / (1024 * 1024)).toFixed(2)} MB/s`;
 }
 
+/** Bytes per second as "14.0 Mbit", the way links are sold. Nothing measured: a dash. */
+export function formatRate(bytes?: number): string {
+  const b = (bytes ?? 0) * 8;
+  if (b < 1) return '—';
+  return b < 1000 ? `${b.toFixed(0)} bit` : b < 1e6 ? `${(b / 1e3).toFixed(0)} kbit` : b < 1e9 ? `${(b / 1e6).toFixed(1)} Mbit` : `${(b / 1e9).toFixed(1)} Gbit`;
+}
+
 export function formatUptime(sec: number): string {
   if (!Number.isFinite(sec) || sec < 0) return '0s';
   const d = Math.floor(sec / 86400);
