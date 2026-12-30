@@ -311,7 +311,6 @@ typedef struct {
     time_t    created_at;
     time_t    last_login;
     char      totp_secret[40];   /* base32; "" = no two-step sign-in */
-    int       sso;               /* signs in with the organisation's account */
 } StorageWebUser;
 
 typedef struct {
@@ -343,9 +342,6 @@ int  storage_web_user_update_password(const char *username,
                                       const char *pass_salt, const char *pass_hash);
 int  storage_web_user_get(const char *username, StorageWebUser *out);
 int  storage_web_user_list(StorageWebUser *out, int max);
-int  storage_web_user_create_sso(const char *username, const char *role);
-/* 1 = this account (sub) is, or from now on is, the one of that user */
-int  storage_web_sso_bind(const char *username, const char *sub);
 void storage_web_user_seen(const char *username);
 /* These two return 1 when done, 0 when refused: there is no such user, or it is
  * the last administrator. The user's sessions end with it. */
@@ -367,20 +363,6 @@ int  storage_web_session_delete(const char *sid);
 int  storage_web_session_delete_user(const char *username);
 int  storage_web_session_delete_others(const char *username, const char *keep_sid);
 int  storage_web_session_prune_expired(time_t now);
-
-/* Other sites that report to this Ashwire (web_sites.h) */
-typedef struct {
-    long long id;
-    char      name[64];
-    time_t    created_at, last_seen;     /* last_seen 0 = never */
-    char     *report;                    /* JSON of the last report or NULL */
-} StorageSite;
-int       storage_site_add(const char *name, const char *token_hash, int max);
-int       storage_site_delete(long long id);
-long long storage_site_by_token(const char *token_hash);     /* 0 = unknown */
-int       storage_site_report(long long id, const char *json);
-int       storage_sites_list(StorageSite *out, int max);
-void      storage_sites_free(StorageSite *s, int n);
 
 int  storage_audit_append(const char *username, const char *client_ip,
                           const char *action, const char *target,

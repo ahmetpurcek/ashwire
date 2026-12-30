@@ -18,7 +18,7 @@
 #define ASHWIRE_DATA_DIR "/usr/share/ashwire"
 #endif
 
-#define ASH_SET_MAX 128
+#define ASH_SET_MAX 512
 
 typedef struct {
     char key[64];
@@ -351,6 +351,9 @@ int ash_settings_set(const char *key, const char *val) {
         snprintf(g_settings[g_setting_count].val,
                  sizeof(g_settings[g_setting_count].val), "%s", clean);
         g_setting_count++;
+    } else {
+        platform_mutex_unlock(&g_set_lock);
+        return -1;
     }
     int rc = settings_save_locked();
     platform_mutex_unlock(&g_set_lock);

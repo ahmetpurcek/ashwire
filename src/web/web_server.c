@@ -13,6 +13,7 @@
 #include "platform.h"
 
 #include <ctype.h>
+#include <dlfcn.h>
 #include <fcntl.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -49,6 +50,14 @@ static int fw_run_quiet(const char *const argv[]) {
     return (WIFEXITED(st) && WEXITSTATUS(st) == 0) ? 0 : -1;
 }
 
+static const char *find_nft_bin(void) {
+    static const char *cands[] = { "/usr/sbin/nft", "/sbin/nft", "/usr/bin/nft" };
+    for (unsigned i = 0; i < sizeof(cands) / sizeof(cands[0]); i++) {
+        if (access(cands[i], X_OK) == 0) return cands[i];
+    }
+    return NULL;
+}
+
 static const char *find_iptables_bin(void) {
     static const char *cands[] = { "/usr/sbin/iptables", "/sbin/iptables", "/usr/bin/iptables" };
     for (unsigned i = 0; i < sizeof(cands) / sizeof(cands[0]); i++) {
@@ -57,29 +66,60 @@ static const char *find_iptables_bin(void) {
     return NULL;
 }
 
+static int g_fw_used_nft = 0;
+
 static void web_fw_open_port(int port) {
     if (port <= 0 || port > 65535 || geteuid() != 0 || demo_is_active()) return;
-    const char *ipt = find_iptables_bin();
-    if (!ipt) return;
     char pstr[16];
     snprintf(pstr, sizeof(pstr), "%d", port);
+
+    const char *nft = find_nft_bin();
+    if (nft) {
+        const char *mk_tbl[] = { nft, "add", "table", "inet", "ashwire_web", NULL };
+        const char *mk_chn[] = { nft, "add", "chain", "inet", "ashwire_web", "input",
+                                 "{ type filter hook input priority -10; policy accept; }", NULL };
+        const char *fl_chn[] = { nft, "flush", "chain", "inet", "ashwire_web", "input", NULL };
+        const char *add_rl[] = { nft, "add", "rule", "inet", "ashwire_web", "input",
+                                 "tcp", "dport", pstr, "accept", NULL };
+        if (fw_run_quiet(mk_tbl) == 0 && fw_run_quiet(mk_chn) == 0 &&
+            fw_run_quiet(fl_chn) == 0 && fw_run_quiet(add_rl) == 0) {
+            g_fw_opened_port = port;
+            g_fw_used_nft = 1;
+            return;
+        }
+    }
+
+    const char *ipt = find_iptables_bin();
+    if (!ipt) return;
     const char *chk[] = { ipt, "-C", "INPUT", "-p", "tcp", "--dport", pstr,
                           "-m", "comment", "--comment", "ashwire-web", "-j", "ACCEPT", NULL };
     if (fw_run_quiet(chk) == 0) {
         g_fw_opened_port = port;
+        g_fw_used_nft = 0;
         return;
     }
     const char *ins[] = { ipt, "-I", "INPUT", "1", "-p", "tcp", "--dport", pstr,
                           "-m", "comment", "--comment", "ashwire-web", "-j", "ACCEPT", NULL };
     if (fw_run_quiet(ins) == 0) {
         g_fw_opened_port = port;
+        g_fw_used_nft = 0;
     }
 }
 
 static void web_fw_close_port(void) {
     int port = g_fw_opened_port;
+    int used_nft = g_fw_used_nft;
     g_fw_opened_port = 0;
+    g_fw_used_nft = 0;
     if (port <= 0 || geteuid() != 0) return;
+    if (used_nft) {
+        const char *nft = find_nft_bin();
+        if (nft) {
+            const char *del_tbl[] = { nft, "delete", "table", "inet", "ashwire_web", NULL };
+            fw_run_quiet(del_tbl);
+        }
+        return;
+    }
     const char *ipt = find_iptables_bin();
     if (!ipt) return;
     char pstr[16];
@@ -359,15 +399,113 @@ void web_jb_kv_bool(AiBuf *b, int *first, const char *k, int v) {
 
 /* ==================== Static Embedded Frontend Serving + SPA Fallback ==================== */
 
+/* Runtime-loaded zlib inflate for clients that omit Accept-Encoding: gzip */
+typedef struct {
+    const unsigned char *next_in;
+    unsigned int         avail_in;
+    unsigned long        total_in;
+    unsigned char       *next_out;
+    unsigned int         avail_out;
+    unsigned long        total_out;
+    const char          *msg;
+    void                *state;
+    void                *zalloc;
+    void                *zfree;
+    void                *opaque;
+    int                  data_type;
+    unsigned long        adler;
+    unsigned long        reserved;
+} AshZStream;
+
+static unsigned char *inflate_gzip_mem(const unsigned char *src, size_t src_len, size_t *out_len) {
+    typedef const char *(*zver_fn)(void);
+    typedef int (*init2_fn)(AshZStream *, int, const char *, int);
+    typedef int (*infl_fn)(AshZStream *, int);
+    typedef int (*end_fn)(AshZStream *);
+
+    static void    *zhandle = NULL;
+    static zver_fn  p_zver = NULL;
+    static init2_fn p_init2 = NULL;
+    static infl_fn  p_infl = NULL;
+    static end_fn   p_end = NULL;
+    static int      tried = 0;
+
+    if (!tried) {
+        tried = 1;
+        zhandle = dlopen("libz.so.1", RTLD_LAZY);
+        if (!zhandle) zhandle = dlopen("libz.so", RTLD_LAZY);
+        if (zhandle) {
+            p_zver  = (zver_fn)dlsym(zhandle, "zlibVersion");
+            p_init2 = (init2_fn)dlsym(zhandle, "inflateInit2_");
+            p_infl  = (infl_fn)dlsym(zhandle, "inflate");
+            p_end   = (end_fn)dlsym(zhandle, "inflateEnd");
+        }
+    }
+    if (!p_zver || !p_init2 || !p_infl || !p_end) return NULL;
+
+    AshZStream zs;
+    memset(&zs, 0, sizeof(zs));
+    zs.next_in = src;
+    zs.avail_in = (unsigned int)src_len;
+    if (p_init2(&zs, 16 + 15, p_zver(), (int)sizeof(zs)) != 0) return NULL;
+
+    size_t cap = src_len * 4 + 4096;
+    if (cap > 32 * 1024 * 1024) cap = 32 * 1024 * 1024;
+    unsigned char *out = (unsigned char *)malloc(cap);
+    if (!out) { p_end(&zs); return NULL; }
+
+    int rc = 0;
+    while (rc == 0) {
+        if (zs.total_out >= cap) {
+            if (cap >= 32 * 1024 * 1024) { rc = -1; break; }
+            size_t ncap = cap * 2;
+            if (ncap > 32 * 1024 * 1024) ncap = 32 * 1024 * 1024;
+            unsigned char *nb = (unsigned char *)realloc(out, ncap);
+            if (!nb) { rc = -1; break; }
+            out = nb;
+            cap = ncap;
+        }
+        zs.next_out = out + zs.total_out;
+        zs.avail_out = (unsigned int)(cap - zs.total_out);
+        rc = p_infl(&zs, 0); /* Z_NO_FLUSH */
+    }
+    p_end(&zs);
+    if (rc != 1) { /* Z_STREAM_END == 1 */
+        free(out);
+        return NULL;
+    }
+    *out_len = (size_t)zs.total_out;
+    return out;
+}
+
 static int serve_embedded_asset(struct mg_connection *conn, const WebEmbeddedAsset *a) {
     const char *ae = mg_get_header(conn, "Accept-Encoding");
     int accepts_gz = (ae && strstr(ae, "gzip") != NULL);
-    /* Only serve gzip-encoded if asset is gzipped (browsers always support gzip over HTTPS) */
-    int send_gz = (a->is_gzip && (accepts_gz || 1));
+    const unsigned char *body = a->data;
+    size_t body_len = a->size;
+    unsigned char *inflated = NULL;
+    int send_gz = 0;
+
+    if (a->is_gzip) {
+        if (accepts_gz) {
+            send_gz = 1;
+        } else {
+            size_t ilen = 0;
+            inflated = inflate_gzip_mem(a->data, a->size, &ilen);
+            if (inflated) {
+                body = inflated;
+                body_len = ilen;
+            } else {
+                return web_send_error(conn, 406, "Accept-Encoding: gzip required");
+            }
+        }
+    }
+
     mg_printf(conn,
               "HTTP/1.1 200 OK\r\n"
               "Content-Type: %s\r\n"
               "%s"
+              "Vary: Accept-Encoding\r\n"
               "Content-Length: %zu\r\n"
               "Content-Security-Policy: default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; img-src 'self' data: blob:; connect-src 'self' wss: https:; font-src 'self' data: https://fonts.gstatic.com; frame-ancestors 'none'\r\n"
               "X-Frame-Options: DENY\r\n"
@@ -377,9 +515,10 @@ static int serve_embedded_asset(struct mg_connection *conn, const WebEmbeddedAss
               "\r\n",
               a->content_type,
               send_gz ? "Content-Encoding: gzip\r\n" : "",
-              a->size,
+              body_len,
               (strcmp(a->path, "/index.html") == 0) ? "no-cache" : "public, max-age=3600");
-    mg_write(conn, a->data, a->size);
+    if (body_len > 0) mg_write(conn, body, body_len);
+    free(inflated);
     return 200;
 }
 
@@ -388,7 +527,6 @@ static int serve_embedded_asset(struct mg_connection *conn, const WebEmbeddedAss
 static int is_public_api(const char *method, const char *uri) {
     if (strcmp(uri, "/api/auth/login") == 0 && strcmp(method, "POST") == 0) return 1;
     if (strcmp(uri, "/api/auth/me") == 0 && strcmp(method, "GET") == 0) return 1;
-    if (strncmp(uri, "/api/auth/sso/", 14) == 0 && strcmp(method, "GET") == 0) return 1;
     if (strcmp(uri, "/api/setup/status") == 0 && strcmp(method, "GET") == 0) return 1;
     if (strcmp(uri, "/api/setup/init") == 0 && strcmp(method, "POST") == 0) return 1;
     if (strcmp(uri, "/api/system/ca.crt") == 0 && strcmp(method, "GET") == 0) return 1;
@@ -399,7 +537,6 @@ static int is_public_api(const char *method, const char *uri) {
 /* Endpoints that authenticate via their own one-time cryptographic token when no session cookie is present */
 static int is_token_auth_api(const char *method, const char *uri) {
     if (strcmp(uri, "/api/sensors/pki/enroll") == 0 && strcmp(method, "POST") == 0) return 1;
-    if (strcmp(uri, "/api/sites/report") == 0 && strcmp(method, "POST") == 0) return 1;
     return 0;
 }
 
@@ -466,8 +603,6 @@ static int api_dispatch_cb(struct mg_connection *conn, void *cbdata) {
         }
     }
 
-    if (web_api_handle_sites(conn, &ctx)) return 200;
-    if (web_api_handle_sso(conn, &ctx)) return 200;
     if (web_api_handle_core(conn, &ctx)) return 200;
     if (web_api_handle_security(conn, &ctx)) return 200;
     return web_send_error(conn, 404, "API endpoint not found");

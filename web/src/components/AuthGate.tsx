@@ -71,14 +71,27 @@ function AuthShowcase() {
   );
 }
 
-/** What the engine puts into the address when signing in with the organisation's account failed */
-const SSO_PROBLEM: Record<string, string> = {
-  unknown: 'Nobody has added this account to Ashwire yet. Ask an administrator.',
-  failed: 'Signing in with your organisation’s account did not work. An administrator finds the reason in the audit log.',
-  again: 'That took too long or was opened twice. Please try again.',
-  cancelled: 'Signing in was cancelled.',
-  off: 'Signing in with an organisation’s account is not set up.',
-};
+function validateCredentials(user: string, pw: string): string | null {
+  const u = user.trim();
+  if (u.length < 3 || u.length > 48 || !/^[a-zA-Z0-9_.-]+$/.test(u)) {
+    return 'Username must be 3-48 alphanumeric, _, -, or . characters';
+  }
+  if (pw.length < 15) return PASSWORD_HINT;
+  if (pw.length > 128) return 'Use at most 128 characters';
+  const distinct = new Set(pw.toLowerCase()).size;
+  if (distinct < 6) return 'This password repeats the same few characters';
+  const low = pw.toLowerCase();
+  if (
+    low.includes(u.toLowerCase()) ||
+    low.includes('ashwire') ||
+    low.includes('1234567') ||
+    low.includes('qwerty') ||
+    low.includes('password')
+  ) {
+    return 'Leave out the user name, the product name and well-known passwords';
+  }
+  return null;
+}
 
 export function AuthGate({ me, onAuthenticated }: AuthGateProps) {
   const [setupInfo, setSetupInfo] = useState<SetupStatus | null>(null);
@@ -97,10 +110,7 @@ export function AuthGate({ me, onAuthenticated }: AuthGateProps) {
   const [code, setCode] = useState('');
 
   const [busy, setBusy] = useState(false);
-  const [error, setError] = useState(() => SSO_PROBLEM[/^#sso=([a-z]+)$/.exec(window.location.hash)?.[1] ?? ''] ?? '');
-  useEffect(() => {
-    if (window.location.hash.startsWith('#sso=')) window.history.replaceState(null, '', window.location.pathname);
-  }, []);
+  const [error, setError] = useState('');
 
   useEffect(() => {
     if (me.setup_required) {
@@ -147,8 +157,15 @@ export function AuthGate({ me, onAuthenticated }: AuthGateProps) {
   async function handleCompleteSetup(e: React.FormEvent) {
     e.preventDefault();
     setError('');
-    if (password.length < 15) return setError(PASSWORD_HINT);
-    if (password !== confirmPassword) return setError('Passwords do not match');
+    const credErr = validateCredentials(username.trim() || 'admin', password);
+    if (credErr) {
+      setStep(1);
+      return setError(credErr);
+    }
+    if (password !== confirmPassword) {
+      setStep(1);
+      return setError('Passwords do not match');
+    }
     setBusy(true);
     try {
       const res = await api.post<{ ok: boolean; csrf_token?: string }>('/api/setup/init', {
@@ -162,7 +179,7 @@ export function AuthGate({ me, onAuthenticated }: AuthGateProps) {
       window.history.replaceState(null, '', window.location.pathname);
       onAuthenticated();
     } catch (err) {
-      if (err instanceof ApiError && err.status === 403) setStep(1);
+      if (err instanceof ApiError && (err.status === 400 || err.status === 403)) setStep(1);
       setError(err instanceof Error ? err.message : 'Setup failed');
     } finally {
       setBusy(false);
@@ -266,7 +283,8 @@ export function AuthGate({ me, onAuthenticated }: AuthGateProps) {
                   onClick={() => {
                     setError('');
                     if (!setupCode.trim()) return setError('Enter the setup code first');
-                    if (password.length < 15) return setError(PASSWORD_HINT);
+                    const credErr = validateCredentials(username.trim() || 'admin', password);
+                    if (credErr) return setError(credErr);
                     if (password !== confirmPassword) return setError('Passwords do not match');
                     setStep(2);
                   }}
@@ -442,12 +460,6 @@ export function AuthGate({ me, onAuthenticated }: AuthGateProps) {
             <button type="submit" className="btn btn-white btn-lg auth-submit-full" disabled={busy}>
               {busy ? 'Signing in...' : 'Sign in'}
             </button>
-
-            {me.sso_name && !askCode && (
-              <a className="btn btn-lg auth-submit-full" href="/api/auth/sso/start">
-                Sign in with {me.sso_name}
-              </a>
-            )}
 
             {askCode && (
               <button

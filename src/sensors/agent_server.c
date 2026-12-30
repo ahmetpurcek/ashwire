@@ -59,6 +59,7 @@ typedef struct {
     int            known_listen_n;
     int            baseline_ticks;
     int            baseline_done;
+    int            interval_ms;
     int            same_name;      /* another agent has this host name too */
     int            quiet_told;     /* the current silence was reported; survives a restart */
     int            awake;          /* checks in which the machine itself was still sending */
@@ -157,12 +158,31 @@ static const char *as_find_iptables(void) {
     return NULL;
 }
 
+static const char *as_find_nft(void) {
+    static const char *cands[] = { "/usr/sbin/nft", "/sbin/nft", "/usr/bin/nft" };
+    for (unsigned i = 0; i < sizeof(cands) / sizeof(cands[0]); i++)
+        if (access(cands[i], X_OK) == 0) return cands[i];
+    return NULL;
+}
+
 static void as_fw_open_port(int port) {
     if (port <= 0 || port > 65535 || geteuid() != 0) return;
-    const char *ipt = as_find_iptables();
-    if (!ipt) return;
     char pstr[16];
     snprintf(pstr, sizeof(pstr), "%d", port);
+    const char *nft = as_find_nft();
+    if (nft) {
+        const char *mk_tbl[] = { nft, "add", "table", "inet", "ashwire_ports", NULL };
+        const char *mk_chn[] = { nft, "add", "chain", "inet", "ashwire_ports", "input",
+                                 "{", "type", "filter", "hook", "input", "priority", "-10", ";", "}", NULL };
+        const char *add_rl[] = { nft, "add", "rule", "inet", "ashwire_ports", "input",
+                                 "tcp", "dport", pstr, "accept", "comment", "\"ashwire-agent\"", NULL };
+        if (as_fw_run_quiet(mk_tbl) == 0 && as_fw_run_quiet(mk_chn) == 0 && as_fw_run_quiet(add_rl) == 0) {
+            g_as_fw_port = port;
+            return;
+        }
+    }
+    const char *ipt = as_find_iptables();
+    if (!ipt) return;
     const char *chk[] = { ipt, "-C", "INPUT", "-p", "tcp", "--dport", pstr,
                           "-m", "comment", "--comment", "ashwire-agent", "-j", "ACCEPT", NULL };
     if (as_fw_run_quiet(chk) == 0) { g_as_fw_port = port; return; }
@@ -175,6 +195,11 @@ static void as_fw_close_port(void) {
     int port = g_as_fw_port;
     g_as_fw_port = 0;
     if (port <= 0 || geteuid() != 0) return;
+    const char *nft = as_find_nft();
+    if (nft) {
+        const char *fl[] = { nft, "delete", "table", "inet", "ashwire_ports", NULL };
+        as_fw_run_quiet(fl);
+    }
     const char *ipt = as_find_iptables();
     if (!ipt) return;
     char pstr[16];
@@ -618,9 +643,12 @@ static int as_identity_in_use(int slot) {
     AgentSlot *s = &g_as_agents[slot];
     int old_fd = s->active_fd;
     uint64_t seen = s->info.events_rx;
+    int probe_ms = s->interval_ms > 0 ? (s->interval_ms * 5) / 2 : AS_DUP_PROBE_MS;
+    if (probe_ms < AS_DUP_PROBE_MS) probe_ms = AS_DUP_PROBE_MS;
+    if (probe_ms > 15000) probe_ms = 15000;
     int first = -1;
     platform_mutex_unlock(&g_as_lock);
-    for (int w = 0; old_fd >= 0 && w < AS_DUP_PROBE_MS && g_as_run; w += 50) {
+    for (int w = 0; old_fd >= 0 && w < probe_ms && g_as_run; w += 50) {
         platform_sleep_ms(50);
         platform_mutex_lock(&g_as_lock);
         int gone = s->active_fd != old_fd, moved = s->info.events_rx != seen;
@@ -957,10 +985,11 @@ static void as_handle_event(int slot_idx, const char *line) {
             platform_mutex_unlock(&g_as_lock);
         }
     } else if (strcmp(type, "heartbeat") == 0) {
-        double conns = 0, listn = 0;
+        double conns = 0, listn = 0, iv_ms = 0;
         char ip[46] = {0}, mac[18] = {0}, hb_host[48] = {0}, tmode[32] = {0};
         as_json_num(line, "conns", &conns);
         as_json_num(line, "listeners", &listn);
+        as_json_num(line, "interval_ms", &iv_ms);
         as_json_str(line, "ip", ip, sizeof(ip));
         as_json_str(line, "mac", mac, sizeof(mac));
         as_json_str(line, "host", hb_host, sizeof(hb_host));
@@ -975,6 +1004,7 @@ static void as_handle_event(int slot_idx, const char *line) {
         if (slot_idx >= 0 && slot_idx < AGENT_MAX_HOSTS) {
             AgentHostInfo *ai = &g_as_agents[slot_idx].info;
             ai->active_conns = (uint32_t)conns;
+            if (iv_ms >= 200.0 && iv_ms <= 60000.0) g_as_agents[slot_idx].interval_ms = (int)iv_ms;
             if (listn > 0) ai->listen_ports = (uint32_t)listn;
             if (tmode[0]) snprintf(ai->telemetry_mode, sizeof(ai->telemetry_mode), "%.31s", tmode);
             if (ip[0] && strcmp(ai->reported_ip, ip) != 0) {
@@ -1107,10 +1137,13 @@ static void *as_client_thread(void *arg) {
 
     if (!host[0] && peer_cn[0]) snprintf(host, sizeof(host), "%.47s", peer_cn);
 
-    /* Who is it? The shared token only says "one of ours". Each agent also holds
-     * its own key, registered at first contact and proven on every connection. */
+    double auth_iv_ms = 0;
+    as_json_num(auth_line, "interval_ms", &auth_iv_ms);
+
+    /* Who is it? When mTLS is active, certificate identity ALWAYS takes precedence
+     * over any client-claimed agent_id so a revoked/other cert cannot spoof another slot. */
     int slot = -1, is_new = 0;
-    int by_cert = mtls_ok && peer_serial[0] && !agent_id[0];
+    int by_cert = (mtls_ok && peer_serial[0]);
     if (by_cert) {
         snprintf(agent_id, sizeof(agent_id), "cert-%s", peer_serial);
     } else if (!as_is_hex(agent_id, 32)) {
@@ -1153,6 +1186,7 @@ static void *as_client_thread(void *arg) {
     if (slot >= 0) {
         AgentSlot *s = &g_as_agents[slot];
         s->active_fd = fd;
+        if (auth_iv_ms >= 200.0 && auth_iv_ms <= 60000.0) s->interval_ms = (int)auth_iv_ms;
         s->info.connected = 1;
         s->info.last_seen = time(NULL);
         s->info.mtls_verified = mtls_ok;

@@ -9,9 +9,11 @@
 #include "agent_server.h"
 #include "app_config.h"
 #include "platform.h"
+#include "sensor_ca.h"
 #include "web_server.h"
 #include "web_tls.h"
 
+#include <fcntl.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -58,7 +60,11 @@ int web_bootstrap_create_token(int max_uses, BootstrapTokenInfo *out) {
 #ifdef HAVE_OPENSSL
     if (RAND_bytes(raw, sizeof(raw)) != 1) return -1;
 #else
-    for (size_t i = 0; i < sizeof(raw); i++) raw[i] = (unsigned char)(rand() & 0xFF);
+    int ufd = open("/dev/urandom", O_RDONLY);
+    if (ufd < 0) return -1;
+    ssize_t got = read(ufd, raw, sizeof(raw));
+    close(ufd);
+    if (got != (ssize_t)sizeof(raw)) return -1;
 #endif
     static const char hx[] = "0123456789abcdef";
     char tok[65];
@@ -214,6 +220,10 @@ int web_bootstrap_handle(struct mg_connection *conn) {
     const char *pin = ast.cert_fp[0] ? ast.cert_fp : "";
 
     if (strcmp(uri, "/bootstrap/install.ps1") == 0) {
+        if (sensor_ca_get_mtls_required()) {
+            return web_send_error(conn, 409,
+                "mTLS enforcement is enabled: Windows Schannel agent does not support client certificates yet. Disable 'Enforce mTLS' or use Linux/macOS agents.");
+        }
         char win_path[512] = "", win_sha[65] = "";
         static const char *wc[] = { "AshwireAgentSetup.exe", "AshwireAgentSetup-2.0.0-win64.exe" };
         if (find_binary_asset(wc, 2, win_path, sizeof(win_path)) == 0)
@@ -343,6 +353,9 @@ int web_bootstrap_handle(struct mg_connection *conn) {
         char lin_path[512] = "", lin_sha[65] = "";
         static const char *lc[] = { "ashwire-agent", "ashwire-agent-2.0.0-linux-x64", "ashwire-agent-headless" };
         if (find_binary_asset(lc, 3, lin_path, sizeof(lin_path)) == 0) sha256_file_hex(lin_path, lin_sha);
+        int mtls_req = sensor_ca_get_mtls_required();
+        char pki_tok[65] = "";
+        if (mtls_req) sensor_ca_create_enroll_token("bootstrap-linux", 900, pki_tok, sizeof(pki_tok));
 
         AiBuf b;
         ai_buf_init(&b);
@@ -355,6 +368,7 @@ int web_bootstrap_handle(struct mg_connection *conn) {
             "PIN='%s'\n"
             "EXPECT='%s'\n"
             "KEY_PIN='%s'\n"
+            "PKI_TOK='%s'\n"
             "if [ \"$(id -u)\" -ne 0 ]; then echo '[Ashwire] Please run with sudo (e.g. ... | sudo sh)' >&2; exit 1; fi\n"
             "if [ \"$SECRET\" = '<START_AGENT_SERVER_FIRST>' ]; then echo '[Ashwire] Start the Device Agent listener in Ashwire first.' >&2; exit 1; fi\n"
             "command -v curl >/dev/null 2>&1 || { echo '[Ashwire] curl is required.' >&2; exit 1; }\n"
@@ -371,7 +385,16 @@ int web_bootstrap_handle(struct mg_connection *conn) {
             "  if [ -n \"$NEED\" ]; then rm -f /usr/local/bin/ashwire-agent.new; echo \"[Ashwire] This system is missing or too old for: $NEED\" >&2; exit 1; fi\n"
             "  mv -f /usr/local/bin/ashwire-agent.new /usr/local/bin/ashwire-agent\n"
             "  mkdir -p -m 0700 /etc/ashwire-agent\n"
-            "  printf 'server=%%s\\ntoken=%%s\\npin=%%s\\nauto_connect=1\\n' \"$AGENT_SERVER\" \"$SECRET\" \"$PIN\" > /etc/ashwire-agent/agent.conf\n"
+            "  MTLS_LINES=''\n"
+            "  if [ -n \"$PKI_TOK\" ]; then\n"
+            "    echo '[Ashwire] Enrolling mTLS client certificate...'\n"
+            "    HN=$(hostname -s 2>/dev/null || echo linux-agent)\n"
+            "    ENROLL_JSON=$(curl -kfsSL --pinnedpubkey \"$KEY_PIN\" -X POST \"$SERVER_URL/api/sensors/pki/enroll\" -H 'Content-Type: application/json' -d \"{\\\"enroll_token\\\":\\\"$PKI_TOK\\\",\\\"cn\\\":\\\"$HN\\\"}\")\n"
+            "    python3 -c 'import json,sys,os; d=json.loads(sys.stdin.read()); open(\"/etc/ashwire-agent/client.pem\",\"w\").write(d[\"cert_pem\"]); open(\"/etc/ashwire-agent/client.key\",\"w\").write(d[\"key_pem\"]); open(\"/etc/ashwire-agent/ca.crt\",\"w\").write(d[\"ca_pem\"])' <<JSONEOF\n$ENROLL_JSON\nJSONEOF\n"
+            "    chmod 0600 /etc/ashwire-agent/client.key /etc/ashwire-agent/client.pem /etc/ashwire-agent/ca.crt\n"
+            "    MTLS_LINES='cert=/etc/ashwire-agent/client.pem\nkey=/etc/ashwire-agent/client.key\nca=/etc/ashwire-agent/ca.crt\n'\n"
+            "  fi\n"
+            "  printf 'server=%%s\\ntoken=%%s\\npin=%%s\\nauto_connect=1\\n%%b' \"$AGENT_SERVER\" \"$SECRET\" \"$PIN\" \"$MTLS_LINES\" > /etc/ashwire-agent/agent.conf\n"
             "  chmod 0600 /etc/ashwire-agent/agent.conf\n"
             "  if command -v systemctl >/dev/null 2>&1 && [ -d /run/systemd/system ]; then\n"
             "    cat > /etc/systemd/system/ashwire-agent.service <<EOF\n"
@@ -384,7 +407,7 @@ int web_bootstrap_handle(struct mg_connection *conn) {
             "else\n"
             "  curl -kfsSL --pinnedpubkey \"$KEY_PIN\" \"$SERVER_URL/bootstrap/install-macos.sh?token=%s\" | sh\n"
             "fi\n",
-            lan_ip, web_port, lan_ip, agent_port, secret, pin, lin_sha, wsi.key_pin, tok, tok);
+            lan_ip, web_port, lan_ip, agent_port, secret, pin, lin_sha, wsi.key_pin, pki_tok, tok, tok);
         int rc = send_text_script(conn, "text/x-shellscript; charset=utf-8", b.data ? b.data : "");
         ai_buf_free(&b);
         return rc;
@@ -406,16 +429,34 @@ int web_bootstrap_handle(struct mg_connection *conn) {
             "if [ \"$(id -u)\" -ne 0 ]; then echo '[Ashwire] Please run with sudo (e.g. ... | sudo sh)' >&2; exit 1; fi\n"
             "command -v curl >/dev/null 2>&1 || { echo '[Ashwire] curl is required.' >&2; exit 1; }\n"
             "echo '[Ashwire] Installing 24/7 Headless DPI Probe...'\n"
-            "curl -kfsSL --pinnedpubkey \"$KEY_PIN\" \"$SERVER_URL/bootstrap/download/probe?token=%s\" -o /usr/local/bin/ashwire-probe\n"
+            "curl -kfsSL --pinnedpubkey \"$KEY_PIN\" \"$SERVER_URL/bootstrap/download/probe?token=%s\" -o /usr/local/bin/ashwire-probe.new\n"
             "if [ -n \"$EXPECT\" ] && command -v sha256sum >/dev/null 2>&1; then\n"
-            "  ACTUAL=$(sha256sum /usr/local/bin/ashwire-probe | awk '{print $1}')\n"
-            "  if [ \"$ACTUAL\" != \"$EXPECT\" ]; then rm -f /usr/local/bin/ashwire-probe; echo 'SHA-256 mismatch' >&2; exit 1; fi\n"
+            "  ACTUAL=$(sha256sum /usr/local/bin/ashwire-probe.new | awk '{print $1}')\n"
+            "  if [ \"$ACTUAL\" != \"$EXPECT\" ]; then rm -f /usr/local/bin/ashwire-probe.new; echo 'SHA-256 mismatch' >&2; exit 1; fi\n"
             "fi\n"
-            "chmod 0755 /usr/local/bin/ashwire-probe\n"
-            "NEED=$(ldd /usr/local/bin/ashwire-probe 2>&1 | grep 'not found' || true)\n"
-            "if [ -n \"$NEED\" ]; then rm -f /usr/local/bin/ashwire-probe; echo \"[Ashwire] This system is missing or too old for: $NEED\" >&2; exit 1; fi\n"
+            "chmod 0755 /usr/local/bin/ashwire-probe.new\n"
+            "NEED=$(ldd /usr/local/bin/ashwire-probe.new 2>&1 | grep 'not found' || true)\n"
+            "if [ -n \"$NEED\" ]; then rm -f /usr/local/bin/ashwire-probe.new; echo \"[Ashwire] This system is missing or too old for: $NEED\" >&2; exit 1; fi\n"
+            "mv -f /usr/local/bin/ashwire-probe.new /usr/local/bin/ashwire-probe\n"
             "command -v setcap >/dev/null 2>&1 && setcap cap_net_raw,cap_net_admin=eip /usr/local/bin/ashwire-probe || true\n"
-            "echo '[Ashwire] Probe installed at /usr/local/bin/ashwire-probe.'\n",
+            "mkdir -p -m 0700 /etc/ashwire-probe\n"
+            "if [ ! -f /etc/ashwire-probe/probe.conf ]; then\n"
+            "  PTOK=$(head -c 24 /dev/urandom | od -An -tx1 | tr -d ' \\n')\n"
+            "  printf 'ASHWIRE_PROBE_TOKEN=%%s\\nPROBE_TLS_PORT=9443\\nPROBE_TLS_BIND=0.0.0.0\\n' \"$PTOK\" > /etc/ashwire-probe/probe.conf\n"
+            "  chmod 0600 /etc/ashwire-probe/probe.conf\n"
+            "fi\n"
+            ". /etc/ashwire-probe/probe.conf\n"
+            "if command -v systemctl >/dev/null 2>&1 && [ -d /run/systemd/system ]; then\n"
+            "  cat > /etc/systemd/system/ashwire-probe.service <<EOF\n"
+            "[Unit]\nDescription=Ashwire 24/7 Headless DPI Probe\nAfter=network-online.target\nWants=network-online.target\n"
+            "[Service]\nType=simple\nEnvironmentFile=/etc/ashwire-probe/probe.conf\n"
+            "ExecStart=/usr/local/bin/ashwire-probe --unix-socket /run/ashwire-probe/probe.sock --tls-bind ${PROBE_TLS_BIND} --tls-port ${PROBE_TLS_PORT}\n"
+            "Restart=on-failure\nRestartSec=3\nAmbientCapabilities=CAP_NET_RAW CAP_NET_ADMIN\nCapabilityBoundingSet=CAP_NET_RAW CAP_NET_ADMIN\n"
+            "NoNewPrivileges=true\nProtectSystem=strict\nProtectHome=read-only\nRuntimeDirectory=ashwire-probe\nReadWritePaths=/var/log/ashwire /run/ashwire-probe\n"
+            "[Install]\nWantedBy=multi-user.target\nEOF\n"
+            "  systemctl daemon-reload && systemctl enable ashwire-probe.service && systemctl restart ashwire-probe.service\n"
+            "fi\n"
+            "echo \"[Ashwire] Probe installed & running on port ${PROBE_TLS_PORT}. Auth token: ${ASHWIRE_PROBE_TOKEN}\"\n",
             lan_ip, web_port, prb_sha, wsi.key_pin, tok);
         int rc = send_text_script(conn, "text/x-shellscript; charset=utf-8", b.data ? b.data : "");
         ai_buf_free(&b);

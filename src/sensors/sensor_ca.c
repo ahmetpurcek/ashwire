@@ -6,7 +6,10 @@
 #include "app_config.h"
 #include "platform.h"
 
+#include <arpa/inet.h>
 #include <ctype.h>
+#include <ifaddrs.h>
+#include <netinet/in.h>
 #include <pthread.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -285,8 +288,35 @@ static X509 *ca_sign_leaf_locked(const char *cn, EVP_PKEY *leaf_pub,
     ca_add_ext(cert, g_ca_x509, NID_key_usage, "critical,digitalSignature,keyEncipherment");
     ca_add_ext(cert, g_ca_x509, NID_ext_key_usage, is_server ? "serverAuth" : "clientAuth");
     if (is_server) {
-        ca_add_ext(cert, g_ca_x509, NID_subject_alt_name,
-                   "DNS:ashwire-agent-server,DNS:localhost,IP:127.0.0.1,IP:::1");
+        char san[512] = "DNS:ashwire-agent-server,DNS:localhost,IP:127.0.0.1,IP:::1";
+        struct ifaddrs *ifap = NULL;
+        if (getifaddrs(&ifap) == 0) {
+            int added = 0;
+            for (struct ifaddrs *ifa = ifap; ifa && added < 4; ifa = ifa->ifa_next) {
+                if (!ifa->ifa_addr) continue;
+                if (ifa->ifa_name && strcmp(ifa->ifa_name, "lo") == 0) continue;
+                char ipbuf[64] = "";
+                if (ifa->ifa_addr->sa_family == AF_INET) {
+                    const struct sockaddr_in *s4 = (const struct sockaddr_in *)ifa->ifa_addr;
+                    if (!inet_ntop(AF_INET, &s4->sin_addr, ipbuf, sizeof(ipbuf))) continue;
+                    if (strncmp(ipbuf, "127.", 4) == 0) continue;
+                } else if (ifa->ifa_addr->sa_family == AF_INET6) {
+                    const struct sockaddr_in6 *s6 = (const struct sockaddr_in6 *)ifa->ifa_addr;
+                    if (!inet_ntop(AF_INET6, &s6->sin6_addr, ipbuf, sizeof(ipbuf))) continue;
+                    if (strcmp(ipbuf, "::1") == 0 || strncasecmp(ipbuf, "fe80:", 5) == 0) continue;
+                } else {
+                    continue;
+                }
+                char tag[80];
+                snprintf(tag, sizeof(tag), ",IP:%s", ipbuf);
+                if (!strstr(san, tag) && strlen(san) + strlen(tag) + 1 < sizeof(san)) {
+                    strcat(san, tag);
+                    added++;
+                }
+            }
+            freeifaddrs(ifap);
+        }
+        ca_add_ext(cert, g_ca_x509, NID_subject_alt_name, san);
     }
     ca_add_ext(cert, g_ca_x509, NID_subject_key_identifier, "hash");
     ca_add_ext(cert, g_ca_x509, NID_authority_key_identifier, "keyid:always");

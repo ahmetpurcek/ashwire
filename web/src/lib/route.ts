@@ -6,7 +6,7 @@ import type { NavKey } from '../App';
  * link sent to a colleague work.
  */
 export const NAV_KEYS: NavKey[] = [
-  'dashboard', 'atlas', 'warden', 'siphon', 'sonar', 'arbiter', 'aegis', 'dossier', 'sensors', 'sites', 'settings',
+  'dashboard', 'atlas', 'warden', 'siphon', 'sonar', 'arbiter', 'aegis', 'dossier', 'sensors', 'settings',
 ];
 
 export interface Route {

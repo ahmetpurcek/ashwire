@@ -78,15 +78,13 @@ build_agent_macos() {
 }
 
 build_agent_linux() {
-    echo "==> Building Linux Endpoint Agent -> dist/ashwire-agent"
+    echo "==> Building Linux Endpoint Agent (zero-X11 headless) -> dist/ashwire-agent"
     mkdir -p "${ROOT_DIR}/dist"
-    if pkg-config --exists x11 2>/dev/null || [ -f /usr/include/X11/Xlib.h ]; then
-        make -C "${ROOT_DIR}/agent" linux OUT_DIR="${TMP_BUILD}/agent-linux"
-        install -m 0755 "${TMP_BUILD}/agent-linux/ashwire-agent" "${ROOT_DIR}/dist/ashwire-agent"
-    else
-        make -C "${ROOT_DIR}/agent" headless OUT_DIR="${TMP_BUILD}/agent-linux"
-        install -m 0755 "${TMP_BUILD}/agent-linux/ashwire-agent-headless" "${ROOT_DIR}/dist/ashwire-agent"
-    fi
+    cmake -S "${ROOT_DIR}/agent" -B "${TMP_BUILD}/agent-linux" \
+        -DCMAKE_BUILD_TYPE=Release \
+        -DASHWIRE_AGENT_HEADLESS=ON
+    cmake --build "${TMP_BUILD}/agent-linux" -j"$(nproc)" --target ashwire-agent
+    install -m 0755 "${TMP_BUILD}/agent-linux/ashwire-agent" "${ROOT_DIR}/dist/ashwire-agent"
     ls -lh "${ROOT_DIR}/dist/ashwire-agent"
 }
 

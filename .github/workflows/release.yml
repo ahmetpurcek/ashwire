@@ -72,9 +72,18 @@ jobs:
       - uses: actions/download-artifact@v4
         with:
           name: shared
+      - name: Build native RPM agent and probe (libpcap.so.1 / RHEL 9 ABI)
+        run: |
+          mkdir -p dist
+          cmake -S agent -B build-agent -DCMAKE_BUILD_TYPE=Release -DASHWIRE_AGENT_HEADLESS=ON
+          cmake --build build-agent -j$(nproc)
+          cmake -S probe -B build-probe -DCMAKE_BUILD_TYPE=Release
+          cmake --build build-probe -j$(nproc)
+          install -m 0755 $(find build-agent -maxdepth 2 -type f -name 'ashwire-agent*' -perm -u+x | head -1) dist/ashwire-agent
+          install -m 0755 $(find build-probe -maxdepth 2 -type f -name 'ashwire-probe' -perm -u+x | head -1) dist/ashwire-probe
+          strip dist/ashwire-agent dist/ashwire-probe
       - name: Build the package
         run: |
-          chmod 0755 dist/ashwire-agent dist/ashwire-probe
           cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=OFF
           cmake --build build -j$(nproc)
           cpack --config build/CPackConfig.cmake -G RPM -B out

@@ -21,7 +21,8 @@
 #include <openssl/rand.h>
 #endif
 
-#define BF_SLOTS 128
+#define BF_SLOTS      128
+#define TOTP_BF_SLOTS 64
 
 typedef struct {
     char   key[112]; /* "ip|user" or "ip|*" */
@@ -31,6 +32,8 @@ typedef struct {
 } BruteSlot;
 
 static BruteSlot        g_bf[BF_SLOTS];
+static BruteSlot        g_totp_bf[TOTP_BF_SLOTS]; /* dedicated table: immune to IP-login flood eviction */
+static char             g_setup_code[WEB_SETUP_CODE_LEN + 1];
 static platform_mutex_t g_auth_lock, g_setup_lock;
 static int              g_auth_lock_init = 0;
 
@@ -149,7 +152,11 @@ void web_auth_init(void) {
     auth_lock_ensure();
     platform_mutex_lock(&g_auth_lock);
     memset(g_bf, 0, sizeof(g_bf));
+    memset(g_totp_bf, 0, sizeof(g_totp_bf));
     platform_mutex_unlock(&g_auth_lock);
+    platform_mutex_lock(&g_setup_lock);
+    memset(g_setup_code, 0, sizeof(g_setup_code));
+    platform_mutex_unlock(&g_setup_lock);
 
     if (storage_is_ready()) {
         storage_web_session_prune_expired(time(NULL));
@@ -179,44 +186,48 @@ static int setup_code_valid(const char *c) {
 }
 
 static void setup_code_locked(char out[WEB_SETUP_CODE_LEN + 1]) {
-    static char code[WEB_SETUP_CODE_LEN + 1];
     char path[512] = "", dir[448];
     if (ash_config_dir(dir, sizeof(dir)) != 0 || ash_ensure_dir(dir, 0700) != 0 ||
         ash_config_path("setup_code", path, sizeof(path)) != 0) path[0] = '\0';
-    if (!code[0] && path[0]) {
+    if (!g_setup_code[0] && path[0]) {
         char line[32] = "";
         int fd = open(path, O_RDONLY | O_CLOEXEC | O_NOFOLLOW);
         ssize_t n = fd >= 0 ? read(fd, line, sizeof(line) - 1) : 0;
         if (fd >= 0) close(fd);
         line[n > 0 ? strcspn(line, "\r\n") : 0] = '\0';
-        if (setup_code_valid(line)) snprintf(code, sizeof(code), "%s", line);
+        if (setup_code_valid(line)) snprintf(g_setup_code, sizeof(g_setup_code), "%s", line);
     }
 #ifdef HAVE_OPENSSL
     unsigned char rnd[WEB_SETUP_CODE_LEN];
-    if (!code[0] && RAND_bytes(rnd, sizeof(rnd)) == 1) {
-        for (int i = 0; i < WEB_SETUP_CODE_LEN; i++) code[i] = i == 5 ? '-' : k_code_abc[rnd[i] & 31];
+    if (!g_setup_code[0] && RAND_bytes(rnd, sizeof(rnd)) == 1) {
+        for (int i = 0; i < WEB_SETUP_CODE_LEN; i++) g_setup_code[i] = i == 5 ? '-' : k_code_abc[rnd[i] & 31];
+        g_setup_code[WEB_SETUP_CODE_LEN] = '\0';
         if (path[0]) unlink(path);
         int fd = !path[0] ? -1 : open(path, O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC | O_NOFOLLOW, 0600);
         if (fd >= 0) {
-            if (dprintf(fd, "%s\n", code) < 0) unlink(path);
+            if (dprintf(fd, "%s\n", g_setup_code) < 0) unlink(path);
             close(fd);
         }
     }
 #endif
-    snprintf(out, WEB_SETUP_CODE_LEN + 1, "%s", code);
+    snprintf(out, WEB_SETUP_CODE_LEN + 1, "%s", g_setup_code);
 }
 
-static void setup_code_forget(void) {
+static void setup_code_forget_locked(void) {
+    memset(g_setup_code, 0, sizeof(g_setup_code));
     char path[512];
     if (ash_config_path("setup_code", path, sizeof(path)) == 0) unlink(path);
 }
 
 void web_auth_setup_code(char out[WEB_SETUP_CODE_LEN + 1]) {
     out[0] = '\0';
-    if (web_auth_is_configured()) { setup_code_forget(); return; }
     auth_lock_ensure();
     platform_mutex_lock(&g_setup_lock);
-    setup_code_locked(out);
+    if (web_auth_is_configured()) {
+        setup_code_forget_locked();
+    } else {
+        setup_code_locked(out);
+    }
     platform_mutex_unlock(&g_setup_lock);
 }
 
@@ -237,7 +248,7 @@ int web_auth_first_admin(const char *given, const char *username, const char *pa
         setup_code_locked(want);
         if (!want[0] || !const_time_streq(want, got)) rc = -2;
         else rc = web_auth_create_user(username, password, "admin", err_out, err_sz) == 0 ? 0 : -1;
-        if (rc == 0) setup_code_forget();
+        if (rc == 0) setup_code_forget_locked();
     }
     platform_mutex_unlock(&g_setup_lock);
     return rc;
@@ -304,11 +315,11 @@ static void bf_make_key(const char *ip, const char *user, char *out, size_t sz) 
              (user && user[0]) ? user : "*");
 }
 
-static int bf_check_key_locked(const char *key, time_t now, int *retry_after_sec) {
-    for (int i = 0; i < BF_SLOTS; i++) {
-        if (g_bf[i].key[0] && strcmp(g_bf[i].key, key) == 0) {
-            if (g_bf[i].lock_until > now) {
-                if (retry_after_sec) *retry_after_sec = (int)(g_bf[i].lock_until - now);
+static int bf_check_table_locked(BruteSlot *tbl, int slots, const char *key, time_t now, int *retry_after_sec) {
+    for (int i = 0; i < slots; i++) {
+        if (tbl[i].key[0] && strcmp(tbl[i].key, key) == 0) {
+            if (tbl[i].lock_until > now) {
+                if (retry_after_sec) *retry_after_sec = (int)(tbl[i].lock_until - now);
                 return 1;
             }
             break;
@@ -325,30 +336,30 @@ static int bf_check_locked(const char *ip, const char *user, int *retry_after_se
     bf_make_key(ip, user, k_pair, sizeof(k_pair));
     bf_make_key(ip, "*", k_ip, sizeof(k_ip));
     platform_mutex_lock(&g_auth_lock);
-    int locked = bf_check_key_locked(k_pair, now, retry_after_sec) ||
-                 bf_check_key_locked(k_ip, now, retry_after_sec);
+    int locked = bf_check_table_locked(g_bf, BF_SLOTS, k_pair, now, retry_after_sec) ||
+                 bf_check_table_locked(g_bf, BF_SLOTS, k_ip, now, retry_after_sec);
     platform_mutex_unlock(&g_auth_lock);
     return locked;
 }
 
-static void bf_record_key_locked(const char *key, time_t now, int t1, int t2, int t3) {
+static void bf_record_table_locked(BruteSlot *tbl, int slots, const char *key, time_t now, int t1, int t2, int t3) {
     int slot = -1, oldest = 0;
-    for (int i = 0; i < BF_SLOTS; i++) {
-        if (g_bf[i].key[0] && strcmp(g_bf[i].key, key) == 0) { slot = i; break; }
-        if (!g_bf[i].key[0] && slot < 0) slot = i;
-        if (g_bf[i].last_fail < g_bf[oldest].last_fail) oldest = i;
+    for (int i = 0; i < slots; i++) {
+        if (tbl[i].key[0] && strcmp(tbl[i].key, key) == 0) { slot = i; break; }
+        if (!tbl[i].key[0] && slot < 0) slot = i;
+        if (tbl[i].last_fail < tbl[oldest].last_fail) oldest = i;
     }
     if (slot < 0) slot = oldest;
-    if (strcmp(g_bf[slot].key, key) != 0) {
-        memset(&g_bf[slot], 0, sizeof(g_bf[slot]));
-        snprintf(g_bf[slot].key, sizeof(g_bf[slot].key), "%s", key);
+    if (strcmp(tbl[slot].key, key) != 0) {
+        memset(&tbl[slot], 0, sizeof(tbl[slot]));
+        snprintf(tbl[slot].key, sizeof(tbl[slot].key), "%s", key);
     }
-    if (now - g_bf[slot].last_fail > 900) g_bf[slot].failures = 0;
-    g_bf[slot].failures++;
-    g_bf[slot].last_fail = now;
-    if (g_bf[slot].failures >= t3) g_bf[slot].lock_until = now + 300;
-    else if (g_bf[slot].failures >= t2) g_bf[slot].lock_until = now + 120;
-    else if (g_bf[slot].failures >= t1) g_bf[slot].lock_until = now + 30;
+    if (now - tbl[slot].last_fail > 900) tbl[slot].failures = 0;
+    tbl[slot].failures++;
+    tbl[slot].last_fail = now;
+    if (tbl[slot].failures >= t3) tbl[slot].lock_until = now + 300;
+    else if (tbl[slot].failures >= t2) tbl[slot].lock_until = now + 120;
+    else if (tbl[slot].failures >= t1) tbl[slot].lock_until = now + 30;
 }
 
 static void bf_record_fail(const char *ip, const char *user) {
@@ -359,18 +370,39 @@ static void bf_record_fail(const char *ip, const char *user) {
     bf_make_key(ip, user, k_pair, sizeof(k_pair));
     bf_make_key(ip, "*", k_ip, sizeof(k_ip));
     platform_mutex_lock(&g_auth_lock);
-    if (user && user[0]) bf_record_key_locked(k_pair, now, 5, 10, 15);
+    if (user && user[0]) bf_record_table_locked(g_bf, BF_SLOTS, k_pair, now, 5, 10, 15);
     /* Aggregate per-IP bucket prevents username-spraying and is never cleared by another account login */
-    bf_record_key_locked(k_ip, now, 15, 30, 45);
+    bf_record_table_locked(g_bf, BF_SLOTS, k_ip, now, 15, 30, 45);
     platform_mutex_unlock(&g_auth_lock);
 }
 
-static void bf_record_pair(const char *ip, const char *user) {
-    char key[112];
+static int totp_bf_check_locked(const char *user, int *retry_after_sec) {
+    if (!user || !user[0]) return 0;
     auth_lock_ensure();
-    bf_make_key(ip, user, key, sizeof(key));
     platform_mutex_lock(&g_auth_lock);
-    bf_record_key_locked(key, time(NULL), 5, 10, 15);
+    int locked = bf_check_table_locked(g_totp_bf, TOTP_BF_SLOTS, user, time(NULL), retry_after_sec);
+    platform_mutex_unlock(&g_auth_lock);
+    return locked;
+}
+
+static void totp_bf_record_fail(const char *user) {
+    if (!user || !user[0]) return;
+    auth_lock_ensure();
+    platform_mutex_lock(&g_auth_lock);
+    bf_record_table_locked(g_totp_bf, TOTP_BF_SLOTS, user, time(NULL), 5, 10, 15);
+    platform_mutex_unlock(&g_auth_lock);
+}
+
+static void totp_bf_clear(const char *user) {
+    if (!user || !user[0]) return;
+    auth_lock_ensure();
+    platform_mutex_lock(&g_auth_lock);
+    for (int i = 0; i < TOTP_BF_SLOTS; i++) {
+        if (g_totp_bf[i].key[0] && strcmp(g_totp_bf[i].key, user) == 0) {
+            memset(&g_totp_bf[i], 0, sizeof(g_totp_bf[i]));
+            break;
+        }
+    }
     platform_mutex_unlock(&g_auth_lock);
 }
 
@@ -483,14 +515,6 @@ static int sha256_hex(const char *code, char hex[65]) {
 #endif
 }
 
-int web_auth_new_token(char token[65], char hash[65]) {
-    return random_hex(32, token) == 0 ? sha256_hex(token, hash) : -1;
-}
-
-int web_auth_hash_token(const char *token, char hash[65]) {
-    return sha256_hex(token, hash);
-}
-
 /* 1 = a code of the app, 2 = a recovery code, 0 = wrong or used before */
 static int second_factor_ok(const StorageWebUser *u, const char *given) {
     char c[16] = "", hex[65];
@@ -540,17 +564,16 @@ int web_auth_login_code(const char *username, const char *password, const char *
     if (u.totp_secret[0]) {
         if (!code || !code[0]) return -3;
         /* Six digits can be guessed from many addresses at once, so these attempts are
-         * counted per account. Only somebody with the password gets here, so strangers
-         * cannot lock the owner out. */
-        if (bf_check_locked("second-step", u.username, retry_after_sec)) return -2;
+         * counted per account in a dedicated table immune to login-IP flood eviction. */
+        if (totp_bf_check_locked(u.username, retry_after_sec)) return -2;
         int kind = second_factor_ok(&u, code);
         if (!kind) {
-            bf_record_pair("second-step", u.username);
+            totp_bf_record_fail(u.username);
             bf_record_fail(ip, username);
             storage_audit_append(u.username, ip, "auth.code_failed", u.username, "", 401);
             return -4;
         }
-        bf_clear_pair("second-step", u.username);
+        totp_bf_clear(u.username);
         if (kind == 2) storage_audit_append(u.username, ip, "auth.recovery_code_used", u.username, "", 200);
     }
 
@@ -591,7 +614,13 @@ int web_auth_totp_enable(const StorageWebSession *s, const char *password, const
     char hashes[WEB_RECOVERY_CODES][65];
     int rc = confirm_password(s, password, &u, err, err_sz);
     if (rc != 0) return rc;
-    long long step = totp_match(secret, code ? code : "");
+    char clean_code[16] = "";
+    int cn = 0;
+    for (const char *p = code ? code : ""; *p && cn < 15; p++) {
+        if (isdigit((unsigned char)*p)) clean_code[cn++] = *p;
+    }
+    clean_code[cn] = '\0';
+    long long step = (cn == 6) ? totp_match(secret, clean_code) : 0;
     if (step == 0)
         return say(err, err_sz, "The code does not match. Check that the clocks of the phone and of this machine are right");
 #ifdef HAVE_OPENSSL
@@ -621,29 +650,6 @@ int web_auth_totp_disable(const StorageWebSession *s, const char *password, char
     return storage_web_totp_set(s->username, "", NULL, 0) == 0 ? 0 : say(err, err_sz, "The change could not be saved");
 }
 
-/* ---- the organisation's account ---- */
-
-int web_auth_create_sso_user(const char *email, const char *role, char *err, size_t err_sz) {
-    char name[64];
-    size_t n = strlen(email);
-    const char *at = strchr(email, '@');
-    if (n < 5 || n >= sizeof(name) || !at || at == email || !strchr(at, '.') || strchr(at + 1, '@'))
-        return say(err, err_sz, "Give the e-mail address of the account, at most 63 characters");
-    for (size_t i = 0; i <= n; i++) {
-        unsigned char c = (unsigned char)email[i];
-        if (c && !isalnum(c) && !strchr("@._-+", c)) return say(err, err_sz, "The e-mail address has characters that are not supported");
-        name[i] = (char)tolower(c);
-    }
-    if (strcmp(role, "admin") != 0 && strcmp(role, "analyst") != 0) return say(err, err_sz, "Role must be 'admin' or 'analyst'");
-    return storage_web_user_create_sso(name, role) == 0 ? 0 : say(err, err_sz, "User already exists or storage unavailable");
-}
-
-int web_auth_sso_login(const char *email, const char *sub, const char *client_ip, StorageWebSession *out) {
-    StorageWebUser u;
-    if (storage_web_user_get(email, &u) != 0 || !u.sso || !storage_web_sso_bind(email, sub)) return -1;
-    return open_session(&u, client_ip && client_ip[0] ? client_ip : "unknown", out);
-}
-
 /* ---- somebody else's account ---- */
 
 int web_auth_update_user(const StorageWebSession *by, const char *username, const char *role,
@@ -654,7 +660,6 @@ int web_auth_update_user(const StorageWebSession *by, const char *username, cons
     if (strcmp(by->username, u.username) == 0) return say(err, err_sz, "Change your own account under My account");
     if (role && strcmp(role, "admin") != 0 && strcmp(role, "analyst") != 0)
         return say(err, err_sz, "Role must be 'admin' or 'analyst'");
-    if (u.sso && password) return say(err, err_sz, "This person signs in with the organisation's account and has no password here");
     const char *weak = password ? password_problem(username, password) : NULL;
     if (weak) return say(err, err_sz, weak);
     if (role && strcmp(role, u.role) != 0 && !storage_web_user_set_role(username, role))

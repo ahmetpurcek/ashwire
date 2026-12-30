@@ -2,7 +2,6 @@ import { useCallback, useEffect, useState } from 'react';
 import {
   Activity,
   Bot,
-  Building2,
   Crosshair,
   FileBarChart2,
   Globe,
@@ -19,7 +18,7 @@ import {
   X,
 } from 'lucide-react';
 import { api, setCsrfToken } from './lib/api';
-import { ashWs } from './lib/ws';
+import { ashWs, type WsChannel } from './lib/ws';
 import { readRoute, routeHash, type Route } from './lib/route';
 import { formatNum, formatUptime } from './lib/format';
 import type { AuthMe, SystemStatus } from './lib/types';
@@ -39,7 +38,6 @@ import { ArbiterPage } from './pages/ArbiterPage';
 import { AegisPage } from './pages/AegisPage';
 import { ReportsPage } from './pages/ReportsPage';
 import { SettingsPage } from './pages/SettingsPage';
-import { SitesPage } from './pages/SitesPage';
 
 export type NavKey =
   | 'dashboard'
@@ -51,7 +49,6 @@ export type NavKey =
   | 'arbiter'
   | 'aegis'
   | 'dossier'
-  | 'sites'
   | 'settings';
 
 const PAGE_TITLES: Record<NavKey, string> = {
@@ -64,7 +61,6 @@ const PAGE_TITLES: Record<NavKey, string> = {
   aegis: 'AEGIS Autonomous Response',
   dossier: 'DOSSIER Security Reports',
   sensors: 'Sensors & 1-Click Deployment',
-  sites: 'Sites',
   settings: 'Settings & Security',
 };
 
@@ -112,6 +108,15 @@ export function App() {
   useEffect(() => {
     document.title = `${PAGE_TITLES[page]} · Ashwire`;
   }, [page]);
+
+  useEffect(() => {
+    if (!me?.authenticated) return;
+    const chs: WsChannel[] = ['alerts', 'devices', 'aegis_events', 'system_metrics'];
+    if (page === 'siphon') chs.push('siphon_live');
+    else if (page === 'atlas') chs.push('atlas_pulses');
+    else if (page === 'sonar') chs.push('sonar_progress');
+    ashWs.setChannels(chs);
+  }, [me?.authenticated, page]);
 
   useEffect(() => {
     if (!mobileOpen) return;
@@ -253,7 +258,6 @@ export function App() {
   const opsNav: Array<{ key: NavKey; label: string; icon: typeof Activity; count?: number }> = [
     { key: 'dossier', label: 'Dossier Reports', icon: FileBarChart2 },
     { key: 'sensors', label: 'Sensors & Agents', icon: Radar },
-    { key: 'sites', label: 'Sites', icon: Building2, count: status?.sites_attention || undefined },
     { key: 'settings', label: 'Settings', icon: Settings },
   ];
 
@@ -460,7 +464,6 @@ export function App() {
             {page === 'dossier' && (
               <ReportsPage isAdmin={isAdmin} initialTarget={param} onNavigate={handleNavigate} onAskAi={handleAskAi} />
             )}
-            {page === 'sites' && <SitesPage isAdmin={isAdmin} />}
             {page === 'settings' && <SettingsPage status={status} isAdmin={isAdmin} me={me} param={param} onAccountChanged={loadAuth} />}
           </div>
         </main>

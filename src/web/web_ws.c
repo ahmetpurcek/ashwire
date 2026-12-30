@@ -97,9 +97,14 @@ static int ws_origin_ok(const struct mg_connection *conn) {
     if (!host || !host[0]) return 0;
     const char *p = strstr(origin, "://");
     p = p ? (p + 3) : origin;
-    size_t hlen = strlen(host);
-    if (strncasecmp(p, host, hlen) != 0) return 0;
-    return (p[hlen] == '\0' || p[hlen] == '/');
+    char oh[160];
+    snprintf(oh, sizeof(oh), "%s", p);
+    char *slash = strchr(oh, '/');
+    if (slash) *slash = '\0';
+    if (strcasecmp(oh, host) == 0) return 1;
+    if (web_is_dev_mode() && (strncmp(oh, "localhost:", 10) == 0 || strncmp(oh, "127.0.0.1:", 10) == 0))
+        return 1;
+    return 0;
 }
 
 int web_ws_connect_cb(const struct mg_connection *conn, void *cbdata) {

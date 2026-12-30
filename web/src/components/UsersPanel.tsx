@@ -14,19 +14,16 @@ interface UserRow {
   created_at: number;
   last_login: number;
   two_step: boolean;
-  sso: boolean;
 }
 
 /** Everybody who may sign in. For administrators. */
-export function UsersPanel({ me, onChanged, sso }: { me: string; onChanged: () => void; sso: boolean }) {
+export function UsersPanel({ me, onChanged }: { me: string; onChanged: () => void }) {
   const { push } = useToast();
   const confirm = useConfirm();
   const [users, setUsers] = useState<UserRow[]>([]);
   const [name, setName] = useState('');
   const [password, setPassword] = useState('');
   const [role, setRole] = useState<UserRow['role']>('analyst');
-  const [company, setCompany] = useState(false);
-  const bySso = sso && company;
   const [resetting, setResetting] = useState('');
   const [newPassword, setNewPassword] = useState('');
 
@@ -67,7 +64,7 @@ export function UsersPanel({ me, onChanged, sso }: { me: string; onChanged: () =
             await run(api.patch('/api/users', { username: u.username, role: other }), 'Role changed');
         },
       },
-      { label: 'Set a new password', disabled: u.sso, onClick: () => { setNewPassword(''); setResetting(u.username); } },
+      { label: 'Set a new password', onClick: () => { setNewPassword(''); setResetting(u.username); } },
       {
         label: 'Switch off two-step sign-in',
         disabled: !u.two_step,
@@ -124,7 +121,7 @@ export function UsersPanel({ me, onChanged, sso }: { me: string; onChanged: () =
                     <div className="mono">{u.username}</div>
                     <span className={`pill ${u.role === 'admin' ? 'pill-amber' : 'pill-steel'}`}>{u.role}</span>
                   </td>
-                  <td className="muted">{u.sso ? 'Organisation account' : u.two_step ? 'On' : 'Off'}</td>
+                  <td className="muted">{u.two_step ? 'On' : 'Off'}</td>
                   <td className="mono muted settings-meta-sm">{u.last_login ? formatUnixTime(u.last_login) : 'never'}</td>
                   <td className="cell-right">
                     {u.username === me ? <span className="muted">You</span> : <ActionMenu label={`Actions for ${u.username}`} items={actions(u)} />}
@@ -160,31 +157,22 @@ export function UsersPanel({ me, onChanged, sso }: { me: string; onChanged: () =
           className="panel"
           onSubmit={async (e) => {
             e.preventDefault();
-            if (await run(api.post('/api/users', bySso ? { username: name.trim(), role, sso: true } : { username: name.trim(), password, role }), 'User added')) {
+            if (await run(api.post('/api/users', { username: name.trim(), password, role }), 'User added')) {
               setName('');
               setPassword('');
             }
           }}
         >
           <span className="panel-title">Add a user</span>
-          {sso && (
-            <div className="field">
-              <label className="field-label" htmlFor="user-kind">Signs in with</label>
-              <select id="user-kind" className="select" value={company ? 'sso' : 'password'} onChange={(e) => setCompany(e.target.value === 'sso')}>
-                <option value="password">A password here</option>
-                <option value="sso">The organisation&apos;s account</option>
-              </select>
-            </div>
-          )}
           <div className="field">
-            <label className="field-label" htmlFor="user-name">{bySso ? 'E-mail address of the account' : 'User name'}</label>
+            <label className="field-label" htmlFor="user-name">User name</label>
             <input id="user-name" className="input" autoComplete="off" value={name} onChange={(e) => setName(e.target.value)} required />
           </div>
-          {!bySso && <div className="field">
+          <div className="field">
             <label className="field-label" htmlFor="user-pass">First password</label>
             <input id="user-pass" type="password" className="input" autoComplete="new-password" value={password} onChange={(e) => setPassword(e.target.value)} required />
             <span className="muted settings-desc">{PASSWORD_HINT}</span>
-          </div>}
+          </div>
           <div className="field">
             <label className="field-label" htmlFor="user-role">Role</label>
             <select id="user-role" className="select" value={role} onChange={(e) => setRole(e.target.value as UserRow['role'])}>

@@ -140,6 +140,17 @@ static void linux_mkdir_p(const char *dir) {
 /* A service started by systemd as root has no HOME. The directory holds the key of
  * this agent, so it must be private and survive a reboot: never /tmp. */
 static void linux_state_dir(char *dir, size_t sz) {
+    /* When running as root (systemd service or `sudo ashwire-agent --headless`),
+     * prefer the system config in /etc/ashwire-agent if it already exists or HOME is unset/root. */
+    if (geteuid() == 0) {
+        const char *home = getenv("HOME");
+        if (access("/etc/ashwire-agent/agent.conf", F_OK) == 0 ||
+            !home || !home[0] || strcmp(home, "/root") == 0) {
+            snprintf(dir, sz, "/etc/ashwire-agent");
+            linux_mkdir_p(dir);
+            return;
+        }
+    }
     const char *xdg = getenv("XDG_CONFIG_HOME");
     const char *home = getenv("HOME");
     const struct passwd *pw;

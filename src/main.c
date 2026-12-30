@@ -15,7 +15,6 @@
 #include "engine_runtime.h"
 #include "web_auth.h"
 #include "web_server.h"
-#include "web_sites.h"
 #include "oui_db.h"
 #include "storage.h"
 #include "license.h"
@@ -52,6 +51,7 @@
 #include <strings.h>
 #include <unistd.h>
 #include <signal.h>
+#include <termios.h>
 #include <time.h>
 #include <ctype.h>
 #include <sys/stat.h>
@@ -400,7 +400,8 @@ int main(int argc, char *argv[]) {
     int web_dev = 0;
     int no_web = 0;
     const char *web_bind = "0.0.0.0";
-    const char *reset_admin_pass = NULL, *restore_file = NULL;
+    const char *reset_admin_pass = NULL, *reset_admin_user = "admin", *restore_file = NULL;
+    int reset_admin_prompt = 0;
 
     for (int i = 1; i < argc; i++) {
         if (!strcmp(argv[i], "--demo")) demo_mode = 1;
@@ -411,27 +412,59 @@ int main(int argc, char *argv[]) {
         else if (!strcmp(argv[i], "--bind") && i + 1 < argc) web_bind = argv[++i];
         else if (!strcmp(argv[i], "--web-dev")) web_dev = 1;
         else if (!strcmp(argv[i], "--no-web")) no_web = 1;
-        else if (!strcmp(argv[i], "--reset-admin") && i + 1 < argc) reset_admin_pass = argv[++i];
+        else if (!strcmp(argv[i], "--user") && i + 1 < argc) reset_admin_user = argv[++i];
+        else if (!strcmp(argv[i], "--reset-admin")) {
+            if (i + 1 < argc && argv[i + 1][0] != '-') reset_admin_pass = argv[++i];
+            else reset_admin_prompt = 1;
+        }
         else if (!strcmp(argv[i], "--restore") && i + 1 < argc) restore_file = argv[++i];
     }
     if (demo_mode) demo_set_active(1);
     ash_config_init();
 
     if (restore_file) return cmd_restore(restore_file);
-    if (reset_admin_pass) {
+    if (reset_admin_pass || reset_admin_prompt) {
+        char pass_buf[256] = "";
+        if (reset_admin_prompt) {
+            struct termios oldt, newt;
+            int tty = isatty(STDIN_FILENO);
+            if (tty) {
+                fprintf(stderr, "[AUTH] New password for '%s' (min 15 chars): ", reset_admin_user);
+                fflush(stderr);
+                if (tcgetattr(STDIN_FILENO, &oldt) == 0) {
+                    newt = oldt;
+                    newt.c_lflag &= (tcflag_t)~ECHO;
+                    tcsetattr(STDIN_FILENO, TCSANOW, &newt);
+                } else {
+                    tty = 0;
+                }
+            }
+            char *got = fgets(pass_buf, sizeof(pass_buf), stdin);
+            if (tty) {
+                tcsetattr(STDIN_FILENO, TCSANOW, &oldt);
+                fprintf(stderr, "\n");
+            }
+            if (!got) {
+                fprintf(stderr, "[AUTH] Failed to read password from stdin.\n");
+                return 1;
+            }
+            pass_buf[strcspn(pass_buf, "\r\n")] = '\0';
+            reset_admin_pass = pass_buf;
+        }
         if (storage_init() != 0) {
             fprintf(stderr, "[AUTH] Failed to open SQLite storage.\n");
             return 1;
         }
         web_auth_init();
         char err[160] = "";
-        int rc = web_auth_reset_admin_password("admin", reset_admin_pass, err, sizeof(err));
+        int rc = web_auth_reset_admin_password(reset_admin_user, reset_admin_pass, err, sizeof(err));
+        memset(pass_buf, 0, sizeof(pass_buf));
         storage_cleanup();
         if (rc != 0) {
             fprintf(stderr, "[AUTH] Reset failed: %s\n", err[0] ? err : "unknown error");
             return 1;
         }
-        printf("[AUTH] Admin password updated successfully.\n");
+        printf("[AUTH] Admin password for '%s' updated successfully.\n", reset_admin_user);
         return 0;
     }
 
@@ -553,7 +586,6 @@ int main(int argc, char *argv[]) {
             printf("           -> Local   : %s\n", wsi.local_url);
             if (strcmp(wsi.bind_addr, "127.0.0.1") != 0)
                 printf("           -> Network : %s\n", wsi.network_url);
-            web_sites_start();
             char code[WEB_SETUP_CODE_LEN + 1], code_path[512] = "";
             web_auth_setup_code(code);
             if (code[0]) {
@@ -581,7 +613,6 @@ int main(int argc, char *argv[]) {
     web_server_stop();
     arp_spoof_stop();
     arbiter_cleanup();
-    web_sites_stop();      /* may wait for a centre that does not answer: the network is restored first */
     agent_server_cleanup();
     flow_collector_cleanup();
     telemetry_cleanup();

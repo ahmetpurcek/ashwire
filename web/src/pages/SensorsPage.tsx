@@ -148,6 +148,7 @@ export function SensorsPage({ isAdmin }: { isAdmin: boolean }) {
   const [pName, setPName] = useState('');
   const [pEndpoint, setPEndpoint] = useState('');
   const [pToken, setPToken] = useState('');
+  const [pCertPin, setPCertPin] = useState('');
   const [pcapTargetIp, setPcapTargetIp] = useState('');
   const [pcapWindow, setPcapWindow] = useState('30');
   const [pulledPcap, setPulledPcap] = useState<{
@@ -370,6 +371,12 @@ export function SensorsPage({ isAdmin }: { isAdmin: boolean }) {
               <div className="code-block">
                 <pre>{quickCmd}</pre>
               </div>
+              {pki?.ca.mtls_required && osTab === 'windows' && (
+                <div className="callout callout-amber" style={{ fontSize: 12 }}>
+                  Windows agent uses Schannel and does not support client-certificate mTLS yet. Disable{' '}
+                  <strong>Enforce mTLS</strong> to connect Windows endpoints (Linux/macOS agents support full mTLS).
+                </div>
+              )}
               <button
                 type="button"
                 className="btn sensors-copy-btn"
@@ -388,7 +395,6 @@ export function SensorsPage({ isAdmin }: { isAdmin: boolean }) {
                   <div className="sensors-dl-row">
                     {[
                       { id: 'windows-setup', label: 'Windows Agent (.exe)' },
-                      { id: 'macos', label: 'macOS Agent (.dmg)' },
                       { id: 'linux', label: 'Linux Agent' },
                       { id: 'probe', label: 'Linux Probe' },
                     ].map((dl) => (
@@ -479,7 +485,7 @@ export function SensorsPage({ isAdmin }: { isAdmin: boolean }) {
                           </td>
                           <td className="cell-right mono">
                             {a.alerts_raised}
-                            {!a.connected && (
+                            {isAdmin && !a.connected && (
                               <button
                                 type="button"
                                 className="btn btn-sm"
@@ -621,7 +627,7 @@ export function SensorsPage({ isAdmin }: { isAdmin: boolean }) {
                       type="button"
                       className="btn btn-ghost btn-sm mono"
                       onClick={async () => {
-                        const cmd = `curl -kfsS${keyPin ? ` --pinnedpubkey '${keyPin}'` : ''} -X POST https://${serverHost}:${window.location.port || '8443'}/api/sensors/pki/enroll -H 'Content-Type: application/json' -d '{"enroll_token":"${enrollToken}"}'`;
+                        const cmd = `curl -kfsS${keyPin ? ` --pinnedpubkey '${keyPin}'` : ''} -X POST ${window.location.origin}/api/sensors/pki/enroll -H 'Content-Type: application/json' -d '{"enroll_token":"${enrollToken}"}'`;
                         await copyToClipboard(cmd);
                         push('Self-enroll curl command copied');
                       }}
@@ -953,12 +959,14 @@ export function SensorsPage({ isAdmin }: { isAdmin: boolean }) {
                     name: pName.trim() || 'remote-probe',
                     endpoint: pEndpoint.trim(),
                     token: pToken.trim(),
+                    cert_pin: pCertPin.trim() || undefined,
                     use_tcp: true,
                     use_tls: true,
                   });
                   setPName('');
                   setPEndpoint('');
                   setPToken('');
+                  setPCertPin('');
                   push('Remote probe added');
                   loadAll();
                 } catch (err) {
@@ -969,16 +977,36 @@ export function SensorsPage({ isAdmin }: { isAdmin: boolean }) {
               <input className="input" value={pName} onChange={(e) => setPName(e.target.value)} placeholder="Sensor name" />
               <input className="input mono" value={pEndpoint} onChange={(e) => setPEndpoint(e.target.value)} placeholder="10.0.2.5:9443" />
               <input className="input mono" value={pToken} onChange={(e) => setPToken(e.target.value)} placeholder="Auth token" />
+              <input className="input mono" value={pCertPin} onChange={(e) => setPCertPin(e.target.value)} placeholder="TLS SHA-256 cert pin (optional)" />
               <button type="submit" className="btn btn-white" disabled={!isAdmin || !pEndpoint.trim()}>
                 <Plus size={13} /> Add Probe
               </button>
             </form>
-            {bootToken && (
-              <div className="sensors-section">
-                <span className="field-label">1-Click Probe Install</span>
-                <div className="code-block">
-                  <pre>{bootToken.probe_cmd}</pre>
+            {isAdmin && (
+              <div className="sensors-section" style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
+                <div className="panel-head-plain">
+                  <span className="field-label">1-Click Probe Install</span>
+                  <button type="button" className="btn btn-sm btn-amber" onClick={mintBootstrap}>
+                    {bootToken ? 'Regenerate Token' : 'Generate Link'}
+                  </button>
                 </div>
+                {bootToken && (
+                  <>
+                    <div className="code-block">
+                      <pre>{bootToken.probe_cmd}</pre>
+                    </div>
+                    <button
+                      type="button"
+                      className="btn btn-sm sensors-copy-btn"
+                      onClick={async () => {
+                        await copyToClipboard(bootToken.probe_cmd);
+                        push('Probe install command copied');
+                      }}
+                    >
+                      <Copy size={12} /> Copy Probe Command
+                    </button>
+                  </>
+                )}
               </div>
             )}
           </aside>

@@ -7,7 +7,7 @@ arch=('x86_64' 'aarch64')
 url="https://github.com/ahmetpurcek/ashwire"
 license=('custom')  # not decided yet
 groups=('blackarch' 'blackarch-networking' 'blackarch-sniffer' 'blackarch-scanner' 'blackarch-defensive')
-depends=('libpcap' 'openssl' 'sqlite' 'iproute2' 'libcap')
+depends=('libpcap' 'openssl' 'pcre2' 'sqlite' 'iproute2' 'libcap')
 optdepends=(
   'nftables: native nftables policy & DoH/DoT blocking layer'
   'iptables-nft: ARBITER kernel DROP chain'
@@ -20,6 +20,13 @@ sha256sums=('SKIP')  # run updpkgsums once the release tag exists
 build() {
   cd "$srcdir/$pkgname-$pkgver"
   (cd web && npm ci && npm run build)
+  cmake -S agent -B build-agent -DCMAKE_BUILD_TYPE=Release -DASHWIRE_AGENT_HEADLESS=ON
+  cmake --build build-agent -j"$(nproc)"
+  cmake -S probe -B build-probe -DCMAKE_BUILD_TYPE=Release
+  cmake --build build-probe -j"$(nproc)"
+  mkdir -p dist
+  install -m 0755 build-agent/ashwire-agent dist/ashwire-agent
+  install -m 0755 build-probe/ashwire-probe dist/ashwire-probe
   cmake -B build \
     -DCMAKE_BUILD_TYPE=Release \
     -DCMAKE_INSTALL_PREFIX=/usr \

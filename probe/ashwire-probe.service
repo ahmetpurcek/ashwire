@@ -5,7 +5,7 @@ Wants=network-online.target
 
 [Service]
 Type=simple
-ExecStart=/usr/bin/ashwire-probe --socket /run/ashwire-probe.sock
+ExecStart=/usr/bin/ashwire-probe --unix-socket /run/ashwire-probe/probe.sock
 Restart=on-failure
 RestartSec=3
 AmbientCapabilities=CAP_NET_RAW CAP_NET_ADMIN

@@ -16,6 +16,7 @@
 #include <errno.h>
 #include <netdb.h>
 #include <netinet/in.h>
+#include <poll.h>
 #include <pthread.h>
 #include <signal.h>
 #include <stdarg.h>
@@ -23,7 +24,6 @@
 #include <stdlib.h>
 #include <string.h>
 #include <strings.h>
-#include <sys/select.h>
 #include <sys/socket.h>
 #include <sys/stat.h>
 #include <sys/time.h>
@@ -325,14 +325,9 @@ static void probe_alert_cb(const IdsGuiAlert *a, uint64_t seq, void *user) {
 static void *probe_accept_thread(void *arg) {
     ProbeListener *l = (ProbeListener *)arg;
     while (!g_stop && l->fd >= 0) {
-        fd_set rfds;
-        FD_ZERO(&rfds);
-        FD_SET(l->fd, &rfds);
-        struct timeval tv;
-        tv.tv_sec = 0;
-        tv.tv_usec = 200000;
-        int r = select(l->fd + 1, &rfds, NULL, NULL, &tv);
-        if (r <= 0) continue;
+        struct pollfd pfd = { .fd = l->fd, .events = POLLIN, .revents = 0 };
+        int r = poll(&pfd, 1, 200);
+        if (r <= 0 || !(pfd.revents & POLLIN)) continue;
         int cfd = accept(l->fd, NULL, NULL);
         if (cfd < 0) continue;
         struct timeval io = {3, 0};
@@ -495,11 +490,21 @@ static void probe_handle_cmd_locked(int idx, const char *line) {
         if (v > 0 && v <= 300) win = v;
     }
 
-    char tmp_path[128];
-    snprintf(tmp_path, sizeof(tmp_path), "/tmp/ashwire_probe_pull_%u_%lld.pcap",
-             (unsigned)getpid(), (long long)time(NULL));
+    char tmp_path[] = "/tmp/ashwire_probe_pull_XXXXXX";
+    int tfd = mkstemp(tmp_path);
+    if (tfd < 0) {
+        char errl[256];
+        snprintf(errl, sizeof(errl),
+                 "{\"type\":\"pcap_err\",\"req_id\":\"%s\",\"reason\":\"Failed to create temp PCAP file\"}\n",
+                 req_id);
+        probe_send_locked(idx, errl);
+        return;
+    }
+    chmod(tmp_path, 0600);
+    close(tfd);
     uint32_t pkts = 0;
     if (flight_rec_dump_ondemand(ip[0] ? ip : NULL, win, tmp_path, &pkts) != 0) {
+        unlink(tmp_path);
         char errl[256];
         snprintf(errl, sizeof(errl),
                  "{\"type\":\"pcap_err\",\"req_id\":\"%s\",\"reason\":\"No matching packets in Flight Recorder\"}\n",
@@ -548,11 +553,8 @@ static void probe_poll_client_cmds(void) {
     pthread_mutex_lock(&g_clients_mu);
     for (int i = 0; i < PROBE_MAX_CLIENTS; i++) {
         if (!g_clients[i].used || g_clients[i].fd < 0) continue;
-        fd_set rfds;
-        FD_ZERO(&rfds);
-        FD_SET(g_clients[i].fd, &rfds);
-        struct timeval tv = {0, 0};
-        int ready = (select(g_clients[i].fd + 1, &rfds, NULL, NULL, &tv) > 0);
+        struct pollfd pfd = { .fd = g_clients[i].fd, .events = POLLIN, .revents = 0 };
+        int ready = (poll(&pfd, 1, 0) > 0 && (pfd.revents & (POLLIN | POLLHUP | POLLERR)));
 #ifdef HAVE_OPENSSL
         if (!ready && g_clients[i].is_tls && g_clients[i].ssl && SSL_pending(g_clients[i].ssl) > 0)
             ready = 1;
@@ -893,7 +895,7 @@ int main(int argc, char *argv[]) {
     if (unix_fd >= 0) {
         listeners[nlisten].fd = unix_fd;
         listeners[nlisten].is_tls = 0;
-        listeners[nlisten].require_auth = (g_auth_token[0] != '\0' && tls_port <= 0) ? 1 : 0;
+        listeners[nlisten].require_auth = (g_auth_token[0] != '\0') ? 1 : 0;
         if (pthread_create(&listeners[nlisten].thr, NULL, probe_accept_thread, &listeners[nlisten]) == 0) {
             listeners[nlisten].started = 1;
             nlisten++;

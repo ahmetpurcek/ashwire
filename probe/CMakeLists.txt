@@ -15,6 +15,7 @@ set(ASHWIRE_DATA_DIR "${CMAKE_INSTALL_PREFIX}/share/ashwire")
 
 find_package(PkgConfig REQUIRED)
 pkg_check_modules(PCAP REQUIRED IMPORTED_TARGET libpcap)
+pkg_check_modules(PCRE2 libpcre2-8)
 find_package(OpenSSL)
 find_package(Threads REQUIRED)
 
@@ -107,6 +108,12 @@ if(OpenSSL_FOUND)
     if(TARGET OpenSSL::SSL)
         target_link_libraries(ashwire-probe PRIVATE OpenSSL::SSL)
     endif()
+endif()
+
+if(PCRE2_FOUND)
+    target_compile_definitions(ashwire-probe PRIVATE HAVE_PCRE2)
+    target_include_directories(ashwire-probe PRIVATE ${PCRE2_INCLUDE_DIRS})
+    target_link_libraries(ashwire-probe PRIVATE ${PCRE2_LIBRARIES})
 endif()
 
 include(GNUInstallDirs)

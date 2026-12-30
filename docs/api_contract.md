@@ -16,16 +16,19 @@
 | | `POST /api/setup/init` | Setup code (first-run) | Create first admin account (`setup_code` from the start-up output or `<config_dir>/setup_code`), set capture interface/mode |
 | | `POST /api/auth/login` | Public | Authenticate (PBKDF2-HMAC-SHA256, IP brute-force lockout) |
 | | `POST /api/auth/logout` | Auth | Revoke session & clear cookie |
-| | `GET /api/auth/me` | Public | Current session user, role, `csrf_token`, `setup_required` |
-| | `GET/POST /api/users` | Admin | List & create RBAC accounts (`admin` / `analyst`) |
+| | `GET /api/auth/me` | Public | Current session user, role, `csrf_token`, `setup_required`, `two_step`, `recovery_left` |
+| | `POST /api/auth/password` | Auth | Change own password (invalidates other sessions) |
+| | `POST /api/auth/totp/{new\|enable\|disable}` | Auth | Generate TOTP secret, enable two-step sign-in with 10 recovery codes, or disable it |
+| | `GET/POST/PATCH/DELETE /api/users` | Admin | List, create, update role/password/2FA, and delete RBAC accounts (`admin` / `analyst`) |
 | **System** | `GET /api/system/status` | Auth | Engine health, uptime, counters, TLS fingerprint, `demo_mode` |
 | | `GET /api/system/ifaces` · `PUT /api/system/iface` | Auth/Admin | List Linux network interfaces & switch active capture NIC at runtime |
 | | `GET /api/system/ca.crt` | Public | Download local Ashwire Root CA certificate |
 | | `POST /api/system/tls-cert` | Admin | Validate & install custom PEM cert + private key |
 | | `GET /api/system/backup` | Admin | Download live SQLite `VACUUM INTO` backup |
+| | `GET/POST/DELETE /api/system/restore` | Admin | Check pending restore, upload SQLite backup (max 256 MB) staged for next restart, or cancel restore |
 | | `POST /api/system/retention` | Admin | Apply SQLite data retention policy (`keep_days`) |
-| | `GET /api/audit-log` | Auth | Paginated immutable intervention audit log |
-| **Discovery & Scope** | `GET /api/devices` | Auth | Discovered LAN devices with `visibility` & `scope_mode` |
+| | `GET /api/audit-log` | Admin | Paginated immutable intervention audit log |
+| **Discovery & Scope** | `GET /api/devices` | Auth | Discovered LAN devices with `visibility`, `scope_mode`, `scan_stats`, and `scan_log` |
 | | `POST /api/devices/scan` | Admin | Trigger immediate ARP/passive discovery scan |
 | | `GET /api/visibility/summary` | Auth | Visibility coverage matrix (`full_dpi_span`, `endpoint_agent`, `router_flow`, `active_mitm`, `arp_only`) |
 | | `GET/POST/DELETE /api/scope/watchlist[/:ip]` | Auth/Admin | Manage Zero-Spoof hybrid watchlist |
@@ -88,11 +91,12 @@
 | | `GET /bootstrap/install.sh?token=...` | Token | Dynamic Linux 1-click agent installer |
 | | `GET /bootstrap/install-probe.sh?token=...` | Token | Dynamic Linux 24/7 probe installer |
 | | `GET /bootstrap/download/:plat?token=...` | Token | Download prebuilt binary (`windows`, `windows-setup`, `linux`, `linux-headless`, `probe`, `macos`) |
-| **AI & Settings** | `GET /api/ai/status` · `PUT /api/ai/config` · `POST /api/ai/test` | Auth/Admin | Built-in local LLM & BYOK provider status/config |
+| **AI & Settings** | `GET /api/ai/status` · `PUT /api/ai/config` · `POST /api/ai/test` | Auth/Admin | Built-in local LLM & BYOK provider status/config (`POST /api/ai/test` admin-only) |
 | | `POST /api/ai/local/download` · `cancel` · `stop` · `DELETE .../model` | Admin | Download, cancel, unload (0 MB RAM), or delete local GGUF model |
-| | `POST /api/ai/chat` · `POST /api/ai/execute-action` | Auth/Admin | Context-aware chat with tool calling, 1-click action proposals & NL-to-SIPHON filter |
+| | `POST /api/ai/llm/unload` · `POST /api/ai/cancel` | Admin/Auth | Manually unload local LLM from RAM; cancel active AI request |
+| | `POST /api/ai/chat` · `POST /api/ai/execute-action` | Auth/Admin | Context-aware chat with tool calling, signed 1-click action proposals & NL-to-SIPHON filter |
 | | `GET/PUT /api/settings` | Auth/Admin | Retention, GeoIP online, Arbiter restore, capture mode, `auto_update`; `abusech_key` is write-only (`abusech_key_set` tells whether one is saved, `""` removes it) |
-| | `GET/PUT /api/notifications` · `POST .../test` | Auth/Admin | Telegram, Slack, Discord, Webhook, Syslog, JSONL |
+| | `GET/PUT /api/notifications` · `POST .../test` | Admin | Telegram, Slack, Discord, Webhook, SMTP (STARTTLS/AUTH), Syslog, JSONL |
 | | `GET/POST /api/license` | Auth/Admin | Offline Ed25519 license status & activation |
 
 ## Real-Time WebSocket (`WSS /ws/live`)

@@ -31,7 +31,7 @@ export function BackupPanel({ dbBytes, demo }: { dbBytes: number; demo: boolean 
     try {
       await api.postRaw('/api/system/restore', file);
       setPending(true);
-      push('Backup accepted. Restart Ashwire to use it');
+      push('Backup accepted. Restart Ashwire to use it (re-enroll remote agents/probes if moving to a new machine)');
     } catch (err) {
       push(err instanceof Error ? err.message : 'The backup was not accepted', 'error');
     } finally {
@@ -43,8 +43,7 @@ export function BackupPanel({ dbBytes, demo }: { dbBytes: number; demo: boolean 
     <div className="panel">
       <span className="panel-title">Backup</span>
       <span className="muted settings-desc">
-        One file with users, alerts, devices, rules and reports. Settings, certificates and API keys are not in it. Keep it
-        safe: it holds the password hashes and the keys of two-step sign-in.
+        One file (max 256 MB) with users, alerts, devices, rules and reports. Settings, TLS keys/certificates and API keys are not in it — if moving to a new machine, re-enroll remote agents and probes. Keep it safe: it holds password hashes and two-step sign-in secrets.
       </span>
       {pending && (
         <div className="callout callout-amber" role="status">

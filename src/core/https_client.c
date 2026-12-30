@@ -144,7 +144,28 @@ static const char *header(const char *h, size_t len, const char *name) {
     return NULL;
 }
 
-int https_send(const HttpsRequest *rq, char **reply, char *err, size_t err_sz) {
+/* strip sensitive headers (Authorization/Cookie) when redirecting across origins */
+static void strip_sensitive_headers(const char *hdrs, char *out, size_t out_sz) {
+    out[0] = '\0';
+    if (!hdrs || !hdrs[0]) return;
+    size_t pos = 0;
+    for (const char *p = hdrs; *p; ) {
+        const char *nl = strchr(p, '\n');
+        size_t len = nl ? (size_t)(nl - p + 1) : strlen(p);
+        if (strncasecmp(p, "Authorization:", 14) != 0 &&
+            strncasecmp(p, "Cookie:", 7) != 0) {
+            if (pos + len < out_sz) {
+                memcpy(out + pos, p, len);
+                pos += len;
+                out[pos] = '\0';
+            }
+        }
+        p += len;
+    }
+}
+
+static int https_send_once(const HttpsRequest *rq, char **reply, char *redir_out, size_t redir_sz,
+                           char *err, size_t err_sz) {
     char host[256], port[8], head[4096];
     const char *path;
     SSL_CTX *ctx = NULL;
@@ -152,18 +173,23 @@ int https_send(const HttpsRequest *rq, char **reply, char *err, size_t err_sz) {
     char *buf = NULL;
     int fd = -1, status = -1;
     *reply = NULL;
+    if (redir_out && redir_sz) redir_out[0] = '\0';
     if (split_url(rq->url, host, sizeof(host), port, sizeof(port), &path) != 0) {
         snprintf(err, err_sz, "Not a valid https:// address");
         return -1;
     }
+    const char *method = (rq->method && rq->method[0]) ? rq->method : "GET";
     size_t body = rq->body ? strlen(rq->body) : 0, max = rq->max_reply ? rq->max_reply : 256 * 1024;
+    int send_cl = (body > 0) || (strcasecmp(method, "POST") == 0 || strcasecmp(method, "PUT") == 0 || strcasecmp(method, "PATCH") == 0);
+    char cl_hdr[64] = "";
+    if (send_cl) snprintf(cl_hdr, sizeof(cl_hdr), "Content-Length: %zu\r\n", body);
     int v6 = strchr(host, ':') != NULL;
     int hn = snprintf(head, sizeof(head),
                       "%s %s%.*s HTTP/1.1\r\nHost: %s%s%s%s%s\r\nUser-Agent: Ashwire\r\nAccept: application/json\r\n"
-                      "Connection: close\r\nContent-Length: %zu\r\n%s\r\n",
-                      rq->method ? rq->method : "GET", *path == '/' ? "" : "/", (int)strcspn(path, "#"), path,
+                      "Connection: close\r\n%s%s\r\n",
+                      method, *path == '/' ? "" : "/", (int)strcspn(path, "#"), path,
                       v6 ? "[" : "", host, v6 ? "]" : "", strcmp(port, "443") ? ":" : "", strcmp(port, "443") ? port : "",
-                      body, rq->headers ? rq->headers : "");
+                      cl_hdr, rq->headers ? rq->headers : "");
     if (hn < 0 || hn >= (int)sizeof(head)) {
         snprintf(err, err_sz, "The request is too long");
         return -1;
@@ -216,8 +242,22 @@ int https_send(const HttpsRequest *rq, char **reply, char *err, size_t err_sz) {
             cap *= 2;
         }
         int n = SSL_read(ssl, buf + len, (int)(cap - len));
-        if (n <= 0) break;
-        len += (size_t)n;
+        if (n > 0) {
+            len += (size_t)n;
+            continue;
+        }
+        int serr = SSL_get_error(ssl, n);
+        if (serr == SSL_ERROR_WANT_READ || serr == SSL_ERROR_WANT_WRITE) {
+            struct pollfd pf = { fd, (short)(serr == SSL_ERROR_WANT_WRITE ? POLLOUT : POLLIN), 0 };
+            if (poll(&pf, 1, STEP_MS) > 0) continue;
+            goto broken;
+        }
+        if (serr == SSL_ERROR_ZERO_RETURN) break; /* clean TLS close_notify EOF */
+        if (serr == SSL_ERROR_SYSCALL) {
+            if (errno == EINTR) continue;
+            if (errno == 0 && n == 0 && len > 0) break; /* peer closed TCP cleanly after Connection: close */
+        }
+        goto broken;
     }
     if (!buf) goto broken;
     buf[len] = '\0';
@@ -227,6 +267,14 @@ int https_send(const HttpsRequest *rq, char **reply, char *err, size_t err_sz) {
     size_t hlen = (size_t)(sep - buf);
     char *data = sep + 4;
     size_t dlen = len - hlen - 4;
+    const char *loc = header(buf, hlen, "Location");
+    if (loc && redir_out && redir_sz > 0) {
+        size_t ll = strcspn(loc, "\r\n");
+        if (ll > 0 && ll < redir_sz) {
+            memcpy(redir_out, loc, ll);
+            redir_out[ll] = '\0';
+        }
+    }
     const char *te = header(buf, hlen, "Transfer-Encoding"), *cl = header(buf, hlen, "Content-Length");
     if (te && strncasecmp(te, "chunked", 7) == 0) {
         if (dechunk(data, dlen) != 0) goto broken;
@@ -248,6 +296,65 @@ done:
     if (ctx) SSL_CTX_free(ctx);
     close(fd);
     return status;
+}
+
+int https_send(const HttpsRequest *rq, char **reply, char *err, size_t err_sz) {
+    if (!rq || !reply) return -1;
+    HttpsRequest cur = *rq;
+    char cur_url[1024], next_url[1024], loc[1024], safe_hdrs[2048];
+    if (!rq->url) {
+        snprintf(err, err_sz, "Not a valid https:// address");
+        return -1;
+    }
+    snprintf(cur_url, sizeof(cur_url), "%s", rq->url);
+    cur.url = cur_url;
+
+    for (int hop = 0; hop <= 3; hop++) {
+        loc[0] = '\0';
+        int status = https_send_once(&cur, reply, loc, sizeof(loc), err, err_sz);
+        if (status < 0) return status;
+        if ((status == 301 || status == 302 || status == 307 || status == 308) && loc[0] && hop < 3) {
+            char cur_host[256], cur_port[8], dst_host[256], dst_port[8];
+            const char *cur_path, *dst_path;
+            if (split_url(cur.url, cur_host, sizeof(cur_host), cur_port, sizeof(cur_port), &cur_path) != 0)
+                return status;
+            if (loc[0] == '/') {
+                int v6 = strchr(cur_host, ':') != NULL;
+                int n = snprintf(next_url, sizeof(next_url), "https://%s%s%s%s%s%s",
+                                 v6 ? "[" : "", cur_host, v6 ? "]" : "",
+                                 strcmp(cur_port, "443") ? ":" : "", strcmp(cur_port, "443") ? cur_port : "",
+                                 loc);
+                if (n < 0 || n >= (int)sizeof(next_url)) return status;
+            } else if (strncasecmp(loc, "https://", 8) == 0) {
+                snprintf(next_url, sizeof(next_url), "%s", loc);
+            } else {
+                /* Refuse downgrade to non-HTTPS on redirect */
+                return status;
+            }
+            if (split_url(next_url, dst_host, sizeof(dst_host), dst_port, sizeof(dst_port), &dst_path) != 0)
+                return status;
+            int same_origin = (strcasecmp(cur_host, dst_host) == 0 && strcmp(cur_port, dst_port) == 0);
+            if (cur.pin && !same_origin) {
+                /* Never follow cross-origin redirect when a specific server key pin is enforced */
+                return status;
+            }
+            free(*reply);
+            *reply = NULL;
+            snprintf(cur_url, sizeof(cur_url), "%s", next_url);
+            cur.url = cur_url;
+            if (!same_origin && cur.headers) {
+                strip_sensitive_headers(cur.headers, safe_hdrs, sizeof(safe_hdrs));
+                cur.headers = safe_hdrs[0] ? safe_hdrs : NULL;
+            }
+            if (status == 301 || status == 302) {
+                cur.method = "GET";
+                cur.body = NULL;
+            }
+            continue;
+        }
+        return status;
+    }
+    return -1;
 }
 
 #else

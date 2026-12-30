@@ -7,7 +7,6 @@ import { replaceParam } from '../lib/route';
 import type { AuthMe, SystemStatus } from '../lib/types';
 import { AccountPanel } from '../components/AccountPanel';
 import { BackupPanel } from '../components/BackupPanel';
-import { SsoPanel } from '../components/SsoPanel';
 import { UsersPanel } from '../components/UsersPanel';
 import { REDIRECT_RISK, devicesText, useConfirm } from '../components/ConfirmContext';
 import { useToast } from '../components/ToastContext';
@@ -142,13 +141,15 @@ export function SettingsPage({ status, isAdmin, me, param, onAccountChanged }: S
         setSelectedIface((prev) => prev || list.find((x) => x.is_default)?.name || list[0]?.name || '');
       })
       .catch(() => {});
-    api.get<NotifierState>('/api/notifications').then(setNotif).catch(() => {});
-    api
-      .get<{ items: AuditEntry[] }>('/api/audit-log?limit=80')
-      .then((r) => setAudit(r.items || []))
-      .catch(() => {});
+    if (isAdmin) {
+      api.get<NotifierState>('/api/notifications').then(setNotif).catch(() => {});
+      api
+        .get<{ items: AuditEntry[] }>('/api/audit-log?limit=80')
+        .then((r) => setAudit(r.items || []))
+        .catch(() => {});
+    }
     api.get<typeof license>('/api/license').then(setLicense).catch(() => {});
-  }, []);
+  }, [isAdmin]);
 
   useEffect(() => {
     loadAll();
@@ -333,16 +334,37 @@ export function SettingsPage({ status, isAdmin, me, param, onAccountChanged }: S
                   </a>
                   )
                 </label>
-                <input
-                  id="abusech-key"
-                  className="input mono"
-                  type="password"
-                  autoComplete="off"
-                  value={abuseKey}
-                  onChange={(e) => setAbuseKey(e.target.value)}
-                  placeholder={settings.abusech_key_set ? 'Saved. Type a new one to replace it' : 'Without it ThreatFox and URLhaus stay off'}
-                  disabled={!isAdmin}
-                />
+                <div className="settings-inline-row">
+                  <input
+                    id="abusech-key"
+                    className="input mono"
+                    type="password"
+                    autoComplete="off"
+                    value={abuseKey}
+                    onChange={(e) => setAbuseKey(e.target.value)}
+                    placeholder={settings.abusech_key_set ? 'Saved. Type a new one to replace it' : 'Without it ThreatFox and URLhaus stay off'}
+                    disabled={!isAdmin}
+                  />
+                  {settings.abusech_key_set && (
+                    <button
+                      type="button"
+                      className="btn btn-sm"
+                      disabled={!isAdmin}
+                      onClick={() =>
+                        api
+                          .put('/api/settings', { abusech_key: '' })
+                          .then(() => {
+                            setAbuseKey('');
+                            push('abuse.ch Auth-Key cleared');
+                            loadAll();
+                          })
+                          .catch((err) => push(err.message, 'error'))
+                      }
+                    >
+                      Clear
+                    </button>
+                  )}
+                </div>
               </div>
               <button type="submit" className="btn btn-white settings-submit-btn" disabled={!isAdmin}>
                 Save Settings
@@ -657,9 +679,9 @@ export function SettingsPage({ status, isAdmin, me, param, onAccountChanged }: S
 
         {subTab === 'access' && (
           <div className="settings-stack">
-            {!me.sso && <AccountPanel me={me} onChanged={onAccountChanged} />}
-            {isAdmin && <UsersPanel me={me.username ?? ''} onChanged={loadAll} sso={!!me.sso_name} />}
-            {isAdmin && <SsoPanel onChanged={onAccountChanged} />}
+            <AccountPanel me={me} onChanged={onAccountChanged} />
+            {isAdmin && <UsersPanel me={me.username ?? ''} onChanged={loadAll} />}
+            {isAdmin && (
             <div className="panel panel-flush">
               <div className="panel-head">
                 <span className="panel-title">Audit log</span>
@@ -699,6 +721,7 @@ export function SettingsPage({ status, isAdmin, me, param, onAccountChanged }: S
                 </table>
               </div>
             </div>
+            )}
           </div>
         )}
       </div>

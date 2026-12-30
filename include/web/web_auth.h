@@ -65,17 +65,6 @@ int  web_auth_update_user(const StorageWebSession *by, const char *username, con
                           const char *password, int totp_off, char *err, size_t err_sz);
 int  web_auth_delete_user(const StorageWebSession *by, const char *username, char *err, size_t err_sz);
 
-/* ---- people who sign in with the organisation's account (web_sso.h) ----
- * They are added by e-mail address and have no password here. The first sign-in
- * ties the entry to that very account (sub), so an address that is given to
- * somebody else later opens nothing. */
-int  web_auth_create_sso_user(const char *email, const char *role, char *err, size_t err_sz);
-int  web_auth_sso_login(const char *email, const char *sub, const char *client_ip, StorageWebSession *out);
-
-/* 256 random bits as hex, and what to store of them */
-int  web_auth_new_token(char token[65], char hash[65]);
-int  web_auth_hash_token(const char *token, char hash[65]);
-
 /* Validate session cookie (refreshes sliding TTL); returns 0 if valid */
 int  web_auth_verify_session(const char *sid, StorageWebSession *out_session);
 void web_auth_logout(const char *sid, const char *client_ip);

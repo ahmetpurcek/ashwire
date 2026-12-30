@@ -165,18 +165,8 @@ On the first start Ashwire prints a **setup code**. The first administrator acco
 * **Roles:** administrators control everything; analysts read everything and work on alerts. Users are added, changed and deleted under **Settings → Users & Audit Log**. Ashwire never loses its last administrator.
 * **Passwords:** at least 15 characters and no rules about special characters, as [NIST SP 800-63B-4](https://pages.nist.gov/800-63-4/sp800-63b.html) asks for.
 * **Two-step sign-in:** everybody can switch it on for their own account. It works with any authenticator app and gives ten recovery codes.
-* **Locked out?** On the machine itself, `sudo ashwire --reset-admin '<new password>'` sets the password of `admin` and turns its two-step sign-in off.
-* **The organisation's account:** Ashwire can take sign-ins from any OpenID Connect provider (Microsoft Entra ID, Google Workspace, Keycloak, Okta and others). Set it up under **Settings → Users & Audit Log**, then add each person by e-mail address; nobody else gets in. One administrator with a password always remains, for the day the provider is down.
+* **Locked out?** On the machine itself, `sudo ashwire --reset-admin` (reads the new password from TTY/stdin; optionally pass `--user <name>`) sets the password and turns two-step sign-in off.
 * **Backup:** **Settings → General → Backup** downloads the database and takes it back. From the command line: `sudo ashwire --restore ashwire-backup.db`, then restart. The replaced database is kept as `ashwire.db.before-restore`.
-
-### Several Sites
-
-Every branch, building or dormitory runs its own Ashwire, and one of them (or a separate one) shows all of them on the **Sites** page.
-
-1. At the centre: **Sites → Add a site** gives a join code. It is shown once.
-2. At the branch: **Sites → Report to a central Ashwire**, paste the code.
-
-The branch then sends a summary every 30 seconds: alert counts, its 20 most urgent alerts, device numbers and whether it is monitoring. Only the branch opens a connection, to the centre's HTTPS port, and it accepts only the centre whose key is in the code. The centre cannot change anything at a branch, and branches may use the same address ranges. A branch that has not reported for three minutes is marked, and the centre sends a notification.
 
 ---
 

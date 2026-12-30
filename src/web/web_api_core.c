@@ -2,8 +2,6 @@
  * web_api_core.c — Auth, Setup, System, Devices, Visibility, Scope, Sensors, AI & Settings APIs
  */
 #include "web_internal.h"
-#include "web_sites.h"
-#include "web_sso.h"
 #include "web_auth.h"
 #include "web_bootstrap.h"
 #include "web_server.h"
@@ -323,16 +321,12 @@ static int handle_auth_me(struct mg_connection *conn, const WebReqCtx *ctx) {
     web_jb_kv_bool(&b, &f, "authenticated", ctx->authenticated);
     web_jb_kv_bool(&b, &f, "setup_required", !web_auth_is_configured());
     web_jb_kv_bool(&b, &f, "demo_mode", demo_is_active());
-    char sso[64];
-    web_sso_button(sso, sizeof(sso));
-    web_jb_kv_str(&b, &f, "sso_name", sso);
     if (ctx->authenticated) {
         web_jb_kv_str(&b, &f, "username", ctx->session.username);
         web_jb_kv_str(&b, &f, "role", ctx->session.role);
         web_jb_kv_str(&b, &f, "csrf_token", ctx->session.csrf_token);
         StorageWebUser u;
-        int known = storage_web_user_get(ctx->session.username, &u) == 0, two = known && u.totp_secret[0];
-        web_jb_kv_bool(&b, &f, "sso", known && u.sso);
+        int two = storage_web_user_get(ctx->session.username, &u) == 0 && u.totp_secret[0];
         web_jb_kv_bool(&b, &f, "two_step", two);
         if (two) web_jb_kv_int(&b, &f, "recovery_left", storage_web_recovery_left(u.username));
     }
@@ -452,7 +446,6 @@ static int handle_system_status(struct mg_connection *conn) {
     IdsOpenAlerts open_al;
     ids_get_open_alerts(&open_al);
     web_jb_kv_int(&b, &f, "open_alerts", open_al.total);
-    web_jb_kv_int(&b, &f, "sites_attention", web_sites_attention());
     web_jb_kv_int(&b, &f, "agents_online", ast.connected_agents);
     web_jb_kv_int(&b, &f, "probes_online", pst.connected);
     web_jb_kv_bool(&b, &f, "netflow_running", fst.running);
@@ -683,7 +676,6 @@ int web_api_handle_core(struct mg_connection *conn, const WebReqCtx *ctx) {
                 web_jb_kv_int(&b, &f, "created_at", (long long)users[i].created_at);
                 web_jb_kv_int(&b, &f, "last_login", (long long)users[i].last_login);
                 web_jb_kv_bool(&b, &f, "two_step", users[i].totp_secret[0] != 0);
-                web_jb_kv_bool(&b, &f, "sso", users[i].sso);
                 ai_buf_append_char(&b, '}');
             }
             free(users);
@@ -699,9 +691,7 @@ int web_api_handle_core(struct mg_connection *conn, const WebReqCtx *ctx) {
             const char *pw = ai_json_obj_str(body, "password");
             const char *role = ai_json_obj_str(body, "role");
             char err[160] = "";
-            int rc = ai_json_obj_bool(body, "sso", 0)
-                         ? web_auth_create_sso_user(un ? un : "", role ? role : "analyst", err, sizeof(err))
-                         : web_auth_create_user(un ? un : "", pw ? pw : "", role ? role : "analyst", err, sizeof(err));
+            int rc = web_auth_create_user(un ? un : "", pw ? pw : "", role ? role : "analyst", err, sizeof(err));
             web_auth_audit(&ctx->session, ctx->client_ip, "users.create", un ? un : "", role ? role : "analyst", rc == 0 ? 201 : 400);
             ai_json_free(body);
             if (rc != 0) return web_send_error(conn, 400, err[0] ? err : "Unable to create user");
@@ -841,12 +831,16 @@ int web_api_handle_core(struct mg_connection *conn, const WebReqCtx *ctx) {
             const struct mg_request_info *ri = mg_get_request_info(conn);
             RestoreUpload up = { conn, ri ? ri->content_length : -1 };
             if (up.left <= 0) return web_send_error(conn, 400, "Send the backup file as the request body");
+            if (up.left > (long long)(256LL * 1024LL * 1024LL))
+                return web_send_error(conn, 413, "Backup file exceeds 256 MB limit");
             rc = storage_restore_stage(restore_read, &up, err, sizeof(err));
         } else return web_send_error(conn, 405, "Method not allowed");
         web_auth_audit(&ctx->session, ctx->client_ip, strcmp(m, "POST") == 0 ? "system.restore" : "system.restore_cancel",
                        "ashwire.db", "", rc == 0 ? 200 : 400);
         if (rc != 0) return web_send_error(conn, 400, err);
-        return web_send_ok(conn, strcmp(m, "POST") == 0 ? "Backup accepted. Restart Ashwire to use it" : "Restore cancelled");
+        return web_send_ok(conn, strcmp(m, "POST") == 0
+            ? "Backup accepted. Restart Ashwire to use it. If moving to a new machine, re-enroll remote agents/probes because TLS keys are not included in the DB backup."
+            : "Restore cancelled");
     }
 
     if (strcmp(u, "/api/system/retention") == 0 && strcmp(m, "POST") == 0) {
@@ -863,6 +857,7 @@ int web_api_handle_core(struct mg_connection *conn, const WebReqCtx *ctx) {
     }
 
     if (strcmp(u, "/api/audit-log") == 0 && strcmp(m, "GET") == 0) {
+        if (!require_admin(conn, ctx)) return 403;
         int limit = web_get_query_int(conn, "limit", 100);
         int offset = web_get_query_int(conn, "offset", 0);
         if (limit < 1) limit = 1;
@@ -1932,6 +1927,7 @@ int web_api_handle_core(struct mg_connection *conn, const WebReqCtx *ctx) {
 
     if (strcmp(u, "/api/notifications") == 0) {
         if (strcmp(m, "GET") == 0) {
+            if (!require_admin(conn, ctx)) return 403;
             NotifierConfig nc; notifier_get_config(&nc);
             NotifierStats ns; notifier_get_stats(&ns);
             AiBuf b; ai_buf_init(&b);
