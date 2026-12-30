@@ -8,6 +8,7 @@ import { SUSPICIOUS } from '../lib/device';
 import { BRAND, emberRock } from './deviceModels';
 import { MapView, facing, type MapData, type MapSite } from './mapView';
 import { Devices, dark, glass, metal, seats, streamOf, type MapDevice, type Spot, type Stream } from './parts';
+import { LIVELY } from './scenePass';
 import { glow, v3, type Lens, type Stage } from './stage';
 import { wetFloor } from './wetFloor';
 
@@ -64,7 +65,9 @@ export class CoreView extends MapView {
     key.shadow.mapSize.setScalar(stage.rich ? 2048 : 1024);
     Object.assign(key.shadow.camera, { left: -far - 6, right: far + 6, top: far + 6, bottom: -far - 6, far: 130 });
     key.shadow.normalBias = 0.05;
-    this.root.add(key, new T.HemisphereLight(BRAND.ash, '#1b1b1f', stage.rich ? 0.55 : 0.8));
+    const sky = new T.HemisphereLight(BRAND.ash, '#1b1b1f', stage.rich ? 0.55 : 0.8);
+    for (const l of [key, sky, this.heartLight]) l.layers.enable(LIVELY);
+    this.root.add(key, sky);
     this.root.add(wetFloor(stage, far * 8, far * 2.1, -0.5));
     this.corePick = this.buildCore();
     this.buildSites();
@@ -161,6 +164,7 @@ export class CoreView extends MapView {
         : glass(st, 0.12, { roughness: 0.03, envMapIntensity: 4 }),
     );
     orb.position.y = CORE_Y;
+    orb.layers.set(LIVELY);
     this.root.add(orb);
     this.heartLight.position.y = CORE_Y;
     this.root.add(this.heartLight);
@@ -178,10 +182,12 @@ export class CoreView extends MapView {
       }
       g.rotation.set(tilt, yaw, 0);
       g.position.y = CORE_Y;
+      if (st.rich) g.traverse((o) => o.layers.set(LIVELY));
       this.root.add(g);
       gimbals.push([g, speed]);
     }
-    this.clocks.push((t) => gimbals.forEach(([g, s], i) => (i < 2 ? (g.rotation.y = t * s) : (g.rotation.z = t * s))));
+    /* On a small card they stand still and are drawn as sharp as the rest. */
+    if (st.rich) this.clocks.push((t) => gimbals.forEach(([g, s], i) => (i < 2 ? (g.rotation.y = t * s) : (g.rotation.z = t * s))));
 
     for (const [a, b, h, y] of [[4.6, 5.2, 0.35, 0.1], [3.4, 4.3, 0.5, 0.5], [1.1, 2.6, 0.9, 1.1]]) {
       const m = new T.Mesh(new T.CylinderGeometry(a, b, h, 96), y > 0.4 ? black : steel);
@@ -217,6 +223,8 @@ export class CoreView extends MapView {
     });
     this.heart = emberRock(1.55, 5, tone === 'hot' ? undefined : tone === 'warm' ? ['1.0,.52,.07', '1.1,.75,.28'] : ['.80,.66,.46', '.84,.80,.74'], '#2a2927');
     this.heart.mesh.position.y = CORE_Y;
+    this.heart.mesh.layers.set(LIVELY);
+    this.stage.changed();
     this.heartLight.color.set(tone === 'hot' ? '#ff4a34' : tone === 'warm' ? BRAND.amber : BRAND.warm);
     this.root.add(this.heart.mesh);
   }
@@ -225,6 +233,7 @@ export class CoreView extends MapView {
     const key = this.data.sites.map((s) => `${s.key}${s.blocked}`).join();
     if (key === this.siteKey) return;
     this.siteKey = key;
+    this.stage.changed();
     this.siteGroup.traverse((o) => {
       if (o instanceof T.Mesh) {
         o.geometry.dispose();
@@ -275,6 +284,7 @@ export class CoreView extends MapView {
   }
 
   showSites(on: boolean) {
+    if (this.siteGroup.visible !== on) this.stage.changed();
     this.siteGroup.visible = on;
   }
 

@@ -2,6 +2,7 @@
 import * as T from 'three';
 import { BRAND } from './deviceModels';
 import { Devices, Streams, attackArc, type MapDevice, type Stream } from './parts';
+import { LIVELY } from './scenePass';
 import { disposeTree, glow, v3, type Lens, type Stage } from './stage';
 
 /** A place on the internet that devices talk to. */
@@ -107,6 +108,7 @@ export abstract class MapView {
       const curve = new T.QuadraticBezierCurve3(a, a.clone().lerp(b, 0.5).add(this.bow(a, b, i).multiplyScalar(0.7)), b);
       const line = new T.Mesh(new T.TubeGeometry(curve, 48, 0.028, 5), mat);
       line.renderOrder = 4;
+      line.layers.set(LIVELY);
       this.wires.add(line);
     }
   }

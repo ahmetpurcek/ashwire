@@ -6,6 +6,7 @@ import * as T from 'three';
 import { BRAND } from './deviceModels';
 import { MapView, type MapData } from './mapView';
 import { Devices, dark, glass, hash, instances, metal, seats, streamOf, type MapDevice, type Spot, type Stream } from './parts';
+import { LIVELY } from './scenePass';
 import { glow, v3, type Lens, type Stage } from './stage';
 
 const FH = 4.7;   /* height of a storey */
@@ -32,7 +33,7 @@ export class BuildingView extends MapView {
   private D = 15.5;
   private H = 0;
   private router = '';
-  private edges: Array<{ keys: string[]; mat: T.MeshBasicMaterial }> = [];
+  private edges: Array<{ keys: string[]; mat: T.MeshBasicMaterial; hot?: boolean }> = [];
 
   constructor(stage: Stage, data: MapData) {
     super(stage, data);
@@ -210,6 +211,7 @@ export class BuildingView extends MapView {
       return { at: v3(Math.cos(a) * r * 1.15, 0, Math.sin(a) * r), turn: i, scale: 0.8 + (hash(`t${i}`) % 70) / 100 };
     });
     this.root.add(instances(new T.IcosahedronGeometry(1.4, 1).translate(0, 3, 0), new T.MeshStandardMaterial({ color: '#1d1d20', roughness: 0.95, flatShading: true }), trees), instances(new T.CylinderGeometry(0.1, 0.16, 2.4, 7).translate(0, 1.2, 0), black, trees));
+    this.root.traverse((o) => o instanceof T.Light && o.layers.enable(LIVELY));
     this.tint();
   }
 
@@ -217,7 +219,10 @@ export class BuildingView extends MapView {
   private tint() {
     for (const e of this.edges) {
       const here = this.data.groups.filter((g) => e.keys.includes(g.key)).flatMap((g) => g.devices);
-      e.mat.color.copy(here.some((d) => d.attack >= 80) ? glow(BRAND.crimson, 2.6) : glow(BRAND.warm, 0.95));
+const hot = here.some((d) => d.attack >= 80);
+      if (hot !== e.hot) this.stage.changed();
+      e.hot = hot;
+      e.mat.color.copy(hot ? glow(BRAND.crimson, 2.6) : glow(BRAND.warm, 0.95));
     }
   }
 

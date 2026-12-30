@@ -3,6 +3,7 @@ import * as T from 'three';
 import type { DeviceKind } from '../lib/device';
 import { ATTACKING, SUSPICIOUS } from '../lib/device';
 import { BRAND, deviceModels, emberRock } from './deviceModels';
+import { LIVELY } from './scenePass';
 import { glow, v3, type Stage } from './stage';
 
 /** One device as the map needs it. */
@@ -45,12 +46,15 @@ export function glass(stage: Stage, opacity: number, more: T.MeshPhysicalMateria
   return new T.MeshStandardMaterial(plain);
 }
 
+/** Traffic in steps, so that a light does not flicker with every packet. */
+const busyness = (d: MapDevice) => Math.round(Math.log10(1 + (d.traffic * 8) / 1e4) * 4) / 4;
+
 /** The amount of light is the traffic, its colour the attack. Dark: nothing is known. */
 export function lightOf(d: MapDevice): T.Color {
   if (d.attack >= ATTACKING) return glow(BRAND.crimson, 3);
   if (d.attack >= SUSPICIOUS) return glow(BRAND.amber, 1.5 + d.attack / 40);
   if (!d.measured) return new T.Color('#0A0A0C');
-  return glow(BRAND.ash, Math.min(1.15, 0.3 + Math.log10(1 + (d.traffic * 8) / 1e4) * 0.34));
+  return glow(BRAND.ash, Math.min(1.15, 0.3 + busyness(d) * 0.34));
 }
 
 export function instances(geo: T.BufferGeometry, mat: T.Material, spots: Array<{ at: T.Vector3; turn?: number; scale?: T.Vector3 | number }>, shadow = false): T.InstancedMesh {
@@ -96,6 +100,7 @@ export class Devices {
   private next = 0;
   private dirty = true;
   private key = '';
+  private look = '';
 
   constructor(private stage: Stage, list: MapDevice[], place: (d: MapDevice) => Spot, halos: boolean, private reach: number) {
     this.order = list;
@@ -164,8 +169,10 @@ export class Devices {
       if (this.rocks.has(d.ip)) continue;
       const s = this.spots.get(d.ip)!, { mesh, time } = emberRock(0.95 * s.size, 5);
       mesh.position.copy(s.at).y += 1.05 * s.size;
+      mesh.layers.set(LIVELY);
       const light = new T.PointLight('#ff3a2a', 24, 14, 1.7);
       light.position.copy(mesh.position).add(v3(0, 0.9, 0.9));
+      light.layers.enable(LIVELY);
       this.group.add(mesh, light);
       this.rocks.set(d.ip, { mesh, time, light });
     }
@@ -181,7 +188,10 @@ export class Devices {
     }
     this.rings.count = n;
     this.rings.instanceMatrix.needsUpdate = true;
-    this.dirty = true;
+    /* Only what can be seen makes a new picture necessary. */
+    const look = this.order.map((d) => `${lightOf(d).getHex()}${d.cut}${d.measured}`).join();
+    if (look !== this.look) this.dirty = true;
+    this.look = look;
   }
 
   /** Only these stay bright; null: all */
@@ -232,7 +242,7 @@ export class Devices {
     if (!this.dirty && key === this.key) return;
     this.key = key;
     this.dirty = false;
-    this.stage.shadows();
+    this.stage.changed();
     const o = new T.Object3D(), c = new T.Color();
     const write = (m: T.InstancedMesh, list: MapDevice[], color: (d: MapDevice) => T.Color) => {
       list.forEach((d, i) => {
@@ -256,7 +266,7 @@ export class Devices {
       write(s.far[1], rest, lightOf);
     }
     if (this.halos)
-      write(this.halos, this.order.filter((d) => !d.cut), (d) => (d.attack >= SUSPICIOUS ? lightOf(d) : !d.measured ? new T.Color('#1a1a1d') : glow(BRAND.ash, Math.min(0.82, 0.3 + Math.log10(1 + (d.traffic * 8) / 1e4) * 0.22))));
+      write(this.halos, this.order.filter((d) => !d.cut), (d) => (d.attack >= SUSPICIOUS ? lightOf(d) : !d.measured ? new T.Color('#1a1a1d') : glow(BRAND.ash, Math.min(0.82, 0.3 + busyness(d) * 0.22))));
   }
 }
 
@@ -266,17 +276,19 @@ export function attackArc(from: T.Vector3, to: T.Vector3, over: T.Vector3, cut: 
   const uniforms = { uTime: { value: 0 }, uHot: { value: new T.Color(BRAND.crimson) }, uTip: { value: new T.Color(BRAND.amber) }, uAsh: { value: new T.Color('#5a5753') }, uCut: { value: cut ? 0.5 : 0 } };
   const mat = new T.ShaderMaterial({
     uniforms, transparent: true, depthWrite: false,
-    vertexShader: 'varying vec2 vAt;void main(){vAt=uv;gl_Position=projectionMatrix*modelViewMatrix*vec4(position,1.);}',
-    fragmentShader: `varying vec2 vAt;uniform float uTime,uCut;uniform vec3 uHot,uTip,uAsh;void main(){float x=vAt.x;
+    vertexShader: 'varying vec2 vAt;varying vec3 vN,vE;void main(){vAt=uv;vec4 p=modelViewMatrix*vec4(position,1.);vN=normalMatrix*normal;vE=-p.xyz;gl_Position=projectionMatrix*p;}',
+    fragmentShader: `varying vec2 vAt;varying vec3 vN,vE;uniform float uTime,uCut;uniform vec3 uHot,uTip,uAsh;void main(){float x=vAt.x;
       if(uCut>0.&&x>uCut&&x<uCut+.07)discard;
       bool dead=uCut>0.&&x>=uCut+.07;
       float p=pow(fract(x*3.-uTime*.9),6.);
       vec3 c=dead?uAsh*.55:mix(uHot,uTip,p*.7)*(2.*(.55+p*1.6));
       if(uCut>0.&&!dead)c+=uTip*4.*smoothstep(.05,.0,uCut-x);
-      gl_FragColor=vec4(c,dead?.75:.96);}`,
+      float soft=smoothstep(.0,.55,abs(dot(normalize(vN),normalize(vE))));   /* no hard edge */
+      gl_FragColor=vec4(c,(dead?.75:.96)*soft);}`,
   });
   const mesh = new T.Mesh(new T.TubeGeometry(curve, 90, width, 6), mat);
   mesh.renderOrder = 5;
+  mesh.layers.set(LIVELY);
   return { mesh, time: uniforms.uTime };
 }
 
@@ -309,6 +321,7 @@ export class Streams {
     g.setAttribute('color', new T.BufferAttribute(rgb, 3));
     this.mesh = new T.Points(g, new T.PointsMaterial({ size, vertexColors: true, map: softDot(), transparent: true, depthWrite: false, blending: T.AdditiveBlending }));
     this.mesh.frustumCulled = false;
+    this.mesh.layers.set(LIVELY);
     this.frame(0);
   }
 

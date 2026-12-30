@@ -1,15 +1,16 @@
 /*
  * The stage of the 3D map: renderer, light that blooms, camera, name tags. What
- * stands on it comes from the two views. It keeps its frame rate by itself: when
- * frames take too long it draws fewer pixels, and more again when there is room.
+ * stands on it comes from the two views. A picture that stands still is always as
+ * sharp as the screen. Only while the camera moves, and only when the card is too
+ * slow for all pixels, it draws fewer.
  */
 import * as T from 'three';
 import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
 import { EffectComposer } from 'three/examples/jsm/postprocessing/EffectComposer.js';
 import { OutputPass } from 'three/examples/jsm/postprocessing/OutputPass.js';
-import { RenderPass } from 'three/examples/jsm/postprocessing/RenderPass.js';
 import { UnrealBloomPass } from 'three/examples/jsm/postprocessing/UnrealBloomPass.js';
 import { studioEnvironment } from './deviceModels';
+import { LIVELY, ScenePass } from './scenePass';
 
 export const v3 = (x = 0, y = 0, z = 0) => new T.Vector3(x, y, z);
 export const glow = (color: string, power: number) => new T.Color(color).multiplyScalar(power);
@@ -56,7 +57,14 @@ export class Stage {
 
   private composer: EffectComposer;
   private bloom: UnrealBloomPass;
+  private scenePass: ScenePass;
+  /** pixels drawn per CSS pixel: now, and while the camera moves */
   private ratio: number;
+  private quick: number;
+  private moving = false;
+  private movedAt = 0;
+  private lastAt = v3();
+  private lastTurn = new T.Quaternion();
   private flight: { t0: number; ms: number; p: [T.Vector3, T.Vector3]; l: [T.Vector3, T.Vector3] } | null = null;
   private lens: Lens | null = null;
   private free = { left: 0, right: 0, top: 0, bottom: 0 };
@@ -64,8 +72,6 @@ export class Stage {
   private observer: ResizeObserver;
   private last = performance.now();
   private slow: number[] = [];
-  private good = 0;
-  private patience = 3;
   private born = performance.now();
   private nextTags = 0;
   private dead = false;
@@ -74,7 +80,8 @@ export class Stage {
     this.renderer = new T.WebGLRenderer({ antialias: false, powerPreference: 'high-performance' });
     const r = this.renderer;
     this.rich = strongGpu(r.getContext());
-    this.ratio = Math.min(window.devicePixelRatio, this.rich ? 1.5 : 1) * (this.rich ? 1 : 0.85);
+    this.ratio = this.sharp();
+    this.quick = this.rich ? this.ratio : Math.min(1, this.ratio);
     r.shadowMap.enabled = true;
     r.shadowMap.autoUpdate = false;   /* nothing that throws one moves by itself */
     r.toneMapping = T.ACESFilmicToneMapping;
@@ -83,15 +90,17 @@ export class Stage {
     this.scene.background = new T.Color('#0A0A0C');
     this.scene.environment = studioEnvironment(r);
     this.camera.layers.enable(1);
+    this.camera.layers.enable(LIVELY);
 
     this.controls = new OrbitControls(this.camera, r.domElement);
-    Object.assign(this.controls, { enableDamping: true, dampingFactor: 0.07, maxPolarAngle: 1.5, minDistance: 4, maxDistance: 190, zoomToCursor: true });
+    Object.assign(this.controls, { enableDamping: true, dampingFactor: 0.12, maxPolarAngle: 1.5, minDistance: 4, maxDistance: 190, zoomToCursor: true });
     this.controls.addEventListener('start', () => (this.flight = null));
 
     const target = new T.WebGLRenderTarget(4, 4, { type: T.HalfFloatType, samples: this.rich ? 4 : 0 });
     this.composer = new EffectComposer(r, target);
     this.bloom = new UnrealBloomPass(new T.Vector2(4, 4), 0.5, 0.6, 0.85);
-    this.composer.addPass(new RenderPass(this.scene, this.camera));
+    this.scenePass = new ScenePass(this.scene, this.camera, this.rich);
+    this.composer.addPass(this.scenePass);
     this.composer.addPass(this.bloom);
     this.composer.addPass(new OutputPass());
 
@@ -100,9 +109,15 @@ export class Stage {
     this.resize();
   }
 
-  /** Something stands elsewhere: draw the shadows once more. */
-  shadows() {
+  /** What the screen has. Beyond twice the CSS pixels nobody sees a difference. */
+  private sharp() {
+    return Math.min(window.devicePixelRatio, 2);
+  }
+
+  /** Something that does not move by itself looks different now: draw it and its shadow once more. */
+  changed() {
     this.renderer.shadowMap.needsUpdate = true;
+    this.scenePass.stale = true;
   }
 
   setLens(l: Lens) {
@@ -124,11 +139,12 @@ export class Stage {
 
   private resize() {
     const w = Math.max(1, this.box.clientWidth), h = Math.max(1, this.box.clientHeight), f = this.free;
+    this.ratio = this.moving ? Math.min(this.quick, this.sharp()) : this.sharp();
     this.renderer.setPixelRatio(this.ratio);
     this.renderer.setSize(w, h);
     this.composer.setPixelRatio(this.ratio);
     this.composer.setSize(w, h);
-    if (!this.rich) this.bloom.setSize((w * this.ratio) / 2, (h * this.ratio) / 2);
+    this.bloom.setSize(w * (this.rich ? this.ratio : 0.5), h * (this.rich ? this.ratio : 0.5));   /* a glow has no edges to lose */
     this.camera.aspect = w / h;
     this.camera.setViewOffset(w, h, (f.right - f.left) / 2, (f.bottom - f.top) / 2, w, h);
     this.camera.updateProjectionMatrix();
@@ -174,29 +190,36 @@ export class Stage {
     }
     this.controls.update();
     this.onFrame(this.time, dt);
+    this.camera.updateMatrixWorld();
+    /* The camera glides to a stop for a long time. Less than half a pixel is standing still. */
+    const c = this.camera, pixel = (c.fov * Math.PI) / 180 / this.box.clientHeight / 2;
+    if (c.position.distanceTo(this.lastAt) > c.position.distanceTo(this.controls.target) * pixel || c.quaternion.angleTo(this.lastTurn) > pixel) {
+      this.lastAt.copy(c.position);
+      this.lastTurn.copy(c.quaternion);
+      this.movedAt = now;
+      this.scenePass.stale = true;
+    }
+    const moving = now - this.movedAt < 100;
+    if (moving !== this.moving) {
+      this.moving = moving;
+      this.slow = [];
+      if (this.quick !== this.sharp()) this.resize();
+    }
+    /* A strong card draws everything anew each time: its glass bends what moves behind it. */
+    this.scenePass.still = !moving && !this.rich;
     this.renderer.info.reset();
     this.composer.render();
     this.placeTags(now);
 
     /* A tab that was in the background has one long frame: that says nothing. */
-    if (ms > 400) return;
+    if (!moving || ms > 400 || now - this.born < 2500) return;
     this.slow.push(ms);
-    if (this.slow.length < 50) return;
-    /* The middle one: a single long frame, when new data arrives, is no reason. */
-    const each = this.slow.sort((a, b) => a - b)[25];
+    if (this.slow.length < 24) return;
+    const each = this.slow.sort((a, b) => a - b)[12], old = this.quick;
     this.slow = [];
-    /* While shaders are being built the frames are slow whatever the size. */
-    if (now - this.born < 2500) return;
-    const most = Math.min(window.devicePixelRatio, 1.5) * (this.rich ? 1 : 0.85), old = this.ratio;
-    if (each > 18.4) {
-      if (this.good < 0) this.patience = Math.min(40, this.patience * 2);   /* the last step up was one too many */
-      this.good = 0;
-      this.ratio = Math.max(0.6, this.ratio * (each > 26 ? 0.84 : 0.93));
-    } else if (++this.good > this.patience && this.ratio < most) {
-      this.good = -1;
-      this.ratio = Math.min(most, this.ratio * 1.07);
-    }
-    if (old !== this.ratio) this.resize();
+    if (each > 22) this.quick = Math.max(1, this.quick * 0.88);
+    else if (each < 14) this.quick = Math.min(this.sharp(), this.quick * 1.1);
+    if (Math.abs(old - this.quick) > 0.01) this.resize();
   };
 
   setTags(tags: Tag[]) {
@@ -242,13 +265,13 @@ export class Stage {
         if (show !== t.shown || t.el.style.visibility === '') t.el.style.visibility = show ? 'visible' : 'hidden';
         t.shown = show;
       }
-      if (t.shown) t.el.style.transform = `translate(${x.toFixed(1)}px,${y.toFixed(1)}px)`;
+      if (t.shown) t.el.style.transform = `translate(${Math.round(x)}px,${Math.round(y)}px)`;
     }
   }
 
   stats() {
     const i = this.renderer.info.render;
-    return { calls: i.calls, triangles: i.triangles, ratio: +this.ratio.toFixed(2), rich: this.rich };
+    return { calls: i.calls, triangles: i.triangles, ratio: +this.ratio.toFixed(2), quick: +this.quick.toFixed(2), still: this.scenePass.still, rich: this.rich };
   }
 
   dispose() {
@@ -260,6 +283,7 @@ export class Stage {
     disposeTree(this.scene);
     this.scene.environment?.dispose();
     this.bloom.dispose();
+    this.scenePass.dispose();
     this.composer.dispose();
     this.renderer.dispose();
     this.renderer.forceContextLoss();
