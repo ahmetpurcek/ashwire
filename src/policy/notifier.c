@@ -130,6 +130,17 @@ static void cfg_load_locked(void) {
     if (g_cfg.smtp_port <= 0) g_cfg.smtp_port = 587;
 }
 
+static void cfg_san(const char *in, char *out, size_t sz) {
+    if (!out || sz == 0) return;
+    size_t j = 0;
+    for (size_t i = 0; in && in[i] && j + 1 < sz; i++) {
+        unsigned char c = (unsigned char)in[i];
+        if (c == '\r' || c == '\n' || c == '\0') continue;
+        out[j++] = (char)c;
+    }
+    out[j] = '\0';
+}
+
 static int cfg_save_locked(void) {
     if (demo_is_active()) return 0;
     char d[512], p[512], tmp[528];
@@ -139,22 +150,31 @@ static int cfg_save_locked(void) {
     snprintf(tmp, sizeof(tmp), "%s.tmp", p);
     FILE *f = ash_fopen_private(tmp, "w");
     if (!f) return -1;
+    char s1[256], s2[256], s3[256], s4[256], s5[256];
     fprintf(f, "# Ashwire Notifier & SIEM config (chmod 600)\n");
     fprintf(f, "enabled=%d\ntrig_crit_high=%d\ntrig_new_mac=%d\ntrig_crit_cve=%d\ntrig_aegis=%d\n",
             g_cfg.enabled, g_cfg.trig_crit_high, g_cfg.trig_new_mac, g_cfg.trig_crit_cve, g_cfg.trig_aegis);
     fprintf(f, "rate_limit_per_min=%d\n", g_cfg.rate_limit_per_min);
-    fprintf(f, "tg_enabled=%d\ntg_bot_token=%s\ntg_chat_id=%s\n",
-            g_cfg.tg_enabled, g_cfg.tg_bot_token, g_cfg.tg_chat_id);
-    fprintf(f, "slack_enabled=%d\nslack_webhook=%s\n", g_cfg.slack_enabled, g_cfg.slack_webhook);
-    fprintf(f, "discord_enabled=%d\ndiscord_webhook=%s\n", g_cfg.discord_enabled, g_cfg.discord_webhook);
+    cfg_san(g_cfg.tg_bot_token, s1, sizeof(s1)); cfg_san(g_cfg.tg_chat_id, s2, sizeof(s2));
+    fprintf(f, "tg_enabled=%d\ntg_bot_token=%s\ntg_chat_id=%s\n", g_cfg.tg_enabled, s1, s2);
+    cfg_san(g_cfg.slack_webhook, s1, sizeof(s1));
+    fprintf(f, "slack_enabled=%d\nslack_webhook=%s\n", g_cfg.slack_enabled, s1);
+    cfg_san(g_cfg.discord_webhook, s1, sizeof(s1));
+    fprintf(f, "discord_enabled=%d\ndiscord_webhook=%s\n", g_cfg.discord_enabled, s1);
+    cfg_san(g_cfg.webhook_url, s1, sizeof(s1)); cfg_san(g_cfg.webhook_header, s2, sizeof(s2));
+    cfg_san(g_cfg.webhook_hmac, s3, sizeof(s3));
     fprintf(f, "webhook_enabled=%d\nwebhook_url=%s\nwebhook_header=%s\nwebhook_hmac=%s\n",
-            g_cfg.webhook_enabled, g_cfg.webhook_url, g_cfg.webhook_header, g_cfg.webhook_hmac);
+            g_cfg.webhook_enabled, s1, s2, s3);
+    cfg_san(g_cfg.smtp_host, s1, sizeof(s1)); cfg_san(g_cfg.smtp_user, s2, sizeof(s2));
+    cfg_san(g_cfg.smtp_pass, s3, sizeof(s3)); cfg_san(g_cfg.smtp_from, s4, sizeof(s4));
+    cfg_san(g_cfg.smtp_to, s5, sizeof(s5));
     fprintf(f, "smtp_enabled=%d\nsmtp_host=%s\nsmtp_port=%d\nsmtp_user=%s\nsmtp_pass=%s\nsmtp_from=%s\nsmtp_to=%s\n",
-            g_cfg.smtp_enabled, g_cfg.smtp_host, g_cfg.smtp_port, g_cfg.smtp_user,
-            g_cfg.smtp_pass, g_cfg.smtp_from, g_cfg.smtp_to);
+            g_cfg.smtp_enabled, s1, g_cfg.smtp_port, s2, s3, s4, s5);
+    cfg_san(g_cfg.syslog_host, s1, sizeof(s1));
     fprintf(f, "syslog_enabled=%d\nsyslog_host=%s\nsyslog_port=%d\nsyslog_tcp=%d\n",
-            g_cfg.syslog_enabled, g_cfg.syslog_host, g_cfg.syslog_port, g_cfg.syslog_tcp);
-    fprintf(f, "jsonl_enabled=%d\njsonl_path=%s\n", g_cfg.jsonl_enabled, g_cfg.jsonl_path);
+            g_cfg.syslog_enabled, s1, g_cfg.syslog_port, g_cfg.syslog_tcp);
+    cfg_san(g_cfg.jsonl_path, s1, sizeof(s1));
+    fprintf(f, "jsonl_enabled=%d\njsonl_path=%s\n", g_cfg.jsonl_enabled, s1);
     fclose(f);
     if (rename(tmp, p) != 0) { unlink(tmp); return -1; }
     return 0;
@@ -308,6 +328,29 @@ static int http_post_json(const char *url, const char *body,
     return -1;
 }
 
+static void cef_esc_hdr(const char *in, char *out, size_t sz) {
+    size_t j = 0;
+    for (size_t i = 0; in && in[i] && j + 2 < sz; i++) {
+        unsigned char c = (unsigned char)in[i];
+        if (c == '|' || c == '\\') { out[j++] = '\\'; out[j++] = (char)c; }
+        else if (c == '\r' || c == '\n') { out[j++] = ' '; }
+        else if (c >= 32) { out[j++] = (char)c; }
+    }
+    out[j] = '\0';
+}
+
+static void cef_esc_ext(const char *in, char *out, size_t sz) {
+    size_t j = 0;
+    for (size_t i = 0; in && in[i] && j + 2 < sz; i++) {
+        unsigned char c = (unsigned char)in[i];
+        if (c == '=' || c == '\\') { out[j++] = '\\'; out[j++] = (char)c; }
+        else if (c == '\n') { out[j++] = '\\'; out[j++] = 'n'; }
+        else if (c == '\r') { out[j++] = ' '; }
+        else if (c >= 32) { out[j++] = (char)c; }
+    }
+    out[j] = '\0';
+}
+
 static int send_syslog_cef(const NotifierConfig *c, const NotifItem *it) {
     if (!c->syslog_host[0] || c->syslog_port <= 0) return -1;
     int sev_num = 3;
@@ -322,15 +365,18 @@ static int send_syslog_cef(const NotifierConfig *c, const NotifItem *it) {
     gmtime_r(&it->ts, &gtm);
     strftime(ts_iso, sizeof(ts_iso), "%Y-%m-%dT%H:%M:%SZ", &gtm);
 
+    char htitle[256], esrc[96], edst[96], edet[512];
+    cef_esc_hdr(it->title, htitle, sizeof(htitle));
+    cef_esc_ext(it->src_ip[0] ? it->src_ip : "-", esrc, sizeof(esrc));
+    cef_esc_ext(it->dst_ip[0] ? it->dst_ip : "-", edst, sizeof(edst));
+    cef_esc_ext(it->detail, edet, sizeof(edet));
+
     /* RFC 5424 + ArcSight CEF:0 payload (Wazuh / Splunk / Elastic / QRadar) */
-    char msg[1024];
+    char msg[1280];
     int mlen = snprintf(msg, sizeof(msg),
         "<132>1 %s ashwire-soc ashwire - - - "
         "CEF:0|Ashwire|AshwireSOC|1.0|%d|%s|%d|src=%s dst=%s msg=%s\n",
-        ts_iso, (int)it->kind, it->title, sev_num,
-        it->src_ip[0] ? it->src_ip : "-",
-        it->dst_ip[0] ? it->dst_ip : "-",
-        it->detail);
+        ts_iso, (int)it->kind, htitle, sev_num, esrc, edst, edet);
     if (mlen <= 0) return -1;
 
     char pstr[16];
@@ -371,57 +417,216 @@ static int append_jsonl(const NotifierConfig *c, const NotifItem *it) {
     }
     FILE *f = ash_fopen_private(c->jsonl_path, "a");
     if (!f) return -1;
-    char et[256], ed[512];
+    char et[256], ed[512], esev[32], esrc[96], edst[96];
     json_esc(it->title, et, sizeof(et));
     json_esc(it->detail, ed, sizeof(ed));
+    json_esc(it->severity, esev, sizeof(esev));
+    json_esc(it->src_ip, esrc, sizeof(esrc));
+    json_esc(it->dst_ip, edst, sizeof(edst));
     fprintf(f,
         "{\"ts\":%lld,\"kind\":%d,\"severity\":\"%s\",\"title\":\"%s\","
         "\"src_ip\":\"%s\",\"dst_ip\":\"%s\",\"detail\":\"%s\"}\n",
-        (long long)it->ts, (int)it->kind, it->severity, et,
-        it->src_ip, it->dst_ip, ed);
+        (long long)it->ts, (int)it->kind, esev, et, esrc, edst, ed);
     fclose(f);
     chmod(c->jsonl_path, 0600);
     return 0;
 }
 
+static void smtp_b64(const unsigned char *in, size_t len, char *out, size_t outsz) {
+    static const char tbl[] = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    size_t o = 0;
+    for (size_t i = 0; i < len && o + 4 < outsz; i += 3) {
+        unsigned v = ((unsigned)in[i]) << 16;
+        if (i + 1 < len) v |= ((unsigned)in[i + 1]) << 8;
+        if (i + 2 < len) v |= (unsigned)in[i + 2];
+        out[o++] = tbl[(v >> 18) & 63];
+        out[o++] = tbl[(v >> 12) & 63];
+        out[o++] = (i + 1 < len) ? tbl[(v >> 6) & 63] : '=';
+        out[o++] = (i + 2 < len) ? tbl[v & 63] : '=';
+    }
+    out[o] = '\0';
+}
+
+static int smtp_rw_send(int fd, void *ssl_ptr, const char *s, size_t len) {
+#ifdef HAVE_OPENSSL
+    if (ssl_ptr) return (SSL_write((SSL *)ssl_ptr, s, (int)len) == (int)len) ? 0 : -1;
+#else
+    (void)ssl_ptr;
+#endif
+    return (send(fd, s, len, MSG_NOSIGNAL) == (ssize_t)len) ? 0 : -1;
+}
+
+static int smtp_rw_read(int fd, void *ssl_ptr, char *buf, size_t sz) {
+    if (!buf || sz < 4) return -1;
+    size_t used = 0;
+    buf[0] = '\0';
+    for (int iter = 0; iter < 16 && used + 1 < sz; iter++) {
+        int n;
+#ifdef HAVE_OPENSSL
+        if (ssl_ptr) n = SSL_read((SSL *)ssl_ptr, buf + used, (int)(sz - 1 - used));
+        else
+#endif
+        n = (int)recv(fd, buf + used, sz - 1 - used, 0);
+        if (n <= 0) break;
+        used += (size_t)n;
+        buf[used] = '\0';
+        /* Check if the last complete line ends SMTP multi-line reply (NNN<space>...) */
+        char *last = buf;
+        for (char *p = buf; *p; p++)
+            if (*p == '\n' && p[1] != '\0') last = p + 1;
+        if (strlen(last) >= 4 && last[3] == ' ' && strchr(last, '\n')) break;
+    }
+    return used >= 3 ? atoi(buf) : -1;
+}
+
+static void smtp_san_hdr(const char *in, char *out, size_t sz) {
+    size_t j = 0;
+    for (size_t i = 0; in && in[i] && j + 1 < sz; i++) {
+        unsigned char c = (unsigned char)in[i];
+        if (c == '\r' || c == '\n') out[j++] = ' ';
+        else if (c >= 32 && c < 127) out[j++] = (char)c;
+    }
+    out[j] = '\0';
+}
+
+static void smtp_dot_stuff(const char *in, char *out, size_t sz) {
+    size_t j = 0;
+    int bol = 1;
+    for (size_t i = 0; in && in[i] && j + 3 < sz; i++) {
+        unsigned char c = (unsigned char)in[i];
+        if (c == '\r') continue;
+        if (bol && c == '.') out[j++] = '.';
+        if (c == '\n') { out[j++] = '\r'; out[j++] = '\n'; bol = 1; }
+        else { out[j++] = (char)c; bol = 0; }
+    }
+    out[j] = '\0';
+}
+
 static int send_smtp_alert(const NotifierConfig *c, const NotifItem *it) {
     if (!c->smtp_host[0] || !c->smtp_to[0] || !c->smtp_from[0]) return -1;
-    int fd = tcp_connect_timeout(c->smtp_host, c->smtp_port > 0 ? c->smtp_port : 587, 5);
-    if (fd < 0) return -1;
-    char buf[512];
-    if (recv(fd, buf, sizeof(buf) - 1, 0) <= 0) { close(fd); return -1; }
-    const char *ehlo = "EHLO ashwire.local\r\n";
-    send(fd, ehlo, strlen(ehlo), MSG_NOSIGNAL);
-    recv(fd, buf, sizeof(buf) - 1, 0);
+    char sfrom[128], sto[128], stitle[160], ssev[24], ssrc[64], sdst[64], sdet[384];
+    smtp_san_hdr(c->smtp_from, sfrom, sizeof(sfrom));
+    smtp_san_hdr(c->smtp_to, sto, sizeof(sto));
+    smtp_san_hdr(it->title, stitle, sizeof(stitle));
+    smtp_san_hdr(it->severity, ssev, sizeof(ssev));
+    smtp_san_hdr(it->src_ip, ssrc, sizeof(ssrc));
+    smtp_san_hdr(it->dst_ip, sdst, sizeof(sdst));
+    smtp_dot_stuff(it->detail, sdet, sizeof(sdet));
+    if (!sfrom[0] || !sto[0]) return -1;
 
-    /* Minimal SMTP MAIL/RCPT/DATA (works on local relay / unauth MTA; STARTTLS when supported) */
-    char cmd[512];
-    snprintf(cmd, sizeof(cmd), "MAIL FROM:<%s>\r\n", c->smtp_from);
-    send(fd, cmd, strlen(cmd), MSG_NOSIGNAL);
-    if (recv(fd, buf, sizeof(buf) - 1, 0) <= 0) { close(fd); return -1; }
-    snprintf(cmd, sizeof(cmd), "RCPT TO:<%s>\r\n", c->smtp_to);
-    send(fd, cmd, strlen(cmd), MSG_NOSIGNAL);
-    if (recv(fd, buf, sizeof(buf) - 1, 0) <= 0) { close(fd); return -1; }
-    send(fd, "DATA\r\n", 6, MSG_NOSIGNAL);
-    if (recv(fd, buf, sizeof(buf) - 1, 0) <= 0) { close(fd); return -1; }
-    char body[1024];
-    snprintf(body, sizeof(body),
-        "From: %s\r\nTo: %s\r\nSubject: [Ashwire %s] %s\r\n\r\n"
+    int port = c->smtp_port > 0 ? c->smtp_port : 587;
+    int fd = tcp_connect_timeout(c->smtp_host, port, 5);
+    if (fd < 0) return -1;
+
+    void *ssl_ptr = NULL;
+#ifdef HAVE_OPENSSL
+    SSL_CTX *ctx = NULL;
+    SSL *ssl = NULL;
+#endif
+    char buf[1024];
+    int ok = -1;
+
+    if (smtp_rw_read(fd, ssl_ptr, buf, sizeof(buf)) != 220) goto done;
+    if (smtp_rw_send(fd, ssl_ptr, "EHLO ashwire.local\r\n", 20) != 0) goto done;
+    if (smtp_rw_read(fd, ssl_ptr, buf, sizeof(buf)) != 250) goto done;
+
+#ifdef HAVE_OPENSSL
+    /* Upgrade to TLS via STARTTLS when advertised by the server */
+    if (strstr(buf, "STARTTLS") != NULL) {
+        if (smtp_rw_send(fd, ssl_ptr, "STARTTLS\r\n", 10) != 0) goto done;
+        if (smtp_rw_read(fd, ssl_ptr, buf, sizeof(buf)) != 220) goto done;
+        ctx = SSL_CTX_new(TLS_client_method());
+        if (!ctx) goto done;
+        SSL_CTX_set_default_verify_paths(ctx);
+        SSL_CTX_set_verify(ctx, SSL_VERIFY_PEER, NULL);
+        ssl = SSL_new(ctx);
+        if (!ssl) goto done;
+        SSL_set_tlsext_host_name(ssl, c->smtp_host);
+        struct in_addr ip4_chk;
+        struct in6_addr ip6_chk;
+        if (inet_pton(AF_INET, c->smtp_host, &ip4_chk) == 1 || inet_pton(AF_INET6, c->smtp_host, &ip6_chk) == 1)
+            X509_VERIFY_PARAM_set1_ip_asc(SSL_get0_param(ssl), c->smtp_host);
+        else
+            SSL_set1_host(ssl, c->smtp_host);
+        SSL_set_fd(ssl, fd);
+        if (SSL_connect(ssl) != 1 || SSL_get_verify_result(ssl) != X509_V_OK) goto done;
+        ssl_ptr = ssl;
+        if (smtp_rw_send(fd, ssl_ptr, "EHLO ashwire.local\r\n", 20) != 0) goto done;
+        if (smtp_rw_read(fd, ssl_ptr, buf, sizeof(buf)) != 250) goto done;
+    }
+#endif
+
+    /* Authenticate when smtp_user / smtp_pass are configured */
+    if (c->smtp_user[0] && c->smtp_pass[0]) {
+        if (strstr(buf, "PLAIN") != NULL) {
+            unsigned char raw[320];
+            size_t ulen = strlen(c->smtp_user), plen = strlen(c->smtp_pass);
+            if (ulen + plen + 2 < sizeof(raw)) {
+                raw[0] = 0;
+                memcpy(raw + 1, c->smtp_user, ulen);
+                raw[1 + ulen] = 0;
+                memcpy(raw + 2 + ulen, c->smtp_pass, plen);
+                char b64[512], acmd[600];
+                smtp_b64(raw, 2 + ulen + plen, b64, sizeof(b64));
+                int al = snprintf(acmd, sizeof(acmd), "AUTH PLAIN %s\r\n", b64);
+                if (al <= 0 || smtp_rw_send(fd, ssl_ptr, acmd, (size_t)al) != 0) goto done;
+                if (smtp_rw_read(fd, ssl_ptr, buf, sizeof(buf)) != 235) goto done;
+            }
+        } else {
+            char b64u[256], b64p[256], acmd[320];
+            smtp_b64((const unsigned char *)c->smtp_user, strlen(c->smtp_user), b64u, sizeof(b64u));
+            smtp_b64((const unsigned char *)c->smtp_pass, strlen(c->smtp_pass), b64p, sizeof(b64p));
+            if (smtp_rw_send(fd, ssl_ptr, "AUTH LOGIN\r\n", 12) != 0) goto done;
+            if (smtp_rw_read(fd, ssl_ptr, buf, sizeof(buf)) != 334) goto done;
+            int al = snprintf(acmd, sizeof(acmd), "%s\r\n", b64u);
+            if (al <= 0 || smtp_rw_send(fd, ssl_ptr, acmd, (size_t)al) != 0) goto done;
+            if (smtp_rw_read(fd, ssl_ptr, buf, sizeof(buf)) != 334) goto done;
+            al = snprintf(acmd, sizeof(acmd), "%s\r\n", b64p);
+            if (al <= 0 || smtp_rw_send(fd, ssl_ptr, acmd, (size_t)al) != 0) goto done;
+            if (smtp_rw_read(fd, ssl_ptr, buf, sizeof(buf)) != 235) goto done;
+        }
+    }
+
+    char cmd[320];
+    int cl = snprintf(cmd, sizeof(cmd), "MAIL FROM:<%s>\r\n", sfrom);
+    if (cl <= 0 || smtp_rw_send(fd, ssl_ptr, cmd, (size_t)cl) != 0) goto done;
+    if (smtp_rw_read(fd, ssl_ptr, buf, sizeof(buf)) != 250) goto done;
+
+    cl = snprintf(cmd, sizeof(cmd), "RCPT TO:<%s>\r\n", sto);
+    if (cl <= 0 || smtp_rw_send(fd, ssl_ptr, cmd, (size_t)cl) != 0) goto done;
+    int rcode = smtp_rw_read(fd, ssl_ptr, buf, sizeof(buf));
+    if (rcode != 250 && rcode != 251) goto done;
+
+    if (smtp_rw_send(fd, ssl_ptr, "DATA\r\n", 6) != 0) goto done;
+    if (smtp_rw_read(fd, ssl_ptr, buf, sizeof(buf)) != 354) goto done;
+
+    char body[1536];
+    int bl = snprintf(body, sizeof(body),
+        "From: <%s>\r\nTo: <%s>\r\nSubject: [Ashwire %s] %s\r\n\r\n"
         "Severity: %s\r\nSource: %s -> Target: %s\r\nDetail: %s\r\n.\r\n",
-        c->smtp_from, c->smtp_to, it->severity, it->title,
-        it->severity, it->src_ip, it->dst_ip, it->detail);
-    send(fd, body, strlen(body), MSG_NOSIGNAL);
-    int n = (int)recv(fd, buf, sizeof(buf) - 1, 0);
-    send(fd, "QUIT\r\n", 6, MSG_NOSIGNAL);
+        sfrom, sto, ssev, stitle, ssev, ssrc, sdst, sdet);
+    if (bl <= 0 || smtp_rw_send(fd, ssl_ptr, body, (size_t)bl) != 0) goto done;
+    if (smtp_rw_read(fd, ssl_ptr, buf, sizeof(buf)) == 250) ok = 0;
+    smtp_rw_send(fd, ssl_ptr, "QUIT\r\n", 6);
+
+done:
+#ifdef HAVE_OPENSSL
+    if (ssl) { SSL_shutdown(ssl); SSL_free(ssl); }
+    if (ctx) SSL_CTX_free(ctx);
+#endif
     close(fd);
-    return (n > 0 && buf[0] == '2') ? 0 : -1;
+    return ok;
 }
 
 static int dispatch_one(const NotifierConfig *c, const NotifItem *it,
                         int *ok_cnt, int *fail_cnt) {
-    char et[256], ed[512], payload[1536];
+    char et[256], ed[512], esev[32], esrc[96], edst[96], ech[128], payload[1792];
     json_esc(it->title, et, sizeof(et));
     json_esc(it->detail, ed, sizeof(ed));
+    json_esc(it->severity, esev, sizeof(esev));
+    json_esc(it->src_ip, esrc, sizeof(esrc));
+    json_esc(it->dst_ip, edst, sizeof(edst));
+    json_esc(c->tg_chat_id, ech, sizeof(ech));
     int attempted = 0;
 
     if (c->tg_enabled && c->tg_bot_token[0] && c->tg_chat_id[0]) {
@@ -431,7 +636,7 @@ static int dispatch_one(const NotifierConfig *c, const NotifItem *it,
                  c->tg_bot_token);
         snprintf(payload, sizeof(payload),
             "{\"chat_id\":\"%s\",\"text\":\"[Ashwire %s] %s\\n%s -> %s\\n%s\"}",
-            c->tg_chat_id, it->severity, et, it->src_ip, it->dst_ip, ed);
+            ech, esev, et, esrc, edst, ed);
         if (http_post_json(url, payload, NULL, NULL) == 0) (*ok_cnt)++; else (*fail_cnt)++;
     }
 
@@ -441,7 +646,7 @@ static int dispatch_one(const NotifierConfig *c, const NotifItem *it,
         snprintf(payload, sizeof(payload),
             "{\"attachments\":[{\"color\":\"%s\",\"title\":\"[Ashwire %s] %s\","
             "\"text\":\"%s -> %s | %s\"}]}",
-            col, it->severity, et, it->src_ip, it->dst_ip, ed);
+            col, esev, et, esrc, edst, ed);
         if (http_post_json(c->slack_webhook, payload, NULL, NULL) == 0) (*ok_cnt)++; else (*fail_cnt)++;
     }
 
@@ -450,7 +655,7 @@ static int dispatch_one(const NotifierConfig *c, const NotifItem *it,
         int dcol = (ash_sev_parse(it->severity) == ASH_SEV_CRITICAL) ? 15680580 : 16096779;
         snprintf(payload, sizeof(payload),
             "{\"embeds\":[{\"title\":\"[Ashwire %s] %s\",\"description\":\"%s -> %s\\n%s\",\"color\":%d}]}",
-            it->severity, et, it->src_ip, it->dst_ip, ed, dcol);
+            esev, et, esrc, edst, ed, dcol);
         if (http_post_json(c->discord_webhook, payload, NULL, NULL) == 0) (*ok_cnt)++; else (*fail_cnt)++;
     }
 
@@ -459,7 +664,7 @@ static int dispatch_one(const NotifierConfig *c, const NotifItem *it,
         snprintf(payload, sizeof(payload),
             "{\"source\":\"ashwire\",\"ts\":%lld,\"severity\":\"%s\",\"title\":\"%s\","
             "\"src_ip\":\"%s\",\"dst_ip\":\"%s\",\"detail\":\"%s\"}",
-            (long long)it->ts, it->severity, et, it->src_ip, it->dst_ip, ed);
+            (long long)it->ts, esev, et, esrc, edst, ed);
         if (http_post_json(c->webhook_url, payload, c->webhook_header, c->webhook_hmac) == 0)
             (*ok_cnt)++; else (*fail_cnt)++;
     }

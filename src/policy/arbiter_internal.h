@@ -24,4 +24,7 @@ const char *dc_ipt_path(void);
 /* arbiter.c: aktif yakalama arayuzunun adini kopyalar; 0 = basarili. */
 int dc_get_iface(char *out, size_t outsz);
 
+/* arbiter.c: verilen IP bu makinenin kendi adresi mi? */
+int dc_is_own_ip_str(const char *ip);
+
 #endif /* ARBITER_INTERNAL_H */

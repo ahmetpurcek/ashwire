@@ -198,7 +198,8 @@ int raw_inject_init(RawInject *ri, const char *iface) {
     memset(ri, 0, sizeof(*ri));
     ri->fd = -1;
     ri->fd_inet = -1;
-    ri->inited = 1;   /* yerel (AF_INET) teslim yolu iface olmasa da kullanilabilir */
+    ri->fd_inet6 = -1;
+    ri->inited = 1;   /* yerel (AF_INET/AF_INET6) teslim yolu iface olmasa da kullanilabilir */
     if (!iface || !iface[0] || strcmp(iface, "any") == 0) return -1;
     strncpy(ri->iface, iface, RI_IFACE_LEN - 1);
 
@@ -238,6 +239,10 @@ void raw_inject_close(RawInject *ri) {
     if (ri->fd_inet >= 0) {
         close(ri->fd_inet);
         ri->fd_inet = -1;
+    }
+    if (ri->fd_inet6 >= 0) {
+        close(ri->fd_inet6);
+        ri->fd_inet6 = -1;
     }
     ri->ok = 0;
 }
@@ -302,5 +307,191 @@ int raw_inject_send(RawInject *ri, const unsigned char *frame, int len) {
     memcpy(sll.sll_addr, frame, 6);
     ssize_t r = sendto(ri->fd, frame, (size_t)len, 0, (struct sockaddr *)&sll, sizeof(sll));
     return (r == (ssize_t)len) ? 0 : -1;
+}
+
+/* ==================================================================
+ *   IPv6 builders & injection
+ * ================================================================== */
+
+static unsigned short l4_checksum6(const char *src_ip, const char *dst_ip,
+                                   unsigned char next_hdr,
+                                   const unsigned char *l4, int l4_len) {
+    if (l4_len < 0 || 40 + l4_len > 4096 + 40) return 0;
+    unsigned char buf[40 + 4096];
+    struct in6_addr s, d;
+    if (inet_pton(AF_INET6, src_ip, &s) != 1) return 0;
+    if (inet_pton(AF_INET6, dst_ip, &d) != 1) return 0;
+    memcpy(buf, &s, 16);
+    memcpy(buf + 16, &d, 16);
+    buf[32] = (unsigned char)((l4_len >> 24) & 0xFF);
+    buf[33] = (unsigned char)((l4_len >> 16) & 0xFF);
+    buf[34] = (unsigned char)((l4_len >> 8) & 0xFF);
+    buf[35] = (unsigned char)(l4_len & 0xFF);
+    buf[36] = 0; buf[37] = 0; buf[38] = 0;
+    buf[39] = next_hdr;
+    memcpy(buf + 40, l4, (size_t)l4_len);
+    unsigned short c = ri_checksum16(buf, 40 + l4_len);
+    return (next_hdr == 17 && c == 0) ? 0xFFFF : c;
+}
+
+int ri_build_ipv6(unsigned char *out, int out_size,
+                  const char *src_ip, const char *dst_ip,
+                  unsigned char next_hdr, const unsigned char *payload, int payload_len) {
+    if (!out || payload_len < 0 || out_size < 40 + payload_len) return -1;
+    struct in6_addr s, d;
+    if (inet_pton(AF_INET6, src_ip, &s) != 1) return -1;
+    if (inet_pton(AF_INET6, dst_ip, &d) != 1) return -1;
+    memset(out, 0, 40);
+    out[0] = 0x60;                                    /* IPv6 version */
+    out[4] = (unsigned char)((payload_len >> 8) & 0xFF);
+    out[5] = (unsigned char)(payload_len & 0xFF);
+    out[6] = next_hdr;
+    out[7] = 64;                                      /* Hop Limit */
+    memcpy(out + 8, &s, 16);
+    memcpy(out + 24, &d, 16);
+    if (payload && payload_len > 0) memcpy(out + 40, payload, (size_t)payload_len);
+    return 40 + payload_len;
+}
+
+int ri_build_udp6(unsigned char *out, int out_size,
+                  const char *src_ip, const char *dst_ip,
+                  unsigned short sport, unsigned short dport,
+                  const unsigned char *payload, int payload_len) {
+    if (!out || payload_len < 0 || out_size < 8 + payload_len) return -1;
+    int l4 = 8 + payload_len;
+    out[0] = (unsigned char)(sport >> 8); out[1] = (unsigned char)(sport & 0xFF);
+    out[2] = (unsigned char)(dport >> 8); out[3] = (unsigned char)(dport & 0xFF);
+    out[4] = (unsigned char)(l4 >> 8);    out[5] = (unsigned char)(l4 & 0xFF);
+    out[6] = 0; out[7] = 0;
+    if (payload && payload_len > 0) memcpy(out + 8, payload, (size_t)payload_len);
+    unsigned short c = l4_checksum6(src_ip, dst_ip, 17, out, l4);
+    out[6] = (unsigned char)(c >> 8);
+    out[7] = (unsigned char)(c & 0xFF);
+    return l4;
+}
+
+int ri_build_tcp6(unsigned char *out, int out_size,
+                  const char *src_ip, const char *dst_ip,
+                  unsigned short sport, unsigned short dport,
+                  unsigned int seq, unsigned int ack, unsigned char flags,
+                  const unsigned char *payload, int payload_len) {
+    if (!out || payload_len < 0 || out_size < 20 + payload_len) return -1;
+    int l4 = 20 + payload_len;
+    memset(out, 0, 20);
+    out[0] = (unsigned char)(sport >> 8); out[1] = (unsigned char)(sport & 0xFF);
+    out[2] = (unsigned char)(dport >> 8); out[3] = (unsigned char)(dport & 0xFF);
+    out[4] = (unsigned char)((seq >> 24) & 0xFF); out[5] = (unsigned char)((seq >> 16) & 0xFF);
+    out[6] = (unsigned char)((seq >> 8) & 0xFF);  out[7] = (unsigned char)(seq & 0xFF);
+    out[8] = (unsigned char)((ack >> 24) & 0xFF); out[9] = (unsigned char)((ack >> 16) & 0xFF);
+    out[10] = (unsigned char)((ack >> 8) & 0xFF); out[11] = (unsigned char)(ack & 0xFF);
+    out[12] = 0x50;
+    out[13] = flags & 0x3F;
+    out[14] = 0xFF; out[15] = 0xFF;
+    if (payload && payload_len > 0) memcpy(out + 20, payload, (size_t)payload_len);
+    unsigned short c = l4_checksum6(src_ip, dst_ip, 6, out, l4);
+    out[16] = (unsigned char)(c >> 8);
+    out[17] = (unsigned char)(c & 0xFF);
+    return l4;
+}
+
+int ri_build_icmpv6(unsigned char *out, int out_size,
+                    const char *src_ip, const char *dst_ip,
+                    unsigned char type, unsigned char code,
+                    const unsigned char *body, int body_len) {
+    if (!out || body_len < 0 || out_size < 4 + body_len) return -1;
+    int l4 = 4 + body_len;
+    out[0] = type;
+    out[1] = code;
+    out[2] = 0; out[3] = 0;
+    if (body && body_len > 0) memcpy(out + 4, body, (size_t)body_len);
+    unsigned short c = l4_checksum6(src_ip, dst_ip, 58, out, l4);
+    out[2] = (unsigned char)(c >> 8);
+    out[3] = (unsigned char)(c & 0xFF);
+    return l4;
+}
+
+static int send_l4_v6(RawInject *ri,
+                      const unsigned char dst_mac[6], const unsigned char src_mac[6],
+                      const char *src_ip, const char *dst_ip, unsigned char next_hdr,
+                      const unsigned char *l4, int l4_len) {
+    unsigned char frame[14 + 40 + 4096];
+    if (l4_len < 0 || 14 + 40 + l4_len > (int)sizeof(frame)) return -1;
+    memcpy(frame, dst_mac, 6);
+    memcpy(frame + 6, src_mac, 6);
+    frame[12] = 0x86;
+    frame[13] = 0xDD;                                /* IPv6 ethertype */
+    int n = ri_build_ipv6(frame + 14, (int)sizeof(frame) - 14,
+                          src_ip, dst_ip, next_hdr, l4, l4_len);
+    if (n < 0) return -1;
+    return raw_inject_send(ri, frame, 14 + n);
+}
+
+int raw_inject_udp6(RawInject *ri,
+                    const unsigned char dst_mac[6], const unsigned char src_mac[6],
+                    const char *src_ip, const char *dst_ip,
+                    unsigned short sport, unsigned short dport,
+                    const unsigned char *payload, int payload_len) {
+    unsigned char l4[4096];
+    int n = ri_build_udp6(l4, (int)sizeof(l4), src_ip, dst_ip, sport, dport, payload, payload_len);
+    if (n < 0) return -1;
+    return send_l4_v6(ri, dst_mac, src_mac, src_ip, dst_ip, 17, l4, n);
+}
+
+int raw_inject_tcp6(RawInject *ri,
+                    const unsigned char dst_mac[6], const unsigned char src_mac[6],
+                    const char *src_ip, const char *dst_ip,
+                    unsigned short sport, unsigned short dport,
+                    unsigned int seq, unsigned int ack, unsigned char flags,
+                    const unsigned char *payload, int payload_len) {
+    unsigned char l4[4096];
+    int n = ri_build_tcp6(l4, (int)sizeof(l4), src_ip, dst_ip, sport, dport,
+                          seq, ack, flags, payload, payload_len);
+    if (n < 0) return -1;
+    return send_l4_v6(ri, dst_mac, src_mac, src_ip, dst_ip, 6, l4, n);
+}
+
+int raw_inject_ip6(RawInject *ri,
+                   const unsigned char dst_mac[6], const unsigned char src_mac[6],
+                   const char *src_ip, const char *dst_ip,
+                   unsigned char next_hdr,
+                   const unsigned char *payload, int payload_len) {
+    return send_l4_v6(ri, dst_mac, src_mac, src_ip, dst_ip, next_hdr, payload, payload_len);
+}
+
+int raw_inject_send_ip6(RawInject *ri, const char *src_ip, const char *dst_ip,
+                        unsigned char next_hdr,
+                        const unsigned char *payload, int payload_len) {
+    if (!ri || !src_ip || !dst_ip || !payload || payload_len <= 0) return -1;
+    if (ri->sink) {
+        unsigned char frame[14 + 40 + 4096];
+        if (40 + payload_len > (int)sizeof(frame) - 14) return -1;
+        memset(frame, 0, 12);
+        frame[12] = 0x86; frame[13] = 0xDD;
+        int n = ri_build_ipv6(frame + 14, (int)sizeof(frame) - 14,
+                              src_ip, dst_ip, next_hdr, payload, payload_len);
+        if (n < 0) return -1;
+        return ri->sink(ri->sink_ud, frame, 14 + n);
+    }
+    if (!ri->inited) return -1;
+    if (ri->fd_inet6 < 0) {
+        int fd = socket(AF_INET6, SOCK_RAW, IPPROTO_RAW);
+        if (fd < 0) return -1;
+        int on = 1;
+        if (setsockopt(fd, IPPROTO_IPV6, IPV6_HDRINCL, &on, sizeof(on)) != 0) {
+            close(fd);
+            return -1;
+        }
+        ri->fd_inet6 = fd;
+    }
+    unsigned char buf[40 + 4096];
+    int n = ri_build_ipv6(buf, (int)sizeof(buf), src_ip, dst_ip, next_hdr, payload, payload_len);
+    if (n < 0) return -1;
+    struct sockaddr_in6 din6;
+    memset(&din6, 0, sizeof(din6));
+    din6.sin6_family = AF_INET6;
+    if (inet_pton(AF_INET6, dst_ip, &din6.sin6_addr) != 1) return -1;
+    ssize_t r = sendto(ri->fd_inet6, buf, (size_t)n, 0,
+                       (struct sockaddr *)&din6, sizeof(din6));
+    return (r == (ssize_t)n) ? 0 : -1;
 }
 

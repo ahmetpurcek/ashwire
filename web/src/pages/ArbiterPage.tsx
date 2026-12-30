@@ -76,6 +76,7 @@ export function ArbiterPage({ isAdmin }: { isAdmin: boolean }) {
   const [bUser, setBUser] = useState('');
   const [bPass, setBPass] = useState('');
   const [bToken, setBToken] = useState('');
+  const [bTlsVerify, setBTlsVerify] = useState(true);
 
   const loadAll = useCallback(() => {
     api
@@ -512,15 +513,24 @@ export function ArbiterPage({ isAdmin }: { isAdmin: boolean }) {
                     <button
                       type="button"
                       className="btn btn-sm btn-ember"
-                      onClick={() =>
+                      onClick={async () => {
+                        if (
+                          !(await confirm({
+                            title: 'Clear all domain block rules?',
+                            description: `Remove all ${rules.length} active website block rules and restore access immediately?`,
+                            confirmLabel: 'Clear all',
+                            danger: true,
+                          }))
+                        )
+                          return;
                         api
                           .del('/api/arbiter/rules/all')
                           .then(() => {
                             push('All domain rules cleared');
                             loadAll();
                           })
-                          .catch((err) => push(err.message, 'error'))
-                      }
+                          .catch((err) => push(err.message, 'error'));
+                      }}
                     >
                       Clear all
                     </button>
@@ -601,7 +611,9 @@ export function ArbiterPage({ isAdmin }: { isAdmin: boolean }) {
                                         aria-label={`Remove rule for ${r.domain}`}
                                         onClick={() =>
                                           api
-                                            .del(`/api/arbiter/rules/${r.index}`)
+                                            .del(
+                                              `/api/arbiter/rules?ip=${encodeURIComponent(r.ip)}&domain=${encodeURIComponent(r.domain)}`,
+                                            )
                                             .then(() => {
                                               push(`Removed rule for ${r.domain}`);
                                               loadAll();
@@ -764,7 +776,23 @@ export function ArbiterPage({ isAdmin }: { isAdmin: boolean }) {
                           </td>
                           {isAdmin && (
                             <td className="cell-right">
-                              {!o.blocked && (
+                              {o.blocked ? (
+                                <button
+                                  type="button"
+                                  className="btn btn-sm btn-ghost"
+                                  onClick={() =>
+                                    api
+                                      .post('/api/arbiter/unblock', { ip: o.ip, domain: o.domain })
+                                      .then(() => {
+                                        push(`Unblocked ${o.domain} for ${o.ip}`);
+                                        loadAll();
+                                      })
+                                      .catch((err) => push(err.message, 'error'))
+                                  }
+                                >
+                                  Unblock
+                                </button>
+                              ) : (
                                 <button
                                   type="button"
                                   className="btn btn-sm btn-ember"
@@ -849,7 +877,7 @@ export function ArbiterPage({ isAdmin }: { isAdmin: boolean }) {
                       username: bUser.trim(),
                       password: bPass,
                       token: bToken.trim(),
-                      tls_verify: true,
+                      tls_verify: bTlsVerify,
                     });
                     push('Router backend saved');
                     loadAll();
@@ -906,6 +934,17 @@ export function ArbiterPage({ isAdmin }: { isAdmin: boolean }) {
                       placeholder="API Token (optional)"
                       aria-label="Router API token"
                     />
+                    <div className="kv-row settings-switch-row">
+                      <span>Verify router TLS certificate (disable for self-signed router UI)</span>
+                      <Switch.Root
+                        className="switch-root"
+                        checked={bTlsVerify}
+                        disabled={!isAdmin}
+                        onCheckedChange={setBTlsVerify}
+                      >
+                        <Switch.Thumb className="switch-thumb" />
+                      </Switch.Root>
+                    </div>
                   </>
                 )}
                 <button type="submit" className="btn btn-white" disabled={!isAdmin}>

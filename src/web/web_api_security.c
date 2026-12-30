@@ -824,26 +824,6 @@ static int handle_warden(struct mg_connection *conn, const WebReqCtx *ctx) {
                             snprintf(first_err_msg, sizeof(first_err_msg),
                                      "Syntax error on line %d: missing rule options block (...)", line_no);
                         }
-                    } else if (strncasecmp(s, "pass ", 5) != 0) {
-                        /* Verify exact parser parity with ws_parse_rule_into() */
-                        char line_copy[2048];
-                        size_t cpy = slen < sizeof(line_copy) - 1 ? slen : sizeof(line_copy) - 1;
-                        memcpy(line_copy, s, cpy);
-                        line_copy[cpy] = '\0';
-                        int dry_m = 0;
-                        char dry_err[96] = "";
-                        if (wardensig_ext_rule_test_dryrun(line_copy, (const uint8_t *)"", 0,
-                                                           12345, 80, 6, &dry_m,
-                                                           dry_err, sizeof(dry_err)) != 0) {
-                            if (!first_err_line) {
-                                first_err_line = line_no;
-                                snprintf(first_err_msg, sizeof(first_err_msg),
-                                         "Line %d rejected by rule parser: %.80s",
-                                         line_no, dry_err[0] ? dry_err : "unsupported rule syntax");
-                            }
-                        } else {
-                            valid_lines++;
-                        }
                     } else {
                         valid_lines++;
                     }
@@ -2608,16 +2588,30 @@ static int handle_sonar(struct mg_connection *conn, const WebReqCtx *ctx) {
 
 /* A rule for another device acts only while its traffic passes through here.
  * Redirecting it is the administrator's decision: tell them, do not just do it. */
-enum { ROUTE_OK, ROUTE_NEEDS_REDIRECT, ROUTE_REDIRECTED, ROUTE_IMPOSSIBLE };
+enum { ROUTE_OK, ROUTE_NEEDS_REDIRECT, ROUTE_REDIRECTED, ROUTE_IMPOSSIBLE, ROUTE_LOCAL_ONLY };
 
 static int policy_route(const char *ip, ScanResults *scan) {
     if (demo_is_active() || !scan) return ROUTE_OK;
-    int redirect = scope_capture_policy() == CAPTURE_REDIRECT;
-    int remote = strcmp(ip, "*") != 0 && strcmp(ip, scan->local_ip) != 0 && strcmp(ip, scan->gateway_ip) != 0;
+    int pol = scope_capture_policy();
+    int redirect = (pol == CAPTURE_REDIRECT);
+    int is_wild = (strcmp(ip, "*") == 0);
+    int remote = !is_wild && strcmp(ip, scan->local_ip) != 0 && strcmp(ip, scan->gateway_ip) != 0;
+    /* Check CAPTURE_MIRROR BEFORE mirror_suspected() so SPAN mode is never misclassified */
+    if (pol == CAPTURE_MIRROR) return ROUTE_IMPOSSIBLE;
+    /* Wildcard '*' in passive mode without redirect only enforces on this host until LAN devices are redirected */
+    if (is_wild && !redirect && !full_monitor_mirror_suspected() && !arp_spoof_is_running())
+        return ROUTE_LOCAL_ONLY;
+    /* Remote IP not present in local L2 ARP scan (e.g., remote Agent/NetFlow subnet) cannot be ARP-redirected */
+    if (remote && scan->device_count > 0) {
+        int in_lan = 0;
+        for (int i = 0; i < scan->device_count; i++) {
+            if (strcmp(scan->devices[i].ip, ip) == 0) { in_lan = 1; break; }
+        }
+        if (!in_lan) return ROUTE_IMPOSSIBLE;
+    }
     if (remote && redirect) scope_add(ip);
     if (!full_monitor_is_on() && scan->local_iface[0]) scope_capture_start(scan, !remote);
     if (!remote || scope_redirect_active(ip) || full_monitor_mirror_suspected()) return ROUTE_OK;
-    if (scope_capture_policy() == CAPTURE_MIRROR) return ROUTE_IMPOSSIBLE;
     if (!redirect) return ROUTE_NEEDS_REDIRECT;
     scope_capture_refresh(scan, 1);
     return scope_redirect_active(ip) ? ROUTE_REDIRECTED : ROUTE_OK;
@@ -2628,7 +2622,8 @@ static int send_policy_ok(struct mg_connection *conn, const char *what, int rout
         "",
         ", but it has no effect yet: the device's traffic does not pass through Ashwire. It needs ARP redirection",
         ". The device's traffic is now redirected through Ashwire (ARP)",
-        ", but it has no effect in SPAN / Mirror mode: Ashwire only sees a copy of the traffic",
+        ", but it cannot be enforced inline (device is outside local L2 ARP reach or SPAN/Mirror mode is active)",
+        " (passive mode: applies to this host only until remote LAN devices are redirected or a router API backend is configured)",
     };
     char msg[256];
     snprintf(msg, sizeof(msg), "%s%s", what, more[route]);
@@ -2638,6 +2633,7 @@ static int send_policy_ok(struct mg_connection *conn, const char *what, int rout
     web_jb_kv_bool(&b, &f, "ok", 1);
     web_jb_kv_str(&b, &f, "message", msg);
     web_jb_kv_bool(&b, &f, "needs_redirect", route == ROUTE_NEEDS_REDIRECT);
+    web_jb_kv_bool(&b, &f, "local_only", route == ROUTE_LOCAL_ONLY);
     ai_buf_append_char(&b, '}');
     int rc = web_send_buf(conn, 200, &b);
     ai_buf_free(&b);
@@ -2717,6 +2713,35 @@ static int handle_arbiter(struct mg_connection *conn, const WebReqCtx *ctx) {
             if (rc < 0) return web_send_error(conn, 400, "Failed to add block rule");
             return send_policy_ok(conn, "Domain block rule added", route);
         }
+        if (strcmp(m, "DELETE") == 0) {
+            if (!require_admin(conn, ctx)) return 403;
+            char qip[ARB_IP_LEN] = "", qdom[ARB_DOMAIN_LEN] = "";
+            web_get_query_param(conn, "ip", qip, sizeof(qip));
+            web_get_query_param(conn, "domain", qdom, sizeof(qdom));
+            if (!qdom[0]) return web_send_error(conn, 400, "domain query parameter required");
+            int idx = arbiter_find_rule(qip[0] ? qip : "*", qdom);
+            if (idx < 0) return web_send_error(conn, 404, "Rule not found");
+            arbiter_remove_rule(idx);
+            web_auth_audit(&ctx->session, ctx->client_ip, "arbiter.rule_del", qdom, qip[0] ? qip : "*", 200);
+            return web_send_ok(conn, "Rule removed");
+        }
+    }
+
+    if (strcmp(u, "/api/arbiter/unblock") == 0 && strcmp(m, "POST") == 0) {
+        if (!require_admin(conn, ctx)) return 403;
+        AiJsonVal *body = web_read_json(conn, 4096);
+        if (!body) return web_send_error(conn, 400, "Invalid JSON");
+        const char *ip = ai_json_obj_str(body, "ip");
+        const char *dom = ai_json_obj_str(body, "domain");
+        char ip_cp[ARB_IP_LEN] = "", dom_cp[ARB_DOMAIN_LEN] = "";
+        if (ip) snprintf(ip_cp, sizeof(ip_cp), "%s", ip);
+        if (dom) snprintf(dom_cp, sizeof(dom_cp), "%s", dom);
+        ai_json_free(body);
+        if (!dom_cp[0]) return web_send_error(conn, 400, "domain is required");
+        int nrem = arbiter_unblock_observed(ip_cp[0] ? ip_cp : "*", dom_cp);
+        web_auth_audit(&ctx->session, ctx->client_ip, "arbiter.unblock", dom_cp, ip_cp, nrem > 0 ? 200 : 404);
+        if (nrem <= 0) return web_send_error(conn, 404, "No matching block rule found");
+        return web_send_ok(conn, "Domain unblocked");
     }
 
     if (strcmp(u, "/api/arbiter/toggle") == 0 && strcmp(m, "POST") == 0) {
@@ -2754,7 +2779,7 @@ static int handle_arbiter(struct mg_connection *conn, const WebReqCtx *ctx) {
         if (!obs) return web_send_error(conn, 500, "OOM");
         int n = arbiter_observations(obs, 1000);
         AiBuf b; ai_buf_init(&b);
-        ai_buf_append_str(&b, "{\"observations\":[");
+        ai_buf_appendf(&b, "{\"total\":%d,\"observations\":[", n);
         for (int i = 0; i < n; i++) {
             if (i > 0) ai_buf_append_char(&b, ',');
             ai_buf_append_char(&b, '{');
@@ -3091,18 +3116,21 @@ static int handle_aegis(struct mg_connection *conn, const WebReqCtx *ctx) {
         const char *sub = strchr(u + 17, '/');
         if (sub && strcmp(sub, "/test") == 0 && strcmp(m, "POST") == 0) {
             if (!require_admin(conn, ctx)) return 403;
-            aegis_test_rule_dryrun(id, "10.0.0.99");
+            if (!aegis_test_rule_dryrun(id, "10.0.0.99"))
+                return web_send_error(conn, 404, "Playbook rule not found");
             return web_send_ok(conn, "Playbook simulated (dry-run)");
         }
         if (strcmp(m, "DELETE") == 0) {
             if (!require_admin(conn, ctx)) return 403;
-            aegis_delete_rule(id);
-            web_auth_audit(&ctx->session, ctx->client_ip, "aegis.rule_del", u + 17, "", 200);
+            int removed = aegis_delete_rule(id);
+            web_auth_audit(&ctx->session, ctx->client_ip, "aegis.rule_del", u + 17, "", removed ? 200 : 404);
+            if (!removed) return web_send_error(conn, 404, "Playbook rule not found");
             return web_send_ok(conn, "Playbook rule deleted");
         }
         if (strcmp(m, "POST") == 0) {
             if (!require_admin(conn, ctx)) return 403;
-            aegis_toggle_rule(id);
+            if (aegis_toggle_rule(id) < 0)
+                return web_send_error(conn, 404, "Playbook rule not found");
             return web_send_ok(conn, "Playbook rule toggled");
         }
     }
@@ -3174,18 +3202,21 @@ static int handle_aegis(struct mg_connection *conn, const WebReqCtx *ctx) {
         if (act) {
             act++;
             if (strcmp(act, "approve") == 0) {
-                aegis_approve_event(id);
-                web_auth_audit(&ctx->session, ctx->client_ip, "aegis.approve", u + 18, "", 200);
+                int ok = aegis_approve_event(id);
+                web_auth_audit(&ctx->session, ctx->client_ip, "aegis.approve", u + 18, "", ok ? 200 : 409);
+                if (!ok) return web_send_error(conn, 409, "Event not pending or protected by safelist");
                 return web_send_ok(conn, "Action approved");
             }
             if (strcmp(act, "reject") == 0) {
-                aegis_reject_event(id);
-                web_auth_audit(&ctx->session, ctx->client_ip, "aegis.reject", u + 18, "", 200);
+                int ok = aegis_reject_event(id);
+                web_auth_audit(&ctx->session, ctx->client_ip, "aegis.reject", u + 18, "", ok ? 200 : 404);
+                if (!ok) return web_send_error(conn, 404, "Pending event not found");
                 return web_send_ok(conn, "Action rejected");
             }
             if (strcmp(act, "revert") == 0) {
-                aegis_revert_event(id);
-                web_auth_audit(&ctx->session, ctx->client_ip, "aegis.revert", u + 18, "", 200);
+                int ok = aegis_revert_event(id);
+                web_auth_audit(&ctx->session, ctx->client_ip, "aegis.revert", u + 18, "", ok ? 200 : 404);
+                if (!ok) return web_send_error(conn, 404, "Active event not found");
                 return web_send_ok(conn, "Action reverted");
             }
         }

@@ -18,6 +18,7 @@
 #include "demo.h"
 #include "storage.h"
 #include "platform.h"
+#include "raw_inject.h"
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -44,11 +45,13 @@
 
 typedef struct {
     char            ip[MAX_IP_LEN];
-    unsigned char   ip_bytes[4];
+    int             is_ipv6;
+    unsigned char   ip_bytes[16];
     unsigned char   target_mac[6];
     int             mac_valid;         /* hedefin gerçek MAC'i biliniyor mu */
     int             active;            /* şu an engelli (UI'da görünür) */
     int             restore_pending;   /* geri alındı, restore paketleri beklemede */
+    int             resolve_fails;     /* exponential backoff counter */
     long long       last_poison_ms;
     long long       next_resolve_ms;
     char            blocked_at[32];
@@ -68,6 +71,7 @@ static _Atomic int g_engine_ok = 0;
 static char            g_iface[MAX_IFACE_LEN];
 static unsigned char   g_local_mac[6];
 static int             g_local_mac_valid = 0;
+static char            g_local_ip[MAX_IP_LEN];
 static char            g_gateway_ip[MAX_IP_LEN];
 static char            g_gateway_mac_str[MAX_MAC_LEN];
 static unsigned char   g_gateway_mac[6];
@@ -236,25 +240,78 @@ static int block_resolve_mac(const char *ip, unsigned char *mac_out, const char 
     return result;
 }
 
+/* IPv6 NDP Unsolicited Neighbor Advertisement (RFC 4861) black-hole / restore frame */
+static void block_send_ndp_na(int raw_fd, const char *iface,
+                              const unsigned char *eth_src,
+                              const unsigned char *dst_mac,
+                              const char *target_ipv6,
+                              const unsigned char *ll_mac) {
+    struct in6_addr tgt;
+    if (!target_ipv6 || inet_pton(AF_INET6, target_ipv6, &tgt) != 1) return;
+    /* All-nodes link-local multicast destination ff02::1 (Ethernet 33:33:00:00:00:01) or unicast dst_mac */
+    unsigned char dmac[6] = { 0x33, 0x33, 0x00, 0x00, 0x00, 0x01 };
+    const char *dst_ip6 = "ff02::1";
+    if (dst_mac && (dst_mac[0] | dst_mac[1] | dst_mac[2] | dst_mac[3] | dst_mac[4] | dst_mac[5])) {
+        memcpy(dmac, dst_mac, 6);
+    }
+
+    /* ICMPv6 NA body: 4-byte flags (O=0x20000000) + 16-byte Target Address + 8-byte TLLA option */
+    unsigned char body[4 + 16 + 8];
+    memset(body, 0, sizeof(body));
+    body[0] = 0x20; /* Override flag */
+    memcpy(body + 4, &tgt, 16);
+    body[20] = 2;   /* Option Type: Target Link-Layer Address */
+    body[21] = 1;   /* Length = 1 (8 bytes) */
+    memcpy(body + 22, ll_mac, 6);
+
+    unsigned char icmp6[4 + sizeof(body)];
+    int il = ri_build_icmpv6(icmp6, (int)sizeof(icmp6), target_ipv6, dst_ip6,
+                             136 /* Neighbor Advertisement */, 0, body, (int)sizeof(body));
+    if (il < 0) return;
+
+    unsigned char frame[14 + 40 + sizeof(icmp6)];
+    memcpy(frame, dmac, 6);
+    memcpy(frame + 6, eth_src, 6);
+    frame[12] = 0x86; frame[13] = 0xDD;
+    int ip6l = ri_build_ipv6(frame + 14, (int)sizeof(frame) - 14, target_ipv6, dst_ip6, 58, icmp6, il);
+    if (ip6l < 0) return;
+    frame[14 + 7] = 255; /* RFC 4861 requires Hop Limit = 255 for NDP */
+
+    struct sockaddr_ll addr;
+    memset(&addr, 0, sizeof(addr));
+    addr.sll_family   = AF_PACKET;
+    addr.sll_ifindex  = if_nametoindex(iface);
+    addr.sll_protocol = htons(ETH_P_IPV6);
+    memcpy(addr.sll_addr, dmac, 6);
+    addr.sll_halen    = 6;
+    sendto(raw_fd, frame, (size_t)(14 + ip6l), 0, (struct sockaddr *)&addr, sizeof(addr));
+}
+
 /* Slot indeksine göre tekil bogus (ölü) MAC üret */
 static void block_bogus_mac(int slot, unsigned char mac[6]) {
     mac[0] = 0x02;
     mac[1] = 0xBA;
     mac[2] = 0xAD;
     mac[3] = 0xBE;
-    mac[4] = 0xEF;
-    mac[5] = (unsigned char)(0x10 + (slot & 0x0F));
+    mac[4] = (unsigned char)(0xE0 | ((slot >> 8) & 0x0F));
+    mac[5] = (unsigned char)(slot & 0xFF);
 }
 
 /* ================= Zehirleme / restore ================= */
 
-/* Hedefe "gateway → bogus" ve gateway'e "hedef → bogus" gönder */
+/* Hedefe "gateway → bogus" ve gateway'e "hedef → bogus" gönder (IPv4 ARP + IPv6 NDP) */
 static void block_poison(int raw_fd, int slot, const BlockEntry *e,
                          const char *iface, const unsigned char *eth_src,
                          const unsigned char *gw_mac, int gw_mac_valid,
                          const char *gw_ip) {
     unsigned char bogus[6];
     block_bogus_mac(slot, bogus);
+
+    if (e->is_ipv6) {
+        /* IPv6 NDP black-hole: poison gateway/LAN neighbor cache for target IPv6 -> bogus MAC */
+        block_send_ndp_na(raw_fd, iface, eth_src, gw_mac_valid ? gw_mac : NULL, e->ip, bogus);
+        return;
+    }
 
     /* Hedefe: "Gateway = bogus" */
     if (e->mac_valid && gw_ip[0]) {
@@ -273,14 +330,17 @@ static void block_restore(int raw_fd, const BlockEntry *e,
                           const char *iface, const unsigned char *eth_src,
                           const unsigned char *gw_mac, int gw_mac_valid,
                           const char *gw_ip) {
-    if (!e->mac_valid) return;   /* MAC bilinmiyor → ARP 30-60 sn'de kendiliğinden düzelir */
+    if (e->is_ipv6) {
+        if (e->mac_valid)
+            block_send_ndp_na(raw_fd, iface, eth_src, gw_mac_valid ? gw_mac : NULL, e->ip, e->target_mac);
+        return;
+    }
+    if (!e->mac_valid) return;
     if (!gw_mac_valid) return;
-    /* Hedefe: "Gateway = gerçek gw MAC" */
     if (gw_ip[0]) {
         block_send_arp(raw_fd, iface, eth_src, gw_mac, gw_ip,
                        e->target_mac, e->ip);
     }
-    /* Gateway'e: "Hedef = gerçek hedef MAC" */
     block_send_arp(raw_fd, iface, eth_src, e->target_mac, e->ip,
                    gw_mac, gw_ip);
 }
@@ -322,17 +382,20 @@ static void *arp_block_worker(void *arg) {
             }
         }
 
-        /* Aktif engel varsa ve gateway MAC'i bilinmiyorsa çöz */
+        /* Aktif engel varsa ve gateway MAC'i bilinmiyorsa çöz (g_iface/g_gateway_ip kilit altinda kopyalanir) */
         int need_gw = 0;
         for (int i = 0; i < ARP_BLOCK_MAX_BLOCKED; i++) {
             if (g_entries[i].active) { need_gw = 1; break; }
         }
         if (need_gw && !g_gateway_mac_valid && g_gateway_ip[0] && g_iface[0]) {
-            platform_mutex_unlock(&g_lock);   /* çözme uzun sürebilir, kilidi bırak */
+            char gw_cp[MAX_IP_LEN], if_cp[MAX_IFACE_LEN];
+            snprintf(gw_cp, sizeof(gw_cp), "%s", g_gateway_ip);
+            snprintf(if_cp, sizeof(if_cp), "%s", g_iface);
+            platform_mutex_unlock(&g_lock);
             unsigned char m[6];
-            int r = block_resolve_mac(g_gateway_ip, m, g_iface);
+            int r = block_resolve_mac(gw_cp, m, if_cp);
             platform_mutex_lock(&g_lock);
-            if (r == 0) {
+            if (r == 0 && strcmp(g_gateway_ip, gw_cp) == 0) {
                 memcpy(g_gateway_mac, m, 6);
                 block_mac_to_str(m, g_gateway_mac_str, sizeof(g_gateway_mac_str));
                 g_gateway_mac_valid = 1;
@@ -353,7 +416,8 @@ static void *arp_block_worker(void *arg) {
         if (g_local_mac_valid) {
             for (int i = 0; i < ARP_BLOCK_MAX_BLOCKED; i++) {
                 BlockEntry *e = &g_entries[i];
-                if (!e->active || !e->ip[0] || !e->mac_valid) continue;
+                if (!e->active || !e->ip[0]) continue;
+                if (!e->is_ipv6 && !e->mac_valid) continue;
                 if (now - e->last_poison_ms < BLOCK_POISON_MS) continue;
                 block_poison(raw_fd, i, e, g_iface, g_local_mac,
                              g_gateway_mac, g_gateway_mac_valid, g_gateway_ip);
@@ -361,43 +425,52 @@ static void *arp_block_worker(void *arg) {
             }
         }
 
-        /* --- MAC'i bilinmeyen aktif hedefleri not et (kilidi bırakıp çözeceğiz) --- */
-        char resolve_ip[ARP_BLOCK_MAX_BLOCKED][MAX_IP_LEN];
-        int  resolve_slot[ARP_BLOCK_MAX_BLOCKED];
+        /* --- MAC'i bilinmeyen aktif IPv4 hedefleri not et (kilit disinda cozecegiz) --- */
+        char resolve_ip[16][MAX_IP_LEN];
+        int  resolve_slot[16];
         int  resolve_n = 0;
-        for (int i = 0; i < ARP_BLOCK_MAX_BLOCKED; i++) {
+        char iface_cp[MAX_IFACE_LEN], gw_mac_cp[MAX_MAC_LEN];
+        snprintf(iface_cp, sizeof(iface_cp), "%s", g_iface);
+        snprintf(gw_mac_cp, sizeof(gw_mac_cp), "%s", g_gateway_mac_str);
+        for (int i = 0; i < ARP_BLOCK_MAX_BLOCKED && resolve_n < 16; i++) {
             BlockEntry *e = &g_entries[i];
-            if (!e->active || !e->ip[0] || e->mac_valid) continue;
+            if (!e->active || !e->ip[0] || e->is_ipv6 || e->mac_valid) continue;
             if (now < e->next_resolve_ms) continue;
-            strncpy(resolve_ip[resolve_n], e->ip, MAX_IP_LEN - 1);
+            snprintf(resolve_ip[resolve_n], sizeof(resolve_ip[0]), "%s", e->ip);
             resolve_slot[resolve_n] = i;
             resolve_n++;
         }
         platform_mutex_unlock(&g_lock);
 
-        /* --- MAC çözme (kilit dışında; 2 sn timeout) --- */
-        for (int r = 0; r < resolve_n; r++) {
+        /* --- MAC çözme (kilit dışında; exponential backoff 5s -> 15s -> 30s) --- */
+        for (int r = 0; r < resolve_n && g_running; r++) {
             unsigned char m[6];
-            if (block_resolve_mac(resolve_ip[r], m, g_iface) == 0) {
-                platform_mutex_lock(&g_lock);
-                BlockEntry *e = &g_entries[resolve_slot[r]];
-                if (e->active && e->ip[0]) {
+            int ok = (iface_cp[0] && block_resolve_mac(resolve_ip[r], m, iface_cp) == 0);
+            char mac_str[MAX_MAC_LEN] = "";
+            int persist_mac = 0;
+            platform_mutex_lock(&g_lock);
+            BlockEntry *e = &g_entries[resolve_slot[r]];
+            /* Verify slot was not reused for a different IP while unlocked */
+            if (e->active && strcmp(e->ip, resolve_ip[r]) == 0) {
+                if (ok) {
                     memcpy(e->target_mac, m, 6);
                     e->mac_valid = 1;
+                    e->resolve_fails = 0;
+                    block_mac_to_str(m, mac_str, sizeof(mac_str));
+                    persist_mac = 1;
+                } else {
+                    e->resolve_fails++;
+                    long long backoff_ms = (e->resolve_fails <= 1) ? 5000
+                                         : (e->resolve_fails == 2) ? 15000 : 30000;
+                    e->next_resolve_ms = now_ms() + backoff_ms;
                 }
-                platform_mutex_unlock(&g_lock);
-            }
-        }
-        /* Çözülemeyenlerin bir sonraki denemesini ~5 sn sonraya al */
-        if (resolve_n > 0) {
-            long long next = now_ms() + 5000;
-            platform_mutex_lock(&g_lock);
-            for (int i = 0; i < ARP_BLOCK_MAX_BLOCKED; i++) {
-                BlockEntry *e = &g_entries[i];
-                if (!e->active || !e->ip[0] || e->mac_valid) continue;
-                if (e->next_resolve_ms == 0) e->next_resolve_ms = next;
             }
             platform_mutex_unlock(&g_lock);
+            if (persist_mac && !demo_is_active()) {
+                char val[2 * MAX_MAC_LEN + 2];
+                snprintf(val, sizeof(val), "%s\t%s", mac_str, gw_mac_cp);
+                storage_state_put("quarantine", resolve_ip[r], val);
+            }
         }
 
         platform_sleep_ms(BLOCK_TICK_MS);
@@ -452,22 +525,26 @@ void arp_block_cleanup(void) {
 int arp_block_set_context(const char *iface, const char *local_mac,
                           const char *gateway_ip, const char *gateway_mac,
                           const char *local_ip) {
-    (void)local_ip;   /* Linux probe'ları sender IP gerektirmez */
     if (!iface || !iface[0] || !local_mac || !local_mac[0] || !gateway_ip) return -1;
     block_lock_ensure();
 
     platform_mutex_lock(&g_lock);
-    strncpy(g_iface, iface, sizeof(g_iface) - 1);
-    strncpy(g_gateway_ip, gateway_ip, sizeof(g_gateway_ip) - 1);
+    int gw_changed = (strcmp(g_gateway_ip, gateway_ip) != 0);
+    snprintf(g_iface, sizeof(g_iface), "%s", iface);
+    snprintf(g_gateway_ip, sizeof(g_gateway_ip), "%s", gateway_ip);
+    if (local_ip && local_ip[0])
+        snprintf(g_local_ip, sizeof(g_local_ip), "%s", local_ip);
 
     if (block_parse_mac(local_mac, g_local_mac) == 0)
         g_local_mac_valid = 1;
 
-    g_gateway_mac_valid = 0;
-    g_gateway_mac_str[0] = '\0';
     if (gateway_mac && gateway_mac[0] && block_parse_mac(gateway_mac, g_gateway_mac) == 0) {
         g_gateway_mac_valid = 1;
-        strncpy(g_gateway_mac_str, gateway_mac, sizeof(g_gateway_mac_str) - 1);
+        snprintf(g_gateway_mac_str, sizeof(g_gateway_mac_str), "%s", gateway_mac);
+    } else if (gw_changed) {
+        /* Only clear gateway MAC when the gateway IP actually changed, never on a transient empty refresh */
+        g_gateway_mac_valid = 0;
+        g_gateway_mac_str[0] = '\0';
     }
     platform_mutex_unlock(&g_lock);
     return 0;
@@ -483,39 +560,53 @@ static BlockEntry *block_find(const char *ip) {
 
 static int block_set(const char *ip, const char *target_mac, int block) {
     if (!ip || !ip[0]) return -1;
-    struct in_addr check;
-    if (inet_pton(AF_INET, ip, &check) != 1) return -1;
+    if (block && !demo_is_active() && !g_engine_ok) return -1;
+
+    struct in_addr check4;
+    struct in6_addr check6;
+    int is_v6 = 0;
+    if (inet_pton(AF_INET, ip, &check4) == 1) {
+        is_v6 = 0;
+    } else if (strchr(ip, ':') && inet_pton(AF_INET6, ip, &check6) == 1) {
+        is_v6 = 1;
+    } else {
+        return -1;
+    }
 
     block_lock_ensure();
     platform_mutex_lock(&g_lock);
 
-    /* Gateway'in kendisini engellemeye izin verme */
-    if (g_gateway_ip[0] && strcmp(ip, g_gateway_ip) == 0) {
+    /* Gateway ve kendi makinemizi engellemeye izin verme */
+    if ((g_gateway_ip[0] && strcmp(ip, g_gateway_ip) == 0) ||
+        (g_local_ip[0] && strcmp(ip, g_local_ip) == 0)) {
         platform_mutex_unlock(&g_lock);
         return -1;
     }
 
     if (block) {
         BlockEntry *found = block_find(ip);
-        if (found) {   /* zaten engelli — MAC bilgisini tazele */
+        if (found) {
             if (target_mac && target_mac[0] && block_parse_mac(target_mac, found->target_mac) == 0)
                 found->mac_valid = 1;
             found->restore_pending = 0;
             found->active = 1;
+            found->resolve_fails = 0;
             platform_mutex_unlock(&g_lock);
             return 1;
         }
         for (int i = 0; i < ARP_BLOCK_MAX_BLOCKED; i++) {
             BlockEntry *e = &g_entries[i];
-            if (e->ip[0]) continue;   /* dolu slot */
+            if (e->ip[0]) continue;
             memset(e, 0, sizeof(*e));
-            strncpy(e->ip, ip, sizeof(e->ip) - 1);
-            memcpy(e->ip_bytes, &check, 4);
+            snprintf(e->ip, sizeof(e->ip), "%s", ip);
+            e->is_ipv6 = is_v6;
+            if (is_v6) memcpy(e->ip_bytes, &check6, 16);
+            else       memcpy(e->ip_bytes, &check4, 4);
             e->mac_valid = 0;
             if (target_mac && target_mac[0] && block_parse_mac(target_mac, e->target_mac) == 0)
                 e->mac_valid = 1;
             e->active = 1;
-            e->last_poison_ms = 0;          /* ilk zehirleme hemen */
+            e->last_poison_ms = 0;
             e->next_resolve_ms = 0;
             time_t t = time(NULL);
             struct tm tmv;
@@ -525,7 +616,7 @@ static int block_set(const char *ip, const char *target_mac, int block) {
             return 1;
         }
         platform_mutex_unlock(&g_lock);
-        return 0;   /* kapasite dolu */
+        return -1;   /* capacity full */
     }
 
     /* Geri al */

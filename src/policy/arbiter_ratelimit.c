@@ -181,35 +181,7 @@ static int dc_tc_cmd(const char *tc, const char *obj, const char *op,
     return dc_tc_exec(argv);
 }
 
-/* mangle MARK kurali ekle/sil. dir_flag "-o"/"-i", ip_flag "-d"/"-s".
- * Eklemeden once ayni kural silinir: tekrar uygulamada cift kayit olusmaz. */
-static int dc_ipt_mark(const char *bin, int add, const char *chain,
-                       const char *dir_flag, const char *iface,
-                       const char *ip_flag, const char *ip, unsigned mark) {
-    /* Siki allowlist: iface ve hedef IP kernel komutuna girmeden dogrulanir. */
-    if (!arbiter_validate_ipv4(ip) || !iface || !iface[0] ||
-        strchr(iface, ' ') || strlen(iface) >= 32)
-        return -1;
-    char ms[16];
-    snprintf(ms, sizeof(ms), "0x%08x", mark);
-    char *a[] = {
-        (char *)bin, "-t", "mangle", (char *)(add ? "-A" : "-D"), (char *)chain,
-        (char *)dir_flag, (char *)iface, (char *)ip_flag, (char *)ip,
-        "-j", "MARK", "--set-mark", ms, NULL
-    };
-    return dc_exec(a) == 0 ? 0 : -1;
-}
-
-static void dc_ipt_mark_del_all(const char *bin, const char *chain,
-                                const char *dir_flag, const char *iface,
-                                const char *ip_flag, const char *ip,
-                                unsigned mark) {
-    /* Nadir de olsa cift kayit kalmis olabilir: iki kez dene. */
-    for (int i = 0; i < 2; i++) {
-        if (dc_ipt_mark(bin, 0, chain, dir_flag, iface, ip_flag, ip, mark) != 0)
-            break;
-    }
-}
+/* mangle MARK helpers removed: u32 L3 match filters are used directly on tc HTB/IFB */
 
 /* ==================================================================
  *   Kok qdisc / ifb hatti
@@ -355,22 +327,30 @@ static int dc_rl_kernel_apply(const char *tc, const char *ipt,
         return ARB_RL_OK;
     }
     int is_v6 = arbiter_validate_ipv6(r->target_ip);
+    int is_own = dc_is_own_ip_str(r->target_ip);
     const char *proto_kw = is_v6 ? "ipv6" : "ip";
     const char *match_kw = is_v6 ? "ip6"  : "ip";
     unsigned slot = r->mark & 0xFFFFu;
-    char cls_lan[32], cls_ifb[32], rate[32], mstr[16], prio[16], ip_cidr[64];
+    char cls_lan[32], cls_ifb[32], rate[32], prio[16], ip_cidr[64];
 
-    snprintf(mstr, sizeof(mstr), "0x%08x", r->mark);
     snprintf(cls_lan, sizeof(cls_lan), "1:%u", slot);
     snprintf(cls_ifb, sizeof(cls_ifb), "2:%u", slot);
     snprintf(prio, sizeof(prio), "%u", slot);
     snprintf(ip_cidr, sizeof(ip_cidr), "%s/%d", r->target_ip, is_v6 ? 128 : 32);
 
-    /* --- Indirme (istenmisse): LAN kok htb + class + L3 u32 dst IPv4/IPv6 filtresi --- */
-    if (r->down_kbps > 0) {
+    /* Direction mapping:
+     * - Remote LAN host (MITM forwarded): egress(LAN) = download (dst=host), ingress(ifb0) = upload (src=host)
+     * - Own host (this machine):          egress(LAN) = upload (src=own),    ingress(ifb0) = download (dst=own) */
+    int egress_kbps  = is_own ? r->up_kbps   : r->down_kbps;
+    int ingress_kbps = is_own ? r->down_kbps : r->up_kbps;
+    const char *egress_dir  = is_own ? "src" : "dst";
+    const char *ingress_dir = is_own ? "dst" : "src";
+
+    /* --- Egress shaping on LAN root HTB --- */
+    if (egress_kbps > 0) {
         if (dc_rl_ensure_root(tc, iface) != 0) return ARB_RL_ERR_TC;
 
-        snprintf(rate, sizeof(rate), "%dkbit", r->down_kbps);
+        snprintf(rate, sizeof(rate), "%dkbit", egress_kbps);
         if (dc_tc_cmd(tc, "class", "replace", iface, "parent", "1:",
                       "classid", cls_lan, "htb", "rate", rate, "ceil", rate,
                       NULL) != 0)
@@ -378,17 +358,18 @@ static int dc_rl_kernel_apply(const char *tc, const char *ipt,
 
         dc_tc_cmd(tc, "filter", "del", iface, "parent", "1:", "prio", prio, NULL);
         if (dc_tc_cmd(tc, "filter", "add", iface, "parent", "1:", "protocol",
-                      proto_kw, "prio", prio, "u32", "match", match_kw, "dst", ip_cidr,
+                      proto_kw, "prio", prio, "u32", "match", match_kw, egress_dir, ip_cidr,
                       "flowid", cls_lan, NULL) != 0)
             return ARB_RL_ERR_TC;
-        r->down_eff_kbps = r->down_kbps;
+        if (is_own) r->up_eff_kbps = egress_kbps;
+        else        r->down_eff_kbps = egress_kbps;
     }
 
-    /* --- Yukleme (istenmisse): ifb0 hatti + L3 u32 src IPv4/IPv6 filtresi --- */
-    if (r->up_kbps > 0) {
+    /* --- Ingress shaping on IFB0 --- */
+    if (ingress_kbps > 0) {
         if (dc_rl_ensure_ifb(tc, iface) != 0) return ARB_RL_ERR_IFB;
 
-        snprintf(rate, sizeof(rate), "%dkbit", r->up_kbps);
+        snprintf(rate, sizeof(rate), "%dkbit", ingress_kbps);
         if (dc_tc_cmd(tc, "class", "replace", ARB_RL_IFB, "parent", "2:",
                       "classid", cls_ifb, "htb", "rate", rate, "ceil", rate,
                       NULL) != 0)
@@ -396,13 +377,13 @@ static int dc_rl_kernel_apply(const char *tc, const char *ipt,
 
         dc_tc_cmd(tc, "filter", "del", ARB_RL_IFB, "parent", "2:", "prio", prio, NULL);
         if (dc_tc_cmd(tc, "filter", "add", ARB_RL_IFB, "parent", "2:",
-                      "protocol", proto_kw, "prio", prio, "u32", "match", match_kw, "src",
+                      "protocol", proto_kw, "prio", prio, "u32", "match", match_kw, ingress_dir,
                       ip_cidr, "flowid", cls_ifb, NULL) != 0)
             return ARB_RL_ERR_IFB;
-        r->up_eff_kbps = r->up_kbps;
+        if (is_own) r->down_eff_kbps = ingress_kbps;
+        else        r->up_eff_kbps = ingress_kbps;
     }
     (void)ipt;
-    (void)mstr;
     return ARB_RL_OK;
 }
 
@@ -418,31 +399,19 @@ static void dc_rl_kernel_clear(const char *tc, const char *ipt,
     }
 
     unsigned slot = r->mark & 0xFFFFu;
-    char cls_lan[32], cls_ifb[32], mstr[16], prio[16];
-    snprintf(mstr, sizeof(mstr), "0x%08x", r->mark);
+    char cls_lan[32], cls_ifb[32], prio[16];
     snprintf(cls_lan, sizeof(cls_lan), "1:%u", slot);
     snprintf(cls_ifb, sizeof(cls_ifb), "2:%u", slot);
     snprintf(prio, sizeof(prio), "%u", slot);
-
-    if (ipt && iface && iface[0]) {
-        dc_ipt_mark_del_all(ipt, "POSTROUTING", "-o", iface, "-d",
-                            r->target_ip, r->mark);
-        if (r->up_kbps > 0)
-            dc_ipt_mark_del_all(ipt, "PREROUTING", "-i", iface, "-s",
-                                r->target_ip, r->mark);
-    }
+    (void)ipt;
 
     if (tc && iface && iface[0]) {
         dc_tc_cmd(tc, "filter", "del", iface, "parent", "1:", "prio", prio, NULL);
-        dc_tc_cmd(tc, "filter", "del", iface, "parent", "1:", "handle", mstr,
-                  "fw", NULL);
         dc_tc_cmd(tc, "class", "del", iface, "parent", "1:", "classid",
                   cls_lan, NULL);
-        if (r->up_kbps > 0) {
+        if (dc_rl_ifb_ready) {
             dc_tc_cmd(tc, "filter", "del", ARB_RL_IFB, "parent", "2:", "prio",
                       prio, NULL);
-            dc_tc_cmd(tc, "filter", "del", ARB_RL_IFB, "parent", "2:",
-                      "handle", mstr, "fw", NULL);
             dc_tc_cmd(tc, "class", "del", ARB_RL_IFB, "parent", "2:",
                       "classid", cls_ifb, NULL);
         }
@@ -520,6 +489,7 @@ void arbiter_ratelimit_cleanup(void) {
     dc_rl_count = 0;
     dc_rl_teardown();
     platform_mutex_unlock(&dc_rl_lock);
+    if (!demo_is_active()) storage_clear_ratelimits();
 }
 
 /* ==================================================================
@@ -588,12 +558,19 @@ int arbiter_ratelimit_set(const char *ip, int down_kbps, int up_kbps) {
         if (rc == ARB_RL_OK) {
             r->applied = 1;
         } else {
-            /* Kismi kurulum birakma: ne varsa geri al. */
+            /* Kismi kurulum birakma: ne varsa geri al ve baska aktif kural yoksa qdisc temizle. */
             dc_rl_kernel_clear(tc, ipt, iface, r);
+            int any_applied = 0;
+            for (int k = 0; k < dc_rl_count; k++)
+                if (dc_rl[k].applied) { any_applied = 1; break; }
+            if (!any_applied) dc_rl_teardown();
         }
     }
 
-    if (rc != ARB_RL_OK) r->error = rc;
+    if (rc != ARB_RL_OK) {
+        r->error = rc;
+        r->enabled = 0;   /* Failed rule must not trigger unnecessary ARP redirection */
+    }
 
     platform_mutex_unlock(&dc_rl_lock);
 
@@ -645,6 +622,7 @@ void arbiter_ratelimit_clear_all(void) {
     dc_rl_count = 0;
     dc_rl_teardown();
     platform_mutex_unlock(&dc_rl_lock);
+    if (!demo_is_active()) storage_clear_ratelimits();
 }
 
 int arbiter_ratelimit_list(ArbiterRateLimitRule *out, int max, int *count) {

@@ -351,6 +351,7 @@ static int init_schema_locked(void) {
         "  pcap_path TEXT DEFAULT '',"
         "  webhook_url TEXT DEFAULT '',"
         "  webhook_fmt TEXT DEFAULT '',"
+        "  webhook_auth TEXT DEFAULT '',"
         "  detail TEXT DEFAULT '',"
         "  outcome TEXT DEFAULT '',"
         "  rl_down_kbps INTEGER DEFAULT 0,"
@@ -402,7 +403,8 @@ static int init_schema_locked(void) {
         "ALTER TABLE web_users ADD COLUMN totp_secret TEXT DEFAULT '';",
         "ALTER TABLE web_users ADD COLUMN totp_last INTEGER DEFAULT 0;",
         "ALTER TABLE web_users ADD COLUMN sso INTEGER DEFAULT 0;",
-        "ALTER TABLE web_users ADD COLUMN sso_sub TEXT DEFAULT '';"
+        "ALTER TABLE web_users ADD COLUMN sso_sub TEXT DEFAULT '';",
+        "ALTER TABLE aegis_events ADD COLUMN webhook_auth TEXT DEFAULT '';"
     };
     for (unsigned i = 0; i < sizeof(migrations) / sizeof(migrations[0]); i++) {
         char *err = NULL;
@@ -1427,6 +1429,14 @@ int storage_delete_ratelimit(const char *ip) {
         if (p_step(st) == SQLITE_DONE) rc = 0;
         p_finalize(st);
     }
+    platform_mutex_unlock(&g_st_lock);
+    return rc;
+}
+
+int storage_clear_ratelimits(void) {
+    if (!g_db) return -1;
+    platform_mutex_lock(&g_st_lock);
+    int rc = exec_sql_locked("DELETE FROM arbiter_ratelimits;");
     platform_mutex_unlock(&g_st_lock);
     return rc;
 }
@@ -2524,8 +2534,8 @@ int storage_upsert_aegis_event(const StorageAegisEvent *ev) {
             "INSERT OR REPLACE INTO aegis_events("
             "id, created_ts, expires_ts, status, rule_id, rule_name, trigger_kind, "
             "actions, applied_actions, target_ip, target_mac, domain, pcap_path, "
-            "webhook_url, webhook_fmt, detail, outcome, rl_down_kbps, rl_up_kbps, watchlist_added"
-            ") VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)", -1, &st, NULL) == SQLITE_OK) {
+            "webhook_url, webhook_fmt, webhook_auth, detail, outcome, rl_down_kbps, rl_up_kbps, watchlist_added"
+            ") VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)", -1, &st, NULL) == SQLITE_OK) {
         p_bind_int(st, 1, ev->id);
         p_bind_int64(st, 2, (long long)ev->created_ts);
         p_bind_int64(st, 3, (long long)ev->expires_ts);
@@ -2541,11 +2551,12 @@ int storage_upsert_aegis_event(const StorageAegisEvent *ev) {
         p_bind_text(st, 13, ev->pcap_path, -1, SQLITE_TRANSIENT);
         p_bind_text(st, 14, ev->webhook_url, -1, SQLITE_TRANSIENT);
         p_bind_text(st, 15, ev->webhook_fmt, -1, SQLITE_TRANSIENT);
-        p_bind_text(st, 16, ev->detail, -1, SQLITE_TRANSIENT);
-        p_bind_text(st, 17, ev->outcome, -1, SQLITE_TRANSIENT);
-        p_bind_int(st, 18, ev->rl_down_kbps);
-        p_bind_int(st, 19, ev->rl_up_kbps);
-        p_bind_int(st, 20, ev->watchlist_added);
+        p_bind_text(st, 16, ev->webhook_auth, -1, SQLITE_TRANSIENT);
+        p_bind_text(st, 17, ev->detail, -1, SQLITE_TRANSIENT);
+        p_bind_text(st, 18, ev->outcome, -1, SQLITE_TRANSIENT);
+        p_bind_int(st, 19, ev->rl_down_kbps);
+        p_bind_int(st, 20, ev->rl_up_kbps);
+        p_bind_int(st, 21, ev->watchlist_added);
         if (p_step(st) == SQLITE_DONE) rc = 0;
         p_finalize(st);
     }
@@ -2558,11 +2569,13 @@ int storage_load_aegis_events(StorageAegisEvent *out, int max) {
     platform_mutex_lock(&g_st_lock);
     sqlite3_stmt *st = NULL;
     int n = 0;
+    /* Load newest `max` events (ordered ascending by id for in-memory chronological order) */
     if (g_db && p_prepare(g_db,
             "SELECT id, created_ts, expires_ts, status, rule_id, rule_name, trigger_kind, "
             "actions, applied_actions, target_ip, target_mac, domain, pcap_path, "
-            "webhook_url, webhook_fmt, detail, outcome, rl_down_kbps, rl_up_kbps, watchlist_added "
-            "FROM aegis_events ORDER BY id ASC LIMIT ?", -1, &st, NULL) == SQLITE_OK) {
+            "webhook_url, webhook_fmt, webhook_auth, detail, outcome, rl_down_kbps, rl_up_kbps, watchlist_added "
+            "FROM (SELECT * FROM aegis_events ORDER BY id DESC LIMIT ?) ORDER BY id ASC",
+            -1, &st, NULL) == SQLITE_OK) {
         p_bind_int(st, 1, max);
         while (p_step(st) == SQLITE_ROW && n < max) {
             StorageAegisEvent *e = &out[n++];
@@ -2576,22 +2589,48 @@ int storage_load_aegis_events(StorageAegisEvent *out, int max) {
             e->trigger_kind    = p_col_int(st, 6);
             e->actions         = (unsigned)p_col_int(st, 7);
             e->applied_actions = (unsigned)p_col_int(st, 8);
-            st_col_copy(st, 9,  e->target_ip,   sizeof(e->target_ip));
-            st_col_copy(st, 10, e->target_mac,  sizeof(e->target_mac));
-            st_col_copy(st, 11, e->domain,      sizeof(e->domain));
-            st_col_copy(st, 12, e->pcap_path,   sizeof(e->pcap_path));
-            st_col_copy(st, 13, e->webhook_url, sizeof(e->webhook_url));
-            st_col_copy(st, 14, e->webhook_fmt, sizeof(e->webhook_fmt));
-            st_col_copy(st, 15, e->detail,      sizeof(e->detail));
-            st_col_copy(st, 16, e->outcome,     sizeof(e->outcome));
-            e->rl_down_kbps    = p_col_int(st, 17);
-            e->rl_up_kbps      = p_col_int(st, 18);
-            e->watchlist_added = p_col_int(st, 19);
+            st_col_copy(st, 9,  e->target_ip,    sizeof(e->target_ip));
+            st_col_copy(st, 10, e->target_mac,   sizeof(e->target_mac));
+            st_col_copy(st, 11, e->domain,       sizeof(e->domain));
+            st_col_copy(st, 12, e->pcap_path,    sizeof(e->pcap_path));
+            st_col_copy(st, 13, e->webhook_url,  sizeof(e->webhook_url));
+            st_col_copy(st, 14, e->webhook_fmt,  sizeof(e->webhook_fmt));
+            st_col_copy(st, 15, e->webhook_auth, sizeof(e->webhook_auth));
+            st_col_copy(st, 16, e->detail,       sizeof(e->detail));
+            st_col_copy(st, 17, e->outcome,      sizeof(e->outcome));
+            e->rl_down_kbps    = p_col_int(st, 18);
+            e->rl_up_kbps      = p_col_int(st, 19);
+            e->watchlist_added = p_col_int(st, 20);
         }
         p_finalize(st);
     }
     platform_mutex_unlock(&g_st_lock);
     return n;
+}
+
+int storage_clear_aegis_history(void) {
+    if (!g_db) return -1;
+    platform_mutex_lock(&g_st_lock);
+    /* Keep ACTIVE (2) and PENDING (0) events; delete completed/simulated/reverted/rejected/expired/protected/failed */
+    int rc = exec_sql_locked("DELETE FROM aegis_events WHERE status NOT IN (0, 2);");
+    platform_mutex_unlock(&g_st_lock);
+    return rc;
+}
+
+int storage_prune_aegis_events(int keep_max) {
+    if (!g_db || keep_max < 64) return -1;
+    platform_mutex_lock(&g_st_lock);
+    sqlite3_stmt *st = NULL;
+    int rc = -1;
+    if (g_db && p_prepare(g_db,
+            "DELETE FROM aegis_events WHERE status NOT IN (0, 2) AND id NOT IN "
+            "(SELECT id FROM aegis_events ORDER BY id DESC LIMIT ?)", -1, &st, NULL) == SQLITE_OK) {
+        p_bind_int(st, 1, keep_max);
+        if (p_step(st) == SQLITE_DONE) rc = 0;
+        p_finalize(st);
+    }
+    platform_mutex_unlock(&g_st_lock);
+    return rc;
 }
 
 /* ==================== Faz 4: Historical Telemetry Archive ==================== */

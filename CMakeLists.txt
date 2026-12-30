@@ -374,6 +374,7 @@ if(BUILD_TESTING)
         test_arp_discovery
         test_siphon_fixes
         test_warden_fixes
+        test_policy_fixes
     )
     foreach(t ${ASHWIRE_TESTS})
         add_executable(${t} tests/${t}.c)

@@ -22,6 +22,7 @@ typedef struct {
     int           inited;             /* 1 = yapi init edildi (yerel yol icin yeterli) */
     int           fd;                 /* AF_PACKET soketi (Linux), -1 = kapali */
     int           fd_inet;            /* AF_INET SOCK_RAW (yerel teslim icin), -1 = kapali */
+    int           fd_inet6;           /* AF_INET6 SOCK_RAW (yerel IPv6 teslim icin), -1 = kapali */
     int           ifindex;
     char          iface[RI_IFACE_LEN];
     unsigned char own_mac[6];         /* kendi arayuz MAC'imiz */
@@ -96,5 +97,50 @@ int  ri_build_tcp(unsigned char *out, int out_size,
                   unsigned short sport, unsigned short dport,
                   unsigned int seq, unsigned int ack, unsigned char flags,
                   const unsigned char *payload, int payload_len);
+
+/* ---- IPv6 builders & injection ---- */
+int  ri_build_ipv6(unsigned char *out, int out_size,
+                   const char *src_ip, const char *dst_ip,
+                   unsigned char next_hdr, const unsigned char *payload, int payload_len);
+
+int  ri_build_udp6(unsigned char *out, int out_size,
+                   const char *src_ip, const char *dst_ip,
+                   unsigned short sport, unsigned short dport,
+                   const unsigned char *payload, int payload_len);
+
+int  ri_build_tcp6(unsigned char *out, int out_size,
+                   const char *src_ip, const char *dst_ip,
+                   unsigned short sport, unsigned short dport,
+                   unsigned int seq, unsigned int ack, unsigned char flags,
+                   const unsigned char *payload, int payload_len);
+
+int  ri_build_icmpv6(unsigned char *out, int out_size,
+                     const char *src_ip, const char *dst_ip,
+                     unsigned char type, unsigned char code,
+                     const unsigned char *body, int body_len);
+
+int  raw_inject_udp6(RawInject *ri,
+                     const unsigned char dst_mac[6], const unsigned char src_mac[6],
+                     const char *src_ip, const char *dst_ip,
+                     unsigned short sport, unsigned short dport,
+                     const unsigned char *payload, int payload_len);
+
+int  raw_inject_tcp6(RawInject *ri,
+                     const unsigned char dst_mac[6], const unsigned char src_mac[6],
+                     const char *src_ip, const char *dst_ip,
+                     unsigned short sport, unsigned short dport,
+                     unsigned int seq, unsigned int ack, unsigned char flags,
+                     const unsigned char *payload, int payload_len);
+
+int  raw_inject_ip6(RawInject *ri,
+                    const unsigned char dst_mac[6], const unsigned char src_mac[6],
+                    const char *src_ip, const char *dst_ip,
+                    unsigned char next_hdr,
+                    const unsigned char *payload, int payload_len);
+
+int  raw_inject_send_ip6(RawInject *ri,
+                         const char *src_ip, const char *dst_ip,
+                         unsigned char next_hdr,
+                         const unsigned char *payload, int payload_len);
 
 #endif /* RAW_INJECT_H */

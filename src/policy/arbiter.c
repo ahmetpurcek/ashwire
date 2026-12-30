@@ -18,6 +18,10 @@
 #include "raw_inject.h"
 #include "demo.h"
 #include "slot_index.h"
+#include "device_addr.h"
+#include "siphon.h"
+
+#include <pthread.h>
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -92,14 +96,89 @@ typedef struct {
 static DecFwEnt dc_fw[ARB_FW_MAX];
 static int  dc_fw_count = 0;
 static atomic_int dc_fw_ready = 0;
+static int  dc_fw_use_nft = 0;      /* 1 = nftables primary (avoid iptables-nft duplication) */
+static int  dc_fw_use_ipt = 0;      /* 1 = iptables primary/fallback */
 static platform_mutex_t dc_fw_lock = PTHREAD_MUTEX_INITIALIZER;
 static const char *dc_ipt_bin = NULL;
+static const char *dc_ip6t_bin = NULL;
 
-/* Gozlem aninda cozumleme onbellegi: ayni (kurban,alan adi) cifti icin
- * tekrar getaddrinfo yapilmasini onler (paket yolunda bloklanma olmasin). */
+/* Gozlem aninda cozumleme onbellegi (LRU): ayni (kurban,alan adi) cifti icin
+ * tekrar getaddrinfo yapilmasini onler. */
 #define DEC_PRIME_MAX 512
 static char dc_primed_key[DEC_PRIME_MAX][ARB_IP_LEN + ARB_DOMAIN_LEN + 2];
 static int  dc_primed_count = 0;
+
+/* Async enforcement queue so arbiter_observe() never blocks capture thread */
+#define DC_ENF_Q_MAX 256
+enum { DC_ENF_RESOLVE = 1, DC_ENF_BLOCK_IP = 2, DC_ENF_BLOCK_DNS = 3 };
+typedef struct {
+    int  op;
+    char victim[ARB_IP_LEN];
+    char target[ARB_DOMAIN_LEN];
+    char owner_ip[ARB_IP_LEN];
+    char owner_domain[ARB_DOMAIN_LEN];
+} DcEnfJob;
+
+static DcEnfJob        dc_enf_q[DC_ENF_Q_MAX];
+static int             dc_enf_head = 0, dc_enf_tail = 0, dc_enf_cnt = 0;
+static pthread_mutex_t dc_enf_mu = PTHREAD_MUTEX_INITIALIZER;
+static pthread_cond_t  dc_enf_cv = PTHREAD_COND_INITIALIZER;
+static pthread_t       dc_enf_thr;
+static int             dc_enf_live = 0;
+static atomic_int      dc_enf_run = 0;
+
+static void dc_prime_resolve(const char *victim, const char *domain,
+                             const char *owner_ip, const char *owner_domain);
+
+static void *dc_enf_worker_fn(void *arg) {
+    (void)arg;
+    while (dc_enf_run) {
+        DcEnfJob job;
+        int has = 0;
+        pthread_mutex_lock(&dc_enf_mu);
+        while (dc_enf_cnt == 0 && dc_enf_run) {
+            struct timespec ts;
+            clock_gettime(CLOCK_REALTIME, &ts);
+            ts.tv_nsec += 100000000L;
+            if (ts.tv_nsec >= 1000000000L) { ts.tv_sec++; ts.tv_nsec -= 1000000000L; }
+            pthread_cond_timedwait(&dc_enf_cv, &dc_enf_mu, &ts);
+        }
+        if (dc_enf_cnt > 0) {
+            job = dc_enf_q[dc_enf_head];
+            dc_enf_head = (dc_enf_head + 1) % DC_ENF_Q_MAX;
+            dc_enf_cnt--;
+            has = 1;
+        }
+        pthread_mutex_unlock(&dc_enf_mu);
+        if (!has || !dc_inited) continue;
+        if (job.op == DC_ENF_RESOLVE) {
+            dc_prime_resolve(job.victim, job.target, job.owner_ip, job.owner_domain);
+        } else if (job.op == DC_ENF_BLOCK_IP) {
+            arbiter_fw_block_ip(job.victim, job.target, job.owner_ip, job.owner_domain);
+        } else if (job.op == DC_ENF_BLOCK_DNS) {
+            arbiter_fw_block_dns(job.victim, job.target, job.owner_ip, job.owner_domain);
+        }
+    }
+    return NULL;
+}
+
+static void dc_enf_enqueue(int op, const char *victim, const char *target,
+                           const char *owner_ip, const char *owner_domain) {
+    if (!victim || !target || !dc_enf_run) return;
+    pthread_mutex_lock(&dc_enf_mu);
+    if (dc_enf_cnt < DC_ENF_Q_MAX) {
+        DcEnfJob *j = &dc_enf_q[dc_enf_tail];
+        j->op = op;
+        snprintf(j->victim, sizeof(j->victim), "%s", victim);
+        snprintf(j->target, sizeof(j->target), "%s", target);
+        snprintf(j->owner_ip, sizeof(j->owner_ip), "%s", owner_ip ? owner_ip : "*");
+        snprintf(j->owner_domain, sizeof(j->owner_domain), "%s", owner_domain ? owner_domain : "*");
+        dc_enf_tail = (dc_enf_tail + 1) % DC_ENF_Q_MAX;
+        dc_enf_cnt++;
+        pthread_cond_signal(&dc_enf_cv);
+    }
+    pthread_mutex_unlock(&dc_enf_mu);
+}
 
 static double dc_now(void) {
     struct timespec ts;
@@ -129,6 +208,8 @@ void arbiter_init(void) {
     memset(dc_gw_mac, 0, sizeof(dc_gw_mac));
     memset(&dc_ri, 0, sizeof(dc_ri));
     dc_ri.fd = -1;
+    dc_ri.fd_inet = -1;
+    dc_ri.fd_inet6 = -1;
     dc_rule_count = 0;
     dc_scope_count = 0;
     dc_own_mac_valid = 0;
@@ -140,10 +221,19 @@ void arbiter_init(void) {
     memset(dc_fw, 0, sizeof(dc_fw));
     dc_fw_count = 0;
     dc_fw_ready = 0;
+    dc_fw_use_nft = 0;
+    dc_fw_use_ipt = 0;
     dc_ipt_bin = NULL;
+    dc_ip6t_bin = NULL;
     memset(dc_primed_key, 0, sizeof(dc_primed_key));
     dc_primed_count = 0;
     dc_inited = 1;
+    pthread_mutex_lock(&dc_enf_mu);
+    dc_enf_head = dc_enf_tail = dc_enf_cnt = 0;
+    dc_enf_run = 1;
+    if (!dc_enf_live && pthread_create(&dc_enf_thr, NULL, dc_enf_worker_fn, NULL) == 0)
+        dc_enf_live = 1;
+    pthread_mutex_unlock(&dc_enf_mu);
     /* Rate limiter alt sistemi (tc/htb) kendi mutex'ini burada kurar. */
     arbiter_ratelimit_init();
 }
@@ -151,6 +241,14 @@ void arbiter_init(void) {
 void arbiter_cleanup(void) {
     if (!dc_inited) return;
     dc_inited = 0;
+    pthread_mutex_lock(&dc_enf_mu);
+    dc_enf_run = 0;
+    pthread_cond_broadcast(&dc_enf_cv);
+    pthread_mutex_unlock(&dc_enf_mu);
+    if (dc_enf_live) {
+        pthread_join(dc_enf_thr, NULL);
+        dc_enf_live = 0;
+    }
     /* Cekirdek kurallarini kaldir + zinciri temizle (yetim kural birakma) */
     arbiter_ratelimit_cleanup();
     arbiter_fw_cleanup();
@@ -228,11 +326,19 @@ void arbiter_set_own_mac(const unsigned char mac[6]) {
 
 void arbiter_set_own_ip(const char *ip) {
     if (!dc_inited) arbiter_init();
-    if (ip && ip[0] && !arbiter_validate_ipv4(ip)) return;
+    if (ip && ip[0] && !arbiter_validate_ip(ip)) return;
     platform_mutex_lock(&dc_lock);
     if (ip) { strncpy(dc_own_ip, ip, sizeof(dc_own_ip) - 1); dc_own_ip[sizeof(dc_own_ip) - 1] = '\0'; }
     else dc_own_ip[0] = '\0';
     platform_mutex_unlock(&dc_lock);
+}
+
+int dc_is_own_ip_str(const char *ip) {
+    if (!dc_inited || !ip || !ip[0]) return 0;
+    platform_mutex_lock(&dc_lock);
+    int eq = (dc_own_ip[0] && strcmp(ip, dc_own_ip) == 0);
+    platform_mutex_unlock(&dc_lock);
+    return eq;
 }
 
 void arbiter_set_gateway_mac(const unsigned char mac[6]) {
@@ -247,7 +353,10 @@ int arbiter_raw_ready(void) {
     if (!dc_inited) return 0;
     if (demo_is_active()) return 1;
     if (dc_test_raw_ok) return 1;
-    return dc_ri.ok ? 1 : 0;
+    platform_mutex_lock(&dc_lock);
+    int ok = dc_ri.ok ? 1 : 0;
+    platform_mutex_unlock(&dc_lock);
+    return ok;
 }
 
 /* ==================================================================
@@ -323,11 +432,33 @@ void arbiter_clear_scope(void) {
 
 int arbiter_scope_contains(const char *ip) {
     if (!ip || !ip[0]) return 0;
-    /* Kendi makinemizin IP'si her zaman kapsam icindedir: tek-makine
-     * (managed-mode) senaryosunda kendi trafigimizi de bloklayabilmek icin. */
-    if (dc_own_ip[0] && strcmp(ip, dc_own_ip) == 0) return 1;
-    if (dc_scope_count == 0) return 1;         /* bos kapsam = tum ag */
-    return bsearch(ip, dc_scope, (size_t)dc_scope_count, sizeof(dc_scope[0]), dc_scope_cmp) != NULL;
+    if (!dc_inited) return 1;
+    platform_mutex_lock(&dc_lock);
+    /* Kendi makinemizin IP'si her zaman kapsam icindedir */
+    if (dc_own_ip[0] && strcmp(ip, dc_own_ip) == 0) {
+        platform_mutex_unlock(&dc_lock);
+        return 1;
+    }
+    if (dc_scope_count == 0) {         /* bos kapsam = tum ag */
+        platform_mutex_unlock(&dc_lock);
+        return 1;
+    }
+    if (bsearch(ip, dc_scope, (size_t)dc_scope_count, sizeof(dc_scope[0]), dc_scope_cmp) != NULL) {
+        platform_mutex_unlock(&dc_lock);
+        return 1;
+    }
+    /* Dual-stack IPv6 host matching via device_addr (MAC-linked IPv4/primary IP in scope) */
+    if (strchr(ip, ':') != NULL) {
+        char dev_ip[46] = "";
+        devaddr_device(ip, dev_ip);
+        if (dev_ip[0] && strcmp(dev_ip, ip) != 0 &&
+            bsearch(dev_ip, dc_scope, (size_t)dc_scope_count, sizeof(dc_scope[0]), dc_scope_cmp) != NULL) {
+            platform_mutex_unlock(&dc_lock);
+            return 1;
+        }
+    }
+    platform_mutex_unlock(&dc_lock);
+    return 0;
 }
 
 /* ==================================================================
@@ -359,20 +490,22 @@ int arbiter_add_rule(const char *ip, const char *domain, int mode) {
     if (!dc_inited) arbiter_init();
     if (!domain || !domain[0]) return -1;
     if (!ip || !ip[0]) ip = "*";
+    if (strcmp(ip, "*") != 0 && !arbiter_validate_ip(ip)) return -1;
     if (!dc_valid_mode(mode)) mode = ARB_MODE_BOTH;
 
     char ndom[ARB_DOMAIN_LEN];
     dc_norm_domain(domain, ndom, sizeof(ndom));
-    if (!ndom[0]) return -1;
+    if (!ndom[0] || (strcmp(ndom, "*") != 0 && !arbiter_validate_domain(ndom))) return -1;
 
     platform_mutex_lock(&dc_lock);
-    /* Ayni (ip, domain) varsa modunu guncelle */
+    /* Ayni (ip, domain) varsa modunu guncelle ve kalici kaydet */
     for (int i = 0; i < dc_rule_count; i++) {
         if (strcmp(dc_rules[i].ip, ip) == 0 && strcmp(dc_rules[i].domain, ndom) == 0) {
             dc_rules[i].mode = mode;
             dc_rules[i].enabled = 1;
             dc_refresh_obs_blocked();
             platform_mutex_unlock(&dc_lock);
+            if (storage_is_ready()) storage_save_arbiter_rule(ip, ndom, mode);
             return i;
         }
     }
@@ -402,13 +535,24 @@ int arbiter_add_rule(const char *ip, const char *domain, int mode) {
 int arbiter_restore_rule(const char *ip, const char *domain, int mode) {
     if (!dc_inited) arbiter_init();
     if (!ip || !ip[0] || !domain || !domain[0]) return -1;
+    char ndom[ARB_DOMAIN_LEN];
+    dc_norm_domain(domain, ndom, sizeof(ndom));
+    if (!ndom[0]) return -1;
     platform_mutex_lock(&dc_lock);
+    for (int i = 0; i < dc_rule_count; i++) {
+        if (strcmp(dc_rules[i].ip, ip) == 0 && strcmp(dc_rules[i].domain, ndom) == 0) {
+            dc_rules[i].mode = dc_valid_mode(mode) ? mode : ARB_MODE_BOTH;
+            dc_rules[i].enabled = 1;
+            platform_mutex_unlock(&dc_lock);
+            return i;
+        }
+    }
     int idx = -1;
     if (dc_rule_count < ARB_MAX_RULES) {
         ArbiterRule *r = &dc_rules[dc_rule_count];
         memset(r, 0, sizeof(*r));
         snprintf(r->ip, sizeof(r->ip), "%s", ip);
-        snprintf(r->domain, sizeof(r->domain), "%s", domain);
+        snprintf(r->domain, sizeof(r->domain), "%s", ndom);
         r->mode = dc_valid_mode(mode) ? mode : ARB_MODE_BOTH;
         r->enabled = 1;
         idx = dc_rule_count++;
@@ -811,47 +955,101 @@ static int dc_pkt_has_layer(const PacketRecord *pkt, PduLayerType t) {
 
 /* Kurban IP'si bu makinenin kendi IP'si mi? (tek-makine senaryosu) */
 static int dc_is_own_ip(const char *ip) {
-    return ip && ip[0] && dc_own_ip[0] && strcmp(ip, dc_own_ip) == 0;
+    return dc_is_own_ip_str(ip);
 }
 
-/* ---- DNS sinkhole: sahte yanit uret ve kurban'a gonder ---- */
+/* Extract QTYPE of the first DNS question from raw DNS message (0 on parse failure) */
+static uint16_t dc_dns_qtype(const unsigned char *msg, int len) {
+    if (!msg || len < 17) return 0;
+    int pos = 12;
+    while (pos < len) {
+        unsigned char l = msg[pos];
+        if (l == 0) { pos++; break; }
+        if ((l & 0xC0) == 0xC0) { pos += 2; break; }
+        pos += 1 + (int)l;
+    }
+    if (pos + 4 > len) return 0;
+    return (uint16_t)(((unsigned)msg[pos] << 8) | msg[pos + 1]);
+}
+
+/* ---- DNS sinkhole: sahte yanit uret ve kurban'a gonder (IPv4 A + IPv6 AAAA + HTTPS RR) ---- */
 static int dc_enforce_dns_sinkhole(const PacketRecord *pkt, int local) {
     if (pkt->dns_msg_len < 12 || pkt->dns_msg_len > DNS_MSG_MAX) return -1;
-    if (!local && (!pkt->src_mac[0] || !dc_own_mac_valid)) return -1;
+    unsigned char own_mac[6];
+    int own_mac_ok = 0;
+    char sh_ip[ARB_IP_LEN];
+    platform_mutex_lock(&dc_lock);
+    memcpy(own_mac, dc_own_mac, 6);
+    own_mac_ok = dc_own_mac_valid;
+    snprintf(sh_ip, sizeof(sh_ip), "%s", dc_sinkhole_ip);
+    platform_mutex_unlock(&dc_lock);
+    if (!local && (!pkt->src_mac[0] || !own_mac_ok)) return -1;
 
-    unsigned char resp[DNS_MSG_MAX + 32];
+    uint16_t qtype = dc_dns_qtype(pkt->dns_msg, pkt->dns_msg_len);
+    if (qtype == 0) qtype = 1; /* default A */
+
+    unsigned char resp[DNS_MSG_MAX + 48];
     int qlen = pkt->dns_msg_len;
     memcpy(resp, pkt->dns_msg, (size_t)qlen);
 
     resp[2] = 0x81; resp[3] = 0x80;    /* QR=1, RD=1, RA=1, NOERROR */
     resp[4] = 0x00; resp[5] = 0x01;    /* QDCOUNT = 1 */
-    resp[6] = 0x00; resp[7] = 0x01;    /* ANCOUNT = 1 */
     resp[8] = 0x00; resp[9] = 0x00;    /* NSCOUNT = 0 */
     resp[10] = 0x00; resp[11] = 0x00;  /* ARCOUNT = 0 */
 
     int p = qlen;
-    resp[p++] = 0xC0; resp[p++] = 0x0C;          /* name ptr -> soru adi */
-    resp[p++] = 0x00; resp[p++] = 0x01;          /* TYPE A */
-    resp[p++] = 0x00; resp[p++] = 0x01;          /* CLASS IN */
-    resp[p++] = 0x00; resp[p++] = 0x00;
-    resp[p++] = 0x00; resp[p++] = 0x3C;          /* TTL 60 */
-    resp[p++] = 0x00; resp[p++] = 0x04;          /* RDLENGTH 4 */
-    unsigned int a = 0, b = 0, c = 0, d = 0;
-    if (sscanf(dc_sinkhole_ip, "%u.%u.%u.%u", &a, &b, &c, &d) != 4) { a = b = c = d = 0; }
-    resp[p++] = (unsigned char)(a & 0xFF);
-    resp[p++] = (unsigned char)(b & 0xFF);
-    resp[p++] = (unsigned char)(c & 0xFF);
-    resp[p++] = (unsigned char)(d & 0xFF);
+    if (qtype == 1) {
+        /* TYPE A -> sinkhole IPv4 (default 0.0.0.0) */
+        resp[6] = 0x00; resp[7] = 0x01;
+        resp[p++] = 0xC0; resp[p++] = 0x0C;
+        resp[p++] = 0x00; resp[p++] = 0x01;
+        resp[p++] = 0x00; resp[p++] = 0x01;
+        resp[p++] = 0x00; resp[p++] = 0x00;
+        resp[p++] = 0x00; resp[p++] = 0x3C;
+        resp[p++] = 0x00; resp[p++] = 0x04;
+        unsigned int a = 0, b = 0, c = 0, d = 0;
+        if (sscanf(sh_ip, "%u.%u.%u.%u", &a, &b, &c, &d) != 4) { a = b = c = d = 0; }
+        resp[p++] = (unsigned char)(a & 0xFF);
+        resp[p++] = (unsigned char)(b & 0xFF);
+        resp[p++] = (unsigned char)(c & 0xFF);
+        resp[p++] = (unsigned char)(d & 0xFF);
+    } else if (qtype == 28) {
+        /* TYPE AAAA -> :: (16 zero bytes) */
+        resp[6] = 0x00; resp[7] = 0x01;
+        resp[p++] = 0xC0; resp[p++] = 0x0C;
+        resp[p++] = 0x00; resp[p++] = 0x1C;
+        resp[p++] = 0x00; resp[p++] = 0x01;
+        resp[p++] = 0x00; resp[p++] = 0x00;
+        resp[p++] = 0x00; resp[p++] = 0x3C;
+        resp[p++] = 0x00; resp[p++] = 0x10;
+        memset(resp + p, 0, 16);
+        p += 16;
+    } else {
+        /* TYPE HTTPS (65) / SVCB / other -> empty NOERROR (ANCOUNT=0) to strip ECH/QUIC hints */
+        resp[6] = 0x00; resp[7] = 0x00;
+    }
 
     unsigned short sport = (unsigned short)atoi(pkt->dst_port);  /* 53 */
     unsigned short dport = (unsigned short)atoi(pkt->src_port);  /* ephemeral */
     if (sport == 0) sport = 53;
     if (dport == 0) return -1;
 
-    /* Yanit: sunucu (pkt->dst_ip:53) -> istemci (pkt->src_ip:ephemeral) */
+    int is_v6 = (strchr(pkt->src_ip, ':') != NULL && strchr(pkt->dst_ip, ':') != NULL);
     int r;
-    if (local) {
-        /* Yerel teslim: Ethernet yok; cekirdek loopback'e birakir. */
+    if (is_v6) {
+        if (local) {
+            unsigned char l4[4096];
+            int n = ri_build_udp6(l4, (int)sizeof(l4), pkt->dst_ip, pkt->src_ip,
+                                  sport, dport, resp, p);
+            r = (n < 0) ? -1
+                        : raw_inject_send_ip6(&dc_ri, pkt->dst_ip, pkt->src_ip, 17, l4, n);
+        } else {
+            unsigned char dst_mac[6];
+            if (dc_parse_mac(pkt->src_mac, dst_mac) != 0) return -1;
+            r = raw_inject_udp6(&dc_ri, dst_mac, own_mac,
+                                pkt->dst_ip, pkt->src_ip, sport, dport, resp, p);
+        }
+    } else if (local) {
         unsigned char l4[4096];
         int n = ri_build_udp(l4, (int)sizeof(l4), pkt->dst_ip, pkt->src_ip,
                              sport, dport, resp, p);
@@ -860,24 +1058,51 @@ static int dc_enforce_dns_sinkhole(const PacketRecord *pkt, int local) {
     } else {
         unsigned char dst_mac[6];
         if (dc_parse_mac(pkt->src_mac, dst_mac) != 0) return -1;
-        r = raw_inject_udp(&dc_ri, dst_mac, dc_own_mac,
+        r = raw_inject_udp(&dc_ri, dst_mac, own_mac,
                            pkt->dst_ip, pkt->src_ip, sport, dport, resp, p);
     }
-    if (r == 0) { dc_stats.sinkholed++; dc_stats.sent_total++; }
+    if (r == 0) {
+        __sync_fetch_and_add(&dc_stats.sinkholed, 1);
+        __sync_fetch_and_add(&dc_stats.sent_total, 1);
+    }
     return r;
 }
 
-/* ---- TCP RST: kurbanin baglantisini dusur ---- */
+/* ---- TCP RST: kurbanin baglantisini dusur (IPv4 + IPv6) ---- */
 static int dc_enforce_rst(const PacketRecord *pkt, int local) {
-    if (!local && (!pkt->src_mac[0] || !dc_own_mac_valid)) return -1;
+    unsigned char own_mac[6], gw_mac[6];
+    int own_mac_ok = 0, gw_mac_ok = 0;
+    platform_mutex_lock(&dc_lock);
+    memcpy(own_mac, dc_own_mac, 6);
+    own_mac_ok = dc_own_mac_valid;
+    memcpy(gw_mac, dc_gw_mac, 6);
+    gw_mac_ok = dc_gw_mac_valid;
+    platform_mutex_unlock(&dc_lock);
+
+    if (!local && (!pkt->src_mac[0] || !own_mac_ok)) return -1;
 
     unsigned short sport = (unsigned short)atoi(pkt->dst_port);
     unsigned short dport = (unsigned short)atoi(pkt->src_port);
     if (sport == 0 || dport == 0) return -1;
 
-    /* Sunucu -> istemci RST (istemcinin soketini dusurur) */
+    int is_v6 = (strchr(pkt->src_ip, ':') != NULL && strchr(pkt->dst_ip, ':') != NULL);
     int r;
-    if (local) {
+    if (is_v6) {
+        if (local) {
+            unsigned char l4[4096];
+            int n = ri_build_tcp6(l4, (int)sizeof(l4), pkt->dst_ip, pkt->src_ip,
+                                  sport, dport, pkt->tcp_ack, pkt->tcp_seq,
+                                  0x14, NULL, 0);
+            r = (n < 0) ? -1
+                        : raw_inject_send_ip6(&dc_ri, pkt->dst_ip, pkt->src_ip, 6, l4, n);
+        } else {
+            unsigned char dst_mac[6];
+            if (dc_parse_mac(pkt->src_mac, dst_mac) != 0) return -1;
+            r = raw_inject_tcp6(&dc_ri, dst_mac, own_mac,
+                                pkt->dst_ip, pkt->src_ip, sport, dport,
+                                pkt->tcp_ack, pkt->tcp_seq, 0x14, NULL, 0);
+        }
+    } else if (local) {
         unsigned char l4[4096];
         int n = ri_build_tcp(l4, (int)sizeof(l4), pkt->dst_ip, pkt->src_ip,
                              sport, dport, pkt->tcp_ack, pkt->tcp_seq,
@@ -887,30 +1112,46 @@ static int dc_enforce_rst(const PacketRecord *pkt, int local) {
     } else {
         unsigned char dst_mac[6];
         if (dc_parse_mac(pkt->src_mac, dst_mac) != 0) return -1;
-        r = raw_inject_tcp(&dc_ri, dst_mac, dc_own_mac,
+        r = raw_inject_tcp(&dc_ri, dst_mac, own_mac,
                            pkt->dst_ip, pkt->src_ip, sport, dport,
                            pkt->tcp_ack, pkt->tcp_seq, 0x14 /* RST|ACK */,
                            NULL, 0);
     }
-    if (r == 0) { dc_stats.rst_sent++; dc_stats.sent_total++; }
+    if (r == 0) {
+        __sync_fetch_and_add(&dc_stats.rst_sent, 1);
+        __sync_fetch_and_add(&dc_stats.sent_total, 1);
+    }
 
-    /* Istege bagli: istemci -> sunucu RST (gateway MAC'i biliniyorsa; yerel modda gerek yok) */
-    if (!local && dc_gw_mac_valid) {
+    if (!local && gw_mac_ok) {
         unsigned char dst_mac[6];
         if (dc_parse_mac(pkt->src_mac, dst_mac) == 0) {
-            int r2 = raw_inject_tcp(&dc_ri, dc_gw_mac, dc_own_mac,
-                                    pkt->src_ip, pkt->dst_ip, dport, sport,
-                                    pkt->tcp_seq, pkt->tcp_ack, 0x04 /* RST */,
-                                    NULL, 0);
-            if (r2 == 0) { dc_stats.rst_sent++; dc_stats.sent_total++; }
+            int r2 = is_v6
+                ? raw_inject_tcp6(&dc_ri, gw_mac, own_mac,
+                                  pkt->src_ip, pkt->dst_ip, dport, sport,
+                                  pkt->tcp_seq, pkt->tcp_ack, 0x04, NULL, 0)
+                : raw_inject_tcp(&dc_ri, gw_mac, own_mac,
+                                 pkt->src_ip, pkt->dst_ip, dport, sport,
+                                 pkt->tcp_seq, pkt->tcp_ack, 0x04 /* RST */,
+                                 NULL, 0);
+            if (r2 == 0) {
+                __sync_fetch_and_add(&dc_stats.rst_sent, 1);
+                __sync_fetch_and_add(&dc_stats.sent_total, 1);
+            }
         }
     }
     return r;
 }
 
-/* ---- QUIC: ICMP port unreachable ile istemciyi TCP/TLS'e zorla ---- */
+/* ---- QUIC: ICMP / ICMPv6 port unreachable ile istemciyi TCP/TLS'e zorla ---- */
 static int dc_enforce_quic_icmp(const PacketRecord *pkt, int local) {
-    if (!local && (!pkt->src_mac[0] || !dc_own_mac_valid)) return -1;
+    unsigned char own_mac[6];
+    int own_mac_ok = 0;
+    platform_mutex_lock(&dc_lock);
+    memcpy(own_mac, dc_own_mac, 6);
+    own_mac_ok = dc_own_mac_valid;
+    platform_mutex_unlock(&dc_lock);
+
+    if (!local && (!pkt->src_mac[0] || !own_mac_ok)) return -1;
 
     unsigned short sport = (unsigned short)atoi(pkt->src_port);
     unsigned short dport = (unsigned short)atoi(pkt->dst_port);
@@ -923,32 +1164,58 @@ static int dc_enforce_quic_icmp(const PacketRecord *pkt, int local) {
     udp8[4] = 0x00; udp8[5] = 0x08;
     udp8[6] = 0x00; udp8[7] = 0x00;
 
-    /* ICMP payload icindeki orijinal IP datagram: baslik + ilk 8 bayt */
-    unsigned char orig[20 + 8];
-    int ol = ri_build_ipv4(orig, (int)sizeof(orig), pkt->src_ip, pkt->dst_ip,
-                           17, udp8, 8);
-    if (ol < 0) return -1;
-
-    unsigned char icmp[8 + sizeof(orig)];
-    icmp[0] = 3;   /* Destination Unreachable */
-    icmp[1] = 3;   /* Port Unreachable */
-    icmp[2] = 0x00; icmp[3] = 0x00;
-    icmp[4] = 0x00; icmp[5] = 0x00; icmp[6] = 0x00; icmp[7] = 0x00;  /* unused/MTU */
-    memcpy(icmp + 8, orig, (size_t)ol);
-
-    /* Sunucu -> istemci ICMP */
+    int is_v6 = (strchr(pkt->src_ip, ':') != NULL && strchr(pkt->dst_ip, ':') != NULL);
     int r;
-    if (local) {
-        r = raw_inject_send_ip(&dc_ri, pkt->dst_ip, pkt->src_ip, 1 /* ICMP */,
-                               icmp, 8 + ol);
+    if (is_v6) {
+        unsigned char orig6[40 + 8];
+        int ol = ri_build_ipv6(orig6, (int)sizeof(orig6), pkt->src_ip, pkt->dst_ip, 17, udp8, 8);
+        if (ol < 0) return -1;
+        unsigned char body[4 + sizeof(orig6)];
+        memset(body, 0, 4); /* unused 4 bytes */
+        memcpy(body + 4, orig6, (size_t)ol);
+        unsigned char icmp6[4 + sizeof(body)];
+        int il = ri_build_icmpv6(icmp6, (int)sizeof(icmp6), pkt->dst_ip, pkt->src_ip,
+                                 1 /* Dest Unreachable */, 4 /* Port Unreachable */,
+                                 body, 4 + ol);
+        if (il < 0) return -1;
+        if (local) {
+            r = raw_inject_send_ip6(&dc_ri, pkt->dst_ip, pkt->src_ip, 58 /* ICMPv6 */, icmp6, il);
+        } else {
+            unsigned char dst_mac[6];
+            if (dc_parse_mac(pkt->src_mac, dst_mac) != 0) return -1;
+            r = raw_inject_ip6(&dc_ri, dst_mac, own_mac, pkt->dst_ip, pkt->src_ip, 58, icmp6, il);
+        }
     } else {
-        unsigned char dst_mac[6];
-        if (dc_parse_mac(pkt->src_mac, dst_mac) != 0) return -1;
-        r = raw_inject_ip(&dc_ri, dst_mac, dc_own_mac,
-                          pkt->dst_ip, pkt->src_ip, 1 /* ICMP */,
-                          icmp, 8 + ol);
+        unsigned char orig[20 + 8];
+        int ol = ri_build_ipv4(orig, (int)sizeof(orig), pkt->src_ip, pkt->dst_ip,
+                               17, udp8, 8);
+        if (ol < 0) return -1;
+
+        unsigned char icmp[8 + sizeof(orig)];
+        icmp[0] = 3;   /* Destination Unreachable */
+        icmp[1] = 3;   /* Port Unreachable */
+        icmp[2] = 0x00; icmp[3] = 0x00;
+        icmp[4] = 0x00; icmp[5] = 0x00; icmp[6] = 0x00; icmp[7] = 0x00;
+        memcpy(icmp + 8, orig, (size_t)ol);
+        unsigned short c = ri_checksum16(icmp, 8 + ol);
+        icmp[2] = (unsigned char)(c >> 8);
+        icmp[3] = (unsigned char)(c & 0xFF);
+
+        if (local) {
+            r = raw_inject_send_ip(&dc_ri, pkt->dst_ip, pkt->src_ip, 1 /* ICMP */,
+                                   icmp, 8 + ol);
+        } else {
+            unsigned char dst_mac[6];
+            if (dc_parse_mac(pkt->src_mac, dst_mac) != 0) return -1;
+            r = raw_inject_ip(&dc_ri, dst_mac, own_mac,
+                              pkt->dst_ip, pkt->src_ip, 1 /* ICMP */,
+                              icmp, 8 + ol);
+        }
     }
-    if (r == 0) { dc_stats.icmp_sent++; dc_stats.sent_total++; }
+    if (r == 0) {
+        __sync_fetch_and_add(&dc_stats.icmp_sent, 1);
+        __sync_fetch_and_add(&dc_stats.sent_total, 1);
+    }
     return r;
 }
 
@@ -984,12 +1251,29 @@ const char *dc_ipt_path(void) {
         if (strchr(cand[i], '/')) {
             if (access(cand[i], X_OK) == 0) { dc_ipt_bin = cand[i]; return dc_ipt_bin; }
         } else {
-            /* PATH uzerinden: execvp cozer */
             dc_ipt_bin = cand[i];
             return dc_ipt_bin;
         }
     }
     return "iptables";
+}
+
+static const char *dc_ip6t_path(void) {
+    if (dc_ip6t_bin) return dc_ip6t_bin;
+    static const char *cand[] = {
+        "/usr/sbin/ip6tables", "/sbin/ip6tables",
+        "/usr/bin/ip6tables",  "/bin/ip6tables",
+        "ip6tables", NULL
+    };
+    for (int i = 0; cand[i]; i++) {
+        if (strchr(cand[i], '/')) {
+            if (access(cand[i], X_OK) == 0) { dc_ip6t_bin = cand[i]; return dc_ip6t_bin; }
+        } else {
+            dc_ip6t_bin = cand[i];
+            return dc_ip6t_bin;
+        }
+    }
+    return "ip6tables";
 }
 
 /* Harici komutu calistir (fork+exec; kabuk yok -> injection yok).
@@ -1055,46 +1339,80 @@ int dc_exec_out(char *const argv[], char *out, size_t outsz) {
 
 /* argv[0] yerine cozumlenen iptables yolunu koyan yardimci kurucular */
 
-int arbiter_fw_init(void) {
-    if (!dc_inited) arbiter_init();
+/* dc_fw_lock tutulurken cagrilir */
+static int arbiter_fw_init_locked(void) {
+    if (dc_fw_ready) return 0;
     if (demo_is_active()) {
-        platform_mutex_lock(&dc_fw_lock);
         dc_fw_ready = 1;
         dc_stats.fw_ready = 1;
-        platform_mutex_unlock(&dc_fw_lock);
         return 0;
     }
+
+    const char *doh_env = getenv("ASHWIRE_BLOCK_DOH");
+    if (doh_env && atoi(doh_env) != 0) arbiter_doh_block_set(1);
+    arbiter_backend_configure_env();
+
+    /* Prefer single primary IP backend: native nftables inet table when available,
+     * falling back to iptables/ip6tables only if nftables init fails.
+     * Keep iptables ASHWIRE_SB chain for DNS string matching when iptables works. */
+    dc_fw_use_nft = (arbiter_nft_available() && arbiter_nft_init() == 0) ? 1 : 0;
+
     const char *bin = dc_ipt_path();
-
-    platform_mutex_lock(&dc_fw_lock);
-
-    /* Zincir olustur (varsa hata yok), sonra temizle: yetim kurallari sil */
+    int ipt_ok = 0;
     { char *a[] = {(char*)bin, "-N", ARB_FW_CHAIN, NULL}; dc_exec(a); }
-    { char *a[] = {(char*)bin, "-F", ARB_FW_CHAIN, NULL}; dc_exec(a); }
-
-    /* Atlamalar: FORWARD/INPUT/OUTPUT (yoksa ekle) */
-    const char *parents[] = { "FORWARD", "INPUT", "OUTPUT" };
-    for (int i = 0; i < 3; i++) {
-        char *chk[] = {(char*)bin, "-C", (char*)parents[i], "-j", ARB_FW_CHAIN, NULL};
-        if (dc_exec(chk) != 0) {
-            char *add[] = {(char*)bin, "-I", (char*)parents[i], "1", "-j", ARB_FW_CHAIN, NULL};
-            dc_exec(add);
+    {
+        char *fl[] = {(char*)bin, "-F", ARB_FW_CHAIN, NULL};
+        if (dc_exec(fl) == 0) {
+            ipt_ok = 1;
+            const char *parents[] = { "FORWARD", "INPUT", "OUTPUT" };
+            for (int i = 0; i < 3; i++) {
+                char *chk[] = {(char*)bin, "-C", (char*)parents[i], "-j", ARB_FW_CHAIN, NULL};
+                if (dc_exec(chk) != 0) {
+                    char *add[] = {(char*)bin, "-I", (char*)parents[i], "1", "-j", ARB_FW_CHAIN, NULL};
+                    if (dc_exec(add) != 0) ipt_ok = 0;
+                }
+            }
+        }
+    }
+    dc_fw_use_ipt = ipt_ok;
+    if (!dc_fw_use_nft && ipt_ok) {
+        /* Also prepare ip6tables chain when nftables is unavailable */
+        const char *bin6 = dc_ip6t_path();
+        char *mk6[] = {(char*)bin6, "-N", ARB_FW_CHAIN, NULL};
+        dc_exec(mk6);
+        char *fl6[] = {(char*)bin6, "-F", ARB_FW_CHAIN, NULL};
+        if (dc_exec(fl6) == 0) {
+            const char *parents[] = { "FORWARD", "INPUT", "OUTPUT" };
+            for (int i = 0; i < 3; i++) {
+                char *chk6[] = {(char*)bin6, "-C", (char*)parents[i], "-j", ARB_FW_CHAIN, NULL};
+                if (dc_exec(chk6) != 0) {
+                    char *add6[] = {(char*)bin6, "-I", (char*)parents[i], "1", "-j", ARB_FW_CHAIN, NULL};
+                    dc_exec(add6);
+                }
+            }
         }
     }
 
     dc_fw_count = 0;
-    dc_fw_ready = 1;
-    dc_stats.fw_ready = 1;
-    platform_mutex_unlock(&dc_fw_lock);
-    fprintf(stderr, "[ARBITER] Cekirdek katman hazir (%s, zincir %s)\n", bin, ARB_FW_CHAIN);
+    int ready = (dc_fw_use_nft || dc_fw_use_ipt || arbiter_backend_active()) ? 1 : 0;
+    dc_fw_ready = ready;
+    dc_stats.fw_ready = ready;
+    if (ready) {
+        if (arbiter_doh_block_get()) arbiter_doh_block_apply(1);
+        fprintf(stderr, "[ARBITER] Kernel firewall layer ready (nft=%d, ipt=%d, chain %s)\n",
+                dc_fw_use_nft, dc_fw_use_ipt, ARB_FW_CHAIN);
+    } else {
+        fprintf(stderr, "[ARBITER] Kernel firewall unavailable (need root/CAP_NET_ADMIN)\n");
+    }
+    return ready ? 0 : -1;
+}
 
-    /* Sprint 5: nftables ek katmani + opsiyonel router backend (eklemeli). */
-    const char *doh_env = getenv("ASHWIRE_BLOCK_DOH");
-    if (doh_env && atoi(doh_env) != 0) arbiter_doh_block_set(1);
-    arbiter_backend_configure_env();
-    if (arbiter_nft_available()) arbiter_nft_init();
-    if (arbiter_doh_block_get() && arbiter_nft_available()) arbiter_doh_block_apply(1);
-    return 0;
+int arbiter_fw_init(void) {
+    if (!dc_inited) arbiter_init();
+    platform_mutex_lock(&dc_fw_lock);
+    int rc = arbiter_fw_init_locked();
+    platform_mutex_unlock(&dc_fw_lock);
+    return rc;
 }
 
 void arbiter_fw_cleanup(void) {
@@ -1108,32 +1426,63 @@ void arbiter_fw_cleanup(void) {
         return;
     }
     const char *bin = dc_ipt_path();
+    const char *bin6 = dc_ip6t_path();
 
     platform_mutex_lock(&dc_fw_lock);
     const char *parents[] = { "FORWARD", "INPUT", "OUTPUT" };
-    for (int i = 0; i < 3; i++) {
-        char *a[] = {(char*)bin, "-D", (char*)parents[i], "-j", ARB_FW_CHAIN, NULL};
-        dc_exec(a);
+    if (dc_fw_use_ipt) {
+        for (int i = 0; i < 3; i++) {
+            char *a[] = {(char*)bin, "-D", (char*)parents[i], "-j", ARB_FW_CHAIN, NULL};
+            dc_exec(a);
+        }
+        { char *a[] = {(char*)bin, "-F", ARB_FW_CHAIN, NULL}; dc_exec(a); }
+        { char *a[] = {(char*)bin, "-X", ARB_FW_CHAIN, NULL}; dc_exec(a); }
+        if (!dc_fw_use_nft) {
+            for (int i = 0; i < 3; i++) {
+                char *a[] = {(char*)bin6, "-D", (char*)parents[i], "-j", ARB_FW_CHAIN, NULL};
+                dc_exec(a);
+            }
+            { char *a[] = {(char*)bin6, "-F", ARB_FW_CHAIN, NULL}; dc_exec(a); }
+            { char *a[] = {(char*)bin6, "-X", ARB_FW_CHAIN, NULL}; dc_exec(a); }
+        }
     }
-    { char *a[] = {(char*)bin, "-F", ARB_FW_CHAIN, NULL}; dc_exec(a); }
-    { char *a[] = {(char*)bin, "-X", ARB_FW_CHAIN, NULL}; dc_exec(a); }
-    dc_fw_count = 0;
-    dc_fw_ready = 0;
-    dc_stats.fw_ready = 0;
-    platform_mutex_unlock(&dc_fw_lock);
+    /* Also tear down ASHWIRE_DOH iptables/ip6tables/nft chains */
+    arbiter_doh_block_apply(0);
     arbiter_nft_cleanup();
     arbiter_backend_cleanup();
+    dc_fw_count = 0;
+    dc_fw_ready = 0;
+    dc_fw_use_nft = 0;
+    dc_fw_use_ipt = 0;
+    dc_stats.fw_ready = 0;
+    platform_mutex_unlock(&dc_fw_lock);
 }
 
 /* dc_fw_lock tutulurken cagrilir */
-static int dc_fw_find(const char *victim, const char *arg, int kind) {
+static int dc_fw_find_exact(const char *victim, const char *arg, int kind,
+                            const char *owner_ip, const char *owner_domain) {
+    const char *oip = owner_ip ? owner_ip : "*";
+    const char *odom = owner_domain ? owner_domain : "*";
+    for (int i = 0; i < dc_fw_count; i++) {
+        if (dc_fw[i].kind == kind &&
+            strcmp(dc_fw[i].victim, victim) == 0 &&
+            strcmp(dc_fw[i].arg, arg) == 0 &&
+            strcmp(dc_fw[i].owner_ip, oip) == 0 &&
+            strcmp(dc_fw[i].owner_domain, odom) == 0)
+            return i;
+    }
+    return -1;
+}
+
+static int dc_fw_count_key(const char *victim, const char *arg, int kind) {
+    int c = 0;
     for (int i = 0; i < dc_fw_count; i++) {
         if (dc_fw[i].kind == kind &&
             strcmp(dc_fw[i].victim, victim) == 0 &&
             strcmp(dc_fw[i].arg, arg) == 0)
-            return i;
+            c++;
     }
-    return -1;
+    return c;
 }
 
 static void dc_fw_store(const char *victim, const char *arg, int kind,
@@ -1160,11 +1509,22 @@ int arbiter_fw_block_ip(const char *victim, const char *ip,
             return -1;
     }
     if (!dc_inited) arbiter_init();
-    const char *bin = dc_ipt_path();
+    const char *bin = ip_v6 ? dc_ip6t_path() : dc_ipt_path();
 
     platform_mutex_lock(&dc_fw_lock);
-    if (!dc_fw_ready) { platform_mutex_unlock(&dc_fw_lock); arbiter_fw_init(); platform_mutex_lock(&dc_fw_lock); }
-    if (dc_fw_find(victim, ip, ARB_FW_KIND_IP) >= 0) { platform_mutex_unlock(&dc_fw_lock); return 0; }
+    if (!dc_fw_ready) arbiter_fw_init_locked();
+    if (!dc_fw_ready) { platform_mutex_unlock(&dc_fw_lock); return -1; }
+    if (dc_fw_find_exact(victim, ip, ARB_FW_KIND_IP, owner_ip, owner_domain) >= 0) {
+        platform_mutex_unlock(&dc_fw_lock);
+        return 0;
+    }
+    /* Shared CDN IP refcounting: if another owner rule already installed this (victim, ip)
+     * in kernel/router, record the additional owner reference without duplicating kernel rules. */
+    if (dc_fw_count_key(victim, ip, ARB_FW_KIND_IP) > 0) {
+        dc_fw_store(victim, ip, ARB_FW_KIND_IP, owner_ip, owner_domain);
+        platform_mutex_unlock(&dc_fw_lock);
+        return 0;
+    }
 
     if (demo_is_active()) {
         dc_fw_store(victim, ip, ARB_FW_KIND_IP, owner_ip, owner_domain);
@@ -1174,37 +1534,40 @@ int arbiter_fw_block_ip(const char *victim, const char *ip,
         return 0;
     }
 
-    int ipt_ok = -1;
-    if (ip_v4 && strcmp(victim, "*") != 0) {
-        char *a[] = {(char*)bin, "-A", ARB_FW_CHAIN, "-s", (char*)victim, "-d", (char*)ip,
-                     "-j", "DROP", NULL};
-        if (dc_exec(a) == 0) {
-            char *b[] = {(char*)bin, "-A", ARB_FW_CHAIN, "-s", (char*)ip, "-d", (char*)victim,
+    int nft_ok = -1, ipt_ok = -1;
+    /* Single primary kernel backend: use nftables when ready; fall back to iptables/ip6tables only if nft is absent/failed */
+    if (dc_fw_use_nft) {
+        nft_ok = arbiter_nft_block_ip(victim, ip);
+    }
+    if (nft_ok != 0 && dc_fw_use_ipt) {
+        if (strcmp(victim, "*") != 0) {
+            char *a[] = {(char*)bin, "-A", ARB_FW_CHAIN, "-s", (char*)victim, "-d", (char*)ip,
                          "-j", "DROP", NULL};
-            if (dc_exec(b) == 0) {
-                ipt_ok = 0;
-            } else {
-                char *roll[] = {(char*)bin, "-D", ARB_FW_CHAIN, "-s", (char*)victim, "-d", (char*)ip,
-                                "-j", "DROP", NULL};
-                dc_exec(roll);
+            if (dc_exec(a) == 0) {
+                char *b[] = {(char*)bin, "-A", ARB_FW_CHAIN, "-s", (char*)ip, "-d", (char*)victim,
+                             "-j", "DROP", NULL};
+                if (dc_exec(b) == 0) {
+                    ipt_ok = 0;
+                } else {
+                    char *roll[] = {(char*)bin, "-D", ARB_FW_CHAIN, "-s", (char*)victim, "-d", (char*)ip,
+                                    "-j", "DROP", NULL};
+                    dc_exec(roll);
+                }
             }
-        }
-    } else if (ip_v4) {
-        char *a[] = {(char*)bin, "-A", ARB_FW_CHAIN, "-d", (char*)ip, "-j", "DROP", NULL};
-        if (dc_exec(a) == 0) {
-            char *b[] = {(char*)bin, "-A", ARB_FW_CHAIN, "-s", (char*)ip, "-j", "DROP", NULL};
-            if (dc_exec(b) == 0) {
-                ipt_ok = 0;
-            } else {
-                char *roll[] = {(char*)bin, "-D", ARB_FW_CHAIN, "-d", (char*)ip, "-j", "DROP", NULL};
-                dc_exec(roll);
+        } else {
+            char *a[] = {(char*)bin, "-A", ARB_FW_CHAIN, "-d", (char*)ip, "-j", "DROP", NULL};
+            if (dc_exec(a) == 0) {
+                char *b[] = {(char*)bin, "-A", ARB_FW_CHAIN, "-s", (char*)ip, "-j", "DROP", NULL};
+                if (dc_exec(b) == 0) {
+                    ipt_ok = 0;
+                } else {
+                    char *roll[] = {(char*)bin, "-D", ARB_FW_CHAIN, "-d", (char*)ip, "-j", "DROP", NULL};
+                    dc_exec(roll);
+                }
             }
         }
     }
 
-    /* Ekleme: native nftables ve yapilandirilmissa router API ayrica denenir;
-     * yerel iptables basarisiz olsa bile bunlardan biri basariliysa kural yazilir. */
-    int nft_ok = arbiter_nft_available() ? arbiter_nft_block_ip(victim, ip) : -1;
     int rem_ok = arbiter_backend_active() ?
                  arbiter_backend_block_ip(victim, ip, owner_domain) : -1;
     if (ipt_ok != 0 && nft_ok != 0 && rem_ok != 0) {
@@ -1271,8 +1634,17 @@ int arbiter_fw_block_dns(const char *victim, const char *domain,
     const char *bin = dc_ipt_path();
 
     platform_mutex_lock(&dc_fw_lock);
-    if (!dc_fw_ready) { platform_mutex_unlock(&dc_fw_lock); arbiter_fw_init(); platform_mutex_lock(&dc_fw_lock); }
-    if (dc_fw_find(victim, domain, ARB_FW_KIND_DNS) >= 0) { platform_mutex_unlock(&dc_fw_lock); return 0; }
+    if (!dc_fw_ready) arbiter_fw_init_locked();
+    if (!dc_fw_ready) { platform_mutex_unlock(&dc_fw_lock); return -1; }
+    if (dc_fw_find_exact(victim, domain, ARB_FW_KIND_DNS, owner_ip, owner_domain) >= 0) {
+        platform_mutex_unlock(&dc_fw_lock);
+        return 0;
+    }
+    if (dc_fw_count_key(victim, domain, ARB_FW_KIND_DNS) > 0) {
+        dc_fw_store(victim, domain, ARB_FW_KIND_DNS, owner_ip, owner_domain);
+        platform_mutex_unlock(&dc_fw_lock);
+        return 0;
+    }
 
     if (demo_is_active()) {
         dc_fw_store(victim, domain, ARB_FW_KIND_DNS, owner_ip, owner_domain);
@@ -1281,6 +1653,7 @@ int arbiter_fw_block_dns(const char *victim, const char *domain,
         platform_mutex_unlock(&dc_fw_lock);
         return 0;
     }
+    if (!dc_fw_use_ipt) { platform_mutex_unlock(&dc_fw_lock); return -1; }
 
     char pat[1024];
     if (dc_dns_hexpattern(domain, pat, sizeof(pat)) != 0) {
@@ -1314,38 +1687,40 @@ int arbiter_fw_block_dns(const char *victim, const char *domain,
     return 0;
 }
 
-/* dc_fw_lock tutulurken cagrilir; i'inci girdiyi cekirdekten ve listeden sil */
+/* dc_fw_lock tutulurken cagrilir; i'inci girdiyi sil; baska sahip kalmadiysa cekirdekten sok */
 static void dc_fw_del_at(int i) {
-    if (demo_is_active()) {
-        for (int k = i; k < dc_fw_count - 1; k++) dc_fw[k] = dc_fw[k + 1];
-        dc_fw_count--;
-        return;
-    }
-    const char *bin = dc_ipt_path();
-    DecFwEnt *e = &dc_fw[i];
-    int is_wild = (strcmp(e->victim, "*") == 0);
-    if (e->kind == ARB_FW_KIND_IP) {
-        if (arbiter_nft_available()) arbiter_nft_unblock_ip(e->victim, e->arg);
-        if (arbiter_backend_active()) arbiter_backend_unblock_ip(e->victim, e->arg);
-        if (arbiter_validate_ipv4(e->arg)) {
+    DecFwEnt saved = dc_fw[i];
+    for (int k = i; k < dc_fw_count - 1; k++) dc_fw[k] = dc_fw[k + 1];
+    dc_fw_count--;
+    if (demo_is_active()) return;
+    /* Shared CDN IP / DNS refcount: if another active rule still owns (victim, arg, kind), keep kernel block */
+    if (dc_fw_count_key(saved.victim, saved.arg, saved.kind) > 0) return;
+
+    int is_v6 = arbiter_validate_ipv6(saved.arg);
+    const char *bin = is_v6 ? dc_ip6t_path() : dc_ipt_path();
+    int is_wild = (strcmp(saved.victim, "*") == 0);
+    if (saved.kind == ARB_FW_KIND_IP) {
+        if (dc_fw_use_nft) arbiter_nft_unblock_ip(saved.victim, saved.arg);
+        if (arbiter_backend_active()) arbiter_backend_unblock_ip(saved.victim, saved.arg);
+        if (dc_fw_use_ipt && !dc_fw_use_nft) {
             if (is_wild) {
-                char *a[] = {(char*)bin, "-D", ARB_FW_CHAIN, "-d", e->arg, "-j", "DROP", NULL};
+                char *a[] = {(char*)bin, "-D", ARB_FW_CHAIN, "-d", saved.arg, "-j", "DROP", NULL};
                 dc_exec(a);
-                char *b[] = {(char*)bin, "-D", ARB_FW_CHAIN, "-s", e->arg, "-j", "DROP", NULL};
+                char *b[] = {(char*)bin, "-D", ARB_FW_CHAIN, "-s", saved.arg, "-j", "DROP", NULL};
                 dc_exec(b);
             } else {
-                char *a[] = {(char*)bin, "-D", ARB_FW_CHAIN, "-s", e->victim, "-d", e->arg,
+                char *a[] = {(char*)bin, "-D", ARB_FW_CHAIN, "-s", saved.victim, "-d", saved.arg,
                              "-j", "DROP", NULL};
                 dc_exec(a);
-                char *b[] = {(char*)bin, "-D", ARB_FW_CHAIN, "-s", e->arg, "-d", e->victim,
+                char *b[] = {(char*)bin, "-D", ARB_FW_CHAIN, "-s", saved.arg, "-d", saved.victim,
                              "-j", "DROP", NULL};
                 dc_exec(b);
             }
         }
-    } else {
+    } else if (dc_fw_use_ipt) {
         const char *protos[] = { "udp", "tcp" };
         char pat[1024];
-        if (dc_dns_hexpattern(e->arg, pat, sizeof(pat)) != 0) pat[0] = '\0';
+        if (dc_dns_hexpattern(saved.arg, pat, sizeof(pat)) != 0) pat[0] = '\0';
         for (int j = 0; j < 2 && pat[0]; j++) {
             if (is_wild) {
                 char *a[] = {(char*)bin, "-D", ARB_FW_CHAIN, "-p", (char*)protos[j],
@@ -1353,15 +1728,13 @@ static void dc_fw_del_at(int i) {
                              "--algo", "bm", "-j", "DROP", NULL};
                 dc_exec(a);
             } else {
-                char *a[] = {(char*)bin, "-D", ARB_FW_CHAIN, "-s", e->victim, "-p", (char*)protos[j],
+                char *a[] = {(char*)bin, "-D", ARB_FW_CHAIN, "-s", saved.victim, "-p", (char*)protos[j],
                              "--dport", "53", "-m", "string", "--hex-string", pat,
                              "--algo", "bm", "-j", "DROP", NULL};
                 dc_exec(a);
             }
         }
     }
-    for (int k = i; k < dc_fw_count - 1; k++) dc_fw[k] = dc_fw[k + 1];
-    dc_fw_count--;
 }
 
 void arbiter_fw_unblock_domain(const char *owner_ip, const char *owner_domain) {
@@ -1423,18 +1796,23 @@ void arbiter_fw_prime(const char *owner_ip, const char *domain) {
     if (!strchr(base, '*')) {
         struct addrinfo hints, *res = NULL;
         memset(&hints, 0, sizeof(hints));
-        hints.ai_family   = AF_INET;
+        hints.ai_family   = AF_UNSPEC;   /* Resolve both IPv4 A and IPv6 AAAA */
         hints.ai_socktype = SOCK_STREAM;
         if (getaddrinfo(base, NULL, &hints, &res) == 0) {
             for (struct addrinfo *p = res; p && dc_inited; p = p->ai_next) {
-                char ipbuf[INET_ADDRSTRLEN];
-                struct sockaddr_in *sin = (struct sockaddr_in *)p->ai_addr;
-                if (sin && inet_ntop(AF_INET, &sin->sin_addr, ipbuf, sizeof(ipbuf)))
-                    arbiter_fw_block_ip(owner_ip, ipbuf, owner_ip, domain);
+                char ipbuf[INET6_ADDRSTRLEN] = "";
+                if (p->ai_family == AF_INET) {
+                    struct sockaddr_in *sin = (struct sockaddr_in *)p->ai_addr;
+                    if (sin) inet_ntop(AF_INET, &sin->sin_addr, ipbuf, sizeof(ipbuf));
+                } else if (p->ai_family == AF_INET6) {
+                    struct sockaddr_in6 *sin6 = (struct sockaddr_in6 *)p->ai_addr;
+                    if (sin6) inet_ntop(AF_INET6, &sin6->sin6_addr, ipbuf, sizeof(ipbuf));
+                }
+                if (ipbuf[0]) arbiter_fw_block_ip(owner_ip, ipbuf, owner_ip, domain);
             }
             freeaddrinfo(res);
         }
-        if (!dc_inited) return;   /* shut down during a slow lookup: add nothing any more */
+        if (!dc_inited) return;
     }
 
     /* 2) DNS string DROP (udp/tcp 53) - jokerli taban da desene cevrilir */
@@ -1459,35 +1837,51 @@ static void dc_prime_resolve(const char *victim, const char *domain,
     if (!victim || !victim[0] || !domain || !domain[0]) return;
     if (strcmp(domain, "*") == 0 || strcmp(victim, "*") == 0) return;
 
-    /* Cozumleme onbellegi: bu cift icin zaten calistiysak cik. */
+    /* Cozumleme onbellegi (LRU): bu cift icin zaten calistiysak cik. */
     char key[ARB_IP_LEN + ARB_DOMAIN_LEN + 2];
     snprintf(key, sizeof(key), "%s|%s", victim, domain);
     platform_mutex_lock(&dc_fw_lock);
     for (int i = 0; i < dc_primed_count; i++) {
         if (strcmp(dc_primed_key[i], key) == 0) {
+            /* Touch LRU: move to tail */
+            if (i < dc_primed_count - 1) {
+                char tmp[ARB_IP_LEN + ARB_DOMAIN_LEN + 2];
+                memcpy(tmp, dc_primed_key[i], sizeof(tmp));
+                memmove(dc_primed_key[i], dc_primed_key[i + 1],
+                        (size_t)(dc_primed_count - 1 - i) * sizeof(dc_primed_key[0]));
+                memcpy(dc_primed_key[dc_primed_count - 1], tmp, sizeof(tmp));
+            }
             platform_mutex_unlock(&dc_fw_lock);
             return;
         }
     }
-    if (dc_primed_count < DEC_PRIME_MAX)
-        strncpy(dc_primed_key[dc_primed_count++], key, sizeof(dc_primed_key[0]) - 1);
+    if (dc_primed_count >= DEC_PRIME_MAX) {
+        memmove(dc_primed_key[0], dc_primed_key[1],
+                (size_t)(DEC_PRIME_MAX - 1) * sizeof(dc_primed_key[0]));
+        dc_primed_count = DEC_PRIME_MAX - 1;
+    }
+    snprintf(dc_primed_key[dc_primed_count++], sizeof(dc_primed_key[0]), "%s", key);
     platform_mutex_unlock(&dc_fw_lock);
 
-    /* Bastaki joker/kok noktalari soy; icte kalan joker cozumlenemez. */
     const char *base = domain;
     while (*base == '*' || *base == '.') base++;
     if (!base[0] || strchr(base, '*')) return;
 
     struct addrinfo hints, *res = NULL;
     memset(&hints, 0, sizeof(hints));
-    hints.ai_family   = AF_INET;
+    hints.ai_family   = AF_UNSPEC;
     hints.ai_socktype = SOCK_STREAM;
     if (getaddrinfo(base, NULL, &hints, &res) == 0) {
-        for (struct addrinfo *p = res; p; p = p->ai_next) {
-            char ipbuf[INET_ADDRSTRLEN];
-            struct sockaddr_in *sin = (struct sockaddr_in *)p->ai_addr;
-            if (sin && inet_ntop(AF_INET, &sin->sin_addr, ipbuf, sizeof(ipbuf)))
-                arbiter_fw_block_ip(victim, ipbuf, owner_ip, owner_domain);
+        for (struct addrinfo *p = res; p && dc_inited; p = p->ai_next) {
+            char ipbuf[INET6_ADDRSTRLEN] = "";
+            if (p->ai_family == AF_INET) {
+                struct sockaddr_in *sin = (struct sockaddr_in *)p->ai_addr;
+                if (sin) inet_ntop(AF_INET, &sin->sin_addr, ipbuf, sizeof(ipbuf));
+            } else if (p->ai_family == AF_INET6) {
+                struct sockaddr_in6 *sin6 = (struct sockaddr_in6 *)p->ai_addr;
+                if (sin6) inet_ntop(AF_INET6, &sin6->sin6_addr, ipbuf, sizeof(ipbuf));
+            }
+            if (ipbuf[0]) arbiter_fw_block_ip(victim, ipbuf, owner_ip, owner_domain);
         }
         freeaddrinfo(res);
     }
@@ -1504,15 +1898,16 @@ void arbiter_observe(const PacketRecord *pkt) {
     const char *victim = pkt->src_ip;
     if (!victim || !victim[0]) return;
 
-    /* Kapsam disi cihazlari tamamen yoksay */
-    if (!arbiter_scope_contains(victim)) return;
+    /* Kural var mi? (SPAN/mirror modunda kurali olan unwatched cihazlar da islenir) */
+    ArbiterRule rule;
+    int matched = arbiter_match(victim, pkt->app_domain, &rule);
+
+    if (!arbiter_scope_contains(victim) &&
+        !(matched && (scope_capture_policy() == CAPTURE_MIRROR || full_monitor_mirror_suspected())))
+        return;
 
     int is_tcp = dc_pkt_has_layer(pkt, LAYER_TCP);
     int is_udp = dc_pkt_has_layer(pkt, LAYER_UDP);
-
-    /* Kural var mi? (gozlem kaydinda "blocked" bayragi icin) */
-    ArbiterRule rule;
-    int matched = arbiter_match(victim, pkt->app_domain, &rule);
 
     /* Gozlem kaydi */
     platform_mutex_lock(&dc_lock);
@@ -1524,27 +1919,19 @@ void arbiter_observe(const PacketRecord *pkt) {
 
     if (!dc_enabled || !matched) return;
 
-    /* Kurban bu makinenin kendi IP'si mi? Oyleyse Ethernet yerine yerel
-     * (AF_INET/IP_HDRINCL) teslim kullanilir. */
     int local = dc_is_own_ip(victim);
 
-    /* --- Cekirdek (iptables) deterministik katman ---
-     * Enjeksiyondan BAGIMSIZ calisir: ham soket hazir olmasa bile kural
-     * kurulur, boylece yaris ortadan kalkar. */
-    {
+    /* --- Cekirdek (nft/iptables/router) deterministik katman (ASENKRON kuyruk) ---
+     * Capture thread'i asla getaddrinfo() / fork+exec / router HTTP uzerinde bloklanmaz! */
+    if (!dc_test_sink) {
         const char *dstip = pkt->dst_ip;
         if (pkt->domain_kind == DOMAIN_KIND_DNS) {
-            /* Gozlemlenen sorgu adini HEM desen olarak duser HEM de cozumleyip
-             * elde edilen IP'leri kurariz (uygulama SNI gondermeden o IP'lere
-             * baglansa bile engellensin). */
-            dc_prime_resolve(victim, pkt->app_domain, rule.ip, rule.domain);
+            dc_enf_enqueue(DC_ENF_RESOLVE, victim, pkt->app_domain, rule.ip, rule.domain);
             if (is_udp)
-                arbiter_fw_block_dns(victim, pkt->app_domain, rule.ip, rule.domain);
+                dc_enf_enqueue(DC_ENF_BLOCK_DNS, victim, pkt->app_domain, rule.ip, rule.domain);
         } else if (dstip && dstip[0] && strcmp(dstip, victim) != 0) {
-            arbiter_fw_block_ip(victim, dstip, rule.ip, rule.domain);
-            /* SNI/QUIC/HTTP alan adinin tum A kayitlarini da kapat (ek IP'ler
-             * ayni uygulama tarafindan kullaniliyor olabilir). */
-            dc_prime_resolve(victim, pkt->app_domain, rule.ip, rule.domain);
+            dc_enf_enqueue(DC_ENF_BLOCK_IP, victim, dstip, rule.ip, rule.domain);
+            dc_enf_enqueue(DC_ENF_RESOLVE, victim, pkt->app_domain, rule.ip, rule.domain);
         }
     }
 

@@ -494,8 +494,9 @@ static int handle_devices_list(struct mg_connection *conn) {
     if (!scan) return web_send_error(conn, 500, "OOM");
     engine_runtime_get_scan(scan);
     int mirror = full_monitor_mirror_suspected();
-    ArpBlockSnapshot bsnap;
-    arp_block_get_snapshot(&bsnap);
+    ArpBlockSnapshot *bsnap = (ArpBlockSnapshot *)calloc(1, sizeof(*bsnap));
+    if (!bsnap) { free(scan); return web_send_error(conn, 500, "OOM"); }
+    arp_block_get_snapshot(bsnap);
 
     AiBuf b;
     ai_buf_init(&b);
@@ -507,16 +508,17 @@ static int handle_devices_list(struct mg_connection *conn) {
     ai_buf_append_json_str(&b, scan->local_iface);
     ai_buf_append_str(&b, ",\"network_range\":");
     ai_buf_append_json_str(&b, scan->network_range);
-    ai_buf_appendf(&b, ",\"arp_block_ready\":%s,\"blocked_devices\":[", bsnap.engine_ok ? "true" : "false");
-    for (int i = 0; i < bsnap.count; i++) {
+    ai_buf_appendf(&b, ",\"arp_block_ready\":%s,\"blocked_devices\":[", bsnap->engine_ok ? "true" : "false");
+    for (int i = 0; i < bsnap->count; i++) {
         if (i > 0) ai_buf_append_char(&b, ',');
         ai_buf_append_char(&b, '{');
         int bf = 1;
-        web_jb_kv_str(&b, &bf, "ip", bsnap.entries[i].ip);
-        web_jb_kv_str(&b, &bf, "mac", bsnap.entries[i].mac);
-        web_jb_kv_str(&b, &bf, "blocked_at", bsnap.entries[i].blocked_at);
+        web_jb_kv_str(&b, &bf, "ip", bsnap->entries[i].ip);
+        web_jb_kv_str(&b, &bf, "mac", bsnap->entries[i].mac);
+        web_jb_kv_str(&b, &bf, "blocked_at", bsnap->entries[i].blocked_at);
         ai_buf_append_char(&b, '}');
     }
+    free(bsnap);
     ai_buf_append_str(&b, "],\"devices\":[");
 
     PassiveHost *ph = (PassiveHost *)calloc(PASSIVE_MAX_HOSTS, sizeof(*ph));
@@ -1030,12 +1032,15 @@ int web_api_handle_core(struct mg_connection *conn, const WebReqCtx *ctx) {
                     else scope_set_redirect(ip, 0);
                     scope_capture_refresh(scan, 0);
                 }
+                int has_pol = (!enable && arbiter_has_host_policy(ip));
                 free(scan);
                 if (refuse) return web_send_error(conn, 409, refuse);
                 char p[64]; snprintf(p, sizeof(p), "{\"enable\":%s}", enable ? "true" : "false");
                 web_auth_audit(&ctx->session, ctx->client_ip, "device.mitm", ip, p, ok ? 200 : 500);
                 if (!ok) return web_send_error(conn, 500, "Active MITM capture requires root or CAP_NET_RAW (start ashwire with sudo)");
-                return web_send_ok(conn, enable ? "Active MITM capture started" : "Active MITM capture stopped for this device");
+                return web_send_ok(conn, enable ? "Active MITM capture started"
+                                                : (has_pol ? "ARP redirection stopped (active Arbiter rules on this host remain saved but need redirection to enforce)"
+                                                           : "Active MITM capture stopped for this device"));
             }
         }
     }
@@ -1912,14 +1917,28 @@ int web_api_handle_core(struct mg_connection *conn, const WebReqCtx *ctx) {
             web_jb_kv_int(&b, &f, "rate_limit_per_min", nc.rate_limit_per_min);
             web_jb_kv_bool(&b, &f, "tg_enabled", nc.tg_enabled);
             web_jb_kv_str(&b, &f, "tg_chat_id", nc.tg_chat_id);
+            web_jb_kv_bool(&b, &f, "has_tg_token", nc.tg_bot_token[0] != '\0');
             web_jb_kv_bool(&b, &f, "slack_enabled", nc.slack_enabled);
+            web_jb_kv_bool(&b, &f, "has_slack_webhook", nc.slack_webhook[0] != '\0');
             web_jb_kv_bool(&b, &f, "discord_enabled", nc.discord_enabled);
+            web_jb_kv_bool(&b, &f, "has_discord_webhook", nc.discord_webhook[0] != '\0');
             web_jb_kv_bool(&b, &f, "webhook_enabled", nc.webhook_enabled);
             web_jb_kv_str(&b, &f, "webhook_url", nc.webhook_url);
+            web_jb_kv_str(&b, &f, "webhook_header", nc.webhook_header);
+            web_jb_kv_bool(&b, &f, "has_webhook_hmac", nc.webhook_hmac[0] != '\0');
+            web_jb_kv_bool(&b, &f, "smtp_enabled", nc.smtp_enabled);
+            web_jb_kv_str(&b, &f, "smtp_host", nc.smtp_host);
+            web_jb_kv_int(&b, &f, "smtp_port", nc.smtp_port);
+            web_jb_kv_str(&b, &f, "smtp_user", nc.smtp_user);
+            web_jb_kv_bool(&b, &f, "has_smtp_pass", nc.smtp_pass[0] != '\0');
+            web_jb_kv_str(&b, &f, "smtp_from", nc.smtp_from);
+            web_jb_kv_str(&b, &f, "smtp_to", nc.smtp_to);
             web_jb_kv_bool(&b, &f, "syslog_enabled", nc.syslog_enabled);
             web_jb_kv_str(&b, &f, "syslog_host", nc.syslog_host);
             web_jb_kv_int(&b, &f, "syslog_port", nc.syslog_port);
+            web_jb_kv_bool(&b, &f, "syslog_tcp", nc.syslog_tcp);
             web_jb_kv_bool(&b, &f, "jsonl_enabled", nc.jsonl_enabled);
+            web_jb_kv_str(&b, &f, "jsonl_path", nc.jsonl_path);
             web_jb_kv_uint(&b, &f, "sent_ok", (unsigned long long)ns.sent_ok);
             web_jb_kv_uint(&b, &f, "sent_fail", (unsigned long long)ns.sent_fail);
             web_jb_kv_str(&b, &f, "last_status", ns.last_status);
@@ -1938,20 +1957,38 @@ int web_api_handle_core(struct mg_connection *conn, const WebReqCtx *ctx) {
             if (ai_json_obj_get(body, "trig_new_mac")) nc.trig_new_mac = ai_json_obj_bool(body, "trig_new_mac", nc.trig_new_mac);
             if (ai_json_obj_get(body, "trig_crit_cve")) nc.trig_crit_cve = ai_json_obj_bool(body, "trig_crit_cve", nc.trig_crit_cve);
             if (ai_json_obj_get(body, "trig_aegis")) nc.trig_aegis = ai_json_obj_bool(body, "trig_aegis", nc.trig_aegis);
+            if (ai_json_obj_get(body, "rate_limit_per_min")) nc.rate_limit_per_min = ai_json_obj_int(body, "rate_limit_per_min", nc.rate_limit_per_min);
             if (ai_json_obj_get(body, "tg_enabled")) nc.tg_enabled = ai_json_obj_bool(body, "tg_enabled", nc.tg_enabled);
             const char *s;
             if ((s = ai_json_obj_str(body, "tg_bot_token")) != NULL) snprintf(nc.tg_bot_token, sizeof(nc.tg_bot_token), "%s", s);
             if ((s = ai_json_obj_str(body, "tg_chat_id")) != NULL) snprintf(nc.tg_chat_id, sizeof(nc.tg_chat_id), "%s", s);
             if (ai_json_obj_get(body, "slack_enabled")) nc.slack_enabled = ai_json_obj_bool(body, "slack_enabled", nc.slack_enabled);
-            if ((s = ai_json_obj_str(body, "slack_webhook")) != NULL) snprintf(nc.slack_webhook, sizeof(nc.slack_webhook), "%s", s);
+            if ((s = ai_json_obj_str(body, "slack_webhook")) != NULL) {
+                snprintf(nc.slack_webhook, sizeof(nc.slack_webhook), "%s", s);
+                if (s[0] && !ai_json_obj_get(body, "slack_enabled")) nc.slack_enabled = 1;
+            }
             if (ai_json_obj_get(body, "discord_enabled")) nc.discord_enabled = ai_json_obj_bool(body, "discord_enabled", nc.discord_enabled);
-            if ((s = ai_json_obj_str(body, "discord_webhook")) != NULL) snprintf(nc.discord_webhook, sizeof(nc.discord_webhook), "%s", s);
+            if ((s = ai_json_obj_str(body, "discord_webhook")) != NULL) {
+                snprintf(nc.discord_webhook, sizeof(nc.discord_webhook), "%s", s);
+                if (s[0] && !ai_json_obj_get(body, "discord_enabled")) nc.discord_enabled = 1;
+            }
             if (ai_json_obj_get(body, "webhook_enabled")) nc.webhook_enabled = ai_json_obj_bool(body, "webhook_enabled", nc.webhook_enabled);
             if ((s = ai_json_obj_str(body, "webhook_url")) != NULL) snprintf(nc.webhook_url, sizeof(nc.webhook_url), "%s", s);
+            if ((s = ai_json_obj_str(body, "webhook_header")) != NULL) snprintf(nc.webhook_header, sizeof(nc.webhook_header), "%s", s);
+            if ((s = ai_json_obj_str(body, "webhook_hmac")) != NULL) snprintf(nc.webhook_hmac, sizeof(nc.webhook_hmac), "%s", s);
+            if (ai_json_obj_get(body, "smtp_enabled")) nc.smtp_enabled = ai_json_obj_bool(body, "smtp_enabled", nc.smtp_enabled);
+            if ((s = ai_json_obj_str(body, "smtp_host")) != NULL) snprintf(nc.smtp_host, sizeof(nc.smtp_host), "%s", s);
+            if (ai_json_obj_get(body, "smtp_port")) nc.smtp_port = ai_json_obj_int(body, "smtp_port", 587);
+            if ((s = ai_json_obj_str(body, "smtp_user")) != NULL) snprintf(nc.smtp_user, sizeof(nc.smtp_user), "%s", s);
+            if ((s = ai_json_obj_str(body, "smtp_pass")) != NULL) snprintf(nc.smtp_pass, sizeof(nc.smtp_pass), "%s", s);
+            if ((s = ai_json_obj_str(body, "smtp_from")) != NULL) snprintf(nc.smtp_from, sizeof(nc.smtp_from), "%s", s);
+            if ((s = ai_json_obj_str(body, "smtp_to")) != NULL) snprintf(nc.smtp_to, sizeof(nc.smtp_to), "%s", s);
             if (ai_json_obj_get(body, "syslog_enabled")) nc.syslog_enabled = ai_json_obj_bool(body, "syslog_enabled", nc.syslog_enabled);
             if ((s = ai_json_obj_str(body, "syslog_host")) != NULL) snprintf(nc.syslog_host, sizeof(nc.syslog_host), "%s", s);
             if (ai_json_obj_get(body, "syslog_port")) nc.syslog_port = ai_json_obj_int(body, "syslog_port", 514);
+            if (ai_json_obj_get(body, "syslog_tcp")) nc.syslog_tcp = ai_json_obj_bool(body, "syslog_tcp", nc.syslog_tcp);
             if (ai_json_obj_get(body, "jsonl_enabled")) nc.jsonl_enabled = ai_json_obj_bool(body, "jsonl_enabled", nc.jsonl_enabled);
+            if ((s = ai_json_obj_str(body, "jsonl_path")) != NULL && s[0]) snprintf(nc.jsonl_path, sizeof(nc.jsonl_path), "%s", s);
             notifier_set_config(&nc);
             ai_json_free(body);
             web_auth_audit(&ctx->session, ctx->client_ip, "notifications.update", "notifier", "", 200);
@@ -1968,8 +2005,9 @@ int web_api_handle_core(struct mg_connection *conn, const WebReqCtx *ctx) {
         int f = 1;
         web_jb_kv_bool(&b, &f, "ok", rc == 0);
         web_jb_kv_str(&b, &f, "status", st);
+        if (rc != 0) web_jb_kv_str(&b, &f, "error", st[0] ? st : "Notification test delivery failed");
         ai_buf_append_char(&b, '}');
-        int sr = web_send_buf(conn, 200, &b);
+        int sr = web_send_buf(conn, rc == 0 ? 200 : 502, &b);
         ai_buf_free(&b);
         return sr;
     }

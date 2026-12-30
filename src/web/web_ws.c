@@ -272,6 +272,7 @@ static void *ws_broadcaster_fn(void *arg) {
     uint64_t prev_alerts = 0;
     int prev_dev_cnt = -1;
     int prev_aegis_pending = -1, prev_aegis_active = -1;
+    uint64_t prev_aegis_triggers = (uint64_t)-1;
     int pkt_cursor = full_monitor_packet_count();
 
     while (g_ws_run) {
@@ -289,13 +290,16 @@ static void *ws_broadcaster_fn(void *arg) {
             web_ws_publish(WS_CH_ALERTS, "alerts_updated", p);
         }
 
-        /* 2) AEGIS event delta */
+        /* 2) AEGIS event delta (including SIMULATE total_triggers updates) */
         if (active_mask & WS_CH_AEGIS_EVENTS) {
             AegisStats ags;
             aegis_get_stats(&ags);
-            if (ags.pending_count != prev_aegis_pending || ags.active_count != prev_aegis_active) {
+            if (ags.pending_count != prev_aegis_pending ||
+                ags.active_count != prev_aegis_active ||
+                ags.total_triggers != prev_aegis_triggers) {
                 prev_aegis_pending = ags.pending_count;
                 prev_aegis_active = ags.active_count;
+                prev_aegis_triggers = ags.total_triggers;
                 char p[160];
                 snprintf(p, sizeof(p), "{\"mode\":\"%s\",\"pending\":%d,\"active\":%d,\"total_triggers\":%llu}",
                          aegis_mode_name(ags.mode), ags.pending_count, ags.active_count,

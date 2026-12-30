@@ -44,6 +44,9 @@ export function AegisPage({ isAdmin }: { isAdmin: boolean }) {
   const [rWhUrl, setRWhUrl] = useState('');
   const [rWhFmt, setRWhFmt] = useState('generic');
   const [rWhAuth, setRWhAuth] = useState('');
+  const [rActionDomain, setRActionDomain] = useState('');
+  const [rRlDown, setRRlDown] = useState('1000');
+  const [rRlUp, setRRlUp] = useState('500');
 
   // Safelist form
   const [safeVal, setSafeVal] = useState('');
@@ -88,6 +91,9 @@ export function AegisPage({ isAdmin }: { isAdmin: boolean }) {
     setRWhUrl('');
     setRWhFmt('generic');
     setRWhAuth('');
+    setRActionDomain('');
+    setRRlDown('1000');
+    setRRlUp('500');
     setRuleModalOpen(true);
   }
 
@@ -106,6 +112,9 @@ export function AegisPage({ isAdmin }: { isAdmin: boolean }) {
     setRWhUrl(r.webhook_url || '');
     setRWhFmt(r.webhook_fmt || 'generic');
     setRWhAuth('');
+    setRActionDomain(r.action_domain || '');
+    setRRlDown(String(r.rl_down_kbps || 1000));
+    setRRlUp(String(r.rl_up_kbps || 500));
     setRuleModalOpen(true);
   }
 
@@ -122,12 +131,12 @@ export function AegisPage({ isAdmin }: { isAdmin: boolean }) {
         threshold_val: Number(rThreshold) || 0,
         pattern: rPattern.trim(),
         target_ip: rTargetIp.trim(),
-        action_domain: editingRule?.action_domain || '',
+        action_domain: rActionDomain.trim(),
         webhook_url: rWhUrl.trim(),
         webhook_fmt: rWhFmt,
         webhook_auth: rWhAuth.trim() || undefined,
-        rl_down_kbps: editingRule?.rl_down_kbps || 0,
-        rl_up_kbps: editingRule?.rl_up_kbps || 0,
+        rl_down_kbps: (rActions & (1 << 3)) !== 0 ? Number(rRlDown) || 1000 : 0,
+        rl_up_kbps: (rActions & (1 << 3)) !== 0 ? Number(rRlUp) || 500 : 0,
         actions: rActions,
         ttl_sec: rTtl,
         cooldown_sec: rCooldown,
@@ -907,6 +916,39 @@ export function AegisPage({ isAdmin }: { isAdmin: boolean }) {
                   </label>
                 ))}
               </div>
+              {(rActions & (1 << 3)) !== 0 && (
+                <div className="grid-2" style={{ gap: 8 }}>
+                  <div className="field">
+                    <label className="field-label">Download cap (Kbps)</label>
+                    <input
+                      className="input mono"
+                      type="number"
+                      value={rRlDown}
+                      onChange={(e) => setRRlDown(e.target.value)}
+                    />
+                  </div>
+                  <div className="field">
+                    <label className="field-label">Upload cap (Kbps)</label>
+                    <input
+                      className="input mono"
+                      type="number"
+                      value={rRlUp}
+                      onChange={(e) => setRRlUp(e.target.value)}
+                    />
+                  </div>
+                </div>
+              )}
+              {(rActions & (1 << 4)) !== 0 && (
+                <div className="field">
+                  <label className="field-label">Domain to block (blank = matched domain)</label>
+                  <input
+                    className="input mono"
+                    value={rActionDomain}
+                    onChange={(e) => setRActionDomain(e.target.value)}
+                    placeholder="e.g. *.bad-c2.example"
+                  />
+                </div>
+              )}
               {(rActions & (1 << 7)) !== 0 && (
                 <div className="grid-2" style={{ gap: 8 }}>
                   <div className="field">
@@ -925,6 +967,8 @@ export function AegisPage({ isAdmin }: { isAdmin: boolean }) {
                       <option value="splunk_hec">Splunk HEC</option>
                       <option value="thehive">TheHive</option>
                       <option value="pagerduty">PagerDuty v2</option>
+                      <option value="teams">Microsoft Teams</option>
+                      <option value="wazuh">Wazuh</option>
                       <option value="jira">Jira</option>
                       <option value="slack">Slack</option>
                       <option value="discord">Discord</option>
@@ -937,7 +981,7 @@ export function AegisPage({ isAdmin }: { isAdmin: boolean }) {
                       className="input mono"
                       value={rWhAuth}
                       onChange={(e) => setRWhAuth(e.target.value)}
-                      placeholder="HEC token, Bearer key, PagerDuty routing_key, or Telegram chat_id"
+                      placeholder="Leave blank to keep saved secret, or enter new token / routing_key / chat_id"
                     />
                   </div>
                 </div>

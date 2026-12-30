@@ -40,15 +40,29 @@ interface NotifierState {
   trig_new_mac: boolean;
   trig_crit_cve: boolean;
   trig_aegis: boolean;
+  rate_limit_per_min?: number;
   tg_enabled: boolean;
   tg_chat_id: string;
+  has_tg_token?: boolean;
   slack_enabled: boolean;
+  has_slack_webhook?: boolean;
   discord_enabled: boolean;
+  has_discord_webhook?: boolean;
   webhook_enabled: boolean;
   webhook_url: string;
+  webhook_header?: string;
+  has_webhook_hmac?: boolean;
+  smtp_enabled?: boolean;
+  smtp_host?: string;
+  smtp_port?: number;
+  smtp_user?: string;
+  has_smtp_pass?: boolean;
+  smtp_from?: string;
+  smtp_to?: string;
   syslog_enabled: boolean;
   syslog_host: string;
   syslog_port: number;
+  syslog_tcp?: boolean;
   jsonl_enabled: boolean;
   sent_ok: number;
   sent_fail: number;
@@ -140,10 +154,14 @@ export function SettingsPage({ status, isAdmin, me, param, onAccountChanged }: S
     loadAll();
   }, [loadAll]);
 
-  const notifToggles: Array<{ key: 'enabled' | 'trig_crit_high' | 'trig_new_mac' | 'trig_aegis' | 'jsonl_enabled'; label: string }> = [
+  const notifToggles: Array<{
+    key: 'enabled' | 'trig_crit_high' | 'trig_new_mac' | 'trig_crit_cve' | 'trig_aegis' | 'jsonl_enabled';
+    label: string;
+  }> = [
     { key: 'enabled', label: 'Master notifications enabled' },
     { key: 'trig_crit_high', label: 'Critical & High WARDEN alerts' },
     { key: 'trig_new_mac', label: 'New unknown MAC on LAN' },
+    { key: 'trig_crit_cve', label: 'Critical SONAR CVEs' },
     { key: 'trig_aegis', label: 'AEGIS automated actions' },
     { key: 'jsonl_enabled', label: 'Local SIEM JSONL export' },
   ];
@@ -487,9 +505,9 @@ export function SettingsPage({ status, isAdmin, me, param, onAccountChanged }: S
               try {
                 await api.put('/api/notifications', {
                   ...notif,
-                  ...(tgToken ? { tg_bot_token: tgToken } : {}),
-                  ...(slackHook ? { slack_webhook: slackHook } : {}),
-                  ...(discordHook ? { discord_webhook: discordHook } : {}),
+                  ...(tgToken ? { tg_bot_token: tgToken, tg_enabled: true } : {}),
+                  ...(slackHook ? { slack_webhook: slackHook, slack_enabled: true } : {}),
+                  ...(discordHook ? { discord_webhook: discordHook, discord_enabled: true } : {}),
                 });
                 setTgToken('');
                 setSlackHook('');
@@ -502,18 +520,31 @@ export function SettingsPage({ status, isAdmin, me, param, onAccountChanged }: S
             }}
           >
             <div className="panel-head-plain">
-              <span className="panel-title">
-                <Bell size={15} /> Alert Delivery Channels
-              </span>
+              <div>
+                <span className="panel-title">
+                  <Bell size={15} /> Alert Delivery Channels
+                </span>
+                <div className="mono muted" style={{ fontSize: 12, marginTop: 2 }}>
+                  Sent: {notif.sent_ok} · Failed: {notif.sent_fail}
+                  {notif.last_status ? ` · ${notif.last_status}` : ''}
+                </div>
+              </div>
               {isAdmin && (
                 <button
                   type="button"
                   className="btn btn-sm btn-amber"
                   onClick={() =>
                     api
-                      .post<{ status: string }>('/api/notifications/test')
-                      .then((r) => push(r.status || 'Test alert sent'))
-                      .catch((err) => push(err.message, 'error'))
+                      .post<{ ok?: boolean; status: string }>('/api/notifications/test')
+                      .then((r) => {
+                        if (r.ok === false) push(r.status || 'Test alert delivery failed', 'error');
+                        else push(r.status || 'Test alert sent');
+                        loadAll();
+                      })
+                      .catch((err) => {
+                        push(err.message, 'error');
+                        loadAll();
+                      })
                   }
                 >
                   Send Test
@@ -538,14 +569,83 @@ export function SettingsPage({ status, isAdmin, me, param, onAccountChanged }: S
               </div>
               <div className="settings-col-stack">
                 <div className="grid-2">
-                  <input type="password" className="input mono" value={tgToken} onChange={(e) => setTgToken(e.target.value)} placeholder="Telegram bot token" />
-                  <input className="input mono" value={notif.tg_chat_id} onChange={(e) => setNotif({ ...notif, tg_chat_id: e.target.value, tg_enabled: !!e.target.value })} placeholder="Telegram chat ID" />
+                  <input
+                    type="password"
+                    className="input mono"
+                    value={tgToken}
+                    onChange={(e) => setTgToken(e.target.value)}
+                    placeholder={notif.has_tg_token ? 'Telegram token (saved)' : 'Telegram bot token'}
+                  />
+                  <input
+                    className="input mono"
+                    value={notif.tg_chat_id}
+                    onChange={(e) => setNotif({ ...notif, tg_chat_id: e.target.value, tg_enabled: !!e.target.value })}
+                    placeholder="Telegram chat ID"
+                  />
                 </div>
-                <input type="password" className="input mono" value={slackHook} onChange={(e) => setSlackHook(e.target.value)} placeholder="Slack webhook URL" />
-                <input type="password" className="input mono" value={discordHook} onChange={(e) => setDiscordHook(e.target.value)} placeholder="Discord webhook URL" />
                 <div className="settings-inline-row">
-                  <input className="input mono" value={notif.syslog_host} onChange={(e) => setNotif({ ...notif, syslog_host: e.target.value, syslog_enabled: !!e.target.value })} placeholder="Syslog host" />
-                  <input className="input mono settings-syslog-port" type="number" value={notif.syslog_port || 514} onChange={(e) => setNotif({ ...notif, syslog_port: Number(e.target.value) })} />
+                  <input
+                    type="password"
+                    className="input mono"
+                    value={slackHook}
+                    onChange={(e) => setSlackHook(e.target.value)}
+                    placeholder={notif.has_slack_webhook ? 'Slack webhook (saved)' : 'Slack webhook URL'}
+                  />
+                  <Switch.Root
+                    className="switch-root"
+                    checked={notif.slack_enabled}
+                    disabled={!isAdmin}
+                    onCheckedChange={(v) => setNotif({ ...notif, slack_enabled: v })}
+                  >
+                    <Switch.Thumb className="switch-thumb" />
+                  </Switch.Root>
+                </div>
+                <div className="settings-inline-row">
+                  <input
+                    type="password"
+                    className="input mono"
+                    value={discordHook}
+                    onChange={(e) => setDiscordHook(e.target.value)}
+                    placeholder={notif.has_discord_webhook ? 'Discord webhook (saved)' : 'Discord webhook URL'}
+                  />
+                  <Switch.Root
+                    className="switch-root"
+                    checked={notif.discord_enabled}
+                    disabled={!isAdmin}
+                    onCheckedChange={(v) => setNotif({ ...notif, discord_enabled: v })}
+                  >
+                    <Switch.Thumb className="switch-thumb" />
+                  </Switch.Root>
+                </div>
+                <div className="settings-inline-row">
+                  <input
+                    className="input mono"
+                    value={notif.webhook_url}
+                    onChange={(e) => setNotif({ ...notif, webhook_url: e.target.value, webhook_enabled: !!e.target.value })}
+                    placeholder="Generic JSON webhook URL (optional)"
+                  />
+                  <Switch.Root
+                    className="switch-root"
+                    checked={notif.webhook_enabled}
+                    disabled={!isAdmin}
+                    onCheckedChange={(v) => setNotif({ ...notif, webhook_enabled: v })}
+                  >
+                    <Switch.Thumb className="switch-thumb" />
+                  </Switch.Root>
+                </div>
+                <div className="settings-inline-row">
+                  <input
+                    className="input mono"
+                    value={notif.syslog_host}
+                    onChange={(e) => setNotif({ ...notif, syslog_host: e.target.value, syslog_enabled: !!e.target.value })}
+                    placeholder="Syslog host"
+                  />
+                  <input
+                    className="input mono settings-syslog-port"
+                    type="number"
+                    value={notif.syslog_port || 514}
+                    onChange={(e) => setNotif({ ...notif, syslog_port: Number(e.target.value) })}
+                  />
                 </div>
               </div>
             </div>

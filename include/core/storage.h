@@ -195,6 +195,7 @@ int  storage_load_arbiter_rules(StorageArbiterRule *out, int max);
 
 int  storage_save_ratelimit(const char *ip, uint32_t down_kbps, uint32_t up_kbps);
 int  storage_delete_ratelimit(const char *ip);
+int  storage_clear_ratelimits(void);
 int  storage_load_ratelimits(StorageRateLimit *out, int max);
 
 int  storage_state_put(const char *kind, const char *key, const char *val);
@@ -403,6 +404,7 @@ typedef struct {
     char      pcap_path[192];
     char      webhook_url[256];
     char      webhook_fmt[24];
+    char      webhook_auth[128];
     char      detail[192];
     char      outcome[128];
     int       rl_down_kbps;
@@ -412,6 +414,8 @@ typedef struct {
 
 int  storage_upsert_aegis_event(const StorageAegisEvent *ev);
 int  storage_load_aegis_events(StorageAegisEvent *out, int max);
+int  storage_clear_aegis_history(void);
+int  storage_prune_aegis_events(int keep_max);
 
 /* Faz 4: Persistent Historical Telemetry X-Ray Archive (7-30 day Hunt) */
 typedef struct {

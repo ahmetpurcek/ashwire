@@ -20,7 +20,7 @@
 
 #include "platform.h"
 
-#define ARP_BLOCK_MAX_BLOCKED 32
+#define ARP_BLOCK_MAX_BLOCKED 512
 
 /* ========== GUI için düz snapshot ========== */
 typedef struct {
