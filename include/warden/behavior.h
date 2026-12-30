@@ -136,6 +136,7 @@ int  behavior_beacon_evidence(const char *src_ip, const char *dst_ip, uint16_t d
                               BehBeaconEvidence *out);
 void behavior_beacon_set_level(const char *src_ip, const char *dst_ip, uint16_t dport,
                                int level);
+void behavior_beacon_clear_alerted(const char *src_ip, const char *dst_ip, uint16_t dport);
 
 /* Persistent benign beacon whitelist management */
 int  behavior_beacon_whitelist_add(const char *domain_or_ip);

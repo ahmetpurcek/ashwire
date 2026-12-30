@@ -1037,18 +1037,26 @@ static void dissect_quic(PacketRecord *pkt, const u_char *data, int len, int bas
     strncpy(pkt->protocol, "QUIC", sizeof(pkt->protocol) - 1);
 
     char sni[MAX_DOMAIN_LEN] = {0};
-    int got = quic_sni_extract(data, len, sni, sizeof(sni));
-    if (got && sni[0]) {
-        strncpy(pkt->app_domain, sni, MAX_DOMAIN_LEN - 1);
-        pkt->app_domain[MAX_DOMAIN_LEN - 1] = '\0';
+    char ja4[48] = {0};
+    int got = quic_initial_inspect(data, len, sni, (int)sizeof(sni), ja4, (int)sizeof(ja4));
+    if (got && (sni[0] || ja4[0])) {
+        if (sni[0]) {
+            strncpy(pkt->app_domain, sni, MAX_DOMAIN_LEN - 1);
+            pkt->app_domain[MAX_DOMAIN_LEN - 1] = '\0';
+        }
+        if (ja4[0]) {
+            snprintf(pkt->quic_ja4, sizeof(pkt->quic_ja4), "%s", ja4);
+        }
         pkt->domain_kind = DOMAIN_KIND_QUIC;
-        snprintf(pkt->info, sizeof(pkt->info), "QUIC Initial [SNI: %.120s]", sni);
+        snprintf(pkt->info, sizeof(pkt->info), "QUIC Initial%s%.120s%s%s%s",
+                 sni[0] ? " [SNI: " : "", sni, sni[0] ? "]" : "",
+                 ja4[0] ? " JA4=" : "", ja4);
         add_layer(pkt, LAYER_UDP, "QUIC (Initial)", pkt->info, base_off, len,
-                  "SNI: %s", sni);
+                  "SNI: %s\nJA4: %s", sni[0] ? sni : "-", ja4[0] ? ja4 : "-");
     } else {
-        snprintf(pkt->info, sizeof(pkt->info), "QUIC Initial (SNI cozulemedi)");
+        snprintf(pkt->info, sizeof(pkt->info), "QUIC Initial (SNI unavailable)");
         add_layer(pkt, LAYER_UDP, "QUIC (Initial)", pkt->info, base_off, len,
-                  "SNI cozulemedi (OpenSSL yok veya cozulemedi)");
+                  "SNI not available (fragmented or undecryptable)");
     }
 }
 

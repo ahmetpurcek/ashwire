@@ -187,6 +187,8 @@ static void ids_parse_dns_msg(const uint8_t *pay, int paylen, IdsPktInfo *pi) {
     }
 }
 
+static inline time_t ids_now_sec(void);
+
 static void ids_parse_pkt_dlt(int dlt, const PacketRecord *pkt,
                               const uint8_t *r, int len,
                               IdsPktInfo *pi,
@@ -280,7 +282,7 @@ static void ids_parse_pkt_dlt(int dlt, const PacketRecord *pkt,
 
     const uint8_t *cur = r + l3off;
     int cur_len = len - l3off;
-    time_t now_ts = time(NULL);
+    time_t now_ts = ids_now_sec();
     uint8_t proto = 0;
     const uint8_t *l4 = NULL;
     int l4len = 0;
@@ -1254,7 +1256,14 @@ void ids_lookup_mitre(const char *sig_name, char *tactic_out, size_t tsz,
         { "Ping Sweep",     "Discovery",           "T1018"     },
         { "SQL",            "Initial Access",      "T1190"     },
         { "XSS",            "Initial Access",      "T1190"     },
+        { "File Access",    "Collection",          "T1005"     },
+        { "Command Exec",   "Execution",           "T1059"     },
         { "Command Inj",    "Execution",           "T1059"     },
+        { "Code Injection", "Execution",           "T1059"     },
+        { "PHP Code",       "Execution",           "T1059"     },
+        { "PowerShell",     "Execution",           "T1059.001" },
+        { "Shell Access",   "Execution",           "T1059.004" },
+        { "Payload Download","Command and Control","T1105"     },
         { "Log4",           "Initial Access",      "T1190"     },
         { "Shellcode",      "Execution",           "T1203"     },
         { "Reverse Shell",  "Execution",           "T1059.004" },
@@ -1473,8 +1482,8 @@ static void ids_apply_sonar_risk_boost(const char *target_ip, uint16_t dst_port,
     }
 
     /* Host-level CVE multiplier fallback */
-    PortScanTargetSummary sums[32];
-    int n = portscan_get_all_results(sums, 32);
+    PortScanTargetSummary *sums = (PortScanTargetSummary *)calloc(PS_MAX_TARGETS, sizeof(*sums));
+    int n = sums ? portscan_get_all_results(sums, PS_MAX_TARGETS) : 0;
     for (int i = 0; i < n; i++) {
         if (strcmp(sums[i].target_ip, target_ip) != 0) continue;
         if (sums[i].total_vulns_found > 0) {
@@ -1496,6 +1505,7 @@ static void ids_apply_sonar_risk_boost(const char *target_ip, uint16_t dst_port,
         }
         break;
     }
+    free(sums);
 }
 
 static int ids_check_post_exploitation_locked(const char *src_ip, const char *tactic,
@@ -2361,7 +2371,7 @@ static void ids_name_pending_set(const uint8_t mac[6], const char *name) {
         if (memcmp(g_name_pending[i].mac, mac, 6) == 0) {
             strncpy(g_name_pending[i].name, name,
                     sizeof(g_name_pending[i].name) - 1);
-            g_name_pending[i].ts = time(NULL);
+            g_name_pending[i].ts = ids_now_sec();
             return;
         }
     }
@@ -2375,7 +2385,7 @@ static void ids_name_pending_set(const uint8_t mac[6], const char *name) {
     memset(&g_name_pending[i], 0, sizeof(g_name_pending[i]));
     memcpy(g_name_pending[i].mac, mac, 6);
     strncpy(g_name_pending[i].name, name, sizeof(g_name_pending[i].name) - 1);
-    g_name_pending[i].ts = time(NULL);
+    g_name_pending[i].ts = ids_now_sec();
 }
 
 static const char *ids_name_pending_get(const uint8_t mac[6]) {
@@ -2569,6 +2579,8 @@ static void ids_flow_update(const IdsPktInfo *pi, const PacketRecord *pkt) {
                         nx_pi = *pi;
                         nx_pi.src_ip = pi->dst_ip;
                         nx_pi.dst_ip = pi->src_ip;
+                        snprintf(nx_pi.src_ip_str, sizeof(nx_pi.src_ip_str), "%s", pi->dst_ip_str);
+                        snprintf(nx_pi.dst_ip_str, sizeof(nx_pi.dst_ip_str), "%s", pi->src_ip_str);
                         snprintf(nx_desc, sizeof(nx_desc),
                                  "High NXDOMAIN ratio: %u/%u DNS responses (%.0f%%) - DGA C2 storm",
                                  ch->dns_nxdomain_count, ch->dns_resp_count,
@@ -2999,11 +3011,11 @@ int ids_get_host_threat_snapshot(IdsHostThreatSnapshot *out) {
         if (t->attack_score >= 80)
             strncpy(t->status, "CRITICAL ATTACKER", sizeof(t->status) - 1);
         else if (t->attack_score >= 40)
-            strncpy(t->status, "SALDIRGAN", sizeof(t->status) - 1);
+            strncpy(t->status, "ATTACKER", sizeof(t->status) - 1);
         else if (t->attack_score >= 15)
-            strncpy(t->status, "SUPHELI", sizeof(t->status) - 1);
+            strncpy(t->status, "SUSPICIOUS", sizeof(t->status) - 1);
         else
-            strncpy(t->status, "TEMIZ", sizeof(t->status) - 1);
+            strncpy(t->status, "CLEAN", sizeof(t->status) - 1);
         n++;
     }
 
@@ -3295,32 +3307,30 @@ typedef struct {
 } IdsSig;
 
 static const IdsSig g_sigs[] = {
-    /* Web / SQLi / XSS — istek yonu */
-    { "sqlmap",        "SQLMap (SQLi taramasi)",       "HIGH", SCORE_YUKSEK, 1 },
-    { "UNION SELECT",  "SQL Injection (UNION SELECT)", "HIGH", SCORE_YUKSEK, 1 },
-    { "OR 1=1",        "SQL Injection (OR 1=1)",       "HIGH", SCORE_YUKSEK, 1 },
-    { "<script",       "XSS (script etiketi)",         "HIGH", SCORE_YUKSEK, 1 },
+    /* Web / SQLi / XSS — request direction */
+    { "sqlmap",        "SQLMap (SQLi Scanner)",        "HIGH",     SCORE_YUKSEK, 1 },
+    { "UNION SELECT",  "SQL Injection (UNION SELECT)", "HIGH",     SCORE_YUKSEK, 1 },
+    { "OR 1=1",        "SQL Injection (OR 1=1)",       "HIGH",     SCORE_YUKSEK, 1 },
+    { "<script",       "XSS (script tag)",             "HIGH",     SCORE_YUKSEK, 1 },
     { "onerror=",      "XSS (onerror)",                "MEDIUM",   SCORE_ORTA,   1 },
     { "javascript:",   "XSS (javascript)",             "MEDIUM",   SCORE_ORTA,   1 },
-    /* Dosya erisimi / komut calistirma */
-    { "/etc/passwd",   "Dosya Erisim (/etc/passwd)",   "HIGH", SCORE_YUKSEK, 1 },
-    { "/etc/shadow",   "Dosya Erisim (/etc/shadow)",   "CRITICAL", SCORE_KRITIK, 1 },
-    { "cmd.exe",       "Windows Komut (cmd.exe)",      "CRITICAL", SCORE_KRITIK, 1 },
-    { "/bin/sh",       "Shell Erisim (/bin/sh)",       "CRITICAL", SCORE_KRITIK, 1 },
-    { "whoami",        "Komut Calistirma (whoami)",    "HIGH", SCORE_YUKSEK, 1 },
-    { "<?php",         "PHP Kodu Enjeksiyonu",         "HIGH", SCORE_YUKSEK, 1 },
-    { "eval(",         "Kod Enjeksiyonu (eval)",       "HIGH", SCORE_YUKSEK, 1 },
-    /* Powershell / yuk indirme: yalniz istek yonu ve dusuk guven. Bu
-     * sozcukler servis yanitlarinda, apt/wget, CI/CD ve betik trafiginde
-     * yaygin gecer; base64 imzasi kaldirildi (en gurultulu FP kaynagi). */
-    { "powershell",    "PowerShell Komutu",            "MEDIUM",   SCORE_ORTA,   1 },
-    { "-enc",          "PowerShell EncodedCommand",    "HIGH", SCORE_YUKSEK, 1 },
+    /* File access / command execution */
+    { "/etc/passwd",   "File Access (/etc/passwd)",    "HIGH",     SCORE_YUKSEK, 1 },
+    { "/etc/shadow",   "File Access (/etc/shadow)",    "CRITICAL", SCORE_KRITIK, 1 },
+    { "cmd.exe",       "Command Execution (cmd.exe)",  "CRITICAL", SCORE_KRITIK, 1 },
+    { "/bin/sh",       "Shell Access (/bin/sh)",       "CRITICAL", SCORE_KRITIK, 1 },
+    { "whoami",        "Command Execution (whoami)",   "HIGH",     SCORE_YUKSEK, 1 },
+    { "<?php",         "PHP Code Injection",           "HIGH",     SCORE_YUKSEK, 1 },
+    { "eval(",         "Code Injection (eval)",        "HIGH",     SCORE_YUKSEK, 1 },
+    /* PowerShell / payload download */
+    { "powershell",    "PowerShell Command",           "MEDIUM",   SCORE_ORTA,   1 },
+    { "-enc",          "PowerShell EncodedCommand",    "HIGH",     SCORE_YUKSEK, 1 },
     { "IEX(",          "PowerShell IEX",               "CRITICAL", SCORE_KRITIK, 1 },
-    { "wget ",         "Yuk Indirme (wget)",           "LOW",  SCORE_DUSUK,  1 },
-    { "curl ",         "Yuk Indirme (curl)",           "LOW",  SCORE_DUSUK,  1 },
+    { "wget ",         "Payload Download (wget)",      "LOW",      SCORE_DUSUK,  1 },
+    { "curl ",         "Payload Download (curl)",      "LOW",      SCORE_DUSUK,  1 },
     /* Log4Shell (JNDI) */
     { "jndi:",         "Log4Shell (JNDI)",             "CRITICAL", SCORE_KRITIK, 0 },
-    { "${jndi:",       "Log4Shell (JNDI ekspr.)",      "CRITICAL", SCORE_KRITIK, 0 },
+    { "${jndi:",       "Log4Shell (JNDI expr)",        "CRITICAL", SCORE_KRITIK, 0 },
 };
 #define IDS_SIG_COUNT (int)(sizeof(g_sigs) / sizeof(g_sigs[0]))
 
@@ -3361,20 +3371,24 @@ static int ids_mem_has_run(const uint8_t *p, int n, uint8_t byte, int min_run) {
 /* ---  Yüksek entropili (şifreli/komprese) payload mı?
  * TLS/şifreli tüneller ve arşiv akışları NOP/INT3 gibi yapısal imzaları
  * rastgele üretebildiği için burada kontrol atlanır (FP önleme). --- */
-static int ids_payload_likely_encrypted(const uint8_t *p, int n) {
-    int lim = n < 64 ? n : 64;
-    if (lim < 32) return 0;
-    uint8_t seen[256];
-    memset(seen, 0, sizeof(seen));
-    int uniq = 0, nonprint = 0;
-    for (int i = 0; i < lim; i++) {
-        uint8_t c = p[i];
-        if (!seen[c]) { seen[c] = 1; uniq++; }
-        if (c < 0x09 || (c > 0x0D && c < 0x20) || c >= 0x7F) nonprint++;
+static int ids_payload_likely_encrypted(const IdsPktInfo *pi, const uint8_t *p, int n) {
+    /* 1. Confirmed TLS application-data record header (0x17 0x03 0x01..0x04) */
+    if (!p || n < 5) return 0;
+    if (p[0] == 0x17 && p[1] == 0x03 && p[2] <= 0x04) return 1;
+    /* 2. Mid-record TLS ciphertext continuation on TLS ports (a 16 KB TLS record
+     *    spans ~11 TCP segments; segments 2..11 lack the 0x17 0x03 header).
+     *    Cleartext HTTP/C2 hiding on 443 has high printable ASCII ratio and is
+     *    NOT skipped; binary C2/SMB on non-TLS ports is NOT skipped either. */
+    if (pi && (ids_port_is_tls(pi->src_port) || ids_port_is_tls(pi->dst_port)) && n >= 64) {
+        int printable = 0;
+        for (int i = 0; i < 64; i++) {
+            uint8_t c = p[i];
+            if ((c >= 0x20 && c < 0x7F) || c == '\r' || c == '\n' || c == '\t')
+                printable++;
+        }
+        if (printable < 30) return 1;
     }
-    /* Printable ASCII (HTTP/SQL/JSON/CLI) is never encrypted regardless of char variety */
-    if (nonprint * 100 < lim * 15) return 0;
-    return uniq >= 40;
+    return 0;
 }
 
 /* Payload'i alintiya cevir: basilabilir karakterler aynen, digerleri "..." */
@@ -3553,15 +3567,18 @@ static void ids_check_payload_ex(const IdsPktInfo *pi, int bypass_tls_skip) {
 
     /* Yuksek entropili (sifreli/komprese) akis: L7 imzasi
      * ve sled aramasi anlamsizdir; rastgele baytlar yanlis eslesme yapar. */
-    if (!bypass_tls_skip && ids_payload_likely_encrypted(p, n)) return;
+    if (!bypass_tls_skip && ids_payload_likely_encrypted(pi, p, n)) return;
 
     /* Sprint 2: tam payload, Aho-Corasick coklu desen (yerlesik + harici) */
     ids_payload_sig_scan(pi, p, scan, is_request, 0);
 
-    /* Non-anchored (PCRE-only / negated-content) Suricata rules */
+    /* Non-anchored (PCRE-only / negated-content) Suricata rules.
+     * Clear dns_query here because ids_ext_check() evaluates DNS/TLS/JA3/JA4/cert
+     * meta-buffer rules once with the full context (avoids double DNS evaluation). */
     {
         WsPktView pv;
         ids_build_pkt_view(pi, p, scan, is_request, NULL, &pv);
+        pv.dns_query = NULL;
         int midxs[8];
         int mn = wardensig_ext_rule_scan_meta(&pv, midxs, 8);
         for (int mi = 0; mi < mn; mi++) {
@@ -3587,18 +3604,26 @@ static void ids_check_payload_ex(const IdsPktInfo *pi, int bypass_tls_skip) {
         }
     }
 
-    /* HTTP normalizasyonu: yalnizca URL/path/encoded icerik goruldugunde calisir */
+    /* HTTP normalizasyonu: yalnizca metin tabanli URL/path/encoded icerik goruldugunde calisir */
     if (scan > 0 && (memchr(p, '%', (size_t)scan) || memchr(p, '/', (size_t)scan) ||
                      memchr(p, '\\', (size_t)scan) || memchr(p, '+', (size_t)scan))) {
-        int ncap = scan * 4 + 32;
-        if (ncap > 49152) ncap = 49152;
-        char *nbuf = (char *)malloc((size_t)ncap);
-        if (nbuf) {
-            int nl = wardensig_normalize_http(p, scan, nbuf, ncap);
-            if (nl > 0)
-                ids_payload_sig_scan(pi, (const uint8_t *)nbuf, nl,
-                                     is_request, 1);
-            free(nbuf);
+        int chk = scan < 64 ? scan : 64;
+        int pr = 0;
+        for (int i = 0; i < chk; i++) {
+            uint8_t c = p[i];
+            if ((c >= 0x20 && c < 0x7F) || c == '\r' || c == '\n' || c == '\t') pr++;
+        }
+        if (pr * 10 >= chk * 7) {
+            int ncap = scan * 4 + 32;
+            if (ncap > 49152) ncap = 49152;
+            char *nbuf = (char *)malloc((size_t)ncap);
+            if (nbuf) {
+                int nl = wardensig_normalize_http(p, scan, nbuf, ncap);
+                if (nl > 0)
+                    ids_payload_sig_scan(pi, (const uint8_t *)nbuf, nl,
+                                         is_request, 1);
+                free(nbuf);
+            }
         }
     }
 
@@ -3727,6 +3752,12 @@ static void ids_ext_check(const IdsPktInfo *pi, const PacketRecord *pkt) {
                     ids_raise_alert_ev("DNS-over-HTTPS (DoH) Evasion Traffic", "MEDIUM",
                                        SCORE_ORTA, pi, ddesc, IDS_EV_PAYLOAD_MATCH);
                 }
+            } else if (pi->payload_len >= 12 && !strncmp(pp, "HTTP/1.", 7) && pp[8] == ' ') {
+                int sc = atoi(pp + 9);
+                if (sc >= 100 && sc <= 599) {
+                    telemetry_record_http_ex(dip_s, sip_s, pi->src_port, pdir,
+                                             "RESP", "", "", "", NULL, sc);
+                }
             }
         }
 
@@ -3835,13 +3866,24 @@ static void ids_ext_check(const IdsPktInfo *pi, const PacketRecord *pkt) {
         }
     }
 
-    /* --- QUIC v1/v2 Initial (UDP/443, UDP/8443): Multi-packet ML-KEM SNI + QUIC JA4 --- */
+    /* --- QUIC v1/v2 Initial (UDP/443, UDP/8443): Multi-packet ML-KEM SNI + QUIC JA4 ---
+     * Reuse single-pass reassembly result from dissect_quic() when available so
+     * multi-packet ML-KEM ClientHellos are not lost after slot release. */
     if (pi->is_udp && pi->payload && pi->payload_len >= 40 &&
         (pi->dst_port == 443 || pi->src_port == 443 ||
          pi->dst_port == 8443 || pi->src_port == 8443)) {
-        if (quic_initial_inspect(pi->payload, pi->payload_len,
-                                 sni, (int)sizeof(sni),
-                                 ja4, (int)sizeof(ja4))) {
+        int quic_ok = 0;
+        if (pkt && pkt->domain_kind == DOMAIN_KIND_QUIC &&
+            (pkt->app_domain[0] || pkt->quic_ja4[0])) {
+            if (pkt->app_domain[0]) snprintf(sni, sizeof(sni), "%s", pkt->app_domain);
+            if (pkt->quic_ja4[0])   snprintf(ja4, sizeof(ja4), "%s", pkt->quic_ja4);
+            quic_ok = 1;
+        } else {
+            quic_ok = quic_initial_inspect(pi->payload, pi->payload_len,
+                                           sni, (int)sizeof(sni),
+                                           ja4, (int)sizeof(ja4));
+        }
+        if (quic_ok) {
             int q_ti = 0;
             if (sni[0] && wardensig_ioc_check_domain(sni, hit, sizeof(hit))) {
                 q_ti = 1;
@@ -4562,7 +4604,7 @@ static void cw_raise(const char *sig, const char *proto, const IdsPktInfo *pi,
                      uint32_t server_ip, uint16_t server_port) {
     char desc[128];
     char u[CW_USER_MAX];
-    char srv[24];
+    char srv[64];
     char key[96];
     IdsTracker *t;
 
@@ -4660,7 +4702,7 @@ static void cw_check_http(const IdsPktInfo *pi, const uint8_t *p, int n) {
         if (dn < 3) continue;
         char *colon = (char *)memchr(dec, ':', dn);
         if (!colon) continue;
-        snprintf(sig, sizeof(sig), "Duz Metin Kimlik Bilgisi (HTTP Basic)");
+        snprintf(sig, sizeof(sig), "Cleartext Credential (HTTP Basic)");
         cw_raise(sig, "HTTP Basic", pi, dec, (int)(colon - dec),
                  dn - (int)(colon - dec) - 1, pi->dst_ip, pi->dst_port);
         return;
@@ -4677,7 +4719,7 @@ static void cw_check_userpass(const IdsPktInfo *pi, const uint8_t *p, int n,
     CwSession *s = cw_session_get(pi->src_ip, pi->dst_ip, pi->src_port,
                                   pi->dst_port, proto, 1);
     if (!s) return;
-    s->ts = time(NULL);
+    s->ts = ids_now_sec();
 
     if (cw_line_cmd(p, n, "USER", &voff, &vlen)) {
         cw_clean_user((const char *)p + voff, vlen, s->user, sizeof(s->user));
@@ -4685,7 +4727,7 @@ static void cw_check_userpass(const IdsPktInfo *pi, const uint8_t *p, int n,
         return;
     }
     if (cw_line_cmd(p, n, "PASS", &voff, &vlen)) {
-        snprintf(sig, sizeof(sig), "Duz Metin Kimlik Bilgisi (%s)", proto);
+        snprintf(sig, sizeof(sig), "Cleartext Credential (%s)", proto);
         cw_raise(sig, proto, pi, s->got_user ? s->user : "",
                  s->got_user ? (int)strlen(s->user) : 0, vlen,
                  pi->dst_ip, pi->dst_port);
@@ -4705,7 +4747,7 @@ static void cw_check_imap(const IdsPktInfo *pi, const uint8_t *p, int n) {
     if (!cw_token(p, n, &off, u, sizeof(u))) return;
     if (!cw_token(p, n, &off, pw, sizeof(pw))) return;
     if (!u[0] || !pw[0]) return;
-    snprintf(sig, sizeof(sig), "Duz Metin Kimlik Bilgisi (IMAP)");
+    snprintf(sig, sizeof(sig), "Cleartext Credential (IMAP)");
     cw_raise(sig, "IMAP", pi, u, (int)strlen(u), (int)strlen(pw),
              pi->dst_ip, pi->dst_port);
 }
@@ -4728,7 +4770,7 @@ static void cw_smtp_plain(const IdsPktInfo *pi, const uint8_t *p, int n) {
     int ulen = (int)strlen(dec + ustart);
     int plen = (int)strlen(dec + pstart);
     if (plen <= 0) return;
-    snprintf(sig, sizeof(sig), "Duz Metin Kimlik Bilgisi (SMTP AUTH)");
+    snprintf(sig, sizeof(sig), "Cleartext Credential (SMTP AUTH)");
     cw_raise(sig, "SMTP AUTH", pi, dec + ustart, ulen, plen,
              pi->dst_ip, pi->dst_port);
 }
@@ -4770,7 +4812,7 @@ static void cw_check_smtp(const IdsPktInfo *pi, const uint8_t *p, int n) {
     s = cw_session_get(pi->src_ip, pi->dst_ip, pi->src_port,
                        pi->dst_port, "SMTP", 1);
     if (!s) return;
-    s->ts = time(NULL);
+    s->ts = ids_now_sec();
 
     if (cw_line_cmd(p, n, "AUTH", &voff, &vlen)) {
         off = voff;
@@ -4834,7 +4876,7 @@ static void cw_check_smtp(const IdsPktInfo *pi, const uint8_t *p, int n) {
         if (s->got_user && (int)strlen(s->user) == dn &&
             memcmp(s->user, dec, dn) == 0)
             uname = "";
-        snprintf(sig, sizeof(sig), "Duz Metin Kimlik Bilgisi (SMTP AUTH)");
+        snprintf(sig, sizeof(sig), "Cleartext Credential (SMTP AUTH)");
         cw_raise(sig, "SMTP AUTH", pi, uname,
                  uname[0] ? (int)strlen(uname) : 0, dn,
                  pi->dst_ip, pi->dst_port);
@@ -4883,7 +4925,7 @@ static void cw_check_telnet(const IdsPktInfo *pi, const uint8_t *p, int n) {
                                       pi->src_port, "TELNET", 1);
         int kind = 0;   /* paketteki SON istem gecerli: 1=kullanici 2=parola */
         if (!s) return;
-        s->ts = time(NULL);
+        s->ts = ids_now_sec();
         for (int i = 0; i < cn; i++) {
             if (cw_find_ci(clean + i, cn - i, "login:") == clean + i ||
                 cw_find_ci(clean + i, cn - i, "username:") == clean + i ||
@@ -4907,20 +4949,20 @@ static void cw_check_telnet(const IdsPktInfo *pi, const uint8_t *p, int n) {
     CwSession *s = cw_session_get(pi->src_ip, pi->dst_ip, pi->src_port,
                                   pi->dst_port, "TELNET", 1);
     if (!s) return;
-    s->ts = time(NULL);
+    s->ts = ids_now_sec();
     for (int i = 0; i < cn; i++) {
         uint8_t c = clean[i];
         if (c == '\r' || c == '\n' || c == 0) {
             if (s->line_len > 0) {
                 if (s->pass_prompt && !s->got_user) {
                     snprintf(sig, sizeof(sig),
-                             "Duz Metin Kimlik Bilgisi (Telnet)");
+                             "Cleartext Credential (Telnet)");
                     cw_raise(sig, "Telnet", pi, "", 0, s->line_len,
                              pi->dst_ip, pi->dst_port);
                     s->got_user = 1;   /* tekrar alarmi engelle */
                 } else if (s->pass_prompt) {
                     snprintf(sig, sizeof(sig),
-                             "Duz Metin Kimlik Bilgisi (Telnet)");
+                             "Cleartext Credential (Telnet)");
                     cw_raise(sig, "Telnet", pi,
                              s->got_user ? s->user : "",
                              s->got_user ? (int)strlen(s->user) : 0,
@@ -6144,6 +6186,7 @@ void ids_init(void) {
     warden_defrag_init();
     warden_stream_init();
     quic_sni_reset();
+    devaddr_init_local_prefixes();
     g_ids_initialized = 1;
     ids_ext_engine_init();
     ids_suppress_reload();
@@ -6172,11 +6215,13 @@ void ids_cleanup(void) {
     g_ids.running = 0;
     ids_lock();
     ids_tables_clear();
+    ids_tables_free();
     ids_unlock();
     /* Sprint 2.1: AC dugum/desen bellegini serbest birak (reload sonrasi
      * sizinti ve sonraki ids_init icin temiz durum). */
     warden_gate_live_enter();
     wardensig_lock();
+    wardensig_rules_clear();
     wardensig_ac_reset();
     wardensig_beacon_reset();
     wardensig_responder_reset();
@@ -6345,7 +6390,8 @@ static void ids_process_packet_gated(int dlt, const PacketRecord *pkt,
     ids_lock();
     g_ids.total_pkts_processed++;
     ids_unlock();
-    if (pi.is_tcp && ids_ip_is_private(pi.src_ip) && ids_ip_is_private(pi.dst_ip))
+    if (pi.is_tcp && ((pi.tcp_flags & 0x16) != 0) &&
+        ids_ip_is_private(pi.src_ip) && ids_ip_is_private(pi.dst_ip))
         ids_check_slow_scan(&pi, (pkt->timestamp > 0) ? pkt->timestamp : ids_now_dbl());
 
     /* Live Stateful TCP Stream Reassembly (IPv4 & IPv6) */
@@ -6513,7 +6559,8 @@ void ids_get_open_alerts(IdsOpenAlerts *out) {
     memset(out, 0, sizeof(*out));
     ids_lock();
     for (int i = 0; i < g_alert_count; i++) {
-        if (g_alert_buf[i].status == IDS_ALERT_STATUS_FALSEPOS) continue;
+        if (g_alert_buf[i].status == IDS_ALERT_STATUS_FALSEPOS ||
+            g_alert_buf[i].status == IDS_ALERT_STATUS_RESOLVED) continue;
         int sev = ash_sev_parse(g_alert_buf[i].severity);
         if (sev >= ASH_SEV_CRITICAL) out->critical++;
         else if (sev == ASH_SEV_HIGH) out->high++;
@@ -6843,7 +6890,7 @@ static void ids_story_rebuild_narrative(IdsStoryline *st) {
 
 static int ids_host_recently_exploited_locked(const char *host_ip) {
     if (!ids_story_valid_ip(host_ip)) return 0;
-    time_t now = time(NULL);
+    time_t now = ids_now_sec();
     for (int i = 0; i < g_story_count; i++) {
         const IdsStoryline *st = &g_storylines[i];
         if (now - st->last_seen > IDS_STORY_WINDOW_SEC) continue;
@@ -7124,7 +7171,7 @@ int ids_get_mitre_heatmap(IdsMitreTacticCell *out, int max_count) {
 
 /* Uyari triyaji: durum guncelle (index/durum gecersizse 0) */
 int ids_set_alert_status(int index, int status) {
-    if (status < IDS_ALERT_STATUS_NEW || status > IDS_ALERT_STATUS_FALSEPOS)
+    if (status < IDS_ALERT_STATUS_NEW || status > IDS_ALERT_STATUS_RESOLVED)
         return 0;
     int ok = 0;
     IdsGuiAlert cp;
@@ -7160,7 +7207,7 @@ int ids_set_alert_note(int index, const char *note) {
 }
 
 int ids_set_alert_status_by_seq(uint64_t seq, int status) {
-    if (seq == 0 || status < IDS_ALERT_STATUS_NEW || status > IDS_ALERT_STATUS_FALSEPOS)
+    if (seq == 0 || status < IDS_ALERT_STATUS_NEW || status > IDS_ALERT_STATUS_RESOLVED)
         return 0;
     int ok = 0;
     IdsGuiAlert cp;
@@ -7736,7 +7783,10 @@ void ids_observe_beacon(const char *src_addr, const char *dst_addr,
     int level = ids_beacon_level(src_ip, dst_ip, &ev, why, sizeof(why));
     /* A person who opens the same site 8 times can look roughly regular by
      * chance. Without other evidence a loose rhythm needs a longer record. */
-    if (level == IDS_BEACON_TIMING && ev.cv > 0.25 && ev.total < 24) return;
+    if (level == IDS_BEACON_TIMING && ev.cv > 0.25 && ev.total < 24) {
+        behavior_beacon_clear_alerted(src_ip, dst_ip, dst_port);
+        return;
+    }
     behavior_beacon_set_level(src_ip, dst_ip, dst_port, level);
 
     IdsGuiAlert a;
@@ -7888,13 +7938,13 @@ static uint64_t ids_pair_today(int source, const char *src_ip, const char *dst_i
     return sum;
 }
 
-int ids_observe_upload(const char *sensor_id, const char *src_addr, const char *dst_addr,
-                       uint16_t src_port, uint16_t dst_port, uint64_t bytes) {
+static int ids_observe_upload_at(const char *sensor_id, const char *src_addr, const char *dst_addr,
+                                 uint16_t src_port, uint16_t dst_port, uint64_t bytes, double now) {
     char src_ip[46], dst_ip[46];
     devaddr_device(src_addr, src_ip);
     devaddr_device(dst_addr, dst_ip);
     const uint64_t mb = 1024 * 1024;
-    double now = (double)time(NULL);
+    if (now <= 0.0) now = ids_now_dbl();
     int source = strncmp(sensor_id, "agent:", 6) == 0 ? BEH_UP_AGENT : BEH_UP_ROUTER;
     BehUpload up;
     if (!bytes || !behavior_upload_add_from(source, src_ip, bytes, now, &up)) return 0;
@@ -7902,6 +7952,11 @@ int ids_observe_upload(const char *sensor_id, const char *src_addr, const char *
     int unusual = up.learned && up.today > up.busiest * BEH_UPLOAD_FACTOR;
     if (pair < (unusual ? 8 : 50) * mb) return 0;
     return ids_judge_upload(sensor_id, src_ip, dst_ip, src_port, dst_port, now, &up);
+}
+
+int ids_observe_upload(const char *sensor_id, const char *src_addr, const char *dst_addr,
+                       uint16_t src_port, uint16_t dst_port, uint64_t bytes) {
+    return ids_observe_upload_at(sensor_id, src_addr, dst_addr, src_port, dst_port, bytes, ids_now_dbl());
 }
 
 /* ---------------- finished flows reported by a router ---------------- */
@@ -7952,7 +8007,8 @@ int ids_observe_flow_record(const char *sensor_id, const IdsFlowRecord *f) {
     if (ids_classify_direction_str(f->src_ip, f->dst_ip) == IDS_DIR_OUTBOUND) {
         int place = ids_flow_place(sensor_id, f);
         if (place != IDS_FLOW_DUPLICATE)
-            alert = ids_observe_upload(sensor_id, f->src_ip, f->dst_ip, f->src_port, f->dst_port, f->bytes);
+            alert = ids_observe_upload_at(sensor_id, f->src_ip, f->dst_ip, f->src_port, f->dst_port,
+                                          f->bytes, f->end > 0.0 ? f->end : f->start);
         /* The flags tell the start of a TCP connection; a server's replies are no callback. */
         int call = tcp ? f->tcp_flags < 0 || (f->tcp_flags & 0x02) : f->proto == 17;
         if (f->src_port < 1024 && f->dst_port >= 1024) call = 0;
@@ -8110,15 +8166,47 @@ void ids_ingest_remote_flow(const char *sensor_id, const char *src_ip,
     uint32_t sip = ids_demo_parse_ip(src_ip);
     uint32_t dip = ids_demo_parse_ip(dst_ip);
     if (!sip || !dip) return;
-    ids_demo_seed_flow(src_ip, dst_ip, src_port, dst_port, proto, pkt_count, byte_count);
+    IdsFlowRepItem evicted_flow;
+    int has_evicted = 0;
     ids_lock();
-    IdsHost *sh = ids_host_get_or_create(sip);
-    IdsHost *dh = ids_host_get_or_create(dip);
-    if (sh) { sh->sent_pkts += pkt_count; sh->last_seen = time(NULL); }
-    if (dh) { dh->recv_pkts += pkt_count; dh->last_seen = time(NULL); }
-    ids_seen_mark(sip, dip, time(NULL));
+    if (!g_flows || !g_hosts) { ids_unlock(); return; }
+    time_t now = ids_now_sec();
+    int created = 0;
+    IdsFlow *f = ids_flow_get(sip, dip, src_port, dst_port, proto, &created,
+                              &evicted_flow, &has_evicted);
+    if (f) {
+        f->pkt_count += pkt_count;
+        f->byte_count += byte_count;
+        /* Remote flow callers already report to behavior_observe_flow(); mark bytes
+         * reported so ids_flow_analysis() does not double-count them. */
+        f->beh_reported_bytes = f->byte_count;
+        f->last_seen = now;
+        if (created) g_ids.active_flows++;
+    }
+    if (ids_ip_is_inside(sip)) {
+        int existed = (ids_host_find(sip) >= 0);
+        IdsHost *sh = ids_host_get_or_create(sip);
+        if (sh) {
+            sh->sent_pkts += pkt_count;
+            sh->last_seen = now;
+            if (created) sh->flows_as_src++;
+            if (!existed) g_ids.host_count++;
+        }
+    }
+    if (sip != dip && (ids_ip_in_scope(dip) || ids_host_find(dip) >= 0)) {
+        int existed = (ids_host_find(dip) >= 0);
+        IdsHost *dh = ids_host_get_or_create(dip);
+        if (dh) {
+            dh->recv_pkts += pkt_count;
+            dh->last_seen = now;
+            if (created) dh->flows_as_dst++;
+            if (!existed) g_ids.host_count++;
+        }
+    }
+    ids_seen_mark(sip, dip, now);
     g_ids.total_pkts_processed += pkt_count;
     ids_unlock();
+    if (has_evicted) ids_flow_report_dispatch(&evicted_flow);
 }
 
 /* ==================== Faz 4: Virtual Clock & Isolated PCAP Sandbox ==================== */
@@ -8183,6 +8271,8 @@ void ids_set_virtual_clock(double ts_sec) {
     ids_lock();
     g_ids_virtual_ts = (ts_sec > 0.0) ? ts_sec : 0.0;
     ids_unlock();
+    wardensig_set_virtual_clock(ts_sec > 0.0 ? (time_t)ts_sec : 0);
+    quic_sni_set_virtual_clock(ts_sec > 0.0 ? (time_t)ts_sec : 0);
 }
 
 int ids_sandbox_begin(IdsGuiAlert *sink, int sink_cap, int *sink_count) {

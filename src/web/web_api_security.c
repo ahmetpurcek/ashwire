@@ -90,9 +90,10 @@ static void append_hex(AiBuf *b, const unsigned char *data, size_t len, size_t m
 
 /* ==================== WARDEN ==================== */
 
-/* Sorts ascending: false alarms last, then by severity, then the newest first. */
+/* Sorts ascending: false alarms & resolved last, then by severity, then newest first. */
 static uint32_t alert_urgency_key(const IdsGuiAlert *a, int i) {
-    return (uint32_t)(a->status == IDS_ALERT_STATUS_FALSEPOS) << 20 |
+    int closed = (a->status == IDS_ALERT_STATUS_FALSEPOS || a->status == IDS_ALERT_STATUS_RESOLVED);
+    return (uint32_t)closed << 20 |
            (uint32_t)(ASH_SEV_CRITICAL - ash_sev_parse(a->severity)) << 16 | (uint32_t)(0xFFFF - i);
 }
 
@@ -235,7 +236,7 @@ static int handle_warden(struct mg_connection *conn, const WebReqCtx *ctx) {
         int bad_status = 0;
         if (ai_json_obj_get(body, "status")) {
             int st_val = ai_json_obj_int(body, "status", -1);
-            if (st_val < IDS_ALERT_STATUS_NEW || st_val > IDS_ALERT_STATUS_FALSEPOS) {
+            if (st_val < IDS_ALERT_STATUS_NEW || st_val > IDS_ALERT_STATUS_RESOLVED) {
                 bad_status = 1;
             } else {
                 updated |= use_seq ? ids_set_alert_status_by_seq((uint64_t)raw_id, st_val)
@@ -248,7 +249,7 @@ static int handle_warden(struct mg_connection *conn, const WebReqCtx *ctx) {
                                : ids_set_alert_note((int)raw_id, note);
         }
         ai_json_free(body);
-        if (bad_status) return web_send_error(conn, 400, "Invalid triage status (must be 0..3)");
+        if (bad_status) return web_send_error(conn, 400, "Invalid triage status (must be 0..4)");
         web_auth_audit(&ctx->session, ctx->client_ip, "warden.alert_triage", id_str, "", updated ? 200 : 404);
         if (!updated) return web_send_error(conn, 404, "Alert not found");
         return web_send_ok(conn, "Alert updated");
@@ -338,7 +339,19 @@ static int handle_warden(struct mg_connection *conn, const WebReqCtx *ctx) {
             device_risk_table(scan, risks);
         }
         int at_risk = 0;
-        for (int d = 0; scan && risks && d < scan->device_count; d++) at_risk += risks[d].grade >= DOSSIER_RISK_MEDIUM;
+        for (int i = 0; i < hts->count; i++) {
+            const IdsHostThreat *h = &hts->hosts[i];
+            int matched_dev = 0;
+            for (int d = 0; scan && risks && d < scan->device_count; d++) {
+                if (strcmp(scan->devices[d].ip, h->ip) == 0) {
+                    if (risks[d].grade >= DOSSIER_RISK_MEDIUM) at_risk++;
+                    matched_dev = 1;
+                    break;
+                }
+            }
+            if (!matched_dev && (h->attack_score >= 15 || h->victim_score >= 15))
+                at_risk++;
+        }
 
         AiBuf b; ai_buf_init(&b);
         ai_buf_appendf(&b, "{\"host_count\":%d,\"at_risk\":%d,\"hosts\":[", hts->active_hosts, at_risk);
@@ -442,6 +455,52 @@ static int handle_warden(struct mg_connection *conn, const WebReqCtx *ctx) {
                 web_jb_kv_str(&b, &f, "detail", arr[i].summary);
                 web_jb_kv_bool(&b, &f, "ti_hit", arr[i].ti_hit);
                 web_jb_kv_bool(&b, &f, "dga_suspect", arr[i].dga_suspect);
+                /* Parse structured fields from archive summary for DNS/HTTP/SMB */
+                if (strcmp(arr[i].kind, "dns") == 0) {
+                    char qt[16] = "", rc_s[24] = "";
+                    const char *sp = strchr(arr[i].summary, ' ');
+                    if (sp && (size_t)(sp - arr[i].summary) < sizeof(qt)) {
+                        memcpy(qt, arr[i].summary, (size_t)(sp - arr[i].summary));
+                        qt[sp - arr[i].summary] = '\0';
+                    }
+                    const char *lp = strrchr(arr[i].summary, '(');
+                    const char *rp = lp ? strchr(lp + 1, ')') : NULL;
+                    if (lp && rp && (size_t)(rp - lp - 1) < sizeof(rc_s)) {
+                        memcpy(rc_s, lp + 1, (size_t)(rp - lp - 1));
+                        rc_s[rp - lp - 1] = '\0';
+                    }
+                    if (qt[0]) web_jb_kv_str(&b, &f, "qtype", qt);
+                    if (rc_s[0]) web_jb_kv_str(&b, &f, "rcode", rc_s);
+                } else if (strcmp(arr[i].kind, "http") == 0) {
+                    char hm[16] = "", hu[160] = "";
+                    int hst = 0;
+                    const char *sp = strchr(arr[i].summary, ' ');
+                    if (sp && (size_t)(sp - arr[i].summary) < sizeof(hm)) {
+                        memcpy(hm, arr[i].summary, (size_t)(sp - arr[i].summary));
+                        hm[sp - arr[i].summary] = '\0';
+                        const char *u0 = sp + 1;
+                        size_t dlen = strlen(arr[i].domain);
+                        if (dlen > 0 && strncmp(u0, arr[i].domain, dlen) == 0) u0 += dlen;
+                        const char *lp = strrchr(u0, '(');
+                        if (lp) hst = atoi(lp + 1);
+                        const char *ue = (lp && lp > u0 && lp[-1] == ' ') ? (lp - 1) : (u0 + strlen(u0));
+                        size_t ul = (size_t)(ue - u0);
+                        if (ul >= sizeof(hu)) ul = sizeof(hu) - 1;
+                        memcpy(hu, u0, ul);
+                        hu[ul] = '\0';
+                    }
+                    if (hm[0]) web_jb_kv_str(&b, &f, "method", hm);
+                    if (hu[0]) web_jb_kv_str(&b, &f, "uri", hu);
+                    if (hst > 0) web_jb_kv_int(&b, &f, "status_code", hst);
+                } else if (strcmp(arr[i].kind, "smb") == 0) {
+                    char svc[32] = "";
+                    const char *sp = strchr(arr[i].summary, ' ');
+                    size_t sl = sp ? (size_t)(sp - arr[i].summary) : strlen(arr[i].summary);
+                    if (sl >= sizeof(svc)) sl = sizeof(svc) - 1;
+                    memcpy(svc, arr[i].summary, sl);
+                    svc[sl] = '\0';
+                    if (svc[0]) web_jb_kv_str(&b, &f, "service", svc);
+                }
                 ai_buf_append_char(&b, '}');
             }
             free(arr);
@@ -498,9 +557,11 @@ static int handle_warden(struct mg_connection *conn, const WebReqCtx *ctx) {
                 web_jb_kv_int(&b, &f, "ts", (long long)arr[i].ts);
                 web_jb_kv_str(&b, &f, "src_ip", arr[i].src_ip);
                 web_jb_kv_str(&b, &f, "dst_ip", arr[i].dst_ip);
+                web_jb_kv_int(&b, &f, "dst_port", arr[i].dst_port);
                 web_jb_kv_str(&b, &f, "method", arr[i].method);
                 web_jb_kv_str(&b, &f, "host", arr[i].host);
                 web_jb_kv_str(&b, &f, "uri", arr[i].uri);
+                web_jb_kv_str(&b, &f, "user_agent", arr[i].user_agent);
                 web_jb_kv_str(&b, &f, "ja4h", arr[i].ja4h);
                 web_jb_kv_int(&b, &f, "status_code", arr[i].status_code);
                 ai_buf_append_char(&b, '}');
@@ -682,8 +743,10 @@ static int handle_warden(struct mg_connection *conn, const WebReqCtx *ctx) {
             web_jb_kv_int(&b, &f, "ext_rules_skipped", wardensig_ext_rule_skipped_count());
             web_jb_kv_int(&b, &f, "ioc_count", wardensig_ioc_count());
             web_jb_kv_int(&b, &f, "ti_ips", tis.ip_count);
+            web_jb_kv_int(&b, &f, "ti_cidrs", tis.cidr_count);
             web_jb_kv_int(&b, &f, "ti_domains", tis.domain_count);
             web_jb_kv_int(&b, &f, "ti_ja3", tis.ja3_count);
+            web_jb_kv_int(&b, &f, "ti_ja3s", tis.ja3s_count);
             web_jb_kv_bool(&b, &f, "ti_syncing", tis.syncing);
             web_jb_kv_str(&b, &f, "ti_status", tis.status);
             web_jb_kv_bool(&b, &f, "auto_update", ash_settings_get_int(FEED_UPDATE_SETTING, 1));
@@ -760,6 +823,26 @@ static int handle_warden(struct mg_connection *conn, const WebReqCtx *ctx) {
                             first_err_line = line_no;
                             snprintf(first_err_msg, sizeof(first_err_msg),
                                      "Syntax error on line %d: missing rule options block (...)", line_no);
+                        }
+                    } else if (strncasecmp(s, "pass ", 5) != 0) {
+                        /* Verify exact parser parity with ws_parse_rule_into() */
+                        char line_copy[2048];
+                        size_t cpy = slen < sizeof(line_copy) - 1 ? slen : sizeof(line_copy) - 1;
+                        memcpy(line_copy, s, cpy);
+                        line_copy[cpy] = '\0';
+                        int dry_m = 0;
+                        char dry_err[96] = "";
+                        if (wardensig_ext_rule_test_dryrun(line_copy, (const uint8_t *)"", 0,
+                                                           12345, 80, 6, &dry_m,
+                                                           dry_err, sizeof(dry_err)) != 0) {
+                            if (!first_err_line) {
+                                first_err_line = line_no;
+                                snprintf(first_err_msg, sizeof(first_err_msg),
+                                         "Line %d rejected by rule parser: %.80s",
+                                         line_no, dry_err[0] ? dry_err : "unsupported rule syntax");
+                            }
+                        } else {
+                            valid_lines++;
                         }
                     } else {
                         valid_lines++;

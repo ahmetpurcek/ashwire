@@ -562,6 +562,7 @@ static void demo_seed_warden(void) {
                                        bt, 148 + (uint32_t)(i % 3) * 2,
                                        "cdn-sync.malicious-c2.test", NULL, 0);
         }
+        behavior_beacon_set_level("10.42.0.199", "185.220.101.42", 443, IDS_BEACON_C2);
     }
 }
 

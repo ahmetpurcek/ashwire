@@ -47,6 +47,20 @@
 static pthread_rwlock_t g_ws_rwlock = PTHREAD_RWLOCK_INITIALIZER;
 static pthread_mutex_t  g_ws_state_lock = PTHREAD_MUTEX_INITIALIZER;
 static int              g_ws_sandbox = 0;
+static time_t           g_ws_virtual_ts = 0;
+
+void wardensig_set_virtual_clock(time_t ts) {
+    pthread_mutex_lock(&g_ws_state_lock);
+    g_ws_virtual_ts = ts > 0 ? ts : 0;
+    pthread_mutex_unlock(&g_ws_state_lock);
+}
+
+static time_t ws_now_sec(void) {
+    pthread_mutex_lock(&g_ws_state_lock);
+    time_t v = g_ws_virtual_ts;
+    pthread_mutex_unlock(&g_ws_state_lock);
+    return v > 0 ? v : time(NULL);
+}
 
 void wardensig_lock(void) {
     pthread_rwlock_wrlock(&g_ws_rwlock);
@@ -730,6 +744,7 @@ typedef struct {
     int             df_count;     /* detection_filter / threshold count (0 = unset) */
     int             df_seconds;
     int             df_track_dst; /* 0 = by_src, 1 = by_dst */
+    int             df_is_limit;  /* 1 = threshold:type limit (allow first N, suppress excess) */
     int             has_pcre;
 #ifdef HAVE_PCRE2
     pcre2_code     *pcre_re;
@@ -837,7 +852,7 @@ static WsFlowbitSlot *ws_fb_find_locked(const WsPktView *pv, int create) {
     uint8_t a[16], b[16];
     uint16_t pa = 0, pb = 0;
     ws_fb_canonical_key(pv, &is6, a, b, &pa, &pb);
-    time_t now = time(NULL);
+    time_t now = ws_now_sec();
     uint32_t h = slotidx_hash_bytes(slotidx_hash_bytes((uint32_t)pa << 16 | pb, a, 16) ^ pv->proto, b, 16);
     for (int i = slotidx_first(&g_fb_ix, h); i >= 0; i = slotidx_next(&g_fb_ix, i)) {
         WsFlowbitSlot *s = &g_fb_table[i];
@@ -1452,9 +1467,18 @@ static int ws_parse_rule_into(const char *src_line, WsExtRule *out_r,
     snprintf(line, sizeof(line), "%s", src_line);
     char *s = ws_trim(line);
     if (!*s || *s == '#') return 0;
-    if (strncmp(s, "alert", 5) != 0 || (s[5] != ' ' && s[5] != '\t')) {
-        if (err_out && err_sz) snprintf(err_out, err_sz, "Rule must start with 'alert'");
+    if (strncasecmp(s, "alert", 5) != 0 && strncasecmp(s, "drop", 4) != 0 &&
+        strncasecmp(s, "reject", 6) != 0) {
+        if (err_out && err_sz) snprintf(err_out, err_sz, "Rule must start with 'alert', 'drop', or 'reject'");
         return 0;
+    }
+    {
+        const char *sp = s;
+        while (*sp && *sp != ' ' && *sp != '\t') sp++;
+        if (*sp != ' ' && *sp != '\t') {
+            if (err_out && err_sz) snprintf(err_out, err_sz, "Invalid rule action separator");
+            return 0;
+        }
     }
 
     char *lp = strchr(s, '(');
@@ -1603,9 +1627,11 @@ static int ws_parse_rule_into(const char *src_line, WsExtRule *out_r,
         } else if (!strcasecmp(tok, "tls.sni") || !strcasecmp(tok, "tls_sni")) {
             cur_buf = WS_BUF_TLS_SNI;
             r.uses_meta_buf = 1;
+            lower = 1;
         } else if (!strcasecmp(tok, "dns.query") || !strcasecmp(tok, "dns_query")) {
             cur_buf = WS_BUF_DNS_QUERY;
             r.uses_meta_buf = 1;
+            lower = 1;
         } else if (!strcasecmp(tok, "ja3.hash") || !strcasecmp(tok, "ja3_hash")) {
             cur_buf = WS_BUF_JA3;
             r.uses_meta_buf = 1;
@@ -1707,6 +1733,8 @@ static int ws_parse_rule_into(const char *src_line, WsExtRule *out_r,
             if (cnt) r.df_count = atoi(cnt + 6);
             if (sec) r.df_seconds = atoi(sec + 8);
             if (strstr(v, "by_dst")) r.df_track_dst = 1;
+            if (!strncmp(tok, "threshold:", 10) && strstr(v, "limit"))
+                r.df_is_limit = 1;
         } else if (!strncmp(tok, "pcre:", 5)) {
             if (ws_compile_pcre(&r, tok + 5, cur_buf) != 0) {
                 if (err_out && err_sz) snprintf(err_out, err_sz, "Invalid or unsupported PCRE");
@@ -1953,7 +1981,7 @@ static int ws_match_addr_item(const WsAddrItem *it, uint32_t ip_host) {
     if (it->kind == WS_ADDR_ANY) m = 1;
     else if (it->kind == WS_ADDR_HOME_NET) m = wardensig_ip_is_private(ip_host);
     else if (it->kind == WS_ADDR_EXTERNAL_NET) m = (ip_host != 0 && !wardensig_ip_is_private(ip_host));
-    else if (it->kind == WS_ADDR_CIDR) m = ((ip_host & it->mask_host) == it->net_host);
+    else if (it->kind == WS_ADDR_CIDR) m = (!devaddr_is_id(ip_host) && ((ip_host & it->mask_host) == it->net_host));
     return it->negated ? !m : m;
 }
 
@@ -2300,9 +2328,10 @@ static int ws_eval_byte_ops(const WsExtRule *r, const WsPktView *pv,
 }
 
 static int ws_df_check(const WsExtRule *r, const WsPktView *pv) {
-    if (r->df_count <= 1 || r->df_seconds <= 0) return 1;
+    if (r->df_count <= 0 || r->df_seconds <= 0) return 1;
+    if (!r->df_is_limit && r->df_count <= 1) return 1;
     uint32_t iph = r->df_track_dst ? pv->dst_ip : pv->src_ip;
-    time_t now = time(NULL);
+    time_t now = ws_now_sec();
     int ok = 0;
     pthread_mutex_lock(&g_df_lock);
     if (!g_df_table) g_df_table = calloc(WS_DF_MAX, sizeof(*g_df_table));
@@ -2320,7 +2349,9 @@ static int ws_df_check(const WsExtRule *r, const WsPktView *pv) {
     WsDfSlot *d = &g_df_table[slot];
     if (fresh || now - d->win_start > r->df_seconds)
         *d = (WsDfSlot){.sid = r->sid, .ip_hash = iph, .win_start = now};
-    if (++d->count >= r->df_count) ok = 1;
+    d->count++;
+    if (r->df_is_limit) ok = (d->count <= r->df_count);
+    else                ok = (d->count >= r->df_count);
     pthread_mutex_unlock(&g_df_lock);
     return ok;
 }
@@ -3574,7 +3605,7 @@ int wardensig_ja4ssh_observe(uint32_t src_ip, uint32_t dst_ip,
         uint32_t ti = a; a = b; b = ti;
         uint16_t tp = pa; pa = pb; pb = tp;
     }
-    time_t now = time(NULL);
+    time_t now = ws_now_sec();
     int emitted = 0;
     pthread_mutex_lock(&g_ja4ssh_lock);
     int slot = -1, free_i = -1, old_i = 0;
@@ -3986,7 +4017,7 @@ int wardensig_tls_cert_anomaly(const uint8_t *payload, int len,
     ws_cert_san(der, certlen, san_dns, sizeof(san_dns), &san_ip);
     (void)san_ip;
 
-    int64_t now = (int64_t)time(NULL);
+    int64_t now = (int64_t)ws_now_sec();
     int mask = 0;
     char why[192];
     size_t wu = 0;
@@ -4400,7 +4431,8 @@ static WardenSwap g_sandbox_swap[] = {
     {&g_resp, sizeof(g_resp), NULL},
     {&g_exf, sizeof(g_exf), NULL},
     {&g_krb, sizeof(g_krb), NULL},
-    {&g_ws_sandbox, sizeof(g_ws_sandbox), NULL}
+    {&g_ws_sandbox, sizeof(g_ws_sandbox), NULL},
+    {&g_ws_virtual_ts, sizeof(g_ws_virtual_ts), NULL}
 };
 #define SANDBOX_SWAP_N (int)(sizeof(g_sandbox_swap) / sizeof(g_sandbox_swap[0]))
 

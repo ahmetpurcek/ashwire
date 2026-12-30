@@ -74,6 +74,7 @@ typedef struct {
     /* ---- Yapısal uygulama katmanı alan adı (arbiter) ---- */
     char          app_domain[MAX_DOMAIN_LEN]; /* küçük harf, son nokta kırpılmış */
     unsigned char domain_kind;                /* DOMAIN_KIND_* */
+    char          quic_ja4[48];               /* QUIC Initial JA4 (single-pass reassembly handoff) */
 
     /* ---- TCP başlık alanları (RST enjeksiyonu için) ---- */
     unsigned int  tcp_seq;

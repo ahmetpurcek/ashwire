@@ -17,7 +17,7 @@
 
 /* ========== Sabitler ========== */
 #define IDS_MAX_ALERTS         2048    /* dahili alert ring buffer */
-#define IDS_MAX_GUI_ALERTS     1024    /* GUI snapshot limiti */
+#define IDS_MAX_GUI_ALERTS     2048    /* GUI snapshot limiti (aligned with ring) */
 #define IDS_MAX_TRACKERS       16384   /* akış/izleme kaydı */
 #define IDS_WINDOW_SEC         10      /* eşik penceresi (saniye) */
 #define IDS_ALERT_COOLDOWN     60      /* aynı uyarının tekrarı arası (sn) */
@@ -104,8 +104,9 @@ typedef struct {
 /* SOC v3 triyaj durumlari */
 #define IDS_ALERT_STATUS_NEW       0   /* yeni, incelenmedi */
 #define IDS_ALERT_STATUS_REVIEWING 1   /* analist incelemesinde */
-#define IDS_ALERT_STATUS_ACK       2   /* kabul edildi / mudahale edildi */
+#define IDS_ALERT_STATUS_ACK       2   /* kabul edildi / onaylandi */
 #define IDS_ALERT_STATUS_FALSEPOS  3   /* yanlis pozitif */
+#define IDS_ALERT_STATUS_RESOLVED  4   /* cozuldu / kapatildi (acik sayactan duser) */
 
 /* ========== LAN katmanı: host tehdit kaydı ========== */
 typedef struct {

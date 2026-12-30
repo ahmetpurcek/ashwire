@@ -1410,6 +1410,17 @@ void behavior_beacon_set_level(const char *src_ip, const char *dst_ip, uint16_t 
     beh_unlock();
 }
 
+void behavior_beacon_clear_alerted(const char *src_ip, const char *dst_ip, uint16_t dport) {
+    beh_lock();
+    BehBeacon *b = beh_beacon_find_locked(src_ip, dst_ip, dport);
+    if (b && b->alerted) {
+        b->alerted = 0;
+        b->level = 0;
+        if (g_anomalies > 0) g_anomalies--;
+    }
+    beh_unlock();
+}
+
 int behavior_beacon_evidence(const char *src_ip, const char *dst_ip, uint16_t dport,
                              BehBeaconEvidence *out) {
     if (!out) return 0;

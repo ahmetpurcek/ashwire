@@ -391,15 +391,23 @@ static void fc_emit_flow(const char *src_kind, const char *exporter, FcFlow *f) 
     else if (threat_intel_check_ip(htonl(devaddr_parse(f->dst)), ti_src, sizeof(ti_src), ti_lbl, sizeof(ti_lbl)))
         ti_hit = 1;
 
-    /* Record into Live Telemetry X-Ray & WARDEN host/flow maps */
+    /* Record into Live Telemetry X-Ray & WARDEN host/flow maps.
+     * Update daily upload baseline (ids_observe_flow_record) BEFORE behavior_observe_flow
+     * so backup-vs-theft anomaly checks compare against the current day's real upload total. */
     telemetry_record_flow(f->src, f->sport, f->dst, f->dport, f->proto, dir,
                           f->pkts, f->bytes, sensor_id, NULL, 0, NULL, "FLOW", ti_hit);
-    behavior_observe_flow(f->src, f->dst, f->dport, f->proto, dir, f->sent, NULL, NULL);
     ids_ingest_remote_flow(sensor_id, f->src, f->dst, f->sport, f->dport, f->proto, f->pkts, f->bytes);
 
     int ports = 0, hosts = 0;
     /* sFlow shows single packets, never a whole connection. */
     int sampled = f->rate > 1 || strcmp(src_kind, "sflow") == 0;
+    IdsFlowRecord r = {.src_ip = f->src, .dst_ip = f->dst, .src_port = f->sport, .dst_port = f->dport,
+                       .proto = f->proto, .tcp_flags = f->flags, .bytes = f->sent, .sampled = sampled};
+    r.end = f->end > 0.0 ? f->end : (double)time(NULL);
+    r.start = f->start > 0.0 ? f->start : r.end;
+    int upload_alert = ids_observe_flow_record(sensor_id, &r);
+    behavior_observe_flow(f->src, f->dst, f->dport, f->proto, dir, f->sent, NULL, NULL);
+
     platform_mutex_lock(&g_fc_lock);
     if (is_v6_flow) g_stats.flows_ipv6++;
     fc_mark_host_locked(f->src);
@@ -428,11 +436,7 @@ static void fc_emit_flow(const char *src_kind, const char *exporter, FcFlow *f) 
                  is_tor ? "MEDIUM" : "CRITICAL", is_tor ? 0.65 : 0.95, 95, desc);
     }
 
-    IdsFlowRecord r = {.src_ip = f->src, .dst_ip = f->dst, .src_port = f->sport, .dst_port = f->dport,
-                       .proto = f->proto, .tcp_flags = f->flags, .bytes = f->sent, .sampled = sampled};
-    r.end = f->end > 0.0 ? f->end : (double)time(NULL);
-    r.start = f->start > 0.0 ? f->start : r.end;
-    if (ids_observe_flow_record(sensor_id, &r)) {
+    if (upload_alert) {
         platform_mutex_lock(&g_fc_lock);
         g_stats.alerts_raised++;
         platform_mutex_unlock(&g_fc_lock);

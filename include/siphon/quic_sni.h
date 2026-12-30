@@ -23,8 +23,11 @@ int quic_initial_inspect(const unsigned char *data, int len,
                          char *sni_out, int sni_len,
                          char *ja4_out, int ja4_len);
 
+#include <time.h>
+
 /* Clear multi-packet QUIC CRYPTO reassembly cache (lifecycle / test reset). */
 void quic_sni_reset(void);
+void quic_sni_set_virtual_clock(time_t ts);
 
 /* OpenSSL destegi derlenmis mi? 0 = yok. */
 int quic_sni_available(void);

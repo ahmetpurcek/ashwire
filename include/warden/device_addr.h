@@ -42,6 +42,9 @@ void     devaddr_device(const char *ip, char out[46]);
 
 /* From Neighbor Discovery, which routers do not forward: the address is on this link. */
 void devaddr_learn(const uint8_t ip6[16], const uint8_t mac[6]);
+/* Register a trusted local LAN IPv6 prefix (from local NICs or config). */
+void devaddr_add_prefix(const uint8_t ip6[16]);
+void devaddr_init_local_prefixes(void);
 /* From any packet that did not come through a router: only new addresses of a known prefix. */
 void devaddr_seen(const uint8_t ip6[16], const uint8_t mac[6]);
 void devaddr_set_ipv4(const uint8_t mac[6], uint32_t ip);

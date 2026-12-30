@@ -1190,7 +1190,15 @@ int threat_intel_check_ip(uint32_t ip_be, char *source_out, size_t ssz,
     uint32_t id = ntohl(ip_be);
     if (devaddr_is_id(id)) {
         uint8_t a[16];
-        if (devaddr_id_inside(id) || !devaddr_ip6(id, a)) return 0;
+        if (!devaddr_ip6(id, a)) return 0;
+        /* Only skip inherent local scopes (multicast, ULA, link-local, loopback);
+         * NEVER skip global unicast addresses because a spoofed NDP NA could mark
+         * an external C2 /56 as inside! */
+        static const uint8_t loop6[16] = {[15] = 1};
+        if (a[0] == 0xFF || (a[0] & 0xFE) == 0xFC ||
+            (a[0] == 0xFE && (a[1] & 0xC0) == 0x80) ||
+            memcmp(a, loop6, 16) == 0)
+            return 0;
         platform_mutex_lock(&g_ti_lock);
         for (int i = 0; i < g_ti.net6_count && !hit; i++) {
             const TiNet6Entry *e = &g_ti.nets6[i];

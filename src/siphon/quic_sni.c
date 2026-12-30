@@ -61,17 +61,28 @@ typedef struct {
 } QuicCryptoReasm;
 
 static QuicCryptoReasm g_quic_reasm[QUIC_REASM_SLOTS];
+static time_t          g_quic_virtual_ts = 0;
 static pthread_mutex_t g_quic_lock = PTHREAD_MUTEX_INITIALIZER;
 
-static WardenSwap g_sandbox_swap[] = {{g_quic_reasm, sizeof(g_quic_reasm), NULL}};
+static WardenSwap g_sandbox_swap[] = {
+    {g_quic_reasm, sizeof(g_quic_reasm), NULL},
+    {&g_quic_virtual_ts, sizeof(g_quic_virtual_ts), NULL}
+};
+#define QUIC_SWAP_N 2
 
-int  quic_sni_sandbox_alloc(void) { return warden_swap_alloc(g_sandbox_swap, 1); }
-void quic_sni_sandbox_exchange(void) {
+void quic_sni_set_virtual_clock(time_t ts) {
     pthread_mutex_lock(&g_quic_lock);
-    warden_swap_exchange(g_sandbox_swap, 1);
+    g_quic_virtual_ts = ts > 0 ? ts : 0;
     pthread_mutex_unlock(&g_quic_lock);
 }
-void quic_sni_sandbox_free(void) { warden_swap_free(g_sandbox_swap, 1); }
+
+int  quic_sni_sandbox_alloc(void) { return warden_swap_alloc(g_sandbox_swap, QUIC_SWAP_N); }
+void quic_sni_sandbox_exchange(void) {
+    pthread_mutex_lock(&g_quic_lock);
+    warden_swap_exchange(g_sandbox_swap, QUIC_SWAP_N);
+    pthread_mutex_unlock(&g_quic_lock);
+}
+void quic_sni_sandbox_free(void) { warden_swap_free(g_sandbox_swap, QUIC_SWAP_N); }
 
 void quic_sni_reset(void) {
     pthread_mutex_lock(&g_quic_lock);
@@ -236,9 +247,9 @@ static int quic_crypto_reassemble(const unsigned char *dcid, int dcid_len,
     if (ioff + take > QUIC_REASM_BUF) take = QUIC_REASM_BUF - ioff;
     if (take <= 0) return 0;
 
-    time_t now = time(NULL);
     int contig = 0;
     pthread_mutex_lock(&g_quic_lock);
+    time_t now = g_quic_virtual_ts > 0 ? g_quic_virtual_ts : time(NULL);
     int slot = -1, free_i = -1, old_i = 0;
     for (int i = 0; i < QUIC_REASM_SLOTS; i++) {
         if (g_quic_reasm[i].active && now - g_quic_reasm[i].last_seen > QUIC_REASM_TTL)

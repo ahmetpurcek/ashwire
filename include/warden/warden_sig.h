@@ -15,6 +15,7 @@
 
 #include <stdint.h>
 #include <stddef.h>
+#include <time.h>
 
 /* ---- Aho-Corasick ---- */
 #define WARDENSIG_MAX_PATTERNS 65536
@@ -76,6 +77,7 @@ int  wardensig_rules_load_file(const char *path);
 int  wardensig_rules_parse_line(const char *line);
 void wardensig_rules_clear(void);
 void wardensig_flowbits_reset(void);
+void wardensig_set_virtual_clock(time_t ts);
 int  wardensig_ext_rule_count(void);
 int  wardensig_ext_rule_skipped_count(void);
 int  wardensig_ext_rule_get(int idx, const char **sig, const char **sev,

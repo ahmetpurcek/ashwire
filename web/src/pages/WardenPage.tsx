@@ -33,6 +33,7 @@ const TRIAGE_STATUSES = [
   { id: 1, label: 'Reviewing' },
   { id: 2, label: 'Confirmed' },
   { id: 3, label: 'False Alarm' },
+  { id: 4, label: 'Resolved' },
 ];
 
 function formatActiveHours(mask: number): string {
@@ -1562,7 +1563,9 @@ export function WardenPage({
                             {logKind === 'flows'
                               ? `${row.packets ?? 0} pkts · ${formatBytes(row.bytes ?? 0)}`
                               : logKind === 'dns'
-                                ? `${row.qtype || 'A'} · ${row.rcode || 'QUERY'}${row.min_ttl ? ` · TTL ${row.min_ttl}s` : ''}`
+                                ? [row.qtype, row.rcode, row.min_ttl ? `TTL ${row.min_ttl}s` : '']
+                                    .filter(Boolean)
+                                    .join(' · ') || row.detail || ''
                                 : logKind === 'tls'
                                   ? [
                                       row.ja4 ? `JA4:${row.ja4}` : '',
@@ -1683,7 +1686,7 @@ export function WardenPage({
                   className="textarea mono"
                   value={ruleBody}
                   onChange={(e) => setRuleBody(e.target.value)}
-                  placeholder='alert tcp any any -> any 4444 (msg:"Custom C2"; sid:900001; rev:1;)'
+                  placeholder='alert tcp any any -> any 4444 (msg:"Custom C2"; content:"beacon"; sid:900001; rev:1;)'
                   aria-label="Suricata rule content"
                   disabled={!isAdmin}
                 />
@@ -1758,8 +1761,8 @@ export function WardenPage({
                     </tr>
                   </thead>
                   <tbody>
-                    {extRules.rules.map((r) => (
-                      <tr key={r.sid} style={{ opacity: r.enabled ? 1 : 0.55 }}>
+                    {extRules.rules.map((r, idx) => (
+                      <tr key={`${r.sid}-${idx}`} style={{ opacity: r.enabled ? 1 : 0.55 }}>
                         <td className="mono">{r.sid}</td>
                         <td className="mono">{r.sig}</td>
                         <td>
@@ -1987,7 +1990,7 @@ export function WardenPage({
                 </span>
                 {selected.mitre_id && <span className="pill pill-amber mono">{selected.mitre_id}</span>}
                 <span className="pill pill-critical mono">
-                  Score {Math.round(selected.score <= 1 ? selected.score * 100 : selected.score)}%
+                  Score {Math.round(selected.score <= 1 ? selected.score * 100 : selected.score <= 10 ? selected.score * 10 : selected.score)}%
                 </span>
                 <span className="pill mono">Conf {selected.confidence}%</span>
               </div>

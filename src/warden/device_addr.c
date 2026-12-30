@@ -4,6 +4,8 @@
 #include "warden_gate.h"
 
 #include <arpa/inet.h>
+#include <ifaddrs.h>
+#include <net/if.h>
 #include <pthread.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -196,20 +198,50 @@ void devaddr_device(const char *ip, char out[46]) {
 static void devaddr_learn_locked(Map *m, const uint8_t ip6[16], const uint8_t mac[6]) {
     static const uint8_t zero[16];
     if (ip6[0] == 0xFF || memcmp(ip6, zero, 16) == 0 || memcmp(mac, zero, 6) == 0 || (mac[0] & 1)) return;
-    /* A site is given a /48 to /56, of which this link is one /64. */
+    /* A site is given a /48 to /56, of which this link is one /64.
+     * Never overwrite the last prefix slot when full. */
     if (!is_inside(m, ip6)) {
-        if (m->prefix_count < PREFIXES) m->prefix_count++;
-        memcpy(m->prefix[m->prefix_count - 1], ip6, 7);
+        if (m->prefix_count < PREFIXES) {
+            memcpy(m->prefix[m->prefix_count], ip6, 7);
+            m->prefix_count++;
+        }
     }
     int d = get_dev(m, mac), i = get_addr(m, ip6);
     if (!m->dev[d].first_ip6[0]) memcpy(m->dev[d].first_ip6, ip6, 16);
     Dev *v = &m->dev[d];
-    if (dev_of(m, &m->addr[i]) == v) return;
+    const Dev *cur = dev_of(m, &m->addr[i]);
+    /* Do not let a conflicting MAC silently hijack an existing IPv6 address binding. */
+    if (cur == v || (cur != NULL && cur != v)) return;
     m->addr[i].device = d;
     m->addr[i].device_no = v->no;
     for (uint32_t k = 0; k < v->learned && k < DEVADDR_LIST; k++)
         if (v->recent[k] == i) return;
     v->recent[v->learned++ % DEVADDR_LIST] = (uint16_t)i;
+}
+
+void devaddr_add_prefix(const uint8_t ip6[16]) {
+    static const uint8_t zero[16];
+    if (!ip6 || ip6[0] == 0xFF || memcmp(ip6, zero, 16) == 0) return;
+    Map *m = enter();
+    if (m && !is_inside(m, ip6) && m->prefix_count < PREFIXES) {
+        memcpy(m->prefix[m->prefix_count], ip6, 7);
+        m->prefix_count++;
+    }
+    leave();
+}
+
+void devaddr_init_local_prefixes(void) {
+    struct ifaddrs *ifa = NULL;
+    if (getifaddrs(&ifa) != 0 || !ifa) return;
+    for (struct ifaddrs *p = ifa; p; p = p->ifa_next) {
+        if (!p->ifa_addr || p->ifa_addr->sa_family != AF_INET6) continue;
+        if (p->ifa_flags & IFF_LOOPBACK) continue;
+        const struct sockaddr_in6 *s6 = (const struct sockaddr_in6 *)p->ifa_addr;
+        const uint8_t *a = s6->sin6_addr.s6_addr;
+        /* Only need to register GUA prefixes (ULA/link-local are already built-in). */
+        if ((a[0] & 0xE0) == 0x20) devaddr_add_prefix(a);
+    }
+    freeifaddrs(ifa);
 }
 
 void devaddr_learn(const uint8_t ip6[16], const uint8_t mac[6]) {

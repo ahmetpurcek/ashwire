@@ -164,18 +164,9 @@ int siphon_replay_sandbox(const char *path, int max_packets, SiphonSandboxReport
         pkt.timestamp = ts;
         pkt.length = hdr->len > 0 ? (int)hdr->len : (int)hdr->caplen;
 
-        /* Feed WARDEN (virtual clock active, isolated sink, zero live pollution) */
+        /* Feed WARDEN (virtual clock active, isolated sink, zero live pollution;
+         * WARDEN's own packet pipeline already feeds the C2 beacon detector once). */
         ids_process_packet_dlt(dlt, &pkt, data, (int)hdr->caplen);
-
-        /* Also feed multi-signal C2 beacon detector with exact PCAP timestamp */
-        int dport_i = atoi(pkt.dst_port);
-        if (pkt.src_ip[0] && pkt.dst_ip[0] && dport_i > 0 &&
-            (strcmp(pkt.protocol, "TCP") == 0 || strcmp(pkt.protocol, "UDP") == 0 ||
-             strcmp(pkt.protocol, "TLS") == 0 || strcmp(pkt.protocol, "HTTP") == 0)) {
-            ids_observe_beacon(pkt.src_ip, pkt.dst_ip, (uint16_t)atoi(pkt.src_port),
-                               (uint16_t)dport_i, ts, (uint32_t)pkt.length,
-                               pkt.app_domain[0] ? pkt.app_domain : NULL);
-        }
 
         if (rep->packets == 0) rep->first_ts = ts;
         rep->last_ts = ts;

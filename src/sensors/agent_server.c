@@ -709,8 +709,6 @@ static void as_handle_event(int slot_idx, const char *line) {
         telemetry_record_flow(sip, (uint16_t)sp, dip, (uint16_t)dp, (uint8_t)pr, dir,
                               total_p, total_b,
                               sensor_id, proc, (uint32_t)pid, user, state, ti_hit);
-        behavior_observe_flow(sip, dip, (uint16_t)dp, (uint8_t)pr, dir,
-                              (tx_b > 0) ? (uint64_t)tx_b : total_b, proc, NULL);
         ids_ingest_remote_flow(sensor_id, sip, dip, (uint16_t)sp, (uint16_t)dp,
                                (uint8_t)pr, total_p, total_b);
         if (dir == IDS_DIR_OUTBOUND && tx_b > 0 &&
@@ -720,6 +718,8 @@ static void as_handle_event(int slot_idx, const char *line) {
             if (slot_idx >= 0 && slot_idx < AGENT_MAX_HOSTS) g_as_agents[slot_idx].info.alerts_raised++;
             platform_mutex_unlock(&g_as_lock);
         }
+        behavior_observe_flow(sip, dip, (uint16_t)dp, (uint8_t)pr, dir,
+                              (tx_b > 0) ? (uint64_t)tx_b : total_b, proc, NULL);
 
         if (ti_hit) {
             IdsGuiAlert al;
