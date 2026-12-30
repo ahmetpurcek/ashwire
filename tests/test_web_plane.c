@@ -29,7 +29,6 @@
 #include "atlas.h"
 #include "dossier.h"
 #include "flow_collector.h"
-#include "license.h"
 #include "notifier.h"
 #include "probe_client.h"
 #include "siphon.h"
@@ -161,7 +160,6 @@ int main(void) {
     aegis_init();
     dossier_init();
     notifier_init();
-    license_init();
     ai_analyst_init();
     ai_llm_init();
     probe_client_init();
@@ -272,7 +270,6 @@ int main(void) {
         "/api/ai/status",
         "/api/settings",
         "/api/notifications",
-        "/api/license",
         "/api/audit-log"
     };
     for (unsigned i = 0; i < sizeof(get_paths) / sizeof(get_paths[0]); i++) {

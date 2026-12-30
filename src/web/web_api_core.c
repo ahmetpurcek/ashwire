@@ -24,7 +24,6 @@
 #include "threat_intel.h"
 #include "feed_update.h"
 #include "flow_collector.h"
-#include "license.h"
 #include "notifier.h"
 #include "passive_discovery.h"
 #include "platform.h"
@@ -411,8 +410,6 @@ static int handle_system_status(struct mg_connection *conn) {
     probe_client_get_state(&pst);
     AegisStats ags;
     aegis_get_stats(&ags);
-    LicenseInfo lic;
-    license_get_info(&lic);
 
     AiBuf b;
     ai_buf_init(&b);
@@ -455,7 +452,6 @@ static int handle_system_status(struct mg_connection *conn) {
     web_jb_kv_bool(&b, &f, "storage_ready", sst.ready);
     web_jb_kv_uint(&b, &f, "db_bytes", (unsigned long long)sst.db_bytes);
     web_jb_kv_int(&b, &f, "ws_clients", web_ws_client_count());
-    web_jb_kv_str(&b, &f, "license_tier", lic.tier_name);
 
     /* What the restart did to the protection. */
     static const char *const st_name[] = {"ok", "waiting", "off", "failed"};
@@ -2034,37 +2030,6 @@ int web_api_handle_core(struct mg_connection *conn, const WebReqCtx *ctx) {
         int sr = web_send_buf(conn, rc == 0 ? 200 : 502, &b);
         ai_buf_free(&b);
         return sr;
-    }
-
-    if (strcmp(u, "/api/license") == 0) {
-        if (strcmp(m, "GET") == 0) {
-            LicenseInfo lic; license_get_info(&lic);
-            AiBuf b; ai_buf_init(&b);
-            ai_buf_append_char(&b, '{');
-            int f = 1;
-            web_jb_kv_bool(&b, &f, "valid", lic.valid);
-            web_jb_kv_str(&b, &f, "tier", lic.tier_name);
-            web_jb_kv_str(&b, &f, "holder", lic.holder);
-            web_jb_kv_str(&b, &f, "email", lic.email);
-            web_jb_kv_str(&b, &f, "expires", lic.expires);
-            web_jb_kv_str(&b, &f, "status", lic.status);
-            ai_buf_append_char(&b, '}');
-            int rc = web_send_buf(conn, 200, &b);
-            ai_buf_free(&b);
-            return rc;
-        }
-        if (strcmp(m, "POST") == 0) {
-            if (!require_admin(conn, ctx)) return 403;
-            AiJsonVal *body = web_read_json(conn, 4096);
-            if (!body) return web_send_error(conn, 400, "Invalid JSON");
-            const char *key = ai_json_obj_str(body, "key");
-            char err[160] = "";
-            int rc = license_activate(key ? key : "", err, sizeof(err));
-            ai_json_free(body);
-            web_auth_audit(&ctx->session, ctx->client_ip, "license.activate", "", "", rc == 0 ? 200 : 400);
-            if (rc != 0) return web_send_error(conn, 400, err[0] ? err : "Invalid license key");
-            return web_send_ok(conn, "License activated");
-        }
     }
 
     return 0;

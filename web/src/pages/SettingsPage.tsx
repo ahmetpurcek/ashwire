@@ -1,6 +1,6 @@
 import React, { useCallback, useEffect, useState } from 'react';
 import * as Switch from '@radix-ui/react-switch';
-import { Bell, Download, Key, Lock, ShieldCheck } from 'lucide-react';
+import { Bell, Download, Lock, ShieldCheck } from 'lucide-react';
 import { api } from '../lib/api';
 import { formatUnixTime } from '../lib/format';
 import { replaceParam } from '../lib/route';
@@ -122,8 +122,6 @@ export function SettingsPage({ status, isAdmin, me, param, onAccountChanged }: S
   const [audit, setAudit] = useState<AuditEntry[]>([]);
   const [abuseKey, setAbuseKey] = useState('');
   const [aiKey, setAiKey] = useState('');
-  const [license, setLicense] = useState({ valid: false, tier: 'Community', holder: '', email: '', expires: '', status: '' });
-  const [licKey, setLicKey] = useState('');
 
   const loadAll = useCallback(() => {
     api
@@ -148,7 +146,6 @@ export function SettingsPage({ status, isAdmin, me, param, onAccountChanged }: S
         .then((r) => setAudit(r.items || []))
         .catch(() => {});
     }
-    api.get<typeof license>('/api/license').then(setLicense).catch(() => {});
   }, [isAdmin]);
 
   useEffect(() => {
@@ -411,40 +408,6 @@ export function SettingsPage({ status, isAdmin, me, param, onAccountChanged }: S
                     Test Connection
                   </button>
                 </div>
-              </form>
-
-              <form
-                className="panel"
-                onSubmit={async (e) => {
-                  e.preventDefault();
-                  if (!licKey.trim()) return;
-                  try {
-                    await api.post('/api/license', { key: licKey.trim() });
-                    setLicKey('');
-                    push('License activated');
-                    loadAll();
-                  } catch (err) {
-                    push(err instanceof Error ? err.message : 'Invalid license key', 'error');
-                  }
-                }}
-              >
-                <div className="panel-head-plain">
-                  <span className="panel-title">License</span>
-                  <span className={`pill ${license.valid ? 'pill-signal' : 'pill-amber'}`}>
-                    <Key size={11} /> {license.tier || 'Community'}
-                  </span>
-                </div>
-                <p className="muted settings-desc">
-                  {license.status || 'Offline Ed25519 signature verification.'}
-                </p>
-                {isAdmin && (
-                  <div className="settings-inline-row">
-                    <input className="input mono" value={licKey} onChange={(e) => setLicKey(e.target.value)} placeholder="License key..." />
-                    <button type="submit" className="btn btn-white" disabled={!licKey.trim()}>
-                      Activate
-                    </button>
-                  </div>
-                )}
               </form>
               {isAdmin && <BackupPanel dbBytes={status?.db_bytes ?? 0} demo={me.demo_mode} />}
             </div>

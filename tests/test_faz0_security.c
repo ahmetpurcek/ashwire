@@ -311,16 +311,18 @@ static void test_warden_sig_detectors_faz0(void) {
     assert((cmask & 2) != 0);  /* self-signed detected across coalesced ServerHello+Cert! */
     assert((cmask & 32) == 0); /* dNSName SAN extracted after 0x30 SEQUENCE unwrap (no missing-SAN bit)! */
 
-    /* 2c. Exfil cooldown across window roll */
+    /* 2c. Exfil step accounting across window roll */
     wardensig_exfil_reset();
     uint32_t lan_ip = (192u << 24) | (168u << 16) | (1u << 8) | 10u;
     uint32_t ext_ip = (8u << 24) | (8u << 16) | (4u << 8) | 4u;
-    char edesc[160] = "";
-    assert(wardensig_exfil_observe(lan_ip, ext_ip, 12 * 1024 * 1024, 100.0, edesc, sizeof(edesc)) == 1);
-    /* Next window (t=140 > 100+30) is still inside 180s cooldown -> MUST suppress! */
-    assert(wardensig_exfil_observe(lan_ip, ext_ip, 12 * 1024 * 1024, 140.0, edesc, sizeof(edesc)) == 0);
-    /* Past 180s cooldown (t=300) -> fires again */
-    assert(wardensig_exfil_observe(lan_ip, ext_ip, 12 * 1024 * 1024, 300.0, edesc, sizeof(edesc)) == 1);
+    uint64_t fresh = 0;
+    assert(wardensig_exfil_step(lan_ip, ext_ip, 12 * 1024 * 1024, 100.0, &fresh) == 2);
+    assert(fresh == 12ULL * 1024ULL * 1024ULL);
+    /* Small 32 KB packet below WS_EXF_STEP (64 KB) does not step yet */
+    fresh = 0;
+    assert(wardensig_exfil_step(lan_ip, ext_ip, 32 * 1024, 105.0, &fresh) == 0);
+    /* New window (t=300) resets cleanly and flags large outbound transfer */
+    assert(wardensig_exfil_step(lan_ip, ext_ip, 12 * 1024 * 1024, 300.0, &fresh) == 2);
 
     /* 2d. Kerberos TCP 4-byte length prefix + cooldown across window roll */
     wardensig_kerberos_reset();

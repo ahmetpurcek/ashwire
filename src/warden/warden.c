@@ -839,6 +839,7 @@ void ids_set_scan_window_params(int idle_gap_sec, int max_window_sec,
     if (min_span_sec    > 0) g_scan_min_span   = min_span_sec;
     if (long_unique_thr > 0) g_scan_long_thr   = long_unique_thr;
     ids_unlock();
+    slowscan_set_params(max_window_sec, long_unique_thr);
 }
 
 void ids_get_scan_window_params(int *idle_gap_sec, int *max_window_sec,

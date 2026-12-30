@@ -82,7 +82,6 @@ set(ASHWIRE_CORE_SOURCES
     src/core/https_client.c
     src/core/oui_db.c
     src/core/storage.c
-    src/core/license.c
     src/core/demo.c
 
     # discovery

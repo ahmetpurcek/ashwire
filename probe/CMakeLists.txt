@@ -24,6 +24,7 @@ set(PROBE_CORE_SOURCES
     ${ASHWIRE_ROOT}/src/core/platform.c
     ${ASHWIRE_ROOT}/src/core/utils.c
     ${ASHWIRE_ROOT}/src/core/app_config.c
+    ${ASHWIRE_ROOT}/src/core/https_client.c
     ${ASHWIRE_ROOT}/src/core/oui_db.c
     ${ASHWIRE_ROOT}/src/core/storage.c
     ${ASHWIRE_ROOT}/src/core/scope_manager.c

@@ -33,7 +33,6 @@
 #include "arbiter_backend.h"
 #include "aegis.h"
 #include "dossier.h"
-#include "license.h"
 #include "threat_intel.h"
 #include "agent_server.h"
 #include "flow_collector.h"
@@ -308,10 +307,10 @@ static void test_behavioral_and_jitter_c2(void) {
     double t = 1000.0;
     char desc[192] = "";
     int detected = 0;
-    behavior_observe_beacon(sip, dip, 443, t, desc, sizeof(desc));
+    behavior_observe_beacon_ex(sip, dip, 443, t, 0, NULL, desc, sizeof(desc));
     for (int i = 0; i < 7; i++) {
         t += deltas[i];
-        if (behavior_observe_beacon(sip, dip, 443, t, desc, sizeof(desc))) {
+        if (behavior_observe_beacon_ex(sip, dip, 443, t, 0, NULL, desc, sizeof(desc))) {
             detected = 1;
             break;
         }
@@ -585,8 +584,8 @@ static void test_routers_and_webhooks(void) {
     printf("  [OK] Test 3: All 5 ARBITER router drivers (OPNsense/pfSense/MikroTik/UniFi/OpenWrt) + AEGIS Webhooks\n");
 }
 
-/* ===== TEST 4: DOSSIER Evidence Compliance + CSV & SARIF 2.1.0 + License Gates ===== */
-static void test_dossier_and_license(void) {
+/* ===== TEST 4: DOSSIER Evidence Compliance + CSV & SARIF 2.1.0 ===== */
+static void test_dossier_compliance(void) {
     /* 4A) Build DOSSIER snapshot from live engines populated above */
     ScanResults scan;
     memset(&scan, 0, sizeof(scan));
@@ -636,61 +635,7 @@ static void test_dossier_and_license(void) {
     unlink(p_html); unlink(p_csv); unlink(p_sarif);
     dossier_free_snapshot(snap);
 
-    /* 4B) License production key (NOT RFC 8032 test vector) + env override + feature tier gates */
-    unsigned char def_pub[32];
-    assert(license_get_active_pubkey(def_pub) == 0);
-    /* Must NOT be RFC 8032 test key starting with 0xd7, 0x5a, 0x98, 0x01 */
-    assert(!(def_pub[0] == 0xd7 && def_pub[1] == 0x5a && def_pub[2] == 0x98 && def_pub[3] == 0x01));
-
-    license_init();
-    license_clear();
-    assert(license_is_pro() == 0);
-    assert(license_feature_allowed(LIC_FEAT_SARIF_EXPORT) == 0);
-    assert(license_feature_allowed(LIC_FEAT_AGENT_FLEET) == 0);
-    assert(strcmp(license_feature_tier_name(LIC_FEAT_SARIF_EXPORT), "PRO") == 0);
-    assert(strcmp(license_feature_tier_name(LIC_FEAT_AGENT_FLEET), "TEAM") == 0);
-
-#ifdef HAVE_OPENSSL
-    EVP_PKEY_CTX *pctx = EVP_PKEY_CTX_new_id(EVP_PKEY_ED25519, NULL);
-    EVP_PKEY *kp = NULL;
-    assert(pctx && EVP_PKEY_keygen_init(pctx) == 1 && EVP_PKEY_keygen(pctx, &kp) == 1);
-    EVP_PKEY_CTX_free(pctx);
-    unsigned char pub[32];
-    size_t publen = sizeof(pub);
-    assert(EVP_PKEY_get_raw_public_key(kp, pub, &publen) == 1 && publen == 32);
-
-    char hex[65];
-    for (int i = 0; i < 32; i++) snprintf(hex + i * 2, 3, "%02x", pub[i]);
-    setenv("ASHWIRE_LICENSE_PUBKEY_HEX", hex, 1);
-    assert(license_get_active_pubkey(def_pub) == 1);
-
-    const char *pay = "tier=PRO;holder=Phase3 Corp;email=sec@p3.io;exp=2099-12-31";
-    unsigned char sig[64];
-    size_t siglen = sizeof(sig);
-    EVP_MD_CTX *mctx = EVP_MD_CTX_new();
-    assert(EVP_DigestSignInit(mctx, NULL, NULL, NULL, kp) == 1);
-    assert(EVP_DigestSign(mctx, sig, &siglen, (const unsigned char *)pay, strlen(pay)) == 1);
-    EVP_MD_CTX_free(mctx);
-
-    char pb64[256], sb64[160], key[512], lerr[128];
-    b64_enc_local((const unsigned char *)pay, strlen(pay), pb64);
-    b64_enc_local(sig, siglen, sb64);
-    snprintf(key, sizeof(key), "ASHW-%s.%s", pb64, sb64);
-
-    /* Activate PRO license via env pubkey -> PRO features allowed, TEAM still gated */
-    assert(license_activate(key, lerr, sizeof(lerr)) == 0);
-    assert(license_is_pro() == 1);
-    assert(license_feature_allowed(LIC_FEAT_SARIF_EXPORT) == 1);
-    assert(license_feature_allowed(LIC_FEAT_WEBHOOK_SOAR) == 1);
-    assert(license_feature_allowed(LIC_FEAT_NETFLOW) == 1);
-    assert(license_feature_allowed(LIC_FEAT_BEHAVIOR) == 1);
-    assert(license_feature_allowed(LIC_FEAT_AGENT_FLEET) == 0);
-
-    license_clear();
-    unsetenv("ASHWIRE_LICENSE_PUBKEY_HEX");
-    EVP_PKEY_free(kp);
-#endif
-    printf("  [OK] Test 4: DOSSIER 16-control compliance (incl. audit_probe) + HTML/CSV/SARIF 2.1.0 + Ed25519 License Gates\n");
+    printf("  [OK] Test 4: DOSSIER 16-control compliance (incl. audit_probe) + HTML/CSV/SARIF 2.1.0\n");
 }
 
 int main(void) {
@@ -711,7 +656,7 @@ int main(void) {
     test_behavioral_and_jitter_c2();
     test_suppression_sonar_boost_and_atlas();
     test_routers_and_webhooks();
-    test_dossier_and_license();
+    test_dossier_compliance();
 
     dossier_cleanup();
     aegis_cleanup();

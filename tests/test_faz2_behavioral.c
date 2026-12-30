@@ -252,12 +252,12 @@ static void test_multisignal_beaconing(void) {
     assert(bcs[0].fft_score > 0.45);
     assert(strcmp(bcs[0].domain, "cdn-edge.evil-c2.test") == 0);
 
-    /* 1f. Unified wardensig_beacon_observe() delegates cleanly to 16K engine */
+    /* 1f. Unified behavior_observe_beacon_ex() with zero-payload cadence */
     uint32_t c2_2 = ip4_h("198.51.100.201");
     t = 70000.0;
     int ws_hit = 0;
     for (int i = 0; i < 10; i++, t += 10.0) {
-        if (wardensig_beacon_observe(host, c2_2, 8080, t, desc, sizeof(desc))) {
+        if (behavior_observe_beacon_ex(host, c2_2, 8080, t, 0, NULL, desc, sizeof(desc))) {
             ws_hit = 1;
             break;
         }

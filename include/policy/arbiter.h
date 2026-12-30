@@ -150,8 +150,6 @@ void arbiter_clear_observations(void);
 int  arbiter_obs_events(const char *ip, const char *domain,
                         ArbiterObsEvent *out, int max_out,
                         int *returned, int *total_hits);
-/* Bir gozlemi (IP+alan adi) dogrudan kurala cevir; mod default BOTH. */
-int  arbiter_block_observed(const char *ip, const char *domain, int mode);
 /* Bir gozlemin engelini kaldir: (ip, domain) ile ESLEMEN tum kurallari
  * (wildcard dahil) siler, cekirdek girdilerini temizler, gozlem bayraklarini
  * tazeler. Kaldirilan kural sayisini dondurur. */

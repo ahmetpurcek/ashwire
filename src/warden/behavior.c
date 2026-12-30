@@ -1472,11 +1472,6 @@ int behavior_observe_beacon_ex(uint32_t src_ip, uint32_t dst_ip, uint16_t dport,
                                        sni_or_domain, desc, desclen);
 }
 
-int behavior_observe_beacon(uint32_t src_ip, uint32_t dst_ip, uint16_t dport,
-                            double ts, char *desc, size_t desclen) {
-    return behavior_observe_beacon_ex(src_ip, dst_ip, dport, ts, 0, NULL, desc, desclen);
-}
-
 /* ==================================================================
  *  STATS & SNAPSHOTS (WEB API / UI)
  * ================================================================== */

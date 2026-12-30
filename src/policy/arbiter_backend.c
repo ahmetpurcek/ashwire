@@ -7,6 +7,7 @@
  */
 #include "arbiter_backend.h"
 #include "arbiter_internal.h"
+#include "https_client.h"
 #include "platform.h"
 #include "demo.h"
 
@@ -58,14 +59,6 @@ int arbiter_validate_domain(const char *domain) {
     for (const unsigned char *p = (const unsigned char *)domain; *p; p++) {
         if (!(isalnum(*p) || *p == '.' || *p == '-' || *p == '_' || *p == '*'))
             return 0;
-    }
-    return 1;
-}
-
-int arbiter_validate_hexpattern(const char *pat) {
-    if (!pat || !pat[0] || strlen(pat) >= 1024) return 0;
-    for (const unsigned char *p = (const unsigned char *)pat; *p; p++) {
-        if (!(isxdigit(*p) || *p == '|')) return 0;
     }
     return 1;
 }
@@ -683,28 +676,6 @@ static int ab_parse_url(const char *url, int *is_tls, char *host, size_t hsz,
     return 0;
 }
 
-static int ab_send_all(int fd, const char *buf, size_t len,
-                       void *ssl_ptr) {
-    size_t sent = 0;
-    while (sent < len) {
-#ifdef HAVE_OPENSSL
-        if (ssl_ptr) {
-            int n = SSL_write((SSL *)ssl_ptr, buf + sent, (int)(len - sent));
-            if (n <= 0) return -1;
-            sent += (size_t)n;
-            continue;
-        }
-#endif
-        ssize_t n = send(fd, buf + sent, len - sent, MSG_NOSIGNAL);
-        if (n <= 0) {
-            if (n < 0 && errno == EINTR) continue;
-            return -1;
-        }
-        sent += (size_t)n;
-    }
-    return 0;
-}
-
 static int ab_http_req(const ArbiterBackendConfig *cfg, const char *method,
                        const char *api_path, const char *extra_hdrs,
                        const char *body, char *resp, size_t resp_sz) {
@@ -715,133 +686,64 @@ static int ab_http_req(const ArbiterBackendConfig *cfg, const char *method,
         return -1;
     if (!api_path || api_path[0] != '/') return -1;
 
-    char path[384];
-    if (base_path[0]) snprintf(path, sizeof(path), "%s%s", base_path, api_path);
-    else snprintf(path, sizeof(path), "%s", api_path);
+    int v6 = strchr(host, ':') != NULL;
+    char full_url[640];
+    snprintf(full_url, sizeof(full_url), "%s://%s%s%s:%d%s%s",
+             is_tls ? "https" : "http",
+             v6 ? "[" : "", host, v6 ? "]" : "", port,
+             base_path, api_path);
 
-    char portstr[16];
-    snprintf(portstr, sizeof(portstr), "%d", port);
-    struct addrinfo hints, *res = NULL;
-    memset(&hints, 0, sizeof(hints));
-    hints.ai_family = AF_UNSPEC;
-    hints.ai_socktype = SOCK_STREAM;
-    if (getaddrinfo(host, portstr, &hints, &res) != 0 || !res) return -1;
-
-    int fd = -1;
-    for (struct addrinfo *p = res; p; p = p->ai_next) {
-        fd = socket(p->ai_family, p->ai_socktype, p->ai_protocol);
-        if (fd < 0) continue;
-        struct timeval tv = {
-            .tv_sec = cfg->timeout_ms / 1000,
-            .tv_usec = (cfg->timeout_ms % 1000) * 1000
-        };
-        setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv));
-        setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &tv, sizeof(tv));
-        if (connect(fd, p->ai_addr, p->ai_addrlen) == 0) break;
-        close(fd);
-        fd = -1;
+    char hdrs[1600] = "";
+    size_t hpos = 0;
+    if (body) {
+        int n = snprintf(hdrs + hpos, sizeof(hdrs) - hpos, "Content-Type: application/json\r\n");
+        if (n > 0) hpos += (size_t)n;
     }
-    freeaddrinfo(res);
-    if (fd < 0) return -1;
-
-#ifdef HAVE_OPENSSL
-    SSL_CTX *ctx = NULL;
-    SSL *ssl = NULL;
-    if (is_tls) {
-        ctx = SSL_CTX_new(TLS_client_method());
-        if (!ctx) { close(fd); return -1; }
-        SSL_CTX_set_default_verify_paths(ctx);
-        SSL_CTX_set_verify(ctx, cfg->tls_verify ? SSL_VERIFY_PEER : SSL_VERIFY_NONE,
-                           NULL);
-        ssl = SSL_new(ctx);
-        if (!ssl) { SSL_CTX_free(ctx); close(fd); return -1; }
-        SSL_set_fd(ssl, fd);
-        SSL_set_tlsext_host_name(ssl, host);
-        if (cfg->tls_verify) {
-            struct in_addr ip4_chk;
-            struct in6_addr ip6_chk;
-            if (inet_pton(AF_INET, host, &ip4_chk) == 1 || inet_pton(AF_INET6, host, &ip6_chk) == 1)
-                X509_VERIFY_PARAM_set1_ip_asc(SSL_get0_param(ssl), host);
-            else
-                SSL_set1_host(ssl, host);
-        }
-        if (SSL_connect(ssl) != 1 ||
-            (cfg->tls_verify && SSL_get_verify_result(ssl) != X509_V_OK)) {
-            SSL_free(ssl); SSL_CTX_free(ctx); close(fd);
-            return -1;
-        }
-    }
-#else
-    void *ssl = NULL;
-    if (is_tls) { close(fd); return -1; }
-#endif
-
-    char auth[512] = "";
     if (!extra_hdrs || !strstr(extra_hdrs, "Cookie:")) {
         if (cfg->token[0]) {
-            snprintf(auth, sizeof(auth), "Authorization: Bearer %s\r\n", cfg->token);
+            int n = snprintf(hdrs + hpos, sizeof(hdrs) - hpos, "Authorization: Bearer %s\r\n", cfg->token);
+            if (n > 0 && hpos + (size_t)n < sizeof(hdrs)) hpos += (size_t)n;
         } else if (cfg->username[0]) {
             char cred[256], b64[384];
             snprintf(cred, sizeof(cred), "%s:%s", cfg->username, cfg->password);
             ab_b64_encode(cred, b64, sizeof(b64));
-            snprintf(auth, sizeof(auth), "Authorization: Basic %s\r\n", b64);
+            int n = snprintf(hdrs + hpos, sizeof(hdrs) - hpos, "Authorization: Basic %s\r\n", b64);
+            if (n > 0 && hpos + (size_t)n < sizeof(hdrs)) hpos += (size_t)n;
         }
     }
-    const char *m = (method && method[0]) ? method : (body ? "POST" : "GET");
-    const char *b = body ? body : "";
-    const char *eh = extra_hdrs ? extra_hdrs : "";
-    char hdr[2560];
-    int hlen = snprintf(hdr, sizeof(hdr),
-        "%s %s HTTP/1.1\r\nHost: %s:%d\r\nUser-Agent: Ashwire-Arbiter/1.0\r\n"
-        "Accept: application/json\r\nContent-Type: application/json\r\n"
-        "Content-Length: %zu\r\nConnection: close\r\n%s%s\r\n",
-        m, path, host, port, strlen(b), auth, eh);
-    if (hlen <= 0 || (size_t)hlen >= sizeof(hdr)) {
-#ifdef HAVE_OPENSSL
-        if (ssl) { SSL_free(ssl); SSL_CTX_free(ctx); }
-#endif
-        close(fd);
-        return -1;
+    if (extra_hdrs && extra_hdrs[0]) {
+        snprintf(hdrs + hpos, sizeof(hdrs) - hpos, "%s", extra_hdrs);
     }
 
-    int rc = -1;
-    if (ab_send_all(fd, hdr, (size_t)hlen, ssl) == 0 &&
-        (!b[0] || ab_send_all(fd, b, strlen(b), ssl) == 0)) {
-        char buf[8192];
-        buf[0] = '\0';
-        size_t used = 0;
-        for (;;) {
-            ssize_t n;
-#ifdef HAVE_OPENSSL
-            if (ssl) {
-                int sn = SSL_read((SSL *)ssl, buf + used,
-                                  (int)(sizeof(buf) - 1 - used));
-                n = (sn > 0) ? sn : (sn == 0 ? 0 : -1);
-            } else
-#endif
-            {
-                n = recv(fd, buf + used, sizeof(buf) - 1 - used, 0);
-            }
-            if (n <= 0) break;
-            used += (size_t)n;
-            buf[used] = '\0';
-            if (resp && resp_sz > 1) {
-                size_t copy = used < resp_sz - 1 ? used : resp_sz - 1;
-                memcpy(resp, buf, copy);
-                resp[copy] = '\0';
-            }
-            if (used >= sizeof(buf) - 1) break;
-        }
-        if (buf[0] && (strncmp(buf, "HTTP/1.1 2", 10) == 0 ||
-                       strncmp(buf, "HTTP/1.0 2", 10) == 0)) {
-            rc = 0;
+    char raw_hdrs[2048] = "";
+    HttpsRequest rq;
+    memset(&rq, 0, sizeof(rq));
+    rq.method = (method && method[0]) ? method : (body ? "POST" : "GET");
+    rq.url = full_url;
+    rq.headers = hdrs[0] ? hdrs : NULL;
+    rq.body = body;
+    rq.allow_http = 1;
+    rq.insecure_tls = !cfg->tls_verify;
+    rq.timeout_ms = cfg->timeout_ms > 0 ? cfg->timeout_ms : 4000;
+    rq.no_redirects = 1;
+    rq.max_reply = 65536;
+    if (resp && resp_sz > 1) {
+        rq.resp_headers = raw_hdrs;
+        rq.resp_headers_sz = sizeof(raw_hdrs);
+    }
+
+    char *reply = NULL;
+    char err[128] = "";
+    int code = https_send(&rq, &reply, err, sizeof(err));
+    if (resp && resp_sz > 1) {
+        if (code >= 0) {
+            snprintf(resp, resp_sz, "%s\r\n\r\n%s", raw_hdrs, reply ? reply : "");
+        } else {
+            resp[0] = '\0';
         }
     }
-#ifdef HAVE_OPENSSL
-    if (ssl) { SSL_shutdown(ssl); SSL_free(ssl); SSL_CTX_free(ctx); }
-#endif
-    close(fd);
-    return rc;
+    free(reply);
+    return (code >= 200 && code < 300) ? 0 : -1;
 }
 
 static void ab_json_escape(const char *in, char *out, size_t outsz) {

@@ -507,7 +507,7 @@ static int serve_embedded_asset(struct mg_connection *conn, const WebEmbeddedAss
               "%s"
               "Vary: Accept-Encoding\r\n"
               "Content-Length: %zu\r\n"
-              "Content-Security-Policy: default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; img-src 'self' data: blob:; connect-src 'self' wss: https:; font-src 'self' data: https://fonts.gstatic.com; frame-ancestors 'none'\r\n"
+              "Content-Security-Policy: default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; connect-src 'self' wss: https:; font-src 'self' data:; frame-ancestors 'none'\r\n"
               "X-Frame-Options: DENY\r\n"
               "X-Content-Type-Options: nosniff\r\n"
               "Referrer-Policy: no-referrer\r\n"

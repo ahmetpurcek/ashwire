@@ -75,7 +75,6 @@ int  arbiter_validate_ipv4(const char *ip);
 int  arbiter_validate_ipv6(const char *ip);
 int  arbiter_validate_ip(const char *ip);
 int  arbiter_validate_domain(const char *domain);
-int  arbiter_validate_hexpattern(const char *pat);
 int  arbiter_validate_iface(const char *iface);
 int  arbiter_validate_argv(const char *const argv[]);
 

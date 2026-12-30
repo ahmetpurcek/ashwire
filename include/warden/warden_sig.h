@@ -85,8 +85,6 @@ int  wardensig_ext_rule_get(int idx, const char **sig, const char **sev,
 int  wardensig_ext_rule_get_meta(int idx, uint32_t *sid,
                                  const char **mitre_tactic,
                                  const char **mitre_id);
-int  wardensig_ext_rule_by_tag(int tag, const char **sig, const char **sev,
-                               double *score, int *request_only);
 /* Full Suricata 7 verification (header + flow + flowbits + dsize/urilen/bsize +
  * all content clauses + byte_test/byte_jump/isdataat + pcre).
  * Returns 1 if rule[idx] strictly matches pv (and is enabled & not flowbits:noalert). */
@@ -150,8 +148,6 @@ int  wardensig_ja3s_known_bad(const char *ja3s, const char **name);
 
 /* ---- Beaconing ---- */
 void wardensig_beacon_reset(void);
-int  wardensig_beacon_observe(uint32_t src_ip, uint32_t dst_ip, uint16_t dport,
-                              double ts, char *desc, size_t desclen);
 
 /* ---- Responder + SMB ---- */
 void wardensig_responder_reset(void);
@@ -180,8 +176,6 @@ int  wardensig_tls_cert_anomaly(const uint8_t *payload, int len,
 
 /* ---- Veri sizdirma (anormal upload / disari hacim) ---- */
 void wardensig_exfil_reset(void);
-int  wardensig_exfil_observe(uint32_t src_ip, uint32_t dst_ip, int payload_len,
-                             double ts, char *desc, size_t desclen);
 /* Same bookkeeping for the live path, reported every 64 KB sent out:
  * 0 = nothing to do, 1 = *fresh new bytes, 2 = and the transfer is large. */
 int  wardensig_exfil_step(uint32_t src_ip, uint32_t dst_ip, int payload_len,

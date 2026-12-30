@@ -38,6 +38,7 @@ SlowScanKind slowscan_feed_flow(uint32_t src, uint32_t dst, uint16_t sport, uint
                                 uint8_t flags, double ts,
                                 uint32_t *who, uint32_t *target, uint16_t *port,
                                 SlowScanFinding *out);
+void slowscan_set_params(int window_sec, int port_thr);
 void slowscan_reset(void);
 
 #endif

@@ -8,6 +8,7 @@
 #include "slot_index.h"
 #include "aegis.h"
 #include "app_config.h"
+#include "https_client.h"
 #include "demo.h"
 #include "warden.h"
 #include "flight_rec.h"
@@ -521,32 +522,9 @@ int aegis_dispatch_webhook(const AegisEvent *ev, char *err_out, size_t err_sz) {
         if (err_out && err_sz) snprintf(err_out, err_sz, "missing webhook URL");
         return -1;
     }
-
-    int use_tls = 0;
-    const char *p = ev->webhook_url;
-    if (strncmp(p, "https://", 8) == 0) { use_tls = 1; p += 8; }
-    else if (strncmp(p, "http://", 7) == 0) { use_tls = 0; p += 7; }
-    else {
+    if (strncmp(ev->webhook_url, "https://", 8) != 0 && strncmp(ev->webhook_url, "http://", 7) != 0) {
         if (err_out && err_sz) snprintf(err_out, err_sz, "URL must start with http:// or https://");
         return -1;
-    }
-
-    char host[128] = "", path[256] = "/";
-    int port = use_tls ? 443 : 80;
-    const char *slash = strchr(p, '/');
-    size_t hlen = slash ? (size_t)(slash - p) : strlen(p);
-    if (slash) snprintf(path, sizeof(path), "%.255s", slash);
-    if (hlen == 0 || hlen >= sizeof(host)) {
-        if (err_out && err_sz) snprintf(err_out, err_sz, "invalid webhook host");
-        return -1;
-    }
-    memcpy(host, p, hlen);
-    host[hlen] = '\0';
-    char *colon = strrchr(host, ':');
-    if (colon && !strchr(colon, ']')) {
-        *colon = '\0';
-        int pt = atoi(colon + 1);
-        if (pt > 0 && pt <= 65535) port = pt;
     }
 
     /* Build JSON payload by format */
@@ -632,130 +610,46 @@ int aegis_dispatch_webhook(const AegisEvent *ev, char *err_out, size_t err_sz) {
                  (long)(ev->created_ts ? ev->created_ts : time(NULL)));
     }
 
-    char port_s[16];
-    snprintf(port_s, sizeof(port_s), "%d", port);
-    struct addrinfo hints, *res = NULL;
-    memset(&hints, 0, sizeof(hints));
-    hints.ai_family = AF_UNSPEC;
-    hints.ai_socktype = SOCK_STREAM;
-    if (getaddrinfo(host, port_s, &hints, &res) != 0 || !res) {
-        if (err_out && err_sz) snprintf(err_out, err_sz, "DNS resolve failed: %.64s", host);
-        return -1;
-    }
-
-    int fd = -1;
-    for (struct addrinfo *ai = res; ai; ai = ai->ai_next) {
-        fd = socket(ai->ai_family, ai->ai_socktype, ai->ai_protocol);
-        if (fd < 0) continue;
-        struct timeval tv = { 3, 0 };
-        setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv));
-        setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &tv, sizeof(tv));
-        if (connect(fd, ai->ai_addr, ai->ai_addrlen) == 0) break;
-        close(fd);
-        fd = -1;
-    }
-    freeaddrinfo(res);
-    if (fd < 0) {
-        if (err_out && err_sz) snprintf(err_out, err_sz, "connect failed: %.64s:%d", host, port);
-        return -1;
-    }
-
-    if (strpbrk(host, "\r\n ") || strpbrk(path, "\r\n ")) {
-        close(fd);
-        if (err_out && err_sz) snprintf(err_out, err_sz, "invalid webhook URL characters");
-        return -1;
-    }
-
-    char auth_hdr[192] = "";
+    char hdrs[320] = "Content-Type: application/json\r\n";
+    size_t hpos = strlen(hdrs);
     if (ev->webhook_auth[0] && !strpbrk(ev->webhook_auth, "\r\n")) {
         if (strcasecmp(fmt, "splunk_hec") == 0 || strcasecmp(fmt, "splunk") == 0) {
-            snprintf(auth_hdr, sizeof(auth_hdr), "Authorization: Splunk %.127s\r\n", ev->webhook_auth);
+            snprintf(hdrs + hpos, sizeof(hdrs) - hpos, "Authorization: Splunk %.127s\r\n", ev->webhook_auth);
         } else if (strcasecmp(fmt, "thehive") == 0) {
-            snprintf(auth_hdr, sizeof(auth_hdr), "Authorization: Bearer %.127s\r\n", ev->webhook_auth);
+            snprintf(hdrs + hpos, sizeof(hdrs) - hpos, "Authorization: Bearer %.127s\r\n", ev->webhook_auth);
         } else if (strcasecmp(fmt, "jira") == 0) {
             if (strncasecmp(ev->webhook_auth, "Basic ", 6) == 0 ||
                 strncasecmp(ev->webhook_auth, "Bearer ", 7) == 0)
-                snprintf(auth_hdr, sizeof(auth_hdr), "Authorization: %.127s\r\n", ev->webhook_auth);
+                snprintf(hdrs + hpos, sizeof(hdrs) - hpos, "Authorization: %.127s\r\n", ev->webhook_auth);
             else
-                snprintf(auth_hdr, sizeof(auth_hdr), "Authorization: Bearer %.127s\r\n", ev->webhook_auth);
+                snprintf(hdrs + hpos, sizeof(hdrs) - hpos, "Authorization: Bearer %.127s\r\n", ev->webhook_auth);
         } else if (strcasecmp(fmt, "pagerduty") != 0 && strcasecmp(fmt, "telegram") != 0) {
             if (strchr(ev->webhook_auth, ':') != NULL)
-                snprintf(auth_hdr, sizeof(auth_hdr), "%.160s\r\n", ev->webhook_auth);
+                snprintf(hdrs + hpos, sizeof(hdrs) - hpos, "%.160s\r\n", ev->webhook_auth);
             else
-                snprintf(auth_hdr, sizeof(auth_hdr), "Authorization: Bearer %.127s\r\n", ev->webhook_auth);
+                snprintf(hdrs + hpos, sizeof(hdrs) - hpos, "Authorization: Bearer %.127s\r\n", ev->webhook_auth);
         }
     }
 
-    char req[2560];
-    int req_len = snprintf(req, sizeof(req),
-        "POST %s HTTP/1.1\r\n"
-        "Host: %s:%d\r\n"
-        "User-Agent: Ashwire-AEGIS/2.0\r\n"
-        "%s"
-        "Content-Type: application/json\r\n"
-        "Content-Length: %zu\r\n"
-        "Connection: close\r\n\r\n%s",
-        path, host, port, auth_hdr, strlen(body), body);
-    if (req_len <= 0 || (size_t)req_len >= sizeof(req)) {
-        close(fd);
-        if (err_out && err_sz) snprintf(err_out, err_sz, "webhook request truncated");
-        return -1;
-    }
+    HttpsRequest rq;
+    memset(&rq, 0, sizeof(rq));
+    rq.method = "POST";
+    rq.url = ev->webhook_url;
+    rq.headers = hdrs;
+    rq.body = body;
+    rq.allow_http = 1;
+    rq.timeout_ms = 5000;
+    rq.max_reply = 4096;
 
-    char resp[512] = "";
-    ssize_t rn = -1;
-    if (use_tls) {
-#ifdef HAVE_OPENSSL
-        SSL_CTX *ctx = SSL_CTX_new(TLS_client_method());
-        if (ctx) {
-            SSL_CTX_set_default_verify_paths(ctx);
-            SSL_CTX_set_verify(ctx, SSL_VERIFY_PEER, NULL);
-        }
-        SSL *ssl = ctx ? SSL_new(ctx) : NULL;
-        if (!ssl) {
-            if (ctx) SSL_CTX_free(ctx);
-            close(fd);
-            if (err_out && err_sz) snprintf(err_out, err_sz, "TLS init failed");
-            return -1;
-        }
-        SSL_set_tlsext_host_name(ssl, host);
-        struct in_addr ip4_chk;
-        struct in6_addr ip6_chk;
-        if (inet_pton(AF_INET, host, &ip4_chk) == 1 || inet_pton(AF_INET6, host, &ip6_chk) == 1)
-            X509_VERIFY_PARAM_set1_ip_asc(SSL_get0_param(ssl), host);
-        else
-            SSL_set1_host(ssl, host);
-        SSL_set_fd(ssl, fd);
-        if (SSL_connect(ssl) != 1 || SSL_get_verify_result(ssl) != X509_V_OK) {
-            SSL_free(ssl);
-            SSL_CTX_free(ctx);
-            close(fd);
-            if (err_out && err_sz) snprintf(err_out, err_sz, "TLS handshake/verify failed");
-            return -1;
-        }
-        int wn = SSL_write(ssl, req, req_len);
-        if (wn > 0) rn = SSL_read(ssl, resp, (int)sizeof(resp) - 1);
-        SSL_shutdown(ssl);
-        SSL_free(ssl);
-        SSL_CTX_free(ctx);
-#else
-        close(fd);
-        if (err_out && err_sz) snprintf(err_out, err_sz, "HTTPS requires OpenSSL");
-        return -1;
-#endif
-    } else {
-        ssize_t wn = send(fd, req, (size_t)req_len, MSG_NOSIGNAL);
-        if (wn > 0) rn = recv(fd, resp, sizeof(resp) - 1, 0);
-    }
-    close(fd);
-
-    if (rn <= 0) {
-        if (err_out && err_sz) snprintf(err_out, err_sz, "empty HTTP response");
+    char *reply = NULL;
+    char herr[160] = "";
+    int http_code = https_send(&rq, &reply, herr, sizeof(herr));
+    free(reply);
+    if (http_code < 0) {
+        if (err_out && err_sz) snprintf(err_out, err_sz, "%s", herr[0] ? herr : "webhook request failed");
         return -1;
     }
-    resp[rn] = '\0';
-    int http_code = 0;
-    if (sscanf(resp, "HTTP/%*d.%*d %d", &http_code) != 1 || http_code < 200 || http_code >= 300) {
+    if (http_code < 200 || http_code >= 300) {
         if (err_out && err_sz) snprintf(err_out, err_sz, "HTTP %d", http_code);
         return -1;
     }
@@ -2063,8 +1957,8 @@ void aegis_tick(const ScanResults *scan) {
         }
     }
 
-    /* 4B. Yeni / Bilinmeyen Cihaz (MAC) */
-    if (need_dev && can_compare) {
+    /* 4B. Yeni / Bilinmeyen Cihaz (MAC) — single authoritative baseline for both AEGIS & Notifier */
+    if (can_compare) {
         int at_start = 0;
         platform_mutex_lock(&g_ag_lock);
         at_start = g_ag_first_look;
@@ -2081,6 +1975,14 @@ void aegis_tick(const ScanResults *scan) {
             if (save) ag_known_save(dev->mac);
             if (known || !save || dev->is_gateway || dev->is_local) continue;
 
+            char ndet[192];
+            snprintf(ndet, sizeof(ndet), "New MAC %s (%.60s) joined on %s%s",
+                     dev->mac, dev->vendor[0] ? dev->vendor : "Unknown", dev->ip,
+                     at_start ? " (joined while Ashwire was stopped)" : "");
+            notifier_emit(NOTIF_EVT_NEW_MAC, "MEDIUM", "New Unknown Device on LAN",
+                          dev->ip, gw_ip, ndet);
+
+            if (!need_dev) continue;
             char hay[200];
             snprintf(hay, sizeof(hay), "%.63s %.63s %.63s", dev->vendor, dev->type, dev->hostname);
             for (int r = 0; r < rn; r++) {

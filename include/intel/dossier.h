@@ -385,9 +385,6 @@ int dossier_export_report(const DossierSnapshot *snap,
 int dossier_build_compliance(const DossierSnapshot *snap,
                              DossierComplianceRow *out, int max_rows);
 
-/* Olusturulan HTML/rapor dosyasini kullanicinin varsayilan tarayicisinda acar (non-blocking) */
-int dossier_open_in_browser(const char *path);
-
 /* Yardimci isimlendiriciler */
 const char *dossier_risk_label(DossierRiskGrade g);
 const char *dossier_source_label(DossierSourceKind s);

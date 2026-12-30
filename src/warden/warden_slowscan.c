@@ -38,6 +38,15 @@ typedef struct {
 
 static Table          *g_table;
 static pthread_mutex_t g_mu = PTHREAD_MUTEX_INITIALIZER;
+static int             g_ss_window_sec = SLOWSCAN_WINDOW_SEC;
+static int             g_ss_port_thr   = SLOWSCAN_PORTS;
+
+void slowscan_set_params(int window_sec, int port_thr) {
+    pthread_mutex_lock(&g_mu);
+    if (window_sec >= 30 && window_sec <= SLOWSCAN_WINDOW_SEC) g_ss_window_sec = window_sec;
+    if (port_thr >= 3 && port_thr <= 500) g_ss_port_thr = port_thr;
+    pthread_mutex_unlock(&g_mu);
+}
 
 static uint32_t mix(uint32_t h) {
     h ^= h >> 16; h *= 0x85ebca6bu;
@@ -79,7 +88,7 @@ static Attempt *find_slot(uint32_t src, uint32_t dst, uint16_t port, double now,
     for (uint32_t p = 0; p < PROBE; p++) {
         int idx = (int)((base + p) & (SLOTS - 1));
         Attempt *a = &g_table->a[idx];
-        if (a->state != FREE && now - a->ts > SLOWSCAN_WINDOW_SEC) {
+        if (a->state != FREE && now - a->ts > g_ss_window_sec) {
             src_unlink(idx);
             a->state = FREE;
         }
@@ -144,15 +153,18 @@ static SlowScanKind judge(const Attempt *cur, double now, SlowScanFinding *out) 
         const Attempt *a = &g_table->a[idx];
         if (a->state == FREE || a->src != cur->src) continue;
         double age = now - a->ts;
-        if (age < 0 || age > SLOWSCAN_WINDOW_SEC) continue;
+        if (age < 0 || age > g_ss_window_sec) continue;
         if (a->state == PENDING && age < ANSWER_SEC) continue;
+        int bidx = (int)(age / BUCKET_SEC);
+        if (bidx < 0) bidx = 0;
+        if (bidx >= BUCKETS) bidx = BUCKETS - 1;
         for (int k = 0; k < 2; k++) {
             if (k == 0 ? a->dst != cur->dst : a->port != cur->port) continue;
             if (a->state == ANSWERED) { f[k].answered++; continue; }
             f[k].failed++;
             if (f[k].failed == 1 || a->ts < f[k].first) f[k].first = a->ts;
             if (a->ts > f[k].last) f[k].last = a->ts;
-            uint8_t *bp = &per[k][(int)(age / BUCKET_SEC)];
+            uint8_t *bp = &per[k][bidx];
             if (*bp < BUCKET_CAP) { (*bp)++; capped[k]++; }
             size_t n = strlen(f[k].sample);
             if (f[k].failed > 5) continue;
@@ -162,7 +174,7 @@ static SlowScanKind judge(const Attempt *cur, double now, SlowScanFinding *out) 
                 format_sample_host(a->dst, f[k].sample, sizeof(f[k].sample), n == 0);
         }
     }
-    static const int need[2] = {SLOWSCAN_PORTS, SLOWSCAN_HOSTS};
+    const int need[2] = {g_ss_port_thr, SLOWSCAN_HOSTS};
     for (int k = 0; k < 2; k++) {
         if (capped[k] < need[k] || f[k].failed - f[k].answered < SLOWSCAN_MARGIN) continue;
         *out = f[k];

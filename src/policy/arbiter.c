@@ -861,15 +861,6 @@ int arbiter_obs_events(const char *ip, const char *domain,
     return i >= 0;
 }
 
-int arbiter_block_observed(const char *ip, const char *domain, int mode) {
-    int r = arbiter_add_rule(ip, domain, mode);
-    if (r >= 0) {
-        /* add_rule zaten dc_refresh_obs_blocked() cagirdi; wildcard kurallar
-         * dahil tum eslesen gozlemler kirmizi isaretlenir. */
-    }
-    return r;
-}
-
 /* Bir gozlem satirinin "Ac" (engeli kaldir) islemi: (ip, domain) ile
  * ESLEMEN tum kurallari kaldirir — wildcard kurallar ("*", "*.x", "*x.com", "*x*") dahil.
  * Baska cihazlarin ayni alan adi kurallarina dokunmaz. Kaldirilan her kuralin

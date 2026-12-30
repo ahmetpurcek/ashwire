@@ -17,7 +17,6 @@
 #include "web_server.h"
 #include "oui_db.h"
 #include "storage.h"
-#include "license.h"
 #include "demo.h"
 #include "arp_scanner.h"
 #include "siphon.h"
@@ -80,7 +79,7 @@ static void usage(const char *argv0) {
         "  --bind <ip>           HTTPS bind address (default: 0.0.0.0, use 127.0.0.1 for local-only)\n"
         "  --web-dev             API/WebSocket only mode for frontend dev server proxy\n"
         "  --no-web              Disable embedded HTTPS Control Panel\n"
-        "  --reset-admin <pass>  Set the password of \"admin\", turn its two-step sign-in off, exit\n"
+        "  --reset-admin [pass]  Set password of \"admin\" (or --user <name>), disable 2FA, exit (reads stdin/TTY if omitted)\n"
         "  --restore <file>      Check a backup and use it from the next start on, exit\n"
         "\n"
         "Headless options:\n"
@@ -173,7 +172,7 @@ static void headless_alert_cb(const IdsGuiAlert *a, uint64_t seq, void *user) {
     if (!a) return;
     g_hl_emitted++;
     if (!g_hl_quiet) {
-        printf("[ALERT] #%llu %s | %s | %s -> %s:%u | skor=%.2f knf=%u | %s\n",
+        printf("[ALERT] #%llu %s | %s | %s -> %s:%u | score=%.2f conf=%u | %s\n",
                (unsigned long long)seq, a->timestamp, a->sig_name, a->src_ip,
                a->dst_ip, a->dst_port, a->score, a->confidence, a->description);
         fflush(stdout);
@@ -235,7 +234,7 @@ static int headless_run(int argc, char *argv[]) {
             usage(argv[0]);
             return 0;
         } else {
-            fprintf(stderr, "Bilinmeyen secenek: %s\n", argv[i]);
+            fprintf(stderr, "Unknown option: %s\n", argv[i]);
             usage(argv[0]);
             return 2;
         }
@@ -243,12 +242,12 @@ static int headless_run(int argc, char *argv[]) {
 
     if (geteuid() != 0) {
         fprintf(stderr,
-                "UYARI: Root degilsiniz; pcap yakalama basarisiz olursa "
-                "procfs fallback (yalniz yerel soketler) kullanilir.\n");
+                "WARNING: not running as root; if pcap capture fails, "
+                "procfs fallback (local sockets only) will be used.\n");
     }
 
     if (platform_init() != 0) {
-        fprintf(stderr, "Platform baslatilamadi!\n");
+        fprintf(stderr, "Platform initialization failed!\n");
         return 1;
     }
 
@@ -277,7 +276,7 @@ static int headless_run(int argc, char *argv[]) {
         ids_set_network_range(cidr_arg);
     }
     ids_scope_set(ips, nscope);
-    printf("[HEADLESS] Izleme kapsami: %d IP\n", nscope);
+    printf("[HEADLESS] Watchlist scope: %d IP(s)\n", nscope);
 
     /* MAC/IP baglami (self-traffic filtresi + ARP spoof tespiti) */
     char own_mac[MAX_MAC_LEN] = {0};
@@ -308,7 +307,7 @@ static int headless_run(int argc, char *argv[]) {
     if (out_path) {
         g_hl_outf = fopen(out_path, "w");
         if (!g_hl_outf)
-            fprintf(stderr, "[HEADLESS] --out dosyasi acilamadi: %s\n", out_path);
+            fprintf(stderr, "[HEADLESS] Failed to open --out file: %s\n", out_path);
     }
 
     full_monitor_start(iface);
@@ -325,17 +324,17 @@ static int headless_run(int argc, char *argv[]) {
             late_mac[0]) {
             local_mac = late_mac;
             ids_set_mac_context(local_mac, gateway_mac, gateway_ip, local_ip);
-            printf("[HEADLESS] Gec ogrenilen local_mac=%s\n", local_mac);
+            printf("[HEADLESS] Late-learned local_mac=%s\n", local_mac);
         }
     }
 
     int mode = full_monitor_get_mode();
-    printf("[HEADLESS] Yakalama modu: %s\n",
-           mode == 2 ? "pcap (canli)" : (mode == 1 ? "procfs fallback" : "kapali"));
+    printf("[HEADLESS] Capture mode: %s\n",
+           mode == 2 ? "pcap (live)" : (mode == 1 ? "procfs fallback" : "off"));
     fflush(stdout);
 
     time_t start = time(NULL);
-    printf("[HEADLESS] Calisiyor... (Ctrl+C ile dur)\n");
+    printf("[HEADLESS] Running... (Ctrl+C to stop)\n");
     fflush(stdout);
 
     /* Sprint 2: uyarilar callback ile aninda akar; 256 snapshot siniri ve
@@ -346,15 +345,15 @@ static int headless_run(int argc, char *argv[]) {
         if (duration > 0 && (time(NULL) - start) >= duration) break;
     }
 
-    printf("\n[HEADLESS] === OZET ===\n");
-    printf("[HEADLESS] islenen paket : %llu\n",
+    printf("\n[HEADLESS] === SUMMARY ===\n");
+    printf("[HEADLESS] packets processed : %llu\n",
            (unsigned long long)g_ids.total_pkts_processed);
-    printf("[HEADLESS] toplam uyari : %llu\n",
+    printf("[HEADLESS] total alerts      : %llu\n",
            (unsigned long long)g_ids.total_alerts);
-    printf("[HEADLESS] bastirilan FP: %llu\n",
+    printf("[HEADLESS] suppressed FPs    : %llu\n",
            (unsigned long long)g_ids.suppressed_fps);
-    printf("[HEADLESS] aktif tracker: %d\n", g_ids.active_trackers);
-    printf("[HEADLESS] akisla yazilan uyari: %llu\n", g_hl_emitted);
+    printf("[HEADLESS] active trackers   : %d\n", g_ids.active_trackers);
+    printf("[HEADLESS] streamed alerts   : %llu\n", g_hl_emitted);
     fflush(stdout);
 
     if (g_hl_outf) { fclose(g_hl_outf); g_hl_outf = NULL; }
@@ -529,7 +528,6 @@ int main(int argc, char *argv[]) {
     aegis_init();
     dossier_init();
     notifier_init();
-    license_init();
     ai_analyst_init();
     ai_llm_init();
     ai_tools_init();
@@ -657,7 +655,7 @@ static int cmd_list_ifaces(int argc, char *argv[]) {
     for (int i = 2; i < argc; i++)
         if (!strcmp(argv[i], "--json")) json = 1;
     if (platform_init() != 0) {
-        fprintf(stderr, "Platform baslatilamadi!\n");
+        fprintf(stderr, "Platform initialization failed!\n");
         return 1;
     }
     PlatformIface list[64];
@@ -676,12 +674,12 @@ static int cmd_list_ifaces(int argc, char *argv[]) {
         }
         printf("]}\n");
     } else {
-        printf("Arayuzler (%d) | varsayilan: %s\n", n, defif[0] ? defif : "-");
+        printf("Interfaces (%d) | default: %s\n", n, defif[0] ? defif : "-");
         for (int i = 0; i < n; i++) {
             printf("%c %-12s %-8s %-10s %-22s %s\n",
                    list[i].is_default ? '*' : ' ',
                    list[i].name, list[i].kind, list[i].operstate,
-                   list[i].has_ipv4 ? list[i].cidr : "(IPv4 yok)",
+                   list[i].has_ipv4 ? list[i].cidr : "(no IPv4)",
                    list[i].mac[0] ? list[i].mac : "-");
         }
     }
@@ -708,14 +706,14 @@ static int cmd_discover(int argc, char *argv[]) {
     scanner_set_cidr(cidr ? cidr : "");
     scanner_set_pps(pps);
     if (!json) {
-        printf("[DISCOVER] Raw ARP taramasi: iface=%s cidr=%s pps=%s\n",
-               iface ? iface : "(otomatik)", cidr ? cidr : "(arayuz subneti)",
+        printf("[DISCOVER] Raw ARP scan: iface=%s cidr=%s pps=%s\n",
+               iface ? iface : "(auto)", cidr ? cidr : "(iface subnet)",
                pps > 0 ? "custom" : "auto");
         fflush(stdout);
     }
     int rc = scanner_full_scan();
     if (rc < 0) {
-        fprintf(stderr, "[DISCOVER] Tarama baslatilamadi (arayuz/CIDR/raw socket)\n");
+        fprintf(stderr, "[DISCOVER] Scan failed to start (check interface/CIDR/raw socket)\n");
         scanner_cleanup(); full_monitor_cleanup(); platform_cleanup();
         return 1;
     }
@@ -747,7 +745,7 @@ static int cmd_discover(int argc, char *argv[]) {
         }
         printf("]}\n");
     } else {
-        printf("[DISCOVER] Tamamlandi: %d cihaz | ARP sent=%d reply=%d neigh=%d rounds=%d pps=%d%s | pasif=%d | %d ms | iface=%s\n",
+        printf("[DISCOVER] Complete: %d device(s) | ARP sent=%d reply=%d neigh=%d rounds=%d pps=%d%s | passive=%d | %d ms | iface=%s\n",
                res->device_count, st.sent, st.replies, st.neighbors, st.rounds,
                st.pps_used, st.used_fallback ? " (fallback)" : "",
                st.passive_hosts, st.elapsed_ms, res->local_iface);
@@ -779,14 +777,14 @@ static int cmd_active_mitm(int argc, char *argv[]) {
         else if (!strcmp(argv[i], "--duration") && i + 1 < argc) duration = atoi(argv[++i]);
     }
     if (!target || !target[0]) {
-        fprintf(stderr, "--active-mitm icin --target <ip> zorunlu\n");
+        fprintf(stderr, "--active-mitm requires --target <ip>\n");
         return 2;
     }
     if (platform_init() != 0) return 1;
     char ifacebuf[MAX_IFACE_LEN] = {0};
     if (!iface || !iface[0]) {
         if (platform_get_default_interface(ifacebuf, sizeof(ifacebuf)) != 0) {
-            fprintf(stderr, "Arayuz bulunamadi; --iface verin\n");
+            fprintf(stderr, "No default interface found; specify --iface\n");
             platform_cleanup();
             return 2;
         }
@@ -795,7 +793,7 @@ static int cmd_active_mitm(int argc, char *argv[]) {
     char gwb[MAX_IP_LEN] = {0}, gmb[MAX_MAC_LEN] = {0};
     if (!gateway || !gateway[0]) {
         if (platform_get_gateway(gwb, sizeof(gwb), gmb, sizeof(gmb)) != 0) {
-            fprintf(stderr, "Gateway bulunamadi; --gateway verin\n");
+            fprintf(stderr, "No gateway found; specify --gateway\n");
             platform_cleanup();
             return 2;
         }
@@ -806,14 +804,14 @@ static int cmd_active_mitm(int argc, char *argv[]) {
     full_monitor_init();
     full_monitor_start(iface);
     platform_sleep_ms(300);
-    printf("[MITM] hedef=%s gateway=%s iface=%s sure=%s\n",
+    printf("[MITM] target=%s gateway=%s iface=%s duration=%s\n",
            target, gateway, iface,
-           duration > 0 ? "sinirli" : "Ctrl+C/kill -TERM'e kadar");
+           duration > 0 ? "timed" : "until Ctrl+C/SIGTERM");
     fflush(stdout);
     arp_spoof_start(target, gateway, iface);
     platform_sleep_ms(200);
     if (!arp_spoof_is_running()) {
-        fprintf(stderr, "[MITM] ARP spoof baslatilamadi\n");
+        fprintf(stderr, "[MITM] Failed to start ARP spoof\n");
         full_monitor_stop();
         full_monitor_cleanup();
         platform_cleanup();
@@ -823,7 +821,7 @@ static int cmd_active_mitm(int argc, char *argv[]) {
     if (arp_spoof_dai_warning())
         printf("[MITM] %s\n", arp_spoof_dai_warning_text());
     arp_spoof_stop();
-    printf("[MITM] Restore burst paket sayisi: %d\n", arp_spoof_sent_restore_count());
+    printf("[MITM] Restore burst packets sent: %d\n", arp_spoof_sent_restore_count());
     full_monitor_stop();
     full_monitor_cleanup();
     platform_cleanup();
@@ -854,34 +852,34 @@ static int cmd_pcap(int argc, char *argv[]) {
         else if (!strcmp(argv[i], "--json")) json_out = 1;
         else if (!strcmp(argv[i], "--quiet")) quiet = 1;
         else if (!strcmp(argv[i], "--help") || !strcmp(argv[i], "-h")) {
-            printf("Kullanim: ashwire --pcap <dosya.pcap|.pcapng> [--out <rapor.html|.json|.md>] [--limit N] [--json] [--quiet]\n");
+            printf("Usage: ashwire --pcap <file.pcap|.pcapng> [--out <report.html|.json|.md>] [--limit N] [--json] [--quiet]\n");
             return 0;
         } else {
-            fprintf(stderr, "Bilinmeyen secenek: %s\n", argv[i]);
+            fprintf(stderr, "Unknown option: %s\n", argv[i]);
             return 2;
         }
     }
     if (!path) {
-        fprintf(stderr, "Kullanim: ashwire --pcap <dosya.pcap|.pcapng> [--out <rapor>] [--limit N]\n");
+        fprintf(stderr, "Usage: ashwire --pcap <file.pcap|.pcapng> [--out <report>] [--limit N]\n");
         return 2;
     }
 
     if (platform_init() != 0) {
-        fprintf(stderr, "Platform baslatilamadi!\n");
+        fprintf(stderr, "Platform initialization failed!\n");
         return 1;
     }
     full_monitor_init();
     ids_init();
     atlas_init();
-    atlas_set_offline_mode(1);   /* replay sirasinda rDNS/GeoIP ag sorgusu yok */
+    atlas_set_offline_mode(1);   /* zero rDNS/GeoIP network queries during offline replay */
     dossier_init();
 
-    if (!quiet) printf("[REPLAY] SIPHON + WARDEN + ATLAS boru hatti: %s\n", path);
+    if (!quiet) printf("[REPLAY] SIPHON + WARDEN + ATLAS pipeline: %s\n", path);
 
     SiphonReplayStats st;
     int rc = siphon_replay_file(path, limit, 1, &st);
     if (rc != 0) {
-        fprintf(stderr, "[REPLAY] Hata: %s\n", st.err[0] ? st.err : "bilinmeyen hata");
+        fprintf(stderr, "[REPLAY] Error: %s\n", st.err[0] ? st.err : "unknown error");
         dossier_cleanup();
         atlas_cleanup();
         ids_cleanup();
@@ -898,7 +896,7 @@ static int cmd_pcap(int argc, char *argv[]) {
                (unsigned long long)st.alerts, (unsigned long long)st.alert_seq,
                st.hosts, st.active_flows, st.datalink);
     } else if (!quiet) {
-        printf("[REPLAY] paket=%llu bayt=%llu sure=%.3fs uyari=%llu host=%d akis=%d\n",
+        printf("[REPLAY] packets=%llu bytes=%llu span=%.3fs alerts=%llu hosts=%d flows=%d\n",
                (unsigned long long)st.packets, (unsigned long long)st.bytes, span,
                (unsigned long long)st.alerts, st.hosts, st.active_flows);
     }
@@ -939,7 +937,7 @@ static int cmd_pcap(int argc, char *argv[]) {
                 }
             }
             if (opts.title[0] == '\0')
-                snprintf(opts.title, sizeof(opts.title), "Ashwire PCAP Replay Raporu");
+                snprintf(opts.title, sizeof(opts.title), "Ashwire PCAP Replay Report");
             opts.scope = DOSSIER_SCOPE_NETWORK;
 
             char produced[512] = "", eerr[256] = "";
@@ -951,9 +949,9 @@ static int cmd_pcap(int argc, char *argv[]) {
                     if (rename(produced, final_path) != 0)
                         snprintf(final_path, sizeof(final_path), "%s", produced);
                 }
-                if (!quiet || is_dir) printf("[REPLAY] DOSSIER raporu: %s\n", final_path);
+                if (!quiet || is_dir) printf("[REPLAY] DOSSIER report: %s\n", final_path);
             } else {
-                fprintf(stderr, "[REPLAY] DOSSIER raporu olusturulamadi: %s\n", eerr);
+                fprintf(stderr, "[REPLAY] Failed to generate DOSSIER report: %s\n", eerr);
             }
             dossier_free_snapshot(snap);
         }
@@ -980,22 +978,22 @@ static int cmd_follow(int argc, char *argv[]) {
             long v = atol(argv[++i]);
             if (v > 0) max_bytes = (size_t)v;
         } else if (!strcmp(argv[i], "--help") || !strcmp(argv[i], "-h")) {
-            printf("Kullanim: ashwire --follow <dosya.pcap> --flow <ip>:<port>-<ip>:<port> [--hex] [--max <bayt>] [--no-color]\n");
+            printf("Usage: ashwire --follow <file.pcap> --flow <ip>:<port>-<ip>:<port> [--hex] [--max <bytes>] [--no-color]\n");
             return 0;
         } else {
-            fprintf(stderr, "Bilinmeyen secenek: %s\n", argv[i]);
+            fprintf(stderr, "Unknown option: %s\n", argv[i]);
             return 2;
         }
     }
     if (!path || !flow) {
-        fprintf(stderr, "Kullanim: ashwire --follow <dosya.pcap> --flow <ip>:<port>-<ip>:<port> [--hex]\n");
+        fprintf(stderr, "Usage: ashwire --follow <file.pcap> --flow <ip>:<port>-<ip>:<port> [--hex]\n");
         return 2;
     }
     char a_buf[64], b_buf[64];
     const char *dash = strchr(flow, '-');
     if (!dash || dash == flow || !dash[1] ||
         (size_t)(dash - flow) >= sizeof(a_buf) || strlen(dash + 1) >= sizeof(b_buf)) {
-        fprintf(stderr, "Gecersiz --flow bicimi (orn. 10.0.0.5:1234-10.0.0.1:80)\n");
+        fprintf(stderr, "Invalid --flow format (e.g. 10.0.0.5:1234-10.0.0.1:80)\n");
         return 2;
     }
     memcpy(a_buf, flow, (size_t)(dash - flow));
@@ -1006,12 +1004,12 @@ static int cmd_follow(int argc, char *argv[]) {
     int port_a = 0, port_b = 0;
     if (sscanf(a_buf, "%45[^:]:%d", ip_a, &port_a) != 2 ||
         sscanf(b_buf, "%45[^:]:%d", ip_b, &port_b) != 2) {
-        fprintf(stderr, "Gecersiz --flow adresi: %s\n", flow);
+        fprintf(stderr, "Invalid --flow endpoint: %s\n", flow);
         return 2;
     }
 
     if (platform_init() != 0) {
-        fprintf(stderr, "Platform baslatilamadi!\n");
+        fprintf(stderr, "Platform initialization failed!\n");
         return 1;
     }
     TcpStreamPair sp;
@@ -1019,7 +1017,7 @@ static int cmd_follow(int argc, char *argv[]) {
     int rc = tcp_stream_follow_pcap(path, ip_a, port_a, ip_b, port_b,
                                     max_bytes, &sp, err, sizeof(err));
     if (rc != 0) {
-        fprintf(stderr, "[FOLLOW] %s\n", err[0] ? err : "hata");
+        fprintf(stderr, "[FOLLOW] %s\n", err[0] ? err : "error");
         platform_cleanup();
         return 1;
     }
@@ -1170,19 +1168,19 @@ static void scan_print_results(int json_out, int audit, int ntargets,
         return;
     }
 
-    printf("[SCAN] tip=%s hedef=%d audit=%s\n", portscan_type_name(type),
-           ntargets, audit ? "acik" : "kapali");
+    printf("[SCAN] type=%s targets=%d audit=%s\n", portscan_type_name(type),
+           ntargets, audit ? "on" : "off");
     for (int ti = 0; ti < ns; ti++) {
         PortScanResults res;
         memset(&res, 0, sizeof(res));
         if (!portscan_get_results(sums[ti].target_ip, &res)) continue;
-        printf("[TARGET] %s os=%s (%d%%) acik=%d sure=%.2fs audit_bulgu=%d\n",
+        printf("[TARGET] %s os=%s (%d%%) open=%d time=%.2fs audit_findings=%d\n",
                res.target_ip[0] ? res.target_ip : sums[ti].target_ip,
                res.os_guess[0] ? res.os_guess : "Unknown", res.os_confidence,
                res.open_count, res.scan_time_sec, res.audit_findings);
         for (int j = 0; j < res.ports_count; j++) {
             const PortResult *p = &res.ports[j];
-            printf("[PORT] %d/tcp %s servis=%s urun=%s surum=%s ttl=%d "
+            printf("[PORT] %d/tcp %s service=%s product=%s version=%s ttl=%d "
                    "win=%d mss=%d ws=%d df=%d opt=%s\n",
                    p->port, portscan_status_name(p->status),
                    p->service[0] ? p->service : "-",
@@ -1194,7 +1192,7 @@ static void scan_print_results(int json_out, int audit, int ntargets,
             if (vmax > PS_MAX_PORT_VULNS) vmax = PS_MAX_PORT_VULNS;
             for (int k = 0; k < vmax; k++) {
                 const VulnerabilityNote *v = &p->vulns[k];
-                printf("[VULN] %s %s cvss=%.1f kev=%d epss=%.3f guven=%d | %s\n",
+                printf("[VULN] %s %s cvss=%.1f kev=%d epss=%.3f conf=%d | %s\n",
                        v->cve_id, v->severity, v->cvss, v->kev, v->epss,
                        v->match_confidence, v->description);
             }
@@ -1204,13 +1202,13 @@ static void scan_print_results(int json_out, int audit, int ntargets,
     if (na > 0) {
         for (int ai = 0; ai < na; ai++) {
             PortAuditReport *ar = &areps[ai];
-            printf("[AUDIT] %s:%d bulgu=%d\n", ar->target_ip, ar->port,
+            printf("[AUDIT] %s:%d findings=%d\n", ar->target_ip, ar->port,
                    ar->finding_count);
             int fmax = ar->finding_count;
             if (fmax > PS_MAX_AUDIT_FINDINGS) fmax = PS_MAX_AUDIT_FINDINGS;
             for (int fi = 0; fi < fmax; fi++) {
                 const AuditFinding *f = &ar->findings[fi];
-                printf("  - [%s] %s (%s) | kanit: %s | oneri: %s\n",
+                printf("  - [%s] %s (%s) | evidence: %s | recommendation: %s\n",
                        f->severity, f->title, f->id, f->evidence,
                        f->recommendation);
             }
@@ -1241,26 +1239,26 @@ static int cmd_scan(int argc, char *argv[]) {
         } else if (!strcmp(argv[i], "--wait") && i + 1 < argc) {
             wait_sec = atoi(argv[++i]);
         } else if (!strcmp(argv[i], "--help") || !strcmp(argv[i], "-h")) {
-            printf("Kullanim: ashwire --scan <hedef|CIDR,...> [--ports <spec>] "
+            printf("Usage: ashwire --scan <target|CIDR,...> [--ports <spec>] "
                    "[--type <connect|syn|fin|null|xmas|ack|window|maimon|udp|ip>] "
-                   "[--audit] [--json] [--wait <sn>]\n");
+                   "[--audit] [--json] [--wait <sec>]\n");
             return 0;
         } else if (argv[i][0] != '-' && !target) {
             target = argv[i];
         } else {
-            fprintf(stderr, "Bilinmeyen secenek: %s\n", argv[i]);
+            fprintf(stderr, "Unknown option: %s\n", argv[i]);
             return 2;
         }
     }
     if (!target) {
-        fprintf(stderr, "Kullanim: ashwire --scan <hedef|CIDR,...> [--ports <spec>] "
-                        "[--type <tip>] [--audit] [--json] [--wait <sn>]\n");
+        fprintf(stderr, "Usage: ashwire --scan <target|CIDR,...> [--ports <spec>] "
+                        "[--type <type>] [--audit] [--json] [--wait <sec>]\n");
         return 2;
     }
 
     PortScanType type = PS_SCAN_CONNECT;
     if (type_arg && !scan_type_from_name(type_arg, &type)) {
-        fprintf(stderr, "Gecersiz --type: %s\n", type_arg);
+        fprintf(stderr, "Invalid --type: %s\n", type_arg);
         return 2;
     }
 
@@ -1268,7 +1266,7 @@ static int cmd_scan(int argc, char *argv[]) {
     if (ports_arg) {
         char perr[160] = "";
         if (!portscan_parse_ports(ports_arg, &spec, perr, sizeof(perr))) {
-            fprintf(stderr, "Gecersiz --ports: %s\n",
+            fprintf(stderr, "Invalid --ports: %s\n",
                     perr[0] ? perr : ports_arg);
             return 2;
         }
@@ -1281,12 +1279,12 @@ static int cmd_scan(int argc, char *argv[]) {
     int ntargets = portscan_expand_targets(target, ips, PS_MAX_TARGETS,
                                            terr, sizeof(terr));
     if (ntargets <= 0) {
-        fprintf(stderr, "Gecersiz hedef: %s\n", terr[0] ? terr : target);
+        fprintf(stderr, "Invalid target: %s\n", terr[0] ? terr : target);
         return 2;
     }
 
     if (platform_init() != 0) {
-        fprintf(stderr, "Platform baslatilamadi!\n");
+        fprintf(stderr, "Platform initialization failed!\n");
         return 1;
     }
     portscan_init();
@@ -1297,7 +1295,7 @@ static int cmd_scan(int argc, char *argv[]) {
 
     if (!portscan_start_multi(tptrs, ntargets, type, &spec,
                               PS_MODE_PARALLEL)) {
-        fprintf(stderr, "[SCAN] tarama baslatilamadi (hedef/port/tip kontrol edin)\n");
+        fprintf(stderr, "[SCAN] Failed to start scan (check target/ports/type)\n");
         portscan_cleanup();
         platform_cleanup();
         return 1;
@@ -1325,7 +1323,7 @@ static int cmd_scan(int argc, char *argv[]) {
         platform_sleep_ms(50);
 
     if (timed_out)
-        fprintf(stderr, "[SCAN] sure asimi (%ds): tarama durduruldu\n", wait_sec);
+        fprintf(stderr, "[SCAN] Timeout (%ds): scan stopped\n", wait_sec);
 
     scan_print_results(json_out, audit, ntargets, type);
 

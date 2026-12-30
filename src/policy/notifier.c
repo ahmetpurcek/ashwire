@@ -4,6 +4,7 @@
 #include "notifier.h"
 #include "demo.h"
 #include "app_config.h"
+#include "https_client.h"
 #include "platform.h"
 
 #include <arpa/inet.h>
@@ -192,29 +193,6 @@ static void json_esc(const char *in, char *out, size_t sz) {
     out[j] = '\0';
 }
 
-static int parse_url(const char *url, int *is_https, char *host, size_t hsz,
-                     int *port, char *path, size_t psz) {
-    if (!url || !url[0]) return -1;
-    const char *p = url;
-    if (strncasecmp(p, "https://", 8) == 0) { *is_https = 1; *port = 443; p += 8; }
-    else if (strncasecmp(p, "http://", 7) == 0) { *is_https = 0; *port = 80; p += 7; }
-    else return -1;
-
-    const char *sl = strchr(p, '/');
-    size_t hlen = sl ? (size_t)(sl - p) : strlen(p);
-    if (hlen == 0 || hlen >= hsz) return -1;
-    memcpy(host, p, hlen);
-    host[hlen] = '\0';
-    char *col = strchr(host, ':');
-    if (col) {
-        *col = '\0';
-        *port = atoi(col + 1);
-        if (*port <= 0 || *port > 65535) return -1;
-    }
-    snprintf(path, psz, "%s", sl ? sl : "/");
-    return 0;
-}
-
 static int tcp_connect_timeout(const char *host, int port, int timeout_sec) {
     char pstr[16];
     snprintf(pstr, sizeof(pstr), "%d", port);
@@ -239,17 +217,17 @@ static int tcp_connect_timeout(const char *host, int port, int timeout_sec) {
     return fd;
 }
 
-/* HTTP/HTTPS POST JSON with optional extra header + HMAC-SHA256 signature */
+/* HTTP/HTTPS POST JSON with optional extra header + HMAC-SHA256 signature (via shared https_client) */
 static int http_post_json(const char *url, const char *body,
                           const char *extra_hdr, const char *hmac_secret) {
-    int is_https = 0, port = 443;
-    char host[192], path[384];
-    if (parse_url(url, &is_https, host, sizeof(host), &port, path, sizeof(path)) != 0)
-        return -1;
-    int fd = tcp_connect_timeout(host, port, 5);
-    if (fd < 0) return -1;
+    if (!url || !url[0] || !body) return -1;
 
-    char sig_hdr[160] = "";
+    char hdrs[512] = "Content-Type: application/json\r\n";
+    size_t hpos = strlen(hdrs);
+    if (extra_hdr && extra_hdr[0] && strchr(extra_hdr, ':') && !strpbrk(extra_hdr, "\r\n")) {
+        int n = snprintf(hdrs + hpos, sizeof(hdrs) - hpos, "%s\r\n", extra_hdr);
+        if (n > 0 && hpos + (size_t)n < sizeof(hdrs)) hpos += (size_t)n;
+    }
 #ifdef HAVE_OPENSSL
     if (hmac_secret && hmac_secret[0]) {
         unsigned char mac[32];
@@ -260,72 +238,28 @@ static int http_post_json(const char *url, const char *body,
             for (unsigned i = 0; i < mlen && i < 32; i++)
                 snprintf(hex + i * 2, 3, "%02x", mac[i]);
             hex[mlen * 2] = '\0';
-            snprintf(sig_hdr, sizeof(sig_hdr), "X-Ashwire-Signature: sha256=%s\r\n", hex);
+            snprintf(hdrs + hpos, sizeof(hdrs) - hpos, "X-Ashwire-Signature: sha256=%s\r\n", hex);
         }
     }
 #else
     (void)hmac_secret;
 #endif
 
-    char extra_line[160] = "";
-    if (extra_hdr && extra_hdr[0] && strchr(extra_hdr, ':') &&
-        !strpbrk(extra_hdr, "\r\n")) {
-        snprintf(extra_line, sizeof(extra_line), "%s\r\n", extra_hdr);
-    }
+    HttpsRequest rq;
+    memset(&rq, 0, sizeof(rq));
+    rq.method = "POST";
+    rq.url = url;
+    rq.headers = hdrs;
+    rq.body = body;
+    rq.allow_http = 1;
+    rq.timeout_ms = 5000;
+    rq.max_reply = 4096;
 
-    char req[4096];
-    int rlen = snprintf(req, sizeof(req),
-        "POST %s HTTP/1.1\r\n"
-        "Host: %s\r\n"
-        "User-Agent: Ashwire-SOC/1.0\r\n"
-        "Content-Type: application/json\r\n"
-        "Content-Length: %zu\r\n"
-        "%s%s"
-        "Connection: close\r\n\r\n%s",
-        path, host, strlen(body), extra_line, sig_hdr, body);
-    if (rlen <= 0 || rlen >= (int)sizeof(req)) { close(fd); return -1; }
-
-    char resp[512] = "";
-    int got = 0;
-    if (is_https) {
-#ifdef HAVE_OPENSSL
-        SSL_CTX *ctx = SSL_CTX_new(TLS_client_method());
-        if (!ctx) { close(fd); return -1; }
-        SSL_CTX_set_default_verify_paths(ctx);
-        SSL_CTX_set_verify(ctx, SSL_VERIFY_PEER, NULL);
-        SSL *ssl = SSL_new(ctx);
-        if (!ssl) { SSL_CTX_free(ctx); close(fd); return -1; }
-        SSL_set_tlsext_host_name(ssl, host);
-        struct in_addr ip4_chk;
-        struct in6_addr ip6_chk;
-        if (inet_pton(AF_INET, host, &ip4_chk) == 1 || inet_pton(AF_INET6, host, &ip6_chk) == 1)
-            X509_VERIFY_PARAM_set1_ip_asc(SSL_get0_param(ssl), host);
-        else
-            SSL_set1_host(ssl, host);
-        SSL_set_fd(ssl, fd);
-        if (SSL_connect(ssl) == 1 && SSL_get_verify_result(ssl) == X509_V_OK) {
-            if (SSL_write(ssl, req, rlen) == rlen) {
-                got = SSL_read(ssl, resp, (int)sizeof(resp) - 1);
-            }
-            SSL_shutdown(ssl);
-        }
-        SSL_free(ssl);
-        SSL_CTX_free(ctx);
-#else
-        close(fd);
-        return -1;
-#endif
-    } else {
-        if (send(fd, req, (size_t)rlen, MSG_NOSIGNAL) == rlen)
-            got = (int)recv(fd, resp, sizeof(resp) - 1, 0);
-    }
-    close(fd);
-    if (got <= 0) return -1;
-    resp[got] = '\0';
-    int code = 0;
-    if (sscanf(resp, "HTTP/%*d.%*d %d", &code) == 1 && code >= 200 && code < 300)
-        return 0;
-    return -1;
+    char *reply = NULL;
+    char err[128] = "";
+    int code = https_send(&rq, &reply, err, sizeof(err));
+    free(reply);
+    return (code >= 200 && code < 300) ? 0 : -1;
 }
 
 static void cef_esc_hdr(const char *in, char *out, size_t sz) {

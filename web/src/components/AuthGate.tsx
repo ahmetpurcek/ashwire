@@ -1,10 +1,13 @@
-import React, { useEffect, useState } from 'react';
+import React, { Suspense, lazy, useEffect, useState } from 'react';
 import { Activity, Download, Globe, Lock, Move3d, Radio, Shield, ShieldCheck } from 'lucide-react';
 import { api, ApiError, setCsrfToken } from '../lib/api';
 import type { AuthMe, SetupStatus } from '../lib/types';
 import { BrandMark } from './BrandMark';
-import { AuthCoreScene } from './AuthCoreScene';
 import { PASSWORD_HINT } from './AccountPanel';
+
+const AuthCoreScene = lazy(() =>
+  import('./AuthCoreScene').then((m) => ({ default: m.AuthCoreScene })),
+);
 
 interface AuthGateProps {
   me: AuthMe;
@@ -29,7 +32,9 @@ function AuthShowcase() {
       </div>
 
       <div className="auth-3d-wrap">
-        <AuthCoreScene />
+        <Suspense fallback={null}>
+          <AuthCoreScene />
+        </Suspense>
         <span className="auth-3d-hint">
           <Move3d size={14} strokeWidth={1.5} aria-hidden="true" />
           Drag to orbit · Scroll to zoom

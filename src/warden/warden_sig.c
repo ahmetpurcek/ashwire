@@ -1954,12 +1954,6 @@ int wardensig_ext_rule_get_meta(int idx, uint32_t *sid,
     return 0;
 }
 
-int wardensig_ext_rule_by_tag(int tag, const char **sig, const char **sev,
-                              double *score, int *request_only) {
-    if (tag >= 0) return -1;
-    return wardensig_ext_rule_get(-tag - 1, sig, sev, score, request_only);
-}
-
 int wardensig_ac_add_ext_rules(void) {
     int added = 0;
     for (int i = 0; i < g_ext_count; i++) {
@@ -3691,11 +3685,6 @@ void wardensig_beacon_reset(void) {
     behavior_beacon_reset();
 }
 
-int wardensig_beacon_observe(uint32_t src_ip, uint32_t dst_ip, uint16_t dport,
-                             double ts, char *desc, size_t desclen) {
-    return behavior_observe_beacon_ex(src_ip, dst_ip, dport, ts, 0, NULL, desc, desclen);
-}
-
 /* ==================================================================
  *  RESPONDER (LLMNR / NBT-NS / mDNS zehirleme) + SMB LATERAL
  * ================================================================== */
@@ -4260,8 +4249,13 @@ static WsExf *ws_exf_track(uint32_t src_ip, uint32_t dst_ip, int payload_len, do
 }
 
 static int ws_exf_large(const WsExf *e) {
-    return e->out_bytes >= WS_EXF_BYTES_HARD ||
-           (e->out_bytes >= WS_EXF_BYTES_MIN &&
+    uint64_t min_b = WS_EXF_BYTES_MIN;
+    behavior_get_params(NULL, NULL, &min_b);
+    if (min_b == 0) min_b = WS_EXF_BYTES_MIN;
+    uint64_t hard_b = min_b * 5ULL;
+    if (hard_b < WS_EXF_BYTES_HARD) hard_b = WS_EXF_BYTES_HARD;
+    return e->out_bytes >= hard_b ||
+           (e->out_bytes >= min_b &&
             e->out_bytes >= (uint64_t)WS_EXF_RATIO * (e->in_bytes + 1));
 }
 
@@ -4278,26 +4272,6 @@ int wardensig_exfil_step(uint32_t src_ip, uint32_t dst_ip, int payload_len,
     int rc = ws_exf_large(e) ? 2 : 1;
     pthread_mutex_unlock(&g_ws_state_lock);
     return rc;
-}
-
-int wardensig_exfil_observe(uint32_t src_ip, uint32_t dst_ip, int payload_len,
-                            double ts, char *desc, size_t desclen) {
-    pthread_mutex_lock(&g_ws_state_lock);
-    WsExf *e = ws_exf_track(src_ip, dst_ip, payload_len, ts);
-    if (!e || !ws_exf_large(e)) { pthread_mutex_unlock(&g_ws_state_lock); return 0; }
-    if (e->last_alert > 0 && ts - e->last_alert < WS_EXF_COOLDOWN) { pthread_mutex_unlock(&g_ws_state_lock); return 0; }
-    e->last_alert = ts;
-    uint64_t out_b = e->out_bytes, in_b = e->in_bytes;
-    double dur = ts - e->first;
-    pthread_mutex_unlock(&g_ws_state_lock);
-    if (desc && desclen)
-        snprintf(desc, desclen,
-                 "Anomalous outbound transfer: %.1f MB out / %.1f MB in "
-                 "(%.0fs window)",
-                 (double)out_b / (1024.0 * 1024.0),
-                 (double)in_b / (1024.0 * 1024.0),
-                 dur);
-    return 1;
 }
 
 /* ==================================================================

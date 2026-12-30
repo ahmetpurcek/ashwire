@@ -9,6 +9,7 @@
 #include "slot_index.h"
 #include "atlas.h"
 #include "app_config.h"
+#include "https_client.h"
 #include "demo.h"
 #include "device_risk.h"
 #include "warden.h"
@@ -553,97 +554,47 @@ static int at_json_num_field(const char *json, const char *key, long long *out) 
 }
 
 static int at_fetch_geoip_https(const char *ip, AtGeoEntry *out) {
-#ifndef HAVE_OPENSSL
-    (void)ip; (void)out;
-    return -1;
-#else
     if (!ip || !ip[0] || !out) return -1;
     /* Only allow safe IP characters (IPv4/IPv6 literal) in request path */
     for (const char *q = ip; *q; q++) {
         if (!isxdigit((unsigned char)*q) && *q != '.' && *q != ':') return -1;
     }
+    char url[128];
+    snprintf(url, sizeof(url), "https://ipwho.is/%.45s", ip);
 
-    struct addrinfo hints, *res = NULL;
-    memset(&hints, 0, sizeof(hints));
-    hints.ai_family = AF_UNSPEC;
-    hints.ai_socktype = SOCK_STREAM;
-    if (getaddrinfo("ipwho.is", "443", &hints, &res) != 0 || !res) return -1;
+    HttpsRequest rq;
+    memset(&rq, 0, sizeof(rq));
+    rq.method = "GET";
+    rq.url = url;
+    rq.timeout_ms = 4000;
+    rq.max_reply = 8192;
 
-    int fd = -1;
-    for (struct addrinfo *p = res; p; p = p->ai_next) {
-        fd = socket(p->ai_family, p->ai_socktype, p->ai_protocol);
-        if (fd < 0) continue;
-        struct timeval tv = { .tv_sec = 4, .tv_usec = 0 };
-        setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv));
-        setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &tv, sizeof(tv));
-        if (connect(fd, p->ai_addr, p->ai_addrlen) == 0) break;
-        close(fd);
-        fd = -1;
-    }
-    freeaddrinfo(res);
-    if (fd < 0) return -1;
-
-    SSL_CTX *ctx = SSL_CTX_new(TLS_client_method());
-    if (!ctx) { close(fd); return -1; }
-    SSL_CTX_set_default_verify_paths(ctx);
-    SSL_CTX_set_verify(ctx, SSL_VERIFY_PEER, NULL);
-    SSL *ssl = SSL_new(ctx);
-    if (!ssl) { SSL_CTX_free(ctx); close(fd); return -1; }
-    SSL_set_fd(ssl, fd);
-    SSL_set_tlsext_host_name(ssl, "ipwho.is");
-    SSL_set1_host(ssl, "ipwho.is");
-
+    char *body = NULL;
+    char err[128] = "";
+    int code = https_send(&rq, &body, err, sizeof(err));
     int ok = -1;
-    if (SSL_connect(ssl) == 1 && SSL_get_verify_result(ssl) == X509_V_OK) {
-        char req[256];
-        int rlen = snprintf(req, sizeof(req),
-            "GET /%.45s HTTP/1.1\r\n"
-            "Host: ipwho.is\r\n"
-            "User-Agent: Ashwire-Atlas/1.0\r\n"
-            "Accept: application/json\r\n"
-            "Accept-Encoding: identity\r\n"
-            "Connection: close\r\n\r\n", ip);
-        if (rlen > 0 && (size_t)rlen < sizeof(req) && SSL_write(ssl, req, rlen) > 0) {
-            char resp[4096];
-            size_t tot = 0;
-            while (tot < sizeof(resp) - 1) {
-                int n = SSL_read(ssl, resp + tot, (int)(sizeof(resp) - 1 - tot));
-                if (n <= 0) break;
-                tot += (size_t)n;
-            }
-            resp[tot] = '\0';
-            const char *body = strstr(resp, "\r\n\r\n");
-            if (body) {
-                body += 4;
-                if (strstr(body, "\"success\":true")) {
-                    char cc[8] = "", cn[32] = "";
-                    at_json_str_field(body, "country", cn, sizeof(cn));
-                    at_json_str_field(body, "country_code", cc, sizeof(cc));
-                    if (cn[0] && cc[0])
-                        snprintf(out->country, sizeof(out->country), "%.28s (%.4s)", cn, cc);
-                    else
-                        snprintf(out->country, sizeof(out->country), "%.39s", cn);
-                    at_json_str_field(body, "city", out->city, sizeof(out->city));
-                    at_json_str_field(body, "isp",  out->isp,  sizeof(out->isp));
-                    at_json_str_field(body, "org",  out->org,  sizeof(out->org));
-                    long long asn_num = 0;
-                    if (at_json_num_field(body, "asn", &asn_num) && asn_num > 0) {
-                        if (out->org[0])
-                            snprintf(out->asn, sizeof(out->asn), "AS%lld %.48s", asn_num, out->org);
-                        else
-                            snprintf(out->asn, sizeof(out->asn), "AS%lld", asn_num);
-                    }
-                    ok = 0;
-                }
-            }
+    if (code == 200 && body && strstr(body, "\"success\":true")) {
+        char cc[8] = "", cn[32] = "";
+        at_json_str_field(body, "country", cn, sizeof(cn));
+        at_json_str_field(body, "country_code", cc, sizeof(cc));
+        if (cn[0] && cc[0])
+            snprintf(out->country, sizeof(out->country), "%.28s (%.4s)", cn, cc);
+        else
+            snprintf(out->country, sizeof(out->country), "%.39s", cn);
+        at_json_str_field(body, "city", out->city, sizeof(out->city));
+        at_json_str_field(body, "isp",  out->isp,  sizeof(out->isp));
+        at_json_str_field(body, "org",  out->org,  sizeof(out->org));
+        long long asn_num = 0;
+        if (at_json_num_field(body, "asn", &asn_num) && asn_num > 0) {
+            if (out->org[0])
+                snprintf(out->asn, sizeof(out->asn), "AS%lld %.48s", asn_num, out->org);
+            else
+                snprintf(out->asn, sizeof(out->asn), "AS%lld", asn_num);
         }
+        ok = 0;
     }
-    SSL_shutdown(ssl);
-    SSL_free(ssl);
-    SSL_CTX_free(ctx);
-    close(fd);
+    free(body);
     return ok;
-#endif
 }
 
 /* Built-in offline GeoIP / ASN prefix fallback so ATLAS works out-of-the-box
@@ -880,211 +831,17 @@ int atlas_geoip_lookup_offline(const char *ip, char *country, size_t csz,
 }
 
 #ifdef HAVE_OPENSSL
-static int at_extract_location(const char *hdr, const char *hdr_end,
-                               char *out, size_t osz) {
-    const char *p = hdr;
-    while (p < hdr_end) {
-        const char *nl = (const char *)memchr(p, '\n', (size_t)(hdr_end - p));
-        size_t ll = nl ? (size_t)(nl - p) : (size_t)(hdr_end - p);
-        if (ll > 9 && strncasecmp(p, "Location:", 9) == 0) {
-            const char *v = p + 9;
-            const char *ve = p + ll;
-            while (v < ve && (*v == ' ' || *v == '\t')) v++;
-            while (ve > v && (ve[-1] == '\r' || ve[-1] == '\n' || ve[-1] == ' ')) ve--;
-            size_t vl = (size_t)(ve - v);
-            if (vl == 0 || vl >= osz) return -1;
-            memcpy(out, v, vl);
-            out[vl] = '\0';
-            return 0;
-        }
-        if (!nl) break;
-        p = nl + 1;
-    }
-    return -1;
-}
-
-typedef struct {
-    int    state; /* 0=size line, 1=data, 2=trailing CRLF, 3=done, -1=err */
-    size_t rem;
-    char   line[32];
-    int    llen;
-    size_t written;
-} AtChunkDec;
-
-static int at_chunk_write(AtChunkDec *cd, const unsigned char *data, size_t len, FILE *fp) {
-    size_t i = 0;
-    while (i < len && cd->state >= 0 && cd->state != 3) {
-        if (cd->state == 0) {
-            unsigned char c = data[i++];
-            if (c == '\n') {
-                cd->line[cd->llen] = '\0';
-                char *endp = NULL;
-                unsigned long sz = strtoul(cd->line, &endp, 16);
-                if (endp == cd->line) { cd->state = -1; return -1; }
-                cd->llen = 0;
-                if (sz == 0) { cd->state = 3; break; }
-                cd->rem = (size_t)sz;
-                cd->state = 1;
-            } else if (c != '\r') {
-                if (cd->llen + 1 < (int)sizeof(cd->line)) cd->line[cd->llen++] = (char)c;
-            }
-        } else if (cd->state == 1) {
-            size_t take = (len - i < cd->rem) ? (len - i) : cd->rem;
-            cd->written += fwrite(data + i, 1, take, fp);
-            i += take;
-            cd->rem -= take;
-            if (cd->rem == 0) cd->state = 2;
-        } else if (cd->state == 2) {
-            unsigned char c = data[i++];
-            if (c == '\n') cd->state = 0;
-        }
-    }
-    return (cd->state < 0) ? -1 : 0;
-}
-
-static int at_hdr_is_chunked(const char *hdr, const char *hdr_end) {
-    const char *p = hdr;
-    while (p < hdr_end) {
-        const char *nl = (const char *)memchr(p, '\n', (size_t)(hdr_end - p));
-        size_t ll = nl ? (size_t)(nl - p) : (size_t)(hdr_end - p);
-        if (ll > 18 && strncasecmp(p, "Transfer-Encoding:", 18) == 0) {
-            char val[64];
-            size_t vl = ll - 18 < sizeof(val) - 1 ? ll - 18 : sizeof(val) - 1;
-            memcpy(val, p + 18, vl);
-            val[vl] = '\0';
-            if (at_ci_contains(val, "chunked")) return 1;
-        }
-        if (!nl) break;
-        p = nl + 1;
-    }
-    return 0;
-}
-
-static int at_https_download_file_depth(const char *host, const char *path,
-                                        const char *dest_path, int depth) {
-    if (depth > 5 || !host || !host[0] || !path || path[0] != '/') return -1;
-
-    struct addrinfo hints, *res = NULL;
-    memset(&hints, 0, sizeof(hints));
-    hints.ai_family = AF_UNSPEC;
-    hints.ai_socktype = SOCK_STREAM;
-    if (getaddrinfo(host, "443", &hints, &res) != 0 || !res) return -1;
-    int fd = -1;
-    for (struct addrinfo *p = res; p; p = p->ai_next) {
-        fd = socket(p->ai_family, p->ai_socktype, p->ai_protocol);
-        if (fd < 0) continue;
-        struct timeval tv = { 12, 0 };
-        setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv));
-        setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &tv, sizeof(tv));
-        if (connect(fd, p->ai_addr, p->ai_addrlen) == 0) break;
-        close(fd); fd = -1;
-    }
-    freeaddrinfo(res);
-    if (fd < 0) return -1;
-
-    SSL_CTX *ctx = SSL_CTX_new(TLS_client_method());
-    if (!ctx) { close(fd); return -1; }
-    SSL_CTX_set_default_verify_paths(ctx);
-    SSL_CTX_set_verify(ctx, SSL_VERIFY_PEER, NULL);
-    SSL *ssl = SSL_new(ctx);
-    if (!ssl) { SSL_CTX_free(ctx); close(fd); return -1; }
-    SSL_set_fd(ssl, fd);
-    SSL_set_tlsext_host_name(ssl, host);
-    SSL_set1_host(ssl, host);
-    if (SSL_connect(ssl) != 1 || SSL_get_verify_result(ssl) != X509_V_OK) {
-        SSL_free(ssl); SSL_CTX_free(ctx); close(fd);
-        return -1;
-    }
-
-    char req[1024];
-    int rlen = snprintf(req, sizeof(req),
-        "GET %s HTTP/1.1\r\nHost: %s\r\nUser-Agent: Ashwire/1.0\r\n"
-        "Accept: */*\r\nAccept-Encoding: identity\r\nConnection: close\r\n\r\n",
-        path, host);
-    if (rlen <= 0 || (size_t)rlen >= sizeof(req) || SSL_write(ssl, req, rlen) <= 0) {
-        SSL_free(ssl); SSL_CTX_free(ctx); close(fd);
-        return -1;
-    }
-
-    FILE *fp = NULL;
-    char hdr[4096];
-    char redir_loc[512] = "";
-    int hlen = 0, body_started = 0, status_code = 0, is_chunked = 0;
-    AtChunkDec cdec;
-    memset(&cdec, 0, sizeof(cdec));
-    size_t total_written = 0;
-    unsigned char buf[16384];
-    for (;;) {
-        int n = SSL_read(ssl, buf, sizeof(buf));
-        if (n <= 0) break;
-        if (!body_started) {
-            int take = (hlen + n < (int)sizeof(hdr) - 1) ? n : ((int)sizeof(hdr) - 1 - hlen);
-            memcpy(hdr + hlen, buf, (size_t)take);
-            hlen += take;
-            hdr[hlen] = '\0';
-            char *sep = strstr(hdr, "\r\n\r\n");
-            if (sep) {
-                if (strncmp(hdr, "HTTP/1.", 7) == 0 && hlen >= 12)
-                    status_code = atoi(hdr + 9);
-                if (status_code == 301 || status_code == 302 || status_code == 303 ||
-                    status_code == 307 || status_code == 308) {
-                    at_extract_location(hdr, sep, redir_loc, sizeof(redir_loc));
-                    break;
-                }
-                if (status_code != 200) break;
-                is_chunked = at_hdr_is_chunked(hdr, sep);
-                fp = fopen(dest_path, "wb");
-                if (!fp) break;
-                body_started = 1;
-                size_t hdr_bytes = (size_t)(sep - hdr) + 4;
-                if ((size_t)hlen > hdr_bytes) {
-                    size_t rem = (size_t)hlen - hdr_bytes;
-                    if (is_chunked) at_chunk_write(&cdec, (const unsigned char *)(hdr + hdr_bytes), rem, fp);
-                    else total_written += fwrite(hdr + hdr_bytes, 1, rem, fp);
-                }
-                if (n > take) {
-                    if (is_chunked) at_chunk_write(&cdec, buf + take, (size_t)(n - take), fp);
-                    else total_written += fwrite(buf + take, 1, (size_t)(n - take), fp);
-                }
-            }
-        } else if (fp) {
-            if (is_chunked) {
-                if (at_chunk_write(&cdec, buf, (size_t)n, fp) != 0) break;
-            } else {
-                total_written += fwrite(buf, 1, (size_t)n, fp);
-            }
-        }
-    }
-    if (is_chunked) total_written = cdec.written;
-    if (fp) fclose(fp);
-    SSL_shutdown(ssl); SSL_free(ssl); SSL_CTX_free(ctx); close(fd);
-
-    if (redir_loc[0]) {
-        if (strncasecmp(redir_loc, "https://", 8) == 0) {
-            const char *hstart = redir_loc + 8;
-            const char *slash = strchr(hstart, '/');
-            char nhost[256], npath[512];
-            size_t hl = slash ? (size_t)(slash - hstart) : strlen(hstart);
-            if (hl == 0 || hl >= sizeof(nhost)) return -1;
-            memcpy(nhost, hstart, hl);
-            nhost[hl] = '\0';
-            snprintf(npath, sizeof(npath), "%s", slash ? slash : "/");
-            return at_https_download_file_depth(nhost, npath, dest_path, depth + 1);
-        } else if (redir_loc[0] == '/') {
-            return at_https_download_file_depth(host, redir_loc, dest_path, depth + 1);
-        }
-        return -1;
-    }
-
-    if (status_code != 200 || total_written < 1024 || (is_chunked && cdec.state != 3)) {
+static int at_https_download_file(const char *host, const char *path, const char *dest_path) {
+    if (!host || !host[0] || !path || path[0] != '/' || !dest_path) return -1;
+    char url[1024], err[128] = "";
+    snprintf(url, sizeof(url), "https://%s%s", host, path);
+    if (https_download_file(url, dest_path, 12000, err, sizeof(err)) != 0) return -1;
+    struct stat st;
+    if (stat(dest_path, &st) != 0 || st.st_size < 1024) {
         unlink(dest_path);
         return -1;
     }
     return 0;
-}
-
-static int at_https_download_file(const char *host, const char *path, const char *dest_path) {
-    return at_https_download_file_depth(host, path, dest_path, 0);
 }
 #endif
 

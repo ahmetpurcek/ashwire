@@ -2863,39 +2863,3 @@ int dossier_export_report(const DossierSnapshot *snap,
     if (out_path && out_path_sz) snprintf(out_path, out_path_sz, "%s", full);
     return rc;
 }
-
-/* ===== Olusturulan HTML/Raporu Tarayicida Ac (Non-blocking, double-fork, sudo-safe) ===== */
-int dossier_open_in_browser(const char *path) {
-    if (!path || !path[0]) return -1;
-    pid_t pid = fork();
-    if (pid < 0) return -1;
-    if (pid == 0) {
-        setsid();
-        pid_t gp = fork();
-        if (gp != 0) _exit(0);
-        /* sudo altindaysa gercek kullanici oturumuna dus */
-        if (geteuid() == 0) {
-            const char *su = getenv("SUDO_USER");
-            if (su && su[0] && strcmp(su, "root") != 0) {
-                struct passwd *pw = getpwnam(su);
-                if (pw) {
-                    if (setgid(pw->pw_gid) == 0 && setuid(pw->pw_uid) == 0) {
-                        setenv("HOME", pw->pw_dir, 1);
-                        setenv("USER", pw->pw_name, 1);
-                    }
-                }
-            }
-        }
-        int devnull = open("/dev/null", O_RDWR);
-        if (devnull >= 0) {
-            dup2(devnull, STDIN_FILENO);
-            dup2(devnull, STDOUT_FILENO);
-            dup2(devnull, STDERR_FILENO);
-            if (devnull > 2) close(devnull);
-        }
-        execlp("xdg-open", "xdg-open", path, (char *)NULL);
-        _exit(127);
-    }
-    waitpid(pid, NULL, 0);
-    return 0;
-}

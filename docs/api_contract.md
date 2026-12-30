@@ -97,7 +97,6 @@
 | | `POST /api/ai/chat` · `POST /api/ai/execute-action` | Auth/Admin | Context-aware chat with tool calling, signed 1-click action proposals & NL-to-SIPHON filter |
 | | `GET/PUT /api/settings` | Auth/Admin | Retention, GeoIP online, Arbiter restore, capture mode, `auto_update`; `abusech_key` is write-only (`abusech_key_set` tells whether one is saved, `""` removes it) |
 | | `GET/PUT /api/notifications` · `POST .../test` | Admin | Telegram, Slack, Discord, Webhook, SMTP (STARTTLS/AUTH), Syslog, JSONL |
-| | `GET/POST /api/license` | Auth/Admin | Offline Ed25519 license status & activation |
 
 ## Real-Time WebSocket (`WSS /ws/live`)
 - Authenticated via `ashwire_sid` session cookie on upgrade.

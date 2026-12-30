@@ -114,9 +114,6 @@ int  behavior_observe_beacon_ex(uint32_t src_ip, uint32_t dst_ip, uint16_t dport
                                 const char *sni_or_domain,
                                 char *desc, size_t desclen);
 
-int  behavior_observe_beacon(uint32_t src_ip, uint32_t dst_ip, uint16_t dport,
-                             double ts, char *desc, size_t desclen);
-
 /* Daily upload volume of one device: how much it sent out of the network today
  * and on its busiest finished day. */
 typedef struct {

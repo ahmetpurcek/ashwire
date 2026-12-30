@@ -65,7 +65,6 @@ export interface SystemStatus {
   storage_ready: boolean;
   db_bytes: number;
   ws_clients: number;
-  license_tier: string;
   restore?: RestoreReport;
 }
 

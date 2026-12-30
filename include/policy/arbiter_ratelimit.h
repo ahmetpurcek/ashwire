@@ -63,17 +63,12 @@ void arbiter_ratelimit_cleanup(void);   /* tum tc/iptables kurallarini sok */
  * arbiter_ratelimit_set: 0 (ARB_RL_OK) veya negatif ARB_RL_ERR_* dondurur.
  *   Uygulama basarisiz olsa bile istenen degerler tabloda kalir (applied=0,
  *   error != 0) ki arayuz hatayi gosterebilsin.
- * arbiter_ratelimit_apply_bulk: tum IP'ler basariliysa ARB_RL_OK, aksi
- *   halde ilk hata kodu (her kaydin kendi error alani ayrica doludur).
  */
 int  arbiter_ratelimit_set(const char *ip, int down_kbps, int up_kbps);
 int  arbiter_ratelimit_get(const char *ip, ArbiterRateLimitRule *out);
 void arbiter_ratelimit_remove(const char *ip);
 void arbiter_ratelimit_clear_all(void);
 int  arbiter_ratelimit_list(ArbiterRateLimitRule *out, int max, int *count);
-int  arbiter_ratelimit_apply_bulk(const char **ips, int count,
-                                  int down_kbps, int up_kbps);
-void arbiter_ratelimit_remove_bulk(const char **ips, int count);
 
 /* Arayuzde gosterilecek kisa Turkce hata metni. */
 const char *arbiter_ratelimit_strerror(int code);

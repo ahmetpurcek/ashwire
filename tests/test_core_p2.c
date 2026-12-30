@@ -1,30 +1,10 @@
 #include "oui_db.h"
 #include "app_config.h"
 #include "ai_analyst.h"
-#include "license.h"
 #include "platform.h"
 #include <assert.h>
 #include <stdio.h>
 #include <string.h>
-
-#ifdef HAVE_OPENSSL
-#include <openssl/evp.h>
-
-static void b64_enc(const unsigned char *in, size_t len, char *out) {
-    static const char tbl[] = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
-    size_t j = 0;
-    for (size_t i = 0; i < len; i += 3) {
-        unsigned v = (unsigned)in[i] << 16;
-        if (i + 1 < len) v |= (unsigned)in[i + 1] << 8;
-        if (i + 2 < len) v |= (unsigned)in[i + 2];
-        out[j++] = tbl[(v >> 18) & 63];
-        out[j++] = tbl[(v >> 12) & 63];
-        out[j++] = (i + 1 < len) ? tbl[(v >> 6) & 63] : '=';
-        out[j++] = (i + 2 < len) ? tbl[v & 63] : '=';
-    }
-    out[j] = '\0';
-}
-#endif
 
 int main(void) {
     platform_init();
@@ -52,43 +32,8 @@ int main(void) {
     assert(strstr(flt, "dns") != NULL);
     assert(strstr(flt, "tcp.flags.rst") != NULL);
 
-    /* 4) Offline Ed25519 License verification (valid + tampered + expired) */
-#ifdef HAVE_OPENSSL
-    EVP_PKEY_CTX *pctx = EVP_PKEY_CTX_new_id(EVP_PKEY_ED25519, NULL);
-    EVP_PKEY *kp = NULL;
-    assert(pctx && EVP_PKEY_keygen_init(pctx) == 1 && EVP_PKEY_keygen(pctx, &kp) == 1);
-    EVP_PKEY_CTX_free(pctx);
-
-    unsigned char pub[32];
-    size_t publen = sizeof(pub);
-    assert(EVP_PKEY_get_raw_public_key(kp, pub, &publen) == 1 && publen == 32);
-
-    const char *pay = "tier=PRO;holder=Alice Sec;email=alice@example.com;exp=2099-12-31";
-    unsigned char sig[64];
-    size_t siglen = sizeof(sig);
-    EVP_MD_CTX *mctx = EVP_MD_CTX_new();
-    assert(EVP_DigestSignInit(mctx, NULL, NULL, NULL, kp) == 1);
-    assert(EVP_DigestSign(mctx, sig, &siglen, (const unsigned char *)pay, strlen(pay)) == 1);
-    EVP_MD_CTX_free(mctx);
-
-    char pb64[256], sb64[160], key[512];
-    b64_enc((const unsigned char *)pay, strlen(pay), pb64);
-    b64_enc(sig, siglen, sb64);
-    snprintf(key, sizeof(key), "ASHW-%s.%s", pb64, sb64);
-
-    LicenseInfo info;
-    assert(license_verify_raw(key, pub, &info) == 0);
-    assert(info.tier == LIC_TIER_PRO);
-    assert(strcmp(info.holder, "Alice Sec") == 0);
-
-    /* Tamper signature -> must reject */
-    key[strlen(key) - 2] ^= 1;
-    assert(license_verify_raw(key, pub, &info) != 0);
-    EVP_PKEY_free(kp);
-#endif
-
     oui_db_cleanup();
     platform_cleanup();
-    printf("[PASS] test_core_p2 (OUI + config/severity + NL filter + Ed25519 license)\n");
+    printf("[PASS] test_core_p2 (OUI + config/severity + NL filter)\n");
     return 0;
 }

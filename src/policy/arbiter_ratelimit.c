@@ -640,25 +640,6 @@ int arbiter_ratelimit_list(ArbiterRateLimitRule *out, int max, int *count) {
     return n;
 }
 
-int arbiter_ratelimit_apply_bulk(const char **ips, int count,
-                                 int down_kbps, int up_kbps) {
-    if (!ips || count <= 0) return ARB_RL_ERR_ARGS;
-    int first = ARB_RL_OK;
-    for (int i = 0; i < count; i++) {
-        if (!ips[i] || !ips[i][0]) continue;
-        int rc = arbiter_ratelimit_set(ips[i], down_kbps, up_kbps);
-        if (rc != ARB_RL_OK && first == ARB_RL_OK) first = rc;
-    }
-    return first;
-}
-
-void arbiter_ratelimit_remove_bulk(const char **ips, int count) {
-    if (!ips || count <= 0) return;
-    for (int i = 0; i < count; i++) {
-        if (ips[i] && ips[i][0]) arbiter_ratelimit_remove(ips[i]);
-    }
-}
-
 const char *arbiter_ratelimit_strerror(int code) {
     switch (code) {
     case ARB_RL_OK:           return "ok";

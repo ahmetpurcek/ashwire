@@ -15,7 +15,6 @@
 #include "engine_runtime.h"
 #include "restore.h"
 #include "flow_collector.h"
-#include "license.h"
 #include "notifier.h"
 #include "oui_db.h"
 #include "platform.h"
@@ -228,7 +227,6 @@ void lab_engine_start(void) {
     aegis_init();
     dossier_init();
     notifier_init();
-    license_init();
     ai_analyst_init();
     ai_llm_init();
     probe_client_init();

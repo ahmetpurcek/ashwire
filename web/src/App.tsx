@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react';
+import { Suspense, lazy, useCallback, useEffect, useState } from 'react';
 import {
   Activity,
   Bot,
@@ -29,15 +29,16 @@ import { RestoreNotice } from './components/RestoreNotice';
 import { REDIRECT_RISK, devicesText, useConfirm } from './components/ConfirmContext';
 import { useToast } from './components/ToastContext';
 import { OverviewPage } from './pages/OverviewPage';
-import { AtlasPage } from './pages/AtlasPage';
-import { WardenPage } from './pages/WardenPage';
-import { SensorsPage } from './pages/SensorsPage';
-import { SiphonPage } from './pages/SiphonPage';
-import { SonarPage } from './pages/SonarPage';
-import { ArbiterPage } from './pages/ArbiterPage';
-import { AegisPage } from './pages/AegisPage';
-import { ReportsPage } from './pages/ReportsPage';
-import { SettingsPage } from './pages/SettingsPage';
+
+const AtlasPage = lazy(() => import('./pages/AtlasPage').then((m) => ({ default: m.AtlasPage })));
+const WardenPage = lazy(() => import('./pages/WardenPage').then((m) => ({ default: m.WardenPage })));
+const SensorsPage = lazy(() => import('./pages/SensorsPage').then((m) => ({ default: m.SensorsPage })));
+const SiphonPage = lazy(() => import('./pages/SiphonPage').then((m) => ({ default: m.SiphonPage })));
+const SonarPage = lazy(() => import('./pages/SonarPage').then((m) => ({ default: m.SonarPage })));
+const ArbiterPage = lazy(() => import('./pages/ArbiterPage').then((m) => ({ default: m.ArbiterPage })));
+const AegisPage = lazy(() => import('./pages/AegisPage').then((m) => ({ default: m.AegisPage })));
+const ReportsPage = lazy(() => import('./pages/ReportsPage').then((m) => ({ default: m.ReportsPage })));
+const SettingsPage = lazy(() => import('./pages/SettingsPage').then((m) => ({ default: m.SettingsPage })));
 
 export type NavKey =
   | 'dashboard'
@@ -453,18 +454,20 @@ export function App() {
         <main className="page-viewport">
           <RestoreNotice report={status?.restore} uptimeSec={status?.uptime_sec ?? 0} />
           <div key={page} className="page-stage-view">
-            {page === 'dashboard' && <OverviewPage status={status} isAdmin={isAdmin} onNavigate={handleNavigate} />}
-            {page === 'atlas' && <AtlasPage status={status} isAdmin={isAdmin} onNavigate={handleNavigate} />}
-            {page === 'warden' && <WardenPage isAdmin={isAdmin} param={param} onNavigate={handleNavigate} onAskAi={handleAskAi} />}
-            {page === 'sensors' && <SensorsPage isAdmin={isAdmin} />}
-            {page === 'siphon' && <SiphonPage status={status} isAdmin={isAdmin} initialFilter={param} confirmStart={confirmStart} />}
-            {page === 'sonar' && <SonarPage isAdmin={isAdmin} initialTarget={param} />}
-            {page === 'arbiter' && <ArbiterPage isAdmin={isAdmin} />}
-            {page === 'aegis' && <AegisPage isAdmin={isAdmin} />}
-            {page === 'dossier' && (
-              <ReportsPage isAdmin={isAdmin} initialTarget={param} onNavigate={handleNavigate} onAskAi={handleAskAi} />
-            )}
-            {page === 'settings' && <SettingsPage status={status} isAdmin={isAdmin} me={me} param={param} onAccountChanged={loadAuth} />}
+            <Suspense fallback={<div className="panel muted">Loading view...</div>}>
+              {page === 'dashboard' && <OverviewPage status={status} isAdmin={isAdmin} onNavigate={handleNavigate} />}
+              {page === 'atlas' && <AtlasPage status={status} isAdmin={isAdmin} onNavigate={handleNavigate} />}
+              {page === 'warden' && <WardenPage isAdmin={isAdmin} param={param} onNavigate={handleNavigate} onAskAi={handleAskAi} />}
+              {page === 'sensors' && <SensorsPage isAdmin={isAdmin} />}
+              {page === 'siphon' && <SiphonPage status={status} isAdmin={isAdmin} initialFilter={param} confirmStart={confirmStart} />}
+              {page === 'sonar' && <SonarPage isAdmin={isAdmin} initialTarget={param} />}
+              {page === 'arbiter' && <ArbiterPage isAdmin={isAdmin} />}
+              {page === 'aegis' && <AegisPage isAdmin={isAdmin} />}
+              {page === 'dossier' && (
+                <ReportsPage isAdmin={isAdmin} initialTarget={param} onNavigate={handleNavigate} onAskAi={handleAskAi} />
+              )}
+              {page === 'settings' && <SettingsPage status={status} isAdmin={isAdmin} me={me} param={param} onAccountChanged={loadAuth} />}
+            </Suspense>
           </div>
         </main>
       </div>
