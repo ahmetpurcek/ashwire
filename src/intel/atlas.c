@@ -50,8 +50,6 @@
 #define AT_HOST_CAP    ATLAS_MAX_RATES
 #define AT_FLOW_CAP    4096
 #define AT_EXT_CAP     128
-#define AT_QPULSE_CAP  128
-#define AT_POS_CAP     1024
 #define AT_DNS_MAP_CAP 512
 #define AT_RDNS_CAP    256
 #define AT_GEO_CAP     128
@@ -127,20 +125,7 @@ typedef struct {
     char   org[48];
 } AtGeoEntry;
 
-typedef struct {
-    char  src_key[96];
-    char  dst_key[96];
-    char  proto[16];
-    float size;
-    int   is_threat;
-} AtQueuedPulse;
 
-typedef struct {
-    char  key[128];
-    float x, y, z;
-    float vx, vy, vz;
-    int   valid;
-} AtPosCache;
 
 static platform_mutex_t g_at_lock;
 static pthread_mutex_t  g_at_map_lock = PTHREAD_MUTEX_INITIALIZER;   /* one map at a time: atlas_update() works on statics */
@@ -177,14 +162,10 @@ static _Atomic int       g_enrich_stop = 0;
 static int               g_enrich_started = 0;
 static platform_thread_t g_enrich_thr;
 
-static AtQueuedPulse g_at_qpulses[AT_QPULSE_CAP];
-static int           g_at_qpulse_head = 0;
-static int           g_at_qpulse_tail = 0;
-
 static double        g_at_last_host_rate_ts = 0.0;
 static double        g_at_last_flow_rate_ts = 0.0;
 
-/* Kalici 3D pozisyon, sabit dis-hedef yuvasi & aktif nabiz listesi (GUI thread'i) */
+/* Dis hedefler listede yerini korur (GUI thread'i) */
 typedef struct {
     int      occupied;
     char     key[128];
@@ -199,10 +180,6 @@ static const int AT_EXT_SLOT_ORDER[ATLAS_MAX_EXT] = {
 };
 
 static AtExtSlot     g_ext_slots[ATLAS_MAX_EXT];
-static AtPosCache    g_pos_cache[AT_POS_CAP];
-static SlotIndex     g_pos_ix;
-static AtlasPulse    g_live_pulses[ATLAS_MAX_PULSES];
-static double        g_ambient_ts = 0.0;
 
 /* ===== Yardimcilar ===== */
 static double at_now_sec(void) {
@@ -295,11 +272,18 @@ static int at_ci_contains(const char *hay, const char *needle) {
     return 0;
 }
 
+/* Names that only exist inside a network. Never a place on the internet. */
+static int at_ends_with(const char *s, const char *end) {
+    size_t n = strlen(s), k = strlen(end);
+    return n >= k && strcasecmp(s + n - k, end) == 0;
+}
+
 static int at_is_local_dns_noise(const char *dom) {
     if (!dom || !dom[0]) return 0;
     return at_ci_contains(dom, ".in-addr.arpa") ||
            at_ci_contains(dom, ".ip6.arpa") ||
-           at_ci_contains(dom, ".local");
+           at_ends_with(dom, ".local") || at_ends_with(dom, ".lan") || at_ends_with(dom, ".home.arpa") ||
+           at_ends_with(dom, ".internal") || at_ends_with(dom, ".localdomain") || !strchr(dom, '.');
 }
 
 /* ===== Cevrimdisi Bulut / CDN / Organizasyon & Servis Siniflandirici ===== */
@@ -1102,36 +1086,17 @@ static void at_ext_note_peer_port_locked(AtExtEntry *e, const char *lan_ip, int 
     }
 }
 
-static void at_queue_pulse_locked(const char *src_k, const char *dst_k,
-                                  const char *proto, int pkt_len, int is_threat) {
-    int next = (g_at_qpulse_head + 1) % AT_QPULSE_CAP;
-    if (next == g_at_qpulse_tail) return;
-    AtQueuedPulse *qp = &g_at_qpulses[g_at_qpulse_head];
-    snprintf(qp->src_key, sizeof(qp->src_key), "%.95s", src_k ? src_k : "");
-    snprintf(qp->dst_key, sizeof(qp->dst_key), "%.95s", dst_k ? dst_k : "");
-    snprintf(qp->proto, sizeof(qp->proto), "%.15s", (proto && proto[0]) ? proto : "TCP");
-    float s = (float)pkt_len / 1500.0f;
-    if (s < 0.25f) s = 0.25f;
-    if (s > 1.0f)  s = 1.0f;
-    qp->size = s;
-    qp->is_threat = is_threat;
-    g_at_qpulse_head = next;
-}
-
 /* ===== Public API: yasam dongusu ===== */
 void atlas_init(void) {
     if (g_at_inited) return;
     at_mmdb_load_once();
-    if (slotidx_init(&g_at_host_ix, AT_HOST_CAP) != 0 || slotidx_init(&g_at_flow_ix, AT_FLOW_CAP) != 0 ||
-        slotidx_init(&g_pos_ix, AT_POS_CAP) != 0) return;
+    if (slotidx_init(&g_at_host_ix, AT_HOST_CAP) != 0 || slotidx_init(&g_at_flow_ix, AT_FLOW_CAP) != 0) return;
     platform_mutex_init(&g_at_lock);
     g_at_inited = 1;
     double t0 = at_now_sec();
     g_at_last_host_rate_ts = t0;
     g_at_last_flow_rate_ts = t0;
-    memset(g_live_pulses, 0, sizeof(g_live_pulses));
     memset(g_ext_slots, 0, sizeof(g_ext_slots));
-    slotidx_clear(&g_pos_ix);
     g_enrich_stop = 0;
     if (platform_thread_create(&g_enrich_thr, at_enrich_worker, NULL) == 0) {
         g_enrich_started = 1;
@@ -1148,7 +1113,6 @@ void atlas_cleanup(void) {
     platform_mutex_destroy(&g_at_lock);
     slotidx_free(&g_at_host_ix);
     slotidx_free(&g_at_flow_ix);
-    slotidx_free(&g_pos_ix);
     if (g_at_mmdb) { atlas_mmdb_close(g_at_mmdb); g_at_mmdb = NULL; }
     g_at_mmdb_tried = 0;
     g_at_inited = 0;
@@ -1160,10 +1124,7 @@ void atlas_reset_traffic(void) {
     slotidx_clear(&g_at_host_ix);
     slotidx_clear(&g_at_flow_ix);
     g_at_ext_n = 0;
-    g_at_qpulse_head = 0;
-    g_at_qpulse_tail = 0;
     platform_mutex_unlock(&g_at_lock);
-    memset(g_live_pulses, 0, sizeof(g_live_pulses));
     memset(g_ext_slots, 0, sizeof(g_ext_slots));
 }
 
@@ -1298,7 +1259,6 @@ void atlas_ingest_packet(const PacketRecord *pkt) {
             snprintf(f->proto, sizeof(f->proto), "%.15s", proto);
             f->last_ts = now;
         }
-        at_queue_pulse_locked(src_key, dst_key, proto, (int)plen, 0);
     } else if (src_priv && !dst_priv) {
         const char *dom = at_is_local_dns_noise(pkt->app_domain) ? "" : pkt->app_domain;
         if (dom[0]) at_dns_map_put_locked(dst_key, dom, now);
@@ -1316,8 +1276,6 @@ void atlas_ingest_packet(const PacketRecord *pkt) {
             at_ext_note_peer_port_locked(e, src_key, dport);
             e->last_ts = now;
             if (!e->domain[0]) at_queue_rdns_locked(dst_key);
-            at_queue_pulse_locked(src_key, "WAN", proto, (int)plen, 0);
-            at_queue_pulse_locked("WAN", e->key, proto, (int)plen, 0);
         }
     } else if (!src_priv && dst_priv) {
         const char *dom = at_is_local_dns_noise(pkt->app_domain) ? "" : pkt->app_domain;
@@ -1336,32 +1294,13 @@ void atlas_ingest_packet(const PacketRecord *pkt) {
             at_ext_note_peer_port_locked(e, dst_key, sport);
             e->last_ts = now;
             if (!e->domain[0]) at_queue_rdns_locked(src_key);
-            at_queue_pulse_locked("WAN", dst_key, proto, (int)plen, 0);
         }
     }
 
     platform_mutex_unlock(&g_at_lock);
 }
 
-/* ===== Pozisyon onbellegi & Graf yardimcilari ===== */
-static AtPosCache *at_pos_find_or_add(const char *key, float init_x,
-                                      float init_y, float init_z) {
-    uint32_t h = slotidx_hash_str(key);
-    int i = slotidx_first(&g_pos_ix, h);
-    while (i >= 0 && strcmp(g_pos_cache[i].key, key) != 0) i = slotidx_next(&g_pos_ix, i);
-    if (i >= 0) {
-        slotidx_touch(&g_pos_ix, i);
-        return &g_pos_cache[i];
-    }
-    if (!g_pos_ix.bucket) return NULL;
-    AtPosCache *p = &g_pos_cache[slotidx_take(&g_pos_ix, h)];
-    memset(p, 0, sizeof(*p));
-    snprintf(p->key, sizeof(p->key), "%s", key);
-    p->x = init_x; p->y = init_y; p->z = init_z;
-    p->valid = 1;
-    return p;
-}
-
+/* ===== Graf yardimcilari ===== */
 static int at_find_node(const AtlasGraph *g, const char *key) {
     for (int i = 0; i < g->node_count; i++)
         if (strcmp(g->nodes[i].key, key) == 0) return i;
@@ -1453,28 +1392,24 @@ static int at_pick_devices(const ScanResults *scan, const DeviceRisk *risks, con
 }
 
 static void at_update(const ScanResults *, const char[][MAX_IP_LEN], int, int, const char *, int,
-                      AtlasLayoutMode, float, AtlasGraph *);
+                      AtlasGraph *);
 
 /* ===== Ana guncelleme & tum motorlarin fuzyonu ===== */
 void atlas_update(const ScanResults *scan,
                   const char mon_ips[][MAX_IP_LEN], int mon_count,
                   int capture_all, const char *capture_ip,
-                  int show_external, AtlasLayoutMode layout,
-                  float dt, AtlasGraph *out) {
+                  int show_external, AtlasGraph *out) {
     pthread_mutex_lock(&g_at_map_lock);
-    at_update(scan, mon_ips, mon_count, capture_all, capture_ip, show_external, layout, dt, out);
+    at_update(scan, mon_ips, mon_count, capture_all, capture_ip, show_external, out);
     pthread_mutex_unlock(&g_at_map_lock);
 }
 
 static void at_update(const ScanResults *scan,
                   const char mon_ips[][MAX_IP_LEN], int mon_count,
                   int capture_all, const char *capture_ip,
-                  int show_external, AtlasLayoutMode layout,
-                  float dt, AtlasGraph *out) {
+                  int show_external, AtlasGraph *out) {
     if (!out) return;
     if (!g_at_inited) atlas_init();
-    if (dt < 0.001f) dt = 0.016f;
-    if (dt > 0.12f)  dt = 0.12f;
 
     memset(out, 0, sizeof(*out));
     out->gw_idx = -1;
@@ -1483,14 +1418,13 @@ static void at_update(const ScanResults *scan,
 
     double now = at_now_sec();
 
-    /* 1. Kilitli anlik goruntu: trafik, rDNS, GeoIP, nabizlar */
+    /* 1. Kilitli anlik goruntu: trafik, rDNS, GeoIP */
     static AtHostTraffic hsnap[AT_HOST_CAP];
     static AtFlowEntry   fsnap[AT_FLOW_CAP];
     static AtExtEntry    esnap[AT_EXT_CAP];
     static AtRdnsEntry   rsnap[AT_RDNS_CAP];
     static AtGeoEntry    gsnap[AT_GEO_CAP];
-    static AtQueuedPulse qsnap[AT_QPULSE_CAP];
-    int hn = 0, fn = 0, en = 0, rdn = 0, gn = 0, qn = 0;
+    int hn = 0, fn = 0, en = 0, rdn = 0, gn = 0;
 
     platform_mutex_lock(&g_at_lock);
     double hdt = now - g_at_last_host_rate_ts;
@@ -1536,10 +1470,6 @@ static void at_update(const ScanResults *scan,
     en  = g_at_ext_n;  if (en  > 0) memcpy(esnap, g_at_exts,  (size_t)en  * sizeof(AtExtEntry));
     rdn = g_at_rdns_n; if (rdn > 0) memcpy(rsnap, g_at_rdns,  (size_t)rdn * sizeof(AtRdnsEntry));
     gn  = g_at_geo_n;  if (gn  > 0) memcpy(gsnap, g_at_geo,   (size_t)gn  * sizeof(AtGeoEntry));
-    while (g_at_qpulse_tail != g_at_qpulse_head && qn < AT_QPULSE_CAP) {
-        qsnap[qn++] = g_at_qpulses[g_at_qpulse_tail];
-        g_at_qpulse_tail = (g_at_qpulse_tail + 1) % AT_QPULSE_CAP;
-    }
     platform_mutex_unlock(&g_at_lock);
 
     /* 2. Diger motorlardan periyodik hafif anlik goruntuler (0.45 sn) */
@@ -1596,7 +1526,6 @@ static void at_update(const ScanResults *scan,
         snprintf(wan->label, sizeof(wan->label), "INTERNET / WAN");
         snprintf(wan->device_type, sizeof(wan->device_type), "External / Uplink");
         wan->kind = ATLAS_NODE_WAN;
-        wan->radius = 1.05f;
         snprintf(wan->dominant_proto, sizeof(wan->dominant_proto), "TLS");
     }
 
@@ -1660,12 +1589,9 @@ static void at_update(const ScanResults *scan,
         nd->kind = at_classify_kind(d, nd->open_ports);
         if (d->is_gateway) {
             out->gw_idx = ni;
-            nd->radius = 1.05f;
         } else if (d->is_local) {
             out->local_idx = ni;
-            nd->radius = 0.92f;
         } else {
-            nd->radius = 0.78f;
         }
 
         if (d->hostname[0] && strcmp(d->hostname, d->ip) != 0 &&
@@ -1810,13 +1736,10 @@ static void at_update(const ScanResults *scan,
         gw->is_gateway = 1;
         gw->aegis_protected = 1;
         gw->kind = ATLAS_NODE_GATEWAY;
-        gw->radius = 1.05f;
         snprintf(gw->risk_label, sizeof(gw->risk_label), "NOT MEASURED");
     }
 
     /* 5. Dis hedefler (siphon + arbiter birlestirilmis, sabit 3D yuva sabitlemeli) */
-    int ext_node_slot[ATLAS_MAX_NODES];
-    for (int i = 0; i < ATLAS_MAX_NODES; i++) ext_node_slot[i] = -1;
 
     if (show_external) {
         for (int o = 0; o < obs_n && en < AT_EXT_CAP; o++) {
@@ -1935,7 +1858,6 @@ static void at_update(const ScanResults *scan,
             if (i < 0) continue;
             AtlasNode *nd = &out->nodes[out->node_count];
             int ni = out->node_count++;
-            ext_node_slot[ni] = s;
             out->ext_count++;
 
             snprintf(nd->key, sizeof(nd->key), "%.127s", esnap[i].key);
@@ -2024,7 +1946,6 @@ static void at_update(const ScanResults *scan,
             if (!nd->is_blocked && lip[0] && arbiter_find_rule("*", lip) >= 0)
                 nd->is_blocked = 1;
             if (nd->is_blocked) out->blocked_nodes++;
-            nd->radius = 0.52f;
 
             /* WAN <-> Dis hedef bagi */
             int ei = at_add_edge(out, out->wan_idx, ni, 1);
@@ -2166,236 +2087,6 @@ static void at_update(const ScanResults *scan,
     for (int e = 0; e < out->edge_count; e++) {
         out->nodes[out->edges[e].src].peer_count++;
         out->nodes[out->edges[e].dst].peer_count++;
-    }
-
-    /* 9. 3D yerlesim hedeflerini hesapla */
-    int lan_list[ATLAS_MAX_NODES], lan_n = 0;
-    int ext_list[ATLAS_MAX_EXT], ext_n = 0;
-
-    for (int i = 0; i < out->node_count; i++) {
-        AtlasNode *nd = &out->nodes[i];
-        if (nd->kind == ATLAS_NODE_WAN) {
-            nd->tx = 0.0f;
-            nd->ty = (layout == ATLAS_LAYOUT_TIERS) ? 6.2f : 5.6f;
-            nd->tz = 0.0f;
-        } else if (i == out->gw_idx) {
-            nd->tx = 0.0f;
-            nd->ty = (layout == ATLAS_LAYOUT_TIERS) ? 2.8f : 0.35f;
-            nd->tz = 0.0f;
-        } else if (nd->kind == ATLAS_NODE_EXTERNAL) {
-            if (ext_n < ATLAS_MAX_EXT) ext_list[ext_n++] = i;
-        } else {
-            lan_list[lan_n++] = i;
-        }
-    }
-
-    for (int k = 0; k < ext_n; k++) {
-        int ni = ext_list[k];
-        AtlasNode *nd = &out->nodes[ni];
-        int slot = (ext_node_slot[ni] >= 0) ? ext_node_slot[ni] : k;
-        float ang = (float)slot * (2.0f * (float)M_PI / (float)ATLAS_MAX_EXT) + 0.35f;
-        float rad = 4.9f;
-        float wy  = (layout == ATLAS_LAYOUT_TIERS) ? 6.6f : 6.1f;
-        nd->tx = cosf(ang) * rad;
-        nd->ty = wy + 0.45f * sinf(ang * 2.0f);
-        nd->tz = sinf(ang) * rad;
-    }
-
-    if (layout == ATLAS_LAYOUT_ORBIT || layout == ATLAS_LAYOUT_FORCE) {
-        int others[ATLAS_MAX_NODES], on = 0;
-        for (int k = 0; k < lan_n; k++) {
-            int ni = lan_list[k];
-            if (ni == out->local_idx) {
-                out->nodes[ni].tx = 0.0f;
-                out->nodes[ni].ty = 0.0f;
-                out->nodes[ni].tz = 4.6f;
-            } else {
-                others[on++] = ni;
-            }
-        }
-        int inner_cap = (on <= 10) ? on : 10;
-        for (int k = 0; k < on; k++) {
-            AtlasNode *nd = &out->nodes[others[k]];
-            int ring = (k < inner_cap) ? 0 : 1;
-            int ring_cnt = (ring == 0) ? inner_cap : (on - inner_cap);
-            int idx_in_ring = (ring == 0) ? k : (k - inner_cap);
-            float base_r = (ring == 0) ? (ring_cnt <= 5 ? 5.8f : 7.0f) : 10.6f;
-            float offset = (ring == 0) ? -(float)M_PI * 0.5f : -(float)M_PI * 0.5f + 0.28f;
-            float ang = offset + ((float)idx_in_ring + 0.5f) *
-                                     (2.0f * (float)M_PI / (float)(ring_cnt > 0 ? ring_cnt : 1));
-            if (ring == 0 && out->local_idx >= 0) {
-                float lx = cosf(ang) * base_r;
-                float lz = sinf(ang) * base_r;
-                if (fabsf(lx) < 1.6f && lz > 3.0f) base_r += 2.2f;
-            }
-            nd->tx = cosf(ang) * base_r;
-            nd->ty = (nd->kind == ATLAS_NODE_SERVER) ? 0.25f : 0.0f;
-            nd->tz = sinf(ang) * base_r;
-        }
-    } else {
-        int buckets[4][ATLAS_MAX_NODES];
-        int bcnt[4] = {0, 0, 0, 0};
-        for (int k = 0; k < lan_n; k++) {
-            int ni = lan_list[k];
-            AtlasNode *nd = &out->nodes[ni];
-            if (ni == out->local_idx) {
-                nd->tx = 3.2f; nd->ty = 2.6f; nd->tz = 1.6f;
-                continue;
-            }
-            int b = 3;
-            if (nd->kind == ATLAS_NODE_SERVER)      b = 0;
-            else if (nd->kind == ATLAS_NODE_PC)     b = 1;
-            else if (nd->kind == ATLAS_NODE_MOBILE) b = 2;
-            buckets[b][bcnt[b]++] = ni;
-        }
-        static const float row_z[4] = { -4.6f, -1.2f, 2.2f, 5.6f };
-        for (int b = 0; b < 4; b++) {
-            int n = bcnt[b];
-            for (int j = 0; j < n; j++) {
-                AtlasNode *nd = &out->nodes[buckets[b][j]];
-                float spacing = 2.65f;
-                float start_x = -0.5f * (float)(n - 1) * spacing;
-                nd->tx = start_x + (float)j * spacing;
-                nd->ty = (b == 0) ? 0.25f : 0.0f;
-                nd->tz = row_z[b];
-            }
-        }
-    }
-
-    /* 10. Pozisyon onbellegi + yumusak yay / kuvvet fizigi */
-    for (int i = 0; i < out->node_count; i++) {
-        AtlasNode *nd = &out->nodes[i];
-        AtPosCache *pc = at_pos_find_or_add(nd->key, nd->tx, nd->ty, nd->tz);
-        if (pc) {
-            nd->x = pc->x; nd->y = pc->y; nd->z = pc->z;
-            nd->vx = pc->vx; nd->vy = pc->vy; nd->vz = pc->vz;
-        } else {
-            nd->x = nd->tx; nd->y = nd->ty; nd->z = nd->tz;
-        }
-    }
-
-    if (layout == ATLAS_LAYOUT_FORCE) {
-        for (int i = 0; i < out->node_count; i++) {
-            AtlasNode *a = &out->nodes[i];
-            if (a->kind == ATLAS_NODE_WAN || a->kind == ATLAS_NODE_EXTERNAL || i == out->gw_idx)
-                continue;
-            float fx = (a->tx - a->x) * 0.45f;
-            float fz = (a->tz - a->z) * 0.45f;
-            for (int j = 0; j < out->node_count; j++) {
-                if (i == j) continue;
-                AtlasNode *b = &out->nodes[j];
-                if (b->kind == ATLAS_NODE_WAN || b->kind == ATLAS_NODE_EXTERNAL) continue;
-                float dx = a->x - b->x, dz = a->z - b->z;
-                float d2 = dx * dx + dz * dz + 0.25f;
-                if (d2 < 36.0f) {
-                    float f = 14.0f / d2;
-                    float invd = 1.0f / sqrtf(d2);
-                    fx += dx * invd * f;
-                    fz += dz * invd * f;
-                }
-            }
-            a->vx = (a->vx + fx * dt) * 0.82f;
-            a->vz = (a->vz + fz * dt) * 0.82f;
-            a->x += a->vx * dt;
-            a->z += a->vz * dt;
-            a->y += (a->ty - a->y) * fminf(1.0f, dt * 6.0f);
-            float r2 = a->x * a->x + a->z * a->z;
-            if (r2 > 14.0f * 14.0f) {
-                float sc = 14.0f / sqrtf(r2);
-                a->x *= sc; a->z *= sc;
-            }
-        }
-        for (int i = 0; i < out->node_count; i++) {
-            AtlasNode *a = &out->nodes[i];
-            if (a->kind == ATLAS_NODE_WAN || a->kind == ATLAS_NODE_EXTERNAL || i == out->gw_idx) {
-                float k = fminf(1.0f, dt * 6.5f);
-                a->x += (a->tx - a->x) * k;
-                a->y += (a->ty - a->y) * k;
-                a->z += (a->tz - a->z) * k;
-            }
-        }
-    } else {
-        float k = fminf(1.0f, dt * 6.5f);
-        for (int i = 0; i < out->node_count; i++) {
-            AtlasNode *a = &out->nodes[i];
-            a->x += (a->tx - a->x) * k;
-            a->y += (a->ty - a->y) * k;
-            a->z += (a->tz - a->z) * k;
-            a->vx *= 0.7f; a->vy *= 0.7f; a->vz *= 0.7f;
-        }
-    }
-
-    for (int i = 0; i < out->node_count; i++) {
-        AtlasNode *nd = &out->nodes[i];
-        AtPosCache *pc = at_pos_find_or_add(nd->key, nd->x, nd->y, nd->z);
-        if (pc) {
-            pc->x = nd->x; pc->y = nd->y; pc->z = nd->z;
-            pc->vx = nd->vx; pc->vy = nd->vy; pc->vz = nd->vz;
-        }
-    }
-
-    /* 11. Canli paket nabizlari */
-    for (int i = 0; i < ATLAS_MAX_PULSES; i++) {
-        if (!g_live_pulses[i].active) continue;
-        g_live_pulses[i].t += g_live_pulses[i].speed * dt;
-        if (g_live_pulses[i].t >= 1.0f ||
-            g_live_pulses[i].src >= out->node_count ||
-            g_live_pulses[i].dst >= out->node_count) {
-            g_live_pulses[i].active = 0;
-        }
-    }
-
-    for (int q = 0; q < qn; q++) {
-        int s = at_find_node(out, qsnap[q].src_key);
-        int d = at_find_node(out, qsnap[q].dst_key);
-        if (s < 0 || d < 0 || s == d) continue;
-        if (d == out->wan_idx && out->gw_idx >= 0 && s != out->gw_idx) {
-            d = (out->nodes[s].is_mitm_target && out->local_idx >= 0) ? out->local_idx : out->gw_idx;
-        } else if (s == out->wan_idx && out->gw_idx >= 0 && d != out->gw_idx) {
-            s = out->gw_idx;
-        }
-        if (s == d) continue;
-
-        for (int slot = 0; slot < ATLAS_MAX_PULSES; slot++) {
-            if (!g_live_pulses[slot].active) {
-                g_live_pulses[slot].src = s;
-                g_live_pulses[slot].dst = d;
-                snprintf(g_live_pulses[slot].proto, 16, "%s", qsnap[q].proto);
-                g_live_pulses[slot].t = 0.0f;
-                g_live_pulses[slot].speed = 0.85f + qsnap[q].size * 0.65f;
-                g_live_pulses[slot].size = qsnap[q].size;
-                g_live_pulses[slot].is_threat = qsnap[q].is_threat;
-                g_live_pulses[slot].active = 1;
-                break;
-            }
-        }
-    }
-
-    if (now - g_ambient_ts >= 0.45 && out->edge_count > 0) {
-        g_ambient_ts = now;
-        for (int e = 0; e < out->edge_count; e++) {
-            if (!out->edges[e].is_attack && !out->edges[e].is_mitm) continue;
-            for (int slot = 0; slot < ATLAS_MAX_PULSES; slot++) {
-                if (!g_live_pulses[slot].active) {
-                    g_live_pulses[slot].src = out->edges[e].src;
-                    g_live_pulses[slot].dst = out->edges[e].dst;
-                    snprintf(g_live_pulses[slot].proto, 16, "%.15s",
-                             out->edges[e].dominant_proto[0] ? out->edges[e].dominant_proto
-                             : (out->edges[e].is_attack ? "TCP" : "UDP"));
-                    g_live_pulses[slot].t = 0.0f;
-                    g_live_pulses[slot].speed = out->edges[e].is_attack ? 1.35f : 0.75f;
-                    g_live_pulses[slot].size = out->edges[e].is_attack ? 0.9f : 0.55f;
-                    g_live_pulses[slot].is_threat = out->edges[e].is_attack;
-                    g_live_pulses[slot].active = 1;
-                    break;
-                }
-            }
-        }
-    }
-
-    out->pulse_count = 0;
-    for (int i = 0; i < ATLAS_MAX_PULSES; i++) {
-        if (g_live_pulses[i].active) out->pulses[out->pulse_count++] = g_live_pulses[i];
     }
 }
 

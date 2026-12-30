@@ -6,6 +6,7 @@ import { devicesText, useConfirm } from '../components/ConfirmContext';
 import { DeviceTable, type SortKey } from '../components/DeviceTable';
 import { GroupMatrix, type DeviceGroup } from '../components/GroupMatrix';
 import { NeedsNow } from '../components/NeedsNow';
+import { PlacesDialog } from '../components/PlacesDialog';
 import { PolicyDialog } from '../components/PolicyDialog';
 import { ScanDialog, type ScanOptions } from '../components/ScanDialog';
 import { Skeleton, StateView } from '../components/State';
@@ -13,7 +14,7 @@ import { useToast } from '../components/ToastContext';
 import { useDeviceActions } from '../lib/actions';
 import { api } from '../lib/api';
 import { ATTACKING, KIND_GROUPS, KIND_NAME, SEEN_BY, byUrgency, isFixed, kindOf, measured, nameOf, trafficOf } from '../lib/device';
-import { devicesError, placeOf, refreshDevices, useDevices, useZones } from '../lib/live';
+import { devicesError, placeOf, refreshDevices, useDevices, useZones, zonesKnown } from '../lib/live';
 import { useOpenDevice } from '../lib/openDevice';
 import { RISK_HIGH, RISK_MEDIUM } from '../lib/risk';
 import type { DeviceItem, DevicesResponse, SystemStatus, VisibilitySummary, WardenAlertsResponse, WardenRulesInfo } from '../lib/types';
@@ -71,9 +72,10 @@ export function DashboardPage({ status, isAdmin, current, onGo }: { status: Syst
   const [query, setQuery] = useState('');
   const [sort, setSort] = useState<SortKey>('urgency');
   const [selected, setSelected] = useState<Set<string>>(new Set());
-  const [dialog, setDialog] = useState<'' | 'scan' | 'site' | 'limit'>('');
+  const [dialog, setDialog] = useState<'' | 'scan' | 'site' | 'limit' | 'places'>('');
   const [target, setTarget] = useState<DeviceItem[]>([]);
   const [scanning, setScanning] = useState(false);
+  const [hint, setHint] = useState(() => localStorage.getItem('ashwire.floors') !== 'no');
 
   const all = useMemo(() => {
     const extra = new Map<string, DeviceItem>();
@@ -367,8 +369,30 @@ export function DashboardPage({ status, isAdmin, current, onGo }: { status: Syst
             </ul>
           </section>
         )}
+        {hint && isAdmin && zonesKnown() && zones.length === 0 && !alone && (
+          <section className="panel seen">
+            <h2>See the building instead of a list</h2>
+            <p className="secondary">Say which addresses belong to which floor, and ATLAS draws the house with every device in it. Everything works without it as well.</p>
+            <div className="dv-buttons">
+              <button type="button" className="btn btn-sm btn-white" onClick={() => setDialog('places')}>
+                Set up floors
+              </button>
+              <button
+                type="button"
+                className="btn btn-sm"
+                onClick={() => {
+                  localStorage.setItem('ashwire.floors', 'no');
+                  setHint(false);
+                }}
+              >
+                Not now
+              </button>
+            </div>
+          </section>
+        )}
       </aside>
 
+      {dialog === 'places' && <PlacesDialog onClose={() => setDialog('')} />}
       {dialog === 'scan' && (
         <ScanDialog iface={status?.local_iface ?? ''} range={devices.range} stats={devices.scan} log={devices.log} busy={scanning} isAdmin={isAdmin} onScan={(o) => void scan(o)} onClose={() => setDialog('')} />
       )}

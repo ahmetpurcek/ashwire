@@ -1,7 +1,6 @@
 export type WsChannel =
   | 'alerts'
   | 'devices'
-  | 'atlas_pulses'
   | 'siphon_live'
   | 'aegis_events'
   | 'sonar_progress'

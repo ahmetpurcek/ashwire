@@ -138,7 +138,7 @@ static void t_traffic(void) {
     LAB_CHECK(added == N && scope_has(last), "all devices can be watched (%d)", added);
 
     static AtlasGraph g;
-    atlas_update(&g_scan, (const char (*)[MAX_IP_LEN])g_ip, N, 0, "", 1, ATLAS_LAYOUT_ORBIT, 0.1f, &g);
+    atlas_update(&g_scan, (const char (*)[MAX_IP_LEN])g_ip, N, 0, "", 1, &g);
     int first_on = 0, last_on = 0;
     for (int i = 0; i < g.node_count; i++) {
         first_on |= !strcmp(g.nodes[i].ip, first);

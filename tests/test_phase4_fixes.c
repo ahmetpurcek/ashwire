@@ -95,7 +95,7 @@ static void test_atlas_fixes(void) {
     snprintf(scan->gateway_mac, sizeof(scan->gateway_mac), "aa:bb:cc:dd:ee:01");
     AtlasGraph *g = (AtlasGraph *)calloc(1, sizeof(*g));
     assert(g != NULL);
-    atlas_update(scan, NULL, 0, 0, NULL, 1, ATLAS_LAYOUT_ORBIT, 0.05f, g);
+    atlas_update(scan, NULL, 0, 0, NULL, 1, g);
     assert(g->gw_idx >= 0);
     assert(strcmp(g->nodes[g->gw_idx].risk_label, "NOT MEASURED") == 0);
     free(g);

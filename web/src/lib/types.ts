@@ -244,9 +244,6 @@ export interface AtlasNode {
   risk_score: number;
   risk_label?: string;
   peer_count?: number;
-  x: number;
-  y: number;
-  z: number;
   top_domains?: string[];
   top_alerts?: string[];
   open_port_list?: string[];

@@ -7,6 +7,7 @@ import './styles/layout.css';
 import './styles/components.css';
 import './styles/shell.css';
 import './styles/devices.css';
+import './styles/atlas.css';
 import { ConfirmProvider } from './components/ConfirmContext';
 import { ToastProvider } from './components/ToastContext';
 import { App } from './App';

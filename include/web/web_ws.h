@@ -10,7 +10,6 @@
 enum {
     WS_CH_ALERTS         = 1u << 0,
     WS_CH_DEVICES        = 1u << 1,
-    WS_CH_ATLAS_PULSES   = 1u << 2,
     WS_CH_SIPHON_LIVE    = 1u << 3,
     WS_CH_AEGIS_EVENTS   = 1u << 4,
     WS_CH_SONAR_PROGRESS = 1u << 5,

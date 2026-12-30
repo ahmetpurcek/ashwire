@@ -68,18 +68,20 @@ const devices = store<Devices>(
   { loaded: false, log: [], range: '', blockReady: true, list: [], blocked: [], byIp: new Map() },
 );
 const events = store<{ list: AegisEvent[] }>(() => api.get<{ events: AegisEvent[] }>('/api/aegis/events').then((r) => ({ list: r.events ?? [] })), { list: [] });
-const zones = store<{ list: Zone[] }>(() => api.get<{ zones: Zone[] }>('/api/zones').then((r) => ({ list: r.zones ?? [] })), { list: [] });
+const zones = store<{ list: Zone[]; loaded: boolean }>(() => api.get<{ zones: Zone[] }>('/api/zones').then((r) => ({ list: r.zones ?? [], loaded: true })), { list: [], loaded: false });
 
 export const useDevices = () => useSyncExternalStore(devices.subscribe, devices.get);
 export const devicesError = devices.error;
 export const refreshDevices = devices.refresh;
 export const useAegisEvents = () => useSyncExternalStore(events.subscribe, events.get).list;
 export const useZones = () => useSyncExternalStore(zones.subscribe, zones.get).list;
+export const zonesKnown = () => zones.get().loaded || zones.error() !== '';
+
+export const floorName = (level: number) => (level === 0 ? 'Ground' : level < 0 ? `Basement ${-level}` : `Floor ${level}`);
 
 /** "Floor 2, Finance" */
 export function placeOf(z?: Zone): string {
-  if (!z) return '';
-  return `${z.building ? `${z.building}, ` : ''}${z.level === 0 ? 'Ground' : z.level < 0 ? `Basement ${-z.level}` : `Floor ${z.level}`}, ${z.name}`;
+  return z ? `${z.building ? `${z.building}, ` : ''}${floorName(z.level)}, ${z.name}` : '';
 }
 
 /** Keeps the shared lists fresh while somebody is signed in. */

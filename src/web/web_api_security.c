@@ -2103,7 +2103,6 @@ static int handle_atlas(struct mg_connection *conn, const WebReqCtx *ctx) {
 
     if (strcmp(u, "/api/atlas/graph") == 0 && strcmp(m, "GET") == 0) {
         int show_ext = web_get_query_int(conn, "external", 1);
-        int layout = web_get_query_int(conn, "layout", 0);
         ScanResults *scan = (ScanResults *)calloc(1, sizeof(*scan));
         if (!scan) return web_send_error(conn, 500, "OOM");
         engine_runtime_get_scan(scan);
@@ -2116,7 +2115,7 @@ static int handle_atlas(struct mg_connection *conn, const WebReqCtx *ctx) {
         AtlasGraph *g = (AtlasGraph *)calloc(1, sizeof(*g));
         if (!g) { free(mips); free(scan); return web_send_error(conn, 500, "OOM"); }
         atlas_update(scan, mips, mcnt, cst.capture_all, cst.active_ip,
-                     show_ext, (AtlasLayoutMode)layout, 0.05f, g);
+                     show_ext, g);
         free(mips);
         free(scan);
 
@@ -2192,9 +2191,6 @@ static int handle_atlas(struct mg_connection *conn, const WebReqCtx *ctx) {
             web_jb_kv_int(&b, &f, "risk_score", n->risk_score);
             web_jb_kv_str(&b, &f, "risk_label", n->risk_label);
             web_jb_kv_int(&b, &f, "peer_count", n->peer_count);
-            web_jb_kv_dbl(&b, &f, "x", n->x);
-            web_jb_kv_dbl(&b, &f, "y", n->y);
-            web_jb_kv_dbl(&b, &f, "z", n->z);
             ai_buf_append_str(&b, ",\"top_domains\":[");
             for (int d = 0; d < n->top_domain_count; d++) {
                 if (d > 0) ai_buf_append_char(&b, ',');

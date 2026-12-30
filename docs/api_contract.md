@@ -100,5 +100,5 @@
 
 ## Real-Time WebSocket (`WSS /ws/live`)
 - Authenticated via `ashwire_sid` session cookie on upgrade.
-- Client subscribes with: `{"op":"subscribe","channels":["alerts","devices","atlas_pulses","siphon_live","aegis_events","sonar_progress","system_metrics"]}`.
+- Client subscribes with: `{"op":"subscribe","channels":["alerts","devices","siphon_live","aegis_events","sonar_progress","system_metrics"]}`.
 - Server pushes coalesced 200 ms batches: `{"type":"batch","events":[{"seq":1,"type":"...","data":{...}}],"dropped":0}`.

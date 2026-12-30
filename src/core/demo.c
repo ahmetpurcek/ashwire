@@ -956,21 +956,21 @@ static void demo_seed_dossier_notes(void) {
 
 static void demo_seed_atlas_geo(void) {
     atlas_demo_seed_geo("140.82.121.4",    "github.com",                    "lb-140-82-121-4-fra.github.com",
-                        "ABD", "San Francisco", "GitHub Inc.", "AS36459 GitHub", "GitHub");
+                        "United States", "San Francisco", "GitHub Inc.", "AS36459 GitHub", "GitHub");
     atlas_demo_seed_geo("1.1.1.1",         "one.one.one.one",               "one.one.one.one",
-                        "ABD", "Los Angeles", "Cloudflare Inc.", "AS13335 Cloudflare", "Cloudflare");
+                        "United States", "Los Angeles", "Cloudflare Inc.", "AS13335 Cloudflare", "Cloudflare");
     atlas_demo_seed_geo("104.18.32.47",    "api.openai.com",                "edge-openai.cloudflare.net",
-                        "ABD", "San Jose", "Cloudflare / OpenAI", "AS13335 Cloudflare", "OpenAI");
+                        "United States", "San Jose", "Cloudflare / OpenAI", "AS13335 Cloudflare", "OpenAI");
     atlas_demo_seed_geo("142.250.187.174", "www.youtube.com",               "fra24s06-in-f14.1e100.net",
-                        "Almanya", "Frankfurt", "Google LLC", "AS15169 Google", "Google / YouTube");
+                        "Germany", "Frankfurt", "Google LLC", "AS15169 Google", "Google / YouTube");
     atlas_demo_seed_geo("185.220.101.42",  "c2-relay.net",                  "exit-42.c2-relay.net",
-                        "Hollanda", "Amsterdam", "Offshore Transit BV", "AS205100 Bulletproof", "Suspicious C2");
+                        "Netherlands", "Amsterdam", "Offshore Transit BV", "AS205100 Bulletproof", "Suspicious C2");
     atlas_demo_seed_geo("52.94.236.248",   "s3.eu-central-1.amazonaws.com", "s3-eu-central-1.amazonaws.com",
-                        "Almanya", "Frankfurt", "Amazon.com Inc.", "AS16509 Amazon AWS", "AWS");
+                        "Germany", "Frankfurt", "Amazon.com Inc.", "AS16509 Amazon AWS", "AWS");
     atlas_demo_seed_geo("157.240.212.174", "i.instagram.com",               "edge-star-mini.facebook.com",
-                        "Irlanda", "Dublin", "Meta Platforms Inc.", "AS32934 Meta", "Meta");
+                        "Ireland", "Dublin", "Meta Platforms Inc.", "AS32934 Meta", "Meta");
     atlas_demo_seed_geo("45.142.212.61",   "pool.minexmr.com",              "stratum-eu.minexmr.com",
-                        "Finlandiya", "Helsinki", "Krypton Hosting", "AS209588 Mining", "Crypto Pool");
+                        "Finland", "Helsinki", "Krypton Hosting", "AS209588 Mining", "Crypto Pool");
 }
 
 static void demo_emit_scenario_packet(int step, double ts) {

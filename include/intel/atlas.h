@@ -3,7 +3,7 @@
  *
  * Tum Ashwire motorlarindan (arp_scanner, siphon, warden, sonar, arbiter,
  * arbiter_ratelimit, arp_block, aegis) gercek zamanli verileri birlestirip
- * zenginlestirilmis 3D dugum/baglanti/paket-nabzi grafi uretir.
+ * dugum ve baglanti grafi uretir. Yerlesim arayuzun isidir.
  *
  * Dis hedef zenginlestirme katmani:
  *  1. Pasif DNS Response A-kaydi + TLS SNI + HTTP Host + QUIC SNI + Arbiter eslestirme
@@ -23,7 +23,6 @@
 #define ATLAS_MAX_NODES        160     /* on the map: the most relevant devices of a large network */
 #define ATLAS_MAX_RATES        8192    /* local addresses whose traffic is measured */
 #define ATLAS_MAX_EDGES        512
-#define ATLAS_MAX_PULSES       128
 #define ATLAS_MAX_EXT          14
 #define ATLAS_TOP_DOMAINS      5
 #define ATLAS_TOP_PORTS        6
@@ -40,12 +39,6 @@ typedef enum {
     ATLAS_NODE_IOT,
     ATLAS_NODE_EXTERNAL
 } AtlasNodeKind;
-
-typedef enum {
-    ATLAS_LAYOUT_ORBIT = 0,   /* Yildiz / yorunge 3D */
-    ATLAS_LAYOUT_TIERS,       /* Katmanli mimari 3D */
-    ATLAS_LAYOUT_FORCE        /* Kuvvet tabanli dinamik 3D */
-} AtlasLayoutMode;
 
 typedef struct {
     char          key[128];              /* benzersiz anahtar (IP, "WAN", "EXT:...") */
@@ -133,11 +126,6 @@ typedef struct {
     int           risk_score;           /* device_risk.h */
     char          risk_label[16];
 
-    /* 3D yerlesim koordinatlari */
-    float         x, y, z;
-    float         tx, ty, tz;            /* hedef koordinat (yumusak gecis) */
-    float         vx, vy, vz;            /* force layout hizi */
-    float         radius;                /* 3D picking yaricapi */
     int           peer_count;
 } AtlasNode;
 
@@ -158,23 +146,10 @@ typedef struct {
 } AtlasEdge;
 
 typedef struct {
-    int           src;                   /* nodes[] indeksi */
-    int           dst;                   /* nodes[] indeksi */
-    char          proto[16];
-    float         t;                     /* 0..1 yay uzerindeki ilerleme */
-    float         speed;                 /* ilerleme/sn */
-    float         size;                  /* paket boyutuna gore parlaklik/cap */
-    int           is_threat;
-    int           active;
-} AtlasPulse;
-
-typedef struct {
     AtlasNode     nodes[ATLAS_MAX_NODES];
     int           node_count;
     AtlasEdge     edges[ATLAS_MAX_EDGES];
     int           edge_count;
-    AtlasPulse    pulses[ATLAS_MAX_PULSES];
-    int           pulse_count;
 
     int           gw_idx;
     int           local_idx;
@@ -217,8 +192,7 @@ void atlas_request_geoip(const char *ip);
 void atlas_update(const ScanResults *scan,
                   const char mon_ips[][MAX_IP_LEN], int mon_count,
                   int capture_all, const char *capture_ip,
-                  int show_external, AtlasLayoutMode layout,
-                  float dt, AtlasGraph *out);
+                  int show_external, AtlasGraph *out);
 
 /* ===== Canli trafik hizlari (AEGIS trafik esigi tetikleyicisi icin) ===== */
 typedef struct {

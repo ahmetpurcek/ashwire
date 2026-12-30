@@ -206,7 +206,7 @@ vec3 h3(vec3 p){p=vec3(dot(p,vec3(127.1,311.7,74.7)),dot(p,vec3(269.5,183.3,246.
 float crack(vec3 x){vec3 n=floor(x),f=fract(x);float a=8.,b=8.;for(int i=-1;i<=1;i++)for(int j=-1;j<=1;j++)for(int k=-1;k<=1;k++){vec3 g=vec3(i,j,k);vec3 r=g+h3(n+g)-f;float d=dot(r,r);if(d<a){b=a;a=d;}else if(d<b)b=d;}return sqrt(b)-sqrt(a);}`;
 
 /** The ember of the logo: a device that is attacking right now. */
-export function emberRock(radius: number, detail = 5) {
+export function emberRock(radius: number, detail = 5, glow = ['.87,.035,.042', '.95,.43,.018'], stone = '#1a1718') {
   const geo = new T.IcosahedronGeometry(radius, detail), p = geo.attributes.position, v = new T.Vector3();
   for (let i = 0; i < p.count; i++) {
     v.fromBufferAttribute(p, i);
@@ -215,9 +215,9 @@ export function emberRock(radius: number, detail = 5) {
     p.setXYZ(i, v.x, v.y, v.z);
   }
   geo.computeVertexNormals();
-  const mat = new T.MeshStandardMaterial({ color: '#1a1718', roughness: 0.72, metalness: 0.15, flatShading: true });
+  const mat = new T.MeshStandardMaterial({ color: stone, roughness: 0.72, metalness: 0.15, flatShading: true });
   const time = { value: 0 }, s1 = (1.7 / radius).toFixed(2), s2 = (4.42 / radius).toFixed(2);
-  mat.customProgramCacheKey = () => `ember${s1}`;
+  mat.customProgramCacheKey = () => `ember${s1}${glow}`;
   mat.onBeforeCompile = (s) => {
     s.uniforms.uTime = time;
     s.vertexShader = s.vertexShader.replace('#include <common>', '#include <common>\nvarying vec3 vAt;').replace('#include <begin_vertex>', '#include <begin_vertex>\nvAt=position;');
@@ -227,7 +227,7 @@ export function emberRock(radius: number, detail = 5) {
         '#include <emissivemap_fragment>',
         `float c1=crack(vAt*${s1}+3.),c2=crack(vAt*${s2}+9.);float br=.75+.25*sin(uTime*1.6+vAt.y*3.+c2*4.);
          float e=smoothstep(.13,.0,c1)*br,e2=smoothstep(.09,.0,c2)*.35*smoothstep(.5,.05,c1);
-         totalEmissiveRadiance+=vec3(.87,.035,.042)*(e*2.3+e2*1.5+smoothstep(.55,.0,c1)*.12)+vec3(.95,.43,.018)*pow(e,3.)*3.;`,
+         totalEmissiveRadiance+=vec3(${glow[0]})*(e*2.3+e2*1.5+smoothstep(.55,.0,c1)*.12)+vec3(${glow[1]})*pow(e,3.)*3.;`,
       );
   };
   return { mesh: new T.Mesh(geo, mat), time };

@@ -1167,6 +1167,14 @@
   margin-top: 12px;
 }
 
+.dv-warn {
+  padding: 9px 12px;
+  border-radius: 12px;
+  background: var(--glass-bg-item);
+  box-shadow: inset 2px 0 0 var(--amber);
+  font-size: 13px;
+}
+
 .dv-item {
   border-radius: 12px;
   background: var(--glass-bg-item);

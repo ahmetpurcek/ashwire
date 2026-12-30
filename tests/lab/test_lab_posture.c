@@ -69,7 +69,7 @@ static void same_risk(const ScanResults *scan, const char *when, const char *who
     static DeviceRisk risk[MAX_DEVICES];
     DossierSnapshot *s = lab_dossier(scan);
     device_risk_table(scan, risk);
-    atlas_update(scan, NULL, 0, 0, NULL, 1, (AtlasLayoutMode)0, 0.05f, &g);
+    atlas_update(scan, NULL, 0, 0, NULL, 1, &g);
     int differ = 0, seen = 0, shown = -1;
     for (int i = 0; i < scan->device_count; i++) {
         const DossierHost *h = lab_dossier_host(s, scan->devices[i].ip);

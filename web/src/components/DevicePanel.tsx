@@ -243,6 +243,7 @@ export function DevicePanel({
           ))}
 
           <Tabs.Content value="overview">
+            {d.arp_blocked && (d.ipv6 ?? []).length > 0 && <p className="dv-warn">The block works on IPv4 only. This device also has IPv6 addresses and can still use the network over them.</p>}
             {found && <Hero d={d} />}
             {found && (
               <section className="dv-risk">

@@ -98,7 +98,6 @@ export function App() {
     if (!me?.authenticated) return;
     const chs: WsChannel[] = ['alerts', 'devices', 'aegis_events', 'system_metrics'];
     if (page === 'siphon') chs.push('siphon_live');
-    else if (page === 'atlas') chs.push('atlas_pulses');
     else if (page === 'sonar') chs.push('sonar_progress');
     ashWs.setChannels(chs);
   }, [me?.authenticated, page]);
@@ -246,7 +245,7 @@ export function App() {
           <PageGuard>
             <Suspense fallback={<Skeleton />}>
               {page === 'dashboard' && <DashboardPage status={status} isAdmin={isAdmin} current={device} onGo={handleNavigate} />}
-              {page === 'atlas' && <AtlasPage status={status} isAdmin={isAdmin} onNavigate={handleNavigate} />}
+              {page === 'atlas' && <AtlasPage status={status} isAdmin={isAdmin} current={device} onGo={handleNavigate} onCloseDevice={closeDevice} />}
               {page === 'warden' && <WardenPage isAdmin={isAdmin} param={param} onNavigate={handleNavigate} onAskAi={handleAskAi} />}
               {page === 'sensors' && <SensorsPage isAdmin={isAdmin} />}
               {page === 'siphon' && <SiphonPage status={status} isAdmin={isAdmin} initialFilter={param} confirmStart={confirmStart} />}

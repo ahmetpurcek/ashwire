@@ -81,7 +81,6 @@ static unsigned parse_channel_name(const char *name) {
     if (!name) return 0;
     if (strcmp(name, "alerts") == 0)         return WS_CH_ALERTS;
     if (strcmp(name, "devices") == 0)        return WS_CH_DEVICES;
-    if (strcmp(name, "atlas_pulses") == 0)   return WS_CH_ATLAS_PULSES;
     if (strcmp(name, "siphon_live") == 0)    return WS_CH_SIPHON_LIVE;
     if (strcmp(name, "aegis_events") == 0)   return WS_CH_AEGIS_EVENTS;
     if (strcmp(name, "sonar_progress") == 0) return WS_CH_SONAR_PROGRESS;
@@ -324,21 +323,6 @@ static void *ws_broadcaster_fn(void *arg) {
                          batch_pkts[pn - 1].src_ip, batch_pkts[pn - 1].dst_ip);
                 web_ws_publish(WS_CH_SIPHON_LIVE, "siphon_live", p);
             }
-        }
-
-        /* 4) ATLAS live host rates / pulses (every 400ms when subscribed) */
-        if ((tick % 2) == 0 && (active_mask & WS_CH_ATLAS_PULSES)) {
-            AtlasHostRate rates[16];
-            int rn = atlas_get_host_rates(rates, 16);
-            double tbps = 0.0, tpps = 0.0;
-            for (int i = 0; i < rn; i++) {
-                tbps += rates[i].bps_in + rates[i].bps_out;
-                tpps += rates[i].pps;
-            }
-            char p[192];
-            snprintf(p, sizeof(p), "{\"active_hosts\":%d,\"total_bps\":%.1f,\"total_pps\":%.1f}",
-                     rn, tbps, tpps);
-            web_ws_publish(WS_CH_ATLAS_PULSES, "atlas_pulses", p);
         }
 
         /* 5) SONAR scan progress (every 600ms while scanning) */
