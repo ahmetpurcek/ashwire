@@ -370,11 +370,12 @@ export function SiphonPage({ status, isAdmin, device, confirmStart, onNavigate }
                   </Pop>
                 </div>
                 <div className="seg seg-small" role="group" aria-label="How to show the packets">
-                  {([[true, 'Normal'], [false, 'Advanced']] as const).map(([k, t]) => (
+                  {([[false, 'Normal', 'Every packet in one line, with its technical details'], [true, 'Advanced', 'What each packet does, in plain words, with the devices']] as const).map(([k, t, what]) => (
                     <button
                       key={t}
                       type="button"
                       aria-pressed={!wire && easy === k}
+                      title={what}
                       onClick={() => {
                         setWire(false);
                         localStorage.setItem('ashwire.packets', k ? 'easy' : 'technical');

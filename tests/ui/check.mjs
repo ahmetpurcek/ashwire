@@ -252,9 +252,9 @@ try {
   await press('Pause');
   const held = await js("document.querySelector('.pk-body .pk-row:last-child').innerText");
   await sleep(2500);
-  await press('Advanced');
-  check('the advanced list is one click away', await until("document.querySelector('.pk-head').innerText.includes('Info') && /GET|HTTP/.test(document.querySelector('.pk-body').innerText)"));
   await press('Normal');
+  check('the normal list is one click away', await until("document.querySelector('.pk-head').innerText.includes('Info') && /GET|HTTP/.test(document.querySelector('.pk-body').innerText)"));
+  await press('Advanced');
   await until("!!document.querySelector('.pk-say')");
   check('Pause holds the list', (await js("document.querySelector('.pk-body .pk-row:last-child').innerText")) === held);
   await press('Resume');
@@ -302,8 +302,8 @@ try {
   await js("[...document.querySelectorAll('.wire-field')].find((d) => d.innerText.startsWith('Source: ')).querySelector('.wire-filter').click()");
   check('a field becomes the filter', await until("decodeURIComponent(location.hash).includes('ip.src == ')"), await hash());
   await go('#/siphon');
-  await press('Normal');
-  check('the easy list is back as it was', await until("document.querySelectorAll('.pk-body .pk-row .pk-say').length > 3 && !document.querySelector('.wire')"));
+  await press('Advanced');
+  check('the advanced list is back as it was', await until("document.querySelectorAll('.pk-body .pk-row .pk-say').length > 3 && !document.querySelector('.wire')"));
 
   await press('Conversations');
   check('conversations say who sends', await until("/rogue-kali-99[\\s\\S]*to the right/.test(document.querySelector('.talks')?.innerText ?? '')") && await js("!!document.querySelector('.talkers button')"));
