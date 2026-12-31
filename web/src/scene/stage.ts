@@ -79,12 +79,13 @@ export class Stage {
   private nextTags = 0;
   private dead = false;
 
-  constructor(private box: HTMLElement, private tagBox: HTMLElement) {
+  /** `lively`: nothing in this scene stands still, so it is drawn whole each time. */
+  constructor(private box: HTMLElement, private tagBox: HTMLElement, private lively = false) {
     this.renderer = new T.WebGLRenderer({ antialias: false, powerPreference: 'high-performance' });
     const r = this.renderer;
     this.rich = strongGpu(r.getContext());
     this.ratio = this.sharp();
-    this.quick = this.rich ? this.ratio : Math.min(1, this.ratio);
+    this.quick = this.rich ? this.ratio : Math.min(lively ? Math.sqrt(2.7e6 / Math.max(1, box.clientWidth * box.clientHeight)) : 1, this.ratio);
     r.shadowMap.enabled = true;
     r.shadowMap.autoUpdate = false;   /* nothing that throws one moves by itself */
     r.toneMapping = T.ACESFilmicToneMapping;
@@ -203,7 +204,7 @@ export class Stage {
       this.movedAt = now;
       this.scenePass.stale = true;
     }
-    const moving = now - this.movedAt < 100;
+    const moving = this.lively || now - this.movedAt < 100;
     if (moving !== this.moving) {
       this.moving = moving;
       this.slow = [];

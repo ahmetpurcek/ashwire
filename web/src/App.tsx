@@ -155,7 +155,7 @@ export function App() {
   }, []);
 
   function handleAskAi(prompt?: string) {
-    if (prompt) setAiSeedPrompt(prompt);
+    if (typeof prompt === 'string') setAiSeedPrompt(prompt);   /* a button hands over its click */
     setAiOpen(true);
   }
 
@@ -196,7 +196,7 @@ export function App() {
 
   if (!me) {
     return (
-      <div className="auth-screen">
+      <div className="boot">
         <div className="app-boot-card">
           <BrandMark size={30} />
           <span>Connecting to Ashwire</span>
@@ -254,7 +254,7 @@ export function App() {
               {page === 'dossier' && (
                 <DossierPage isAdmin={isAdmin} onNavigate={handleNavigate} onAskAi={handleAskAi} />
               )}
-              {page === 'settings' && <SettingsPage status={status} isAdmin={isAdmin} me={me} param={param} onAccountChanged={loadAuth} />}
+              {page === 'settings' && <SettingsPage status={status} isAdmin={isAdmin} me={me} param={param} onNavigate={handleNavigate} onAccountChanged={loadAuth} />}
             </Suspense>
           </PageGuard>
         </div>
@@ -349,7 +349,7 @@ function Shell({
       { id: 'ai', label: 'Ask the AI Analyst', icon: Sparkles, run: onAi },
       { id: 'health', label: 'System health', hint: 'Capture, storage, certificate, last start', also: 'version uptime', icon: HeartPulse, run: () => setOpen('health') },
       { id: 'keys', label: 'Keyboard', keys: '?', also: 'shortcuts', icon: Keyboard, run: () => setOpen('keys') },
-      { id: 'me', label: 'My account', also: 'password two-step', icon: User, run: () => onGo('settings', 'access') },
+      { id: 'me', label: 'My account', also: 'password two-step', icon: User, run: () => onGo('settings', 'account') },
       { id: 'out', label: 'Sign out', icon: LogOut, run: onSignOut },
     );
     return c;

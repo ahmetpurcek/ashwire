@@ -168,7 +168,7 @@ export function WardenPage({ isAdmin, device, onNavigate, onAskAi }: { isAdmin: 
         )}
         {tab === 'behavior' && <Behavior isAdmin={isAdmin} onShow={(x) => onNavigate('warden', x)} />}
         {tab === 'hunt' && <Hunt query={at.startsWith('kql:') ? at.slice(4) : ''} onQuery={(q) => go(q ? `kql:${q}` : 'hunt')} />}
-        {tab === 'rules' && <Rules isAdmin={isAdmin} stats={load.data.stats} onSettings={() => onNavigate('settings')} />}
+        {tab === 'rules' && <Rules isAdmin={isAdmin} stats={load.data.stats} onSettings={() => onNavigate('settings', 'data')} />}
 
         {!tab && (
           <>

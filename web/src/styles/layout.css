@@ -60,6 +60,12 @@
   font-weight: 600;
 }
 
+.boot {
+  min-height: 100dvh;
+  display: grid;
+  place-items: center;
+}
+
 .app-boot-card {
   display: inline-flex;
   align-items: center;

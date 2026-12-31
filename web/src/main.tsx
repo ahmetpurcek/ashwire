@@ -13,6 +13,8 @@ import './styles/bench.css';
 import './styles/respond.css';
 import './styles/deck.css';
 import './styles/files.css';
+import './styles/gate.css';
+import './styles/settings.css';
 import { ConfirmProvider } from './components/ConfirmContext';
 import { ToastProvider } from './components/ToastContext';
 import { App } from './App';

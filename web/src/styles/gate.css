@@ -1,0 +1,493 @@
+/* Sign-in and first setup: the trip wires fill the window, the form is a pane of glass in front of them. */
+
+.gate {
+  position: relative;
+  min-height: 100dvh;
+  background: var(--color-background);
+  overflow: hidden;
+}
+
+.gate-scene {
+  position: fixed;
+  inset: 0;
+}
+
+.gate-scene canvas {
+  display: block;
+  cursor: grab;
+  touch-action: none;
+  animation: gate-in 900ms var(--ease-out);
+}
+
+.gate-scene canvas[data-dragging] {
+  cursor: grabbing;
+}
+
+@keyframes gate-in {
+  from {
+    opacity: 0;
+  }
+}
+
+.gate-drawing {
+  inset: 4dvh auto auto 3vw;
+  width: min(62vw, 78dvh);
+  height: 78dvh;
+  fill: none;
+  stroke: rgba(236, 232, 226, 0.34);
+  stroke-width: 1.4;
+}
+
+.gate-drawing ellipse {
+  stroke: rgba(236, 232, 226, 0.7);
+  stroke-width: 6;
+}
+
+.gate-brand,
+.gate-say {
+  position: fixed;
+  left: clamp(22px, 3.4vw, 60px);
+  pointer-events: none;
+}
+
+.gate-brand {
+  top: clamp(20px, 3.6vh, 44px);
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  font-size: 19px;
+  font-weight: 700;
+  letter-spacing: 0.07em;
+}
+
+.gate-say {
+  bottom: clamp(22px, 4.4vh, 52px);
+  max-width: min(330px, 20vw);
+  display: grid;
+  gap: 8px;
+}
+
+.gate-say p {
+  font-size: clamp(20px, 1.5vw, 27px);
+  font-weight: 600;
+  line-height: 1.22;
+  letter-spacing: -0.015em;
+  text-wrap: balance;
+}
+
+.gate-say small {
+  font-size: 14px;
+  line-height: 1.5;
+  color: var(--ink-secondary);
+}
+
+.gate-side {
+  position: relative;
+  min-height: 100dvh;
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  padding: 24px clamp(22px, 5vw, 96px);
+  pointer-events: none;
+}
+
+.gate-card {
+  pointer-events: auto;
+  width: min(440px, 100%);
+  padding: 32px;
+  border: 1px solid var(--glass-border-strong);
+  border-radius: 24px;
+  background: var(--glass-bg);
+  backdrop-filter: var(--blur);
+  box-shadow: var(--shadow-xl);
+  transition: opacity 420ms var(--ease-out), transform 420ms var(--ease-out);
+}
+
+.gate[data-leaving] .gate-card,
+.gate[data-leaving] .gate-say,
+.gate[data-leaving] .gate-brand {
+  opacity: 0;
+}
+
+.gate[data-leaving] .gate-card {
+  transform: translateX(28px);
+}
+
+.gate-say,
+.gate-brand {
+  transition: opacity 300ms var(--ease-out);
+}
+
+.gate-form {
+  display: grid;
+  gap: 20px;
+}
+
+.gate-form header {
+  display: grid;
+  gap: 6px;
+}
+
+.gate-form h1 {
+  font-size: 26px;
+  font-weight: 650;
+  letter-spacing: -0.02em;
+}
+
+.gate-form header p,
+.gate-text {
+  font-size: 14.5px;
+  line-height: 1.5;
+  color: var(--ink-secondary);
+  overflow-wrap: anywhere;
+}
+
+.gate-form .field {
+  gap: 8px;
+}
+
+.gate-form .field-label {
+  font-size: 14px;
+}
+
+.gate-form .input {
+  height: 48px;
+  font-size: 16px;
+}
+
+.gate-form .btn-lg {
+  height: 50px;
+  font-size: 15.5px;
+  justify-content: center;
+}
+
+.gate-form .field-hint {
+  font-size: 13.5px;
+  line-height: 1.45;
+}
+
+.gate-code {
+  font-size: 19px;
+  letter-spacing: 0.12em;
+  font-variant-numeric: tabular-nums;
+}
+
+.secret {
+  position: relative;
+}
+
+.secret .input {
+  width: 100%;
+  padding-right: 50px;
+}
+
+.secret .btn {
+  position: absolute;
+  right: 6px;
+  top: 50%;
+  translate: 0 -50%;
+}
+
+.field-hint.caps {
+  color: var(--amber);
+}
+
+.gate-demo {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  padding: 13px 14px;
+  border-radius: 14px;
+  background: var(--glass-bg-item);
+  font-size: 14px;
+  line-height: 1.45;
+  color: var(--ink-secondary);
+}
+
+.gate-demo b {
+  color: var(--ink-primary);
+  font-weight: 600;
+}
+
+.gate-demo .btn {
+  flex: none;
+}
+
+.gate-error {
+  padding: 12px 14px;
+  border: 1px solid var(--amber-border);
+  border-radius: 12px;
+  background: var(--amber-soft);
+  font-size: 14px;
+  line-height: 1.45;
+}
+
+.gate-error b {
+  font-variant-numeric: tabular-nums;
+}
+
+.gate-form footer {
+  display: flex;
+  justify-content: space-between;
+  gap: 16px;
+}
+
+.gate-link {
+  padding: 4px 0;
+  border: 0;
+  background: none;
+  font: inherit;
+  font-size: 13.5px;
+  color: var(--ink-secondary);
+  text-decoration: underline;
+  text-decoration-color: rgba(236, 232, 226, 0.36);
+  text-underline-offset: 4px;
+  cursor: pointer;
+}
+
+.gate-link:hover {
+  color: var(--ink-primary);
+  text-decoration-color: currentColor;
+}
+
+.gate-lost {
+  display: grid;
+  gap: 10px;
+  font-size: 13.5px;
+  line-height: 1.5;
+  color: var(--ink-secondary);
+}
+
+.gate-lost code {
+  padding: 11px 13px;
+  border-radius: 10px;
+  background: var(--glass-bg-input);
+  font-family: var(--font-code);
+  font-size: 13.5px;
+  color: var(--ink-primary);
+  user-select: all;
+}
+
+/* ------------------------------------------------------------ first setup */
+
+.gate-card:has(.gate-setup) {
+  width: min(540px, 100%);
+}
+
+.gate-steps {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px 22px;
+  margin: 8px 0 0;
+  padding: 0;
+  list-style: none;
+  font-size: 14px;
+  color: var(--ink-muted);
+}
+
+.gate-steps li {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+}
+
+.gate-steps span {
+  display: grid;
+  place-items: center;
+  width: 24px;
+  height: 24px;
+  border: 1px solid var(--glass-border-strong);
+  border-radius: 50%;
+  font-size: 12.5px;
+  font-variant-numeric: tabular-nums;
+}
+
+.gate-steps [aria-current] {
+  color: var(--ink-primary);
+  font-weight: 600;
+}
+
+.gate-steps [aria-current] span,
+.gate-steps [data-done] span {
+  background: var(--ink-primary);
+  color: var(--ink-inverse);
+}
+
+.gate-rules {
+  display: grid;
+  gap: 7px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  font-size: 13.5px;
+  color: var(--ink-muted);
+}
+
+.gate-rules li {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+}
+
+.gate-rules [data-ok='true'] {
+  color: var(--ink-primary);
+}
+
+.gate-rules [data-ok='true'] svg {
+  color: var(--signal);
+}
+
+.gate-pick {
+  min-width: 0;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  display: grid;
+  gap: 8px;
+}
+
+.gate-pick legend {
+  margin-bottom: 10px;
+  font-size: 15px;
+  font-weight: 600;
+}
+
+.gate-ifaces {
+  display: grid;
+  gap: 8px;
+  max-height: 244px;
+  overflow-y: auto;
+}
+
+.pick-row {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  padding: 13px 15px;
+  border: 1px solid var(--glass-border);
+  border-radius: 13px;
+  background: var(--glass-bg-item);
+  cursor: pointer;
+}
+
+.pick-row:hover {
+  background: var(--glass-bg-item-hover);
+}
+
+.pick-row:has(input:checked) {
+  border-color: var(--selected-border);
+  background: var(--selected-bg);
+}
+
+.pick-row:has(input:focus-visible) {
+  outline: 2px solid var(--color-ring);
+  outline-offset: 2px;
+}
+
+.pick-row input {
+  flex: none;
+  width: 17px;
+  height: 17px;
+  margin: 0;
+  accent-color: var(--ink-primary);
+}
+
+.pick-row > span {
+  display: grid;
+  gap: 3px;
+  min-width: 0;
+}
+
+.pick-row b {
+  font-size: 15px;
+  font-weight: 600;
+}
+
+.pick-row small {
+  font-size: 13.5px;
+  line-height: 1.45;
+  color: var(--ink-secondary);
+}
+
+.pick-row .pick-side {
+  margin-left: auto;
+  flex: none;
+  font-size: 14px;
+  color: var(--ink-secondary);
+  font-variant-numeric: tabular-nums;
+}
+
+.gate-facts {
+  margin: 0;
+  display: grid;
+  font-size: 14px;
+}
+
+.gate-facts div {
+  display: flex;
+  justify-content: space-between;
+  gap: 16px;
+  padding: 10px 0;
+  border-top: 1px solid var(--glass-border);
+}
+
+.gate-facts dt {
+  color: var(--ink-secondary);
+}
+
+.gate-facts dd {
+  margin: 0;
+  text-align: right;
+}
+
+.gate-go {
+  display: flex;
+  gap: 10px;
+}
+
+.gate-go .btn-white {
+  flex: 1;
+}
+
+@media (max-width: 900px) {
+  .gate {
+    overflow: visible;
+  }
+
+  .gate-brand {
+    position: absolute;
+  }
+
+  .gate-brand span {
+    display: none;
+  }
+
+  .gate-say {
+    display: none;
+  }
+
+  .gate-side {
+    align-items: flex-end;
+    justify-content: center;
+    padding: 250px 14px 14px;
+  }
+
+  .gate-card {
+    width: min(540px, 100%);
+    padding: 24px 20px;
+  }
+
+  .pick-row .pick-side {
+    font-size: 13px;
+  }
+}
+
+@media (max-height: 760px) and (min-width: 901px) {
+  .gate-card {
+    padding: 24px 28px;
+  }
+
+  .gate-form {
+    gap: 15px;
+  }
+}

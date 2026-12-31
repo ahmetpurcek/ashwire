@@ -1,5 +1,5 @@
 import { useLayoutEffect, useMemo, useRef, useState } from 'react';
-import { SafeMarkdown } from '../../components/AiDrawer';
+import { Markdown } from '../../components/Markdown';
 import { Severity } from '../../components/Severity';
 import { StateView } from '../../components/State';
 import { useToast } from '../../components/ToastContext';
@@ -92,7 +92,7 @@ function Story({ s, onShow, onAskAi }: { s: WardenStoryline; onShow: (ip: string
       {brief && (
         <div className="story-brief" lang={brief.lang}>
           <div>
-            <SafeMarkdown text={brief.text} />
+            <Markdown text={brief.text} />
           </div>
           <button type="button" className="btn btn-sm" onClick={() => setBrief(null)}>
             Close

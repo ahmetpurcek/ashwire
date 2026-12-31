@@ -216,21 +216,22 @@ export function emberRock(radius: number, detail = 5, glow = ['.87,.035,.042', '
   }
   geo.computeVertexNormals();
   const mat = new T.MeshStandardMaterial({ color: stone, roughness: 0.72, metalness: 0.15, flatShading: true });
-  const time = { value: 0 }, s1 = (1.7 / radius).toFixed(2), s2 = (4.42 / radius).toFixed(2);
+  const time = { value: 0 }, heat = { value: 1 }, s1 = (1.7 / radius).toFixed(2), s2 = (4.42 / radius).toFixed(2);
   mat.customProgramCacheKey = () => `ember${s1}${glow}`;
   mat.onBeforeCompile = (s) => {
     s.uniforms.uTime = time;
+    s.uniforms.uHeat = heat;
     s.vertexShader = s.vertexShader.replace('#include <common>', '#include <common>\nvarying vec3 vAt;').replace('#include <begin_vertex>', '#include <begin_vertex>\nvAt=position;');
     s.fragmentShader = s.fragmentShader
-      .replace('#include <common>', `#include <common>\nvarying vec3 vAt;uniform float uTime;${CRACKS}`)
+      .replace('#include <common>', `#include <common>\nvarying vec3 vAt;uniform float uTime,uHeat;${CRACKS}`)
       .replace(
         '#include <emissivemap_fragment>',
         `float c1=crack(vAt*${s1}+3.),c2=crack(vAt*${s2}+9.);float br=.75+.25*sin(uTime*1.6+vAt.y*3.+c2*4.);
          float e=smoothstep(.13,.0,c1)*br,e2=smoothstep(.09,.0,c2)*.35*smoothstep(.5,.05,c1);
-         totalEmissiveRadiance+=vec3(${glow[0]})*(e*2.3+e2*1.5+smoothstep(.55,.0,c1)*.12)+vec3(${glow[1]})*pow(e,3.)*3.;`,
+         totalEmissiveRadiance+=uHeat*(vec3(${glow[0]})*(e*2.3+e2*1.5+smoothstep(.55,.0,c1)*.12)+vec3(${glow[1]})*pow(e,3.)*3.);`,
       );
   };
-  return { mesh: new T.Mesh(geo, mat), time };
+  return { mesh: new T.Mesh(geo, mat), time, heat };
 }
 
 /** Soft boxes of a photo studio, so that metal and glass have something to reflect. */

@@ -164,7 +164,8 @@ button:disabled {
   .dialog-content,
   .drawer-panel,
   .toast,
-  .auth-card,
+  .gate-card,
+  .ai-panel,
   .nav-sidebar {
     transition-property: opacity, background-color, border-color, color !important;
     transition-duration: 150ms !important;
@@ -177,8 +178,7 @@ button:disabled {
   .seg-btn:active,
   .nav-link:active,
   .subnav-tab:active,
-  .tab-strip-btn:active,
-  .auth-mode-card:active {
+  .tab-strip-btn:active {
     transform: none !important;
   }
 }

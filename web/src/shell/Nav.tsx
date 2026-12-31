@@ -102,7 +102,7 @@ export function Nav({
           </div>
         ))}
         <div className="nav-group nav-end">
-          <button type="button" className="nav-link" onClick={onAi}>
+          <button type="button" className="nav-link" onClick={() => { onClose(); onAi(); }}>
             <Sparkles size={17} strokeWidth={1.7} aria-hidden="true" />
             <span>AI Analyst</span>
           </button>
@@ -111,7 +111,7 @@ export function Nav({
       </nav>
 
       <div className="nav-user">
-        <a className="nav-user-name" href="#/settings/access" title="My account">
+        <a className="nav-user-name" href="#/settings/account" title="My account">
           <span className="truncate">{me.username}</span>
           <small>{me.role === 'admin' ? 'Admin' : 'Analyst'}</small>
         </a>

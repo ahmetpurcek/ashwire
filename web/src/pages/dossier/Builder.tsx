@@ -4,6 +4,7 @@ import { DevicePicker } from '../../components/DevicePicker';
 import { nameOf } from '../../lib/device';
 import { FORMATS, type Format } from '../../lib/dossier';
 import { useDevices } from '../../lib/live';
+import { useLoad } from '../../lib/useLoad';
 
 const PARTS = [
   ['inc_inventory', 'Device list', 'All devices with their risk'],
@@ -37,13 +38,13 @@ const saved = (): Names => {
 
 /** A report to hand over: about what, for whom, and which chapters. */
 export function Builder({ about, busy, onAbout, onMake }: { about: string; busy: string; onAbout: (ip: string) => void; onMake: (format: Format, body: Record<string, unknown>) => void }) {
-  const d = useDevices().byIp.get(about);
+  const d = useDevices().byIp.get(about), standard = useLoad<{ whitelabel_company?: string; whitelabel_client?: string }>('/api/settings').data;
   const [format, setFormat] = useState<Format>('pdf'), [names, setNames] = useState(saved), [secrecy, setSecrecy] = useState('CONFIDENTIAL'), [text, setText] = useState(''), [off, setOff] = useState<Set<string>>(new Set());
   const table = format === 'csv' || format === 'sarif', parts = PARTS.filter(([k]) => (!table || TABLE_PARTS.includes(k)) && !(about && k === 'inc_inventory')), who = about ? (d ? nameOf(d) : about) : 'the whole network';
   const field = (k: keyof Names, label: string, hint: string, max: number) => (
     <label className="policy-field">
       {label}
-      <input className="input" maxLength={max} value={names[k]} placeholder={hint} onChange={(e) => setNames({ ...names, [k]: e.target.value })} />
+      <input className="input" maxLength={max} value={names[k]} placeholder={(k === 'company' && standard?.whitelabel_company) || (k === 'client' && standard?.whitelabel_client) || hint} onChange={(e) => setNames({ ...names, [k]: e.target.value })} />
     </label>
   );
   return (
