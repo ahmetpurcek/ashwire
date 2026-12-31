@@ -121,7 +121,7 @@ export class BuildingView extends MapView {
         tops.push({ at: base, turn: s.turn, scale: size });
         if (d.kind === 'pc' || d.kind === 'laptop') chairs.push({ at: base.clone().add(v3(0, 0, 1.02 * size)), turn: s.turn + ((hash(d.id) % 90) / 90 - 0.5) * 0.8, scale: size });
       }
-    const wood = new T.MeshStandardMaterial({ color: '#8a7f6d', roughness: 0.55, metalness: 0.05 }), steel = metal(), black = dark();
+    const wood = new T.MeshStandardMaterial({ color: '#87766d', roughness: 0.55, metalness: 0.05 }), steel = metal(), black = dark();
     g.add(instances(new T.BoxGeometry(1.72, 0.06, 1).translate(0, 0.77, 0), wood, tops, true));
     g.add(instances(new T.BoxGeometry(0.05, 0.75, 0.85).translate(-0.78, 0.38, 0), steel, tops), instances(new T.BoxGeometry(0.05, 0.75, 0.85).translate(0.78, 0.38, 0), steel, tops));
     g.add(instances(new T.CylinderGeometry(0.29, 0.27, 0.09, 12).translate(0, 0.48, 0), black, chairs), instances(new T.BoxGeometry(0.5, 0.55, 0.06).translate(0, 0.85, 0.27), black, chairs), instances(new T.CylinderGeometry(0.03, 0.2, 0.46, 8).translate(0, 0.23, 0), steel, chairs));
@@ -147,7 +147,7 @@ export class BuildingView extends MapView {
     Object.assign(key.shadow.camera, { left: -reach, right: reach, top: reach + 6, bottom: -reach, far: 190 });
     key.shadow.normalBias = 0.05;
     key.shadow.intensity = 0.75;
-    this.root.add(key, new T.HemisphereLight(rich ? BRAND.ash : BRAND.warm, rich ? '#141416' : '#3a3530', rich ? 0.35 : 1.7));
+    this.root.add(key, new T.HemisphereLight(rich ? BRAND.ash : BRAND.warm, rich ? '#141416' : '#38302e', rich ? 0.35 : 1.7));
 
     const ground = new T.Mesh(new T.CircleGeometry(190, 64).rotateX(-Math.PI / 2), new T.MeshStandardMaterial({ color: '#0e0e11', roughness: 0.92, metalness: 0.1, envMapIntensity: 0.25 }));
     ground.receiveShadow = true;

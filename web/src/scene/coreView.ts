@@ -181,7 +181,7 @@ export class CoreView extends MapView {
     const orb = new T.Mesh(
       new T.SphereGeometry(3.05, 64, 48),
       st.rich
-        ? new T.MeshPhysicalMaterial({ color: '#ffffff', transmission: 1, thickness: 1.1, ior: 1.32, roughness: 0.02, envMapIntensity: 1.6, clearcoat: 1, attenuationColor: new T.Color('#ffe9cf'), attenuationDistance: 9 })
+        ? new T.MeshPhysicalMaterial({ color: '#ffffff', transmission: 1, thickness: 1.1, ior: 1.32, roughness: 0.02, envMapIntensity: 1.6, clearcoat: 1, attenuationColor: new T.Color('#ffdccf'), attenuationDistance: 9 })
         : glass(st, 0.12, { roughness: 0.03, envMapIntensity: 4 }),
     );
     orb.position.y = CORE_Y;
