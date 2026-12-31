@@ -9,6 +9,7 @@
 #include "arp_block.h"
 #include "arp_scanner.h"
 #include "demo.h"
+#include "dossier.h"
 #include "platform.h"
 #include "feed_update.h"
 #include "restore.h"
@@ -18,6 +19,7 @@
 
 #include <signal.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 #include <time.h>
 #include <unistd.h>
@@ -43,6 +45,25 @@ static double rt_monotonic_sec(void) {
     struct timespec ts;
     clock_gettime(CLOCK_MONOTONIC, &ts);
     return (double)ts.tv_sec + (double)ts.tv_nsec * 1e-9;
+}
+
+/* The history of the risk grows by itself, also when nobody opens a report. Building a
+ * report writes the entry of the hour (dossier_build_snapshot). The first one waits until
+ * the engines have seen something. */
+static void rt_risk_history(const ScanResults *scan, double now_sec) {
+    static double next = 0.0;
+    if (next == 0.0) next = now_sec + 600.0;
+    if (now_sec < next || demo_is_active()) return;
+    next = now_sec + 3600.0;
+    DossierSnapshot *d = dossier_alloc_snapshot();
+    char (*mon)[MAX_IP_LEN] = calloc(SCOPE_LIST_MAX, sizeof(*mon));
+    if (d && mon) {
+        ScopeCaptureState cst;
+        scope_capture_get_state(&cst);
+        dossier_build_snapshot(scan, (const char (*)[MAX_IP_LEN])mon, scope_list(mon, SCOPE_LIST_MAX), cst.capture_all, cst.active_ip, d);
+    }
+    free(mon);
+    if (d) dossier_free_snapshot(d);
 }
 
 static void rt_on_signal(int sig) {
@@ -185,6 +206,7 @@ void engine_runtime_tick(double now_sec) {
             if (!demo_is_active()) agent_server_check_silent(snap, now_sec);
             /* After the first AEGIS round, which ends what expired while the engine was off. */
             if (g_last_aegis_ts != 0.0) restore_tick(snap);
+            rt_risk_history(snap, now_sec);
             free(snap);
         }
 

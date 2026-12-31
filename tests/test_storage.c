@@ -55,6 +55,9 @@ int main(void) {
     StorageRiskPoint pts[8];
     assert(storage_load_risk_snapshots(pts, 8) == 1);
     assert(strcmp(pts[0].grade, "D") == 0);
+    /* hourly entries of one day do not push the days before off the list */
+    for (int i = 0; i < 6; i++) assert(storage_record_risk_snapshot("C", 40.0f, 1, 1, 10) == 0);
+    assert(storage_load_risk_snapshots(pts, 8) == 7);
 
     /* Backup test */
     const char *bk = "/tmp/ashwire_test_backup.db";

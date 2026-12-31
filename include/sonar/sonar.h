@@ -191,6 +191,7 @@ typedef struct {
     int             mac_spoof_used;
     int             fragmented;
     double          scan_time_sec;
+    time_t          finished_at;          /* when the scan ended; 0 while it runs */
     double          actual_pps;           /* ölçülen gerçek paket/saniye */
     int             is_scanning;
     int             versioning;           /* sürüm tespiti aşaması sürüyor */

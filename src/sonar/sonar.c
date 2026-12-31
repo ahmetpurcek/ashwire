@@ -2954,6 +2954,7 @@ static void _run_target(PsTargetRecord *r, const SessionData *sd,
     platform_mutex_lock(&r->lock);
     PortScanResults *d = &r->data;
     d->scan_time_sec = elapsed;
+    d->finished_at   = time(NULL);
     d->actual_pps    = elapsed > 0.0 ? (double)sent / elapsed : 0.0;
     d->packets_sent  = (int)sent;
     d->decoys_sent   = atomic_load(&r->decoys_sent);

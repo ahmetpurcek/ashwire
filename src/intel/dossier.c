@@ -423,8 +423,28 @@ void dossier_free_snapshot(DossierSnapshot *snap) {
 /* The next free entry of a device's list, or NULL when the list is full. */
 #define DOS_LIST_ADD(list, count, max) dos_list_add((void **)&(list), &(count), max, sizeof(*(list)))
 static void *dos_list_add(void **list, int *count, int max, size_t size) {
-    if (*count >= max || (!*list && !(*list = calloc((size_t)max, size)))) return NULL;
-    return (char *)*list + (size_t)(*count)++ * size;
+    int n = *count;
+    if (n >= max) return NULL;
+    if (n == 0 || (n >= 8 && (n & (n - 1)) == 0)) {   /* full at 8, 16, 32, ... */
+        void *more = realloc(*list, (size_t)(n ? n * 2 : 8) * size);
+        if (!more) return NULL;
+        *list = more;
+    }
+    char *slot = (char *)*list + (size_t)n * size;
+    memset(slot, 0, size);
+    (*count)++;
+    return slot;
+}
+
+/* The scanner names some kinds of devices in Turkish. A report has one language. */
+static const char *dos_type_name(const char *type) {
+    static const char *const names[][2] = {
+        { "Bilgisayar", "Computer" }, { "Mobil", "Phone or tablet" }, { "Bilinmeyen", "Not identified" },
+        { "IP Kamera", "Camera" }, { "Sanal", "Virtual machine" },
+    };
+    for (size_t i = 0; i < sizeof(names) / sizeof(names[0]); i++)
+        if (strstr(type, names[i][0])) return names[i][1];
+    return type;
 }
 
 /* While a report is built, slot i of the index is out->hosts[i]. */
@@ -574,7 +594,7 @@ void dossier_build_snapshot(const ScanResults *scan,
             snprintf(h->mac, sizeof(h->mac), "%.17s", d->mac);
             snprintf(h->vendor, sizeof(h->vendor), "%.63s", d->vendor);
             snprintf(h->hostname, sizeof(h->hostname), "%.63s", d->hostname);
-            if (d->type[0]) snprintf(h->device_type, sizeof(h->device_type), "%.63s", d->type);
+            if (d->type[0]) snprintf(h->device_type, sizeof(h->device_type), "%.63s", dos_type_name(d->type));
             h->discovered_at = d->discovered_at;
             h->last_seen     = d->last_seen;
             h->is_gateway    = d->is_gateway || (scan->gateway_ip[0] && strcmp(d->ip, scan->gateway_ip) == 0);
@@ -858,6 +878,10 @@ void dossier_build_snapshot(const ScanResults *scan,
             port_points = portscan_port_points(&psr);
             h->sonar_scanned        = (psr.scan_complete || psr.total_scanned > 0 || psr.open_count > 0);
             h->sonar_scanning       = psr.is_scanning;
+            h->scanned_at           = psr.finished_at;
+            int worst_sev = 0, worst_port = 0;
+            char worst_id[24] = "", worst_text[101] = "";
+            float worst_cvss = -1.0f;
             h->port_scanned         = psr.scan_complete && !psr.cancelled && psr.total_scanned > 0;
             h->cve_checked          = h->port_scanned && (psr.open_count == 0 || psr.version_detected > 0 ||
                                                           psr.total_vulns_found > 0);
@@ -914,13 +938,10 @@ void dossier_build_snapshot(const ScanResults *scan,
                     dc->match_confidence = vn->match_confidence;
 
                     int vsr = dos_sev_rank(vn->severity);
-                    if (vsr >= 3) {
-                        char tdet[192];
-                        snprintf(tdet, sizeof(tdet), "Port %d/%s · CVSS %.1f · %.100s",
-                                 pr->port, pr->service[0] ? pr->service : "tcp",
-                                 vn->cvss, vn->description);
-                        dos_push_timeline(out, h->last_seen > 0 ? h->last_seen : now,
-                                          DOSSIER_SRC_SONAR, vsr, h->ip, vn->cve_id, tdet);
+                    if (vn->cvss > worst_cvss) {
+                        worst_cvss = vn->cvss; worst_port = pr->port; worst_sev = vsr;
+                        snprintf(worst_id, sizeof(worst_id), "%.23s", vn->cve_id);
+                        snprintf(worst_text, sizeof(worst_text), "%.100s", vn->description);
                     }
                     char rtitle[96];
                     snprintf(rtitle, sizeof(rtitle), "%s (Port %d · CVSS %.1f)",
@@ -928,6 +949,20 @@ void dossier_build_snapshot(const ScanResults *scan,
                     dos_push_rec(out, vsr, "SONAR", h->ip, rtitle,
                                  vn->recommendation[0] ? vn->recommendation : vn->description);
                 }
+            }
+            /* A scan is one event, at the time it ended. An event for each CVE, stamped with
+             * the present, pushed what really happened off the list. */
+            if (h->scanned_at > 0) {
+                char ttl_s[80], tdet[192];
+                if (worst_id[0]) {
+                    snprintf(ttl_s, sizeof(ttl_s), "Port scan: %d known CVE%s", psr.total_vulns_found, psr.total_vulns_found == 1 ? "" : "s");
+                    snprintf(tdet, sizeof(tdet), "%d open ports. The worst is %s on port %d, CVSS %.1f: %s",
+                             psr.open_count, worst_id, worst_port, worst_cvss, worst_text);
+                } else {
+                    snprintf(ttl_s, sizeof(ttl_s), "Port scan: no known CVE");
+                    snprintf(tdet, sizeof(tdet), "%d open ports", psr.open_count);
+                }
+                dos_push_timeline(out, h->scanned_at, DOSSIER_SRC_SONAR, worst_sev, h->ip, ttl_s, tdet);
             }
             if (h->cve_count > 1)
                 qsort(h->cves, (size_t)h->cve_count, sizeof(DossierCve), dos_cmp_cve_desc);
@@ -1761,6 +1796,9 @@ static int dos_export_md(FILE *fp, const DossierSnapshot *snap,
     fprintf(fp, "# %s\n\n", opts->title[0] ? opts->title : "Ashwire DOSSIER Report");
     fprintf(fp, "- **Generated:** %s\n", gen_dt);
     fprintf(fp, "- **Analyst:** %s\n", opts->analyst[0] ? opts->analyst : "-");
+    if (opts->company[0]) { fputs("- **Prepared by:** ", fp); dos_fputs_md(fp, opts->company); fputc('\n', fp); }
+    if (opts->client[0]) { fputs("- **Prepared for:** ", fp); dos_fputs_md(fp, opts->client); fputc('\n', fp); }
+    if (opts->classification[0]) { fputs("- **Classification:** ", fp); dos_fputs_md(fp, opts->classification); fputc('\n', fp); }
     fprintf(fp, "- **Network / Interface:** `%s` (`%s`)\n",
             snap->network_range[0] ? snap->network_range : "-",
             snap->local_iface[0] ? snap->local_iface : "-");
@@ -1957,6 +1995,12 @@ static int dos_export_json(FILE *fp, const DossierSnapshot *snap,
     dos_fputs_json(fp, opts->title);
     fputs(",\n    \"analyst\": ", fp);
     dos_fputs_json(fp, opts->analyst);
+    fputs(",\n    \"company\": ", fp);
+    dos_fputs_json(fp, opts->company);
+    fputs(",\n    \"client\": ", fp);
+    dos_fputs_json(fp, opts->client);
+    fputs(",\n    \"classification\": ", fp);
+    dos_fputs_json(fp, opts->classification);
     fputs(",\n    \"scope\": ", fp);
     dos_fputs_json(fp, single ? "host" : "network");
     fputs(",\n    \"target_ip\": ", fp);
@@ -2527,7 +2571,17 @@ static int dos_export_sarif(FILE *fp, const DossierSnapshot *snap,
     return 0;
 }
 
-static int dos_exec_pdf_tool(char *const argv[]) {
+/* A browser or a renderer has no business with root. As root this process becomes the user
+ * who called sudo, or nobody. */
+static void dos_plain_user(uid_t *u, gid_t *g) {
+    const char *su = getenv("SUDO_UID"), *sg = getenv("SUDO_GID");
+    unsigned long uu = su ? strtoul(su, NULL, 10) : 0, gg = sg ? strtoul(sg, NULL, 10) : 0;
+    *u = uu > 0 ? (uid_t)uu : 65534;
+    *g = uu > 0 && gg > 0 ? (gid_t)gg : 65534;
+}
+
+/* Runs a program without root in `dir`, which belongs to that user. 0 when it ended well. */
+static int dos_run_plain(char *const argv[], const char *dir, int max_sec) {
     pid_t pid = fork();
     if (pid < 0) return -1;
     if (pid == 0) {
@@ -2542,38 +2596,87 @@ static int dos_exec_pdf_tool(char *const argv[]) {
         long maxfd = sysconf(_SC_OPEN_MAX);
         if (maxfd <= 0 || maxfd > 4096) maxfd = 4096;
         for (int fd = 3; fd < (int)maxfd; fd++) close(fd);
-
-        /* Drop root privileges before running external PDF/browser renderer */
+        setpgid(0, 0);
         if (geteuid() == 0) {
-            uid_t drop_u = 65534;
-            gid_t drop_g = 65534;
-            const char *su = getenv("SUDO_UID");
-            const char *sg = getenv("SUDO_GID");
-            if (su && sg && su[0] && sg[0]) {
-                unsigned long u = strtoul(su, NULL, 10);
-                unsigned long g = strtoul(sg, NULL, 10);
-                if (u > 0) { drop_u = (uid_t)u; drop_g = (gid_t)g; }
-            }
-            if (setgroups(0, NULL) != 0 || setgid(drop_g) != 0 || setuid(drop_u) != 0)
-                _exit(126);
+            uid_t u; gid_t g;
+            dos_plain_user(&u, &g);
+            if (setgroups(0, NULL) != 0 || setgid(g) != 0 || setuid(u) != 0) _exit(126);
         }
+        if (chdir(dir) != 0) _exit(125);
+        setenv("HOME", dir, 1);
         execvp(argv[0], argv);
         _exit(127);
     }
-    /* Bound external renderer runtime to 30 seconds so a wedged tool cannot stall Ashwire */
     int st = 0;
-    for (int i = 0; i < 300; i++) {
+    for (int i = 0; i < max_sec * 20; i++) {
         pid_t w = waitpid(pid, &st, WNOHANG);
         if (w == pid) return (WIFEXITED(st) && WEXITSTATUS(st) == 0) ? 0 : -1;
-        if (w < 0) {
-            if (errno == EINTR) continue;
-            return -1;
-        }
-        usleep(100000);
+        if (w < 0 && errno != EINTR) return -1;
+        usleep(50000);
     }
+    kill(-pid, SIGKILL);
     kill(pid, SIGKILL);
     while (waitpid(pid, &st, 0) < 0 && errno == EINTR) {}
     return -1;
+}
+
+/* Takes the finished file out of a directory that another user owns: no link, a real PDF. */
+static int dos_take_pdf(const char *from, const char *to) {
+    int in = open(from, O_RDONLY | O_NOFOLLOW | O_CLOEXEC);
+    struct stat sb;
+    char buf[65536];
+    if (in < 0) return -1;
+    if (fstat(in, &sb) != 0 || !S_ISREG(sb.st_mode) || pread(in, buf, 5, 0) != 5 || memcmp(buf, "%PDF-", 5) != 0) { close(in); return -1; }
+    int out = open(to, O_WRONLY | O_CREAT | O_TRUNC | O_NOFOLLOW | O_CLOEXEC, 0600), rc = out < 0 ? -1 : 0;
+    for (ssize_t n; rc == 0 && (n = read(in, buf, sizeof(buf))) != 0;)
+        if (n < 0 || write(out, buf, (size_t)n) != n) rc = -1;
+    close(in);
+    if (out >= 0 && close(out) != 0) rc = -1;
+    return rc;
+}
+
+static int dos_find_exe(const char *name, char *out, size_t out_sz);
+
+/* The HTML report as a PDF. The work is done in a directory of its own that belongs to the
+ * user without root: the place of the report itself is closed to them. */
+static int dos_render_pdf(const char *pdf_path, const DossierSnapshot *snap, const DossierExportOpts *opts, const DossierHost *single) {
+    char dir[] = "/tmp/ashwire_pdf_XXXXXX", html[64], made[64], url[80], pdf_arg[96], data_arg[96], exe[256];
+    if (!mkdtemp(dir)) return -1;
+    snprintf(html, sizeof(html), "%s/report.html", dir);
+    snprintf(made, sizeof(made), "%s/report.pdf", dir);
+    snprintf(url, sizeof(url), "file://%s", html);
+    snprintf(pdf_arg, sizeof(pdf_arg), "--print-to-pdf=%s", made);
+    snprintf(data_arg, sizeof(data_arg), "--user-data-dir=%s/profile", dir);
+    int hfd = open(html, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, 0644), ok = -1;
+    FILE *fp = hfd >= 0 ? fdopen(hfd, "w") : NULL;
+    if (fp) {
+        dos_export_html(fp, snap, opts, single);
+        fclose(fp);
+        if (geteuid() == 0) {
+            uid_t u; gid_t g;
+            dos_plain_user(&u, &g);
+            if (chmod(html, 0644) != 0 || chown(dir, u, g) != 0) { /* the tools fail then, and that is noticed */ }
+        }
+        static const char *const chromes[] = { "chromium", "google-chrome", "chromium-browser" };
+        for (size_t i = 0; ok != 0 && i < sizeof(chromes) / sizeof(chromes[0]); i++)
+            if (dos_find_exe(chromes[i], exe, sizeof(exe)) == 0) {
+                char *av[] = { exe, "--headless", "--disable-gpu", "--no-sandbox", "--no-pdf-header-footer", data_arg, pdf_arg, url, NULL };
+                ok = dos_run_plain(av, dir, 60) == 0 ? dos_take_pdf(made, pdf_path) : -1;
+            }
+        if (ok != 0 && dos_find_exe("weasyprint", exe, sizeof(exe)) == 0) {
+            char *av[] = { exe, html, made, NULL };
+            ok = dos_run_plain(av, dir, 90) == 0 ? dos_take_pdf(made, pdf_path) : -1;
+        }
+        if (ok != 0 && dos_find_exe("wkhtmltopdf", exe, sizeof(exe)) == 0) {
+            char *av[] = { exe, "--quiet", html, made, NULL };
+            ok = dos_run_plain(av, dir, 60) == 0 ? dos_take_pdf(made, pdf_path) : -1;
+        }
+    } else if (hfd >= 0) close(hfd);
+    /* Emptied by the user it belongs to, so that root follows no link left in there. */
+    char *empty[] = { "find", ".", "-mindepth", "1", "-delete", NULL };
+    dos_run_plain(empty, dir, 10);
+    if (rmdir(dir) != 0) { /* something is left in /tmp */ }
+    return ok;
 }
 
 static void pdf_esc_text(const char *in, char *out, size_t sz) {
@@ -2790,54 +2893,12 @@ int dossier_export_report(const DossierSnapshot *snap,
     snprintf(full, sizeof(full), "%.255s/%.127s", dir, fname);
 
     if (opts->format == DOSSIER_FMT_PDF) {
-        char tmp_html[440];
-        snprintf(tmp_html, sizeof(tmp_html), "%.380s.XXXXXX.html", full);
-        int hfd = mkstemps(tmp_html, 5);
-        if (hfd < 0) {
-            if (err_out) snprintf(err_out, err_sz, "Failed to create secure temp HTML: %s", strerror(errno));
-            return -1;
-        }
-        /* Allow privilege-dropped PDF renderer child to read the temp HTML */
-        if (geteuid() == 0) {
-            dos_fix_owner(tmp_html);
-            if (fchmod(hfd, 0644) != 0) { /* best effort */ }
-        }
-        FILE *hfp = fdopen(hfd, "w");
-        if (!hfp) {
-            close(hfd);
-            unlink(tmp_html);
-            if (err_out) snprintf(err_out, err_sz, "Failed to open temp HTML stream: %s", strerror(errno));
-            return -1;
-        }
-        dos_export_html(hfp, snap, opts, single);
-        fclose(hfp);
-
-        int pdf_ok = -1;
-        /* Guard against leading '-' argument injection into external CLI tools */
-        if (full[0] != '-' && tmp_html[0] != '-') {
-            char exe[256] = "";
-            if (dos_find_exe("weasyprint", exe, sizeof(exe)) == 0) {
-                char *av[] = {exe, tmp_html, full, NULL};
-                pdf_ok = dos_exec_pdf_tool(av);
-            }
-            if (pdf_ok != 0 && dos_find_exe("wkhtmltopdf", exe, sizeof(exe)) == 0) {
-                char *av[] = {exe, "--quiet", tmp_html, full, NULL};
-                pdf_ok = dos_exec_pdf_tool(av);
-            }
-            static const char *chromes[] = { "google-chrome", "chromium", "chromium-browser" };
-            for (size_t ci = 0; pdf_ok != 0 && ci < sizeof(chromes) / sizeof(chromes[0]); ci++) {
-                if (dos_find_exe(chromes[ci], exe, sizeof(exe)) == 0) {
-                    char pdf_arg[460], url_arg[460];
-                    snprintf(pdf_arg, sizeof(pdf_arg), "--print-to-pdf=%s", full);
-                    snprintf(url_arg, sizeof(url_arg), "file://%s", tmp_html);
-                    char *av[] = {exe, "--headless", "--disable-gpu", "--no-sandbox",
-                                  pdf_arg, url_arg, NULL};
-                    pdf_ok = dos_exec_pdf_tool(av);
-                }
-            }
-        }
-        unlink(tmp_html);
+        int pdf_ok = dos_render_pdf(full, snap, opts, single);
         if (pdf_ok != 0) {
+            /* No program here can do it. The device list alone is not the report that was asked
+             * for, so its name says so and the console tells the user. */
+            char *dot = strrchr(full, '.');
+            if (dot && (size_t)(dot - full) + 11 < sizeof(full)) snprintf(dot, sizeof(full) - (size_t)(dot - full), "_short.pdf");
             pdf_ok = dos_write_native_pdf(full, snap, opts, single);
         }
         dos_fix_owner(full);

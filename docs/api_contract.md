@@ -76,10 +76,11 @@
 | | `POST /api/aegis/emergency-undo` | Admin | 1-click emergency brake reverting all active actions |
 | | `GET/PUT/DELETE /api/aegis/safelist[/:idx]` | Auth/Admin | Protected devices whitelist, IP or MAC only. Remove with `?value=`: an index can move |
 | **DOSSIER Reports** | `GET /api/dossier/summary` | Auth | Posture grade (`A`-`F`), 0–100 host risk breakdown, recommendations |
+| | `GET /api/dossier/summary?ip=&offset=&limit=&events=` | Auth | One device, a page of devices, and how many events (default 60, at most 1024). Hosts carry `scanned_at` |
 | | `GET /api/dossier/checks` | Auth | CIS v8 / ISO 27001 / NIS2 / KVKK compliance controls |
-| | `GET /api/dossier/trend` | Auth | Historical SQLite risk posture snapshots |
+| | `GET /api/dossier/trend` | Auth | Risk history: every hour of the last day, before that the last entry of each day. Written every hour by the engine |
 | | `PUT /api/dossier/notes/:key` | Auth | Persist host tag & analyst note |
-| | `POST /api/dossier/export` | Auth | Generate & download `pdf`, `html`, `md`, `json`, `csv`, or `sarif` report |
+| | `POST /api/dossier/export` | Auth | Generate & download `pdf`, `html`, `md`, `json`, `csv`, or `sarif` report. A full PDF needs chromium, google-chrome, weasyprint or wkhtmltopdf on the machine; without them the answer is only `ashwire-device-list.pdf` |
 | **SENSORS & Bootstrap** | `GET/POST /api/sensors/agent-server` | Auth/Admin | Manage TLS 1.3 + HMAC endpoint agent listener |
 | | `GET /api/sensors/agents` | Auth | Connected Windows/macOS/Linux endpoint agents |
 | | `GET/POST /api/sensors/flows` | Auth/Admin | Manage UDP NetFlow/IPFIX/sFlow collector |

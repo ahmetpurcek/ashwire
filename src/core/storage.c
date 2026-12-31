@@ -1546,8 +1546,12 @@ int storage_load_risk_snapshots(StorageRiskPoint *out, int max) {
     sqlite3_stmt *st = NULL;
     int n = 0;
     if (g_db && p_prepare(g_db,
+            /* Every entry of the last day, and before that the last one of each day: the
+             * hourly entries alone would fill the list within a few days. */
             "SELECT ts,grade,avg_score,crit_cves,active_alerts,host_count "
-            "FROM (SELECT * FROM risk_snapshots ORDER BY ts DESC LIMIT ?) ORDER BY ts ASC",
+            "FROM (SELECT * FROM risk_snapshots WHERE ts >= CAST(strftime('%s','now') AS INTEGER) - 86400 "
+            "OR id IN (SELECT MAX(id) FROM risk_snapshots GROUP BY date(ts,'unixepoch','localtime')) "
+            "ORDER BY ts DESC LIMIT ?) ORDER BY ts ASC",
             -1, &st, NULL) == SQLITE_OK) {
         p_bind_int(st, 1, max);
         while (p_step(st) == SQLITE_ROW && n < max) {

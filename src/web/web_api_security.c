@@ -3514,6 +3514,8 @@ static int handle_dossier(struct mg_connection *conn, const WebReqCtx *ctx) {
         int limit  = web_get_query_int(conn, "limit", 0);
         char only[MAX_IP_LEN] = "";   /* one device: its report, advice and events */
         web_get_query_param(conn, "ip", only, sizeof(only));
+        int events = web_get_query_int(conn, "events", 60);
+        if (events < 0 || events > DOSSIER_MAX_TIMELINE) events = DOSSIER_MAX_TIMELINE;
         if (offset < 0) offset = 0;
         if (limit < 0) limit = 0;
         DossierSnapshot *snap = build_live_dossier();
@@ -3564,6 +3566,7 @@ static int handle_dossier(struct mg_connection *conn, const WebReqCtx *ctx) {
             web_jb_kv_int(&b, &hf, "risk_sonar", h->risk_sonar);
             web_jb_kv_bool(&b, &hf, "measured", h->risk_grade != DOSSIER_RISK_UNKNOWN);
             web_jb_kv_bool(&b, &hf, "port_scanned", h->port_scanned);
+            web_jb_kv_int(&b, &hf, "scanned_at", (long long)h->scanned_at);
             web_jb_kv_bool(&b, &hf, "traffic_seen", h->traffic_seen);
             web_jb_kv_int(&b, &hf, "risk_total", h->risk_total);
             web_jb_kv_str(&b, &hf, "risk_label", dossier_risk_label(h->risk_grade));
@@ -3618,7 +3621,7 @@ static int handle_dossier(struct mg_connection *conn, const WebReqCtx *ctx) {
             ai_buf_append_char(&b, '}');
         }
         ai_buf_append_str(&b, "],\"timeline\":[");
-        for (int i = 0, sent = 0; i < snap->timeline_count && sent < 60; i++) {
+        for (int i = 0, sent = 0; i < snap->timeline_count && sent < events; i++) {
             if (only[0] && strcmp(snap->timeline[i].host_ip, only) != 0) continue;
             if (sent++) ai_buf_append_char(&b, ',');
             ai_buf_append_char(&b, '{');
@@ -3760,6 +3763,7 @@ static int handle_dossier(struct mg_connection *conn, const WebReqCtx *ctx) {
             rmdir(export_dir);
             return web_send_error(conn, 500, err[0] ? err : "Report export failed");
         }
+        if (strstr(produced, "_short.pdf")) dl = "ashwire-device-list.pdf";   /* see dossier_export_report() */
         int sr = web_send_file_download(conn, produced, ctype, dl);
         unlink(produced);
         rmdir(export_dir);

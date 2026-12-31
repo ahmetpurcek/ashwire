@@ -24,8 +24,8 @@
 #include <time.h>
 
 #define DOSSIER_MAX_HOSTS        MAX_DEVICES
-#define DOSSIER_HOST_PORTS       24
-#define DOSSIER_HOST_CVES        16
+#define DOSSIER_HOST_PORTS       64
+#define DOSSIER_HOST_CVES        96   /* advice names the version that closes them all, so none may be missing */
 #define DOSSIER_HOST_ALERTS      24
 #define DOSSIER_HOST_INCIDENTS   8
 #define DOSSIER_HOST_DOMAINS     20
@@ -215,6 +215,7 @@ typedef struct {
     /* SONAR Port & CVE */
     int             sonar_scanned;
     int             sonar_scanning;
+    time_t          scanned_at;     /* when the last scan ended; 0 if never */
     int             open_ports_total;
     int             filtered_ports_total;
     int             vuln_total;

@@ -115,6 +115,7 @@ static void si_finalize_and_add_target(PortScanResults *res, SonarImportStats *s
     res->low_vuln_count = 0;
     res->max_cvss = 0.0f;
     res->scan_complete = 1;
+    res->finished_at = time(NULL);
     res->is_scanning = 0;
     res->total_scanned = res->ports_count;
     res->total_target_ports = res->ports_count;

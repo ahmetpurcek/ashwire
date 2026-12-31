@@ -631,6 +631,7 @@ static void demo_finish_target(const char *ip, const char *os, int os_conf,
     r.total_target_ports = nports + closed_n;
     r.packets_sent = (nports + closed_n) * 2;
     r.scan_time_sec = scan_sec;
+    r.finished_at = time(NULL) - 1500 - 240 * (nports % 5);
     r.actual_pps = pps;
     r.is_scanning = 0;
     r.scan_complete = 1;
