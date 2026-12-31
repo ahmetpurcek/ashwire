@@ -304,7 +304,7 @@
 .select:focus,
 .textarea:focus {
   outline: none;
-  border-color: var(--color-accent-warm-border);
+  border-color: rgba(244, 102, 49, 0.62);
   background-color: rgba(255, 255, 255, 0.06);
   box-shadow: 0 0 0 3px var(--color-ring-soft);
 }

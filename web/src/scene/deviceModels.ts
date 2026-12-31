@@ -8,7 +8,7 @@ import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js
 import { RoundedBoxGeometry } from 'three/examples/jsm/geometries/RoundedBoxGeometry.js';
 import type { DeviceKind } from '../lib/device';
 
-export const BRAND = { ash: '#ECE8E2', crimson: '#F0343A', amber: '#FAB024', green: '#26D67E', warm: '#EFDDBB' };
+export const BRAND = { ash: '#ECE8E2', crimson: '#F0343A', amber: '#FAB024', green: '#26D67E', warm: '#EFDDBB', kor: '#F46631' };   /* kor: from the gradient of the logo, a little behind the crimson */
 
 /* near = close to the camera, far = without the parts nobody can see there */
 export type Detail = 'hero' | 'near' | 'far';

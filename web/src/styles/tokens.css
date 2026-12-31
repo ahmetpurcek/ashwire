@@ -241,6 +241,9 @@
   --ember-soft: var(--color-accent-soft);
   --ember-border: var(--color-accent-border);
 
+  /* Ember: from the gradient of the logo, between crimson and amber. A mood, never a warning. */
+  --kor: #f46631;
+
   --amber: var(--color-accent-warm);
   --amber-soft: var(--color-accent-warm-soft);
   --amber-border: var(--color-accent-warm-border);

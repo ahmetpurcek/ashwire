@@ -43,9 +43,9 @@ export class CoreView extends MapView {
   private siteKey = '';
   private sitePicks: Array<{ mesh: T.Mesh; key: string }> = [];
   private corePick: T.Mesh;
-  private heart: { mesh: T.Mesh; time: { value: number } } | null = null;
+  private heart: { mesh: T.Mesh; time: { value: number }; heat: { value: number } } | null = null;
   private heartTone = '';
-  private heartLight = new T.PointLight(BRAND.warm, 95, 32, 1.6);
+  private heartLight = new T.PointLight(BRAND.kor, 95, 32, 1.6);
   private edge = 25;
   /** the lane in front of a device's row, and the angle at which it runs to the core */
   private lanes = new Map<string, { lane: number; trunk: number }>();
@@ -247,11 +247,14 @@ export class CoreView extends MapView {
       this.heart!.time.value = t;
       this.heart!.mesh.rotation.y = t * 0.15;
     });
-    this.heart = emberRock(1.55, 5, tone === 'hot' ? undefined : tone === 'warm' ? ['1.0,.52,.07', '1.1,.75,.28'] : ['.80,.66,.46', '.84,.80,.74'], '#2a2927');
+    /* the ember of the logo; it burns brighter while a device is suspicious, and crimson in an attack */
+    this.heart = emberRock(1.55, 5, tone === 'hot' ? undefined : ['1.0,.17,.03', '1.1,.46,.05'], '#201d1c');
+    if (tone !== 'hot') this.heart.heat.value = tone === 'warm' ? 1.2 : 0.8;
     this.heart.mesh.position.y = CORE_Y;
     this.heart.mesh.layers.set(LIVELY);
     this.stage.changed();
-    this.heartLight.color.set(tone === 'hot' ? '#ff4a34' : tone === 'warm' ? BRAND.amber : BRAND.warm);
+    this.heartLight.color.set(tone === 'hot' ? '#ff4a34' : BRAND.kor);
+    this.heartLight.intensity = tone === 'calm' ? 75 : 100;
     this.root.add(this.heart.mesh);
   }
 

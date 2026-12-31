@@ -680,7 +680,7 @@
   width: 9px;
   height: 9px;
   border-radius: 50%;
-  background: var(--amber);
+  background: var(--kor);
   animation: ai-wait 1.1s ease-in-out infinite alternate;
 }
 

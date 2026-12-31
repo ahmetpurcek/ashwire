@@ -336,11 +336,11 @@
 }
 
 .gr-line[data-k='web'] {
-  stroke: var(--amber);
+  stroke: var(--kor);
 }
 
 .gr-line[data-k='dns'] {
-  stroke: var(--amber);
+  stroke: var(--kor);
   stroke-dasharray: 2 4;
 }
 

@@ -21,7 +21,7 @@ function plainFloor(y: number, heat: { value: number }): T.Mesh {
       fragmentShader: `varying vec2 vAt;uniform float uHeat;
         float h(vec2 p){return fract(sin(dot(p,vec2(12.9,78.2)))*43758.5);}
         void main(){float d=length(vAt),near=exp(-d*d*.035),far=exp(-d*d*.0045);
-          vec3 c=vec3(.0030,.0030,.0037)+vec3(.030,.0165,.0058)*near*(.5+.5*uHeat)+vec3(.0085,.0064,.0046)*far;
+          vec3 c=vec3(.0030,.0030,.0037)+vec3(.032,.0105,.0045)*near*(.5+.5*uHeat)+vec3(.0085,.0056,.0046)*far;
           gl_FragColor=vec4(c*(.97+.06*h(floor(vAt*90.))),1.);}`,
     }),
   );
@@ -113,7 +113,7 @@ class Wires {
           float away=abs(vRun-vSign.w),front=(uTime-vSign.x)*${RUN.toFixed(2)},gap=front-away;
           float lit=front<0.?0.:exp(-pow(gap*18.,2.))*2.6+step(0.,gap)*exp(-gap*5.)*.4;
           lit*=vSign.y*exp(-max(front,0.)*.55);
-          totalEmissiveRadiance+=vec3(1.,.50,.075)*lit+vec3(1.,.72,.3)*vSign.z*exp(-pow(away*13.,2.))*1.6;`);
+          totalEmissiveRadiance+=vec3(1.,.19,.035)*lit+vec3(1.,.25,.05)*vSign.z*exp(-pow(away*13.,2.))*1.6;`);
     };
     this.mesh = new T.Mesh(g, m);
     this.mesh.frustumCulled = false;
@@ -148,8 +148,8 @@ export class TripNet {
   private pitch = new T.Group();
   private wires = new Wires();
   private strings: Str[] = Array.from({ length: WIRES }, () => ({ at: 0.5, x: v3(), v: v3(), held: false, tip: 0, side: 0, still: true }));
-  private rock = emberRock(ROCK, 5, ['1.0,.42,.05', '1.1,.70,.22'], '#1d1b1a');
-  private light = new T.PointLight('#ffb765', 20, 26, 1.7);
+  private rock = emberRock(ROCK, 5, ['1.0,.15,.03', '1.1,.44,.05'], '#1d1b1a');
+  private light = new T.PointLight(BRAND.kor, 20, 26, 1.7);
   private due: Array<{ at: number; run: () => void }> = [];
   private now = 0;
   private heat = 0.2;
