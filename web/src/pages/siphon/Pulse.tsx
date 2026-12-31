@@ -18,24 +18,22 @@ export function Pulse({ paused, onJump, onGraph, children }: { paused: boolean; 
   return (
     <div className="pulse">
       <button type="button" className="pulse-text" onClick={onGraph} title="Open the graph">
-        {x ? (
-          <>
-            <b>{clock(x.t, false)}</b> {formatNum(x.pkts)} packets, {formatBytes(x.bytes)}
-          </>
-        ) : b.length > 1 ? (
-          `${clock(b[0].t, false)} to ${clock(b[b.length - 1].t, false)}`
-        ) : (
-          'No traffic yet'
-        )}
+        {b.length > 1 ? `${clock(b[0].t, false)} to ${clock(b[b.length - 1].t, false)}` : 'No traffic yet'}
       </button>
       <div ref={box} className="pulse-bars">
         {b.length > 1 && (
-          <svg width={w} height={h} role="img" aria-label="Packets over time" onMouseMove={(e) => setAt(Math.min(b.length - 1, Math.floor((e.clientX - e.currentTarget.getBoundingClientRect().left) / one)))} onMouseLeave={() => setAt(-1)} onClick={() => x && onJump(x.t)}>
+          <svg width={w} height={h} role="img" aria-label="Packets over time" onMouseMove={(e) => setAt(Math.max(0, Math.min(b.length - 1, Math.floor((e.clientX - e.currentTarget.getBoundingClientRect().left) / one))))} onMouseLeave={() => setAt(-1)} onClick={() => x && onJump(x.t)}>
             {b.map((k, i) => {
               const y = (k.pkts / max) * (h - 4);
               return <rect key={k.t} data-on={i === at} x={i * one} y={h - y} width={Math.max(1, one - 1.5)} height={y} rx={Math.min(2, one / 3)} />;
             })}
           </svg>
+        )}
+        {/* Above the bars, not beside them: a text that grows would push the bars away from the pointer. */}
+        {x && (
+          <span className="pulse-tip" style={{ left: `clamp(92px, ${(at + 0.5) * one}px, calc(100% - 92px))` }}>
+            <b>{clock(x.t, false)}</b> {formatNum(x.pkts)} packets, {formatBytes(x.bytes)}
+          </span>
         )}
       </div>
       {children}

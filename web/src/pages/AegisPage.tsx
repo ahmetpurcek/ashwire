@@ -13,6 +13,7 @@ import { readRoute } from '../lib/route';
 import type { AegisModeInfo, AegisRule } from '../lib/types';
 import { useLoad } from '../lib/useLoad';
 import { Board } from './aegis/Board';
+import { History } from './aegis/History';
 import { RuleList } from './aegis/RuleList';
 import { SafeList, type Safe } from './aegis/SafeList';
 
@@ -23,7 +24,9 @@ const MODES = [
   ['Auto', 'Acts at once. What has an end is taken back by itself.'],
 ] as const;
 
-/** Automatic response: what waits, runs and is over, next to the rules behind it. `#/aegis/safe`; `rule:3` what one rule did. */
+const TABS = [['', 'Now'], ['history', 'History'], ['rules', 'Rules'], ['safe', 'Safe devices']] as const;
+
+/** Automatic response. `#/aegis/history`, `/rules`, `/safe`; `rule:3` is the history of one rule. */
 export function AegisPage({ isAdmin, onNavigate }: { isAdmin: boolean; onNavigate: (page: NavKey, param?: string) => void }) {
   const [at, setAt] = useState(() => readRoute().param);
   useEffect(() => {
@@ -31,7 +34,7 @@ export function AegisPage({ isAdmin, onNavigate }: { isAdmin: boolean; onNavigat
     window.addEventListener('hashchange', f);
     return () => window.removeEventListener('hashchange', f);
   }, []);
-  const safeOpen = at === 'safe', rule = at.startsWith('rule:') ? Number(at.slice(5)) : 0;
+  const rule = at.startsWith('rule:') ? Number(at.slice(5)) : 0, tab = rule ? 'history' : TABS.some(([k]) => k === at) ? at : '';
   const go = (x: string) => onNavigate('aegis', x);
 
   const live = { on: ['aegis_events'], every: 15, gap: 1 };
@@ -83,13 +86,23 @@ export function AegisPage({ isAdmin, onNavigate }: { isAdmin: boolean; onNavigat
     ...((m.webhook_queued ?? 0) > 0 ? [`${m.webhook_sent ?? 0} of ${m.webhook_queued} webhooks delivered${m.webhook_failed ? `, ${m.webhook_failed} failed` : ''}`] : []),
   ];
 
+  const n: Record<string, number> = { '': waiting.length, rules: rules.length, safe: safe.data?.safelist.length ?? 0 };
+
   return (
-    <div className="deck aegis">
+    <div className="deck tabbed aegis">
       <section className="panel exam" aria-label="Response">
         <div className="exam-say">
           <h2>{headline}</h2>
           <p>{facts.join('. ')}.</p>
         </div>
+        <nav className="seg tabs" aria-label="Parts of AEGIS">
+          {TABS.map(([k, name]) => (
+            <button key={k} type="button" aria-pressed={tab === k} onClick={() => go(k)}>
+              {name}
+              {n[k] > 0 && <span className="count">{n[k]}</span>}
+            </button>
+          ))}
+        </nav>
         <div className="mode">
           <div className="seg" role="group" aria-label="What AEGIS may do">
             {MODES.map(([t, what], i) => (
@@ -132,22 +145,10 @@ export function AegisPage({ isAdmin, onNavigate }: { isAdmin: boolean; onNavigat
         )}
       </section>
 
-      <Board rule={rule} rules={rules} mode={m.mode} isAdmin={isAdmin} onGo={onNavigate} onRule={(id) => go(id ? `rule:${id}` : '')} />
-
-      <section className="panel lane rules" aria-label="Rules">
-        <header>
-          <div className="seg seg-small" role="group" aria-label="Rules and safe devices">
-            <button type="button" aria-pressed={!safeOpen} onClick={() => go('')}>
-              Rules <span className="count">{rules.length}</span>
-            </button>
-            <button type="button" aria-pressed={safeOpen} onClick={() => go('safe')}>
-              Safe devices <span className="count">{safe.data?.safelist.length ?? 0}</span>
-            </button>
-          </div>
-          <div id="bench-tools" className="tools-row bench-tools" />
-        </header>
-        {safeOpen ? <SafeList list={safe.data?.safelist} error={safe.error} isAdmin={isAdmin} /> : <RuleList rules={rules} mode={m.mode} chosen={rule} isAdmin={isAdmin} onActivity={(id) => go(id === rule ? '' : `rule:${id}`)} />}
-      </section>
+      {tab === '' && <Board rules={rules} mode={m.mode} isAdmin={isAdmin} onGo={onNavigate} onRule={(id) => go(`rule:${id}`)} />}
+      {tab === 'history' && <History rule={rule} rules={rules} isAdmin={isAdmin} onGo={onNavigate} onRule={(id) => go(id ? `rule:${id}` : 'history')} />}
+      {tab === 'rules' && <RuleList rules={rules} mode={m.mode} isAdmin={isAdmin} onActivity={(id) => go(`rule:${id}`)} />}
+      {tab === 'safe' && <SafeList list={safe.data?.safelist} error={safe.error} isAdmin={isAdmin} />}
     </div>
   );
 }

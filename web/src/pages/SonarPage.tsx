@@ -90,7 +90,7 @@ export function SonarPage({ status, isAdmin, onNavigate }: { status: SystemStatu
             )}
           </p>
         </div>
-        <ScanBar first={wish ? [wish] : /^[0-9a-fA-F:.]{3,45}$/.test(at) && devices.byIp.has(at) && !known ? [at] : []} scanned={new Set(targets.keys())} running={running} progress={progress} isAdmin={isAdmin} demo={demo} />
+        <ScanBar first={wish ? [wish] : /^[0-9a-fA-F:.]{3,45}$/.test(at) && devices.byIp.has(at) && !known ? [at] : []} scanned={new Map([...targets].map(([x, t]) => [x, `${t.open_count} open${t.total_vulns ? `, ${t.total_vulns} CVE` : ''}`]))} running={running} progress={progress} isAdmin={isAdmin} demo={demo} />
         {[...(d?.limits ?? []).map((l) => LIMIT_TEXT[l]), d?.cancelled && `The scan was stopped after ${d.total_scanned} ports. The others are not known.`, (d?.results_overflow ?? 0) > 0 && `${d!.results_overflow} more ports answered than can be kept. Scan smaller ranges to see them.`].filter(Boolean).map((t) => (
           <p key={String(t)} className="dv-warn">
             {t}
@@ -135,7 +135,7 @@ export function SonarPage({ status, isAdmin, onNavigate }: { status: SystemStatu
                         <Severity level={levelOf(t.max_cvss)} word={false} />
                         <span>
                           <b>{t.max_cvss.toFixed(1)}</b>
-                          <small>{t.total_vulns} CVE{t.crit_vulns > 0 && `, ${t.crit_vulns} crit`}</small>
+                          <small>{t.total_vulns} CVE{t.crit_vulns > 0 && <i className="crit">, {t.crit_vulns} crit</i>}</small>
                         </span>
                       </>
                     ) : (
@@ -218,13 +218,6 @@ export function SonarPage({ status, isAdmin, onNavigate }: { status: SystemStatu
                 </button>
               </div>
             </header>
-            {(d?.limits ?? []).map((l) => (
-              <p key={l} className="dv-warn bench-none">
-                {LIMIT_TEXT[l]}
-              </p>
-            ))}
-            {d?.cancelled && <p className="dv-warn bench-none">The scan was stopped after {d.total_scanned} ports. The others are not known.</p>}
-            {(d?.results_overflow ?? 0) > 0 && <p className="dv-warn bench-none">{d!.results_overflow} more ports answered than can be kept. Scan smaller ranges to see them.</p>}
             {detail.error && !d && <p className="dv-note bench-none" role="alert">{detail.error}</p>}
             <div className="bench-table">
               {tab === 'findings' ? (

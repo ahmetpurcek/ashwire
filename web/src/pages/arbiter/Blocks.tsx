@@ -15,7 +15,7 @@ import type { ArbiterState } from '../ArbiterPage';
 import { useBlock } from './useBlock';
 
 /** What is blocked, for whom, and how often it was tried. */
-export function Blocks({ state, chosen, isAdmin }: { state: ArbiterState; chosen: DeviceItem[]; isAdmin: boolean }) {
+export function Blocks({ state, chosen, isAdmin, onPause }: { state: ArbiterState; chosen: DeviceItem[]; isAdmin: boolean; onPause: () => void }) {
   const { rules } = state, devices = useDevices(), events = useAegisEvents(), act = useDeviceActions(), confirm = useConfirm(), { remove } = useBlock(rules);
   const [by, setBy] = useState<'site' | 'device'>('site'), [q, setQ] = useState(''), [only, setOnly] = useState(false), [open, setOpen] = useState<Set<string>>(new Set());
 
@@ -37,9 +37,11 @@ export function Blocks({ state, chosen, isAdmin }: { state: ArbiterState; chosen
 
   return (
     <>
-      <header className="bench-head">
-        <h3>Blocked sites</h3>
-        <span className="count">{rules.length}</span>
+      <header className="tab-head">
+        <label className="dash-search">
+          <Search size={15} aria-hidden="true" />
+          <input value={q} onChange={(e) => setQ(e.target.value)} placeholder="Site or device" aria-label="Search the rules" spellCheck={false} />
+        </label>
         <div className="seg seg-small" role="group" aria-label="Group">
           {(['site', 'device'] as const).map((k) => (
             <button key={k} type="button" aria-pressed={by === k} onClick={() => setBy(k)}>
@@ -54,6 +56,11 @@ export function Blocks({ state, chosen, isAdmin }: { state: ArbiterState; chosen
             </button>
           </div>
         )}
+        {isAdmin && (
+          <button type="button" className={`btn btn-sm tab-end ${state.stats.enabled ? '' : 'btn-white'}`} onClick={onPause}>
+            {state.stats.enabled ? 'Pause blocking' : 'Resume blocking'}
+          </button>
+        )}
         {isAdmin && rules.length > 0 && (
           <ActionMenu
             label="More"
@@ -62,7 +69,7 @@ export function Blocks({ state, chosen, isAdmin }: { state: ArbiterState; chosen
                 label: 'Remove all rules',
                 danger: true,
                 onClick: async () => {
-                  if (await confirm({ title: `Remove all ${rules.length} rules?`, effects: ['Every blocked site can be reached again at once, by every device.', 'Blocks that AEGIS set are removed too.', 'This cannot be undone. To stop them for a while, pause the blocks on the left.'], confirmLabel: 'Remove all', danger: true }))
+                  if (await confirm({ title: `Remove all ${rules.length} rules?`, effects: ['Every blocked site can be reached again at once, by every device.', 'Blocks that AEGIS set are removed too.', 'This cannot be undone. To stop them for a while, pause blocking.'], confirmLabel: 'Remove all', danger: true }))
                     await act.run(() => api.del('/api/arbiter/rules/all'), 'All site blocks were removed');
                 },
               },
@@ -70,27 +77,23 @@ export function Blocks({ state, chosen, isAdmin }: { state: ArbiterState; chosen
           />
         )}
       </header>
-      {rules.length > 8 && (
-        <label className="dash-search">
-          <Search size={14} aria-hidden="true" />
-          <input value={q} onChange={(e) => setQ(e.target.value)} placeholder="Site or device" aria-label="Search the rules" spellCheck={false} />
-        </label>
-      )}
       <div className="bench-table">
-        <table className="tbl blocks">
+        <table className="tbl roomy blocks">
           <thead>
             <tr>
               <th>{by === 'site' ? 'Website' : 'Device'}</th>
               <th>{by === 'site' ? 'For' : 'May not reach'}</th>
               <th>Stopped</th>
+              <th>Last</th>
+              <th>Method</th>
               <th aria-label="Remove" />
             </tr>
           </thead>
           <tbody>
-            <LongList items={groups} colSpan={4}>
+            <LongList items={groups} colSpan={6}>
               {(g) => {
-                const one = g.list.length === 1 ? g.list[0] : null, up = open.has(g.key), head = by === 'site' ? <span className="site"><b>{g.key}</b>{one && one.mode !== 3 && <small>{methodName(one.mode)}</small>}</span> : <Who ip={g.key} />;
-                const other = (r: ArbiterRule) => (by === 'site' ? <Who ip={r.ip} sub={note(r)} /> : <span className="site">{r.domain}{(note(r) || r.mode !== 3) && <small>{note(r) ?? methodName(r.mode)}</small>}</span>);
+                const one = g.list.length === 1 ? g.list[0] : null, up = open.has(g.key), head = by === 'site' ? <b className="site">{g.key}</b> : <Who ip={g.key} />;
+                const other = (r: ArbiterRule) => (by === 'site' ? <Who ip={r.ip} sub={note(r)} /> : <span className="site">{r.domain}{note(r) && <small>{note(r)}</small>}</span>);
                 return (
                   <Fragment key={g.key}>
                     <tr data-open={up || undefined}>
@@ -114,10 +117,9 @@ export function Blocks({ state, chosen, isAdmin }: { state: ArbiterState; chosen
                           </button>
                         )}
                       </td>
-                      <td>
-                        {formatNum(g.hits)}
-                        <small>{last(g.last)}</small>
-                      </td>
+                      <td>{formatNum(g.hits)}</td>
+                      <td className="when">{last(g.last)}</td>
+                      <td>{one ? methodName(one.mode) : ''}</td>
                       <td>
                         {isAdmin && (
                           <button
@@ -136,10 +138,9 @@ export function Blocks({ state, chosen, isAdmin }: { state: ArbiterState; chosen
                         <tr key={`${r.ip} ${r.domain}`} className="sub">
                           <td />
                           <td>{other(r)}</td>
-                          <td>
-                            {formatNum(r.hits)}
-                            <small>{last(r.last_hit)}</small>
-                          </td>
+                          <td>{formatNum(r.hits)}</td>
+                          <td className="when">{last(r.last_hit)}</td>
+                          <td>{methodName(r.mode)}</td>
                           <td>
                             {isAdmin && (
                               <button type="button" className="btn btn-sm" onClick={() => gone(r)}>

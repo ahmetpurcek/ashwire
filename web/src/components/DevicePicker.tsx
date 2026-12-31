@@ -4,7 +4,7 @@ import { KIND_NAME, kindOf, nameOf, pictureOf } from '../lib/device';
 import { placeOf, useDevices, useZones } from '../lib/live';
 import type { DeviceItem } from '../lib/types';
 
-const ROW = 42;
+const ROW = 54;
 
 /**
  * The list of devices at the side of a tool. One is chosen, or many with a tick.
@@ -85,10 +85,10 @@ export function DevicePicker({ chosen, many = false, first, note, onChoose, onSh
               onClick={() => onChoose(d)}
             >
               {many && <i className="picker-tick" aria-hidden="true" />}
-              <img className="dev-pic" src={pictureOf(d)} alt="" width={32} height={32} loading="lazy" />
+              <img className="dev-pic" src={pictureOf(d)} alt="" width={38} height={38} loading="lazy" />
               <span>
                 <b className="truncate">{nameOf(d)}</b>
-                <small>{d.ip}</small>
+                <small className="truncate">{[d.hostname && d.ip, d.vendor, !d.vendor && KIND_NAME[kindOf(d)]].filter(Boolean).join(', ')}</small>
               </span>
               {note?.(d)}
             </button>

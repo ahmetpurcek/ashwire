@@ -31,11 +31,7 @@ export function Visited({ rules, chosen, isAdmin, onClear }: { rules: ArbiterRul
   const r = load.data, list = (r?.observations ?? []).filter((o) => some || !ips.size || ips.has(o.ip));
   return (
     <>
-      <header className="bench-head">
-        <h3>{chosen.length === 1 ? `Where ${nameOf(chosen[0])} goes` : chosen.length ? `Where ${devicesText(chosen.length)} go` : 'Where the devices go'}</h3>
-        <span className="count">{r ? formatNum(r.matched) : ''}</span>
-      </header>
-      <div className="ward-tools">
+      <div className="tab-head">
         <div className="dash-chips" role="group" aria-label="Show">
           {([['', 'All'], ['0', 'Allowed'], ['1', 'Blocked']] as const).map(([k, t]) => (
             <button key={k} type="button" className="fchip" aria-pressed={state === k} onClick={() => setState(k)}>
@@ -48,8 +44,9 @@ export function Visited({ rules, chosen, isAdmin, onClear }: { rules: ArbiterRul
             </button>
           )}
         </div>
+        <p className="secondary">{r ? `${formatNum(r.matched)} visited` : ''}</p>
         <label className="dash-search">
-          <Search size={14} aria-hidden="true" />
+          <Search size={15} aria-hidden="true" />
           <input value={text} onChange={(e) => setText(e.target.value)} placeholder="Part of the site" aria-label="Search the sites" spellCheck={false} />
         </label>
       </div>
@@ -57,18 +54,20 @@ export function Visited({ rules, chosen, isAdmin, onClear }: { rules: ArbiterRul
       {!r && load.loading && <Skeleton rows={7} />}
       {r && (
         <div className="bench-table">
-          <table className="tbl">
+          <table className="tbl roomy">
             <thead>
               <tr>
                 <th>Device</th>
                 <th>Site</th>
+                <th>Seen as</th>
                 <th>Times</th>
+                <th>Last</th>
                 <th>State</th>
                 <th aria-label="Change" />
               </tr>
             </thead>
             <tbody>
-              <LongList items={list} colSpan={5}>
+              <LongList items={list} colSpan={7}>
                 {(o) => {
                   const d = devices.byIp.get(o.ip);
                   return (
@@ -77,17 +76,13 @@ export function Visited({ rules, chosen, isAdmin, onClear }: { rules: ArbiterRul
                         <Who ip={o.ip} />
                       </td>
                       <td>
-                        <span className="site">
-                          <b>{o.domain}</b>
-                          <small>{SEEN[o.kind]}</small>
-                        </span>
+                        <b className="site">{o.domain}</b>
                       </td>
+                      <td>{SEEN[o.kind]}</td>
+                      <td>{formatNum(o.count)}</td>
+                      <td className="when">{o.last_seen ? `${formatSince(o.last_seen)} ago` : ''}</td>
                       <td>
-                        {formatNum(o.count)}
-                        <small>{o.last_seen ? `${formatSince(o.last_seen)} ago` : ''}</small>
-                      </td>
-                      <td>
-                        <span className="state" data-s={o.blocked ? 'running' : 'past'} title={o.blocked ? 'Blocked' : 'Allowed'}>
+                        <span className="state" data-s={o.blocked ? 'running' : 'past'}>
                           {o.blocked ? 'Blocked' : 'Allowed'}
                         </span>
                       </td>

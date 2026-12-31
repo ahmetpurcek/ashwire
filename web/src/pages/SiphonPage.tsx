@@ -66,6 +66,7 @@ export function SiphonPage({ status, isAdmin, device, confirmStart, onNavigate }
   const [target, filter] = split(last), view = at.startsWith('stream:') ? 'stream' : special && at !== 'evidence' ? at : '';
 
   const devices = useDevices(), act = useDeviceActions(), confirm = useConfirm(), { push } = useToast();
+  const [easy, setEasy] = useState(() => localStorage.getItem('ashwire.packets') !== 'technical');
   const [text, setText] = useState(filter), [proto, setProto] = useState(''), [hideArp, setHideArp] = useState(true), [time, setTime] = useState<'clock' | 'rel' | 'delta'>('clock');
   const [files, setFiles] = useState(at === 'evidence');
   const [paused, setPaused] = useState(false), [scrolled, setScrolled] = useState(false), [fresh, setFresh] = useState(0), [chosen, setChosen] = useState(0), [jump, setJump] = useState<{ t: number } | null>(null);
@@ -95,7 +96,7 @@ export function SiphonPage({ status, isAdmin, device, confirmStart, onNavigate }
   }, [expr]);
 
   /* ---- who talks to whom ---- */
-  const [layer, setLayer] = useState(0);
+  const [layer, setLayer] = useState(-1);
   const conv = useLoad<{ conversations: Conversation[] }>('/api/siphon/conversations?sort=0', { every: held ? 0 : 5 }), graph = useLoad<AtlasGraphResponse>('/api/atlas/graph?external=1', { every: 15 });
   const talks = conv.data?.conversations ?? [], outside = useMemo(() => (graph.data?.nodes ?? []).filter((n) => n.kind === 7), [graph.data]);
   const sites = useMemo(() => new Map(outside.map((n) => [n.ip, n.domain || n.ptr_host || n.ip])), [outside]);
@@ -103,9 +104,9 @@ export function SiphonPage({ status, isAdmin, device, confirmStart, onNavigate }
   const name = useCallback(
     (ip: string) => {
       const d = devices.byIp.get(ip);
-      return d?.hostname ?? '';
+      return d ? d.hostname ?? '' : sites.get(ip) ?? '';
     },
-    [devices],
+    [devices, sites],
   );
   const go = (param: string) => onNavigate('siphon', param);
   const show = (t: string, f: string) => go(join(t, f));
@@ -244,13 +245,15 @@ export function SiphonPage({ status, isAdmin, device, confirmStart, onNavigate }
                 <button type="button" className="fchip" aria-pressed={!held} onClick={() => (held ? follow() : setPaused(true))} title="Stay at the newest packet">
                   Auto-scroll
                 </button>
-                <div className="seg seg-small" role="group" aria-label="Time">
-                  {TIMES.map(([k, t]) => (
-                    <button key={k} type="button" aria-pressed={time === k} onClick={() => setTime(k)}>
-                      {t}
-                    </button>
-                  ))}
-                </div>
+                {!easy && (
+                  <div className="seg seg-small" role="group" aria-label="Time">
+                    {TIMES.map(([k, t]) => (
+                      <button key={k} type="button" aria-pressed={time === k} onClick={() => setTime(k)}>
+                        {t}
+                      </button>
+                    ))}
+                  </div>
+                )}
               </>
             )}
           </Pulse>
@@ -320,17 +323,51 @@ export function SiphonPage({ status, isAdmin, device, confirmStart, onNavigate }
                   <button type="button" className="fchip" aria-pressed={!proto} onClick={() => setProto('')}>
                     All
                   </button>
-                  {PROTOS.map((p) => (
+                  {PROTOS.filter((p) => p === proto || (COUNTED[p] && now.stats[COUNTED[p]] > 0)).map((p) => (
                     <button key={p} type="button" className="fchip" aria-pressed={proto === p} onClick={() => setProto(proto === p ? '' : p)}>
                       {p}
-                      {COUNTED[p] && now.stats[COUNTED[p]] > 0 && <span>{formatNum(now.stats[COUNTED[p]])}</span>}
+                      {COUNTED[p] && <span>{formatNum(now.stats[COUNTED[p]])}</span>}
+                    </button>
+                  ))}
+                  <Pop title="Other protocols" className="fchip" wide={250} label={<>Other <ChevronDown size={13} aria-hidden="true" /></>}>
+                    {(close) => (
+                      <div className="pop-chips">
+                        {PROTOS.filter((p) => p !== proto && !(COUNTED[p] && now.stats[COUNTED[p]] > 0)).map((p) => (
+                          <button
+                            key={p}
+                            type="button"
+                            className="fchip"
+                            onClick={() => {
+                              setProto(p);
+                              close();
+                            }}
+                          >
+                            {p}
+                          </button>
+                        ))}
+                      </div>
+                    )}
+                  </Pop>
+                </div>
+                <div className="seg seg-small" role="group" aria-label="How to show the packets">
+                  {([[true, 'Easy to read'], [false, 'Technical']] as const).map(([k, t]) => (
+                    <button
+                      key={t}
+                      type="button"
+                      aria-pressed={easy === k}
+                      onClick={() => {
+                        localStorage.setItem('ashwire.packets', k ? 'easy' : 'technical');
+                        setEasy(k);
+                      }}
+                    >
+                      {t}
                     </button>
                   ))}
                 </div>
               </div>
               {invalid && <p className="ward-lost" role="alert">SIPHON does not understand this filter, so it shows everything. {FIELDS}</p>}
               {packets.length ? (
-                <PacketList packets={packets} held={held} fresh={fresh} chosen={chosen} time={time} name={name} older={packets.length < now.matched} jump={jump} onHold={setScrolled} onFollow={follow} onOlder={() => void older()} onChoose={setChosen} />
+                <PacketList packets={packets} easy={easy} held={held} fresh={fresh} chosen={chosen} time={easy ? 'clock' : time} name={name} older={packets.length < now.matched} jump={jump} onHold={setScrolled} onFollow={follow} onOlder={() => void older()} onChoose={setChosen} />
               ) : now.ring_total ? (
                 <StateView kind="empty" title="No packet matches" action={<button type="button" className="btn" onClick={() => { setProto(''); setHideArp(false); go(''); }}>Show all packets</button>}>
                   {filter ? FIELDS : d ? `Nothing of ${nameOf(d)} passed here yet.` : ''}
@@ -401,7 +438,7 @@ export function SiphonPage({ status, isAdmin, device, confirmStart, onNavigate }
         </section>
         <section className="panel" aria-label="Details">
           {chosen > 0 ? (
-            <Inspector num={chosen} layer={layer} onLayer={setLayer} onFollow={go} onConnection={(a, b) => show('', `ip == ${a} && ip == ${b}`)} onClose={() => setChosen(0)} />
+            <Inspector num={chosen} near={packets} name={name} layer={layer} onLayer={setLayer} onStep={setChosen} onFollow={go} onConnection={(a, b) => show('', `ip == ${a} && ip == ${b}`)} onClose={() => setChosen(0)} />
           ) : (
             <Busiest list={talks} target={target} site={(ip) => sites.get(ip)} onPick={(a, b) => show('', `ip == ${a} && ip == ${b}`)} onAll={() => go('conversations')} />
           )}

@@ -3,7 +3,6 @@ import { Plus, Search } from 'lucide-react';
 import { useState } from 'react';
 import { ActionMenu } from '../../components/ActionMenu';
 import { useConfirm } from '../../components/ConfirmContext';
-import { HeadTools } from '../../components/HeadTools';
 import { ACT, HARD, actionsText, lasts, lower, whenText } from '../../lib/aegis';
 import { useDeviceActions } from '../../lib/actions';
 import { api } from '../../lib/api';
@@ -13,7 +12,7 @@ import type { AegisRule } from '../../lib/types';
 import { RuleDialog } from './RuleDialog';
 
 /** The rules, each as "when this happens, do that". */
-export function RuleList({ rules, mode, chosen, isAdmin, onActivity }: { rules: AegisRule[]; mode: number; chosen: number; isAdmin: boolean; onActivity: (id: number) => void }) {
+export function RuleList({ rules, mode, isAdmin, onActivity }: { rules: AegisRule[]; mode: number; isAdmin: boolean; onActivity: (id: number) => void }) {
   const [edit, setEdit] = useState<AegisRule | 'new' | null>(null), [q, setQ] = useState('');
   const devices = useDevices(), events = useAegisEvents(), act = useDeviceActions(), confirm = useConfirm();
   const t = q.trim().toLowerCase(), shown = rules.filter((r) => !t || `${r.name} ${whenText(r)} ${actionsText(r.actions, r).join(' ')}`.toLowerCase().includes(t));
@@ -26,8 +25,9 @@ export function RuleList({ rules, mode, chosen, isAdmin, onActivity }: { rules: 
   }
 
   return (
-    <>
-      <HeadTools>
+    <section className="panel" aria-label="Rules">
+      <header className="tab-head">
+        <p className="secondary">Each rule watches for one thing and answers it. A switched-off rule keeps its settings.</p>
         {rules.length > 8 && (
           <label className="dash-search">
             <Search size={14} aria-hidden="true" />
@@ -35,29 +35,29 @@ export function RuleList({ rules, mode, chosen, isAdmin, onActivity }: { rules: 
           </label>
         )}
         {isAdmin && (
-          <button type="button" className="btn btn-sm btn-white" disabled={rules.length >= 64} title={rules.length >= 64 ? '64 rules is the most' : undefined} onClick={() => setEdit('new')}>
+          <button type="button" className="btn btn-white" disabled={rules.length >= 64} title={rules.length >= 64 ? '64 rules is the most' : undefined} onClick={() => setEdit('new')}>
             <Plus size={14} aria-hidden="true" />
             New rule
           </button>
         )}
-      </HeadTools>
+      </header>
       <div className="plays">
         {shown.map((r) => {
           const n = events.filter((e) => e.rule_id === r.id).length;
           return (
-            <article key={r.id} className="play" data-on={r.enabled} data-chosen={r.id === chosen || undefined}>
+            <article key={r.id} className="play" data-on={r.enabled}>
               <header>
                 <h3>{r.name}</h3>
                 {isAdmin && (
                   <ActionMenu
                     label={`More for ${r.name}`}
                     items={[
-                      { label: 'Test', title: 'Writes a practice entry into Past. Nothing happens on the network', onClick: () => void act.run(() => api.post(`/api/aegis/rules/${r.id}/test`), `${r.name}: practice entry written, nothing was done`) },
+                      { label: 'Test', title: 'Writes a practice entry into the history. Nothing happens on the network', onClick: () => void act.run(() => api.post(`/api/aegis/rules/${r.id}/test`), `${r.name}: practice entry written, nothing was done`) },
                       {
                         label: 'Delete',
                         danger: true,
                         onClick: async () => {
-                          if (await confirm({ title: `Delete ${r.name}?`, effects: [`Nobody answers any more when this happens: ${whenText(r)}.`, 'What it did before stays in Past, and what runs goes on to its end.', 'This cannot be undone. Switch it off instead to keep it.'], confirmLabel: 'Delete the rule', danger: true }))
+                          if (await confirm({ title: `Delete ${r.name}?`, effects: [`Nobody answers any more when this happens: ${whenText(r)}.`, 'What it did before stays in the history, and what runs goes on to its end.', 'This cannot be undone. Switch it off instead to keep it.'], confirmLabel: 'Delete the rule', danger: true }))
                             await act.run(() => api.del(`/api/aegis/rules/${r.id}`), `${r.name} is deleted`);
                         },
                       },
@@ -87,7 +87,7 @@ export function RuleList({ rules, mode, chosen, isAdmin, onActivity }: { rules: 
                 </dd>
               </dl>
               <footer>
-                <button type="button" className="link" disabled={!n && r.id !== chosen} aria-pressed={r.id === chosen} onClick={() => onActivity(r.id)}>
+                <button type="button" className="link" disabled={!n} onClick={() => onActivity(r.id)}>
                   {r.trigger_count ? `Set off ${r.trigger_count} time${r.trigger_count === 1 ? '' : 's'}${r.last_triggered ? `, last ${formatSince(r.last_triggered)} ago` : ''}` : 'Not set off since the start'}
                 </button>
                 {isAdmin && (
@@ -102,6 +102,6 @@ export function RuleList({ rules, mode, chosen, isAdmin, onActivity }: { rules: 
         {!shown.length && <p className="dv-note">{rules.length ? 'No rule matches.' : 'No rule. AEGIS has nothing to answer with. Add one, or go back to the first rules in the menu above.'}</p>}
       </div>
       {edit && <RuleDialog rule={edit === 'new' ? undefined : edit} onClose={() => setEdit(null)} />}
-    </>
+    </section>
   );
 }

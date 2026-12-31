@@ -7,14 +7,6 @@
   font-variant-numeric: tabular-nums;
 }
 
-.bench-tools {
-  margin-left: auto;
-}
-
-.bench-tools:empty {
-  display: none;
-}
-
 .bench-head > .seg button {
   padding: 0 14px;
 }
@@ -311,7 +303,7 @@ button.who:not(:disabled):hover b {
   display: flex;
   flex-direction: column;
   gap: 9px;
-  padding: 11px 14px 13px;
+  padding: 15px 0 0;
   border-top: 1px solid var(--glass-border);
 }
 

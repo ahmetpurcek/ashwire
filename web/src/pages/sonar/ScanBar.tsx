@@ -26,7 +26,8 @@ const WAYS: Array<[number, string, string]> = [
 ];
 
 /** A scan as one sentence: whom, which ports, how, and go. */
-export function ScanBar({ first, scanned, running, progress, isAdmin, demo }: { first: string[]; scanned: Set<string>; running: boolean; progress: Progress | null; isAdmin: boolean; demo: boolean }) {
+export function ScanBar({ first, scanned, running, progress, isAdmin, demo }: { first: string[]; /** what the last scan of a device found, in a few words */
+  scanned: Map<string, string>; running: boolean; progress: Progress | null; isAdmin: boolean; demo: boolean }) {
   const { run } = useDeviceActions(), confirm = useConfirm(), devices = useDevices();
   const [picked, setPicked] = useState<Set<string>>(new Set(first)), [shown, setShown] = useState<DeviceItem[]>([]), [extra, setExtra] = useState('');
   const [ports, setPorts] = useState<(typeof PORTS)[number][0]>('top100'), [range, setRange] = useState(['1', '1024']), [list, setList] = useState('22,80,443,445,3306,5432,6379,8080');
@@ -92,7 +93,7 @@ export function ScanBar({ first, scanned, running, progress, isAdmin, demo }: { 
     >
       <Pop
         title="Whom to scan"
-        wide={380}
+        wide={560}
         label={
           <>
             {one ? nameOf(one) : total ? `${total} targets` : 'Choose devices'} {down}
@@ -112,7 +113,7 @@ export function ScanBar({ first, scanned, running, progress, isAdmin, demo }: { 
                   return next;
                 })
               }
-              note={(d) => (scanned.has(d.ip) ? <small className="picker-note">scanned</small> : null)}
+              note={(d) => <small className="picker-note" data-dim={!scanned.has(d.ip) || undefined}>{scanned.get(d.ip) ?? 'never scanned'}</small>}
             />
             <div className="tools-row">
               <button type="button" className="btn btn-sm" onClick={() => setPicked(new Set([...picked, ...shown.map((d) => d.ip)]))}>

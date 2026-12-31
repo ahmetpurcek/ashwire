@@ -1,13 +1,10 @@
-import { Search, X } from 'lucide-react';
-import { useMemo, useState, type ReactNode } from 'react';
+import type { ReactNode } from 'react';
 import type { NavKey } from '../../App';
-import { ActionMenu } from '../../components/ActionMenu';
 import { devicesText, useConfirm } from '../../components/ConfirmContext';
-import { LongList } from '../../components/LongList';
 import { proposal } from '../../components/NeedsNow';
 import { useToast } from '../../components/ToastContext';
 import { Who } from '../../components/Who';
-import { STATE, actionsText, groupOf, lower } from '../../lib/aegis';
+import { actionsText, groupOf, lower } from '../../lib/aegis';
 import { useDeviceActions } from '../../lib/actions';
 import { api, serverNow } from '../../lib/api';
 import { useAegisEvents, useDevices } from '../../lib/live';
@@ -15,23 +12,16 @@ import type { AegisEvent, AegisRule } from '../../lib/types';
 import { Left } from '../../shell/Interventions';
 
 /** the time alone when it was today */
-const when = (ts: number) => {
+export const when = (ts: number) => {
   const d = new Date(ts * 1000), time = d.toLocaleTimeString('en-GB');
   return d.toDateString() === new Date().toDateString() ? time : `${d.toLocaleDateString('en-US', { month: 'short', day: 'numeric' })}, ${time.slice(0, 5)}`;
 };
 
-/** Every answer on its way: it waits for a yes, it runs, it is done. */
-export function Board({ rule, rules, mode, isAdmin, onGo, onRule }: { rule: number; rules: AegisRule[]; mode: number; isAdmin: boolean; onGo: (page: NavKey, param?: string) => void; onRule: (id: number) => void }) {
-  const events = useAegisEvents(), devices = useDevices(), act = useDeviceActions(), confirm = useConfirm(), { push } = useToast(), [q, setQ] = useState('');
+/** What needs an answer now, and what AEGIS is doing now. */
+export function Board({ rules, mode, isAdmin, onGo, onRule }: { rules: AegisRule[]; mode: number; isAdmin: boolean; onGo: (page: NavKey, param?: string) => void; onRule: (id: number) => void }) {
+  const events = useAegisEvents(), devices = useDevices(), act = useDeviceActions(), confirm = useConfirm(), { push } = useToast();
   const name = (ip: string) => devices.byIp.get(ip)?.hostname || ip;
-  const list = useMemo(() => {
-    const t = q.trim().toLowerCase();
-    return events
-      .filter((e) => (!rule || e.rule_id === rule) && (!t || [e.rule_name, e.target_ip, devices.byIp.get(e.target_ip)?.hostname, e.domain, e.detail, e.outcome, STATE[e.status]].some((x) => x?.toLowerCase().includes(t))))
-      .sort((a, b) => b.created_ts - a.created_ts);
-  }, [events, rule, q, devices]);
-  const waiting = list.filter((e) => groupOf(e) === 'waiting'), running = list.filter((e) => groupOf(e) === 'running').sort((a, b) => (a.expires_ts || Infinity) - (b.expires_ts || Infinity)), past = list.filter((e) => groupOf(e) === 'past');
-  const allWaiting = events.filter((e) => e.status === 0), old = events.filter((e) => groupOf(e) === 'past').length;
+  const waiting = events.filter((e) => groupOf(e) === 'waiting').sort((a, b) => b.created_ts - a.created_ts), running = events.filter((e) => groupOf(e) === 'running').sort((a, b) => (a.expires_ts || Infinity) - (b.expires_ts || Infinity)), allWaiting = events.filter((e) => e.status === 0);
 
   async function answerAll(yes: boolean) {
     const ips = [...new Set(allWaiting.map((e) => e.target_ip))], cut = [...new Set(allWaiting.filter((e) => proposal(e).cut).map((e) => name(e.target_ip)))];
@@ -77,7 +67,7 @@ export function Board({ rule, rules, mode, isAdmin, onGo, onRule }: { rule: numb
     </article>
   );
   const ruleLink = (e: AegisEvent) => (
-    <button type="button" className="link" onClick={() => onRule(e.rule_id)} disabled={!rules.some((r) => r.id === e.rule_id)} title="Show only this rule">
+    <button type="button" className="link" onClick={() => onRule(e.rule_id)} disabled={!rules.some((r) => r.id === e.rule_id)} title="What this rule did">
       {e.rule_name}
     </button>
   );
@@ -89,12 +79,12 @@ export function Board({ rule, rules, mode, isAdmin, onGo, onRule }: { rule: numb
     );
 
   return (
-    <>
+    <div className="lanes">
       <section className="panel lane" aria-label="Waiting">
         <header>
           <h3>Waiting</h3>
           <span className="count">{waiting.length}</span>
-          {isAdmin && allWaiting.length > 1 && !rule && !q && (
+          {isAdmin && allWaiting.length > 1 && (
             <div className="tools-row">
               <button type="button" className="btn btn-sm btn-white" onClick={() => void answerAll(true)}>
                 Approve all
@@ -174,55 +164,6 @@ export function Board({ rule, rules, mode, isAdmin, onGo, onRule }: { rule: numb
         </div>
       </section>
 
-      <section className="panel lane" aria-label="Past">
-        <header>
-          <h3>Past</h3>
-          <span className="count">{past.length}</span>
-          {rule > 0 && (
-            <button type="button" className="fchip" aria-pressed="true" onClick={() => onRule(0)} aria-label="Show every rule">
-              <span className="truncate">{rules.find((r) => r.id === rule)?.name ?? `Rule ${rule}`}</span> <X size={13} aria-hidden="true" />
-            </button>
-          )}
-          {isAdmin && old > 0 && (
-            <ActionMenu
-              label="More"
-              items={[
-                {
-                  label: 'Clear the history',
-                  danger: true,
-                  onClick: async () => {
-                    if (await confirm({ title: `Delete ${old} past entries?`, effects: ['What AEGIS did, simulated and was refused is gone, for everybody and from the reports.', 'What waits or runs stays.', 'This cannot be undone.'], confirmLabel: 'Delete the history', danger: true }))
-                      await act.run(() => api.del('/api/aegis/events'), 'The history is empty');
-                  },
-                },
-              ]}
-            />
-          )}
-        </header>
-        <label className="dash-search">
-          <Search size={14} aria-hidden="true" />
-          <input value={q} onChange={(e) => setQ(e.target.value)} placeholder="Device, rule or reason" aria-label="Search the board" spellCheck={false} />
-        </label>
-        <div className="lane-list">
-          <LongList items={past} step={60}>
-            {(e) =>
-              card(
-                e,
-                <p>
-                  <span className="state" data-s={e.status === 7 ? 'failed' : 'past'}>
-                    {STATE[e.status]}
-                  </span>
-                  {e.outcome}
-                  <small>
-                    {ruleLink(e)} {tape(e)}
-                  </small>
-                </p>,
-              )
-            }
-          </LongList>
-          {!past.length && <p className="lane-none">{q || rule ? 'Nothing matches.' : 'AEGIS has not answered anything yet.'}</p>}
-        </div>
-      </section>
-    </>
+    </div>
   );
 }

@@ -3,7 +3,6 @@ import { Plus, X } from 'lucide-react';
 import { useState } from 'react';
 import { devicesText, useConfirm } from '../../components/ConfirmContext';
 import { DevicePicker } from '../../components/DevicePicker';
-import { HeadTools } from '../../components/HeadTools';
 import { Who } from '../../components/Who';
 import { useDeviceActions } from '../../lib/actions';
 import { api } from '../../lib/api';
@@ -26,19 +25,19 @@ export function SafeList({ list = [], error, isAdmin }: { list?: Safe[]; error?:
   const todo = [...[...picked.values()].map((d) => ({ value: d.mac || d.ip, note: note.trim() || nameOf(d) })), ...free.split(/[\s,;]+/).filter(Boolean).map((value) => ({ value, note: note.trim() }))];
 
   return (
-    <>
-      <HeadTools>
+    <section className="panel" aria-label="Safe devices">
+      <header className="tab-head">
+        <p className="secondary">AEGIS never acts against these, in any mode. It still reports them, and your own blocks work as usual.</p>
         {isAdmin && (
-          <button type="button" className="btn btn-sm btn-white" onClick={() => setOpen(true)}>
+          <button type="button" className="btn btn-white" onClick={() => setOpen(true)}>
             <Plus size={14} aria-hidden="true" />
             Protect devices
           </button>
         )}
-      </HeadTools>
-      <p className="secondary bench-none">AEGIS never acts against these, in any mode. It still reports them, and your own blocks work as usual.</p>
+      </header>
       {error && <p className="dv-note bench-none" role="alert">{error}</p>}
       <div className="bench-table">
-        <table className="tbl">
+        <table className="tbl roomy">
           <thead>
             <tr>
               <th>Device</th>
@@ -160,6 +159,6 @@ export function SafeList({ list = [], error, isAdmin }: { list?: Safe[]; error?:
           </Dialog.Content>
         </Dialog.Portal>
       </Dialog.Root>
-    </>
+    </section>
   );
 }

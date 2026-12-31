@@ -23,22 +23,20 @@ export function Limits({ limits, error, isAdmin }: { limits: ArbiterRateLimit[];
   return (
     <>
       {error && <p className="dv-note bench-none" role="alert">{error}</p>}
-      <header className="bench-head">
-        <h3>Speed limits</h3>
-        <span className="count">{limits.length}</span>
-      </header>
       <div className="bench-table">
-        <table className="tbl">
+        <table className="tbl roomy">
           <thead>
             <tr>
               <th>Device</th>
-              <th>At most</th>
+              <th>Download</th>
+              <th>Upload</th>
+              <th>Uses now</th>
               <th>State</th>
               <th aria-label="Remove" />
             </tr>
           </thead>
           <tbody>
-            <LongList items={limits} colSpan={4}>
+            <LongList items={limits} colSpan={6}>
               {(l) => {
                 const d = devices.byIp.get(l.ip), e = events.find((x) => x.status === 2 && x.target_ip === l.ip && x.applied & ACT.limit);
                 return (
@@ -46,10 +44,9 @@ export function Limits({ limits, error, isAdmin }: { limits: ArbiterRateLimit[];
                     <td>
                       <Who ip={l.ip} />
                     </td>
-                    <td>
-                      {speed(l.down_kbps)} down, {speed(l.up_kbps)} up
-                      <small>{d ? `now ${now(d)}` : ''}</small>
-                    </td>
+                    <td>{speed(l.down_kbps)}</td>
+                    <td>{speed(l.up_kbps)}</td>
+                    <td className="when">{d ? now(d) : ''}</td>
                     <td>
                       <span className="state" data-s={l.applied ? 'running' : 'failed'}>
                         {l.applied ? 'In force' : 'Not in force'}
