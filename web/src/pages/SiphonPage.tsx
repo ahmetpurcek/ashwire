@@ -1,18 +1,21 @@
 import * as Dialog from '@radix-ui/react-dialog';
-import { Download, FolderOpen, Sparkles, X } from 'lucide-react';
-import { useCallback, useEffect, useState } from 'react';
+import { ChevronDown, Download, FolderOpen, SlidersHorizontal, Sparkles, X } from 'lucide-react';
+import { useCallback, useEffect, useMemo, useState } from 'react';
 import type { NavKey } from '../App';
 import { useConfirm } from '../components/ConfirmContext';
+import { DevicePicker } from '../components/DevicePicker';
+import { Pop } from '../components/Pop';
 import { Skeleton, StateView } from '../components/State';
 import { useToast } from '../components/ToastContext';
 import { useDeviceActions } from '../lib/actions';
 import { api } from '../lib/api';
-import { nameOf } from '../lib/device';
-import { formatBytes, formatNum } from '../lib/format';
+import { ATTACKING, measured, nameOf } from '../lib/device';
+import { formatBytes, formatNum, formatRate } from '../lib/format';
 import { useDevices } from '../lib/live';
-import type { Bucket, PacketsAnswer } from '../lib/packets';
+import type { Bucket, Conversation, PacketsAnswer } from '../lib/packets';
 import { readRoute, replaceParam } from '../lib/route';
-import type { SiphonPacketSummary, SystemStatus } from '../lib/types';
+import { RISK_HIGH } from '../lib/risk';
+import type { AtlasGraphResponse, DeviceItem, SiphonPacketSummary, SystemStatus } from '../lib/types';
 import { useLoad } from '../lib/useLoad';
 import { ashWs } from '../lib/ws';
 import { singleKeysOn } from '../shell/Shortcuts';
@@ -22,10 +25,13 @@ import { Files } from './siphon/Files';
 import { Graph } from './siphon/Graph';
 import { Inspector } from './siphon/Inspector';
 import { PacketList } from './siphon/PacketList';
-import { Rail } from './siphon/Rail';
+import { CaptureOptions } from './siphon/CaptureOptions';
 import { Stream } from './siphon/Stream';
+import { Busiest, Pulse, Talkers } from './siphon/Pulse';
 
-const VIEWS = [['', 'Packets'], ['conversations', 'Conversations'], ['graph', 'Traffic graph'], ['files', 'Files'], ['stream', 'Stream']] as const;
+const VIEWS = [['', 'Packets'], ['conversations', 'Conversations'], ['graph', 'Graph'], ['files', 'Files'], ['stream', 'Stream']] as const;
+/* the engine counts these for all packets it holds */
+const COUNTED: Record<string, keyof PacketsAnswer['stats']> = { TCP: 'tcp', UDP: 'udp', DNS: 'dns', HTTP: 'http', TLS: 'tls', ARP: 'arp', ICMP: 'icmp', DHCP: 'dhcp' };
 const PROTOS = ['TCP', 'UDP', 'DNS', 'HTTP', 'TLS', 'QUIC', 'ARP', 'ICMP', 'DHCP', 'SMB2', 'KRB', 'MQTT', 'MODBUS'];
 const TIMES = [['clock', 'Clock'], ['rel', 'Relative'], ['delta', 'Delta']] as const;
 const READY: Array<[string, string]> = [
@@ -87,6 +93,12 @@ export function SiphonPage({ status, isAdmin, device, confirmStart, onNavigate }
     setScrolled(false);
     setPaused(false);
   }, [expr]);
+
+  /* ---- who talks to whom ---- */
+  const [layer, setLayer] = useState(0);
+  const conv = useLoad<{ conversations: Conversation[] }>('/api/siphon/conversations?sort=0', { every: held ? 0 : 5 }), graph = useLoad<AtlasGraphResponse>('/api/atlas/graph?external=1', { every: 15 });
+  const talks = conv.data?.conversations ?? [], outside = useMemo(() => (graph.data?.nodes ?? []).filter((n) => n.kind === 7), [graph.data]);
+  const sites = useMemo(() => new Map(outside.map((n) => [n.ip, n.domain || n.ptr_host || n.ip])), [outside]);
 
   const name = useCallback(
     (ip: string) => {
@@ -183,33 +195,18 @@ export function SiphonPage({ status, isAdmin, device, confirmStart, onNavigate }
   const on = now.capture_mode > 0, pcap = now.loaded_pcap, d = devices.byIp.get(target), invalid = Boolean(filter) && !now.filter_valid;
   const blind = on && !pcap && d && !d.is_local && !d.is_gateway && !d.redirected && !now.mirror_suspected && !status?.demo_mode && status?.capture_policy !== 'mirror' && !['Agent', 'Router Flow'].includes(d.scope_mode) ? d : null;
 
+  const loud = [...devices.list].sort((a, b) => (b.bps_out ?? 0) - (a.bps_out ?? 0))[0];
+  const mine = target ? talks.filter((c) => c.ip_a === target || c.ip_b === target) : [], partners = new Set(mine.map((c) => (c.ip_a === target ? c.ip_b : c.ip_a))).size, stopped = pcap ? 0 : outside.filter((n) => n.is_blocked && n.ext_lan_peers?.includes(target)).length;
+  const headline = pcap ? pcap.filename : !on ? 'Nothing is captured' : target ? `${d ? nameOf(d) : target} ${partners ? `talks to ${partners} address${partners === 1 ? '' : 'es'}` : 'is quiet'}` : loud && (loud.bps_out ?? 0) > 0 ? `${nameOf(loud)} sends the most` : 'The network is quiet';
+
   return (
-    <div className="bench">
-      <Rail
-        now={now}
-        isAdmin={isAdmin}
-        demo={Boolean(status?.demo_mode)}
-        target={target}
-        blind={blind}
-        paused={held}
-        hideArp={hideArp}
-        proto={proto}
-        onTarget={(ip) => show(ip, filter)}
-        onToggle={() => void toggle()}
-        onPause={() => (held ? follow() : setPaused(true))}
-        onClear={() => void clear()}
-        onHideArp={setHideArp}
-        onProto={(p) => {
-          setProto(p);
-          if (view) go(last);
-        }}
-      />
-      <div className="bench-work">
-        <section className="panel bench-main ward" aria-label="Traffic">
+    <div className="deck">
+      <section className="panel deck-main ward" aria-label="Traffic">
           <header className="bench-head">
-            <h2 className="truncate">{target ? (d ? nameOf(d) : target) : 'All traffic'}</h2>
+            <h2 className="truncate">{headline}</h2>
             <p className="secondary">
               {expr && now.matched !== now.ring_total ? `${formatNum(now.matched)} of ${formatNum(now.ring_total)}` : formatNum(now.ring_total)} packets
+              {stopped > 0 && `, ${stopped} of its sites blocked`}
             </p>
             <div className="seg seg-small" role="group" aria-label="View">
               {VIEWS.map(([k, t]) => (
@@ -218,17 +215,45 @@ export function SiphonPage({ status, isAdmin, device, confirmStart, onNavigate }
                 </button>
               ))}
             </div>
-            <div className="tools-row">
-              <a className="btn btn-sm" href="/api/siphon/export" download>
-                <Download size={13} aria-hidden="true" />
-                Export
-              </a>
-              <button type="button" className="btn btn-sm" onClick={() => setFiles(true)}>
-                <FolderOpen size={13} aria-hidden="true" />
-                Open file
-              </button>
-            </div>
           </header>
+
+          <Talkers
+            target={target}
+            talks={pcap ? talks : null}
+            onChoose={(ip) => show(ip === target ? '' : ip, filter)}
+            all={
+              <Pop title="Whose traffic" className="talker-all" wide={360} label={<>{target && d ? nameOf(d) : 'Every device'} <ChevronDown size={14} aria-hidden="true" /></>}>
+                {(close) => (
+                  <div className="pop-picker">
+                    <DevicePicker
+                      chosen={new Set([target])}
+                      onChoose={(x) => {
+                        show(x.ip === target ? '' : x.ip, filter);
+                        close();
+                      }}
+                      note={(x: DeviceItem) => ((x.attack_score ?? 0) >= ATTACKING || x.arp_blocked || (measured(x) && x.risk >= RISK_HIGH) ? <small className="picker-note">{x.arp_blocked ? 'cut off' : (x.attack_score ?? 0) >= ATTACKING ? 'attacks' : 'high risk'}</small> : null)}
+                    />
+                  </div>
+                )}
+              </Pop>
+            }
+          />
+          <Pulse paused={held} onJump={(t) => void jumpTo(t)} onGraph={() => go('graph')}>
+            {!view && (
+              <>
+                <button type="button" className="fchip" aria-pressed={!held} onClick={() => (held ? follow() : setPaused(true))} title="Stay at the newest packet">
+                  Auto-scroll
+                </button>
+                <div className="seg seg-small" role="group" aria-label="Time">
+                  {TIMES.map(([k, t]) => (
+                    <button key={k} type="button" aria-pressed={time === k} onClick={() => setTime(k)}>
+                      {t}
+                    </button>
+                  ))}
+                </div>
+              </>
+            )}
+          </Pulse>
 
           {pcap && (
             <p className="ward-lost">
@@ -298,16 +323,7 @@ export function SiphonPage({ status, isAdmin, device, confirmStart, onNavigate }
                   {PROTOS.map((p) => (
                     <button key={p} type="button" className="fchip" aria-pressed={proto === p} onClick={() => setProto(proto === p ? '' : p)}>
                       {p}
-                    </button>
-                  ))}
-                </div>
-                <button type="button" className="fchip" aria-pressed={!held} onClick={() => (held ? follow() : setPaused(true))} title="Stay at the newest packet">
-                  Auto-scroll
-                </button>
-                <div className="seg seg-small" role="group" aria-label="Time">
-                  {TIMES.map(([k, t]) => (
-                    <button key={k} type="button" aria-pressed={time === k} onClick={() => setTime(k)}>
-                      {t}
+                      {COUNTED[p] && now.stats[COUNTED[p]] > 0 && <span>{formatNum(now.stats[COUNTED[p]])}</span>}
                     </button>
                   ))}
                 </div>
@@ -321,13 +337,75 @@ export function SiphonPage({ status, isAdmin, device, confirmStart, onNavigate }
                 </StateView>
               ) : (
                 <StateView kind="empty" title={on ? 'No packet yet' : 'Nothing is captured'} action={isAdmin && !on && <button type="button" className="btn btn-white" onClick={() => void toggle()}>Start capture</button>}>
-                  {on ? 'The capture runs, but no traffic arrived so far.' : 'Start the capture on the left, or open a file.'}
+                  {on ? 'The capture runs, but no traffic arrived so far.' : 'Start the capture, or open a file.'}
                 </StateView>
               )}
             </>
           )}
         </section>
-        {!view && chosen > 0 && <Inspector num={chosen} onFollow={go} onConnection={(a, b) => show('', `ip == ${a} && ip == ${b}`)} onClose={() => setChosen(0)} />}
+
+      <div className="deck-side">
+        <section className="panel cap" aria-label="Capture">
+          <header>
+            <span className="cap-state" data-on={on && !held}>
+              {pcap ? 'A file is open' : !on ? 'Capture is off' : held ? 'List paused' : 'Capturing'}
+            </span>
+            <small>{pcap ? pcap.filename : now.mirror_suspected ? 'from the mirror port' : now.arp_spoof_running ? `${now.arp_spoof_targets} devices redirected` : on ? 'this computer and broadcasts' : ''}</small>
+          </header>
+          <div className="tools-row">
+            {isAdmin && (
+              <button type="button" className={`btn btn-sm ${on ? '' : 'btn-white'}`} onClick={() => void toggle()}>
+                {on ? 'Stop' : 'Start capture'}
+              </button>
+            )}
+            <button type="button" className="btn btn-sm" aria-pressed={held} onClick={() => (held ? follow() : setPaused(true))} title="Space">
+              {held ? 'Resume' : 'Pause'}
+            </button>
+            {isAdmin && (
+              <button type="button" className="btn btn-sm" onClick={() => void clear()}>
+                {pcap ? 'Close file' : 'Clear'}
+              </button>
+            )}
+            <button type="button" className="btn btn-sm" onClick={() => setFiles(true)}>
+              <FolderOpen size={14} aria-hidden="true" />
+              Open file
+            </button>
+            <a className="btn btn-sm" href="/api/siphon/export" download>
+              <Download size={14} aria-hidden="true" />
+              Export
+            </a>
+            <Pop
+              title="Recording, capture filter and TLS keys"
+              label={
+                <>
+                  <SlidersHorizontal size={14} aria-hidden="true" />
+                  {now.recording ? `Recording, ${formatBytes(now.record_bytes)}` : 'Record and more'}
+                </>
+              }
+              wide={380}
+            >
+              {() => <CaptureOptions now={now} isAdmin={isAdmin} demo={Boolean(status?.demo_mode)} hideArp={hideArp} onHideArp={setHideArp} />}
+            </Pop>
+          </div>
+          {blind && (
+            <div className="dv-warn">
+              Most traffic of {nameOf(blind)} does not pass here.
+              {isAdmin && (
+                <button type="button" className="btn btn-sm btn-white" onClick={() => void act.redirect(blind, true)}>
+                  Redirect it
+                </button>
+              )}
+            </div>
+          )}
+          {on && now.capture_mode === 1 && !pcap && <p className="dv-warn">Only connections of this computer, without content. Start Ashwire as root to see packets.</p>}
+        </section>
+        <section className="panel" aria-label="Details">
+          {chosen > 0 ? (
+            <Inspector num={chosen} layer={layer} onLayer={setLayer} onFollow={go} onConnection={(a, b) => show('', `ip == ${a} && ip == ${b}`)} onClose={() => setChosen(0)} />
+          ) : (
+            <Busiest list={talks} target={target} site={(ip) => sites.get(ip)} onPick={(a, b) => show('', `ip == ${a} && ip == ${b}`)} onAll={() => go('conversations')} />
+          )}
+        </section>
       </div>
 
       <Dialog.Root

@@ -12,73 +12,33 @@ import type { ArbiterRateLimit, DeviceItem } from '../../lib/types';
 import { SPEEDS } from '../../lib/speeds';
 import { Left } from '../../shell/Interventions';
 
+const set = (ip: string, d: number, u: number) => api.post<PolicyReply>('/api/arbiter/ratelimits', { ip, down_kbps: d, up_kbps: u });
 const speed = (k: number) => (!k ? 'no limit' : k < 1000 ? `${k} kbit/s` : `${Number((k / 1000).toFixed(1))} Mbit/s`);
 
-const now = (d: DeviceItem) => [d.bps_in && `${formatRate(d.bps_in)} in`, d.bps_out && `${formatRate(d.bps_out)} out`].filter(Boolean).join(', ') || 'nothing';
+const now = (d: DeviceItem) => [d.bps_in && `${formatRate(d.bps_in)}/s in`, d.bps_out && `${formatRate(d.bps_out)}/s out`].filter(Boolean).join(', ') || 'nothing';
 
-/** How fast the chosen devices may be. */
-export function Limits({ limits, error, chosen, isAdmin }: { limits: ArbiterRateLimit[]; error?: string; chosen: DeviceItem[]; isAdmin: boolean }) {
+/** Who is held to which speed. */
+export function Limits({ limits, error, isAdmin }: { limits: ArbiterRateLimit[]; error?: string; isAdmin: boolean }) {
   const devices = useDevices(), events = useAegisEvents(), act = useDeviceActions();
-  const [down, setDown] = useState('10000'), [up, setUp] = useState('2000');
-  const set = (ip: string, d: number, u: number) => api.post<PolicyReply>('/api/arbiter/ratelimits', { ip, down_kbps: d, up_kbps: u });
-  const who = chosen.length === 1 ? nameOf(chosen[0]) : devicesText(chosen.length);
   return (
     <>
-      {isAdmin && (
-        <form
-          className="new-limit"
-          onSubmit={(e) => {
-            e.preventDefault();
-            void act.policy(chosen, (d) => set(d.ip, Number(down) || 0, Number(up) || 0), `Speed of ${who} limited`);
-          }}
-        >
-          <div className="chip-group">
-            {SPEEDS.map(([name, d, u]) => (
-              <button
-                key={name}
-                type="button"
-                className="chip"
-                data-active={down === String(d) && up === String(u)}
-                onClick={() => {
-                  setDown(String(d));
-                  setUp(String(u));
-                }}
-              >
-                {name}
-              </button>
-            ))}
-          </div>
-          <div className="limit-row">
-            <label className="policy-field">
-              Download, kbit/s
-              <input className="input" type="number" min={0} max={100000000} value={down} onChange={(e) => setDown(e.target.value)} />
-            </label>
-            <label className="policy-field">
-              Upload, kbit/s
-              <input className="input" type="number" min={0} max={100000000} value={up} onChange={(e) => setUp(e.target.value)} />
-            </label>
-            <button type="submit" className="btn btn-white" disabled={!chosen.length || !(Number(down) || Number(up))}>
-              {chosen.length ? `Limit ${who}` : 'Limit the speed'}
-            </button>
-          </div>
-          <p className="secondary">{chosen.length ? '0 means no limit in that direction. A limit that a device has already is replaced.' : 'Choose devices on the left first.'}</p>
-        </form>
-      )}
       {error && <p className="dv-note bench-none" role="alert">{error}</p>}
+      <header className="bench-head">
+        <h3>Speed limits</h3>
+        <span className="count">{limits.length}</span>
+      </header>
       <div className="bench-table">
         <table className="tbl">
           <thead>
             <tr>
               <th>Device</th>
-              <th>Download</th>
-              <th>Upload</th>
-              <th>Uses now</th>
+              <th>At most</th>
               <th>State</th>
               <th aria-label="Remove" />
             </tr>
           </thead>
           <tbody>
-            <LongList items={limits} colSpan={6}>
+            <LongList items={limits} colSpan={4}>
               {(l) => {
                 const d = devices.byIp.get(l.ip), e = events.find((x) => x.status === 2 && x.target_ip === l.ip && x.applied & ACT.limit);
                 return (
@@ -86,9 +46,10 @@ export function Limits({ limits, error, chosen, isAdmin }: { limits: ArbiterRate
                     <td>
                       <Who ip={l.ip} />
                     </td>
-                    <td>{speed(l.down_kbps)}</td>
-                    <td>{speed(l.up_kbps)}</td>
-                    <td className="when">{d ? now(d) : ''}</td>
+                    <td>
+                      {speed(l.down_kbps)} down, {speed(l.up_kbps)} up
+                      <small>{d ? `now ${now(d)}` : ''}</small>
+                    </td>
                     <td>
                       <span className="state" data-s={l.applied ? 'running' : 'failed'}>
                         {l.applied ? 'In force' : 'Not in force'}
@@ -120,5 +81,50 @@ export function Limits({ limits, error, chosen, isAdmin }: { limits: ArbiterRate
         {!limits.length && <p className="dv-note bench-none">No device is limited.</p>}
       </div>
     </>
+  );
+}
+
+/** How fast the chosen devices may be. Stands under the list they are chosen from. */
+export function LimitForm({ chosen }: { chosen: DeviceItem[] }) {
+  const act = useDeviceActions(), [down, setDown] = useState('10000'), [up, setUp] = useState('2000'), who = chosen.length === 1 ? nameOf(chosen[0]) : devicesText(chosen.length);
+  return (
+      <form
+        className="new-limit"
+        onSubmit={(e) => {
+          e.preventDefault();
+          void act.policy(chosen, (d) => set(d.ip, Number(down) || 0, Number(up) || 0), `Speed of ${who} limited`);
+        }}
+      >
+        <div className="chip-group">
+          {SPEEDS.map(([name, d, u]) => (
+            <button
+              key={name}
+              type="button"
+              className="chip"
+              data-active={down === String(d) && up === String(u)}
+              onClick={() => {
+                setDown(String(d));
+                setUp(String(u));
+              }}
+            >
+              {name}
+            </button>
+          ))}
+        </div>
+        <div className="limit-row">
+          <label className="policy-field">
+            Download, kbit/s
+            <input className="input" type="number" min={0} max={100000000} value={down} onChange={(e) => setDown(e.target.value)} />
+          </label>
+          <label className="policy-field">
+            Upload, kbit/s
+            <input className="input" type="number" min={0} max={100000000} value={up} onChange={(e) => setUp(e.target.value)} />
+          </label>
+          <button type="submit" className="btn btn-white" disabled={!chosen.length || !(Number(down) || Number(up))}>
+            {chosen.length ? `Limit ${who}` : 'Limit the speed'}
+          </button>
+        </div>
+        <p className="secondary">{chosen.length ? '0 means no limit in that direction. A limit that a device has already is replaced.' : 'Choose devices above first.'}</p>
+      </form>
   );
 }

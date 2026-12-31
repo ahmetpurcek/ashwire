@@ -1,0 +1,1095 @@
+/* The four tools SIPHON, SONAR, AEGIS and ARBITER. Like the dashboard: first what is
+   going on, then the list that leads into it, and beside it the one thing that is open. */
+
+.deck {
+  flex: 1;
+  min-height: 0;
+  display: grid;
+  grid-template-columns: minmax(0, 1.62fr) minmax(0, 1fr);
+  gap: 14px;
+  padding: 0 2px;
+}
+
+.deck .panel {
+  min-width: 0;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 0;
+  padding: 0;
+  overflow: hidden;
+}
+
+.deck-side {
+  min-width: 0;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+
+.deck-side > .panel:last-child {
+  flex: 1;
+}
+
+.deck .bench-head h2 {
+  max-width: 460px;
+  font-size: 24px;
+  letter-spacing: -0.015em;
+}
+
+/* what orders the list stands at its right end */
+.deck-main .ward-tools > .fchip {
+  margin-left: auto;
+}
+
+.deck-main .bench-head .seg {
+  margin-left: auto;
+}
+
+/* ------------------------------------------------------------- popovers */
+
+.pop {
+  inset: auto;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  border-radius: 17px;
+  background: rgba(30, 30, 34, 0.93);
+  box-shadow: inset 0 0 0 1px rgba(236, 232, 226, 0.18), inset 0 1px 0 rgba(236, 232, 226, 0.28), 0 24px 60px rgba(0, 0, 0, 0.62);
+  backdrop-filter: blur(24px);
+  color: var(--ink-primary);
+  overflow-y: auto;
+  scrollbar-width: thin;
+}
+
+.pop-body {
+  display: flex;
+  flex-direction: column;
+}
+
+.pop-body section {
+  padding: 13px 16px 15px;
+  border-top: 1px solid var(--glass-border);
+}
+
+.pop-body section:first-child {
+  border-top: 0;
+}
+
+.pop-body section > header {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 10px;
+  margin-bottom: 7px;
+}
+
+.pop-body h3 {
+  margin: 0;
+  font-size: 14.5px;
+}
+
+.pop-body small {
+  color: var(--ink-secondary);
+}
+
+.pop-body section > * + * {
+  margin-top: 9px;
+}
+
+.pop-body .input {
+  height: 34px;
+  padding: 0 11px;
+  font-size: 13px;
+}
+
+.pop-body .input.code {
+  font: 12px var(--font-code);
+}
+
+.pop-body .tools-row .input {
+  flex: 1;
+  min-width: 0;
+}
+
+.pop-picker {
+  display: flex;
+  height: 430px;
+  max-height: 60vh;
+  padding: 12px 14px 10px;
+}
+
+/* --------------------------------------------------------------- SIPHON */
+
+.talkers {
+  flex: none;
+  display: flex;
+  gap: 8px;
+  padding: 0 14px 10px 18px;
+}
+
+.talkers > div:not(.pop) {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  gap: 6px;
+  overflow-x: auto;
+  scrollbar-width: none;
+  mask: linear-gradient(90deg, #000 96%, transparent);
+}
+
+.talkers > div > button {
+  flex: 0 0 148px;
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  height: 50px;
+  padding: 0 10px 0 7px;
+  border: 0;
+  border-radius: 13px;
+  background: var(--glass-bg-item);
+  color: var(--ink-primary);
+  text-align: left;
+}
+
+.talkers > div > button:hover {
+  background: var(--glass-bg-hover);
+}
+
+.talkers > div > button[aria-pressed='true'] {
+  background: var(--selected-bg);
+  box-shadow: inset 0 0 0 1px var(--selected-border);
+}
+
+.talkers > div > button[data-hot] {
+  box-shadow: inset 0 0 0 1px var(--ember);
+}
+
+.talkers .dev-pic {
+  flex: none;
+  width: 32px;
+  height: 32px;
+}
+
+.talkers span {
+  flex: 1;
+  min-width: 0;
+}
+
+.talkers :is(b, small) {
+  display: block;
+  font-size: 13px;
+  font-weight: 600;
+  line-height: 1.25;
+}
+
+.talkers small {
+  color: var(--ink-secondary);
+  font-size: 12px;
+  font-weight: 400;
+}
+
+.talkers span i {
+  display: block;
+  height: 2.5px;
+  margin-top: 4px;
+  border-radius: 2px;
+  background: rgba(236, 232, 226, 0.6);
+}
+
+.talker-all {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  height: 50px;
+  padding: 0 13px;
+  border: 0;
+  border-radius: 13px;
+  background: var(--selected-bg);
+  color: var(--ink-primary);
+  font-size: 13.5px;
+  font-weight: 600;
+}
+
+.pulse {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  height: 34px;
+  margin: 0 14px 10px 18px;
+}
+
+.pulse-text {
+  flex: none;
+  min-width: 152px;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--ink-secondary);
+  font-size: 13px;
+  text-align: left;
+  font-variant-numeric: tabular-nums;
+}
+
+.pulse-text b {
+  color: var(--ink-primary);
+}
+
+.pulse-bars {
+  flex: 1;
+  min-width: 0;
+  height: 34px;
+  overflow: hidden;
+}
+
+.pulse svg {
+  display: block;
+  cursor: pointer;
+}
+
+.pulse rect {
+  fill: rgba(236, 232, 226, 0.34);
+}
+
+.pulse rect[data-on='true'] {
+  fill: var(--ink-primary);
+}
+
+.cap.panel {
+  flex: none;
+  gap: 10px;
+  padding: 13px 14px 14px 18px;
+}
+
+.cap header {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.cap small {
+  color: var(--ink-secondary);
+}
+
+.cap .tools-row {
+  flex-wrap: wrap;
+}
+
+.cap .dv-warn .btn {
+  margin-left: 9px;
+}
+
+.cap-state {
+  font-size: 15px;
+  font-weight: 650;
+}
+
+.cap-state::before {
+  content: '';
+  display: inline-block;
+  width: 8px;
+  height: 8px;
+  margin-right: 9px;
+  border-radius: 50%;
+  background: var(--ink-secondary);
+  vertical-align: 1px;
+}
+
+.cap-state[data-on='true']::before {
+  background: var(--signal);
+  box-shadow: 0 0 9px var(--signal);
+}
+
+.busiest {
+  flex: 1;
+  min-height: 0;
+  padding: 0 9px 10px;
+  overflow-y: auto;
+  scrollbar-width: thin;
+}
+
+.busiest button {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  width: 100%;
+  padding: 7px 9px;
+  border: 0;
+  border-radius: 12px;
+  background: none;
+  color: var(--ink-primary);
+  text-align: left;
+}
+
+.busiest button:hover {
+  background: var(--glass-bg-hover);
+}
+
+.busiest .dev-pic {
+  flex: none;
+  width: 34px;
+  height: 34px;
+}
+
+.busiest button > span:not(.dev-pic) {
+  flex: 1;
+  min-width: 0;
+}
+
+.busiest b {
+  display: block;
+  font-size: 13.5px;
+  font-weight: 600;
+}
+
+.busiest b i {
+  color: var(--ink-secondary);
+  font-style: normal;
+  font-weight: 400;
+}
+
+.busiest small {
+  flex: none;
+  color: var(--ink-secondary);
+  text-align: right;
+}
+
+.busy-bar {
+  display: block;
+  height: 4px;
+  margin-top: 6px;
+  border-radius: 2px;
+  background: rgba(236, 232, 226, 0.08);
+}
+
+.busy-bar i {
+  display: block;
+  height: 100%;
+  border-radius: 2px;
+  background: rgba(236, 232, 226, 0.62);
+}
+
+.deck .insp {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+}
+
+.deck .insp .bench-head > p {
+  order: 1;
+  flex-basis: 100%;
+}
+
+.deck .insp .bench-head .tools-row {
+  margin-left: auto;
+}
+
+.deck .insp-body[data-hex] {
+  display: flex;
+  flex-direction: column;
+}
+
+.deck .insp-body .layers {
+  flex: 1 1 0;
+}
+
+.deck .insp-body .hex {
+  flex: 0 1 auto;
+  max-height: 46%;
+}
+
+/* ---------------------------------------------------------------- SONAR */
+
+.sonar {
+  grid-template-columns: 318px minmax(0, 1fr) minmax(0, 0.6fr);
+  grid-template-rows: auto minmax(0, 1fr);
+}
+
+.exam.panel {
+  grid-column: 1 / -1;
+  flex-direction: row;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 16px;
+  padding: 12px 14px 12px 16px;
+}
+
+.exam .dev-pic {
+  width: 58px;
+  height: 58px;
+}
+
+.exam-say {
+  flex: 1 1 380px;
+  min-width: 0;
+}
+
+.exam h2 {
+  font-size: 24px;
+  font-weight: 700;
+  letter-spacing: -0.015em;
+}
+
+.exam-say p {
+  color: var(--ink-secondary);
+  font-size: 13.5px;
+}
+
+.exam > .dv-warn {
+  flex-basis: 100%;
+}
+
+.scan-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 7px;
+}
+
+.scan-go {
+  min-width: 72px;
+}
+
+.scan-now {
+  color: var(--ink-secondary);
+  font-size: 13px;
+}
+
+.scan-now .risk-bar {
+  margin-top: 4px;
+}
+
+.pop-picker.tall {
+  flex-direction: column;
+  gap: 9px;
+  height: 540px;
+}
+
+.sonar .tbl :is(th, td) {
+  padding-inline: 9px;
+}
+
+.sonar .bench-head > p {
+  white-space: normal;
+}
+
+/* every device is one tile; the hatched ones were never looked at */
+.wall {
+  flex: none;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 3px;
+  max-height: 98px;
+  margin: 0 15px 8px;
+  padding: 3px; /* room for the frame of the chosen one */
+  overflow-y: auto;
+  scrollbar-width: thin;
+}
+
+.wall button {
+  width: 13px;
+  height: 13px;
+  padding: 0;
+  border: 0;
+  border-radius: 3.5px;
+  background: rgba(236, 232, 226, 0.34);
+}
+
+.wall [data-l='critical'],
+.wall [data-l='high'] {
+  background: var(--ember);
+}
+
+.wall [data-l='high'] {
+  background: none;
+  box-shadow: inset 0 0 0 2.5px var(--ember);
+}
+
+.wall [data-l='medium'] {
+  background: none;
+  box-shadow: inset 0 0 0 2.5px var(--amber);
+}
+
+.wall [data-l='never'] {
+  background: repeating-linear-gradient(135deg, rgba(236, 232, 226, 0.3) 0 1.5px, transparent 1.5px 4px);
+}
+
+.wall button:hover {
+  outline: 1.5px solid var(--ink-primary);
+}
+
+.wall [aria-pressed='true'] {
+  outline: 2px solid var(--ink-primary);
+  outline-offset: 1px;
+}
+
+.deck .panel > .dash-search {
+  flex: none;
+  margin: 0 14px 9px 18px;
+}
+
+.deck .targets {
+  flex: 1;
+}
+
+.deck .target {
+  grid-template-columns: 34px minmax(0, 1fr) auto;
+  gap: 11px;
+  padding: 4px 10px;
+}
+
+.deck .target-cve b,
+.deck .target-cve small {
+  display: block;
+  line-height: 1.25;
+}
+
+.cve-data {
+  flex: none;
+  padding: 11px 14px 13px 18px;
+  border-top: 1px solid var(--glass-border);
+}
+
+.cve-data p {
+  color: var(--ink-secondary);
+  font-size: 12.5px;
+}
+
+.cve-data .tools-row {
+  flex-wrap: wrap;
+  margin-top: 8px;
+}
+
+.side-note {
+  margin-top: 18px;
+}
+
+.deck .bench-cves {
+  flex: 1;
+}
+
+.holes {
+  padding: 0 9px 10px;
+}
+
+.holes button {
+  display: grid;
+  grid-template-columns: 58px minmax(0, 1fr) 216px 150px;
+  align-items: center;
+  gap: 14px;
+  width: 100%;
+  min-height: 60px;
+  padding: 7px 11px;
+  border: 0;
+  border-radius: 13px;
+  background: none;
+  color: var(--ink-primary);
+  font-size: 14px;
+  text-align: left;
+}
+
+.holes button:hover {
+  background: var(--glass-bg-hover);
+}
+
+.holes button[aria-selected='true'] {
+  background: var(--selected-bg);
+  box-shadow: inset 0 0 0 1px var(--selected-border);
+}
+
+.holes small {
+  color: var(--ink-secondary);
+}
+
+.hole-port b {
+  display: block;
+  font-size: 18px;
+  font-weight: 650;
+  line-height: 1.15;
+  font-variant-numeric: tabular-nums;
+}
+
+.hole-what,
+.hole-cve {
+  min-width: 0;
+}
+
+.hole-what > small,
+.hole-net small {
+  display: block;
+}
+
+.hole-cve .sev {
+  vertical-align: -3px;
+}
+
+.hole-bar {
+  display: block;
+  height: 5px;
+  margin-top: 7px;
+  border-radius: 3px;
+  background: rgba(236, 232, 226, 0.1);
+}
+
+.hole-bar i {
+  display: block;
+  height: 100%;
+  border-radius: 3px;
+  background: rgba(236, 232, 226, 0.6);
+}
+
+.hole-bar:is([data-l='critical'], [data-l='high']) i {
+  background: var(--ember);
+}
+
+.hole-bar[data-l='medium'] i {
+  background: var(--amber);
+}
+
+.wall[data-few] {
+  gap: 4px;
+}
+
+.wall[data-few] button {
+  width: 18px;
+  height: 18px;
+  border-radius: 5px;
+}
+
+/* ---------------------------------------------------------------- AEGIS */
+
+.aegis {
+  grid-template-columns: repeat(3, minmax(0, 1fr)) minmax(0, 1.28fr);
+  grid-template-rows: auto minmax(0, 1fr);
+}
+
+.mode {
+  text-align: right;
+}
+
+.mode .seg {
+  width: 370px;
+  max-width: 100%;
+}
+
+.mode small {
+  display: block;
+  margin-top: 5px;
+  color: var(--ink-secondary);
+  font-size: 13px;
+}
+
+.lane > header {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  min-height: 54px;
+  padding: 9px 12px 9px 17px;
+}
+
+.lane > header h3 {
+  margin: 0;
+  font-size: 16px;
+}
+
+.lane > header > .tools-row,
+.lane > header > .fchip {
+  margin-left: auto;
+}
+
+.lane > header > .fchip {
+  min-width: 0;
+}
+
+.lane-list {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 9px;
+  padding: 0 11px 12px;
+  overflow-y: auto;
+  scrollbar-width: thin;
+}
+
+.lane > .dash-search {
+  margin: 0 11px 10px !important;
+}
+
+.lane-none {
+  padding: 4px 6px;
+  color: var(--ink-secondary);
+  font-size: 13.5px;
+}
+
+.ticket {
+  flex: none;
+  padding: 11px 13px 13px;
+  border-radius: 14px;
+  background: var(--glass-bg-item);
+  font-size: 13.5px;
+  line-height: 1.45;
+}
+
+.ticket[data-s='waiting'] {
+  box-shadow: inset 2px 0 0 var(--amber);
+}
+
+.ticket header {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.ticket time {
+  flex: none;
+  color: var(--ink-secondary);
+  font-size: 12.5px;
+  font-variant-numeric: tabular-nums;
+}
+
+.ticket-why {
+  margin-top: 8px;
+  color: var(--ink-secondary);
+}
+
+.ticket > p:not(.ticket-why) {
+  margin-top: 5px;
+}
+
+.ticket p small {
+  display: block;
+  margin-top: 4px;
+  color: var(--ink-secondary);
+}
+
+.ticket small .link {
+  margin-right: 10px;
+  color: inherit;
+  font-size: 12.5px;
+}
+
+.ticket > .tools-row {
+  margin-top: 10px;
+}
+
+.ticket .state {
+  margin-right: 9px;
+}
+
+.ticket[data-s='past'] {
+  background: none;
+  padding-block: 7px 9px;
+}
+
+.ticket[data-s='past'] + .ticket {
+  border-top: 1px solid var(--glass-border);
+  border-radius: 0;
+}
+
+.ticket-end {
+  display: flex;
+  align-items: center;
+  gap: 11px;
+  margin-top: 10px;
+}
+
+.ticket-end .busy-bar {
+  flex: 1;
+  margin: 0;
+}
+
+.ticket-end .btn {
+  margin-left: auto;
+}
+
+.lane > header > div:has(> .action-menu-btn),
+.lane > header > .action-menu-btn {
+  margin-left: auto;
+}
+
+/* -------------------------------------------------------------- ARBITER */
+
+.arbiter {
+  grid-template-columns: 330px minmax(0, 1.12fr) minmax(0, 1fr);
+  grid-template-rows: auto minmax(0, 1fr);
+}
+
+.new-block {
+  flex-basis: 100%;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.new-block .dash-search {
+  flex: 1 1 320px;
+  height: 36px;
+  margin: 0;
+}
+
+.new-block .dash-search input {
+  font: 13px var(--font-code);
+}
+
+.new-block .dash-search[data-bad='true'] {
+  outline: 2px solid var(--amber);
+}
+
+.new-block .dv-warn {
+  flex-basis: 100%;
+}
+
+.arb-devices .bench-head > p {
+  flex: 1 1 50px;
+}
+
+.arbiter .tbl td small {
+  white-space: nowrap;
+}
+
+.arb-devices .picker {
+  padding: 0 14px 8px;
+}
+
+.arbiter .bench-head .tools-row,
+.arbiter .bench-head .seg {
+  margin-left: auto;
+}
+
+.arbiter .bench-head h3 {
+  font-size: 16px;
+}
+
+.arbiter .deck-side > .panel:first-child {
+  flex: 1.7;
+}
+
+.arbiter .deck-side > .arb-limits {
+  flex: 1;
+}
+
+.arbiter .tbl :is(th, td) {
+  padding-inline: 9px;
+}
+
+.way {
+  align-items: flex-start !important;
+}
+
+.way input {
+  flex: none;
+  margin-top: 3px;
+}
+
+.way small {
+  display: block;
+}
+
+.holes {
+  container: holes / inline-size;
+}
+
+@container holes (max-width: 640px) {
+  .holes button {
+    grid-template-columns: 50px minmax(0, 1fr) 176px;
+    gap: 2px 11px;
+  }
+
+  .hole-port {
+    grid-row: span 2;
+  }
+
+  .hole-net {
+    grid-column: 2 / -1;
+    display: flex;
+    gap: 9px;
+    font-size: 12.5px;
+  }
+}
+
+/* Three tables beside each other: the narrow one gives up pictures before words. */
+.arbiter .bench-table {
+  container: arb / inline-size;
+}
+
+@container arb (max-width: 470px) {
+  .who .dev-pic {
+    display: none;
+  }
+
+  .tbl :is(th, td) {
+    font-size: 13px;
+  }
+
+  .tbl td small {
+    white-space: normal !important;
+  }
+
+  .tbl .site {
+    min-width: 84px;
+  }
+}
+
+/* The button beside it says the same: Allow what is blocked, Block what is allowed. */
+@container arb (max-width: 420px) {
+  .state[title] {
+    display: block;
+    width: 9px;
+    overflow: hidden;
+  }
+
+  .state[title]::before {
+    margin-right: 20px;
+  }
+
+  .tbl th:nth-child(4):not(:last-child) {
+    max-width: 9px;
+    overflow: hidden;
+    visibility: hidden;
+  }
+}
+
+@container arb (min-width: 600px) {
+  .tbl .site {
+    min-width: 172px;
+  }
+
+  .tbl .who {
+    max-width: 176px;
+  }
+}
+
+.lane > header {
+  flex-wrap: wrap;
+}
+
+.ticket .btn.truncate {
+  display: block;
+  max-width: 100%;
+}
+
+@media (max-width: 1500px) {
+  .arbiter {
+    grid-template-columns: 236px minmax(0, 1fr) minmax(0, 1.04fr);
+  }
+
+  .arbiter .tbl :is(th, td) {
+    padding-inline: 6px;
+  }
+
+  .arbiter .who {
+    max-width: 138px;
+  }
+
+  .lane > header > .tools-row {
+    gap: 5px;
+  }
+
+  .sonar .bench-cves,
+  .sonar .cve .secondary {
+    padding-left: 14px;
+  }
+
+  .aegis {
+    grid-template-columns: repeat(3, minmax(0, 1fr)) minmax(0, 1.2fr);
+  }
+}
+
+@media (max-width: 1500px) {
+  .sonar {
+    grid-template-columns: 258px minmax(0, 1fr) minmax(0, 0.64fr);
+  }
+}
+
+@media (max-width: 1500px) {
+  .deck {
+    gap: 12px;
+  }
+
+  .deck-side {
+    gap: 12px;
+  }
+
+  .deck .bench-head h2 {
+    font-size: 20px;
+  }
+}
+
+/* Low screens: the list of devices keeps its room. */
+@media (max-height: 820px) {
+  .arb-devices .chip-group {
+    flex-wrap: nowrap;
+    overflow-x: auto;
+    scrollbar-width: none;
+  }
+
+  .arb-devices .chip {
+    flex: none;
+  }
+
+  .new-limit > p {
+    display: none;
+  }
+
+  .cap .btn svg {
+    display: none;
+  }
+}
+
+@media (max-width: 1000px) {
+  .deck {
+    display: block;
+    overflow-y: auto;
+  }
+
+  .deck > * + * {
+    margin-top: 12px;
+  }
+
+  .deck > .panel:not(.exam),
+  .deck-side > .panel:not(.cap) {
+    flex: none !important;
+    height: 74vh;
+  }
+
+  .exam.panel {
+    align-items: flex-start;
+  }
+
+  .exam-say {
+    flex-basis: 220px;
+  }
+
+  .exam h2 {
+    white-space: normal;
+    font-size: 21px;
+  }
+
+  .mode,
+  .mode .seg {
+    width: 100%;
+    text-align: left;
+  }
+
+  .mode .seg button {
+    padding: 0 6px;
+  }
+
+  .pulse {
+    flex-wrap: wrap;
+    height: auto;
+  }
+
+  .pulse-bars {
+    order: 1;
+    flex: 1 0 100%;
+  }
+}

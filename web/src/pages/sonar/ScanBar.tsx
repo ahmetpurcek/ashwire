@@ -1,11 +1,14 @@
-import { ChevronRight } from 'lucide-react';
+import { ChevronDown } from 'lucide-react';
 import { useEffect, useState } from 'react';
 import { devicesText, useConfirm } from '../../components/ConfirmContext';
 import { DevicePicker } from '../../components/DevicePicker';
+import { Pop } from '../../components/Pop';
 import { useDeviceActions } from '../../lib/actions';
 import { api } from '../../lib/api';
 import { formatNum } from '../../lib/format';
 import type { Progress } from '../../lib/scans';
+import { nameOf } from '../../lib/device';
+import { useDevices } from '../../lib/live';
 import type { DeviceItem } from '../../lib/types';
 
 const PORTS = [['top100', 'Top 100'], ['range', 'Range'], ['custom', 'List'], ['all', 'All']] as const;
@@ -22,9 +25,9 @@ const WAYS: Array<[number, string, string]> = [
   [9, 'IP protocols', 'Which protocols the device speaks at all.'],
 ];
 
-/** Whom to scan, for what, and how. Everything a scan needs, always in view. */
-export function ScanRail({ first, scanned, running, progress, isAdmin, demo }: { first: string[]; scanned: Set<string>; running: boolean; progress: Progress | null; isAdmin: boolean; demo: boolean }) {
-  const { run } = useDeviceActions(), confirm = useConfirm();
+/** A scan as one sentence: whom, which ports, how, and go. */
+export function ScanBar({ first, scanned, running, progress, isAdmin, demo }: { first: string[]; scanned: Set<string>; running: boolean; progress: Progress | null; isAdmin: boolean; demo: boolean }) {
+  const { run } = useDeviceActions(), confirm = useConfirm(), devices = useDevices();
   const [picked, setPicked] = useState<Set<string>>(new Set(first)), [shown, setShown] = useState<DeviceItem[]>([]), [extra, setExtra] = useState('');
   const [ports, setPorts] = useState<(typeof PORTS)[number][0]>('top100'), [range, setRange] = useState(['1', '1024']), [list, setList] = useState('22,80,443,445,3306,5432,6379,8080');
   const [audit, setAudit] = useState(true), [versions, setVersions] = useState(true), [way, setWay] = useState(1), [pace, setPace] = useState(3), [oneByOne, setOneByOne] = useState(false);
@@ -75,32 +78,40 @@ export function ScanRail({ first, scanned, running, progress, isAdmin, demo }: {
     </label>
   );
 
+  const one = picked.size === 1 && !others.length ? devices.byIp.get([...picked][0]) : undefined, portText = ports === 'top100' ? 'Top 100 ports' : ports === 'all' ? 'All ports' : ports === 'range' ? `Ports ${range.join(' to ')}` : `${list.split(',').filter(Boolean).length} ports`;
+  const down = <ChevronDown size={14} aria-hidden="true" />;
+
   return (
-    <aside className="panel rail" aria-label="New scan">
-      <form
-        className="rail-form"
-        onSubmit={(e) => {
-          e.preventDefault();
-          void start();
-        }}
+    <form
+      className="scan-bar"
+      aria-label="New scan"
+      onSubmit={(e) => {
+        e.preventDefault();
+        void start();
+      }}
+    >
+      <Pop
+        title="Whom to scan"
+        wide={380}
+        label={
+          <>
+            {one ? nameOf(one) : total ? `${total} targets` : 'Choose devices'} {down}
+          </>
+        }
       >
-        <div className="rail-scroll">
-          <section className="rail-grow">
-            <header>
-              <h3>Devices to scan</h3>
-              <small>{picked.size} chosen</small>
-            </header>
+        {() => (
+          <div className="pop-picker tall">
             <DevicePicker
               many
               chosen={picked}
               onShown={setShown}
-              onChoose={(d) => {
+              onChoose={(d) =>
                 setPicked((p) => {
                   const next = new Set(p);
                   if (!next.delete(d.ip)) next.add(d.ip);
                   return next;
-                });
-              }}
+                })
+              }
               note={(d) => (scanned.has(d.ip) ? <small className="picker-note">scanned</small> : null)}
             />
             <div className="tools-row">
@@ -117,102 +128,113 @@ export function ScanRail({ first, scanned, running, progress, isAdmin, demo }: {
               </button>
             </div>
             <input className="input" value={extra} onChange={(e) => setExtra(e.target.value)} placeholder="Extra: 10.0.0.5, 10.0.0.0/24, 10.0.0.10-20" aria-label="Extra targets" title="Scan only what belongs to you or what you were asked to scan" spellCheck={false} />
-          </section>
-
-          <section>
-            <header>
-              <h3>Ports</h3>
-              <small>{ports === 'top100' ? 'the most used' : ports === 'all' ? '1 to 65535, slow' : ports === 'range' ? range.join(' to ') : `${list.split(',').filter(Boolean).length} entries`}</small>
-            </header>
-            <div className="seg seg-small" role="group" aria-label="Ports">
-              {PORTS.map(([k, t]) => (
-                <button key={k} type="button" aria-pressed={ports === k} onClick={() => setPorts(k)}>
-                  {t}
-                </button>
-              ))}
-            </div>
-            {ports === 'range' && (
-              <div className="tools-row">
-                {['First port', 'Last port'].map((t, i) => (
-                  <input key={t} className="input" type="number" required min={1} max={65535} value={range[i]} aria-label={t} onChange={(e) => setRange(range.map((x, k) => (k === i ? e.target.value : x)))} />
+          </div>
+        )}
+      </Pop>
+      <Pop
+        title="Ports and checks"
+        label={
+          <>
+            {portText} {down}
+          </>
+        }
+      >
+        {() => (
+          <div className="pop-body">
+            <section>
+              <div className="seg seg-small" role="group" aria-label="Ports">
+                {PORTS.map(([k, t]) => (
+                  <button key={k} type="button" aria-pressed={ports === k} onClick={() => setPorts(k)}>
+                    {t}
+                  </button>
                 ))}
               </div>
-            )}
-            {ports === 'custom' && <input className="input" required value={list} onChange={(e) => setList(e.target.value)} placeholder="22,80,443,8000-8100" aria-label="List of ports" spellCheck={false} />}
-            {check('Services and versions', versions, setVersions, 'Without it no CVE can be found')}
-            {check('Misconfigurations (SMB, TLS, Redis)', audit, setAudit)}
-          </section>
-
-          <details className="rail-more">
-            <summary>
-              <ChevronRight size={14} aria-hidden="true" />
-              <b>Advanced options</b>
-              <small>
-                {WAYS.find(([k]) => k === way)![1]}, T{pace}
-              </small>
-            </summary>
-            <select className="select" value={way} aria-label="Scan technique" onChange={(e) => setWay(Number(e.target.value))}>
-              {WAYS.map(([k, t]) => (
-                <option key={k} value={k}>
-                  {t}
-                </option>
-              ))}
-            </select>
-            <small>{WAYS.find(([k]) => k === way)![2]}</small>
-            <div className="seg seg-small" role="group" aria-label="Timing, T0 is the slowest">
-              {[0, 1, 2, 3, 4, 5].map((t) => (
-                <button key={t} type="button" aria-pressed={pace === t} onClick={() => setPace(t)}>
-                  T{t}
-                </button>
-              ))}
-            </div>
-            <div className="seg seg-small" role="group" aria-label="Order">
-              <button type="button" aria-pressed={!oneByOne} onClick={() => setOneByOne(false)}>
-                Parallel
-              </button>
-              <button type="button" aria-pressed={oneByOne} onClick={() => setOneByOne(true)}>
-                One by one
-              </button>
-            </div>
-            <div className="rail-nums">
-              {number('min_rate', 'Min packets/s', 'auto')}
-              {number('max_rate', 'Max packets/s', 'auto')}
-              {number('jitter', 'Jitter %', 'auto', 100)}
-              {number('retransmits', 'Retransmits', 'auto', 20)}
-              {number('ttl_min', 'TTL min', '48', 255)}
-              {number('ttl_max', 'TTL max', '128', 255)}
-              {number('decoys', 'Decoys, 0–16', '0', 16)}
-            </div>
-            {check('Adaptive timeout', adapt, setAdapt)}
-            {check('Spoof the MAC address', mac, setMac)}
-            {check('Fragment IP packets', frag, setFrag)}
-          </details>
-        </div>
-
-        {isAdmin && (
-          <footer className="rail-foot">
-            {running && progress && (
-              <div role="status">
-                <small>
-                  {devicesText(progress.targets)}, {formatNum(progress.scanned)} of {formatNum(progress.total)} ports, {formatNum(progress.open)} open
-                </small>
-                <span className="risk-bar">
-                  <i style={{ width: `${(progress.scanned / Math.max(1, progress.total)) * 100}%` }} />
-                </span>
-              </div>
-            )}
-            {demo && <small>The demo devices do not exist, so nothing can be scanned.</small>}
-            <div className="tools-row">
-              <button type="submit" className="btn btn-white rail-go" disabled={running || busy || demo || !total}>
-                {running ? 'Scanning' : total ? `Start scan of ${total}${loud ? '…' : ''}` : 'Start scan'}
-              </button>
-              <button type="button" className="btn" disabled={!running} onClick={() => void run(() => api.del('/api/sonar/scan'), 'Scan stopped. What it found stays')}>
-                Stop
-              </button>
-            </div>
-          </footer>
+              {ports === 'range' && (
+                <div className="tools-row">
+                  {['First port', 'Last port'].map((t, i) => (
+                    <input key={t} className="input" type="number" min={1} max={65535} value={range[i]} aria-label={t} onChange={(e) => setRange(range.map((x, k) => (k === i ? e.target.value : x)))} />
+                  ))}
+                </div>
+              )}
+              {ports === 'custom' && <input className="input" value={list} onChange={(e) => setList(e.target.value)} placeholder="22,80,443,8000-8100" aria-label="List of ports" spellCheck={false} />}
+              {check('Services and versions', versions, setVersions, 'Without it no CVE can be found')}
+              {check('Misconfigurations (SMB, TLS, Redis)', audit, setAudit)}
+            </section>
+          </div>
         )}
-      </form>
-    </aside>
+      </Pop>
+      <Pop
+        title="How to scan"
+        wide={390}
+        label={
+          <>
+            {WAYS.find(([k]) => k === way)![1]}, T{pace} {down}
+          </>
+        }
+      >
+        {() => (
+          <div className="pop-body">
+            <section>
+              <select className="select" value={way} aria-label="Scan technique" onChange={(e) => setWay(Number(e.target.value))}>
+                {WAYS.map(([k, t]) => (
+                  <option key={k} value={k}>
+                    {t}
+                  </option>
+                ))}
+              </select>
+              <small>{WAYS.find(([k]) => k === way)![2]}</small>
+              <div className="seg seg-small" role="group" aria-label="Timing, T0 is the slowest">
+                {[0, 1, 2, 3, 4, 5].map((t) => (
+                  <button key={t} type="button" aria-pressed={pace === t} onClick={() => setPace(t)}>
+                    T{t}
+                  </button>
+                ))}
+              </div>
+              <div className="seg seg-small" role="group" aria-label="Order">
+                <button type="button" aria-pressed={!oneByOne} onClick={() => setOneByOne(false)}>
+                  Parallel
+                </button>
+                <button type="button" aria-pressed={oneByOne} onClick={() => setOneByOne(true)}>
+                  One by one
+                </button>
+              </div>
+              <div className="rail-nums">
+                {number('min_rate', 'Min packets/s', 'auto')}
+                {number('max_rate', 'Max packets/s', 'auto')}
+                {number('jitter', 'Jitter %', 'auto', 100)}
+                {number('retransmits', 'Retransmits', 'auto', 20)}
+                {number('ttl_min', 'TTL min', '48', 255)}
+                {number('ttl_max', 'TTL max', '128', 255)}
+                {number('decoys', 'Decoys, 0–16', '0', 16)}
+              </div>
+              {check('Adaptive timeout', adapt, setAdapt)}
+              {check('Spoof the MAC address', mac, setMac)}
+              {check('Fragment IP packets', frag, setFrag)}
+            </section>
+          </div>
+        )}
+      </Pop>
+      {isAdmin && (
+        <>
+          <button type="submit" className="btn btn-sm btn-white scan-go" disabled={running || busy || demo || !total} title={demo ? 'The demo devices do not exist, so nothing can be scanned' : undefined}>
+            {running ? 'Scanning' : `Scan${loud ? '…' : ''}`}
+          </button>
+          {running && (
+            <button type="button" className="btn btn-sm" onClick={() => void run(() => api.del('/api/sonar/scan'), 'Scan stopped. What it found stays')}>
+              Stop
+            </button>
+          )}
+        </>
+      )}
+      {running && progress && (
+        <span className="scan-now" role="status">
+          {devicesText(progress.targets)}, {formatNum(progress.scanned)} of {formatNum(progress.total)} ports, {formatNum(progress.open)} open
+          <span className="risk-bar">
+            <i style={{ width: `${(progress.scanned / Math.max(1, progress.total)) * 100}%` }} />
+          </span>
+        </span>
+      )}
+      {demo && <span className="scan-now">Scans are off in the demo</span>}
+    </form>
   );
 }

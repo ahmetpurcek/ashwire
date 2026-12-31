@@ -5,20 +5,19 @@ import type { SiphonPacketDetail } from '../../lib/types';
 import { useLoad } from '../../lib/useLoad';
 import { HexDump } from './HexDump';
 
-/** The chosen packet under the list: its layers on the left, its bytes on the right. */
-export function Inspector({ num, onFollow, onConnection, onClose }: { num: number; onFollow: (param: string) => void; onConnection: (a: string, b: string) => void; onClose: () => void }) {
+/** The chosen packet beside the list: its layers, and under them its bytes. */
+export function Inspector({ num, layer, onLayer: setLayer, onFollow, onConnection, onClose }: { num: number; layer: number; onLayer: (i: number) => void; onFollow: (param: string) => void; onConnection: (a: string, b: string) => void; onClose: () => void }) {
   const r = useLoad<SiphonPacketDetail>(`/api/siphon/packets/${num}`);
   /* The buffer moves on; what was opened stays readable. */
   const [p, setP] = useState<SiphonPacketDetail | null>(null);
-  const [layer, setLayer] = useState(0), [hex, setHex] = useState(() => localStorage.getItem('ashwire.hex') !== 'off');
+  const [hex, setHex] = useState(() => localStorage.getItem('ashwire.hex') !== 'off');
   useEffect(() => {
     if (!r.data) return;
     setP(r.data);
-    setLayer((l) => Math.min(l, r.data!.layers.length - 1));
   }, [r.data]);
   const lay = p?.layers[layer], tcp = p?.src_port && p.dst_port && p.layers.some((l) => l.name.startsWith('Transmission'));
   return (
-    <section className="panel insp" aria-label={`Packet ${num}`}>
+    <section className="insp" aria-label={`Packet ${num}`}>
       <header className="bench-head">
         <h3>Packet {num}</h3>
         {p && (

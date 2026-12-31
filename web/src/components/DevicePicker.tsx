@@ -31,7 +31,11 @@ export function DevicePicker({ chosen, many = false, first, note, onChoose, onSh
   }, [devices, q, zone]);
   useLayoutEffect(() => onShown?.(list), [list]);   // eslint-disable-line react-hooks/exhaustive-deps
   useLayoutEffect(() => {
-    const el = box.current!, see = () => setView({ top: el.scrollTop, height: el.clientHeight }), ro = new ResizeObserver(see);
+    const el = box.current!, see = () => {
+      /* whole rows only: a scroll inside one row draws nothing anew */
+      const top = Math.floor(el.scrollTop / ROW) * ROW, height = el.clientHeight + ROW;
+      setView((v) => (v.top === top && v.height === height ? v : { top, height }));
+    }, ro = new ResizeObserver(see);
     ro.observe(el);
     el.addEventListener('scroll', see, { passive: true });
     return () => {

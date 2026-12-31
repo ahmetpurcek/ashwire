@@ -1,7 +1,8 @@
-import { ChevronRight } from 'lucide-react';
+import * as Dialog from '@radix-ui/react-dialog';
+import { X } from 'lucide-react';
 import { useEffect, useMemo, useState } from 'react';
 import type { NavKey } from '../App';
-import { useConfirm } from '../components/ConfirmContext';
+import { devicesText, useConfirm } from '../components/ConfirmContext';
 import { DevicePicker } from '../components/DevicePicker';
 import { Skeleton, StateView } from '../components/State';
 import { useDeviceActions } from '../lib/actions';
@@ -11,8 +12,9 @@ import { readRoute } from '../lib/route';
 import type { ArbiterRateLimit, ArbiterRule, DeviceItem } from '../lib/types';
 import { useDevices } from '../lib/live';
 import { useLoad } from '../lib/useLoad';
+import { BlockBar } from './arbiter/BlockBar';
 import { Blocks } from './arbiter/Blocks';
-import { Limits } from './arbiter/Limits';
+import { LimitForm, Limits } from './arbiter/Limits';
 import { RouterDns } from './arbiter/RouterDns';
 import { Visited } from './arbiter/Visited';
 
@@ -24,10 +26,9 @@ export interface ArbiterState {
   rules: ArbiterRule[];
 }
 
-const TABS = [['', 'Block websites'], ['limits', 'Speed limits'], ['visited', 'Visited sites'], ['router', 'Router and DNS']] as const;
 const short = (k: number) => (k >= 1000 ? `${Number((k / 1000).toFixed(1))}M` : `${k}k`);
 
-/** Site blocks and speed limits. `#/arbiter/limits`, `/visited`, `/router`; `#/arbiter/10.0.0.5` with that device chosen. */
+/** Choose devices, see where they go, stop it or slow them down, and what is in force beside it. `#/arbiter/10.0.0.5` with that device chosen, `#/arbiter/router`. */
 export function ArbiterPage({ isAdmin, onNavigate }: { isAdmin: boolean; onNavigate: (page: NavKey, param?: string) => void }) {
   const [at, setAt] = useState(() => readRoute().param);
   useEffect(() => {
@@ -35,7 +36,7 @@ export function ArbiterPage({ isAdmin, onNavigate }: { isAdmin: boolean; onNavig
     window.addEventListener('hashchange', f);
     return () => window.removeEventListener('hashchange', f);
   }, []);
-  const tab = TABS.some(([k]) => k === at) ? at : '', ip = tab !== at ? at : '';
+  const ip = /^[0-9a-fA-F:.]{3,45}$/.test(at) ? at : '';
   const [picked, setPicked] = useState<Set<string>>(new Set()), [shown, setShown] = useState<DeviceItem[]>([]);
   useEffect(() => {
     if (ip) setPicked(new Set([ip]));
@@ -52,7 +53,7 @@ export function ArbiterPage({ isAdmin, onNavigate }: { isAdmin: boolean; onNavig
   }, [rules]);
 
   if (!s) return state.error ? <StateView kind="error" title="ARBITER did not load" action={<button type="button" className="btn btn-white" onClick={state.reload}>Try again</button>}>{state.error}</StateView> : <Skeleton rows={9} />;
-  const st = s.stats, all = count.get('*') ?? 0;
+  const st = s.stats;
 
   async function pause() {
     if (
@@ -69,67 +70,31 @@ export function ArbiterPage({ isAdmin, onNavigate }: { isAdmin: boolean; onNavig
   }
 
   return (
-    <div className="bench">
-      <aside className="panel rail" aria-label="Policy">
-        <section>
-          <header>
-            <h3>Site blocks</h3>
-            <small>{st.enabled ? 'in force' : 'paused'}</small>
-          </header>
-          <div className="tools-row">
-            {isAdmin && (
-              <button type="button" className={`btn btn-sm ${st.enabled ? '' : 'btn-white'}`} onClick={() => void pause()}>
-                {st.enabled ? 'Pause blocking' : 'Resume blocking'}
-              </button>
-            )}
-            <small>
-              {formatNum(st.sinkholed)} names and {formatNum(st.rst_sent + st.icmp_sent)} connections stopped
-            </small>
-          </div>
-          {!st.enabled && <p className="dv-warn">None of the {rules.length} rules is enforced.</p>}
-        </section>
+    <div className="deck arbiter">
+      <section className="panel exam" aria-label="Policy">
+        <div className="exam-say">
+          <h2>{!st.enabled ? 'Site blocks are paused' : rules.length ? `${new Set(rules.map((r) => r.domain)).size} sites are blocked` : 'No site is blocked'}{limits.length > 0 && `, ${devicesText(limits.length)} slowed down`}</h2>
+          <p>
+            {formatNum(st.sinkholed)} names and {formatNum(st.rst_sent + st.icmp_sent)} connections stopped, by {st.fw_ready ? `the firewall (${formatNum(st.fw_ip_rules)} addresses, ${formatNum(st.fw_dns_rules)} names)` : 'packets only'}. {st.raw_ready ? `${formatNum(st.sent_total)} answers sent` : 'Ashwire cannot send packets here'}. {st.mitm_running ? 'Traffic is redirected through Ashwire' : st.capture_mode > 0 ? 'Traffic is only read here' : 'No capture runs'}, {formatNum(st.observed)} names seen.
+          </p>
+        </div>
+        <div className="tools-row">
+          {isAdmin && (
+            <button type="button" className={`btn btn-sm ${st.enabled ? '' : 'btn-white'}`} onClick={() => void pause()}>
+              {st.enabled ? 'Pause blocking' : 'Resume blocking'}
+            </button>
+          )}
+          <button type="button" className="btn btn-sm" onClick={() => onNavigate('arbiter', 'router')}>
+            Router and DNS
+          </button>
+        </div>
+        {isAdmin && <BlockBar state={s} chosen={chosen} />}
+      </section>
 
-        <details className="rail-more">
-          <summary>
-            <ChevronRight size={14} aria-hidden="true" />
-            <b>How it is enforced</b>
-            <small>{st.fw_ready ? 'firewall' : st.raw_ready ? 'packets' : 'not ready'}</small>
-          </summary>
-          <dl className="facts">
-            <dt>Firewall</dt>
-            <dd>{st.fw_ready ? `${formatNum(st.fw_ip_rules)} addresses, ${formatNum(st.fw_dns_rules)} names` : 'not in use'}</dd>
-            <dt>Answers sent</dt>
-            <dd>{st.raw_ready ? formatNum(st.sent_total) : 'cannot send packets'}</dd>
-            <dt>Traffic</dt>
-            <dd>{st.mitm_running ? 'redirected through Ashwire' : st.capture_mode > 0 ? 'read here' : 'no capture'}</dd>
-            <dt>Names seen</dt>
-            <dd>{formatNum(st.observed)}</dd>
-            <dt>Sinkhole</dt>
-            <dd>{st.sinkhole_ip}</dd>
-          </dl>
-        </details>
-
-        <section className="rail-grow">
-          <header>
-            <h3>Devices</h3>
-            <small>{picked.size ? `${picked.size} chosen` : 'none chosen: all'}</small>
-          </header>
-          <DevicePicker
-            many
-            chosen={picked}
-            onShown={setShown}
-            onChoose={(d) => {
-              setPicked((p) => {
-                const next = new Set(p);
-                if (!next.delete(d.ip)) next.add(d.ip);
-                return next;
-              });
-            }}
-            note={(d) => {
-              const n = count.get(d.ip), l = limits.find((x) => x.ip === d.ip), text = [n && `${n} blocked`, l && short(l.down_kbps || l.up_kbps)].filter(Boolean).join(', ');
-              return text ? <small className="picker-note">{text}</small> : null;
-            }}
-          />
+      <section className="panel arb-devices" aria-label="Devices">
+        <header className="bench-head">
+          <h3>Devices</h3>
+          <p className="secondary">{picked.size ? `${picked.size} chosen` : 'none chosen: all'}</p>
           <div className="tools-row">
             <button type="button" className="btn btn-sm" onClick={() => setPicked(new Set([...picked, ...shown.map((d) => d.ip)]))}>
               All {shown.length}
@@ -137,30 +102,58 @@ export function ArbiterPage({ isAdmin, onNavigate }: { isAdmin: boolean; onNavig
             <button type="button" className="btn btn-sm" disabled={!picked.size} onClick={() => setPicked(new Set())}>
               Clear
             </button>
-            {all > 0 && <small>{all} rule{all === 1 ? '' : 's'} for all</small>}
           </div>
-        </section>
-      </aside>
-
-      <section className="panel bench-main" aria-label="ARBITER">
-        <header className="bench-head">
-          <div className="seg" role="group" aria-label="Parts of ARBITER">
-            {TABS.map(([k, t]) => {
-              const n = k === '' ? rules.length : k === 'limits' ? limits.length : 0;
-              return (
-                <button key={k} type="button" aria-pressed={tab === k} onClick={() => onNavigate('arbiter', k)}>
-                  {t} {n > 0 && <span className="count">{n}</span>}
-                </button>
-              );
-            })}
-          </div>
-          <div id="bench-tools" className="tools-row bench-tools" />
         </header>
-        {tab === '' && <Blocks state={s} chosen={chosen} isAdmin={isAdmin} />}
-        {tab === 'limits' && <Limits limits={limits} error={caps.error} chosen={chosen} isAdmin={isAdmin} />}
-        {tab === 'visited' && <Visited rules={rules} chosen={chosen} isAdmin={isAdmin} onClear={() => setPicked(new Set())} />}
-        {tab === 'router' && <RouterDns isAdmin={isAdmin} />}
+        <DevicePicker
+          many
+          chosen={picked}
+          onShown={setShown}
+          onChoose={(d) =>
+            setPicked((p) => {
+              const next = new Set(p);
+              if (!next.delete(d.ip)) next.add(d.ip);
+              return next;
+            })
+          }
+          note={(d) => {
+            const n = count.get(d.ip), l = limits.find((x) => x.ip === d.ip), text = [n && `${n} blocked`, l && short(l.down_kbps || l.up_kbps)].filter(Boolean).join(', ');
+            return text ? <small className="picker-note">{text}</small> : null;
+          }}
+        />
+        {isAdmin && <LimitForm chosen={chosen} />}
       </section>
+
+      <section className="panel" aria-label="Visited sites">
+        <Visited rules={rules} chosen={chosen} isAdmin={isAdmin} onClear={() => setPicked(new Set())} />
+      </section>
+
+      <div className="deck-side">
+        <section className="panel" aria-label="Blocked sites">
+          <Blocks state={s} chosen={chosen} isAdmin={isAdmin} />
+        </section>
+        <section className="panel arb-limits" aria-label="Speed limits">
+          <Limits limits={limits} error={caps.error} isAdmin={isAdmin} />
+        </section>
+      </div>
+
+      <Dialog.Root open={at === 'router'} onOpenChange={(o) => !o && onNavigate('arbiter')}>
+        <Dialog.Portal>
+          <Dialog.Overlay className="dialog-overlay" />
+          <Dialog.Content className="dialog-content bench-dialog" aria-describedby={undefined}>
+            <div className="dialog-header">
+              <Dialog.Title asChild>
+                <h2>Router and DNS</h2>
+              </Dialog.Title>
+              <Dialog.Close asChild>
+                <button type="button" className="btn btn-ghost btn-icon" aria-label="Close">
+                  <X size={15} aria-hidden="true" />
+                </button>
+              </Dialog.Close>
+            </div>
+            <RouterDns isAdmin={isAdmin} />
+          </Dialog.Content>
+        </Dialog.Portal>
+      </Dialog.Root>
     </div>
   );
 }

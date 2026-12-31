@@ -11,6 +11,7 @@ import './styles/atlas.css';
 import './styles/warden.css';
 import './styles/bench.css';
 import './styles/respond.css';
+import './styles/deck.css';
 import { ConfirmProvider } from './components/ConfirmContext';
 import { ToastProvider } from './components/ToastContext';
 import { App } from './App';

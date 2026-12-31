@@ -222,25 +222,25 @@ try {
 
   /* SIPHON: device, packet, bytes, all on one screen */
   await go('#/siphon');
-  check('SIPHON lists the packets next to the devices', await until("document.querySelectorAll('.pk-body .pk-row').length > 10 && document.querySelectorAll('.rail .picker-row').length > 8"));
-  await js("[...document.querySelectorAll('.rail .picker-row')].find((b) => b.innerText.includes('cam-lobby-02')).click()");
+  check('SIPHON lists the packets next to the devices', await until("document.querySelectorAll('.pk-body .pk-row').length > 10 && document.querySelectorAll('.talkers > div > button').length > 6 && document.querySelectorAll('.busiest button').length > 5"));
+  await js("[...document.querySelectorAll('.talkers > div > button')].find((b) => b.innerText.includes('cam-lobby-02')).click()");
   check('one click shows the packets of a device', await until("document.querySelectorAll('.pk-body .pk-row').length > 0 && [...document.querySelectorAll('.pk-body .pk-row')].every((r) => r.innerText.includes('10.42.0.22'))") && decodeURIComponent(await hash()) === '#/siphon/ip == 10.42.0.22', await hash());
   await js("document.querySelectorAll('.pk-body .pk-row')[1].click()");
   check('one more its layers and bytes, the list stays', await until("document.querySelectorAll('.insp .layers > div').length > 2 && !!document.querySelector('.insp .hex mark') && document.querySelectorAll('.pk-body .pk-row').length > 0"));
   await sleep(2500);
   check('the list waits, with the packet that is read in view', await js("(() => { const r = document.querySelector('.pk-row[data-chosen=true]')?.getBoundingClientRect(), b = document.querySelector('.pk-body').getBoundingClientRect(); return !!r && r.top >= b.top - 1 && r.bottom <= b.bottom + 1; })()"));
-  await js("[...document.querySelectorAll('.rail-mix button')].find((b) => b.innerText.startsWith('HTTP')).click()");
-  await js("[...document.querySelectorAll('.rail .picker-row')].find((b) => b.innerText.startsWith('All')).click()");
+  await js("[...document.querySelectorAll('.talkers > div > button')].find((b) => b.innerText.includes('cam-lobby-02')).click()");
+  await js("[...document.querySelectorAll('.deck-main .fchip')].find((b) => b.innerText.startsWith('HTTP')).click()");
   check('a protocol filters too', await until("document.querySelectorAll('.pk-body .pk-row').length > 0 && [...document.querySelectorAll('.pk-body .pk-row b')].every((b) => b.innerText === 'HTTP')"));
-  await js("[...document.querySelectorAll('.rail-mix button')].find((b) => b.innerText.startsWith('HTTP')).click()");
+  await js("[...document.querySelectorAll('.deck-main .fchip')].find((b) => b.innerText.startsWith('HTTP')).click()");
   await press('Pause');
   const held = await js("document.querySelector('.pk-body .pk-row:last-child').innerText");
   await sleep(2500);
   check('Pause holds the list', (await js("document.querySelector('.pk-body .pk-row:last-child').innerText")) === held);
   await press('Resume');
   await press('Conversations');
-  check('conversations say who sends', await until("/rogue-kali-99[\\s\\S]*to the right/.test(document.querySelector('.talks')?.innerText ?? '')") && await js("!!document.querySelector('.rail .picker-row')"));
-  await press('Traffic graph');
+  check('conversations say who sends', await until("/rogue-kali-99[\\s\\S]*to the right/.test(document.querySelector('.talks')?.innerText ?? '')") && await js("!!document.querySelector('.talkers button')"));
+  await press('Graph');
   check('the graph is drawn', await until("document.querySelectorAll('.gr path.gr-line').length === 5"));
   await go('#/siphon/stream:10.42.0.199,51492,10.42.0.10,4444');
   check('a stream is put together', await until("document.querySelector('.stream-sides')?.innerText.includes('meterpreter_beacon')"));
@@ -262,21 +262,22 @@ try {
   await give('look.pcap');
   await until("document.querySelectorAll('.dialog-content').length === 2");
   await press('Open');
-  check('and opened, with a way to close it', await until("!document.querySelector('.dialog-content') && document.querySelector('.bench-main')?.innerText.includes('look.pcap is open')"), await text('.bench-main'));
+  check('and opened, with a way to close it', await until("!document.querySelector('.dialog-content') && document.querySelector('.deck-main')?.innerText.includes('look.pcap is open')"), await text('.deck-main'));
   await press('Files');
-  check('the file inside is found', await until("/plan\\.txt[\\s\\S]*text\\/plain/.test(document.querySelector('.bench-main').innerText)"), await text('.bench-main'));
-  await js("[...document.querySelectorAll('.rail button')].find((b) => b.innerText === 'Close file').click()");
-  check('closing it goes back to the live packets', await until("!document.querySelector('.bench-main').innerText.includes('is open')"));
+  check('the file inside is found', await until("/plan\\.txt[\\s\\S]*text\\/plain/.test(document.querySelector('.deck-main').innerText)"), await text('.deck-main'));
+  await js("[...document.querySelectorAll('.cap button')].find((b) => b.innerText === 'Close file').click()");
+  check('closing it goes back to the live packets', await until("!document.querySelector('.deck-main').innerText.includes('is open')"));
 
   /* SONAR: targets, ports and weaknesses on one screen */
   await go('#/sonar');
-  check('SONAR shows targets, ports and CVEs at once', await until("document.querySelectorAll('.target').length === 5 && document.querySelectorAll('.ports tbody tr').length === 6 && document.querySelectorAll('.cve').length > 3"));
+  check('SONAR shows targets, ports and CVEs at once', await until("document.querySelectorAll('.target').length === 5 && document.querySelectorAll('.holes button').length === 6 && document.querySelectorAll('.cve').length > 3"));
+  await until("[...document.querySelectorAll('.target')].some((b) => b.innerText.includes('ci-runner-01'))");
   await js("[...document.querySelectorAll('.target')].find((b) => b.innerText.includes('ci-runner-01')).click()");
-  check('one click shows the ports of another target', await until("/2375[\\s\\S]*Docker Engine 26\\.0\\.1/.test(document.querySelector('.ports').innerText)") && (await hash()) === '#/sonar/10.42.0.35', await hash());
-  await js("[...document.querySelectorAll('.ports tbody tr')].find((r) => r.innerText.startsWith('8080')).click()");
-  check('one more the CVEs of a port', await until("/8080\\/tcp[\\s\\S]*CVE-2024-23897/.test(document.querySelector('.bench-cve').innerText)"), await text('.bench-cve'));
-  await js("[...document.querySelectorAll('.rail .picker-row')].find((b) => b.innerText.includes('iphone-elvan')).click()");
-  check('a tick chooses a device for the scan; the demo has nothing to scan', await until("document.querySelector('.rail-go').innerText === 'Start scan of 1' && document.querySelector('.rail-go').disabled"), await text('.rail-foot'));
+  check('one click shows the ports of another target', await until("/2375[\\s\\S]*Docker Engine 26\\.0\\.1/.test(document.querySelector('.holes').innerText)") && (await hash()) === '#/sonar/10.42.0.35', await hash());
+  await js("[...document.querySelectorAll('.holes button')].find((r) => r.innerText.startsWith('8080')).click()");
+  check('one more the CVEs of a port', await until("/8080\\/tcp[\\s\\S]*CVE-2024-23897/.test(document.querySelector('[aria-label^=\"Weaknesses\"], [aria-label=\"Behind the port\"]').innerText)"), await text('[aria-label^=\"Weaknesses\"], [aria-label=\"Behind the port\"]'));
+  await js("[...document.querySelectorAll('.wall button')].find((b) => b.title.startsWith('iphone-elvan')).click()");
+  check('a device never looked at is chosen for the scan; the demo has nothing to scan', await until("document.querySelector('.scan-bar').innerText.startsWith('iphone-elvan') && document.querySelector('.scan-go').disabled"), await text('.scan-bar'));
   await js("[...document.querySelectorAll('button')].find((b) => b.innerText.startsWith('Custom checks')).click()");
   await until("!!document.querySelector('.bench-dialog textarea')");
   await press('Save the check');
@@ -298,7 +299,7 @@ try {
   check('blocking for everybody says so first', await until("document.querySelector('.dialog-content')?.innerText.includes('any of the 12 devices')"));
   await answer('Block');
   check('two sites in one line are two rules', await until("fetch('/api/arbiter/rules').then((r) => r.json()).then((d) => d.rules.some((r) => r.ip === '*' && r.domain === 'www.example.org') && d.rules.length === 10)"));
-  await js("[...document.querySelectorAll('.rail .picker-row')].find((b) => b.innerText.includes('cam-lobby-02')).click()");
+  await js("[...document.querySelectorAll('.arb-devices .picker-row')].find((b) => b.innerText.includes('cam-lobby-02')).click()");
   await sleep(250);
   await fill('.new-block input', 'only.example.org');
   await sleep(250);
@@ -309,21 +310,19 @@ try {
   await press('Pause blocking');
   await answer('Pause the blocks');
   check('a pause is seen on every screen', await until("document.querySelector('.status-strip').innerText.includes('Site blocks paused')"));
-  await until("[...document.querySelectorAll('.rail button')].some((b) => b.innerText === 'Resume blocking')");
+  await until("[...document.querySelectorAll('.exam button')].some((b) => b.innerText === 'Resume blocking')");
   await press('Resume blocking');
   await until("!document.querySelector('.status-strip').innerText.includes('Site blocks paused')");
-  await go('#/arbiter/limits');
-  await js("[...document.querySelectorAll('.rail .picker-row')].find((b) => b.innerText.includes('dev-macbook-pro')).click()");
+  await js("[...document.querySelectorAll('.arb-devices .picker-row')].find((b) => b.innerText.includes('dev-macbook-pro')).click()");
   await sleep(250);
   await press('Browsing');
   await sleep(250);
   await js("[...document.querySelectorAll('.new-limit button')].pop().click()");
-  check('a speed limit is set for the chosen', await until("[...document.querySelectorAll('.tbl tr')].some((r) => /dev-macbook-pro[\\s\\S]*5 Mbit/.test(r.innerText))"));
+  check('a speed limit is set for the chosen', await until("[...document.querySelectorAll('.arb-limits tr')].some((r) => /dev-macbook-pro[\\s\\S]*5 Mbit/.test(r.innerText))"));
   await go('#/arbiter/10.42.0.48');
-  await until("document.querySelector('.rail')?.innerText.includes('1 chosen')");
-  await press('Visited sites');
-  check('visited sites follow the chosen device', await until("document.querySelectorAll('.tbl tbody tr').length === 2 && [...document.querySelectorAll('.tbl tbody tr')].every((r) => r.innerText.includes('win11-finance'))"));
-  await js("[...document.querySelectorAll('.tbl tr')].find((r) => r.innerText.includes('ads.trackers.io')).querySelector('.btn').click()");
+  await until("document.querySelector('.arb-devices')?.innerText.includes('1 chosen')");
+  check('visited sites follow the chosen device', await until("document.querySelectorAll('section[aria-label^=Visited] tbody tr').length === 2 && [...document.querySelectorAll('section[aria-label^=Visited] tbody tr')].every((r) => r.innerText.includes('win11-finance'))"));
+  await js("[...document.querySelectorAll('section[aria-label^=Visited] tr')].find((r) => r.innerText.includes('ads.trackers.io')).querySelector('.btn').click()");
   check('letting go of a rule for all is said first', await until("document.querySelector('.dialog-content')?.innerText.includes('Every other device')"));
   await press('Cancel', '.dialog-content');
 
@@ -346,7 +345,9 @@ try {
   check('a new rule shows what it would have answered', await until("document.querySelector('.rule-dialog')?.innerText.includes('smart-tv-lounge')"));
   await press('Add the rule');
   check('and is added', await until("[...document.querySelectorAll('.play')].some((p) => p.innerText.includes('Test rule'))"));
-  await js("[...[...document.querySelectorAll('.play')].pop().querySelectorAll('button')].find((b) => b.innerText === 'Delete').click()");
+  await js("[...document.querySelectorAll('.play')].pop().querySelector('.action-menu-btn').click()");
+  await until("!!document.querySelector('.action-menu')");
+  await press('Delete');
   await answer('Delete the rule');
   check('and deleted after a question', await until("document.querySelectorAll('.play').length === 6"));
   await go('#/aegis/safe');
@@ -356,12 +357,14 @@ try {
   await sleep(250);
   await press('Protect 1 device');
   check('a safe device is kept by its MAC address', await until("fetch('/api/aegis/safelist').then((r) => r.json()).then((d) => d.safelist.some((s) => /^00:1b:21/.test(s.value) && s.note === 'prod-web-01'))"));
-  await until("[...document.querySelectorAll('.tbl tr')].some((r) => r.innerText.includes('prod-web-01'))");
-  await js("[...document.querySelectorAll('.tbl tr')].find((r) => r.innerText.includes('prod-web-01')).querySelector('td:last-child button').click()");
+  await until("[...document.querySelectorAll('.rules tr')].some((r) => r.innerText.includes('prod-web-01'))");
+  await js("[...document.querySelectorAll('.rules tr')].find((r) => r.innerText.includes('prod-web-01')).querySelector('td:last-child button').click()");
   await answer('Stop protecting');
   check('and can be released', await until("fetch('/api/aegis/safelist').then((r) => r.json()).then((d) => d.safelist.length === 3)"));
-  await go('#/aegis/activity');
-  check('what waits comes first', await until("document.querySelector('.acts-table tbody tr')?.innerText.includes('Approve') && document.querySelectorAll('.acts-table tbody tr').length >= 7"));
+  await go('#/aegis');
+  check('the board shows what waits, runs and is over', await until("document.querySelectorAll('[aria-label=Waiting] .ticket').length === 1 && document.querySelectorAll('[aria-label=Running] .ticket').length >= 1 && document.querySelectorAll('[aria-label=Past] .ticket').length >= 3"), await text('.aegis'));
+  await js("document.querySelector('.play footer .link').click()");
+  check('a rule shows only what it did', await until("document.querySelectorAll('.ticket').length > 0 && [...document.querySelectorAll('.ticket')].every((t) => t.innerText.includes('ARP Spoof / MITM Quarantine'))"));
 
   for (const odd of ['#/nonsense', '#/dossier/%E0%A4%A', '#setup=ABC']) {
     await go(odd);
@@ -506,7 +509,7 @@ try {
   if (part !== 'flows') {
   for (const [w, h, mobile] of [[1440, 900, false], [390, 844, true]]) {
     await size(w, h, mobile);
-    for (const page of ['dashboard', 'dashboard?d=10.42.0.22', 'atlas', 'warden', 'siphon', 'sonar', 'arbiter', 'arbiter/limits', 'arbiter/visited', 'arbiter/router', 'aegis', 'aegis/activity', 'aegis/safe', 'dossier', 'sensors', 'settings', 'settings/access']) {
+    for (const page of ['dashboard', 'dashboard?d=10.42.0.22', 'atlas', 'warden', 'siphon', 'sonar', 'arbiter', 'arbiter/router', 'aegis', 'aegis/safe', 'dossier', 'sensors', 'settings', 'settings/access']) {
       await go(`#/${page}`);
       await sleep(page.includes('?') ? 1500 : 700);
       const bad = await js(`(() => {

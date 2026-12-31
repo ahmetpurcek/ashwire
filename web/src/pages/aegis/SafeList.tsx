@@ -35,7 +35,7 @@ export function SafeList({ list = [], error, isAdmin }: { list?: Safe[]; error?:
           </button>
         )}
       </HeadTools>
-      <p className="secondary bench-none">AEGIS never cuts these off, limits them or blocks sites for them, in any mode. It still reports them. Blocks you set by hand work as usual.</p>
+      <p className="secondary bench-none">AEGIS never acts against these, in any mode. It still reports them, and your own blocks work as usual.</p>
       {error && <p className="dv-note bench-none" role="alert">{error}</p>}
       <div className="bench-table">
         <table className="tbl">
@@ -67,7 +67,7 @@ export function SafeList({ list = [], error, isAdmin }: { list?: Safe[]; error?:
                   </td>
                   <td>
                     {s.value}
-                    {!s.value.includes(':') && d && !isFixed(d) && <small>Its address may change. The MAC address holds longer</small>}
+                    {!s.value.includes(':') && d && !isFixed(d) && <small title="Its address may change. Protect it again from the list, then it is kept by its MAC address">by its IP</small>}
                   </td>
                   <td>{s.note}</td>
                   <td>
