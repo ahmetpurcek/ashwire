@@ -258,6 +258,37 @@ try {
   await until("!!document.querySelector('.pk-say')");
   check('Pause holds the list', (await js("document.querySelector('.pk-body .pk-row:last-child').innerText")) === held);
   await press('Resume');
+
+  /* the third way to show packets: three panes, as in Wireshark */
+  await go('#/siphon');
+  await press('Wireshark');
+  check('Wireshark shows list, fields and bytes, the capture stays', await until("document.querySelectorAll('.wire-body .wire-row').length > 3 && !!document.querySelector('.wire-tree') && !!document.querySelector('.cap') && !document.querySelector('.pk')"));
+  const picked = () => js("Number(document.querySelector('.wire-body [data-chosen] span')?.innerText)"), wireKey = (k, ctrl = false) => js(`document.body.dispatchEvent(new KeyboardEvent('keydown', { key: '${k}', ctrlKey: ${ctrl}, bubbles: true, cancelable: true }))`);
+  await until("[...document.querySelectorAll('.wire-body .wire-row')].slice(0, -2).some((r) => r.innerText.includes('DNS'))");
+  await js("[...document.querySelectorAll('.wire-body .wire-row')].find((r) => r.innerText.includes('DNS')).click()");
+  await until("document.querySelectorAll('.wire-tree [aria-expanded]').length > 4");
+  const one = await picked();
+  await wireKey('F8');
+  await sleep(300);
+  const two = await picked();
+  await wireKey('ArrowUp', true);
+  await sleep(300);
+  check('F8 and Ctrl with an arrow walk through the packets', two > one && (await picked()) === one, [one, two]);
+  await until("document.querySelector('.wire-tree').innerText.includes('Domain Name System')");
+  await js("[...document.querySelectorAll('.wire-tree [aria-expanded]')].find((b) => b.innerText.startsWith('Internet Protocol')).click()");
+  await js("[...document.querySelectorAll('.wire-field [role=treeitem]')].find((b) => b.innerText.startsWith('Source: ')).click()");
+  check('a field marks exactly its bytes', await until(`(() => {
+    const ip = /Source: ([\\d.]+)/.exec([...document.querySelectorAll('.wire-field [role=treeitem]')].find((b) => b.innerText.startsWith('Source: ')).innerText)[1];
+    return [...document.querySelectorAll('.wire-bytes .hex-n mark')].map((m) => m.innerText).join(' ').trim().split(/ +/).map((h) => parseInt(h, 16)).join('.') === ip;
+  })()`));
+  await press('Length', '.wire-head');
+  check('a column sorts', await until("(() => { const n = [...document.querySelectorAll('.wire-body .wire-row')].map((r) => Number(r.children[5].innerText)); return n.length > 3 && n.every((x, i) => !i || n[i - 1] <= x); })()"));
+  await js("[...document.querySelectorAll('.wire-field')].find((d) => d.innerText.startsWith('Source: ')).querySelector('.wire-filter').click()");
+  check('a field becomes the filter', await until("decodeURIComponent(location.hash).includes('ip.src == ')"), await hash());
+  await go('#/siphon');
+  await press('Easy to read');
+  check('the easy list is back as it was', await until("document.querySelectorAll('.pk-body .pk-row .pk-say').length > 3 && !document.querySelector('.wire')"));
+
   await press('Conversations');
   check('conversations say who sends', await until("/rogue-kali-99[\\s\\S]*to the right/.test(document.querySelector('.talks')?.innerText ?? '')") && await js("!!document.querySelector('.talkers button')"));
   await press('Graph');

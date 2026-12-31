@@ -28,6 +28,7 @@ import { PacketList } from './siphon/PacketList';
 import { CaptureOptions } from './siphon/CaptureOptions';
 import { Stream } from './siphon/Stream';
 import { Busiest, Pulse, Talkers } from './siphon/Pulse';
+import { Wire } from './siphon/Wire';
 
 const VIEWS = [['', 'Packets'], ['conversations', 'Conversations'], ['graph', 'Graph'], ['files', 'Files'], ['stream', 'Stream']] as const;
 /* the engine counts these for all packets it holds */
@@ -67,6 +68,7 @@ export function SiphonPage({ status, isAdmin, device, confirmStart, onNavigate }
 
   const devices = useDevices(), act = useDeviceActions(), confirm = useConfirm(), { push } = useToast();
   const [easy, setEasy] = useState(() => localStorage.getItem('ashwire.packets') !== 'technical');
+  const [wire, setWire] = useState(() => localStorage.getItem('ashwire.packets') === 'wireshark'), panes = wire && !view;
   const [text, setText] = useState(filter), [proto, setProto] = useState(''), [hideArp, setHideArp] = useState(true), [time, setTime] = useState<'clock' | 'rel' | 'delta'>('clock');
   const [files, setFiles] = useState(at === 'evidence');
   const [paused, setPaused] = useState(false), [scrolled, setScrolled] = useState(false), [fresh, setFresh] = useState(0), [chosen, setChosen] = useState(0), [jump, setJump] = useState<{ t: number } | null>(null);
@@ -201,7 +203,7 @@ export function SiphonPage({ status, isAdmin, device, confirmStart, onNavigate }
   const headline = pcap ? pcap.filename : !on ? 'Nothing is captured' : target ? `${d ? nameOf(d) : target} ${partners ? `talks to ${partners} address${partners === 1 ? '' : 'es'}` : 'is quiet'}` : loud && (loud.bps_out ?? 0) > 0 ? `${nameOf(loud)} sends the most` : 'The network is quiet';
 
   return (
-    <div className="deck">
+    <div className="deck" data-wire={panes || undefined}>
       <section className="panel deck-main ward" aria-label="Traffic">
           <header className="bench-head">
             <h2 className="truncate">{headline}</h2>
@@ -245,7 +247,7 @@ export function SiphonPage({ status, isAdmin, device, confirmStart, onNavigate }
                 <button type="button" className="fchip" aria-pressed={!held} onClick={() => (held ? follow() : setPaused(true))} title="Stay at the newest packet">
                   Auto-scroll
                 </button>
-                {!easy && (
+                {(!easy || wire) && (
                   <div className="seg seg-small" role="group" aria-label="Time">
                     {TIMES.map(([k, t]) => (
                       <button key={k} type="button" aria-pressed={time === k} onClick={() => setTime(k)}>
@@ -354,8 +356,9 @@ export function SiphonPage({ status, isAdmin, device, confirmStart, onNavigate }
                     <button
                       key={t}
                       type="button"
-                      aria-pressed={easy === k}
+                      aria-pressed={!wire && easy === k}
                       onClick={() => {
+                        setWire(false);
                         localStorage.setItem('ashwire.packets', k ? 'easy' : 'technical');
                         setEasy(k);
                       }}
@@ -363,10 +366,23 @@ export function SiphonPage({ status, isAdmin, device, confirmStart, onNavigate }
                       {t}
                     </button>
                   ))}
+                  <button
+                    type="button"
+                    aria-pressed={wire}
+                    title="Packet list, fields and bytes in three panes"
+                    onClick={() => {
+                      localStorage.setItem('ashwire.packets', 'wireshark');
+                      setWire(true);
+                    }}
+                  >
+                    Wireshark
+                  </button>
                 </div>
               </div>
               {invalid && <p className="ward-lost" role="alert">SIPHON does not understand this filter, so it shows everything. {FIELDS}</p>}
-              {packets.length ? (
+              {packets.length && wire ? (
+                <Wire packets={packets} matched={now.matched} total={now.ring_total} held={held} fresh={fresh} chosen={chosen} time={time} name={name} older={packets.length < now.matched} jump={jump} onHold={setScrolled} onFollow={follow} onOlder={() => void older()} onChoose={setChosen} onFilter={(f) => show(target, filter ? `(${filter}) && ${f}` : f)} onStream={go} onConnection={(a, b) => show('', `ip == ${a} && ip == ${b}`)} />
+              ) : packets.length ? (
                 <PacketList packets={packets} easy={easy} held={held} fresh={fresh} chosen={chosen} time={easy ? 'clock' : time} name={name} older={packets.length < now.matched} jump={jump} onHold={setScrolled} onFollow={follow} onOlder={() => void older()} onChoose={setChosen} />
               ) : now.ring_total ? (
                 <StateView kind="empty" title="No packet matches" action={<button type="button" className="btn" onClick={() => { setProto(''); setHideArp(false); go(''); }}>Show all packets</button>}>
@@ -436,13 +452,13 @@ export function SiphonPage({ status, isAdmin, device, confirmStart, onNavigate }
           )}
           {on && now.capture_mode === 1 && !pcap && <p className="dv-warn">Only connections of this computer, without content. Start Ashwire as root to see packets.</p>}
         </section>
-        <section className="panel" aria-label="Details">
+        {!panes && <section className="panel" aria-label="Details">
           {chosen > 0 ? (
             <Inspector num={chosen} near={packets} name={name} layer={layer} onLayer={setLayer} onStep={setChosen} onFollow={go} onConnection={(a, b) => show('', `ip == ${a} && ip == ${b}`)} onClose={() => setChosen(0)} />
           ) : (
             <Busiest list={talks} target={target} site={(ip) => sites.get(ip)} onPick={(a, b) => show('', `ip == ${a} && ip == ${b}`)} onAll={() => go('conversations')} />
           )}
-        </section>
+        </section>}
       </div>
 
       <Dialog.Root

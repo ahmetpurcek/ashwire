@@ -1,0 +1,487 @@
+/* SIPHON, "Wireshark" way of showing packets. Nothing here touches the other two. */
+
+.deck[data-wire] {
+  grid-template-columns: minmax(0, 1fr);
+  grid-template-rows: auto minmax(0, 1fr);
+}
+
+.deck[data-wire] .deck-side {
+  order: -1;
+}
+
+.deck[data-wire] .cap {
+  flex-direction: row;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 18px;
+  padding: 9px 16px;
+}
+
+.deck[data-wire] .cap > header {
+  gap: 12px;
+}
+
+.deck[data-wire] .cap > .tools-row {
+  margin-left: auto;
+}
+
+/* the wide page has room for the busiest devices and the time beside one another */
+.deck[data-wire] .deck-main {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1.3fr);
+  grid-template-rows: repeat(5, auto) minmax(0, 1fr);
+}
+
+.deck[data-wire] .deck-main > * {
+  grid-column: 1 / -1;
+}
+
+.deck[data-wire] .deck-main > .talkers {
+  grid-area: 2 / 1;
+}
+
+.deck[data-wire] .deck-main > .pulse {
+  grid-area: 2 / 2;
+  align-self: center;
+}
+
+/* an open file is named above the filter, a filter that is not understood below it */
+.deck[data-wire] .deck-main > .ward-lost {
+  grid-row: 3;
+}
+
+.deck[data-wire] .deck-main > .ward-lost[role='alert'] {
+  grid-row: 5;
+}
+
+.deck[data-wire] .deck-main > .bench-filter {
+  grid-area: 4 / 1;
+}
+
+.deck[data-wire] .deck-main > .ward-tools {
+  grid-area: 4 / 2;
+}
+
+.deck[data-wire] .deck-main > :is(.wire, .state-view) {
+  grid-row: 6;
+}
+
+.wire {
+  min-height: 0;
+  display: grid;
+  padding: 0 14px 10px;
+  font-size: 13px;
+}
+
+/* ------------------------------------------------------------- the list */
+
+.wire-list {
+  position: relative;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  border-radius: 12px;
+  background: rgba(10, 10, 12, 0.46);
+  overflow: hidden;
+}
+
+.wire-row {
+  display: grid;
+  grid-template-columns: 74px 104px minmax(150px, 1fr) minmax(150px, 1fr) 72px 58px minmax(240px, 3.2fr);
+  align-items: center;
+  gap: 12px;
+  padding: 0 12px;
+}
+
+.wire-head {
+  flex: none;
+  height: 29px;
+  padding-right: 24px;
+  background: var(--glass-bg-thead);
+}
+
+.wire-head button {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  height: 100%;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--ink-secondary);
+  font: inherit;
+  font-weight: 600;
+  text-align: left;
+}
+
+.wire-head button:is(:hover, [aria-sort='ascending'], [aria-sort='descending']) {
+  color: var(--ink-primary);
+}
+
+.wire-body {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  scrollbar-width: thin;
+  scrollbar-gutter: stable;
+}
+
+.wire-body:focus-visible,
+.wire-tree :focus-visible {
+  outline-offset: -2px;
+}
+
+.wire-body .wire-row {
+  position: absolute;
+  left: 0;
+  right: 0;
+  cursor: pointer;
+  font-variant-numeric: tabular-nums;
+}
+
+.wire-row i {
+  color: var(--ink-secondary);
+  font-style: normal;
+}
+
+.wire-body .wire-row[data-odd] {
+  background: rgba(236, 232, 226, 0.022);
+}
+
+.wire[data-colours='true'] [data-tone='help'] {
+  background: rgba(236, 232, 226, 0.075);
+}
+
+.wire[data-colours='true'] [data-tone='edge'] {
+  background: rgba(236, 232, 226, 0.19);
+}
+
+.wire[data-colours='true'] [data-tone='bad'] {
+  background: rgba(250, 176, 36, 0.2);
+}
+
+.wire[data-colours='true'] .wire-row[data-hot] {
+  box-shadow: inset 3px 0 0 var(--ember);
+}
+
+.wire-body .wire-row:hover {
+  background: rgba(236, 232, 226, 0.13);
+}
+
+.wire .wire-body .wire-row[data-chosen] {
+  background: var(--ink-primary);
+  color: var(--ink-inverse);
+}
+
+.wire-row[data-chosen] i {
+  color: inherit;
+}
+
+/* the chosen packet's conversation */
+.wire-talk {
+  position: absolute;
+  left: 66px;
+  z-index: 1;
+  width: 2px;
+  background: rgba(236, 232, 226, 0.4);
+  pointer-events: none;
+}
+
+.wire-row > span:first-child {
+  position: relative;
+}
+
+.wire-row u {
+  position: absolute;
+  left: 51px;
+  top: 50%;
+  z-index: 2;
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--ink-primary);
+  translate: 0 -50%;
+}
+
+.wire-row[data-chosen] u {
+  background: var(--ink-inverse);
+}
+
+.wire-older {
+  position: absolute;
+  top: 36px;
+  left: 50%;
+  z-index: 3;
+  translate: -50% 0;
+}
+
+.wire-follow {
+  position: absolute;
+  right: 22px;
+  bottom: 12px;
+  z-index: 3;
+}
+
+/* ------------------------------------------------------------ dividers */
+
+.wire-split {
+  position: relative;
+  touch-action: none;
+}
+
+.wire-split[data-across='true'] {
+  height: 11px;
+  cursor: row-resize;
+}
+
+.wire-split[data-across='false'] {
+  width: 11px;
+  cursor: col-resize;
+}
+
+.wire-split::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  margin: auto;
+  width: 44px;
+  height: 3px;
+  border-radius: 2px;
+  background: rgba(236, 232, 226, 0.26);
+}
+
+.wire-split[data-across='false']::after {
+  width: 3px;
+  height: 44px;
+}
+
+.wire-split:is(:hover, :focus-visible)::after {
+  background: var(--ink-primary);
+}
+
+/* ----------------------------------------------------- fields and bytes */
+
+.wire-low {
+  min-height: 0;
+  display: grid;
+}
+
+.wire-tree,
+.wire-bytes {
+  min-width: 0;
+  min-height: 0;
+  border-radius: 12px;
+  background: rgba(10, 10, 12, 0.46);
+  overflow: auto;
+  scrollbar-width: thin;
+}
+
+.wire-tree {
+  padding: 5px;
+}
+
+.wire-tree [role='treeitem'] {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  width: 100%;
+  min-height: 25px;
+  padding: 2px 8px;
+  border: 0;
+  border-radius: 6px;
+  background: none;
+  color: var(--ink-primary);
+  font: inherit;
+  text-align: left;
+}
+
+.wire-tree [aria-expanded] {
+  font-weight: 600;
+}
+
+.wire-tree [aria-expanded] svg {
+  flex: none;
+  transition: rotate 120ms var(--ease-out);
+}
+
+.wire-tree [aria-expanded='true'] svg {
+  rotate: 90deg;
+}
+
+.wire-tree [aria-expanded][aria-selected='true'],
+.wire-field[data-on] {
+  background: rgba(236, 232, 226, 0.15);
+}
+
+.wire-field {
+  display: flex;
+  align-items: center;
+  margin-left: 25px;
+  border-radius: 6px;
+}
+
+.wire-field[data-sub] {
+  margin-left: 50px;
+}
+
+.wire-field [role='treeitem'] {
+  display: block;
+  color: var(--ink-secondary);
+  overflow-wrap: anywhere;
+}
+
+.wire-field b {
+  color: var(--ink-primary);
+  font-weight: 500;
+}
+
+.wire-filter {
+  flex: none;
+  display: grid;
+  place-items: center;
+  width: 27px;
+  height: 23px;
+  margin-right: 3px;
+  border: 0;
+  border-radius: 6px;
+  background: none;
+  color: var(--ink-primary);
+  opacity: 0;
+}
+
+.wire-field:is(:hover, [data-on]) .wire-filter {
+  opacity: 1;
+}
+
+.wire-filter:hover {
+  background: rgba(236, 232, 226, 0.2);
+}
+
+.wire-hint {
+  max-width: 52ch;
+  padding: 14px;
+  color: var(--ink-secondary);
+  font-size: 14px;
+  line-height: 1.55;
+}
+
+.wire-bytes .hex {
+  min-height: 100%;
+  background: none;
+  font-size: 13px;
+}
+
+.wire-foot {
+  display: flex;
+  align-items: center;
+  gap: 8px 18px;
+  min-height: 34px;
+  padding-top: 8px;
+  color: var(--ink-secondary);
+}
+
+.wire-foot > :first-child {
+  flex: 1;
+  min-width: 0;
+}
+
+.wire-count {
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.wire-legend {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12.5px;
+  white-space: nowrap;
+}
+
+.wire-legend i {
+  width: 15px;
+  height: 12px;
+  margin-left: 8px;
+  border-radius: 3px;
+}
+
+.wire-legend i[data-hot] {
+  width: 3px;
+  height: 14px;
+  background: var(--ember);
+}
+
+@media (max-width: 1500px) {
+  .wire-legend {
+    display: none;
+  }
+
+  .wire-bytes .hex {
+    padding-inline: 11px;
+    font-size: 11.6px;
+  }
+}
+
+@media (max-width: 1180px) {
+  .deck[data-wire] .deck-main {
+    display: flex;
+    height: auto;
+    overflow: visible;
+  }
+
+  .wire {
+    flex: none;
+    height: 78vh;
+  }
+
+  .deck[data-wire] {
+    display: block;
+    overflow-y: auto;
+  }
+
+  .deck[data-wire] .deck-side {
+    margin-bottom: 12px;
+  }
+
+  .wire-row {
+    grid-template-columns: 74px 100px minmax(110px, 1fr) minmax(110px, 1fr) 64px 48px minmax(150px, 2fr);
+  }
+}
+
+@media (max-width: 760px) {
+  .wire-row {
+    grid-template-columns: 62px minmax(0, 1fr) minmax(0, 1fr) 54px;
+    gap: 8px;
+  }
+
+  .wire-row > :is(:nth-child(2), :nth-child(6), :nth-child(7)) {
+    display: none;
+  }
+
+  .wire-talk,
+  .wire-row u {
+    display: none;
+  }
+
+  .wire {
+    height: 118vh;
+    padding: 0 8px 10px;
+  }
+
+  .wire-low {
+    grid-template-columns: minmax(0, 1fr) !important;
+    grid-template-rows: minmax(0, 1fr) auto minmax(0, 1fr);
+  }
+
+  .wire-low .wire-split {
+    display: none;
+  }
+
+  .wire-low {
+    gap: 9px;
+  }
+
+  .wire-foot {
+    flex-wrap: wrap;
+  }
+}
