@@ -370,7 +370,7 @@ export function SiphonPage({ status, isAdmin, device, confirmStart, onNavigate }
                   </Pop>
                 </div>
                 <div className="seg seg-small" role="group" aria-label="How to show the packets">
-                  {([[false, 'Normal', 'Every packet in one line, with its technical details'], [true, 'Advanced', 'What each packet does, in plain words, with the devices']] as const).map(([k, t, what]) => (
+                  {([[true, 'Advanced', 'What each packet does, in plain words, with the devices'], [false, 'Normal', 'Every packet in one line, with its technical details']] as const).map(([k, t, what]) => (
                     <button
                       key={t}
                       type="button"
