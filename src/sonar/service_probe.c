@@ -21,6 +21,9 @@
 #include <sys/socket.h>
 #include <netinet/in.h>
 #include <arpa/inet.h>
+#ifdef HAVE_OPENSSL
+#include <openssl/ssl.h>
+#endif
 
 #define SP_MAX_RESP 32768
 
@@ -437,7 +440,7 @@ static const struct {
 };
 
 const char *service_probe_cipher_name(int suite) {
-    static char buf[24];
+    static _Thread_local char buf[24];
     for (int i = 0; g_ciphers[i].name; i++)
         if (g_ciphers[i].suite == suite) return g_ciphers[i].name;
     snprintf(buf, sizeof(buf), "0x%04X", suite & 0xFFFF);
@@ -723,6 +726,61 @@ static int sp_tls_probe(const char *ip, int port, int tmo,
     }
     o->probes_matched++;
     free(resp);
+
+#ifdef HAVE_OPENSSL
+    /* HTTPS HTTP-over-TLS probe so HTTPS servers get real Server/product/version & CVE matching */
+    if (strcmp(svc, "https") == 0 || strncasecmp(alpn, "http/1", 6) == 0) {
+        int hsfd = sp_connect(ip, port, tmo);
+        if (hsfd >= 0) {
+            struct timeval tv = { tmo / 1000, (tmo % 1000) * 1000 };
+            setsockopt(hsfd, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv));
+            setsockopt(hsfd, SOL_SOCKET, SO_SNDTIMEO, &tv, sizeof(tv));
+            SSL_CTX *ctx = SSL_CTX_new(TLS_client_method());
+            SSL *ssl = ctx ? SSL_new(ctx) : NULL;
+            if (ssl) {
+                SSL_set_fd(ssl, hsfd);
+                if (SSL_connect(ssl) == 1) {
+                    char req[256];
+                    int qlen = snprintf(req, sizeof(req),
+                        "HEAD / HTTP/1.1\r\nHost: %s:%d\r\nUser-Agent: Ashwire-SONAR/1.0\r\nConnection: close\r\n\r\n",
+                        ip, port);
+                    if (SSL_write(ssl, req, qlen) > 0) {
+                        char hbuf[4096];
+                        int got = 0;
+                        while (got + 1 < (int)sizeof(hbuf)) {
+                            int r = SSL_read(ssl, hbuf + got, (int)sizeof(hbuf) - 1 - got);
+                            if (r <= 0) break;
+                            got += r;
+                            if (strstr(hbuf, "\r\n\r\n")) break;
+                        }
+                        if (got > 5) {
+                            hbuf[got] = '\0';
+                            if (strncasecmp(hbuf, "HTTP/", 5) == 0) {
+                                ServiceProbeResult http_o;
+                                memset(&http_o, 0, sizeof(http_o));
+                                if (sp_parse_http(hbuf, &http_o)) {
+                                    if (http_o.product[0]) sp_copy(o->product, sizeof(o->product), http_o.product);
+                                    if (http_o.version[0]) sp_copy(o->version, sizeof(o->version), http_o.version);
+                                    if (http_o.os_hint[0]) sp_copy(o->os_hint, sizeof(o->os_hint), http_o.os_hint);
+                                    if (http_o.info[0] && strlen(o->info) + strlen(http_o.info) + 4 < sizeof(o->info)) {
+                                        strcat(o->info, " · ");
+                                        strcat(o->info, http_o.info);
+                                    }
+                                    sp_copy(o->service, sizeof(o->service), "https");
+                                    o->is_ssl = 1;
+                                }
+                            }
+                        }
+                    }
+                }
+                SSL_shutdown(ssl);
+                SSL_free(ssl);
+            }
+            if (ctx) SSL_CTX_free(ctx);
+            close(hsfd);
+        }
+    }
+#endif
     return 1;
 }
 
@@ -809,7 +867,7 @@ static int sp_dns_probe(const char *ip, int tmo, ServiceProbeResult *o) {
         }
         for (int i = 0; i < an && off > 0 && off + 10 <= rn; i++) {
             off = sp_dns_skip_name(rbuf, rn, off);
-            if (off < 0) break;
+            if (off < 0 || off + 10 > rn) break;
             int type = (rbuf[off] << 8) | rbuf[off + 1];
             int cls = (rbuf[off + 2] << 8) | rbuf[off + 3];
             int rdlen = (rbuf[off + 8] << 8) | rbuf[off + 9];
@@ -848,8 +906,8 @@ static int sp_dns_probe(const char *ip, int tmo, ServiceProbeResult *o) {
 }
 
 /* ================= Protokol sondaları ================= */
-static int sp_generic_banner(const char *b, ServiceProbeResult *o) {
-    if (!b || !b[0]) return 0;
+static int sp_generic_banner(const char *b, size_t blen, ServiceProbeResult *o) {
+    if (!b || blen == 0) return 0;
 
     if (strncmp(b, "SSH-", 4) == 0) {
         sp_copy(o->service, sizeof(o->service), "ssh");
@@ -975,15 +1033,16 @@ static int sp_generic_banner(const char *b, ServiceProbeResult *o) {
         return 1;
     }
 
-    /* MySQL handshake: 3B uzunluk + 1B seq + proto(10) + sürüm string */
-    if (strlen(b) > 6) {
+    /* MySQL handshake: 3B uzunluk + 1B seq + proto(10) + sürüm string.
+     * Note: bytes 1..2 of length are typically 0x00, so use blen (NOT strlen)! */
+    if (blen > 6) {
         const unsigned char *u = (const unsigned char *)b;
         int plen = u[0] | (u[1] << 8) | (u[2] << 16);
         if (u[4] == 10 && plen > 6) {
             char mv[64];
             size_t i = 5;
             size_t k = 0;
-            while (i < strlen(b) && b[i] && k < sizeof(mv) - 1) mv[k++] = b[i++];
+            while (i < blen && b[i] && k < sizeof(mv) - 1) mv[k++] = b[i++];
             mv[k] = '\0';
             if (k > 0 && isdigit((unsigned char)mv[0])) {
                 sp_copy(o->service, sizeof(o->service), "mysql");
@@ -1227,7 +1286,7 @@ static int sp_probe_internal(const char *ip, int port, const char *default_servi
             free(passive);
             return sp_tls_probe(ip, port, tmo, out);
         }
-        if (sp_generic_banner(passive, out)) {
+        if (sp_generic_banner(passive, (size_t)pn, out)) {
             if (strcmp(out->service, "smtp") == 0)
                 sp_smtp_extras(ip, port, tmo, out);
             free(passive);

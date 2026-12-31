@@ -108,6 +108,8 @@ void scanner_get_stats(ScanStats *out);
 
 /* Tarama sonuçlarını al (thread-safe) */
 void scanner_get_results(ScanResults *out);
+/* 1 = aktif post-discovery cihaz profilleme (mDNS/SSDP/NBSTAT/TCP) suruyor */
+int  scanner_is_profiling(void);
 
 /* Arka plan otonom tarama başlat */
 void scanner_start_auto_scan(int interval_sec);

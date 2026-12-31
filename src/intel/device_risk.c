@@ -9,7 +9,9 @@
 #include <string.h>
 
 void device_risk_score(const DeviceRiskInput *in, DeviceRisk *out) {
-    /* WARDEN (0-65) */
+    /* WARDEN (0-65): attacker activity carries full weight; being targeted (victim)
+     * carries a bounded informational weight so an idle clean device that gets
+     * scanned or ARP-spoofed never saturates to HIGH Risk 65. */
     int rw = in->attack_score * 30 / 100;
     rw += in->alert_crit * 14 + in->alert_high * 8 + in->alert_med * 3;
     rw += in->alert_low < 3 ? in->alert_low : 3;   /* many minor findings are still minor */
@@ -17,6 +19,12 @@ void device_risk_score(const DeviceRiskInput *in, DeviceRisk *out) {
     if (in->ids_flags & (IDS_F_CRED | IDS_F_BRUTEFORCE)) rw += 8;
     if (in->ids_flags & (IDS_F_SCAN | IDS_F_SWEEP | IDS_F_FLOOD)) rw += 5;
     if (in->incidents > 0) rw += 8;
+
+    int rv = in->victim_crit * 4 + in->victim_high * 2 + (in->victim_med > 0 ? 1 : 0);
+    if (in->victim_incidents > 0) rv += 2;
+    if (rv > 12) rv = 12;
+    rw += rv;
+
     if (rw > 40) rw = 40;
     out->warden = rw * 65 / 40;
 
@@ -74,17 +82,21 @@ void device_risk_table(const ScanResults *scan, DeviceRisk *out) {
     int k = ids_get_alerts_snapshot(src->alerts, IDS_MAX_GUI_ALERTS);
     for (int i = 0; i < k; i++) {
         const IdsGuiAlert *a = &src->alerts[i];
-        if (a->status == IDS_ALERT_STATUS_FALSEPOS) continue;
+        if (a->status == IDS_ALERT_STATUS_FALSEPOS ||
+            a->status == IDS_ALERT_STATUS_RESOLVED) continue;
         int sev = ash_sev_parse(a->severity);
-        for (int side = strcmp(a->src_ip, a->dst_ip) == 0; side < 2; side++)
-            if ((d = find(&t, side ? a->src_ip : a->dst_ip)))
-                (*(sev >= ASH_SEV_CRITICAL ? &d->alert_crit : sev == ASH_SEV_HIGH ? &d->alert_high
-                   : sev == ASH_SEV_MEDIUM ? &d->alert_med : &d->alert_low))++;
+        if ((d = find(&t, a->src_ip)))
+            (*(sev >= ASH_SEV_CRITICAL ? &d->alert_crit : sev == ASH_SEV_HIGH ? &d->alert_high
+               : sev == ASH_SEV_MEDIUM ? &d->alert_med : &d->alert_low))++;
+        if (strcmp(a->src_ip, a->dst_ip) != 0 && (d = find(&t, a->dst_ip)))
+            (*(sev >= ASH_SEV_CRITICAL ? &d->victim_crit : sev == ASH_SEV_HIGH ? &d->victim_high
+               : sev == ASH_SEV_MEDIUM ? &d->victim_med : &d->victim_low))++;
     }
     k = ids_get_incidents_snapshot(src->incidents, IDS_MAX_INCIDENTS);
     for (int i = 0; i < k; i++) {
         if ((d = find(&t, src->incidents[i].attacker_ip))) d->incidents++;
-        if ((d = find(&t, src->incidents[i].victim_ip))) d->incidents++;
+        if (strcmp(src->incidents[i].attacker_ip, src->incidents[i].victim_ip) != 0 &&
+            (d = find(&t, src->incidents[i].victim_ip))) d->victim_incidents++;
     }
     k = portscan_get_all_results(src->scans, PS_MAX_TARGETS);
     for (int i = 0; i < k; i++) {

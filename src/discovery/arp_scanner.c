@@ -42,7 +42,33 @@ static int g_initialized = 0;
 static atomic_int g_auto_scan_running = 0;
 static atomic_int g_auto_scan_alive = 0;
 static atomic_int g_scanner_stopping = 0;
+static atomic_int g_profiler_running = 0;
+static atomic_int g_profiler_alive = 0;
 static int g_scan_interval = SCAN_INTERVAL;
+
+#define PROF_CACHE_MAX     256
+#define PROF_COOLDOWN_SEC  120
+#define PROF_MAX_TARGETS   32
+
+typedef struct {
+    char   ip[MAX_IP_LEN];
+    time_t last_ts;
+} ProfCacheEntry;
+
+static ProfCacheEntry  g_prof_cache[PROF_CACHE_MAX];
+static int             g_prof_cache_n = 0;
+static pthread_mutex_t g_prof_lock = PTHREAD_MUTEX_INITIALIZER;
+
+typedef struct {
+    char ips[PROF_MAX_TARGETS][MAX_IP_LEN];
+    int  count;
+    char gateway_ip[MAX_IP_LEN];
+    char local_ip[MAX_IP_LEN];
+} AutoProfJob;
+
+static void scanner_trigger_auto_profile(const Device *devs, int count,
+                                         const char *gateway_ip, const char *local_ip,
+                                         time_t now);
 
 /* Kesif yapilandirmasi (g_results_lock altinda korunur) */
 static char g_cfg_iface[MAX_IFACE_LEN] = {0};
@@ -1096,11 +1122,12 @@ static void resolve_hostnames_ptr(Device *devs, int count,
     if (npend == 0) return;
 
     char dns_ip[MAX_IP_LEN] = {0};
-    if (read_first_nameserver(dns_ip, sizeof(dns_ip)) != 0) {
-        if (gateway_ip && gateway_ip[0] && !is_ipv6_text(gateway_ip))
-            set_str(dns_ip, sizeof(dns_ip), gateway_ip);
-        else
-            return;
+    /* For private RFC1918 LAN hosts, query the local router/gateway DNS first
+     * (dnsmasq / DHCP lease DNS knows LAN hostnames whereas ISP DNS always returns NXDOMAIN). */
+    if (gateway_ip && gateway_ip[0] && !is_ipv6_text(gateway_ip)) {
+        set_str(dns_ip, sizeof(dns_ip), gateway_ip);
+    } else if (read_first_nameserver(dns_ip, sizeof(dns_ip)) != 0) {
+        return;
     }
 
     struct sockaddr_in ns;
@@ -1632,6 +1659,32 @@ static int scanner_full_scan_impl(int *was_busy) {
     /* 3c) Hizli non-blocking /etc/hosts + reverse DNS (PTR) cozumlemesi */
     resolve_hostnames_ptr(new_devs, new_count, gateway_ip, now);
 
+    /* 3d) SQLite'daki kayitli cihaz kimliklerini (hostname/vendor/device_type/first_seen) geri yukle */
+    if (storage_is_ready() && new_count > 0) {
+        StorageDeviceRecord *saved = (StorageDeviceRecord *)calloc(MAX_DEVICES, sizeof(*saved));
+        if (saved) {
+            int sn = storage_load_devices(saved, MAX_DEVICES);
+            for (int i = 0; i < new_count; i++) {
+                Device *d = &new_devs[i];
+                if (!d->mac[0]) continue;
+                for (int j = 0; j < sn; j++) {
+                    if (strcasecmp(saved[j].mac, d->mac) != 0) continue;
+                    if (saved[j].first_seen > 0 &&
+                        (d->discovered_at == 0 || saved[j].first_seen < d->discovered_at))
+                        d->discovered_at = saved[j].first_seen;
+                    if (!d->hostname[0] && saved[j].hostname[0])
+                        set_str(d->hostname, sizeof(d->hostname), saved[j].hostname);
+                    if (vendor_is_generic(d->vendor) && !vendor_is_generic(saved[j].vendor))
+                        set_str(d->vendor, sizeof(d->vendor), saved[j].vendor);
+                    if (!type_is_informative(d->type) && type_is_informative(saved[j].device_type))
+                        set_str(d->type, sizeof(d->type), saved[j].device_type);
+                    break;
+                }
+            }
+            free(saved);
+        }
+    }
+
     /* 4) Siniflandir */
     for (int i = 0; i < new_count; i++) {
         Device *d = &new_devs[i];
@@ -1641,6 +1694,9 @@ static int scanner_full_scan_impl(int *was_busy) {
     }
 
     /* 5) Sonuclari birlestir (onceki hostname/vendor/type/mac bilgilerini koru) */
+    Device *persist_snap = (Device *)calloc(MAX_DEVICES, sizeof(Device));
+    int persist_n = 0;
+
     platform_mutex_lock(&g_results_lock);
     for (int i = 0; i < new_count; i++) {
         Device *nd = &new_devs[i];
@@ -1655,7 +1711,9 @@ static int scanner_full_scan_impl(int *was_busy) {
             Device prev = g_results.devices[found];
             g_results.devices[found] = *nd;
             Device *cur = &g_results.devices[found];
-            if (prev.discovered_at > 0) cur->discovered_at = prev.discovered_at;
+            if (prev.discovered_at > 0 &&
+                (cur->discovered_at == 0 || prev.discovered_at < cur->discovered_at))
+                cur->discovered_at = prev.discovered_at;
             if (!cur->mac[0] && prev.mac[0])
                 set_str(cur->mac, sizeof(cur->mac), prev.mac);
             if (!cur->hostname[0] && prev.hostname[0])
@@ -1698,12 +1756,6 @@ static int scanner_full_scan_impl(int *was_busy) {
     g_results.routers = g_results.computers = g_results.mobile = 0;
     g_results.iot = g_results.unknown = 0;
     g_results.high_risk = g_results.medium_risk = 0;
-    /* The first scan reports what joined while the engine was off, but only in
-     * a network that was seen before: elsewhere every device would be new. */
-    int known_here = 0;
-    for (int i = 0; g_results.scan_count == 1 && storage_is_ready() && !known_here && i < g_results.device_count; i++)
-        known_here = !g_results.devices[i].is_local && g_results.devices[i].mac[0] &&
-                     storage_get_device_first_seen(g_results.devices[i].mac) > 0;
     for (int i = 0; i < g_results.device_count; i++) {
         Device *d = &g_results.devices[i];
         if (d->is_gateway) g_results.routers++;
@@ -1720,14 +1772,8 @@ static int scanner_full_scan_impl(int *was_busy) {
             g_results.unknown++;
         if (d->risk == RISK_HIGH || d->risk == RISK_CRITICAL) g_results.high_risk++;
         if (d->risk == RISK_MEDIUM) g_results.medium_risk++;
-        /* Persist discovered host to SQLite3 & restore original first_seen */
-        if (storage_is_ready() && d->mac[0]) {
-            time_t fs = storage_get_device_first_seen(d->mac);
-            if (fs > 0 && (d->discovered_at == 0 || fs < d->discovered_at))
-                d->discovered_at = fs;
-            (void)storage_upsert_device(d->mac, d->ip, d->hostname,
-                                        d->vendor, "", d->type, d->last_seen);
-        }
+        if (persist_snap && persist_n < MAX_DEVICES)
+            persist_snap[persist_n++] = *d;
     }
     int total_now = g_results.device_count;
 
@@ -1742,6 +1788,24 @@ static int scanner_full_scan_impl(int *was_busy) {
     g_last_stats.used_fallback = used_fallback;
     set_str(g_last_stats.last_error, sizeof(g_last_stats.last_error), sweep_err);
     platform_mutex_unlock(&g_results_lock);
+
+    /* Persist discovered devices to SQLite OUTSIDE g_results_lock */
+    if (storage_is_ready() && persist_snap) {
+        for (int i = 0; i < persist_n; i++) {
+            const Device *d = &persist_snap[i];
+            if (!d->mac[0]) continue;
+            const char *os_hint = type_is_informative(d->type) ? d->type : "";
+            (void)storage_upsert_device(d->mac, d->ip, d->hostname,
+                                        d->vendor, os_hint, d->type, d->last_seen);
+        }
+    }
+
+    /* Post-discovery Active Device Auto-Profiler (mDNS/SSDP/UPnP/NBSTAT/TCP hints)
+     * for already-connected devices that haven't spoken DHCP/mDNS since startup. */
+    if (!demo_is_active() && !atomic_load(&g_scanner_stopping) && persist_snap && persist_n > 0) {
+        scanner_trigger_auto_profile(persist_snap, persist_n, gateway_ip, local_ip, now);
+    }
+    free(persist_snap);
 
     scanner_log("Discovery complete: %d hosts (ARP=%d, neigh=%d, passive=%d, %d ms)",
                 total_now, replies, neigh_seen, passive_seen, elapsed_ms);
@@ -1936,6 +2000,651 @@ void scanner_start_auto_scan(int interval_sec) {
     scanner_log("Autonomous LAN scan started (every %ds)", interval_sec);
 }
 
+int scanner_is_profiling(void) {
+    return atomic_load(&g_profiler_running) != 0;
+}
+
+/* ========== Post-Discovery Active Device Auto-Profiler ==========
+ * Identifies already-connected LAN devices (phones with randomized MACs,
+ * laptops, smart TVs, vacuums, printers, NAS) that already finished DHCP
+ * before Ashwire started, using 4 fast non-blocking LAN-only probes:
+ *   1) Active mDNS / DNS-SD multicast + reverse PTR (UDP 5353)
+ *   2) Active SSDP M-SEARCH (UDP 1900) + safe LAN-only UPnP XML description
+ *   3) Active NetBIOS NBSTAT (UDP 137)
+ *   4) Lightweight parallel TCP characteristic port fingerprint (62078/5357/445/8008/5555/9100/22)
+ */
+static int prof_is_private_ipv4(uint32_t ip_h) {
+    uint8_t a = (uint8_t)(ip_h >> 24);
+    uint8_t b = (uint8_t)((ip_h >> 16) & 0xFF);
+    if (a == 10) return 1;
+    if (a == 172 && b >= 16 && b <= 31) return 1;
+    if (a == 192 && b == 168) return 1;
+    return 0;
+}
+
+static int prof_build_mdns_query(unsigned char *buf, size_t cap, const char *qname, uint16_t qtype) {
+    if (!buf || cap < 32 || !qname || !qname[0]) return -1;
+    memset(buf, 0, 12);
+    buf[5] = 1; /* QDCOUNT = 1 */
+    size_t pos = 12;
+    const char *p = qname;
+    while (*p) {
+        const char *dot = strchr(p, '.');
+        size_t ll = dot ? (size_t)(dot - p) : strlen(p);
+        if (ll == 0 || ll > 63 || pos + 1 + ll + 5 >= cap) return -1;
+        buf[pos++] = (unsigned char)ll;
+        memcpy(buf + pos, p, ll);
+        pos += ll;
+        if (!dot) break;
+        p = dot + 1;
+    }
+    buf[pos++] = 0;
+    buf[pos++] = (unsigned char)(qtype >> 8);
+    buf[pos++] = (unsigned char)(qtype & 0xFF);
+    buf[pos++] = 0x80; /* QU=1 (request unicast reply when supported) */
+    buf[pos++] = 0x01; /* IN */
+    return (int)pos;
+}
+
+static void prof_probe_mdns(const AutoProfJob *job, double now_ts) {
+    int fd = socket(AF_INET, SOCK_DGRAM, 0);
+    if (fd < 0) return;
+    int fl = fcntl(fd, F_GETFL, 0);
+    if (fl >= 0) fcntl(fd, F_SETFL, fl | O_NONBLOCK);
+    unsigned char ttl = 1;
+    (void)setsockopt(fd, IPPROTO_IP, IP_MULTICAST_TTL, &ttl, sizeof(ttl));
+
+    struct sockaddr_in mcast;
+    memset(&mcast, 0, sizeof(mcast));
+    mcast.sin_family = AF_INET;
+    mcast.sin_port = htons(5353);
+    inet_pton(AF_INET, "224.0.0.251", &mcast.sin_addr);
+
+    static const char *const k_svcs[] = {
+        "_services._dns-sd._udp.local",
+        "_apple-mobdev2._tcp.local",
+        "_companion-link._tcp.local",
+        "_airplay._tcp.local",
+        "_googlecast._tcp.local",
+        "_ipp._tcp.local",
+        "_http._tcp.local",
+        NULL
+    };
+    unsigned char qbuf[256];
+    for (int i = 0; k_svcs[i] && !atomic_load(&g_scanner_stopping); i++) {
+        int qlen = prof_build_mdns_query(qbuf, sizeof(qbuf), k_svcs[i], 12 /* PTR */);
+        if (qlen > 0)
+            (void)sendto(fd, qbuf, (size_t)qlen, 0, (struct sockaddr *)&mcast, sizeof(mcast));
+    }
+    /* Targeted reverse PTR mDNS queries for each unidentified LAN host */
+    for (int i = 0; i < job->count && !atomic_load(&g_scanner_stopping); i++) {
+        uint32_t ip_h = 0;
+        if (ip_to_u32(job->ips[i], &ip_h) != 0) continue;
+        char rev[64];
+        snprintf(rev, sizeof(rev), "%u.%u.%u.%u.in-addr.arpa",
+                 ip_h & 0xFFu, (ip_h >> 8) & 0xFFu, (ip_h >> 16) & 0xFFu, (ip_h >> 24) & 0xFFu);
+        int qlen = prof_build_mdns_query(qbuf, sizeof(qbuf), rev, 12 /* PTR */);
+        if (qlen > 0) {
+            (void)sendto(fd, qbuf, (size_t)qlen, 0, (struct sockaddr *)&mcast, sizeof(mcast));
+            /* Also unicast directly to host:5353 (iOS/macOS/Avahi respond unicast when QU=1) */
+            struct sockaddr_in uni;
+            memset(&uni, 0, sizeof(uni));
+            uni.sin_family = AF_INET;
+            uni.sin_port = htons(5353);
+            uni.sin_addr.s_addr = htonl(ip_h);
+            (void)sendto(fd, qbuf, (size_t)qlen, 0, (struct sockaddr *)&uni, sizeof(uni));
+        }
+    }
+
+    int64_t deadline = mono_ns() + 200LL * 1000000LL;
+    while (!atomic_load(&g_scanner_stopping)) {
+        int64_t rem_ns = deadline - mono_ns();
+        if (rem_ns <= 0) break;
+        int wms = (int)(rem_ns / 1000000LL);
+        if (wms < 1) wms = 1;
+        if (wms > 25) wms = 25;
+        struct pollfd pfd = { .fd = fd, .events = POLLIN, .revents = 0 };
+        if (poll(&pfd, 1, wms) <= 0) continue;
+        for (int g = 0; g < 32; g++) {
+            unsigned char rbuf[1500];
+            struct sockaddr_in src;
+            socklen_t sl = sizeof(src);
+            ssize_t n = recvfrom(fd, rbuf, sizeof(rbuf), 0, (struct sockaddr *)&src, &sl);
+            if (n < 12) break;
+            char sip[INET_ADDRSTRLEN] = "";
+            inet_ntop(AF_INET, &src.sin_addr, sip, sizeof(sip));
+            if (sip[0] && strcmp(sip, job->local_ip) != 0)
+                passive_discovery_observe_udp(5353, sip, rbuf, (int)n, now_ts);
+        }
+    }
+    close(fd);
+}
+
+static int prof_extract_xml_tag(const char *xml, const char *tag, char *out, size_t out_sz) {
+    if (!xml || !tag || !out || out_sz == 0) return 0;
+    out[0] = '\0';
+    char open_t[48], close_t[48];
+    snprintf(open_t, sizeof(open_t), "<%s>", tag);
+    snprintf(close_t, sizeof(close_t), "</%s>", tag);
+    const char *s = strcasestr(xml, open_t);
+    if (!s) return 0;
+    s += strlen(open_t);
+    const char *e = strcasestr(s, close_t);
+    if (!e || e <= s) return 0;
+    size_t len = (size_t)(e - s);
+    while (len > 0 && isspace((unsigned char)*s)) { s++; len--; }
+    while (len > 0 && isspace((unsigned char)s[len - 1])) len--;
+    if (len == 0) return 0;
+    if (len >= out_sz) len = out_sz - 1;
+    size_t w = 0;
+    for (size_t i = 0; i < len; i++) {
+        unsigned char c = (unsigned char)s[i];
+        if (c >= 0x20 && c < 0x7F && c != '<' && c != '>') out[w++] = (char)c;
+    }
+    out[w] = '\0';
+    return w > 0;
+}
+
+static void prof_fetch_upnp_xml(const char *expected_ip, const char *url, double now_ts) {
+    if (!expected_ip || !url || strncasecmp(url, "http://", 7) != 0) return;
+    const char *rest = url + 7;
+    const char *sl = strchr(rest, '/');
+    char hostport[96] = "", path[192] = "/";
+    size_t hplen = sl ? (size_t)(sl - rest) : strlen(rest);
+    if (hplen == 0 || hplen >= sizeof(hostport)) return;
+    memcpy(hostport, rest, hplen);
+    hostport[hplen] = '\0';
+    if (sl) snprintf(path, sizeof(path), "%.191s", sl);
+    char host[64] = "";
+    int port = 80;
+    char *col = strchr(hostport, ':');
+    if (col) {
+        *col = '\0';
+        port = atoi(col + 1);
+    }
+    snprintf(host, sizeof(host), "%.63s", hostport);
+    /* Strict LAN safety: only fetch from the exact responding RFC1918 host IP */
+    if (strcmp(host, expected_ip) != 0 || port <= 0 || port > 65535) return;
+    uint32_t ip_h = 0;
+    if (ip_to_u32(host, &ip_h) != 0 || !prof_is_private_ipv4(ip_h)) return;
+
+    int fd = socket(AF_INET, SOCK_STREAM, 0);
+    if (fd < 0) return;
+    int fl = fcntl(fd, F_GETFL, 0);
+    if (fl >= 0) fcntl(fd, F_SETFL, fl | O_NONBLOCK);
+    struct sockaddr_in sa;
+    memset(&sa, 0, sizeof(sa));
+    sa.sin_family = AF_INET;
+    sa.sin_port = htons((uint16_t)port);
+    sa.sin_addr.s_addr = htonl(ip_h);
+    int cr = connect(fd, (struct sockaddr *)&sa, sizeof(sa));
+    if (cr < 0 && errno != EINPROGRESS) { close(fd); return; }
+    struct pollfd pfd = { .fd = fd, .events = POLLOUT, .revents = 0 };
+    if (poll(&pfd, 1, 200) <= 0) { close(fd); return; }
+    int err = 0; socklen_t el = sizeof(err);
+    if (getsockopt(fd, SOL_SOCKET, SO_ERROR, &err, &el) != 0 || err != 0) { close(fd); return; }
+
+    char req[384];
+    int rlen = snprintf(req, sizeof(req),
+                        "GET %s HTTP/1.0\r\nHost: %s:%d\r\nUser-Agent: Ashwire/2.0\r\nConnection: close\r\n\r\n",
+                        path, host, port);
+    if (send(fd, req, (size_t)rlen, MSG_NOSIGNAL) <= 0) { close(fd); return; }
+
+    char xml[8192];
+    size_t got = 0;
+    int64_t dl = mono_ns() + 250LL * 1000000LL;
+    while (got + 1 < sizeof(xml) && !atomic_load(&g_scanner_stopping)) {
+        int64_t rem = dl - mono_ns();
+        if (rem <= 0) break;
+        pfd.events = POLLIN; pfd.revents = 0;
+        if (poll(&pfd, 1, (int)(rem / 1000000LL) + 1) <= 0) break;
+        ssize_t n = recv(fd, xml + got, sizeof(xml) - 1 - got, 0);
+        if (n <= 0) break;
+        got += (size_t)n;
+    }
+    close(fd);
+    xml[got] = '\0';
+    if (got < 32) return;
+
+    char friendly[64] = "", manuf[64] = "", model[64] = "", combined[96] = "";
+    prof_extract_xml_tag(xml, "friendlyName", friendly, sizeof(friendly));
+    prof_extract_xml_tag(xml, "manufacturer", manuf, sizeof(manuf));
+    prof_extract_xml_tag(xml, "modelName", model, sizeof(model));
+    if (manuf[0] && model[0]) snprintf(combined, sizeof(combined), "%.44s %.44s", manuf, model);
+    else if (model[0]) snprintf(combined, sizeof(combined), "%.95s", model);
+    else if (manuf[0]) snprintf(combined, sizeof(combined), "%.95s", manuf);
+
+    const char *os_hint = NULL;
+    if (strcasestr(combined, "samsung") || strcasestr(friendly, "tv") || strcasestr(combined, "bravia") ||
+        strcasestr(combined, "lg ") || strcasestr(combined, "roku") || strcasestr(combined, "chromecast"))
+        os_hint = "Media";
+    else if (strcasestr(combined, "printer") || strcasestr(combined, "hp ") || strcasestr(combined, "epson") ||
+             strcasestr(combined, "canon") || strcasestr(combined, "brother"))
+        os_hint = "Printer";
+    else if (strcasestr(combined, "router") || strcasestr(combined, "gateway") || strcasestr(combined, "fritz") ||
+             strcasestr(combined, "tp-link") || strcasestr(combined, "asus") || strcasestr(combined, "mikrotik"))
+        os_hint = "Router";
+    else if (strcasestr(combined, "dreame") || strcasestr(combined, "roborock") || strcasestr(combined, "xiaomi") ||
+             strcasestr(combined, "tuya") || strcasestr(combined, "philips hue") || strcasestr(combined, "sonos"))
+        os_hint = "IoT";
+
+    if (friendly[0] || combined[0] || os_hint) {
+        passive_discovery_inject_hint(expected_ip, NULL, friendly[0] ? friendly : NULL,
+                                      os_hint, combined[0] ? combined : NULL, "upnp", 4, now_ts);
+    }
+}
+
+static void prof_probe_ssdp(const AutoProfJob *job, double now_ts) {
+    int fd = socket(AF_INET, SOCK_DGRAM, 0);
+    if (fd < 0) return;
+    int fl = fcntl(fd, F_GETFL, 0);
+    if (fl >= 0) fcntl(fd, F_SETFL, fl | O_NONBLOCK);
+    unsigned char ttl = 1;
+    (void)setsockopt(fd, IPPROTO_IP, IP_MULTICAST_TTL, &ttl, sizeof(ttl));
+
+    struct sockaddr_in mcast;
+    memset(&mcast, 0, sizeof(mcast));
+    mcast.sin_family = AF_INET;
+    mcast.sin_port = htons(1900);
+    inet_pton(AF_INET, "239.255.255.250", &mcast.sin_addr);
+
+    static const char k_msearch[] =
+        "M-SEARCH * HTTP/1.1\r\n"
+        "HOST: 239.255.255.250:1900\r\n"
+        "MAN: \"ssdp:discover\"\r\n"
+        "MX: 1\r\n"
+        "ST: ssdp:all\r\n\r\n";
+    (void)sendto(fd, k_msearch, sizeof(k_msearch) - 1, 0, (struct sockaddr *)&mcast, sizeof(mcast));
+
+    char loc_ips[8][MAX_IP_LEN];
+    char loc_urls[8][256];
+    int loc_n = 0;
+
+    int64_t deadline = mono_ns() + 200LL * 1000000LL;
+    while (!atomic_load(&g_scanner_stopping)) {
+        int64_t rem_ns = deadline - mono_ns();
+        if (rem_ns <= 0) break;
+        int wms = (int)(rem_ns / 1000000LL);
+        if (wms < 1) wms = 1;
+        if (wms > 25) wms = 25;
+        struct pollfd pfd = { .fd = fd, .events = POLLIN, .revents = 0 };
+        if (poll(&pfd, 1, wms) <= 0) continue;
+        for (int g = 0; g < 32; g++) {
+            unsigned char rbuf[1500];
+            struct sockaddr_in src;
+            socklen_t sl = sizeof(src);
+            ssize_t n = recvfrom(fd, rbuf, sizeof(rbuf) - 1, 0, (struct sockaddr *)&src, &sl);
+            if (n < 16) break;
+            rbuf[n] = '\0';
+            char sip[INET_ADDRSTRLEN] = "";
+            inet_ntop(AF_INET, &src.sin_addr, sip, sizeof(sip));
+            if (!sip[0] || strcmp(sip, job->local_ip) == 0) continue;
+            passive_discovery_observe_udp(1900, sip, rbuf, (int)n, now_ts);
+
+            /* Record LOCATION URL (max 8 unique hosts) for safe LAN UPnP XML fetch */
+            if (loc_n < 8) {
+                int dup = 0;
+                for (int k = 0; k < loc_n; k++)
+                    if (strcmp(loc_ips[k], sip) == 0) { dup = 1; break; }
+                if (!dup) {
+                    const char *lp = strcasestr((const char *)rbuf, "\nLOCATION:");
+                    if (!lp) lp = strcasestr((const char *)rbuf, "LOCATION:");
+                    if (lp) {
+                        lp = strchr(lp, ':');
+                        if (lp) {
+                            lp++;
+                            while (*lp == ' ' || *lp == '\t') lp++;
+                            const char *eol = strpbrk(lp, "\r\n");
+                            size_t ul = eol ? (size_t)(eol - lp) : strlen(lp);
+                            if (ul > 10 && ul < sizeof(loc_urls[0])) {
+                                snprintf(loc_ips[loc_n], sizeof(loc_ips[0]), "%s", sip);
+                                memcpy(loc_urls[loc_n], lp, ul);
+                                loc_urls[loc_n][ul] = '\0';
+                                loc_n++;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    close(fd);
+
+    for (int i = 0; i < loc_n && !atomic_load(&g_scanner_stopping); i++) {
+        prof_fetch_upnp_xml(loc_ips[i], loc_urls[i], now_ts);
+    }
+}
+
+static void prof_probe_nbstat(const AutoProfJob *job, double now_ts) {
+    /* Standard RFC 1002 NBSTAT Node Status Query (50 bytes) */
+    static const unsigned char k_nbstat[50] = {
+        0xA5, 0x5A, 0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+        0x20, 'C','K','A','A','A','A','A','A','A','A','A','A','A','A','A','A',
+        'A','A','A','A','A','A','A','A','A','A','A','A','A','A','A','A',
+        0x00, 0x00, 0x21, 0x00, 0x01
+    };
+    int fd = socket(AF_INET, SOCK_DGRAM, 0);
+    if (fd < 0) return;
+    int fl = fcntl(fd, F_GETFL, 0);
+    if (fl >= 0) fcntl(fd, F_SETFL, fl | O_NONBLOCK);
+
+    int sent = 0;
+    for (int i = 0; i < job->count && !atomic_load(&g_scanner_stopping); i++) {
+        uint32_t ip_h = 0;
+        if (ip_to_u32(job->ips[i], &ip_h) != 0) continue;
+        struct sockaddr_in dst;
+        memset(&dst, 0, sizeof(dst));
+        dst.sin_family = AF_INET;
+        dst.sin_port = htons(137);
+        dst.sin_addr.s_addr = htonl(ip_h);
+        if (sendto(fd, k_nbstat, sizeof(k_nbstat), 0, (struct sockaddr *)&dst, sizeof(dst)) > 0)
+            sent++;
+    }
+    if (sent == 0) { close(fd); return; }
+
+    int64_t deadline = mono_ns() + 180LL * 1000000LL;
+    while (!atomic_load(&g_scanner_stopping)) {
+        int64_t rem_ns = deadline - mono_ns();
+        if (rem_ns <= 0) break;
+        int wms = (int)(rem_ns / 1000000LL);
+        if (wms < 1) wms = 1;
+        if (wms > 25) wms = 25;
+        struct pollfd pfd = { .fd = fd, .events = POLLIN, .revents = 0 };
+        if (poll(&pfd, 1, wms) <= 0) continue;
+        for (int g = 0; g < 32; g++) {
+            unsigned char rbuf[512];
+            struct sockaddr_in src;
+            socklen_t sl = sizeof(src);
+            ssize_t n = recvfrom(fd, rbuf, sizeof(rbuf), 0, (struct sockaddr *)&src, &sl);
+            if (n < 57) break;
+            char sip[INET_ADDRSTRLEN] = "";
+            inet_ntop(AF_INET, &src.sin_addr, sip, sizeof(sip));
+            if (!sip[0]) continue;
+            /* Parse NBSTAT Answer: skip 12B header + encoded name + 10B RR header */
+            int off = 12;
+            while (off < (int)n && rbuf[off] != 0) {
+                if ((rbuf[off] & 0xC0) == 0xC0) { off += 2; goto got_name; }
+                off += 1 + rbuf[off];
+            }
+            off++;
+        got_name:
+            if (off + 11 > (int)n) continue;
+            uint16_t rtype = (uint16_t)((rbuf[off] << 8) | rbuf[off + 1]);
+            uint16_t rdlen = (uint16_t)((rbuf[off + 8] << 8) | rbuf[off + 9]);
+            int rdata = off + 10;
+            if (rtype != 0x0021 || rdata + (int)rdlen > (int)n || rdlen < 1) continue;
+            int nnames = rbuf[rdata];
+            int p = rdata + 1;
+            char host_name[32] = "";
+            int has_filesrv = 0;
+            for (int k = 0; k < nnames && p + 18 <= rdata + (int)rdlen; k++, p += 18) {
+                unsigned char suffix = rbuf[p + 15];
+                uint16_t flags = (uint16_t)((rbuf[p + 16] << 8) | rbuf[p + 17]);
+                int is_group = (flags & 0x8000u) != 0;
+                if (!is_group && suffix == 0x20) has_filesrv = 1;
+                if (!is_group && suffix == 0x00 && !host_name[0]) {
+                    int nl = 15;
+                    while (nl > 0 && (rbuf[p + nl - 1] == ' ' || rbuf[p + nl - 1] == 0)) nl--;
+                    int w = 0;
+                    for (int c = 0; c < nl && w + 1 < (int)sizeof(host_name); c++) {
+                        unsigned char ch = rbuf[p + c];
+                        if (ch >= 0x21 && ch < 0x7F) host_name[w++] = (char)ch;
+                    }
+                    host_name[w] = '\0';
+                }
+            }
+            if (host_name[0] || has_filesrv) {
+                passive_discovery_inject_hint(sip, NULL, host_name[0] ? host_name : NULL,
+                                              has_filesrv ? "Windows" : NULL, NULL,
+                                              "nbstat", 4, now_ts);
+            }
+        }
+    }
+    close(fd);
+}
+
+static void prof_probe_tcp_hints(const AutoProfJob *job, double now_ts) {
+    /* High-signal characteristic ports (identifies iPhones w/ randomized MACs, Windows, Chromecast, Android, Printers, SSH) */
+    static const uint16_t k_ports[] = { 62078, 5357, 445, 8008, 5555, 9100, 22 };
+    const int nports = (int)(sizeof(k_ports) / sizeof(k_ports[0]));
+    const int max_hosts = job->count < 16 ? job->count : 16;
+    const int max_slots = 112;
+    struct pollfd pfds[112];
+    int slot_host[112];
+    uint16_t slot_port[112];
+    int nslots = 0;
+
+    for (int i = 0; i < max_hosts && !atomic_load(&g_scanner_stopping); i++) {
+        uint32_t ip_h = 0;
+        if (ip_to_u32(job->ips[i], &ip_h) != 0) continue;
+        for (int p = 0; p < nports && nslots < max_slots; p++) {
+            int fd = socket(AF_INET, SOCK_STREAM, 0);
+            if (fd < 0) continue;
+            int fl = fcntl(fd, F_GETFL, 0);
+            if (fl >= 0) fcntl(fd, F_SETFL, fl | O_NONBLOCK);
+            struct sockaddr_in sa;
+            memset(&sa, 0, sizeof(sa));
+            sa.sin_family = AF_INET;
+            sa.sin_port = htons(k_ports[p]);
+            sa.sin_addr.s_addr = htonl(ip_h);
+            int cr = connect(fd, (struct sockaddr *)&sa, sizeof(sa));
+            if (cr < 0 && errno != EINPROGRESS) {
+                close(fd);
+                continue;
+            }
+            pfds[nslots].fd = fd;
+            pfds[nslots].events = POLLOUT;
+            pfds[nslots].revents = 0;
+            slot_host[nslots] = i;
+            slot_port[nslots] = k_ports[p];
+            nslots++;
+        }
+    }
+    if (nslots == 0) return;
+
+    int pending = nslots;
+    int64_t deadline = mono_ns() + 220LL * 1000000LL;
+    while (pending > 0 && !atomic_load(&g_scanner_stopping)) {
+        int64_t rem_ns = deadline - mono_ns();
+        if (rem_ns <= 0) break;
+        int wms = (int)(rem_ns / 1000000LL);
+        if (wms < 1) wms = 1;
+        if (wms > 25) wms = 25;
+        int pr = poll(pfds, (nfds_t)nslots, wms);
+        if (pr <= 0) continue;
+        for (int s = 0; s < nslots; s++) {
+            if (pfds[s].fd < 0 || !pfds[s].revents) continue;
+            int err = 0;
+            socklen_t el = sizeof(err);
+            int open_ok = (getsockopt(pfds[s].fd, SOL_SOCKET, SO_ERROR, &err, &el) == 0 && err == 0);
+            const char *hip = job->ips[slot_host[s]];
+            uint16_t port = slot_port[s];
+            if (open_ok) {
+                if (port == 62078) {
+                    passive_discovery_inject_hint(hip, NULL, NULL, "Apple/iOS", "iPhone/iPad (lockdownd)", "ios-sync", 6, now_ts);
+                } else if (port == 5357) {
+                    passive_discovery_inject_hint(hip, NULL, NULL, "Windows", NULL, "wsdapi", 5, now_ts);
+                } else if (port == 445) {
+                    passive_discovery_inject_hint(hip, NULL, NULL, "Windows", NULL, "smb", 3, now_ts);
+                } else if (port == 8008) {
+                    passive_discovery_inject_hint(hip, NULL, NULL, "Media", "Google Cast / Smart TV", "googlecast", 5, now_ts);
+                } else if (port == 5555) {
+                    passive_discovery_inject_hint(hip, NULL, NULL, "Android", NULL, "adb", 5, now_ts);
+                } else if (port == 9100) {
+                    passive_discovery_inject_hint(hip, NULL, NULL, "Printer", NULL, "jetdirect", 5, now_ts);
+                } else if (port == 22) {
+                    /* Quick 80ms read for SSH banner */
+                    struct pollfd bp = { .fd = pfds[s].fd, .events = POLLIN, .revents = 0 };
+                    if (poll(&bp, 1, 80) > 0) {
+                        char banner[128] = "";
+                        ssize_t bn = recv(pfds[s].fd, banner, sizeof(banner) - 1, 0);
+                        if (bn > 4) {
+                            banner[bn] = '\0';
+                            char *eol = strpbrk(banner, "\r\n");
+                            if (eol) *eol = '\0';
+                            const char *os = "Linux";
+                            if (strcasestr(banner, "windows")) os = "Windows";
+                            else if (strcasestr(banner, "dropbear") || strcasestr(banner, "mikrotik") ||
+                                     strcasestr(banner, "routeros") || strcasestr(banner, "cisco"))
+                                os = "Router";
+                            passive_discovery_inject_hint(hip, NULL, NULL, os, banner, "ssh", 4, now_ts);
+                        }
+                    }
+                }
+            }
+            close(pfds[s].fd);
+            pfds[s].fd = -1;
+            pending--;
+        }
+    }
+    for (int s = 0; s < nslots; s++) {
+        if (pfds[s].fd >= 0) close(pfds[s].fd);
+    }
+}
+
+static void *auto_profile_thread(void *arg) {
+    AutoProfJob *job = (AutoProfJob *)arg;
+    double now_ts = (double)time(NULL);
+
+    prof_probe_mdns(job, now_ts);
+    if (!atomic_load(&g_scanner_stopping)) prof_probe_ssdp(job, now_ts);
+    if (!atomic_load(&g_scanner_stopping)) prof_probe_nbstat(job, now_ts);
+    if (!atomic_load(&g_scanner_stopping)) prof_probe_tcp_hints(job, now_ts);
+
+    /* Merge enriched passive_discovery findings back into g_results & SQLite */
+    if (!atomic_load(&g_scanner_stopping)) {
+        PassiveHost *pd = (PassiveHost *)calloc(PASSIVE_MAX_HOSTS, sizeof(PassiveHost));
+        Device *updated = (Device *)calloc(PROF_MAX_TARGETS, sizeof(Device));
+        int upd_n = 0;
+        if (pd) {
+            int pn = passive_discovery_snapshot(pd, PASSIVE_MAX_HOSTS);
+            platform_mutex_lock(&g_results_lock);
+            for (int i = 0; i < pn; i++) {
+                const PassiveHost *h = &pd[i];
+                if (!h->ip[0] && !h->mac[0]) continue;
+                for (int d = 0; d < g_results.device_count; d++) {
+                    Device *dev = &g_results.devices[d];
+                    int match = (h->ip[0] && strcmp(dev->ip, h->ip) == 0) ||
+                                (h->mac[0] && dev->mac[0] && strcasecmp(dev->mac, h->mac) == 0);
+                    if (!match) continue;
+                    char prev_hn[MAX_HOSTNAME_LEN], prev_tp[64], prev_vn[MAX_VENDOR_LEN];
+                    set_str(prev_hn, sizeof(prev_hn), dev->hostname);
+                    set_str(prev_tp, sizeof(prev_tp), dev->type);
+                    set_str(prev_vn, sizeof(prev_vn), dev->vendor);
+                    apply_passive_host(dev, h, job->gateway_ip, job->local_ip);
+                    if (vendor_is_generic(dev->vendor) && h->model[0]) {
+                        if (strcasestr(h->os_hint, "Apple")) set_str(dev->vendor, sizeof(dev->vendor), "Apple Inc.");
+                        else if (strcasestr(h->os_hint, "Windows")) set_str(dev->vendor, sizeof(dev->vendor), "Microsoft / Windows");
+                        else if (strcasestr(h->os_hint, "Android")) set_str(dev->vendor, sizeof(dev->vendor), "Android Device");
+                    }
+                    scanner_classify_device(dev, job->gateway_ip, job->local_ip);
+                    if ((strcmp(prev_hn, dev->hostname) != 0 ||
+                         strcmp(prev_tp, dev->type) != 0 ||
+                         strcmp(prev_vn, dev->vendor) != 0) &&
+                        updated && upd_n < PROF_MAX_TARGETS) {
+                        updated[upd_n++] = *dev;
+                    }
+                    break;
+                }
+            }
+            /* Recompute summary counters */
+            g_results.routers = g_results.computers = g_results.mobile = 0;
+            g_results.iot = g_results.unknown = 0;
+            for (int d = 0; d < g_results.device_count; d++) {
+                Device *dev = &g_results.devices[d];
+                if (dev->is_gateway) g_results.routers++;
+                else if (strstr(dev->type, "Windows") || strstr(dev->type, "Linux") ||
+                         strstr(dev->type, "Bilgisayar") || strstr(dev->type, "Sanal"))
+                    g_results.computers++;
+                else if (strstr(dev->type, "Mobil") || strstr(dev->type, "Apple") ||
+                         strstr(dev->type, "Android") || strstr(dev->type, "Samsung"))
+                    g_results.mobile++;
+                else if (strstr(dev->type, "IoT") || strstr(dev->type, "Kamera") ||
+                         strstr(dev->type, "Printer") || strstr(dev->type, "Switch"))
+                    g_results.iot++;
+                else if (strstr(dev->type, "Bilinmeyen"))
+                    g_results.unknown++;
+            }
+            platform_mutex_unlock(&g_results_lock);
+
+            if (storage_is_ready() && updated) {
+                for (int i = 0; i < upd_n; i++) {
+                    if (!updated[i].mac[0]) continue;
+                    const char *os_h = type_is_informative(updated[i].type) ? updated[i].type : "";
+                    (void)storage_upsert_device(updated[i].mac, updated[i].ip, updated[i].hostname,
+                                                updated[i].vendor, os_h, updated[i].type, updated[i].last_seen);
+                }
+            }
+            if (upd_n > 0)
+                scanner_log("Auto-profiler identified %d previously unidentified device(s)", upd_n);
+        }
+        free(updated);
+        free(pd);
+    }
+
+    free(job);
+    atomic_store(&g_profiler_running, 0);
+    atomic_store(&g_profiler_alive, 0);
+    return NULL;
+}
+
+static void scanner_trigger_auto_profile(const Device *devs, int count,
+                                         const char *gateway_ip, const char *local_ip,
+                                         time_t now) {
+    if (!devs || count <= 0 || atomic_load(&g_scanner_stopping)) return;
+    int expected = 0;
+    if (!atomic_compare_exchange_strong(&g_profiler_running, &expected, 1))
+        return; /* already profiling */
+
+    AutoProfJob *job = (AutoProfJob *)calloc(1, sizeof(AutoProfJob));
+    if (!job) { atomic_store(&g_profiler_running, 0); return; }
+    set_str(job->gateway_ip, sizeof(job->gateway_ip), gateway_ip);
+    set_str(job->local_ip, sizeof(job->local_ip), local_ip);
+
+    pthread_mutex_lock(&g_prof_lock);
+    for (int i = 0; i < count && job->count < PROF_MAX_TARGETS; i++) {
+        const Device *d = &devs[i];
+        if (!d->ip[0] || is_ipv6_text(d->ip) || d->is_local) continue;
+        if (local_ip && local_ip[0] && strcmp(d->ip, local_ip) == 0) continue;
+        uint32_t ip_h = 0;
+        if (ip_to_u32(d->ip, &ip_h) != 0 || !prof_is_private_ipv4(ip_h)) continue;
+        /* Profile devices missing hostname, vendor, or device type */
+        int needs_id = (!d->hostname[0] || vendor_is_generic(d->vendor) || !type_is_informative(d->type));
+        if (!needs_id) continue;
+
+        int slot = -1, oldest = 0;
+        for (int k = 0; k < g_prof_cache_n; k++) {
+            if (strcmp(g_prof_cache[k].ip, d->ip) == 0) { slot = k; break; }
+            if (g_prof_cache[k].last_ts < g_prof_cache[oldest].last_ts) oldest = k;
+        }
+        if (slot >= 0 && now - g_prof_cache[slot].last_ts < PROF_COOLDOWN_SEC)
+            continue;
+        if (slot < 0) {
+            slot = (g_prof_cache_n < PROF_CACHE_MAX) ? g_prof_cache_n++ : oldest;
+            set_str(g_prof_cache[slot].ip, sizeof(g_prof_cache[0].ip), d->ip);
+        }
+        g_prof_cache[slot].last_ts = now;
+        set_str(job->ips[job->count++], sizeof(job->ips[0]), d->ip);
+    }
+    pthread_mutex_unlock(&g_prof_lock);
+
+    if (job->count == 0) {
+        free(job);
+        atomic_store(&g_profiler_running, 0);
+        return;
+    }
+
+    atomic_store(&g_profiler_alive, 1);
+    platform_thread_t thr;
+    if (platform_thread_create(&thr, auto_profile_thread, job) == 0) {
+        platform_thread_detach(thr);
+    } else {
+        free(job);
+        atomic_store(&g_profiler_running, 0);
+        atomic_store(&g_profiler_alive, 0);
+    }
+}
+
 /* ========== Baslatma / Temizlik ========== */
 void scanner_init(void) {
     if (g_initialized) return;
@@ -1946,14 +2655,15 @@ void scanner_init(void) {
     platform_mutex_init(&g_results_lock);
     platform_mutex_init(&g_log_lock);
     g_initialized = 1;
-    scanner_log("Native L2 discovery started (raw ARP + kernel neigh + passive listeners)");
+    scanner_log("Native L2 discovery started (raw ARP + kernel neigh + passive + active auto-profiler)");
 }
 
 void scanner_cleanup(void) {
     atomic_store(&g_scanner_stopping, 1);
     g_auto_scan_running = 0;
-    for (int i = 0; i < 300 && g_auto_scan_alive; i++) platform_sleep_ms(10);
-    if (g_auto_scan_alive) return;   /* a long scan still uses the locks */
+    for (int i = 0; i < 300 && (g_auto_scan_alive || atomic_load(&g_profiler_alive)); i++)
+        platform_sleep_ms(10);
+    if (g_auto_scan_alive || atomic_load(&g_profiler_alive)) return;
     platform_mutex_destroy(&g_results_lock);
     platform_mutex_destroy(&g_log_lock);
     g_initialized = 0;

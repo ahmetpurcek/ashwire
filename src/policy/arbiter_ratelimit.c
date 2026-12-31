@@ -187,6 +187,17 @@ static int dc_tc_cmd(const char *tc, const char *obj, const char *op,
  *   Kok qdisc / ifb hatti
  * ================================================================== */
 
+static int dc_rl_link_mbps(const char *iface) {
+    char p[128];
+    snprintf(p, sizeof(p), "/sys/class/net/%.63s/speed", iface);
+    FILE *f = fopen(p, "r");
+    if (!f) return 1000;
+    int sp = 0;
+    if (fscanf(f, "%d", &sp) != 1 || sp < 100 || sp > 100000) sp = 1000;
+    fclose(f);
+    return sp;
+}
+
 static int dc_rl_ensure_root(const char *tc, const char *iface) {
     char out[2048];
     char *show[] = {(char *)tc, "qdisc", "show", "dev", (char *)iface, NULL};
@@ -195,14 +206,16 @@ static int dc_rl_ensure_root(const char *tc, const char *iface) {
     if (!strstr(out, "htb 1:")) {
         /* Modern Linux interfaces (wlan0/eth0) already carry a default kernel
          * root qdisc (mq / fq_codel / noqueue / pfifo_fast), so 'add' returns
-         * EEXIST. Use 'replace' with a high-speed default class 1:9999 so
-         * non-throttled hosts remain completely unrestricted. */
+         * EEXIST. Use 'replace' with a link-speed default class 1:9999 so
+         * non-throttled hosts remain completely unrestricted (including 2.5G/10G NICs). */
+        char rate_str[32];
+        snprintf(rate_str, sizeof(rate_str), "%dmbit", dc_rl_link_mbps(iface));
         if (dc_tc_cmd(tc, "qdisc", "replace", iface, "root", "handle", "1:",
                       "htb", "default", "9999", NULL) != 0)
             return -1;
         dc_tc_cmd(tc, "class", "replace", iface, "parent", "1:",
-                  "classid", "1:9999", "htb", "rate", "1000mbit", "ceil",
-                  "1000mbit", NULL);
+                  "classid", "1:9999", "htb", "rate", rate_str, "ceil",
+                  rate_str, NULL);
         dc_rl_own_root = 1;
     }
     return 0;
@@ -489,7 +502,7 @@ void arbiter_ratelimit_cleanup(void) {
     dc_rl_count = 0;
     dc_rl_teardown();
     platform_mutex_unlock(&dc_rl_lock);
-    if (!demo_is_active()) storage_clear_ratelimits();
+    /* Preserve persisted SQLite rate limits across clean restarts */
 }
 
 /* ==================================================================
@@ -622,7 +635,7 @@ void arbiter_ratelimit_clear_all(void) {
     dc_rl_count = 0;
     dc_rl_teardown();
     platform_mutex_unlock(&dc_rl_lock);
-    if (!demo_is_active()) storage_clear_ratelimits();
+    /* Preserve persisted SQLite rate limits across clean restarts */
 }
 
 int arbiter_ratelimit_list(ArbiterRateLimitRule *out, int max, int *count) {

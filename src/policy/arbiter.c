@@ -764,13 +764,16 @@ static void dc_refresh_obs_blocked(void) {
 int arbiter_match(const char *ip, const char *domain, ArbiterRule *out) {
     if (!dc_inited || !domain || !domain[0]) return 0;
     if (!ip || !ip[0]) ip = "";
+    char ndom[ARB_DOMAIN_LEN];
+    dc_norm_domain(domain, ndom, sizeof(ndom));
+    if (!ndom[0]) return 0;
     int found = 0;
     platform_mutex_lock(&dc_lock);
     for (int i = 0; i < dc_rule_count; i++) {
         ArbiterRule *r = &dc_rules[i];
         if (!r->enabled) continue;
         if (strcmp(r->ip, "*") != 0 && strcmp(r->ip, ip) != 0) continue;
-        if (!dc_domain_match(r->domain, domain)) continue;
+        if (!dc_domain_match(r->domain, ndom)) continue;
         if (out) *out = *r;
         found = 1;
         break;
@@ -781,13 +784,16 @@ int arbiter_match(const char *ip, const char *domain, ArbiterRule *out) {
 
 /* While paused: only a rule that works over the pause counts, also behind a wider paused one. */
 static int dc_match_over_pause(const char *ip, const char *domain, ArbiterRule *out) {
+    char ndom[ARB_DOMAIN_LEN];
+    dc_norm_domain(domain, ndom, sizeof(ndom));
+    if (!ndom[0]) return 0;
     int found = 0;
     platform_mutex_lock(&dc_lock);
     for (int i = 0; i < dc_rule_count && !found; i++) {
         ArbiterRule *r = &dc_rules[i];
         if (!r->enabled || !r->over_pause) continue;
         if (strcmp(r->ip, "*") != 0 && strcmp(r->ip, ip) != 0) continue;
-        if (!dc_domain_match(r->domain, domain)) continue;
+        if (!dc_domain_match(r->domain, ndom)) continue;
         *out = *r;
         found = 1;
     }
@@ -1750,12 +1756,12 @@ int arbiter_fw_block_dns(const char *victim, const char *domain,
         if (is_wild) {
             char *a[] = {(char*)bin, "-A", ARB_FW_CHAIN, "-p", (char*)protos[i],
                          "--dport", "53", "-m", "string", "--hex-string", pat,
-                         "--algo", "bm", "-j", "DROP", NULL};
+                         "--algo", "bm", "--icase", "-j", "DROP", NULL};
             rc = dc_exec(a);
         } else {
             char *a[] = {(char*)bin, "-A", ARB_FW_CHAIN, "-s", (char*)victim, "-p", (char*)protos[i],
                          "--dport", "53", "-m", "string", "--hex-string", pat,
-                         "--algo", "bm", "-j", "DROP", NULL};
+                         "--algo", "bm", "--icase", "-j", "DROP", NULL};
             rc = dc_exec(a);
         }
         if (rc == 0) ok = i + 1;
@@ -1784,7 +1790,7 @@ static void dc_fw_del_at(int i) {
     if (saved.kind == ARB_FW_KIND_IP) {
         if (dc_fw_use_nft) arbiter_nft_unblock_ip(saved.victim, saved.arg);
         if (arbiter_backend_active()) arbiter_backend_unblock_ip(saved.victim, saved.arg);
-        if (dc_fw_use_ipt && !dc_fw_use_nft) {
+        if (dc_fw_use_ipt) {
             if (is_wild) {
                 char *a[] = {(char*)bin, "-D", ARB_FW_CHAIN, "-d", saved.arg, "-j", "DROP", NULL};
                 dc_exec(a);
@@ -1807,12 +1813,12 @@ static void dc_fw_del_at(int i) {
             if (is_wild) {
                 char *a[] = {(char*)bin, "-D", ARB_FW_CHAIN, "-p", (char*)protos[j],
                              "--dport", "53", "-m", "string", "--hex-string", pat,
-                             "--algo", "bm", "-j", "DROP", NULL};
+                             "--algo", "bm", "--icase", "-j", "DROP", NULL};
                 dc_exec(a);
             } else {
                 char *a[] = {(char*)bin, "-D", ARB_FW_CHAIN, "-s", saved.victim, "-p", (char*)protos[j],
                              "--dport", "53", "-m", "string", "--hex-string", pat,
-                             "--algo", "bm", "-j", "DROP", NULL};
+                             "--algo", "bm", "--icase", "-j", "DROP", NULL};
                 dc_exec(a);
             }
         }

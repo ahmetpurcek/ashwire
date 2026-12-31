@@ -395,7 +395,7 @@ int web_tls_install_custom(const char *cert_pem, size_t cert_len,
     snprintf(key_path, sizeof(key_path), "%s/tls.key", cfg_dir);
 
     FILE *fc = fopen(crt_path, "wb");
-    FILE *fk = fopen(key_path, "wb");
+    FILE *fk = ash_fopen_private(key_path, "wb");
     if (!fc || !fk) {
         if (fc) fclose(fc);
         if (fk) fclose(fk);
@@ -409,7 +409,12 @@ int web_tls_install_custom(const char *cert_pem, size_t cert_len,
     chmod(crt_path, 0644);
     chmod(key_path, 0600);
 
-    return web_tls_ensure(g_tls_info.lan_ip, NULL);
+    char lan_copy[MAX_IP_LEN] = "";
+    tls_lock_ensure();
+    platform_mutex_lock(&g_tls_lock);
+    snprintf(lan_copy, sizeof(lan_copy), "%s", g_tls_info.lan_ip);
+    platform_mutex_unlock(&g_tls_lock);
+    return web_tls_ensure(lan_copy, NULL);
 #endif
 }
 

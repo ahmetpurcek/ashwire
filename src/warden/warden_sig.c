@@ -1698,7 +1698,7 @@ static int ws_parse_rule_into(const char *src_line, WsExtRule *out_r,
             }
             if (strstr(tok + 5, "to_client") || strstr(tok + 5, "from_server"))
                 r.flow_to_client = 1;
-            if (strstr(tok + 5, "established"))
+            if (strstr(tok + 5, "established") && !strstr(tok + 5, "not_established"))
                 r.flow_established = 1;
         } else if (!strncmp(tok, "flowbits:", 9)) {
             char fbuf[128];
@@ -2198,7 +2198,12 @@ static void ws_select_buffer(const WsPktView *pv, int buf_kind,
         return;
     }
 
-    /* Parse HTTP request line + headers cleanly */
+    /* Parse HTTP request line + headers cleanly (do not treat HTTP responses as requests) */
+    if (n >= 5 && memcmp(p, "HTTP/", 5) == 0) {
+        if (buf_kind == WS_BUF_HTTP_REQ_LINE || buf_kind == WS_BUF_HTTP_METHOD ||
+            buf_kind == WS_BUF_HTTP_URI)
+            return;
+    }
     const uint8_t *sp1 = (const uint8_t *)memchr(p, ' ', (size_t)n);
     if (!sp1) return;
     if (buf_kind == WS_BUF_HTTP_REQ_LINE) {
@@ -2277,7 +2282,7 @@ static int ws_eval_byte_ops(const WsExtRule *r, const WsPktView *pv,
         int pos = op->relative ? (*cursor + op->offset) : op->offset;
 
         if (op->kind == WS_BOP_ISDATAAT) {
-            int has = (buf && pos >= 0 && pos < blen);
+            int has = (buf && pos >= 0 && (op->offset > 0 ? pos <= blen : pos < blen));
             if (op->negated ? has : !has) return 0;
             continue;
         }
@@ -2367,6 +2372,82 @@ static int ws_find_bytes(const uint8_t *hay, int hlen, int start, int end,
     return -1;
 }
 
+/* Bounded recursive backtracking over Suricata content clauses so a decoy
+ * prefix matching contents[0] cannot bypass later distance/within clauses. */
+static int ws_eval_contents_rec(const WsExtRule *r, const WsPktView *pv,
+                                int idx, int cursor, int last_buf, int *budget) {
+    if (idx >= r->content_count) return 1;
+    if (*budget <= 0) return 0;
+
+    const WsContentClause *cc = &r->contents[idx];
+    const uint8_t *buf = NULL;
+    int blen = 0;
+    ws_select_buffer(pv, cc->buf, &buf, &blen);
+    int cur = (cc->buf != last_buf) ? 0 : cursor;
+    int nlast = cc->buf;
+
+    int start = 0;
+    int end = blen;
+    if (cc->distance != INT_MIN) {
+        start = cur + cc->distance;
+        if (start < 0) start = 0;
+    } else if (cc->offset >= 0) {
+        start = cc->offset;
+    } else if (cc->within > 0) {
+        start = cur;
+    }
+    if (cc->within > 0) {
+        int wend = start + cc->within;
+        if (wend < end) end = wend;
+    } else if (cc->depth > 0) {
+        int dend = (cc->offset >= 0 ? cc->offset : 0) + cc->depth;
+        if (dend < end) end = dend;
+    }
+
+    if (cc->negated) {
+        int pos = -1;
+        if (buf && blen > 0) {
+            if (cc->endswith) {
+                int ep = blen - cc->len;
+                if (ep >= start && ep + cc->len <= end)
+                    pos = ws_find_bytes(buf, blen, ep, ep + cc->len, cc->bytes, cc->len, cc->nocase);
+            } else {
+                pos = ws_find_bytes(buf, blen, start, end, cc->bytes, cc->len, cc->nocase);
+            }
+        }
+        if (pos >= 0) return 0;
+        int c2 = cur;
+        if (!ws_eval_byte_ops(r, pv, idx, &c2)) return 0;
+        return ws_eval_contents_rec(r, pv, idx + 1, c2, nlast, budget);
+    }
+
+    if (!buf || blen <= 0) return 0;
+    if (cc->endswith) {
+        int ep = blen - cc->len;
+        if (ep < start || ep + cc->len > end) return 0;
+        int pos = ws_find_bytes(buf, blen, ep, ep + cc->len, cc->bytes, cc->len, cc->nocase);
+        if (pos < 0) return 0;
+        int c2 = pos + cc->len;
+        if (!ws_eval_byte_ops(r, pv, idx, &c2)) return 0;
+        return ws_eval_contents_rec(r, pv, idx + 1, c2, nlast, budget);
+    }
+
+    int search_pos = start;
+    while (search_pos <= end - cc->len && *budget > 0) {
+        int pos = ws_find_bytes(buf, blen, search_pos, end, cc->bytes, cc->len, cc->nocase);
+        if (pos < 0) return 0;
+        (*budget)--;
+        int c2 = pos + cc->len;
+        if (ws_eval_byte_ops(r, pv, idx, &c2) &&
+            ws_eval_contents_rec(r, pv, idx + 1, c2, nlast, budget))
+            return 1;
+        /* Only backtrack if subsequent clauses exist and can depend on this cursor */
+        if (idx + 1 >= r->content_count && r->byte_op_count == 0) return 0;
+        search_pos = pos + 1;
+    }
+    return 0;
+}
+
 static int ws_match_rule_locked(WsExtRule *r, const WsPktView *pv, int dry_run) {
     if (!dry_run && !r->enabled) return 0;
     if (!ws_match_proto(r, pv)) return 0;
@@ -2398,79 +2479,40 @@ static int ws_match_rule_locked(WsExtRule *r, const WsPktView *pv, int dry_run) 
         if (!ws_eval_len_check(&r->len_checks[i], pv)) return 0;
     }
 
-    /* Evaluate content clauses + interleaved byte_test/byte_jump/isdataat */
+    /* Evaluate content clauses + interleaved byte_test/byte_jump/isdataat (with bounded backtracking) */
     int cursor = 0;
-    int last_buf = -1;
     if (!ws_eval_byte_ops(r, pv, -1, &cursor)) return 0;
-
-    for (int i = 0; i < r->content_count; i++) {
-        const WsContentClause *cc = &r->contents[i];
-        const uint8_t *buf = NULL;
-        int blen = 0;
-        ws_select_buffer(pv, cc->buf, &buf, &blen);
-        if (cc->buf != last_buf) { cursor = 0; last_buf = cc->buf; }
-
-        int start = 0;
-        int end = blen;
-        if (cc->distance != INT_MIN) {
-            start = cursor + cc->distance;
-            if (start < 0) start = 0;
-        } else if (cc->offset >= 0) {
-            start = cc->offset;
-        }
-        if (cc->within > 0) {
-            int wend = start + cc->within;
-            if (wend < end) end = wend;
-        } else if (cc->depth > 0) {
-            int dend = (cc->offset >= 0 ? cc->offset : 0) + cc->depth;
-            if (dend < end) end = dend;
-        }
-
-        int pos = -1;
-        if (buf && blen > 0) {
-            if (cc->endswith) {
-                int ep = blen - cc->len;
-                if (ep >= start && ep + cc->len <= end)
-                    pos = ws_find_bytes(buf, blen, ep, ep + cc->len, cc->bytes, cc->len, cc->nocase);
-            } else {
-                pos = ws_find_bytes(buf, blen, start, end, cc->bytes, cc->len, cc->nocase);
-            }
-        }
-        if (cc->negated) {
-            if (pos >= 0) return 0;
-        } else {
-            if (pos < 0) return 0;
-            cursor = pos + cc->len;
-        }
-        if (!ws_eval_byte_ops(r, pv, i, &cursor)) return 0;
-    }
+    int budget = 64;
+    if (r->content_count > 0 && !ws_eval_contents_rec(r, pv, 0, cursor, -1, &budget))
+        return 0;
 
     if (r->has_pcre) {
         const uint8_t *buf = NULL;
         int blen = 0;
         ws_select_buffer(pv, r->pcre_buf, &buf, &blen);
-        if (!buf || blen <= 0) return r->pcre_negated ? 1 : 0;
         int rm = 0;
+        if (buf && blen > 0) {
 #ifdef HAVE_PCRE2
-        pcre2_match_data *md = pcre2_match_data_create_from_pattern(r->pcre_re, NULL);
-        pcre2_match_context *mc = pcre2_match_context_create(NULL);
-        if (md) {
-            if (mc) {
-                pcre2_set_match_limit(mc, 10000);
-                pcre2_set_depth_limit(mc, 256);
+            pcre2_match_data *md = pcre2_match_data_create_from_pattern(r->pcre_re, NULL);
+            pcre2_match_context *mc = pcre2_match_context_create(NULL);
+            if (md) {
+                if (mc) {
+                    pcre2_set_match_limit(mc, 10000);
+                    pcre2_set_depth_limit(mc, 256);
+                }
+                rm = (pcre2_match(r->pcre_re, (PCRE2_SPTR)buf, (PCRE2_SIZE)blen,
+                                  0, 0, md, mc) >= 0);
+                pcre2_match_data_free(md);
             }
-            rm = (pcre2_match(r->pcre_re, (PCRE2_SPTR)buf, (PCRE2_SIZE)blen,
-                              0, 0, md, mc) >= 0);
-            pcre2_match_data_free(md);
-        }
-        if (mc) pcre2_match_context_free(mc);
+            if (mc) pcre2_match_context_free(mc);
 #else
-        int cap = blen < 8191 ? blen : 8191;
-        char tmp[8192];
-        for (int i = 0; i < cap; i++) tmp[i] = buf[i] ? (char)buf[i] : ' ';
-        tmp[cap] = '\0';
-        rm = (regexec(&r->pcre_re, tmp, 0, NULL, 0) == 0);
+            int cap = blen < 8191 ? blen : 8191;
+            char tmp[8192];
+            for (int i = 0; i < cap; i++) tmp[i] = buf[i] ? (char)buf[i] : ' ';
+            tmp[cap] = '\0';
+            rm = (regexec(&r->pcre_re, tmp, 0, NULL, 0) == 0);
 #endif
+        }
         if (r->pcre_negated ? rm : !rm) return 0;
     }
 
@@ -2729,14 +2771,16 @@ static void ws_ioc_add_token(char *tok) {
     if (strchr(tok, '/')) {
         char *slash = strchr(tok, '/');
         *slash = 0;
-        int bits = atoi(slash + 1);
+        char *ep = NULL;
+        long bits = strtol(slash + 1, &ep, 10);
         struct in_addr a;
-        if (bits < 0 || bits > 32 || inet_pton(AF_INET, tok, &a) != 1) return;
-        uint32_t mask = bits == 0 ? 0 : htonl(0xFFFFFFFFu << (32 - bits));
+        if (!slash[1] || !ep || *ep != '\0' || bits < 1 || bits > 32 ||
+            inet_pton(AF_INET, tok, &a) != 1) return;
+        uint32_t mask = htonl(0xFFFFFFFFu << (32 - (int)bits));
         if (g_ioc_cidr_n < WS_IOC_MAX) {
             g_ioc_cidrs[g_ioc_cidr_n].net = a.s_addr & mask;
             g_ioc_cidrs[g_ioc_cidr_n].mask = mask;
-            g_ioc_cidrs[g_ioc_cidr_n].bits = bits;
+            g_ioc_cidrs[g_ioc_cidr_n].bits = (int)bits;
             g_ioc_cidr_n++;
         }
         return;
@@ -2820,12 +2864,16 @@ int wardensig_ioc_check_ip(uint32_t ip_be, char *hit, size_t hitlen) {
     uint8_t a6[16];
     int is6 = devaddr_is_id(ntohl(ip_be)) && devaddr_ip6(ntohl(ip_be), a6);
     ws_rdlock();
-    for (int i = 0; is6 && i < g_ioc_net6_n && !found; i++) {
-        if (!devaddr_net_has(&g_ioc_nets6[i], a6)) continue;
-        char s[46] = "";
-        inet_ntop(AF_INET6, g_ioc_nets6[i].net, s, sizeof(s));
-        if (hit && hitlen) snprintf(hit, hitlen, g_ioc_nets6[i].bits < 128 ? "%s/%d" : "%s", s, g_ioc_nets6[i].bits);
-        found = 1;
+    if (is6) {
+        for (int i = 0; i < g_ioc_net6_n && !found; i++) {
+            if (!devaddr_net_has(&g_ioc_nets6[i], a6)) continue;
+            char s[46] = "";
+            inet_ntop(AF_INET6, g_ioc_nets6[i].net, s, sizeof(s));
+            if (hit && hitlen) snprintf(hit, hitlen, g_ioc_nets6[i].bits < 128 ? "%s/%d" : "%s", s, g_ioc_nets6[i].bits);
+            found = 1;
+        }
+        ws_rdunlock();
+        return found;
     }
     for (int i = 0; i < g_ioc_ip_n && !found; i++) {
         if (g_ioc_ips[i] == ip_be) {
@@ -2958,9 +3006,10 @@ int wardensig_normalize_http(const uint8_t *in, int n, char *out, int outlen) {
                 i = j;
             } else if (slen == 2 && tmp[i] == '.' && tmp[i + 1] == '.') {
                 rn--;               /* sondaki '/' */
-                if (rn > 0) {
-                    while (rn > 0 && res[rn - 1] != '/') rn--;
-                    if (rn > 0) rn--;
+                if (rn > 0 && res[rn - 1] != ' ' && res[rn - 1] != '\t' && res[rn - 1] != '\n') {
+                    while (rn > 0 && res[rn - 1] != '/' && res[rn - 1] != ' ' &&
+                           res[rn - 1] != '\t' && res[rn - 1] != '\n') rn--;
+                    if (rn > 0 && res[rn - 1] == '/') rn--;
                 }
                 i = j;
             }
@@ -2983,7 +3032,7 @@ int wardensig_normalize_http(const uint8_t *in, int n, char *out, int outlen) {
  * ================================================================== */
 
 static int ws_is_grease(uint16_t v) {
-    return (v & 0x0F0F) == 0x0A0A;
+    return ((v & 0x0F0F) == 0x0A0A) && ((v >> 8) == (v & 0xFF));
 }
 
 static int ws_u16_cmp(const void *a, const void *b) {
@@ -3190,7 +3239,8 @@ int wardensig_tls_clienthello_ex(const uint8_t *p, int len, int is_quic,
         for (int i = 0; i < csc; i++)
             ws_sb_add(bstr, sizeof(bstr), &bu, "%s%04x", i ? "," : "", (unsigned)csort[i]);
         char hb[65] = {0}, hc[65] = {0};
-        ws_sha256_hex((const uint8_t *)bstr, bu, hb);
+        if (bu > 0) ws_sha256_hex((const uint8_t *)bstr, bu, hb);
+        else snprintf(hb, sizeof(hb), "000000000000");
 
         uint16_t esort[128];
         int esc = 0;
@@ -3207,7 +3257,8 @@ int wardensig_tls_clienthello_ex(const uint8_t *p, int len, int is_quic,
             for (int i = 0; i < sgn; i++)
                 ws_sb_add(cstr, sizeof(cstr), &cu, "%s%04x", i ? "," : "", (unsigned)sigalgs[i]);
         }
-        ws_sha256_hex((const uint8_t *)cstr, cu, hc);
+        if (cu > 0) ws_sha256_hex((const uint8_t *)cstr, cu, hc);
+        else snprintf(hc, sizeof(hc), "000000000000");
         snprintf(ja4, ja4len, "%s_%.12s_%.12s", ja4a, hb, hc);
     }
     return 1;
@@ -3503,8 +3554,8 @@ int wardensig_ssh_hassh(const uint8_t *payload, int len, int is_server,
     if (p[5] != 20) return 0; /* SSH_MSG_KEXINIT = 20 */
 
     int off = 6 + 16; /* 4B pkt_len + 1B pad_len + 1B msg_type + 16B cookie */
-    char kex[512] = {0}, enc_c2s[512] = {0}, enc_s2c[512] = {0};
-    char mac_c2s[512] = {0}, mac_s2c[512] = {0};
+    char kex[2048] = {0}, enc_c2s[1024] = {0}, enc_s2c[1024] = {0};
+    char mac_c2s[1024] = {0}, mac_s2c[1024] = {0};
     char cmp_c2s[256] = {0}, cmp_s2c[256] = {0};
 
     if (ws_ssh_read_nl(p, plen, &off, kex, sizeof(kex)) != 0) return 0;
@@ -3794,14 +3845,15 @@ static int ws_der_at(const uint8_t *p, int len, int off,
     if (!p || off < 0 || off + 2 > len) return -1;
     int t = p[off];
     int i = off + 1;
-    int l = p[i++];
-    if (l & 0x80) {
-        int nb = l & 0x7F;
+    uint32_t ul = p[i++];
+    if (ul & 0x80u) {
+        int nb = (int)(ul & 0x7Fu);
         if (nb == 0 || nb > 4 || i + nb > len) return -1;
-        l = 0;
-        for (int k = 0; k < nb; k++) l = (l << 8) | p[i++];
+        ul = 0;
+        for (int k = 0; k < nb; k++) ul = (ul << 8) | (uint32_t)p[i++];
     }
-    if (l < 0 || i + l > len) return -1;
+    if (ul > (uint32_t)(len - i)) return -1;
+    int l = (int)ul;
     if (tag) *tag = t;
     if (voff) *voff = i;
     if (vlen) *vlen = l;
@@ -4416,9 +4468,15 @@ int wardensig_sandbox_alloc(void) {
     return 0;
 }
 void wardensig_sandbox_exchange(void) {
+    pthread_mutex_lock(&g_fb_lock);
+    pthread_mutex_lock(&g_df_lock);
+    pthread_mutex_lock(&g_ja4ssh_lock);
     pthread_mutex_lock(&g_ws_state_lock);
     warden_swap_exchange(g_sandbox_swap, SANDBOX_SWAP_N);
     pthread_mutex_unlock(&g_ws_state_lock);
+    pthread_mutex_unlock(&g_ja4ssh_lock);
+    pthread_mutex_unlock(&g_df_lock);
+    pthread_mutex_unlock(&g_fb_lock);
 }
 void wardensig_sandbox_free(void) {
     if (g_sandbox_swap[0].shadow) free(*(WsFlowbitSlot **)g_sandbox_swap[0].shadow);

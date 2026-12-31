@@ -207,6 +207,9 @@ typedef struct {
     int             alert_med;
     int             alert_low;
     int             alert_fp;
+    int             att_crit, att_high, att_med, att_low;
+    int             vic_crit, vic_high, vic_med, vic_low;
+    int             att_incidents, vic_incidents;
     DossierAlert   *alerts;
     int             alert_count;
     DossierIncident*incidents;

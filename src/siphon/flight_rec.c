@@ -432,6 +432,10 @@ void flight_rec_init(void) {
 
 void flight_rec_cleanup(void) {
     if (!g_fr_inited) return;
+    if (g_fr_listener_registered) {
+        ids_remove_alert_listener(flight_rec_on_alert, NULL);
+        g_fr_listener_registered = 0;
+    }
     g_fr_stop = 1;
     if (g_fr_thread_started) {
         platform_thread_join(g_fr_thread);

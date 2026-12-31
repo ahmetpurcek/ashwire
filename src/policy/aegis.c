@@ -175,6 +175,10 @@ static uint64_t        g_ag_wh_queued = 0;
 static uint64_t        g_ag_wh_sent   = 0;
 static uint64_t        g_ag_wh_failed = 0;
 
+static void ag_fire_candidate_ex(const AegisRule *rule, const char *ip, const char *mac,
+                                 const char *domain, const char *detail,
+                                 const char *gw_ip, const char *local_ip,
+                                 double now_mono, uint64_t alert_seq);
 static void ag_fire_candidate(const AegisRule *rule, const char *ip, const char *mac,
                               const char *domain, const char *detail,
                               const char *gw_ip, const char *local_ip,
@@ -248,36 +252,42 @@ static int ag_sev_rank(const char *sev) {
 static int ag_ci_contains(const char *hay, const char *needle) {
     if (!hay || !needle || !needle[0]) return 0;
     size_t nlen = strlen(needle);
+    int check_left  = isalnum((unsigned char)needle[0]);
+    int check_right = isalnum((unsigned char)needle[nlen - 1]);
     for (const char *p = hay; *p; p++) {
         size_t i = 0;
         while (i < nlen && p[i] &&
                tolower((unsigned char)p[i]) == tolower((unsigned char)needle[i])) {
             i++;
         }
-        if (i == nlen) return 1;
+        if (i == nlen) {
+            int left_ok  = (!check_left || p == hay || !isalnum((unsigned char)p[-1]));
+            int right_ok = (!check_right || !isalnum((unsigned char)p[nlen]));
+            if (left_ok && right_ok) return 1;
+        }
     }
     return 0;
 }
 
 static int ag_glob_ci(const char *pat, const char *str) {
-    while (*pat) {
+    const char *star_p = NULL, *star_s = NULL;
+    while (*str) {
         if (*pat == '*') {
             while (*pat == '*') pat++;
-            if (!*pat) return 1;
-            while (*str) {
-                if (ag_glob_ci(pat, str)) return 1;
-                str++;
-            }
+            star_p = pat;
+            star_s = str;
+        } else if (*pat == '?' || tolower((unsigned char)*pat) == tolower((unsigned char)*str)) {
+            pat++;
+            str++;
+        } else if (star_p) {
+            pat = star_p;
+            str = ++star_s;
+        } else {
             return 0;
         }
-        if (!*str) return 0;
-        if (*pat != '?' &&
-            tolower((unsigned char)*pat) != tolower((unsigned char)*str))
-            return 0;
-        pat++;
-        str++;
     }
-    return *str == '\0';
+    while (*pat == '*') pat++;
+    return *pat == '\0';
 }
 
 /* Virgulle ayrilmis desen listesi eslesmesi: wildcard (*,?) varsa glob,
@@ -430,6 +440,10 @@ static void ag_load_defaults_locked(void) {
 static int ag_is_protected_locked(const char *ip, const char *mac,
                                   const char *gw_ip, const char *local_ip) {
     if (ip && ip[0]) {
+        /* Always protect loopback / unspecified addresses against self-lockout */
+        if (strcmp(ip, "127.0.0.1") == 0 || strcmp(ip, "::1") == 0 ||
+            strcmp(ip, "0.0.0.0") == 0 || strcmp(ip, "::") == 0)
+            return 1;
         if (gw_ip && gw_ip[0] && strcmp(ip, gw_ip) == 0) return 1;
         if (local_ip && local_ip[0] && strcmp(ip, local_ip) == 0) return 1;
     }
@@ -1143,7 +1157,9 @@ int aegis_enqueue_webhook(const AegisEvent *ev) {
 static void ag_process_live_alert(const AgLiveAlertItem *item) {
     if (!item || !g_ag_inited || demo_is_active()) return;
     const IdsGuiAlert *al = &item->alert;
-    if (al->status == IDS_ALERT_STATUS_FALSEPOS || al->status == IDS_ALERT_STATUS_ACK)
+    if (al->status == IDS_ALERT_STATUS_FALSEPOS ||
+        al->status == IDS_ALERT_STATUS_ACK ||
+        al->status == IDS_ALERT_STATUS_RESOLVED)
         return;
 
     AegisRule rules[AEGIS_MAX_RULES];
@@ -1151,6 +1167,10 @@ static void ag_process_live_alert(const AgLiveAlertItem *item) {
     AegisMode mode = AEGIS_MODE_OFF;
     char gw_ip[MAX_IP_LEN], local_ip[MAX_IP_LEN];
     platform_mutex_lock(&g_ag_lock);
+    if (item->seq > 0 && item->seq <= g_ag_last_alert_seq) {
+        platform_mutex_unlock(&g_ag_lock);
+        return; /* Already processed by aegis_tick() or earlier live event */
+    }
     mode = g_ag_mode;
     rn = g_ag_rule_n;
     if (rn > 0) memcpy(rules, g_ag_rules, (size_t)rn * sizeof(AegisRule));
@@ -1196,7 +1216,8 @@ static void ag_process_live_alert(const AgLiveAlertItem *item) {
         snprintf(det, sizeof(det), "%.56s (%.15s, %%%u) -> %.45s:%u",
                  al->sig_name, al->severity, al->confidence,
                  al->dst_ip[0] ? al->dst_ip : "-", al->dst_port);
-        ag_fire_candidate(&rules[r], offender, offender_mac, "", det, gw_ip, local_ip, now_mono);
+        ag_fire_candidate_ex(&rules[r], offender, offender_mac, "", det, gw_ip, local_ip, now_mono,
+                             al->alert_seq ? al->alert_seq : item->seq);
         matched_any = 1;
     }
     platform_mutex_lock(&g_ag_lock);
@@ -1510,6 +1531,10 @@ void aegis_init(void) {
 
 void aegis_cleanup(void) {
     if (!g_ag_inited) return;
+    if (g_ag_listener_reg) {
+        ids_remove_alert_listener(ag_on_live_alert, NULL);
+        g_ag_listener_reg = 0;
+    }
     pthread_mutex_lock(&g_ag_q_mu);
     g_ag_worker_run = 0;
     pthread_cond_broadcast(&g_ag_q_cv);
@@ -1518,10 +1543,27 @@ void aegis_cleanup(void) {
         pthread_join(g_ag_worker_thr, NULL);
         g_ag_worker_live = 0;
     }
-    g_ag_listener_reg = 0;
     if (!demo_is_active()) aegis_save_config();
     platform_mutex_destroy(&g_ag_lock);
     g_ag_inited = 0;
+}
+
+void aegis_on_alert_falsepos(uint64_t alert_seq) {
+    if (!g_ag_inited || alert_seq == 0) return;
+    AegisEvent cancelled[16];
+    int cn = 0;
+    platform_mutex_lock(&g_ag_lock);
+    for (int i = 0; i < g_ag_event_n; i++) {
+        if (g_ag_events[i].status == AEGIS_EV_PENDING &&
+            g_ag_events[i].alert_seq == alert_seq) {
+            g_ag_events[i].status = AEGIS_EV_REJECTED;
+            snprintf(g_ag_events[i].outcome, sizeof(g_ag_events[i].outcome),
+                     "Cancelled: alert marked False Positive");
+            if (cn < 16) cancelled[cn++] = g_ag_events[i];
+        }
+    }
+    platform_mutex_unlock(&g_ag_lock);
+    for (int i = 0; i < cn; i++) ag_persist_event_sqlite(&cancelled[i]);
 }
 
 void aegis_set_watchlist_hooks(AegisWatchlistHasFn has_fn, AegisWatchlistFn set_fn) {
@@ -1850,10 +1892,10 @@ void aegis_refresh_baseline(const ScanResults *scan) {
 }
 
 /* ===== Tetikleyici Isleme (Aday Olayi Mod'a Gore Yurutur) ===== */
-static void ag_fire_candidate(const AegisRule *rule, const char *ip, const char *mac,
-                              const char *domain, const char *detail,
-                              const char *gw_ip, const char *local_ip,
-                              double now_mono) {
+static void ag_fire_candidate_ex(const AegisRule *rule, const char *ip, const char *mac,
+                                 const char *domain, const char *detail,
+                                 const char *gw_ip, const char *local_ip,
+                                 double now_mono, uint64_t alert_seq) {
     if (!rule || !ip || !ip[0]) return;
 
     char cool_key[96];
@@ -1866,6 +1908,7 @@ static void ag_fire_candidate(const AegisRule *rule, const char *ip, const char 
     AegisMode mode = AEGIS_MODE_OFF;
     AegisEvent ev;
     memset(&ev, 0, sizeof(ev));
+    ev.alert_seq = alert_seq;
 
     platform_mutex_lock(&g_ag_lock);
     mode = g_ag_mode;
@@ -1955,6 +1998,13 @@ static void ag_fire_candidate(const AegisRule *rule, const char *ip, const char 
     ev.id = ag_push_event_locked(&ev);
     platform_mutex_unlock(&g_ag_lock);
     ag_persist_event_sqlite(&ev);
+}
+
+static void ag_fire_candidate(const AegisRule *rule, const char *ip, const char *mac,
+                              const char *domain, const char *detail,
+                              const char *gw_ip, const char *local_ip,
+                              double now_mono) {
+    ag_fire_candidate_ex(rule, ip, mac, domain, detail, gw_ip, local_ip, now_mono, 0);
 }
 
 /* ===== Yardimci: hedef kapsam kontrolu + scan icinden IP->MAC bul ===== */
@@ -2081,7 +2131,8 @@ void aegis_tick(const ScanResults *scan) {
                 if (al->alert_seq > max_seen) max_seen = al->alert_seq;
             }
             if (al->status == IDS_ALERT_STATUS_FALSEPOS ||
-                al->status == IDS_ALERT_STATUS_ACK) continue;
+                al->status == IDS_ALERT_STATUS_ACK ||
+                al->status == IDS_ALERT_STATUS_RESOLVED) continue;
             int sev = ag_sev_rank(al->severity);
             const char *offender = al->src_ip[0] ? al->src_ip : al->dst_ip;
             if (!offender || !offender[0]) continue;
@@ -2102,7 +2153,7 @@ void aegis_tick(const ScanResults *scan) {
                 snprintf(det, sizeof(det), "%.56s (%.15s, %%%u) -> %.45s:%u",
                          al->sig_name, al->severity, al->confidence,
                          al->dst_ip[0] ? al->dst_ip : "-", al->dst_port);
-                ag_fire_candidate(&rules[r], offender, mac, "", det, gw_ip, local_ip, now_mono);
+                ag_fire_candidate_ex(&rules[r], offender, mac, "", det, gw_ip, local_ip, now_mono, al->alert_seq);
             }
         }
         if (max_seen > wm) {

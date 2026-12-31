@@ -424,6 +424,14 @@ static void dissect_ipv4(PacketRecord *pkt, const u_char *data, int len, int bas
     int ip_pay = (total_len >= ihl) ? (total_len - ihl) : remaining;
     if (ip_pay > remaining) ip_pay = remaining;
 
+    int frag_off = ((data[6] & 0x1F) << 8) | data[7];
+    if (frag_off != 0) {
+        strncpy(pkt->protocol, "IPv4", sizeof(pkt->protocol) - 1);
+        snprintf(pkt->info, sizeof(pkt->info), "%s → %s IPv4 fragment (offset %d)",
+                 pkt->src_ip, pkt->dst_ip, frag_off * 8);
+        return;
+    }
+
     switch (proto) {
         case 1:  dissect_icmp(pkt, data + ihl, ip_pay, next_off); break;
         case 6:  dissect_tcp(pkt, data + ihl, ip_pay, next_off, ip_pay); break;
@@ -781,7 +789,7 @@ static void dissect_tcp(PacketRecord *pkt, const u_char *data, int len, int base
             dissect_smtp(pkt, app, payload_len, app_off);
         else if (sport == 110 || dport == 110)
             dissect_pop3(pkt, app, payload_len, app_off);
-        else if (sport == 143 || dport == 143 || sport == 993 || dport == 993)
+        else if (sport == 143 || dport == 143)
             dissect_imap(pkt, app, payload_len, app_off);
         else if (sport == 53 || dport == 53)
             dissect_dns_tcp(pkt, app, payload_len, app_off);
@@ -3879,7 +3887,8 @@ static void *arp_spoof_loop(void *arg) {
     (void)arg;
     g_spoof_thread_alive = 1;
 
-    int raw_fd = socket(AF_PACKET, SOCK_RAW, htons(ETH_P_ARP));
+    /* TX-only AF_PACKET socket: protocol 0 avoids queueing RX packets in kernel buffer */
+    int raw_fd = socket(AF_PACKET, SOCK_RAW, 0);
     if (raw_fd < 0) {
         fprintf(stderr, "[ARP_SPOOF] Raw socket acilamadi\n");
         g_arp_spoof_running = 0;
@@ -4419,7 +4428,9 @@ static void ndp_send_na(int raw_fd, const char *iface,
 
 /* Zehirleme dongusu: kilidi kendisi alir, arp_spoof_loop her 1 sn cagirir */
 static void ndp_poison_cycle(int raw_fd, const char *iface) {
-    if (raw_fd < 0 || !g_gateway_v6_valid || !g_my_mac[0]) return;
+    int my_mac_zero = 1;
+    for (int i = 0; i < 6; i++) if (g_my_mac[i]) { my_mac_zero = 0; break; }
+    if (raw_fd < 0 || !g_gateway_v6_valid || my_mac_zero) return;
     int single_mode = (g_spoof_target_ip[0] != '\0');
     platform_mutex_lock(&g_spoof_lock);
     if (single_mode) {

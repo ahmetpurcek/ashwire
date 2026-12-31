@@ -1,6 +1,7 @@
 /*
  * scope_manager.c — Thread-Safe Watchlist Scope & Capture Orchestrator
  */
+#include "arp_block.h"
 #include "scope_manager.h"
 #include "agent_server.h"
 #include "app_config.h"
@@ -326,6 +327,8 @@ int scope_redirect_targets(const ScanResults *scan, CapturePolicy pol, Device *o
     for (int i = 0; scan && i < scan->device_count && n < MAX_DEVICES; i++) {
         const Device *d = &scan->devices[i];
         if (!strcmp(d->ip, scan->gateway_ip) || !strcmp(d->ip, scan->local_ip)) continue;
+        /* Never ARP-redirect quarantined hosts (would undo ARP-block blackhole every 1s) */
+        if (arp_block_is_blocked(d->ip)) continue;
         int want = redirect_target(d->ip, pol);
         if (!want) continue;
         if (out && want == 2) {   /* moves the first of the others to the end */

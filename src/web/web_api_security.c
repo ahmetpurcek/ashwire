@@ -244,8 +244,20 @@ static int handle_warden(struct mg_connection *conn, const WebReqCtx *ctx) {
         int use_seq = (strcmp(by, "seq") == 0);
         int updated = 0;
         int bad_status = 0;
-        if (ai_json_obj_get(body, "status")) {
-            int st_val = ai_json_obj_int(body, "status", -1);
+        int st_val = -1;
+        const AiJsonVal *st_field = ai_json_obj_get(body, "status");
+        if (st_field) {
+            st_val = ai_json_obj_int(body, "status", -1);
+            if (st_val < 0) {
+                const char *st_s = ai_json_obj_str(body, "status");
+                if (st_s && st_s[0]) {
+                    if (strcasecmp(st_s, "new") == 0) st_val = IDS_ALERT_STATUS_NEW;
+                    else if (strcasecmp(st_s, "reviewing") == 0) st_val = IDS_ALERT_STATUS_REVIEWING;
+                    else if (strcasecmp(st_s, "ack") == 0 || strcasecmp(st_s, "acknowledged") == 0) st_val = IDS_ALERT_STATUS_ACK;
+                    else if (strcasecmp(st_s, "false_positive") == 0 || strcasecmp(st_s, "falsepos") == 0 || strcasecmp(st_s, "fp") == 0) st_val = IDS_ALERT_STATUS_FALSEPOS;
+                    else if (strcasecmp(st_s, "resolved") == 0 || strcasecmp(st_s, "closed") == 0) st_val = IDS_ALERT_STATUS_RESOLVED;
+                }
+            }
             if (st_val < IDS_ALERT_STATUS_NEW || st_val > IDS_ALERT_STATUS_RESOLVED) {
                 bad_status = 1;
             } else {
@@ -258,8 +270,28 @@ static int handle_warden(struct mg_connection *conn, const WebReqCtx *ctx) {
             updated |= use_seq ? ids_set_alert_note_by_seq((uint64_t)raw_id, note)
                                : ids_set_alert_note((int)raw_id, note);
         }
+        int want_suppress = ai_json_obj_bool(body, "suppress", 0);
+        char sup_sig[64] = "", sup_ip[46] = "";
+        if (!bad_status && updated && want_suppress && st_val == IDS_ALERT_STATUS_FALSEPOS && ctx->is_admin) {
+            IdsGuiAlert *sn = (IdsGuiAlert *)calloc(IDS_MAX_GUI_ALERTS, sizeof(*sn));
+            if (sn) {
+                int n = ids_get_alerts_snapshot(sn, IDS_MAX_GUI_ALERTS);
+                for (int i = 0; i < n; i++) {
+                    if ((use_seq && sn[i].alert_seq == (uint64_t)raw_id) ||
+                        (!use_seq && i == (int)raw_id)) {
+                        snprintf(sup_sig, sizeof(sup_sig), "%s", sn[i].sig_name);
+                        snprintf(sup_ip, sizeof(sup_ip), "%s", sn[i].src_ip);
+                        break;
+                    }
+                }
+                free(sn);
+            }
+        }
         ai_json_free(body);
         if (bad_status) return web_send_error(conn, 400, "Invalid triage status (must be 0..4)");
+        if (sup_sig[0] || sup_ip[0]) {
+            ids_suppress_add(sup_sig, sup_ip, "", "Marked False Positive via triage");
+        }
         web_auth_audit(&ctx->session, ctx->client_ip, "warden.alert_triage", id_str, "", updated ? 200 : 404);
         if (!updated) return web_send_error(conn, 404, "Alert not found");
         return web_send_ok(conn, "Alert updated");

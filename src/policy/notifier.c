@@ -312,6 +312,7 @@ static int send_syslog_cef(const NotifierConfig *c, const NotifItem *it) {
         "CEF:0|Ashwire|AshwireSOC|1.0|%d|%s|%d|src=%s dst=%s msg=%s\n",
         ts_iso, (int)it->kind, htitle, sev_num, esrc, edst, edet);
     if (mlen <= 0) return -1;
+    if ((size_t)mlen >= sizeof(msg)) mlen = (int)(sizeof(msg) - 1);
 
     char pstr[16];
     snprintf(pstr, sizeof(pstr), "%d", c->syslog_port);
@@ -340,8 +341,24 @@ static int send_syslog_cef(const NotifierConfig *c, const NotifItem *it) {
     return ok;
 }
 
+static int notif_jsonl_path_allowed(const char *path) {
+    if (!path || !path[0]) return 0;
+    if (strstr(path, "..") != NULL) return 0;
+    /* Restrict JSONL writes to Ashwire data/config/log dirs or /tmp to prevent arbitrary root file overwrite */
+    char d1[256] = "", d2[256] = "";
+    if (ash_data_dir(d1, sizeof(d1)) == 0 && d1[0] && strncmp(path, d1, strlen(d1)) == 0 &&
+        (path[strlen(d1)] == '/' || path[strlen(d1)] == '\0'))
+        return 1;
+    if (ash_config_dir(d2, sizeof(d2)) == 0 && d2[0] && strncmp(path, d2, strlen(d2)) == 0 &&
+        (path[strlen(d2)] == '/' || path[strlen(d2)] == '\0'))
+        return 1;
+    if (strncmp(path, "/tmp/", 5) == 0 || strncmp(path, "/var/log/ashwire/", 17) == 0)
+        return 1;
+    return 0;
+}
+
 static int append_jsonl(const NotifierConfig *c, const NotifItem *it) {
-    if (!c->jsonl_path[0]) return -1;
+    if (!notif_jsonl_path_allowed(c->jsonl_path)) return -1;
     /* Rotate if > 10 MB */
     struct stat st;
     if (stat(c->jsonl_path, &st) == 0 && st.st_size > 10 * 1024 * 1024) {
@@ -487,6 +504,10 @@ static int send_smtp_alert(const NotifierConfig *c, const NotifItem *it) {
         ssl_ptr = ssl;
         if (smtp_rw_send(fd, ssl_ptr, "EHLO ashwire.local\r\n", 20) != 0) goto done;
         if (smtp_rw_read(fd, ssl_ptr, buf, sizeof(buf)) != 250) goto done;
+    } else if (c->smtp_user[0] && c->smtp_pass[0] && port != 25 &&
+               strcmp(c->smtp_host, "127.0.0.1") != 0 && strcmp(c->smtp_host, "localhost") != 0) {
+        /* Refuse to send SMTP credentials in cleartext over remote submission ports (STARTTLS strip protection) */
+        goto done;
     }
 #endif
 
@@ -539,7 +560,9 @@ static int send_smtp_alert(const NotifierConfig *c, const NotifItem *it) {
         "From: <%s>\r\nTo: <%s>\r\nSubject: [Ashwire %s] %s\r\n\r\n"
         "Severity: %s\r\nSource: %s -> Target: %s\r\nDetail: %s\r\n.\r\n",
         sfrom, sto, ssev, stitle, ssev, ssrc, sdst, sdet);
-    if (bl <= 0 || smtp_rw_send(fd, ssl_ptr, body, (size_t)bl) != 0) goto done;
+    if (bl <= 0) goto done;
+    if ((size_t)bl >= sizeof(body)) bl = (int)(sizeof(body) - 1);
+    if (smtp_rw_send(fd, ssl_ptr, body, (size_t)bl) != 0) goto done;
     if (smtp_rw_read(fd, ssl_ptr, buf, sizeof(buf)) == 250) ok = 0;
     smtp_rw_send(fd, ssl_ptr, "QUIT\r\n", 6);
 

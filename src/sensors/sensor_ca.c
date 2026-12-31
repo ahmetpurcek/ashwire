@@ -416,15 +416,16 @@ static int ca_ensure_root_and_server_locked(void) {
     return 0;
 }
 
-static void ca_record_cert_locked(const char *serial, const char *cn, time_t now, time_t exp) {
+static int ca_record_cert_locked(const char *serial, const char *cn, time_t now, time_t exp) {
     if (g_cert_count >= SENSOR_CA_MAX_CERTS) {
-        /* One that expired is refused anyway. The record of a revoked one is what keeps it out. */
+        /* One that expired is refused anyway. Never evict an unexpired revoked cert (fail closed). */
         int drop = -1, valid = -1;
         for (int i = 0; i < g_cert_count && drop < 0; i++) {
             if (g_certs[i].expires_at < now) drop = i;
             else if (valid < 0 && !g_certs[i].revoked) valid = i;
         }
-        if (drop < 0) drop = valid < 0 ? 0 : valid;
+        if (drop < 0) drop = valid;
+        if (drop < 0) return -1; /* Registry full of active revoked certificates */
         memmove(&g_certs[drop], &g_certs[drop + 1], sizeof(SensorCertRecord) * (size_t)(g_cert_count - 1 - drop));
         g_cert_count--;
         ca_index_locked();
@@ -437,6 +438,7 @@ static void ca_record_cert_locked(const char *serial, const char *cn, time_t now
     r->expires_at = exp;
     if (g_cert_ix.bucket) slotidx_take(&g_cert_ix, ca_serial_hash(r->serial));
     ca_save_registry_locked();
+    return 0;
 }
 #endif
 
@@ -600,6 +602,15 @@ int sensor_ca_sign_csr(const char *agent_cn, const char *csr_pem,
         X509_REQ_free(req);
         return -1;
     }
+    /* Enforce minimum public key strength (reject weak RSA/DSA < 2048 or EC < 256) */
+    int ktype = EVP_PKEY_base_id(pub);
+    int kbits = EVP_PKEY_bits(pub);
+    if (((ktype == EVP_PKEY_RSA || ktype == EVP_PKEY_DSA) && kbits < 2048) ||
+        (ktype == EVP_PKEY_EC && kbits < 256)) {
+        EVP_PKEY_free(pub);
+        X509_REQ_free(req);
+        return -1;
+    }
 
     char cn[64] = "";
     if (agent_cn && agent_cn[0]) {
@@ -626,8 +637,8 @@ int sensor_ca_sign_csr(const char *agent_cn, const char *csr_pem,
                 if (serial_out && ser_sz)
                     snprintf(serial_out, ser_sz, "%s", ser);
                 time_t now = time(NULL);
-                ca_record_cert_locked(ser, cn, now, now + valid_sec);
-                rc = 0;
+                if (ca_record_cert_locked(ser, cn, now, now + valid_sec) == 0)
+                    rc = 0;
             }
             X509_free(cert);
         }
@@ -671,8 +682,8 @@ int sensor_ca_issue_client_cert(const char *agent_cn,
                 if (serial_out && ser_sz)
                     snprintf(serial_out, ser_sz, "%s", ser);
                 time_t now = time(NULL);
-                ca_record_cert_locked(ser, cn, now, now + valid_sec);
-                rc = 0;
+                if (ca_record_cert_locked(ser, cn, now, now + valid_sec) == 0)
+                    rc = 0;
             }
             X509_free(cert);
         }
@@ -710,6 +721,9 @@ int sensor_ca_revoke(const char *serial_or_cn, const char *reason) {
             g_certs[i].revoked_at = now;
             snprintf(g_certs[i].reason, sizeof(g_certs[i].reason), "%.63s",
                      (reason && reason[0]) ? reason : "Revoked by administrator");
+            for (char *rp = g_certs[i].reason; *rp; rp++) {
+                if (*rp == '\t' || *rp == '\r' || *rp == '\n') *rp = ' ';
+            }
             hit++;
         }
     }

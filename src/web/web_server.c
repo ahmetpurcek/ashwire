@@ -754,11 +754,12 @@ void web_server_stop(void) {
     g_ws_info.running = 0;
     platform_mutex_unlock(&g_srv_lock);
 
-    web_ws_cleanup();
+    /* Stop CivetWeb worker threads BEFORE destroying WebSocket locks/state */
     if (ctx) {
         mg_stop(ctx);
         mg_exit_library();
     }
+    web_ws_cleanup();
 }
 
 int web_server_is_running(void) {

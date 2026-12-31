@@ -239,9 +239,12 @@ static int at_is_multicast_or_bcast(const char *ip) {
     if (!ip || !ip[0]) return 1;
     uint32_t v = 0;
     if (at_parse_ipv4_u32(ip, &v)) {
-        unsigned a = (v >> 24) & 0xFF, d = v & 0xFF;
+        unsigned a = (v >> 24) & 0xFF, b = (v >> 16) & 0xFF, d = v & 0xFF;
         if (a == 0 || a >= 224) return 1;
-        if (d == 255 || v == 0xFFFFFFFFu) return 1;
+        if (v == 0xFFFFFFFFu) return 1;
+        /* Only treat .255 as directed broadcast on private RFC1918 /24 ranges, NOT public /22-/16 IPs */
+        if (d == 255 && (a == 10 || (a == 192 && b == 168) || (a == 172 && b >= 16 && b <= 31)))
+            return 1;
         return 0;
     }
     struct in6_addr in6;
@@ -640,9 +643,9 @@ static const AtBuiltinGeo k_builtin_geo[] = {
     { "101.0.0.0/8",    "AP", "Asia-Pacific",  "APNIC",             "APNIC" },
     { "103.0.0.0/8",    "AP", "Asia-Pacific",  "APNIC",             "APNIC" },
     { "177.0.0.0/8",    "BR", "South America", "LACNIC",            "LACNIC" },
-    { "186.0.0.0/7",    "SA", "South America", "LACNIC",            "LACNIC" },
+    { "186.0.0.0/7",    "LACNIC", "South America", "LACNIC",        "LACNIC" },
     { "41.0.0.0/8",     "ZA", "Africa",        "AFRINIC",           "AFRINIC" },
-    { "102.0.0.0/8",    "AF", "Africa",        "AFRINIC",           "AFRINIC" },
+    { "102.0.0.0/8",    "AFRINIC", "Africa",   "AFRINIC",           "AFRINIC" },
     { "12.0.0.0/6",     "US", "North America", "ARIN",              "ARIN" },
     { "64.0.0.0/5",     "US", "North America", "ARIN",              "ARIN" },
     { "72.0.0.0/6",     "US", "North America", "ARIN",              "ARIN" },

@@ -90,6 +90,7 @@ typedef struct {
     char        username[32];
     char        evidence_pcap[128];
     uint8_t     text_changed;  /* description is newer than the stored record */
+    long long   db_id;         /* SQLite warden_alerts.id primary key (0 if unpersisted) */
 } IdsGuiAlert;
 
 /* ---  Kanıt bitleri (IDS_EV_*) --- */
@@ -170,7 +171,9 @@ void     ids_register_alert_cb(ids_alert_cb_t cb, void *user);
 /* Sprint 3: ek uyari dinleyicisi (fligt recorder / kanit PCAP). Mevcut
  * tekli callback'i ezmez; en fazla 4 ek listener. 0 = eklendi, -1 = dolu. */
 int      ids_add_alert_listener(ids_alert_cb_t cb, void *user);
+void     ids_remove_alert_listener(ids_alert_cb_t cb, void *user);
 uint64_t ids_alert_seq(void);
+uint64_t ids_alert_revision(void);
 uint64_t ids_restored_max_seq(void);
 /* Harici kural + IOC dosyalarini yeniden yukler; guncel kural sayisini doner */
 int      ids_rules_reload(void);

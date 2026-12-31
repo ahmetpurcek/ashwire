@@ -274,7 +274,7 @@ static unsigned ws_any_subscribed_mask(void) {
 static void *ws_broadcaster_fn(void *arg) {
     (void)arg;
     int tick = 0;
-    uint64_t prev_alerts = 0;
+    uint64_t prev_rev = ids_alert_revision();
     int prev_dev_cnt = -1;
     int prev_scan = 0;
     int prev_aegis_pending = -1, prev_aegis_active = -1;
@@ -287,12 +287,14 @@ static void *ws_broadcaster_fn(void *arg) {
 
         unsigned active_mask = ws_any_subscribed_mask();
 
-        /* 1) WARDEN alerts delta */
-        uint64_t cur_alerts = ids_alert_seq();
-        if (cur_alerts != prev_alerts) {
-            prev_alerts = cur_alerts;
-            char p[128];
-            snprintf(p, sizeof(p), "{\"total_alerts\":%llu}", (unsigned long long)prev_alerts);
+        /* 1) WARDEN alerts delta (new alerts, triage/FP/note/delete, suppression changes) */
+        uint64_t cur_rev = ids_alert_revision();
+        if (cur_rev != prev_rev) {
+            prev_rev = cur_rev;
+            uint64_t cur_seq = ids_alert_seq();
+            char p[160];
+            snprintf(p, sizeof(p), "{\"total_alerts\":%llu,\"revision\":%llu}",
+                     (unsigned long long)cur_seq, (unsigned long long)cur_rev);
             web_ws_publish(WS_CH_ALERTS, "alerts_updated", p);
         }
 
@@ -418,7 +420,7 @@ static void *ws_broadcaster_fn(void *arg) {
             int revoke = 0;
             if (conn && need_auth_check) {
                 StorageWebSession sess;
-                if (!sid_copy[0] || web_auth_verify_session(sid_copy, &sess) != 0)
+                if (!sid_copy[0] || web_auth_verify_session_readonly(sid_copy, &sess) != 0)
                     revoke = 1;
             }
             int write_failed = 0;

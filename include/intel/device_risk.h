@@ -14,8 +14,10 @@
 typedef struct {
     int      attack_score;                    /* WARDEN host score, 0-100 */
     uint32_t ids_flags;                       /* IDS_F_* */
-    int      alert_crit, alert_high, alert_med, alert_low;   /* without dismissed ones */
-    int      incidents;
+    int      alert_crit, alert_high, alert_med, alert_low;   /* alerts caused by this device (src) */
+    int      incidents;                       /* incidents where this device is attacker */
+    int      victim_crit, victim_high, victim_med, victim_low; /* alerts targeting this device (dst) */
+    int      victim_incidents;                /* incidents where this device is victim */
     int      vuln_crit, vuln_high, vuln_med, vuln_low;
     float    max_cvss;
     int      port_points;                     /* portscan_port_points() of the open ports */

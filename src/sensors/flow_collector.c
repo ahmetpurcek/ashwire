@@ -41,6 +41,7 @@ typedef struct {
     uint16_t   template_id;
     uint16_t   field_count;
     uint16_t   record_len;
+    int        has_varlen;   /* 1 if any IPFIX field has length 0xFFFF */
     int        options;      /* describes the exporter (sampling rate), not flows */
     FcTplField fields[FC_MAX_TPL_FIELDS];
     time_t     updated_at;
@@ -595,6 +596,7 @@ static int fc_parse_nf9_ipfix(int is_ipfix, const char *exporter,
                 tmp.template_id = tid;
                 tmp.updated_at = time(NULL);
                 int valid = 1;
+                uint32_t rec_len = 0;
                 for (uint16_t fi = 0; fi < fcnt; fi++) {
                     if (p + 4 > set_rem) { valid = 0; break; }
                     uint16_t ftype = rd16(set_data + p);
@@ -607,15 +609,25 @@ static int fc_parse_nf9_ipfix(int is_ipfix, const char *exporter,
                         ftype = 0xFFFFu;       /* a vendor's own number, not the standard one */
                     }
                     if (!is_ipfix && fi < scope) ftype = 0xFFFFu;
-                    if (flen == 0xFFFFu) valid = 0;     /* variable length: not supported */
+                    if (flen == 0xFFFFu) {
+                        if (!is_ipfix) valid = 0;
+                        else tmp.has_varlen = 1;
+                    } else {
+                        rec_len += flen;
+                        if (rec_len > 65535u) { valid = 0; break; }
+                    }
                     if (tmp.field_count < FC_MAX_TPL_FIELDS) {
                         tmp.fields[tmp.field_count].type = ftype;
                         tmp.fields[tmp.field_count].length = flen;
                         tmp.field_count++;
+                    } else if (tmp.has_varlen) {
+                        /* Cannot safely skip trailing varlen fields past FC_MAX_TPL_FIELDS */
+                        valid = 0;
+                        break;
                     }
-                    tmp.record_len = (uint16_t)(tmp.record_len + flen);
                 }
-                if (valid && tmp.record_len > 0) {
+                tmp.record_len = (uint16_t)rec_len;
+                if (valid && (tmp.record_len > 0 || tmp.has_varlen)) {
                     platform_mutex_lock(&g_fc_lock);
                     FcTemplate *dst = fc_alloc_tpl_locked(exp_key, source_id, tid);
                     if (dst) *dst = tmp;
@@ -632,18 +644,33 @@ static int fc_parse_nf9_ipfix(int is_ipfix, const char *exporter,
             uint32_t exp_rate = fc_sampling_locked(exp_key, 0);
             platform_mutex_unlock(&g_fc_lock);
 
-            if (found && tpl.record_len > 0) {
+            if (found && (tpl.record_len > 0 || tpl.has_varlen)) {
                 size_t p = 0;
-                while (p + tpl.record_len <= set_rem) {
+                while (p < set_rem && (!tpl.has_varlen ? (p + tpl.record_len <= set_rem) : (p + tpl.record_len < set_rem))) {
                     const uint8_t *rec = set_data + p;
+                    size_t rec_avail = set_rem - p;
                     size_t fp = 0;
+                    int rec_bad = 0;
                     FcFlow f = {.flags = -1, .pkts = 1};
                     uint64_t in = 0, out = 0, total = 0, boot_ms = 0;
                     uint64_t first_up = 0, last_up = 0, first_ms = 0, last_ms = 0, interval = 0, space = 0;
                     for (uint16_t fi = 0; fi < tpl.field_count; fi++) {
                         uint16_t ft = tpl.fields[fi].type;
                         uint16_t fl = tpl.fields[fi].length;
-                        if (fp + fl > tpl.record_len) break;
+                        if (fl == 0xFFFFu) {
+                            /* RFC 7011 §7 variable-length information element */
+                            if (fp + 1 > rec_avail) { rec_bad = 1; break; }
+                            uint16_t vlen = rec[fp++];
+                            if (vlen == 255u) {
+                                if (fp + 2 > rec_avail) { rec_bad = 1; break; }
+                                vlen = rd16(rec + fp);
+                                fp += 2;
+                            }
+                            if (fp + vlen > rec_avail) { rec_bad = 1; break; }
+                            fp += vlen;
+                            continue;
+                        }
+                        if (fp + fl > rec_avail) { rec_bad = 1; break; }
                         const uint8_t *fv = rec + fp;
                         fp += fl;
                         if (ft == 8 && fl == 4) inet_ntop(AF_INET, fv, f.src, sizeof(f.src));
@@ -674,6 +701,9 @@ static int fc_parse_nf9_ipfix(int is_ipfix, const char *exporter,
                             default: break;
                         }
                     }
+                    if (rec_bad) break;
+                    size_t step = tpl.has_varlen ? fp : (size_t)tpl.record_len;
+                    if (step == 0) break;
                     if (interval && space) f.rate = (uint32_t)((interval + space) / interval);
                     if (tpl.options) {
                         if (f.rate) {
@@ -681,7 +711,7 @@ static int fc_parse_nf9_ipfix(int is_ipfix, const char *exporter,
                             exp_rate = fc_sampling_locked(exp_key, f.rate);
                             platform_mutex_unlock(&g_fc_lock);
                         }
-                        p += tpl.record_len;
+                        p += step;
                         continue;
                     }
                     if (!f.rate) f.rate = exp_rate;
@@ -702,7 +732,7 @@ static int fc_parse_nf9_ipfix(int is_ipfix, const char *exporter,
                         fc_emit_flow(is_ipfix ? "ipfix" : "netflow", exporter, &f);
                         parsed++;
                     }
-                    p += tpl.record_len;
+                    p += step;
                 }
             }
         }
@@ -718,10 +748,14 @@ static int fc_parse_nf9_ipfix(int is_ipfix, const char *exporter,
 
 /* ---------- sFlow v5 Parser (Raw Sampled Ethernet Header) ---------- */
 static int fc_parse_sflow5(const char *exporter, const uint8_t *buf, size_t len) {
-    if (len < 28) return 0;
+    if (len < 24) return 0;
     if (rd32(buf) != 5) return 0; /* sFlow version 5 */
     uint32_t addr_type = rd32(buf + 4);
-    size_t off = 8 + (addr_type == 2 ? 16 : 4); /* agent IP */
+    size_t addr_len = 0;
+    if (addr_type == 1) addr_len = 4;       /* IPv4 */
+    else if (addr_type == 2) addr_len = 16; /* IPv6 */
+    else if (addr_type != 0) return 0;      /* invalid address type */
+    size_t off = 8 + addr_len;              /* agent IP */
     if (off + 16 > len) return 0;
     /* sub_agent_id (4), seq (4), uptime (4), num_samples (4) */
     uint32_t num_samples = rd32(buf + off + 12);

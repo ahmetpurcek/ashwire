@@ -68,6 +68,7 @@ static fn_changes_t      p_changes = NULL;
 
 static sqlite3          *g_db = NULL;
 static char              g_db_path[512] = "";
+static char              g_network_id[64] = "";
 static int               g_in_memory = 0;
 static platform_mutex_t  g_st_lock;
 static int               g_st_lock_init = 0;
@@ -188,7 +189,8 @@ static int init_schema_locked(void) {
         "  sensor_id TEXT DEFAULT 'local',"
         "  process_name TEXT DEFAULT '',"
         "  process_pid INTEGER DEFAULT 0,"
-        "  username TEXT DEFAULT ''"
+        "  username TEXT DEFAULT '',"
+        "  network_id TEXT DEFAULT ''"
         ");"
         "CREATE INDEX IF NOT EXISTS idx_wa_ts ON warden_alerts(ts);"
         "CREATE INDEX IF NOT EXISTS idx_wa_sig_src ON warden_alerts(sig_name, src_ip, dst_ip);"
@@ -394,7 +396,8 @@ static int init_schema_locked(void) {
         "ALTER TABLE web_users ADD COLUMN last_login INTEGER DEFAULT 0;",
         "ALTER TABLE web_users ADD COLUMN totp_secret TEXT DEFAULT '';",
         "ALTER TABLE web_users ADD COLUMN totp_last INTEGER DEFAULT 0;",
-        "ALTER TABLE aegis_events ADD COLUMN webhook_auth TEXT DEFAULT '';"
+        "ALTER TABLE aegis_events ADD COLUMN webhook_auth TEXT DEFAULT '';",
+        "ALTER TABLE warden_alerts ADD COLUMN network_id TEXT DEFAULT '';"
     };
     for (unsigned i = 0; i < sizeof(migrations) / sizeof(migrations[0]); i++) {
         char *err = NULL;
@@ -666,6 +669,7 @@ void storage_cleanup(void) {
         p_close(g_db);
         g_db = NULL;
     }
+    g_network_id[0] = '\0';
     platform_mutex_unlock(&g_st_lock);
 }
 
@@ -707,6 +711,22 @@ void storage_get_stats(StorageStats *out) {
     platform_mutex_unlock(&g_st_lock);
 }
 
+static int st_is_generic_vendor(const char *v) {
+    if (!v || !v[0]) return 1;
+    return strcasecmp(v, "Unknown") == 0 ||
+           strcasecmp(v, "Bilinmiyor") == 0 ||
+           strcasecmp(v, "Private / Randomized MAC") == 0 ||
+           strcasecmp(v, "Yerel / Rastgele MAC") == 0;
+}
+
+static int st_is_generic_type(const char *t) {
+    if (!t || !t[0]) return 1;
+    return strcasecmp(t, "Bilinmeyen") == 0 ||
+           strcasecmp(t, "Bilinmeyen Cihaz") == 0 ||
+           strcasecmp(t, "Unknown") == 0 ||
+           strcasecmp(t, "Not identified") == 0;
+}
+
 int storage_upsert_device(const char *mac, const char *ip, const char *hostname,
                           const char *vendor, const char *os_guess,
                           const char *device_type, time_t seen_at) {
@@ -745,6 +765,9 @@ int storage_upsert_device(const char *mac, const char *ip, const char *hostname,
             p_finalize(st);
         }
     } else {
+        /* Never overwrite an informative saved vendor/device_type with generic placeholders */
+        const char *upd_vendor = st_is_generic_vendor(vendor) ? "" : vendor;
+        const char *upd_type   = st_is_generic_type(device_type) ? "" : device_type;
         if (p_prepare(g_db,
                 "UPDATE devices SET last_ip=COALESCE(NULLIF(?,''),last_ip),"
                 " hostname=COALESCE(NULLIF(?,''),hostname),"
@@ -754,9 +777,9 @@ int storage_upsert_device(const char *mac, const char *ip, const char *hostname,
                 " last_seen=? WHERE mac=?", -1, &st, NULL) == SQLITE_OK) {
             p_bind_text(st, 1, ip ? ip : "", -1, SQLITE_TRANSIENT);
             p_bind_text(st, 2, hostname ? hostname : "", -1, SQLITE_TRANSIENT);
-            p_bind_text(st, 3, vendor ? vendor : "", -1, SQLITE_TRANSIENT);
+            p_bind_text(st, 3, upd_vendor ? upd_vendor : "", -1, SQLITE_TRANSIENT);
             p_bind_text(st, 4, os_guess ? os_guess : "", -1, SQLITE_TRANSIENT);
-            p_bind_text(st, 5, device_type ? device_type : "", -1, SQLITE_TRANSIENT);
+            p_bind_text(st, 5, upd_type ? upd_type : "", -1, SQLITE_TRANSIENT);
             p_bind_int64(st, 6, (long long)seen_at);
             p_bind_text(st, 7, mac, -1, SQLITE_TRANSIENT);
             p_step(st);
@@ -815,25 +838,50 @@ int storage_set_device_meta(const char *mac, int is_trusted,
     return rc;
 }
 
-int storage_save_alert_ex(time_t ts, const char *sig_name, const char *src_ip,
-                          const char *dst_ip, int src_port, int dst_port,
-                          const char *severity, double score, int confidence,
-                          int status, const char *analyst_note,
-                          const char *evidence_pcap, const char *description,
-                          int direction, const char *mitre_tactic,
-                          const char *mitre_id, const char *sensor_id,
-                          const char *process_name, int process_pid,
-                          const char *username) {
+void storage_set_network_id(const char *net_id) {
+    st_lock_ensure();
+    platform_mutex_lock(&g_st_lock);
+    if (!net_id || !net_id[0]) {
+        g_network_id[0] = '\0';
+    } else {
+        size_t i = 0;
+        for (; net_id[i] && i + 1 < sizeof(g_network_id); i++) {
+            char c = net_id[i];
+            if (c >= 'A' && c <= 'Z') c = (char)(c + 32);
+            g_network_id[i] = c;
+        }
+        g_network_id[i] = '\0';
+    }
+    platform_mutex_unlock(&g_st_lock);
+}
+
+void storage_get_network_id(char *out, size_t sz) {
+    if (!out || sz == 0) return;
+    st_lock_ensure();
+    platform_mutex_lock(&g_st_lock);
+    snprintf(out, sz, "%s", g_network_id);
+    platform_mutex_unlock(&g_st_lock);
+}
+
+long long storage_save_alert_ex_id(time_t ts, const char *sig_name, const char *src_ip,
+                                   const char *dst_ip, int src_port, int dst_port,
+                                   const char *severity, double score, int confidence,
+                                   int status, const char *analyst_note,
+                                   const char *evidence_pcap, const char *description,
+                                   int direction, const char *mitre_tactic,
+                                   const char *mitre_id, const char *sensor_id,
+                                   const char *process_name, int process_pid,
+                                   const char *username) {
     if (!sig_name || !g_db) return -1;
     if (ts <= 0) ts = time(NULL);
     platform_mutex_lock(&g_st_lock);
     sqlite3_stmt *st = NULL;
-    int rc = -1;
+    long long row_id = -1;
     if (g_db && p_prepare(g_db,
             "INSERT INTO warden_alerts(ts,sig_name,src_ip,dst_ip,src_port,dst_port,"
             "severity,score,confidence,status,analyst_note,evidence_pcap,description,"
-            "direction,mitre_tactic,mitre_id,sensor_id,process_name,process_pid,username)"
-            " VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)", -1, &st, NULL) == SQLITE_OK) {
+            "direction,mitre_tactic,mitre_id,sensor_id,process_name,process_pid,username,network_id)"
+            " VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)", -1, &st, NULL) == SQLITE_OK) {
         p_bind_int64(st, 1, (long long)ts);
         p_bind_text(st, 2, sig_name, -1, SQLITE_TRANSIENT);
         p_bind_text(st, 3, src_ip ? src_ip : "", -1, SQLITE_TRANSIENT);
@@ -854,11 +902,28 @@ int storage_save_alert_ex(time_t ts, const char *sig_name, const char *src_ip,
         p_bind_text(st, 18, process_name ? process_name : "", -1, SQLITE_TRANSIENT);
         p_bind_int(st, 19, process_pid);
         p_bind_text(st, 20, username ? username : "", -1, SQLITE_TRANSIENT);
-        if (p_step(st) == SQLITE_DONE) rc = 0;
+        p_bind_text(st, 21, g_network_id, -1, SQLITE_TRANSIENT);
+        if (p_step(st) == SQLITE_DONE) row_id = p_last_rowid(g_db);
         p_finalize(st);
     }
     platform_mutex_unlock(&g_st_lock);
-    return rc;
+    return row_id;
+}
+
+int storage_save_alert_ex(time_t ts, const char *sig_name, const char *src_ip,
+                          const char *dst_ip, int src_port, int dst_port,
+                          const char *severity, double score, int confidence,
+                          int status, const char *analyst_note,
+                          const char *evidence_pcap, const char *description,
+                          int direction, const char *mitre_tactic,
+                          const char *mitre_id, const char *sensor_id,
+                          const char *process_name, int process_pid,
+                          const char *username) {
+    return storage_save_alert_ex_id(ts, sig_name, src_ip, dst_ip, src_port, dst_port,
+                                    severity, score, confidence, status, analyst_note,
+                                    evidence_pcap, description, direction, mitre_tactic,
+                                    mitre_id, sensor_id, process_name, process_pid,
+                                    username) > 0 ? 0 : -1;
 }
 
 int storage_save_alert(time_t ts, const char *sig_name, const char *src_ip,
@@ -869,6 +934,22 @@ int storage_save_alert(time_t ts, const char *sig_name, const char *src_ip,
     return storage_save_alert_ex(ts, sig_name, src_ip, dst_ip, src_port, dst_port,
                                  severity, score, confidence, status, analyst_note,
                                  evidence_pcap, description, 0, "", "", "local", "", 0, "");
+}
+
+int storage_update_alert_evidence_by_id(long long id, const char *evidence_pcap) {
+    if (id <= 0 || !evidence_pcap || !g_db) return -1;
+    platform_mutex_lock(&g_st_lock);
+    sqlite3_stmt *st = NULL;
+    int rc = -1;
+    if (g_db && p_prepare(g_db, "UPDATE warden_alerts SET evidence_pcap=? WHERE id=?",
+                          -1, &st, NULL) == SQLITE_OK) {
+        p_bind_text(st, 1, evidence_pcap, -1, SQLITE_TRANSIENT);
+        p_bind_int64(st, 2, id);
+        if (p_step(st) == SQLITE_DONE) rc = 0;
+        p_finalize(st);
+    }
+    platform_mutex_unlock(&g_st_lock);
+    return rc;
 }
 
 int storage_update_alert_evidence(const char *sig_name, const char *src_ip,
@@ -892,6 +973,22 @@ int storage_update_alert_evidence(const char *sig_name, const char *src_ip,
     return rc;
 }
 
+int storage_update_alert_description_by_id(long long id, const char *description) {
+    if (id <= 0 || !description || !g_db) return -1;
+    platform_mutex_lock(&g_st_lock);
+    sqlite3_stmt *st = NULL;
+    int rc = -1;
+    if (g_db && p_prepare(g_db, "UPDATE warden_alerts SET description=? WHERE id=?",
+                          -1, &st, NULL) == SQLITE_OK) {
+        p_bind_text(st, 1, description, -1, SQLITE_TRANSIENT);
+        p_bind_int64(st, 2, id);
+        if (p_step(st) == SQLITE_DONE) rc = 0;
+        p_finalize(st);
+    }
+    platform_mutex_unlock(&g_st_lock);
+    return rc;
+}
+
 int storage_update_alert_description(const char *sig_name, const char *src_ip,
                                      const char *dst_ip, const char *description) {
     if (!sig_name || !src_ip || !description || !g_db) return -1;
@@ -906,6 +1003,25 @@ int storage_update_alert_description(const char *sig_name, const char *src_ip,
         p_bind_text(st, 2, sig_name, -1, SQLITE_TRANSIENT);
         p_bind_text(st, 3, src_ip, -1, SQLITE_TRANSIENT);
         p_bind_text(st, 4, dst_ip ? dst_ip : "", -1, SQLITE_TRANSIENT);
+        if (p_step(st) == SQLITE_DONE) rc = 0;
+        p_finalize(st);
+    }
+    platform_mutex_unlock(&g_st_lock);
+    return rc;
+}
+
+int storage_update_alert_triage_by_id(long long id, int status,
+                                      const char *analyst_note) {
+    if (id <= 0 || !g_db) return -1;
+    platform_mutex_lock(&g_st_lock);
+    sqlite3_stmt *st = NULL;
+    int rc = -1;
+    if (g_db && p_prepare(g_db,
+            "UPDATE warden_alerts SET status=?, analyst_note=? WHERE id=?",
+            -1, &st, NULL) == SQLITE_OK) {
+        p_bind_int(st, 1, status);
+        p_bind_text(st, 2, analyst_note ? analyst_note : "", -1, SQLITE_TRANSIENT);
+        p_bind_int64(st, 3, id);
         if (p_step(st) == SQLITE_DONE) rc = 0;
         p_finalize(st);
     }
@@ -942,6 +1058,21 @@ int storage_update_alert_triage_ex(const char *sig_name, const char *src_ip,
 int storage_update_alert_triage(const char *sig_name, const char *src_ip,
                                 int status, const char *analyst_note) {
     return storage_update_alert_triage_ex(sig_name, src_ip, NULL, status, analyst_note);
+}
+
+int storage_delete_alert_by_id(long long id) {
+    if (id <= 0 || !g_db) return -1;
+    platform_mutex_lock(&g_st_lock);
+    sqlite3_stmt *st = NULL;
+    int rc = -1;
+    if (g_db && p_prepare(g_db, "DELETE FROM warden_alerts WHERE id=?",
+                          -1, &st, NULL) == SQLITE_OK) {
+        p_bind_int64(st, 1, id);
+        if (p_step(st) == SQLITE_DONE) rc = 0;
+        p_finalize(st);
+    }
+    platform_mutex_unlock(&g_st_lock);
+    return rc;
 }
 
 int storage_delete_alert(const char *sig_name, const char *src_ip, const char *dst_ip) {
@@ -1148,8 +1279,9 @@ int storage_load_ip_history(const char *mac_or_null, StorageIpHistoryRecord *out
     return n;
 }
 
-int storage_load_alerts(int days_back, const char *severity_or_null,
-                        StorageAlertRecord *out, int max) {
+int storage_load_alerts_for_network(int days_back, const char *severity_or_null,
+                                    const char *network_id, int include_untagged,
+                                    StorageAlertRecord *out, int max) {
     if (!out || max <= 0 || !g_db) return 0;
     platform_mutex_lock(&g_st_lock);
     sqlite3_stmt *st = NULL;
@@ -1157,25 +1289,23 @@ int storage_load_alerts(int days_back, const char *severity_or_null,
     time_t cutoff = (days_back > 0) ? (time(NULL) - (time_t)days_back * 86400) : 0;
     int has_sev = (severity_or_null && severity_or_null[0] &&
                    strcmp(severity_or_null, "ALL") != 0);
-    const char *sql = has_sev
-        ? "SELECT id, ts, sig_name, src_ip, dst_ip, src_port, dst_port, severity, "
-          "       score, confidence, status, analyst_note, evidence_pcap, description, "
-          "       direction, mitre_tactic, mitre_id, sensor_id, process_name, process_pid, username "
-          "FROM warden_alerts WHERE ts >= ? AND severity = ? "
-          "ORDER BY ts DESC, id DESC LIMIT ?"
-        : "SELECT id, ts, sig_name, src_ip, dst_ip, src_port, dst_port, severity, "
-          "       score, confidence, status, analyst_note, evidence_pcap, description, "
-          "       direction, mitre_tactic, mitre_id, sensor_id, process_name, process_pid, username "
-          "FROM warden_alerts WHERE ts >= ? "
-          "ORDER BY ts DESC, id DESC LIMIT ?";
+    int has_net = (network_id && network_id[0]);
+    char sql[512];
+    snprintf(sql, sizeof(sql),
+             "SELECT id, ts, sig_name, src_ip, dst_ip, src_port, dst_port, severity, "
+             "       score, confidence, status, analyst_note, evidence_pcap, description, "
+             "       direction, mitre_tactic, mitre_id, sensor_id, process_name, process_pid, username "
+             "FROM warden_alerts WHERE ts >= ?%s%s "
+             "ORDER BY ts DESC, id DESC LIMIT ?",
+             has_sev ? " AND severity = ?" : "",
+             has_net ? (include_untagged ? " AND (network_id = ? OR network_id = '')"
+                                         : " AND network_id = ?") : "");
     if (g_db && p_prepare(g_db, sql, -1, &st, NULL) == SQLITE_OK) {
-        p_bind_int64(st, 1, (long long)cutoff);
-        if (has_sev) {
-            p_bind_text(st, 2, severity_or_null, -1, SQLITE_TRANSIENT);
-            p_bind_int(st, 3, max);
-        } else {
-            p_bind_int(st, 2, max);
-        }
+        int col = 1;
+        p_bind_int64(st, col++, (long long)cutoff);
+        if (has_sev) p_bind_text(st, col++, severity_or_null, -1, SQLITE_TRANSIENT);
+        if (has_net) p_bind_text(st, col++, network_id, -1, SQLITE_TRANSIENT);
+        p_bind_int(st, col++, max);
         while (p_step(st) == SQLITE_ROW && n < max) {
             StorageAlertRecord *r = &out[n];
             memset(r, 0, sizeof(*r));
@@ -1206,6 +1336,11 @@ int storage_load_alerts(int days_back, const char *severity_or_null,
     }
     platform_mutex_unlock(&g_st_lock);
     return n;
+}
+
+int storage_load_alerts(int days_back, const char *severity_or_null,
+                        StorageAlertRecord *out, int max) {
+    return storage_load_alerts_for_network(days_back, severity_or_null, NULL, 1, out, max);
 }
 
 static int st_load_ports_for_scan_locked(long long scan_id, int *ports_out, int cap) {

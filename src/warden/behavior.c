@@ -236,20 +236,6 @@ static const char *beh_dow_name(int dow) {
     return (dow >= 0 && dow < 7) ? k_dow[dow] : "Unknown";
 }
 
-static int beh_strcasestr_has(const char *hay, const char *needle) {
-    if (!hay || !needle || !needle[0]) return 0;
-    size_t nlen = strlen(needle);
-    for (const char *p = hay; *p; p++) {
-        size_t i = 0;
-        while (i < nlen && p[i] &&
-               tolower((unsigned char)p[i]) == tolower((unsigned char)needle[i])) {
-            i++;
-        }
-        if (i == nlen) return 1;
-    }
-    return 0;
-}
-
 static int beh_is_lolbin_proc(const char *proc) {
     if (!proc || !proc[0]) return 0;
     const char *base = proc;
@@ -759,13 +745,14 @@ void behavior_observe_flow_at(const char *src_ip, const char *dst_ip,
             }
         }
         if (!seen) {
-            if (h->edge_n < BEH_MAX_EDGES) {
+            int capped = (h->edge_n >= BEH_MAX_EDGES);
+            if (!capped) {
                 snprintf(h->edges[h->edge_n].peer_ip, sizeof(h->edges[0].peer_ip), "%.45s", dst_ip);
                 h->edges[h->edge_n].dst_port = dst_port;
                 h->edge_n++;
                 beh_queue_edge_locked(src_ip, dst_ip, dst_port, now);
             }
-            if (baseline_ready && (h->last_alert_lat == 0 || (now - h->last_alert_lat) >= 60)) {
+            if (baseline_ready && !capped && (h->last_alert_lat == 0 || (now - h->last_alert_lat) >= 60)) {
                 h->last_alert_lat = now;
                 raise_lat = 1;
                 g_anomalies++;
@@ -813,11 +800,12 @@ void behavior_observe_flow_at(const char *src_ip, const char *dst_ip,
             if (strcasecmp(h->procs[i], process_name) == 0) { seen = 1; break; }
         }
         if (!seen) {
-            if (h->proc_n < BEH_MAX_PROCS) {
+            int capped = (h->proc_n >= BEH_MAX_PROCS);
+            if (!capped) {
                 snprintf(h->procs[h->proc_n++], sizeof(h->procs[0]), "%.47s", process_name);
                 beh_queue_attr_locked(src_ip, "proc", process_name, now);
             }
-            if (baseline_ready && beh_is_lolbin_proc(process_name) &&
+            if (baseline_ready && !capped && beh_is_lolbin_proc(process_name) &&
                 (h->last_alert_proc == 0 || (now - h->last_alert_proc) >= 60)) {
                 h->last_alert_proc = now;
                 raise_proc = 1;
@@ -839,11 +827,12 @@ void behavior_observe_flow_at(const char *src_ip, const char *dst_ip,
             for (int i = 0; i < h->fp_n; i++)
                 if (strcmp(h->fps[i], fp) == 0) { seen = 1; break; }
             if (!seen) {
-                if (h->fp_n < BEH_MAX_FPS) {
+                int capped = (h->fp_n >= BEH_MAX_FPS);
+                if (!capped) {
                     snprintf(h->fps[h->fp_n++], sizeof(h->fps[0]), "%.47s", fp);
                     beh_queue_attr_locked(src_ip, "ja4", fp, now);
                 }
-                if (baseline_ready && h->fp_n > 1 &&
+                if (baseline_ready && !capped && h->fp_n > 1 &&
                     (h->last_alert_fp == 0 || (now - h->last_alert_fp) >= 60)) {
                     h->last_alert_fp = now;
                     raise_fp = 1;
@@ -997,6 +986,25 @@ int behavior_upload_add_from(int source, const char *host_ip, uint64_t bytes, do
  *  PERSISTENT BENIGN BEACON WHITELIST
  * ================================================================== */
 
+static int beh_domain_matches(const char *domain, const char *entry) {
+    if (!domain || !domain[0] || !entry || !entry[0]) return 0;
+    size_t dlen = strlen(domain);
+    size_t elen = strlen(entry);
+    while (dlen > 0 && domain[dlen - 1] == '.') dlen--;
+    if (entry[elen - 1] == '.') {
+        /* Prefix label pattern like "ocsp.", "crl.", "connectivitycheck." */
+        if (dlen >= elen && strncasecmp(domain, entry, elen) == 0) return 1;
+        for (size_t i = 0; i + elen < dlen; i++) {
+            if (domain[i] == '.' && strncasecmp(domain + i + 1, entry, elen) == 0) return 1;
+        }
+        return 0;
+    }
+    if (dlen < elen) return 0;
+    if (dlen == elen) return strncasecmp(domain, entry, elen) == 0;
+    return domain[dlen - elen - 1] == '.' &&
+           strncasecmp(domain + dlen - elen, entry, elen) == 0;
+}
+
 static int beh_beacon_is_whitelisted_locked(const char *dst_ip, uint16_t dport,
                                             const char *domain) {
     if (dport == 53 || dport == 123 || dport == 1900 ||
@@ -1009,22 +1017,27 @@ static int beh_beacon_is_whitelisted_locked(const char *dst_ip, uint16_t dport,
         "apple.com", "icloud.com", "push.apple.com", "time.apple.com",
         "google.com", "googleapis.com", "gstatic.com", "mtalk.google.com",
         "time.google.com", "connectivitycheck.", "cloudflare.com",
+        "cloudflare-dns.com", "dns.google", "1e100.net", "youtube.com", "googlevideo.com",
+        "anthropic.com", "claude.ai", "openai.com", "github.com", "githubusercontent.com",
+        "amazonaws.com", "azure.com", "office.com", "office365.com", "live.com",
+        "mozilla.org", "mozilla.com", "firefox.com", "ubuntu.com", "debian.org", "kali.org",
         "slack.com", "slack-msgs.com", "teams.microsoft.com",
-        "discord.com", "discordapp.com", "zoom.us",
+        "discord.com", "discordapp.com", "zoom.us", "telegram.org", "whatsapp.net",
+        "spotify.com", "netflix.com",
         "ntp.org", "time.windows.com", "detectportal.firefox.com",
         "digicert.com", "letsencrypt.org", "sectigo.com",
         NULL
     };
     if (domain && domain[0]) {
         for (int i = 0; k_builtin_domains[i]; i++) {
-            if (beh_strcasestr_has(domain, k_builtin_domains[i])) return 1;
+            if (beh_domain_matches(domain, k_builtin_domains[i])) return 1;
         }
     }
 
     for (int i = 0; i < g_beacon_wl_n; i++) {
         if (!g_beacon_wl[i][0]) continue;
         if (dst_ip && dst_ip[0] && strcasecmp(dst_ip, g_beacon_wl[i]) == 0) return 1;
-        if (domain && domain[0] && beh_strcasestr_has(domain, g_beacon_wl[i])) return 1;
+        if (domain && domain[0] && beh_domain_matches(domain, g_beacon_wl[i])) return 1;
     }
     return 0;
 }

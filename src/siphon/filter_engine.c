@@ -606,6 +606,19 @@ static int fx_term_hit(const FxTerm *t, const PacketRecord *p) {
     if (t->field == FX_F_NONE) {
         pos = fx_bare_hit(p, t->value);
     } else {
+        if (t->op == FX_OP_NEQ) {
+            int tcp = 0, udp = 0;
+            if (t->field == FX_F_TCP_PORT || t->field == FX_F_TCP_SPORT ||
+                t->field == FX_F_TCP_DPORT || t->field == FX_F_TCP_FLAGS ||
+                fx_field_is_tcp_flag_bit(t->field)) {
+                fx_transport(p, &tcp, &udp);
+                if (!tcp) return t->negated ? 1 : 0;
+            } else if (t->field == FX_F_UDP_PORT || t->field == FX_F_UDP_SPORT ||
+                       t->field == FX_F_UDP_DPORT) {
+                fx_transport(p, &tcp, &udp);
+                if (!udp) return t->negated ? 1 : 0;
+            }
+        }
         pos = fx_field_hit(t->field, t->op, t->value, p);
         if (t->op == FX_OP_NEQ) pos = !pos;
     }

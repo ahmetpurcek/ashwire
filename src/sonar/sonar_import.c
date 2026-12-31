@@ -690,23 +690,34 @@ int sonar_import_buffer(const char *buf, size_t len, SonarImportStats *st) {
         si_copy(st->err, sizeof(st->err), "Input buffer is empty");
         return -1;
     }
-    st->format = sonar_import_detect(buf, len);
+    /* Ensure a bounded NUL-terminated copy so string scanners never read past len */
+    char *copy = (char *)malloc(len + 1);
+    if (!copy) {
+        si_copy(st->err, sizeof(st->err), "Out of memory");
+        return -1;
+    }
+    memcpy(copy, buf, len);
+    copy[len] = '\0';
+
+    st->format = sonar_import_detect(copy, len);
     int rc = -1;
     switch (st->format) {
     case SONAR_FMT_NMAP_XML:
     case SONAR_FMT_MASSCAN_XML:
-        rc = si_parse_nmap_xml(buf, st);
+        rc = si_parse_nmap_xml(copy, st);
         break;
     case SONAR_FMT_MASSCAN_JSON:
-        rc = si_parse_masscan_json(buf, st);
+        rc = si_parse_masscan_json(copy, st);
         break;
     case SONAR_FMT_NESSUS:
-        rc = si_parse_nessus_xml(buf, st);
+        rc = si_parse_nessus_xml(copy, st);
         break;
     default:
+        free(copy);
         si_copy(st->err, sizeof(st->err), "Unsupported scan format (expected Nmap XML, Masscan JSON/XML, or .nessus)");
         return -1;
     }
+    free(copy);
     if (rc != 0 && !st->err[0])
         si_copy(st->err, sizeof(st->err), "No hosts/open ports found in scan file");
     return rc;

@@ -852,7 +852,7 @@ static void ab_uci_safe_id(const char *src, char *out, size_t outsz) {
     out[j] = '\0';
 }
 
-/* Extract JSON string field from a single JSON object containing needle_key:needle_val */
+/* Extract JSON string or integer field from a single JSON object containing match_val */
 static int ab_extract_matching_json_id(const char *resp, const char *match_val,
                                        const char *id_key, char *out, size_t outsz) {
     if (!resp || !match_val || !match_val[0] || !id_key || !out || outsz == 0) return 0;
@@ -865,19 +865,37 @@ static int ab_extract_matching_json_id(const char *resp, const char *match_val,
         const char *obj_end = strchr(hit, '}');
         if (obj_start && *obj_start == '{' && obj_end && obj_end > obj_start) {
             char pat[48];
-            snprintf(pat, sizeof(pat), "\"%s\":\"", id_key);
+            snprintf(pat, sizeof(pat), "\"%s\"", id_key);
             const char *idp = strstr(obj_start, pat);
-            if (idp && idp < obj_end) {
-                idp += strlen(pat);
-                size_t o = 0;
-                while (idp < obj_end && *idp && *idp != '"' && o + 1 < outsz) out[o++] = *idp++;
-                out[o] = '\0';
-                if (o > 0) return 1;
+            while (idp && idp < obj_end) {
+                const char *v = idp + strlen(pat);
+                while (v < obj_end && (*v == ' ' || *v == '\t')) v++;
+                if (v < obj_end && *v == ':') {
+                    v++;
+                    while (v < obj_end && (*v == ' ' || *v == '\t')) v++;
+                    size_t o = 0;
+                    if (v < obj_end && *v == '"') {
+                        v++;
+                        while (v < obj_end && *v && *v != '"' && o + 1 < outsz) out[o++] = *v++;
+                    } else if (v < obj_end && (*v == '-' || isdigit((unsigned char)*v))) {
+                        while (v < obj_end && (isdigit((unsigned char)*v) || *v == '-') && o + 1 < outsz)
+                            out[o++] = *v++;
+                    }
+                    out[o] = '\0';
+                    if (o > 0) return 1;
+                }
+                idp = strstr(idp + 1, pat);
             }
         }
         hit = strstr(hit + 1, match_val);
     }
     return 0;
+}
+
+static int ab_ubus_ok(const char *resp) {
+    if (!resp || !resp[0]) return 1;
+    if (strstr(resp, "\"error\"") != NULL) return 0;
+    return 1;
 }
 
 /* Full protocol-accurate router drivers: block + commit/reconfigure/reload */
@@ -976,15 +994,18 @@ static int ab_driver_block(const ArbiterBackendConfig *cfg, const char *victim,
                      "{\"name\":\"ashwire_sb\",\"src\":\"lan\",\"dest\":\"wan\",\"dest_ip\":\"%s\",\"target\":\"DROP\"}}]}",
                      tok_esc, sec, ip);
         }
-        if (ab_http_req(cfg, "POST", "/ubus", NULL, body, NULL, 0) != 0) return -1;
+        char uresp[1024] = {0};
+        if (ab_http_req(cfg, "POST", "/ubus", NULL, body, uresp, sizeof(uresp)) != 0 || !ab_ubus_ok(uresp))
+            return -1;
         snprintf(body, sizeof(body),
                  "{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"call\",\"params\":[\"%s\",\"uci\",\"commit\",{\"config\":\"firewall\"}]}",
                  tok_esc);
-        if (ab_http_req(cfg, "POST", "/ubus", NULL, body, NULL, 0) != 0) return -1;
+        if (ab_http_req(cfg, "POST", "/ubus", NULL, body, uresp, sizeof(uresp)) != 0 || !ab_ubus_ok(uresp))
+            return -1;
         snprintf(body, sizeof(body),
                  "{\"jsonrpc\":\"2.0\",\"id\":3,\"method\":\"call\",\"params\":[\"%s\",\"service\",\"event\",{\"type\":\"config.change\",\"data\":{\"package\":\"firewall\"}}]}",
                  tok_esc);
-        return ab_http_req(cfg, "POST", "/ubus", NULL, body, NULL, 0);
+        return (ab_http_req(cfg, "POST", "/ubus", NULL, body, uresp, sizeof(uresp)) == 0 && ab_ubus_ok(uresp)) ? 0 : -1;
     }
 
     case ARB_BACKEND_UNIFI: {
@@ -1037,63 +1058,73 @@ int arbiter_backend_unblock_ip(const char *victim, const char *ip) {
     ab_cfg_unlock();
     if (!active || cfg_copy.type <= ARB_BACKEND_NFTABLES) return -1;
 
-    char body[1024], resp[8192] = {0};
+    char body[1024];
+    size_t resp_sz = 65536;
+    char *resp = (char *)calloc(1, resp_sz);
+    if (!resp) return -1;
+    int rc = -1;
     switch (cfg_copy.type) {
     case ARB_BACKEND_MIKROTIK: {
         if (!is_wild) {
             char qpath[256], tag[128], rid[64] = {0};
             snprintf(tag, sizeof(tag), "ashwire_sb:%s:%s", victim, ip);
             snprintf(qpath, sizeof(qpath), "/rest/ip/firewall/filter?comment=%s", tag);
-            if (ab_http_req(&cfg_copy, "GET", qpath, NULL, NULL, resp, sizeof(resp)) != 0) return -1;
-            if (!ab_extract_matching_json_id(resp, tag, ".id", rid, sizeof(rid))) return -1;
+            if (ab_http_req(&cfg_copy, "GET", qpath, NULL, NULL, resp, resp_sz) != 0) break;
+            if (!ab_extract_matching_json_id(resp, tag, ".id", rid, sizeof(rid))) break;
             char dpath[256];
             snprintf(dpath, sizeof(dpath), "/rest/ip/firewall/filter/%s", rid);
-            return ab_http_req(&cfg_copy, "DELETE", dpath, NULL, NULL, NULL, 0);
+            rc = ab_http_req(&cfg_copy, "DELETE", dpath, NULL, NULL, NULL, 0);
+            break;
         }
         char qpath[256];
         snprintf(qpath, sizeof(qpath), "/rest/ip/firewall/address-list?list=ashwire_sb&address=%s", ip);
-        if (ab_http_req(&cfg_copy, "GET", qpath, NULL, NULL, resp, sizeof(resp)) != 0) return -1;
+        if (ab_http_req(&cfg_copy, "GET", qpath, NULL, NULL, resp, resp_sz) != 0) break;
         char rid[64] = {0};
-        if (!ab_extract_matching_json_id(resp, ip, ".id", rid, sizeof(rid))) return -1;
+        if (!ab_extract_matching_json_id(resp, ip, ".id", rid, sizeof(rid))) break;
         char dpath[256];
         snprintf(dpath, sizeof(dpath), "/rest/ip/firewall/address-list/%s", rid);
-        return ab_http_req(&cfg_copy, "DELETE", dpath, NULL, NULL, NULL, 0);
+        rc = ab_http_req(&cfg_copy, "DELETE", dpath, NULL, NULL, NULL, 0);
+        break;
     }
     case ARB_BACKEND_OPNSENSE:
         if (!is_wild) {
             char tag[128], uuid[64] = {0}, dpath[256];
             snprintf(tag, sizeof(tag), "ashwire_sb:%s:%s", victim, ip);
-            if (ab_http_req(&cfg_copy, "GET", "/api/firewall/filter/searchRule", NULL, NULL, resp, sizeof(resp)) != 0)
-                return -1;
-            if (!ab_extract_matching_json_id(resp, tag, "uuid", uuid, sizeof(uuid))) return -1;
+            if (ab_http_req(&cfg_copy, "GET", "/api/firewall/filter/searchRule", NULL, NULL, resp, resp_sz) != 0)
+                break;
+            if (!ab_extract_matching_json_id(resp, tag, "uuid", uuid, sizeof(uuid))) break;
             snprintf(dpath, sizeof(dpath), "/api/firewall/filter/delRule/%s", uuid);
-            if (ab_http_req(&cfg_copy, "POST", dpath, NULL, "{}", NULL, 0) != 0) return -1;
-            return ab_http_req(&cfg_copy, "POST", "/api/firewall/filter/apply", NULL, "{}", NULL, 0);
+            if (ab_http_req(&cfg_copy, "POST", dpath, NULL, "{}", NULL, 0) != 0) break;
+            rc = ab_http_req(&cfg_copy, "POST", "/api/firewall/filter/apply", NULL, "{}", NULL, 0);
+            break;
         }
         snprintf(body, sizeof(body), "{\"address\":\"%s\"}", ip);
         if (ab_http_req(&cfg_copy, "POST", "/api/firewall/alias_util/delete/ashwire_sb",
                         NULL, body, NULL, 0) != 0)
-            return -1;
-        return ab_http_req(&cfg_copy, "POST", "/api/firewall/alias/reconfigure",
-                           NULL, "{}", NULL, 0);
+            break;
+        rc = ab_http_req(&cfg_copy, "POST", "/api/firewall/alias/reconfigure",
+                         NULL, "{}", NULL, 0);
+        break;
 
     case ARB_BACKEND_PFSENSE:
         if (!is_wild) {
             char tag[128], rid[64] = {0}, dpath[256];
             snprintf(tag, sizeof(tag), "ashwire_sb:%s:%s", victim, ip);
-            if (ab_http_req(&cfg_copy, "GET", "/api/v2/firewall/rules", NULL, NULL, resp, sizeof(resp)) != 0)
-                return -1;
-            if (!ab_extract_matching_json_id(resp, tag, "id", rid, sizeof(rid))) return -1;
+            if (ab_http_req(&cfg_copy, "GET", "/api/v2/firewall/rules", NULL, NULL, resp, resp_sz) != 0)
+                break;
+            if (!ab_extract_matching_json_id(resp, tag, "id", rid, sizeof(rid))) break;
             snprintf(dpath, sizeof(dpath), "/api/v2/firewall/rule?id=%s", rid);
-            if (ab_http_req(&cfg_copy, "DELETE", dpath, NULL, NULL, NULL, 0) != 0) return -1;
-            return ab_http_req(&cfg_copy, "POST", "/api/v2/firewall/apply", NULL, "{}", NULL, 0);
+            if (ab_http_req(&cfg_copy, "DELETE", dpath, NULL, NULL, NULL, 0) != 0) break;
+            rc = ab_http_req(&cfg_copy, "POST", "/api/v2/firewall/apply", NULL, "{}", NULL, 0);
+            break;
         }
         snprintf(body, sizeof(body), "{\"alias\":\"ashwire_sb\",\"address\":\"%s\"}", ip);
         if (ab_http_req(&cfg_copy, "DELETE", "/api/v2/firewall/alias_util/delete",
                         NULL, body, NULL, 0) != 0)
-            return -1;
-        return ab_http_req(&cfg_copy, "POST", "/api/v2/firewall/apply",
-                           NULL, "{}", NULL, 0);
+            break;
+        rc = ab_http_req(&cfg_copy, "POST", "/api/v2/firewall/apply",
+                         NULL, "{}", NULL, 0);
+        break;
 
     case ARB_BACKEND_OPENWRT: {
         char tok_esc[256], ip_id[64], v_id[64], sec[128];
@@ -1109,23 +1140,24 @@ int arbiter_backend_unblock_ip(const char *victim, const char *ip) {
                  "{\"jsonrpc\":\"2.0\",\"id\":4,\"method\":\"call\",\"params\":[\"%s\",\"uci\",\"delete\","
                  "{\"config\":\"firewall\",\"section\":\"%s\"}]}",
                  tok_esc, sec);
-        if (ab_http_req(&cfg_copy, "POST", "/ubus", NULL, body, NULL, 0) != 0) return -1;
+        if (ab_http_req(&cfg_copy, "POST", "/ubus", NULL, body, resp, resp_sz) != 0 || !ab_ubus_ok(resp)) break;
         snprintf(body, sizeof(body),
                  "{\"jsonrpc\":\"2.0\",\"id\":5,\"method\":\"call\",\"params\":[\"%s\",\"uci\",\"commit\",{\"config\":\"firewall\"}]}",
                  tok_esc);
-        if (ab_http_req(&cfg_copy, "POST", "/ubus", NULL, body, NULL, 0) != 0) return -1;
+        if (ab_http_req(&cfg_copy, "POST", "/ubus", NULL, body, resp, resp_sz) != 0 || !ab_ubus_ok(resp)) break;
         snprintf(body, sizeof(body),
                  "{\"jsonrpc\":\"2.0\",\"id\":6,\"method\":\"call\",\"params\":[\"%s\",\"service\",\"event\",{\"type\":\"config.change\",\"data\":{\"package\":\"firewall\"}}]}",
                  tok_esc);
-        return ab_http_req(&cfg_copy, "POST", "/ubus", NULL, body, NULL, 0);
+        rc = (ab_http_req(&cfg_copy, "POST", "/ubus", NULL, body, resp, resp_sz) == 0 && ab_ubus_ok(resp)) ? 0 : -1;
+        break;
     }
 
     case ARB_BACKEND_UNIFI: {
         char hdrs[1024] = {0};
-        if (ab_unifi_login(&cfg_copy, hdrs, sizeof(hdrs)) != 0) return -1;
+        if (ab_unifi_login(&cfg_copy, hdrs, sizeof(hdrs)) != 0) break;
         if (ab_http_req(&cfg_copy, "GET", "/proxy/network/api/s/default/rest/firewallrule",
-                        hdrs, NULL, resp, sizeof(resp)) != 0)
-            return -1;
+                        hdrs, NULL, resp, resp_sz) != 0)
+            break;
         char target_name[128], rid[64] = {0};
         if (is_wild)
             snprintf(target_name, sizeof(target_name), "\"name\":\"ashwire_sb_all_%s\"", ip);
@@ -1137,12 +1169,15 @@ int arbiter_backend_unblock_ip(const char *victim, const char *ip) {
             snprintf(target_name, sizeof(target_name), "\"name\":\"ashwire_sb_%s\"", ip);
             found = ab_extract_matching_json_id(resp, target_name, "_id", rid, sizeof(rid));
         }
-        if (!found) return -1;
+        if (!found) break;
         char dpath[256];
         snprintf(dpath, sizeof(dpath), "/proxy/network/api/s/default/rest/firewallrule/%s", rid);
-        return ab_http_req(&cfg_copy, "DELETE", dpath, hdrs, NULL, NULL, 0);
+        rc = ab_http_req(&cfg_copy, "DELETE", dpath, hdrs, NULL, NULL, 0);
+        break;
     }
     default:
-        return -1;
+        break;
     }
+    free(resp);
+    return rc;
 }

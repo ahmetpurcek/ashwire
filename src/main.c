@@ -538,7 +538,18 @@ int main(int argc, char *argv[]) {
     tls_keylog_init();
 
     if (!demo_mode && storage_is_ready()) {
+        /* Scope restored alerts to the current gateway MAC so switching networks
+         * never pollutes newly discovered devices on a different LAN with old alerts. */
+        char gw_ip[MAX_IP_LEN] = "", gw_mac[MAX_MAC_LEN] = "";
+        if (platform_get_gateway(gw_ip, sizeof(gw_ip), gw_mac, sizeof(gw_mac)) == 0 && gw_mac[0]) {
+            storage_set_network_id(gw_mac);
+        }
         ids_restore_from_storage(30);
+        if (gw_mac[0]) {
+            char norm_mac[64] = "";
+            storage_get_network_id(norm_mac, sizeof(norm_mac));
+            if (norm_mac[0]) storage_state_put("network", "last_gateway_mac", norm_mac);
+        }
     }
 
     char saved_if[MAX_IFACE_LEN] = "";
@@ -610,6 +621,10 @@ int main(int argc, char *argv[]) {
 
     web_server_stop();
     arp_spoof_stop();
+    full_monitor_cleanup();
+    flight_rec_cleanup();
+    aegis_cleanup();
+    ids_cleanup();
     arbiter_cleanup();
     agent_server_cleanup();
     flow_collector_cleanup();
@@ -620,14 +635,10 @@ int main(int argc, char *argv[]) {
     ai_llm_cleanup();
     notifier_cleanup();
     dossier_cleanup();
-    aegis_cleanup();
     arp_block_cleanup();
     feed_update_stop();
     portscan_cleanup();
-    /* The capture thread feeds ATLAS: stop it first. */
-    full_monitor_cleanup();
     atlas_cleanup();
-    ids_cleanup();
     behavior_cleanup();
     threat_intel_cleanup();
     passive_discovery_stop_listener();

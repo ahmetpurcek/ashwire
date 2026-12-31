@@ -355,7 +355,8 @@ static void *arp_block_worker(void *arg) {
 
         /* Raw socket yoksa açmayı dene */
         if (raw_fd < 0) {
-            int fd = socket(AF_PACKET, SOCK_RAW, htons(ETH_P_ARP));
+            /* TX-only AF_PACKET socket: protocol 0 avoids RX buffer drops */
+            int fd = socket(AF_PACKET, SOCK_RAW, 0);
             if (fd >= 0) {
                 g_raw_fd = fd;
                 g_engine_ok = 1;

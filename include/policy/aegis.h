@@ -118,6 +118,7 @@ typedef struct {
     int              rl_down_kbps;
     int              rl_up_kbps;
     int              watchlist_added;  /* geri alirken listeden cikarilacak mi */
+    uint64_t         alert_seq;        /* WARDEN alert_seq that triggered this event (0 if none) */
 } AegisEvent;
 
 /* ===== Beyaz Liste Kaydi ===== */
@@ -173,6 +174,8 @@ int  aegis_action_refcount(unsigned action_bit, const char *target_ip, const cha
 /* The administrator set or removed the same block, limit or rule by hand: from now
  * on it is theirs, and the end of an AEGIS action no longer changes it. */
 void aegis_admin_took_over(unsigned action_bit, const char *target_ip, const char *domain);
+/* Cancel pending approval events tied to an alert marked False Positive */
+void aegis_on_alert_falsepos(uint64_t alert_seq);
 
 /* ===== Calisma Modu & Kalicilik ===== */
 void      aegis_set_mode(AegisMode mode);

@@ -564,10 +564,24 @@ static void pd_mdns_apply_os(PassiveHost *h) {
     }
 }
 
+static int pd_parse_in_addr_arpa(const char *name, char *ip_out, size_t sz) {
+    if (!name || !ip_out || sz < 16) return 0;
+    unsigned a, b, c, d;
+    char tail[32] = "";
+    if (sscanf(name, "%u.%u.%u.%u.%31s", &d, &c, &b, &a, tail) == 5 &&
+        a <= 255 && b <= 255 && c <= 255 && d <= 255 &&
+        strncasecmp(tail, "in-addr.arpa", 12) == 0) {
+        snprintf(ip_out, sz, "%u.%u.%u.%u", a, b, c, d);
+        return 1;
+    }
+    return 0;
+}
+
 static void pd_handle_mdns(const unsigned char *m, int len, double ts,
                            const char *src4, const char *src6,
                            const char *eth_src) {
     if (len < 12) return;
+    int is_resp = (m[2] & 0x80) != 0;
     int qd = (int)pd_u16(m + 4), an = (int)pd_u16(m + 6);
     int ns = (int)pd_u16(m + 8), ar = (int)pd_u16(m + 10);
     if (qd > 64 || an > 256 || ns > 128 || ar > 256) return;
@@ -578,19 +592,15 @@ static void pd_handle_mdns(const unsigned char *m, int len, double ts,
     pd_touch(h, PD_SRC_MDNS, ts);
 
     int off = 12;
+    /* Advance past Question section WITHOUT crediting queried services/names to the querier! */
     for (int i = 0; i < qd; i++) {
         if (off < 0) break;
         char name[256];
         int noff = pd_dns_read_name(m, len, off, name, sizeof(name));
         if (noff < 0 || !pd_has(m, len, noff, 4)) { off = -1; break; }
-        unsigned int qtype = pd_u16(m + noff);
-        (void)pd_u16(m + noff + 2);
         off = noff + 4;
-        pd_mdns_note_service(h, name);
-        if (qtype == 1 || qtype == 28 || qtype == 255)
-            pd_try_local_hostname(h, name);
     }
-    if (off >= 0) {
+    if (off >= 0 && (is_resp || an > 0)) {
         int total = an + ns + ar;
         for (int i = 0; i < total; i++) {
             if (off < 0) break;
@@ -608,8 +618,18 @@ static void pd_handle_mdns(const unsigned char *m, int len, double ts,
             pd_mdns_note_service(h, name);
             if (type == 12 && rdlen > 0) {           /* PTR */
                 char target[256];
-                if (pd_dns_read_name(m, len, rdata, target, sizeof(target)) > 0)
-                    pd_mdns_note_service(h, target);
+                if (pd_dns_read_name(m, len, rdata, target, sizeof(target)) > 0) {
+                    char rev_ip[INET_ADDRSTRLEN] = "";
+                    if (pd_parse_in_addr_arpa(name, rev_ip, sizeof(rev_ip))) {
+                        PassiveHost *th = pd_get(rev_ip, NULL, NULL, 1);
+                        if (th) {
+                            pd_touch(th, PD_SRC_MDNS, ts);
+                            pd_try_local_hostname(th, target);
+                        }
+                    } else {
+                        pd_mdns_note_service(h, target);
+                    }
+                }
             } else if (type == 33 && rdlen >= 7) {   /* SRV */
                 char target[256];
                 if (pd_dns_read_name(m, len, rdata + 6, target, sizeof(target)) > 0) {
@@ -617,10 +637,18 @@ static void pd_handle_mdns(const unsigned char *m, int len, double ts,
                 }
             } else if (type == 16) {                 /* TXT */
                 pd_mdns_parse_txt(h, m + rdata, (int)rdlen);
-            } else if (type == 1 && rdlen == 4 && src4 && src4[0]) {
+            } else if (type == 1 && rdlen == 4) {
                 char rip[INET_ADDRSTRLEN] = {0};
                 inet_ntop(AF_INET, m + rdata, rip, sizeof(rip));
-                if (strcmp(rip, src4) == 0) pd_try_local_hostname(h, name);
+                if (src4 && src4[0] && strcmp(rip, src4) == 0) {
+                    pd_try_local_hostname(h, name);
+                } else if (pd_ipv4_valid(rip)) {
+                    PassiveHost *th = pd_get(rip, NULL, NULL, 1);
+                    if (th) {
+                        pd_touch(th, PD_SRC_MDNS, ts);
+                        pd_try_local_hostname(th, name);
+                    }
+                }
             } else if (type == 28 && rdlen == 16 && src6 && src6[0]) {
                 char rip[INET6_ADDRSTRLEN] = {0};
                 inet_ntop(AF_INET6, m + rdata, rip, sizeof(rip));
@@ -932,18 +960,20 @@ static void pd_handle_lldp(const unsigned char *f, int off, int len, double ts,
  * ================================================================== */
 static void pd_handle_cdp(const unsigned char *p, int len, double ts,
                           const char *eth_src) {
-    if (len < 4) return;
+    /* Cisco CDP header: 1B version + 1B TTL + 2B checksum = 4 bytes,
+     * followed by TLVs: 2B Type (BE) + 2B Length (BE, includes 4B header) + Value */
+    if (len < 8) return;
     char devid[96] = {0}, port[24] = {0}, platform[96] = {0};
     int cap_switch = 0, cap_router = 0;
     char mgmt[INET_ADDRSTRLEN] = {0};
 
-    int pos = 0, guard = 0;
+    int pos = 4, guard = 0;
     while (pos + 4 <= len && guard++ < 128) {
-        int type = p[pos];
-        int tlen = (int)pd_u16(p + pos + 1);
+        int type = (int)pd_u16(p + pos);
+        int tlen = (int)pd_u16(p + pos + 2);
         if (tlen < 4 || pos + tlen > len) break;
-        const unsigned char *v = p + pos + 3;
-        int vlen = tlen - 3;
+        const unsigned char *v = p + pos + 4;
+        int vlen = tlen - 4;
         pos += tlen;
 
         if (type == 0x01 && vlen > 0) {               /* Device ID */
@@ -1277,6 +1307,14 @@ static int pd_open_raw_listener(const char *iface) {
         close(fd);
         return -1;
     }
+    /* Enable PACKET_MR_ALLMULTI so Wi-Fi/wired NICs deliver multicast mDNS/SSDP/LLMNR */
+    if (sll.sll_ifindex > 0) {
+        struct packet_mreq mreq;
+        memset(&mreq, 0, sizeof(mreq));
+        mreq.mr_ifindex = sll.sll_ifindex;
+        mreq.mr_type = PACKET_MR_ALLMULTI;
+        (void)setsockopt(fd, SOL_PACKET, PACKET_ADD_MEMBERSHIP, &mreq, sizeof(mreq));
+    }
     int rcvbuf = 512 * 1024;
     (void)setsockopt(fd, SOL_SOCKET, SO_RCVBUF, &rcvbuf, sizeof(rcvbuf));
     int fl = fcntl(fd, F_GETFL, 0);
@@ -1478,4 +1516,35 @@ void passive_discovery_stop_listener(void) {
     if (started) {
         pthread_join(g_pd_listener_thr, NULL);
     }
+}
+
+void passive_discovery_observe_udp(uint16_t port, const char *src_ip,
+                                   const unsigned char *payload, int len, double ts) {
+    if (!payload || len <= 0 || !src_ip || !src_ip[0]) return;
+    if (ts <= 0.0) ts = (double)time(NULL);
+    if (port == 5353)
+        pd_handle_mdns(payload, len, ts, src_ip, NULL, NULL);
+    else if (port == 1900)
+        pd_handle_ssdp(payload, len, ts, src_ip, NULL, NULL);
+    else if (port == 137)
+        pd_handle_nbns(payload, len, ts, src_ip, NULL);
+}
+
+void passive_discovery_inject_hint(const char *ip, const char *mac,
+                                   const char *hostname, const char *os_hint,
+                                   const char *model, const char *service,
+                                   int confidence, double ts) {
+    if ((!ip || !ip[0]) && (!mac || !mac[0])) return;
+    if (ts <= 0.0) ts = (double)time(NULL);
+    pthread_mutex_lock(&g_pd_lock);
+    PassiveHost *h = pd_get(ip, NULL, mac, 1);
+    if (h) {
+        h->last_seen = ts;
+        if (hostname && hostname[0]) pd_set_hostname(h, hostname);
+        if (os_hint && os_hint[0])   pd_set_os(h, os_hint, confidence > 0 ? confidence : 3);
+        if (model && model[0] && !h->model[0])
+            pd_clean_copy(h->model, sizeof(h->model), model, strlen(model));
+        if (service && service[0])   pd_add_service(h, service);
+    }
+    pthread_mutex_unlock(&g_pd_lock);
 }

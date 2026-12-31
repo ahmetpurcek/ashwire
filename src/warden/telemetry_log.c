@@ -14,8 +14,8 @@
 #include <string.h>
 #include <strings.h>
 
-static platform_mutex_t g_tel_lock;
-static int              g_tel_lock_init = 0;
+static platform_mutex_t g_tel_lock = PTHREAD_MUTEX_INITIALIZER;
+static int              g_tel_lock_init = 1;
 static int              g_tel_inited = 0;
 
 static TelFlowEntry *g_flows = NULL;
@@ -62,39 +62,40 @@ static void tel_stage_archive_and_unlock(const StorageTelemetryRow *row) {
             g_arch_n = 0;
         }
     }
+    int do_prune = 0;
+    time_t now = time(NULL);
+    if (!demo_is_active() && storage_is_ready() && now - g_tel_last_prune >= 21600) {
+        g_tel_last_prune = now;
+        do_prune = 1;
+    }
     platform_mutex_unlock(&g_tel_lock);
     if (bn > 0) storage_insert_telemetry_batch(batch, bn);
-    time_t now = time(NULL);
-    if (now - g_tel_last_prune >= 21600) {
-        g_tel_last_prune = now;
-        storage_prune_telemetry_archive(30);
-    }
+    if (do_prune) storage_prune_telemetry_archive(30);
 }
 
 void telemetry_flush_archive(void) {
     if (!g_tel_lock_init || demo_is_active() || !storage_is_ready()) return;
     StorageTelemetryRow batch[TEL_ARCH_BATCH];
     int bn = 0;
+    int do_prune = 0;
     platform_mutex_lock(&g_tel_lock);
     if (g_arch_n > 0) {
         bn = g_arch_n;
         memcpy(batch, g_arch_buf, (size_t)bn * sizeof(StorageTelemetryRow));
         g_arch_n = 0;
     }
-    platform_mutex_unlock(&g_tel_lock);
-    if (bn > 0) storage_insert_telemetry_batch(batch, bn);
     time_t now = time(NULL);
     if (now - g_tel_last_prune >= 21600) {
         g_tel_last_prune = now;
-        storage_prune_telemetry_archive(30);
+        do_prune = 1;
     }
+    platform_mutex_unlock(&g_tel_lock);
+    if (bn > 0) storage_insert_telemetry_batch(batch, bn);
+    if (do_prune) storage_prune_telemetry_archive(30);
 }
 
 static void tel_lock_ensure(void) {
-    if (!g_tel_lock_init) {
-        platform_mutex_init(&g_tel_lock);
-        g_tel_lock_init = 1;
-    }
+    (void)g_tel_lock_init;
 }
 
 static void tel_alloc_locked(void) {
@@ -490,23 +491,26 @@ void telemetry_record_smb(const char *src_ip, const char *dst_ip,
 static int tel_glob_ci(const char *pat, const char *str) {
     if (!pat || !pat[0]) return 1;
     if (!str || !str[0]) return 0;
-    while (*pat) {
-        if (*pat == '*') {
-            while (*pat == '*') pat++;
-            if (!*pat) return 1;
-            while (*str) {
-                if (tel_glob_ci(pat, str)) return 1;
-                str++;
-            }
+    const char *p = pat, *s = str;
+    const char *star_p = NULL, *star_s = NULL;
+    while (*s) {
+        if (*p == '*') {
+            while (*p == '*') p++;
+            if (!*p) return 1;
+            star_p = p;
+            star_s = s;
+        } else if (*p == '?' || tolower((unsigned char)*p) == tolower((unsigned char)*s)) {
+            p++;
+            s++;
+        } else if (star_p) {
+            p = star_p;
+            s = ++star_s;
+        } else {
             return 0;
         }
-        if (!*str) return 0;
-        if (*pat != '?' && tolower((unsigned char)*pat) != tolower((unsigned char)*str))
-            return 0;
-        pat++;
-        str++;
     }
-    return *str == '\0';
+    while (*p == '*') p++;
+    return *p == '\0';
 }
 
 static int tel_match_str_val(const char *hay, const char *ndl) {
@@ -560,6 +564,18 @@ typedef struct {
     int         dga_suspect;
 } TelSearchFields;
 
+static int tel_is_known_kql_key(const char *key) {
+    static const char *const k_keys[] = {
+        "bytes", "pkts", "packets", "port", "dport", "status", "entropy",
+        "ti", "dga", "ip", "src_ip", "dst_ip", "domain", "sni", "host",
+        "ja4", "ja4h", "ja3", "dir", "proc", "process", "proto", "src",
+        "source", "kind", NULL
+    };
+    for (int i = 0; k_keys[i]; i++)
+        if (strcasecmp(key, k_keys[i]) == 0) return 1;
+    return 0;
+}
+
 static int tel_eval_atom(const char *tok, const TelSearchFields *f) {
     if (!tok || !tok[0]) return 1;
     /* Strip surrounding quotes if present */
@@ -571,13 +587,22 @@ static int tel_eval_atom(const char *tok, const TelSearchFields *f) {
         buf[bl - 2] = '\0';
     }
 
-    /* Check numeric operator syntax: field>=val, field>val, field<=val, field<val, field!=val, field=val */
+    /* Check operator syntax: field>=val, field>val, field<=val, field<val, field!=val, field=val, field:val.
+     * Ignore ':' inside bare IPv6 (2001:db8::1), MAC (aa:bb:...), or URLs unless prefix is a known KQL key. */
     static const char *const k_ops[] = { ">=", "<=", "!=", ">", "<", "=", ":", NULL };
     const char *op_pos = NULL;
     const char *op_str = NULL;
     for (int oi = 0; k_ops[oi]; oi++) {
         const char *p = strstr(buf, k_ops[oi]);
         if (p && p > buf && (!op_pos || p < op_pos)) {
+            if (strcmp(k_ops[oi], ":") == 0) {
+                char ktmp[32];
+                size_t kl = (size_t)(p - buf);
+                if (kl >= sizeof(ktmp)) continue;
+                memcpy(ktmp, buf, kl);
+                ktmp[kl] = '\0';
+                if (!tel_is_known_kql_key(ktmp)) continue;
+            }
             op_pos = p;
             op_str = k_ops[oi];
         }
@@ -589,7 +614,14 @@ static int tel_eval_atom(const char *tok, const TelSearchFields *f) {
         if (kl >= sizeof(key)) kl = sizeof(key) - 1;
         memcpy(key, buf, kl);
         key[kl] = '\0';
-        const char *val = op_pos + strlen(op_str);
+        char val_buf[256];
+        snprintf(val_buf, sizeof(val_buf), "%.255s", op_pos + strlen(op_str));
+        size_t vl = strlen(val_buf);
+        if (vl >= 2 && val_buf[0] == '"' && val_buf[vl - 1] == '"') {
+            memmove(val_buf, val_buf + 1, vl - 2);
+            val_buf[vl - 2] = '\0';
+        }
+        const char *val = val_buf;
         int is_neq = (strcmp(op_str, "!=") == 0);
 
         if (strcasecmp(key, "bytes") == 0) {
@@ -707,7 +739,7 @@ static void kql_tokenize(const char *q, KqlParser *p) {
             s += 2;
             continue;
         }
-        if (*s == '!' && (s[1] == '(' || s[1] == ' ' || s[1] == '\t' || s[1] == '\0')) {
+        if ((*s == '!' || *s == '-') && (s[1] == '(' || s[1] == ' ' || s[1] == '\t' || s[1] == '\0')) {
             p->toks[p->n++].kind = KT_NOT;
             s++;
             continue;
@@ -802,6 +834,13 @@ static int kql_parse_or(KqlParser *p, const TelSearchFields *f, int depth) {
     return acc;
 }
 
+static int tel_match_parsed(const KqlParser *tpl, const TelSearchFields *f) {
+    if (!tpl || tpl->n == 0) return 1;
+    KqlParser p = *tpl;
+    p.pos = 0;
+    return kql_parse_or(&p, f, 0);
+}
+
 static int tel_match_query(const char *query, const TelSearchFields *f) {
     if (!query || !query[0]) return 1;
     KqlParser p;
@@ -812,6 +851,9 @@ static int tel_match_query(const char *query, const TelSearchFields *f) {
 
 int telemetry_get_flows(const char *query, TelFlowEntry *out, int max) {
     if (!out || max <= 0) return 0;
+    KqlParser kp;
+    kp.n = 0; kp.pos = 0;
+    if (query && query[0]) kql_tokenize(query, &kp);
     tel_lock_ensure();
     int n = 0;
     platform_mutex_lock(&g_tel_lock);
@@ -827,7 +869,7 @@ int telemetry_get_flows(const char *query, TelFlowEntry *out, int max) {
                 tel_proto_str(e->proto), e->source, e->username, pbuf,
                 e->bytes, e->packets, e->dst_port, 0, 0.0f, e->ti_hit, 0
             };
-            if (tel_match_query(query, &sf)) out[n++] = *e;
+            if (tel_match_parsed(&kp, &sf)) out[n++] = *e;
         }
     }
     platform_mutex_unlock(&g_tel_lock);
@@ -836,6 +878,9 @@ int telemetry_get_flows(const char *query, TelFlowEntry *out, int max) {
 
 int telemetry_get_dns(const char *query, TelDnsEntry *out, int max) {
     if (!out || max <= 0) return 0;
+    KqlParser kp;
+    kp.n = 0; kp.pos = 0;
+    if (query && query[0]) kql_tokenize(query, &kp);
     tel_lock_ensure();
     int n = 0;
     platform_mutex_lock(&g_tel_lock);
@@ -848,7 +893,7 @@ int telemetry_get_dns(const char *query, TelDnsEntry *out, int max) {
                 e->process_name, "DNS", e->source, e->qtype, e->rcode,
                 0, 1, 53, 0, e->entropy, e->ti_hit, e->dga_suspect
             };
-            if (tel_match_query(query, &sf)) out[n++] = *e;
+            if (tel_match_parsed(&kp, &sf)) out[n++] = *e;
         }
     }
     platform_mutex_unlock(&g_tel_lock);
@@ -857,6 +902,9 @@ int telemetry_get_dns(const char *query, TelDnsEntry *out, int max) {
 
 int telemetry_get_tls(const char *query, TelTlsEntry *out, int max) {
     if (!out || max <= 0) return 0;
+    KqlParser kp;
+    kp.n = 0; kp.pos = 0;
+    if (query && query[0]) kql_tokenize(query, &kp);
     tel_lock_ensure();
     int n = 0;
     platform_mutex_lock(&g_tel_lock);
@@ -870,7 +918,7 @@ int telemetry_get_tls(const char *query, TelTlsEntry *out, int max) {
                 e->ja3s, e->cert_note,
                 0, 1, e->dst_port, 0, 0.0f, e->ti_hit, 0
             };
-            if (tel_match_query(query, &sf)) out[n++] = *e;
+            if (tel_match_parsed(&kp, &sf)) out[n++] = *e;
         }
     }
     platform_mutex_unlock(&g_tel_lock);
@@ -879,6 +927,9 @@ int telemetry_get_tls(const char *query, TelTlsEntry *out, int max) {
 
 int telemetry_get_http(const char *query, TelHttpEntry *out, int max) {
     if (!out || max <= 0) return 0;
+    KqlParser kp;
+    kp.n = 0; kp.pos = 0;
+    if (query && query[0]) kql_tokenize(query, &kp);
     tel_lock_ensure();
     int n = 0;
     platform_mutex_lock(&g_tel_lock);
@@ -892,7 +943,7 @@ int telemetry_get_http(const char *query, TelHttpEntry *out, int max) {
                 e->uri, e->user_agent,
                 0, 1, e->dst_port, e->status_code, 0.0f, 0, 0
             };
-            if (tel_match_query(query, &sf)) out[n++] = *e;
+            if (tel_match_parsed(&kp, &sf)) out[n++] = *e;
         }
     }
     platform_mutex_unlock(&g_tel_lock);
@@ -901,6 +952,9 @@ int telemetry_get_http(const char *query, TelHttpEntry *out, int max) {
 
 int telemetry_get_smb(const char *query, TelSmbEntry *out, int max) {
     if (!out || max <= 0) return 0;
+    KqlParser kp;
+    kp.n = 0; kp.pos = 0;
+    if (query && query[0]) kql_tokenize(query, &kp);
     tel_lock_ensure();
     int n = 0;
     platform_mutex_lock(&g_tel_lock);
@@ -914,7 +968,7 @@ int telemetry_get_smb(const char *query, TelSmbEntry *out, int max) {
                 e->detail, "",
                 0, 1, e->dst_port, 0, 0.0f, 0, 0
             };
-            if (tel_match_query(query, &sf)) out[n++] = *e;
+            if (tel_match_parsed(&kp, &sf)) out[n++] = *e;
         }
     }
     platform_mutex_unlock(&g_tel_lock);
@@ -1068,6 +1122,20 @@ int telemetry_pivot_hunt(const char *kind, const char *value,
                 char det[160];
                 snprintf(det, sizeof(det), "%s %s%s", e->method, e->host, e->uri);
                 pivot_add_host(out, &n, max, host, e->ts, 0, "HTTP", det);
+            }
+        }
+    }
+    if (g_smb && (strcasecmp(k, "ip") == 0 || strcasecmp(k, "service") == 0 || strcasecmp(k, "proto") == 0)) {
+        for (int i = 0; i < g_smb_count; i++) {
+            const TelSmbEntry *e = &g_smb[i];
+            int match = (strcasecmp(k, "ip") == 0 && (strcmp(e->src_ip, value) == 0 || strcmp(e->dst_ip, value) == 0)) ||
+                        ((strcasecmp(k, "service") == 0 || strcasecmp(k, "proto") == 0) && tel_match_str_val(e->service, value));
+            if (match) {
+                const char *host = (strcasecmp(k, "ip") == 0 && strcmp(e->src_ip, value) == 0)
+                                       ? e->dst_ip : e->src_ip;
+                char det[160];
+                snprintf(det, sizeof(det), "[%s] %s", e->service, e->detail);
+                pivot_add_host(out, &n, max, host, e->ts, 0, e->service, det);
             }
         }
     }

@@ -41,7 +41,7 @@ unsigned short ri_checksum16(const void *data, int len) {
 static unsigned short l4_checksum(const char *src_ip, const char *dst_ip,
                                   unsigned char proto,
                                   const unsigned char *l4, int l4_len) {
-    if (12 + l4_len > 4096) return 0;
+    if (!l4 || l4_len < 0 || 12 + l4_len > 4096) return 0;
     unsigned char buf[12 + 4096];
     struct in_addr s, d;
     if (inet_pton(AF_INET, src_ip, &s) != 1) return 0;
@@ -64,7 +64,7 @@ static unsigned short l4_checksum(const char *src_ip, const char *dst_ip,
 int ri_build_ipv4(unsigned char *out, int out_size,
                   const char *src_ip, const char *dst_ip,
                   unsigned char proto, const unsigned char *payload, int payload_len) {
-    if (!out || out_size < 20 + payload_len) return -1;
+    if (!out || payload_len < 0 || out_size < 20 + payload_len) return -1;
     struct in_addr s, d;
     if (inet_pton(AF_INET, src_ip, &s) != 1) return -1;
     if (inet_pton(AF_INET, dst_ip, &d) != 1) return -1;
@@ -92,7 +92,7 @@ int ri_build_udp(unsigned char *out, int out_size,
                  const char *src_ip, const char *dst_ip,
                  unsigned short sport, unsigned short dport,
                  const unsigned char *payload, int payload_len) {
-    if (!out || out_size < 8 + payload_len) return -1;
+    if (!out || payload_len < 0 || out_size < 8 + payload_len) return -1;
     int l4 = 8 + payload_len;
     out[0] = (sport >> 8) & 0xFF; out[1] = sport & 0xFF;
     out[2] = (dport >> 8) & 0xFF; out[3] = dport & 0xFF;
@@ -110,7 +110,7 @@ int ri_build_tcp(unsigned char *out, int out_size,
                  unsigned short sport, unsigned short dport,
                  unsigned int seq, unsigned int ack, unsigned char flags,
                  const unsigned char *payload, int payload_len) {
-    if (!out || out_size < 20 + payload_len) return -1;
+    if (!out || payload_len < 0 || out_size < 20 + payload_len) return -1;
     int l4 = 20 + payload_len;
     memset(out, 0, 20);
     out[0] = (sport >> 8) & 0xFF; out[1] = sport & 0xFF;
@@ -207,7 +207,8 @@ int raw_inject_init(RawInject *ri, const char *iface) {
     if (idx == 0) return -1;
     ri->ifindex = (int)idx;
 
-    int fd = socket(AF_PACKET, SOCK_RAW, htons(ETH_P_ALL));
+    /* TX-only AF_PACKET socket: protocol 0 avoids kernel RX queuing */
+    int fd = socket(AF_PACKET, SOCK_RAW, 0);
     if (fd < 0) return -1;
 
     struct ifreq ifr;

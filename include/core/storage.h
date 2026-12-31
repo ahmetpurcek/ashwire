@@ -162,16 +162,30 @@ int  storage_save_alert_ex(time_t ts, const char *sig_name, const char *src_ip,
                            const char *mitre_id, const char *sensor_id,
                            const char *process_name, int process_pid,
                            const char *username);
+long long storage_save_alert_ex_id(time_t ts, const char *sig_name, const char *src_ip,
+                                   const char *dst_ip, int src_port, int dst_port,
+                                   const char *severity, double score, int confidence,
+                                   int status, const char *analyst_note,
+                                   const char *evidence_pcap, const char *description,
+                                   int direction, const char *mitre_tactic,
+                                   const char *mitre_id, const char *sensor_id,
+                                   const char *process_name, int process_pid,
+                                   const char *username);
 int  storage_update_alert_triage(const char *sig_name, const char *src_ip,
                                  int status, const char *analyst_note);
 int  storage_update_alert_triage_ex(const char *sig_name, const char *src_ip,
                                     const char *dst_ip, int status,
                                     const char *analyst_note);
+int  storage_update_alert_triage_by_id(long long id, int status,
+                                       const char *analyst_note);
 int  storage_update_alert_evidence(const char *sig_name, const char *src_ip,
                                    const char *dst_ip, const char *evidence_pcap);
+int  storage_update_alert_evidence_by_id(long long id, const char *evidence_pcap);
 int  storage_update_alert_description(const char *sig_name, const char *src_ip,
                                       const char *dst_ip, const char *description);
+int  storage_update_alert_description_by_id(long long id, const char *description);
 int  storage_delete_alert(const char *sig_name, const char *src_ip, const char *dst_ip);
+int  storage_delete_alert_by_id(long long id);
 int  storage_clear_alerts(void);
 
 /* SONAR scans, ports & diff */
@@ -184,6 +198,11 @@ int  storage_load_devices(StorageDeviceRecord *out, int max);
 int  storage_load_ip_history(const char *mac_or_null, StorageIpHistoryRecord *out, int max);
 int  storage_load_alerts(int days_back, const char *severity_or_null,
                          StorageAlertRecord *out, int max);
+int  storage_load_alerts_for_network(int days_back, const char *severity_or_null,
+                                     const char *network_id, int include_untagged,
+                                     StorageAlertRecord *out, int max);
+void storage_set_network_id(const char *net_id);
+void storage_get_network_id(char *out, size_t sz);
 int  storage_load_sonar_scans(StorageSonarScanRecord *out, int max);
 int  storage_load_sonar_scans_of(const char *ip_or_null, StorageSonarScanRecord *out, int max);
 int  storage_load_sonar_ports(long long scan_id, StoragePortEntry *out, int max);

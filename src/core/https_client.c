@@ -292,8 +292,13 @@ static int https_send_once(const HttpsRequest *rq, char **reply, char *redir_out
         int is_ip = v6 || strspn(host, "0123456789.") == strlen(host);
         if (!is_ip) SSL_set_tlsext_host_name(ssl, host);
         if (!rq->pin && !rq->insecure_tls) {
-            if (is_ip) X509_VERIFY_PARAM_set1_ip_asc(SSL_get0_param(ssl), host);
-            else SSL_set1_host(ssl, host);
+            int ok_host = is_ip
+                ? (X509_VERIFY_PARAM_set1_ip_asc(SSL_get0_param(ssl), host) == 1)
+                : (SSL_set1_host(ssl, host) == 1);
+            if (!ok_host) {
+                if (err && err_sz) snprintf(err, err_sz, "Invalid TLS verification host: %.80s", host);
+                goto done;
+            }
         }
         if (SSL_connect(ssl) != 1) {
             long v = SSL_get_verify_result(ssl);
@@ -533,22 +538,24 @@ int https_download_file(const char *url, const char *dest_path,
         SSL_set_fd(ssl, fd);
         int is_ip = v6 || strspn(host, "0123456789.") == strlen(host);
         if (!is_ip) SSL_set_tlsext_host_name(ssl, host);
-        if (is_ip) X509_VERIFY_PARAM_set1_ip_asc(SSL_get0_param(ssl), host);
-        else SSL_set1_host(ssl, host);
-
-        if (SSL_connect(ssl) != 1 || SSL_get_verify_result(ssl) != X509_V_OK ||
+        int vset_ok = is_ip ? X509_VERIFY_PARAM_set1_ip_asc(SSL_get0_param(ssl), host)
+                            : SSL_set1_host(ssl, host);
+        if (vset_ok != 1 || SSL_connect(ssl) != 1 || SSL_get_verify_result(ssl) != X509_V_OK ||
             write_all_io(fd, ssl, head, (size_t)hn) != 0) {
             SSL_free(ssl); SSL_CTX_free(ctx); close(fd);
             if (err && err_sz) snprintf(err, err_sz, "TLS download failed for %.80s", host);
             return -1;
         }
 
+        char tmp_path[600];
+        snprintf(tmp_path, sizeof(tmp_path), "%.580s.tmp.%d", dest_path, (int)getpid());
         FILE *fp = NULL;
         char hdr[4096], redir[1024] = "";
         int hlen = 0, body_started = 0, code = 0, is_chunked = 0, io_err = 0;
         HttpsChunkDec cdec;
         memset(&cdec, 0, sizeof(cdec));
         size_t total_written = 0;
+        const size_t max_download = 512u * 1024u * 1024u;
         unsigned char buf[16384];
         for (;;) {
             int n = read_some_io(fd, ssl, buf, (int)sizeof(buf), step_ms, hlen > 0);
@@ -574,7 +581,7 @@ int https_download_file(const char *url, const char *dest_path,
                     if (code != 200) break;
                     const char *te = header(hdr, hb, "Transfer-Encoding");
                     is_chunked = (te && strncasecmp(te, "chunked", 7) == 0);
-                    fp = fopen(dest_path, "wb");
+                    fp = fopen(tmp_path, "wb");
                     if (!fp) { io_err = 1; break; }
                     body_started = 1;
                     size_t hdr_bytes = hb + 4;
@@ -593,16 +600,19 @@ int https_download_file(const char *url, const char *dest_path,
                 if (is_chunked) {
                     if (chunk_stream_write(&cdec, buf, (size_t)n, fp) != 0) { io_err = 1; break; }
                 } else {
-                    if (fwrite(buf, 1, (size_t)n, fp) != (size_t)n) { io_err = 1; break; }
+                    if (total_written + (size_t)n > max_download ||
+                        fwrite(buf, 1, (size_t)n, fp) != (size_t)n) { io_err = 1; break; }
                     total_written += (size_t)n;
                 }
             }
+            if ((is_chunked ? cdec.written : total_written) > max_download) { io_err = 1; break; }
         }
         if (is_chunked) total_written = cdec.written;
         if (fp) fclose(fp);
         SSL_shutdown(ssl); SSL_free(ssl); SSL_CTX_free(ctx); close(fd);
 
         if (redir[0] && hop < 5) {
+            unlink(tmp_path);
             if (redir[0] == '/') {
                 int n = snprintf(cur_url, sizeof(cur_url), "https://%s%s%s%s%s%s",
                                  v6 ? "[" : "", host, v6 ? "]" : "",
@@ -616,8 +626,13 @@ int https_download_file(const char *url, const char *dest_path,
             return -1;
         }
         if (io_err || code != 200 || total_written == 0 || (is_chunked && cdec.state != 3)) {
-            unlink(dest_path);
+            unlink(tmp_path);
             if (err && err_sz) snprintf(err, err_sz, "Download failed (HTTP %d)", code);
+            return -1;
+        }
+        if (rename(tmp_path, dest_path) != 0) {
+            unlink(tmp_path);
+            if (err && err_sz) snprintf(err, err_sz, "Atomic rename failed");
             return -1;
         }
         return 0;

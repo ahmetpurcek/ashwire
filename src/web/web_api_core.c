@@ -1909,12 +1909,14 @@ int web_api_handle_core(struct mg_connection *conn, const WebReqCtx *ctx) {
 
     if ((strcmp(u, "/api/ai/llm/unload") == 0 || strcmp(u, "/api/ai/local/unload") == 0) &&
         strcmp(m, "POST") == 0) {
+        if (!require_admin(conn, ctx)) return 403;
         AiJsonVal *body = web_read_json(conn, 1024);
         int grace = body ? ai_json_obj_int(body, "grace_sec", 30) : 30;
         if (body) ai_json_free(body);
         if (grace < 0) grace = 0;
         if (grace > 600) grace = 600;
         ai_llm_schedule_unload(grace);
+        web_auth_audit(&ctx->session, ctx->client_ip, "ai.local_unload", "ai_llm", "", 200);
         return web_send_ok(conn, grace > 0 ? "Local AI unload scheduled" : "Local AI unloaded");
     }
 

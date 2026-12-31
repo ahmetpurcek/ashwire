@@ -140,6 +140,8 @@ static int parse_semver(const char *raw, SemVer *out) {
         size_t llen = (size_t)(p - ls);
         if (llen == 1) {
             out->letter_val = (tolower((unsigned char)ls[0]) - 'a') + 1;
+        } else if (llen >= 2 && strncasecmp(ls, "rc", 2) == 0) {
+            out->prerelease = -1;
         } else if (llen == 2) {
             int c1 = (tolower((unsigned char)ls[0]) - 'a') + 1;
             int c2 = (tolower((unsigned char)ls[1]) - 'a') + 1;
@@ -148,8 +150,6 @@ static int parse_semver(const char *raw, SemVer *out) {
             out->prerelease = -3;
         } else if (strncasecmp(ls, "beta", 4) == 0) {
             out->prerelease = -2;
-        } else if (strncasecmp(ls, "rc", 2) == 0) {
-            out->prerelease = -1;
         }
     }
 

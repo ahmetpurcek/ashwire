@@ -202,7 +202,8 @@ static int mmdb_walk(const AtlasMmdb *db, size_t *off, int depth,
 typedef struct {
     char country[64];
     char country_code[16];
-    int  country_prio;
+    int  country_name_prio;
+    int  country_iso_prio;
     char city[64];
     char isp[64];
     char asn[32];
@@ -217,14 +218,16 @@ static void geo_leaf(void *ud, const char *path, unsigned type,
         int prio = reg ? 1 : 2;
         if (strcmp(path, "country.names.en") == 0 ||
             strcmp(path, "registered_country.names.en") == 0) {
-            if (prio >= g->country_prio) {
+            if (prio >= g->country_name_prio) {
                 snprintf(g->country, sizeof(g->country), "%s", str);
-                g->country_prio = prio;
+                g->country_name_prio = prio;
             }
         } else if (strcmp(path, "country.iso_code") == 0 ||
                    strcmp(path, "registered_country.iso_code") == 0) {
-            if (prio >= g->country_prio)
+            if (prio >= g->country_iso_prio) {
                 snprintf(g->country_code, sizeof(g->country_code), "%s", str);
+                g->country_iso_prio = prio;
+            }
         } else if (strcmp(path, "city.names.en") == 0) {
             snprintf(g->city, sizeof(g->city), "%s", str);
         } else if (strcmp(path, "isp") == 0 || strcmp(path, "traits.isp") == 0) {

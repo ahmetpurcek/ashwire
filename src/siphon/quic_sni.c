@@ -351,7 +351,38 @@ static int scan_frames(const unsigned char *dcid, int dcid_len,
             p += (int)ln;
             continue;
         }
-        break;   /* ACK vb. karmasik frame */
+        if (t == 0x02 || t == 0x03) {
+            /* RFC 9000 §19.3 ACK frame: skip cleanly so following CRYPTO frames are parsed */
+            int u;
+            unsigned long long tmp_v = 0, range_cnt = 0;
+            p++;
+            if (qv_decode(pt + p, len - p, &u, &tmp_v) < 0) break;
+            p += u; /* largest_ack */
+            if (qv_decode(pt + p, len - p, &u, &tmp_v) < 0) break;
+            p += u; /* ack_delay */
+            if (qv_decode(pt + p, len - p, &u, &range_cnt) < 0) break;
+            p += u; /* ack_range_count */
+            if (qv_decode(pt + p, len - p, &u, &tmp_v) < 0) break;
+            p += u; /* first_ack_range */
+            if (range_cnt > 128) break;
+            int bad = 0;
+            for (unsigned long long ri = 0; ri < range_cnt; ri++) {
+                if (qv_decode(pt + p, len - p, &u, &tmp_v) < 0) { bad = 1; break; }
+                p += u; /* gap */
+                if (qv_decode(pt + p, len - p, &u, &tmp_v) < 0) { bad = 1; break; }
+                p += u; /* ack_range */
+            }
+            if (bad) break;
+            if (t == 0x03) {
+                for (int ei = 0; ei < 3; ei++) {
+                    if (qv_decode(pt + p, len - p, &u, &tmp_v) < 0) { bad = 1; break; }
+                    p += u;
+                }
+                if (bad) break;
+            }
+            continue;
+        }
+        break;   /* diger karmasik frame */
     }
     if (saw_crypto && assembled_len >= 4 && assembled[0] == 0x01) {
         int chlen = (assembled[1] << 16) | (assembled[2] << 8) | assembled[3];

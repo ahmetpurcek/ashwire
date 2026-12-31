@@ -409,8 +409,12 @@ static int sy_exchange(const char *ip, int port, int use_tls, int timeout_ms,
         if (SSL_connect(ssl) == 1) {
             if (send_buf && send_len > 0)
                 SSL_write(ssl, send_buf, (int)send_len);
-            int n = SSL_read(ssl, resp_buf, (int)(resp_cap - 1));
-            if (n > 0) total = n;
+            while (total < (int)(resp_cap - 1)) {
+                int n = SSL_read(ssl, resp_buf + total, (int)(resp_cap - 1 - (size_t)total));
+                if (n <= 0) break;
+                total += n;
+                if (total >= 4096) break;
+            }
         }
         SSL_shutdown(ssl);
         SSL_free(ssl);
@@ -438,12 +442,13 @@ static int sy_exchange(const char *ip, int port, int use_tls, int timeout_ms,
     return total;
 }
 
-static int sy_ci_strstr(const char *hay, const char *needle) {
-    if (!hay || !needle || !needle[0]) return 0;
+static int sy_ci_memmem(const char *hay, int hlen, const char *needle) {
+    if (!hay || hlen <= 0 || !needle || !needle[0]) return 0;
     size_t nlen = strlen(needle);
-    for (const char *p = hay; *p; p++) {
+    if ((size_t)hlen < nlen) return 0;
+    for (int p = 0; (size_t)p + nlen <= (size_t)hlen; p++) {
         size_t i = 0;
-        while (i < nlen && p[i] && tolower((unsigned char)p[i]) == tolower((unsigned char)needle[i]))
+        while (i < nlen && tolower((unsigned char)hay[p + (int)i]) == tolower((unsigned char)needle[i]))
             i++;
         if (i == nlen) return 1;
     }
@@ -493,6 +498,10 @@ int sonar_yaml_run_port(const char *ip, int port, const char *service, int is_ss
         int use_tls = is_ssl || (strcmp(pr->protocol, "https") == 0) || port == 443 || port == 8443;
 
         if (is_http) {
+            /* Reject CRLF injection in method/path/header */
+            if (strpbrk(pr->method, "\r\n") || strpbrk(pr->path, "\r\n") ||
+                (pr->header[0] && strpbrk(pr->header, "\r\n")))
+                continue;
             if (pr->header[0]) {
                 req_len = (size_t)snprintf(req, sizeof(req),
                     "%s %s HTTP/1.1\r\nHost: %s:%d\r\nUser-Agent: Ashwire-SONAR/1.0\r\n%s\r\nConnection: close\r\n\r\n",
@@ -527,7 +536,7 @@ int sonar_yaml_run_port(const char *ip, int port, const char *service, int is_ss
         /* Check not_contains anti-FP matchers */
         int blocked = 0;
         for (int k = 0; k < pr->not_contains_count; k++) {
-            if (sy_ci_strstr(resp, pr->not_contains[k])) { blocked = 1; break; }
+            if (sy_ci_memmem(resp, rlen, pr->not_contains[k])) { blocked = 1; break; }
         }
         if (blocked) continue;
 
@@ -537,11 +546,11 @@ int sonar_yaml_run_port(const char *ip, int port, const char *service, int is_ss
             if (pr->match_or) {
                 matched = 0;
                 for (int k = 0; k < pr->contains_count; k++) {
-                    if (sy_ci_strstr(resp, pr->contains[k])) { matched = 1; break; }
+                    if (sy_ci_memmem(resp, rlen, pr->contains[k])) { matched = 1; break; }
                 }
             } else {
                 for (int k = 0; k < pr->contains_count; k++) {
-                    if (!sy_ci_strstr(resp, pr->contains[k])) { matched = 0; break; }
+                    if (!sy_ci_memmem(resp, rlen, pr->contains[k])) { matched = 0; break; }
                 }
             }
         }

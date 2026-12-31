@@ -1020,7 +1020,19 @@ int audit_store_add(const PortAuditReport *r) {
     if (g_store) {
         for (int i = 0; i < g_store_count; i++) {
             if (g_store[i].port == r->port && strcmp(g_store[i].target_ip, r->target_ip) == 0) {
-                g_store[i] = *r;
+                /* Merge new findings into existing report instead of overwriting prior findings */
+                PortAuditReport *dst = &g_store[i];
+                for (int k = 0; k < r->finding_count && dst->finding_count < PS_MAX_AUDIT_FINDINGS; k++) {
+                    int dup = 0;
+                    for (int e = 0; e < dst->finding_count; e++) {
+                        if (strcmp(dst->findings[e].id, r->findings[k].id) == 0 &&
+                            strcmp(dst->findings[e].title, r->findings[k].title) == 0) {
+                            dup = 1;
+                            break;
+                        }
+                    }
+                    if (!dup) dst->findings[dst->finding_count++] = r->findings[k];
+                }
                 platform_mutex_unlock(&g_store_lock);
                 return 1;
             }

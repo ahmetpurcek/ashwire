@@ -364,6 +364,8 @@ static time_t dos_parse_ts_str(const char *s, time_t fallback) {
         tm_s.tm_min  = m;
         tm_s.tm_sec  = sec;
         time_t t = mktime(&tm_s);
+        if (t > 0 && fallback > 0 && t > fallback + 3600)
+            t -= 86400; /* Wrapped across midnight: belongs to previous day */
         return (t > 0) ? t : fallback;
     }
     return fallback;
@@ -679,8 +681,8 @@ void dossier_build_snapshot(const ScanResults *scan,
             DossierHost *h = dos_find_host(&ix, out, hip);
             if (!h) continue;
 
-            if (is_fp) {
-                h->alert_fp++;
+            if (is_fp || a->status == IDS_ALERT_STATUS_RESOLVED) {
+                if (is_fp) h->alert_fp++;
                 continue;
             }
             h->alert_total++;
@@ -688,6 +690,17 @@ void dossier_build_snapshot(const ScanResults *scan,
             else if (sr == 3) h->alert_high++;
             else if (sr == 2) h->alert_med++;
             else h->alert_low++;
+            if (side == 0) {
+                if (sr >= 4) h->att_crit++;
+                else if (sr == 3) h->att_high++;
+                else if (sr == 2) h->att_med++;
+                else h->att_low++;
+            } else {
+                if (sr >= 4) h->vic_crit++;
+                else if (sr == 3) h->vic_high++;
+                else if (sr == 2) h->vic_med++;
+                else h->vic_low++;
+            }
             DossierAlert *da = DOS_LIST_ADD(h->alerts, h->alert_count, DOSSIER_HOST_ALERTS);
             if (da) {
                 snprintf(da->sig_name, sizeof(da->sig_name), "%.63s", a->sig_name);
@@ -724,6 +737,8 @@ void dossier_build_snapshot(const ScanResults *scan,
             if (side && strcmp(inc->attacker_ip, inc->victim_ip) == 0) break;
             DossierHost *h = dos_find_host(&ix, out, side ? inc->victim_ip : inc->attacker_ip);
             if (h) {
+                if (side == 0) h->att_incidents++;
+                else h->vic_incidents++;
                 DossierIncident *di = DOS_LIST_ADD(h->incidents, h->incident_count, DOSSIER_HOST_INCIDENTS);
                 if (di) {
                     snprintf(di->attacker_ip, sizeof(di->attacker_ip), "%.45s", inc->attacker_ip);
@@ -996,8 +1011,10 @@ void dossier_build_snapshot(const ScanResults *scan,
         }
         DeviceRiskInput in = {
             .attack_score = (int)h->attack_score, .ids_flags = h->ids_flags,
-            .alert_crit = h->alert_crit, .alert_high = h->alert_high, .alert_med = h->alert_med, .alert_low = h->alert_low,
-            .incidents = h->incident_count,
+            .alert_crit = h->att_crit, .alert_high = h->att_high, .alert_med = h->att_med, .alert_low = h->att_low,
+            .incidents = h->att_incidents,
+            .victim_crit = h->vic_crit, .victim_high = h->vic_high, .victim_med = h->vic_med, .victim_low = h->vic_low,
+            .victim_incidents = h->vic_incidents,
             .vuln_crit = h->vuln_crit, .vuln_high = h->vuln_high, .vuln_med = h->vuln_med, .vuln_low = h->vuln_low,
             .max_cvss = h->max_cvss, .port_points = port_points, .open_ports = h->open_ports_total,
             .traffic_seen = h->traffic_seen, .port_scanned = h->port_scanned,
@@ -2015,12 +2032,14 @@ static int dos_export_json(FILE *fp, const DossierSnapshot *snap,
     dos_fputs_json(fp, snap->gateway_ip);
     fputs(",\n    \"local_ip\": ", fp);
     dos_fputs_json(fp, snap->local_ip);
-    fprintf(fp, ",\n    \"posture_grade\": \"%s\",\n    \"posture_basis\": \"%s\",\n"
+    fprintf(fp, ",\n    \"posture_grade\": \"%s\",\n    \"posture_basis\": ", snap->posture_letter);
+    dos_fputs_json(fp, snap->posture_basis);
+    fprintf(fp, ",\n"
                 "    \"devices_to_measure\": %d,\n    \"devices_port_scanned\": %d,\n    \"devices_traffic_seen\": %d,\n    \"risk_avg\": %d,\n    \"risk_max\": %d,\n"
                 "    \"host_count\": %d,\n    \"alerts_total\": %d,\n    \"incidents_total\": %d,\n"
                 "    \"open_ports_total\": %d,\n    \"vulns_total\": %d,\n    \"crit_vulns_total\": %d,\n"
                 "    \"arbiter_hits\": %lu,\n    \"aegis_active\": %d\n  },\n",
-            snap->posture_letter, snap->posture_basis, snap->cov_devices, snap->cov_scanned, snap->cov_traffic,
+            snap->cov_devices, snap->cov_scanned, snap->cov_traffic,
             snap->risk_avg, snap->risk_max, snap->host_count, snap->total_alerts, snap->total_incidents,
             snap->total_open_ports, snap->total_vulns, snap->total_crit_vulns,
             snap->total_arb_hits, snap->total_aegis_active);
@@ -2369,10 +2388,13 @@ int dossier_build_compliance(const DossierSnapshot *snap,
     return n;
 }
 
-/* ===== RFC 4180 CSV Disa Aktarimi ===== */
+/* ===== RFC 4180 CSV Disa Aktarimi (formula-injection hardened) ===== */
 static void dos_fputs_csv(FILE *fp, const char *s) {
+    const char *p = s ? s : "";
     fputc('"', fp);
-    for (const char *p = s ? s : ""; *p; p++) {
+    if (p[0] == '=' || p[0] == '+' || p[0] == '-' || p[0] == '@' || p[0] == '\t')
+        fputc('\'', fp);
+    for (; *p; p++) {
         if (*p == '"') fputs("\"\"", fp);
         else if (*p == '\n' || *p == '\r') fputc(' ', fp);
         else fputc(*p, fp);

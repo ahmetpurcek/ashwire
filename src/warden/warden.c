@@ -21,6 +21,8 @@
 #include "telemetry_log.h"
 #include "behavior.h"
 #include "sonar.h"
+#include "aegis.h"
+#include "arp_scanner.h"
 #include <arpa/inet.h>
 #include <math.h>
 #include <stdio.h>
@@ -749,6 +751,7 @@ static int g_alert_count = 0;
 static ids_alert_cb_t g_alert_cb = NULL;
 static void *g_alert_cb_user = NULL;
 static uint64_t g_alert_seq = 0;
+static uint64_t g_alert_revision = 0;
 static uint64_t g_restored_max_seq = 0;
 /* Sprint 3: ek uyari dinleyicileri (flight recorder / kanit PCAP).
  * Mevcut tekli ids_register_alert_cb() API'si aynen korunur; bu dizi
@@ -1099,8 +1102,28 @@ static void ids_host_victim(uint32_t ip, uint32_t points, uint32_t flag);
 #define IDS_RAISED_MAX   32768  /* power of 2 */
 #define IDS_RAISED_PROBE 16
 #define IDS_RAISED_TTL   86400
-typedef struct { uint64_t key; time_t raised; } IdsRaised;
+typedef struct { uint64_t key; uint64_t src_sig; time_t raised; } IdsRaised;
 static IdsRaised g_raised[IDS_RAISED_MAX];
+
+static uint64_t ids_fnv1a_pair(const char *a, const char *b) {
+    uint64_t h = 1469598103934665603ULL;
+    if (a) for (const char *p = a; *p; p++) h = (h ^ (uint8_t)*p) * 1099511628211ULL;
+    h = (h ^ (uint8_t)'|') * 1099511628211ULL;
+    if (b) for (const char *p = b; *p; p++) h = (h ^ (uint8_t)*p) * 1099511628211ULL;
+    return h;
+}
+
+static void ids_raised_forget_locked(const char *sig, const char *src_ip) {
+    if (!sig || !sig[0]) return;
+    uint64_t tag = ids_fnv1a_pair(sig, src_ip ? src_ip : "");
+    uint64_t tag_any = ids_fnv1a_pair(sig, "");
+    for (int i = 0; i < IDS_RAISED_MAX; i++) {
+        if (g_raised[i].raised &&
+            (g_raised[i].src_sig == tag || g_raised[i].src_sig == tag_any)) {
+            g_raised[i].raised = 0;
+        }
+    }
+}
 
 /* --- Global uyarı bastırma (dedup) ---
  * Aynı (imza, saldırgan, kurban) üçlüsü IDS_DEDUP_TTL (120 sn) içinde
@@ -1342,6 +1365,9 @@ int ids_is_suppressed(const char *sig_name, const char *src_ip,
     return hit;
 }
 
+static void ids_story_status_changed_locked(const IdsGuiAlert *a, int before);
+static void ids_story_forget_locked(const IdsGuiAlert *a);
+
 long long ids_suppress_add(const char *sig_pattern, const char *host_ip,
                            const char *extra, const char *reason) {
     if ((!sig_pattern || !sig_pattern[0]) &&
@@ -1360,6 +1386,10 @@ long long ids_suppress_add(const char *sig_pattern, const char *host_ip,
                        ? storage_add_suppression(sig_pattern, host_ip, extra, reason)
                        : (long long)(time(NULL) & 0x7FFFFFFF);
     if (id <= 0) return -1;
+
+    IdsGuiAlert *retro = (IdsGuiAlert *)calloc(IDS_MAX_ALERTS, sizeof(*retro));
+    int retro_n = 0;
+
     ids_lock();
     if (g_suppress_n < IDS_MAX_SUPPRESS) {
         IdsSuppressRule *r = &g_suppress[g_suppress_n++];
@@ -1371,10 +1401,40 @@ long long ids_suppress_add(const char *sig_pattern, const char *host_ip,
         if (reason) snprintf(r->reason, sizeof(r->reason), "%.95s", reason);
         r->created_at = time(NULL);
         id = r->id;
+
+        /* Retroactively mark matching open alerts as FALSEPOS */
+        for (int i = 0; i < g_alert_count; i++) {
+            IdsGuiAlert *a = &g_alert_buf[i];
+            if (a->status == IDS_ALERT_STATUS_FALSEPOS ||
+                a->status == IDS_ALERT_STATUS_RESOLVED)
+                continue;
+            if (ids_is_suppressed_locked(a->sig_name, a->src_ip, a->dst_ip, a->description)) {
+                int before = a->status;
+                a->status = IDS_ALERT_STATUS_FALSEPOS;
+                ids_story_status_changed_locked(a, before);
+                if (retro && retro_n < IDS_MAX_ALERTS) retro[retro_n++] = *a;
+            }
+        }
+        g_alert_revision++;
     } else {
-        id = -1;
+        ids_unlock();
+        if (storage_is_ready()) storage_delete_suppression(id);
+        free(retro);
+        return -1;
     }
     ids_unlock();
+
+    for (int i = 0; i < retro_n; i++) {
+        if (storage_is_ready()) {
+            if (retro[i].db_id > 0)
+                storage_update_alert_triage_by_id(retro[i].db_id, retro[i].status, retro[i].note);
+            else
+                storage_update_alert_triage_ex(retro[i].sig_name, retro[i].src_ip, retro[i].dst_ip,
+                                               retro[i].status, retro[i].note);
+        }
+        aegis_on_alert_falsepos(retro[i].alert_seq);
+    }
+    free(retro);
     return id;
 }
 
@@ -1388,6 +1448,7 @@ int ids_suppress_remove(long long id) {
                     (size_t)(g_suppress_n - 1 - i) * sizeof(IdsSuppressRule));
             g_suppress_n--;
             removed = 1;
+            g_alert_revision++;
             break;
         }
     }
@@ -1427,86 +1488,90 @@ static void ids_apply_sonar_risk_boost(const char *target_ip, uint16_t dst_port,
                                        char *desc, size_t desc_sz) {
     if (!target_ip || !target_ip[0]) return;
 
-    /* Detailed port-level cross-validation (Closed port downgrade / Open port CISA KEV escalation) */
-    if (dst_port > 0 && !ids_is_scan_sig(sig_name)) {
-        PortScanResults ps;
-        memset(&ps, 0, sizeof(ps));
-        if (portscan_get_results(target_ip, &ps) && ps.ports && ps.ports_count > 0) {
-            for (int pi = 0; pi < ps.ports_count; pi++) {
-                const PortResult *pr = &ps.ports[pi];
-                if (pr->port != (int)dst_port) continue;
-
-                if (pr->status == PORT_CLOSED || pr->status == PORT_FILTERED) {
-                    /* Attempted / Blocked against non-listening port: downgrade severity & confidence */
-                    AshSeverity sv = ash_sev_parse(sev_buf);
-                    if (sv == ASH_SEV_CRITICAL)      snprintf(sev_buf, sev_sz, "MEDIUM");
-                    else if (sv == ASH_SEV_HIGH)     snprintf(sev_buf, sev_sz, "LOW");
-                    else if (sv == ASH_SEV_MEDIUM)   snprintf(sev_buf, sev_sz, "LOW");
-                    if (*score <= 1.0) {
-                        *score -= 0.35;
-                        if (*score < 0.20) *score = 0.20;
-                    } else {
-                        *score -= 3.5;
-                        if (*score < 2.0) *score = 2.0;
-                    }
-                    if (conf && *conf > 35) *conf = 35;
-                    const char *tag = " [SONAR: Port Closed - Attempted/Blocked]";
-                    if (!strstr(desc, "[SONAR:") && strlen(desc) + strlen(tag) + 1 < desc_sz)
-                        strcat(desc, tag);
-                    portscan_free_results(&ps);
-                    return;
-                }
-
-                if (pr->status == PORT_OPEN && pr->vuln_count > 0) {
-                    /* Check for CISA KEV actively exploited vulnerability on this exact open port */
-                    for (int vi = 0; vi < pr->vuln_count; vi++) {
-                        if (pr->vulns[vi].kev) {
-                            snprintf(sev_buf, sev_sz, "CRITICAL");
-                            *score = (*score <= 1.0) ? 1.0 : 10.0;
-                            if (conf) *conf = 100;
-                            char tag[72];
-                            snprintf(tag, sizeof(tag), " [CONFIRMED EXPLOITATION RISK: CISA KEV %.23s]",
-                                     pr->vulns[vi].cve_id[0] ? pr->vulns[vi].cve_id : "CVE");
-                            if (!strstr(desc, "CONFIRMED EXPLOITATION RISK") &&
-                                strlen(desc) + strlen(tag) + 1 < desc_sz) {
-                                strcat(desc, tag);
-                            }
-                            portscan_free_results(&ps);
-                            return;
-                        }
-                    }
-                }
-                break;
-            }
-        }
+    /* Single-target SONAR lookup (avoids 650 KB PS_MAX_TARGETS allocation per alert) */
+    PortScanResults ps;
+    memset(&ps, 0, sizeof(ps));
+    if (!portscan_get_results(target_ip, &ps)) {
         portscan_free_results(&ps);
+        return;
     }
 
-    /* Host-level CVE multiplier fallback */
-    PortScanTargetSummary *sums = (PortScanTargetSummary *)calloc(PS_MAX_TARGETS, sizeof(*sums));
-    int n = sums ? portscan_get_all_results(sums, PS_MAX_TARGETS) : 0;
-    for (int i = 0; i < n; i++) {
-        if (strcmp(sums[i].target_ip, target_ip) != 0) continue;
-        if (sums[i].total_vulns_found > 0) {
-            if (*score <= 1.0) {
-                *score += 0.15;
-                if (*score > 1.0) *score = 1.0;
-            } else {
-                *score += 2.0;
-                if (*score > 10.0) *score = 10.0;
+    /* Detailed port-level cross-validation (Closed port downgrade / Open port CISA KEV escalation) */
+    if (dst_port > 0 && !ids_is_scan_sig(sig_name) && ps.ports && ps.ports_count > 0) {
+        for (int pi = 0; pi < ps.ports_count; pi++) {
+            const PortResult *pr = &ps.ports[pi];
+            if (pr->port != (int)dst_port) continue;
+
+            if (pr->status == PORT_CLOSED || pr->status == PORT_FILTERED) {
+                AshSeverity sv = ash_sev_parse(sev_buf);
+                if (sv == ASH_SEV_CRITICAL)      snprintf(sev_buf, sev_sz, "MEDIUM");
+                else if (sv == ASH_SEV_HIGH)     snprintf(sev_buf, sev_sz, "LOW");
+                else if (sv == ASH_SEV_MEDIUM)   snprintf(sev_buf, sev_sz, "LOW");
+                if (*score <= 1.0) {
+                    *score -= 0.35;
+                    if (*score < 0.20) *score = 0.20;
+                } else {
+                    *score -= 3.5;
+                    if (*score < 2.0) *score = 2.0;
+                }
+                if (conf && *conf > 35) *conf = 35;
+                const char *tag = " [SONAR: Port Closed - Attempted/Blocked]";
+                if (!strstr(desc, "[SONAR:") && strlen(desc) + strlen(tag) + 1 < desc_sz)
+                    strcat(desc, tag);
+                portscan_free_results(&ps);
+                return;
             }
-            AshSeverity sv = ash_sev_parse(sev_buf);
-            if (sv == ASH_SEV_MEDIUM) snprintf(sev_buf, sev_sz, "HIGH");
-            else if (sv == ASH_SEV_HIGH && (sums[i].crit_vuln_count > 0 || sums[i].total_vulns_found >= 2))
-                snprintf(sev_buf, sev_sz, "CRITICAL");
-            char tag[48];
-            snprintf(tag, sizeof(tag), " [SONAR: %d CVEs]", sums[i].total_vulns_found);
-            if (!strstr(desc, "[SONAR:") && strlen(desc) + strlen(tag) + 1 < desc_sz)
-                strcat(desc, tag);
+
+            if (pr->status == PORT_OPEN && pr->vuln_count > 0) {
+                for (int vi = 0; vi < pr->vuln_count; vi++) {
+                    if (pr->vulns[vi].kev) {
+                        snprintf(sev_buf, sev_sz, "CRITICAL");
+                        *score = (*score <= 1.0) ? 1.0 : 10.0;
+                        if (conf) *conf = 100;
+                        char tag[72];
+                        snprintf(tag, sizeof(tag), " [CONFIRMED EXPLOITATION RISK: CISA KEV %.23s]",
+                                 pr->vulns[vi].cve_id[0] ? pr->vulns[vi].cve_id : "CVE");
+                        if (!strstr(desc, "CONFIRMED EXPLOITATION RISK") &&
+                            strlen(desc) + strlen(tag) + 1 < desc_sz) {
+                            strcat(desc, tag);
+                        }
+                        portscan_free_results(&ps);
+                        return;
+                    }
+                }
+            }
+            break;
         }
-        break;
     }
-    free(sums);
+
+    /* Host-level CVE multiplier fallback using already-fetched single-target summary */
+    if (ps.total_vulns_found > 0) {
+        int crit_vulns = 0;
+        if (ps.ports) {
+            for (int pi = 0; pi < ps.ports_count; pi++) {
+                for (int vi = 0; vi < ps.ports[pi].vuln_count; vi++) {
+                    if (ash_sev_parse(ps.ports[pi].vulns[vi].severity) >= ASH_SEV_CRITICAL)
+                        crit_vulns++;
+                }
+            }
+        }
+        if (*score <= 1.0) {
+            *score += 0.15;
+            if (*score > 1.0) *score = 1.0;
+        } else {
+            *score += 2.0;
+            if (*score > 10.0) *score = 10.0;
+        }
+        AshSeverity sv = ash_sev_parse(sev_buf);
+        if (sv == ASH_SEV_MEDIUM) snprintf(sev_buf, sev_sz, "HIGH");
+        else if (sv == ASH_SEV_HIGH && (crit_vulns > 0 || ps.total_vulns_found >= 2))
+            snprintf(sev_buf, sev_sz, "CRITICAL");
+        char tag[48];
+        snprintf(tag, sizeof(tag), " [SONAR: %d CVEs]", ps.total_vulns_found);
+        if (!strstr(desc, "[SONAR:") && strlen(desc) + strlen(tag) + 1 < desc_sz)
+            strcat(desc, tag);
+    }
+    portscan_free_results(&ps);
 }
 
 static int ids_check_post_exploitation_locked(const char *src_ip, const char *tactic,
@@ -1556,40 +1621,66 @@ static void ids_describe(IdsGuiAlert *a, const IdsPktInfo *pi, const char *desc)
 
 /* Uyarı üretim çekirdeği. ev_bits==0 veren çağrılar (eski API türevleri)
  * güven 100 kabul edilir ve şiddet düşürülmez; yeni kural blokları kanıt
- * bitlerini vererek güven mekanizmasını aktifleştirir. */
+ * bitlerini vererek güven mekanizmasını aktifleştirir.
+ * Donus: >=0 alert indeksi, -1 dedup/kapali, -2 suppression kurali ile bastirildi. */
 static int ids_raise_alert_ev(const char *sig, const char *sev, double score,
                               const IdsPktInfo *pi, const char *desc,
                               uint8_t ev_bits) {
     if (!g_ids.running) return -1;
-    ids_lock();
 
     /* LAN katmanı saldırgan/kurban: ARP ve IPv6 dahil tum adres turleri */
     uint32_t att = 0, vic = 0;
     char att_s[46], vic_s[46];
     ids_pi_endpoints_str(pi, att_s, sizeof(att_s), vic_s, sizeof(vic_s), &att, &vic);
 
-    /* Persistent False-Positive Suppression check */
-    if (!g_ids_sandbox_mode && ids_is_suppressed_locked(sig, att_s, vic_s, desc)) {
-        g_ids.suppressed_fps++;
-        ids_unlock();
-        return -1;
+    /* Risk skoru + düşük kanıtta şiddet indirimi + SONAR risk boost (kilit DISINDA!) */
+    uint8_t conf = (ev_bits == 0) ? 100 : ids_calc_confidence(ev_bits, sev);
+    char fp_reason[64];
+    fp_reason[0] = '\0';
+    const char *out_sev_init = ash_sev_canonical(ash_sev_parse(sev));
+    if (ev_bits != 0 && conf < 40) {
+        out_sev_init = ids_sev_downgrade(out_sev_init);
+        snprintf(fp_reason, sizeof(fp_reason),
+                 "low evidence (confidence %u/100)", (unsigned)conf);
     }
 
-    /* Aynı uyarının kısa sürede tekrarı bastırılır */
+    IdsGuiAlert prep;
+    memset(&prep, 0, sizeof(prep));
+    strncpy(prep.sig_name, sig, sizeof(prep.sig_name) - 1);
+    snprintf(prep.src_ip, sizeof(prep.src_ip), "%s", att_s);
+    snprintf(prep.dst_ip, sizeof(prep.dst_ip), "%s", vic_s);
+    prep.src_port = pi->src_port;
+    prep.dst_port = pi->dst_port;
+    prep.score = score;
+    strncpy(prep.severity, out_sev_init, sizeof(prep.severity) - 1);
+    ids_describe(&prep, pi, desc);
+    prep.confidence = conf;
+
+    /* Check suppression and dedup BEFORE running expensive SONAR cross-validation */
+    ids_lock();
+    if (!g_ids_sandbox_mode &&
+        (ids_is_suppressed_locked(sig, att_s, vic_s, desc) ||
+         ids_is_suppressed_locked(sig, att_s, vic_s, prep.description))) {
+        g_ids.suppressed_fps++;
+        ids_unlock();
+        return -2;
+    }
     if (!ids_dedup_check(sig, att, vic)) {
         ids_unlock();
         return -1;
     }
+    ids_unlock();
 
-    /* Risk skoru + düşük kanıtta şiddet indirimi */
-    uint8_t conf = (ev_bits == 0) ? 100 : ids_calc_confidence(ev_bits, sev);
-    char fp_reason[64];
-    fp_reason[0] = '\0';
-    const char *out_sev = ash_sev_canonical(ash_sev_parse(sev));
-    if (ev_bits != 0 && conf < 40) {
-        out_sev = ids_sev_downgrade(out_sev);
-        snprintf(fp_reason, sizeof(fp_reason),
-                 "low evidence (confidence %u/100)", (unsigned)conf);
+    /* SONAR cross-validation outside g_ids_lock so packet thread isn't stalled */
+    ids_apply_sonar_risk_boost(prep.dst_ip, prep.dst_port, prep.sig_name,
+                               prep.severity, sizeof(prep.severity),
+                               &prep.score, &prep.confidence,
+                               prep.description, sizeof(prep.description));
+
+    ids_lock();
+    if (!g_ids.running) {
+        ids_unlock();
+        return -1;
     }
 
     IdsGuiAlert sb_local;
@@ -1602,21 +1693,8 @@ static int ids_raise_alert_ev(const char *sig, const char *sev, double score,
         my_seq = ++g_alert_seq;
     }
 
-    memset(a, 0, sizeof(*a));
+    *a = prep;
     a->alert_seq = my_seq;
-    strncpy(a->sig_name, sig, sizeof(a->sig_name) - 1);
-    snprintf(a->src_ip, sizeof(a->src_ip), "%s", att_s);
-    snprintf(a->dst_ip, sizeof(a->dst_ip), "%s", vic_s);
-    a->src_port = pi->src_port;
-    a->dst_port = pi->dst_port;
-    a->score = score;
-    strncpy(a->severity, out_sev, sizeof(a->severity) - 1);
-    ids_describe(a, pi, desc);
-    a->confidence = conf;
-    ids_apply_sonar_risk_boost(a->dst_ip, a->dst_port, a->sig_name,
-                               a->severity, sizeof(a->severity),
-                               &a->score, &a->confidence,
-                               a->description, sizeof(a->description));
     a->evidence_bits = ev_bits;
     strncpy(a->fp_reason, fp_reason,
             sizeof(a->fp_reason) - 1);
@@ -1635,7 +1713,7 @@ static int ids_raise_alert_ev(const char *sig, const char *sev, double score,
                                        a->severity, sizeof(a->severity),
                                        &a->score, &a->confidence,
                                        a->description, sizeof(a->description));
-    out_sev = a->severity;
+    const char *out_sev = a->severity;
     score = a->score;
     snprintf(a->sensor_id, sizeof(a->sensor_id), "%s", g_ids_sandbox_mode ? "sandbox" : "local");
     time_t now = ids_now_sec();
@@ -1656,6 +1734,7 @@ static int ids_raise_alert_ev(const char *sig, const char *sev, double score,
     }
 
     g_ids.total_alerts++;
+    g_alert_revision++;
 
     /* LAN katmanı: host skorları ve olay korelasyonu */
     {
@@ -1685,15 +1764,27 @@ static int ids_raise_alert_ev(const char *sig, const char *sev, double score,
     int ret = g_alert_count - 1;
     ids_unlock();
     if (storage_is_ready()) {
-        storage_save_alert_ex(time(NULL), out_copy.sig_name, out_copy.src_ip,
-                              out_copy.dst_ip, (int)out_copy.src_port,
-                              (int)out_copy.dst_port, out_copy.severity,
-                              out_copy.score, (int)out_copy.confidence,
-                              out_copy.status, out_copy.note, out_copy.evidence_pcap,
-                              out_copy.description, (int)out_copy.direction,
-                              out_copy.mitre_tactic, out_copy.mitre_id,
-                              out_copy.sensor_id, out_copy.process_name,
-                              (int)out_copy.process_pid, out_copy.username);
+        long long row_id = storage_save_alert_ex_id(
+            time(NULL), out_copy.sig_name, out_copy.src_ip,
+            out_copy.dst_ip, (int)out_copy.src_port,
+            (int)out_copy.dst_port, out_copy.severity,
+            out_copy.score, (int)out_copy.confidence,
+            out_copy.status, out_copy.note, out_copy.evidence_pcap,
+            out_copy.description, (int)out_copy.direction,
+            out_copy.mitre_tactic, out_copy.mitre_id,
+            out_copy.sensor_id, out_copy.process_name,
+            (int)out_copy.process_pid, out_copy.username);
+        if (row_id > 0) {
+            out_copy.db_id = row_id;
+            ids_lock();
+            for (int i = g_alert_count - 1; i >= 0; i--) {
+                if (g_alert_buf[i].alert_seq == my_seq) {
+                    g_alert_buf[i].db_id = row_id;
+                    break;
+                }
+            }
+            ids_unlock();
+        }
     }
     notifier_emit(NOTIF_EVT_ALERT, out_copy.severity, out_copy.sig_name,
                   out_copy.src_ip, out_copy.dst_ip, out_copy.description);
@@ -1739,33 +1830,34 @@ static void ids_dedup_release(const char *sig, uint32_t att, uint32_t vic) {
     ids_unlock();
 }
 
-/* 1 doner: mevcut uyari satiri guncellendi; 0 doner: eslesen satir yok. */
+/* 1 doner: mevcut acik uyari satiri guncellendi; 0 doner: eslesen acik satir yok;
+ * -1 doner: suppression kurali ile bastirildi. */
 static int ids_aggregate_alert(const char *sig, const IdsPktInfo *pi,
                                const char *desc, uint8_t ev_bits, uint8_t conf) {
     if (!sig || !desc) return 0;
     char satt[46], svic[46];
     ids_pi_endpoints_str(pi, satt, sizeof(satt), svic, sizeof(svic), NULL, NULL);
-    /* Satirlar ids_raise_alert_ev() icinde pi->src_ip/pi->dst_ip ile
-     * doldurulur; ARP'de bu iki alan 0.0.0.0 kalir ve ikinci gecis farkli
-     * ARP saldirganlarini karistirirdi -> ARP icin tek gecis. */
     int two_pass = !pi->is_arp;
     int found = 0;
 
     ids_lock();
+    if (!g_ids_sandbox_mode && ids_is_suppressed_locked(sig, satt, svic, desc)) {
+        ids_unlock();
+        return -1;
+    }
     IdsGuiAlert *rows = g_ids_sandbox_mode ? g_ids_sandbox_sink : g_alert_buf;
     int row_count = g_ids_sandbox_mode ? (g_ids_sandbox_cnt ? *g_ids_sandbox_cnt : 0) : g_alert_count;
     if (!rows) row_count = 0;
     for (int pass = 0; pass < (two_pass ? 2 : 1) && !found; pass++) {
         for (int i = row_count - 1; i >= 0; i--) {
             IdsGuiAlert *a = &rows[i];
+            if (a->status == IDS_ALERT_STATUS_FALSEPOS ||
+                a->status == IDS_ALERT_STATUS_RESOLVED) continue;
             if (strcmp(a->sig_name, sig) != 0) continue;
             if (strcmp(a->src_ip, satt) != 0) continue;
-            /* pass 0: ayni kaynak + AYNI hedef; pass 1: ayni kaynak, hedef
-             * DEGISTI. Eski kod yalnizca pass 0'a bakiyordu; tarama/brute
-             * force'da hedef surekli degistigi icin dedup da bastirmaya devam
-             * edip ne satir guncelleniyor ne yeni satir yayinlaniyordu. */
             if (pass == 0 && strcmp(a->dst_ip, svic) != 0) continue;
             ids_describe(a, pi, desc);
+            a->text_changed = 1;
             if (pass == 1) {
                 strncpy(a->dst_ip, svic, sizeof(a->dst_ip) - 1);
                 a->dst_ip[sizeof(a->dst_ip) - 1] = '\0';
@@ -1777,6 +1869,7 @@ static int ids_aggregate_alert(const char *sig, const IdsPktInfo *pi,
             if (a->confidence >= 40 &&
                 (strstr(a->fp_reason, "low evidence") || strstr(a->fp_reason, "yetersiz kanit")))
                 a->fp_reason[0] = '\0';
+            if (!g_ids_sandbox_mode) g_alert_revision++;
             found = 1;
             break;
         }
@@ -1797,10 +1890,11 @@ static void ids_raise_or_update(const char *sig, const char *sev, double score,
      * (ids_tracker_can_alert bu cagrida sogumayi silahlandirir). */
     if (t && ids_tracker_can_alert(t))
         published = ids_raise_alert_ev(sig, sev, score, pi, desc, ev_bits);
-    if (published >= 0) return;
+    if (published >= 0 || published == -2) return;
 
-    /* Yayinlanamadi. Once olayin MEVCUT satirini guncellemeyi dene. */
-    if (ids_aggregate_alert(sig, pi, desc, ev_bits, conf)) return;
+    /* Yayinlanamadi. Once olayin MEVCUT acik satirini guncellemeyi dene. */
+    int agg = ids_aggregate_alert(sig, pi, desc, ev_bits, conf);
+    if (agg != 0) return; /* 1 = updated, -1 = suppressed */
 
     /* Ne yayin ne guncellenecek satir var: dedup bastiriyor ama kayit
      * listede yok (liste temizlenmis / en eski kayit dusmus). Olay hala
@@ -1808,7 +1902,8 @@ static void ids_raise_or_update(const char *sig, const char *sev, double score,
     uint32_t att, vic;
     ids_alert_endpoints(pi, &att, &vic);
     ids_dedup_release(sig, att, vic);
-    if (ids_raise_alert_ev(sig, sev, score, pi, desc, ev_bits) >= 0) return;
+    int retry = ids_raise_alert_ev(sig, sev, score, pi, desc, ev_bits);
+    if (retry >= 0 || retry == -2) return;
     /* Son care: motor durdurulmus olabilir (g_ids.running == 0). */
     ids_aggregate_alert(sig, pi, desc, ev_bits, conf);
 }
@@ -1824,17 +1919,19 @@ static void ids_raise_or_update_long(const char *sig, const char *sev,
     time_t now = ids_now_sec();
     if (t && now - t->long_last_alert >= IDS_ALERT_COOLDOWN) {
         t->long_last_alert = now;
-        if (ids_raise_alert_ev(sig, sev, score, pi, desc, ev_bits) >= 0)
+        int pub = ids_raise_alert_ev(sig, sev, score, pi, desc, ev_bits);
+        if (pub >= 0 || pub == -2)
             return;
     }
-    /* Yayinlanamadi: olayin MEVCUT satirini guncellemeyi dene. */
-    if (ids_aggregate_alert(sig, pi, desc, ev_bits, conf)) return;
+    /* Yayinlanamadi: olayin MEVCUT acik satirini guncellemeyi dene. */
+    if (ids_aggregate_alert(sig, pi, desc, ev_bits, conf) != 0) return;
     /* Ne yayin ne guncellenecek satir var (liste temizlenmis / dusmus):
      * bastirmayi serbest birakip olayi yeniden yayinla (sessiz kayip yok). */
     uint32_t att, vic;
     ids_alert_endpoints(pi, &att, &vic);
     ids_dedup_release(sig, att, vic);
-    if (ids_raise_alert_ev(sig, sev, score, pi, desc, ev_bits) >= 0) return;
+    int retry = ids_raise_alert_ev(sig, sev, score, pi, desc, ev_bits);
+    if (retry >= 0 || retry == -2) return;
     ids_aggregate_alert(sig, pi, desc, ev_bits, conf);
 }
 
@@ -1945,6 +2042,8 @@ typedef struct {
     int      dns_nx_alerted;       /* Faz 1: NXDOMAIN firtinasi uyarildi */
     int      dns_tunnel_hits;      /* Faz 1: 60 sn pencerede yuksek entropi / TXT hit */
     time_t   dns_tunnel_win;       /* Faz 1: tunel pencere baslangici */
+    time_t   dns_win_start;        /* 5-dk kayan DNS pencere baslangici */
+    uint32_t dns_last_server;      /* son sorgulanan DNS sunucusu IP */
     time_t   last_seen;
     int      active;
 } IdsHost;
@@ -2087,7 +2186,15 @@ static const char *k_dns_trusted_domains[] = {
     "github.com", "githubusercontent.com", "wikipedia.org", "wikimedia.org",
     "yahoo.com", "bing.com", "duckduckgo.com", "mozilla.org",
     "adobe.com", "adobedtm.com", "doubleclick.net", "googlesyndication.com",
-    "w3.org", "ietf.org", "isc.org", "ntp.org"
+    "w3.org", "ietf.org", "isc.org", "ntp.org",
+    "anthropic.com", "claude.ai", "openai.com", "vercel.com", "vercel-dns.com",
+    "netlify.com", "stripe.com", "discord.com", "discord.gg", "discordapp.com",
+    "telegram.org", "steampowered.com", "steamcontent.com",
+    "ubuntu.com", "debian.org", "kali.org", "pypi.org", "npmjs.org",
+    "docker.io", "docker.com", "1e100.net", "azure.com", "msedge.net",
+    "office.net", "cdn-apple.com", "a2z.com", "aws.dev", "fastlylb.net",
+    "akamaized.net", "akadns.net", "sentry.io", "datadoghq.com",
+    "slack.com", "zoom.us", "whatsapp.net", "cdninstagram.com", "tiktokcdn.com"
 };
 
 static int ids_domain_trusted(const char *reg) {
@@ -2554,106 +2661,126 @@ static void ids_flow_update(const IdsPktInfo *pi, const PacketRecord *pkt) {
 
         /* DNS sorgusu VE yaniti (UDP/53 veya TCP/53): DGA (SLD + NXDOMAIN orani),
          * Shannon entropi + TXT boyutu DNS tunelleme, ve Fast-Flux C2 analizi. */
-        if ((pi->dst_port == 53 || pi->src_port == 53) && pi->is_dns) {
-            time_t now = ids_now_sec();
-            if (pi->dns_is_response) {
-                /* Response -> credit destination client host */
-                IdsHost *ch = ids_ip_is_inside(pi->dst_ip)
-                                  ? ids_host_get_or_create(pi->dst_ip) : NULL;
-                if (ch) {
-                    ch->dns_resp_count++;
-                    if (pi->dns_rcode == 3) ch->dns_nxdomain_count++;
-                    if (pi->dns_txt_bytes >= 180) {
-                        if (ch->dns_tunnel_win == 0 || now - ch->dns_tunnel_win > 60) {
-                            ch->dns_tunnel_win = now;
-                            ch->dns_tunnel_hits = 0;
-                        }
-                        ch->dns_tunnel_hits++;
-                        if (ch->dns_tunnel_hits >= 3) ch->dns_pending_tunnel = 1;
-                    }
-                    if (!ch->dns_nx_alerted && ch->dns_nxdomain_count >= 15 &&
-                        ch->dns_nxdomain_count * 100 >= ch->dns_resp_count * 60) {
-                        ch->dns_nx_alerted = 1;
-                        ch->flags |= IDS_F_DNS;
-                        ch->attack_score += 20;
-                        if (ch->attack_score > 100) ch->attack_score = 100;
-                        nx_pi = *pi;
-                        nx_pi.src_ip = pi->dst_ip;
-                        nx_pi.dst_ip = pi->src_ip;
-                        snprintf(nx_pi.src_ip_str, sizeof(nx_pi.src_ip_str), "%s", pi->dst_ip_str);
-                        snprintf(nx_pi.dst_ip_str, sizeof(nx_pi.dst_ip_str), "%s", pi->src_ip_str);
-                        snprintf(nx_desc, sizeof(nx_desc),
-                                 "High NXDOMAIN ratio: %u/%u DNS responses (%.0f%%) - DGA C2 storm",
-                                 ch->dns_nxdomain_count, ch->dns_resp_count,
-                                 100.0 * (double)ch->dns_nxdomain_count / (double)ch->dns_resp_count);
-                        raise_nx = 1;
-                    }
+    }
+    if ((pi->is_udp || pi->is_tcp) && (pi->dst_port == 53 || pi->src_port == 53) && pi->is_dns) {
+        IdsHost *sh = ids_ip_is_inside(pi->src_ip)
+                          ? ids_host_get_or_create(pi->src_ip) : NULL;
+        time_t now = ids_now_sec();
+        if (pi->dns_is_response) {
+            /* Do not flag Ashwire's own local DNS lookups (PTR/GeoIP/feeds/browser) */
+            int is_self_resp = (!g_ids_sandbox_mode && g_local_ip && pi->dst_ip == g_local_ip);
+            IdsHost *ch = (!is_self_resp && ids_ip_is_inside(pi->dst_ip))
+                              ? ids_host_get_or_create(pi->dst_ip) : NULL;
+            if (ch) {
+                if (ch->dns_win_start == 0 || now - ch->dns_win_start > 300) {
+                    ch->dns_win_start = now;
+                    ch->dns_resp_count = 0;
+                    ch->dns_nxdomain_count = 0;
+                    ch->dns_nx_alerted = 0;
+                    ch->dns_qcount = 0;
+                    ch->dns_dcount = 0;
+                    ch->flags &= ~(IDS_F_DNS | IDS_F_TUNNEL);
                 }
-                if (pi->dns_ans_ip_count > 0) do_fastflux = 1;
-            } else if (pi->dns_qdcount > 0 && pi->dns_qname[0] && sh) {
-                const char *qn = pi->dns_qname;
-                int noise = (strchr(qn, '.') == NULL);
-                for (size_t i = 0;
-                     i < sizeof(k_dns_noise_sfx) / sizeof(k_dns_noise_sfx[0]);
-                     i++) {
-                    if (strstr(qn, k_dns_noise_sfx[i])) { noise = 1; break; }
+                ch->dns_last_server = pi->src_ip;
+                ch->dns_resp_count++;
+                if (pi->dns_rcode == 3) ch->dns_nxdomain_count++;
+                if (pi->dns_txt_bytes >= 180) {
+                    if (ch->dns_tunnel_win == 0 || now - ch->dns_tunnel_win > 60) {
+                        ch->dns_tunnel_win = now;
+                        ch->dns_tunnel_hits = 0;
+                    }
+                    ch->dns_tunnel_hits++;
+                    if (ch->dns_tunnel_hits >= 3) ch->dns_pending_tunnel = 1;
                 }
-                if (!noise) {
-                    char reg[256];
-                    ids_registrable_domain(qn, reg, (int)sizeof(reg));
-                    sh->dns_qcount++;
-                    if (!ids_domain_trusted(reg)) {
-                        int dup = 0;
-                        for (int i = 0; i < (int)sh->dns_dcount && i < 40; i++) {
-                            if (strcmp(sh->dns_domains[i], reg) == 0) { dup = 1; break; }
-                        }
-                        if (!dup && sh->dns_dcount < 40 && ids_sld_suspicious(reg)) {
-                            strncpy(sh->dns_domains[sh->dns_dcount], reg,
-                                    sizeof(sh->dns_domains[0]) - 1);
-                            sh->dns_dcount++;
-                        }
+                if (!ch->dns_nx_alerted && ch->dns_nxdomain_count >= 15 &&
+                    ch->dns_nxdomain_count * 100 >= ch->dns_resp_count * 60) {
+                    ch->dns_nx_alerted = 1;
+                    ch->flags |= IDS_F_DNS;
+                    ch->attack_score += 20;
+                    if (ch->attack_score > 100) ch->attack_score = 100;
+                    nx_pi = *pi;
+                    nx_pi.src_ip = pi->dst_ip;
+                    nx_pi.dst_ip = pi->src_ip;
+                    nx_pi.src_port = pi->dst_port;
+                    nx_pi.dst_port = pi->src_port;
+                    snprintf(nx_pi.src_ip_str, sizeof(nx_pi.src_ip_str), "%s", pi->dst_ip_str);
+                    snprintf(nx_pi.dst_ip_str, sizeof(nx_pi.dst_ip_str), "%s", pi->src_ip_str);
+                    snprintf(nx_desc, sizeof(nx_desc),
+                             "High NXDOMAIN ratio: %u/%u DNS responses (%.0f%%) - DGA C2 storm",
+                             ch->dns_nxdomain_count, ch->dns_resp_count,
+                             100.0 * (double)ch->dns_nxdomain_count / (double)ch->dns_resp_count);
+                    raise_nx = 1;
+                }
+            }
+            if (!is_self_resp && pi->dns_ans_ip_count > 0) do_fastflux = 1;
+        } else if (pi->dns_qdcount > 0 && pi->dns_qname[0] && sh) {
+            if (sh->dns_win_start == 0 || now - sh->dns_win_start > 300) {
+                sh->dns_win_start = now;
+                sh->dns_resp_count = 0;
+                sh->dns_nxdomain_count = 0;
+                sh->dns_nx_alerted = 0;
+                sh->dns_qcount = 0;
+                sh->dns_dcount = 0;
+                sh->flags &= ~(IDS_F_DNS | IDS_F_TUNNEL);
+            }
+            sh->dns_last_server = pi->dst_ip;
+            const char *qn = pi->dns_qname;
+            int noise = (strchr(qn, '.') == NULL);
+            for (size_t i = 0;
+                 i < sizeof(k_dns_noise_sfx) / sizeof(k_dns_noise_sfx[0]);
+                 i++) {
+                if (strstr(qn, k_dns_noise_sfx[i])) { noise = 1; break; }
+            }
+            if (!noise) {
+                char reg[256];
+                ids_registrable_domain(qn, reg, (int)sizeof(reg));
+                sh->dns_qcount++;
+                if (!ids_domain_trusted(reg)) {
+                    int dup = 0;
+                    for (int i = 0; i < (int)sh->dns_dcount && i < 40; i++) {
+                        if (strcmp(sh->dns_domains[i], reg) == 0) { dup = 1; break; }
+                    }
+                    if (!dup && sh->dns_dcount < 40 && ids_sld_suspicious(reg)) {
+                        strncpy(sh->dns_domains[sh->dns_dcount], reg,
+                                sizeof(sh->dns_domains[0]) - 1);
+                        sh->dns_dcount++;
+                    }
 
-                        /* Faz 1: Shannon-entropy DNS tunneling (requires >=24B high-entropy
-                         * leftmost label repeated >=3x in 60s -> eliminates 1-packet vercel/CDN FPs!) */
-                        const char *p = qn;
-                        int l = 0;
-                        while (*p && *p != '.') { l++; p++; }
-                        int digits = 0, letters = 0, hyph = 0;
-                        for (int k = 0; k < l; k++) {
-                            char c = qn[k];
-                            if (c >= '0' && c <= '9') digits++;
-                            else if ((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z')) letters++;
-                            else if (c == '-') hyph++;
+                    /* Faz 1: Shannon-entropy DNS tunneling (requires >=24B high-entropy
+                     * leftmost label repeated >=3x in 60s -> eliminates 1-packet vercel/CDN FPs!) */
+                    const char *p = qn;
+                    int l = 0;
+                    while (*p && *p != '.') { l++; p++; }
+                    int digits = 0, letters = 0, hyph = 0;
+                    for (int k = 0; k < l; k++) {
+                        char c = qn[k];
+                        if (c >= '0' && c <= '9') digits++;
+                        else if ((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z')) letters++;
+                        else if (c == '-') hyph++;
+                    }
+                    if (l >= DGA_LONG_LABEL_MIN && digits > 0 && letters > 0 && hyph == 0) {
+                        if (sh->dns_long_label_window == 0 ||
+                            now - sh->dns_long_label_window > DGA_LONG_LABEL_WIN) {
+                            sh->dns_long_label_window = now;
+                            sh->dns_long_label_count = 0;
                         }
-                        if (l >= DGA_LONG_LABEL_MIN && digits > 0 && letters > 0 && hyph == 0) {
-                            if (sh->dns_long_label_window == 0 ||
-                                now - sh->dns_long_label_window > DGA_LONG_LABEL_WIN) {
-                                sh->dns_long_label_window = now;
-                                sh->dns_long_label_count = 0;
+                        sh->dns_long_label_count++;
+                    }
+                    if (l >= 24 && digits > 0 && letters > 0) {
+                        double ent = ids_label_shannon_entropy(qn, l);
+                        if (ent >= 3.6) {
+                            if (sh->dns_tunnel_win == 0 || now - sh->dns_tunnel_win > 60) {
+                                sh->dns_tunnel_win = now;
+                                sh->dns_tunnel_hits = 0;
                             }
-                            sh->dns_long_label_count++;
-                        }
-                        if (l >= 24 && digits > 0 && letters > 0) {
-                            double ent = ids_label_shannon_entropy(qn, l);
-                            if (ent >= 3.6) {
-                                if (sh->dns_tunnel_win == 0 || now - sh->dns_tunnel_win > 60) {
-                                    sh->dns_tunnel_win = now;
-                                    sh->dns_tunnel_hits = 0;
-                                }
-                                sh->dns_tunnel_hits++;
-                                if (sh->dns_tunnel_hits >= 3 && !sh->dns_pending_tunnel)
-                                    sh->dns_pending_tunnel = 1;
-                            }
+                            sh->dns_tunnel_hits++;
+                            if (sh->dns_tunnel_hits >= 3 && !sh->dns_pending_tunnel)
+                                sh->dns_pending_tunnel = 1;
                         }
                     }
                 }
             }
         }
-    }
-    /* DNS over TCP/53 responses & queries */
-    if (pi->is_tcp && pi->is_dns && (pi->dst_port == 53 || pi->src_port == 53)) {
-        if (pi->dns_is_response && pi->dns_ans_ip_count > 0)
-            do_fastflux = 1;
     }
     ids_unlock();
 
@@ -2712,6 +2839,7 @@ static void ids_flow_analysis(void) {
 
     typedef struct {
         uint32_t    src_ip;
+        uint32_t    dst_ip;
         const char *sig;
         const char *sev;
         double      score;
@@ -2771,6 +2899,7 @@ static void ids_flow_analysis(void) {
             if (dns_alert_n < 32) {
                 PendDnsAlert *pa = &dns_alerts[dns_alert_n++];
                 pa->src_ip = h->ip;
+                pa->dst_ip = h->dns_last_server ? h->dns_last_server : g_gateway_ip;
                 pa->sig = "Suspected DGA (C2)";
                 if (!(h->dns_qcount >= DGA_MIN_QCOUNT && h->dns_dcount >= DGA_MIN_DCOUNT)) {
                     pa->sev = "HIGH";
@@ -2785,19 +2914,23 @@ static void ids_flow_analysis(void) {
                          h->dns_qcount, h->dns_dcount);
             }
         }
-        if (h->dns_pending_tunnel && !(h->flags & IDS_F_TUNNEL)) {
-            h->flags |= IDS_F_TUNNEL;
-            h->attack_score += 15;
-            if (h->attack_score > 100) h->attack_score = 100;
-            if (dns_alert_n < 32) {
-                PendDnsAlert *pa = &dns_alerts[dns_alert_n++];
-                pa->src_ip = h->ip;
-                pa->sig = "DNS Tunneling (C2)";
-                pa->sev = "CRITICAL";
-                pa->score = SCORE_KRITIK;
-                pa->ev = 0;
-                snprintf(pa->desc, sizeof(pa->desc),
-                         "High-entropy long DNS label (possible DNS tunneling)");
+        if (h->dns_pending_tunnel) {
+            h->dns_pending_tunnel = 0;
+            if (!(h->flags & IDS_F_TUNNEL)) {
+                h->flags |= IDS_F_TUNNEL;
+                h->attack_score += 15;
+                if (h->attack_score > 100) h->attack_score = 100;
+                if (dns_alert_n < 32) {
+                    PendDnsAlert *pa = &dns_alerts[dns_alert_n++];
+                    pa->src_ip = h->ip;
+                    pa->dst_ip = h->dns_last_server ? h->dns_last_server : g_gateway_ip;
+                    pa->sig = "DNS Tunneling (C2)";
+                    pa->sev = "CRITICAL";
+                    pa->score = SCORE_KRITIK;
+                    pa->ev = 0;
+                    snprintf(pa->desc, sizeof(pa->desc),
+                             "High-entropy long DNS label (possible DNS tunneling)");
+                }
             }
         }
 
@@ -2820,6 +2953,8 @@ static void ids_flow_analysis(void) {
         IdsPktInfo pi;
         memset(&pi, 0, sizeof(pi));
         pi.src_ip = dns_alerts[i].src_ip;
+        pi.dst_ip = dns_alerts[i].dst_ip;
+        pi.dst_port = 53;
         pi.is_udp = 1;
         ids_raise_alert_ev(dns_alerts[i].sig, dns_alerts[i].sev, dns_alerts[i].score,
                            &pi, dns_alerts[i].desc, dns_alerts[i].ev);
@@ -2859,7 +2994,8 @@ static void ids_without_dismissed(const char *ip, int attacker, uint32_t *score,
         const IdsGuiAlert *a = &g_alert_buf[i];
         if (strcmp(attacker ? a->src_ip : a->dst_ip, ip) != 0 ||
             ids_is_context_row(a->sig_name, a->severity)) continue;
-        if (a->status == IDS_ALERT_STATUS_FALSEPOS) {
+        if (a->status == IDS_ALERT_STATUS_FALSEPOS ||
+            a->status == IDS_ALERT_STATUS_RESOLVED) {
             fp++;
             fp_pts += ids_sev_points(a->severity);
             fp_flags |= ids_sig_flags(a->sig_name);
@@ -2886,7 +3022,8 @@ static int ids_incident_dismissed(const IdsIncidentInt *ic) {
         const IdsGuiAlert *a = &g_alert_buf[i];
         if (strcmp(a->src_ip, att) != 0 || strcmp(a->dst_ip, vic) != 0 ||
             ids_is_context_row(a->sig_name, a->severity)) continue;
-        if (a->status != IDS_ALERT_STATUS_FALSEPOS) return 0;
+        if (a->status != IDS_ALERT_STATUS_FALSEPOS &&
+            a->status != IDS_ALERT_STATUS_RESOLVED) return 0;
         fp++;
     }
     return fp > 0 && (g_alert_count < IDS_MAX_GUI_ALERTS || fp >= ic->alert_count);
@@ -3276,7 +3413,8 @@ static void ids_learn_binding(const IdsPktInfo *pi) {
         b->last_change = now;
         b->mac_change_count++;
         memcpy(b->mac, pi->src_mac, 6);
-        b->seen = 1;
+        /* Keep stabilized flag so a rapid second MAC flip triggers active spoof immediately */
+        if (b->seen < IDS_BIND_STABLE) b->seen = 1;
     } else if (b->seen < IDS_BIND_STABLE) {
         b->seen++;
     }
@@ -3461,14 +3599,14 @@ static void ids_payload_sig_scan(const IdsPktInfo *pi, const uint8_t *p,
             request_only = sg->request_only;
             if (request_only && !is_request) continue;
             if (!ids_sig_left_boundary_ok(p, ms[m].pos, sg->needle)) continue;
-            snprintf(k2, sizeof(k2), "G|%d|%u", tag, pi->src_ip);
+            snprintf(k2, sizeof(k2), "G|%d|%u|%u", tag, pi->src_ip, pi->dst_ip);
         } else {
             int ridx = -tag - 1;
             if (wardensig_ext_rule_get(ridx, &sig, &sev, &score,
                                        &request_only) != 0) continue;
             if (!wardensig_ext_rule_match(ridx, &pv)) continue;
             wardensig_ext_rule_get_meta(ridx, &ext_sid, &mtac, &mid);
-            snprintf(k2, sizeof(k2), "X|%d|%u", tag, pi->src_ip);
+            snprintf(k2, sizeof(k2), "X|%d|%u|%u", tag, pi->src_ip, pi->dst_ip);
         }
         IdsTracker *tr = ids_tracker_get(k2);
         if (!tr) continue;
@@ -4710,7 +4848,8 @@ static void cw_check_http(const IdsPktInfo *pi, const uint8_t *p, int n) {
     }
 }
 
-/* FTP/POP3: USER ile ogrenilen ad, PASS satirinda parola ile eslesir. */
+/* FTP/POP3: USER ile ogrenilen ad, PASS satirinda parola ile eslesir.
+ * Tek TCP segmentinde pipelined USER\r\nPASS\r\n gelirse tum satirlar taranir. */
 static void cw_check_userpass(const IdsPktInfo *pi, const uint8_t *p, int n,
                               const char *proto, uint16_t port) {
     int voff = 0, vlen = 0;
@@ -4722,16 +4861,25 @@ static void cw_check_userpass(const IdsPktInfo *pi, const uint8_t *p, int n,
     if (!s) return;
     s->ts = ids_now_sec();
 
-    if (cw_line_cmd(p, n, "USER", &voff, &vlen)) {
-        cw_clean_user((const char *)p + voff, vlen, s->user, sizeof(s->user));
-        s->got_user = s->user[0] ? 1 : 0;
-        return;
-    }
-    if (cw_line_cmd(p, n, "PASS", &voff, &vlen)) {
-        snprintf(sig, sizeof(sig), "Cleartext Credential (%s)", proto);
-        cw_raise(sig, proto, pi, s->got_user ? s->user : "",
-                 s->got_user ? (int)strlen(s->user) : 0, vlen,
-                 pi->dst_ip, pi->dst_port);
+    int off = 0;
+    while (off < n) {
+        while (off < n && (p[off] == '\r' || p[off] == '\n')) off++;
+        if (off >= n) break;
+        int end = off;
+        while (end < n && p[end] != '\r' && p[end] != '\n') end++;
+        int llen = end - off;
+        if (cw_line_cmd(p + off, llen, "USER", &voff, &vlen)) {
+            cw_clean_user((const char *)p + off + voff, vlen, s->user, sizeof(s->user));
+            s->got_user = s->user[0] ? 1 : 0;
+        } else if (cw_line_cmd(p + off, llen, "PASS", &voff, &vlen)) {
+            snprintf(sig, sizeof(sig), "Cleartext Credential (%s)", proto);
+            cw_raise(sig, proto, pi, s->got_user ? s->user : "",
+                     s->got_user ? (int)strlen(s->user) : 0, vlen,
+                     pi->dst_ip, pi->dst_port);
+            s->got_user = 0;
+            s->user[0] = '\0';
+        }
+        off = end;
     }
 }
 
@@ -4960,6 +5108,7 @@ static void cw_check_telnet(const IdsPktInfo *pi, const uint8_t *p, int n) {
                              "Cleartext Credential (Telnet)");
                     cw_raise(sig, "Telnet", pi, "", 0, s->line_len,
                              pi->dst_ip, pi->dst_port);
+                    s->pass_prompt = 0;
                     s->got_user = 1;   /* tekrar alarmi engelle */
                 } else if (s->pass_prompt) {
                     snprintf(sig, sizeof(sig),
@@ -4968,6 +5117,7 @@ static void cw_check_telnet(const IdsPktInfo *pi, const uint8_t *p, int n) {
                              s->got_user ? s->user : "",
                              s->got_user ? (int)strlen(s->user) : 0,
                              s->line_len, pi->dst_ip, pi->dst_port);
+                    s->pass_prompt = 0;
                     s->got_user = 1;
                 } else if (s->login_prompt) {
                     cw_clean_user(s->line, s->line_len, s->user,
@@ -5197,16 +5347,18 @@ static void ids_check_rules(const IdsPktInfo *pi) {
     ids_check_cleartext_creds(pi);
     ids_check_dhcp(pi);
 
-    /* ---------- 1. ARP Zehirlenmesi (sahte gateway) ---------- */
-    if (pi->is_arp && pi->arp_opcode == 2 && g_gateway_mac_valid &&
-        pi->arp_sender_ip == g_gateway_ip) {
+    /* ---------- 1. ARP Zehirlenmesi (sahte gateway: ARP Reply veya Gratuitous ARP) ---------- */
+    if (pi->is_arp &&
+        (pi->arp_opcode == 2 || (pi->arp_opcode == 1 && pi->arp_sender_ip == pi->arp_target_ip)) &&
+        g_gateway_mac_valid && pi->arp_sender_ip == g_gateway_ip) {
         int is_ours = (memcmp(pi->arp_sender_mac, g_local_mac, 6) == 0);
         int is_real = (memcmp(pi->arp_sender_mac, g_gateway_mac, 6) == 0);
         if (!is_ours && !is_real) {
             char desc[160];
             char gw_ip_s[46];
             ids_ip_to_str(pi->arp_sender_ip, gw_ip_s, sizeof(gw_ip_s));
-            /* Reverse MAC->IP lookup: attribute attack to real LAN host when known */
+            /* Reverse MAC->IP lookup: attribute attack to real LAN host when known;
+             * NEVER blame the victim gateway IP as the attacker when MAC is unknown! */
             IdsPktInfo att_pi = *pi;
             uint32_t real_att = ids_binding_find_ip_by_mac(pi->arp_sender_mac, pi->arp_sender_ip);
             if (real_att && real_att != g_gateway_ip && real_att != g_local_ip) {
@@ -5215,15 +5367,18 @@ static void ids_check_rules(const IdsPktInfo *pi) {
                 att_pi.arp_sender_ip = real_att;
                 if (!att_pi.arp_target_ip) att_pi.arp_target_ip = g_gateway_ip;
                 snprintf(desc, sizeof(desc),
-                         "Host %s (MAC %02x:%02x:%02x:%02x:%02x:%02x) forged ARP Reply for gateway (%s)",
+                         "Host %s (MAC %02x:%02x:%02x:%02x:%02x:%02x) forged ARP %s for gateway (%s)",
                          real_s,
                          pi->arp_sender_mac[0], pi->arp_sender_mac[1],
                          pi->arp_sender_mac[2], pi->arp_sender_mac[3],
-                         pi->arp_sender_mac[4], pi->arp_sender_mac[5], gw_ip_s);
+                         pi->arp_sender_mac[4], pi->arp_sender_mac[5],
+                         pi->arp_opcode == 2 ? "Reply" : "Gratuitous Request", gw_ip_s);
             } else {
+                att_pi.arp_sender_ip = 0;
+                att_pi.arp_target_ip = g_gateway_ip;
                 snprintf(desc, sizeof(desc),
-                         "Forged ARP Reply for gateway (%s): MAC %02x:%02x:%02x:%02x:%02x:%02x",
-                         gw_ip_s,
+                         "Forged ARP %s for gateway (%s): unknown host MAC %02x:%02x:%02x:%02x:%02x:%02x",
+                         pi->arp_opcode == 2 ? "Reply" : "Gratuitous Request", gw_ip_s,
                          pi->arp_sender_mac[0], pi->arp_sender_mac[1],
                          pi->arp_sender_mac[2], pi->arp_sender_mac[3],
                          pi->arp_sender_mac[4], pi->arp_sender_mac[5]);
@@ -5259,6 +5414,8 @@ static void ids_check_rules(const IdsPktInfo *pi) {
                          pi->arp_sender_mac[2], pi->arp_sender_mac[3],
                          pi->arp_sender_mac[4], pi->arp_sender_mac[5], loc_s);
             } else {
+                att_pi.arp_sender_ip = 0;
+                att_pi.arp_target_ip = g_local_ip;
                 snprintf(desc, sizeof(desc),
                          "Foreign MAC (%02x:%02x:%02x:%02x:%02x:%02x) claiming local IP %s via ARP",
                          pi->arp_sender_mac[0], pi->arp_sender_mac[1],
@@ -5653,10 +5810,6 @@ static void ids_check_rules(const IdsPktInfo *pi) {
                     ids_raise_alert("UDP Port Scan", "MEDIUM", SCORE_ORTA, pi,
                                     "Single source probing many distinct UDP ports");
                 }
-                if (t->count >= 200 && ids_tracker_unique(t) >= 10 &&
-                    ids_tracker_can_alert(t))
-                    ids_raise_alert("UDP Flood", "MEDIUM", SCORE_ORTA, pi,
-                                    "Excessive UDP traffic from single source");
                 if (ids_tracker_long_scan(t)) {
                     char ldesc[160];
                     char ls[46];
@@ -5668,6 +5821,25 @@ static void ids_check_rules(const IdsPktInfo *pi) {
                              (int)(t->long_last - t->long_start));
                     ids_raise_or_update_long("Slow UDP Port Scan", "MEDIUM",
                                              SCORE_ORTA, pi, ldesc, 0, t);
+                }
+            }
+        }
+        /* UDP Flood uses its own tracker UF|<src_ip> so UDP Port Scan's cooldown
+         * never suppresses it, and it detects floods targeting any port (excl. QUIC/443 & DNS replies). */
+        if (!(pi->src_port == 53 && pi->dst_port >= 1024) &&
+            pi->dst_port != 443 && pi->src_port != 443) {
+            snprintf(key, sizeof(key), "UF|%u", pi->src_ip);
+            t = ids_tracker_get(key);
+            if (t) {
+                ids_tracker_bump_port(t, pi->dst_port);
+                if (t->count >= 250 && ids_tracker_can_alert(t)) {
+                    char fdesc[140];
+                    char fs[46];
+                    ids_ip_to_str(pi->src_ip, fs, sizeof(fs));
+                    snprintf(fdesc, sizeof(fdesc),
+                             "Excessive UDP flood from %s: %u pkts in %ds (%u dst ports)",
+                             fs, t->count, IDS_WINDOW_SEC, ids_tracker_unique(t));
+                    ids_raise_alert("UDP Flood", "MEDIUM", SCORE_ORTA, pi, fdesc);
                 }
             }
         }
@@ -5832,9 +6004,26 @@ static void ids_check_ipv6_rules(const IdsPktInfo *pi) {
                 idx = i;
         }
         if (idx < 0) {
-            IdsV6Binding *b = (g_ra6_count < IDS_RA6_MAX)
-                                  ? &g_ra6_routers[g_ra6_count++]
-                                  : &g_ra6_routers[0];
+            IdsV6Binding *b = NULL;
+            if (g_ra6_count < IDS_RA6_MAX) {
+                b = &g_ra6_routers[g_ra6_count++];
+            } else {
+                /* Prefer inactive slot, otherwise oldest non-gateway router (preserve legitimate gateway) */
+                int evict = -1;
+                for (int i = 0; i < IDS_RA6_MAX; i++) {
+                    if (!g_ra6_routers[i].active) { evict = i; break; }
+                }
+                if (evict < 0) {
+                    for (int i = 0; i < IDS_RA6_MAX; i++) {
+                        int is_gw = (g_gateway_mac_valid && memcmp(g_ra6_routers[i].mac, g_gateway_mac, 6) == 0);
+                        if (is_gw) continue;
+                        if (evict < 0 || g_ra6_routers[i].last_seen < g_ra6_routers[evict].last_seen)
+                            evict = i;
+                    }
+                }
+                if (evict < 0) evict = IDS_RA6_MAX - 1;
+                b = &g_ra6_routers[evict];
+            }
             memset(b, 0, sizeof(*b));
             memcpy(b->ip6, pi->src_ip6, 16);
             memcpy(b->mac, pi->src_mac, 6);
@@ -6140,6 +6329,7 @@ void ids_init(void) {
     memset(g_alert_buf, 0, sizeof(g_alert_buf));
     g_alert_count = 0;
     g_alert_seq = 0;
+    g_alert_revision = 0;
     g_restored_max_seq = 0;
     memset(g_malport, 0, sizeof(g_malport));
     g_malport_count = 0;
@@ -6269,10 +6459,39 @@ int ids_add_alert_listener(ids_alert_cb_t cb, void *user) {
     return rc;
 }
 
+void ids_remove_alert_listener(ids_alert_cb_t cb, void *user) {
+    if (!cb) return;
+    if (g_ids_initialized) ids_lock();
+    for (int i = 0; i < g_alert_listener_count; i++) {
+        if (g_alert_listeners[i] == cb &&
+            (user == NULL || g_alert_listener_users[i] == user)) {
+            if (i + 1 < g_alert_listener_count) {
+                memmove(&g_alert_listeners[i], &g_alert_listeners[i + 1],
+                        sizeof(g_alert_listeners[0]) * (size_t)(g_alert_listener_count - 1 - i));
+                memmove(&g_alert_listener_users[i], &g_alert_listener_users[i + 1],
+                        sizeof(g_alert_listener_users[0]) * (size_t)(g_alert_listener_count - 1 - i));
+            }
+            g_alert_listener_count--;
+            g_alert_listeners[g_alert_listener_count] = NULL;
+            g_alert_listener_users[g_alert_listener_count] = NULL;
+            i--;
+        }
+    }
+    if (g_ids_initialized) ids_unlock();
+}
+
 uint64_t ids_alert_seq(void) {
     if (!g_ids_initialized) return 0;
     ids_lock();
     uint64_t v = g_alert_seq;
+    ids_unlock();
+    return v;
+}
+
+uint64_t ids_alert_revision(void) {
+    if (!g_ids_initialized) return 0;
+    ids_lock();
+    uint64_t v = g_alert_revision;
     ids_unlock();
     return v;
 }
@@ -6287,6 +6506,7 @@ uint64_t ids_restored_max_seq(void) {
 
 int ids_rules_reload(void) {
     if (!g_ids_initialized) return 0;
+    warden_gate_live_enter();
     ids_lock();
     wardensig_lock();              /* Sprint 2.1: reload vs canli tarama kilidi */
     wardensig_rules_reload();
@@ -6296,6 +6516,7 @@ int ids_rules_reload(void) {
     wardensig_unlock();
     int rc = g_ids.rule_count;
     ids_unlock();
+    warden_gate_live_leave();
     return rc;
 }
 
@@ -6307,6 +6528,8 @@ static void ids_check_local_scan(const IdsPktInfo *pi) {
     char key[64];
     IdsTracker *t;
     if (!pi->is_tcp) return;
+    /* Do not flag Ashwire's own SONAR port scanner or Discovery Auto-Profiler as a rogue Local-Origin Port Scan */
+    if (!g_ids_sandbox_mode && (portscan_is_running() || scanner_is_profiling())) return;
     int is_syn = (pi->tcp_flags & 0x02) && !(pi->tcp_flags & 0x10);
     if (!is_syn) return;
     snprintf(key, sizeof(key), "L|%u", pi->src_ip);
@@ -6373,10 +6596,6 @@ static void ids_process_packet_gated(int dlt, const PacketRecord *pkt,
      * dolu liste = yalnizca listedeki IP'lere ait paketler geciyor. */
     if (!ids_scope_allows(&pi)) return;
 
-    /* LAN katmanı: IPv4/ARP akış ve host tablosu (sandbox modunda izole kopyalar uzerinde calisir) */
-    ids_flow_update(&pi, pkt);
-    ids_flow_analysis();
-
     int self_pkt = ids_is_self_originated(&pi);
 
     /* Self SYN-ACK istisnasi */
@@ -6387,6 +6606,10 @@ static void ids_process_packet_gated(int dlt, const PacketRecord *pkt,
         ids_check_local_scan(&pi);
         return;
     }
+
+    /* LAN katmanı: IPv4/ARP akış ve host tablosu (sandbox modunda izole kopyalar uzerinde calisir) */
+    ids_flow_update(&pi, pkt);
+    ids_flow_analysis();
 
     ids_lock();
     g_ids.total_pkts_processed++;
@@ -6578,6 +6801,7 @@ void ids_clear_alerts(void) {
     g_alert_count = 0;
     g_restored_max_seq = 0;
     memset(g_raised, 0, sizeof(g_raised));
+    g_alert_revision++;
     ids_unlock();
 }
 
@@ -6592,6 +6816,7 @@ void ids_purge_alerts(void) {
     g_ids.incident_count = 0;
     memset(g_storylines, 0, sizeof(g_storylines));
     g_story_count = 0;
+    g_alert_revision++;
     ids_unlock();
     if (storage_is_ready()) storage_clear_alerts();
 }
@@ -6607,15 +6832,19 @@ int ids_remove_alert(int index) {
         cp = g_alert_buf[index];
         if (index + 1 < g_alert_count) {
             memmove(&g_alert_buf[index], &g_alert_buf[index + 1],
-                    sizeof(IdsGuiAlert) * (g_alert_count - index - 1));
+                    sizeof(IdsGuiAlert) * (size_t)(g_alert_count - index - 1));
         }
         g_alert_count--;
         memset(&g_alert_buf[g_alert_count], 0, sizeof(IdsGuiAlert));
+        ids_story_forget_locked(&cp);
+        ids_raised_forget_locked(cp.sig_name, cp.src_ip);
+        g_alert_revision++;
         ok = 1;
     }
     ids_unlock();
     if (ok && storage_is_ready()) {
-        storage_delete_alert(cp.sig_name, cp.src_ip, cp.dst_ip);
+        if (cp.db_id > 0) storage_delete_alert_by_id(cp.db_id);
+        else storage_delete_alert(cp.sig_name, cp.src_ip, cp.dst_ip);
     }
     return ok;
 }
@@ -6635,13 +6864,17 @@ int ids_remove_alert_by_seq(uint64_t seq) {
             }
             g_alert_count--;
             memset(&g_alert_buf[g_alert_count], 0, sizeof(IdsGuiAlert));
+            ids_story_forget_locked(&cp);
+            ids_raised_forget_locked(cp.sig_name, cp.src_ip);
+            g_alert_revision++;
             ok = 1;
             break;
         }
     }
     ids_unlock();
     if (ok && storage_is_ready()) {
-        storage_delete_alert(cp.sig_name, cp.src_ip, cp.dst_ip);
+        if (cp.db_id > 0) storage_delete_alert_by_id(cp.db_id);
+        else storage_delete_alert(cp.sig_name, cp.src_ip, cp.dst_ip);
     }
     return ok;
 }
@@ -7024,6 +7257,19 @@ static void ids_story_sort_hops_chronological(IdsStoryline *st) {
     }
 }
 
+static int ids_story_is_infra_hub(const char *ip) {
+    if (!ip || !ip[0]) return 0;
+    if (g_gateway_ip) {
+        char gw[46];
+        ids_ip_to_str(g_gateway_ip, gw, sizeof(gw));
+        if (strcmp(ip, gw) == 0) return 1;
+    }
+    if (strcmp(ip, "1.1.1.1") == 0 || strcmp(ip, "8.8.8.8") == 0 ||
+        strcmp(ip, "8.8.4.4") == 0 || strcmp(ip, "9.9.9.9") == 0)
+        return 1;
+    return 0;
+}
+
 static void ids_storyline_correlate_locked(const char *src_ip, const char *dst_ip,
                                            const char *sig, const char *tactic,
                                            const char *mitre_id, const char *sev,
@@ -7033,7 +7279,9 @@ static void ids_storyline_correlate_locked(const char *src_ip, const char *dst_i
     if (!valid_src && !valid_dst) return;
     if (ts <= 0) ts = time(NULL);
 
-    /* Find all active storylines (within 30-min window) sharing src_ip or dst_ip */
+    /* Find active storylines (within 30-min window) sharing src_ip or non-hub dst_ip.
+     * Avoid collapsing unrelated attacks just because both touch the gateway or public DNS. */
+    int match_dst = valid_dst && !ids_story_is_infra_hub(dst_ip);
     int matched[IDS_MAX_STORYLINES];
     int match_n = 0;
     for (int i = 0; i < g_story_count; i++) {
@@ -7041,7 +7289,7 @@ static void ids_storyline_correlate_locked(const char *src_ip, const char *dst_i
         time_t diff = (ts >= st->last_seen) ? (ts - st->last_seen) : (st->last_seen - ts);
         if (diff > IDS_STORY_WINDOW_SEC) continue;
         if ((valid_src && ids_story_has_host(st, src_ip)) ||
-            (valid_dst && ids_story_has_host(st, dst_ip))) {
+            (match_dst && ids_story_has_host(st, dst_ip))) {
             matched[match_n++] = i;
         }
     }
@@ -7127,11 +7375,13 @@ static void ids_storyline_correlate_locked(const char *src_ip, const char *dst_i
     ids_story_rebuild_narrative(st);
 }
 
-/* An alert was marked a false positive: its step no longer belongs to a story. */
+/* An alert was marked a false positive, resolved, or deleted: its step no longer belongs to a story. */
 static void ids_story_forget_locked(const IdsGuiAlert *a) {
     for (int i = 0; i < g_alert_count; i++) {
         const IdsGuiAlert *o = &g_alert_buf[i];
-        if (o->status != IDS_ALERT_STATUS_FALSEPOS && strcmp(o->sig_name, a->sig_name) == 0 &&
+        if (o->status != IDS_ALERT_STATUS_FALSEPOS &&
+            o->status != IDS_ALERT_STATUS_RESOLVED &&
+            strcmp(o->sig_name, a->sig_name) == 0 &&
             strcmp(o->src_ip, a->src_ip) == 0 && strcmp(o->dst_ip, a->dst_ip) == 0)
             return;   /* the same step also stands on an alert that is still open */
     }
@@ -7149,7 +7399,8 @@ static void ids_story_forget_locked(const IdsGuiAlert *a) {
         if (st->hop_count == 0) {
             memmove(st, st + 1, sizeof(*st) * (size_t)(g_story_count - s - 1));
             g_story_count--;
-            return;
+            s--;
+            continue;
         }
         if (!st->hops_dropped) {   /* every step is still here: the summary follows from them */
             st->host_count = st->hosts_more = st->killchain = 0;
@@ -7167,13 +7418,13 @@ static void ids_story_forget_locked(const IdsGuiAlert *a) {
             }
         }
         ids_story_rebuild_narrative(st);
-        return;
     }
 }
 
 /* The analyst changed the status of one alert. */
 static void ids_story_status_changed_locked(const IdsGuiAlert *a, int before) {
-    int was = before == IDS_ALERT_STATUS_FALSEPOS, is = a->status == IDS_ALERT_STATUS_FALSEPOS;
+    int was = (before == IDS_ALERT_STATUS_FALSEPOS || before == IDS_ALERT_STATUS_RESOLVED);
+    int is  = (a->status == IDS_ALERT_STATUS_FALSEPOS || a->status == IDS_ALERT_STATUS_RESOLVED);
     if (was == is || ids_is_context_row(a->sig_name, a->severity)) return;
     if (is) ids_story_forget_locked(a);
     else    ids_storyline_correlate_locked(a->src_ip, a->dst_ip, a->sig_name, a->mitre_tactic, a->mitre_id,
@@ -7233,10 +7484,12 @@ int ids_get_mitre_heatmap(IdsMitreTacticCell *out, int max_count) {
         }
     }
 
-    /* Count live alerts in WARDEN buffer per tactic */
+    /* Count open (non-FP, non-resolved) live alerts in WARDEN buffer per tactic */
     ids_lock();
     for (int i = 0; i < g_alert_count; i++) {
         const IdsGuiAlert *al = &g_alert_buf[i];
+        if (al->status == IDS_ALERT_STATUS_FALSEPOS ||
+            al->status == IDS_ALERT_STATUS_RESOLVED) continue;
         int ti = ids_mitre_tactic_index(al->mitre_tactic);
         if (ti < 0) {
             char tb[32] = "", idb[16] = "";
@@ -7273,11 +7526,22 @@ int ids_set_alert_status(int index, int status) {
         g_alert_buf[index].status = status;
         cp = g_alert_buf[index];
         ids_story_status_changed_locked(&cp, before);
+        if (status == IDS_ALERT_STATUS_RESOLVED)
+            ids_raised_forget_locked(cp.sig_name, cp.src_ip);
+        g_alert_revision++;
         ok = 1;
     }
     ids_unlock();
-    if (ok && storage_is_ready())
-        storage_update_alert_triage_ex(cp.sig_name, cp.src_ip, cp.dst_ip, cp.status, cp.note);
+    if (ok) {
+        if (storage_is_ready()) {
+            if (cp.db_id > 0)
+                storage_update_alert_triage_by_id(cp.db_id, cp.status, cp.note);
+            else
+                storage_update_alert_triage_ex(cp.sig_name, cp.src_ip, cp.dst_ip, cp.status, cp.note);
+        }
+        if (status == IDS_ALERT_STATUS_FALSEPOS)
+            aegis_on_alert_falsepos(cp.alert_seq);
+    }
     return ok;
 }
 
@@ -7291,11 +7555,16 @@ int ids_set_alert_note(int index, const char *note) {
     if (index >= 0 && index < g_alert_count) {
         snprintf(g_alert_buf[index].note, sizeof(g_alert_buf[index].note), "%s", note);
         cp = g_alert_buf[index];
+        g_alert_revision++;
         ok = 1;
     }
     ids_unlock();
-    if (ok && storage_is_ready())
-        storage_update_alert_triage_ex(cp.sig_name, cp.src_ip, cp.dst_ip, cp.status, cp.note);
+    if (ok && storage_is_ready()) {
+        if (cp.db_id > 0)
+            storage_update_alert_triage_by_id(cp.db_id, cp.status, cp.note);
+        else
+            storage_update_alert_triage_ex(cp.sig_name, cp.src_ip, cp.dst_ip, cp.status, cp.note);
+    }
     return ok;
 }
 
@@ -7312,13 +7581,24 @@ int ids_set_alert_status_by_seq(uint64_t seq, int status) {
             g_alert_buf[i].status = status;
             cp = g_alert_buf[i];
             ids_story_status_changed_locked(&cp, before);
+            if (status == IDS_ALERT_STATUS_RESOLVED)
+                ids_raised_forget_locked(cp.sig_name, cp.src_ip);
+            g_alert_revision++;
             ok = 1;
             break;
         }
     }
     ids_unlock();
-    if (ok && storage_is_ready())
-        storage_update_alert_triage_ex(cp.sig_name, cp.src_ip, cp.dst_ip, cp.status, cp.note);
+    if (ok) {
+        if (storage_is_ready()) {
+            if (cp.db_id > 0)
+                storage_update_alert_triage_by_id(cp.db_id, cp.status, cp.note);
+            else
+                storage_update_alert_triage_ex(cp.sig_name, cp.src_ip, cp.dst_ip, cp.status, cp.note);
+        }
+        if (status == IDS_ALERT_STATUS_FALSEPOS)
+            aegis_on_alert_falsepos(cp.alert_seq);
+    }
     return ok;
 }
 
@@ -7332,13 +7612,18 @@ int ids_set_alert_note_by_seq(uint64_t seq, const char *note) {
         if (g_alert_buf[i].alert_seq == seq) {
             snprintf(g_alert_buf[i].note, sizeof(g_alert_buf[i].note), "%s", note);
             cp = g_alert_buf[i];
+            g_alert_revision++;
             ok = 1;
             break;
         }
     }
     ids_unlock();
-    if (ok && storage_is_ready())
-        storage_update_alert_triage_ex(cp.sig_name, cp.src_ip, cp.dst_ip, cp.status, cp.note);
+    if (ok && storage_is_ready()) {
+        if (cp.db_id > 0)
+            storage_update_alert_triage_by_id(cp.db_id, cp.status, cp.note);
+        else
+            storage_update_alert_triage_ex(cp.sig_name, cp.src_ip, cp.dst_ip, cp.status, cp.note);
+    }
     return ok;
 }
 
@@ -7349,6 +7634,12 @@ void ids_set_mac_context(const char *local_mac, const char *gateway_mac,
                               &b[0], &b[1], &b[2], &b[3], &b[4], &b[5]) == 6) {
         for (int i = 0; i < 6; i++) g_gateway_mac[i] = (uint8_t)b[i];
         g_gateway_mac_valid = 1;
+        if (!g_ids_sandbox_mode && storage_is_ready()) {
+            char gw_id[24];
+            snprintf(gw_id, sizeof(gw_id), "%02x:%02x:%02x:%02x:%02x:%02x",
+                     b[0], b[1], b[2], b[3], b[4], b[5]);
+            storage_set_network_id(gw_id);
+        }
     }
     if (local_mac && sscanf(local_mac, "%x:%x:%x:%x:%x:%x",
                             &b[0], &b[1], &b[2], &b[3], &b[4], &b[5]) == 6) {
@@ -7522,7 +7813,18 @@ int ids_restore_from_storage(int days_back) {
     if (!storage_is_ready()) return 0;
     StorageAlertRecord *recs = (StorageAlertRecord *)calloc(IDS_MAX_GUI_ALERTS, sizeof(StorageAlertRecord));
     if (!recs) return 0;
-    int n = storage_load_alerts(days_back > 0 ? days_back : 30, NULL, recs, IDS_MAX_GUI_ALERTS);
+    char net_id[64] = "";
+    storage_get_network_id(net_id, sizeof(net_id));
+    int n = 0;
+    if (net_id[0]) {
+        StorageState prev_gw;
+        int has_prev = storage_state_load("network", "last_gateway_mac", &prev_gw, 1);
+        int include_untagged = (!has_prev || strcasecmp(prev_gw.val, net_id) == 0);
+        n = storage_load_alerts_for_network(days_back > 0 ? days_back : 30, NULL,
+                                            net_id, include_untagged, recs, IDS_MAX_GUI_ALERTS);
+    } else {
+        n = storage_load_alerts(days_back > 0 ? days_back : 30, NULL, recs, IDS_MAX_GUI_ALERTS);
+    }
     if (n <= 0) { free(recs); return 0; }
 
     /* Insert oldest -> newest so WARDEN's chronological buffer preserves order */
@@ -7537,6 +7839,7 @@ int ids_restore_from_storage(int days_back) {
         IdsGuiAlert *dst = &g_alert_buf[g_alert_count++];
         memset(dst, 0, sizeof(*dst));
         dst->alert_seq = ++g_alert_seq;
+        dst->db_id = recs[i].id;
         snprintf(dst->sig_name, sizeof(dst->sig_name), "%.63s", recs[i].sig_name);
         snprintf(dst->src_ip, sizeof(dst->src_ip), "%.45s", recs[i].src_ip);
         snprintf(dst->dst_ip, sizeof(dst->dst_ip), "%.45s", recs[i].dst_ip);
@@ -7576,8 +7879,9 @@ int ids_restore_from_storage(int days_back) {
         snprintf(dst->username, sizeof(dst->username), "%.31s", recs[i].username);
         snprintf(dst->evidence_pcap, sizeof(dst->evidence_pcap), "%.127s", recs[i].evidence_pcap);
 
-        /* Rebuild Threat Map & Correlated Incidents for restored non-FP alerts */
+        /* Rebuild Threat Map & Correlated Incidents for restored open (non-FP, non-resolved) alerts */
         if (dst->status != IDS_ALERT_STATUS_FALSEPOS &&
+            dst->status != IDS_ALERT_STATUS_RESOLVED &&
             !ids_is_context_row(dst->sig_name, dst->severity)) {
             uint32_t sip = ids_demo_parse_ip(dst->src_ip);
             uint32_t dip = ids_demo_parse_ip(dst->dst_ip);
@@ -7614,6 +7918,7 @@ int ids_restore_from_storage(int days_back) {
     if (added > 0) {
         g_ids.total_alerts += (uint64_t)added;
         g_restored_max_seq = g_alert_seq;
+        g_alert_revision++;
     }
     ids_unlock();
     free(recs);
@@ -7623,6 +7928,7 @@ int ids_restore_from_storage(int days_back) {
 int ids_attach_evidence(uint64_t alert_seq, const char *pcap_path) {
     if (!alert_seq || !pcap_path || !pcap_path[0]) return -1;
     char sig[64] = {0}, src[46] = {0}, dst[46] = {0};
+    long long db_id = 0;
     int found = 0;
     ids_lock();
     for (int i = g_alert_count - 1; i >= 0; i--) {
@@ -7632,13 +7938,16 @@ int ids_attach_evidence(uint64_t alert_seq, const char *pcap_path) {
             snprintf(sig, sizeof(sig), "%s", g_alert_buf[i].sig_name);
             snprintf(src, sizeof(src), "%s", g_alert_buf[i].src_ip);
             snprintf(dst, sizeof(dst), "%s", g_alert_buf[i].dst_ip);
+            db_id = g_alert_buf[i].db_id;
+            g_alert_revision++;
             found = 1;
             break;
         }
     }
     ids_unlock();
     if (found && storage_is_ready()) {
-        storage_update_alert_evidence(sig, src, dst, pcap_path);
+        if (db_id > 0) storage_update_alert_evidence_by_id(db_id, pcap_path);
+        else storage_update_alert_evidence(sig, src, dst, pcap_path);
     }
     return found ? 0 : -1;
 }
@@ -7655,6 +7964,16 @@ static const IdsLevel k_beacon_level[] = {
 };
 #define IDS_BEACON_CORROBORATE_SEC 86400
 
+static int ids_sig_weak_corroboration(const char *sig) {
+    if (!sig) return 1;
+    return (strstr(sig, "Local-Origin Port Scan") != NULL ||
+            strstr(sig, "ARP Network Discovery Scan") != NULL ||
+            strstr(sig, "Fast-Flux") != NULL ||
+            strstr(sig, "Rare Outbound Fingerprint") != NULL ||
+            strstr(sig, "mDNS Poisoning") != NULL ||
+            strstr(sig, "TCP Segment Overlap") != NULL);
+}
+
 /* Another serious alert caused by this device, not dismissed by the analyst.
  * Being scanned does not count: that says nothing about this device. */
 static int ids_host_other_threat_locked(const char *ip, const char *except, char *sig, size_t sigsz) {
@@ -7663,6 +7982,7 @@ static int ids_host_other_threat_locked(const char *ip, const char *except, char
         for (int i = 0; g_ids_sandbox_sink && i < n; i++) {
             const IdsGuiAlert *a = &g_ids_sandbox_sink[i];
             if (strcmp(a->src_ip, ip) != 0 || strstr(a->sig_name, except) ||
+                ids_sig_weak_corroboration(a->sig_name) ||
                 ash_sev_parse(a->severity) < ASH_SEV_HIGH) continue;
             snprintf(sig, sigsz, "%s", a->sig_name);
             return 1;
@@ -7674,13 +7994,16 @@ static int ids_host_other_threat_locked(const char *ip, const char *except, char
         for (int k = 0; k < g_storylines[i].hop_count; k++) {
             const IdsStoryHop *hp = &g_storylines[i].hops[k];
             if (strcmp(hp->src_ip, ip) != 0 || strstr(hp->sig, except) ||
+                ids_sig_weak_corroboration(hp->sig) ||
                 ash_sev_parse(hp->severity) < ASH_SEV_HIGH ||
                 now - hp->ts > IDS_BEACON_CORROBORATE_SEC) continue;
             int dismissed = 0;
             for (int r = 0; r < g_alert_count && !dismissed; r++)
-                dismissed = g_alert_buf[r].status == IDS_ALERT_STATUS_FALSEPOS &&
+                dismissed = (g_alert_buf[r].status == IDS_ALERT_STATUS_FALSEPOS ||
+                             g_alert_buf[r].status == IDS_ALERT_STATUS_RESOLVED) &&
                             strcmp(g_alert_buf[r].sig_name, hp->sig) == 0 &&
-                            strcmp(g_alert_buf[r].src_ip, ip) == 0;
+                            strcmp(g_alert_buf[r].src_ip, ip) == 0 &&
+                            (!hp->dst_ip[0] || strcmp(g_alert_buf[r].dst_ip, hp->dst_ip) == 0);
             if (dismissed) continue;
             snprintf(sig, sigsz, "%s", hp->sig);
             return 1;
@@ -7786,6 +8109,7 @@ static int ids_level_update(const IdsLevel *levels, const IdsGuiAlert *n, int le
     int cnt = g_ids_sandbox_mode ? (g_ids_sandbox_cnt ? *g_ids_sandbox_cnt : 0) : g_alert_count;
     for (int i = rows ? cnt - 1 : -1; i >= 0 && !found; i--) {
         IdsGuiAlert *a = &rows[i];
+        if (a->status == IDS_ALERT_STATUS_RESOLVED) continue;
         if (match != IDS_ROW_ANY_DEVICE && strcmp(a->src_ip, n->src_ip) != 0) continue;
         if (match != IDS_ROW_ANY_TARGET &&
             (a->dst_port != n->dst_port || strcmp(a->dst_ip, n->dst_ip) != 0)) continue;
@@ -7793,7 +8117,7 @@ static int ids_level_update(const IdsLevel *levels, const IdsGuiAlert *n, int le
             if (strcmp(a->sig_name, levels[l].sig) != 0) continue;
             if (day && l > 1 && strncmp(a->description, day, strlen(day)) != 0) continue;
             found = 1;
-            if (l == level) {
+            if (l == level && a->status != IDS_ALERT_STATUS_FALSEPOS) {
                 snprintf(a->description, sizeof(a->description), "%s", n->description);
                 a->text_changed = 1;
             }
@@ -7829,8 +8153,12 @@ void ids_save_changed_rows(void) {
         rows[n++] = g_alert_buf[i];
     }
     ids_unlock();
-    for (int i = 0; i < n; i++)
-        storage_update_alert_description(rows[i].sig_name, rows[i].src_ip, rows[i].dst_ip, rows[i].description);
+    for (int i = 0; i < n; i++) {
+        if (rows[i].db_id > 0)
+            storage_update_alert_description_by_id(rows[i].db_id, rows[i].description);
+        else
+            storage_update_alert_description(rows[i].sig_name, rows[i].src_ip, rows[i].dst_ip, rows[i].description);
+    }
     free(rows);
 }
 
@@ -7844,6 +8172,7 @@ static int ids_level_report(const IdsLevel *levels, const IdsGuiAlert *n, int le
              match == IDS_ROW_ANY_DEVICE ? "" : n->src_ip,
              match == IDS_ROW_ANY_TARGET ? "" : n->dst_ip,
              match == IDS_ROW_ANY_TARGET ? 0u : n->dst_port, (day && level > 1) ? day : "");
+    uint64_t src_sig = ids_fnv1a_pair(n->sig_name, match == IDS_ROW_ANY_DEVICE ? "" : n->src_ip);
     time_t now = time(NULL);
     int live = 0, known = 0;
     ids_lock();
@@ -7851,13 +8180,15 @@ static int ids_level_report(const IdsLevel *levels, const IdsGuiAlert *n, int le
         live = 1;
         IdsRaised *e = ids_raised_locked(key);
         known = e->raised && now - e->raised < IDS_RAISED_TTL;
-        if (found && !known) e->raised = now;                    /* row restored from disk */
+        if (found && !known) { e->raised = now; e->src_sig = src_sig; }   /* row restored from disk */
     }
     ids_unlock();
     if (found || known || !ids_level_raise(levels, n)) return 0;
     if (live) {
         ids_lock();
-        ids_raised_locked(key)->raised = now;
+        IdsRaised *e = ids_raised_locked(key);
+        e->raised = now;
+        e->src_sig = src_sig;
         ids_unlock();
     }
     return 1;
@@ -8208,6 +8539,7 @@ int ids_ingest_remote_alert(const IdsGuiAlert *reported) {
     out_sev = a->severity;
 
     g_ids.total_alerts++;
+    g_alert_revision++;
     int context = ids_is_context_row(a->sig_name, out_sev);
     if ((att || vic) && !context) {
         uint32_t pts = ids_sev_points(out_sev);
@@ -8236,15 +8568,27 @@ int ids_ingest_remote_alert(const IdsGuiAlert *reported) {
     ids_unlock();
 
     if (storage_is_ready()) {
-        storage_save_alert_ex(time(NULL), out_copy.sig_name, out_copy.src_ip,
-                              out_copy.dst_ip, (int)out_copy.src_port,
-                              (int)out_copy.dst_port, out_copy.severity,
-                              out_copy.score, (int)out_copy.confidence,
-                              out_copy.status, out_copy.note, out_copy.evidence_pcap,
-                              out_copy.description, (int)out_copy.direction,
-                              out_copy.mitre_tactic, out_copy.mitre_id,
-                              out_copy.sensor_id, out_copy.process_name,
-                              (int)out_copy.process_pid, out_copy.username);
+        long long row_id = storage_save_alert_ex_id(
+            time(NULL), out_copy.sig_name, out_copy.src_ip,
+            out_copy.dst_ip, (int)out_copy.src_port,
+            (int)out_copy.dst_port, out_copy.severity,
+            out_copy.score, (int)out_copy.confidence,
+            out_copy.status, out_copy.note, out_copy.evidence_pcap,
+            out_copy.description, (int)out_copy.direction,
+            out_copy.mitre_tactic, out_copy.mitre_id,
+            out_copy.sensor_id, out_copy.process_name,
+            (int)out_copy.process_pid, out_copy.username);
+        if (row_id > 0) {
+            out_copy.db_id = row_id;
+            ids_lock();
+            for (int i = g_alert_count - 1; i >= 0; i--) {
+                if (g_alert_buf[i].alert_seq == my_seq) {
+                    g_alert_buf[i].db_id = row_id;
+                    break;
+                }
+            }
+            ids_unlock();
+        }
     }
     notifier_emit(NOTIF_EVT_ALERT, out_copy.severity, out_copy.sig_name,
                   out_copy.src_ip, out_copy.dst_ip, out_copy.description);
@@ -8322,6 +8666,7 @@ static WardenSwap g_sandbox_swap[] = {
     SB(g_incidents), SB(g_incident_count),
     SB(g_storylines), SB(g_story_count), SB(g_story_seq),
     SB(g_name_pending), SB(g_name_pending_count),
+    SB(g_raised), SB(g_pair_day), SB(g_flow_conn),
     SB(g_last_flow_analysis), SB(g_last_score_decay),
 };
 #undef SB

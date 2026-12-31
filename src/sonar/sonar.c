@@ -2310,8 +2310,45 @@ static int _probe_udp(PsWorker *w, int port, PortResult *pr) {
     if (w->sd->stealth.spoof_mac_enabled && !w->l2_ready)
         w->degraded |= PS_DEGRADE_MAC;
 
-    unsigned char payload[8];
+    /* Protocol-specific UDP probe payloads so DNS/NTP/SNMP/NBNS/SSDP actually respond */
+    unsigned char payload[64];
+    int payload_len = 8;
     memset(payload, 0, sizeof(payload));
+    if (port == 53 || port == 5353) {
+        /* Standard DNS query for version.bind CHAOS TXT */
+        static const unsigned char dns_q[] = {
+            0xaa, 0xbb, 0x01, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+            0x07, 'v','e','r','s','i','o','n', 0x04, 'b','i','n','d', 0x00,
+            0x00, 0x10, 0x00, 0x03
+        };
+        memcpy(payload, dns_q, sizeof(dns_q));
+        payload_len = (int)sizeof(dns_q);
+    } else if (port == 123) {
+        /* NTP v3 client request (48 bytes) */
+        payload[0] = 0x1b;
+        payload_len = 48;
+    } else if (port == 161) {
+        /* SNMPv1 GetRequest community="public" OID 1.3.6.1.2.1.1.1.0 (sysDescr) */
+        static const unsigned char snmp_q[] = {
+            0x30, 0x26, 0x02, 0x01, 0x00, 0x04, 0x06, 'p','u','b','l','i','c',
+            0xa0, 0x19, 0x02, 0x04, 0x01, 0x02, 0x03, 0x04, 0x02, 0x01, 0x00,
+            0x02, 0x01, 0x00, 0x30, 0x0b, 0x30, 0x09, 0x06, 0x05, 0x2b, 0x06,
+            0x01, 0x02, 0x01, 0x05, 0x00
+        };
+        memcpy(payload, snmp_q, sizeof(snmp_q));
+        payload_len = (int)sizeof(snmp_q);
+    } else if (port == 137) {
+        /* NetBIOS NBSTAT wildcard query */
+        static const unsigned char nb_q[] = {
+            0x80, 0xf0, 0x00, 0x10, 0x00, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+            0x20, 0x43, 0x4b, 0x41, 0x41, 0x41, 0x41, 0x41, 0x41, 0x41, 0x41, 0x41,
+            0x41, 0x41, 0x41, 0x41, 0x41, 0x41, 0x41, 0x41, 0x41, 0x41, 0x41, 0x41,
+            0x41, 0x41, 0x41, 0x41, 0x41, 0x41, 0x41, 0x41, 0x41, 0x00, 0x00, 0x21,
+            0x00, 0x01
+        };
+        memcpy(payload, nb_q, sizeof(nb_q));
+        payload_len = (int)sizeof(nb_q);
+    }
 
     for (int attempt = 0; attempt <= retries; attempt++) {
         if (_cancelled(w)) return -1;
@@ -2348,9 +2385,9 @@ static int _probe_udp(PsWorker *w, int port, PortResult *pr) {
                              w->sd->stealth.ttl_max);
         int sent = 0;
         if (can_raw) {
-            unsigned char pkt[64];
+            unsigned char pkt[128];
             int len = _build_udp4(w->src_ip, w->rec->ip_addr, sport,
-                                  (uint16_t)port, payload, (int)sizeof(payload),
+                                  (uint16_t)port, payload, payload_len,
                                   (uint8_t)ttl, pkt, sizeof(pkt));
             if (len > 0) {
                 int snd = _send_packet(w, pkt, len, frag, use_l2);

@@ -655,6 +655,7 @@ static int ti_http_get(const char *url, char **out_buf, size_t *out_len, int *ht
         char *raw = (char *)malloc(cap);
         if (!raw) { close(fd); return -1; }
         int ok = 1;
+        time_t deadline = time(NULL) + 30;
 
 #ifdef HAVE_OPENSSL
         SSL_CTX *ctx = NULL;
@@ -669,16 +670,20 @@ static int ti_http_get(const char *url, char **out_buf, size_t *out_len, int *ht
             SSL_set_tlsext_host_name(ssl, host);
             struct in_addr ip4_chk;
             struct in6_addr ip6_chk;
-            if (inet_pton(AF_INET, host, &ip4_chk) == 1 || inet_pton(AF_INET6, host, &ip6_chk) == 1)
-                X509_VERIFY_PARAM_set1_ip_asc(SSL_get0_param(ssl), host);
-            else
+            if (inet_pton(AF_INET, host, &ip4_chk) == 1 || inet_pton(AF_INET6, host, &ip6_chk) == 1) {
+                if (X509_VERIFY_PARAM_set1_ip_asc(SSL_get0_param(ssl), host) != 1) {
+                    SSL_free(ssl); SSL_CTX_free(ctx); free(raw); close(fd); return -1;
+                }
+            } else {
                 SSL_set1_host(ssl, host);
+            }
             SSL_set_fd(ssl, fd);
             if (SSL_connect(ssl) != 1 || SSL_get_verify_result(ssl) != X509_V_OK) {
                 SSL_free(ssl); SSL_CTX_free(ctx); free(raw); close(fd); return -1;
             }
             if (SSL_write(ssl, req, rlen) <= 0) ok = 0;
             while (ok && !atomic_load(&g_ti_stop)) {
+                if (time(NULL) >= deadline) { ok = 0; break; }
                 if (used + 8192 > cap) {
                     if (cap >= TI_MAX_DOWNLOAD) { ok = 0; break; }
                     size_t nc = cap * 2;
@@ -690,7 +695,8 @@ static int ti_http_get(const char *url, char **out_buf, size_t *out_len, int *ht
                 int n = SSL_read(ssl, raw + used, (int)(cap - used - 1));
                 if (n <= 0) {
                     if (SSL_get_error(ssl, n) == SSL_ERROR_SYSCALL && (errno == EAGAIN || errno == EWOULDBLOCK || errno == EINTR)) {
-                        if (!atomic_load(&g_ti_stop)) continue;
+                        if (!atomic_load(&g_ti_stop) && time(NULL) < deadline) continue;
+                        ok = 0;
                     }
                     break;
                 }
@@ -704,6 +710,7 @@ static int ti_http_get(const char *url, char **out_buf, size_t *out_len, int *ht
         {
             if (send(fd, req, (size_t)rlen, MSG_NOSIGNAL) <= 0) ok = 0;
             while (ok && !atomic_load(&g_ti_stop)) {
+                if (time(NULL) >= deadline) { ok = 0; break; }
                 if (used + 8192 > cap) {
                     if (cap >= TI_MAX_DOWNLOAD) { ok = 0; break; }
                     size_t nc = cap * 2;
@@ -713,7 +720,11 @@ static int ti_http_get(const char *url, char **out_buf, size_t *out_len, int *ht
                     raw = nr; cap = nc;
                 }
                 ssize_t n = recv(fd, raw + used, cap - used - 1, 0);
-                if (n < 0 && (errno == EAGAIN || errno == EWOULDBLOCK || errno == EINTR)) continue;
+                if (n < 0 && (errno == EAGAIN || errno == EWOULDBLOCK || errno == EINTR)) {
+                    if (time(NULL) < deadline) continue;
+                    ok = 0;
+                    break;
+                }
                 if (n <= 0) break;
                 used += (size_t)n;
             }

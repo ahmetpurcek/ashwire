@@ -1595,7 +1595,7 @@ int cve_update_run_until(const char *nvd_src, const char *kev_src,
     gmtime_r(&now, &tmv);
     char ts[40];
     strftime(ts, sizeof(ts), "%Y-%m-%dT%H:%M:%SZ", &tmv);
-    fprintf(fp, "# ashwire-nvd v1\n# complete to: %-12lld\n", 0LL);
+    fprintf(fp, "# version: 0000-00-00\n# complete to: %-12lld\n", 0LL);
     fprintf(fp, "# generated: %s\n", ts);
     fprintf(fp, "# source: NVD/KEV/EPSS (ashwire --update-db)\n");
 
@@ -1608,7 +1608,7 @@ int cve_update_run_until(const char *nvd_src, const char *kev_src,
         for (;;) {
             if (max_pages > 0 && page >= max_pages) break;
             if (cancel && *cancel) {
-                snprintf(err, errsz, "stopped");
+                if (err && errsz) snprintf(err, errsz, "stopped");
                 fclose(fp); unlink(tmp_path);
                 goto fail;
             }
@@ -1688,11 +1688,11 @@ int cve_update_run_until(const char *nvd_src, const char *kev_src,
 
     int werr = ctx.write_error;
     if (recent && merge && !complete) {
-        snprintf(err, errsz, "NVD sent only a part of the changes; the previous data stays in use");
+        if (err && errsz) snprintf(err, errsz, "NVD sent only a part of the changes; the previous data stays in use");
         fclose(fp); unlink(tmp_path);
         goto fail;
     }
-    if (fseek(fp, 0, SEEK_SET) == 0) {             /* over the placeholder, same length */
+    if (fseek(fp, 0, SEEK_SET) == 0) {             /* over the placeholder, exact same 50-byte length */
         char vdate[16] = "2026-01-01";
         time_t now_v = time(NULL);
         struct tm gtm;
@@ -1700,12 +1700,12 @@ int cve_update_run_until(const char *nvd_src, const char *kev_src,
         fprintf(fp, "# version: %s\n# complete to: %-12lld\n", vdate, complete && recent ? (long long)started : 0LL);
     }
     if (fclose(fp) != 0 || werr) {
-        snprintf(err, errsz, "output write error: %s", tmp_path);
+        if (err && errsz) snprintf(err, errsz, "output write error: %s", tmp_path);
         unlink(tmp_path);
         goto fail;
     }
     if (rename(tmp_path, out_path) != 0) {
-        snprintf(err, errsz, "failed to rename output file: %s (%s)", out_path, strerror(errno));
+        if (err && errsz) snprintf(err, errsz, "failed to rename output file: %s (%s)", out_path, strerror(errno));
         unlink(tmp_path);
         goto fail;
     }

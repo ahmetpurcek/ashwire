@@ -8,6 +8,8 @@
  */
 #include "probe_client.h"
 #include "app_config.h"
+#include "behavior.h"
+#include "telemetry_log.h"
 #include "warden.h"
 #include "platform.h"
 
@@ -292,8 +294,14 @@ static void ingest_probe_line(ProbeSlot *sl, const char *line) {
         if (sip[0] && dip[0]) {
             char sid[40];
             snprintf(sid, sizeof(sid), "probe:%.24s", sl->name[0] ? sl->name : "remote");
+            uint64_t upkts = (pkts > 0) ? (uint64_t)pkts : 1;
+            uint64_t ubytes = (bytes > 0) ? (uint64_t)bytes : 0;
+            uint8_t dir = ids_classify_direction_str(sip, dip);
             ids_ingest_remote_flow(sid, sip, dip, (uint16_t)sp, (uint16_t)dp,
-                                   (uint8_t)pr, (uint64_t)pkts, (uint64_t)bytes);
+                                   (uint8_t)pr, upkts, ubytes);
+            telemetry_record_flow(sip, (uint16_t)sp, dip, (uint16_t)dp, (uint8_t)pr, dir,
+                                  upkts, ubytes, sid, "", 0, "", "", 0);
+            behavior_observe_flow(sip, dip, (uint16_t)dp, (uint8_t)pr, dir, ubytes, "", NULL);
         }
         platform_mutex_lock(&g_plock);
         sl->events_rx++;
@@ -534,13 +542,18 @@ static void *probe_slot_thread(void *arg) {
                 }
                 X509_free(cert);
             }
+            char prev_fp[65] = {0};
             platform_mutex_lock(&g_plock);
-            snprintf(sl->cert_fp, sizeof(sl->cert_fp), "%s", fp_hex);
+            snprintf(prev_fp, sizeof(prev_fp), "%s", sl->cert_fp);
+            if (!sl->cert_fp[0] && fp_hex[0])
+                snprintf(sl->cert_fp, sizeof(sl->cert_fp), "%s", fp_hex);
             platform_mutex_unlock(&g_plock);
 
-            if (pin[0]) {
+            /* Enforce explicit pin OR Trust-On-First-Use (TOFU) pin across reconnects */
+            const char *expected_pin = pin[0] ? pin : (prev_fp[0] ? prev_fp : NULL);
+            if (expected_pin && expected_pin[0]) {
                 char norm_pin[96];
-                normalize_hex(pin, norm_pin, sizeof(norm_pin));
+                normalize_hex(expected_pin, norm_pin, sizeof(norm_pin));
                 if (!fp_hex[0] || strcasecmp(fp_hex, norm_pin) != 0) {
                     SSL_shutdown(conn.ssl);
                     SSL_free(conn.ssl);
@@ -550,7 +563,9 @@ static void *probe_slot_thread(void *arg) {
                     sl->connected = 0;
                     sl->state = PROBE_STATE_PIN_MISMATCH;
                     snprintf(sl->status, sizeof(sl->status),
-                             "TLS cert pin mismatch (got %.16s...)", fp_hex[0] ? fp_hex : "none");
+                             "TLS cert %s mismatch (got %.16s...)",
+                             pin[0] ? "pin" : "TOFU",
+                             fp_hex[0] ? fp_hex : "none");
                     platform_mutex_unlock(&g_plock);
                     sl->run = 0;
                     return NULL;
@@ -919,26 +934,40 @@ int probe_client_request_pcap(int sensor_id, const char *target_ip, int window_s
     int idx = -1;
     platform_mutex_lock(&g_plock);
     for (int i = 0; i < PROBE_MAX_SENSORS; i++) {
-        if (g_slots[i].in_use && g_slots[i].id == sensor_id && g_slots[i].connected) {
+        if (g_slots[i].in_use && g_slots[i].id == sensor_id && g_slots[i].connected &&
+            g_slots[i].pcap_sync_init) {
             idx = i;
             break;
         }
     }
-    platform_mutex_unlock(&g_plock);
-    if (idx < 0 || !g_slots[idx].pcap_sync_init) return -1;
-
+    if (idx < 0) {
+        platform_mutex_unlock(&g_plock);
+        return -1;
+    }
     ProbeSlot *sl = &g_slots[idx];
+    pthread_mutex_lock(&sl->pcap_mu);
+    platform_mutex_unlock(&g_plock);
+
+    /* Sanitize target_ip to prevent JSON injection */
+    char safe_ip[46] = {0};
+    if (target_ip && target_ip[0]) {
+        size_t o = 0;
+        for (const char *p = target_ip; *p && o + 1 < sizeof(safe_ip); p++) {
+            if (isxdigit((unsigned char)*p) || *p == '.' || *p == ':')
+                safe_ip[o++] = *p;
+        }
+        safe_ip[o] = '\0';
+    }
     char req_id[32];
     snprintf(req_id, sizeof(req_id), "r%d_%lld", sensor_id, (long long)time(NULL));
     char cmd[256];
     snprintf(cmd, sizeof(cmd),
-             "{\"type\":\"pcap_pull\",\"req_id\":\"%s\",\"ip\":\"%.45s\",\"window_sec\":%d}\n",
-             req_id, (target_ip && target_ip[0]) ? target_ip : "", window_sec);
+             "{\"type\":\"pcap_pull\",\"req_id\":\"%s\",\"ip\":\"%s\",\"window_sec\":%d}\n",
+             req_id, safe_ip, window_sec);
 
-    pthread_mutex_lock(&sl->pcap_mu);
-    if (sl->pcap_pending) {
+    if (sl->pcap_pending || !sl->in_use || sl->id != sensor_id) {
         pthread_mutex_unlock(&sl->pcap_mu);
-        return -1; /* Another PCAP pull already in flight on this probe */
+        return -1; /* Another PCAP pull already in flight or slot removed */
     }
     sl->pcap_pending = 1;
     sl->pcap_done = 0;

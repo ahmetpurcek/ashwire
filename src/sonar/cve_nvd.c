@@ -524,6 +524,17 @@ int cve_nvd_match(const char *product, const char *service,
             match_primary_locked(prod_lo, svc_lo, version, out, found, max_out, &added);
         if (has_extra)
             match_extra_locked(extra_info, svc_lo, out, found, max_out, &added);
+        /* Enrich any matched CVE (including from offline cve_db) with CISA KEV status
+         * from KEV-only rows whose range is "*"/"unverified". */
+        for (int oi = 0; oi < *found; oi++) {
+            if (out[oi].kev || !out[oi].cve_id[0]) continue;
+            for (int ri = 0; ri < g_count; ri++) {
+                if (g_rules[ri].kev && strcasecmp(g_rules[ri].cve_id, out[oi].cve_id) == 0) {
+                    out[oi].kev = 1;
+                    break;
+                }
+            }
+        }
     }
     platform_mutex_unlock(&g_lock);
     return added;

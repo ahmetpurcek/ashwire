@@ -68,6 +68,14 @@ void passive_discovery_stop_listener(void);
 /* Thread-safe kopya; kopyalanan kayıt sayısını döndürür. */
 int  passive_discovery_snapshot(PassiveHost *out, int max);
 
+/* Active Auto-Profiler hooks: feed UDP mDNS/SSDP/NBNS replies or direct TCP/UPnP hints */
+void passive_discovery_observe_udp(uint16_t port, const char *src_ip,
+                                   const unsigned char *payload, int len, double ts);
+void passive_discovery_inject_hint(const char *ip, const char *mac,
+                                   const char *hostname, const char *os_hint,
+                                   const char *model, const char *service,
+                                   int confidence, double ts);
+
 /* Kaynak maskesini "arp,dhcp,mdns" gibi metne çevirir. */
 void passive_discovery_sources_string(unsigned int flags, char *out, int out_len);
 

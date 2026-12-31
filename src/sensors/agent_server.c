@@ -718,6 +718,11 @@ static void as_handle_event(int slot_idx, const char *line) {
         devaddr_device(dip, dev);
         memcpy(dip, dev, sizeof(dev));
 
+        if (tx_b < 0) tx_b = 0;
+        if (rx_b < 0) rx_b = 0;
+        if (tx_p < 0) tx_p = 0;
+        if (rx_p < 0) rx_p = 0;
+        if (bytes < 0) bytes = 0;
         uint64_t total_b = (tx_b > 0 || rx_b > 0) ? (uint64_t)(tx_b + rx_b)
                                                    : (uint64_t)(bytes > 0 ? bytes : 256);
         uint64_t total_p = (tx_p > 0 || rx_p > 0) ? (uint64_t)(tx_p + rx_p) : 1;
@@ -1097,7 +1102,7 @@ static void *as_client_thread(void *arg) {
 
     /* Challenge-Response HMAC-SHA256 Auth */
     unsigned char rbytes[16];
-    RAND_bytes(rbytes, sizeof(rbytes));
+    if (RAND_bytes(rbytes, sizeof(rbytes)) != 1) goto cleanup;
     static const char hx[] = "0123456789abcdef";
     char nonce[33];
     for (int i = 0; i < 16; i++) {

@@ -67,6 +67,8 @@ int  web_auth_delete_user(const StorageWebSession *by, const char *username, cha
 
 /* Validate session cookie (refreshes sliding TTL); returns 0 if valid */
 int  web_auth_verify_session(const char *sid, StorageWebSession *out_session);
+/* Validate session without sliding TTL (used by background WebSocket heartbeat checks) */
+int  web_auth_verify_session_readonly(const char *sid, StorageWebSession *out_session);
 void web_auth_logout(const char *sid, const char *client_ip);
 
 /* Constant-time CSRF token check */

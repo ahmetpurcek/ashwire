@@ -647,7 +647,10 @@ int web_auth_totp_disable(const StorageWebSession *s, const char *password, char
     StorageWebUser u;
     int rc = confirm_password(s, password, &u, err, err_sz);
     if (rc != 0) return rc;
-    return storage_web_totp_set(s->username, "", NULL, 0) == 0 ? 0 : say(err, err_sz, "The change could not be saved");
+    if (storage_web_totp_set(s->username, "", NULL, 0) != 0)
+        return say(err, err_sz, "The change could not be saved");
+    storage_web_session_delete_others(s->username, s->sid);
+    return 0;
 }
 
 /* ---- somebody else's account ---- */
@@ -677,22 +680,35 @@ int web_auth_delete_user(const StorageWebSession *by, const char *username, char
     return storage_web_user_delete(username) ? 0 : say(err, err_sz, "There is no such user, or it is the last administrator");
 }
 
-int web_auth_verify_session(const char *sid, StorageWebSession *out_session) {
+#define WEB_AUTH_SESSION_ABS_MAX_SEC (7 * 86400)
+
+static int web_auth_verify_session_impl(const char *sid, StorageWebSession *out_session, int allow_slide) {
     if (!sid || strlen(sid) < 32) return -1;
     StorageWebSession s;
     if (storage_web_session_get(sid, &s) != 0) return -1;
     time_t now = time(NULL);
-    if (s.expires_at < now) {
+    if (s.expires_at < now || (s.created_at > 0 && now - s.created_at > WEB_AUTH_SESSION_ABS_MAX_SEC)) {
         storage_web_session_delete(sid);
         return -1;
     }
-    /* Sliding TTL refresh when more than 1 hour elapsed */
-    if (s.expires_at - now < (WEB_AUTH_SESSION_TTL_SEC - 3600)) {
-        s.expires_at = now + WEB_AUTH_SESSION_TTL_SEC;
+    /* Sliding TTL refresh only on active user HTTP requests, capped by absolute max lifetime */
+    if (allow_slide && s.expires_at - now < (WEB_AUTH_SESSION_TTL_SEC - 3600)) {
+        time_t next_exp = now + WEB_AUTH_SESSION_TTL_SEC;
+        if (s.created_at > 0 && next_exp > s.created_at + WEB_AUTH_SESSION_ABS_MAX_SEC)
+            next_exp = s.created_at + WEB_AUTH_SESSION_ABS_MAX_SEC;
+        s.expires_at = next_exp;
         storage_web_session_touch(sid, s.expires_at);
     }
     if (out_session) *out_session = s;
     return 0;
+}
+
+int web_auth_verify_session(const char *sid, StorageWebSession *out_session) {
+    return web_auth_verify_session_impl(sid, out_session, 1);
+}
+
+int web_auth_verify_session_readonly(const char *sid, StorageWebSession *out_session) {
+    return web_auth_verify_session_impl(sid, out_session, 0);
 }
 
 void web_auth_logout(const char *sid, const char *client_ip) {

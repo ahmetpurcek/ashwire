@@ -369,6 +369,7 @@ if(BUILD_TESTING)
         test_scale_fixes
         test_phase4_fixes
         test_phase5_fixes
+        test_audit_fixes
     )
     foreach(t ${ASHWIRE_TESTS})
         add_executable(${t} tests/${t}.c)
