@@ -1,9 +1,11 @@
+import { Network } from 'lucide-react';
 import { useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { ATTACKING, SUSPICIOUS, nameOf, pictureOf, trafficOf } from '../../lib/device';
 import { formatBytes, formatNum, formatRate } from '../../lib/format';
 import { useDevices } from '../../lib/live';
 import { clock, type Bucket, type Conversation } from '../../lib/packets';
 import { useLoad } from '../../lib/useLoad';
+import { Strip } from './Strip';
 
 /** The whole capture as one line over time. A click shows the packets of that moment. */
 export function Pulse({ paused, onJump, onGraph, children }: { paused: boolean; onJump: (t: number) => void; onGraph: () => void; children?: ReactNode }) {
@@ -85,7 +87,7 @@ export function Busiest({ list, target, site, onPick, onAll }: { list: Conversat
   );
 }
 
-/** The devices that say the most, as buttons. The others are in the list behind the last one. */
+/** All devices, and those that say the most, as buttons. Every single one is in the list on the left. */
 export function Talkers({ target, talks, onChoose, all }: { target: string; talks: Conversation[] | null; onChoose: (ip: string) => void; all: ReactNode }) {
   const devices = useDevices(), was = useRef<string[]>([]);
   const list = useMemo(() => {
@@ -101,7 +103,14 @@ export function Talkers({ target, talks, onChoose, all }: { target: string; talk
   return (
     <div className="talkers" role="group" aria-label="Whose traffic">
       {all}
-      <div>
+      <Strip first={target}>
+        <button type="button" className="strip-everybody" aria-pressed={!target} onClick={() => target && onChoose(target)} title="The packets of all devices">
+          <Network size={22} strokeWidth={1.6} aria-hidden="true" />
+          <span>
+            <b className="truncate">All devices</b>
+            <small>{formatNum(devices.list.length)} in total</small>
+          </span>
+        </button>
         {list.map(({ d, load }) => (
           <button key={d.ip} type="button" aria-pressed={d.ip === target} data-hot={(d.attack_score ?? 0) >= ATTACKING || undefined} onClick={() => onChoose(d.ip)} title={`${nameOf(d)}, ${d.ip}`}>
             <img className="dev-pic" src={pictureOf(d)} alt="" width={32} height={32} loading="lazy" />
@@ -112,7 +121,7 @@ export function Talkers({ target, talks, onChoose, all }: { target: string; talk
             </span>
           </button>
         ))}
-      </div>
+      </Strip>
     </div>
   );
 }

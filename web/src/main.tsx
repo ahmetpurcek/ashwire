@@ -16,6 +16,7 @@ import './styles/files.css';
 import './styles/gate.css';
 import './styles/settings.css';
 import './styles/wire.css';
+import './styles/strip.css';
 import { ConfirmProvider } from './components/ConfirmContext';
 import { ToastProvider } from './components/ToastContext';
 import { App } from './App';

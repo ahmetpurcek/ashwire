@@ -21,7 +21,10 @@ export function Pop({ label, title, className = 'btn btn-sm', wide = 340, childr
       </button>
       {open && (
         <div ref={place} popover="auto" className="pop" role="dialog" aria-label={title} style={{ width: wide }} onToggle={(e) => (e as unknown as ToggleEvent).newState === 'closed' && setOpen(false)}>
-          {children(() => pop.current?.hidePopover())}
+          {children(() => {
+            pop.current?.hidePopover();
+            setOpen(false);   /* the event comes later: a render in between would open it again */
+          })}
         </div>
       )}
     </>

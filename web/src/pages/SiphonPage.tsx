@@ -1,5 +1,5 @@
 import * as Dialog from '@radix-ui/react-dialog';
-import { ChevronDown, Download, FolderOpen, SlidersHorizontal, Sparkles, X } from 'lucide-react';
+import { ChevronDown, Download, FolderOpen, Network, SlidersHorizontal, Sparkles, X } from 'lucide-react';
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import type { NavKey } from '../App';
 import { useConfirm } from '../components/ConfirmContext';
@@ -225,11 +225,29 @@ export function SiphonPage({ status, isAdmin, device, confirmStart, onNavigate }
             talks={pcap ? talks : null}
             onChoose={(ip) => show(ip === target ? '' : ip, filter)}
             all={
-              <Pop title="Whose traffic" className="talker-all" wide={360} label={<>{target && d ? nameOf(d) : 'Every device'} <ChevronDown size={14} aria-hidden="true" /></>}>
+              <Pop title="Whose traffic" className="talker-all" wide={360} label={<>{!target ? 'All devices' : d ? nameOf(d) : target} <ChevronDown size={14} aria-hidden="true" /></>}>
                 {(close) => (
                   <div className="pop-picker">
                     <DevicePicker
                       chosen={new Set([target])}
+                      first={
+                        <button
+                          type="button"
+                          role="option"
+                          aria-selected={!target}
+                          className="picker-row picker-all"
+                          onClick={() => {
+                            show('', filter);
+                            close();
+                          }}
+                        >
+                          <Network size={22} strokeWidth={1.6} aria-hidden="true" />
+                          <span>
+                            <b>All devices</b>
+                            <small>{formatNum(devices.list.length)} in total</small>
+                          </span>
+                        </button>
+                      }
                       onChoose={(x) => {
                         show(x.ip === target ? '' : x.ip, filter);
                         close();
@@ -352,7 +370,7 @@ export function SiphonPage({ status, isAdmin, device, confirmStart, onNavigate }
                   </Pop>
                 </div>
                 <div className="seg seg-small" role="group" aria-label="How to show the packets">
-                  {([[true, 'Easy to read'], [false, 'Technical']] as const).map(([k, t]) => (
+                  {([[true, 'Normal'], [false, 'Advanced']] as const).map(([k, t]) => (
                     <button
                       key={t}
                       type="button"

@@ -252,12 +252,28 @@ try {
   await press('Pause');
   const held = await js("document.querySelector('.pk-body .pk-row:last-child').innerText");
   await sleep(2500);
-  await press('Technical');
-  check('the technical list is one click away', await until("document.querySelector('.pk-head').innerText.includes('Info') && /GET|HTTP/.test(document.querySelector('.pk-body').innerText)"));
-  await press('Easy to read');
+  await press('Advanced');
+  check('the advanced list is one click away', await until("document.querySelector('.pk-head').innerText.includes('Info') && /GET|HTTP/.test(document.querySelector('.pk-body').innerText)"));
+  await press('Normal');
   await until("!!document.querySelector('.pk-say')");
   check('Pause holds the list', (await js("document.querySelector('.pk-body .pk-row:last-child').innerText")) === held);
   await press('Resume');
+
+  /* the row of devices: it moves, and "All devices" is in it and in the list on the left */
+  await until("document.querySelectorAll('.strip > button').length > 6");
+  check('the row of devices is wider than its place, and an arrow says so', await js("(() => { const s = document.querySelector('.strip'); return s.scrollWidth > s.clientWidth + 100 && [...s.querySelectorAll('.strip-more:not([hidden])')].length > 0; })()"));
+  check('the wheel moves it to the last device', await js(`new Promise((r) => { const s = document.querySelector('.strip');
+    s.dispatchEvent(new WheelEvent('wheel', { deltaY: 9999, bubbles: true, cancelable: true }));
+    setTimeout(() => { const l = [...s.querySelectorAll('button:not(.strip-more)')].pop().getBoundingClientRect(), b = s.getBoundingClientRect(); r(s.scrollLeft > 100 && l.right <= b.right + 2); }, 200); })`));
+  await js("document.querySelector('.strip-everybody').click()");
+  check('"All devices" in the row ends the choice of one', await until("!decodeURIComponent(location.hash).includes('ip ==') && document.querySelector('.talker-all').innerText.trim() === 'All devices'"), await hash());
+  await js("[...document.querySelectorAll('.strip > button')].find((b) => b.innerText.includes('cam-lobby-02')).click()");
+  await until("document.querySelector('.talker-all').innerText.includes('cam-lobby-02')");
+  await click('.talker-all');
+  await until("!!document.querySelector('.picker-all')");
+  await click('.picker-all');
+  check('the list closes after a choice, and stays closed', await until("!document.querySelector('.pop')") && (await sleep(600), await js("!document.querySelector('.pop')")));
+  check('and in the list on the left too', await until("!decodeURIComponent(location.hash).includes('ip ==') && document.querySelector('.strip-everybody').getAttribute('aria-pressed') === 'true'"), await hash());
 
   /* the third way to show packets: three panes, as in Wireshark */
   await go('#/siphon');
@@ -286,7 +302,7 @@ try {
   await js("[...document.querySelectorAll('.wire-field')].find((d) => d.innerText.startsWith('Source: ')).querySelector('.wire-filter').click()");
   check('a field becomes the filter', await until("decodeURIComponent(location.hash).includes('ip.src == ')"), await hash());
   await go('#/siphon');
-  await press('Easy to read');
+  await press('Normal');
   check('the easy list is back as it was', await until("document.querySelectorAll('.pk-body .pk-row .pk-say').length > 3 && !document.querySelector('.wire')"));
 
   await press('Conversations');

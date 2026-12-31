@@ -1,0 +1,66 @@
+/* The row of devices over the packets of SIPHON: it moves, and shows that there is more. */
+
+.talkers > div.strip {
+  mask: none;
+  cursor: grab;
+}
+
+.talkers > div.strip:active {
+  cursor: grabbing;
+}
+
+.talkers > div.strip > button {
+  user-select: none;
+}
+
+.talkers .strip-everybody > svg {
+  flex: none;
+  width: 32px;
+  padding: 0 5px;
+  color: var(--ink-secondary);
+}
+
+/* Stands over the row and takes no place in it: as much margin as width and gap. */
+.talkers > div.strip > .strip-more {
+  position: sticky;
+  z-index: 1;
+  flex: none;
+  align-self: center;
+  justify-content: center;
+  width: 32px;
+  height: 32px;
+  padding: 0;
+  border-radius: 50%;
+  background: var(--ink-primary);
+  box-shadow: 0 3px 14px rgba(0, 0, 0, 0.7);
+  color: var(--ink-inverse);
+  cursor: pointer;
+}
+
+.talkers > div.strip > .strip-more[hidden] {
+  display: none;
+}
+
+.strip > .strip-more[data-way='left'] {
+  left: 2px;
+  margin-right: -38px;
+}
+
+.strip > .strip-more[data-way='right'] {
+  right: 2px;
+  margin-left: -38px;
+}
+
+.picker-all > svg {
+  flex: none;
+  width: 32px;
+  padding: 0 5px;
+  color: var(--ink-secondary);
+}
+
+/* a finger moves the row itself, and there is no room for arrows */
+@media (max-width: 760px), (pointer: coarse) {
+  .talkers > div.strip > .strip-more {
+    display: none;
+  }
+}
