@@ -175,10 +175,7 @@ button:disabled {
 
   .btn:active,
   .chip:active,
-  .seg-btn:active,
-  .nav-link:active,
-  .subnav-tab:active,
-  .tab-strip-btn:active {
+  .nav-link:active{
     transform: none !important;
   }
 }

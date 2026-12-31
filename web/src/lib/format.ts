@@ -6,13 +6,6 @@ export function formatBytes(bytes: number): string {
   return `${val >= 100 ? val.toFixed(0) : val >= 10 ? val.toFixed(1) : val.toFixed(2)} ${units[i]}`;
 }
 
-export function formatBps(bps: number): string {
-  if (!Number.isFinite(bps) || bps <= 0) return '0 B/s';
-  if (bps < 1024) return `${bps.toFixed(0)} B/s`;
-  if (bps < 1024 * 1024) return `${(bps / 1024).toFixed(1)} KB/s`;
-  return `${(bps / (1024 * 1024)).toFixed(2)} MB/s`;
-}
-
 /** Bytes per second as "14.0 Mbit", the way links are sold. Nothing measured: a dash. */
 export function formatRate(bytes?: number): string {
   const b = (bytes ?? 0) * 8;
@@ -34,13 +27,6 @@ export function formatUptime(sec: number): string {
 
 export function formatNum(n: number): string {
   return Number.isFinite(n) ? n.toLocaleString('en-US') : '0';
-}
-
-/** "today", "3 days ago"; how old a downloaded list is. */
-export function formatAge(ts: number): string {
-  if (!ts) return 'never';
-  const days = Math.floor((Date.now() / 1000 - ts) / 86400);
-  return days < 1 ? 'today' : days === 1 ? '1 day ago' : `${days} days ago`;
 }
 
 /** "40 seconds", "12 minutes", "3 hours", "2 days" */
@@ -77,16 +63,6 @@ export function hexToAscii(hex: string): string {
   return out;
 }
 
-export function severityClass(sev: string): string {
-  const s = (sev || '').toLowerCase();
-  if (s.includes('crit') || s.includes('fail') || s.includes('block')) return 'pill-critical';
-  if (s.includes('high')) return 'pill-high';
-  if (s.includes('med') || s.includes('warn') || s.includes('susp')) return 'pill-amber';
-  if (s === 'low') return 'pill-steel';
-  if (s.includes('low') || s.includes('pass') || s.includes('clean') || s.includes('ok')) return 'pill-signal';
-  return 'pill-steel';
-}
-
 export function decodeIdsFlags(flags: number): string[] {
   const out: string[] = [];
   if (flags & (1 << 4)) out.push('Malware');
@@ -107,21 +83,6 @@ export function formatDuration(sec: number): string {
   if (sec < 60) return `${sec}s`;
   if (sec < 3600) return `${Math.round(sec / 60)}m`;
   return `${(sec / 3600).toFixed(1)}h`;
-}
-
-export function visibilityLabel(vis: string): { label: string; tone: string } {
-  switch (vis) {
-    case 'full_dpi_span':
-      return { label: 'Mirror / SPAN DPI', tone: 'badge-signal' };
-    case 'endpoint_agent':
-      return { label: 'Endpoint Agent', tone: 'badge-signal' };
-    case 'router_flow':
-      return { label: 'Router Flow', tone: 'badge-steel' };
-    case 'active_mitm':
-      return { label: 'Active MITM', tone: 'badge-amber' };
-    default:
-      return { label: 'ARP discovery only', tone: '' };
-  }
 }
 
 export async function copyToClipboard(text: string): Promise<boolean> {

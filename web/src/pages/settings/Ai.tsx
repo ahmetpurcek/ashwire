@@ -11,12 +11,12 @@ import { useLoad } from '../../lib/useLoad';
 /** The model on this computer: get it, stop it, remove it. Also shown in the AI Analyst. */
 export function LocalModel({ s, isAdmin, reload }: { s: AiStatus; isAdmin: boolean; reload: () => void }) {
   const act = useDeviceActions(), confirm = useConfirm(), run = (work: () => Promise<unknown>, done: string) => act.run(work, done).then(reload);
-  const loading = s.local_state === 1, part = loading && s.dl_total ? Math.min(100, Math.round((s.dl_bytes / s.dl_total) * 100)) : 0, missing = !s.model_present || s.engine_found === false, room = s.ram_mb ? `This computer has ${gb(s.ram_mb)} of memory${s.has_gpu ? ' and a graphics card' : ''}.` : '';
+  const loading = s.local_state === 1, part = loading && s.dl_total ? Math.min(100, Math.round((s.dl_bytes / s.dl_total) * 100)) : 0, engine = s.engine_found !== false, blocked = !engine && !s.engine_fetchable, missing = !s.model_present || !engine, room = s.ram_mb ? `This computer has ${gb(s.ram_mb)} of memory${s.has_gpu ? ' and a graphics card' : ''}.` : '';
   return (
     <div className="ai-local">
       <p>
         <b>{s.local_profile}</b>
-        <span>{s.local_state === 5 && s.local_status ? s.local_status : localWords(s)}</span>
+        <span>{s.local_state === 5 && s.local_status && !blocked ? s.local_status : localWords(blocked ? { ...s, local_state: 0 } : s)}</span>
       </p>
       {loading && (
         <div className="ai-bar" role="progressbar" aria-valuenow={part} aria-valuemin={0} aria-valuemax={100} aria-label="Download">
@@ -27,7 +27,16 @@ export function LocalModel({ s, isAdmin, reload }: { s: AiStatus; isAdmin: boole
           </small>
         </div>
       )}
-      {missing && !loading && <p className="secondary">{s.engine_found === false && s.model_present ? 'The program that runs the model is missing.' : `The download is about ${gb(s.local_est_mb)}.`} {room} Ashwire chose the model to fit.</p>}
+      {blocked && !loading && (
+        <>
+          <p className="secondary">
+            First it needs the program <b>llama-server</b> on the computer that runs Ashwire. Ashwire does not download programs that it cannot verify, so you install this one. On Kali and newer Debian:
+          </p>
+          <code className="ai-cmd">sudo apt install llama.cpp</code>
+          <p className="secondary">This page notices it by itself. Then the model can be downloaded, about {gb(s.local_est_mb)}.</p>
+        </>
+      )}
+      {missing && !blocked && !loading && <p className="secondary">{s.model_present ? 'The program that runs the model is missing.' : `The download is about ${gb(s.local_est_mb)}.`} {room} Ashwire chose the model to fit.</p>}
       {isAdmin && (
         <div className="tools-row">
           {loading ? (
@@ -35,13 +44,13 @@ export function LocalModel({ s, isAdmin, reload }: { s: AiStatus; isAdmin: boole
               <X size={15} aria-hidden="true" /> Stop the download
             </button>
           ) : (
-            missing && (
+            missing && !blocked && (
               <button type="button" className="btn btn-white" onClick={() => void run(() => api.post('/api/ai/local/download'), 'The download has started')}>
                 <Download size={15} aria-hidden="true" /> Download it
               </button>
             )
           )}
-          {s.local_state >= 3 && (
+          {(s.local_state === 3 || s.local_state === 4) && (
             <button type="button" className="btn" onClick={() => void run(() => api.post('/api/ai/local/stop'), 'The model is out of memory')}>
               Take it out of memory
             </button>

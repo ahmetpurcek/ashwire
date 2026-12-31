@@ -598,7 +598,7 @@ try {
   await press('AI Analyst', '.nav-sidebar');
   await until("!!document.querySelector('.ai-panel')");
   check('the AI Analyst opens beside the page', await js("!document.querySelector('.dialog-overlay') && !!document.querySelector('.audit')"));
-  check('without a model it offers one, and the summary all the same', await until("/Download it[\\s\\S]*In English/.test(document.querySelector('.ai-panel').innerText)"));
+  check('without a model it offers one, and the summary all the same', await until("/(Download it|llama-server)[\\s\\S]*In English/.test(document.querySelector('.ai-panel').innerText)"));
   await press('In English');
   check('the alerts are summed up', await until("(document.querySelector('.ai-say .md')?.innerText.length ?? 0) > 80"));
   await hit('Escape');

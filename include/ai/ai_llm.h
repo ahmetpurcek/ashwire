@@ -27,6 +27,7 @@ typedef enum {
 typedef struct {
     AiLlmState state;
     int        engine_found;       /* 1 if ashwire-llm / llama-server binary found */
+    int        engine_fetchable;   /* 1 if its checksum is known (ASHWIRE_LLM_ENGINE_SHA256), else a person installs it */
     int        model_present;      /* 1 if GGUF model exists on disk */
     int        ram_mb;             /* detected system RAM in MB */
     int        has_gpu;            /* 1 if /dev/dri/renderD* or /dev/nvidia0 present */

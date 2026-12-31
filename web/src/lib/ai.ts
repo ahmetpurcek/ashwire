@@ -5,7 +5,9 @@ export interface AiStatus {
   has_api_key: boolean;
   /** 0 not here, 1 downloading, 2 on the disk, 3 starting, 4 running, 5 error */
   local_state: number;
+  /** the program that runs the model: is it here, and may Ashwire fetch it itself? */
   engine_found?: boolean;
+  engine_fetchable?: boolean;
   model_present?: boolean;
   ram_mb?: number;
   has_gpu?: boolean;

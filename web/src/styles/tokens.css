@@ -75,12 +75,6 @@
   --color-accent-signal-soft-hover: rgba(38, 214, 126, 0.22);
   --color-accent-signal-border: rgba(38, 214, 126, 0.4);
 
-  /* Not a brand colour: only the protocol charts still use it, until those pages are renewed. */
-  --color-accent-info: #7ba6d4;
-  --color-accent-info-text: #b9d3f0;
-  --color-accent-info-soft: rgba(123, 166, 212, 0.14);
-  --color-accent-info-border: rgba(123, 166, 212, 0.36);
-
   /* Ash White & Signature Kor Düğüm Accent Line */
   --color-brand-ash: #ece8e2;
   --color-brand-ash-hover: #ffffff;
@@ -254,10 +248,6 @@
   --signal: var(--color-accent-signal);
   --signal-soft: var(--color-accent-signal-soft);
   --signal-border: var(--color-accent-signal-border);
-
-  --steel: var(--color-accent-info);
-  --steel-soft: var(--color-accent-info-soft);
-  --steel-border: var(--color-accent-info-border);
 
   --sp-1: var(--space-xs);
   --sp-2: var(--space-sm);

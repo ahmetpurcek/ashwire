@@ -92,7 +92,7 @@
 | | `GET /bootstrap/install.sh?token=...` | Token | Dynamic Linux 1-click agent installer |
 | | `GET /bootstrap/install-probe.sh?token=...` | Token | Dynamic Linux 24/7 probe installer |
 | | `GET /bootstrap/download/:plat?token=...` | Token | Download prebuilt binary (`windows`, `windows-setup`, `linux`, `linux-headless`, `probe`, `macos`) |
-| **AI & Settings** | `GET /api/ai/status` · `PUT /api/ai/config` · `POST /api/ai/test` | Auth/Admin | Built-in local LLM & BYOK provider status/config (`POST /api/ai/test` admin-only) |
+| **AI & Settings** | `GET /api/ai/status` · `PUT /api/ai/config` · `POST /api/ai/test` | Auth/Admin | Built-in local LLM & BYOK provider status/config; `engine_found` / `engine_fetchable`: is `llama-server` here, and may Ashwire fetch it (only with `ASHWIRE_LLM_ENGINE_SHA256`) (`POST /api/ai/test` admin-only) |
 | | `POST /api/ai/local/download` · `cancel` · `stop` · `DELETE .../model` | Admin | Download, cancel, unload (0 MB RAM), or delete local GGUF model |
 | | `POST /api/ai/llm/unload` · `POST /api/ai/cancel` | Admin/Auth | Manually unload local LLM from RAM; cancel an AI request of one's own: `req_id` is the number that was sent with the chat, without it all of one's own |
 | | `POST /api/ai/chat` · `POST /api/ai/execute-action` | Auth/Admin | Context-aware chat with tool calling (`req_id`: a number chosen by the caller, to stop this request), signed 1-click action proposals & NL-to-SIPHON filter |

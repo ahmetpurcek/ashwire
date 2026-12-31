@@ -1849,6 +1849,7 @@ int web_api_handle_core(struct mg_connection *conn, const WebReqCtx *ctx) {
         web_jb_kv_bool(&b, &f, "has_api_key", cfg.api_key[0] != '\0');
         web_jb_kv_int(&b, &f, "local_state", (int)lst.state);
         web_jb_kv_bool(&b, &f, "engine_found", lst.engine_found);
+        web_jb_kv_bool(&b, &f, "engine_fetchable", lst.engine_fetchable);
         web_jb_kv_bool(&b, &f, "model_present", lst.model_present);
         web_jb_kv_int(&b, &f, "ram_mb", lst.ram_mb);
         web_jb_kv_bool(&b, &f, "has_gpu", lst.has_gpu);

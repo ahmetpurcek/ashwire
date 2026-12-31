@@ -28,40 +28,6 @@
   pointer-events: none;
 }
 
-.panel-flush {
-  padding: 0;
-  gap: 0;
-  overflow: hidden;
-}
-
-.panel-head {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  flex-wrap: wrap;
-  gap: 12px;
-  padding: 12px 16px;
-  border-bottom: 1px solid var(--glass-border);
-}
-
-.panel-head-plain {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  flex-wrap: wrap;
-  gap: 8px;
-}
-
-.panel-title {
-  font-family: var(--font-heading);
-  font-size: 14px;
-  font-weight: 500;
-  color: var(--color-foreground);
-  display: inline-flex;
-  align-items: center;
-  gap: 8px;
-}
-
 .kpi-value {
   font-family: var(--font-mono);
   font-size: 28px;
@@ -82,39 +48,6 @@
   border-radius: 50%;
   flex-shrink: 0;
   background-color: var(--color-subtle-foreground);
-}
-
-.dot-primary,
-.dot-signal {
-  background-color: var(--color-accent-signal);
-}
-
-.dot-amber {
-  background-color: var(--color-accent-warm);
-}
-
-.dot-high {
-  background-color: var(--color-high);
-}
-
-.dot-idle {
-  background-color: var(--color-subtle-foreground);
-}
-
-.dot-ember {
-  background-color: var(--color-accent);
-}
-
-.dot-steel {
-  background-color: var(--color-subtle-foreground);
-}
-
-.dot-warm {
-  background-color: var(--color-accent-warm-text);
-}
-
-.dot-ash {
-  background-color: var(--color-brand-ash);
 }
 
 /* ==========================================================================
@@ -175,63 +108,12 @@
   }
 }
 
-.btn-amber {
-  background: var(--glass-bg-btn-amber);
-  border-color: var(--color-accent-warm-border);
-  box-shadow:
-    0 2px 10px rgba(0, 0, 0, 0.36),
-    inset 0 1px 0 rgba(255, 224, 150, 0.32);
-  color: var(--color-accent-warm-text);
-}
-
-@media (hover: hover) and (pointer: fine) {
-  .btn-amber:hover:not(:disabled) {
-    background: var(--glass-bg-btn-amber-hover);
-    border-color: var(--color-accent-warm);
-    box-shadow:
-      0 6px 16px rgba(0, 0, 0, 0.48),
-      inset 0 1px 0 rgba(255, 232, 175, 0.44);
-  }
-}
-
 /* Blocks or removes something. The dialog behind it says what. */
 .btn-ember {
   box-shadow: inset 0 0 0 1px var(--glass-border-strong);
 }
 
 /* The last step of a serious action. Its words say what happens; the red stays with attacks. */
-.btn-ember-solid {
-  background: var(--glass-bg-btn-white);
-  border-color: transparent;
-  color: var(--color-on-primary);
-  font-weight: 600;
-}
-
-@media (hover: hover) and (pointer: fine) {
-  .btn-ember-solid:hover:not(:disabled) {
-    background: var(--glass-bg-btn-white-hover);
-    border-color: transparent;
-  }
-}
-
-.btn-signal {
-  background: var(--glass-bg-btn-signal);
-  border-color: var(--color-accent-signal-border);
-  box-shadow:
-    0 2px 10px rgba(0, 0, 0, 0.36),
-    inset 0 1px 0 rgba(145, 255, 200, 0.28);
-  color: var(--color-accent-signal);
-}
-
-@media (hover: hover) and (pointer: fine) {
-  .btn-signal:hover:not(:disabled) {
-    background: var(--glass-bg-btn-signal-hover);
-    border-color: var(--color-accent-signal);
-    box-shadow:
-      0 6px 16px rgba(0, 0, 0, 0.48),
-      inset 0 1px 0 rgba(165, 255, 212, 0.4);
-  }
-}
 
 .btn-ghost {
   background: transparent;
@@ -271,24 +153,8 @@
 /* ==========================================================================
    Quiet Tags, Chips & Underline Tab Strips (Nested Radii — Not Pill Overload)
    ========================================================================== */
-.pill {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  padding: 2px 8px;
-  border-radius: var(--radius-sm);
-  font-size: 12px;
-  font-weight: 400;
-  line-height: 1.4;
-  border: 1px solid var(--glass-border-hairline);
-  background: var(--glass-bg-item);
-  box-shadow: var(--glass-specular-subtle);
-  color: var(--color-secondary-foreground);
-  white-space: nowrap;
-}
 
-.pill-critical,
-.pill-ember {
+.pill-critical{
   background: var(--color-accent);
   border-color: transparent;
   box-shadow: none;
@@ -372,59 +238,7 @@
 
 /* Inline Underline Tab Strip */
 
-@media (hover: hover) and (pointer: fine) {
-  .tab-strip-btn:hover {
-    color: var(--color-foreground);
-  }
-}
-
 /* Segmented button strip (crystal-clear glass tiles) */
-.seg-group {
-  display: inline-flex;
-  align-items: center;
-  gap: 4px;
-  flex-wrap: wrap;
-}
-
-.seg-btn {
-  height: 28px;
-  padding: 0 10px;
-  border-radius: var(--radius-sm);
-  border: 1px solid var(--glass-border);
-  background: var(--glass-bg-item);
-  box-shadow: var(--glass-specular-subtle);
-  color: var(--color-muted-foreground);
-  font-size: 12px;
-  font-weight: 400;
-  white-space: nowrap;
-  transition:
-    transform var(--dur-press) var(--ease-out),
-    background var(--dur-fast) var(--ease-out),
-    border-color var(--dur-fast) var(--ease-out),
-    box-shadow var(--dur-fast) var(--ease-out),
-    color var(--dur-fast) var(--ease-out);
-}
-
-@media (hover: hover) and (pointer: fine) {
-  .seg-btn:hover {
-    color: var(--color-foreground);
-    background: var(--glass-bg-btn-hover);
-    border-color: var(--glass-border-hairline);
-    box-shadow: var(--shadow-btn);
-  }
-}
-
-.seg-btn:active {
-  transform: scale(0.98);
-}
-
-.seg-btn[data-active='true'] {
-  background: var(--glass-bg-btn-hover);
-  border-color: var(--glass-border-strong);
-  box-shadow: var(--shadow-btn);
-  color: var(--color-foreground);
-  font-weight: 500;
-}
 
 /* ==========================================================================
    Form Inputs & Radix Switch (Clear Dark Glass + Dark Autofill Fix)
@@ -553,83 +367,8 @@
 /* ==========================================================================
    Tables & Rail Rows (Sentence-Case Headers, Aligned Columns)
    ========================================================================== */
-.table-wrap {
-  width: 100%;
-  max-width: 100%;
-  min-width: 0;
-  overflow-x: auto;
-}
-
-.data-table {
-  width: 100%;
-  border-collapse: collapse;
-  font-size: 13px;
-}
-
-.data-table th {
-  text-align: left;
-  font-size: 12px;
-  font-weight: 400;
-  color: var(--color-muted-foreground);
-  padding: 10px 16px;
-  border-bottom: 1px solid var(--glass-border-hairline);
-  background: var(--glass-bg-thead);
-  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.1);
-  white-space: nowrap;
-}
-
-.data-table th.cell-right,
-.cell-right {
-  text-align: right;
-}
-
-.data-table td {
-  padding: 10px 16px;
-  border-bottom: 1px solid var(--glass-border);
-  color: var(--color-foreground);
-  vertical-align: middle;
-}
-
-.data-table tbody tr {
-  transition:
-    background var(--dur-fast) var(--ease-out),
-    box-shadow var(--dur-fast) var(--ease-out);
-}
-
-@media (hover: hover) and (pointer: fine) {
-  .data-table tbody tr:hover {
-    background: linear-gradient(90deg, rgba(255, 255, 255, 0.06) 0%, rgba(255, 255, 255, 0.025) 100%);
-    box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.12);
-  }
-}
-
-.data-table tbody tr[data-selected='true'] {
-  background: var(--selected-bg);
-  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.2);
-}
 
 /* Code Block, Hex Dump & Callout */
-.code-block {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 12px;
-  padding: 10px 12px;
-  border-radius: var(--radius-md);
-  background: var(--glass-bg-input);
-  border: 1px solid var(--glass-border-hairline);
-  box-shadow: var(--glass-specular-subtle);
-  font-family: var(--font-code);
-  font-size: 12px;
-  color: var(--color-foreground);
-  overflow-x: auto;
-}
-
-.code-block pre {
-  margin: 0;
-  white-space: pre-wrap;
-  word-break: break-all;
-}
 
 .callout {
   display: flex;
@@ -800,59 +539,6 @@
 /* ==========================================================================
    Empty State & Key-Value Rows
    ========================================================================== */
-.empty-state {
-  padding: 28px 16px;
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  justify-content: center;
-  text-align: center;
-  gap: 8px;
-  color: var(--color-muted-foreground);
-  font-size: 13px;
-}
-
-.empty-state-title {
-  font-size: 14px;
-  font-weight: 500;
-  color: var(--color-foreground);
-}
-
-.kv-row {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-}
-
-.kv-label {
-  color: var(--color-muted-foreground);
-  font-size: 12px;
-}
-
-.kv-val {
-  color: var(--color-foreground);
-  font-size: 13px;
-  text-align: right;
-}
-
-.kpi-value-ember {
-  color: var(--color-accent-text);
-}
-
-@media (hover: hover) and (pointer: fine) {
-  .dash-search-clear:hover {
-    color: var(--color-foreground);
-  }
-}
-
-.data-table-sticky thead th {
-  position: sticky;
-  top: 0;
-  z-index: 2;
-  background: var(--glass-bg-thead);
-  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.1);
-}
 
 .dash-icon-spin {
   animation: dashSpin 0.8s linear infinite;
@@ -877,10 +563,6 @@
 .long-list-more {
   width: 100%;
   margin: 6px 0;
-}
-
-.kpi-value-high {
-  color: var(--color-high);
 }
 
 /* ==========================================================================
@@ -923,31 +605,6 @@
 /* ==========================================================================
    Arbiter Policy (ArbiterPage) — Clear Glass Domain Rules, Limits & Router
    ========================================================================== */
-
-@media (hover: hover) and (pointer: fine) {
-  .arbiter-dev-row:hover {
-    background: var(--glass-bg-item-hover);
-    border-color: var(--glass-border-strong);
-    box-shadow: var(--shadow-item-hover);
-  }
-}
-
-@media (hover: hover) and (pointer: fine) {
-  .arbiter-group-item:hover {
-    border-color: var(--glass-border-strong);
-    box-shadow: var(--shadow-item-hover);
-  }
-}
-
-@media (hover: hover) and (pointer: fine) {
-  .arbiter-group-toggle:hover {
-    background: var(--glass-bg-item-hover);
-  }
-}
-
-.dialog-wide {
-  width: min(680px, calc(100vw - 32px));
-}
 
 /* Aegis Bulk Actions */
 

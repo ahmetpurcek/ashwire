@@ -1216,7 +1216,10 @@ void ai_llm_get_status(AiLlmStatus *out) {
     llm_lock_ensure();
     platform_mutex_lock(&g_llm_lock);
     out->state = g_state;
+    if (!g_bin_path[0]) find_llm_binary(g_bin_path, sizeof(g_bin_path));   /* installed in the meantime? */
     out->engine_found = (g_bin_path[0] != '\0');
+    const char *pin = getenv("ASHWIRE_LLM_ENGINE_SHA256");
+    out->engine_fetchable = pin && strlen(pin) == 64;
     out->model_present = model_file_exists_valid(g_model_path);
     out->ram_mb = g_ram_mb;
     out->has_gpu = g_has_gpu;

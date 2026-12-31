@@ -101,6 +101,10 @@
   flex: none;
 }
 
+.set-row .set-bad {
+  color: var(--amber);
+}
+
 .set-row .switch-root,
 .choose .switch-root {
   width: 46px;
@@ -415,6 +419,15 @@
 
 .ai-local .tools-row {
   flex-wrap: wrap;
+}
+
+.ai-cmd {
+  padding: 11px 13px;
+  border-radius: 10px;
+  background: var(--glass-bg-input);
+  font-family: var(--font-code);
+  font-size: 13.5px;
+  user-select: all;
 }
 
 .ai-bar {

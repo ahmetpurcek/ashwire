@@ -34,10 +34,12 @@ export function Data({ settings: s, dbBytes, demo, isAdmin }: { settings: Settin
   }
 
   const w = lists.data, c = cve.data, g = geo.data?.summary, feeds = (w?.feeds ?? []).filter((f) => f.updated), newest = Math.max(0, ...feeds.map((f) => f.updated)), known = w ? w.ti_ips + w.ti_cidrs + w.ti_domains + w.ti_ja3 + w.ti_ja3s : 0;
+  /* why the last try did not work: an old list must not look like a fresh one */
+  const broken = (w?.feeds ?? []).filter((f) => f.state === 'failed'), cveBad = /failed: (.+)/i.exec(c?.cve_update_msg ?? '')?.[1], geoBad = /fail/i.test(g?.dbip_msg ?? '') ? g!.dbip_msg : undefined;
   const sources = [
-    { name: 'Known attackers', text: !w ? '' : w.ti_syncing ? 'Being fetched' : known ? `${formatNum(known)} entries${newest ? `, fetched ${age(newest)}` : ''}` : 'Nothing here yet', busy: Boolean(w?.ti_syncing), go: () => act.run(() => api.post('/api/warden/intel/sync'), 'The lists are being fetched') },
-    { name: 'Vulnerabilities (NVD, KEV, EPSS)', text: !c ? '' : c.cve_updating ? c.cve_update_msg || 'Being fetched' : c.cve_updated ? `${formatNum(c.nvd_rules)} from NVD, ${formatNum(c.kev_count)} used in attacks, fetched ${age(c.cve_updated)}` : 'Only the built-in sample', busy: Boolean(c?.cve_updating), go: () => act.run(() => api.post('/api/sonar/cve/update'), 'The CVE data is being fetched') },
-    { name: 'Countries and owners of addresses', text: !g ? '' : g.dbip_busy ? g.dbip_msg || 'Being fetched' : g.mmdb_loaded ? 'The offline list is here' : 'The offline list is not here', busy: Boolean(g?.dbip_busy), go: () => act.run(() => api.post('/api/atlas/geoip-db/download', {}), 'The list is being fetched') },
+    { name: 'Known attackers', text: !w ? '' : w.ti_syncing ? 'Being fetched' : known ? `${formatNum(known)} entries${newest ? `, fetched ${age(newest)}` : ''}` : 'Nothing here yet', bad: broken.length ? `${broken.length} of ${w!.feeds!.length} lists could not be fetched: ${broken[0].error || broken[0].name}` : undefined, busy: Boolean(w?.ti_syncing), go: () => act.run(() => api.post('/api/warden/intel/sync'), 'The lists are being fetched') },
+    { name: 'Vulnerabilities (NVD, KEV, EPSS)', text: !c ? '' : c.cve_updating ? c.cve_update_msg || 'Being fetched' : c.cve_updated ? `${formatNum(c.nvd_rules)} from NVD, ${formatNum(c.kev_count)} used in attacks, fetched ${age(c.cve_updated)}` : 'Only the built-in sample', bad: cveBad && `The last try failed: ${cveBad}`, busy: Boolean(c?.cve_updating), go: () => act.run(() => api.post('/api/sonar/cve/update'), 'The CVE data is being fetched') },
+    { name: 'Countries and owners of addresses', text: !g ? '' : g.dbip_busy ? g.dbip_msg || 'Being fetched' : g.mmdb_loaded ? 'The offline list is here' : 'The offline list is not here', bad: geoBad, busy: Boolean(g?.dbip_busy), go: () => act.run(() => api.post('/api/atlas/geoip-db/download', {}), 'The list is being fetched') },
   ];
 
   return (
@@ -133,6 +135,7 @@ export function Data({ settings: s, dbBytes, demo, isAdmin }: { settings: Settin
             <span>
               <b>{x.name}</b>
               <small>{x.text || 'Loading'}</small>
+              {x.bad && !x.busy && <small className="set-bad">{x.bad}</small>}
             </span>
             {isAdmin && (
               <button type="button" className="btn btn-sm" disabled={x.busy || demo} title={off} onClick={() => void x.go()}>
