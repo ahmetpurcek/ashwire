@@ -11,9 +11,9 @@ const SORTS = ['Most data', 'Most packets', 'Longest'];
 const flip = (c: Conversation): Conversation => ({ ...c, ip_a: c.ip_b, ip_b: c.ip_a, pkts_ab: c.pkts_ba, pkts_ba: c.pkts_ab, bytes_ab: c.bytes_ba, bytes_ba: c.bytes_ab });
 
 /** Who talks to whom, and who gives and who takes. */
-export function Conversations({ onFilter }: { onFilter: (f: string) => void }) {
+export function Conversations({ target, paused, onPick }: { target: string; paused: boolean; onPick: (a: string, b: string) => void }) {
   const [sort, setSort] = useState(0), [q, setQ] = useState('');
-  const r = useLoad<{ conversations: Conversation[] }>(`/api/siphon/conversations?sort=${sort}`, { every: 5 }), devices = useDevices();
+  const r = useLoad<{ conversations: Conversation[] }>(`/api/siphon/conversations?${new URLSearchParams({ sort: String(sort), ...(target && { ip: target }) })}`, { every: paused ? 0 : 5 }), devices = useDevices();
   const name = (ip: string) => {
     const d = devices.byIp.get(ip);
     return d ? nameOf(d) : ip;
@@ -58,7 +58,7 @@ export function Conversations({ onFilter }: { onFilter: (f: string) => void }) {
       ) : (
         <div className="talks" role="list">
           {list.map((c) => (
-            <button key={`${c.ip_a}-${c.ip_b}-${c.proto}`} type="button" role="listitem" className="talk" title="Show its packets" onClick={() => onFilter(`ip == ${c.ip_a} && ip == ${c.ip_b}`)}>
+            <button key={`${c.ip_a}-${c.ip_b}-${c.proto}`} type="button" role="listitem" className="talk" title="Show its packets" onClick={() => onPick(c.ip_a, c.ip_b)}>
               <End ip={c.ip_a} />
               <span className="talk-flow">
                 <span>

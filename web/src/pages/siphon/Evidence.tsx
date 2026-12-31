@@ -12,9 +12,9 @@ import { useLoad } from '../../lib/useLoad';
 
 type Mode = 'apart' | 'look' | 'warden';
 const MODES: Array<[Mode, string, string]> = [
-  ['apart', 'Check it apart', 'WARDEN looks at it in a closed room, with the clock of the recording. Nothing here changes.'],
-  ['look', 'Look into it', 'Its packets replace the ones held in SIPHON. No alert is raised.'],
-  ['warden', 'Play it to WARDEN', 'Its packets replace the ones held here, and WARDEN raises real alerts for what it finds.'],
+  ['apart', 'Sandbox check', 'WARDEN checks it apart from the live network, with the clock of the file. Nothing here changes.'],
+  ['look', 'Inspect', 'Shows its packets in SIPHON instead of the live ones. No alert is raised.'],
+  ['warden', 'Replay to WARDEN', 'Shows its packets as well, and WARDEN raises real alerts for what it finds.'],
 ];
 
 interface Recorder {
@@ -54,14 +54,14 @@ export function Evidence({ isAdmin, onGo, onOpened }: { isAdmin: boolean; onGo: 
     if (
       how === 'warden' &&
       !(await confirm({
-        title: `Play ${name} to WARDEN?`,
+        title: `Replay ${name} to WARDEN?`,
         effects: ['The packets held now are thrown away. SIPHON shows only this file until you close it.', 'WARDEN raises alerts for old traffic, next to those of today. AEGIS can react to them.', 'The scores of devices with the same addresses change.'],
-        confirmLabel: 'Play it',
+        confirmLabel: 'Replay',
         danger: true,
       }))
     )
       return;
-    if (how === 'look' && !(await confirm({ title: `Open ${name}?`, effects: ['The packets held now are thrown away. Record or export them first if you need them.', 'SIPHON shows only this file until you close it. WARDEN goes on watching the live traffic.'], confirmLabel: 'Open it' }))) return;
+    if (how === 'look' && !(await confirm({ title: `Open ${name}?`, effects: ['The packets held now are thrown away. Record or export them first if you need them.', 'SIPHON shows only this file until you close it. WARDEN goes on watching the live traffic.'], confirmLabel: 'Open' }))) return;
     setBusy(name);
     try {
       if (how === 'apart') {
@@ -89,8 +89,8 @@ export function Evidence({ isAdmin, onGo, onOpened }: { isAdmin: boolean; onGo: 
         <section>
           <header className="ward-head">
             <div>
-              <h2>Open a recording</h2>
-              <p className="secondary">A file from Wireshark, tcpdump or another Ashwire, up to 100 MB.</p>
+              <h2>A file from this computer</h2>
+              <p className="secondary">From Wireshark, tcpdump or another Ashwire: .pcap, .pcapng or .cap, up to 100 MB.</p>
             </div>
           </header>
           <div className="modes" role="radiogroup" aria-label="What to do with it">
@@ -124,7 +124,7 @@ export function Evidence({ isAdmin, onGo, onOpened }: { isAdmin: boolean; onGo: 
             <div>
               <h2>{report.alert_count ? `${report.alert_count} alert${report.alert_count === 1 ? '' : 's'} in ${report.name}` : `Nothing found in ${report.name}`}</h2>
               <p className="secondary">
-                {formatNum(report.packets)} packets, {formatBytes(report.bytes)}, {report.span_sec.toFixed(1)} seconds of traffic. Checked apart: no alert was added here.
+                {formatNum(report.packets)} packets, {formatBytes(report.bytes)}, {report.span_sec.toFixed(1)} seconds of traffic. Sandbox: no alert was added here.
               </p>
             </div>
             <button type="button" className="btn btn-sm" onClick={() => setReport(null)}>
@@ -163,7 +163,7 @@ export function Evidence({ isAdmin, onGo, onOpened }: { isAdmin: boolean; onGo: 
       <section>
         <header className="ward-head">
           <div>
-            <h2>Recorded around alerts</h2>
+            <h2>Saved evidence (Flight Recorder)</h2>
             <p className="secondary">
               {r?.active
                 ? `The recorder runs. When WARDEN raises a serious alert, it keeps what happened from ${r.pre_sec} s before to ${r.post_sec} s after.`

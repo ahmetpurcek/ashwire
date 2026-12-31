@@ -4,7 +4,6 @@ import { clock } from '../../lib/packets';
 import type { SiphonPacketSummary } from '../../lib/types';
 
 const ROW = 30;
-const TIMES = [['clock', 'Time'], ['rel', 'Since start'], ['delta', 'Gap']] as const;
 
 /**
  * The packets, the newest at the bottom. While the end is in view the list follows the
@@ -15,10 +14,12 @@ export function PacketList({
   held,
   fresh,
   chosen,
+  time,
   name,
   older,
   jump,
   onHold,
+  onFollow,
   onOlder,
   onChoose,
 }: {
@@ -27,18 +28,21 @@ export function PacketList({
   /** packets that came since the list is held */
   fresh: number;
   chosen: number;
+  time: 'clock' | 'rel' | 'delta';
+  /** what a device is called, '' for unknown addresses */
   name: (ip: string) => string;
   /** earlier packets than the first one exist */
   older: boolean;
   /** scroll to the first packet at or after this time */
   jump: { t: number } | null;
+  /** scrolled away from the newest, or back to it */
   onHold: (held: boolean) => void;
+  onFollow: () => void;
   onOlder: () => void;
   onChoose: (num: number) => void;
 }) {
   const box = useRef<HTMLDivElement>(null);
   const [view, setView] = useState({ top: 0, height: 700 });
-  const [time, setTime] = useState(0);
   const first = useRef(0), self = useRef(false);
 
   useLayoutEffect(() => {
@@ -76,30 +80,36 @@ export function PacketList({
     move(Math.max(0, (i < 0 ? packets.length : i) * ROW - 40));
   }, [jump]);   // eslint-disable-line react-hooks/exhaustive-deps
 
-  const step = (d: number) => {
-    const i = packets.findIndex((p) => p.num === chosen), to = Math.max(0, Math.min(packets.length - 1, i < 0 ? packets.length - 1 : i + d)), el = box.current!;
-    if (!packets[to]) return;
+  /* The packet opens below and the list gets shorter: the chosen row must not be behind it. */
+  useLayoutEffect(() => {
+    const el = box.current!, i = packets.findIndex((p) => p.num === chosen);
+    if (!held || i < 0) return;
+    if (i * ROW < el.scrollTop) move(i * ROW);
+    else if ((i + 1) * ROW > el.scrollTop + el.clientHeight) move((i + 1) * ROW - el.clientHeight);
+  }, [chosen, view.height]);   // eslint-disable-line react-hooks/exhaustive-deps
+  /* Who opens a packet reads it: the list waits, the capture goes on. */
+  const choose = (num: number) => {
     onHold(true);
-    onChoose(packets[to].num);
-    if (to * ROW < el.scrollTop) el.scrollTop = to * ROW;
-    else if ((to + 1) * ROW > el.scrollTop + el.clientHeight) el.scrollTop = (to + 1) * ROW - el.clientHeight;
+    onChoose(num);
+  };
+  const step = (d: number) => {
+    const i = packets.findIndex((p) => p.num === chosen), to = Math.max(0, Math.min(packets.length - 1, i < 0 ? packets.length - 1 : i + d));
+    if (packets[to]) choose(packets[to].num);
   };
   const from = Math.max(0, Math.floor(view.top / ROW) - 12), to = Math.min(packets.length, Math.ceil((view.top + view.height) / ROW) + 12);
   const when = (p: SiphonPacketSummary, i: number) =>
-    TIMES[time][0] === 'clock' ? clock(p.ts) : TIMES[time][0] === 'rel' ? `${(p.ts - packets[0].ts).toFixed(3)} s` : `+${(p.ts - (packets[i - 1]?.ts ?? p.ts)).toFixed(3)} s`;
+    time === 'clock' ? clock(p.ts) : time === 'rel' ? `${(p.ts - packets[0].ts).toFixed(3)} s` : `+${(p.ts - (packets[i - 1]?.ts ?? p.ts)).toFixed(3)} s`;
 
   return (
     <div className="pk" role="table" aria-label="Packets" aria-rowcount={packets.length}>
       <div className="pk-row pk-head" role="row">
-        <span role="columnheader">Number</span>
-        <button type="button" role="columnheader" onClick={() => setTime((time + 1) % 3)} title="Change how the time is shown">
-          {TIMES[time][1]}
-        </button>
-        <span role="columnheader">From</span>
-        <span role="columnheader">To</span>
+        <span role="columnheader">No.</span>
+        <span role="columnheader">Time</span>
+        <span role="columnheader">Source</span>
+        <span role="columnheader">Destination</span>
         <span role="columnheader">Protocol</span>
-        <span role="columnheader">Bytes</span>
-        <span role="columnheader">What it says</span>
+        <span role="columnheader">Length</span>
+        <span role="columnheader">Info</span>
       </div>
       <div
         ref={box}
@@ -121,16 +131,14 @@ export function PacketList({
         )}
         <div style={{ height: packets.length * ROW, position: 'relative' }}>
           {packets.slice(from, to).map((p, k) => (
-            <div key={p.num} role="row" className="pk-row" data-chosen={chosen === p.num} style={{ top: (from + k) * ROW, height: ROW }} onClick={() => onChoose(p.num)}>
+            <div key={p.num} role="row" className="pk-row" data-chosen={chosen === p.num} style={{ top: (from + k) * ROW, height: ROW }} onClick={() => choose(p.num)}>
               <span role="cell">{p.num}</span>
               <time role="cell">{when(p, from + k)}</time>
-              <span role="cell" className="truncate" title={p.src_ip}>
-                {name(p.src_ip)}
-                {p.src_port && <i>:{p.src_port}</i>}
+              <span role="cell" className="truncate" title={`${p.src_ip}${p.src_port && `, port ${p.src_port}`}`}>
+                {p.src_ip} <i>{name(p.src_ip)}</i>
               </span>
-              <span role="cell" className="truncate" title={p.dst_ip}>
-                {name(p.dst_ip)}
-                {p.dst_port && <i>:{p.dst_port}</i>}
+              <span role="cell" className="truncate" title={`${p.dst_ip}${p.dst_port && `, port ${p.dst_port}`}`}>
+                {p.dst_ip} <i>{name(p.dst_ip)}</i>
               </span>
               <b role="cell">{p.protocol}</b>
               <span role="cell">{p.length}</span>
@@ -143,9 +151,9 @@ export function PacketList({
         </div>
       </div>
       {held && (
-        <button type="button" className="btn btn-white pk-follow" onClick={() => onHold(false)}>
+        <button type="button" className="btn btn-white pk-follow" onClick={onFollow}>
           <ArrowDown size={15} aria-hidden="true" />
-          {fresh > 0 ? `${fresh} new, follow again` : 'Follow the traffic'}
+          {fresh > 0 ? `${fresh} new packets` : 'To the newest'}
         </button>
       )}
     </div>

@@ -214,7 +214,7 @@ export function PacketsTab({ ip, onGo }: { ip: string; onGo: Go }) {
 }
 
 /** One known weakness: how bad, how likely, what to do. */
-export function WeaknessItem({ v }: { v: Weakness }) {
+function WeaknessItem({ v }: { v: Weakness }) {
   return (
     <div className="dv-cve">
       <p>

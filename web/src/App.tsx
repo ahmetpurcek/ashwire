@@ -248,7 +248,7 @@ export function App() {
               {page === 'warden' && <WardenPage isAdmin={isAdmin} device={device} onNavigate={handleNavigate} onAskAi={handleAskAi} />}
               {page === 'sensors' && <SensorsPage isAdmin={isAdmin} />}
               {page === 'siphon' && <SiphonPage status={status} isAdmin={isAdmin} device={device} confirmStart={confirmStart} onNavigate={handleNavigate} />}
-              {page === 'sonar' && <SonarPage status={status} isAdmin={isAdmin} device={device} onNavigate={handleNavigate} onAskAi={handleAskAi} />}
+              {page === 'sonar' && <SonarPage status={status} isAdmin={isAdmin} onNavigate={handleNavigate} />}
               {page === 'arbiter' && <ArbiterPage isAdmin={isAdmin} />}
               {page === 'aegis' && <AegisPage isAdmin={isAdmin} />}
               {page === 'dossier' && (
