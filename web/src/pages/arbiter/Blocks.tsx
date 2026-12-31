@@ -33,7 +33,7 @@ export function Blocks({ state, chosen, isAdmin, onPause, onClear }: { state: Ar
   }, [rules, by, q, chosen, devices]);
 
   const last = (ts: number) => (ts ? `${formatSince(ts)} ago` : 'never');
-  const note = (r: ArbiterRule) => (byAegis.has(`${r.ip} ${r.domain}`) ? 'by AEGIS, ends with its action' : undefined);
+  const note = (r: ArbiterRule) => (r.over_pause ? 'by AEGIS, works during the pause' : byAegis.has(`${r.ip} ${r.domain}`) ? 'by AEGIS, ends with its action' : undefined);
   const gone = (r: ArbiterRule) => void remove([r], `Allow ${r.domain} for the whole network?`, `${r.ip === '*' ? 'Everybody' : devices.byIp.get(r.ip)?.hostname || r.ip} may reach ${r.domain} again`);
 
   return (

@@ -266,6 +266,63 @@ static void test_rule_added_while_paused(void) {
     printf("  [OK] A rule added while blocking is paused does not reach the firewall\n");
 }
 
+/* AEGIS blocks a site while the blocks are paused: only that one works, the others stay paused. */
+static void test_aegis_blocks_during_a_pause(void) {
+    demo_set_active(1);
+    arbiter_init();
+    aegis_init();
+    ArbiterStats st;
+    ArbiterRule r;
+    assert(arbiter_add_rule("10.77.0.9", "hand.example", ARB_MODE_BOTH) >= 0);
+    assert(arbiter_add_rule("10.77.0.9", "both.example", ARB_MODE_BOTH) >= 0);
+    arbiter_set_enabled(0);
+    arbiter_get_stats(&st);
+    assert(st.fw_dns_rules + st.fw_ip_rules == 0 && !arbiter_has_host_policy("10.77.0.9"));
+
+    AegisEvent ev[2], got[4];
+    memset(ev, 0, sizeof(ev));
+    for (int i = 0; i < 2; i++) {
+        ev[i].id = 501 + i;
+        ev[i].status = AEGIS_EV_PENDING;
+        ev[i].actions = AEGIS_ACT_ARBITER_BLK;
+        snprintf(ev[i].target_ip, sizeof(ev[i].target_ip), "10.77.0.9");
+        snprintf(ev[i].domain, sizeof(ev[i].domain), i ? "both.example" : "attack.example");
+    }
+    aegis_demo_seed_state(AEGIS_MODE_AUTO, ev, 2, NULL, 0, NULL, 0, 1, 1, 0, 0);
+    int n = aegis_get_events(got, 4), a = -1, b = -1;
+    for (int i = 0; i < n; i++) if (!strcmp(got[i].domain, "both.example")) b = got[i].id; else a = got[i].id;
+    assert(n == 2 && aegis_approve_event(a) == 1);
+
+    assert(!arbiter_is_enabled());                                       /* the pause of the person holds */
+    arbiter_get_stats(&st);
+    assert(st.fw_dns_rules == 1 && arbiter_has_host_policy("10.77.0.9"));  /* one rule, and not three */
+    assert(arbiter_get_rule(arbiter_find_rule("10.77.0.9", "attack.example"), &r) == 0 && r.over_pause);
+    assert(arbiter_get_rule(arbiter_find_rule("10.77.0.9", "hand.example"), &r) == 0 && !r.over_pause);
+
+    /* a paused rule of the person that AEGIS needs works again, and is not taken away as if it were its own */
+    assert(aegis_approve_event(b) == 1);
+    arbiter_get_stats(&st);
+    assert(st.fw_dns_rules == 2 && arbiter_find_rule("10.77.0.9", "both.example") >= 0);
+
+    assert(aegis_revert_event(a) == 1);
+    assert(arbiter_find_rule("10.77.0.9", "attack.example") < 0 && !arbiter_is_enabled());
+    arbiter_get_stats(&st);
+    assert(st.fw_dns_rules == 1);
+
+    arbiter_set_enabled(0);                                              /* paused again: now really all */
+    arbiter_get_stats(&st);
+    assert(st.fw_dns_rules == 0);
+    arbiter_set_enabled(1);                                              /* resumed: all, as before */
+    arbiter_get_stats(&st);
+    assert(st.fw_dns_rules == 2);
+    assert(arbiter_add_rule_now("10.77.0.9", "plain.example", ARB_MODE_RST) >= 0);
+    assert(arbiter_get_rule(arbiter_find_rule("10.77.0.9", "plain.example"), &r) == 0 && !r.over_pause && r.mode == ARB_MODE_RST);
+    aegis_cleanup();
+    arbiter_cleanup();
+    demo_set_active(0);
+    printf("  [OK] AEGIS blocks one site during a pause, the paused ones stay paused\n");
+}
+
 int main(void) {
     platform_init();
     printf("Running Phase 3 Policy & Enforcement regression tests...\n");
@@ -273,6 +330,7 @@ int main(void) {
     test_arp_block_guards();
     test_aegis_persistence_and_safeguards();
     test_rule_added_while_paused();
+    test_aegis_blocks_during_a_pause();
     platform_cleanup();
     printf("ALL PHASE 3 POLICY FIX TESTS PASSED!\n");
     return 0;

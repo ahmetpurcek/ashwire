@@ -54,7 +54,7 @@ export function ArbiterPage({ isAdmin, onNavigate }: { isAdmin: boolean; onNavig
       st.enabled &&
       !(await confirm({
         title: 'Pause all site blocks?',
-        effects: [`${rules.length} rule${rules.length === 1 ? '' : 's'} have no effect until you resume. Every blocked site can be reached at once.`, 'Speed limits stay in force.', 'When AEGIS blocks a site by itself, the blocks are switched on again.'],
+        effects: [`${rules.length} rule${rules.length === 1 ? '' : 's'} have no effect until you resume. Every blocked site can be reached at once.`, 'Speed limits stay in force.', 'When AEGIS blocks a site during the pause, only that block works. The others stay paused.'],
         confirmLabel: 'Pause the blocks',
         danger: true,
       }))
@@ -64,13 +64,14 @@ export function ArbiterPage({ isAdmin, onNavigate }: { isAdmin: boolean; onNavig
   }
 
   const all = () => setPicked(new Set());
+  const kept = rules.filter((r) => r.over_pause).length;
   const choice: Choice = { picked, setPicked, chosen, rules, limits }, n: Record<string, number> = { '': rules.length, limits: limits.length };
 
   return (
     <div className="deck tabbed arbiter">
       <section className="panel exam" aria-label="Policy">
         <div className="exam-say">
-          <h2>{!st.enabled ? 'Site blocks are paused' : rules.length ? `${new Set(rules.map((r) => r.domain)).size} sites are blocked` : 'No site is blocked'}{limits.length > 0 && `, ${devicesText(limits.length)} slowed down`}</h2>
+          <h2>{!st.enabled ? `Site blocks are paused${kept ? `, except ${kept} by AEGIS` : ''}` : rules.length ? `${new Set(rules.map((r) => r.domain)).size} sites are blocked` : 'No site is blocked'}{limits.length > 0 && `, ${devicesText(limits.length)} slowed down`}</h2>
           <p>
             {formatNum(st.sinkholed)} names and {formatNum(st.rst_sent + st.icmp_sent)} connections stopped, by {st.fw_ready ? `the firewall (${formatNum(st.fw_ip_rules)} addresses, ${formatNum(st.fw_dns_rules)} names)` : 'packets only'}. {st.raw_ready ? `${formatNum(st.sent_total)} answers sent` : 'Ashwire cannot send packets here'}. {st.mitm_running ? 'Traffic is redirected through Ashwire' : st.capture_mode > 0 ? 'Traffic is only read here' : 'No capture runs'}, {formatNum(st.observed)} names seen.
           </p>

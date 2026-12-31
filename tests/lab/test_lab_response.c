@@ -258,6 +258,23 @@ static void boot_back_home(void) {
     LAB_CHECK(rules() == 1, "one blocking rule is back, the unblocked one is not (%d)", rules());
     arbiter_set_enabled(0);
 }
+static int rule_over_pause(const char *domain) {
+    ArbiterRule r;
+    for (int i = 0; arbiter_get_rule(i, &r) == 0; i++)
+        if (!strcmp(r.domain, domain)) return r.over_pause;
+    return -1;
+}
+static void boot_blocked_in_pause(void) {
+    LAB_CHECK(!arbiter_is_enabled() && arbiter_add_rule_now(lab_office[H_TV].ip, "aegis.example", 3) >= 0, "AEGIS blocks a site during the pause");
+}
+static void boot_blocked_in_pause_again(void) {
+    LAB_CHECK(!arbiter_is_enabled() && rules() == 2 && rule_over_pause("aegis.example") == 1, "after a crash that site is still blocked, and the pause holds");
+    int others = 0;
+    ArbiterRule r;
+    for (int i = 0; arbiter_get_rule(i, &r) == 0; i++) others += strcmp(r.domain, "aegis.example") != 0 && r.over_pause;
+    LAB_CHECK(others == 0, "the paused rule stays paused");
+    arbiter_remove_rule(arbiter_find_rule(lab_office[H_TV].ip, "aegis.example"));
+}
 static void boot_paused(void) {
     LAB_CHECK(rules() == 1 && !arbiter_is_enabled(), "blocking that was paused is still paused");
     arbiter_set_enabled(1);
@@ -446,6 +463,8 @@ int main(void) {
     lab_boot("boot 9: blocks set by hand, then the process is killed", boot_manual, 1);
     lab_boot("boot 10: started in another network", boot_other_network, 0);
     lab_boot("boot 11: back in the office", boot_back_home, 0);
+    lab_boot("boot 11b: AEGIS blocks during a pause, then the process is killed", boot_blocked_in_pause, 1);
+    lab_boot("boot 11c: the pause and the one block are back", boot_blocked_in_pause_again, 0);
     lab_boot("boot 12: paused blocking", boot_paused, 0);
     lab_boot("boot 13: upgrade from an older version", boot_upgrade, 0);
     lab_boot("boot 14: restoring turned off", boot_switched_off, 0);

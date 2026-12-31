@@ -54,6 +54,7 @@ static int               g_redirect_tries, g_redirect_stable;
 static platform_thread_t g_prime_thr;
 static int               g_prime_started;
 static int               g_prime_total;
+static int               g_over_pause;     /* paused, but AEGIS has rules in force */
 static atomic_int        g_prime_stop, g_prime_done;
 
 /* Resettable per-session tick counters (no stale function-local statics across restarts). */
@@ -146,7 +147,7 @@ static void *prime_thread(void *arg) {
     (void)arg;
     arbiter_prime_rules(&g_prime_stop);
     if (!atomic_load(&g_prime_stop)) {
-        item_set("blocking rules", RESTORE_OK, g_prime_total, g_prime_total, "");
+        item_set("blocking rules", RESTORE_OK, g_prime_total, g_prime_total, g_over_pause ? "paused, only what AEGIS blocked is in force" : "");
     }
     g_prime_done = 1;
     return NULL;
@@ -211,6 +212,7 @@ static void start_blocks(void) {
         int ok = 0;
         for (int i = 0; i < n; i++) ok += arbiter_restore_rule(r[i].ip, r[i].domain, r[i].mode) >= 0;
         g_prime_total = ok;
+        g_over_pause = paused && arbiter_restore_over_pause();   /* what AEGIS blocked during the pause */
         if (n) {
             if (ok != n)
                 item_set("blocking rules", RESTORE_FAILED, ok, n, "some rules could not be loaded");
@@ -254,6 +256,7 @@ void restore_start(void) {
     g_tick_cycle = 0;
     g_prime_started = 0;
     g_prime_total = 0;
+    g_over_pause = 0;
     atomic_store(&g_prime_stop, 0);
     atomic_store(&g_prime_done, 0);
     g_rep.started_ts = time(NULL);
@@ -508,7 +511,7 @@ void restore_tick(const ScanResults *scan) {
     }
     /* Name lookups can take long and must not hold up the engine. Start priming
      * once the firewall chain is ready (or after a tick if running without cap_net_admin). */
-    if (!g_prime_started && arbiter_rule_count() > 0 && arbiter_is_enabled() && scan->local_iface[0] &&
+    if (!g_prime_started && arbiter_rule_count() > 0 && (arbiter_is_enabled() || g_over_pause) && scan->local_iface[0] &&
         (arbiter_fw_active() || g_tick_cycle >= 2)) {
         g_prime_stop = 0;
         g_prime_done = 0;

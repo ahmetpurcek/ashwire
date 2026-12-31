@@ -2786,6 +2786,7 @@ static int handle_arbiter(struct mg_connection *conn, const WebReqCtx *ctx) {
                 web_jb_kv_str(&b, &f, "domain", r.domain);
                 web_jb_kv_int(&b, &f, "mode", r.mode);
                 web_jb_kv_bool(&b, &f, "enabled", r.enabled);
+                web_jb_kv_bool(&b, &f, "over_pause", r.over_pause);
                 web_jb_kv_uint(&b, &f, "hits", r.hits);
                 web_jb_kv_int(&b, &f, "last_hit", r.hits ? wall_of_mono(r.last_hit) : 0);
                 ai_buf_append_char(&b, '}');

@@ -54,7 +54,7 @@ export function DeviceFile({ host: h, tasks, isAdmin, onGo, onReport, onExport, 
             {[name !== h.ip && h.ip, h.mac, h.vendor, d ? KIND_NAME[kindOf(d)] : h.device_type, h.os_guess].filter(Boolean).join(', ')}
           </p>
           <p className="secondary">
-            Known for {h.discovered_at ? formatSince(h.discovered_at) : 'an unknown time'}, seen {since(h.last_seen)}, ports scanned {since(h.scanned_at)}. {(h.bps_in || h.bps_out) ? `Now ${formatRate(h.bps_in)}/s in, ${formatRate(h.bps_out)}/s out.` : ''}
+            Known for {h.discovered_at ? formatSince(h.discovered_at) : 'an unknown time'}, seen {since(h.last_seen)}, ports scanned {since(h.scanned_at)}. {(h.bps_in || h.bps_out) ? `Now ${[h.bps_in && `${formatRate(h.bps_in)}/s in`, h.bps_out && `${formatRate(h.bps_out)}/s out`].filter(Boolean).join(', ')}.` : ''}
           </p>
         </div>
         <div className="tools-row">

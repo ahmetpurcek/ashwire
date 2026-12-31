@@ -830,11 +830,14 @@ static void ag_execute_actions_unlocked(AegisEvent *ev) {
 
     /* 4. ARBITER domain engeli */
     if ((ev->actions & AEGIS_ACT_ARBITER_BLK) && ev->target_ip[0] && ev->domain[0]) {
-        arbiter_set_enabled(1);
         int mine = arbiter_find_rule(ev->target_ip, ev->domain) < 0 ||
                    aegis_action_refcount(AEGIS_ACT_ARBITER_BLK, ev->target_ip, ev->domain) > 0;
-        int rc = mine ? arbiter_add_rule(ev->target_ip, ev->domain, ARB_MODE_BOTH) : 0;
+        int rc = mine ? arbiter_add_rule_now(ev->target_ip, ev->domain, ARB_MODE_BOTH) : 0;
         if (!mine) {
+            /* Paused by hand: this one works again, the others stay paused. */
+            ArbiterRule hand;
+            if (!arbiter_is_enabled() && arbiter_get_rule(arbiter_find_rule(ev->target_ip, ev->domain), &hand) == 0)
+                arbiter_add_rule_now(hand.ip, hand.domain, hand.mode);
             by_hand = 1;
             ag_append_txt(out, sizeof(out), "Site already blocked by hand");
         } else if (rc >= 0) {

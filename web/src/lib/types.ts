@@ -605,6 +605,8 @@ export interface ArbiterRule {
   domain: string;
   mode: number;
   enabled: boolean;
+  /** blocking is paused, but AEGIS set this one and it works */
+  over_pause?: boolean;
   hits: number;
   /** unix time, 0 = never */
   last_hit: number;

@@ -69,6 +69,7 @@ static unsigned char dc_gw_mac[6];
 static int  dc_gw_mac_valid = 0;
 
 static RawInject dc_ri;
+#define DC_OVER_PAUSE "over_pause"   /* kind in storage_state */
 static atomic_int dc_enabled = 1;
 static char dc_sinkhole_ip[ARB_IP_LEN] = "0.0.0.0";
 
@@ -363,9 +364,22 @@ int arbiter_raw_ready(void) {
  *   Global kontrol
  * ================================================================== */
 
+/* A choice by hand is for all rules: none is an exception any more. */
+static void dc_over_pause_end(void) {
+    int any = 0;
+    platform_mutex_lock(&dc_lock);
+    for (int i = 0; i < dc_rule_count; i++) {
+        any |= dc_rules[i].over_pause;
+        dc_rules[i].over_pause = 0;
+    }
+    platform_mutex_unlock(&dc_lock);
+    if (any && !demo_is_active()) storage_state_delete(DC_OVER_PAUSE, NULL);
+}
+
 void arbiter_set_enabled(int on) {
     if (!dc_inited) arbiter_init();
     int was = dc_enabled;
+    dc_over_pause_end();
     dc_enabled = on ? 1 : 0;
     if (was != dc_enabled && !demo_is_active())
         storage_state_put("run", "arbiter_paused", dc_enabled ? "0" : "1");
@@ -533,6 +547,48 @@ int arbiter_add_rule(const char *ip, const char *domain, int mode) {
     return idx;
 }
 
+static void dc_over_pause_key(char *out, size_t sz, const char *ip, const char *domain) {
+    snprintf(out, sz, "%s %s", ip, domain);
+}
+
+int arbiter_add_rule_now(const char *ip, const char *domain, int mode) {
+    int idx = arbiter_add_rule(ip, domain, mode);
+    if (idx < 0 || dc_enabled) return idx;
+    char ndom[ARB_DOMAIN_LEN], key[ARB_IP_LEN + ARB_DOMAIN_LEN + 2];
+    dc_norm_domain(domain, ndom, sizeof(ndom));
+    if (!ip || !ip[0]) ip = "*";
+    platform_mutex_lock(&dc_lock);
+    for (int i = 0; i < dc_rule_count; i++)
+        if (strcmp(dc_rules[i].ip, ip) == 0 && strcmp(dc_rules[i].domain, ndom) == 0) dc_rules[i].over_pause = 1;
+    platform_mutex_unlock(&dc_lock);
+    dc_over_pause_key(key, sizeof(key), ip, ndom);
+    if (!demo_is_active()) storage_state_put(DC_OVER_PAUSE, key, "1");
+    arbiter_fw_prime(ip, ndom);
+    return idx;
+}
+
+int arbiter_restore_over_pause(void) {
+    if (!dc_inited || dc_enabled) return 0;
+    ArbiterRule *copy = calloc(ARB_MAX_RULES, sizeof(*copy));
+    if (!copy) return 0;
+    platform_mutex_lock(&dc_lock);
+    int n = dc_rule_count, any = 0;
+    if (n > 0) memcpy(copy, dc_rules, (size_t)n * sizeof(*copy));
+    platform_mutex_unlock(&dc_lock);
+    for (int k = 0; k < n; k++) {
+        char key[ARB_IP_LEN + ARB_DOMAIN_LEN + 2];
+        StorageState st;
+        dc_over_pause_key(key, sizeof(key), copy[k].ip, copy[k].domain);
+        if (storage_state_load(DC_OVER_PAUSE, key, &st, 1) != 1) continue;
+        platform_mutex_lock(&dc_lock);
+        for (int i = 0; i < dc_rule_count; i++)
+            if (strcmp(dc_rules[i].ip, copy[k].ip) == 0 && strcmp(dc_rules[i].domain, copy[k].domain) == 0) any = dc_rules[i].over_pause = 1;
+        platform_mutex_unlock(&dc_lock);
+    }
+    free(copy);
+    return any;
+}
+
 int arbiter_restore_rule(const char *ip, const char *domain, int mode) {
     if (!dc_inited) arbiter_init();
     if (!ip || !ip[0] || !domain || !domain[0]) return -1;
@@ -570,16 +626,19 @@ void arbiter_prime_rules(atomic_int *stop) {
     int n = dc_inited ? dc_rule_count : 0;
     if (n > 0) memcpy(copy, dc_rules, (size_t)n * sizeof(*copy));
     platform_mutex_unlock(&dc_lock);
-    for (int i = 0; i < n && dc_inited && (!stop || !*stop) && dc_enabled; i++) {
+    for (int i = 0; i < n && dc_inited && (!stop || !*stop); i++) {
+        if (!dc_enabled && !copy[i].over_pause) continue;
         arbiter_fw_prime(copy[i].ip, copy[i].domain);
         if (!dc_inited) break;
         /* Removed or paused during the name lookup? */
-        int there = 0;
+        int there = 0, over = 0;
         platform_mutex_lock(&dc_lock);
-        for (int k = 0; k < dc_rule_count && !there; k++)
+        for (int k = 0; k < dc_rule_count && !there; k++) {
             there = strcmp(dc_rules[k].ip, copy[i].ip) == 0 && strcmp(dc_rules[k].domain, copy[i].domain) == 0;
+            if (there) over = dc_rules[k].over_pause;
+        }
         platform_mutex_unlock(&dc_lock);
-        if (!there || !dc_enabled) arbiter_fw_unblock_domain(copy[i].ip, copy[i].domain);
+        if (!there || (!dc_enabled && !over)) arbiter_fw_unblock_domain(copy[i].ip, copy[i].domain);
     }
     free(copy);
 }
@@ -591,9 +650,15 @@ int arbiter_remove_rule(int index) {
     char rip[ARB_IP_LEN], rdom[ARB_DOMAIN_LEN];
     strncpy(rip, dc_rules[index].ip, ARB_IP_LEN - 1); rip[ARB_IP_LEN - 1] = '\0';
     strncpy(rdom, dc_rules[index].domain, ARB_DOMAIN_LEN - 1); rdom[ARB_DOMAIN_LEN - 1] = '\0';
+    int was_over = dc_rules[index].over_pause;
     for (int i = index; i < dc_rule_count - 1; i++) dc_rules[i] = dc_rules[i + 1];
     dc_rule_count--;
     platform_mutex_unlock(&dc_lock);
+    if ((was_over || !dc_enabled) && !demo_is_active()) {
+        char key[ARB_IP_LEN + ARB_DOMAIN_LEN + 2];
+        dc_over_pause_key(key, sizeof(key), rip, rdom);
+        storage_state_delete(DC_OVER_PAUSE, key);
+    }
     /* Bu kuralin kurdugu cekirdek DROP kurallarini kaldir */
     arbiter_fw_unblock_domain(rip, rdom);
     if (storage_is_ready()) storage_delete_arbiter_rule(rip, rdom);
@@ -609,7 +674,10 @@ void arbiter_clear_rules(void) {
     platform_mutex_lock(&dc_lock);
     dc_rule_count = 0;
     platform_mutex_unlock(&dc_lock);
-    if (!demo_is_active()) storage_clear_arbiter_rules();
+    if (!demo_is_active()) {
+        storage_clear_arbiter_rules();
+        storage_state_delete(DC_OVER_PAUSE, NULL);
+    }
     /* Tum cekirdek kurallarini temizle */
     arbiter_fw_clear();
     /* Tum gozlemler artik engelsiz */
@@ -711,6 +779,22 @@ int arbiter_match(const char *ip, const char *domain, ArbiterRule *out) {
     return found;
 }
 
+/* While paused: only a rule that works over the pause counts, also behind a wider paused one. */
+static int dc_match_over_pause(const char *ip, const char *domain, ArbiterRule *out) {
+    int found = 0;
+    platform_mutex_lock(&dc_lock);
+    for (int i = 0; i < dc_rule_count && !found; i++) {
+        ArbiterRule *r = &dc_rules[i];
+        if (!r->enabled || !r->over_pause) continue;
+        if (strcmp(r->ip, "*") != 0 && strcmp(r->ip, ip) != 0) continue;
+        if (!dc_domain_match(r->domain, domain)) continue;
+        *out = *r;
+        found = 1;
+    }
+    platform_mutex_unlock(&dc_lock);
+    return found;
+}
+
 int arbiter_find_rule(const char *ip, const char *domain) {
     if (!dc_inited) return -1;
     char ndom[ARB_DOMAIN_LEN];
@@ -730,16 +814,14 @@ int arbiter_find_rule(const char *ip, const char *domain) {
 
 int arbiter_has_host_policy(const char *ip) {
     if (!dc_inited || !ip || !ip[0]) return 0;
-    if (dc_enabled) {
-        platform_mutex_lock(&dc_lock);
-        for (int i = 0; i < dc_rule_count; i++) {
-            if (dc_rules[i].enabled && strcmp(dc_rules[i].ip, ip) == 0) {
-                platform_mutex_unlock(&dc_lock);
-                return 1;
-            }
+    platform_mutex_lock(&dc_lock);
+    for (int i = 0; i < dc_rule_count; i++) {
+        if (dc_rules[i].enabled && (dc_enabled || dc_rules[i].over_pause) && strcmp(dc_rules[i].ip, ip) == 0) {
+            platform_mutex_unlock(&dc_lock);
+            return 1;
         }
-        platform_mutex_unlock(&dc_lock);
     }
+    platform_mutex_unlock(&dc_lock);
     ArbiterRateLimitRule rl;
     if (arbiter_ratelimit_get(ip, &rl) && rl.enabled && (rl.down_kbps > 0 || rl.up_kbps > 0))
         return 1;
@@ -1918,7 +2000,8 @@ void arbiter_observe(const PacketRecord *pkt) {
 
     __sync_fetch_and_add(&dc_stats.observed, 1);
 
-    if (!dc_enabled || !matched) return;
+    if (!dc_enabled) matched = dc_match_over_pause(victim, pkt->app_domain, &rule);
+    if (!matched) return;
 
     int local = dc_is_own_ip(victim);
 

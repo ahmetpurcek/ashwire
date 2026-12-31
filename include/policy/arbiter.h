@@ -50,6 +50,7 @@ typedef struct {
     int  enabled;
     unsigned long hits;
     double last_hit;
+    int  over_pause;           /* works although blocking is paused (AEGIS) */
 } ArbiterRule;
 
 /* Bir gozlemin geldigi yol: hangi dissector alan adini buldu. */
@@ -122,6 +123,11 @@ int  arbiter_add_rule(const char *ip, const char *domain, int mode);
  * then resolves the names and fills the firewall (slow, own thread). */
 int  arbiter_restore_rule(const char *ip, const char *domain, int mode);
 void arbiter_prime_rules(atomic_int *stop);
+/* Like arbiter_add_rule(), and in force at once even while blocking is paused. The
+ * other rules stay paused. Pausing or resuming by hand ends this for all rules. */
+int  arbiter_add_rule_now(const char *ip, const char *domain, int mode);
+/* Restart: a stored rule that worked over the pause does so again. 1 = there is one. */
+int  arbiter_restore_over_pause(void);
 int  arbiter_remove_rule(int index);
 void arbiter_clear_rules(void);
 int  arbiter_rule_count(void);

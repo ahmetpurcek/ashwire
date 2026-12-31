@@ -64,7 +64,7 @@
 | | `POST /api/sonar/import` | Admin | Import Nmap XML / Masscan / Nessus scan |
 | | `POST /api/sonar/cve/update` · `reload` | Admin | Async NVD/KEV/EPSS background sync & reload |
 | | `GET/POST /api/sonar/probes` · `POST .../run` | Auth/Admin | List, upload, and execute custom YAML audit probes |
-| **ARBITER Policy** | `GET/POST/DELETE /api/arbiter/rules[/:idx]` | Auth/Admin | Per-IP / per-domain DNS+RST+iptables blocking rules, with `hits` and `last_hit`. A rule added while blocking is paused waits until it is resumed |
+| **ARBITER Policy** | `GET/POST/DELETE /api/arbiter/rules[/:idx]` | Auth/Admin | Per-IP / per-domain DNS+RST+iptables blocking rules, with `hits` and `last_hit`. A rule added while blocking is paused waits until it is resumed; one that AEGIS adds then works at once (`over_pause`), the others stay paused |
 | | `GET /api/arbiter/observations` | Auth | Observed visited domains per host, newest first (`last_seen`). `?ip=` (several with commas), `?q=`, `?blocked=1\|0`, `?limit=` up to 5000; `total` is all that is held, `matched` what the filter found |
 | | `GET/POST/DELETE /api/arbiter/ratelimits[/:ip]` | Auth/Admin | Kernel `tc/HTB` download/upload bandwidth caps |
 | | `GET/PUT /api/arbiter/backend` | Auth/Admin | Firewall/5 Router APIs + IPv4/IPv6 DoH/DoT blocker. An admin also reads `endpoint`, `username`, `has_password`, `has_token` and how the router answered (`calls_ok`, `calls_failed`); an empty secret keeps the saved one for the same address |
