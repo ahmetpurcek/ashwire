@@ -1,5 +1,8 @@
 <p align="center">
-  <img src="docs/ashwire-mark-light-256px.png" alt="Ashwire Logo" width="96" />
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/ashwire-mark-dark.svg" />
+    <img src="docs/ashwire-mark-light.svg" alt="Ashwire Logo" width="112" />
+  </picture>
 </p>
 
 <h1 align="center">Ashwire</h1>
