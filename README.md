@@ -99,9 +99,9 @@ Built directly around WARDEN and the live capture engine, Ashwire includes a ful
 
 | | |
 | :---: | :---: |
-| <img src="docs/screenshots/warden.png" alt="WARDEN Intrusion Detection" /><br/>**WARDEN IDS** — Real-time alerts, risky devices, triage inspector &amp; detection tuning | <img src="docs/screenshots/atlas.png" alt="ATLAS 3D Topology" /><br/>**ATLAS 3D Topology** — Interactive 3D network map, live traffic flows &amp; attack paths |
-| <img src="docs/screenshots/siphon.png" alt="SIPHON Packet Forensics" /><br/>**SIPHON Forensics** — Live packet capture, layer inspector, Hex dump &amp; Flight Recorder | <img src="docs/screenshots/sonar.png" alt="SONAR Port & CVE Scanner" /><br/>**SONAR Scanner** — Open ports, service detection, CVEs &amp; audit checks |
-| <img src="docs/screenshots/dossier.png" alt="DOSSIER Security Reports" /><br/>**DOSSIER Reports** — Host risk scorecards, compliance checks &amp; PDF/HTML/SARIF export | <img src="docs/screenshots/login.png" alt="Ashwire Sign-In Console" /><br/>**Local HTTPS Console** — Encrypted sign-in, interactive 3D particle core &amp; first-run setup |
+| <img src="docs/screenshots/warden.png" alt="WARDEN Intrusion Detection" /><br/>**WARDEN IDS** — Alerts by device, the most urgent first, with evidence, stories &amp; tuning | <img src="docs/screenshots/atlas.png" alt="ATLAS 3D Topology" /><br/>**ATLAS 3D Topology** — Interactive 3D network map, live traffic flows &amp; attack paths |
+| <img src="docs/screenshots/siphon.png" alt="SIPHON Packet Forensics" /><br/>**SIPHON Forensics** — Live packets in plain words or in detail, Hex dump &amp; Flight Recorder | <img src="docs/screenshots/sonar.png" alt="SONAR Port & CVE Scanner" /><br/>**SONAR Scanner** — Open ports, service detection, CVEs &amp; audit checks |
+| <img src="docs/screenshots/dossier.png" alt="DOSSIER Security Reports" /><br/>**DOSSIER Reports** — A file for each device, what to do first, compliance checks &amp; PDF/HTML/SARIF export | <img src="docs/screenshots/login.png" alt="Ashwire Sign-In Console" /><br/>**Local HTTPS Console** — Encrypted sign-in, trip wires in 3D &amp; first-run setup |
 
 ---
 
