@@ -367,7 +367,7 @@ export function PolicyTab({
   const act = useDeviceActions(), ip = d.ip, name = nameOf(d), fixed = isFixed(d);
   const rules = useLoad<{ rules: ArbiterRule[]; stats: { enabled: boolean } }>('/api/arbiter/rules', { every: 20 });
   const limits = useLoad<{ ratelimits: ArbiterRateLimit[] }>('/api/arbiter/ratelimits');
-  const sites = useLoad<{ observations: ArbiterObservation[] }>('/api/arbiter/observations', { every: 20 });
+  const sites = useLoad<{ observations: ArbiterObservation[] }>(`/api/arbiter/observations?ip=${encodeURIComponent(ip)}`, { every: 20 });
   const safe = useLoad<{ safelist: Array<{ index: number; value: string; note: string }> }>('/api/aegis/safelist');
   const list = rules.data?.rules.filter((r) => r.ip === ip || r.ip === '*') ?? [];
   const limit = limits.data?.ratelimits.find((l) => l.ip === ip);
@@ -393,7 +393,7 @@ export function PolicyTab({
       {toggle('Redirected', 'Its traffic passes through Ashwire, which site blocks and limits need when there is no other way', Boolean(d.redirected) && !fixed, !known || fixed, (v) => void act.redirect(d, v))}
       {toggle('Protected', fixed && !guard ? 'The router and this computer always are' : 'AEGIS never acts on it by itself', Boolean(guard) || fixed, fixed || !safe.data, (v) =>
         void act.run(
-          () => (v ? api.post('/api/aegis/safelist', { value: d.mac || ip, note: name }) : api.del(`/api/aegis/safelist/${guard!.index}`)),
+          () => (v ? api.post('/api/aegis/safelist', { value: d.mac || ip, note: name }) : api.del(`/api/aegis/safelist?value=${encodeURIComponent(guard!.value)}`)),
           v ? `AEGIS leaves ${name} alone` : `AEGIS may act on ${name} again`,
         ),
       )}
@@ -431,7 +431,7 @@ export function PolicyTab({
               {r.ip === '*' && ', for all'}
             </span>
             {r.ip === '*' ? (
-              <button type="button" className="btn btn-sm" onClick={() => onGo('arbiter')}>
+              <button type="button" className="btn btn-sm" onClick={() => onGo('arbiter', ip)}>
                 ARBITER
               </button>
             ) : (

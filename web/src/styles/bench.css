@@ -795,7 +795,7 @@
     grid-template-columns: 84px minmax(0, 1fr);
   }
 
-  .bench-head .btn-sm svg {
+  .bench-head .btn-sm:not(.action-menu-btn) svg {
     display: none;
   }
 

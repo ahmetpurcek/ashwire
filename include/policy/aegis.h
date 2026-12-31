@@ -191,6 +191,7 @@ int  aegis_toggle_rule(int rule_id);
 int  aegis_get_safelist(AegisSafeEntry *out, int max_count);
 int  aegis_safelist_add(const char *ip_or_mac, const char *note);
 int  aegis_safelist_remove(int index);
+int  aegis_safelist_remove_value(const char *value);   /* 1 = removed; an index can move */
 int  aegis_is_protected(const char *ip, const char *mac,
                         const char *gw_ip, const char *local_ip);
 void aegis_refresh_baseline(const ScanResults *scan);

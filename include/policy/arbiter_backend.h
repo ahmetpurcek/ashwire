@@ -11,6 +11,7 @@
 #define ARBITER_BACKEND_H
 
 #include <stddef.h>
+#include <time.h>
 
 typedef enum {
     ARB_BACKEND_AUTO = 0,
@@ -40,6 +41,11 @@ int  arbiter_backend_configure(const ArbiterBackendConfig *cfg);
 int  arbiter_backend_configure_env(void);
 int  arbiter_backend_active(void);
 ArbiterBackendType arbiter_backend_active_type(void);
+/* The saved settings, for the admin page. The caller must never send the secrets out. */
+void arbiter_backend_get_config(ArbiterBackendConfig *out);
+/* What the router said to the blocks sent so far. Reset when another router is set. */
+typedef struct { unsigned long ok, failed; time_t last_ok, last_failed; } ArbiterBackendCalls;
+void arbiter_backend_get_calls(ArbiterBackendCalls *out);
 int  arbiter_backend_block_ip(const char *victim, const char *ip,
                               const char *domain);
 int  arbiter_backend_unblock_ip(const char *victim, const char *ip);

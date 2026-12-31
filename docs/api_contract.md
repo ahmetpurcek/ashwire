@@ -64,17 +64,17 @@
 | | `POST /api/sonar/import` | Admin | Import Nmap XML / Masscan / Nessus scan |
 | | `POST /api/sonar/cve/update` · `reload` | Admin | Async NVD/KEV/EPSS background sync & reload |
 | | `GET/POST /api/sonar/probes` · `POST .../run` | Auth/Admin | List, upload, and execute custom YAML audit probes |
-| **ARBITER Policy** | `GET/POST/DELETE /api/arbiter/rules[/:idx]` | Auth/Admin | Per-IP / per-domain DNS+RST+iptables blocking rules |
-| | `GET /api/arbiter/observations` | Auth | Observed visited domains per host |
+| **ARBITER Policy** | `GET/POST/DELETE /api/arbiter/rules[/:idx]` | Auth/Admin | Per-IP / per-domain DNS+RST+iptables blocking rules, with `hits` and `last_hit`. A rule added while blocking is paused waits until it is resumed |
+| | `GET /api/arbiter/observations` | Auth | Observed visited domains per host, newest first (`last_seen`). `?ip=` (several with commas), `?q=`, `?blocked=1\|0`, `?limit=` up to 5000; `total` is all that is held, `matched` what the filter found |
 | | `GET/POST/DELETE /api/arbiter/ratelimits[/:ip]` | Auth/Admin | Kernel `tc/HTB` download/upload bandwidth caps |
-| | `GET/PUT /api/arbiter/backend` | Auth/Admin | Firewall/5 Router APIs + IPv4/IPv6 DoH/DoT blocker |
+| | `GET/PUT /api/arbiter/backend` | Auth/Admin | Firewall/5 Router APIs + IPv4/IPv6 DoH/DoT blocker. An admin also reads `endpoint`, `username`, `has_password`, `has_token` and how the router answered (`calls_ok`, `calls_failed`); an empty secret keeps the saved one for the same address |
 | **AEGIS SOAR** | `GET/PUT /api/aegis/mode` | Auth/Admin | SOAR mode (`0=Off`, `1=Simulate`, `2=Approval`, `3=Auto`) & stats |
 | | `GET/POST/PUT/DELETE /api/aegis/rules[/:id]` | Auth/Admin | Manage automated response playbooks |
-| | `GET/DELETE /api/aegis/events` | Auth/Admin | List approvals/active quarantines/history or clear event history |
+| | `GET/DELETE /api/aegis/events` | Auth/Admin | List approvals/active quarantines/history (`actions` asked for, `applied` done, `pcap` the recording in the evidence folder) or clear event history |
 | | `POST /api/aegis/events/{approve-all\|reject-all}` | Admin | Bulk approve or reject all pending SOAR actions |
 | | `POST /api/aegis/events/:id/{approve\|reject\|revert}` | Admin | Act on SOAR approval/active event |
 | | `POST /api/aegis/emergency-undo` | Admin | 1-click emergency brake reverting all active actions |
-| | `GET/PUT/DELETE /api/aegis/safelist[/:idx]` | Auth/Admin | Protected devices whitelist |
+| | `GET/PUT/DELETE /api/aegis/safelist[/:idx]` | Auth/Admin | Protected devices whitelist, IP or MAC only. Remove with `?value=`: an index can move |
 | **DOSSIER Reports** | `GET /api/dossier/summary` | Auth | Posture grade (`A`-`F`), 0–100 host risk breakdown, recommendations |
 | | `GET /api/dossier/checks` | Auth | CIS v8 / ISO 27001 / NIS2 / KVKK compliance controls |
 | | `GET /api/dossier/trend` | Auth | Historical SQLite risk posture snapshots |

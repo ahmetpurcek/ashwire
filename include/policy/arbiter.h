@@ -136,7 +136,8 @@ int  arbiter_match(const char *ip, const char *domain, ArbiterRule *out);
 void arbiter_observe(const PacketRecord *pkt);
 
 /* ---- GUI gozlem listesi ---- */
-int  arbiter_observations(ArbiterObs *out, int max);
+int  arbiter_observations(ArbiterObs *out, int max);   /* last_hit, last_seen: CLOCK_MONOTONIC */
+int  arbiter_observation_count(void);
 void arbiter_clear_observations(void);
 
 /* Tek bir (ip, domain) ciftinin saklanan olaylarini EN YENIDEN EN ESKIYE

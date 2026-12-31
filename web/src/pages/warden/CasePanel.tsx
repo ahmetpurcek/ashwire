@@ -79,7 +79,7 @@ export function CasePanel({
         effects: [
           'Its last packets are saved as evidence.',
           'SONAR scans its ports, unless a scan runs already.',
-          'If SONAR already knows a weakness rated 9.0 or higher, or one that is used in attacks, the device is cut off the network. Undo stays at the bottom of every screen.',
+          'If SONAR already knows a weakness rated 9.0 or higher, or one that is used in attacks, the device is cut off from the internet. Undo stays at the bottom of every screen.',
           'The result goes to your notification channels.',
         ],
         confirmLabel: 'Run the playbook',

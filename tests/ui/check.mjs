@@ -283,6 +283,86 @@ try {
   check('a check of your own is loaded', await until("document.querySelector('.bench-dialog .tbl')?.innerText.includes('open-debug-page')"));
   await js("document.querySelector('.bench-dialog [aria-label=Close]').click()");
 
+  /* ARBITER: choose devices, block, see it, take it back */
+  const answer = async (label) => {
+    await until("!!document.querySelector('.dialog-content')");
+    await press(label, '.dialog-content');
+    await until("!document.querySelector('.dialog-content')");
+  };
+  const count = (path, what) => js(`fetch('${path}').then((r) => r.json()).then((d) => ${what})`);
+  await go('#/arbiter');
+  check('ARBITER lists the blocked sites with who and when', await until("document.querySelectorAll('.blocks tbody tr').length === 8 && /ads.trackers.io[\\s\\S]*All devices[\\s\\S]*ago/.test(document.querySelector('.blocks').innerText)"));
+  await fill('.new-block input', 'https://www.example.org/x, *.example.net');
+  await sleep(250);
+  await press('Block for all devices');
+  check('blocking for everybody says so first', await until("document.querySelector('.dialog-content')?.innerText.includes('any of the 12 devices')"));
+  await answer('Block');
+  check('two sites in one line are two rules', await until("fetch('/api/arbiter/rules').then((r) => r.json()).then((d) => d.rules.some((r) => r.ip === '*' && r.domain === 'www.example.org') && d.rules.length === 10)"));
+  await js("[...document.querySelectorAll('.rail .picker-row')].find((b) => b.innerText.includes('cam-lobby-02')).click()");
+  await sleep(250);
+  await fill('.new-block input', 'only.example.org');
+  await sleep(250);
+  await press('Block for cam-lobby-02');
+  check('a chosen device gets a rule of its own', await until("[...document.querySelectorAll('.blocks tr')].some((r) => /only.example.org[\\s\\S]*cam-lobby-02/.test(r.innerText))"));
+  await js("[...document.querySelectorAll('.blocks tr')].find((r) => r.innerText.includes('only.example.org')).querySelector('td:last-child button').click()");
+  check('and is let go again', await until("fetch('/api/arbiter/rules').then((r) => r.json()).then((d) => d.rules.length === 10)"));
+  await press('Pause blocking');
+  await answer('Pause the blocks');
+  check('a pause is seen on every screen', await until("document.querySelector('.status-strip').innerText.includes('Site blocks paused')"));
+  await until("[...document.querySelectorAll('.rail button')].some((b) => b.innerText === 'Resume blocking')");
+  await press('Resume blocking');
+  await until("!document.querySelector('.status-strip').innerText.includes('Site blocks paused')");
+  await go('#/arbiter/limits');
+  await js("[...document.querySelectorAll('.rail .picker-row')].find((b) => b.innerText.includes('dev-macbook-pro')).click()");
+  await sleep(250);
+  await press('Browsing');
+  await sleep(250);
+  await js("[...document.querySelectorAll('.new-limit button')].pop().click()");
+  check('a speed limit is set for the chosen', await until("[...document.querySelectorAll('.tbl tr')].some((r) => /dev-macbook-pro[\\s\\S]*5 Mbit/.test(r.innerText))"));
+  await go('#/arbiter/10.42.0.48');
+  await until("document.querySelector('.rail')?.innerText.includes('1 chosen')");
+  await press('Visited sites');
+  check('visited sites follow the chosen device', await until("document.querySelectorAll('.tbl tbody tr').length === 2 && [...document.querySelectorAll('.tbl tbody tr')].every((r) => r.innerText.includes('win11-finance'))"));
+  await js("[...document.querySelectorAll('.tbl tr')].find((r) => r.innerText.includes('ads.trackers.io')).querySelector('.btn').click()");
+  check('letting go of a rule for all is said first', await until("document.querySelector('.dialog-content')?.innerText.includes('Every other device')"));
+  await press('Cancel', '.dialog-content');
+
+  /* AEGIS: what it may do, its rules, what it did, whom it spares */
+  await go('#/aegis');
+  check('AEGIS says each rule as a sentence', await until("document.querySelectorAll('.play').length === 6 && document.querySelector('.play').innerText.includes('WARDEN raises an alert that is critical')"));
+  await press('Auto');
+  check('Auto names the rules that will act', await until("document.querySelector('.dialog-content')?.innerText.includes('ARP Spoof / MITM Quarantine')"));
+  await press('Cancel', '.dialog-content');
+  await until("!document.querySelector('.dialog-content')");
+  check('and a no changes nothing', (await count('/api/aegis/mode', 'd.mode')) === 2);
+  await press('New rule');
+  await until("!!document.querySelector('.rule-dialog')");
+  await fill('.rule-dialog input', 'Test rule');
+  await sleep(250);
+  await press('Visited site');
+  await sleep(250);
+  await fill('.rule-dialog .rule-grid input', '*youtube*');
+  await sleep(250);
+  check('a new rule shows what it would have answered', await until("document.querySelector('.rule-dialog')?.innerText.includes('smart-tv-lounge')"));
+  await press('Add the rule');
+  check('and is added', await until("[...document.querySelectorAll('.play')].some((p) => p.innerText.includes('Test rule'))"));
+  await js("[...[...document.querySelectorAll('.play')].pop().querySelectorAll('button')].find((b) => b.innerText === 'Delete').click()");
+  await answer('Delete the rule');
+  check('and deleted after a question', await until("document.querySelectorAll('.play').length === 6"));
+  await go('#/aegis/safe');
+  await press('Protect devices');
+  await until("document.querySelectorAll('[role=dialog] .picker-row').length > 5");
+  await js("[...document.querySelectorAll('[role=dialog] .picker-row')].find((b) => b.innerText.includes('prod-web-01')).click()");
+  await sleep(250);
+  await press('Protect 1 device');
+  check('a safe device is kept by its MAC address', await until("fetch('/api/aegis/safelist').then((r) => r.json()).then((d) => d.safelist.some((s) => /^00:1b:21/.test(s.value) && s.note === 'prod-web-01'))"));
+  await until("[...document.querySelectorAll('.tbl tr')].some((r) => r.innerText.includes('prod-web-01'))");
+  await js("[...document.querySelectorAll('.tbl tr')].find((r) => r.innerText.includes('prod-web-01')).querySelector('td:last-child button').click()");
+  await answer('Stop protecting');
+  check('and can be released', await until("fetch('/api/aegis/safelist').then((r) => r.json()).then((d) => d.safelist.length === 3)"));
+  await go('#/aegis/activity');
+  check('what waits comes first', await until("document.querySelector('.acts-table tbody tr')?.innerText.includes('Approve') && document.querySelectorAll('.acts-table tbody tr').length >= 7"));
+
   for (const odd of ['#/nonsense', '#/dossier/%E0%A4%A', '#setup=ABC']) {
     await go(odd);
     await sleep(400);
@@ -319,7 +399,7 @@ try {
   const strip = (t) => until(`document.querySelector('.iv-strip')?.innerText.includes(${JSON.stringify(t)})`);
   await go('#/dashboard');
   await until("document.title.startsWith('Dashboard')");
-  check('what runs is on the screen with its way back', (await strip('cut off the network')) && (await js("[...document.querySelectorAll('.iv')].every((e) => /\\d:\\d\\d/.test(e.innerText) && e.innerText.includes('Undo'))")));
+  check('what runs is on the screen with its way back', (await strip('cut off from the internet')) && (await js("[...document.querySelectorAll('.iv')].every((e) => /\\d:\\d\\d/.test(e.innerText) && e.innerText.includes('Undo'))")));
   await hit('k', true);
   await until("!!document.querySelector('.palette input')");
   await write('smart-tv');
@@ -328,7 +408,7 @@ try {
   await write('block');
   await until("document.querySelector('.palette-item[aria-selected=true]')?.innerText.includes('Block smart-tv-lounge')");
   await hit('Enter');
-  check('and blocks it only after asking', await until("document.querySelector('.dialog-effects')?.innerText.includes('the local network and the internet')"));
+  check('and blocks it only after asking', await until("document.querySelector('.dialog-effects')?.innerText.includes('can still reach it')"));
   await press('Block smart-tv-lounge');
   await until("!!document.querySelector('.toast')");
   await js("document.querySelector('.iv-more').click()");
@@ -426,7 +506,7 @@ try {
   if (part !== 'flows') {
   for (const [w, h, mobile] of [[1440, 900, false], [390, 844, true]]) {
     await size(w, h, mobile);
-    for (const page of ['dashboard', 'dashboard?d=10.42.0.22', 'atlas', 'warden', 'siphon', 'sonar', 'arbiter', 'aegis', 'dossier', 'sensors', 'settings', 'settings/access']) {
+    for (const page of ['dashboard', 'dashboard?d=10.42.0.22', 'atlas', 'warden', 'siphon', 'sonar', 'arbiter', 'arbiter/limits', 'arbiter/visited', 'arbiter/router', 'aegis', 'aegis/activity', 'aegis/safe', 'dossier', 'sensors', 'settings', 'settings/access']) {
       await go(`#/${page}`);
       await sleep(page.includes('?') ? 1500 : 700);
       const bad = await js(`(() => {

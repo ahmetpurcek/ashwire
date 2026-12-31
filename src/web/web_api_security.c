@@ -2730,10 +2730,20 @@ static int send_policy_ok(struct mg_connection *conn, const char *what, int rout
     web_jb_kv_bool(&b, &f, "needs_redirect", route == ROUTE_NEEDS_REDIRECT);
     web_jb_kv_bool(&b, &f, "local_only", route == ROUTE_LOCAL_ONLY);
     web_jb_kv_bool(&b, &f, "over_limit", route == ROUTE_LIMIT);
+    web_jb_kv_bool(&b, &f, "unreachable", route == ROUTE_IMPOSSIBLE);
     ai_buf_append_char(&b, '}');
     int rc = web_send_buf(conn, 200, &b);
     ai_buf_free(&b);
     return rc;
+}
+
+/* The policy engines keep CLOCK_MONOTONIC times; people read the clock on the wall. 0 stays 0. */
+static long long wall_of_mono(double mono) {
+    if (mono <= 0) return 0;
+    struct timespec ts;
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    double ago = (double)ts.tv_sec + (double)ts.tv_nsec / 1e9 - mono;
+    return (long long)time(NULL) - (long long)(ago > 0 ? ago : 0);
 }
 
 static int handle_arbiter(struct mg_connection *conn, const WebReqCtx *ctx) {
@@ -2755,6 +2765,11 @@ static int handle_arbiter(struct mg_connection *conn, const WebReqCtx *ctx) {
             web_jb_kv_uint(&b, &sf, "sinkholed", st.sinkholed);
             web_jb_kv_uint(&b, &sf, "rst_sent", st.rst_sent);
             web_jb_kv_uint(&b, &sf, "sent_total", st.sent_total);
+            web_jb_kv_uint(&b, &sf, "icmp_sent", st.icmp_sent);
+            web_jb_kv_uint(&b, &sf, "observed", st.observed);
+            web_jb_kv_uint(&b, &sf, "fw_ip_rules", st.fw_ip_rules);
+            web_jb_kv_uint(&b, &sf, "fw_dns_rules", st.fw_dns_rules);
+            web_jb_kv_int(&b, &sf, "max_rules", ARB_MAX_RULES);
             web_jb_kv_str(&b, &sf, "sinkhole_ip", arbiter_get_sinkhole_ip());
             ai_buf_append_str(&b, "},\"rules\":[");
             for (int i = 0; i < n; i++) {
@@ -2769,6 +2784,7 @@ static int handle_arbiter(struct mg_connection *conn, const WebReqCtx *ctx) {
                 web_jb_kv_int(&b, &f, "mode", r.mode);
                 web_jb_kv_bool(&b, &f, "enabled", r.enabled);
                 web_jb_kv_uint(&b, &f, "hits", r.hits);
+                web_jb_kv_int(&b, &f, "last_hit", r.hits ? wall_of_mono(r.last_hit) : 0);
                 ai_buf_append_char(&b, '}');
             }
             ai_buf_append_str(&b, "]}");
@@ -2849,8 +2865,12 @@ static int handle_arbiter(struct mg_connection *conn, const WebReqCtx *ctx) {
             if (ai_json_obj_get(body, "enabled"))
                 arbiter_set_enabled(ai_json_obj_bool(body, "enabled", 1));
             const char *sip = ai_json_obj_str(body, "sinkhole_ip");
-            if (sip && sip[0]) arbiter_set_sinkhole_ip(sip);
+            int sip_ok = !sip || !sip[0] || arbiter_validate_ipv4(sip);
+            if (sip && sip[0] && sip_ok) arbiter_set_sinkhole_ip(sip);
+            web_auth_audit(&ctx->session, ctx->client_ip, "arbiter.toggle",
+                           arbiter_is_enabled() ? "active" : "paused", sip && sip[0] ? sip : "", sip_ok ? 200 : 400);
             ai_json_free(body);
+            if (!sip_ok) return web_send_error(conn, 400, "The sinkhole needs an IPv4 address");
         }
         return web_send_ok(conn, arbiter_is_enabled() ? "Arbiter blocking active" : "Arbiter blocking paused");
     }
@@ -2873,11 +2893,32 @@ static int handle_arbiter(struct mg_connection *conn, const WebReqCtx *ctx) {
     }
 
     if (strcmp(u, "/api/arbiter/observations") == 0 && strcmp(m, "GET") == 0) {
-        ArbiterObs *obs = (ArbiterObs *)calloc(1000, sizeof(*obs));
+        /* ?ip= (several with commas), ?q= part of the name, ?blocked=1|0, ?limit= */
+        char qip[1024] = "", q[ARB_DOMAIN_LEN] = "", qblk[4] = "", qlim[12] = "";
+        web_get_query_param(conn, "ip", qip, sizeof(qip));
+        web_get_query_param(conn, "q", q, sizeof(q));
+        web_get_query_param(conn, "blocked", qblk, sizeof(qblk));
+        web_get_query_param(conn, "limit", qlim, sizeof(qlim));
+        int limit = qlim[0] ? atoi(qlim) : 1000;
+        if (limit < 1 || limit > 5000) limit = 5000;
+        ArbiterObs *obs = (ArbiterObs *)calloc(ARB_OBS_MAX, sizeof(*obs));
         if (!obs) return web_send_error(conn, 500, "OOM");
-        int n = arbiter_observations(obs, 1000);
+        int all = arbiter_observations(obs, ARB_OBS_MAX), n = 0, match = 0;
+        for (int i = 0; i < all; i++) {
+            if (qip[0]) {
+                size_t l = strlen(obs[i].ip);
+                const char *p = qip;
+                while ((p = strstr(p, obs[i].ip)) != NULL &&
+                       !((p == qip || p[-1] == ',') && (p[l] == ',' || !p[l]))) p += l;
+                if (!p) continue;
+            }
+            if (q[0] && !strcasestr(obs[i].domain, q)) continue;
+            if (qblk[0] && (qblk[0] == '1') != (obs[i].blocked != 0)) continue;
+            match++;
+            if (n < limit) obs[n++] = obs[i];
+        }
         AiBuf b; ai_buf_init(&b);
-        ai_buf_appendf(&b, "{\"total\":%d,\"observations\":[", n);
+        ai_buf_appendf(&b, "{\"total\":%d,\"matched\":%d,\"observations\":[", all, match);
         for (int i = 0; i < n; i++) {
             if (i > 0) ai_buf_append_char(&b, ',');
             ai_buf_append_char(&b, '{');
@@ -2886,6 +2927,7 @@ static int handle_arbiter(struct mg_connection *conn, const WebReqCtx *ctx) {
             web_jb_kv_str(&b, &f, "domain", obs[i].domain);
             web_jb_kv_int(&b, &f, "kind", obs[i].kind);
             web_jb_kv_uint(&b, &f, "count", obs[i].count);
+            web_jb_kv_int(&b, &f, "last_seen", wall_of_mono(obs[i].last_seen));
             web_jb_kv_bool(&b, &f, "blocked", obs[i].blocked);
             ai_buf_append_char(&b, '}');
         }
@@ -2977,6 +3019,20 @@ static int handle_arbiter(struct mg_connection *conn, const WebReqCtx *ctx) {
             web_jb_kv_int(&b, &f, "nft_pair_elements", nst.pair_elements);
             web_jb_kv_str(&b, &f, "nft_table", nst.table_name);
             web_jb_kv_bool(&b, &f, "doh_block", arbiter_doh_block_get());
+            if (strcmp(ctx->session.role, "admin") == 0) {
+                ArbiterBackendConfig cfg; arbiter_backend_get_config(&cfg);
+                ArbiterBackendCalls calls; arbiter_backend_get_calls(&calls);
+                web_jb_kv_str(&b, &f, "endpoint", cfg.endpoint);
+                web_jb_kv_str(&b, &f, "username", cfg.username);
+                web_jb_kv_bool(&b, &f, "has_password", cfg.password[0] != '\0');
+                web_jb_kv_bool(&b, &f, "has_token", cfg.token[0] != '\0');
+                web_jb_kv_bool(&b, &f, "tls_verify", arbiter_backend_active() ? cfg.tls_verify : 1);
+                web_jb_kv_uint(&b, &f, "calls_ok", calls.ok);
+                web_jb_kv_uint(&b, &f, "calls_failed", calls.failed);
+                web_jb_kv_int(&b, &f, "last_ok", (long long)calls.last_ok);
+                web_jb_kv_int(&b, &f, "last_failed", (long long)calls.last_failed);
+                memset(&cfg, 0, sizeof(cfg));
+            }
             ai_buf_append_char(&b, '}');
             int rc = web_send_buf(conn, 200, &b);
             ai_buf_free(&b);
@@ -3011,6 +3067,14 @@ static int handle_arbiter(struct mg_connection *conn, const WebReqCtx *ctx) {
                     if ((s = ai_json_obj_str(body, "password")) != NULL) snprintf(cfg.password, sizeof(cfg.password), "%s", s);
                     if ((s = ai_json_obj_str(body, "token")) != NULL) snprintf(cfg.token, sizeof(cfg.token), "%s", s);
                     cfg.tls_verify = ai_json_obj_bool(body, "tls_verify", 1);
+                    /* An empty secret keeps the saved one, but only for the same router:
+                     * it must not travel to another address. */
+                    ArbiterBackendConfig old; arbiter_backend_get_config(&old);
+                    if (old.type == cfg.type && strcmp(old.endpoint, cfg.endpoint) == 0) {
+                        if (!cfg.password[0]) snprintf(cfg.password, sizeof(cfg.password), "%s", old.password);
+                        if (!cfg.token[0]) snprintf(cfg.token, sizeof(cfg.token), "%s", old.token);
+                    }
+                    memset(&old, 0, sizeof(old));
                     cfg.timeout_ms = 2500;
                     if (arbiter_backend_configure(&cfg) != 0) {
                         cfg_err = 1;
@@ -3115,6 +3179,7 @@ static int handle_aegis(struct mg_connection *conn, const WebReqCtx *ctx) {
                 web_jb_kv_int(&b, &f, "ttl_sec", rules[i].ttl_sec);
                 web_jb_kv_int(&b, &f, "cooldown_sec", rules[i].cooldown_sec);
                 web_jb_kv_uint(&b, &f, "trigger_count", rules[i].trigger_count);
+                web_jb_kv_int(&b, &f, "last_triggered", wall_of_mono(rules[i].last_triggered));
                 ai_buf_append_char(&b, '}');
             }
             ai_buf_append_str(&b, "]}");
@@ -3154,6 +3219,18 @@ static int handle_aegis(struct mg_connection *conn, const WebReqCtx *ctx) {
             r.actions = (unsigned)ai_json_obj_int(body, "actions", (int)AEGIS_ACT_NOTIFY);
             r.ttl_sec = ai_json_obj_int(body, "ttl_sec", 300);
             r.cooldown_sec = ai_json_obj_int(body, "cooldown_sec", 60);
+            /* A rule that can never fire, or that acts otherwise than written, is not saved. */
+            const char *bad =
+                (int)r.trigger < 0 || r.trigger >= AEGIS_TRG_COUNT ? "Unknown trigger" :
+                r.min_sev < 1 || r.min_sev > 4 ? "min_sev must be 1..4" :
+                r.min_conf < 0 || r.min_conf > 100 ? "min_conf must be 0..100" :
+                r.ttl_sec < 0 || r.cooldown_sec < 0 || r.rl_down_kbps < 0 || r.rl_up_kbps < 0 || r.threshold_val < 0 ? "Times, limits and thresholds cannot be negative" :
+                r.actions & ~0x1FFu ? "Unknown action" :
+                r.target_ip[0] && !arbiter_validate_ip(r.target_ip) ? "target_ip is not an IP address" :
+                r.trigger == AEGIS_TRG_DOMAIN && !r.pattern[0] ? "A site rule needs a pattern, or it never fires" :
+                (r.actions & AEGIS_ACT_WEBHOOK) && strncmp(r.webhook_url, "https://", 8) != 0 && strncmp(r.webhook_url, "http://", 7) != 0 ? "The webhook needs an http(s) address" :
+                (r.actions & AEGIS_ACT_ARBITER_BLK) && r.trigger != AEGIS_TRG_DOMAIN && !r.action_domain[0] ? "Blocking a site needs the name of the site" : NULL;
+            if (bad) { ai_json_free(body); return web_send_error(conn, 400, bad); }
             int id = aegis_upsert_rule(&r);
             ai_json_free(body);
             web_auth_audit(&ctx->session, ctx->client_ip, "aegis.rule_upsert", r.name, "", id > 0 ? 200 : 400);
@@ -3165,12 +3242,15 @@ static int handle_aegis(struct mg_connection *conn, const WebReqCtx *ctx) {
     if (strcmp(u, "/api/aegis/rules/reset") == 0 && strcmp(m, "POST") == 0) {
         if (!require_admin(conn, ctx)) return 403;
         aegis_reset_default_rules();
+        web_auth_audit(&ctx->session, ctx->client_ip, "aegis.rules_reset", "*", "", 200);
         return web_send_ok(conn, "Default playbook rules restored");
     }
 
     if (strcmp(u, "/api/aegis/save") == 0 && strcmp(m, "POST") == 0) {
         if (!require_admin(conn, ctx)) return 403;
-        aegis_save_config();
+        int rc = aegis_save_config();
+        web_auth_audit(&ctx->session, ctx->client_ip, "aegis.save", "*", "", rc == 0 ? 200 : 500);
+        if (rc != 0) return web_send_error(conn, 500, "The playbooks could not be written to disk");
         return web_send_ok(conn, "AEGIS playbooks saved");
     }
 
@@ -3208,6 +3288,7 @@ static int handle_aegis(struct mg_connection *conn, const WebReqCtx *ctx) {
             aegis_refresh_baseline(scan);
             free(scan);
         }
+        web_auth_audit(&ctx->session, ctx->client_ip, "aegis.trust_current", "*", "", scan ? 200 : 500);
         return web_send_ok(conn, "Current LAN devices trusted in baseline");
     }
 
@@ -3216,8 +3297,9 @@ static int handle_aegis(struct mg_connection *conn, const WebReqCtx *ctx) {
         const char *sub = strchr(u + 17, '/');
         if (sub && strcmp(sub, "/test") == 0 && strcmp(m, "POST") == 0) {
             if (!require_admin(conn, ctx)) return 403;
-            if (!aegis_test_rule_dryrun(id, "10.0.0.99"))
-                return web_send_error(conn, 404, "Playbook rule not found");
+            int ok = aegis_test_rule_dryrun(id, "10.0.0.99");
+            web_auth_audit(&ctx->session, ctx->client_ip, "aegis.rule_test", u + 17, "", ok ? 200 : 404);
+            if (!ok) return web_send_error(conn, 404, "Playbook rule not found");
             return web_send_ok(conn, "Playbook simulated (dry-run)");
         }
         if (strcmp(m, "DELETE") == 0) {
@@ -3229,9 +3311,10 @@ static int handle_aegis(struct mg_connection *conn, const WebReqCtx *ctx) {
         }
         if (strcmp(m, "POST") == 0) {
             if (!require_admin(conn, ctx)) return 403;
-            if (aegis_toggle_rule(id) < 0)
-                return web_send_error(conn, 404, "Playbook rule not found");
-            return web_send_ok(conn, "Playbook rule toggled");
+            int on = aegis_toggle_rule(id);
+            web_auth_audit(&ctx->session, ctx->client_ip, "aegis.rule_toggle", u + 17, on > 0 ? "on" : "off", on >= 0 ? 200 : 404);
+            if (on < 0) return web_send_error(conn, 404, "Playbook rule not found");
+            return web_send_ok(conn, on ? "Playbook rule is on" : "Playbook rule is off");
         }
     }
 
@@ -3257,6 +3340,13 @@ static int handle_aegis(struct mg_connection *conn, const WebReqCtx *ctx) {
             web_jb_kv_str(&b, &f, "detail", evs[i].detail);
             web_jb_kv_str(&b, &f, "outcome", evs[i].outcome);
             web_jb_kv_uint(&b, &f, "actions", evs[i].actions);
+            web_jb_kv_uint(&b, &f, "applied", evs[i].applied_actions);
+            web_jb_kv_int(&b, &f, "rule_id", evs[i].rule_id);
+            web_jb_kv_int(&b, &f, "trigger", (int)evs[i].trigger);
+            web_jb_kv_int(&b, &f, "rl_down_kbps", evs[i].rl_down_kbps);
+            web_jb_kv_int(&b, &f, "rl_up_kbps", evs[i].rl_up_kbps);
+            const char *pc = strrchr(evs[i].pcap_path, '/');
+            web_jb_kv_str(&b, &f, "pcap", pc ? pc + 1 : "");
             ai_buf_append_char(&b, '}');
         }
         ai_buf_append_str(&b, "]}");
@@ -3359,19 +3449,37 @@ static int handle_aegis(struct mg_connection *conn, const WebReqCtx *ctx) {
             if (!require_admin(conn, ctx)) return 403;
             AiJsonVal *body = web_read_json(conn, 4096);
             if (!body) return web_send_error(conn, 400, "Invalid JSON");
-            const char *val = ai_json_obj_str(body, "value");
+            const char *given = ai_json_obj_str(body, "value");
             const char *note = ai_json_obj_str(body, "note");
-            int added = aegis_safelist_add(val, note ? note : "");
-            web_auth_audit(&ctx->session, ctx->client_ip, "aegis.safelist_add", val ? val : "", "", added >= 0 ? 200 : 400);
+            /* Compared letter by letter later on: a typo would protect nobody, silently. */
+            char val[64] = "";
+            unsigned x[6]; char end;
+            if (given && sscanf(given, " %2x%*1[:-]%2x%*1[:-]%2x%*1[:-]%2x%*1[:-]%2x%*1[:-]%2x %c", &x[0], &x[1], &x[2], &x[3], &x[4], &x[5], &end) == 6)
+                snprintf(val, sizeof(val), "%02x:%02x:%02x:%02x:%02x:%02x", x[0], x[1], x[2], x[3], x[4], x[5]);
+            else if (given && arbiter_validate_ip(given)) snprintf(val, sizeof(val), "%.63s", given);
+            int added = val[0] ? aegis_safelist_add(val, note ? note : "") : -2;
+            web_auth_audit(&ctx->session, ctx->client_ip, "aegis.safelist_add", val[0] ? val : given ? given : "", "", added >= 0 ? 200 : 400);
             ai_json_free(body);
-            if (added < 0) return web_send_error(conn, 400, "Not added: the address is missing or the list is full");
-            return web_send_ok(conn, "Added to safe devices");
+            if (added == -2) return web_send_error(conn, 400, "That is neither an IP nor a MAC address");
+            if (added < 0) return web_send_error(conn, 400, "The list of safe devices is full");
+            return web_send_ok(conn, added ? "Added to safe devices" : "It is on the list already");
+        }
+        if (strcmp(m, "DELETE") == 0) {
+            if (!require_admin(conn, ctx)) return 403;
+            char val[64] = "";
+            web_get_query_param(conn, "value", val, sizeof(val));
+            int ok = aegis_safelist_remove_value(val);
+            web_auth_audit(&ctx->session, ctx->client_ip, "aegis.safelist_del", val, "", ok ? 200 : 404);
+            if (!ok) return web_send_error(conn, 404, "It is not on the list");
+            return web_send_ok(conn, "Removed from safe devices");
         }
     }
 
     if (strncmp(u, "/api/aegis/safelist/", 20) == 0 && strcmp(m, "DELETE") == 0) {
         if (!require_admin(conn, ctx)) return 403;
-        aegis_safelist_remove(atoi(u + 20));
+        int ok = aegis_safelist_remove(atoi(u + 20));
+        web_auth_audit(&ctx->session, ctx->client_ip, "aegis.safelist_del", u + 20, "by index", ok ? 200 : 404);
+        if (!ok) return web_send_error(conn, 404, "It is not on the list");
         return web_send_ok(conn, "Removed from safe devices");
     }
 

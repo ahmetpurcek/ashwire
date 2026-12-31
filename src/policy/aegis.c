@@ -873,9 +873,16 @@ static void ag_execute_actions_unlocked(AegisEvent *ev) {
             time_t now = time(NULL);
             struct tm tm_s;
             localtime_r(&now, &tm_s);
+            /* Next to the evidence of WARDEN: SIPHON lists it there, and nobody else can
+             * put a link in the way as in /tmp. */
+            char evdir[128];
+            if (ash_data_path("evidence", evdir, sizeof(evdir)) != 0)
+                snprintf(evdir, sizeof(evdir), "/tmp/ashwire/evidence");
+            ash_ensure_dir(evdir, 0700);
             snprintf(ev->pcap_path, sizeof(ev->pcap_path),
-                     "/tmp/aegis_%s_%02d%02d%02d.pcap",
+                     "%s/aegis_%s_%04d%02d%02d_%02d%02d%02d.pcap", evdir,
                      ip_clean[0] ? ip_clean : "lan",
+                     tm_s.tm_year + 1900, tm_s.tm_mon + 1, tm_s.tm_mday,
                      tm_s.tm_hour, tm_s.tm_min, tm_s.tm_sec);
             if (full_monitor_pcap_record_start(ev->pcap_path) == 0) {
                 applied |= AEGIS_ACT_PCAP_REC;
@@ -1808,6 +1815,21 @@ int aegis_safelist_remove(int index) {
     platform_mutex_unlock(&g_ag_lock);
     if (removed) aegis_save_config();
     return removed;
+}
+
+int aegis_safelist_remove_value(const char *value) {
+    if (!g_ag_inited || !value || !value[0]) return 0;
+    int at = -1;
+    platform_mutex_lock(&g_ag_lock);
+    for (int i = 0; i < g_ag_safe_n && at < 0; i++)
+        if (strcasecmp(g_ag_safe[i].value, value) == 0) at = i;
+    if (at >= 0) {
+        for (int k = at; k < g_ag_safe_n - 1; k++) g_ag_safe[k] = g_ag_safe[k + 1];
+        g_ag_safe_n--;
+    }
+    platform_mutex_unlock(&g_ag_lock);
+    if (at >= 0) aegis_save_config();
+    return at >= 0;
 }
 
 int aegis_is_protected(const char *ip, const char *mac,

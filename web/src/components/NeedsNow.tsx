@@ -161,7 +161,7 @@ export function NeedsNow({
                 <AskBox key={e.id} event={e} name={name(c.ip)} isAdmin={isAdmin} />
               ))}
               {c.asks.length > 2 && (
-                <button type="button" className="btn btn-ghost btn-sm" onClick={() => onGo('aegis')}>
+                <button type="button" className="btn btn-ghost btn-sm" onClick={() => onGo('aegis', 'activity')}>
                   {c.asks.length - 2} more questions in AEGIS
                 </button>
               )}

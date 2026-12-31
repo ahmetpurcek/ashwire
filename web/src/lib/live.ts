@@ -142,7 +142,7 @@ export function useInterventions(): Intervention[] {
         ip: e.target_ip,
         mac: e.target_mac,
         name: name(e.target_ip),
-        what: e.actions & ACT.block ? 'cut off the network' : e.actions & ACT.site && e.domain ? `may not reach ${e.domain}` : 'speed limited',
+        what: e.actions & ACT.block ? 'cut off from the internet' : e.actions & ACT.site && e.domain ? `may not reach ${e.domain}` : 'speed limited',
         why: `${e.rule_name}: ${e.detail}`,
         cut: Boolean(e.actions & ACT.block),
         until: e.expires_ts,

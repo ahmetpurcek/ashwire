@@ -480,6 +480,7 @@ int arbiter_doh_block_apply(int enable) {
 
 static ArbiterBackendConfig g_cfg;
 static int g_cfg_active = 0;
+static ArbiterBackendCalls g_calls;
 static platform_mutex_t g_cfg_lock;
 static int g_cfg_lock_init = 0;
 
@@ -544,6 +545,7 @@ int arbiter_backend_configure(const ArbiterBackendConfig *cfg) {
     if (t <= ARB_BACKEND_NFTABLES) {
         ab_cfg_lock();
         memset(&g_cfg, 0, sizeof(g_cfg));
+        memset(&g_calls, 0, sizeof(g_calls));
         g_cfg.type = cfg->type;
         g_cfg_active = 0;
         ab_cfg_unlock();
@@ -561,6 +563,8 @@ int arbiter_backend_configure(const ArbiterBackendConfig *cfg) {
         }
     }
     ab_cfg_lock();
+    if (g_cfg.type != cfg->type || strcmp(g_cfg.endpoint, cfg->endpoint) != 0)
+        memset(&g_calls, 0, sizeof(g_calls));
     memset(&g_cfg, 0, sizeof(g_cfg));
     g_cfg.type = cfg->type;
     ab_copy(g_cfg.endpoint, sizeof(g_cfg.endpoint), cfg->endpoint);
@@ -617,6 +621,18 @@ ArbiterBackendType arbiter_backend_active_type(void) {
     ArbiterBackendType t = g_cfg_active ? g_cfg.type : ARB_BACKEND_AUTO;
     ab_cfg_unlock();
     return t;
+}
+
+void arbiter_backend_get_config(ArbiterBackendConfig *out) {
+    ab_cfg_lock();
+    *out = g_cfg;
+    ab_cfg_unlock();
+}
+
+void arbiter_backend_get_calls(ArbiterBackendCalls *out) {
+    ab_cfg_lock();
+    *out = g_calls;
+    ab_cfg_unlock();
 }
 
 void arbiter_backend_cleanup(void) {
@@ -1002,7 +1018,12 @@ int arbiter_backend_block_ip(const char *victim, const char *ip,
     cfg_copy = g_cfg;
     ab_cfg_unlock();
     if (!active || cfg_copy.type <= ARB_BACKEND_NFTABLES) return -1;
-    return ab_driver_block(&cfg_copy, victim, ip, domain);
+    int rc = ab_driver_block(&cfg_copy, victim, ip, domain);
+    ab_cfg_lock();
+    if (rc == 0) { g_calls.ok++; g_calls.last_ok = time(NULL); }
+    else         { g_calls.failed++; g_calls.last_failed = time(NULL); }
+    ab_cfg_unlock();
+    return rc;
 }
 
 int arbiter_backend_unblock_ip(const char *victim, const char *ip) {

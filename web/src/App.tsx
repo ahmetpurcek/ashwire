@@ -249,8 +249,8 @@ export function App() {
               {page === 'sensors' && <SensorsPage isAdmin={isAdmin} />}
               {page === 'siphon' && <SiphonPage status={status} isAdmin={isAdmin} device={device} confirmStart={confirmStart} onNavigate={handleNavigate} />}
               {page === 'sonar' && <SonarPage status={status} isAdmin={isAdmin} onNavigate={handleNavigate} />}
-              {page === 'arbiter' && <ArbiterPage isAdmin={isAdmin} />}
-              {page === 'aegis' && <AegisPage isAdmin={isAdmin} />}
+              {page === 'arbiter' && <ArbiterPage isAdmin={isAdmin} onNavigate={handleNavigate} />}
+              {page === 'aegis' && <AegisPage isAdmin={isAdmin} onNavigate={handleNavigate} />}
               {page === 'dossier' && (
                 <ReportsPage isAdmin={isAdmin} initialTarget={param} onNavigate={handleNavigate} onAskAi={handleAskAi} />
               )}

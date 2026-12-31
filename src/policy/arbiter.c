@@ -520,8 +520,9 @@ int arbiter_add_rule(const char *ip, const char *domain, int mode) {
     platform_mutex_unlock(&dc_lock);
 
     /* Cekirdek katmanini ONLEYICI olarak kur: kural eklendigi andan itibaren
-     * (kurban ilk paketi gondermese bile) engelleme aktif olur. */
-    arbiter_fw_prime(ip, ndom);
+     * (kurban ilk paketi gondermese bile) engelleme aktif olur.
+     * Paused: only saved. arbiter_set_enabled(1) fills the firewall. */
+    if (dc_enabled) arbiter_fw_prime(ip, ndom);
 
     /* Gozlem kayitlarinin blocked bayraklarini tazele: yeni kural wildcard
      * (ornek "*" veya "*.x") ise eski gozlemler de kirmizi gostermeli. */
@@ -823,6 +824,14 @@ static void dc_note_obs(const char *ip, const char *domain, unsigned char kind,
 }
 
 /* All of them in the order they were first seen, or the latest `max` when there are more. */
+int arbiter_observation_count(void) {
+    if (!dc_inited) return 0;
+    platform_mutex_lock(&dc_lock);
+    int n = dc_obs_ix.used;
+    platform_mutex_unlock(&dc_lock);
+    return n;
+}
+
 int arbiter_observations(ArbiterObs *out, int max) {
     if (!dc_inited || !out || max <= 0) return 0;
     platform_mutex_lock(&dc_lock);

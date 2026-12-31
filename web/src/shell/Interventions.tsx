@@ -6,7 +6,7 @@ import { serverNow } from '../lib/api';
 import type { Intervention } from '../lib/live';
 
 /** Time left, by the clock of the server that ends it. */
-function Left({ until }: { until: number }) {
+export function Left({ until }: { until: number }) {
   const [now, setNow] = useState(serverNow);
   useEffect(() => {
     const t = window.setInterval(() => setNow(serverNow()), 1000);

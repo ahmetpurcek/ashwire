@@ -102,38 +102,6 @@ export function decodeIdsFlags(flags: number): string[] {
   return out;
 }
 
-export function decodeEvidenceBits(bits: number): string[] {
-  const out: string[] = [];
-  if (bits & (1 << 2)) out.push('REPEATED');
-  if (bits & (1 << 0)) out.push('THRESHOLD');
-  if (bits & (1 << 4)) out.push('PAYLOAD');
-  if (bits & (1 << 3)) out.push('MULTI-PORT');
-  if (bits & (1 << 1)) out.push('HANDSHAKE');
-  if (bits & (1 << 5)) out.push('EXTERNAL');
-  if (bits & (1 << 6)) out.push('KNOWN-BAD-PORT');
-  return out;
-}
-
-export function decodeAegisActions(mask: number, rlDown?: number, rlUp?: number): Array<{ label: string; tone: string }> {
-  const out: Array<{ label: string; tone: string }> = [];
-  if (mask & (1 << 2)) out.push({ label: 'Isolate Device', tone: 'pill-critical' });
-  if (mask & (1 << 4)) out.push({ label: 'Block Domain', tone: 'pill-critical' });
-  if (mask & (1 << 3)) {
-    const cap =
-      rlDown || rlUp
-        ? `Speed Cap ${((rlDown || 0) / 1000).toFixed(1)}/${((rlUp || 0) / 1000).toFixed(1)}M`
-        : 'Speed Cap';
-    out.push({ label: cap, tone: 'pill-high' });
-  }
-  if (mask & (1 << 1)) out.push({ label: 'Watch', tone: 'pill-amber' });
-  if (mask & (1 << 5)) out.push({ label: 'Port Scan', tone: 'pill-amber' });
-  if (mask & (1 << 6)) out.push({ label: 'Save Packets', tone: 'pill-amber' });
-  if (mask & (1 << 0)) out.push({ label: 'Notify', tone: '' });
-  if (mask & (1 << 7)) out.push({ label: 'Webhook', tone: 'pill-steel' });
-  if (mask & (1 << 8)) out.push({ label: 'Playbook Chain', tone: 'pill-critical' });
-  return out;
-}
-
 export function formatDuration(sec: number): string {
   if (!sec || sec <= 0) return 'Permanent';
   if (sec < 60) return `${sec}s`;

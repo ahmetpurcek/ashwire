@@ -10,6 +10,7 @@ import './styles/devices.css';
 import './styles/atlas.css';
 import './styles/warden.css';
 import './styles/bench.css';
+import './styles/respond.css';
 import { ConfirmProvider } from './components/ConfirmContext';
 import { ToastProvider } from './components/ToastContext';
 import { App } from './App';

@@ -6,10 +6,12 @@ import type { Intervention } from './live';
 import { isFixed, nameOf } from './device';
 import type { AegisEvent, DeviceItem, SystemStatus } from './types';
 
-interface PolicyReply {
+export interface PolicyReply {
   message?: string;
   needs_redirect?: boolean;
   over_limit?: boolean;
+  unreachable?: boolean;
+  local_only?: boolean;
 }
 
 /** Runs the work for every item, four at a time. Returns the reasons of those that failed. */
@@ -23,6 +25,12 @@ async function each<T>(items: T[], work: (t: T) => Promise<unknown>): Promise<st
   );
   return failed;
 }
+
+/* The block works at the router (arp_block.c): neighbours in the same segment still reach the device. */
+const CUT_EFFECTS = (one: boolean) => [
+  `${one ? 'It loses' : 'They lose'} the internet and everything behind the router.`,
+  `Devices in the same network segment can still reach ${one ? 'it' : 'them'}. Only the switch can stop that.`,
+];
 
 const REDIRECT_EFFECTS = [
   'Its traffic passes through this computer (ARP redirection).',
@@ -62,7 +70,7 @@ export function useDeviceActions() {
       if (
         !(await confirm({
           title: `Block ${name}?`,
-          effects: ['It loses the local network and the internet.', 'It stays blocked until somebody ends it.', 'Undo stays at the bottom of every screen.'],
+          effects: [...CUT_EFFECTS(true), 'It stays blocked until somebody ends it.', 'Undo stays at the bottom of every screen.'],
           confirmLabel: `Block ${name}`,
         }))
       )
@@ -80,7 +88,7 @@ export function useDeviceActions() {
           title: i.cut ? `Put ${i.name} back on the network?` : i.what === 'speed limited' ? `Remove the speed limit from ${i.name}?` : `Let ${i.name} reach the site again?`,
           effects: [
             ...(i.why ? [i.eventId ? `AEGIS acted because of ${i.why}.` : `${i.why}.`] : []),
-            i.cut ? 'It can reach the local network and the internet again at once.' : 'This ends now instead of at the planned time.',
+            i.cut ? 'It can reach the internet and everything behind the router again at once.' : 'This ends now instead of at the planned time.',
           ],
           confirmLabel: label,
         }))
@@ -119,7 +127,7 @@ export function useDeviceActions() {
           title: `Block ${devicesText(list.length)}?`,
           effects: [
             `${names}${list.length > 4 ? ` and ${list.length - 4} more` : ''}.`,
-            'They lose the local network and the internet.',
+            ...CUT_EFFECTS(false),
             'They stay blocked until somebody ends it.',
             ...(left ? [`${devicesText(left)} of your selection stay as they are: already blocked, the router or this computer.`] : []),
           ],
@@ -188,14 +196,16 @@ export function useDeviceActions() {
   const policy = useCallback(
     async (list: DeviceItem[], send: (d: DeviceItem) => Promise<PolicyReply>, done: string) => {
       const waiting: DeviceItem[] = [];
-      let over = 0;
+      let over = 0, far = 0;
       const failed = await each(list, async (d) => {
         const r = await send(d);
         if (r.needs_redirect) waiting.push(d);
         if (r.over_limit) over++;
+        if (r.unreachable) far++;
       });
       if (failed.length) report(list.length, failed, done);
       else if (over) push(`Saved, but without effect for ${devicesText(over)}: the largest number of devices is already redirected`, 'error');
+      else if (far) push(`Saved, but without effect for ${devicesText(far)}: outside of this network segment, or the traffic only arrives as a copy`, 'error');
       else if (!waiting.length) push(done);
       if (!waiting.length) return;
       if (
@@ -217,8 +227,8 @@ export function useDeviceActions() {
       if (
         yes && cut &&
         !(await confirm({
-          title: `Cut ${name} off the network?`,
-          effects: ['It loses the local network and the internet.', 'The rule sets when it ends. Undo stays at the bottom of every screen.'],
+          title: `Cut ${name} off from the internet?`,
+          effects: [...CUT_EFFECTS(true), 'The rule sets when it ends. Undo stays at the bottom of every screen.'],
           confirmLabel: `Cut ${name} off`,
         }))
       )

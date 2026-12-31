@@ -606,6 +606,8 @@ export interface ArbiterRule {
   mode: number;
   enabled: boolean;
   hits: number;
+  /** unix time, 0 = never */
+  last_hit: number;
 }
 
 export interface ArbiterObservation {
@@ -613,6 +615,7 @@ export interface ArbiterObservation {
   domain: string;
   kind: number;
   count: number;
+  last_seen: number;
   blocked: boolean;
 }
 
@@ -668,6 +671,8 @@ export interface AegisRule {
   ttl_sec: number;
   cooldown_sec: number;
   trigger_count: number;
+  /** unix time, 0 = not since Ashwire started */
+  last_triggered: number;
 }
 
 export interface AegisEvent {
@@ -682,7 +687,16 @@ export interface AegisEvent {
   domain: string;
   detail: string;
   outcome: string;
+  /** what the rule asked for */
   actions: number;
+  /** what was really done */
+  applied: number;
+  rule_id: number;
+  trigger: number;
+  rl_down_kbps: number;
+  rl_up_kbps: number;
+  /** the recording in the evidence folder, '' = none */
+  pcap: string;
 }
 
 export interface DossierHostItem {

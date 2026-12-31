@@ -838,9 +838,8 @@ static void demo_seed_aegis(void) {
     evs[0].applied_actions = AEGIS_ACT_ARP_BLOCK;
     strncpy(evs[0].target_ip,  "10.42.0.199",       sizeof(evs[0].target_ip) - 1);
     strncpy(evs[0].target_mac, "02:DE:AD:99:19:90", sizeof(evs[0].target_mac) - 1);
-    strncpy(evs[0].pcap_path,  "/tmp/aegis_10_42_0_199_demo.pcap", sizeof(evs[0].pcap_path) - 1);
     strncpy(evs[0].detail,     "ARP Spoof / MITM Attack (CRITICAL, 98% conf)", sizeof(evs[0].detail) - 1);
-    strncpy(evs[0].outcome,    "ARP CUT + forensic PCAP recording started", sizeof(evs[0].outcome) - 1);
+    strncpy(evs[0].outcome,    "ARP Cut", sizeof(evs[0].outcome) - 1);
 
     /* 2. Aktif Hiz Limiti + Watchlist (canli TTL geri sayimi: 3 dk 50 sn) */
     evs[1].created_ts = now - 70;

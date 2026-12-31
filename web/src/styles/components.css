@@ -412,53 +412,11 @@
 }
 
 /* Inline Underline Tab Strip */
-.tab-strip {
-  display: inline-flex;
-  align-items: center;
-  gap: 2px;
-  flex-wrap: wrap;
-}
-
-.tab-strip-btn {
-  position: relative;
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  padding: 4px 10px;
-  border: 0;
-  border-radius: 9px;
-  background: transparent;
-  color: var(--color-secondary-foreground);
-  font-size: 13px;
-  font-weight: 400;
-  white-space: nowrap;
-  transition: color var(--dur-fast) var(--ease-out), transform var(--dur-press) var(--ease-out);
-}
 
 @media (hover: hover) and (pointer: fine) {
   .tab-strip-btn:hover {
     color: var(--color-foreground);
   }
-}
-
-.tab-strip-btn:active {
-  transform: scale(0.98);
-}
-
-.tab-strip-btn[data-active='true'] {
-  background: var(--selected-bg);
-  color: var(--color-foreground);
-  font-weight: 600;
-}
-
-.tab-strip-count {
-  font-family: var(--font-mono);
-  font-size: 12px;
-  color: var(--color-muted-foreground);
-}
-
-.tab-strip-btn[data-active='true'] .tab-strip-count {
-  color: var(--color-foreground);
 }
 
 /* Segmented button strip (crystal-clear glass tiles) */
@@ -1528,42 +1486,6 @@
   background-color: var(--color-accent);
 }
 
-.dash-panel-head-group {
-  display: flex;
-  align-items: center;
-  gap: 20px;
-  flex-wrap: wrap;
-}
-
-.dash-search-wrap {
-  position: relative;
-  display: inline-flex;
-  align-items: center;
-}
-
-.dash-search-icon {
-  position: absolute;
-  left: 10px;
-  color: var(--color-muted-foreground);
-  pointer-events: none;
-}
-
-.dash-search-clear {
-  position: absolute;
-  right: 4px;
-  width: 24px;
-  height: 24px;
-  border: 0;
-  border-radius: var(--radius-sm);
-  background: transparent;
-  color: var(--color-muted-foreground);
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  padding: 0;
-  transition: color var(--dur-fast) var(--ease-out);
-}
-
 @media (hover: hover) and (pointer: fine) {
   .dash-search-clear:hover {
     color: var(--color-foreground);
@@ -1576,16 +1498,6 @@
   z-index: 2;
   background: var(--glass-bg-thead);
   box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.1);
-}
-
-.dash-controls-inline {
-  display: inline-flex;
-  align-items: center;
-  gap: 4px;
-}
-
-.dash-empty-centered {
-  margin: auto;
 }
 
 .dash-icon-spin {
@@ -1607,65 +1519,6 @@
 /* ==========================================================================
    Warden IDS (WardenPage) — Clear Glass Rail, Severity Bar & Alert Inspector
    ========================================================================== */
-.warden-rail-sub {
-  font-size: 12px;
-  color: var(--color-muted-foreground);
-  margin-top: 2px;
-}
-
-.warden-section {
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
-  padding-top: 12px;
-  border-top: 1px solid var(--glass-border);
-}
-
-.warden-feeds-toggle {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-  width: 100%;
-  padding: 4px 0;
-  border: 0;
-  background: transparent;
-  color: var(--color-foreground);
-  font-size: 13px;
-  font-weight: 500;
-  text-align: left;
-  transition: color var(--dur-fast) var(--ease-out);
-}
-
-.warden-feeds-label {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-}
-
-.warden-feeds-meta {
-  font-size: 12px;
-  color: var(--color-muted-foreground);
-  white-space: nowrap;
-}
-
-.warden-feeds-body {
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
-  padding-top: 8px;
-  border-top: 1px solid var(--glass-border);
-}
-
-.warden-filter-search {
-  width: 100%;
-}
-
-.warden-filter-search .input {
-  width: 100%;
-  padding-left: 32px;
-  padding-right: 28px;
-}
 
 .long-list-more {
   width: 100%;
@@ -1676,74 +1529,9 @@
   color: var(--color-high);
 }
 
-.warden-nowrap-meta {
-  font-size: 12px;
-  white-space: nowrap;
-}
-
-.warden-threat-name {
-  font-weight: 500;
-}
-
-.warden-actions-row {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  flex-wrap: wrap;
-}
-
 /* ==========================================================================
    Aegis SOAR (AegisPage) — Clear Glass Playbooks, Mode Grid & Approvals
    ========================================================================== */
-.aegis-shell {
-  display: flex;
-  flex-direction: column;
-  flex: 1;
-  min-height: 0;
-}
-
-.aegis-mode-badge {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  font-family: var(--font-mono);
-  font-size: 12px;
-  font-weight: 500;
-  color: var(--color-accent-warm);
-}
-
-.aegis-mode-badge[data-mode='0'] {
-  color: var(--color-muted-foreground);
-}
-
-.aegis-mode-badge[data-mode='3'] {
-  color: var(--color-accent-text);
-}
-
-.aegis-mode-strip {
-  display: grid;
-  grid-template-columns: repeat(4, minmax(0, 1fr));
-  gap: 4px;
-}
-
-.aegis-mode-btn {
-  height: 28px;
-  padding: 0 6px;
-  border-radius: var(--radius-sm);
-  border: 1px solid var(--glass-border);
-  background: var(--glass-bg-item);
-  box-shadow: var(--glass-specular-subtle);
-  color: var(--color-muted-foreground);
-  font-size: 12px;
-  font-weight: 400;
-  white-space: nowrap;
-  transition:
-    transform var(--dur-press) var(--ease-out),
-    background var(--dur-fast) var(--ease-out),
-    border-color var(--dur-fast) var(--ease-out),
-    box-shadow var(--dur-fast) var(--ease-out),
-    color var(--dur-fast) var(--ease-out);
-}
 
 @media (hover: hover) and (pointer: fine) {
   .aegis-mode-btn:hover:not(:disabled) {
@@ -1754,134 +1542,7 @@
   }
 }
 
-.aegis-mode-btn:active:not(:disabled) {
-  transform: scale(0.97);
-}
-
-.aegis-mode-btn[data-active='true'] {
-  background: var(--glass-bg-btn-amber);
-  border-color: var(--color-accent-warm-border);
-  box-shadow:
-    0 2px 8px rgba(0, 0, 0, 0.34),
-    inset 0 1px 0 rgba(255, 224, 150, 0.3);
-  color: var(--color-accent-warm-text);
-  font-weight: 500;
-}
-
-.aegis-mode-btn[data-active='true'][data-mode='3'] {
-  background: var(--glass-bg-btn-ember);
-  border-color: var(--color-accent-border);
-  box-shadow:
-    0 2px 8px rgba(0, 0, 0, 0.34),
-    inset 0 1px 0 rgba(255, 160, 164, 0.28);
-  color: var(--color-accent-text);
-}
-
-.aegis-mode-desc {
-  display: flex;
-  align-items: flex-start;
-  gap: 8px;
-  font-size: 12px;
-  line-height: 1.45;
-  color: var(--color-muted-foreground);
-}
-
-.aegis-mode-desc .dot {
-  margin-top: 5px;
-}
-
 /* Clear glass 2x2 stats block inside left rail */
-.aegis-stats-grid {
-  display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
-  border-radius: var(--radius-md);
-  border: 1px solid var(--glass-border-hairline);
-  background: var(--glass-bg-item);
-  box-shadow: var(--shadow-item);
-  overflow: hidden;
-}
-
-.aegis-stat-cell {
-  padding: 10px 8px;
-  display: flex;
-  flex-direction: column;
-  gap: 2px;
-}
-
-.aegis-stat-cell:nth-child(even) {
-  border-left: 1px solid var(--glass-border);
-  padding-left: 12px;
-}
-
-.aegis-stat-cell:nth-child(n + 3) {
-  border-top: 1px solid var(--glass-border);
-}
-
-.aegis-stat-label {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  font-size: 12px;
-  color: var(--color-muted-foreground);
-}
-
-.aegis-stat-val {
-  font-family: var(--font-mono);
-  font-size: 18px;
-  font-weight: 500;
-  font-variant-numeric: tabular-nums;
-  color: var(--color-foreground);
-}
-
-.aegis-stat-val[data-tone='amber'] {
-  color: var(--color-accent-warm);
-}
-
-.aegis-stat-val[data-tone='crimson'] {
-  color: var(--color-accent-text);
-}
-
-.aegis-stat-sub {
-  font-size: 12px;
-  color: var(--color-muted-foreground);
-}
-
-.aegis-quick-controls {
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
-}
-
-.aegis-quick-row {
-  display: flex;
-  gap: 6px;
-  flex-wrap: wrap;
-}
-
-.aegis-activity-list {
-  display: flex;
-  flex-direction: column;
-  gap: 6px;
-}
-
-.aegis-activity-item {
-  width: 100%;
-  flex-shrink: 0;
-  text-align: left;
-  border-radius: var(--radius-md);
-  border: 1px solid var(--glass-border-hairline);
-  background: var(--glass-bg-item);
-  box-shadow: var(--shadow-item);
-  padding: 8px 10px;
-  display: flex;
-  flex-direction: column;
-  gap: 2px;
-  font-size: 12px;
-  transition:
-    background var(--dur-fast) var(--ease-out),
-    border-color var(--dur-fast) var(--ease-out),
-    box-shadow var(--dur-fast) var(--ease-out);
-}
 
 @media (hover: hover) and (pointer: fine) {
   .aegis-activity-item:hover {
@@ -1891,61 +1552,7 @@
   }
 }
 
-.aegis-activity-head {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  min-width: 0;
-}
-
-.aegis-activity-name {
-  color: var(--color-foreground);
-}
-
-.aegis-activity-meta {
-  padding-left: 12px;
-  font-size: 12px;
-  color: var(--color-muted-foreground);
-}
-
-.aegis-activity-meta[data-tone='crimson'] {
-  color: var(--color-accent-text);
-}
-
-.aegis-activity-meta[data-tone='amber'] {
-  color: var(--color-accent-warm);
-}
-
 /* Crystal-Glass Playbook Rule Cards */
-.aegis-rules-list {
-  display: flex;
-  flex-direction: column;
-  gap: 10px;
-  padding: 12px 16px;
-}
-
-.aegis-rule-row {
-  display: flex;
-  flex-direction: column;
-  flex-shrink: 0;
-  gap: 8px;
-  padding: 14px 16px;
-  border-radius: var(--radius-md);
-  border: 1px solid var(--glass-border-hairline);
-  border-left: 2px solid var(--color-accent-warm);
-  background: var(--glass-bg-item);
-  box-shadow: var(--shadow-item);
-  transition:
-    background var(--dur-fast) var(--ease-out),
-    border-color var(--dur-fast) var(--ease-out),
-    box-shadow var(--dur-fast) var(--ease-out),
-    opacity var(--dur-fast) var(--ease-out);
-}
-
-.aegis-rule-row[data-enabled='false'] {
-  border-left-color: var(--glass-border-strong);
-  opacity: 0.62;
-}
 
 @media (hover: hover) and (pointer: fine) {
   .aegis-rule-row:hover {
@@ -1959,165 +1566,9 @@
   }
 }
 
-.aegis-rule-title {
-  font-weight: 500;
-  font-size: 14px;
-  color: var(--color-foreground);
-}
-
-.aegis-rule-controls {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  flex-wrap: wrap;
-}
-
-.aegis-rule-target {
-  font-family: var(--font-mono);
-  font-size: 12px;
-  color: var(--color-muted-foreground);
-  padding-right: 4px;
-}
-
-.aegis-rule-line {
-  display: flex;
-  align-items: baseline;
-  gap: 10px;
-  font-size: 12.5px;
-  flex-wrap: wrap;
-}
-
-.aegis-rule-key {
-  font-family: var(--font-mono);
-  font-size: 12px;
-  color: var(--color-accent-warm);
-  min-width: 36px;
-}
-
-.aegis-rule-bottom {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  flex-wrap: wrap;
-  gap: 8px;
-}
-
-.aegis-rule-actions {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  flex-wrap: wrap;
-}
-
-.aegis-rule-timing {
-  font-size: 12px;
-}
-
-.aegis-event-detail {
-  font-size: 12px;
-}
-
-.aegis-safelist-form {
-  display: flex;
-  gap: 8px;
-  flex-wrap: wrap;
-  padding: 12px 16px;
-  border-bottom: 1px solid var(--glass-border);
-}
-
-.aegis-safe-ip {
-  width: 204px;
-}
-
-.aegis-safe-note {
-  flex: 1;
-  min-width: 200px;
-}
-
-.aegis-modal-form {
-  display: flex;
-  flex-direction: column;
-  gap: 12px;
-}
-
-.aegis-action-checks {
-  display: flex;
-  gap: 12px;
-  flex-wrap: wrap;
-  font-size: 12.5px;
-  color: var(--color-secondary-foreground);
-  padding-top: 4px;
-}
-
-.aegis-check-label {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  cursor: pointer;
-}
-
 /* ==========================================================================
    Arbiter Policy (ArbiterPage) — Clear Glass Domain Rules, Limits & Router
    ========================================================================== */
-.arbiter-subnav-stats {
-  font-size: 12px;
-}
-
-.arbiter-status-badge {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  font-family: var(--font-mono);
-  font-size: 12px;
-  color: var(--color-muted-foreground);
-}
-
-.arbiter-status-badge[data-active='true'] {
-  color: var(--color-accent-signal);
-}
-
-.arbiter-pause-btn {
-  align-self: flex-start;
-}
-
-.arbiter-dev-section {
-  flex: 1 1 auto;
-  min-height: 200px;
-}
-
-.arbiter-dev-list {
-  display: flex;
-  flex-direction: column;
-  gap: 6px;
-  flex: 1 1 auto;
-  min-height: 160px;
-  overflow-y: auto;
-  padding: 6px;
-  border-radius: var(--radius-md);
-  border: 1px solid var(--glass-border-hairline);
-  background: var(--glass-bg-input);
-  box-shadow:
-    inset 0 1px 3px rgba(0, 0, 0, 0.32),
-    inset 0 -1px 0 rgba(255, 255, 255, 0.08);
-}
-
-.arbiter-dev-row {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-  flex-shrink: 0;
-  padding: 7px 10px;
-  border-radius: var(--radius-md);
-  border: 1px solid var(--glass-border);
-  background: var(--glass-bg-item);
-  box-shadow: var(--shadow-item);
-  cursor: pointer;
-  transition:
-    background var(--dur-fast) var(--ease-out),
-    border-color var(--dur-fast) var(--ease-out),
-    box-shadow var(--dur-fast) var(--ease-out);
-}
 
 @media (hover: hover) and (pointer: fine) {
   .arbiter-dev-row:hover {
@@ -2127,93 +1578,6 @@
   }
 }
 
-.arbiter-dev-row[data-checked='true'] {
-  background: var(--glass-bg-btn-amber);
-  border-color: var(--color-accent-warm-border);
-  box-shadow: var(--shadow-item-hover);
-}
-
-.arbiter-dev-left {
-  display: inline-flex;
-  align-items: center;
-  gap: 8px;
-  min-width: 0;
-}
-
-.arbiter-dev-ip {
-  font-size: 12.5px;
-  color: var(--color-foreground);
-}
-
-.arbiter-dev-badges {
-  display: inline-flex;
-  align-items: center;
-  gap: 4px;
-  flex-shrink: 0;
-}
-
-.arbiter-scope-note {
-  font-size: 12px;
-  padding-top: 8px;
-  border-top: 1px solid var(--glass-border);
-}
-
-.arbiter-block-row {
-  display: flex;
-  align-items: center;
-  gap: 10px;
-}
-
-.arbiter-block-label {
-  font-size: 12.5px;
-  white-space: nowrap;
-}
-
-.arbiter-method-wrap {
-  padding-top: 8px;
-  border-top: 1px solid var(--glass-border);
-}
-
-.arbiter-method-fields {
-  display: flex;
-  align-items: center;
-  gap: 10px;
-  margin-top: 10px;
-  flex-wrap: wrap;
-}
-
-.arbiter-mode-select {
-  max-width: 264px;
-}
-
-.arbiter-sinkhole-input {
-  width: 156px;
-}
-
-.arbiter-rules-search-bar {
-  padding: 10px 16px;
-  border-bottom: 1px solid var(--glass-border);
-}
-
-.arbiter-groups-list {
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
-  padding: 12px 16px;
-}
-
-.arbiter-group-item {
-  flex-shrink: 0;
-  border-radius: var(--radius-md);
-  border: 1px solid var(--glass-border-hairline);
-  background: var(--glass-bg-item);
-  box-shadow: var(--shadow-item);
-  overflow: hidden;
-  transition:
-    border-color var(--dur-fast) var(--ease-out),
-    box-shadow var(--dur-fast) var(--ease-out);
-}
-
 @media (hover: hover) and (pointer: fine) {
   .arbiter-group-item:hover {
     border-color: var(--glass-border-strong);
@@ -2221,89 +1585,10 @@
   }
 }
 
-.arbiter-group-toggle {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 12px;
-  width: 100%;
-  padding: 11px 14px;
-  border: 0;
-  background: transparent;
-  color: var(--color-foreground);
-  text-align: left;
-  transition: background var(--dur-fast) var(--ease-out);
-}
-
 @media (hover: hover) and (pointer: fine) {
   .arbiter-group-toggle:hover {
     background: var(--glass-bg-item-hover);
   }
-}
-
-.arbiter-group-key {
-  display: inline-flex;
-  align-items: center;
-  gap: 8px;
-  font-size: 13px;
-  min-width: 0;
-}
-
-.arbiter-group-badges {
-  display: inline-flex;
-  align-items: center;
-  gap: 8px;
-  flex-shrink: 0;
-}
-
-.arbiter-group-children {
-  padding: 8px 14px 12px 34px;
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
-  border-top: 1px solid var(--glass-border);
-  background: var(--glass-bg-input);
-}
-
-.arbiter-child-rule {
-  font-size: 12.5px;
-}
-
-.arbiter-child-right {
-  display: inline-flex;
-  align-items: center;
-  gap: 10px;
-}
-
-.arbiter-limits-form-row {
-  display: flex;
-  align-items: flex-end;
-  gap: 12px;
-  flex-wrap: wrap;
-}
-
-.arbiter-cap-field {
-  width: 176px;
-}
-
-.arbiter-cap-down {
-  color: var(--color-accent-warm);
-}
-
-.arbiter-doh-row {
-  padding-top: 12px;
-  border-top: 1px solid var(--glass-border);
-}
-
-.arbiter-doh-title {
-  font-weight: 500;
-  font-size: 13px;
-  color: var(--color-foreground);
-}
-
-.arbiter-doh-desc {
-  font-size: 12px;
-  margin-top: 2px;
 }
 
 .dialog-wide {
@@ -2865,11 +2150,6 @@
 }
 
 /* Aegis Bulk Actions */
-.aegis-bulk-actions {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-}
 
 /* Less common actions behind one button */
 .action-menu {

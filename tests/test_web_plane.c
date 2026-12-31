@@ -402,6 +402,41 @@ int main(void) {
     assert(strstr(body, "\"pending\":false"));
     printf("[PASS] Accounts: own password, two-step sign-in, role, deletion, restore\n");
 
+    /* 7c2) AEGIS and ARBITER: nothing useless is saved, secrets stay inside, all of it is in the audit log */
+    REQ(400, "PUT", "/api/aegis/safelist", sid, csrf, "{\"value\":\"10.0.0\"}");
+    REQ(400, "PUT", "/api/aegis/safelist", sid, csrf, "{\"value\":\"printer\"}");
+    REQ(200, "PUT", "/api/aegis/safelist", sid, csrf, "{\"value\":\"10.0.0.9\",\"note\":\"a\"}");
+    REQ(200, "PUT", "/api/aegis/safelist", sid, csrf, "{\"value\":\"02-AA-00-00-00-0B\",\"note\":\"b\"}");
+    REQ(200, "GET", "/api/aegis/safelist", sid, NULL, NULL);
+    assert(strstr(body, "\"value\":\"02:aa:00:00:00:0b\""));
+    REQ(200, "DELETE", "/api/aegis/safelist?value=10.0.0.9", sid, csrf, NULL);
+    REQ(404, "DELETE", "/api/aegis/safelist?value=10.0.0.9", sid, csrf, NULL);
+    REQ(200, "GET", "/api/aegis/safelist", sid, NULL, NULL);
+    assert(!strstr(body, "10.0.0.9") && strstr(body, "02:aa:00:00:00:0b"));
+    REQ(400, "POST", "/api/aegis/rules", sid, csrf, "{\"name\":\"x\",\"trigger\":2,\"actions\":16}");
+    REQ(400, "POST", "/api/aegis/rules", sid, csrf, "{\"name\":\"x\",\"trigger\":9}");
+    REQ(400, "POST", "/api/aegis/rules", sid, csrf, "{\"name\":\"x\",\"actions\":128,\"webhook_url\":\"ftp://a\"}");
+    REQ(400, "POST", "/api/aegis/rules", sid, csrf, "{\"name\":\"x\",\"actions\":16}");
+    REQ(200, "POST", "/api/aegis/rules", sid, csrf, "{\"name\":\"own\",\"trigger\":2,\"pattern\":\"*bad*\",\"actions\":16}");
+    REQ(400, "POST", "/api/arbiter/toggle", sid, csrf, "{\"sinkhole_ip\":\"nowhere\"}");
+    REQ(200, "POST", "/api/arbiter/toggle", sid, csrf, "{\"enabled\":false}");
+    REQ(200, "POST", "/api/arbiter/toggle", sid, csrf, "{\"enabled\":true}");
+    REQ(200, "PUT", "/api/arbiter/backend", sid, csrf, "{\"type\":\"mikrotik\",\"endpoint\":\"https://192.0.2.1\",\"username\":\"me\",\"password\":\"s3cret-pw\",\"tls_verify\":false}");
+    REQ(200, "GET", "/api/arbiter/backend", sid, NULL, NULL);
+    assert(strstr(body, "\"endpoint\":\"https://192.0.2.1\"") && strstr(body, "\"has_password\":true") && !strstr(body, "s3cret-pw"));
+    REQ(200, "PUT", "/api/arbiter/backend", sid, csrf, "{\"type\":\"mikrotik\",\"endpoint\":\"https://192.0.2.1\",\"username\":\"me\"}");
+    REQ(200, "GET", "/api/arbiter/backend", sid, NULL, NULL);
+    assert(strstr(body, "\"has_password\":true"));
+    REQ(200, "PUT", "/api/arbiter/backend", sid, csrf, "{\"type\":\"mikrotik\",\"endpoint\":\"https://192.0.2.2\",\"username\":\"me\"}");
+    REQ(200, "GET", "/api/arbiter/backend", sid, NULL, NULL);
+    assert(strstr(body, "\"has_password\":false"));   /* it does not travel to another router */
+    REQ(200, "PUT", "/api/arbiter/backend", sid, csrf, "{\"type\":\"local\"}");
+    REQ(200, "GET", "/api/arbiter/observations?ip=10.0.0.1&q=x&blocked=1&limit=5", sid, NULL, NULL);
+    assert(strstr(body, "\"matched\":0"));
+    REQ(200, "GET", "/api/audit-log", sid, NULL, NULL);
+    assert(strstr(body, "arbiter.toggle") && strstr(body, "aegis.safelist_del"));
+    printf("[PASS] AEGIS and ARBITER: useless input refused, router secrets kept in, changes audited\n");
+
     /* 7d) Alerts: urgent first on request, one count of what is open */
     REQ(200, "GET", "/api/warden/alerts?sort=urgency&limit=5", sid, NULL, NULL);
     assert(strstr(body, "\"open\":{"));

@@ -246,12 +246,33 @@ static void test_aegis_persistence_and_safeguards(void) {
     printf("  [OK] AEGIS 300+ event newest reload, webhook_auth preserve & wildcard rule protection\n");
 }
 
+/* A rule added while blocking is paused waits: it may not reach the firewall before it is resumed. */
+static void test_rule_added_while_paused(void) {
+    demo_set_active(1);
+    arbiter_init();
+    ArbiterStats st;
+    arbiter_get_stats(&st);
+    unsigned long before = st.fw_dns_rules;
+    arbiter_set_enabled(0);
+    assert(arbiter_add_rule("10.77.0.9", "paused.example", ARB_MODE_BOTH) >= 0);
+    arbiter_get_stats(&st);
+    assert(st.fw_dns_rules + st.fw_ip_rules == 0);
+    arbiter_set_enabled(1);
+    arbiter_get_stats(&st);
+    assert(st.fw_dns_rules > before);
+    assert(arbiter_observation_count() == 0);
+    arbiter_cleanup();
+    demo_set_active(0);
+    printf("  [OK] A rule added while blocking is paused does not reach the firewall\n");
+}
+
 int main(void) {
     platform_init();
     printf("Running Phase 3 Policy & Enforcement regression tests...\n");
     test_quic_icmp_checksum_and_ipv6_sinkhole();
     test_arp_block_guards();
     test_aegis_persistence_and_safeguards();
+    test_rule_added_while_paused();
     platform_cleanup();
     printf("ALL PHASE 3 POLICY FIX TESTS PASSED!\n");
     return 0;

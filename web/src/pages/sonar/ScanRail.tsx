@@ -95,9 +95,11 @@ export function ScanRail({ first, scanned, running, progress, isAdmin, demo }: {
               chosen={picked}
               onShown={setShown}
               onChoose={(d) => {
-                const next = new Set(picked);
-                if (!next.delete(d.ip)) next.add(d.ip);
-                setPicked(next);
+                setPicked((p) => {
+                  const next = new Set(p);
+                  if (!next.delete(d.ip)) next.add(d.ip);
+                  return next;
+                });
               }}
               note={(d) => (scanned.has(d.ip) ? <small className="picker-note">scanned</small> : null)}
             />

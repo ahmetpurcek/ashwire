@@ -4,15 +4,9 @@ import { useState } from 'react';
 import { api } from '../lib/api';
 import { useDeviceActions } from '../lib/actions';
 import { nameOf } from '../lib/device';
+import { SPEEDS } from '../lib/speeds';
 import type { DeviceItem } from '../lib/types';
 import { devicesText } from './ConfirmContext';
-
-const SPEEDS = [
-  ['Barely usable', 256, 128],
-  ['Messages and mail', 1000, 500],
-  ['Browsing', 5000, 2000],
-  ['Video', 25000, 10000],
-] as const;
 
 /** Block a site or limit the speed, for one device or for many. */
 export function PolicyDialog({ kind, devices, site = '', onClose }: { kind: 'site' | 'limit'; devices: DeviceItem[]; site?: string; onClose: (done: boolean) => void }) {
