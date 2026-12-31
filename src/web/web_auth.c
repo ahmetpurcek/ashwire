@@ -33,6 +33,7 @@ typedef struct {
 
 static BruteSlot        g_bf[BF_SLOTS];
 static BruteSlot        g_totp_bf[TOTP_BF_SLOTS]; /* dedicated table: immune to IP-login flood eviction */
+static BruteSlot        g_user_bf[TOTP_BF_SLOTS]; /* dedicated per-account password-spray table */
 static char             g_setup_code[WEB_SETUP_CODE_LEN + 1];
 static platform_mutex_t g_auth_lock, g_setup_lock;
 static int              g_auth_lock_init = 0;
@@ -337,7 +338,8 @@ static int bf_check_locked(const char *ip, const char *user, int *retry_after_se
     bf_make_key(ip, "*", k_ip, sizeof(k_ip));
     platform_mutex_lock(&g_auth_lock);
     int locked = bf_check_table_locked(g_bf, BF_SLOTS, k_pair, now, retry_after_sec) ||
-                 bf_check_table_locked(g_bf, BF_SLOTS, k_ip, now, retry_after_sec);
+                 bf_check_table_locked(g_bf, BF_SLOTS, k_ip, now, retry_after_sec) ||
+                 ((user && user[0]) && bf_check_table_locked(g_user_bf, TOTP_BF_SLOTS, user, now, retry_after_sec));
     platform_mutex_unlock(&g_auth_lock);
     return locked;
 }
@@ -373,6 +375,14 @@ static void bf_record_fail(const char *ip, const char *user) {
     if (user && user[0]) bf_record_table_locked(g_bf, BF_SLOTS, k_pair, now, 5, 10, 15);
     /* Aggregate per-IP bucket prevents username-spraying and is never cleared by another account login */
     bf_record_table_locked(g_bf, BF_SLOTS, k_ip, now, 15, 30, 45);
+    platform_mutex_unlock(&g_auth_lock);
+}
+
+static void user_bf_record_fail(const char *user) {
+    if (!user || !user[0]) return;
+    auth_lock_ensure();
+    platform_mutex_lock(&g_auth_lock);
+    bf_record_table_locked(g_user_bf, TOTP_BF_SLOTS, user, time(NULL), 15, 30, 45);
     platform_mutex_unlock(&g_auth_lock);
 }
 
@@ -418,6 +428,12 @@ static void bf_clear_pair(const char *ip, const char *user) {
             break;
         }
     }
+    for (int i = 0; i < TOTP_BF_SLOTS; i++) {
+        if (g_user_bf[i].key[0] && strcmp(g_user_bf[i].key, user) == 0) {
+            memset(&g_user_bf[i], 0, sizeof(g_user_bf[i]));
+            break;
+        }
+    }
     platform_mutex_unlock(&g_auth_lock);
 }
 
@@ -434,13 +450,15 @@ static int check_password(const char *username, const char *password, const char
         return -1;
     }
     char calc[65];
-    if (storage_web_user_get(username, u) != 0) {
+    int user_exists = (storage_web_user_get(username, u) == 0);
+    if (!user_exists) {
         /* Constant-work dummy hash to mitigate user enumeration timing */
         pbkdf2_hash_password(password, "00112233445566778899aabbccddeeff", calc);
     } else if (pbkdf2_hash_password(password, u->pass_salt, calc) == 0 && const_time_streq(calc, u->pass_hash)) {
         return 0;
     }
     bf_record_fail(ip, username);
+    if (user_exists) user_bf_record_fail(username);
     storage_audit_append(username, ip, "auth.login_failed", username, "", 401);
     return -1;
 }

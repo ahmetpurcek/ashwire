@@ -23,7 +23,7 @@
 #include <openssl/kdf.h>
 #endif
 
-#define TLS_KEYLOG_MAX 1024
+#define TLS_KEYLOG_MAX 4096
 
 typedef enum {
     KL_CLIENT_RANDOM = 1,
@@ -99,7 +99,8 @@ int tls_keylog_load(const char *path) {
 
     char line[512];
     int count = 0;
-    while (fgets(line, sizeof(line), fp) && count < TLS_KEYLOG_MAX) {
+    int head = 0;
+    while (fgets(line, sizeof(line), fp)) {
         char *p = line;
         while (*p && isspace((unsigned char)*p)) p++;
         if (!*p || *p == '#') continue;
@@ -122,7 +123,10 @@ int tls_keylog_load(const char *path) {
         int slen = parse_hex(sec_hex, e.secret, sizeof(e.secret));
         if (slen != 32 && slen != 48) continue;
         e.secret_len = (size_t)slen;
-        arr[count++] = e;
+        /* Ring overwrite so newer TLS sessions at the end of SSLKEYLOGFILE are kept */
+        arr[head] = e;
+        head = (head + 1) % TLS_KEYLOG_MAX;
+        if (count < TLS_KEYLOG_MAX) count++;
     }
     fclose(fp);
 

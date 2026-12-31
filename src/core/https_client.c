@@ -68,6 +68,27 @@ int https_url_ok(const char *url) {
     return split_url_ex(url, 0, NULL, host, sizeof(host), port, sizeof(port), &path) == 0;
 }
 
+static int is_ssrf_metadata_addr(const struct sockaddr *sa) {
+    if (!sa) return 1;
+    if (sa->sa_family == AF_INET) {
+        uint32_t ip = ntohl(((const struct sockaddr_in *)sa)->sin_addr.s_addr);
+        /* Block link-local / cloud metadata 169.254.0.0/16 (incl. 169.254.169.254) */
+        if ((ip & 0xFFFF0000u) == 0xA9FE0000u) return 1;
+    } else if (sa->sa_family == AF_INET6) {
+        const uint8_t *b = ((const struct sockaddr_in6 *)sa)->sin6_addr.s6_addr;
+        /* Block IPv4-mapped 169.254.0.0/16 and AWS IPv6 IMDS fd00:ec2::254 */
+        if (b[0] == 0 && b[1] == 0 && b[2] == 0 && b[3] == 0 &&
+            b[4] == 0 && b[5] == 0 && b[6] == 0 && b[7] == 0 &&
+            b[8] == 0 && b[9] == 0 && b[10] == 0xff && b[11] == 0xff &&
+            b[12] == 169 && b[13] == 254)
+            return 1;
+        if (b[0] == 0xfd && b[1] == 0x00 && b[2] == 0x0e && b[3] == 0xc2 &&
+            b[14] == 0x02 && b[15] == 0x54)
+            return 1;
+    }
+    return 0;
+}
+
 static int dial_tcp(const char *host, const char *port, int step_ms) {
     struct addrinfo hint, *list = NULL;
     memset(&hint, 0, sizeof(hint));
@@ -75,6 +96,7 @@ static int dial_tcp(const char *host, const char *port, int step_ms) {
     if (getaddrinfo(host, port, &hint, &list) != 0) return -1;
     int fd = -1;
     for (struct addrinfo *a = list; a && fd < 0; a = a->ai_next) {
+        if (is_ssrf_metadata_addr(a->ai_addr)) continue;
         fd = socket(a->ai_family, a->ai_socktype | SOCK_CLOEXEC | SOCK_NONBLOCK, a->ai_protocol);
         if (fd < 0) continue;
         int bad = 0;

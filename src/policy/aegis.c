@@ -1474,6 +1474,16 @@ void aegis_init(void) {
     g_ag_next_ev_id = 1;
     ag_known_load();
     ag_load_defaults_locked();
+    /* Pre-populate gateway & local IP so self-lockout protection works BEFORE first ARP scan */
+    if (!demo_is_active()) {
+        char gw[MAX_IP_LEN] = "", gw_mac[MAX_MAC_LEN] = "";
+        if (platform_get_gateway(gw, sizeof(gw), gw_mac, sizeof(gw_mac)) == 0 && gw[0])
+            snprintf(g_ag_gw_ip, sizeof(g_ag_gw_ip), "%s", gw);
+        char ifname[64] = "", lip[MAX_IP_LEN] = "";
+        if (platform_get_default_interface(ifname, (int)sizeof(ifname)) == 0 && ifname[0] &&
+            platform_get_local_ip(ifname, lip, (int)sizeof(lip)) == 0 && lip[0])
+            snprintf(g_ag_local_ip, sizeof(g_ag_local_ip), "%s", lip);
+    }
     platform_mutex_unlock(&g_ag_lock);
 
     /* Kayitli konfigurasyon & kalici SQLite olay/TTL tablosunu yukle */

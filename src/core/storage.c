@@ -1141,7 +1141,8 @@ int storage_save_sonar_scan(const char *target_ip, const char *os_guess,
 
     time_t now = time(NULL);
     long long scan_id = 0;
-    if (p_prepare(g_db,
+    int tx_ok = (p_exec(g_db, "BEGIN IMMEDIATE;", NULL, NULL, NULL) == SQLITE_OK);
+    if (tx_ok && p_prepare(g_db,
             "INSERT INTO sonar_scans(started_at,target_ip,open_ports,vuln_count,os_guess)"
             " VALUES(?,?,?,?,?)", -1, &st, NULL) == SQLITE_OK) {
         p_bind_int64(st, 1, (long long)now);
@@ -1154,10 +1155,10 @@ int storage_save_sonar_scan(const char *target_ip, const char *os_guess,
     }
 
     if (scan_id > 0 && ports && port_count > 0) {
-        for (int i = 0; i < port_count; i++) {
-            if (p_prepare(g_db,
-                    "INSERT INTO sonar_ports(scan_id,target_ip,port,proto,service,product,version,cve_count,recorded_at)"
-                    " VALUES(?,?,?,?,?,?,?,?,?)", -1, &st, NULL) == SQLITE_OK) {
+        if (p_prepare(g_db,
+                "INSERT INTO sonar_ports(scan_id,target_ip,port,proto,service,product,version,cve_count,recorded_at)"
+                " VALUES(?,?,?,?,?,?,?,?,?)", -1, &st, NULL) == SQLITE_OK) {
+            for (int i = 0; i < port_count; i++) {
                 p_bind_int64(st, 1, scan_id);
                 p_bind_text(st, 2, target_ip, -1, SQLITE_TRANSIENT);
                 p_bind_int(st, 3, ports[i].port);
@@ -1168,9 +1169,14 @@ int storage_save_sonar_scan(const char *target_ip, const char *os_guess,
                 p_bind_int(st, 8, ports[i].cve_count);
                 p_bind_int64(st, 9, (long long)now);
                 p_step(st);
-                p_finalize(st);
+                p_reset(st);
             }
+            p_finalize(st);
         }
+    }
+    if (tx_ok) {
+        if (p_exec(g_db, scan_id > 0 ? "COMMIT;" : "ROLLBACK;", NULL, NULL, NULL) != SQLITE_OK)
+            scan_id = 0;
     }
 
     if (diff_out && prev_scan_id > 0) {
@@ -2008,41 +2014,64 @@ int storage_load_suppressions(StorageSuppression *out, int max) {
 
 int storage_apply_retention(int keep_days) {
     if (keep_days < 1 || !g_db) return -1;
-    time_t cutoff = time(NULL) - (time_t)keep_days * 86400;
+    time_t now = time(NULL);
+    time_t cutoff = now - (time_t)keep_days * 86400;
+    /* Keep audit logs longer (at least 90 days or 3x keep_days) */
+    int audit_days = keep_days * 3;
+    if (audit_days < 90) audit_days = 90;
+    time_t audit_cutoff = now - (time_t)audit_days * 86400;
+
     platform_mutex_lock(&g_st_lock);
-    sqlite3_stmt *st = NULL;
-    if (g_db && p_prepare(g_db,
-            "DELETE FROM warden_alerts WHERE ts < ? AND severity IN ('LOW','MEDIUM')",
-            -1, &st, NULL) == SQLITE_OK) {
-        p_bind_int64(st, 1, (long long)cutoff);
-        p_step(st);
-        p_finalize(st);
+    if (!g_db) { platform_mutex_unlock(&g_st_lock); return -1; }
+    int tx = (p_exec(g_db, "BEGIN IMMEDIATE;", NULL, NULL, NULL) == SQLITE_OK);
+    static const struct { const char *sql; int use_audit; } k_prune[] = {
+        { "DELETE FROM warden_alerts WHERE ts < ? AND (severity IN ('LOW','MEDIUM') OR status IN (3,4))", 0 },
+        { "DELETE FROM device_ip_history WHERE seen_at < ?", 0 },
+        { "DELETE FROM aegis_events WHERE ts < ?", 0 },
+        { "DELETE FROM telemetry_events WHERE ts < ?", 0 },
+        { "DELETE FROM sonar_ports WHERE recorded_at < ?", 0 },
+        { "DELETE FROM sonar_scans WHERE started_at < ?", 0 },
+        { "DELETE FROM audit_log WHERE ts < ?", 1 },
+        { NULL, 0 }
+    };
+    for (int i = 0; k_prune[i].sql; i++) {
+        sqlite3_stmt *st = NULL;
+        if (p_prepare(g_db, k_prune[i].sql, -1, &st, NULL) == SQLITE_OK) {
+            p_bind_int64(st, 1, (long long)(k_prune[i].use_audit ? audit_cutoff : cutoff));
+            p_step(st);
+            p_finalize(st);
+        }
     }
-    if (g_db && p_prepare(g_db,
-            "DELETE FROM device_ip_history WHERE seen_at < ?",
-            -1, &st, NULL) == SQLITE_OK) {
-        p_bind_int64(st, 1, (long long)cutoff);
-        p_step(st);
-        p_finalize(st);
-    }
+    if (tx) p_exec(g_db, "COMMIT;", NULL, NULL, NULL);
     platform_mutex_unlock(&g_st_lock);
     return 0;
 }
 
 int storage_backup_to(const char *dest_path) {
     if (!dest_path || !dest_path[0] || !g_db) return -1;
+    char tmp_path[600];
+    snprintf(tmp_path, sizeof(tmp_path), "%.580s.tmp.%d", dest_path, (int)getpid());
     platform_mutex_lock(&g_st_lock);
     if (!g_db) { platform_mutex_unlock(&g_st_lock); return -1; }
-    /* Use SQLite VACUUM INTO ? (atomic, safe with WAL & even works for :memory:) */
+    /* Atomic VACUUM INTO temp file then rename so existing backups are never corrupted on failure */
     sqlite3_stmt *st = NULL;
     int rc = -1;
-    unlink(dest_path);
+    unlink(tmp_path);
     if (p_prepare(g_db, "VACUUM INTO ?", -1, &st, NULL) == SQLITE_OK) {
-        p_bind_text(st, 1, dest_path, -1, SQLITE_TRANSIENT);
+        p_bind_text(st, 1, tmp_path, -1, SQLITE_TRANSIENT);
         if (p_step(st) == SQLITE_DONE) rc = 0;
         p_finalize(st);
     }
     platform_mutex_unlock(&g_st_lock);
+    if (rc == 0) {
+        chmod(tmp_path, 0600);
+        if (rename(tmp_path, dest_path) != 0) {
+            unlink(tmp_path);
+            return -1;
+        }
+    } else {
+        unlink(tmp_path);
+    }
     return rc;
 }
 
@@ -2252,11 +2281,15 @@ int storage_web_user_delete(const char *username) {
     if (!username) return 0;
     st_lock_ensure();
     platform_mutex_lock(&g_st_lock);
-    int done = run_text_locked("DELETE FROM web_users WHERE username=? AND (role<>'admin' OR "
+    int done = 0;
+    if (g_db && exec_sql_locked("BEGIN IMMEDIATE") == 0) {
+        done = run_text_locked("DELETE FROM web_users WHERE username=? AND (role<>'admin' OR "
                                "(SELECT COUNT(*) FROM web_users WHERE role='admin')>1)", 1, v) == 1;
-    if (done) {
-        run_text_locked("DELETE FROM web_sessions WHERE username=?", 1, v);
-        run_text_locked("DELETE FROM web_recovery_codes WHERE username=?", 1, v);
+        if (done) {
+            run_text_locked("DELETE FROM web_sessions WHERE username=?", 1, v);
+            run_text_locked("DELETE FROM web_recovery_codes WHERE username=?", 1, v);
+        }
+        exec_sql_locked(done ? "COMMIT" : "ROLLBACK");
     }
     platform_mutex_unlock(&g_st_lock);
     return done;
@@ -2266,11 +2299,15 @@ int storage_web_user_set_role(const char *username, const char *role) {
     if (!username || !role) return 0;
     st_lock_ensure();
     platform_mutex_lock(&g_st_lock);
-    int done = run_text_locked("UPDATE web_users SET role=?1 WHERE username=?2 AND (role<>'admin' OR ?1='admin' OR "
+    int done = 0;
+    if (g_db && exec_sql_locked("BEGIN IMMEDIATE") == 0) {
+        done = run_text_locked("UPDATE web_users SET role=?1 WHERE username=?2 AND (role<>'admin' OR ?1='admin' OR "
                                "(SELECT COUNT(*) FROM web_users WHERE role='admin')>1)",
                                2, (const char *[]){ role, username }) == 1;
-    /* a session carries the role it was opened with */
-    if (done) run_text_locked("DELETE FROM web_sessions WHERE username=?", 1, (const char *[]){ username });
+        /* a session carries the role it was opened with */
+        if (done) run_text_locked("DELETE FROM web_sessions WHERE username=?", 1, (const char *[]){ username });
+        exec_sql_locked(done ? "COMMIT" : "ROLLBACK");
+    }
     platform_mutex_unlock(&g_st_lock);
     return done;
 }

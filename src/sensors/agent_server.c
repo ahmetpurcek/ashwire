@@ -262,6 +262,60 @@ static int as_send_all(int fd, void *ssl_ptr, const char *data) {
     return 0;
 }
 
+typedef struct {
+    char   buf[4096];
+    size_t pos;
+    size_t len;
+} AsLineBuf;
+
+static int as_readline_buf(int fd, void *ssl_ptr, AsLineBuf *lb, char *out, size_t outsz, _Atomic int *run) {
+    size_t olen = 0;
+    int idle = 0;
+    while (*run) {
+        while (lb->pos < lb->len) {
+            char ch = lb->buf[lb->pos++];
+            if (ch == '\n') { out[olen] = '\0'; return (int)olen; }
+            if (ch != '\r' && olen + 1 < outsz) out[olen++] = ch;
+        }
+        lb->pos = 0;
+        lb->len = 0;
+        ssize_t n;
+#ifdef HAVE_OPENSSL
+        if (ssl_ptr) {
+            n = SSL_read((SSL *)ssl_ptr, lb->buf, (int)sizeof(lb->buf));
+            if (n <= 0) {
+                int err = SSL_get_error((SSL *)ssl_ptr, (int)n);
+                if (err == SSL_ERROR_WANT_READ || err == SSL_ERROR_WANT_WRITE) {
+                    if (++idle > 200) return -2;
+                    platform_sleep_ms(20);
+                    continue;
+                }
+                if (olen > 0) { out[olen] = '\0'; return (int)olen; }
+                return -1;
+            }
+        } else
+#else
+        (void)ssl_ptr;
+#endif
+        {
+            n = recv(fd, lb->buf, sizeof(lb->buf), 0);
+            if (n < 0 && (errno == EAGAIN || errno == EWOULDBLOCK || errno == EINTR)) {
+                if (++idle > 200) return -2;
+                platform_sleep_ms(20);
+                continue;
+            }
+            if (n <= 0) {
+                if (olen > 0) { out[olen] = '\0'; return (int)olen; }
+                return -1;
+            }
+        }
+        idle = 0;
+        lb->len = (size_t)n;
+    }
+    out[olen] = '\0';
+    return (int)olen;
+}
+
 static int as_readline(int fd, void *ssl_ptr, char *out, size_t outsz, _Atomic int *run) {
     size_t len = 0;
     int idle = 0;
@@ -1221,13 +1275,15 @@ static void *as_client_thread(void *arg) {
     if (as_send_all(fd, ssl_ptr, ok_msg) != 0)
         goto disconnect;
 
-    char line[2048];
+    char line[8192];
+    AsLineBuf lb;
+    memset(&lb, 0, sizeof(lb));
     while (g_as_run) {
         if (mtls_ok && peer_serial[0] && sensor_ca_is_revoked(peer_serial)) {
             as_send_all(fd, ssl_ptr, "{\"type\":\"auth_err\",\"reason\":\"cert_revoked\"}\n");
             break;
         }
-        int r = as_readline(fd, ssl_ptr, line, sizeof(line), &g_as_run);
+        int r = as_readline_buf(fd, ssl_ptr, &lb, line, sizeof(line), &g_as_run);
         if (r == -2) continue; /* timeout/idle */
         if (r < 0) break;
         if (mtls_ok && peer_serial[0] && sensor_ca_is_revoked(peer_serial)) {
@@ -1287,6 +1343,13 @@ static void *as_accept_thread(void *arg) {
         socklen_t slen = sizeof(sa);
         int cfd = accept(lfd, (struct sockaddr *)&sa, &slen);
         if (cfd < 0) continue;
+        pthread_mutex_lock(&g_as_conn_mu);
+        int too_many = (g_as_active_conns >= 512);
+        pthread_mutex_unlock(&g_as_conn_mu);
+        if (too_many) {
+            close(cfd);
+            continue;
+        }
         AgentConnArg *ca = (AgentConnArg *)calloc(1, sizeof(AgentConnArg));
         if (!ca) { close(cfd); continue; }
         ca->fd = cfd;

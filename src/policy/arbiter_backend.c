@@ -26,6 +26,7 @@
 #include <sys/stat.h>
 #include <sys/time.h>
 #include <sys/types.h>
+#include <sys/wait.h>
 #include <unistd.h>
 
 #ifdef HAVE_OPENSSL
@@ -286,6 +287,67 @@ int arbiter_nft_block_ip(const char *victim, const char *ip) {
     return arbiter_nft_block_ip_ttl(victim, ip, 0);
 }
 
+static int nft_delete_rules_matching(const char *needle1, const char *needle2) {
+    if (g_nft_state != 1 || !needle1 || !needle1[0]) return -1;
+    int pfd[2];
+    if (pipe(pfd) != 0) return -1;
+    char *argv[] = { g_nft_path, "-a", "list", "chain", "inet", "ashwire_sb", "ashwire_sb", NULL };
+    if (!arbiter_validate_argv((const char *const *)argv)) {
+        close(pfd[0]); close(pfd[1]);
+        return -1;
+    }
+    pid_t pid = fork();
+    if (pid < 0) { close(pfd[0]); close(pfd[1]); return -1; }
+    if (pid == 0) {
+        close(pfd[0]);
+        dup2(pfd[1], STDOUT_FILENO);
+        int devnull = open("/dev/null", O_WRONLY);
+        if (devnull >= 0) { dup2(devnull, STDERR_FILENO); close(devnull); }
+        close(pfd[1]);
+        execv(g_nft_path, argv);
+        _exit(127);
+    }
+    close(pfd[1]);
+    char *buf = (char *)calloc(1, 65536);
+    size_t used = 0;
+    if (buf) {
+        while (used + 1 < 65536) {
+            ssize_t n = read(pfd[0], buf + used, 65535 - used);
+            if (n <= 0) break;
+            used += (size_t)n;
+        }
+        buf[used] = '\0';
+    }
+    close(pfd[0]);
+    int st = 0;
+    while (waitpid(pid, &st, 0) < 0 && errno == EINTR) {}
+    if (!buf || !WIFEXITED(st) || WEXITSTATUS(st) != 0) {
+        free(buf);
+        return -1;
+    }
+
+    int deleted = 0;
+    char *save = NULL;
+    for (char *line = strtok_r(buf, "\n", &save); line; line = strtok_r(NULL, "\n", &save)) {
+        if (!strstr(line, needle1)) continue;
+        if (needle2 && needle2[0] && !strstr(line, needle2)) continue;
+        const char *hp = strstr(line, "# handle ");
+        if (!hp) continue;
+        hp += 9;
+        while (*hp == ' ' || *hp == '\t') hp++;
+        char hstr[24];
+        size_t o = 0;
+        while (isdigit((unsigned char)*hp) && o + 1 < sizeof(hstr)) hstr[o++] = *hp++;
+        hstr[o] = '\0';
+        if (o > 0 && nft_execv("delete", "rule", "inet", "ashwire_sb", "ashwire_sb",
+                               "handle", hstr, NULL) == 0) {
+            deleted++;
+        }
+    }
+    free(buf);
+    return deleted > 0 ? 0 : -1;
+}
+
 int arbiter_nft_unblock_ip(const char *victim, const char *ip) {
     int ip_v4 = arbiter_validate_ipv4(ip);
     int ip_v6 = (!ip_v4) && arbiter_validate_ipv6(ip);
@@ -317,15 +379,19 @@ int arbiter_nft_unblock_ip(const char *victim, const char *ip) {
     }
 
     const char *fam = ip_v6 ? "ip6" : "ip";
+    char n1[96], n2[96];
     if (is_all) {
-        return nft_execv("delete", "rule", "inet", "ashwire_sb", "ashwire_sb",
-                         fam, "daddr", ip, "drop", NULL) == 0 ? 0 : -1;
+        snprintf(n1, sizeof(n1), "%s daddr %s", fam, ip);
+        return nft_delete_rules_matching(n1, "drop");
     }
-    nft_execv("delete", "rule", "inet", "ashwire_sb", "ashwire_sb",
-              fam, "saddr", victim, fam, "daddr", ip, "drop", NULL);
-    nft_execv("delete", "rule", "inet", "ashwire_sb", "ashwire_sb",
-              fam, "saddr", ip, fam, "daddr", victim, "drop", NULL);
-    return 0;
+    int r1, r2;
+    snprintf(n1, sizeof(n1), "%s saddr %s", fam, victim);
+    snprintf(n2, sizeof(n2), "%s daddr %s", fam, ip);
+    r1 = nft_delete_rules_matching(n1, n2);
+    snprintf(n1, sizeof(n1), "%s saddr %s", fam, ip);
+    snprintf(n2, sizeof(n2), "%s daddr %s", fam, victim);
+    r2 = nft_delete_rules_matching(n1, n2);
+    return (r1 == 0 || r2 == 0) ? 0 : -1;
 }
 
 void arbiter_nft_get_status(ArbiterNftStatus *out) {

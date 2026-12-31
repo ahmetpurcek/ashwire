@@ -414,6 +414,57 @@ static void *llm_supervisor_thread(void *arg) {
     snprintf(thr_s, sizeof(thr_s), "%d", threads);
     snprintf(ctx_s, sizeof(ctx_s), "%d", (ram_mb > 8192) ? 8192 : 4096);
 
+    /* Prepare child environment & privilege-drop IDs BEFORE fork() (async-signal-safe) */
+    char env_ld[1088] = "";
+    char env_key[128] = "";
+    snprintf(env_key, sizeof(env_key), "LLAMA_API_KEY=%s", tok);
+    {
+        char bindir[512];
+        snprintf(bindir, sizeof(bindir), "%s", bin);
+        char *sl = strrchr(bindir, '/');
+        if (sl) {
+            *sl = '\0';
+            const char *old_ld = getenv("LD_LIBRARY_PATH");
+            if (old_ld && old_ld[0])
+                snprintf(env_ld, sizeof(env_ld), "LD_LIBRARY_PATH=%s:%s", bindir, old_ld);
+            else
+                snprintf(env_ld, sizeof(env_ld), "LD_LIBRARY_PATH=%s", bindir);
+        }
+    }
+    uid_t drop_u = 0;
+    gid_t drop_g = 0;
+    int need_drop = (geteuid() == 0);
+    if (need_drop) {
+        const char *su = getenv("SUDO_UID");
+        const char *sg = getenv("SUDO_GID");
+        if (su && sg && su[0] && sg[0]) {
+            unsigned long u = strtoul(su, NULL, 10);
+            unsigned long g = strtoul(sg, NULL, 10);
+            if (u > 0) { drop_u = (uid_t)u; drop_g = (gid_t)g; }
+        }
+        if (drop_u == 0) {
+            struct stat bst;
+            if (stat(bin, &bst) == 0 && bst.st_uid > 0) {
+                drop_u = bst.st_uid;
+                drop_g = bst.st_gid;
+            }
+        }
+        if (drop_u == 0) {
+            drop_u = 65534; /* nobody */
+            drop_g = 65534; /* nogroup */
+        }
+    }
+    char *child_env[8];
+    int env_n = 0;
+    const char *env_path = getenv("PATH");
+    char env_path_buf[512];
+    snprintf(env_path_buf, sizeof(env_path_buf), "PATH=%s",
+             (env_path && env_path[0]) ? env_path : "/usr/local/bin:/usr/bin:/bin");
+    child_env[env_n++] = env_path_buf;
+    if (env_ld[0]) child_env[env_n++] = env_ld;
+    child_env[env_n++] = env_key;
+    child_env[env_n] = NULL;
+
     pid_t pid = fork();
     if (pid < 0) {
         platform_mutex_lock(&g_llm_lock);
@@ -426,21 +477,6 @@ static void *llm_supervisor_thread(void *arg) {
         /* Tie child lifetime to supervisor thread / Ashwire process so no orphan leaks */
         prctl(PR_SET_PDEATHSIG, SIGTERM);
         if (getppid() == 1) _exit(0);
-
-        /* Ensure bundled libllama.so / libggml*.so beside llama-server are found */
-        char bindir[512];
-        snprintf(bindir, sizeof(bindir), "%s", bin);
-        char *sl = strrchr(bindir, '/');
-        if (sl) {
-            *sl = '\0';
-            const char *old_ld = getenv("LD_LIBRARY_PATH");
-            char new_ld[1024];
-            if (old_ld && old_ld[0])
-                snprintf(new_ld, sizeof(new_ld), "%s:%s", bindir, old_ld);
-            else
-                snprintf(new_ld, sizeof(new_ld), "%s", bindir);
-            setenv("LD_LIBRARY_PATH", new_ld, 1);
-        }
 
         int devnull = open("/dev/null", O_RDONLY);
         if (devnull >= 0) {
@@ -460,37 +496,13 @@ static void *llm_supervisor_thread(void *arg) {
         if (maxfd <= 0 || maxfd > 4096) maxfd = 4096;
         for (int fd = 3; fd < (int)maxfd; fd++) close(fd);
 
-        /* Drop root privileges: sudo user -> binary owner -> nobody (65534:65534) */
-        if (geteuid() == 0) {
-            uid_t drop_u = 0;
-            gid_t drop_g = 0;
-            const char *su = getenv("SUDO_UID");
-            const char *sg = getenv("SUDO_GID");
-            if (su && sg && su[0] && sg[0]) {
-                unsigned long u = strtoul(su, NULL, 10);
-                unsigned long g = strtoul(sg, NULL, 10);
-                if (u > 0) { drop_u = (uid_t)u; drop_g = (gid_t)g; }
-            }
-            if (drop_u == 0) {
-                struct stat bst;
-                if (stat(bin, &bst) == 0 && bst.st_uid > 0) {
-                    drop_u = bst.st_uid;
-                    drop_g = bst.st_gid;
-                }
-            }
-            if (drop_u == 0) {
-                drop_u = 65534; /* nobody */
-                drop_g = 65534; /* nogroup */
-            }
+        if (need_drop) {
             if (logp[0]) {
                 if (chown(logp, drop_u, drop_g) != 0) { /* best effort */ }
             }
             if (setgroups(0, NULL) != 0 || setgid(drop_g) != 0 || setuid(drop_u) != 0)
                 _exit(126);
         }
-
-        /* Pass API key via environment variable so it is not leaked in /proc/<pid>/cmdline */
-        setenv("LLAMA_API_KEY", tok, 1);
 
         char *argv[] = {
             bin,
@@ -502,7 +514,7 @@ static void *llm_supervisor_thread(void *arg) {
             "--jinja",
             NULL
         };
-        execv(bin, argv);
+        execve(bin, argv, child_env);
         _exit(127);
     }
 

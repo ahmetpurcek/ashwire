@@ -35,6 +35,7 @@
 #include <unistd.h>
 
 #ifdef HAVE_OPENSSL
+#include <openssl/ssl.h>
 #include <openssl/x509.h>
 #include <openssl/x509v3.h>
 #endif
@@ -145,18 +146,56 @@ static int ap_read(int fd, char *buf, int cap, int first_tmo, int idle_ms) {
 
 /* ================= HTTP yardimcilari ================= */
 
-static int ap_http_get(const char *ip, int port, const char *path,
-                       char *resp, int cap, int tmo) {
+static int ap_http_get_ex(const char *ip, int port, const char *path,
+                          char *resp, int cap, int tmo, int use_tls) {
+    if (!resp || cap < 2) return -1;
     int fd = ap_connect(ip, port, tmo);
     if (fd < 0) return -1;
     char req[512];
-    snprintf(req, sizeof(req),
-             "GET %s HTTP/1.1\r\nHost: %s\r\nUser-Agent: ashwire-audit/1.0\r\n"
-             "Accept: */*\r\nConnection: close\r\n\r\n", path, ip);
-    if (ap_send_all(fd, req, (int)strlen(req)) != 0) { close(fd); return -1; }
-    int n = ap_read(fd, resp, cap, tmo, 120);
+    int rlen = snprintf(req, sizeof(req),
+                        "GET %s HTTP/1.1\r\nHost: %s\r\nUser-Agent: ashwire-audit/1.0\r\n"
+                        "Accept: */*\r\nConnection: close\r\n\r\n", path, ip);
+    if (rlen <= 0) { close(fd); return -1; }
+    if (!use_tls) {
+        if (ap_send_all(fd, req, rlen) != 0) { close(fd); return -1; }
+        int n = ap_read(fd, resp, cap, tmo, 120);
+        close(fd);
+        return n;
+    }
+#ifdef HAVE_OPENSSL
+    struct timeval tv = { tmo / 1000, (tmo % 1000) * 1000 };
+    if (tv.tv_sec == 0 && tv.tv_usec == 0) tv.tv_sec = 1;
+    setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv));
+    setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &tv, sizeof(tv));
+    SSL_CTX *ctx = SSL_CTX_new(TLS_client_method());
+    SSL *ssl = ctx ? SSL_new(ctx) : NULL;
+    int total = -1;
+    if (ssl) {
+        SSL_set_fd(ssl, fd);
+        if (SSL_connect(ssl) == 1 && SSL_write(ssl, req, rlen) == rlen) {
+            total = 0;
+            while (total + 1 < cap) {
+                int r = SSL_read(ssl, resp + total, cap - 1 - total);
+                if (r <= 0) break;
+                total += r;
+            }
+            resp[total] = '\0';
+        }
+        SSL_shutdown(ssl);
+        SSL_free(ssl);
+    }
+    if (ctx) SSL_CTX_free(ctx);
     close(fd);
-    return n;
+    return total;
+#else
+    close(fd);
+    return -1;
+#endif
+}
+
+static int ap_http_get(const char *ip, int port, const char *path,
+                       char *resp, int cap, int tmo) {
+    return ap_http_get_ex(ip, port, path, resp, cap, tmo, 0);
 }
 
 static int ap_http_status(const char *resp, int n) {
@@ -557,12 +596,20 @@ static void ap_check_snmp(const char *ip, int port, int tmo, PortAuditReport *ou
 
 /* ================= HTTP hijyeni ================= */
 
-static void ap_check_web(const char *ip, int port, int tmo, PortAuditReport *out) {
+static void ap_check_web(const char *ip, int port, int tmo, int use_tls, PortAuditReport *out) {
     char resp[16384];
-    int n = ap_http_get(ip, port, "/", resp, (int)sizeof(resp), tmo);
+    int n = ap_http_get_ex(ip, port, "/", resp, (int)sizeof(resp), tmo, use_tls);
     if (n <= 0) return;
     int st = ap_http_status(resp, n);
     if (st <= 0) return;
+
+    if (use_tls && !ap_has_header(resp, n, "Strict-Transport-Security")) {
+        char ev[120];
+        snprintf(ev, sizeof(ev), "HTTPS GET / -> %d without Strict-Transport-Security", st);
+        ap_add(out, "web_missing_hsts", "LOW",
+               "Missing HSTS (Strict-Transport-Security) header", ev,
+               "Add Strict-Transport-Security: max-age=31536000; includeSubDomains");
+    }
 
     static const char *const hdrs[][2] = {
         { "Content-Security-Policy", "CSP" },
@@ -581,7 +628,7 @@ static void ap_check_web(const char *ip, int port, int tmo, PortAuditReport *out
     }
     if (nmiss >= 2) {
         char ev[160];
-        snprintf(ev, sizeof(ev), "GET / -> %d, missing: %s", st, missing);
+        snprintf(ev, sizeof(ev), "%s GET / -> %d, missing: %s", use_tls ? "HTTPS" : "HTTP", st, missing);
         ap_add(out, "web_missing_headers", "LOW",
                "Missing HTTP security headers", ev,
                "Add CSP, X-Content-Type-Options, X-Frame-Options, and Referrer-Policy headers");
@@ -597,7 +644,7 @@ static void ap_check_web(const char *ip, int port, int tmo, PortAuditReport *out
 
     /* /.git/HEAD */
     char r2[2048];
-    int n2 = ap_http_get(ip, port, "/.git/HEAD", r2, (int)sizeof(r2), tmo);
+    int n2 = ap_http_get_ex(ip, port, "/.git/HEAD", r2, (int)sizeof(r2), tmo, use_tls);
     if (n2 > 0 && ap_http_status(r2, n2) == 200) {
         const char *b2 = ap_http_body(r2);
         if (strncmp(b2, "ref: ", 5) == 0) {
@@ -608,7 +655,7 @@ static void ap_check_web(const char *ip, int port, int tmo, PortAuditReport *out
 
     /* /.env */
     char r3[4096];
-    int n3 = ap_http_get(ip, port, "/.env", r3, (int)sizeof(r3), tmo);
+    int n3 = ap_http_get_ex(ip, port, "/.env", r3, (int)sizeof(r3), tmo, use_tls);
     if (n3 > 0 && ap_http_status(r3, n3) == 200) {
         const char *b3 = ap_http_body(r3);
         if (!ap_contains_ci(b3, "<html") && strchr(b3, '=')) {
@@ -1156,8 +1203,9 @@ int audit_probe_port(const char *ip, int port, const char *service, int is_ssl,
               port == 80 || port == 8080 || port == 8000 || port == 8008 ||
               port == 8081 || port == 8088 || port == 8888 || port == 3000 ||
               port == 5000 || port == 9000 || port == 9090 || port == 10000;
-    if (web) {
-        ap_check_web(ip, port, tmo, out);
+    int https_web = !strcasecmp(svc, "https") || port == 443 || port == 8443 || port == 9443;
+    if (web || (https_web && spoke_tls)) {
+        ap_check_web(ip, port, tmo, https_web ? 1 : 0, out);
         did = 1;
     }
 

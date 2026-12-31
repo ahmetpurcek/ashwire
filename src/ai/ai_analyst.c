@@ -1233,11 +1233,12 @@ static void build_chat_body(AiBuf *body,
     }
 }
 
-int ai_analyst_chat_stream(uint64_t req_id,
-                           const char *system_prompt,
-                           const AiChatMsg *history, int history_count,
-                           const AiStreamCallbacks *cb,
-                           char *reply_out, size_t reply_sz) {
+static int ai_analyst_chat_stream_ex(uint64_t req_id,
+                                     const char *system_prompt,
+                                     const AiChatMsg *history, int history_count,
+                                     const AiStreamCallbacks *cb,
+                                     int allow_tools,
+                                     char *reply_out, size_t reply_sz) {
     if (reply_out && reply_sz) reply_out[0] = '\0';
 
     AiProvider prov;
@@ -1252,10 +1253,12 @@ int ai_analyst_chat_stream(uint64_t req_id,
 
     ai_lock_ensure();
     platform_mutex_lock(&g_ai_lock);
-    AiToolExecutorFn tool_exec = g_tool_exec_fn;
-    const char *tools_json = (prov == AI_PROVIDER_ANTHROPIC)
-                                 ? g_tools_anthropic_json
-                                 : g_tools_openai_json;
+    AiToolExecutorFn tool_exec = allow_tools ? g_tool_exec_fn : NULL;
+    const char *tools_json = allow_tools
+                                 ? ((prov == AI_PROVIDER_ANTHROPIC)
+                                        ? g_tools_anthropic_json
+                                        : g_tools_openai_json)
+                                 : NULL;
     platform_mutex_unlock(&g_ai_lock);
 
     /* Build initial messages JSON list from history (trim to last 24 turns to protect context) */
@@ -1481,6 +1484,15 @@ int ai_analyst_chat_stream(uint64_t req_id,
     return ok ? 0 : -1;
 }
 
+int ai_analyst_chat_stream(uint64_t req_id,
+                           const char *system_prompt,
+                           const AiChatMsg *history, int history_count,
+                           const AiStreamCallbacks *cb,
+                           char *reply_out, size_t reply_sz) {
+    return ai_analyst_chat_stream_ex(req_id, system_prompt, history, history_count,
+                                     cb, 1, reply_out, reply_sz);
+}
+
 /* ======================== Connection Test & Legacy Helpers ======================== */
 
 int ai_analyst_test(const AiConfig *cfg, char *out, size_t out_sz) {
@@ -1670,7 +1682,7 @@ int ai_analyst_nl_to_filter(const char *query, char *filter_out, size_t out_sz) 
             "Convert the user's request into a single SIPHON display filter expression and output ONLY the filter expression, no backticks or explanation. "
             "Valid fields: ip.addr, ip.src, ip.dst, eth.addr, port, tcp.port, udp.port, proto, info, frame.len, domain, sni, http.host, dns.qry, tcp.flags.syn, tcp.flags.rst, tcp.flags.fin, tcp.flags.ack, tcp.flags.psh. "
             "Operators: ==, !=, contains, >, >=, <, <=, and, or, not, !, parentheses ( ). Bare protocol names like dns, http, tls, smb2, arp, ssh, tcp, udp are valid.";
-        if (ai_analyst_chat_stream(rid, sys, &msg, 1, NULL, llm_out, sizeof(llm_out)) == 0) {
+        if (ai_analyst_chat_stream_ex(rid, sys, &msg, 1, NULL, 0, llm_out, sizeof(llm_out)) == 0) {
             /* Strip backticks/newlines */
             char *nl = strpbrk(llm_out, "\r\n");
             if (nl) *nl = '\0';

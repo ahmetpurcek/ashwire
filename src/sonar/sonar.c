@@ -1430,14 +1430,17 @@ static int _build_ip4(uint32_t src, uint32_t dst, uint8_t proto, const unsigned 
 }
 
 /* ---------- Yerel arayüz / MAC yardımcıları ---------- */
-static uint32_t _local_ip(void) {
+static uint32_t _local_ip_for(uint32_t dst_ip) {
     int s = socket(AF_INET, SOCK_DGRAM, 0);
     if (s < 0) return 0;
     struct sockaddr_in d;
     memset(&d, 0, sizeof(d));
     d.sin_family = AF_INET;
     d.sin_port = htons(80);
-    inet_pton(AF_INET, "8.8.8.8", &d.sin_addr);
+    if (dst_ip != 0)
+        d.sin_addr.s_addr = dst_ip;
+    else
+        inet_pton(AF_INET, "8.8.8.8", &d.sin_addr);
     uint32_t ip = 0;
     if (connect(s, (struct sockaddr *)&d, sizeof(d)) == 0) {
         struct sockaddr_in l;
@@ -1446,6 +1449,19 @@ static uint32_t _local_ip(void) {
             ip = l.sin_addr.s_addr;
     }
     close(s);
+    return ip;
+}
+
+static uint32_t _local_ip(void) {
+    /* Try RFC1918 route fallback if 8.8.8.8 has no default route (air-gapped LAN) */
+    uint32_t ip = _local_ip_for(0);
+    if (ip != 0) return ip;
+    struct in_addr a;
+    if (inet_pton(AF_INET, "192.168.0.1", &a) == 1) ip = _local_ip_for(a.s_addr);
+    if (ip != 0) return ip;
+    if (inet_pton(AF_INET, "10.0.0.1", &a) == 1) ip = _local_ip_for(a.s_addr);
+    if (ip != 0) return ip;
+    if (inet_pton(AF_INET, "172.16.0.1", &a) == 1) ip = _local_ip_for(a.s_addr);
     return ip;
 }
 

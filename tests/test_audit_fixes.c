@@ -33,6 +33,7 @@
 #include "telemetry_log.h"
 #include "warden.h"
 #include "warden_sig.h"
+#include "web_auth.h"
 
 #include <arpa/inet.h>
 #include <assert.h>
@@ -557,6 +558,68 @@ static void test_extended_audit_fixes(void) {
     printf("  [OK] 6. Suricata backtracking/HTTP norm, KQL quotes/IPv6, Filter tcp.port!=, Arbiter case & AI prompt guard\n");
 }
 
+/* 7. Phase 2 Deep Upgrades (Atomic SQLite backup & full retention, distributed
+ *    password spraying per-username lockout, RFC 1035 DNS compression pointer) */
+static void test_phase2_upgrades(void) {
+    /* 7a. Atomic SQLite backup + full-table retention */
+    demo_set_active(0);
+    assert(storage_init_path(":memory:") == 0);
+    storage_set_network_id("net_p2");
+    long long old_id = storage_save_alert_ex_id(
+        100, "Old FP", "10.9.0.1", "10.9.0.2", 50000, 80,
+        "CRITICAL", 0.95, 90, IDS_ALERT_STATUS_FALSEPOS, "",
+        "", "desc", 0, "", "", "local", "", 0, "");
+    assert(old_id > 0);
+    assert(storage_apply_retention(7) == 0);
+    StorageAlertRecord loaded_after[4];
+    assert(storage_load_alerts_for_network(0, NULL, "net_p2", 0, loaded_after, 4) == 0);
+    char bpath[128];
+    snprintf(bpath, sizeof(bpath), "/tmp/ashwire_audit_bak_%d.db", (int)getpid());
+    assert(storage_backup_to(bpath) == 0);
+    FILE *bf = fopen(bpath, "rb");
+    assert(bf != NULL);
+    fclose(bf);
+    remove(bpath);
+
+    /* 7b. Per-username distributed password spraying lockout across 16 distinct IPs */
+    char uerr[128] = "";
+    assert(web_auth_create_user("sprayuser", "StrongPass#2027!", "analyst", uerr, sizeof(uerr)) == 0);
+    StorageWebSession sess;
+    int retry = 0;
+    for (int i = 0; i < 15; i++) {
+        char dip[48];
+        snprintf(dip, sizeof(dip), "2001:db8::%x", i + 1);
+        int rc = web_auth_login("sprayuser", "WrongPass#1", dip, &sess, &retry);
+        assert(rc == -1);
+    }
+    int locked_rc = web_auth_login("sprayuser", "StrongPass#2027!", "2001:db8::ff", &sess, &retry);
+    assert(locked_rc == -2 && retry > 0);
+    storage_cleanup();
+
+    /* 7c. SIPHON RFC 1035 DNS compression pointer resolution in dissect_dns */
+    uint8_t dns_pay[] = {
+        0x12, 0x34, 0x01, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+        /* Question at offset 12: "api." + compression pointer 0xC0 0x16 -> "example.com" */
+        3, 'a','p','i', 0xC0, 0x16,
+        0x00, 0x01, 0x00, 0x01,
+        /* Target suffix at offset 22 (0x16): example.com */
+        7, 'e','x','a','m','p','l','e', 3, 'c','o','m', 0
+    };
+    uint8_t frame[256];
+    uint8_t sm[6] = {0xaa,0xbb,0xcc,0x01,0x02,0x03};
+    uint8_t dm[6] = {0xaa,0xbb,0xcc,0x04,0x05,0x06};
+    int flen = build_udp_eth(frame, sizeof(frame), sm, dm, "10.0.0.5", "8.8.8.8",
+                             55000, 53, dns_pay, sizeof(dns_pay));
+    assert(flen > 0);
+    PacketRecord pr;
+    memset(&pr, 0, sizeof(pr));
+    assert(full_monitor_dissect_frame(1 /* DLT_EN10MB */, frame, flen, &pr) == 1);
+    assert(strcmp(pr.protocol, "DNS") == 0);
+    assert(strcmp(pr.app_domain, "api.example.com") == 0);
+
+    printf("  [OK] 7. Atomic SQLite backup/retention, distributed password-spray lockout & DNS compression pointer\n");
+}
+
 int main(void) {
     printf("=== test_audit_fixes ===\n");
     assert(platform_init() == 0);
@@ -566,6 +629,7 @@ int main(void) {
     test_discovery_fixes();
     test_other_engine_fixes();
     test_extended_audit_fixes();
+    test_phase2_upgrades();
     platform_cleanup();
     printf("ALL test_audit_fixes CHECKS PASSED\n");
     return 0;

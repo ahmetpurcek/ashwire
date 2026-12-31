@@ -1127,8 +1127,8 @@ void atlas_reset_traffic(void) {
     slotidx_clear(&g_at_host_ix);
     slotidx_clear(&g_at_flow_ix);
     g_at_ext_n = 0;
-    platform_mutex_unlock(&g_at_lock);
     memset(g_ext_slots, 0, sizeof(g_ext_slots));
+    platform_mutex_unlock(&g_at_lock);
 }
 
 void atlas_note_dns_answer(const char *domain, const char *ipv4) {
@@ -1175,10 +1175,23 @@ void atlas_request_geoip(const char *ip) {
     }
     if (slot < 0) {
         if (g_at_geo_n >= AT_GEO_CAP) {
-            platform_mutex_unlock(&g_at_lock);
-            return;
+            /* Ring-evict a completed slot so GeoIP cache never freezes at 128 IPs */
+            static int s_geo_evict = 0;
+            for (int k = 0; k < AT_GEO_CAP; k++) {
+                int cand = (s_geo_evict + k) % AT_GEO_CAP;
+                if (g_at_geo[cand].state != 1) {
+                    slot = cand;
+                    s_geo_evict = (cand + 1) % AT_GEO_CAP;
+                    break;
+                }
+            }
+            if (slot < 0) {
+                platform_mutex_unlock(&g_at_lock);
+                return;
+            }
+        } else {
+            slot = g_at_geo_n++;
         }
-        slot = g_at_geo_n++;
     }
     memset(&g_at_geo[slot], 0, sizeof(g_at_geo[slot]));
     snprintf(g_at_geo[slot].ip, sizeof(g_at_geo[slot].ip), "%.45s", ip);
@@ -2144,18 +2157,22 @@ int atlas_get_attack_paths(AtlasAttackPath *out, int max_paths) {
         p->killchain = incs[i].killchain;
         p->max_score = incs[i].max_score;
 
-        /* Chain downstream lateral / exfil hops where victim became a pivot attacker */
+        /* Chain downstream lateral / exfil hops where victim became a pivot attacker
+         * chronologically (next hop occurred at or after current hop's first_seen). */
         const char *cur = p->hops[1];
+        time_t cur_ts = incs[i].first_seen;
         for (int step = 0; step < ATLAS_MAX_PATH_HOPS - 2; step++) {
             int extended = 0;
             for (int j = 0; j < in; j++) {
                 if (strcmp(incs[j].attacker_ip, cur) != 0 || !incs[j].victim_ip[0]) continue;
+                if (cur_ts > 0 && incs[j].last_seen > 0 && incs[j].last_seen < cur_ts) continue;
                 int dup = 0;
                 for (int h = 0; h < p->hop_count; h++)
                     if (strcmp(p->hops[h], incs[j].victim_ip) == 0) { dup = 1; break; }
                 if (dup) continue;
                 snprintf(p->hops[p->hop_count], sizeof(p->hops[0]), "%.45s", incs[j].victim_ip);
                 cur = p->hops[p->hop_count];
+                if (incs[j].first_seen > cur_ts) cur_ts = incs[j].first_seen;
                 p->hop_count++;
                 if (incs[j].killchain > p->killchain) p->killchain = incs[j].killchain;
                 if (incs[j].max_score > p->max_score) p->max_score = incs[j].max_score;
