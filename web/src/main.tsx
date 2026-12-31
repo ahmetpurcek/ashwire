@@ -9,6 +9,8 @@ import './styles/shell.css';
 import './styles/devices.css';
 import './styles/atlas.css';
 import './styles/warden.css';
+import './styles/siphon.css';
+import './styles/sonar.css';
 import { ConfirmProvider } from './components/ConfirmContext';
 import { ToastProvider } from './components/ToastContext';
 import { App } from './App';

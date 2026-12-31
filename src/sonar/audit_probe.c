@@ -581,7 +581,7 @@ static void ap_check_web(const char *ip, int port, int tmo, PortAuditReport *out
     }
     if (nmiss >= 2) {
         char ev[160];
-        snprintf(ev, sizeof(ev), "GET / -> %d; eksik: %s", st, missing);
+        snprintf(ev, sizeof(ev), "GET / -> %d, missing: %s", st, missing);
         ap_add(out, "web_missing_headers", "LOW",
                "Missing HTTP security headers", ev,
                "Add CSP, X-Content-Type-Options, X-Frame-Options, and Referrer-Policy headers");

@@ -220,6 +220,60 @@ try {
   await go('#/warden/kql:ti:true');
   check('a hunt has an address', await until("document.querySelectorAll('.hunt .tbl tbody tr').length === 2"), await text('.hunt'));
 
+  /* packets: from a file, down to the bytes, the stream and the file inside */
+  await go('#/siphon');
+  check('SIPHON lists the packets', await until("document.querySelectorAll('.pk-body .pk-row').length > 10 && document.querySelectorAll('.tl-bar').length > 5"));
+  await js("document.querySelectorAll('.pk-body .pk-row')[5].click()");
+  check('a packet shows its layers and bytes', await until("document.querySelectorAll('.pkt .layers > div').length > 1 && !!document.querySelector('.pkt .hex mark')"));
+  await go('#/siphon/ip == 10.42.0.22');
+  check('a filter is an address', await until("document.querySelectorAll('.pk-body .pk-row').length > 0 && [...document.querySelectorAll('.pk-body .pk-row')].every((r) => r.innerText.includes('cam-lobby-02'))"), await text('.pk-body'));
+  await go('#/siphon/conversations');
+  check('conversations say who sends', await until("/rogue-kali-99[\\s\\S]*to the right/.test(document.querySelector('.talks')?.innerText ?? '')"));
+  await go('#/siphon/stream:10.42.0.199,51492,10.42.0.10,4444');
+  check('a stream is put together', await until("document.querySelector('.stream-sides')?.innerText.includes('meterpreter_beacon')"));
+  const frame = (a, b, sp, dp, seq, data) => {
+    const ip = (x) => x.split('.').map(Number), be = (n, l) => Array.from({ length: l }, (_, i) => (n >>> (8 * (l - 1 - i))) & 255), le = (n) => be(n, 4).reverse(), body = [...Buffer.from(data)];
+    const f = [2, 0, 0, 0, 0, 1, 2, 0, 0, 0, 0, 2, 8, 0, 0x45, 0, ...be(40 + body.length, 2), 0, 7, 0x40, 0, 64, 6, 0, 0, ...ip(a), ...ip(b), ...be(sp, 2), ...be(dp, 2), ...be(seq, 4), 0, 0, 0, 1, 0x50, 0x18, 0xfa, 0xf0, 0, 0, 0, 0, ...body];
+    return [...le(1798700000 + seq), ...le(0), ...le(f.length), ...le(f.length), ...f];
+  };
+  const pcap = [0xd4, 0xc3, 0xb2, 0xa1, 2, 0, 4, 0, ...Array(8).fill(0), 0xff, 0xff, 0, 0, 1, 0, 0, 0,
+    ...frame('10.42.0.41', '10.42.0.15', 50111, 80, 1, 'GET /plan.txt HTTP/1.1\r\nHost: files.lan\r\n\r\n'),
+    ...frame('10.42.0.15', '10.42.0.41', 80, 50111, 2, 'HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nContent-Length: 11\r\n\r\nmeet at six')];
+  const give = (name) => js(`(() => { const i = document.querySelector('.siphon input[type=file]'), d = new DataTransfer(); d.items.add(new File([new Uint8Array(${JSON.stringify(pcap)})], '${name}')); i.files = d.files; i.dispatchEvent(new Event('change', { bubbles: true })); })()`);
+  await go('#/siphon/evidence');
+  await until("!!document.querySelector('.modes')");
+  await give('apart.pcap');
+  check('a recording is checked apart', await until("document.querySelector('.report')?.innerText.includes('2 packets')"), await text('.siphon'));
+  await js("document.querySelectorAll('.modes button')[1].click()");
+  await give('look.pcap');
+  await until("!!document.querySelector('.dialog-content')");
+  await press('Open it');
+  check('and opened, with a way to close it', await until("location.hash === '#/siphon' && document.querySelector('.siphon')?.innerText.includes('Close the file')"), await text('.siphon'));
+  await go('#/siphon/files');
+  check('the file inside is found', await until("/plan\\.txt[\\s\\S]*text\\/plain/.test(document.querySelector('.siphon').innerText)"), await text('.siphon'));
+  await go('#/siphon/capture');
+  await until("!!document.querySelector('.mix')");
+  check('the demo says why it cannot record', (await text('.siphon')).includes('no real packets to write'));
+
+  /* weaknesses: what to update first, where, and how to check it */
+  await go('#/sonar');
+  check('SONAR puts what is attacked first', await until("/^Attackers use these now[\\s\\S]*Apache httpd 2\\.4\\.49/.test(document.querySelector('.fixes section')?.innerText ?? '')"), await text('.fixes'));
+  await js("document.querySelector('.fixes [role=listitem]').click()");
+  check('and names the version that closes all', await until("/closes all 11/.test(document.querySelector('.fix-do')?.innerText ?? '')"), await text('.fix-do'));
+  await js("document.querySelector('.hit-list button').click()");
+  check('one click further is the device', await until("location.hash === '#/sonar/10.42.0.10' && document.querySelectorAll('.case .dv-item').length === 5"), await hash());
+  await press('Scan again');
+  check('a scan says what it does; the demo has nothing to scan', await until("/1 device asked for 100 ports/.test(document.querySelector('.scan-dialog')?.innerText ?? '') && document.querySelector('.scan-dialog .btn-white').disabled"), await text('.scan-dialog'));
+  await press('Cancel');
+  for (const [part, says] of [['devices', 'nas-vault-01[\\s\\S]*TCP SYN'], ['ports', '6379[\\s\\S]*Redis'], ['settings', 'No bad setting found']]) {
+    await go(`#/sonar/${part}`);
+    check(`SONAR ${part}`, await until(`/${says}/.test(document.querySelector('.sonar')?.innerText ?? '')`), await text('.sonar'));
+  }
+  await go('#/sonar/checks');
+  await until("!!document.querySelector('.sonar textarea')");
+  await press('Save the check');
+  check('a check of your own is loaded', await until("document.querySelector('.sonar .tbl')?.innerText.includes('open-debug-page')"));
+
   for (const odd of ['#/nonsense', '#/dossier/%E0%A4%A', '#setup=ABC']) {
     await go(odd);
     await sleep(400);

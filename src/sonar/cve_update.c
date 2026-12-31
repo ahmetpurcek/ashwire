@@ -1333,12 +1333,12 @@ static int nvd_obj_cb(const char *obj, size_t len, void *ud) {
         copy_str(rec_default, sizeof(rec_default), kev_action);
     else
         copy_str(rec_default, sizeof(rec_default),
-                 "NVD guncel surume yukseltin; CPE surum eslesmesini dogrulayin");
+                 "Update to the newest version and check that the version matches");
 
     char desc_out[260];
     snprintf(desc_out, sizeof(desc_out), "%s%s",
              kev ? "[KEV] " : "",
-             desc[0] ? desc : "NVD kaydi (aciklama yok)");
+             desc[0] ? desc : "NVD entry without a description");
 
     /* configurations -> nodes -> cpeMatch */
     JVal *confs = jget(cve, "configurations");

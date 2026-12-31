@@ -280,10 +280,4 @@
   .page-viewport .panel-head .tab-strip {
     flex-wrap: nowrap;
   }
-  .sonar-results-tools {
-    flex-wrap: wrap;
-  }
-  .sonar-results-tools .warden-feeds-meta {
-    white-space: normal;
-  }
 }

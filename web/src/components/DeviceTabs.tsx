@@ -11,6 +11,7 @@ import type {
   ArbiterObservation, ArbiterRateLimit, ArbiterRule, DeviceHistory, DeviceItem, DossierHostItem, DossierSummary, SonarAuditFinding, SonarTargetDetail,
   SystemStatus, WardenAlert, WardenBehaviorResponse,
 } from '../lib/types';
+import { LIMIT_TEXT, byDanger, isSure, plain, type Weakness } from '../lib/scans';
 import { useLoad } from '../lib/useLoad';
 import { proposal } from './NeedsNow';
 import { useToast } from './ToastContext';
@@ -212,11 +213,32 @@ export function PacketsTab({ ip, onGo }: { ip: string; onGo: Go }) {
   );
 }
 
+/** One known weakness: how bad, how likely, what to do. */
+export function WeaknessItem({ v }: { v: Weakness }) {
+  return (
+    <div className="dv-cve">
+      <p>
+        <Severity level={v.severity} word={false} /> <b>{v.cve}</b> rated {v.cvss.toFixed(1)}
+        {v.epss > 0 && `, ${v.epss < 0.01 ? 'under 1' : Math.round(v.epss * 100)}% likely in 30 days`}
+        {v.kev && <b className="tag">Used in attacks</b>}
+      </p>
+      <p>{plain(v)}</p>
+      {v.recommendation && <p className="secondary">{v.recommendation}</p>}
+      {(!isSure(v) || v.affected_range) && (
+        <p className="secondary">
+          {v.affected_range && `Affects ${v.affected_range.replace(/\|\|/g, ' or ').replace(/,/g, ' and ')}. `}
+          {!isSure(v) && 'Perhaps patched already without a new version number.'}
+        </p>
+      )}
+    </div>
+  );
+}
+
 export function PortsTab({ ip, name, isAdmin, onScan }: { ip: string; name: string; isAdmin: boolean; onScan: () => void }) {
   const r = useLoad<SonarTargetDetail>(`/api/sonar/results?ip=${encodeURIComponent(ip)}`, { on: ['sonar_progress'] });
   const audit = useLoad<{ findings: SonarAuditFinding[] }>('/api/sonar/findings', { on: ['sonar_progress'] });
   const findings = audit.data?.findings.filter((f) => f.target_ip === ip) ?? [];
-  const open = (r.data?.ports ?? []).filter((p) => /open/i.test(p.status));
+  const open = (r.data?.ports ?? []).filter((p) => /open/i.test(p.status)), rest = (r.data?.ports ?? []).filter((p) => !/open/i.test(p.status));
 
   if (r.status === 404 && !r.data)
     return (
@@ -242,8 +264,15 @@ export function PortsTab({ ip, name, isAdmin, onScan }: { ip: string; name: stri
           {r.data.os_guess && `. ${r.data.os_guess}, ${r.data.os_confidence}% sure`}
         </p>
       )}
+      {(r.data?.limits ?? []).map((l) => (
+        <p key={l} className="dv-warn">
+          {LIMIT_TEXT[l]}
+        </p>
+      ))}
+      {r.data?.cancelled && <p className="dv-warn">The scan was stopped after {r.data.total_scanned} ports. The others are not known.</p>}
+      {(r.data?.results_overflow ?? 0) > 0 && <p className="dv-warn">{r.data!.results_overflow} more ports answered than can be kept. Scan smaller ranges to see them.</p>}
       {open.map((p) => {
-        const worst = [...p.vulns].sort((a, b) => b.cvss - a.cvss);
+        const worst = [...p.vulns].sort(byDanger);
         return (
           <details key={p.port} className="dv-item">
             <summary>
@@ -258,20 +287,39 @@ export function PortsTab({ ip, name, isAdmin, onScan }: { ip: string; name: stri
               </span>
               {worst[0] && <Severity level={worst[0].severity} word={false} />}
             </summary>
-            {p.info && <p className="secondary">{p.info}</p>}
+            <p className="secondary">
+              {[
+                p.status !== 'open' && 'Open or filtered: it did not answer',
+                p.info,
+                p.banner && p.banner !== p.info && `Says “${p.banner}”`,
+                p.version_confidence ? `version ${p.version_confidence}% sure` : '',
+                p.rtt_ms ? `answers in ${p.rtt_ms.toFixed(1)} ms` : '',
+                p.ttl ? `TTL ${p.ttl}` : '',
+                p.method && `asked by ${p.method}`,
+              ]
+                .filter(Boolean)
+                .join(', ')}
+            </p>
             {worst.map((v) => (
-              <div key={v.cve} className="dv-cve">
-                <p>
-                  <Severity level={v.severity} word={false} /> <b>{v.cve}</b> rated {v.cvss.toFixed(1)}
-                  {v.kev && <b className="tag">Used in attacks</b>}
-                </p>
-                <p>{v.summary}</p>
-                {v.recommendation && <p className="secondary">{v.recommendation}</p>}
-              </div>
+              <WeaknessItem key={v.cve} v={v} />
             ))}
           </details>
         );
       })}
+      {r.data && !r.data.is_scanning && (
+        <p className="secondary">
+          {[
+            r.data.scan_type && `${r.data.scan_type} scan`,
+            r.data.scan_time_sec && `${r.data.scan_time_sec.toFixed(1)} s`,
+            r.data.actual_pps && `${Math.round(r.data.actual_pps)} packets a second`,
+            `${r.data.closed_count ?? 0} closed`,
+            (r.data.filtered_count ?? 0) > 0 && `${r.data.filtered_count} filtered${rest.length ? ` (${rest.slice(0, 12).map((p) => p.port).join(', ')})` : ''}`,
+            (r.data.open_filtered_count ?? 0) > 0 && `${r.data.open_filtered_count} open or filtered`,
+          ]
+            .filter(Boolean)
+            .join(', ')}
+        </p>
+      )}
       {findings.length > 0 && (
         <section>
           <h3>Bad settings</h3>
@@ -280,6 +328,7 @@ export function PortsTab({ ip, name, isAdmin, onScan }: { ip: string; name: stri
               <p>
                 <Severity level={f.severity} word={false} /> <b>{f.title}</b> port {f.port}
               </p>
+              {f.evidence && <p>{f.evidence}</p>}
               <p className="secondary">{f.recommendation}</p>
             </div>
           ))}

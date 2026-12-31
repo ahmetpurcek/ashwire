@@ -38,7 +38,7 @@ int siphon_replay_file_ex(const char *path, int max_packets, int use_scope_all,
     int dlt = pcap_datalink(h);
     if (dlt != DLT_EN10MB && dlt != DLT_LINUX_SLL && dlt != DLT_LINUX_SLL2) {
         snprintf(st->err, sizeof(st->err),
-                 "Desteklenmeyen datalink tipi: %d (Ethernet/SLL/SLL2 bekleniyor)", dlt);
+                 "This kind of recording is not supported (link type %d; Ethernet or Linux cooked is needed)", dlt);
         pcap_close(h);
         return -1;
     }
@@ -88,6 +88,19 @@ int siphon_replay_file_ex(const char *path, int max_packets, int use_scope_all,
     st->alert_seq = ids_alert_seq();
     st->hosts = run_ids ? (int)g_ids.host_count : 0;
     st->active_flows = run_ids ? (int)g_ids.active_flows : 0;
+    return rc;
+}
+
+int siphon_open_recording(const char *path, int run_ids, SiphonReplayStats *st) {
+    char e[PCAP_ERRBUF_SIZE];
+    pcap_t *h = path ? pcap_open_offline(path, e) : NULL;
+    if (h) {        /* readable: only now give up what is held */
+        pcap_close(h);
+        full_monitor_hold_live(1);
+        full_monitor_clear();
+    }
+    int rc = siphon_replay_file_ex(path, 0, 1, run_ids, st);
+    if (rc != 0) full_monitor_hold_live(0);
     return rc;
 }
 

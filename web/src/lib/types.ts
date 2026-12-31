@@ -546,7 +546,12 @@ export interface SonarTargetSummary {
   total_vulns: number;
   crit_vulns: number;
   max_cvss: number;
+  results_overflow: number;
+  cancelled: boolean;
+  limits: SonarLimit[];
 }
+/** what a scan could not do as asked */
+export type SonarLimit = 'connect' | 'raw' | 'mac' | 'decoy';
 
 export interface SonarTargetDetail {
   target_ip: string;
@@ -563,6 +568,10 @@ export interface SonarTargetDetail {
   total_vulns: number;
   max_cvss: number;
   is_scanning: boolean;
+  scan_type?: string;
+  results_overflow?: number;
+  cancelled?: boolean;
+  limits?: SonarLimit[];
   ports: Array<{
     port: number;
     status: string;

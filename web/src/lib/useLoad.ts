@@ -26,10 +26,17 @@ export function useLoad<T>(path: string, { on = [], every = 0, gap = 0 }: { on?:
 
   useEffect(() => {
     load();
-    let timer = 0;
+    let timer = 0, due = 0;
+    /* The earlier wish wins: a stream of events must not push back what a change here asked for. */
     const soon = (wait = 200) => {
+      const at = Date.now() + wait;
+      if (due && due <= at) return;
       window.clearTimeout(timer);
-      timer = window.setTimeout(load, wait);
+      due = at;
+      timer = window.setTimeout(() => {
+        due = 0;
+        load();
+      }, wait);
     };
     const offWs = ashWs.subscribe((ev) => events.split(' ').includes(ev.type) && soon(Math.max(200, last.current + gap * 1000 - Date.now())));
     const root = path.split(/[?]/)[0].split('/').slice(0, 3).join('/');

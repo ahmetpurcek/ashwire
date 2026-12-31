@@ -16,6 +16,8 @@ body {
   background: var(--color-background);
   color: var(--color-foreground);
   font: 400 14px/1.5 var(--font-sans);
+  /* Inter turns the x in 0x9f and in names like x9k2.net into a times sign. After `font`, which resets it. */
+  font-variant-ligatures: no-contextual;
   -webkit-font-smoothing: antialiased;
   -moz-osx-font-smoothing: grayscale;
   overflow-x: hidden;

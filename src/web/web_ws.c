@@ -275,6 +275,7 @@ static void *ws_broadcaster_fn(void *arg) {
     int tick = 0;
     uint64_t prev_alerts = 0;
     int prev_dev_cnt = -1;
+    int prev_scan = 0;
     int prev_aegis_pending = -1, prev_aegis_active = -1;
     uint64_t prev_aegis_triggers = (uint64_t)-1;
     int pkt_cursor = full_monitor_packet_count();
@@ -326,7 +327,11 @@ static void *ws_broadcaster_fn(void *arg) {
         }
 
         /* 5) SONAR scan progress (every 600ms while scanning) */
-        if ((tick % 3) == 0 && (active_mask & WS_CH_SONAR_PROGRESS) && portscan_is_running()) {
+        const int scan_now = portscan_is_running();
+        if (prev_scan && !scan_now)     /* else a page never learns that the scan ended */
+            web_ws_publish(WS_CH_SONAR_PROGRESS, "sonar_progress", "{\"running\":false}");
+        prev_scan = scan_now;
+        if ((tick % 3) == 0 && (active_mask & WS_CH_SONAR_PROGRESS) && scan_now) {
             PortScanProgress sp;
             portscan_get_progress(&sp);
             char p[160];

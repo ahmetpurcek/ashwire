@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react';
 import { api, onChanged } from '../lib/api';
 import { formatNum } from '../lib/format';
+import { useScanProgress } from '../lib/scans';
 import type { SystemStatus } from '../lib/types';
 import { MODE_TEXT } from './SystemHealth';
 
@@ -51,9 +52,11 @@ export function StatusStrip({
   live: boolean;
   onOpen: () => void;
 }) {
+  const scan = useScanProgress();
   if (!s) return null;
   const seeing = s.capture_mode > 0 || s.demo_mode;
   const notes = [
+    scan && `Scanning ports, ${Math.floor((scan.scanned / Math.max(1, scan.total)) * 100)}%`,
     extras.arbiterOn === false && 'Site blocks paused',
     s.redirect_skipped > 0 && `${s.redirect_skipped} devices not redirected`,
     s.mitm_running && 'Redirecting traffic',

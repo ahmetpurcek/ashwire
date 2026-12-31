@@ -716,7 +716,7 @@ static int sp_tls_probe(const char *ip, int port, int tmo,
     sp_copy(o->info, sizeof(o->info), info);
 
     if (have_cert) {
-        sp_copy(o->product, sizeof(o->product), "TLS sertifikasi");
+        sp_copy(o->product, sizeof(o->product), "TLS certificate");
         if (subj[0]) sp_copy(o->banner, sizeof(o->banner), subj);
     } else {
         sp_copy(o->product, sizeof(o->product), "TLS");
@@ -1166,7 +1166,7 @@ static int sp_pgsql_probe(const char *ip, int port, int tmo,
     sp_copy(o->product, sizeof(o->product), "PostgreSQL");
     o->is_ssl = (c == 'S');
     snprintf(o->info, sizeof(o->info), "%s",
-             c == 'S' ? "SSL destekli" : "SSL kapalı");
+             c == 'S' ? "SSL supported" : "SSL off");
     o->probes_matched++;
     return 1;
 }

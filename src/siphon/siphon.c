@@ -1588,7 +1588,7 @@ static void dissect_smb2(PacketRecord *pkt, const u_char *data, int len, int bas
     const u_char *s = data + off;
     if (s[0] == 0xFF && s[1] == 'S' && s[2] == 'M' && s[3] == 'B') {
         strncpy(pkt->protocol, "SMB1", sizeof(pkt->protocol) - 1);
-        snprintf(pkt->info, sizeof(pkt->info), "SMB1 (eski surum) Len=%d", len);
+        snprintf(pkt->info, sizeof(pkt->info), "SMB1 (outdated) Len=%d", len);
         add_layer(pkt, LAYER_SMB2, "SMB (SMB1)", pkt->info, base_off, len,
                   "Legacy SMB1 (0xFF SMB)");
         return;
@@ -2309,6 +2309,10 @@ void full_monitor_cleanup(void) {
     initialized = 0;
 }
 
+/* A recording is open in SIPHON: live packets must not push it out of the buffer or mix
+ * with it. WARDEN, ATLAS and the recorders still get every packet. Under global_lock. */
+static int g_live_held = 0;
+
 /* Ana packet handler — her paket için 1 kere çağrılır */
 static void handle_packet(const struct pcap_pkthdr *header, const u_char *packet) {
     PacketRecord pkt;
@@ -2404,7 +2408,7 @@ static void handle_packet(const struct pcap_pkthdr *header, const u_char *packet
 
     /* Buffer'a ekle (thread-safe) */
     platform_mutex_lock(&global_lock);
-    if (pkt_buf_ensure_locked() == 0) {
+    if (!g_live_held && pkt_buf_ensure_locked() == 0) {
         packet_buffer[write_idx] = pkt;
         write_idx = (write_idx + 1) % g_pkt_buf_cap;
         total_captured++;
@@ -2610,7 +2614,7 @@ static int poll_proc_net_file(const char *path, const char *proto) {
             atlas_ingest_packet(&pkt);
 
             platform_mutex_lock(&global_lock);
-            if (pkt_buf_ensure_locked() == 0) {
+            if (!g_live_held && pkt_buf_ensure_locked() == 0) {
                 packet_buffer[write_idx] = pkt;
                 write_idx = (write_idx + 1) % g_pkt_buf_cap;
                 total_captured++;
@@ -3034,6 +3038,12 @@ int full_monitor_get_mode(void) {
 /* Ring icerigi degistiginde artan nesil sayaci: GUI, tam yenileme
  * (full refresh) gerekip gerekmedigini bu sayacla anlar. */
 static unsigned g_fm_gen = 0;
+
+void full_monitor_hold_live(int hold) {
+    platform_mutex_lock(&global_lock);
+    g_live_held = hold ? 1 : 0;
+    platform_mutex_unlock(&global_lock);
+}
 
 void full_monitor_clear(void) {
     if (!initialized) return;
@@ -4817,7 +4827,7 @@ void full_monitor_demo_inject_frame(const unsigned char *data, int caplen, doubl
     passive_discovery_observe_frame(PD_DLT_EN10MB, data, caplen, ts);
 
     platform_mutex_lock(&global_lock);
-    if (pkt_buf_ensure_locked() == 0) {
+    if (!g_live_held && pkt_buf_ensure_locked() == 0) {
         pkt.packet_number = total_captured + 1;
         packet_buffer[write_idx] = pkt;
         write_idx = (write_idx + 1) % g_pkt_buf_cap;

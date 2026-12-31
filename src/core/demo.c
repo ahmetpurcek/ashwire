@@ -678,7 +678,7 @@ static void demo_seed_sonar(void) {
                       "SSH-2.0-OpenSSH_9.2p1", "SSH-2.0-OpenSSH_9.2p1",
                       1.34, 64, 0, 94, "Synology DSM");
         demo_add_port(p, &n, 80, PORT_OPEN, "http", "nginx", "1.22.0",
-                      "DSM Web Yonetim (HTTP)", "HTTP/1.1 302 Found",
+                      "DSM web console (HTTP)", "HTTP/1.1 302 Found",
                       1.05, 64, 0, 91, "Linux");
         demo_add_port(p, &n, 443, PORT_OPEN, "https", "nginx", "1.22.0",
                       "TLSv1.3 | CN=nas-vault-01.lan", "HTTP/1.1 200 OK",
@@ -687,7 +687,7 @@ static void demo_seed_sonar(void) {
                       "SMBv3 | Workgroup: CORP-LAN", "Samba 4.13.5",
                       1.22, 64, 0, 97, "Linux");
         demo_add_port(p, &n, 873, PORT_OPEN, "rsync", "rsyncd", "3.2.4",
-                      "Yedekleme modulu acik (@RSYNCD: 31.0)", "@RSYNCD: 31.0",
+                      "Backup module open (@RSYNCD: 31.0)", "@RSYNCD: 31.0",
                       1.48, 64, 0, 95, "Linux");
         demo_finish_target("10.42.0.15", "Linux 4.4 (Synology DSM 7)", 91,
                            2.41, 415.0, p, n, 95);
@@ -701,13 +701,13 @@ static void demo_seed_sonar(void) {
                       "SSH-2.0-OpenSSH_9.6p1 Debian", "SSH-2.0-OpenSSH_9.6p1",
                       0.96, 64, 0, 97, "Debian 12");
         demo_add_port(p, &n, 2375, PORT_OPEN, "docker", "Docker Engine", "26.0.1",
-                      "Docker Remote API (TLS yok)", "HTTP/1.1 404 Not Found",
+                      "Docker remote API (no TLS)", "HTTP/1.1 404 Not Found",
                       1.15, 64, 0, 95, "Linux");
         demo_add_port(p, &n, 8080, PORT_OPEN, "http", "Jenkins", "2.440",
                       "X-Jenkins: 2.440 | CI Pipeline", "HTTP/1.1 403 Forbidden",
                       1.78, 64, 0, 98, "Linux");
         demo_add_port(p, &n, 9090, PORT_FILTERED, "prometheus", "Prometheus", "",
-                      "Dahili izleme portu (filtreli)", "", 0.0, 64, 0, 0, "Linux");
+                      "Internal monitoring port (filtered)", "", 0.0, 64, 0, 0, "Linux");
         demo_finish_target("10.42.0.35", "Linux 6.1 (Debian 12 Bookworm)", 96,
                            2.12, 471.2, p, n, 96);
     }
@@ -737,13 +737,13 @@ static void demo_seed_sonar(void) {
         PortResult p[6];
         int n = 0;
         demo_add_port(p, &n, 22, PORT_OPEN, "ssh", "OpenSSH", "9.9p2",
-                      "SSH-2.0-OpenSSH_9.9p2 (Guncel)", "SSH-2.0-OpenSSH_9.9p2",
+                      "SSH-2.0-OpenSSH_9.9p2 (up to date)", "SSH-2.0-OpenSSH_9.9p2",
                       0.42, 64, 0, 98, "RouterOS / Linux");
         demo_add_port(p, &n, 53, PORT_OPEN, "dns", "BIND", "9.18.18",
-                      "Yerel DNS cozumleyici", "BIND 9.18.18",
+                      "Local DNS resolver", "BIND 9.18.18",
                       0.38, 64, 0, 94, "Linux");
         demo_add_port(p, &n, 443, PORT_OPEN, "https", "nginx", "1.26.2",
-                      "TLSv1.3 | Yonetim Arayuzu", "HTTP/1.1 200 OK",
+                      "TLSv1.3 | Admin console", "HTTP/1.1 200 OK",
                       0.55, 64, 1, 96, "Linux");
         demo_finish_target("10.42.0.1", "Linux 5.6 (MikroTik RouterOS 7)", 95,
                            1.64, 609.7, p, n, 97);
@@ -818,11 +818,11 @@ static void demo_seed_aegis(void) {
     AegisSafeEntry safe[3];
     memset(safe, 0, sizeof(safe));
     strncpy(safe[0].value, "10.42.0.1",  sizeof(safe[0].value) - 1);
-    strncpy(safe[0].note,  "Omurga Ag Gecidi (Core GW)", sizeof(safe[0].note) - 1);
+    strncpy(safe[0].note,  "Core gateway", sizeof(safe[0].note) - 1);
     strncpy(safe[1].value, "10.42.0.5",  sizeof(safe[1].value) - 1);
-    strncpy(safe[1].note,  "Ashwire SOC Analist Istasyonu", sizeof(safe[1].note) - 1);
+    strncpy(safe[1].note,  "Ashwire SOC workstation", sizeof(safe[1].note) - 1);
     strncpy(safe[2].value, "10.42.0.15", sizeof(safe[2].value) - 1);
-    strncpy(safe[2].note,  "Yedekleme NAS (Otomatik KES muaf)", sizeof(safe[2].note) - 1);
+    strncpy(safe[2].note,  "Backup NAS, never cut off automatically", sizeof(safe[2].note) - 1);
 
     AegisEvent evs[7];
     memset(evs, 0, sizeof(evs));

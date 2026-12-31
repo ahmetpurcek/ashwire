@@ -328,7 +328,7 @@ int tcp_stream_print(const TcpStreamPair *p, int hex_mode, FILE *out, int color)
         if (hex_mode) ts_print_hex(p->c2s, p->c2s_len, out);
         else ts_print_ascii(p->c2s, p->c2s_len, out);
     } else {
-        fputs("(veri yok)\n", out);
+        fputs("(no data)\n", out);
     }
     fputs(rs, out);
 
@@ -340,7 +340,7 @@ int tcp_stream_print(const TcpStreamPair *p, int hex_mode, FILE *out, int color)
         if (hex_mode) ts_print_hex(p->s2c, p->s2c_len, out);
         else ts_print_ascii(p->s2c, p->s2c_len, out);
     } else {
-        fputs("(veri yok)\n", out);
+        fputs("(no data)\n", out);
     }
     fputs(rs, out);
     return 0;

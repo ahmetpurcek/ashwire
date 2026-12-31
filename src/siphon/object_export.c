@@ -206,7 +206,9 @@ static unsigned char *oe_gunzip_mem(const unsigned char *in, size_t len, size_t 
 }
 
 /* Flow accumulator for contiguous TCP payloads */
-#define OE_MAX_FLOWS 512
+/* A flow has at least one packet, so this covers the whole packet buffer (4096). With
+ * fewer a busy network lost every file after the first few hundred connections. */
+#define OE_MAX_FLOWS 8192
 typedef struct {
     char           src_ip[MAX_IP_LEN];
     char           dst_ip[MAX_IP_LEN];
@@ -221,13 +223,13 @@ typedef struct {
 
 static OeFlow *oe_find_or_add_flow(OeFlow *flows, int *nf,
                                    const char *sip, int sp,
-                                   const char *dip, int dp, int pkt_no) {
+                                   const char *dip, int dp, int pkt_no, int max) {
     for (int i = 0; i < *nf; i++) {
         if (flows[i].sport == sp && flows[i].dport == dp &&
             strcmp(flows[i].src_ip, sip) == 0 && strcmp(flows[i].dst_ip, dip) == 0)
             return &flows[i];
     }
-    if (*nf >= OE_MAX_FLOWS) return NULL;
+    if (*nf >= max) return NULL;
     OeFlow *f = &flows[(*nf)++];
     memset(f, 0, sizeof(*f));
     oe_copy(f->src_ip, sizeof(f->src_ip), sip);
@@ -282,7 +284,8 @@ int object_export_scan_packets(const PacketRecord *pkts, int count,
     memset(out, 0, sizeof(*out));
     if (!pkts || count <= 0) return 0;
 
-    OeFlow *flows = (OeFlow *)calloc(OE_MAX_FLOWS, sizeof(OeFlow));
+    const int max_flows = count < OE_MAX_FLOWS ? count : OE_MAX_FLOWS;
+    OeFlow *flows = (OeFlow *)calloc((size_t)max_flows, sizeof(OeFlow));
     if (!flows) return -1;
     int nf = 0;
 
@@ -296,7 +299,7 @@ int object_export_scan_packets(const PacketRecord *pkts, int count,
         if (sp <= 0 || dp <= 0) continue;
 
         OeFlow *f = oe_find_or_add_flow(flows, &nf, pkts[i].src_ip, sp,
-                                        pkts[i].dst_ip, dp, pkts[i].packet_number);
+                                        pkts[i].dst_ip, dp, pkts[i].packet_number, max_flows);
         if (!f) continue;
 
         /* Capture HTTP request URI as filename hint for the reverse response flow */

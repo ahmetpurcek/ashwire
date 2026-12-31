@@ -1236,6 +1236,7 @@ static void siphon_loaded_pcap_set(const char *filename, const char *source, int
 }
 
 static void siphon_loaded_pcap_clear(void) {
+    full_monitor_hold_live(0);
     pthread_mutex_lock(&g_loaded_pcap_mu);
     memset(&g_loaded_pcap, 0, sizeof(g_loaded_pcap));
     pthread_mutex_unlock(&g_loaded_pcap_mu);
@@ -1456,8 +1457,9 @@ static int handle_siphon(struct mg_connection *conn, const WebReqCtx *ctx) {
         snprintf(fname_cp, sizeof(fname_cp), "%.179s", fname);
         SiphonReplayStats st;
         memset(&st, 0, sizeof(st));
-        int rc = siphon_replay_file_ex(full, 0, 1, run_ids, &st);
+        int rc = siphon_open_recording(full, run_ids, &st);
         if (body) ai_json_free(body);
+        web_auth_audit(&ctx->session, ctx->client_ip, "siphon.evidence_open", fname_cp, run_ids ? "ids" : "", rc == 0 ? 200 : 400);
         if (rc != 0) return web_send_error(conn, 400, st.err[0] ? st.err : "Evidence replay failed");
         siphon_loaded_pcap_set(fname_cp, "evidence", run_ids, &st);
         AiBuf b; ai_buf_init(&b);
@@ -1477,7 +1479,10 @@ static int handle_siphon(struct mg_connection *conn, const WebReqCtx *ctx) {
         const char *expr = body ? ai_json_obj_str(body, "bpf") : "";
         char err[160] = "";
         int rc = full_monitor_set_bpf(expr ? expr : "", err, sizeof(err));
+        char bpf_cp[64];
+        snprintf(bpf_cp, sizeof(bpf_cp), "%.63s", expr ? expr : "");
         if (body) ai_json_free(body);
+        web_auth_audit(&ctx->session, ctx->client_ip, "siphon.bpf", bpf_cp, "", rc == 0 ? 200 : 400);
         if (rc != 0) return web_send_error(conn, 400, err[0] ? err : "Invalid BPF expression");
         return web_send_ok(conn, "BPF filter updated");
     }
@@ -1677,6 +1682,12 @@ static int handle_siphon(struct mg_connection *conn, const WebReqCtx *ctx) {
             web_jb_kv_int(&b, &f, "top_port", convs[i].top_port);
             web_jb_kv_uint(&b, &f, "total_pkts", convs[i].total_pkts);
             web_jb_kv_uint(&b, &f, "total_bytes", (unsigned long long)convs[i].total_bytes);
+            web_jb_kv_uint(&b, &f, "pkts_ab", convs[i].pkts_ab);
+            web_jb_kv_uint(&b, &f, "pkts_ba", convs[i].pkts_ba);
+            web_jb_kv_uint(&b, &f, "bytes_ab", (unsigned long long)convs[i].bytes_ab);
+            web_jb_kv_uint(&b, &f, "bytes_ba", (unsigned long long)convs[i].bytes_ba);
+            web_jb_kv_dbl(&b, &f, "first_ts", convs[i].first_ts);
+            web_jb_kv_dbl(&b, &f, "last_ts", convs[i].last_ts);
             ai_buf_append_char(&b, '}');
         }
         ai_buf_append_str(&b, "]}");
@@ -1974,7 +1985,7 @@ static int handle_siphon(struct mg_connection *conn, const WebReqCtx *ctx) {
         web_get_query_param(conn, "filename", orig_name, sizeof(orig_name));
         SiphonReplayStats st;
         pthread_mutex_lock(&g_web_pcap_upload_mu);
-        int rc = siphon_replay_file_ex(tmp, 0, 1, run_ids, &st);
+        int rc = siphon_open_recording(tmp, run_ids, &st);
         pthread_mutex_unlock(&g_web_pcap_upload_mu);
         unlink(tmp);
         web_auth_audit(&ctx->session, ctx->client_ip, "siphon.pcap_upload",
@@ -2295,6 +2306,23 @@ static int sonar_cmp_relevance(const void *pa, const void *pb) {
     return strcmp(a->target_ip, b->target_ip);
 }
 
+/* What the scan could not do as asked. Without it a limited scan looks like a clean device. */
+static void sonar_jb_limits(AiBuf *b, int *first, int mask, int overflow, int cancelled) {
+    static const struct { int bit; const char *name; } k[] = {
+        { PS_DEGRADE_CONNECT, "connect" }, { PS_DEGRADE_RAW, "raw" },
+        { PS_DEGRADE_MAC, "mac" }, { PS_DEGRADE_DECOY, "decoy" },
+    };
+    web_jb_kv_int(b, first, "results_overflow", overflow);
+    web_jb_kv_bool(b, first, "cancelled", cancelled);
+    ai_buf_append_str(b, ",\"limits\":[");
+    for (size_t i = 0, n = 0; i < sizeof(k) / sizeof(k[0]); i++) {
+        if (!(mask & k[i].bit)) continue;
+        if (n++) ai_buf_append_char(b, ',');
+        ai_buf_append_json_str(b, k[i].name);
+    }
+    ai_buf_append_char(b, ']');
+}
+
 static int handle_sonar(struct mg_connection *conn, const WebReqCtx *ctx) {
     const char *m = ctx->method;
     const char *u = ctx->uri;
@@ -2404,6 +2432,8 @@ static int handle_sonar(struct mg_connection *conn, const WebReqCtx *ctx) {
             web_jb_kv_int(&b, &f, "total_vulns", res.total_vulns_found);
             web_jb_kv_dbl(&b, &f, "max_cvss", res.max_cvss);
             web_jb_kv_bool(&b, &f, "is_scanning", res.is_scanning);
+            web_jb_kv_str(&b, &f, "scan_type", portscan_type_name(res.scan_type));
+            sonar_jb_limits(&b, &f, res.degraded_mask, res.results_overflow, res.cancelled);
             ai_buf_append_str(&b, ",\"ports\":[");
             for (int i = 0; i < res.ports_count; i++) {
                 const PortResult *pr = &res.ports[i];
@@ -2486,6 +2516,7 @@ static int handle_sonar(struct mg_connection *conn, const WebReqCtx *ctx) {
             web_jb_kv_int(&b, &f, "total_vulns", sums[i].total_vulns_found);
             web_jb_kv_int(&b, &f, "crit_vulns", sums[i].crit_vuln_count);
             web_jb_kv_dbl(&b, &f, "max_cvss", sums[i].max_cvss);
+            sonar_jb_limits(&b, &f, sums[i].degraded_mask, sums[i].results_overflow, sums[i].cancelled);
             ai_buf_append_char(&b, '}');
         }
         free(sums);
@@ -2515,9 +2546,9 @@ static int handle_sonar(struct mg_connection *conn, const WebReqCtx *ctx) {
     }
 
     if (strcmp(u, "/api/sonar/findings") == 0 && strcmp(m, "GET") == 0) {
-        PortAuditReport *reps = calloc(128, sizeof(*reps));
+        PortAuditReport *reps = calloc(PS_MAX_TARGETS, sizeof(*reps));      /* as many as the store holds */
         if (!reps) return web_send_error(conn, 500, "OOM");
-        int n = portscan_get_audit_reports(reps, 128);
+        int n = portscan_get_audit_reports(reps, PS_MAX_TARGETS);
         AiBuf b; ai_buf_init(&b);
         ai_buf_append_str(&b, "{\"findings\":[");
         int emitted = 0;
@@ -2557,6 +2588,7 @@ static int handle_sonar(struct mg_connection *conn, const WebReqCtx *ctx) {
             g_web_probes_busy = 0;
             return web_send_error(conn, 500, "Failed to launch probe worker");
         }
+        web_auth_audit(&ctx->session, ctx->client_ip, "sonar.probes_run", "probes", "", 202);
         AiBuf b; ai_buf_init(&b);
         ai_buf_appendf(&b, "{\"ok\":true,\"started\":true,\"findings\":%d}", g_web_probes_last_findings);
         int rc = web_send_buf(conn, 202, &b);
@@ -2568,6 +2600,7 @@ static int handle_sonar(struct mg_connection *conn, const WebReqCtx *ctx) {
         if (!require_admin(conn, ctx)) return 403;
         cve_db_reload();
         portscan_recheck_vulns();
+        web_auth_audit(&ctx->session, ctx->client_ip, "sonar.cve_reload", "cve_nvd", "", 200);
         return web_send_ok(conn, "CVE database reloaded");
     }
 

@@ -509,6 +509,7 @@ static void test_siphon_stats(void) {
     assert(strcmp(convs[0].top_app, "TLS") == 0);
     assert(convs[0].pkts_ab + convs[0].pkts_ba == 3);
     assert(convs[0].bytes_ab + convs[0].bytes_ba == 2100);
+    assert(convs[0].first_ts == 1000.0 && convs[0].last_ts == 1004.5);
 
     SiphonIoGraph io;
     siphon_build_io_graph(pkts, 6, &io);

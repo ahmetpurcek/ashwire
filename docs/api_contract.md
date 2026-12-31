@@ -48,10 +48,10 @@
 | | `GET /api/siphon/packets/:num` | Auth | Full PDU layer tree & raw hex dump |
 | | `GET /api/siphon/stream` | Auth | Follow TCP Stream (`ip_a`, `port_a`, `ip_b`, `port_b`, `raw=0\|1`) + TLS decrypt |
 | | `POST /api/siphon/keylog` | Admin | Upload `SSLKEYLOGFILE` for TLS 1.2/1.3 decryption |
-| | `GET /api/siphon/conversations` | Auth | Endpoint conversations sorted by bytes/packets/duration |
+| | `GET /api/siphon/conversations` | Auth | Endpoint conversations sorted by bytes/packets/duration, with packets and bytes per direction (`_ab`, `_ba`) and the first and last time |
 | | `GET /api/siphon/iograph` | Auth | Time-bucketed protocol I/O graph series |
 | | `GET /api/siphon/objects[/:idx/download]` | Auth | Carved HTTP/SMB2 files + safe forced-attachment download |
-| | `POST /api/siphon/pcap/upload` | Admin | Upload & replay offline `.pcap`/`.pcapng` (`run_ids=0\|1`, max 100 MB) |
+| | `POST /api/siphon/pcap/upload` | Admin | Upload & replay offline `.pcap`/`.pcapng` (`run_ids=0\|1`, max 100 MB). SIPHON then holds only this file until `siphon/clear` or `siphon/start`; WARDEN still sees the live traffic |
 | | `GET /api/siphon/evidence` · `POST .../replay` | Auth/Admin | List & replay saved Flight Recorder evidence PCAPs |
 | | `GET/PUT /api/siphon/flight-recorder` · `POST .../flush` | Auth/Admin | Configure rolling pre/post evidence window & flush pending captures |
 | | `GET /api/siphon/evidence/:file` | Auth | Download Flight Recorder evidence PCAP |
@@ -59,7 +59,7 @@
 | | `POST /api/atlas/geoip-db/download` | Admin | Async download/update of offline DB-IP Lite MMDB |
 | | `POST /api/atlas/geoip/:ip` | Auth | Lookup/request GeoIP + ASN enrichment |
 | **SONAR Scanner** | `POST/DELETE /api/sonar/scan` | Admin | Start/stop multi-target port/OS/CVE scan with full `StealthConfig` (`timing`, rates, jitter, TTL, decoys, MAC spoof, frag) |
-| | `GET /api/sonar/results` | Auth | Summary list (with NVD/KEV/audit/CVE update state, `cve_updated`) or per-target details (`?ip=...`) |
+| | `GET /api/sonar/results` | Auth | Summary list (with NVD/KEV/audit/CVE update state, `cve_updated`) or per-target details (`?ip=...`); `limits` names what the scan could not do (`connect`, `raw`, `mac`, `decoy`), `results_overflow` how many ports did not fit, `cancelled` that it was stopped |
 | | `GET /api/sonar/findings` | Auth | Active misconfiguration & custom YAML audit findings (SMB/TLS/Redis/HTTP) |
 | | `POST /api/sonar/import` | Admin | Import Nmap XML / Masscan / Nessus scan |
 | | `POST /api/sonar/cve/update` · `reload` | Admin | Async NVD/KEV/EPSS background sync & reload |

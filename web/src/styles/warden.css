@@ -359,6 +359,10 @@
   margin-top: 6px;
 }
 
+.case .dv-body > .dv-item + .dv-item {
+  margin-top: -10px;
+}
+
 .case .dv-item[data-done='true'] .case-line {
   opacity: 0.62;
 }

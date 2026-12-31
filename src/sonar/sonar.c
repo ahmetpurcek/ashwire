@@ -3117,7 +3117,7 @@ static int _resolve_ports(const PortSpec *spec, PortScanType type,
         int a = spec->start_port;
         int b = spec->end_port;
         if (a < 1 || a > maxp || b < 1 || b > maxp || b < a) {
-            PS_ERR("Geçersiz port aralığı (%d-%d)", a, b);
+            PS_ERR("Invalid port range (%d-%d)", a, b);
             free(seen);
             return 0;
         }
@@ -3126,7 +3126,7 @@ static int _resolve_ports(const PortSpec *spec, PortScanType type,
                 seen[v] = 1;
                 n++;
                 if (n > PS_MAX_SCAN_PORTS) {
-                    PS_ERR("En fazla %d port destekleniyor", PS_MAX_SCAN_PORTS);
+                    PS_ERR("At most %d ports are supported", PS_MAX_SCAN_PORTS);
                     free(seen);
                     return 0;
                 }
@@ -3140,7 +3140,7 @@ static int _resolve_ports(const PortSpec *spec, PortScanType type,
                 seen[v] = 1;
                 n++;
                 if (n > PS_MAX_PORTS) {
-                    PS_ERR("En fazla %d port destekleniyor", PS_MAX_PORTS);
+                    PS_ERR("At most %d ports are supported", PS_MAX_PORTS);
                     free(seen);
                     return 0;
                 }
@@ -3149,7 +3149,7 @@ static int _resolve_ports(const PortSpec *spec, PortScanType type,
     }
 
     if (n <= 0) {
-        PS_ERR("Port listesi boş");
+        PS_ERR("The list of ports is empty");
         free(seen);
         return 0;
     }

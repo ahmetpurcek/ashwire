@@ -269,6 +269,21 @@ static void test_siphon_upgrades(void) {
     assert(memcmp(gz_objs.items[0].data, "HELLO_GZIP_CARVE", 16) == 0);
     object_export_free(&gz_objs);
 
+    /* A file after thousands of other connections, as on any busy network */
+    const int crowd = 4000;
+    PacketRecord *many = (PacketRecord *)calloc((size_t)crowd + 1, sizeof(*many));
+    assert(many);
+    for (int i = 0; i < crowd; i++) {
+        many[i] = gz_pkt;
+        snprintf(many[i].dst_port, sizeof(many[i].dst_port), "%d", 10000 + i);
+        many[i].raw_data[many[i].raw_len - 1 - (int)sizeof(gz_hello) - gh] = 0;
+        memset(many[i].raw_data + many[i].raw_len - (int)sizeof(gz_hello) - gh, 'x', 8);  /* no HTTP answer */
+    }
+    many[crowd] = gz_pkt;
+    assert(object_export_scan_packets(many, crowd + 1, &gz_objs) == 1);
+    object_export_free(&gz_objs);
+    free(many);
+
     full_monitor_cleanup();
 }
 

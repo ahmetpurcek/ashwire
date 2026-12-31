@@ -96,9 +96,8 @@ export function App() {
 
   useEffect(() => {
     if (!me?.authenticated) return;
-    const chs: WsChannel[] = ['alerts', 'devices', 'aegis_events', 'system_metrics'];
+    const chs: WsChannel[] = ['alerts', 'devices', 'aegis_events', 'system_metrics', 'sonar_progress'];
     if (page === 'siphon') chs.push('siphon_live');
-    else if (page === 'sonar') chs.push('sonar_progress');
     ashWs.setChannels(chs);
   }, [me?.authenticated, page]);
 
@@ -248,8 +247,8 @@ export function App() {
               {page === 'atlas' && <AtlasPage status={status} isAdmin={isAdmin} current={device} onGo={handleNavigate} onCloseDevice={closeDevice} />}
               {page === 'warden' && <WardenPage isAdmin={isAdmin} device={device} onNavigate={handleNavigate} onAskAi={handleAskAi} />}
               {page === 'sensors' && <SensorsPage isAdmin={isAdmin} />}
-              {page === 'siphon' && <SiphonPage status={status} isAdmin={isAdmin} initialFilter={param} confirmStart={confirmStart} />}
-              {page === 'sonar' && <SonarPage isAdmin={isAdmin} initialTarget={param} />}
+              {page === 'siphon' && <SiphonPage status={status} isAdmin={isAdmin} device={device} confirmStart={confirmStart} onNavigate={handleNavigate} />}
+              {page === 'sonar' && <SonarPage status={status} isAdmin={isAdmin} device={device} onNavigate={handleNavigate} onAskAi={handleAskAi} />}
               {page === 'arbiter' && <ArbiterPage isAdmin={isAdmin} />}
               {page === 'aegis' && <AegisPage isAdmin={isAdmin} />}
               {page === 'dossier' && (
