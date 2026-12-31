@@ -65,7 +65,7 @@ function renderInlineMd(text: string): React.ReactNode[] {
   return out;
 }
 
-function SafeMarkdown({ text }: { text: string }) {
+export function SafeMarkdown({ text }: { text: string }) {
   const lines = text.split('\n');
   return (
     <div className="drawer-md">

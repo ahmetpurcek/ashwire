@@ -366,6 +366,8 @@ export interface WardenRulesInfo {
   ti_ips: number;
   ti_domains: number;
   ti_ja3: number;
+  ti_ja3s: number;
+  ti_cidrs: number;
   ti_syncing: boolean;
   ti_status: string;
   auto_update?: boolean;
@@ -401,6 +403,8 @@ export interface WardenStoryline {
   max_score: number;
   first_seen: number;
   last_seen: number;
+  /** more devices take part than `hosts` can hold */
+  hosts_more?: boolean;
   narrative: string;
   hops: WardenStoryHop[];
 }

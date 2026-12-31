@@ -246,7 +246,7 @@ export function App() {
             <Suspense fallback={<Skeleton />}>
               {page === 'dashboard' && <DashboardPage status={status} isAdmin={isAdmin} current={device} onGo={handleNavigate} />}
               {page === 'atlas' && <AtlasPage status={status} isAdmin={isAdmin} current={device} onGo={handleNavigate} onCloseDevice={closeDevice} />}
-              {page === 'warden' && <WardenPage isAdmin={isAdmin} param={param} onNavigate={handleNavigate} onAskAi={handleAskAi} />}
+              {page === 'warden' && <WardenPage isAdmin={isAdmin} device={device} onNavigate={handleNavigate} onAskAi={handleAskAi} />}
               {page === 'sensors' && <SensorsPage isAdmin={isAdmin} />}
               {page === 'siphon' && <SiphonPage status={status} isAdmin={isAdmin} initialFilter={param} confirmStart={confirmStart} />}
               {page === 'sonar' && <SonarPage isAdmin={isAdmin} initialTarget={param} />}

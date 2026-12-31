@@ -176,7 +176,6 @@ button:disabled {
   .nav-link:active,
   .subnav-tab:active,
   .tab-strip-btn:active,
-  .dash-row-action:active,
   .auth-mode-card:active {
     transform: none !important;
   }

@@ -4,15 +4,17 @@ import { ashWs } from './ws';
 
 /**
  * Loads `path` and again when something that touches it changed: an event of the
- * server, a change made here, or `every` seconds. '' loads nothing.
+ * server, a change made here, or `every` seconds. '' loads nothing. `gap`: under a
+ * storm of events at most once in so many seconds.
  */
-export function useLoad<T>(path: string, { on = [], every = 0 }: { on?: string[]; every?: number } = {}) {
+export function useLoad<T>(path: string, { on = [], every = 0, gap = 0 }: { on?: string[]; every?: number; gap?: number } = {}) {
   const [state, setState] = useState<{ path: string; data?: T; error?: string; status?: number }>({ path });
-  const latest = useRef(0), events = on.join(' ');
+  const latest = useRef(0), last = useRef(0), events = on.join(' ');
 
   const load = useCallback(() => {
     if (!path) return;
     const n = ++latest.current;
+    last.current = Date.now();
     api
       .get<T>(path)
       .then((data) => n === latest.current && setState({ path, data }))
@@ -25,11 +27,11 @@ export function useLoad<T>(path: string, { on = [], every = 0 }: { on?: string[]
   useEffect(() => {
     load();
     let timer = 0;
-    const soon = () => {
+    const soon = (wait = 200) => {
       window.clearTimeout(timer);
-      timer = window.setTimeout(load, 200);
+      timer = window.setTimeout(load, wait);
     };
-    const offWs = ashWs.subscribe((ev) => events.split(' ').includes(ev.type) && soon());
+    const offWs = ashWs.subscribe((ev) => events.split(' ').includes(ev.type) && soon(Math.max(200, last.current + gap * 1000 - Date.now())));
     const root = path.split(/[?]/)[0].split('/').slice(0, 3).join('/');
     const offChange = onChanged((p) => p.startsWith(root) && soon());
     const t = every ? window.setInterval(() => !document.hidden && load(), every * 1000) : 0;
@@ -40,7 +42,7 @@ export function useLoad<T>(path: string, { on = [], every = 0 }: { on?: string[]
       offWs();
       offChange();
     };
-  }, [load, events, every, path]);
+  }, [load, events, every, path, gap]);
 
   /* What belongs to another address must not be shown for this one. */
   const mine = state.path === path ? state : { path };

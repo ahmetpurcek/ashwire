@@ -231,9 +231,6 @@
     flex: none;
     max-height: 75vh;
   }
-  .warden-page > .console-rail {
-    order: 1;
-  }
   .grid-4 {
     grid-template-columns: repeat(2, minmax(0, 1fr));
   }
@@ -266,53 +263,6 @@
   .seg-btn,
   .chip {
     min-height: 32px;
-  }
-
-  /* A table row becomes a card: no sideways scrolling to reach an action. */
-  .table-cards,
-  .table-cards tbody {
-    display: block;
-    width: 100%;
-  }
-  .table-cards thead,
-  .table-cards colgroup {
-    display: none;
-  }
-  .table-cards tbody tr {
-    display: flex;
-    flex-wrap: wrap;
-    align-items: center;
-    gap: 6px 12px;
-    padding: 12px;
-    border-bottom: 1px solid var(--glass-border);
-  }
-  .table-cards tbody td {
-    display: block;
-    padding: 0;
-    border: 0;
-    min-width: 0;
-    max-width: 100%;
-  }
-  .table-cards td[colspan] {
-    flex: 1 1 100%;
-  }
-  .warden-alert-row .warden-threat-name,
-  .warden-alert-row .warden-route {
-    flex: 1 1 100%;
-    order: 1;
-    overflow-wrap: anywhere;
-  }
-  .data-table.table-cards {
-    min-width: 0;
-  }
-  .page-viewport .dash-metrics-ribbon {
-    grid-template-columns: repeat(2, minmax(0, 1fr));
-  }
-  .page-viewport .dash-metric-cell {
-    padding: 12px;
-    gap: 4px;
-    border: 0;
-    box-shadow: 0 0 0 0.5px var(--glass-border);
   }
   .subnav-bar {
     padding: 0 12px 8px;

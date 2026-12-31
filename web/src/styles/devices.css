@@ -1151,7 +1151,6 @@
 .dv-facts dd {
   margin: 0;
   overflow-wrap: anywhere;
-  font-variant-numeric: tabular-nums;
 }
 
 .dv-facts .select {

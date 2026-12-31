@@ -61,7 +61,7 @@ try {
   };
   const text = (q) => js(`document.querySelector(${JSON.stringify(q)})?.innerText.trim() ?? ''`);
   const click = (q, i = 0) => js(`document.querySelectorAll(${JSON.stringify(q)})[${i}].click()`);
-  const press = (label) => js(`[...document.querySelectorAll('button')].filter((b) => b.offsetParent && b.innerText.trim() === ${JSON.stringify(label)}).pop().click()`);
+  const press = (label, inside = 'body') => js(`[...document.querySelectorAll(${JSON.stringify(`${inside} button`)})].filter((b) => b.offsetParent && b.innerText.trim() === ${JSON.stringify(label)}).pop().click()`);
   const go = (h) => js(`location.hash = ${JSON.stringify(h)}`);
   const hash = () => js('location.hash');
   const size = async (width, height, mobile) => { await cdp('Emulation.setDeviceMetricsOverride', { width, height, deviceScaleFactor: 1, mobile }); await sleep(300); };
@@ -95,7 +95,7 @@ try {
   check('one click shows the alerts of a device', await until("document.querySelectorAll('.dv .dv-item').length > 3 && location.hash.endsWith('?d=10.42.0.199')"), await hash());
   await click('.dv-item summary');
   await js("document.querySelector('.dv-item .btn').click()");
-  check('the second click shows the evidence', await until("/^#\\/warden\\/\\d+$/.test(location.hash) && !!document.querySelector('.warden-inspector-sig')"), await hash());
+  check('the second click shows the evidence', await until("/^#\\/warden\\/\\d+$/.test(location.hash) && !!document.querySelector('.case-detail .case-why')"), await hash());
   await go('#/siphon?d=10.42.0.22');
   check('a device opens next to any page', await until("document.title.startsWith('SIPHON') && document.querySelector('.dv h2')?.innerText === 'cam-lobby-02'"));
   const tab = (t) => js(`[...document.querySelectorAll('.dv-list button')].find((b) => b.innerText.startsWith('${t}')).dispatchEvent(new MouseEvent('mousedown', { bubbles: true, button: 0 }))`);
@@ -167,19 +167,59 @@ try {
   await js("document.querySelector('.places [aria-label=Close]').click()");
 
   await go('#/warden');
-  await until("document.querySelectorAll('.warden-alert-row').length > 2");
-  await click('.warden-alert-row', 2);
-  await until("/warden\\/\\d+$/.test(location.hash)");
-  const address = await hash(), name = await text('.warden-inspector-sig');
+  check('WARDEN sorts alerts into incidents, the worst first', await until("document.querySelectorAll('.inbox-row').length === 3 && document.querySelector('.inbox-row').innerText.includes('rogue-kali-99')"), await text('.inbox'));
+  await click('.inbox-fold');
+  await until("document.querySelectorAll('.inbox-alert').length > 2");
+  await click('.inbox-alert', 2);
+  await until("/warden\\/\\d+$/.test(location.hash) && !!document.querySelector('.case-why')");
+  const address = await hash(), name = await text('.case-why');
   await cdp('Page.reload');
   await sleep(500);
-  check('reloading keeps the page and the alert', (await until(`document.querySelector('.warden-inspector-sig')?.innerText === ${JSON.stringify(name)}`)) && (await hash()) === address, [address, name]);
+  check('reloading keeps the page and the alert', (await until(`document.querySelector('.case-why')?.innerText === ${JSON.stringify(name)}`)) && (await hash()) === address, [address, name]);
   await go('#/warden/999999');
   check('a link to a deleted alert says so', await until("document.body.innerText.includes('no longer in the list')"));
   await go('#/sonar/10.42.0.10');
   await until("document.title.startsWith('SONAR')");
   await js('history.back()');
   check('the back button works', await until("location.hash === '#/warden/999999' && document.title.startsWith('WARDEN')"));
+
+  /* what an analyst does with an alert */
+  const alert = (n) => `fetch('/api/warden/alerts?seq=${n}').then((r) => r.json()).then((d) => d.alerts[0])`;
+  await go('#/warden/12');
+  await until("!!document.querySelector('.case-status')");
+  await press('Reviewing');
+  check('an alert gets a status', await until(`${alert(12)}.then((a) => a.status === 1)`));
+  await until("!!document.querySelector('.toast button')");
+  await press('Undo', '.toast');
+  check('and Undo takes it back', await until(`${alert(12)}.then((a) => a.status === 0)`));
+  await fill('.case-note input', 'Seen it');
+  await sleep(100);
+  await press('Save', '.case-note');
+  check('and a note', await until(`${alert(12)}.then((a) => a.note === 'Seen it')`));
+  await js("document.querySelector('[aria-label=\"More for this alert\"]').click()");
+  await sleep(200);
+  await press('Mute this rule');
+  await until("!!document.querySelector('.dialog-content')");
+  check('muting wants a reason', await js("document.querySelector('.dialog-footer .btn-white').disabled"));
+  await fill('.dialog-content input', 'Test of the DNS server');
+  await sleep(100);
+  await js("document.querySelector('.dialog-footer .btn-white').click()");
+  check('and keeps it', await until("fetch('/api/warden/suppress').then((r) => r.json()).then((d) => d.rules.some((r) => r.host_ip === '10.42.0.199' && r.reason === 'Test of the DNS server'))"));
+  for (const [part, says] of [['stories', 'Who against whom[\\s\\S]*nas-vault-01'], ['attack', 'Log4Shell[\\s\\S]*Not covered'], ['behavior', 'cdn-sync\\.malicious-c2\\.test[\\s\\S]*Usual upload'], ['hunt', '45\\.142\\.212\\.61[\\s\\S]*Known bad'], ['rules', 'Test of the DNS server[\\s\\S]*Spamhaus[\\s\\S]*How strict']]) {
+    await go(`#/warden/${part}`);
+    check(`WARDEN ${part}`, await until(`/${says}/.test(document.querySelector('.ward')?.innerText ?? '')`), await text('.ward'));
+  }
+  await js("document.querySelector('.rule-own').open = true");
+  await fill('.rule-own textarea', 'alert tcp any any -> any 80 (msg:"Test rule"; content:"beacon"; sid:900001; rev:1;)');
+  await fill('.rule-own form:last-child textarea', 'GET /beacon');
+  await sleep(100);
+  await press('Try it');
+  check('a rule can be tried first', await until("document.querySelector('.rule-own [role=status]').innerText === 'It would raise an alert.'"), await text('.rule-own [role=status]'));
+  await press('Load the rules');
+  check('and loaded', await until("[...document.querySelectorAll('.tbl')].some((t) => t.innerText.includes('Test rule'))"));
+  await go('#/warden/kql:ti:true');
+  check('a hunt has an address', await until("document.querySelectorAll('.hunt .tbl tbody tr').length === 2"), await text('.hunt'));
+
   for (const odd of ['#/nonsense', '#/dossier/%E0%A4%A', '#setup=ABC']) {
     await go(odd);
     await sleep(400);
@@ -200,8 +240,10 @@ try {
   check('the router cannot be blocked', await js("[...document.querySelectorAll('.action-menu-item')].find((b) => b.innerText.trim() === 'Block').disabled"));
   await js("document.querySelector('.action-menu').hidePopover()");
   await go('#/warden');
-  await until("document.querySelectorAll('.warden-alert-row').length > 0");
-  await press('Clear all');
+  await until("document.querySelectorAll('.inbox-row').length > 0");
+  await click('.ward-tools .action-menu-btn');
+  await sleep(200);
+  await press('Delete all alerts');
   check('deleting all alerts asks first', await until("document.querySelector('.dialog-content')?.innerText.includes('cannot be undone')"));
   await press('Cancel');
 
@@ -244,7 +286,7 @@ try {
   await hit('g');
   await hit('w');
   check('G then W opens WARDEN', await until("document.title.startsWith('WARDEN')"));
-  await until("!!document.querySelector('.warden-filter-search input, input.input')");
+  await until("!!document.querySelector('.ward-tools input')");
   await js("document.querySelector('.page-viewport input').focus()");
   await hit('g');
   await hit('d');

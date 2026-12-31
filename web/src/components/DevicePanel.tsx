@@ -37,7 +37,7 @@ const TABS: Array<[DeviceTab, string]> = [
   ['report', 'Report'],
 ];
 
-function Hero({ d }: { d: DeviceItem }) {
+export function Hero({ d }: { d: DeviceItem }) {
   const [ready, setReady] = useState(false);
   return (
     <div className="dv-hero" data-ready={ready}>

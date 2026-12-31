@@ -53,6 +53,9 @@ export function ShortcutHelp({ open, onOpenChange }: { open: boolean; onOpenChan
     [['?'], 'This list'],
     [['U'], 'Undo what ends next. Asks first'],
     [['Esc'], 'Close what is open'],
+    [['J', 'K'], 'WARDEN: next and previous incident'],
+    [['R', 'C'], 'WARDEN: reviewing, confirmed'],
+    [['F', 'E'], 'WARDEN: false alarm, resolved'],
   ];
   return (
     <Dialog.Root open={open} onOpenChange={onOpenChange}>
