@@ -290,14 +290,21 @@ try {
 
   /* SONAR: targets, ports and weaknesses on one screen */
   await go('#/sonar');
-  check('SONAR shows targets, ports and CVEs at once', await until("document.querySelectorAll('.target').length === 5 && document.querySelectorAll('.holes button').length === 6 && document.querySelectorAll('.cve').length > 3"));
+  check('SONAR shows targets, ports and CVEs at once', await until("document.querySelectorAll('.target').length === 12 && document.querySelectorAll('.target:not([data-new])').length === 5 && document.querySelectorAll('.holes button').length === 6 && document.querySelectorAll('.cve').length > 3"));
   await until("[...document.querySelectorAll('.target')].some((b) => b.innerText.includes('ci-runner-01'))");
-  await js("[...document.querySelectorAll('.target')].find((b) => b.innerText.includes('ci-runner-01')).click()");
+  await js("[...document.querySelectorAll('.target')].find((b) => b.innerText.includes('ci-runner-01')).querySelector('.target-open').click()");
   check('one click shows the ports of another target', await until("/2375[\\s\\S]*Docker Engine 26\\.0\\.1/.test(document.querySelector('.holes').innerText)") && (await hash()) === '#/sonar/10.42.0.35', await hash());
   await js("[...document.querySelectorAll('.holes button')].find((r) => r.innerText.startsWith('8080')).click()");
   check('one more the CVEs of a port', await until("/8080\\/tcp[\\s\\S]*CVE-2024-23897/.test(document.querySelector('[aria-label^=\"Weaknesses\"], [aria-label=\"Behind the port\"]').innerText)"), await text('[aria-label^=\"Weaknesses\"], [aria-label=\"Behind the port\"]'));
-  await js("[...document.querySelectorAll('.wall button')].find((b) => b.title.startsWith('iphone-elvan')).click()");
-  check('a device never looked at is chosen for the scan; the demo has nothing to scan', await until("document.querySelector('.scan-bar').innerText.startsWith('iphone-elvan') && document.querySelector('.scan-go').disabled"), await text('.scan-bar'));
+  await js("[...document.querySelectorAll('.target')].find((b) => b.innerText.includes('iphone-elvan')).querySelector('.target-tick').click()");
+  check('a tick in the list chooses a device for the scan; the demo has nothing to scan', await until("document.querySelector('.scan-go').innerText === 'Scan iphone-elvan' && document.querySelector('.scan-go').disabled"), await text('.scan-bar'));
+  check('the tick leaves the open result alone', (await hash()) === '#/sonar/10.42.0.35' && (await js("document.querySelector('.target[data-open]').innerText.includes('ci-runner-01')")));
+  await js("[...document.querySelectorAll('.network .fchip')].find((b) => b.innerText.startsWith('Never')).click()");
+  await sleep(200);
+  await js("[...document.querySelectorAll('.network-pick button')].find((b) => b.innerText === 'Choose all 7').click()");
+  check('all that were never scanned are two clicks away', await until("document.querySelector('.scan-go').innerText === 'Scan 7 targets'"), await text('.scan-bar'));
+  await js("[...document.querySelectorAll('.cve-data button')].find((b) => b.innerText.startsWith('Data and checks')).click()");
+  await until("!!document.querySelector('.pop')");
   await js("[...document.querySelectorAll('button')].find((b) => b.innerText.startsWith('Custom checks')).click()");
   await until("!!document.querySelector('.bench-dialog textarea')");
   await press('Save the check');
@@ -315,18 +322,16 @@ try {
   check('ARBITER lists the blocked sites with who and when', await until("document.querySelectorAll('.blocks tbody tr').length === 8 && /ads.trackers.io[\\s\\S]*All devices[\\s\\S]*ago/.test(document.querySelector('.blocks').innerText)"));
   await fill('.new-block input', 'https://www.example.org/x, *.example.net');
   await sleep(250);
-  await press('Block', '.new-block');
+  await press('Block for all devices', '.new-block');
   check('blocking for everybody says so first', await until("document.querySelector('.dialog-content')?.innerText.includes('any of the 12 devices')"));
   await answer('Block');
   check('two sites in one line are two rules', await until("fetch('/api/arbiter/rules').then((r) => r.json()).then((d) => d.rules.some((r) => r.ip === '*' && r.domain === 'www.example.org') && d.rules.length === 10)"));
-  await press('For all devices');
-  await until("document.querySelectorAll('.pop .picker-row').length > 5");
-  await js("[...document.querySelectorAll('.pop .picker-row')].find((b) => b.innerText.includes('cam-lobby-02')).click()");
+  await js("[...document.querySelectorAll('.choose .picker-row')].find((b) => b.innerText.includes('cam-lobby-02')).click()");
   await sleep(250);
   await fill('.new-block input', 'only.example.org');
   await sleep(250);
-  await js("document.querySelector('.pop')?.hidePopover()");
-  await press('Block', '.new-block');
+  await press('Block for cam-lobby-02', '.new-block');
+  check('the list beside it is about the chosen device', await until("[...document.querySelectorAll('.blocks tbody tr')].every((r) => /cam-lobby-02|All devices/.test(r.innerText))"));
   check('a chosen device gets a rule of its own', await until("[...document.querySelectorAll('.blocks tr')].some((r) => /only.example.org[\\s\\S]*cam-lobby-02/.test(r.innerText))"));
   await js("[...document.querySelectorAll('.blocks tr')].find((r) => r.innerText.includes('only.example.org')).querySelector('td:last-child button').click()");
   check('and is let go again', await until("fetch('/api/arbiter/rules').then((r) => r.json()).then((d) => d.rules.length === 10)"));

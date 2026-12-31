@@ -61,3 +61,5 @@ export function closesAll(vulns: Weakness[]): string {
   }
   return top;
 }
+
+export const levelOf = (cvss: number) => (cvss >= 9 ? 'critical' : cvss >= 7 ? 'high' : cvss >= 4 ? 'medium' : cvss > 0 ? 'low' : 'none');

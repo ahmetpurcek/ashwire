@@ -12,24 +12,25 @@ import { formatNum, formatSince } from '../../lib/format';
 import { useAegisEvents, useDevices } from '../../lib/live';
 import type { ArbiterRule, DeviceItem } from '../../lib/types';
 import type { ArbiterState } from '../ArbiterPage';
+import { OnlyChosen } from './ChooseDevices';
 import { useBlock } from './useBlock';
 
 /** What is blocked, for whom, and how often it was tried. */
-export function Blocks({ state, chosen, isAdmin, onPause }: { state: ArbiterState; chosen: DeviceItem[]; isAdmin: boolean; onPause: () => void }) {
+export function Blocks({ state, chosen, isAdmin, onPause, onClear }: { state: ArbiterState; chosen: DeviceItem[]; isAdmin: boolean; onPause: () => void; onClear: () => void }) {
   const { rules } = state, devices = useDevices(), events = useAegisEvents(), act = useDeviceActions(), confirm = useConfirm(), { remove } = useBlock(rules);
-  const [by, setBy] = useState<'site' | 'device'>('site'), [q, setQ] = useState(''), [only, setOnly] = useState(false), [open, setOpen] = useState<Set<string>>(new Set());
+  const [by, setBy] = useState<'site' | 'device'>('site'), [q, setQ] = useState(''), [open, setOpen] = useState<Set<string>>(new Set());
 
   const byAegis = useMemo(() => new Set(events.filter((e) => e.status === 2 && e.applied & ACT.site).map((e) => `${e.target_ip} ${e.domain.toLowerCase()}`)), [events]);
   const groups = useMemo(() => {
     const t = q.trim().toLowerCase(), ips = new Set(chosen.map((d) => d.ip)), m = new Map<string, ArbiterRule[]>();
     for (const r of rules) {
-      if (only && ips.size && r.ip !== '*' && !ips.has(r.ip)) continue;
+      if (ips.size && r.ip !== '*' && !ips.has(r.ip)) continue;
       if (t && !r.domain.includes(t) && !r.ip.includes(t) && !devices.byIp.get(r.ip)?.hostname?.toLowerCase().includes(t)) continue;
       const k = by === 'site' ? r.domain : r.ip;
       m.set(k, [...(m.get(k) ?? []), r]);
     }
     return [...m].map(([key, list]) => ({ key, list, hits: list.reduce((n, r) => n + r.hits, 0), last: Math.max(...list.map((r) => r.last_hit)) })).sort((a, b) => b.hits - a.hits || a.key.localeCompare(b.key));
-  }, [rules, by, q, only, chosen, devices]);
+  }, [rules, by, q, chosen, devices]);
 
   const last = (ts: number) => (ts ? `${formatSince(ts)} ago` : 'never');
   const note = (r: ArbiterRule) => (byAegis.has(`${r.ip} ${r.domain}`) ? 'by AEGIS, ends with its action' : undefined);
@@ -49,13 +50,7 @@ export function Blocks({ state, chosen, isAdmin, onPause }: { state: ArbiterStat
             </button>
           ))}
         </div>
-        {chosen.length > 0 && (
-          <div className="dash-chips">
-            <button type="button" className="fchip" aria-pressed={only} onClick={() => setOnly(!only)}>
-              Only the chosen {chosen.length === 1 ? 'device' : `${chosen.length} devices`}
-            </button>
-          </div>
-        )}
+        <OnlyChosen chosen={chosen} onClear={onClear} />
         {isAdmin && (
           <button type="button" className={`btn btn-sm tab-end ${state.stats.enabled ? '' : 'btn-white'}`} onClick={onPause}>
             {state.stats.enabled ? 'Pause blocking' : 'Resume blocking'}
@@ -156,7 +151,7 @@ export function Blocks({ state, chosen, isAdmin, onPause }: { state: ArbiterStat
             </LongList>
           </tbody>
         </table>
-        {!groups.length && <p className="dv-note bench-none">{rules.length ? 'No rule matches.' : 'No site is blocked.'}</p>}
+        {!groups.length && <p className="dv-note bench-none">{q ? 'No rule matches.' : chosen.length ? 'Nothing is blocked for the chosen devices.' : 'No site is blocked.'}</p>}
       </div>
     </>
   );

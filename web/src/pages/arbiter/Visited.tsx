@@ -1,15 +1,14 @@
-import { Search, X } from 'lucide-react';
+import { Search } from 'lucide-react';
 import { useEffect, useState } from 'react';
 import { ActionMenu } from '../../components/ActionMenu';
-import { devicesText } from '../../components/ConfirmContext';
 import { LongList } from '../../components/LongList';
 import { Skeleton } from '../../components/State';
 import { Who } from '../../components/Who';
-import { nameOf } from '../../lib/device';
 import { formatNum, formatSince } from '../../lib/format';
 import { useDevices } from '../../lib/live';
 import type { ArbiterObservation, ArbiterRule, DeviceItem } from '../../lib/types';
 import { useLoad } from '../../lib/useLoad';
+import { OnlyChosen } from './ChooseDevices';
 import { useBlock } from './useBlock';
 
 const SEEN = ['', 'name lookup', 'encrypted page', 'plain page', 'QUIC'];
@@ -38,11 +37,7 @@ export function Visited({ rules, chosen, isAdmin, onClear }: { rules: ArbiterRul
               {t}
             </button>
           ))}
-          {chosen.length > 0 && (
-            <button type="button" className="fchip" aria-pressed="true" onClick={onClear} aria-label="Show every device">
-              {chosen.length === 1 ? nameOf(chosen[0]) : devicesText(chosen.length)} <X size={13} aria-hidden="true" />
-            </button>
-          )}
+          <OnlyChosen chosen={chosen} onClear={onClear} />
         </div>
         <p className="secondary">{r ? `${formatNum(r.matched)} visited` : ''}</p>
         <label className="dash-search">

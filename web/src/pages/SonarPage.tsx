@@ -1,8 +1,9 @@
 import * as Dialog from '@radix-ui/react-dialog';
-import { Search, X } from 'lucide-react';
+import { ChevronDown, X } from 'lucide-react';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import type { NavKey } from '../App';
 import { devicesText } from '../components/ConfirmContext';
+import { Pop } from '../components/Pop';
 import { Severity } from '../components/Severity';
 import { Skeleton, StateView } from '../components/State';
 import { useToast } from '../components/ToastContext';
@@ -13,13 +14,13 @@ import { formatNum, formatSince } from '../lib/format';
 import { useDevices } from '../lib/live';
 import { useOpenDevice } from '../lib/openDevice';
 import { readRoute, replaceParam } from '../lib/route';
-import { LIMIT_TEXT, byDanger, closesAll, isSure, plain, useScanProgress, type ScanPort, type ScanState } from '../lib/scans';
+import { LIMIT_TEXT, byDanger, closesAll, isSure, levelOf, plain, useScanProgress, type ScanPort, type ScanState } from '../lib/scans';
 import type { SonarAuditFinding, SonarTargetDetail, SystemStatus } from '../lib/types';
 import { useLoad } from '../lib/useLoad';
 import { Checks } from './sonar/Checks';
+import { Network } from './sonar/Network';
 import { ScanBar } from './sonar/ScanBar';
 
-const levelOf = (cvss: number) => (cvss >= 9 ? 'critical' : cvss >= 7 ? 'high' : cvss >= 4 ? 'medium' : cvss > 0 ? 'low' : 'none');
 
 const worst = (p: ScanPort) => p.vulns.reduce((a, b) => (b.cvss > a.cvss ? b : a), p.vulns[0]);
 const protocol = (p: ScanPort) => (p.method?.startsWith('udp') ? 'udp' : p.method === 'ip-proto' ? 'ip' : 'tcp');
@@ -36,20 +37,17 @@ export function SonarPage({ status, isAdmin, onNavigate }: { status: SystemStatu
   const state = useLoad<ScanState>('/api/sonar/results', { on: ['sonar_progress'], every: 15, gap: 1 }), s = state.data;
   const audit = useLoad<{ findings: SonarAuditFinding[] }>('/api/sonar/findings', { on: ['sonar_progress'], every: 20, gap: 3 });
   const probes = useLoad<{ probes: unknown[] }>('/api/sonar/probes');
-  const [q, setQ] = useState(''), [tab, setTab] = useState<'all' | 'vuln' | 'findings'>('all'), [port, setPort] = useState(''), [checks, setChecks] = useState(false), [wish, setWish] = useState('');
+  const [picked, setPicked] = useState<Set<string>>(new Set()), [extra, setExtra] = useState(''), [tab, setTab] = useState<'all' | 'vuln' | 'findings'>('all'), [port, setPort] = useState(''), [checks, setChecks] = useState(false);
   const file = useRef<HTMLInputElement>(null);
   const name = (ip: string) => {
     const d = devices.byIp.get(ip);
     return d ? nameOf(d) : ip;
   };
 
-  const list = useMemo(() => {
-    const t = q.trim().toLowerCase();
-    return (s?.targets ?? [])
-      .filter((x) => !t || x.target_ip.includes(t) || devices.byIp.get(x.target_ip)?.hostname?.toLowerCase().includes(t))
-      .sort((a, b) => Number(b.is_scanning) - Number(a.is_scanning) || b.crit_vulns - a.crit_vulns || b.max_cvss - a.max_cvss || b.total_vulns - a.total_vulns || b.open_count - a.open_count || a.target_ip.localeCompare(b.target_ip, 'en', { numeric: true }));
-  }, [s, q, devices]);
-  const known = s?.targets.find((x) => x.target_ip === at), ip = known?.target_ip ?? list[0]?.target_ip ?? '', now = s?.targets.find((x) => x.target_ip === ip);
+  const targets = useMemo(() => new Map((s?.targets ?? []).map((t) => [t.target_ip, t])), [s]);
+  /* what needs a look first, when no device is named in the address */
+  const first = useMemo(() => [...targets.values()].sort((a, b) => Number(b.is_scanning) - Number(a.is_scanning) || b.crit_vulns - a.crit_vulns || b.max_cvss - a.max_cvss || b.total_vulns - a.total_vulns || b.open_count - a.open_count)[0]?.target_ip ?? '', [targets]);
+  const known = s?.targets.find((x) => x.target_ip === at), ip = known?.target_ip ?? first, now = s?.targets.find((x) => x.target_ip === ip);
   const detail = useLoad<SonarTargetDetail>(ip ? `/api/sonar/results?ip=${encodeURIComponent(ip)}` : '', { on: now?.is_scanning ? ['sonar_progress'] : [], every: now?.is_scanning ? 0 : 30, gap: 1 }), d = detail.data;
   /* the last ports appear with the end of the scan, not with its progress */
   const mark = now && `${now.is_scanning}${now.open_count}/${now.total_vulns}`, again = detail.reload;
@@ -65,12 +63,15 @@ export function SonarPage({ status, isAdmin, onNavigate }: { status: SystemStatu
     setPort('');
   };
 
+  /* somebody came here to scan this device, and it has no result yet */
+  const wanted = s && !known && devices.byIp.has(at) ? at : '';
+  useEffect(() => {
+    if (wanted) setPicked(new Set([wanted]));
+  }, [wanted]);
+
   const dev = devices.byIp.get(ip), holes = bad.reduce((n, p) => n + p.vulns.length, 0);
   if (!s) return state.error ? <StateView kind="error" title="The scans did not load" action={<button type="button" className="btn btn-white" onClick={state.reload}>Try again</button>}>{state.error}</StateView> : <Skeleton rows={9} />;
   const running = Boolean(progress?.running || s.running), demo = Boolean(status?.demo_mode), rules = s.cve_rules + s.cve_user_rules;
-
-  const targets = new Map(s.targets.map((t) => [t.target_ip, t])), tiles = [...devices.list.map((x) => x.ip), ...s.targets.map((t) => t.target_ip).filter((x) => !devices.byIp.has(x))];
-  const never = devices.list.filter((x) => !targets.has(x.ip)).length;
 
   return (
     <div className="deck sonar">
@@ -86,11 +87,11 @@ export function SonarPage({ status, isAdmin, onNavigate }: { status: SystemStatu
                 {d.actual_pps ? `, ${Math.round(d.actual_pps)} packets/s` : ''}
               </>
             ) : (
-              !ip && 'Choose devices and press Scan, or import a report.'
+              !ip && 'Tick devices below and press Scan, or import a report.'
             )}
           </p>
         </div>
-        <ScanBar first={wish ? [wish] : /^[0-9a-fA-F:.]{3,45}$/.test(at) && devices.byIp.has(at) && !known ? [at] : []} scanned={new Map([...targets].map(([x, t]) => [x, `${t.open_count} open${t.total_vulns ? `, ${t.total_vulns} CVE` : ''}`]))} running={running} progress={progress} isAdmin={isAdmin} demo={demo} />
+        <ScanBar targets={[...picked, ...extra.split(/[\s,;]+/).filter(Boolean)]} running={running} progress={progress} isAdmin={isAdmin} demo={demo} />
         {[...(d?.limits ?? []).map((l) => LIMIT_TEXT[l]), d?.cancelled && `The scan was stopped after ${d.total_scanned} ports. The others are not known.`, (d?.results_overflow ?? 0) > 0 && `${d!.results_overflow} more ports answered than can be kept. Scan smaller ranges to see them.`].filter(Boolean).map((t) => (
           <p key={String(t)} className="dv-warn">
             {t}
@@ -98,80 +99,36 @@ export function SonarPage({ status, isAdmin, onNavigate }: { status: SystemStatu
         ))}
       </section>
 
-        <section className="panel" aria-label="Targets">
-          <header className="bench-head">
-            <h3>Network</h3>
-            <p className="secondary">
-              {s.target_count} scanned{never > 0 && `, ${never} never`}
-            </p>
-          </header>
-          <div className="wall" data-few={tiles.length <= 60 || undefined} role="group" aria-label="Every device, by its worst hole">
-            {tiles.map((x) => {
-              const t = targets.get(x), l = t ? levelOf(t.max_cvss) : 'never';
-              return <button key={x} type="button" data-l={l} data-scan={t?.is_scanning || undefined} aria-pressed={x === ip} title={`${name(x)}: ${!t ? 'never scanned. Click to choose it for a scan' : t.total_vulns ? `${t.total_vulns} CVE, the worst ${t.max_cvss.toFixed(1)}` : 'no known hole'}`} aria-label={`${name(x)}, ${l}`} onClick={() => (t ? pick(x) : setWish(x))} />;
-            })}
-          </div>
-          {s.targets.length > 6 && (
-            <label className="dash-search">
-              <Search size={14} aria-hidden="true" />
-              <input value={q} onChange={(e) => setQ(e.target.value)} placeholder="Find a target" aria-label="Find a target" spellCheck={false} />
-            </label>
-          )}
-          <div className="targets" role="listbox" aria-label="Targets">
-            {list.map((t) => {
-              const x = devices.byIp.get(t.target_ip), done = (t.total_scanned / Math.max(1, t.total_target_ports)) * 100;
-              return (
-                <button key={t.target_ip} type="button" role="option" aria-selected={ip === t.target_ip} className="target" onClick={() => pick(t.target_ip)}>
-                  {x ? <img className="dev-pic" src={pictureOf(x)} alt="" width={34} height={34} loading="lazy" /> : <span className="dev-pic inbox-net" aria-hidden="true">IP</span>}
-                  <span className="target-name">
-                    <b className="truncate">{name(t.target_ip)}</b>
-                    <small>
-                      {t.open_count} open{t.is_scanning ? `, ${Math.round(done)}%` : t.cancelled ? ', stopped early' : t.limits.length || t.results_overflow ? ', limited' : `, ${t.scan_type}`}
-                    </small>
-                  </span>
-                  <span className="target-cve">
-                    {t.total_vulns > 0 ? (
-                      <>
-                        <Severity level={levelOf(t.max_cvss)} word={false} />
-                        <span>
-                          <b>{t.max_cvss.toFixed(1)}</b>
-                          <small>{t.total_vulns} CVE{t.crit_vulns > 0 && <i className="crit">, {t.crit_vulns} crit</i>}</small>
-                        </span>
-                      </>
-                    ) : (
-                      !t.is_scanning && <small>clean</small>
-                    )}
-                  </span>
-                  {t.is_scanning && (
-                    <span className="risk-bar">
-                      <i style={{ width: `${done}%` }} />
-                    </span>
-                  )}
-                </button>
-              );
-            })}
-            {!list.length && s.targets.length > 0 && <p className="dv-note bench-none">No target matches.</p>}
-          </div>
+        <Network targets={targets} open={ip} onOpen={pick} picked={picked} setPicked={setPicked} extra={extra} setExtra={setExtra} isAdmin={isAdmin}>
           <footer className="cve-data">
-            <p title={`${rules} built-in rules, ${s.nvd_rules} from NVD, ${s.kev_count} used in attacks (CISA KEV)`}>
-              {s.cve_updating ? s.cve_update_msg || 'The CVE data is being updated' : !(rules + s.nvd_rules) ? 'No CVE data: nothing can be compared' : `CVE data: ${formatNum(rules)} rules, ${formatNum(s.nvd_rules)} NVD, ${s.kev_count} KEV, ${s.cve_updated ? `${formatSince(s.cve_updated)} old` : 'a sample, never updated'}`}
-            </p>
-            {isAdmin && (
-              <div className="tools-row">
-                <button type="button" className="btn btn-sm" disabled={s.cve_updating || demo} title={demo ? 'Not in the demo network' : undefined} onClick={() => void act.run(() => api.post('/api/sonar/cve/update'), 'The CVE data is being updated')}>
-                  {s.cve_updating ? 'Updating' : 'Update CVEs'}
-                </button>
-                <button type="button" className="btn btn-sm" title="Reads the CVE data again and compares all results" onClick={() => void act.run(() => api.post('/api/sonar/cve/reload'), 'All results were compared again')}>
-                  Reload
-                </button>
-                <button type="button" className="btn btn-sm" onClick={() => file.current?.click()} title="A report of Nmap, Masscan or Nessus">
-                  Import
-                </button>
-                <button type="button" className="btn btn-sm" onClick={() => setChecks(true)}>
-                  Custom checks ({probes.data?.probes.length ?? 0})
-                </button>
-              </div>
-            )}
+            <p>{s.cve_updating ? 'Updating the CVE data' : !(rules + s.nvd_rules) ? 'No CVE data' : s.cve_updated ? `CVE data, ${formatSince(s.cve_updated)} old` : 'CVE data: a sample, never updated'}</p>
+            <Pop title="CVE data, import and own checks" wide={400} label={<>Data and checks <ChevronDown size={14} aria-hidden="true" /></>}>
+              {() => (
+                <div className="pop-body">
+                  <section>
+                    <p title={`${rules} built-in rules, ${s.nvd_rules} from NVD, ${s.kev_count} used in attacks (CISA KEV)`}>
+                      {s.cve_updating ? s.cve_update_msg || 'The CVE data is being updated' : !(rules + s.nvd_rules) ? 'No CVE data: nothing can be compared' : `CVE data: ${formatNum(rules)} rules, ${formatNum(s.nvd_rules)} NVD, ${s.kev_count} KEV, ${s.cve_updated ? `${formatSince(s.cve_updated)} old` : 'a sample, never updated'}`}
+                    </p>
+                    {isAdmin && (
+                      <div className="tools-row">
+                        <button type="button" className="btn btn-sm" disabled={s.cve_updating || demo} title={demo ? 'Not in the demo network' : undefined} onClick={() => void act.run(() => api.post('/api/sonar/cve/update'), 'The CVE data is being updated')}>
+                          {s.cve_updating ? 'Updating' : 'Update CVEs'}
+                        </button>
+                        <button type="button" className="btn btn-sm" title="Reads the CVE data again and compares all results" onClick={() => void act.run(() => api.post('/api/sonar/cve/reload'), 'All results were compared again')}>
+                          Reload
+                        </button>
+                        <button type="button" className="btn btn-sm" onClick={() => file.current?.click()} title="A report of Nmap, Masscan or Nessus">
+                          Import
+                        </button>
+                        <button type="button" className="btn btn-sm" onClick={() => setChecks(true)}>
+                          Custom checks ({probes.data?.probes.length ?? 0})
+                        </button>
+                      </div>
+                    )}
+                  </section>
+                </div>
+              )}
+            </Pop>
             <input
               ref={file}
               type="file"
@@ -190,7 +147,7 @@ export function SonarPage({ status, isAdmin, onNavigate }: { status: SystemStatu
               }}
             />
           </footer>
-        </section>
+        </Network>
 
         <section className="panel" aria-label={`Ports of ${name(ip)}`}>
           <header className="bench-head">

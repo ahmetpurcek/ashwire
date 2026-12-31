@@ -1,7 +1,6 @@
 import { ChevronDown } from 'lucide-react';
-import { useEffect, useState } from 'react';
+import { useState } from 'react';
 import { devicesText, useConfirm } from '../../components/ConfirmContext';
-import { DevicePicker } from '../../components/DevicePicker';
 import { Pop } from '../../components/Pop';
 import { useDeviceActions } from '../../lib/actions';
 import { api } from '../../lib/api';
@@ -9,7 +8,6 @@ import { formatNum } from '../../lib/format';
 import type { Progress } from '../../lib/scans';
 import { nameOf } from '../../lib/device';
 import { useDevices } from '../../lib/live';
-import type { DeviceItem } from '../../lib/types';
 
 const PORTS = [['top100', 'Top 100'], ['range', 'Range'], ['custom', 'List'], ['all', 'All']] as const;
 const WAYS: Array<[number, string, string]> = [
@@ -25,21 +23,14 @@ const WAYS: Array<[number, string, string]> = [
   [9, 'IP protocols', 'Which protocols the device speaks at all.'],
 ];
 
-/** A scan as one sentence: whom, which ports, how, and go. */
-export function ScanBar({ first, scanned, running, progress, isAdmin, demo }: { first: string[]; /** what the last scan of a device found, in a few words */
-  scanned: Map<string, string>; running: boolean; progress: Progress | null; isAdmin: boolean; demo: boolean }) {
+/** A scan as one sentence: which ports, how, and go. Whom is chosen in the list. */
+export function ScanBar({ targets, running, progress, isAdmin, demo }: { /** addresses and ranges, chosen in the list */ targets: string[]; running: boolean; progress: Progress | null; isAdmin: boolean; demo: boolean }) {
   const { run } = useDeviceActions(), confirm = useConfirm(), devices = useDevices();
-  const [picked, setPicked] = useState<Set<string>>(new Set(first)), [shown, setShown] = useState<DeviceItem[]>([]), [extra, setExtra] = useState('');
   const [ports, setPorts] = useState<(typeof PORTS)[number][0]>('top100'), [range, setRange] = useState(['1', '1024']), [list, setList] = useState('22,80,443,445,3306,5432,6379,8080');
   const [audit, setAudit] = useState(true), [versions, setVersions] = useState(true), [way, setWay] = useState(1), [pace, setPace] = useState(3), [oneByOne, setOneByOne] = useState(false);
   const [n, setN] = useState({ min_rate: '', max_rate: '', jitter: '', retransmits: '', ttl_min: '48', ttl_max: '128', decoys: '0' });
   const [mac, setMac] = useState(false), [frag, setFrag] = useState(false), [adapt, setAdapt] = useState(true), [busy, setBusy] = useState(false);
-  const key = first.join();
-  useEffect(() => {
-    if (key) setPicked(new Set(key.split(',')));
-  }, [key]);
-
-  const others = extra.split(/[\s,;]+/).filter(Boolean), total = picked.size + others.length, fresh = shown.filter((d) => !scanned.has(d.ip));
+  const total = targets.length;
   const loud = Number(n.decoys) > 0 || mac || frag || pace > 3;
 
   async function start() {
@@ -56,7 +47,7 @@ export function ScanBar({ first, scanned, running, progress, isAdmin, demo }: { 
     await run(
       () =>
         api.post('/api/sonar/scan', {
-          targets: [...picked, ...others].join(','),
+          targets: targets.join(','),
           ports: ports === 'top100' ? 'top100' : ports === 'all' ? '1-65535' : ports === 'range' ? range.join('-') : list.trim(),
           type: way, audit, service_detect: versions, timing: pace, sequential: oneByOne, mac_spoof: mac, fragment_ip: frag, adaptive_timeout: adapt,
           ttl_min: Number(n.ttl_min) || 48, ttl_max: Number(n.ttl_max) || 128, decoys: Math.min(16, Number(n.decoys) || 0), ...num,
@@ -79,7 +70,7 @@ export function ScanBar({ first, scanned, running, progress, isAdmin, demo }: { 
     </label>
   );
 
-  const one = picked.size === 1 && !others.length ? devices.byIp.get([...picked][0]) : undefined, portText = ports === 'top100' ? 'Top 100 ports' : ports === 'all' ? 'All ports' : ports === 'range' ? `Ports ${range.join(' to ')}` : `${list.split(',').filter(Boolean).length} ports`;
+  const one = total === 1 ? devices.byIp.get(targets[0]) : undefined, whom = one ? nameOf(one) : total === 1 ? targets[0] : `${total} targets`, portText = ports === 'top100' ? 'Top 100 ports' : ports === 'all' ? 'All ports' : ports === 'range' ? `Ports ${range.join(' to ')}` : `${list.split(',').filter(Boolean).length} ports`;
   const down = <ChevronDown size={14} aria-hidden="true" />;
 
   return (
@@ -91,47 +82,6 @@ export function ScanBar({ first, scanned, running, progress, isAdmin, demo }: { 
         void start();
       }}
     >
-      <Pop
-        title="Whom to scan"
-        wide={560}
-        label={
-          <>
-            {one ? nameOf(one) : total ? `${total} targets` : 'Choose devices'} {down}
-          </>
-        }
-      >
-        {() => (
-          <div className="pop-picker tall">
-            <DevicePicker
-              many
-              chosen={picked}
-              onShown={setShown}
-              onChoose={(d) =>
-                setPicked((p) => {
-                  const next = new Set(p);
-                  if (!next.delete(d.ip)) next.add(d.ip);
-                  return next;
-                })
-              }
-              note={(d) => <small className="picker-note" data-dim={!scanned.has(d.ip) || undefined}>{scanned.get(d.ip) ?? 'never scanned'}</small>}
-            />
-            <div className="tools-row">
-              <button type="button" className="btn btn-sm" onClick={() => setPicked(new Set([...picked, ...shown.map((d) => d.ip)]))}>
-                All {shown.length}
-              </button>
-              {fresh.length > 0 && fresh.length < shown.length && (
-                <button type="button" className="btn btn-sm" onClick={() => setPicked(new Set(fresh.map((d) => d.ip)))}>
-                  Never scanned {fresh.length}
-                </button>
-              )}
-              <button type="button" className="btn btn-sm" disabled={!picked.size} onClick={() => setPicked(new Set())}>
-                Clear
-              </button>
-            </div>
-            <input className="input" value={extra} onChange={(e) => setExtra(e.target.value)} placeholder="Extra: 10.0.0.5, 10.0.0.0/24, 10.0.0.10-20" aria-label="Extra targets" title="Scan only what belongs to you or what you were asked to scan" spellCheck={false} />
-          </div>
-        )}
-      </Pop>
       <Pop
         title="Ports and checks"
         label={
@@ -218,7 +168,7 @@ export function ScanBar({ first, scanned, running, progress, isAdmin, demo }: { 
       {isAdmin && (
         <>
           <button type="submit" className="btn btn-sm btn-white scan-go" disabled={running || busy || demo || !total} title={demo ? 'The demo devices do not exist, so nothing can be scanned' : undefined}>
-            {running ? 'Scanning' : `Scan${loud ? '…' : ''}`}
+            <span className="truncate">{running ? 'Scanning' : total ? `Scan ${whom}${loud ? '…' : ''}` : 'Scan'}</span>
           </button>
           {running && (
             <button type="button" className="btn btn-sm" onClick={() => void run(() => api.del('/api/sonar/scan'), 'Scan stopped. What it found stays')}>
@@ -235,7 +185,7 @@ export function ScanBar({ first, scanned, running, progress, isAdmin, demo }: { 
           </span>
         </span>
       )}
-      {demo && <span className="scan-now">Scans are off in the demo</span>}
+      {demo ? <span className="scan-now">Scans are off in the demo</span> : isAdmin && !total && !running && <span className="scan-now">Tick devices in the list first</span>}
     </form>
   );
 }

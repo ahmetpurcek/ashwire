@@ -1,8 +1,7 @@
-import { ChevronDown } from 'lucide-react';
+import { X } from 'lucide-react';
 import { useState } from 'react';
 import { devicesText } from '../../components/ConfirmContext';
 import { DevicePicker } from '../../components/DevicePicker';
-import { Pop } from '../../components/Pop';
 import { nameOf } from '../../lib/device';
 import type { ArbiterRateLimit, ArbiterRule, DeviceItem } from '../../lib/types';
 
@@ -16,12 +15,13 @@ export interface Choice {
   limits: ArbiterRateLimit[];
 }
 
-/** The devices to choose from, with what is in force for each. The choice stays from one tab to the next. */
+/** The same list in every tab: what stands beside it is about the chosen devices, or about all. */
 export function ChooseDevices({ picked, setPicked, rules, limits }: Choice) {
   const [shown, setShown] = useState<DeviceItem[]>([]), count = new Map<string, number>(), slow = new Map(limits.map((l) => [l.ip, l]));
   for (const r of rules) count.set(r.ip, (count.get(r.ip) ?? 0) + 1);
   return (
-    <>
+    <section className="panel choose" aria-label="Devices">
+      <h3>Devices</h3>
       <DevicePicker
         many
         chosen={picked}
@@ -45,31 +45,18 @@ export function ChooseDevices({ picked, setPicked, rules, limits }: Choice) {
         <button type="button" className="btn btn-sm" disabled={!picked.size} onClick={() => setPicked(() => new Set())}>
           Clear
         </button>
-        <span className="secondary">{picked.size ? `${picked.size} chosen` : 'none chosen'}</span>
+        <span className="secondary">{picked.size ? `${picked.size} chosen` : 'none chosen: all'}</span>
       </div>
-    </>
+    </section>
   );
 }
 
-/** The same choice behind a button. */
-export function Whom({ choice, className = 'btn' }: { choice: Choice; className?: string }) {
-  const { chosen } = choice;
+/** Says that the list beside it shows only the chosen devices, and ends that. */
+export function OnlyChosen({ chosen, onClear }: { chosen: DeviceItem[]; onClear: () => void }) {
+  if (!chosen.length) return null;
   return (
-    <Pop
-      title="For which devices"
-      className={className}
-      wide={520}
-      label={
-        <>
-          For {!chosen.length ? 'all devices' : chosen.length === 1 ? nameOf(chosen[0]) : devicesText(chosen.length)} <ChevronDown size={14} aria-hidden="true" />
-        </>
-      }
-    >
-      {() => (
-        <div className="pop-picker tall">
-          <ChooseDevices {...choice} />
-        </div>
-      )}
-    </Pop>
+    <button type="button" className="fchip" aria-pressed="true" onClick={onClear} aria-label="Show every device">
+      {chosen.length === 1 ? nameOf(chosen[0]) : devicesText(chosen.length)} <X size={13} aria-hidden="true" />
+    </button>
   );
 }

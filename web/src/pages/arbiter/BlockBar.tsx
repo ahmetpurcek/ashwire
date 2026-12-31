@@ -1,5 +1,5 @@
 import { ChevronDown } from 'lucide-react';
-import { useState, type ReactNode } from 'react';
+import { useState } from 'react';
 import { devicesText } from '../../components/ConfirmContext';
 import { Pop } from '../../components/Pop';
 import { useDeviceActions } from '../../lib/actions';
@@ -11,7 +11,7 @@ import type { ArbiterState } from '../ArbiterPage';
 import { useBlock } from './useBlock';
 
 /** Block these sites, for these devices, in this way. */
-export function BlockBar({ state, chosen, children }: { state: ArbiterState; chosen: DeviceItem[]; children: ReactNode }) {
+export function BlockBar({ state, chosen }: { state: ArbiterState; chosen: DeviceItem[] }) {
   const { rules, stats } = state, act = useDeviceActions(), { block } = useBlock(rules);
   const [text, setText] = useState(''), [mode, setMode] = useState(3), [sink, setSink] = useState(stats.sinkhole_ip), [busy, setBusy] = useState(false);
   const sites = sitesOf(text), wrong = sites.filter((x) => !isSite(x)), who = chosen.length === 0 ? 'all devices' : chosen.length === 1 ? nameOf(chosen[0]) : devicesText(chosen.length);
@@ -28,7 +28,6 @@ export function BlockBar({ state, chosen, children }: { state: ArbiterState; cho
       <label className="dash-search" data-bad={wrong.length > 0}>
         <input value={text} onChange={(e) => setText(e.target.value)} placeholder="Block a site: instagram.com, *.youtube.com, *tiktok*" aria-label="Sites to block" spellCheck={false} />
       </label>
-      {children}
       <Pop
         title="How to block"
         className="btn"
@@ -67,8 +66,8 @@ export function BlockBar({ state, chosen, children }: { state: ArbiterState; cho
           </div>
         )}
       </Pop>
-      <button type="submit" className="btn btn-white" title={`Block for ${who}`} disabled={busy || !sites.length || wrong.length > 0 || rules.length >= stats.max_rules}>
-        Block
+      <button type="submit" className="btn btn-white" disabled={busy || !sites.length || wrong.length > 0 || rules.length >= stats.max_rules}>
+        Block for {who}
       </button>
       {wrong.length > 0 && <p className="dv-warn">{wrong[0]} is not a site. Write a name such as example.com, or a pattern with stars.</p>}
     </form>

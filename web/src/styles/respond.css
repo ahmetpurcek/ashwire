@@ -301,23 +301,27 @@ button.who:not(:disabled):hover b {
 .new-limit {
   flex: none;
   display: flex;
-  flex-direction: column;
-  gap: 9px;
-  padding: 15px 0 0;
-  border-top: 1px solid var(--glass-border);
+  flex-wrap: wrap;
+  align-items: flex-end;
+  gap: 10px;
+  padding: 18px 20px 16px;
+  border-bottom: 1px solid var(--glass-border);
 }
 
-.limit-row {
-  display: grid;
-  grid-template-columns: 1fr 1fr;
-  gap: 9px;
+.new-limit .chip-group {
+  flex-basis: 100%;
 }
 
-.limit-row .btn {
-  grid-column: 1 / -1;
+.new-limit .policy-field {
+  flex: 0 1 170px;
+}
+
+.new-limit .btn-white {
+  height: 40px;
 }
 
 .new-limit > p {
+  flex: 1 1 220px;
   font-size: 13px;
 }
 

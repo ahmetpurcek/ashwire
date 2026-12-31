@@ -1,3 +1,4 @@
+import { Search } from 'lucide-react';
 import { useState } from 'react';
 import { devicesText } from '../../components/ConfirmContext';
 import { LongList } from '../../components/LongList';
@@ -11,6 +12,7 @@ import { useAegisEvents, useDevices } from '../../lib/live';
 import type { ArbiterRateLimit, DeviceItem } from '../../lib/types';
 import { SPEEDS } from '../../lib/speeds';
 import { Left } from '../../shell/Interventions';
+import { OnlyChosen } from './ChooseDevices';
 
 const set = (ip: string, d: number, u: number) => api.post<PolicyReply>('/api/arbiter/ratelimits', { ip, down_kbps: d, up_kbps: u });
 const speed = (k: number) => (!k ? 'no limit' : k < 1000 ? `${k} kbit/s` : `${Number((k / 1000).toFixed(1))} Mbit/s`);
@@ -18,11 +20,20 @@ const speed = (k: number) => (!k ? 'no limit' : k < 1000 ? `${k} kbit/s` : `${Nu
 const now = (d: DeviceItem) => [d.bps_in && `${formatRate(d.bps_in)}/s in`, d.bps_out && `${formatRate(d.bps_out)}/s out`].filter(Boolean).join(', ') || 'nothing';
 
 /** Who is held to which speed. */
-export function Limits({ limits, error, isAdmin }: { limits: ArbiterRateLimit[]; error?: string; isAdmin: boolean }) {
-  const devices = useDevices(), events = useAegisEvents(), act = useDeviceActions();
+export function Limits({ limits, chosen, error, isAdmin, onClear }: { limits: ArbiterRateLimit[]; chosen: DeviceItem[]; error?: string; isAdmin: boolean; onClear: () => void }) {
+  const devices = useDevices(), events = useAegisEvents(), act = useDeviceActions(), [q, setQ] = useState('');
+  const t = q.trim().toLowerCase(), ips = new Set(chosen.map((d) => d.ip)), list = limits.filter((l) => (!ips.size || ips.has(l.ip)) && (!t || l.ip.includes(t) || devices.byIp.get(l.ip)?.hostname?.toLowerCase().includes(t)));
   return (
     <>
       {error && <p className="dv-note bench-none" role="alert">{error}</p>}
+      <div className="tab-head">
+        <label className="dash-search">
+          <Search size={15} aria-hidden="true" />
+          <input value={q} onChange={(e) => setQ(e.target.value)} placeholder="Device" aria-label="Search the limits" spellCheck={false} />
+        </label>
+        <OnlyChosen chosen={chosen} onClear={onClear} />
+        <p className="secondary">{list.length} limited</p>
+      </div>
       <div className="bench-table">
         <table className="tbl roomy">
           <thead>
@@ -36,7 +47,7 @@ export function Limits({ limits, error, isAdmin }: { limits: ArbiterRateLimit[];
             </tr>
           </thead>
           <tbody>
-            <LongList items={limits} colSpan={6}>
+            <LongList items={list} colSpan={6}>
               {(l) => {
                 const d = devices.byIp.get(l.ip), e = events.find((x) => x.status === 2 && x.target_ip === l.ip && x.applied & ACT.limit);
                 return (
@@ -75,13 +86,13 @@ export function Limits({ limits, error, isAdmin }: { limits: ArbiterRateLimit[];
             </LongList>
           </tbody>
         </table>
-        {!limits.length && <p className="dv-note bench-none">No device is limited.</p>}
+        {!list.length && <p className="dv-note bench-none">{q ? 'No limit matches.' : chosen.length ? 'The chosen devices have their full speed.' : 'No device is limited.'}</p>}
       </div>
     </>
   );
 }
 
-/** How fast the chosen devices may be. Stands under the list they are chosen from. */
+/** How fast the chosen devices may be. */
 export function LimitForm({ chosen }: { chosen: DeviceItem[] }) {
   const act = useDeviceActions(), [down, setDown] = useState('10000'), [up, setUp] = useState('2000'), who = chosen.length === 1 ? nameOf(chosen[0]) : devicesText(chosen.length);
   return (
@@ -108,7 +119,6 @@ export function LimitForm({ chosen }: { chosen: DeviceItem[] }) {
             </button>
           ))}
         </div>
-        <div className="limit-row">
           <label className="policy-field">
             Download, kbit/s
             <input className="input" type="number" min={0} max={100000000} value={down} onChange={(e) => setDown(e.target.value)} />
@@ -120,8 +130,7 @@ export function LimitForm({ chosen }: { chosen: DeviceItem[] }) {
           <button type="submit" className="btn btn-white" disabled={!chosen.length || !(Number(down) || Number(up))}>
             {chosen.length ? `Limit ${who}` : 'Limit the speed'}
           </button>
-        </div>
-        <p className="secondary">{chosen.length ? '0 means no limit in that direction. A limit that a device has already is replaced.' : 'Choose devices above first.'}</p>
+        <p className="secondary">{chosen.length ? '0 means no limit in that direction. A limit that a device has already is replaced.' : 'Choose devices on the left first.'}</p>
       </form>
   );
 }

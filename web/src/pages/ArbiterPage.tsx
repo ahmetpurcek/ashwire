@@ -11,10 +11,10 @@ import { useDevices } from '../lib/live';
 import { useLoad } from '../lib/useLoad';
 import { BlockBar } from './arbiter/BlockBar';
 import { Blocks } from './arbiter/Blocks';
+import { ChooseDevices, type Choice } from './arbiter/ChooseDevices';
 import { LimitForm, Limits } from './arbiter/Limits';
 import { RouterDns } from './arbiter/RouterDns';
 import { Visited } from './arbiter/Visited';
-import { ChooseDevices, Whom, type Choice } from './arbiter/Whom';
 
 export interface ArbiterState {
   stats: {
@@ -63,6 +63,7 @@ export function ArbiterPage({ isAdmin, onNavigate }: { isAdmin: boolean; onNavig
     await act.run(() => api.post('/api/arbiter/toggle', { enabled: !st.enabled }), st.enabled ? 'Site blocks are paused' : 'Site blocks are in force again');
   }
 
+  const all = () => setPicked(new Set());
   const choice: Choice = { picked, setPicked, chosen, rules, limits }, n: Record<string, number> = { '': rules.length, limits: limits.length };
 
   return (
@@ -84,39 +85,27 @@ export function ArbiterPage({ isAdmin, onNavigate }: { isAdmin: boolean; onNavig
         </nav>
       </section>
 
-      {tab === '' && (
-        <section className="panel" aria-label="Blocked sites">
-          {isAdmin && (
-            <BlockBar state={s} chosen={chosen}>
-              <Whom choice={choice} />
-            </BlockBar>
-          )}
-          <Blocks state={s} chosen={chosen} isAdmin={isAdmin} onPause={() => void pause()} />
-        </section>
-      )}
-      {tab === 'visited' && (
+      {/* Three tabs, one layout: devices on the left, on the right what to do, and what is so. */}
+      {tab !== 'router' && (
         <div className="with-devices">
-          <section className="panel choose" aria-label="Devices">
-            <h3>Whose sites</h3>
-            <ChooseDevices {...choice} />
-          </section>
-          <section className="panel" aria-label="Visited sites">
-            <Visited rules={rules} chosen={chosen} isAdmin={isAdmin} onClear={() => setPicked(new Set())} />
-          </section>
-        </div>
-      )}
-      {tab === 'limits' && (
-        <div className={isAdmin ? 'with-devices' : 'with-devices alone'}>
-          {isAdmin && (
-            <section className="panel choose" aria-label="Devices">
-              <h3>Slow down</h3>
-              <ChooseDevices {...choice} />
-              <LimitForm chosen={chosen} />
+          <ChooseDevices {...choice} />
+          {tab === '' && (
+            <section className="panel" aria-label="Blocked sites">
+              {isAdmin && <BlockBar state={s} chosen={chosen} />}
+              <Blocks state={s} chosen={chosen} isAdmin={isAdmin} onPause={() => void pause()} onClear={all} />
             </section>
           )}
-          <section className="panel arb-limits" aria-label="Speed limits">
-            <Limits limits={limits} error={caps.error} isAdmin={isAdmin} />
-          </section>
+          {tab === 'visited' && (
+            <section className="panel" aria-label="Visited sites">
+              <Visited rules={rules} chosen={chosen} isAdmin={isAdmin} onClear={all} />
+            </section>
+          )}
+          {tab === 'limits' && (
+            <section className="panel arb-limits" aria-label="Speed limits">
+              {isAdmin && <LimitForm chosen={chosen} />}
+              <Limits limits={limits} chosen={chosen} error={caps.error} isAdmin={isAdmin} onClear={all} />
+            </section>
+          )}
         </div>
       )}
       {tab === 'router' && (
