@@ -1686,7 +1686,7 @@ static void dissect_kerberos(PacketRecord *pkt, const u_char *data, int len, int
     add_layer(pkt, LAYER_KERBEROS, "Kerberos", pkt->info, base_off, len,
               "Message: %s (tag 0x%02x)\nEncryption: %s\nLength: %d",
               name, tag,
-              rc4 ? "etype 23 (RC4-HMAC)" : (aes ? "AES" : "okunamadi/bilinmiyor"),
+              rc4 ? "etype 23 (RC4-HMAC)" : (aes ? "AES" : "not readable"),
               len);
 }
 

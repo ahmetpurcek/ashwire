@@ -62,7 +62,7 @@ typedef enum {
 /* Tek bir olay kaydi (ring buffer elemani). */
 typedef struct {
     time_t           ts;                        /* olayin duvar saati zamani */
-    char             resolved_ip[MAX_IP_LEN];   /* olayin hedef IP'si (pkt->dst_ip) */
+    char             resolved_ip[MAX_IP_LEN];   /* olayin hedef IP'si; DNS sorgusunda bos */
     ArbiterObsMethod method;
 } ArbiterObsEvent;
 

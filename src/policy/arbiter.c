@@ -1911,7 +1911,8 @@ void arbiter_observe(const PacketRecord *pkt) {
 
     /* Gozlem kaydi */
     platform_mutex_lock(&dc_lock);
-    dc_note_obs(victim, pkt->app_domain, pkt->domain_kind, matched, pkt->dst_ip,
+    /* the address a lookup goes to is the name server, not the site */
+    dc_note_obs(victim, pkt->app_domain, pkt->domain_kind, matched, pkt->domain_kind == DOMAIN_KIND_DNS ? NULL : pkt->dst_ip,
                 dc_obs_method_from_kind(pkt->domain_kind));
     platform_mutex_unlock(&dc_lock);
 

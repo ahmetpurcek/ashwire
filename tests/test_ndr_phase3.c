@@ -638,6 +638,46 @@ static void test_dossier_compliance(void) {
     printf("  [OK] Test 4: DOSSIER 16-control compliance (incl. audit_probe) + HTML/CSV/SARIF 2.1.0\n");
 }
 
+/* A name server is not the site it is asked about. */
+static void test_dns_server_keeps_its_own_name(void) {
+    PacketRecord p;
+    memset(&p, 0, sizeof(p));
+    snprintf(p.src_ip, sizeof(p.src_ip), "192.168.1.20");
+    snprintf(p.dst_ip, sizeof(p.dst_ip), "9.9.9.9");
+    snprintf(p.dst_port, sizeof(p.dst_port), "53");
+    snprintf(p.protocol, sizeof(p.protocol), "DNS");
+    snprintf(p.app_domain, sizeof(p.app_domain), "asked.example.com");
+    p.domain_kind = DOMAIN_KIND_DNS;
+    p.length = 80;
+    atlas_ingest_packet(&p);
+    snprintf(p.dst_ip, sizeof(p.dst_ip), "93.184.216.34");
+    snprintf(p.dst_port, sizeof(p.dst_port), "443");
+    snprintf(p.protocol, sizeof(p.protocol), "TLS");
+    snprintf(p.app_domain, sizeof(p.app_domain), "opened.example.com");
+    p.domain_kind = DOMAIN_KIND_SNI;
+    atlas_ingest_packet(&p);
+
+    ScanResults *scan = calloc(1, sizeof(*scan));
+    AtlasGraph *g = calloc(1, sizeof(*g));
+    assert(scan && g);
+    atlas_update(scan, NULL, 0, 1, "", 1, g);
+    int dns = 0, tls = 0;
+    for (int i = 0; i < g->node_count; i++) {
+        if (strcmp(g->nodes[i].ip, "9.9.9.9") == 0) {
+            dns = 1;
+            assert(strcmp(g->nodes[i].resolved_domain, "asked.example.com") != 0);
+        }
+        if (strcmp(g->nodes[i].ip, "93.184.216.34") == 0) {
+            tls = 1;
+            assert(strcmp(g->nodes[i].resolved_domain, "opened.example.com") == 0);
+        }
+    }
+    assert(dns && tls);
+    free(g);
+    free(scan);
+    printf("  dns server keeps its own name: ok\n");
+}
+
 int main(void) {
     char tmp_db[128];
     snprintf(tmp_db, sizeof(tmp_db), "/tmp/ashwire_p3_test_%d.db", (int)getpid());
@@ -653,6 +693,7 @@ int main(void) {
     aegis_init();
     dossier_init();
 
+    test_dns_server_keeps_its_own_name();
     test_behavioral_and_jitter_c2();
     test_suppression_sonar_boost_and_atlas();
     test_routers_and_webhooks();

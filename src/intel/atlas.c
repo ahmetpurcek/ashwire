@@ -1260,7 +1260,8 @@ void atlas_ingest_packet(const PacketRecord *pkt) {
             f->last_ts = now;
         }
     } else if (src_priv && !dst_priv) {
-        const char *dom = at_is_local_dns_noise(pkt->app_domain) ? "" : pkt->app_domain;
+        /* A lookup names what is asked for, not the server that is asked. */
+        const char *dom = pkt->domain_kind == DOMAIN_KIND_DNS || at_is_local_dns_noise(pkt->app_domain) ? "" : pkt->app_domain;
         if (dom[0]) at_dns_map_put_locked(dst_key, dom, now);
         else {
             const char *mapped = at_dns_map_get_locked(dst_key);
@@ -1278,7 +1279,7 @@ void atlas_ingest_packet(const PacketRecord *pkt) {
             if (!e->domain[0]) at_queue_rdns_locked(dst_key);
         }
     } else if (!src_priv && dst_priv) {
-        const char *dom = at_is_local_dns_noise(pkt->app_domain) ? "" : pkt->app_domain;
+        const char *dom = pkt->domain_kind == DOMAIN_KIND_DNS || at_is_local_dns_noise(pkt->app_domain) ? "" : pkt->app_domain;
         if (dom[0]) at_dns_map_put_locked(src_key, dom, now);
         else {
             const char *mapped = at_dns_map_get_locked(src_key);
