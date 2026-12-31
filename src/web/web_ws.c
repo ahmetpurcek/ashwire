@@ -23,7 +23,8 @@
 #include <string.h>
 #include <time.h>
 
-#define WS_MAX_CLIENTS  32
+/* open tabs of everybody together; each keeps a worker of web_server.c busy */
+#define WS_MAX_CLIENTS  WEB_WS_MAX_CLIENTS
 #define WS_RING_CAP     256
 #define WS_PAYLOAD_MAX  1024
 

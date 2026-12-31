@@ -504,6 +504,22 @@ int main(void) {
     assert(st == 429);
     printf("[PASS] Brute-force IP lockout triggered HTTP 429 after 5 failed attempts\n");
 
+    /* 8b) Many open tabs: whoever holds a connection must not keep others out */
+    {
+        int idle[100], n = 0;
+        struct sockaddr_in sa = { .sin_family = AF_INET, .sin_port = htons((uint16_t)port) };
+        inet_pton(AF_INET, "127.0.0.1", &sa.sin_addr);
+        while (n < 100 && (idle[n] = socket(AF_INET, SOCK_STREAM, 0)) >= 0 &&
+               connect(idle[n], (struct sockaddr *)&sa, sizeof(sa)) == 0) n++;
+        assert(n == 100);
+        usleep(300000);                     /* each has its worker now */
+        time_t t0 = time(NULL);
+        REQ(200, "GET", "/api/auth/me", NULL, NULL, NULL);
+        assert(time(NULL) - t0 <= 2);
+        for (int i = 0; i < n; i++) close(idle[i]);
+        printf("[PASS] 100 held connections do not keep others out\n");
+    }
+
     /* 9) Non-blocking WebSocket event publish */
     web_ws_publish(WS_CH_ALERTS, "test_alert", "{\"sig\":\"SQLi\"}");
     assert(web_ws_dropped_count() == 0);

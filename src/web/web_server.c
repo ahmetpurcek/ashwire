@@ -700,7 +700,7 @@ int web_server_start(const WebServerConfig *cfg) {
         "listening_ports", listen_spec,
         "ssl_certificate", tinfo.server_pem_path,
         "ssl_protocol_version", "4", /* TLS 1.2+ / TLS 1.3 */
-        "num_threads", "16",
+        "num_threads", WEB_WORKERS,
         "request_timeout_ms", "15000",
         "enable_keep_alive", "yes",
         "tcp_nodelay", "1",

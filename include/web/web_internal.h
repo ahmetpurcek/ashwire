@@ -26,6 +26,11 @@
     "Referrer-Policy: no-referrer\r\n" \
     "Cache-Control: no-store\r\n"
 
+/* Every open tab holds one worker thread for its live connection. There must be more
+ * workers than tabs, or nobody gets an answer any more, not even the sign-in page. */
+#define WEB_WS_MAX_CLIENTS 128
+#define WEB_WORKERS        "192"
+
 /* Request context populated by auth middleware */
 typedef struct {
     int               authenticated;
