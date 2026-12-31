@@ -52,7 +52,7 @@ export const byDanger = (a: Weakness, b: Weakness) => Number(isSure(b)) - Number
 export const plain = (v: Weakness) => v.summary.replace(/^(Likely backport: |\[(CISA )?KEV\] )+/, '');
 
 /** The lowest version that closes all of them, if each one names its version. */
-export function closesAll(vulns: Weakness[]): string {
+export function closesAll(vulns: Array<{ recommendation?: string }>): string {
   let top = '';
   for (const v of vulns) {
     const named = [...(v.recommendation ?? '').matchAll(/(\d+(?:\.\d+)+\w*)\+/g)].map((m) => m[1]);

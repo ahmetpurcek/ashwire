@@ -96,7 +96,8 @@ export const api = {
   postRaw: <T>(path: string, rawBody: BodyInit, contentType = 'application/octet-stream') =>
     request<T>(path, { method: 'POST', rawBody, contentType }),
 
-  async downloadPost(path: string, body: unknown, fallbackFilename: string): Promise<void> {
+  /** Saves the answer as a file and gives its name. */
+  async downloadPost(path: string, body: unknown, fallbackFilename: string): Promise<string> {
     const headers: Record<string, string> = { 'Content-Type': 'application/json' };
     if (csrfToken) headers['X-Ashwire-CSRF'] = csrfToken;
     const res = await fetch(path, {
@@ -128,5 +129,6 @@ export const api = {
     a.click();
     a.remove();
     setTimeout(() => URL.revokeObjectURL(url), 1000);
+    return filename;
   },
 };

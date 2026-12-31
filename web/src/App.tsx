@@ -31,7 +31,7 @@ const SiphonPage = lazy(() => import('./pages/SiphonPage').then((m) => ({ defaul
 const SonarPage = lazy(() => import('./pages/SonarPage').then((m) => ({ default: m.SonarPage })));
 const ArbiterPage = lazy(() => import('./pages/ArbiterPage').then((m) => ({ default: m.ArbiterPage })));
 const AegisPage = lazy(() => import('./pages/AegisPage').then((m) => ({ default: m.AegisPage })));
-const ReportsPage = lazy(() => import('./pages/ReportsPage').then((m) => ({ default: m.ReportsPage })));
+const DossierPage = lazy(() => import('./pages/DossierPage').then((m) => ({ default: m.DossierPage })));
 const SettingsPage = lazy(() => import('./pages/SettingsPage').then((m) => ({ default: m.SettingsPage })));
 
 export type NavKey =
@@ -246,13 +246,13 @@ export function App() {
               {page === 'dashboard' && <DashboardPage status={status} isAdmin={isAdmin} current={device} onGo={handleNavigate} />}
               {page === 'atlas' && <AtlasPage status={status} isAdmin={isAdmin} current={device} onGo={handleNavigate} onCloseDevice={closeDevice} />}
               {page === 'warden' && <WardenPage isAdmin={isAdmin} device={device} onNavigate={handleNavigate} onAskAi={handleAskAi} />}
-              {page === 'sensors' && <SensorsPage isAdmin={isAdmin} />}
+              {page === 'sensors' && <SensorsPage status={status} isAdmin={isAdmin} onNavigate={handleNavigate} />}
               {page === 'siphon' && <SiphonPage status={status} isAdmin={isAdmin} device={device} confirmStart={confirmStart} onNavigate={handleNavigate} />}
               {page === 'sonar' && <SonarPage status={status} isAdmin={isAdmin} onNavigate={handleNavigate} />}
               {page === 'arbiter' && <ArbiterPage isAdmin={isAdmin} onNavigate={handleNavigate} />}
               {page === 'aegis' && <AegisPage isAdmin={isAdmin} onNavigate={handleNavigate} />}
               {page === 'dossier' && (
-                <ReportsPage isAdmin={isAdmin} initialTarget={param} onNavigate={handleNavigate} onAskAi={handleAskAi} />
+                <DossierPage isAdmin={isAdmin} onNavigate={handleNavigate} onAskAi={handleAskAi} />
               )}
               {page === 'settings' && <SettingsPage status={status} isAdmin={isAdmin} me={me} param={param} onAccountChanged={loadAuth} />}
             </Suspense>

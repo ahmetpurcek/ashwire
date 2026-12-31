@@ -400,6 +400,85 @@ try {
   await js("document.querySelector('.play footer .link').click()");
   check('a rule shows only what it did', await until("location.hash.startsWith('#/aegis/rule') && document.querySelectorAll('section[aria-label=History] tbody tr').length > 0 && [...document.querySelectorAll('section[aria-label=History] tbody tr')].every((t) => t.innerText.includes('ARP Spoof / MITM Quarantine'))"));
 
+  /* DOSSIER: the grade, a device's file, what to do, the report */
+  await go('#/dossier');
+  check('DOSSIER opens with the grade and the riskiest device', await until("document.querySelector('.grade')?.innerText === 'F' && document.querySelectorAll('.files .target').length === 12 && document.querySelector('.file h2')?.innerText.startsWith('prod-web-01')"));
+  check('the holes of a program are one task', await js("[...document.querySelectorAll('.file-task')].some((x) => /Update Apache httpd to 2\\.4\\.\\d+ or newer[\\s\\S]*closes 11 CVEs/.test(x.innerText))"), await text('.file-body'));
+  await js("[...document.querySelectorAll('.files .target')].find((b) => b.innerText.includes('nas-vault-01')).querySelector('button').click()");
+  check('a click opens the file of another device', await until("document.querySelector('.file h2')?.innerText.startsWith('nas-vault-01')") && (await hash()) === '#/dossier/10.42.0.15', await hash());
+  await fill('.file-note input', 'Backup server');
+  await sleep(250);
+  await press('Save');
+  check('a label is kept', await until("fetch('/api/dossier/summary?ip=10.42.0.15').then((r) => r.json()).then((d) => d.hosts[0].analyst_tag === 'Backup server')"));
+  await go('#/dossier/todo');
+  await until("document.querySelectorAll('.todo tbody tr').length > 10");
+  await js("[...document.querySelectorAll('.todo tr')].find((r) => r.innerText.includes('Update OpenSSH')).querySelector('.unfold').click()");
+  check('one update names all its devices and CVEs', await until("document.querySelectorAll('.todo tr.sub').length === 3 && document.querySelectorAll('.todo-holes li').length > 10"));
+  await go('#/dossier/timeline');
+  check('a port scan is one event of the timeline', await until("[...document.querySelectorAll('.tbl tr')].filter((r) => /Port scan: 26 known CVEs/.test(r.innerText)).length === 1"));
+  await go('#/dossier/history');
+  check('the history draws three lines and lists the days', await until("document.querySelectorAll('.trends .gr-line').length === 3 && document.querySelectorAll('.tbl tbody tr').length === 6"));
+  await go('#/dossier/controls');
+  check('controls stand with their proof, the unmet first', await until("document.querySelectorAll('.met').length === 16 && document.querySelector('.met').innerText.includes('Not met')"));
+  await go('#/dossier/report:10.42.0.22');
+  await until("!!document.querySelector('.builder')");
+  await js("window.sent = null; window.realFetch = window.fetch; window.fetch = (u, o) => (String(u).includes('dossier/export') && (window.sent = JSON.parse(o.body)), window.realFetch(u, o))");
+  await js("[...document.querySelectorAll('.formats button')].find((b) => b.innerText.startsWith('Markdown')).click()");
+  await js("[...document.querySelectorAll('.parts label')].find((b) => b.innerText.startsWith('Timeline')).querySelector('input').click()");
+  await fill('.names label:nth-child(2) input', 'Target Bank');
+  await sleep(250);
+  await press('Make the report');
+  check('the report is made as it was put together', await until("window.sent?.format === 'md' && window.sent.host_ip === '10.42.0.22' && window.sent.client === 'Target Bank' && window.sent.inc_timeline === false && window.sent.inc_sonar === true && document.body.innerText.includes('The report is in your downloads')"), JSON.stringify(await js('window.sent')));
+  await js('window.fetch = window.realFetch');
+
+  /* Sensors: listen, install, certificates, routers, probes */
+  await go('#/sensors');
+  check('Sensors says that nothing else reports', await until("document.querySelector('.sensors h2')?.innerText === 'Only this computer watches the network'"));
+  await press('Add a computer');
+  await until("!!document.querySelector('.sheet')");
+  await press('Make the line');
+  check('one line installs the agent', await until("/curl .*install\\.sh\\?token=.*sudo sh/s.test(document.querySelector('.sheet pre')?.innerText ?? '')"));
+  await press('Windows');
+  check('also for Windows', await until("document.querySelector('.sheet pre').innerText.includes('powershell')"));
+  await js("document.querySelector('.sheet [aria-label=Close]').click()");
+  await go('#/sensors/certificates');
+  await until("!!document.querySelector('.must')");
+  await press('New certificate');
+  await until("!!document.querySelector('.sheet input')");
+  await fill('.sheet input', 'prod-01');
+  await sleep(250);
+  await press('Make the certificate');
+  check('a certificate is made, its key shown once', await until("document.querySelector('.sheet')?.innerText.includes('client.key') && document.querySelector('.sheet').innerText.includes('cannot be shown again')"));
+  await js("document.querySelector('.sheet [aria-label=Close]').click()");
+  await until("[...document.querySelectorAll('.tbl tr')].some((r) => /prod-01[\\s\\S]*Valid/.test(r.innerText))");
+  await press('Revoke');
+  await until("!!document.querySelector('.sheet')");
+  await fill('.sheet input', 'Laptop was stolen');
+  await sleep(250);
+  await press('Revoke it');
+  check('and revoked with a reason', await until("[...document.querySelectorAll('.tbl tr')].some((r) => /prod-01[\\s\\S]*Revoked[\\s\\S]*Laptop was stolen/.test(r.innerText))"));
+  await go('#/sensors/routers');
+  await until("!!document.querySelector('.allow-add input') && document.querySelectorAll('.router-how .fchip').length === 6");
+  await fill('.allow-add input', '10.42.0.1');
+  await sleep(250);
+  await press('Allow');
+  check('only named routers may report', await until("document.querySelector('.allow')?.innerText.includes('10.42.0.1') && document.querySelector('.router-state').innerText.includes('Only these addresses')"));
+  await js("document.querySelector('.allow button').click()");
+  check('and a name can go again', await until("!document.querySelector('.allow')"));
+  await go('#/sensors/probes');
+  await press('Add a probe');
+  await until("!!document.querySelector('.sheet .names input')");
+  await fill('.sheet .names label:nth-child(1) input', 'Branch office');
+  await fill('.sheet .names label:nth-child(2) input', '127.0.0.1:1');
+  await sleep(250);
+  await press('Connect');
+  check('a probe is in the list with its state', await until("[...document.querySelectorAll('.tbl tr')].some((r) => /Branch office[\\s\\S]*Not connected/.test(r.innerText))"));
+  await js("document.querySelector('.tbl .action-menu-btn').click()");
+  await until("!!document.querySelector('.action-menu')");
+  await press('Remove');
+  await answer('Remove the probe');
+  check('and removed after a question', await until("fetch('/api/sensors/probes').then((r) => r.json()).then((d) => d.probes.length === 0)"));
+
   for (const odd of ['#/nonsense', '#/dossier/%E0%A4%A', '#setup=ABC']) {
     await go(odd);
     await sleep(400);
@@ -543,7 +622,7 @@ try {
   if (part !== 'flows') {
   for (const [w, h, mobile] of [[1440, 900, false], [390, 844, true]]) {
     await size(w, h, mobile);
-    for (const page of ['dashboard', 'dashboard?d=10.42.0.22', 'atlas', 'warden', 'siphon', 'sonar', 'arbiter', 'arbiter/visited', 'arbiter/limits', 'arbiter/router', 'aegis', 'aegis/history', 'aegis/rules', 'aegis/safe', 'dossier', 'sensors', 'settings', 'settings/access']) {
+    for (const page of ['dashboard', 'dashboard?d=10.42.0.22', 'atlas', 'warden', 'siphon', 'sonar', 'arbiter', 'arbiter/visited', 'arbiter/limits', 'arbiter/router', 'aegis', 'aegis/history', 'aegis/rules', 'aegis/safe', 'dossier', 'dossier/todo', 'dossier/timeline', 'dossier/history', 'dossier/controls', 'dossier/report', 'sensors', 'sensors/programs', 'sensors/certificates', 'sensors/routers', 'sensors/probes', 'settings', 'settings/access']) {
       await go(`#/${page}`);
       await sleep(page.includes('?') ? 1500 : 700);
       const bad = await js(`(() => {

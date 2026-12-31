@@ -83,10 +83,6 @@
   overflow: hidden;
 }
 
-.console-split-wide-left {
-  grid-template-columns: 344px minmax(0, 1fr);
-}
-
 .console-rail {
   position: relative;
   height: 100%;
@@ -166,18 +162,6 @@
   flex-direction: column;
 }
 
-.panel-scroll-body {
-  flex: 1;
-  min-height: 0;
-  min-width: 0;
-  overflow-y: auto;
-}
-
-.panel-scroll-body > * {
-  flex-shrink: 0;
-  min-width: 0;
-}
-
 /* Responsive Grids (4px Scale) */
 .grid-4 {
   display: grid;
@@ -209,8 +193,7 @@
 }
 
 @media (max-width: 1160px) {
-  .console-split,
-  .console-split-wide-left {
+  .console-split {
     grid-template-columns: minmax(0, 1fr);
     overflow-y: auto;
   }
@@ -226,10 +209,6 @@
   }
   .console-work > .panel-grow {
     flex: none;
-  }
-  .panel-scroll-body {
-    flex: none;
-    max-height: 75vh;
   }
   .grid-4 {
     grid-template-columns: repeat(2, minmax(0, 1fr));

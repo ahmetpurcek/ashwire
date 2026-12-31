@@ -717,6 +717,8 @@ export interface DossierHostItem {
   risk_sonar?: number;
   measured?: boolean;
   port_scanned?: boolean;
+  /** when the last port scan ended, 0 if never */
+  scanned_at?: number;
   traffic_seen?: boolean;
   risk_total: number;
   risk_label: string;
