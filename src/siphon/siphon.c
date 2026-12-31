@@ -2425,6 +2425,10 @@ static void pcap_cb(u_char *user, const struct pcap_pkthdr *h, const u_char *pkt
 
 /* Try to open an interface, only accept Ethernet (DLT_EN10MB) datalink */
 static pcap_t *try_open_ethernet(const char *name, char *errbuf) {
+    /* libpcap also lists the message buses of the desktop, bluetooth and USB. Only opening a bus
+     * makes us an observer of it, and libpcap keeps that connection after pcap_close(): the bus
+     * fills up and other programs, a browser for one, wait for it. */
+    if (if_nametoindex(name) == 0) return NULL;
     pcap_t *h = pcap_open_live(name, 65535, 1, 100, errbuf);
     if (!h) return NULL;
     int dlt = pcap_datalink(h);
