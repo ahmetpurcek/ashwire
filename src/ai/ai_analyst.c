@@ -51,6 +51,8 @@ static int               g_ai_lock_init = 0;
 
 static uint64_t          g_req_seq = 1;
 static uint64_t          g_cancel_up_to = 0;
+static uint64_t          g_cancelled[64];        /* single requests, the oldest is overwritten */
+static unsigned          g_cancelled_n = 0;
 
 static AiLocalEndpointFn g_local_ep_fn = NULL;
 static AiToolExecutorFn  g_tool_exec_fn = NULL;
@@ -295,8 +297,9 @@ void ai_analyst_cancel(uint64_t req_id) {
     platform_mutex_lock(&g_ai_lock);
     if (req_id == 0) {
         g_cancel_up_to = g_req_seq;
-    } else if (req_id > g_cancel_up_to) {
-        g_cancel_up_to = req_id;
+    } else {
+        /* Only this one: requests of other people run at the same time. */
+        g_cancelled[g_cancelled_n++ % (sizeof(g_cancelled) / sizeof(g_cancelled[0]))] = req_id;
     }
     platform_mutex_unlock(&g_ai_lock);
 }
@@ -306,6 +309,7 @@ int ai_analyst_is_cancelled(uint64_t req_id) {
     ai_lock_ensure();
     platform_mutex_lock(&g_ai_lock);
     int c = (req_id <= g_cancel_up_to);
+    for (size_t i = 0; i < sizeof(g_cancelled) / sizeof(g_cancelled[0]) && !c; i++) c = g_cancelled[i] == req_id;
     platform_mutex_unlock(&g_ai_lock);
     return c;
 }

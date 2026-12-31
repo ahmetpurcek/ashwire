@@ -36,6 +36,7 @@
 #include "warden.h"
 #include "zones.h"
 
+#include <pthread.h>
 #include <ctype.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -93,6 +94,35 @@ static void web_ai_on_tool_status(const char *status_text, void *ud) {
     snprintf(col->tools[col->tool_count++], sizeof(col->tools[0]), "%s", status_text);
 }
 
+/* Chats that wait for their answer. The browser names each one, so that "Stop" ends only that. */
+static struct { char user[64]; int name; uint64_t id; } g_chats[32];
+static pthread_mutex_t g_chats_lock = PTHREAD_MUTEX_INITIALIZER;
+
+static void chat_note(const char *user, int name, uint64_t id, int on) {
+    pthread_mutex_lock(&g_chats_lock);
+    for (size_t i = 0; i < sizeof(g_chats) / sizeof(g_chats[0]); i++) {
+        if (g_chats[i].id != (on ? 0 : id)) continue;
+        snprintf(g_chats[i].user, sizeof(g_chats[i].user), "%s", user);
+        g_chats[i].name = name;
+        g_chats[i].id = on ? id : 0;
+        break;
+    }
+    pthread_mutex_unlock(&g_chats_lock);
+}
+
+/* name 0: all chats of this user */
+static int chat_cancel(const char *user, int name) {
+    int n = 0;
+    pthread_mutex_lock(&g_chats_lock);
+    for (size_t i = 0; i < sizeof(g_chats) / sizeof(g_chats[0]); i++) {
+        if (!g_chats[i].id || strcmp(g_chats[i].user, user) != 0 || (name && g_chats[i].name != name)) continue;
+        ai_analyst_cancel(g_chats[i].id);
+        n++;
+    }
+    pthread_mutex_unlock(&g_chats_lock);
+    return n;
+}
+
 static int require_admin(struct mg_connection *conn, const WebReqCtx *ctx) {
     if (!ctx->is_admin) {
         web_send_error(conn, 403, "Admin role required for this action");
@@ -100,6 +130,9 @@ static int require_admin(struct mg_connection *conn, const WebReqCtx *ctx) {
     }
     return 1;
 }
+
+/* Printed on every report, unless the report names others */
+static const char *const k_report_names[2] = { "whitelabel_company", "whitelabel_client" };
 
 /* Applies a changed setting or watchlist at once instead of on the next engine cycle. */
 static void redirect_refresh(int begin) {
@@ -1847,6 +1880,7 @@ int web_api_handle_core(struct mg_connection *conn, const WebReqCtx *ctx) {
         AiConfig cfg; ai_analyst_get_config(&cfg);
         char msg[256] = "";
         int rc = ai_analyst_test(&cfg, msg, sizeof(msg));
+        web_auth_audit(&ctx->session, ctx->client_ip, "ai.test", ai_provider_display_name(cfg.provider), "", rc == 0 ? 200 : 400);
         AiBuf b; ai_buf_init(&b);
         ai_buf_append_char(&b, '{');
         int f = 1;
@@ -1861,12 +1895,14 @@ int web_api_handle_core(struct mg_connection *conn, const WebReqCtx *ctx) {
     if (strcmp(u, "/api/ai/local/download") == 0 && strcmp(m, "POST") == 0) {
         if (!require_admin(conn, ctx)) return 403;
         ai_llm_start_download();
+        web_auth_audit(&ctx->session, ctx->client_ip, "ai.local_download", "ai_llm", "", 200);
         return web_send_ok(conn, "Local AI download started");
     }
 
     if (strcmp(u, "/api/ai/local/stop") == 0 && strcmp(m, "POST") == 0) {
         if (!require_admin(conn, ctx)) return 403;
         ai_llm_stop_now();
+        web_auth_audit(&ctx->session, ctx->client_ip, "ai.local_stop", "ai_llm", "", 200);
         return web_send_ok(conn, "Local AI stopped (0 MB RAM)");
     }
 
@@ -1883,10 +1919,9 @@ int web_api_handle_core(struct mg_connection *conn, const WebReqCtx *ctx) {
 
     if (strcmp(u, "/api/ai/cancel") == 0 && strcmp(m, "POST") == 0) {
         AiJsonVal *body = web_read_json(conn, 1024);
-        uint64_t rid = body ? (uint64_t)ai_json_obj_int(body, "req_id", 0) : 0;
+        int name = body ? ai_json_obj_int(body, "req_id", 0) : 0;
         if (body) ai_json_free(body);
-        ai_analyst_cancel(rid);
-        return web_send_ok(conn, "AI request cancelled");
+        return web_send_ok(conn, chat_cancel(ctx->session.username, name) ? "AI request cancelled" : "No AI request is running");
     }
 
     if (strcmp(u, "/api/ai/local/cancel") == 0 && strcmp(m, "POST") == 0) {
@@ -1969,6 +2004,7 @@ int web_api_handle_core(struct mg_connection *conn, const WebReqCtx *ctx) {
         char *jout = (char *)calloc(1, 8192);
         if (!jout) { ai_json_free(body); return web_send_error(conn, 500, "OOM"); }
         int cnt = ai_tools_generate_alert_proposals(aseq, sig, sip, dip, (uint16_t)dport, desc, jout, 8192);
+        web_auth_audit(&ctx->session, ctx->client_ip, "ai.alert_proposals", sig ? sig : "", "", cnt > 0 ? 200 : 400);
         ai_json_free(body);
         if (cnt <= 0) { free(jout); return web_send_error(conn, 400, "Failed to generate proposals"); }
         int sr = web_send_json(conn, 200, jout);
@@ -2068,7 +2104,9 @@ int web_api_handle_core(struct mg_connection *conn, const WebReqCtx *ctx) {
         cb.ud = &col;
 
         uint64_t req_id = ai_analyst_next_req_id();
+        chat_note(ctx->session.username, ai_json_obj_int(body, "req_id", 0), req_id, 1);
         int rc = ai_analyst_chat_stream(req_id, sys_prompt, hist, hcnt, &cb, reply, 16384);
+        chat_note("", 0, req_id, 0);
         ai_json_free(body);
         AiConfig acfg;
         ai_analyst_get_config(&acfg);
@@ -2123,6 +2161,11 @@ int web_api_handle_core(struct mg_connection *conn, const WebReqCtx *ctx) {
             }
             web_jb_kv_str(&b, &f, "capture_mode", cm[0] ? cm : "passive");
             web_jb_kv_str(&b, &f, "capture_iface", cif);
+            for (int i = 0; i < 2; i++) {
+                char name[64] = "";
+                ash_settings_get(k_report_names[i], name, sizeof(name));
+                web_jb_kv_str(&b, &f, k_report_names[i], name);
+            }
             ai_buf_append_char(&b, '}');
             int rc = web_send_buf(conn, 200, &b);
             ai_buf_free(&b);
@@ -2132,8 +2175,27 @@ int web_api_handle_core(struct mg_connection *conn, const WebReqCtx *ctx) {
             if (!require_admin(conn, ctx)) return 403;
             AiJsonVal *body = web_read_json(conn, 8192);
             if (!body) return web_send_error(conn, 400, "Invalid JSON");
-            if (ai_json_obj_get(body, "retention_days"))
-                ash_settings_set_int("retention_days", ai_json_obj_int(body, "retention_days", 90));
+            /* Everything is checked before anything is stored. */
+            const char *bad = NULL;
+            int days = ai_json_obj_int(body, "retention_days", 90);
+            if (ai_json_obj_get(body, "retention_days") && (days < 1 || days > 3650)) bad = "retention_days must be 1..3650";
+            const char *mode_new = ai_json_obj_str(body, "capture_mode");
+            if (mode_new && mode_new[0] && !scope_capture_policy_valid(mode_new)) bad = "capture_mode must be passive, mirror or redirect";
+            const char *key_new = ai_json_obj_str(body, TI_KEY_SETTING);
+            if (key_new && key_new[0] && !threat_intel_key_valid(key_new)) bad = "This does not look like an abuse.ch Auth-Key";
+            for (int i = 0; i < 2; i++) {
+                const char *name = ai_json_obj_str(body, k_report_names[i]);
+                if (name && (strlen(name) > 63 || strpbrk(name, "\r\n"))) bad = "Names on reports can have at most 63 characters";
+            }
+            if (bad) {
+                ai_json_free(body);
+                return web_send_error(conn, 400, bad);
+            }
+            for (int i = 0; i < 2; i++) {
+                const char *name = ai_json_obj_str(body, k_report_names[i]);
+                if (name) ash_settings_set(k_report_names[i], name);
+            }
+            if (ai_json_obj_get(body, "retention_days")) ash_settings_set_int("retention_days", days);
             if (ai_json_obj_get(body, "geoip_online")) {
                 int geo_on = ai_json_obj_bool(body, "geoip_online", 0);
                 ash_settings_set_int("geoip_online", geo_on);
@@ -2147,23 +2209,23 @@ int web_api_handle_core(struct mg_connection *conn, const WebReqCtx *ctx) {
                 ash_settings_set_int(FEED_UPDATE_SETTING, ai_json_obj_bool(body, FEED_UPDATE_SETTING, 1));
             const char *key = ai_json_obj_str(body, TI_KEY_SETTING);
             if (key) {
-                if (key[0] && !threat_intel_key_valid(key)) {
-                    ai_json_free(body);
-                    return web_send_error(conn, 400, "This does not look like an abuse.ch Auth-Key");
-                }
                 ash_settings_set(TI_KEY_SETTING, key);
                 if (key[0]) threat_intel_sync_async(0);
             }
             const char *cm = ai_json_obj_str(body, "capture_mode");
-            int cm_ok = !cm || !cm[0] || scope_capture_policy_valid(cm);
-            if (cm && cm[0] && cm_ok) {
+            if (cm && cm[0]) {
                 CapturePolicy was = scope_capture_policy();
                 ash_settings_set("capture_mode", cm);
                 if (scope_capture_policy() != was) redirect_refresh(scope_capture_policy() == CAPTURE_REDIRECT);
             }
+            /* Which settings, never their values: one of them is a key. */
+            static const char *const known[] = { "retention_days", "geoip_online", RESTORE_KEY_BLOCKS, RESTORE_KEY_REDIRECT, FEED_UPDATE_SETTING,
+                                                 TI_KEY_SETTING, "capture_mode", "whitelabel_company", "whitelabel_client" };
+            char what[256] = "";
+            for (size_t i = 0, n = 0; i < sizeof(known) / sizeof(known[0]); i++)
+                if (ai_json_obj_get(body, known[i])) n += (size_t)snprintf(what + n, sizeof(what) - n, "%s%s", n ? ", " : "", known[i]);
             ai_json_free(body);
-            if (!cm_ok) return web_send_error(conn, 400, "capture_mode must be passive, mirror or redirect");
-            web_auth_audit(&ctx->session, ctx->client_ip, "settings.update", "settings", "", 200);
+            web_auth_audit(&ctx->session, ctx->client_ip, "settings.update", what, "", 200);
             return web_send_ok(conn, "Settings saved");
         }
     }
@@ -2267,6 +2329,7 @@ int web_api_handle_core(struct mg_connection *conn, const WebReqCtx *ctx) {
         if (!require_admin(conn, ctx)) return 403;
         char st[256] = "";
         int rc = notifier_send_test(st, sizeof(st));
+        web_auth_audit(&ctx->session, ctx->client_ip, "notifications.test", "notifier", "", rc == 0 ? 200 : 502);
         AiBuf b; ai_buf_init(&b);
         ai_buf_append_char(&b, '{');
         int f = 1;

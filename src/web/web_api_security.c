@@ -752,6 +752,7 @@ static int handle_warden(struct mg_connection *conn, const WebReqCtx *ctx) {
             sample ? (int)strlen(sample) : 0,
             (uint16_t)sport, (uint16_t)dport, (uint8_t)proto,
             &matched, err, sizeof(err));
+        web_auth_audit(&ctx->session, ctx->client_ip, "warden.rule_test", "suricata_rule", "", rc_dry == 0 ? 200 : 400);
         ai_json_free(body);
         if (rc_dry != 0) return web_send_error(conn, 400, err[0] ? err : "Rule parse error");
         AiBuf b; ai_buf_init(&b);
@@ -2269,6 +2270,7 @@ static int handle_atlas(struct mg_connection *conn, const WebReqCtx *ctx) {
             if (platform_thread_create(&t, web_dbip_worker, NULL) == 0) platform_thread_detach(t);
             else g_web_dbip_busy = 0;
         }
+        web_auth_audit(&ctx->session, ctx->client_ip, "atlas.geoip_download", "dbip", "", 200);
         return web_send_ok(conn, "GeoIP database download started");
     }
 
@@ -2276,6 +2278,7 @@ static int handle_atlas(struct mg_connection *conn, const WebReqCtx *ctx) {
         if (!require_admin(conn, ctx)) return 403;
         const char *ip = u + 17;
         atlas_request_geoip(ip);
+        web_auth_audit(&ctx->session, ctx->client_ip, "atlas.geoip_lookup", ip, "", 200);
         char country[48] = "", org[64] = "", asn[64] = "";
         atlas_geoip_lookup_offline(ip, country, sizeof(country), org, sizeof(org), asn, sizeof(asn));
         AiBuf b; ai_buf_init(&b);

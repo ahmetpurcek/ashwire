@@ -360,7 +360,7 @@ int main(void) {
         if (st != (want)) { fprintf(stderr, "%s %s: %d %s\n", method, path, st, body); abort(); } } while (0)
     static const char *const admin_only[][2] = { { "GET", "/api/users" }, { "PATCH", "/api/users" },
         { "DELETE", "/api/users?username=admin" }, { "GET", "/api/system/restore" }, { "POST", "/api/system/restore" },
-        { "DELETE", "/api/system/restore" }, { "GET", "/api/system/backup" } };
+        { "DELETE", "/api/system/restore" }, { "GET", "/api/system/backup" }, { "PUT", "/api/settings" }, { "PUT", "/api/notifications" }, { "GET", "/api/audit-log" } };
     for (unsigned i = 0; i < sizeof(admin_only) / sizeof(admin_only[0]); i++) {
         REQ(403, admin_only[i][0], admin_only[i][1], asid, acsrf, "{\"username\":\"admin\",\"role\":\"analyst\"}");
         REQ(401, admin_only[i][0], admin_only[i][1], NULL, NULL, "{}");
@@ -436,6 +436,21 @@ int main(void) {
     REQ(200, "GET", "/api/audit-log", sid, NULL, NULL);
     assert(strstr(body, "arbiter.toggle") && strstr(body, "aegis.safelist_del"));
     printf("[PASS] AEGIS and ARBITER: useless input refused, router secrets kept in, changes audited\n");
+
+    /* 7c3) Settings: checked before anything is stored; the audit log names what changed, never a key */
+    REQ(200, "PUT", "/api/settings", sid, csrf, "{\"retention_days\":90,\"whitelabel_company\":\"\"}");   /* left by the last run */
+    REQ(400, "PUT", "/api/settings", sid, csrf, "{\"retention_days\":0,\"whitelabel_company\":\"Half\"}");
+    REQ(400, "PUT", "/api/settings", sid, csrf, "{\"capture_mode\":\"loud\",\"whitelabel_company\":\"Half\"}");
+    REQ(200, "GET", "/api/settings", sid, NULL, NULL);
+    assert(strstr(body, "\"whitelabel_company\":\"\"") && strstr(body, "\"retention_days\":90"));
+    REQ(200, "PUT", "/api/settings", sid, csrf, "{\"retention_days\":45,\"whitelabel_company\":\"Kuzey IT\"}");
+    REQ(200, "GET", "/api/settings", sid, NULL, NULL);
+    assert(strstr(body, "\"retention_days\":45") && strstr(body, "\"whitelabel_company\":\"Kuzey IT\""));
+    REQ(200, "POST", "/api/ai/cancel", sid, csrf, "{\"req_id\":77}");
+    assert(strstr(body, "No AI request is running"));
+    REQ(200, "GET", "/api/audit-log?limit=20", sid, NULL, NULL);
+    assert(strstr(body, "retention_days, whitelabel_company") && !strstr(body, "Kuzey IT"));
+    printf("[PASS] Settings: all or nothing, report names, own AI requests only\n");
 
     /* 7d) Alerts: urgent first on request, one count of what is open */
     REQ(200, "GET", "/api/warden/alerts?sort=urgency&limit=5", sid, NULL, NULL);

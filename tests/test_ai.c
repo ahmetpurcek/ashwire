@@ -188,10 +188,14 @@ int main(void) {
         assert(strcmp(d, "hi") == 0);
         assert(ai_sse_parse_anthropic_line("{\"type\":\"message_stop\"}", d, sizeof(d)) == 1);
 
-        uint64_t r1 = ai_analyst_next_req_id();
+        uint64_t r0 = ai_analyst_next_req_id(), r1 = ai_analyst_next_req_id();
         assert(ai_analyst_is_cancelled(r1) == 0);
         ai_analyst_cancel(r1);
         assert(ai_analyst_is_cancelled(r1) == 1);
+        assert(ai_analyst_is_cancelled(r0) == 0);      /* somebody else's, asked earlier */
+        ai_analyst_cancel(0);
+        assert(ai_analyst_is_cancelled(r0) == 1);
+        assert(ai_analyst_is_cancelled(ai_analyst_next_req_id()) == 0);
     }
 
     /* 4. filter_engine parentheses grouping + NL filter validity */

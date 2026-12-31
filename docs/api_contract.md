@@ -94,9 +94,9 @@
 | | `GET /bootstrap/download/:plat?token=...` | Token | Download prebuilt binary (`windows`, `windows-setup`, `linux`, `linux-headless`, `probe`, `macos`) |
 | **AI & Settings** | `GET /api/ai/status` · `PUT /api/ai/config` · `POST /api/ai/test` | Auth/Admin | Built-in local LLM & BYOK provider status/config (`POST /api/ai/test` admin-only) |
 | | `POST /api/ai/local/download` · `cancel` · `stop` · `DELETE .../model` | Admin | Download, cancel, unload (0 MB RAM), or delete local GGUF model |
-| | `POST /api/ai/llm/unload` · `POST /api/ai/cancel` | Admin/Auth | Manually unload local LLM from RAM; cancel active AI request |
-| | `POST /api/ai/chat` · `POST /api/ai/execute-action` | Auth/Admin | Context-aware chat with tool calling, signed 1-click action proposals & NL-to-SIPHON filter |
-| | `GET/PUT /api/settings` | Auth/Admin | Retention, GeoIP online, Arbiter restore, capture mode, `auto_update`; `abusech_key` is write-only (`abusech_key_set` tells whether one is saved, `""` removes it) |
+| | `POST /api/ai/llm/unload` · `POST /api/ai/cancel` | Admin/Auth | Manually unload local LLM from RAM; cancel an AI request of one's own: `req_id` is the number that was sent with the chat, without it all of one's own |
+| | `POST /api/ai/chat` · `POST /api/ai/execute-action` | Auth/Admin | Context-aware chat with tool calling (`req_id`: a number chosen by the caller, to stop this request), signed 1-click action proposals & NL-to-SIPHON filter |
+| | `GET/PUT /api/settings` | Auth/Admin | Retention, GeoIP online, Arbiter restore, capture mode, `auto_update`; `abusech_key` is write-only (`abusech_key_set` tells whether one is saved, `""` removes it), `whitelabel_company` / `whitelabel_client` (names on reports, at most 63 characters). Nothing is stored when one value is wrong |
 | | `GET/PUT /api/notifications` · `POST .../test` | Admin | Telegram, Slack, Discord, Webhook, SMTP (STARTTLS/AUTH), Syslog, JSONL |
 
 ## Real-Time WebSocket (`WSS /ws/live`)

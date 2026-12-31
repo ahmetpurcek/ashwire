@@ -387,6 +387,10 @@ if(BUILD_TESTING)
             endforeach()
         endif()
         add_test(NAME ${t} COMMAND ${t} WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR})
+        # Never the settings of the person who runs the tests.
+        file(MAKE_DIRECTORY ${CMAKE_BINARY_DIR}/home/${t})
+        set_tests_properties(${t} PROPERTIES ENVIRONMENT
+            "HOME=${CMAKE_BINARY_DIR}/home/${t};XDG_CONFIG_HOME=${CMAKE_BINARY_DIR}/home/${t}/config;XDG_DATA_HOME=${CMAKE_BINARY_DIR}/home/${t}/data")
     endforeach()
 
     # --- Lab: offline behaviour tests on synthetic devices and traffic (tests/lab/README.md) ---
