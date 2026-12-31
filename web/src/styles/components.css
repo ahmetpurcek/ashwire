@@ -411,9 +411,9 @@
 }
 
 .callout-amber {
-  background: var(--glass-bg-btn-amber);
-  border-color: var(--color-accent-warm-border);
-  color: var(--color-accent-warm-text);
+  background: linear-gradient(rgba(244, 102, 49, 0.1), rgba(244, 102, 49, 0.1)), rgba(12, 11, 12, 0.66);
+  border-color: rgba(244, 102, 49, 0.55);
+  color: #f67e2d;   /* the ember a little further along the gradient, so that small text is easy to read */
 }
 
 /* ==========================================================================
