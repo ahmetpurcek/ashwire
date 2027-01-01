@@ -15,6 +15,7 @@
 #define WST_FLOW_TTL       120
 #define WST_SLIDE_KEEP     4096
 #define WST_MAX_OOO        8
+_Static_assert(WST_MAX_PIECES >= 1 + 2 * WST_MAX_OOO, "room for every piece");
 #define WST_MAX_OOO_BYTES  4096
 
 typedef struct {
@@ -137,8 +138,8 @@ static WstFlow *wst_get_flow_locked(int is_ipv6, const uint8_t src[16],
     return f;
 }
 
-static WstPiece g_new[1 + 2 * WST_MAX_OOO];
-static int      g_new_n, g_new_begin, g_new_lost;
+static _Thread_local WstPiece g_new[WST_MAX_PIECES];
+static _Thread_local int      g_new_n, g_new_begin, g_new_lost;
 
 int warden_stream_new(const WstPiece **out, int *begin, int *lost) {
     *out = g_new;

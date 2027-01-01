@@ -62,6 +62,38 @@ export interface LogSource {
   broken: number;
   last: number;
 }
+export type SwitchKind = 'snmp3' | 'snmp2' | 'aruba_cx' | 'mikrotik' | 'unifi';
+export const SWITCH_KINDS: Record<SwitchKind, { name: string; what: string }> = {
+  snmp3: { name: 'SNMP 3', what: 'For Cisco, HPE, H3C, Huawei, Extreme, Dell and most others. Signed and encrypted. The user needs the right to write.' },
+  snmp2: { name: 'SNMP 2c', what: 'For the same switches, if they know no version 3. The community crosses the network readable: use it only in a network of its own for the switches.' },
+  aruba_cx: { name: 'Aruba CX', what: 'Over its REST interface: "https-server rest access-mode read-write" on the switch.' },
+  mikrotik: { name: 'MikroTik', what: 'RouterOS 7 with the service www-ssl. The user needs the policies read, write and rest-api.' },
+  unifi: { name: 'UniFi', what: 'Through the UniFi console, with a local account. It blocks the device itself, on cable and on Wi-Fi.' },
+};
+export interface NetSwitch {
+  id: number;
+  kind: SwitchKind;
+  name: string;
+  host: string;
+  port: number;
+  user: string;
+  site: string;
+  sha256: boolean;
+  automatic: boolean;
+  pin: string;
+  looked: number;
+  ok: boolean;
+  model: string;
+  status: string;
+}
+export interface ClosedPort {
+  ip: string;
+  mac: string;
+  port: string;
+  switch: string;
+  by_aegis: boolean;
+  at: number;
+}
 export interface Probe {
   id: number;
   name: string;

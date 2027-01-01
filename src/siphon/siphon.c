@@ -15,6 +15,7 @@
 #include "flight_rec.h"
 #include "notifier.h"
 #include "own_frames.h"
+#include "capture_lanes.h"
 #include <pthread.h>
 #include <stdatomic.h>
 #include <stdio.h>
@@ -130,6 +131,8 @@ static char g_capture_opened_iface[MAX_IFACE_LEN] = {0};
 /* ---- SPAN / Port Mirror tespiti ---- */
 static unsigned long g_foreign_frame_count = 0;
 static int  g_mirror_suspected = 0;
+static pthread_mutex_t g_health_lock = PTHREAD_MUTEX_INITIALIZER;
+static CaptureHealth   g_health;
 static unsigned char g_own_mac_mirror[6];
 static int  g_own_mac_mirror_valid = 0;
 /* Kendi IP'miz: IDS'e yalnizca gercekten bizden CIKAN (TX) kareleri
@@ -211,13 +214,19 @@ static void dissect_mqtt(PacketRecord *pkt, const u_char *data, int len, int bas
 static void dissect_modbus(PacketRecord *pkt, const u_char *data, int len, int base_off);
 static int parse_dns_name(char *out, int out_len, const u_char *data, int off, int max_off);
 
+static void layer_text(char *to, const char *from, size_t sz) {
+    const size_t n = strnlen(from, sz - 1);
+    memcpy(to, from, n);
+    to[n] = '\0';
+}
+
 static void add_layer(PacketRecord *pkt, PduLayerType type, const char *name,
                       const char *summary, int offset, int len, const char *fields_fmt, ...) {
     if (pkt->layer_count >= MAX_LAYERS) return;
     PduLayer *L = &pkt->layers[pkt->layer_count++];
     L->type = type;
-    strncpy(L->name, name, sizeof(L->name) - 1);
-    strncpy(L->summary, summary, sizeof(L->summary) - 1);
+    layer_text(L->name, name, sizeof(L->name));
+    layer_text(L->summary, summary, sizeof(L->summary));
     L->offset = offset;
     L->length = len;
 
@@ -1925,6 +1934,7 @@ static int parse_dns_name(char *out, int out_len, const u_char *data, int off, i
  * ================================================================== */
 
 /* Kendi MAC'imizi ve tum yerel IPv4/IPv6 adreslerimizi arayuzden al */
+static int more_named(const char *name);
 static void mirror_init_own_mac(const char *iface) {
     int is_any = (iface && strcmp(iface, "any") == 0);
     g_own_mac_mirror_valid = 0;
@@ -1959,7 +1969,7 @@ static void mirror_init_own_mac(const char *iface) {
         for (struct ifaddrs *p = ifa; p && g_own_ip_count < OWN_IPS_MAX; p = p->ifa_next) {
             if (!p->ifa_addr) continue;
             if (p->ifa_flags & IFF_LOOPBACK) continue;
-            if (!is_any && real && real[0] && strcmp(p->ifa_name, real) != 0) continue;
+            if (!is_any && real && real[0] && strcmp(p->ifa_name, real) != 0 && !more_named(p->ifa_name)) continue;
             int fam = p->ifa_addr->sa_family;
             if (fam == AF_INET) {
                 const struct sockaddr_in *s4 = (const struct sockaddr_in *)p->ifa_addr;
@@ -2050,13 +2060,14 @@ int full_monitor_own_mac(char *out, int max_len) {
 
 /* Kare gercekten bizden mi cikti (kaynak MAC = kendi MAC'imiz)?
  * ("(us)" sentinel'i SLL datalink icin 'bizden giden' demektir.) */
+static int more_own_mac(const unsigned char mac[6]);
 static int own_src_mac(const PacketRecord *pkt) {
     if (!pkt || pkt->src_mac[0] == '\0') return 0;
     if (strcmp(pkt->src_mac, "(us)") == 0) return 1;
     if (!g_own_mac_mirror_valid) return 0;
     unsigned char sm[6];
     if (spoof_parse_mac(pkt->src_mac, sm) != 0) return 0;
-    return memcmp(sm, g_own_mac_mirror, 6) == 0;
+    return memcmp(sm, g_own_mac_mirror, 6) == 0 || more_own_mac(sm);
 }
 
 /* ---- Cihaz aktivite takibi ---- */
@@ -2156,7 +2167,7 @@ int full_monitor_feed_frame(int datalink_type, const unsigned char *data,
                             PacketRecord *out) {
     if (!initialized || !data || caplen <= 0) return 0;
     PacketRecord pkt;
-    memset(&pkt, 0, sizeof(pkt));
+    packet_record_clear(&pkt);
     pkt.timestamp = ts;
     pkt.length = orig_len > 0 ? orig_len : caplen;
     int raw_len = (caplen < MAX_RAW_SIZE) ? caplen : MAX_RAW_SIZE;
@@ -2184,7 +2195,7 @@ int full_monitor_feed_frame(int datalink_type, const unsigned char *data,
     platform_mutex_lock(&global_lock);
     if (pkt_buf_ensure_locked() == 0) {
         pkt.packet_number = total_captured + 1;
-        packet_buffer[write_idx] = pkt;
+        packet_record_copy(&packet_buffer[write_idx], &pkt);
         write_idx = (write_idx + 1) % g_pkt_buf_cap;
         total_captured++;
         if (packet_count < g_pkt_buf_cap) packet_count++;
@@ -2192,7 +2203,7 @@ int full_monitor_feed_frame(int datalink_type, const unsigned char *data,
     }
     platform_mutex_unlock(&global_lock);
 
-    if (out) *out = pkt;
+    if (out) packet_record_copy(out, &pkt);
     return 1;
 }
 
@@ -2353,60 +2364,62 @@ static int g_live_held = 0;
 /* Ana packet handler — her paket için 1 kere çağrılır.
  * forged: the frame came in from the network although it carries our own source MAC. libpcap hands
  * out the same frame once more, without saying so, and there it counts as ours. */
-static void handle_packet(const struct pcap_pkthdr *header, const u_char *packet, int forged) {
-    PacketRecord pkt;
-    memset(&pkt, 0, sizeof(PacketRecord));
+/* First part: takes the packet apart. Needs nothing but the packet, any thread may do it. */
+static void packet_read(PacketRecord *rec, const struct pcap_pkthdr *header, const u_char *packet) {
+    packet_record_clear(rec);
 
     /* Timestamp */
-    pkt.timestamp = (double)header->ts.tv_sec + (header->ts.tv_usec / 1000000.0);
-    pkt.length = header->len;
-    pkt.packet_number = total_captured + 1;  /* yaklaşık, lock öncesi */
+    rec->timestamp = (double)header->ts.tv_sec + (header->ts.tv_usec / 1000000.0);
+    rec->length = header->len;
+
+    /* Raw data copy */
+    int raw_len = ((int)header->caplen < MAX_RAW_SIZE) ? (int)header->caplen : MAX_RAW_SIZE;
+    memcpy(rec->raw_data, packet, raw_len);
+    rec->raw_len = raw_len;
+
+    /* Başla: datalink tipine göre dissect (SADECE 1 kere!) */
+    if (g_datalink_type == DLT_LINUX_SLL) {
+        dissect_linux_sll(rec, packet, header->caplen);
+    } else if (g_datalink_type == DLT_LINUX_SLL2) {
+        dissect_linux_sll2(rec, packet, header->caplen);
+    } else if (g_datalink_type == DLT_RAW || g_datalink_type == DLT_IPV4 || g_datalink_type == DLT_IPV6) {
+        dissect_raw_ip(rec, packet, header->caplen);
+    } else {
+        dissect_ethernet(rec, packet, header->caplen);
+    }
+}
+
+/* Second part: what it means, together with all packets before it. One thread, in order. */
+static void packet_judge(PacketRecord *rec, const struct pcap_pkthdr *header, const u_char *packet, int forged, const IdsPrepared *ahead) {
+    rec->packet_number = total_captured + 1;  /* yaklaşık, lock öncesi */
 
     /* Pasif coklu protokol kesfi: ham kare (VLAN ve SLL2 dahil) passive_discovery'e */
     if (!forged) passive_discovery_observe_frame(
         g_datalink_type == DLT_LINUX_SLL ? PD_DLT_LINUX_SLL :
         (g_datalink_type == DLT_LINUX_SLL2 ? PD_DLT_LINUX_SLL2 : PD_DLT_EN10MB),
-        packet, (int)header->caplen, pkt.timestamp);
-
-    /* Raw data copy */
-    int raw_len = ((int)header->caplen < MAX_RAW_SIZE) ? (int)header->caplen : MAX_RAW_SIZE;
-    memcpy(pkt.raw_data, packet, raw_len);
-    pkt.raw_len = raw_len;
-
-    /* Başla: datalink tipine göre dissect (SADECE 1 kere!) */
-    if (g_datalink_type == DLT_LINUX_SLL) {
-        dissect_linux_sll(&pkt, packet, header->caplen);
-    } else if (g_datalink_type == DLT_LINUX_SLL2) {
-        dissect_linux_sll2(&pkt, packet, header->caplen);
-    } else if (g_datalink_type == DLT_RAW || g_datalink_type == DLT_IPV4 || g_datalink_type == DLT_IPV6) {
-        dissect_raw_ip(&pkt, packet, header->caplen);
-    } else {
-        dissect_ethernet(&pkt, packet, header->caplen);
-    }
+        packet, (int)header->caplen, rec->timestamp);
 
     /* Kendi karelerimizi ayirt et (kaynak MAC = bizim MAC). */
-    int own_src = !forged && own_src_mac(&pkt);
+    int own_src = !forged && own_src_mac(rec);
 
     /* IDS besleme: Ethernet, SLL, SLL2 ("any"), ve RAW IP (VPN/TUN) datalink'lerinin tamami desteklenir. */
-    int own_local_out = own_src && is_own_local_ip(pkt.src_ip);
+    int own_local_out = own_src && is_own_local_ip(rec->src_ip);
 
     /* Push frame into Flight Recorder ring BEFORE WARDEN evaluates it so the
      * exact triggering packet is always included in the sealed evidence PCAP. */
     if (!own_src || own_local_out) {
         flight_rec_push(packet, (int)header->caplen, (int)header->len,
-                        pkt.timestamp, g_datalink_type);
+                        rec->timestamp, g_datalink_type);
     }
 
     if ((g_datalink_type == DLT_EN10MB || g_datalink_type == DLT_LINUX_SLL ||
          g_datalink_type == DLT_LINUX_SLL2 || g_datalink_type == DLT_RAW ||
          g_datalink_type == DLT_IPV4 || g_datalink_type == DLT_IPV6) &&
         (!own_src || own_local_out)) {
-        if (forged) {
-            ids_process_forged_dlt(g_datalink_type, &pkt, packet, (int)header->caplen);
-        } else {
-            ids_process_packet_dlt(g_datalink_type, &pkt, packet, (int)header->caplen);
-            atlas_ingest_packet(&pkt);
-        }
+        if (ahead) ids_process_prepared(ahead, rec, forged);
+        else if (forged) ids_process_forged_dlt(g_datalink_type, rec, packet, (int)header->caplen);
+        else ids_process_packet_dlt(g_datalink_type, rec, packet, (int)header->caplen);
+        if (!forged) atlas_ingest_packet(rec);
     }
 
     /* Userspace SIPHON view/record BPF check (never blocks WARDEN/FlightRec/ATLAS/ARBITER!) */
@@ -2428,24 +2441,24 @@ static void handle_packet(const struct pcap_pkthdr *header, const u_char *packet
         /* Looked at, recorded and shown. It must not steer anything. */
     } else if (!own_src) {
         g_last_foreign_ts = (long long)header->ts.tv_sec;
-        mirror_note_frame(&pkt);
-        act_note(&pkt);
-        arp_spoof_note_seen(&pkt);   /* iceride calisma durumu kontrol edilir */
+        mirror_note_frame(rec);
+        act_note(rec);
+        arp_spoof_note_seen(rec);   /* iceride calisma durumu kontrol edilir */
         /* Arbiter: kurban (bize ait olmayan) trafigini gozle ve kural
          * varsa DNS sinkhole / TCP RST ile uygula. */
-        arbiter_observe(&pkt);
+        arbiter_observe(rec);
     } else if (own_local_out) {
         /* Tek-makine senaryosu: kendi cikis trafigimiz (kaynak IP = kendi IP,
          * or. Firefox DNS sorgusu / TLS ClientHello SNI). Kurban = kendi IP
          * oldugu icin gozlem kaydedilir ve bloklama yerel (loopback) teslimle
          * uygulanir. */
-        arbiter_observe(&pkt);
+        arbiter_observe(rec);
     }
 
     /* Eğer protokol hâlâ boşsa varsayılan ata */
-    if (pkt.protocol[0] == '\0') {
-        strncpy(pkt.protocol, "ETH", sizeof(pkt.protocol) - 1);
-        strncpy(pkt.info, "Ethernet frame", sizeof(pkt.info) - 1);
+    if (rec->protocol[0] == '\0') {
+        strncpy(rec->protocol, "ETH", sizeof(rec->protocol) - 1);
+        strncpy(rec->info, "Ethernet frame", sizeof(rec->info) - 1);
     }
 
     /* MITM relay kopyalari (kaynak MAC bizim ama kaynak IP kurban) GUI
@@ -2455,7 +2468,7 @@ static void handle_packet(const struct pcap_pkthdr *header, const u_char *packet
     /* Buffer'a ekle (thread-safe) */
     platform_mutex_lock(&global_lock);
     if (!g_live_held && pkt_buf_ensure_locked() == 0) {
-        packet_buffer[write_idx] = pkt;
+        packet_record_copy(&packet_buffer[write_idx], rec);
         write_idx = (write_idx + 1) % g_pkt_buf_cap;
         total_captured++;
         if (packet_count < g_pkt_buf_cap) packet_count++;
@@ -2464,20 +2477,204 @@ static void handle_packet(const struct pcap_pkthdr *header, const u_char *packet
     platform_mutex_unlock(&global_lock);
 }
 
-static void pcap_cb(u_char *user, const struct pcap_pkthdr *h, const u_char *pkt) {
-    (void)user;
-    handle_packet(h, pkt, 0);
+static void handle_packet(const struct pcap_pkthdr *header, const u_char *packet, int forged) {
+    PacketRecord rec;
+    packet_read(&rec, header, packet);
+    packet_judge(&rec, header, packet, forged, NULL);
 }
 
-/* Open pcap handle with 16 MB kernel ring buffer + immediate mode to avoid drops */
-static pcap_t *siphon_open_pcap_tuned(const char *name, char *errbuf) {
+/* ---- The same by several threads, once one of them is not enough (capture_lanes.h) ---- */
+typedef struct {
+    struct pcap_pkthdr h;
+    u_char            *frame;
+    u_int              cap;
+    int                forged;
+    PacketRecord       rec;
+    IdsPrepared       *ahead;
+} LaneSlot;
+
+static void lane_free(void *p) {
+    LaneSlot *s = p;
+    free(s->frame);
+    ids_prepared_free(s->ahead);
+    free(s);
+}
+
+static void *lane_new(void) {
+    LaneSlot *s = malloc(sizeof(*s));
+    if (!s) return NULL;
+    s->cap = 2048;
+    s->frame = malloc(s->cap);
+    s->ahead = ids_prepared_new();
+    if (!s->frame || !s->ahead) { lane_free(s); return NULL; }
+    return s;
+}
+
+static void lane_work(void *p) {
+    LaneSlot *s = p;
+    packet_read(&s->rec, &s->h, s->frame);
+    ids_prepare(s->ahead);
+}
+
+static void lane_judge(void *p) {
+    LaneSlot *s = p;
+    packet_judge(&s->rec, &s->h, s->frame, s->forged, s->ahead);
+}
+
+/* ---- More cards than one (networks.h) ----
+ * One thread listens on all of them: it only hands packets on, and their order stays one order. */
+typedef struct {
+    char               name[MAX_IFACE_LEN];
+    pcap_t            *h;
+    int                fd;
+    unsigned           index;
+    unsigned char      mac[6];
+    int                mac_ok;
+    time_t             next_try, checked;
+} MoreCard;
+static MoreCard        g_more[MORE_CARDS];           /* capture thread only */
+static int             g_more_n;
+static pthread_mutex_t g_more_lock = PTHREAD_MUTEX_INITIALIZER;
+static char            g_more_want[MORE_CARDS][MAX_IFACE_LEN];     /* under g_more_lock, as the next ones */
+static int             g_more_want_n;
+static _Atomic int     g_more_changed;
+static CardHealth      g_more_health[MORE_CARDS];
+static int             g_card;                       /* whose packet it is */
+static int             g_card_main;                  /* the number of the main card: 0, or MORE_CARDS + 1 */
+
+void full_monitor_set_more_cards(const char (*names)[MAX_IFACE_LEN], int n) {
+    if (n > MORE_CARDS) n = MORE_CARDS;
+    pthread_mutex_lock(&g_more_lock);
+    int same = n == g_more_want_n;
+    for (int i = 0; i < n && same; i++) same = !strcmp(g_more_want[i], names[i]);
+    if (!same) {
+        for (int i = 0; i < n; i++) snprintf(g_more_want[i], sizeof(g_more_want[i]), "%s", names[i]);
+        g_more_want_n = n;
+        g_more_changed = 1;
+    }
+    pthread_mutex_unlock(&g_more_lock);
+}
+
+int full_monitor_get_more_cards(CardHealth *out, int max) {
+    pthread_mutex_lock(&g_more_lock);
+    const int n = g_more_want_n < max ? g_more_want_n : max;
+    for (int i = 0; i < n; i++) {
+        if (!running) { memset(&out[i], 0, sizeof(out[i])); snprintf(out[i].iface, sizeof(out[i].iface), "%s", g_more_want[i]); }
+        else out[i] = g_more_health[i];
+    }
+    pthread_mutex_unlock(&g_more_lock);
+    return n;
+}
+
+static void more_say(int i, int state, const char *error) {
+    pthread_mutex_lock(&g_more_lock);
+    CardHealth *c = &g_more_health[i];
+    snprintf(c->iface, sizeof(c->iface), "%s", g_more[i].name);
+    if (c->state != state || strcmp(c->error, error))
+        fprintf(stderr, "[FULL_MONITOR] Additional card %s: %s\n", g_more[i].name, state == CAPTURE_OK ? "listening" : error);
+    c->state = state;
+    snprintf(c->error, sizeof(c->error), "%s", error);
+    pthread_mutex_unlock(&g_more_lock);
+}
+
+/* The same packet may come in on two cards: a broadcast, or two mirror ports of one path. It is one
+ * packet. Told apart from a repetition by the card and by the time; tags of VLANs do not count. */
+#define TWICE_SLOTS 65536
+#define TWICE_SEC   0.05
+static struct { uint64_t what; double at; int card; } *g_twice;
+static int packet_twice(const struct pcap_pkthdr *h, const u_char *p) {
+    if (!g_twice || h->caplen < 34) return 0;
+    u_int at = 12;
+    while (at + 4 < h->caplen && at < 20 && ((p[at] == 0x81 && !p[at + 1]) || (p[at] == 0x88 && p[at + 1] == 0xA8))) at += 4;
+    uint64_t v = 1469598103934665603ull ^ (h->len - at);
+    for (u_int i = 0; i < 12; i++) v = (v ^ p[i]) * 1099511628211ull;
+    /* Type, both headers with their checksums, a little of the contents. */
+    for (u_int i = at, end = at + 80 < h->caplen ? at + 80 : h->caplen; i < end; i++) v = (v ^ p[i]) * 1099511628211ull;
+    const double now = (double)h->ts.tv_sec + h->ts.tv_usec / 1e6;
+    /* Four places for each, the oldest makes room. */
+    const unsigned s = (unsigned)(v >> 20) % (TWICE_SLOTS / 4) * 4;
+    unsigned old = s;
+    for (unsigned k = s; k < s + 4; k++) {
+        if (g_twice[k].what == v && g_twice[k].card != g_card && now - g_twice[k].at < TWICE_SEC && g_twice[k].at - now < TWICE_SEC) return 1;
+        if (g_twice[k].at < g_twice[old].at) old = k;
+    }
+    g_twice[old].what = v;
+    g_twice[old].at = now;
+    g_twice[old].card = g_card;
+    return 0;
+}
+
+static CaptureLanes *g_lanes;        /* capture thread only */
+static int           g_lanes_on;     /* this packet and the next ones go to the lanes */
+
+static void packet_arrived(const struct pcap_pkthdr *header, const u_char *packet, int forged) {
+    if (!forged && packet_twice(header, packet)) return;
+    LaneSlot *s = g_lanes_on ? lanes_next(g_lanes) : NULL;
+    if (s && s->cap < header->caplen) {
+        u_char *b = realloc(s->frame, header->caplen);
+        if (b) { s->frame = b; s->cap = header->caplen; } else s = NULL;
+    }
+    if (!s) {
+        if (g_lanes_on) lanes_drain(g_lanes);       /* no memory: this one waits for its turn */
+        handle_packet(header, packet, forged);
+        return;
+    }
+    s->h = *header;
+    s->forged = forged;
+    memcpy(s->frame, packet, header->caplen);
+    ids_intake(s->ahead, g_datalink_type, &s->rec, s->frame, (int)header->caplen, forged);
+    lanes_push(g_lanes);
+}
+
+static void lanes_start(void) {
+    static const LaneOps ops = {lane_new, lane_free, lane_work, lane_judge};
+    g_lanes_on = 0;
+    g_lanes = lanes_open(lanes_default_workers(), &ops);
+}
+
+static void lanes_end(void) {
+    lanes_close(g_lanes);
+    g_lanes = NULL;
+    g_lanes_on = 0;
+}
+
+/* A quiet network needs one thread. When packets wait, all take part; `took`: how many the last
+ * look brought, of at most CAPTURE_LOOK. */
+#define CAPTURE_LOOK 100
+static void lanes_steer(int took) {
+    if (!g_lanes) return;
+    if (g_lanes_on) {
+        lanes_send(g_lanes);
+        if (took < CAPTURE_LOOK && !lanes_busy(g_lanes)) g_lanes_on = 0;
+    } else if (took >= CAPTURE_LOOK) {
+        g_lanes_on = 1;
+        pthread_mutex_lock(&g_health_lock);
+        g_health.rushes++;
+        pthread_mutex_unlock(&g_health_lock);
+    }
+}
+
+static void pcap_cb(u_char *user, const struct pcap_pkthdr *h, const u_char *pkt) {
+    (void)user;
+    packet_arrived(h, pkt, 0);
+}
+
+/* Every packet at once, or many of them? In immediate mode the kernel keeps 64 KB for each packet,
+ * so the buffer is full after a few hundred, and a rush is lost. Otherwise it packs them one behind
+ * the other: tens of thousands fit, but they come up to 5 ms late. Only who has to answer faster
+ * than a server does (blocked sites, redirection) needs them at once. */
+#define CAPTURE_BUFFER (32 * 1024 * 1024)
+static int g_at_once;      /* how the main card is open; capture thread only */
+static int capture_must_react(void) { return arbiter_rule_count() > 0 || arp_spoof_is_running(); }
+
+static pcap_t *siphon_open_pcap_tuned(const char *name, int at_once, char *errbuf) {
     pcap_t *h = pcap_create(name, errbuf);
     if (!h) return pcap_open_live(name, 65535, 1, 100, errbuf);
     (void)pcap_set_snaplen(h, 65535);
     (void)pcap_set_promisc(h, 1);
-    (void)pcap_set_timeout(h, 100);
-    (void)pcap_set_buffer_size(h, 16 * 1024 * 1024);
-    (void)pcap_set_immediate_mode(h, 1);
+    (void)pcap_set_timeout(h, 5);
+    (void)pcap_set_buffer_size(h, CAPTURE_BUFFER);
+    (void)pcap_set_immediate_mode(h, at_once);
     int rc = pcap_activate(h);
     if (rc < 0) {
         snprintf(errbuf, PCAP_ERRBUF_SIZE, "%s", pcap_geterr(h));
@@ -2493,7 +2690,7 @@ static pcap_t *try_open_ethernet(const char *name, char *errbuf) {
      * makes us an observer of it, and libpcap keeps that connection after pcap_close(): the bus
      * fills up and other programs, a browser for one, wait for it. */
     if (if_nametoindex(name) == 0) return NULL;
-    pcap_t *h = siphon_open_pcap_tuned(name, errbuf);
+    pcap_t *h = siphon_open_pcap_tuned(name, g_at_once = capture_must_react(), errbuf);
     if (!h) return NULL;
     int dlt = pcap_datalink(h);
     if (dlt != DLT_EN10MB) {
@@ -2683,7 +2880,7 @@ static int poll_proc_net_file(const char *path, const char *proto) {
 
             platform_mutex_lock(&global_lock);
             if (!g_live_held && pkt_buf_ensure_locked() == 0) {
-                packet_buffer[write_idx] = pkt;
+                packet_record_copy(&packet_buffer[write_idx], &pkt);
                 write_idx = (write_idx + 1) % g_pkt_buf_cap;
                 total_captured++;
                 if (packet_count < g_pkt_buf_cap) packet_count++;
@@ -2781,16 +2978,14 @@ static void own_watch_poll(void) {
         gettimeofday(&now, NULL);
         if (own_frames_judge(&g_own_frames, out, buf, n, (double)now.tv_sec + now.tv_usec / 1e6)) {
             struct pcap_pkthdr h = { .ts = now, .caplen = (bpf_u_int32)n, .len = (bpf_u_int32)n };
-            handle_packet(&h, buf, 1);
+            packet_arrived(&h, buf, 1);
         }
     }
 }
 
 /* ---- Is the capture alive, and does it keep up? ---- */
 #define HEALTH_WINDOW_SEC 60
-static pthread_mutex_t g_health_lock = PTHREAD_MUTEX_INITIALIZER;
-static CaptureHealth   g_health;
-static struct { unsigned long long recv, drop; double cpu, at; } g_health_ring[HEALTH_WINDOW_SEC];
+static struct { unsigned long long recv, drop; double cpu[3], at; } g_health_ring[HEALTH_WINDOW_SEC];
 static int             g_health_n = 0;
 
 static double clock_sec(clockid_t c) {
@@ -2812,17 +3007,24 @@ static void health_set(int state, const char *error) {
 /* Once a second, by the capture thread: what was lost and how busy it was in the last minute. */
 static void health_sample(unsigned long long recv, unsigned long long drop) {
     pthread_mutex_lock(&g_health_lock);
+    /* A card was closed, its counters are gone. */
+    if (g_health_n && recv < g_health_ring[(g_health_n - 1) % HEALTH_WINDOW_SEC].recv) g_health_n = 0;
     int at = g_health_n % HEALTH_WINDOW_SEC;
     g_health_ring[at].recv = recv;
     g_health_ring[at].drop = drop;
-    g_health_ring[at].cpu = clock_sec(CLOCK_THREAD_CPUTIME_ID);
+    double *cpu = g_health_ring[at].cpu;       /* who captures, who decides, a worker */
+    cpu[0] = clock_sec(CLOCK_THREAD_CPUTIME_ID);
+    cpu[1] = cpu[2] = 0.0;
+    if (g_lanes) lanes_cpu(g_lanes, &cpu[1], &cpu[2]);
     g_health_ring[at].at = clock_sec(CLOCK_MONOTONIC);
     g_health_n++;
     int old = g_health_n > HEALTH_WINDOW_SEC ? g_health_n % HEALTH_WINDOW_SEC : 0;
     unsigned long long r = recv - g_health_ring[old].recv, d = drop - g_health_ring[old].drop;
     double wall = g_health_ring[at].at - g_health_ring[old].at;
     g_health.drop_pct = r + d ? 100.0 * (double)d / (double)(r + d) : 0.0;
-    g_health.load_pct = wall > 0.5 ? 100.0 * (g_health_ring[at].cpu - g_health_ring[old].cpu) / wall : 0.0;
+    double most = 0.0;
+    for (int i = 0; i < 3; i++) if (cpu[i] - g_health_ring[old].cpu[i] > most) most = cpu[i] - g_health_ring[old].cpu[i];
+    g_health.load_pct = wall > 0.5 ? 100.0 * most / wall : 0.0;
     pthread_mutex_unlock(&g_health_lock);
 }
 
@@ -2833,6 +3035,104 @@ void full_monitor_get_health(CaptureHealth *out) {
     pthread_mutex_unlock(&g_health_lock);
     if (!running) out->state = CAPTURE_OFF;
     out->last_frame_ts = g_last_foreign_ts;
+}
+
+static int more_own_mac(const unsigned char mac[6]) {
+    /* Written by the capture thread while nothing is on its way to the one that asks. */
+    for (int i = 0; i < g_more_n; i++)
+        if (g_more[i].mac_ok && !memcmp(g_more[i].mac, mac, 6)) return 1;
+    return 0;
+}
+
+static int more_named(const char *name) {
+    for (int i = 0; i < g_more_n; i++) if (!strcmp(g_more[i].name, name)) return 1;
+    return 0;
+}
+
+static void more_close(MoreCard *c) {
+    if (c->h) pcap_close(c->h);
+    c->h = NULL;
+    c->fd = -1;
+}
+
+static void more_open(int i, time_t now) {
+    MoreCard *c = &g_more[i];
+    char err[PCAP_ERRBUF_SIZE] = "";
+    c->next_try = now + 5;
+    if (!strcmp(c->name, g_capture_opened_iface)) { more_say(i, CAPTURE_LOST, "it is the main card already"); return; }
+    if (!(c->index = if_nametoindex(c->name))) { more_say(i, CAPTURE_LOST, "there is no such network card now"); return; }
+    if (!(c->h = siphon_open_pcap_tuned(c->name, 0, err))) { more_say(i, CAPTURE_LOST, err[0] ? err : "it cannot be opened"); return; }
+    if (pcap_datalink(c->h) != DLT_EN10MB || g_datalink_type != DLT_EN10MB) {
+        more_close(c);
+        more_say(i, CAPTURE_LOST, "only Ethernet cards can be listened on together");
+        return;
+    }
+    if (pcap_setdirection(c->h, PCAP_D_INOUT) != 0) fprintf(stderr, "[FULL_MONITOR] %s: %s\n", c->name, pcap_geterr(c->h));
+    if (pcap_setnonblock(c->h, 1, err) != 0) { more_close(c); more_say(i, CAPTURE_LOST, err); return; }
+    c->fd = pcap_get_selectable_fd(c->h);
+    if (g_lanes) lanes_drain(g_lanes);
+    c->mac_ok = spoof_get_own_mac(c->name, c->mac) == 0;
+    mirror_init_own_mac(g_capture_opened_iface);      /* our addresses on this card are ours too */
+    more_say(i, CAPTURE_OK, "");
+}
+
+static void more_end(void) {
+    if (g_lanes) lanes_drain(g_lanes);
+    for (int i = 0; i < g_more_n; i++) more_close(&g_more[i]);
+    g_more_n = 0;
+    free(g_twice);
+    g_twice = NULL;
+}
+
+/* One look at each of them. Returns the most that one had. */
+static int more_look(void) {
+    const time_t now = time(NULL);
+    int most = 0;
+    if (g_more_changed) {
+        more_end();
+        pthread_mutex_lock(&g_more_lock);
+        g_more_changed = 0;
+        memset(g_more_health, 0, sizeof(g_more_health));
+        memset(g_more, 0, sizeof(g_more));
+        for (int i = 0; i < g_more_want_n; i++) { memcpy(g_more[i].name, g_more_want[i], MAX_IFACE_LEN); g_more[i].fd = -1; }
+        const int n = g_more_want_n;
+        pthread_mutex_unlock(&g_more_lock);
+        if (n) g_twice = calloc(TWICE_SLOTS, sizeof(*g_twice));
+        g_more_n = n;
+    }
+    for (int i = 0; i < g_more_n; i++) {
+        MoreCard *c = &g_more[i];
+        if (!c->h) {
+            if (now >= c->next_try) more_open(i, now);
+            if (!c->h) continue;
+        }
+        g_card = i + 1;
+        const int got = pcap_dispatch(c->h, CAPTURE_LOOK, pcap_cb, NULL);
+        g_card = g_card_main;
+        if (got > most) most = got;
+        if (got > 0) {
+            pthread_mutex_lock(&g_more_lock);
+            g_more_health[i].packets += (unsigned)got;
+            pthread_mutex_unlock(&g_more_lock);
+        }
+        const char *why = NULL;
+        char text[120];
+        if (got < 0 && got != PCAP_ERROR_BREAK) { snprintf(text, sizeof(text), "%.110s", pcap_geterr(c->h)); why = text; }
+        else if (now != c->checked) {
+            c->checked = now;
+            if (if_nametoindex(c->name) != c->index) why = "the network card is gone";
+        }
+        if (why) { more_say(i, CAPTURE_LOST, why); more_close(c); c->next_try = now + 1; }
+    }
+    return most;
+}
+
+/* Lost packets of the additional cards, since each was opened. */
+static void more_stats(unsigned long long *recv, unsigned long long *drop) {
+    for (int i = 0; i < g_more_n; i++) {
+        struct pcap_stat ps;
+        if (g_more[i].h && pcap_stats(g_more[i].h, &ps) == 0) { *recv += ps.ps_recv; *drop += (unsigned long long)ps.ps_drop + ps.ps_ifdrop; }
+    }
 }
 
 /* The card went away (unplugged, renamed, switched off, driver restarted). Waits for it and opens
@@ -2850,7 +3150,10 @@ static pcap_t *capture_reopen(pcap_t *dead, int dlt, const char *why) {
     int told = 0, wait_ms = 500;
     double lost_at = clock_sec(CLOCK_MONOTONIC);
     while (running) {
-        for (int ms = 0; ms < wait_ms && running; ms += 50) platform_sleep_ms(50);
+        for (int ms = 0; ms < wait_ms && running; ms += 50) {
+            lanes_steer(more_look());       /* the other cards go on */
+            platform_sleep_ms(50);
+        }
         if (!running) break;
         if (wait_ms < 8000) wait_ms *= 2;
         /* A loose cable is no message. Ten seconds without eyes are. */
@@ -2859,9 +3162,10 @@ static pcap_t *capture_reopen(pcap_t *dead, int dlt, const char *why) {
             notifier_emit(NOTIF_EVT_ALERT, "HIGH", "Ashwire sees no traffic", g_capture_opened_iface, "", why);
         }
         if (strcmp(g_capture_opened_iface, "any") != 0 && if_nametoindex(g_capture_opened_iface) == 0) continue;
-        pcap_t *h = siphon_open_pcap_tuned(g_capture_opened_iface, errbuf);
+        pcap_t *h = siphon_open_pcap_tuned(g_capture_opened_iface, g_at_once = capture_must_react(), errbuf);
         if (!h) continue;
         if (pcap_datalink(h) != dlt) { pcap_close(h); continue; }
+        if (g_lanes) lanes_drain(g_lanes);
         mirror_init_own_mac(g_capture_opened_iface);
         (void)pcap_setdirection(h, PCAP_D_INOUT);
         if (pcap_setnonblock(h, 1, errbuf) != 0) { pcap_close(h); continue; }
@@ -2879,6 +3183,43 @@ static pcap_t *capture_reopen(pcap_t *dead, int dlt, const char *why) {
         return h;
     }
     return NULL;
+}
+
+/* The first blocked site came, or the last one went: opens the card the other way. The new handle is
+ * there before the old one goes, so nothing is missed. */
+static time_t g_pace_changed;
+static pcap_t *capture_change_pace(pcap_t *old, int dlt) {
+    const int want = capture_must_react();
+    if (g_twice && !g_more_n && time(NULL) - g_pace_changed > 1) { free(g_twice); g_twice = NULL; }
+    char err[PCAP_ERRBUF_SIZE] = "";
+    if (want == g_at_once || !strcmp(g_capture_opened_iface, "any")) return old;
+    pcap_t *h = siphon_open_pcap_tuned(g_capture_opened_iface, want, err);
+    if (!h || pcap_datalink(h) != dlt || pcap_setnonblock(h, 1, err) != 0) {
+        if (h) pcap_close(h);
+        fprintf(stderr, "[FULL_MONITOR] The capture keeps its pace: %s\n", err);
+        g_at_once = want;      /* not again every second */
+        return old;
+    }
+    if (pcap_setdirection(h, PCAP_D_INOUT) != 0) fprintf(stderr, "[FULL_MONITOR] %s\n", pcap_geterr(h));
+    /* What waits in the old one comes within a few milliseconds. Meanwhile both have the same
+     * packets, as two cards on one cable would. */
+    if (!g_twice) g_twice = calloc(TWICE_SLOTS, sizeof(*g_twice));
+    for (int i = 0; i < 12; i++) {
+        while (pcap_dispatch(old, CAPTURE_LOOK, pcap_cb, NULL) >= CAPTURE_LOOK) {}
+        platform_sleep_ms(1);
+    }
+    g_card = g_card_main = g_card_main ? 0 : MORE_CARDS + 1;
+    g_pace_changed = time(NULL);
+    pthread_mutex_lock(&g_handle_lock);
+    pcap_handle = h;
+    pthread_mutex_unlock(&g_handle_lock);
+    pcap_close(old);
+    g_at_once = want;
+    pthread_mutex_lock(&g_health_lock);
+    g_health_n = 0;
+    pthread_mutex_unlock(&g_health_lock);
+    fprintf(stderr, "[FULL_MONITOR] Packets come %s\n", want ? "at once: sites are blocked or devices redirected" : "in blocks");
+    return h;
 }
 
 static void *monitor_thread(void *arg) {
@@ -3000,7 +3341,7 @@ static void *monitor_thread(void *arg) {
         handle = try_open_ethernet(iface, errbuf);
         /* If explicit iface requested, also try without DLT check as fallback */
         if (!handle) {
-            handle = siphon_open_pcap_tuned(iface, errbuf);
+            handle = siphon_open_pcap_tuned(iface, g_at_once = capture_must_react(), errbuf);
         }
     }
 
@@ -3034,6 +3375,8 @@ static void *monitor_thread(void *arg) {
         pcap_setnonblock(handle, 1, errbuf);
         g_bpf_dirty = 1;
         own_watch_open();
+        lanes_start();
+        g_more_changed = 1;
         g_last_foreign_ts = 0;
         health_set(CAPTURE_OK, "");
 
@@ -3077,6 +3420,8 @@ static void *monitor_thread(void *arg) {
             time_t now_s = time(NULL);
             if (now_s != last_stat_ts) {
                 last_stat_ts = now_s;
+                handle = capture_change_pace(handle, dlt);
+                pcap_fd = pcap_get_selectable_fd(handle);
                 struct pcap_stat ps;
                 if (pcap_stats(handle, &ps) == 0) {
                     platform_mutex_lock(&global_lock);
@@ -3084,12 +3429,17 @@ static void *monitor_thread(void *arg) {
                     stats.pcap_drop   = (unsigned long long)ps.ps_drop;
                     stats.pcap_ifdrop = (unsigned long long)ps.ps_ifdrop;
                     platform_mutex_unlock(&global_lock);
-                    health_sample(ps.ps_recv, (unsigned long long)ps.ps_drop + ps.ps_ifdrop);
+                    unsigned long long recv = ps.ps_recv, drop = (unsigned long long)ps.ps_drop + ps.ps_ifdrop;
+                    more_stats(&recv, &drop);
+                    health_sample(recv, drop);
                 }
             }
 
-            int ret = pcap_dispatch(handle, 100, pcap_cb, NULL);
+            int ret = pcap_dispatch(handle, CAPTURE_LOOK, pcap_cb, NULL);
             own_watch_poll();
+            const int more = more_look();
+            if (more > ret && ret >= 0) ret = more;
+            lanes_steer(ret);
             /* A card that was unplugged and came back has the same name and another number. The
              * old handle stays silent for ever, often without an error. */
             char why[160] = "";
@@ -3101,6 +3451,7 @@ static void *monitor_thread(void *arg) {
                 if (is != card) snprintf(why, sizeof(why), "%s", is ? "the network card was replaced" : "the network card is gone");
             }
             if (why[0] && running) {
+                if (g_lanes) lanes_drain(g_lanes);
                 handle = capture_reopen(handle, dlt, why);
                 if (!handle) break;
                 pcap_fd = pcap_get_selectable_fd(handle);
@@ -3110,13 +3461,16 @@ static void *monitor_thread(void *arg) {
             }
             if (ret == 0) {
                 if (pcap_fd >= 0) {
-                    struct pollfd pfd[2] = { { .fd = pcap_fd, .events = POLLIN }, { .fd = g_own_fd, .events = POLLIN } };
-                    (void)poll(pfd, 2, 50);      /* a negative descriptor is skipped */
+                    struct pollfd pfd[2 + MORE_CARDS] = { { .fd = pcap_fd, .events = POLLIN }, { .fd = g_own_fd, .events = POLLIN } };
+                    for (int i = 0; i < g_more_n; i++) pfd[2 + i] = (struct pollfd){ .fd = g_more[i].h ? g_more[i].fd : -1, .events = POLLIN };
+                    (void)poll(pfd, (nfds_t)(2 + g_more_n), 50);      /* a negative descriptor is skipped */
                 } else {
                     platform_sleep_ms(5);
                 }
             }
         }
+        more_end();
+        lanes_end();
         own_watch_close();
         pthread_mutex_lock(&g_handle_lock);
         pcap_handle = NULL;
@@ -5070,7 +5424,7 @@ void full_monitor_demo_inject_frame(const unsigned char *data, int caplen, doubl
     platform_mutex_lock(&global_lock);
     if (!g_live_held && pkt_buf_ensure_locked() == 0) {
         pkt.packet_number = total_captured + 1;
-        packet_buffer[write_idx] = pkt;
+        packet_record_copy(&packet_buffer[write_idx], &pkt);
         write_idx = (write_idx + 1) % g_pkt_buf_cap;
         total_captured++;
         if (packet_count < g_pkt_buf_cap) packet_count++;

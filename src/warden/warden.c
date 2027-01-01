@@ -9,6 +9,7 @@
 #include "warden.h"
 #include "demo.h"
 #include "warden_defrag.h"
+#include "arp_block.h"
 #include "warden_gate.h"
 #include "slot_index.h"
 #include "warden_slowscan.h"
@@ -731,9 +732,14 @@ static int g_ids_initialized = 0;
 /* MAC/IP bağlamı (ARP zehirlenmesi + self-origin bastırma için) */
 static uint8_t g_local_mac[6];
 static uint8_t g_gateway_mac[6];
-static int     g_gateway_mac_valid = 0;
-static uint32_t g_gateway_ip = 0;
-static uint32_t g_local_ip = 0;
+static _Atomic int      g_gateway_mac_valid = 0;
+static _Atomic uint32_t g_gateway_ip = 0;
+static _Atomic uint32_t g_local_ip = 0;
+/* The same for those who ask for every packet, without a lock and never half changed: ids_macs_publish() */
+static _Atomic uint64_t g_local_mac_now, g_gateway_mac_now, g_gw_known_now[8];
+static uint64_t mac48(const uint8_t m[6]) {
+    return (uint64_t)m[0] << 40 | (uint64_t)m[1] << 32 | (uint64_t)m[2] << 24 | (uint64_t)m[3] << 16 | (uint64_t)m[4] << 8 | m[5];
+}
 
 /* Which MAC addresses may speak for the router. The system's own ARP table is no proof: after an
  * ARP attack it holds the attacker. So the first one is learned, and every other one needs the
@@ -749,14 +755,22 @@ static struct {
     int      has_refused;
 } g_gw_trust;
 
+/* After every change, still under g_ids_lock. */
+static void ids_macs_publish(void) {
+    g_local_mac_now = mac48(g_local_mac);
+    g_gateway_mac_now = mac48(g_gateway_mac);
+    for (int i = 0; i < GW_TRUST_MAX; i++) g_gw_known_now[i] = i < g_gw_trust.n ? mac48(g_gw_trust.mac[i]) : 0;
+}
+
 static int ids_gw_known(const uint8_t mac[6]) {
-    for (int i = 0; i < g_gw_trust.n; i++)
-        if (memcmp(g_gw_trust.mac[i], mac, 6) == 0) return 1;
+    const uint64_t m = mac48(mac);
+    for (int i = 0; i < GW_TRUST_MAX; i++)
+        if (m && g_gw_known_now[i] == m) return 1;
     return 0;
 }
 
 static int ids_is_gateway_mac(const uint8_t mac[6]) {
-    return memcmp(mac, g_gateway_mac, 6) == 0 || ids_gw_known(mac);
+    return mac48(mac) == g_gateway_mac_now || ids_gw_known(mac);
 }
 
 /* ==================================================================
@@ -776,22 +790,22 @@ static int ids_mac_zero(const uint8_t mac[6]) {
 static _Thread_local int t_forged_frame = 0;
 
 static int ids_is_our_mac(const uint8_t mac[6]) {
-    return !t_forged_frame && memcmp(mac, g_local_mac, 6) == 0;
+    return !t_forged_frame && mac48(mac) == g_local_mac_now;
 }
 
 static int ids_is_self_originated(const IdsPktInfo *pi) {
     if (t_forged_frame) return 0;
-    int have_local_mac = !ids_mac_zero(g_local_mac);
+    int have_local_mac = g_local_mac_now != 0;
     if (have_local_mac) {
         if (!ids_mac_zero(pi->src_mac)) {
             /* pcap mode: real frame — our own NIC MAC? */
-            if (memcmp(pi->src_mac, g_local_mac, 6) == 0) return 1;
-            if (pi->is_arp && memcmp(pi->arp_sender_mac, g_local_mac, 6) == 0) return 1;
+            if (mac48(pi->src_mac) == g_local_mac_now) return 1;
+            if (pi->is_arp && mac48(pi->arp_sender_mac) == g_local_mac_now) return 1;
             /* Foreign MAC: do NOT suppress (preserves ARP poisoning / IP conflict detection) */
             return 0;
         }
         if (pi->is_arp && !ids_mac_zero(pi->arp_sender_mac)) {
-            return memcmp(pi->arp_sender_mac, g_local_mac, 6) == 0;
+            return mac48(pi->arp_sender_mac) == g_local_mac_now;
         }
     }
     /* Fallback when g_local_mac is not yet known or frame has no L2 MAC (DLT_RAW / procfs):
@@ -2609,9 +2623,12 @@ static int          g_story_count = 0;
 static uint32_t     g_story_seq   = 0;
 
 /* Kapsam (CIDR) — verilmezse özel ağ aralıkları fallback */
-static uint32_t g_net_base = 0;
-static uint32_t g_net_mask = 0;
-static int g_net_range_set = 0;
+static _Atomic uint64_t g_net = 0;             /* address and mask in one: every packet reads it, a scan changes it */
+static _Atomic int      g_net_range_set = 0;
+static uint32_t net_base(void) { return (uint32_t)(g_net >> 32); }
+static uint32_t net_mask(void) { return (uint32_t)g_net; }
+static void net_put(uint32_t base, uint32_t mask) { g_net = (uint64_t)base << 32 | mask; }
+static int net_has(uint32_t ip) { const uint64_t n = g_net; return !((ip ^ (uint32_t)(n >> 32)) & (uint32_t)n); }
 
 static time_t g_last_flow_analysis = 0;
 static time_t g_last_score_decay = 0;
@@ -2626,24 +2643,54 @@ void ids_set_network_range(const char *cidr) {
     unsigned int a, b, c, d, pp;
     if (sscanf(cidr, "%u.%u.%u.%u/%u", &a, &b, &c, &d, &pp) == 5 &&
         pp <= 32) {
-        const uint32_t was = g_net_range_set ? g_net_base : 0;
-        g_net_base = ((uint32_t)a << 24) | ((uint32_t)b << 16) |
+        const uint32_t was = g_net_range_set ? net_base() : 0;
+        const uint32_t base = ((uint32_t)a << 24) | ((uint32_t)b << 16) |
                      ((uint32_t)c << 8) | (uint32_t)d;
-        g_net_mask = (pp == 0) ? 0 : (0xFFFFFFFFu << (32 - pp));
+        net_put(base, (pp == 0) ? 0 : (0xFFFFFFFFu << (32 - pp)));
         g_net_range_set = 1;
-        if (was && was != g_net_base) ids_infra_forget();      /* another network */
-        if (pp >= 8) wardensig_set_home_net(g_net_base, g_net_mask);
+        if (was && was != base) ids_infra_forget();      /* another network */
+        if (pp >= 8) wardensig_set_home_net(base, net_mask());
     } else {
         g_net_range_set = 0;
     }
     ids_unlock();
 }
 
+/* Asked several times for every packet and changed by hand, so without a lock: a change goes into
+ * another copy, and the old one stays untouched for the next seven. */
+typedef struct { uint32_t base[IDS_MORE_NETS], mask[IDS_MORE_NETS]; int n; } IdsNets;
+static IdsNets     g_more_nets[8];
+static _Atomic int g_more_now;
+
+void ids_set_more_networks(const uint32_t *base, const uint32_t *mask, int n) {
+    ids_lock();
+    const IdsNets *was = &g_more_nets[g_more_now];
+    if (n > IDS_MORE_NETS) n = IDS_MORE_NETS;
+    int same = was->n == n;
+    for (int i = 0; i < n && same; i++) same = was->base[i] == (base[i] & mask[i]) && was->mask[i] == mask[i];
+    if (!same) {
+        const int next = (g_more_now + 1) % 8;
+        IdsNets *to = &g_more_nets[next];
+        for (int i = 0; i < n; i++) { to->base[i] = base[i] & mask[i]; to->mask[i] = mask[i]; }
+        to->n = n;
+        g_more_now = next;
+    }
+    ids_unlock();
+}
+
+int ids_ip_in_more_networks(uint32_t ip) {
+    const IdsNets *m = &g_more_nets[g_more_now];
+    for (int i = 0; i < m->n; i++)
+        if ((ip & m->mask[i]) == m->base[i]) return 1;
+    return 0;
+}
+
 /* IP, izlenen ağ kapsamında mı? (CIDR yoksa özel ağ fallback) */
 static int ids_ip_in_scope(uint32_t ip) {
     if (devaddr_is_id(ip)) return 0;
+    if (ids_ip_in_more_networks(ip)) return 1;
     if (g_net_range_set)
-        return (ip & g_net_mask) == (g_net_base & g_net_mask);
+        return net_has(ip);
     uint8_t a = (uint8_t)(ip >> 24);
     if (a == 10) return 1;
     if (a == 172) {
@@ -2659,7 +2706,7 @@ static int ids_ip_in_scope(uint32_t ip) {
 /* ---  RFC1918 + loopback + link-local + CGNAT özel adres mi? --- */
 static int ids_ip_is_private(uint32_t ip) {
     if (devaddr_is_id(ip)) return devaddr_id_is_device(ip);
-    if (g_net_range_set && g_net_mask && (ip & g_net_mask) == (g_net_base & g_net_mask)) return 1;      /* ours, though public */
+    if ((g_net_range_set && net_mask() && net_has(ip)) || ids_ip_in_more_networks(ip)) return 1;      /* ours, though public */
     uint8_t a = (uint8_t)(ip >> 24);
     uint8_t b = (uint8_t)(ip >> 16);
     if (a == 10) return 1;
@@ -2854,7 +2901,7 @@ static IdsSeen *ids_seen_slot(uint32_t ip, int create) {
 static void ids_seen_mark(uint32_t src, uint32_t dst, time_t ts) {
     if (g_ids_sandbox_mode || src == g_local_ip || dst == g_local_ip ||
         (!devaddr_is_id(dst) && (dst >= 0xE0000000u || (dst & 0xFFu) == 0xFFu ||
-        (g_net_mask && (dst | g_net_mask) == 0xFFFFFFFFu)))) return;
+        (net_mask() && (dst | net_mask()) == 0xFFFFFFFFu)))) return;
     if (src && ids_ip_is_inside(src)) ids_seen_slot(src, 1)->last = ts;
     IdsSeen *d = dst ? ids_seen_slot(dst, ids_ip_in_scope(dst)) : NULL;
     if (d) d->last = ts;
@@ -3744,13 +3791,13 @@ static void ids_learn_binding(const IdsPktInfo *pi) {
 #define IDS_PAYLOAD_SCAN 16384 /* Sprint 2: tam payload (TLS haric, 16 KB) */
 
 static int ids_mem_has_run(const uint8_t *p, int n, uint8_t byte, int min_run) {
-    int run = 0;
-    for (int i = 0; i < n; i++) {
-        if (p[i] == byte) {
-            if (++run >= min_run) return 1;
-        } else {
-            run = 0;
-        }
+    /* A run covers one of the places min_run - 1, 2 * min_run - 1, ...: look only there. */
+    for (int i = min_run - 1; i < n; i += min_run) {
+        if (p[i] != byte) continue;
+        int a = i, b = i + 1;
+        while (a > 0 && p[a - 1] == byte && b - a < min_run) a--;
+        while (b < n && p[b] == byte && b - a < min_run) b++;
+        if (b - a >= min_run) return 1;
     }
     return 0;
 }
@@ -3824,11 +3871,42 @@ static void ids_build_pkt_view(const IdsPktInfo *pi, const uint8_t *p, int scan,
     pv->dns_query = pi->dns_qname[0] ? pi->dns_qname : NULL;
 }
 
-/* Sprint 2 + NDR Faz 1: Aho-Corasick pre-filter + strict Suricata rule verifier */
+/* ---- One packet on its way through the inspection (ids_intake, ids_prepare, ids_process_prepared) ---- */
+typedef struct { const uint8_t *p; int n, count, cap; WardensigMatch *m; } IdsFound;
+typedef struct {
+    IdsFound raw, plain;       /* the bytes as they came; and written plainly, if they were not */
+    uint8_t *text;             /* the latter */
+    int      text_cap;
+} IdsSearch;
+struct IdsPrepared {
+    IdsPktInfo pi;
+    uint8_t   *whole;          /* a packet put together from fragments; pi.payload points into it */
+    int        whole_cap;
+    /* what this packet added to its connection */
+    int        fed, established, overlap, begin, lost, pieces, stream_len;
+    WstPiece   piece[WST_MAX_PIECES];
+    uint8_t   *late;           /* pieces that had waited for an earlier one */
+    int        late_cap;
+    uint8_t    stream[WST_WIN_SIZE];
+    /* texts of the rules in the packet and in the connection; of the rules numbered `gen`, 0 = not searched */
+    unsigned   gen;
+    IdsSearch  search[2];
+};
+static _Thread_local const IdsPrepared *t_prep = NULL;
+
+static const IdsSearch *ids_searched(const uint8_t *p, int n) {
+    if (!t_prep || !t_prep->gen || t_prep->gen != wardensig_ac_gen()) return NULL;
+    for (int i = 0; i < 2; i++)
+        if (t_prep->search[i].raw.p == p && t_prep->search[i].raw.n == n) return &t_prep->search[i];
+    return NULL;
+}
+
+/* Sprint 2 + NDR Faz 1: search for the texts of all rules + strict Suricata rule verifier */
 static void ids_payload_sig_scan(const IdsPktInfo *pi, const uint8_t *p,
-                                 int scan, int is_request, int normalized) {
-    WardensigMatch ms[WARDENSIG_MAX_MATCHES];
-    int nm = wardensig_ac_scan_ci(p, scan, ms, WARDENSIG_MAX_MATCHES);
+                                 int scan, int is_request, const IdsFound *done) {
+    WardensigMatch here[WARDENSIG_MAX_MATCHES];
+    const WardensigMatch *ms = done ? done->m : here;
+    const int nm = done ? done->count : wardensig_ac_scan_ci(p, scan, here, WARDENSIG_MAX_MATCHES);
     if (nm <= 0) return;
     WsPktView pv;
     ids_build_pkt_view(pi, p, scan, is_request, NULL, &pv);
@@ -3978,6 +4056,24 @@ static void ids_check_shell_output(const IdsPktInfo *pi) {
                        IDS_EV_PAYLOAD_MATCH | IDS_EV_HANDSHAKE_SEEN | IDS_EV_KNOWN_BAD_PORT);
 }
 
+static int ids_payload_is_tls(const IdsPktInfo *pi, const uint8_t *p, int n) {
+    return (ids_port_is_tls(pi->src_port) || ids_port_is_tls(pi->dst_port)) &&
+           n >= 2 && p[0] >= 0x14 && p[0] <= 0x17 && p[1] == 0x03;
+}
+
+/* Text with something in it that can be written more simply. */
+#define IDS_PLAIN_MAX(n) ((n) + 32)          /* it never gets longer */
+static int ids_text_disguised(const uint8_t *p, int n) {
+    int odd = memchr(p, '%', (size_t)n) || memchr(p, '+', (size_t)n);
+    for (const uint8_t *q = p, *end = p + n - 1; !odd && q < end && (q = memchr(q, '/', (size_t)(end - q))); q++)
+        odd = q[1] == '/' || q[1] == '.';
+    if (!odd) return 0;
+    const int chk = n < 64 ? n : 64;
+    int pr = 0;
+    for (int i = 0; i < chk; i++) pr += (p[i] >= 0x20 && p[i] < 0x7F) || p[i] == '\r' || p[i] == '\n' || p[i] == '\t';
+    return pr * 10 >= chk * 7;
+}
+
 static void ids_check_payload_ex(const IdsPktInfo *pi, int bypass_tls_skip) {
     const uint8_t *p = pi->payload;
     int n = pi->payload_len;
@@ -3991,11 +4087,7 @@ static void ids_check_payload_ex(const IdsPktInfo *pi, int bypass_tls_skip) {
     /* WARDEN v4: Only skip TLS ports when payload genuinely starts with a TLS
      * record header (0x14..0x17 0x03) — cleartext C2/HTTP hiding on 443/8443
      * is now inspected instead of blindly bypassed! */
-    if (!bypass_tls_skip &&
-        (ids_port_is_tls(pi->src_port) || ids_port_is_tls(pi->dst_port))) {
-        if (n >= 2 && p[0] >= 0x14 && p[0] <= 0x17 && p[1] == 0x03)
-            return;
-    }
+    if (!bypass_tls_skip && ids_payload_is_tls(pi, p, n)) return;
     scan = n < IDS_PAYLOAD_SCAN ? n : IDS_PAYLOAD_SCAN;
 
     /* Direction detection: default src_port >= 1024, overridden by explicit
@@ -4017,8 +4109,9 @@ static void ids_check_payload_ex(const IdsPktInfo *pi, int bypass_tls_skip) {
 
     if (pi->is_tcp) { ids_check_web(pi); ids_check_shell_output(pi); }
 
-    /* Suricata rules, all at once (Aho-Corasick) */
-    ids_payload_sig_scan(pi, p, scan, is_request, 0);
+    /* Suricata rules, all at once */
+    const IdsSearch *done = ids_searched(p, scan);
+    ids_payload_sig_scan(pi, p, scan, is_request, done ? &done->raw : NULL);
 
     /* Non-anchored (PCRE-only / negated-content) Suricata rules.
      * Clear dns_query here because ids_ext_check() evaluates DNS/TLS/JA3/JA4/cert
@@ -4052,27 +4145,14 @@ static void ids_check_payload_ex(const IdsPktInfo *pi, int bypass_tls_skip) {
         }
     }
 
-    /* HTTP normalizasyonu: yalnizca metin tabanli URL/path/encoded icerik goruldugunde calisir */
-    if (scan > 0 && (memchr(p, '%', (size_t)scan) || memchr(p, '/', (size_t)scan) ||
-                     memchr(p, '\\', (size_t)scan) || memchr(p, '+', (size_t)scan))) {
-        int chk = scan < 64 ? scan : 64;
-        int pr = 0;
-        for (int i = 0; i < chk; i++) {
-            uint8_t c = p[i];
-            if ((c >= 0x20 && c < 0x7F) || c == '\r' || c == '\n' || c == '\t') pr++;
-        }
-        if (pr * 10 >= chk * 7) {
-            int ncap = scan * 4 + 32;
-            if (ncap > 49152) ncap = 49152;
-            char *nbuf = (char *)malloc((size_t)ncap);
-            if (nbuf) {
-                int nl = wardensig_normalize_http(p, scan, nbuf, ncap);
-                if (nl > 0)
-                    ids_payload_sig_scan(pi, (const uint8_t *)nbuf, nl,
-                                         is_request, 1);
-                free(nbuf);
-            }
-        }
+    /* Written in a roundabout way (%XX, '+', "//", "/.")? Then the plain form is searched too. */
+    if (done) {
+        if (done->plain.n > 0) ids_payload_sig_scan(pi, done->plain.p, done->plain.n, is_request, &done->plain);
+    } else if (ids_text_disguised(p, scan)) {
+        char *nbuf = malloc(IDS_PLAIN_MAX(scan));
+        const int nl = nbuf ? wardensig_normalize_http(p, scan, nbuf, IDS_PLAIN_MAX(scan)) : 0;
+        if (nl > 0) ids_payload_sig_scan(pi, (const uint8_t *)nbuf, nl, is_request, NULL);
+        free(nbuf);
     }
 
     int sl_edge = (!is_request ||
@@ -4988,21 +5068,28 @@ static CwSession *cw_session_get(uint32_t cip, uint32_t sip, uint16_t cport,
     return s;
 }
 
-/* Buyuk/kucuk harf duyarsiz substring arama (payload NUL ile bitmez). */
+/* Finds text in bytes, upper and lower case alike. memchr() jumps to the rarest letter of the text,
+ * once for each case: every packet comes through here. */
 static const uint8_t *cw_find_ci(const uint8_t *h, int hlen, const char *needle) {
-    int nl = (int)strlen(needle);
+    const int nl = (int)strlen(needle);
     if (nl <= 0 || hlen < nl) return NULL;
-    for (int i = 0; i + nl <= hlen; i++) {
-        int k = 0;
-        while (k < nl) {
-            int a = h[i + k];
-            int b = (unsigned char)needle[k];
-            if (a >= 'A' && a <= 'Z') a += 32;
-            if (b >= 'A' && b <= 'Z') b += 32;
-            if (a != b) break;
-            k++;
-        }
-        if (k == nl) return h + i;
+    static const char often[] = " etaoinshrdlcumwfgypbvk";    /* not in here = rare */
+    int at = 0, best = -1;
+    for (int i = 0; i < nl; i++) {
+        const char *o = strchr(often, tolower((unsigned char)needle[i]));
+        const int rare = o ? (int)(o - often) : 99;
+        if (rare > best) { best = rare; at = i; }
+    }
+    const int lo = tolower((unsigned char)needle[at]), up = toupper(lo);
+    const uint8_t *const end = h + hlen - nl + at + 1;        /* the letter cannot be later */
+    const uint8_t *a = memchr(h + at, lo, (size_t)(end - h - at)), *b = up != lo ? memchr(h + at, up, (size_t)(end - h - at)) : NULL;
+    while (a || b) {
+        const int first = a && (!b || a < b);
+        const uint8_t *p = (first ? a : b) - at;
+        if (strncasecmp((const char *)p, needle, (size_t)nl) == 0) return p;
+        const uint8_t *next = p + at + 1;
+        const uint8_t *q = next < end ? memchr(next, first ? lo : up, (size_t)(end - next)) : NULL;
+        if (first) a = q; else b = q;
     }
     return NULL;
 }
@@ -5150,6 +5237,7 @@ static void cw_check_http(const IdsPktInfo *pi, const uint8_t *p, int n) {
     char dec[CW_SECRET_MAX];
     char sig[64];
 
+    if (!cw_find_ci(p, n, k_hdr[0])) return;       /* part of both */
     for (int h = 0; h < 2; h++) {
         const uint8_t *pos = cw_find_ci(p, n, k_hdr[h]);
         if (!pos) continue;
@@ -5759,7 +5847,7 @@ static void ids_check_dhcp(const IdsPktInfo *pi) {
     /* (3) Ag gecidi kimligini kullanan sunucunun IP/MAC uyusmazligi. */
     if (g_gateway_ip && sid == g_gateway_ip) {
         int ip_mis = (pi->src_ip != sid);
-        int mac_mis = (g_gateway_mac_valid && !ids_mac_zero(g_gateway_mac) &&
+        int mac_mis = (g_gateway_mac_valid && g_gateway_mac_now &&
                        !ids_mac_zero(pi->src_mac) &&
                        !ids_is_gateway_mac(pi->src_mac) &&
                        !ids_is_our_mac(pi->src_mac));
@@ -6010,7 +6098,7 @@ static void ids_check_rules(const IdsPktInfo *pi) {
      * atlanir; aksi halde kendi gratuitous ARP'imiz "yabanci MAC yerel
      * IP'yi sahipleniyor" seklinde KRITIK FP uretiyordu (headless
      * baslangicinda local_mac bos oldugu icin gercek trafikle dogrulandi). */
-    if (pi->is_arp && g_local_ip && !ids_mac_zero(g_local_mac) &&
+    if (pi->is_arp && g_local_ip && g_local_mac_now &&
         pi->arp_sender_ip == g_local_ip) {
         int is_ours = ids_is_our_mac(pi->arp_sender_mac);
         if (!is_ours) {
@@ -6434,7 +6522,7 @@ static int ids_is_v6_router(const uint8_t mac[6]) {
  * they are the other end of what the watched ones do. */
 static void ids_v4_owner(const IdsPktInfo *pi) {
     uint32_t ip = pi->is_arp ? pi->arp_sender_ip : pi->src_ip;
-    if (!ids_ip_in_scope(ip) || ip == g_gateway_ip || ip == g_local_ip || memcmp(pi->src_mac, g_local_mac, 6) == 0 ||
+    if (!ids_ip_in_scope(ip) || ip == g_gateway_ip || ip == g_local_ip || mac48(pi->src_mac) == g_local_mac_now ||
         (g_gateway_mac_valid && ids_is_gateway_mac(pi->src_mac))) return;
     devaddr_claim_ipv4(pi->src_mac, ip, ids_now_sec());
 }
@@ -6442,7 +6530,8 @@ static void ids_v4_owner(const IdsPktInfo *pi) {
 /* From here on the packet belongs to devices, not to addresses. */
 static void ids_v6_devices(IdsPktInfo *pi) {
     if (pi->is_icmpv6 && pi->ip6_hops == 255 && !ids_mac_zero(pi->src_mac)) {
-        int ours = memcmp(pi->src_mac, g_local_mac, 6) == 0;
+        int ours = mac48(pi->src_mac) == g_local_mac_now;
+        if (pi->icmpv6_type == 134 && pi->icmpv6_ra_lifetime && !ours && !g_ids_sandbox_mode) arp_block_router_spoke();
         if (ours && g_local_ip) devaddr_set_ipv4(pi->src_mac, g_local_ip);
         if (g_gateway_mac_valid && g_gateway_ip && ids_is_gateway_mac(pi->src_mac))
             devaddr_set_ipv4(pi->src_mac, g_gateway_ip);
@@ -6840,6 +6929,7 @@ void ids_init(void) {
     g_ids.suppressed_fps = 0;
     memset(g_local_mac, 0, sizeof(g_local_mac));
     memset(g_gateway_mac, 0, sizeof(g_gateway_mac));
+    g_local_mac_now = g_gateway_mac_now = 0;
     memset(&g_gw_trust, 0, sizeof(g_gw_trust));
     g_gateway_mac_valid = 0;
     g_gateway_ip = 0;
@@ -6851,8 +6941,7 @@ void ids_init(void) {
     memset(g_incidents, 0, sizeof(g_incidents));
     g_incident_count = 0;
     g_ids.incident_count = 0;
-    g_net_base = 0;
-    g_net_mask = 0;
+    net_put(0, 0);
     g_net_range_set = 0;
     g_last_flow_analysis = 0;
     g_last_score_decay = 0;
@@ -7076,16 +7165,79 @@ static void ids_check_local_scan(const IdsPktInfo *pi) {
 
 static void ids_check_slow_scan(const IdsPktInfo *pi, double ts);
 
-/* WARDEN v4: DLT-aware packet pipeline with IP defrag, tunnels, IPv6, and live TCP stream reassembly */
-static void ids_process_packet_gated(int dlt, const PacketRecord *pkt,
-                                     const uint8_t *raw, int raw_len) {
-    if (!g_ids.running || !pkt || !raw || raw_len < 14) return;
+static uint8_t *ids_grow(uint8_t **buf, int *cap, int need) {
+    if (*cap < need) {
+        free(*buf);
+        *buf = malloc((size_t)need);
+        *cap = *buf ? need : 0;
+    }
+    return *buf;
+}
 
-    uint8_t defrag_buf[WD_MAX_PKT_SIZE];
-    IdsPktInfo pi;
-    ids_parse_pkt_dlt(dlt, pkt, raw, raw_len, &pi, defrag_buf, (int)sizeof(defrag_buf));
-    if (pi.is_ipv6) ids_v6_devices(&pi);
-    else if (pi.is_ipv4 || pi.is_arp) ids_v4_owner(&pi);
+/* First step, in the order of arrival: reads the packet, with fragments and segments put together.
+ * It is little work, so the thread that captures does it. */
+static void ids_intake_gated(IdsPrepared *q, int dlt, const PacketRecord *pkt, const uint8_t *raw, int raw_len) {
+    q->gen = 0;
+    q->fed = q->pieces = q->stream_len = 0;
+    q->established = q->overlap = q->begin = q->lost = 0;
+    IdsPktInfo *pi = &q->pi;
+    uint8_t whole[WD_MAX_PKT_SIZE];
+    ids_parse_pkt_dlt(dlt, pkt, raw, raw_len, pi, whole, (int)sizeof(whole));
+    if (pi->payload >= whole && pi->payload < whole + sizeof(whole)) {
+        const uint8_t *own = ids_grow(&q->whole, &q->whole_cap, pi->payload_len);
+        if (own) memcpy(q->whole, pi->payload, (size_t)pi->payload_len);
+        else pi->payload_len = 0;
+        pi->payload = own;
+    }
+    if (pi->is_ipv6) ids_v6_devices(pi);
+    else if (pi->is_ipv4 || pi->is_arp) ids_v4_owner(pi);
+
+    /* Live Stateful TCP Stream Reassembly (IPv4 & IPv6) */
+    if (pi->ip_frag_incomplete || !pi->is_tcp || !(pi->is_ipv4 || pi->is_ipv6) || !ids_scope_allows(pi) || ids_is_self_originated(pi)) return;
+    uint8_t src16[16] = {0}, dst16[16] = {0};
+    if (pi->is_ipv6) {
+        memcpy(src16, pi->src_ip6, 16);
+        memcpy(dst16, pi->dst_ip6, 16);
+    } else {
+        uint32_t s_be = htonl(pi->src_ip);
+        uint32_t d_be = htonl(pi->dst_ip);
+        memcpy(src16, &s_be, 4);
+        memcpy(dst16, &d_be, 4);
+    }
+    q->fed = 1;
+    if (!warden_stream_feed(pi->is_ipv6, src16, dst16, pi->src_port, pi->dst_port, pi->tcp_seq, pi->tcp_flags,
+                            pi->payload, pi->payload_len, ids_now_sec(), q->stream, (int)sizeof(q->stream),
+                            &q->stream_len, &q->established, &q->overlap)) q->stream_len = 0;
+    const WstPiece *fresh;
+    q->pieces = warden_stream_new(&fresh, &q->begin, &q->lost);
+    int late = 0;
+    for (int i = 0; i < q->pieces; i++) {
+        q->piece[i] = fresh[i];
+        if (fresh[i].d < pi->payload || fresh[i].d >= pi->payload + pi->payload_len) late += fresh[i].n;
+    }
+    if (!late) return;
+    /* Those lie in the connection, where the next packet may overwrite them. */
+    uint8_t *to = ids_grow(&q->late, &q->late_cap, late);
+    if (!to) { q->pieces = 0; q->lost = 1; return; }
+    for (int i = 0; i < q->pieces; i++) {
+        WstPiece *w = &q->piece[i];
+        if (w->d >= pi->payload && w->d < pi->payload + pi->payload_len) continue;
+        memcpy(to, w->d, (size_t)w->n);
+        w->d = to;
+        to += w->n;
+    }
+}
+
+/* The connection says more than the packet alone. */
+static int ids_stream_tells_more(const IdsPrepared *q) {
+    const IdsPktInfo *pi = &q->pi;
+    return q->stream_len > 0 && (q->stream_len > pi->payload_len ||
+           (pi->payload && q->stream_len == pi->payload_len && memcmp(q->stream, pi->payload, (size_t)q->stream_len) != 0));
+}
+
+/* WARDEN v4: DLT-aware packet pipeline with IP defrag, tunnels, IPv6, and live TCP stream reassembly */
+static void ids_process_packet_gated(const IdsPrepared *q, const PacketRecord *pkt) {
+    IdsPktInfo pi = q->pi;
 
     if (pi.ip_frag_overlap && ids_scope_allows(&pi)) {
         char desc[160];
@@ -7153,37 +7305,12 @@ static void ids_process_packet_gated(int dlt, const PacketRecord *pkt,
         ids_ip_is_private(pi.src_ip) && ids_ip_is_private(pi.dst_ip))
         ids_check_slow_scan(&pi, (pkt->timestamp > 0) ? pkt->timestamp : ids_now_dbl());
 
-    /* Live Stateful TCP Stream Reassembly (IPv4 & IPv6) */
-    uint8_t stream_buf[WST_WIN_SIZE];
-    int stream_ready = 0, stream_len = 0, tcp_estab = 0, tcp_overlap = 0;
-    if (pi.is_tcp && (pi.is_ipv4 || pi.is_ipv6)) {
-        uint8_t src16[16], dst16[16];
-        memset(src16, 0, sizeof(src16));
-        memset(dst16, 0, sizeof(dst16));
-        if (pi.is_ipv6) {
-            memcpy(src16, pi.src_ip6, 16);
-            memcpy(dst16, pi.dst_ip6, 16);
-        } else {
-            uint32_t s_be = htonl(pi.src_ip);
-            uint32_t d_be = htonl(pi.dst_ip);
-            memcpy(src16, &s_be, 4);
-            memcpy(dst16, &d_be, 4);
-        }
-        stream_ready = warden_stream_feed(pi.is_ipv6, src16, dst16,
-                                          pi.src_port, pi.dst_port,
-                                          pi.tcp_seq, pi.tcp_flags,
-                                          pi.payload, pi.payload_len,
-                                          ids_now_sec(),
-                                          stream_buf, (int)sizeof(stream_buf),
-                                          &stream_len, &tcp_estab, &tcp_overlap);
-        pi.tcp_established = tcp_estab;
-        const WstPiece *fresh;
-        int begin, lost;
-        const int fresh_n = warden_stream_new(&fresh, &begin, &lost);
-        for (int i = 0; i < fresh_n || (!i && (begin || lost)); i++)
-            ids_http_feed(&pi, i < fresh_n ? fresh[i].d : NULL, i < fresh_n ? fresh[i].n : 0, i ? 0 : (begin ? HTTP_BEGIN : 0) | (lost ? HTTP_LOST : 0));
+    if (q->fed) {
+        pi.tcp_established = q->established;
+        for (int i = 0; i < q->pieces || (!i && (q->begin || q->lost)); i++)
+            ids_http_feed(&pi, i < q->pieces ? q->piece[i].d : NULL, i < q->pieces ? q->piece[i].n : 0, i ? 0 : (q->begin ? HTTP_BEGIN : 0) | (q->lost ? HTTP_LOST : 0));
         if (pi.tcp_flags & 0x05) ids_http_feed(&pi, NULL, 0, HTTP_END);
-        if (tcp_overlap) {
+        if (q->overlap) {
             char desc[192];
             snprintf(desc, sizeof(desc),
                      "Conflicting overlapping TCP segments on %s:%u -> %s:%u (chaff/evasion)",
@@ -7207,17 +7334,14 @@ static void ids_process_packet_gated(int dlt, const PacketRecord *pkt,
     /* Multi-segment / out-of-order reassembled TCP payload inspection:
      * catches split SQLi/XSS/C2/cleartext creds AND multi-segment TLS ML-KEM
      * ClientHello / Server Certificate handshakes across TCP segments! */
-    if (stream_ready && stream_len > 0 &&
-        (stream_len > pi.payload_len ||
-         (pi.payload && stream_len == pi.payload_len &&
-          memcmp(stream_buf, pi.payload, (size_t)stream_len) != 0))) {
+    if (ids_stream_tells_more(q)) {
         IdsPktInfo spi = pi;
-        spi.payload = stream_buf;
-        spi.payload_len = stream_len;
+        spi.payload = q->stream;
+        spi.payload_len = q->stream_len;
         ids_check_cleartext_creds(&spi);
         ids_check_payload(&spi);
-        if (stream_len > pi.payload_len && stream_len >= 9 &&
-            stream_buf[0] == 0x16 && stream_buf[1] == 0x03) {
+        if (q->stream_len > pi.payload_len && q->stream_len >= 9 &&
+            q->stream[0] == 0x16 && q->stream[1] == 0x03) {
             ids_ext_check(&spi, pkt);
         }
     }
@@ -7227,11 +7351,19 @@ static void ids_process_packet_gated(int dlt, const PacketRecord *pkt,
     ids_unlock();
 }
 
+static int ids_wanted(const PacketRecord *pkt, const uint8_t *raw, int raw_len) {
+    return g_ids.running && pkt && raw && raw_len >= 14;
+}
+
 void ids_process_packet_dlt(int dlt, const PacketRecord *pkt,
                             const uint8_t *raw, int raw_len) {
+    static IdsPrepared q;                   /* under g_pkt_lock */
     warden_gate_live_enter();
     platform_mutex_lock(&g_pkt_lock);
-    ids_process_packet_gated(dlt, pkt, raw, raw_len);
+    if (ids_wanted(pkt, raw, raw_len)) {
+        ids_intake_gated(&q, dlt, pkt, raw, raw_len);
+        ids_process_packet_gated(&q, pkt);
+    }
     platform_mutex_unlock(&g_pkt_lock);
     warden_gate_live_leave();
 }
@@ -7241,6 +7373,85 @@ void ids_process_forged_dlt(int dlt, const PacketRecord *pkt,
     t_forged_frame = 1;
     ids_process_packet_dlt(dlt, pkt, raw, raw_len);
     t_forged_frame = 0;
+}
+
+IdsPrepared *ids_prepared_new(void) { return calloc(1, sizeof(IdsPrepared)); }
+
+void ids_prepared_free(IdsPrepared *q) {
+    if (!q) return;
+    for (int i = 0; i < 2; i++) {
+        free(q->search[i].raw.m);
+        free(q->search[i].plain.m);
+        free(q->search[i].text);
+    }
+    free(q->whole);
+    free(q->late);
+    free(q);
+}
+
+void ids_intake(IdsPrepared *q, int dlt, const PacketRecord *pkt, const uint8_t *raw, int raw_len, int forged) {
+    memset(&q->pi, 0, sizeof(q->pi));
+    if (!ids_wanted(pkt, raw, raw_len)) { q->gen = 0; q->fed = q->pieces = q->stream_len = 0; return; }
+    warden_gate_live_enter();
+    t_forged_frame = forged;
+    ids_intake_gated(q, dlt, pkt, raw, raw_len);
+    t_forged_frame = 0;
+    warden_gate_live_leave();
+}
+
+static int ids_find_ahead(IdsFound *f, const uint8_t *p, int n) {
+    WardensigMatch m[WARDENSIG_MAX_MATCHES];
+    const int k = wardensig_ac_scan_ci(p, n, m, WARDENSIG_MAX_MATCHES);
+    if (k > f->cap) {
+        free(f->m);
+        f->cap = 0;
+        if (!(f->m = malloc((size_t)k * sizeof(*f->m)))) return -1;
+        f->cap = k;
+    }
+    if (k > 0) memcpy(f->m, m, (size_t)k * sizeof(*m));
+    f->p = p;
+    f->n = n;
+    f->count = k;
+    return 0;
+}
+
+static void ids_search_ahead(IdsSearch *s, const IdsPktInfo *pi, const uint8_t *p, int len) {
+    const int n = len < IDS_PAYLOAD_SCAN ? len : IDS_PAYLOAD_SCAN;
+    if (!p || n <= 0 || ids_payload_is_tls(pi, p, len) || ids_payload_likely_encrypted(pi, p, len)) return;
+    if (ids_text_disguised(p, n)) {
+        uint8_t *text = ids_grow(&s->text, &s->text_cap, IDS_PLAIN_MAX(n));
+        const int k = text ? wardensig_normalize_http(p, n, (char *)text, IDS_PLAIN_MAX(n)) : 0;
+        if (!text || (k > 0 && ids_find_ahead(&s->plain, text, k) != 0)) return;
+    }
+    if (ids_find_ahead(&s->raw, p, n) != 0) s->raw.p = NULL;
+}
+
+void ids_prepare(IdsPrepared *q) {
+    for (int i = 0; i < 2; i++) {
+        q->search[i].raw.p = q->search[i].plain.p = NULL;
+        q->search[i].raw.n = q->search[i].plain.n = 0;
+    }
+    warden_gate_live_enter();
+    const unsigned gen = wardensig_ac_gen();
+    if (q->pi.payload && ids_scope_allows(&q->pi)) {
+        ids_search_ahead(&q->search[0], &q->pi, q->pi.payload, q->pi.payload_len);
+        if (ids_stream_tells_more(q)) ids_search_ahead(&q->search[1], &q->pi, q->stream, q->stream_len);
+        q->gen = gen;
+    }
+    warden_gate_live_leave();
+}
+
+void ids_process_prepared(const IdsPrepared *q, const PacketRecord *pkt, int forged) {
+    if (!g_ids.running) return;
+    warden_gate_live_enter();
+    platform_mutex_lock(&g_pkt_lock);
+    t_prep = q;
+    t_forged_frame = forged;
+    ids_process_packet_gated(q, pkt);
+    t_forged_frame = 0;
+    t_prep = NULL;
+    platform_mutex_unlock(&g_pkt_lock);
+    warden_gate_live_leave();
 }
 
 void ids_process_packet_raw(const PacketRecord *pkt, const uint8_t *raw, int raw_len) {
@@ -8240,6 +8451,7 @@ static void ids_gw_add_locked(const uint8_t mac[6]) {
     if (g_gw_trust.n == GW_TRUST_MAX)      /* the oldest goes */
         memmove(g_gw_trust.mac[0], g_gw_trust.mac[1], (size_t)(--g_gw_trust.n) * 6);
     memcpy(g_gw_trust.mac[g_gw_trust.n++], mac, 6);
+    ids_macs_publish();
 }
 
 static void ids_gw_report(uint32_t gw, const uint8_t now[6], const uint8_t before[6], int adopted) {
@@ -8290,6 +8502,7 @@ void ids_set_mac_context(const char *local_mac, const char *gateway_mac,
             memset(&g_gw_trust, 0, sizeof(g_gw_trust));
             memcpy(g_gw_trust.mac, saved, (size_t)saved_n * 6);
             g_gw_trust.n = saved_n;
+            ids_macs_publish();
         }
         if (!g_gw_trust.n) {
             ids_gw_add_locked(gm);      /* the first time: there is nothing to compare with */
@@ -8313,6 +8526,7 @@ void ids_set_mac_context(const char *local_mac, const char *gateway_mac,
         }
     }
     if (have_lm) memcpy(g_local_mac, lm, 6);
+    ids_macs_publish();
     if (gip) g_gateway_ip = gip;
     if (lip) g_local_ip = lip;
     if (g_gateway_mac_valid && !g_ids_sandbox_mode) ids_mac_text(g_gateway_mac, gw_id);
@@ -8327,8 +8541,8 @@ void ids_set_mac_context(const char *local_mac, const char *gateway_mac,
         if (a == 10) bits = 8;
         else if (a == 172 && b2 >= 16 && b2 <= 31) bits = 12;
         else if (a == 192 && b2 == 168) bits = 16;
-        g_net_mask = (bits == 32) ? 0xFFFFFFFFu : (0xFFFFFFFFu << (32 - bits));
-        g_net_base = g_local_ip & g_net_mask;
+        const uint32_t mask = (bits == 32) ? 0xFFFFFFFFu : (0xFFFFFFFFu << (32 - bits));
+        net_put(g_local_ip & mask, mask);
         g_net_range_set = 1;
     }
 
@@ -8381,6 +8595,7 @@ int ids_gateway_decide(const char *mac, int is_router) {
             g_gw_trust.has_refused = 1;
             memcpy(g_gateway_mac, g_gw_trust.mac[g_gw_trust.n - 1], 6);
         }
+        ids_macs_publish();
         g_gw_trust.state = IDS_GW_OK;
         n = g_gw_trust.n;
         memcpy(all, g_gw_trust.mac, sizeof(all));

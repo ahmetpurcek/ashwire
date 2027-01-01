@@ -9,6 +9,9 @@ export interface Settings {
   abusech_key_set?: boolean;
   capture_mode: 'passive' | 'mirror' | 'redirect';
   capture_iface?: string;
+  /** more cards to listen on, and the address ranges of the site, with commas */
+  extra_ifaces?: string;
+  own_networks?: string;
   whitelabel_company?: string;
   whitelabel_client?: string;
   /** networks that may open the console, '' = all; only administrators get it */
@@ -119,7 +122,7 @@ const FULL: Record<string, string> = {
   'auth.login': 'Signed in', 'auth.login_failed': 'Wrong name or password', 'auth.locked_out': 'Too many wrong tries', 'auth.code_failed': 'Wrong code of the second step', 'auth.recovery_code_used': 'Signed in with a recovery code',
   'auth.password_reset': 'Password reset on the computer', 'user.create': 'User added on the computer', 'auth.logout': 'Signed out', 'auth.password_change': 'Own password changed', 'auth.two_step_on': 'Two-step sign-in on', 'auth.two_step_off': 'Two-step sign-in off',
   'setup.first_admin': 'First administrator', 'device.arp_block': 'Device cut off or let back', 'device.mitm': 'Redirection of a device', 'devices.scan': 'Search for devices', 'system.backup': 'Backup downloaded',
-  'system.restore': 'Backup handed in', 'system.restore_cancel': 'Restore cancelled', 'system.retention': 'Old records deleted', 'system.iface_switch': 'Network card changed', 'system.tls_cert_install': 'Own certificate installed',
+  'system.restore': 'Backup handed in', 'system.restore_cancel': 'Restore cancelled', 'system.retention': 'Old records deleted', 'sensors.switch_save': 'Switch saved', 'sensors.switch_remove': 'Switch taken off', 'device.switch_port': 'Switch port opened or closed', 'system.iface_switch': 'Network card changed', 'system.tls_cert_install': 'Own certificate installed',
   'bootstrap.token_create': 'Installation link made', 'ai.execute_action': 'AI proposal carried out', 'aegis.emergency_undo': 'AEGIS: everything undone', 'aegis.mode_set': 'AEGIS: mode set',
 };
 

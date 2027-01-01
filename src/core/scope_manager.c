@@ -3,6 +3,7 @@
  */
 #include "arp_block.h"
 #include "scope_manager.h"
+#include "networks.h"
 #include "agent_server.h"
 #include "app_config.h"
 #include "arbiter.h"
@@ -323,6 +324,8 @@ int scope_redirect_wanted(void) {
 
 int scope_redirect_targets(const ScanResults *scan, CapturePolicy pol, Device *out) {
     int n = 0, first = 0;
+    NetRange near[8];
+    const int nears = scan && !demo_is_active() ? networks_of_card(scan->local_iface, near, 8) : 0;
     scope_lock_ensure();
     for (int i = 0; scan && i < scan->device_count && n < MAX_DEVICES; i++) {
         const Device *d = &scan->devices[i];
@@ -330,7 +333,7 @@ int scope_redirect_targets(const ScanResults *scan, CapturePolicy pol, Device *o
         /* Never ARP-redirect quarantined hosts (would undo ARP-block blackhole every 1s) */
         if (arp_block_is_blocked(d->ip)) continue;
         int want = redirect_target(d->ip, pol);
-        if (!want) continue;
+        if (!want || !networks_have(near, nears, d->ip)) continue;      /* ARP ends at the router */
         if (out && want == 2) {   /* moves the first of the others to the end */
             out[n] = out[first];
             out[first++] = *d;

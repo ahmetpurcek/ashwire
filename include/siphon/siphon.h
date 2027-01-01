@@ -7,6 +7,9 @@
 #include "platform.h"
 #include "arp_scanner.h"
 
+#include <stddef.h>
+#include <string.h>
+
 #define MAX_RAW_SIZE    2048
 #define MAX_LAYERS      10
 
@@ -92,6 +95,19 @@ typedef struct {
     unsigned short vlan_id[3];         /* 12-bit VLAN ID */
 } PacketRecord;
 
+/* 13 of the 16 KB are the texts of the layers, and most packets have four of ten. What lies behind
+ * layer_count is undefined: cleaning and copying it took a third of the time of a small packet. */
+static inline void packet_record_clear(PacketRecord *p) {
+    const size_t a = offsetof(PacketRecord, layers), b = offsetof(PacketRecord, layer_count);
+    memset(p, 0, a);
+    memset((char *)p + b, 0, sizeof(*p) - b);
+}
+static inline void packet_record_copy(PacketRecord *to, const PacketRecord *from) {
+    const size_t a = offsetof(PacketRecord, layers), b = offsetof(PacketRecord, layer_count);
+    memcpy(to, from, a + (size_t)from->layer_count * sizeof(from->layers[0]));
+    memcpy((char *)to + b, (const char *)from + b, sizeof(*to) - b);
+}
+
 typedef struct {
     long long total;      /* 64 bits: a busy link counts 2^31 packets in a few days */
     long long tcp;
@@ -118,7 +134,8 @@ typedef struct {
     int       restarts;         /* how often the card was opened again */
     long long last_frame_ts;    /* last packet of another device; 0 = none yet */
     double    drop_pct;         /* lost in the last minute */
-    double    load_pct;         /* how busy the capture thread was in the last minute */
+    unsigned  rushes;           /* how often several threads had to help */
+    double    load_pct;         /* how busy the busiest thread of the inspection was in the last minute */
 } CaptureHealth;
 void full_monitor_get_health(CaptureHealth *out);
 
@@ -130,6 +147,11 @@ int  full_monitor_set_bpf(const char *expr, char *err, size_t err_sz);
 void full_monitor_get_bpf(char *out, size_t sz);
 int  siphon_export_pcap(const char *path, const PacketRecord *pkts, int count,
                         char *err, size_t err_sz);
+/* More cards to listen on next to the main one (networks.h). Takes effect at once. */
+#define MORE_CARDS 7
+void full_monitor_set_more_cards(const char (*names)[MAX_IFACE_LEN], int n);
+typedef struct { char iface[32]; int state; char error[120]; unsigned long long packets; } CardHealth;   /* CAPTURE_* */
+int  full_monitor_get_more_cards(CardHealth *out, int max);
 void full_monitor_start(const char *iface);
 void full_monitor_stop(void);
 

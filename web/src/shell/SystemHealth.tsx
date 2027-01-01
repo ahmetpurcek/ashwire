@@ -100,6 +100,11 @@ export function SystemHealth({
                   </>
                 )}
                 <Row name="Interface">{s.local_iface || 'none'}</Row>
+                {s.capture?.more?.map((c) => (
+                  <Row key={c.iface} name={`Also on ${c.iface}`} warn={c.state === 'lost'}>
+                    {c.state === 'lost' ? `Not listening: ${c.error}` : c.state === 'ok' ? `${formatNum(c.packets)} packets` : 'when monitoring is on'}
+                  </Row>
+                ))}
                 <Row name="Network">{s.network_range || 'not known yet'}</Row>
                 <Row name="Router" warn={Boolean(s.gateway && s.gateway.state !== 'ok')}>
                   {s.gateway_ip || 'not found yet'}

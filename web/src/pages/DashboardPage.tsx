@@ -169,6 +169,9 @@ export function DashboardPage({ status, isAdmin, current, onGo }: { status: Syst
       d.arp_blocked
         ? { label: 'Put it back on the network', onClick: () => void act.unblock(d.ip, d.mac, nameOf(d)) }
         : { label: 'Block', disabled: fixed, title: fixed ? why : undefined, onClick: () => void act.block(d) },
+      d.port_closed
+        ? { label: 'Open its switch port', onClick: () => void act.openPort(d.ip, nameOf(d)) }
+        : { label: 'Close its switch port', disabled: fixed, title: fixed ? why : undefined, onClick: () => void act.closePort(d) },
     ];
   };
 

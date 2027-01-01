@@ -48,7 +48,7 @@ export interface SystemStatus {
   key_pin: string;
   capture_mode: number;
   /** is the sensor itself all right? */
-  capture?: { state: 'off' | 'ok' | 'lost'; error: string; since: number; restarts: number; last_frame_ts: number; drop_pct: number; load_pct: number };
+  capture?: { state: 'off' | 'ok' | 'lost'; error: string; since: number; restarts: number; last_frame_ts: number; drop_pct: number; load_pct: number; more?: Array<{ iface: string; state: 'off' | 'ok' | 'lost'; error: string; packets: number }> };
   /** the MAC address of the router; `new_mac` waits for an answer when the state is not ok */
   gateway?: { state: 'ok' | 'changed' | 'adopted'; ip: string; mac: string; trusted_mac: string; new_mac: string; since: number };
   mirror_suspected: boolean;
@@ -101,6 +101,8 @@ export interface DeviceItem {
   risk_label?: string;
   watched: boolean;
   arp_blocked: boolean;
+  /** its port at the switch is closed by Ashwire */
+  port_closed?: boolean;
   visibility: string;
   scope_mode: string;
   passive_sources?: string;

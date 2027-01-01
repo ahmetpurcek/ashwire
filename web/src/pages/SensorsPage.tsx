@@ -3,7 +3,7 @@ import type { NavKey } from '../App';
 import { Skeleton, StateView } from '../components/State';
 import { formatNum } from '../lib/format';
 import { readRoute } from '../lib/route';
-import { flowsOf, type Flows, type Listener, type Pki, type Probe, type LogSource } from '../lib/sensors';
+import { flowsOf, type Flows, type Listener, type Pki, type Probe, type LogSource, type ClosedPort, type NetSwitch } from '../lib/sensors';
 import type { AgentExecItem, AgentHost, SystemStatus } from '../lib/types';
 import { useLoad } from '../lib/useLoad';
 import { Certificates } from './sensors/Certificates';
@@ -12,8 +12,9 @@ import { Logs } from './sensors/Logs';
 import { Probes } from './sensors/Probes';
 import { Programs } from './sensors/Programs';
 import { Routers } from './sensors/Routers';
+import { Switches } from './sensors/Switches';
 
-const TABS = [['', 'Computers'], ['programs', 'Programs'], ['certificates', 'Certificates'], ['routers', 'Routers'], ['probes', 'Probes'], ['logs', 'Suricata and Zeek']] as const;
+const TABS = [['', 'Computers'], ['programs', 'Programs'], ['certificates', 'Certificates'], ['routers', 'Routers'], ['probes', 'Probes'], ['logs', 'Suricata and Zeek'], ['switches', 'Switches']] as const;
 
 /** What tells Ashwire more than its own cable. `#/sensors/programs`, `/certificates`, `/routers`, `/probes`. */
 export function SensorsPage({ status, isAdmin, onNavigate }: { status: SystemStatus | null; isAdmin: boolean; onNavigate: (page: NavKey, param?: string) => void }) {
@@ -26,6 +27,7 @@ export function SensorsPage({ status, isAdmin, onNavigate }: { status: SystemSta
   const tab = TABS.some(([k]) => k === at) ? at : '';
   const listener = useLoad<Listener>('/api/sensors/agent-server', { every: 4 }), agents = useLoad<{ agents: AgentHost[] }>('/api/sensors/agents', { every: 4 }), flows = useLoad<Flows>('/api/sensors/flows', { every: 5 }), probes = useLoad<{ probes: Probe[] }>('/api/sensors/probes', { every: 5 });
   const logs = useLoad<{ logs: LogSource[] }>('/api/sensors/logs', { every: 5 });
+  const sw = useLoad<{ switches: NetSwitch[]; closed: ClosedPort[] }>('/api/sensors/switches', { every: 10 });
   const pki = useLoad<Pki>('/api/sensors/pki', { every: 20 }), programs = useLoad<{ events: AgentExecItem[] }>('/api/sensors/agents/events', { every: tab === 'programs' ? 4 : 20 });
   const all = [listener, agents, flows, probes, pki, programs], l = listener.data, f = flows.data, ps = probes.data?.probes ?? [], pcs = agents.data?.agents ?? [];
   if (!l || !f || !agents.data || !probes.data || !pki.data) {
@@ -41,7 +43,7 @@ export function SensorsPage({ status, isAdmin, onNavigate }: { status: SystemSta
     ps.length ? `${up} of ${ps.length} probes connected` : 'There is no probe',
     ...((logs.data?.logs.length ?? 0) > 0 ? [`Reads ${logs.data!.logs.length} log${logs.data!.logs.length === 1 ? '' : 's'} of other tools`] : []),
   ];
-  const events = programs.data?.events ?? [], n: Record<string, number> = { '': pcs.length, programs: events.length, certificates: pki.data.ca.active_count, probes: ps.length, logs: logs.data?.logs.length ?? 0 };
+  const events = programs.data?.events ?? [], n: Record<string, number> = { '': pcs.length, programs: events.length, certificates: pki.data.ca.active_count, probes: ps.length, logs: logs.data?.logs.length ?? 0, switches: sw.data?.switches.length ?? 0 };
   return (
     <div className="deck tabbed sensors">
       <section className="panel exam" aria-label="Sensors">
@@ -63,6 +65,7 @@ export function SensorsPage({ status, isAdmin, onNavigate }: { status: SystemSta
       {tab === 'certificates' && <Certificates pki={pki.data} agents={pcs} keyPin={status?.key_pin ?? ''} isAdmin={isAdmin} />}
       {tab === 'routers' && <Routers flows={f} isAdmin={isAdmin} />}
       {tab === 'probes' && <Probes probes={ps} isAdmin={isAdmin} onGo={onNavigate} />}
+      {tab === 'switches' && <Switches switches={sw.data?.switches ?? []} closed={sw.data?.closed ?? []} isAdmin={isAdmin} reload={sw.reload} />}
       {tab === 'logs' && <Logs logs={logs.data?.logs ?? []} isAdmin={isAdmin} reload={logs.reload} />}
     </div>
   );

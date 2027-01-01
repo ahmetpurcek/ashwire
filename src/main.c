@@ -13,6 +13,8 @@
 #include "restore.h"
 #include "scope_manager.h"
 #include "engine_runtime.h"
+#include "networks.h"
+#include "switches.h"
 #include "web_auth.h"
 #include "web_server.h"
 #include "oui_db.h"
@@ -588,6 +590,8 @@ int main(int argc, char *argv[]) {
             if (def_if[0]) arbiter_set_iface(def_if);
         }
 
+        networks_apply();
+
         /* Seed WARDEN MAC/IP/CIDR context BEFORE restoring alerts, starting pcap
          * capture (restore_start), or launching the initial ARP sweep — prevents the
          * startup race where Ashwire's own ARP discovery triggered 250+ self-alerts. */
@@ -622,6 +626,7 @@ int main(int argc, char *argv[]) {
     }
 
     engine_runtime_init(demo_mode);
+    switches_init();
     if (!demo_mode) restore_start();
 
     if (demo_mode) {
@@ -678,6 +683,7 @@ int main(int argc, char *argv[]) {
     full_monitor_cleanup();
     flight_rec_cleanup();
     aegis_cleanup();
+    switches_cleanup();
     ids_cleanup();
     arbiter_cleanup();
     agent_server_cleanup();

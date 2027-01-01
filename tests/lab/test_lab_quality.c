@@ -14,6 +14,7 @@
 
 #include "app_config.h"
 #include "behavior.h"
+#include "capture_lanes.h"
 #include "siphon.h"
 #include "warden.h"
 
@@ -66,8 +67,37 @@ static void mac_for(const char *ip, uint8_t *o) {
     else mac_of(GWM, o);
 }
 
+/* With ASHWIRE_LAB_WORKERS the packets take the way of a busy network: several threads, the
+ * decisions in order (capture_lanes.h). The clock then goes on second by second, when all is done. */
+typedef struct { uint8_t f[2000]; int n; double t; PacketRecord p; IdsPrepared *q; } Slot;
+static void *slot_new(void) { Slot *s = calloc(1, sizeof(*s)); if (s) s->q = ids_prepared_new(); return s; }
+static void slot_free(void *v) { ids_prepared_free(((Slot *)v)->q); free(v); }
+static void slot_work(void *v) {
+    Slot *s = v;
+    full_monitor_dissect_frame_sandbox(1, s->f, s->n, &s->p);
+    s->p.timestamp = s->t;
+    s->p.length = s->n;
+    ids_prepare(s->q);
+}
+static void slot_judge(void *v) { Slot *s = v; ids_process_prepared(s->q, &s->p, 0); }
+static CaptureLanes *g_lanes;
+
+static void feed_lanes(const uint8_t *f, int n) {
+    static const LaneOps ops = {slot_new, slot_free, slot_work, slot_judge};
+    static long second;
+    if (!g_lanes) g_lanes = lanes_open(atoi(getenv("ASHWIRE_LAB_WORKERS")), &ops);
+    if ((long)T != second) { lanes_drain(g_lanes); ids_set_virtual_clock((double)(second = (long)T)); }
+    Slot *s = lanes_next(g_lanes);
+    memcpy(s->f, f, (size_t)n);
+    s->n = n;
+    s->t = T;
+    ids_intake(s->q, 1, &s->p, s->f, n, 0);
+    lanes_push(g_lanes);
+}
+
 static void feed(const uint8_t *f, int n) {
     static PacketRecord p;
+    if (getenv("ASHWIRE_LAB_WORKERS")) { feed_lanes(f, n); return; }
     ids_set_virtual_clock(T);
     full_monitor_dissect_frame_sandbox(1, f, n, &p);
     p.timestamp = T;
@@ -584,6 +614,7 @@ static int judge(const Scene *s, int verbose) {
     start();
     s->run();
     for (int i = 0; i < 8; i++) { T += 1; arp(lab_office[H_PRINTER].mac, 1, lab_office[H_PRINTER].mac, lab_office[H_PRINTER].ip, "00:00:00:00:00:00", GW); }      /* life goes on */
+    lanes_close(g_lanes);
     int n = ids_get_alerts_snapshot(a, IDS_MAX_GUI_ALERTS), bad = s->sig != NULL;
     for (int i = 0, shown = 0; i < n; i++) {
         int sev = ash_sev_parse(a[i].severity), wrong = 0;

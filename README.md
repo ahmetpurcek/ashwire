@@ -70,6 +70,8 @@ A local network always has two kinds of devices: computers you can install softw
 ### 1. Collecting Traffic & Device Activity
 - **Endpoint Agents (Windows, macOS, Linux):** Install a tiny background app on PCs and servers. It runs quietly in the system tray / menu bar and streams live network connections and process information straight to Ashwire over an encrypted connection.
 - **24/7 Remote Probes (Linux / Raspberry Pi / Gateways):** Deploy `ashwire-probe` on a gateway or dedicated sensor machine to continuously capture traffic and stream alerts/packets back to the main console.
+- **More Than One Network:** Ashwire listens on up to eight network cards at once, VLAN interfaces included, and counts a packet that comes in twice only once. Address ranges of VLANs on a mirror port can be named as your own. Two networks with the same addresses cannot be told apart.
+- **Busy Links:** When packets wait, several processor cores take them apart and search them, while one thread decides in the order of arrival, so the alerts are the same as with one core.
 - **ARP-Based Traffic Capture (Unmanaged Devices):** For devices where you cannot install an agent (phones, IoT, printers, smart TVs), Ashwire can pull their traffic through the engine using selective **ARP spoofing** — or read traffic passively from a switch mirror/SPAN port and router flow exports. Redirection is off until you allow it: the default capture mode only listens, and you can redirect single devices or, in Settings, all watched devices.
 
 ### 2. Core Detection with WARDEN IDS
@@ -94,6 +96,7 @@ Built directly around WARDEN and the live capture engine, Ashwire includes a ful
 | **DOSSIER Reports** | 360° security report card per device with risk breakdown, trend history, compliance checks, and PDF/HTML/JSON/CSV/SARIF export. |
 | **Sensors & Agents** | Manage connected Windows/macOS/Linux agents, remote probes, router flow collectors, and generate 1-click install commands. |
 | **AI Security Analyst** | Built-in assistant (works with a local on-demand model or your own API key) that queries live/historical network data, translates plain text into packet filters, and proposes one-click actions for your approval. |
+| **Switches** | Cut a device off where its cable ends: Ashwire finds its port and closes it over SNMP 2c/3 (Cisco, HPE, H3C, Huawei, Extreme, Dell, D-Link, TP-Link, Zyxel and others that allow it), Aruba CX, MikroTik (RouterOS 7) or UniFi. Ports that lead to another switch, the router or a server are refused. Tested against net-snmp and simulated switches, not yet against hardware. Juniper lets SNMP only read. |
 | **Settings & Security** | Switch capture network interfaces on the fly, manage user roles (Admin / Analyst), configure Telegram/Slack/Discord/Syslog alerts, download the local Root CA, and back up the SQLite database. |
 
 ---

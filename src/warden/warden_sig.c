@@ -1,7 +1,7 @@
 /*
  * warden_sig.c — Sprint 2: WARDEN gelismis imza / tespit motoru
  *
- *  - Tam payload (16 KB'a kadar) + Aho-Corasick coklu desen eslestirme
+ *  - Tam payload (16 KB'a kadar) + coklu desen eslestirme (text_find.h)
  *  - HTTP normalizasyonu (URL decode x2, path normalize, lowercase)
  *  - Harici kural dosyalari (Suricata alt kumesi) + IOC yukleyici
  *  - TLS ClientHello -> JA3 / JA4 / SNI + bilinen kotu JA3 listesi
@@ -12,6 +12,8 @@
  */
 #include "device_addr.h"
 #include "warden_sig.h"
+#include "warden.h"
+#include "text_find.h"
 #include "warden_gate.h"
 #include "slot_index.h"
 #include "behavior.h"
@@ -30,6 +32,7 @@
 #include <math.h>
 #include <dirent.h>
 #include <pthread.h>
+#include <stdatomic.h>
 #ifdef HAVE_PCRE2
 #define PCRE2_CODE_UNIT_WIDTH 8
 #include <pcre2.h>
@@ -268,272 +271,41 @@ static void ws_sha256_hex(const uint8_t *data, size_t len, char out[65]) {
     out[64] = 0;
 }
 
-/* ==================================================================
- *  AHO-CORASICK COKLU DESEN MOTORU (WARDEN v4: 65K+ patterns, dynamic
- *  node/edge growth, zero-malloc hot scan path, rwlock concurrency)
- * ================================================================== */
-
-#define AC_HARD_CAP 524288
-
-typedef struct {
-    char *needle;
-    int   len;
-    int   tag;
-} WsPattern;
-
-typedef struct {
-    int first_edge;
-    int fail;
-    int out;        /* g_outs zincir basi */
-} ACNode;
-
-typedef struct {
-    unsigned char ch;
-    int to;
-    int next;
-} ACEdge;
-
-typedef struct {
-    int pat;
-    int next;
-} ACOut;
-
-/* One automaton. Two exist: one for payload bytes, one for the short texts the
- * engine already took apart (DNS names, SNI, certificates, JA3...), because two
- * thirds of the public rules look only at those. */
-typedef struct {
-    WsPattern *pat;
-    ACNode    *nodes;
-    ACEdge    *edges;
-    ACOut     *outs;
-    int pat_cap, pat_count, node_cap, edge_cap, out_cap;
-    int node_count, edge_count, out_count;
-    int built;
-    int root[256];     /* children of node 0, -1 = none: almost every byte starts there */
-} WsAc;
-
-static WsAc g_ac;
-static WsAc g_mac;                /* names and fingerprints; tag = rule index */
+/* Two searches: one for payload bytes, one for the short texts the engine already took apart (DNS
+ * names, SNI, certificates, JA3...), because two thirds of the public rules look only at those. */
+static TextFind *g_ac;
+static TextFind *g_mac;           /* names and fingerprints; tag = rule index */
 static int *g_loose = NULL;       /* rules with no text to search for: pcre or length only */
 static int  g_loose_count = 0;
 static int  g_meta_ready = 0;
 
-static void ac_reset(WsAc *a) {
-    for (int i = 0; i < a->pat_count; i++) {
-        free(a->pat[i].needle);
-        a->pat[i].needle = NULL;
-    }
-    free(a->pat);   a->pat   = NULL; a->pat_cap  = 0; a->pat_count  = 0;
-    free(a->nodes); a->nodes = NULL; a->node_cap = 0; a->node_count = 0;
-    free(a->edges); a->edges = NULL; a->edge_cap = 0; a->edge_count = 0;
-    free(a->outs);  a->outs  = NULL; a->out_cap  = 0; a->out_count  = 0;
-    a->built = 0;
-}
-
-static int ac_add(WsAc *a, const uint8_t *bytes, int len, int tag) {
-    if (!bytes || len <= 0) return -1;
-    if (a->pat_count >= WARDENSIG_MAX_PATTERNS) return -1;
-    if (a->pat_count >= a->pat_cap) {
-        int ncap = a->pat_cap ? a->pat_cap * 2 : 256;
-        if (ncap > WARDENSIG_MAX_PATTERNS) ncap = WARDENSIG_MAX_PATTERNS;
-        WsPattern *np = (WsPattern *)realloc(a->pat, (size_t)ncap * sizeof(WsPattern));
-        if (!np) return -1;
-        a->pat = np;
-        a->pat_cap = ncap;
-    }
-    if (len > 255) len = 255;
-    char *cp = (char *)malloc((size_t)len + 1);
-    if (!cp) return -1;
-    for (int i = 0; i < len; i++) cp[i] = (char)tolower((unsigned char)bytes[i]);
-    cp[len] = 0;
-    a->pat[a->pat_count].needle = cp;
-    a->pat[a->pat_count].len = len;
-    a->pat[a->pat_count].tag = tag;
-    a->built = 0;
-    return a->pat_count++;
-}
-
-int wardensig_ac_add_bytes(const uint8_t *bytes, int len, int tag) {
-    return ac_add(&g_ac, bytes, len, tag);
-}
+int wardensig_ac_add_bytes(const uint8_t *bytes, int len, int tag) { return text_find_add(&g_ac, bytes, len, tag); }
 
 int wardensig_ac_add(const char *needle, int tag) {
     if (!needle || !needle[0]) return -1;
     return wardensig_ac_add_bytes((const uint8_t *)needle, (int)strlen(needle), tag);
 }
 
-static inline int ac_find_child(const WsAc *a, int node, unsigned char c) {
-    if (node == 0) return a->root[c];
-    if (!a->nodes || node < 0 || node >= a->node_count) return -1;
-    for (int e = a->nodes[node].first_edge; e >= 0; e = a->edges[e].next)
-        if (a->edges[e].ch == c) return a->edges[e].to;
-    return -1;
+static atomic_uint g_ac_gen = 1;
+unsigned wardensig_ac_gen(void) { return atomic_load(&g_ac_gen); }
+
+void wardensig_ac_reset(void) {
+    atomic_fetch_add(&g_ac_gen, 1);
+    text_find_free(&g_ac);
 }
-
-static int ac_ensure_node_edge(WsAc *a) {
-    if (a->node_count >= a->node_cap) {
-        if (a->node_cap >= AC_HARD_CAP) return -1;
-        int ncap = a->node_cap ? a->node_cap * 2 : 4096;
-        if (ncap > AC_HARD_CAP) ncap = AC_HARD_CAP;
-        ACNode *nn = (ACNode *)realloc(a->nodes, (size_t)ncap * sizeof(ACNode));
-        if (!nn) return -1;
-        a->nodes = nn;
-        a->node_cap = ncap;
-    }
-    if (a->edge_count >= a->edge_cap) {
-        if (a->edge_cap >= AC_HARD_CAP) return -1;
-        int ecap = a->edge_cap ? a->edge_cap * 2 : 4096;
-        if (ecap > AC_HARD_CAP) ecap = AC_HARD_CAP;
-        ACEdge *ne = (ACEdge *)realloc(a->edges, (size_t)ecap * sizeof(ACEdge));
-        if (!ne) return -1;
-        a->edges = ne;
-        a->edge_cap = ecap;
-    }
-    return 0;
-}
-
-static int ac_add_child(WsAc *a, int node, unsigned char c) {
-    int found = ac_find_child(a, node, c);
-    if (found >= 0) return found;
-    if (ac_ensure_node_edge(a) != 0) return -1;
-    int nn = a->node_count++;
-    a->nodes[nn].first_edge = -1;
-    a->nodes[nn].fail = 0;
-    a->nodes[nn].out = -1;
-    int ee = a->edge_count++;
-    a->edges[ee].ch = c;
-    a->edges[ee].to = nn;
-    a->edges[ee].next = a->nodes[node].first_edge;
-    a->nodes[node].first_edge = ee;
-    if (node == 0) a->root[c] = nn;
-    return nn;
-}
-
-static int ac_build(WsAc *a) {
-    a->built = 0;
-    if (a->node_cap < 4096) {
-        ACNode *nn = (ACNode *)realloc(a->nodes, 4096 * sizeof(ACNode));
-        if (!nn) return -1;
-        a->nodes = nn; a->node_cap = 4096;
-    }
-    if (a->edge_cap < 4096) {
-        ACEdge *ne = (ACEdge *)realloc(a->edges, 4096 * sizeof(ACEdge));
-        if (!ne) return -1;
-        a->edges = ne; a->edge_cap = 4096;
-    }
-    int need_outs = a->pat_count > 64 ? a->pat_count : 64;
-    if (a->out_cap < need_outs) {
-        ACOut *no = (ACOut *)realloc(a->outs, (size_t)need_outs * sizeof(ACOut));
-        if (!no) return -1;
-        a->outs = no; a->out_cap = need_outs;
-    }
-    for (int c = 0; c < 256; c++) a->root[c] = -1;
-    a->node_count = 1;
-    a->edge_count = 0;
-    a->out_count = 0;
-    a->nodes[0].first_edge = -1;
-    a->nodes[0].fail = 0;
-    a->nodes[0].out = -1;
-
-    for (int i = 0; i < a->pat_count; i++) {
-        int node = 0;
-        int failed = 0;
-        for (int k = 0; k < a->pat[i].len; k++) {
-            int nx = ac_add_child(a, node, (unsigned char)a->pat[i].needle[k]);
-            if (nx < 0) { failed = 1; break; }
-            node = nx;
-        }
-        if (!failed && a->out_count < a->out_cap) {
-            int oi = a->out_count++;
-            a->outs[oi].pat = i;
-            a->outs[oi].next = a->nodes[node].out;
-            a->nodes[node].out = oi;
-        }
-    }
-    int *q = (int *)malloc(sizeof(int) * (size_t)a->node_count);
-    if (!q) return -1;
-    int qh = 0, qt = 0;
-    for (int e = a->nodes[0].first_edge; e >= 0; e = a->edges[e].next) {
-        int u = a->edges[e].to;
-        a->nodes[u].fail = 0;
-        if (qt < a->node_count) q[qt++] = u;
-    }
-    while (qh < qt) {
-        int r = q[qh++];
-        for (int e = a->nodes[r].first_edge; e >= 0; e = a->edges[e].next) {
-            unsigned char c = a->edges[e].ch;
-            int u = a->edges[e].to;
-            int f = a->nodes[r].fail;
-            int v = ac_find_child(a, f, c);
-            while (f > 0 && v < 0) { f = a->nodes[f].fail; v = ac_find_child(a, f, c); }
-            a->nodes[u].fail = (v >= 0 && v != u) ? v : 0;
-            if (qt < a->node_count) q[qt++] = u;
-        }
-    }
-    free(q);
-    a->built = 1;
-    return a->pat_count;
-}
-
-static __thread uint8_t g_ac_tls_low[16384];
-
-/* Caller holds the read lock. Appends to the `cnt` matches already in `out`. */
-static int ac_scan(const WsAc *a, const uint8_t *p, int n, WardensigMatch *out, int cnt, int max_out) {
-    if (!a->built || !a->nodes) return cnt;
-    uint8_t *heap_low = NULL;
-    uint8_t *low = g_ac_tls_low;
-    if (n > (int)sizeof(g_ac_tls_low)) {
-        heap_low = (uint8_t *)malloc((size_t)n);
-        if (!heap_low) return cnt;
-        low = heap_low;
-    }
-    for (int i = 0; i < n; i++) low[i] = (uint8_t)tolower((unsigned char)p[i]);
-    int state = 0;
-    for (int i = 0; i < n && cnt < max_out; i++) {
-        unsigned char c = low[i];
-        int nx = ac_find_child(a, state, c);
-        while (state > 0 && nx < 0) {
-            state = a->nodes[state].fail;
-            nx = ac_find_child(a, state, c);
-        }
-        state = (nx >= 0) ? nx : 0;
-        int st = state;
-        while (st >= 0) {
-            for (int o = a->nodes[st].out; o >= 0; o = a->outs[o].next) {
-                int pat = a->outs[o].pat;
-                int tag = a->pat[pat].tag;
-                int dup = 0;
-                for (int k = 0; k < cnt; k++)
-                    if (out[k].tag == tag) { dup = 1; break; }
-                if (dup) continue;
-                if (cnt >= max_out) break;
-                out[cnt].tag = tag;
-                out[cnt].len = a->pat[pat].len;
-                out[cnt].pos = i - a->pat[pat].len + 1;
-                cnt++;
-            }
-            if (st == 0) break;
-            st = a->nodes[st].fail;
-        }
-    }
-    free(heap_low);
-    return cnt;
-}
-
-void wardensig_ac_reset(void) { ac_reset(&g_ac); }
-int  wardensig_ac_build(void) { return ac_build(&g_ac); }
+int  wardensig_ac_build(void) { return text_find_build(g_ac) == 0 ? text_find_count(g_ac) : -1; }
 
 int wardensig_ac_scan_ci(const uint8_t *p, int n, WardensigMatch *out, int max_out) {
     if (!p || n <= 0 || !out || max_out <= 0) return 0;
     ws_rdlock();
-    if (!g_ac.built && g_ac.pat_count > 0) {
+    if (!text_find_ready(g_ac) && text_find_count(g_ac) > 0) {
         ws_rdunlock();
         wardensig_lock();
-        if (!g_ac.built && g_ac.pat_count > 0) ac_build(&g_ac);
+        if (!text_find_ready(g_ac) && text_find_count(g_ac) > 0) text_find_build(g_ac);
         wardensig_unlock();
         ws_rdlock();
     }
-    int cnt = ac_scan(&g_ac, p, n, out, 0, max_out);
+    int cnt = text_find_run(g_ac, p, n, out, 0, max_out);
     ws_rdunlock();
     return cnt;
 }
@@ -960,7 +732,7 @@ void wardensig_rules_clear(void) {
     g_ext_count = 0;
     g_ext_skipped = 0;
     wardensig_flowbits_reset();
-    ac_reset(&g_mac);
+    text_find_free(&g_mac);
     g_loose_count = 0;
     g_meta_ready = 0;
 }
@@ -1792,7 +1564,7 @@ static int ws_parse_rule_into(const char *src_line, WsExtRule *out_r,
         return -1;
     }
 
-    /* Choose best positive payload/HTTP content clause as Aho-Corasick anchor */
+    /* Choose best positive payload/HTTP content clause as the text to search for */
     int best_len = 0;
     for (int i = 0; i < r.content_count; i++) {
         if (r.contents[i].negated) continue;
@@ -2539,7 +2311,7 @@ int wardensig_ext_rule_match(int idx, const WsPktView *pv) {
  * want in a name or fingerprint, or, without any text, into the short list that
  * is tried on every packet. Caller holds the write lock. */
 static void ws_meta_index(void) {
-    ac_reset(&g_mac);
+    text_find_free(&g_mac);
     free(g_loose);
     g_loose = NULL;
     g_loose_count = 0;
@@ -2558,18 +2330,18 @@ static void ws_meta_index(void) {
             }
             if (pass == 0) {
                 if (!best) loose++;
-                else ac_add(&g_mac, best, len, i);
+                else text_find_add(&g_mac, best, len, i);
             } else if (!best) {
                 g_loose[g_loose_count++] = i;
             }
         }
         if (pass == 0 && (!loose || !(g_loose = (int *)malloc((size_t)loose * sizeof(int))))) break;
     }
-    if (g_mac.pat_count > 0) ac_build(&g_mac);
+    text_find_build(g_mac);
     g_meta_ready = 1;
 }
 
-#define WS_META_CANDIDATES 1024
+#define WS_META_CANDIDATES WARDENSIG_MAX_MATCHES
 
 int wardensig_ext_rule_scan_meta(const WsPktView *pv, int *out_idxs, int max_out) {
     static __thread WardensigMatch cand[WS_META_CANDIDATES];
@@ -2589,7 +2361,7 @@ int wardensig_ext_rule_scan_meta(const WsPktView *pv, int *out_idxs, int max_out
                                 pv->tls_cert_issuer, pv->tls_cert_fp, pv->ssh_hassh};
     for (size_t t = 0; t < sizeof(text) / sizeof(text[0]); t++)
         if (text[t] && text[t][0])
-            nc = ac_scan(&g_mac, (const uint8_t *)text[t], (int)strlen(text[t]), cand, nc, WS_META_CANDIDATES);
+            nc = text_find_run(g_mac, (const uint8_t *)text[t], (int)strlen(text[t]), cand, nc, WS_META_CANDIDATES);
     for (int i = 0; i < nc && cnt < max_out; i++)
         if (ws_match_rule_locked(&g_ext[cand[i].tag], pv, 0)) out_idxs[cnt++] = cand[i].tag;
     ws_rdunlock();
@@ -3886,7 +3658,7 @@ int wardensig_smb_admin_share(const uint8_t *p, int len, char *desc, size_t desc
  *  isaretler.
  * ================================================================== */
 
-static uint32_t g_home_base, g_home_mask;      /* mask 0: only the private ranges */
+static _Atomic uint32_t g_home_base, g_home_mask;      /* mask 0: only the private ranges */
 
 void wardensig_set_home_net(uint32_t base, uint32_t mask) {
     g_home_base = base & mask;
@@ -3896,7 +3668,7 @@ void wardensig_set_home_net(uint32_t base, uint32_t mask) {
 int wardensig_ip_is_private(uint32_t ip) {
     if (!ip) return 1;
     if (devaddr_is_id(ip)) return devaddr_id_inside(ip);
-    if (g_home_mask && (ip & g_home_mask) == g_home_base) return 1;      /* a university, a provider */
+    if ((g_home_mask && (ip & g_home_mask) == g_home_base) || ids_ip_in_more_networks(ip)) return 1;      /* a university, a provider */
     uint8_t a = (uint8_t)(ip >> 24), b = (uint8_t)(ip >> 16);
     if (a == 0 || a == 10 || a == 127) return 1;
     if (a == 172 && b >= 16 && b <= 31) return 1;

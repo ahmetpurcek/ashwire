@@ -18,6 +18,7 @@
 #include "arbiter_backend.h"
 #include "arbiter_ratelimit.h"
 #include "arp_block.h"
+#include "switches.h"
 #include "atlas.h"
 #include "notifier.h"
 #include "scope_manager.h"
@@ -831,7 +832,13 @@ static void ag_execute_actions_unlocked(AegisEvent *ev) {
             ag_append_txt(out, sizeof(out), "ARP Cut");
         } else {
             any_fail = 1;
-            ag_append_txt(out, sizeof(out), "ARP error");
+            ag_append_txt(out, sizeof(out), rc == ARP_BLOCK_FAR ? "Not cut off: in another network, ARP does not reach it" : "ARP error");
+        }
+        /* ARP keeps it from the router, the switch from its neighbours too. */
+        if (!by_hand && switches_automatic()) {
+            switches_cut_later(ev->target_ip, ev->target_mac);
+            applied |= AEGIS_ACT_ARP_BLOCK;
+            ag_append_txt(out, sizeof(out), "Switch asked to close its port");
         }
     }
 
@@ -1117,6 +1124,7 @@ static void ag_revert_actions_unlocked(const AegisEvent *ev, char *out_msg, size
         if (hold_arp > 0) ag_append_txt(out_msg, out_sz, "ARP held (ref>1)");
         else {
             arp_block_set(ev->target_ip, ev->target_mac, 0);
+            switches_release_later(ev->target_ip);
             ag_append_txt(out_msg, out_sz, "ARP restored");
         }
     }

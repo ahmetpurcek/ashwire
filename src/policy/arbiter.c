@@ -46,7 +46,7 @@ static atomic_int dc_inited = 0;
 static platform_mutex_t dc_lock = PTHREAD_MUTEX_INITIALIZER;
 
 static ArbiterRule dc_rules[ARB_MAX_RULES];
-static int  dc_rule_count = 0;
+static _Atomic int dc_rule_count = 0;      /* changed under dc_lock; the capture asks without it */
 
 /* The last ARBITER_OBS_EVENT_CAP events of a site: a ring that grows as it fills. */
 typedef struct {

@@ -116,6 +116,9 @@ set(ASHWIRE_CORE_SOURCES
     src/warden/warden_web.c
     src/warden/warden_http.c
     src/warden/device_addr.c
+    src/warden/text_find.c
+    src/core/networks.c
+    src/siphon/capture_lanes.c
     src/warden/warden_stream.c
     src/warden/behavior.c
     src/warden/threat_intel.c
@@ -127,6 +130,8 @@ set(ASHWIRE_CORE_SOURCES
     src/policy/arbiter_backend.c
     src/policy/aegis.c
     src/policy/notifier.c
+    src/policy/snmp.c
+    src/policy/switches.c
 
     # intel (topology & dossier reports)
     src/intel/atlas.c
@@ -382,6 +387,8 @@ if(BUILD_TESTING)
         test_hardening
         test_guard
         test_http_reader
+        test_text_find
+        test_networks
         test_log_import
         test_iot_names
     )
@@ -410,6 +417,10 @@ if(BUILD_TESTING)
 
     # The capture on a virtual network card in a namespace of its own; 77 = not possible here.
     if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+        add_executable(test_switches tests/test_switches.c)
+        target_link_libraries(test_switches PRIVATE ashwire_web ashwire_core)
+        add_test(NAME test_switches COMMAND test_switches WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR})
+        set_tests_properties(test_switches PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 180)
         add_executable(test_live_capture tests/test_live_capture.c)
         target_link_libraries(test_live_capture PRIVATE ashwire_core)
         target_compile_definitions(test_live_capture PRIVATE ASHWIRE_BIN="$<TARGET_FILE:ashwire>")
@@ -433,7 +444,7 @@ if(BUILD_TESTING)
         foreach(sym socket close bind sendto recvfrom ioctl if_nametoindex)
             target_link_options(ashwire_lab INTERFACE "LINKER:--wrap=${sym}")
         endforeach()
-        foreach(t posture detection quality sandbox capture agents response restart feeds routers scale ipv6)
+        foreach(t posture detection quality lanes sandbox capture agents response restart feeds routers scale ipv6)
             add_executable(test_lab_${t} tests/lab/test_lab_${t}.c)
             target_compile_options(test_lab_${t} PRIVATE -UNDEBUG)
             target_link_libraries(test_lab_${t} PRIVATE ashwire_lab)
@@ -444,6 +455,11 @@ if(BUILD_TESTING)
         add_test(NAME lab_detection_ipv6 COMMAND test_lab_detection WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR})
         set_tests_properties(lab_detection_ipv6 PROPERTIES LABELS lab SKIP_RETURN_CODE 77 TIMEOUT 400
                              ENVIRONMENT ASHWIRE_LAB_IPV6=1)
+        # The same scenarios once more, through several threads.
+        add_test(NAME lab_quality_lanes COMMAND test_lab_quality WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR})
+        set_tests_properties(lab_quality_lanes PROPERTIES LABELS lab SKIP_RETURN_CODE 77 TIMEOUT 400
+                             ENVIRONMENT ASHWIRE_LAB_WORKERS=4)
+        target_include_directories(test_lab_lanes PRIVATE src/siphon)
         target_compile_definitions(test_lab_restart PRIVATE ASHWIRE_BIN="$<TARGET_FILE:ashwire>")
         add_dependencies(test_lab_restart ashwire)
     endif()

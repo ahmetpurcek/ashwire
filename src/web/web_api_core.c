@@ -30,6 +30,8 @@
 #include "probe_client.h"
 #include "log_import.h"
 #include "restore.h"
+#include "networks.h"
+#include "switches.h"
 #include "scope_manager.h"
 #include "sensor_ca.h"
 #include "siphon.h"
@@ -489,7 +491,19 @@ static int handle_system_status(struct mg_connection *conn) {
     web_jb_kv_int(&b, &hf, "last_frame_ts", ch.last_frame_ts);
     web_jb_kv_dbl(&b, &hf, "drop_pct", ch.drop_pct);
     web_jb_kv_dbl(&b, &hf, "load_pct", ch.load_pct);
-    ai_buf_append_str(&b, "}");
+    CardHealth more[MORE_CARDS];
+    const int mn = full_monitor_get_more_cards(more, MORE_CARDS);
+    ai_buf_append_str(&b, ",\"more\":[");
+    for (int i = 0; i < mn; i++) {
+        int cf = 1;
+        ai_buf_append_str(&b, i ? ",{" : "{");
+        web_jb_kv_str(&b, &cf, "iface", more[i].iface);
+        web_jb_kv_str(&b, &cf, "state", cap_name[more[i].state]);
+        web_jb_kv_str(&b, &cf, "error", more[i].error);
+        web_jb_kv_int(&b, &cf, "packets", (long long)more[i].packets);
+        ai_buf_append_str(&b, "}");
+    }
+    ai_buf_append_str(&b, "]}");
     IdsGatewayState gws;
     ids_get_gateway_state(&gws);
     static const char *const gw_name[] = {"ok", "changed", "adopted"};
@@ -627,6 +641,7 @@ static int handle_devices_list(struct mg_connection *conn) {
         web_jb_kv_str(&b, &f, "risk_label", dossier_risk_label(risks ? risks[i].grade : DOSSIER_RISK_UNKNOWN));
         web_jb_kv_bool(&b, &f, "watched", scope_has(d->ip));
         web_jb_kv_bool(&b, &f, "arp_blocked", arp_block_is_blocked(d->ip));
+        web_jb_kv_bool(&b, &f, "port_closed", switches_is_cut(d->ip));
         web_jb_kv_str(&b, &f, "visibility", device_visibility_source(d, mirror));
         web_jb_kv_bool(&b, &f, "redirected", scope_redirect_active(d->ip));   /* also when an agent sees it */
         web_jb_kv_str(&b, &f, "scope_mode", scope_host_mode_label(scope_host_mode(d->ip)));
@@ -1309,8 +1324,44 @@ int web_api_handle_core(struct mg_connection *conn, const WebReqCtx *ctx) {
                 ai_json_free(body);
                 char p[64]; snprintf(p, sizeof(p), "{\"block\":%s}", blk ? "true" : "false");
                 web_auth_audit(&ctx->session, ctx->client_ip, "device.arp_block", ip, p, rc >= 0 ? 200 : 500);
+                if (rc == ARP_BLOCK_FAR) return web_send_error(conn, 409, "This device is in another network. ARP does not reach it from here: block it at its switch, or listen with a card in that network");
                 if (rc < 0) return web_send_error(conn, 500, "ARP black-hole engine unavailable (root/CAP_NET_RAW required)");
                 return web_send_ok(conn, blk ? "Device isolated via ARP black-hole" : "Device unblocked");
+            }
+            if (strcmp(act, "switch") == 0) {          /* its port at the switch: find, close, open */
+                if (!require_admin(conn, ctx)) return 403;
+                AiJsonVal *body = web_read_json(conn, 4096);
+                const char *what = ai_json_obj_str(body, "do"), *given = ai_json_obj_str(body, "mac");
+                char todo[12], mac[MAX_MAC_LEN], err[300] = "", said[400];
+                snprintf(todo, sizeof(todo), "%s", what ? what : "");
+                snprintf(mac, sizeof(mac), "%s", given ? given : "");
+                const int shared = ai_json_obj_bool(body, "shared", 0);
+                ai_json_free(body);
+                SwitchPlace p = {0};
+                int rc = -1;
+                if (demo_is_active()) snprintf(err, sizeof(err), "Not in the demo network");
+                else if (!strcmp(todo, "find")) rc = switches_find(ip, mac, &p, err, sizeof(err));
+                else if (!strcmp(todo, "close")) rc = switches_cut(ip, mac, shared, 0, &p, err, sizeof(err));
+                else if (!strcmp(todo, "open")) rc = switches_release(ip, err, sizeof(err));
+                else snprintf(err, sizeof(err), "find, close or open");
+                if (strcmp(todo, "find")) {
+                    snprintf(said, sizeof(said), "{\"do\":\"%s\",\"switch\":%d,\"ifindex\":%d}", !strcmp(todo, "close") ? "close" : "open", p.switch_id, p.ifindex);
+                    web_auth_audit(&ctx->session, ctx->client_ip, "device.switch_port", ip, said, rc == 0 ? 200 : 409);
+                }
+                if (rc != 0) return web_send_error(conn, 409, err);
+                AiBuf b;
+                ai_buf_init(&b);
+                ai_buf_append_str(&b, "{\"ok\":true");
+                int f = 0;
+                web_jb_kv_str(&b, &f, "switch", p.switch_name);
+                web_jb_kv_str(&b, &f, "port", p.port);
+                web_jb_kv_str(&b, &f, "note", p.note);
+                web_jb_kv_int(&b, &f, "devices", p.devices);
+                web_jb_kv_str(&b, &f, "refuse", p.refuse);
+                ai_buf_append_char(&b, '}');
+                rc = web_send_buf(conn, 200, &b);
+                ai_buf_free(&b);
+                return rc;
             }
             if (strcmp(act, "mitm") == 0) {
                 if (!require_admin(conn, ctx)) return 403;
@@ -1327,6 +1378,8 @@ int web_api_handle_core(struct mg_connection *conn, const WebReqCtx *ctx) {
                         refuse = "Capture mode is SPAN / Mirror, which never redirects traffic. Change it in Settings first";
                     else if (!strcmp(ip, scan->gateway_ip) || !strcmp(ip, scan->local_ip))
                         refuse = "The router and this machine cannot be redirected";
+                    else if (!networks_on_link(scan->local_iface, ip))
+                        refuse = "This device is in another network. ARP does not reach it from here: a mirror port shows its traffic";
                     else if (scope_set_redirect(ip, 1) != 0)
                         refuse = "The watchlist is full";
                     else {
@@ -1789,6 +1842,102 @@ int web_api_handle_core(struct mg_connection *conn, const WebReqCtx *ctx) {
             ai_json_free(body);
             if (id < 0) return web_send_error(conn, 400, "Failed to add remote probe");
             return web_send_ok(conn, "Remote probe added");
+        }
+    }
+
+    if (strcmp(u, "/api/sensors/switches") == 0) {
+        if (strcmp(m, "GET") == 0) {
+            Switch *l = calloc(SWITCHES_MAX, sizeof(*l));
+            SwitchCut *c = calloc(256, sizeof(*c));
+            if (!l || !c) { free(l); free(c); return web_send_error(conn, 500, "Out of memory"); }
+            const int n = switches_list(l, SWITCHES_MAX), k = switches_cuts(c, 256);
+            AiBuf b;
+            ai_buf_init(&b);
+            ai_buf_append_str(&b, "{\"switches\":[");
+            for (int i = 0; i < n; i++) {
+                int f = 1;
+                ai_buf_append_str(&b, i ? ",{" : "{");
+                web_jb_kv_int(&b, &f, "id", l[i].id);
+                web_jb_kv_str(&b, &f, "kind", k_switch_kind[l[i].kind]);
+                web_jb_kv_str(&b, &f, "name", l[i].name);
+                web_jb_kv_str(&b, &f, "host", l[i].host);
+                web_jb_kv_int(&b, &f, "port", l[i].port);
+                web_jb_kv_str(&b, &f, "user", ctx->is_admin ? l[i].user : "");
+                web_jb_kv_str(&b, &f, "site", l[i].site);
+                web_jb_kv_bool(&b, &f, "sha256", l[i].sha256);
+                web_jb_kv_bool(&b, &f, "automatic", l[i].automatic);
+                web_jb_kv_str(&b, &f, "pin", l[i].pin);
+                web_jb_kv_int(&b, &f, "looked", (long long)l[i].looked);
+                web_jb_kv_bool(&b, &f, "ok", l[i].ok);
+                web_jb_kv_str(&b, &f, "model", l[i].model);
+                web_jb_kv_str(&b, &f, "status", l[i].status);
+                ai_buf_append_char(&b, '}');
+            }
+            ai_buf_append_str(&b, "],\"closed\":[");
+            for (int i = 0; i < k; i++) {
+                int f = 1;
+                ai_buf_append_str(&b, i ? ",{" : "{");
+                web_jb_kv_str(&b, &f, "ip", c[i].ip);
+                web_jb_kv_str(&b, &f, "mac", c[i].mac);
+                web_jb_kv_str(&b, &f, "port", c[i].port);
+                web_jb_kv_str(&b, &f, "switch", c[i].switch_name);
+                web_jb_kv_bool(&b, &f, "by_aegis", c[i].by_aegis);
+                web_jb_kv_int(&b, &f, "at", (long long)c[i].at);
+                ai_buf_append_char(&b, '}');
+            }
+            ai_buf_append_str(&b, "]}");
+            free(l);
+            free(c);
+            int rc = web_send_buf(conn, 200, &b);
+            ai_buf_free(&b);
+            return rc;
+        }
+        if (!require_admin(conn, ctx)) return 403;
+        if (demo_is_active()) return web_send_error(conn, 400, "Not in the demo network");
+        char err[300] = "", at[80];
+        if (strcmp(m, "DELETE") == 0) {
+            char id[12] = "";
+            web_get_query_param(conn, "id", id, sizeof(id));
+            const int rc = switches_remove(atoi(id), err, sizeof(err));
+            web_auth_audit(&ctx->session, ctx->client_ip, "sensors.switch_remove", id, "", rc == 0 ? 200 : 409);
+            return rc == 0 ? web_send_ok(conn, "The switch is off the list") : web_send_error(conn, 409, err);
+        }
+        if (strcmp(m, "POST") == 0) {              /* saves it, then asks it who it is */
+            AiJsonVal *body = web_read_json(conn, 4096);
+            if (!body) return web_send_error(conn, 400, "Invalid JSON");
+            Switch s = {.id = ai_json_obj_int(body, "id", 0), .port = ai_json_obj_int(body, "port", 0), .kind = SWITCH_KINDS,
+                        .sha256 = ai_json_obj_bool(body, "sha256", 0), .automatic = ai_json_obj_bool(body, "automatic", 0)};
+            const int only_look = ai_json_obj_bool(body, "look", 0);
+            const char *kind = ai_json_obj_str(body, "kind");
+            for (int i = 0; kind && i < SWITCH_KINDS; i++) if (!strcmp(kind, k_switch_kind[i])) s.kind = (SwitchKind)i;
+            const struct { const char *key; char *to; size_t n; } text[] = {{"name", s.name, sizeof(s.name)}, {"host", s.host, sizeof(s.host)}, {"user", s.user, sizeof(s.user)},
+                {"site", s.site, sizeof(s.site)}, {"pin", s.pin, sizeof(s.pin)}, {"secret", s.secret, sizeof(s.secret)}, {"secret2", s.secret2, sizeof(s.secret2)}};
+            const char *too_long = NULL;
+            for (size_t i = 0; i < sizeof(text) / sizeof(text[0]); i++) {
+                const char *v = ai_json_obj_str(body, text[i].key);
+                if (v && strlen(v) >= text[i].n) too_long = text[i].key;
+                else if (v) snprintf(text[i].to, text[i].n, "%s", v);
+            }
+            if (too_long) snprintf(err, sizeof(err), "%s is too long", too_long);
+            ai_json_free(body);
+            int rc = too_long ? -1 : only_look ? 0 : switches_save(&s, err, sizeof(err));
+            snprintf(at, sizeof(at), "%s", s.host);
+            memset(s.secret, 0, sizeof(s.secret));
+            memset(s.secret2, 0, sizeof(s.secret2));
+            if (!only_look) web_auth_audit(&ctx->session, ctx->client_ip, "sensors.switch_save", at, "", rc == 0 ? 200 : 400);
+            if (rc != 0) return web_send_error(conn, 400, err);
+            rc = switches_look(s.id, err, sizeof(err));
+            AiBuf b;
+            ai_buf_init(&b);
+            ai_buf_append_str(&b, "{\"ok\":true");
+            int f = 0;
+            web_jb_kv_int(&b, &f, "id", s.id);
+            web_jb_kv_bool(&b, &f, "ready", rc == 0);
+            web_jb_kv_str(&b, &f, "status", err);
+            ai_buf_append_char(&b, '}');
+            rc = web_send_buf(conn, 200, &b);
+            ai_buf_free(&b);
+            return rc;
         }
     }
 
@@ -2267,6 +2416,12 @@ int web_api_handle_core(struct mg_connection *conn, const WebReqCtx *ctx) {
             }
             web_jb_kv_str(&b, &f, "capture_mode", cm[0] ? cm : "passive");
             web_jb_kv_str(&b, &f, "capture_iface", cif);
+            static const char *const net_keys[] = {NETWORKS_CARDS_SETTING, NETWORKS_OWN_SETTING};
+            for (int i = 0; i < 2; i++) {
+                char v[400] = "";
+                ash_settings_get(net_keys[i], v, sizeof(v));
+                web_jb_kv_str(&b, &f, net_keys[i], v);
+            }
             if (ctx->is_admin) {
                 char nets[1024] = "";
                 ash_settings_get(WEB_ACCESS_SETTING, nets, sizeof(nets));
@@ -2302,6 +2457,12 @@ int web_api_handle_core(struct mg_connection *conn, const WebReqCtx *ctx) {
             const char *nets = ai_json_obj_str(body, WEB_ACCESS_SETTING);
             char why[160];
             if (nets && web_access_check(nets, ctx->client_ip, why, sizeof(why)) != 0) bad = why;
+            const char *cards = ai_json_obj_str(body, NETWORKS_CARDS_SETTING), *own = ai_json_obj_str(body, NETWORKS_OWN_SETTING);
+            char names[NETWORKS_MAX_CARDS][MAX_IFACE_LEN];
+            NetRange ranges[NETWORKS_MAX];
+            if (!bad && cards && networks_parse_cards(cards, names, NETWORKS_MAX_CARDS, why, sizeof(why)) < 0) bad = why;
+            if (!bad && own && networks_parse(own, ranges, NETWORKS_MAX, why, sizeof(why)) < 0) bad = why;
+            if (!bad && ((own && strlen(own) > NETWORKS_TEXT_MAX) || (cards && strlen(cards) > NETWORKS_TEXT_MAX))) bad = "The list of networks is too long. Use larger ranges";
             if (bad) {
                 char said[160];
                 snprintf(said, sizeof(said), "%s", bad);
@@ -2315,6 +2476,15 @@ int web_api_handle_core(struct mg_connection *conn, const WebReqCtx *ctx) {
                 ash_settings_set(WEB_ACCESS_SETTING, line);
                 web_access_reload();
             }
+            for (int i = 0; i < 2; i++) {
+                const char *list = i ? own : cards;
+                if (!list) continue;
+                char line[NETWORKS_TEXT_MAX + 1];
+                snprintf(line, sizeof(line), "%s", list);
+                for (char *c = line; *c; c++) if (strchr("\r\n\t;", *c)) *c = ' ';
+                ash_settings_set(i ? NETWORKS_OWN_SETTING : NETWORKS_CARDS_SETTING, line);
+            }
+            if ((cards || own) && !demo_is_active()) networks_apply();
             for (int i = 0; i < 2; i++) {
                 const char *name = ai_json_obj_str(body, k_report_names[i]);
                 if (name) ash_settings_set(k_report_names[i], name);
@@ -2344,7 +2514,8 @@ int web_api_handle_core(struct mg_connection *conn, const WebReqCtx *ctx) {
             }
             /* Which settings, never their values: one of them is a key. */
             static const char *const known[] = { "retention_days", "geoip_online", RESTORE_KEY_BLOCKS, RESTORE_KEY_REDIRECT, FEED_UPDATE_SETTING,
-                                                 TI_KEY_SETTING, "capture_mode", "whitelabel_company", "whitelabel_client", WEB_ACCESS_SETTING };
+                                                 TI_KEY_SETTING, "capture_mode", "whitelabel_company", "whitelabel_client", WEB_ACCESS_SETTING,
+                                                 NETWORKS_CARDS_SETTING, NETWORKS_OWN_SETTING };
             char what[256] = "";
             for (size_t i = 0, n = 0; i < sizeof(known) / sizeof(known[0]); i++)
                 if (ai_json_obj_get(body, known[i])) n += (size_t)snprintf(what + n, sizeof(what) - n, "%s%s", n ? ", " : "", known[i]);

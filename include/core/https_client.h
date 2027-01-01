@@ -20,6 +20,7 @@ typedef struct {
     int         no_redirects;    /* 0 = follow up to 3 redirects; 1 = return 3xx directly */
     char       *resp_headers;    /* optional caller buffer for raw response headers */
     size_t      resp_headers_sz; /* size of resp_headers buffer */
+    char       *seen_pin;        /* optional, 56 bytes: the pin of the key that the server showed */
 } HttpsRequest;
 
 /* Returns HTTP status code and *reply (NUL-terminated; caller frees), or -1 and err. */

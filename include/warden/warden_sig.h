@@ -1,7 +1,7 @@
 /*
  * warden_sig.h — Sprint 2: WARDEN gelismis imza / tespit yardimcilari
  *
- *  - Tam payload (16 KB'a kadar) icin Aho-Corasick coklu desen motoru
+ *  - Tam payload (16 KB'a kadar) icin coklu desen motoru (text_find.h)
  *  - HTTP normalizasyonu (URL decode, path normalize, lowercase)
  *  - Harici kural dosyalari (Suricata alt kumesi) + IOC yukleyici
  *  - TLS ClientHello -> JA3 / JA4 / SNI + bilinen kotu JA3 listesi
@@ -17,9 +17,11 @@
 #include <stddef.h>
 #include <time.h>
 
-/* ---- Aho-Corasick ---- */
+/* ---- Texts of the rules, all at once ---- */
 #define WARDENSIG_MAX_PATTERNS 65536
-#define WARDENSIG_MAX_MATCHES  256
+/* Rules whose text is in a packet. An ordinary web request has 250 of the public rules: with room for
+ * 256 the rest was never looked at. */
+#define WARDENSIG_MAX_MATCHES  4096
 
 typedef struct {
     int tag;    /* >=0: yerlesik imza indeksi, <0: harici kural -(idx+1) */
@@ -32,6 +34,7 @@ int  wardensig_ac_add(const char *needle, int tag);
 int  wardensig_ac_add_bytes(const uint8_t *bytes, int len, int tag);
 int  wardensig_ac_add_ext_rules(void);
 int  wardensig_ac_build(void);
+unsigned wardensig_ac_gen(void);      /* changes with every rule set: older results are void */
 int  wardensig_ac_scan_ci(const uint8_t *p, int n,
                           WardensigMatch *out, int max_out);
 

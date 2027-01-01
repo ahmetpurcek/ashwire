@@ -16,6 +16,7 @@
 
 #ifdef HAVE_OPENSSL
 #include <openssl/evp.h>
+#include <openssl/err.h>
 #include <openssl/ssl.h>
 #include <openssl/x509.h>
 #endif
@@ -120,7 +121,7 @@ static int dial_tcp(const char *host, const char *port, int step_ms) {
 }
 
 #ifdef HAVE_OPENSSL
-static int pin_matches(SSL *ssl, const char *pin) {
+static int pin_matches(SSL *ssl, const char *pin, char *seen) {
     X509 *cert = SSL_get1_peer_certificate(ssl);
     unsigned char *der = NULL, md[32], b64[48];
     unsigned n = 0;
@@ -129,7 +130,8 @@ static int pin_matches(SSL *ssl, const char *pin) {
     int len = i2d_X509_PUBKEY(X509_get_X509_PUBKEY(cert), &der);
     if (len > 0 && EVP_Digest(der, (size_t)len, md, &n, EVP_sha256(), NULL) == 1 && n == 32) {
         EVP_EncodeBlock(b64, md, 32);
-        ok = strncmp(pin, "sha256//", 8) == 0 && strcmp(pin + 8, (char *)b64) == 0;
+        ok = pin && strncmp(pin, "sha256//", 8) == 0 && strcmp(pin + 8, (char *)b64) == 0;
+        if (seen) snprintf(seen, 56, "sha256//%s", (char *)b64);
     }
     OPENSSL_free(der);
     X509_free(cert);
@@ -177,6 +179,12 @@ static int read_some_io(int fd, void *ssl_ptr, void *buf, int cap, int step_ms, 
             if (serr == SSL_ERROR_SYSCALL) {
                 if (errno == EINTR) continue;
                 if (errno == 0 && n == 0 && have_data) return 0;
+            }
+            /* Small devices hang up without a goodbye. Whether the answer is complete is seen by its
+             * length or its last chunk. */
+            if (serr == SSL_ERROR_SSL && have_data && ERR_GET_REASON(ERR_peek_error()) == SSL_R_UNEXPECTED_EOF_WHILE_READING) {
+                ERR_clear_error();
+                return 0;
             }
             return -1;
         }
@@ -330,7 +338,7 @@ static int https_send_once(const HttpsRequest *rq, char **reply, char *redir_out
             }
             goto done;
         }
-        if (rq->pin && !pin_matches(ssl, rq->pin)) {
+        if (rq->pin && !pin_matches(ssl, rq->pin, rq->seen_pin)) {
             if (err && err_sz) snprintf(err, err_sz, "%.80s has another key than expected", host);
             goto done;
         }

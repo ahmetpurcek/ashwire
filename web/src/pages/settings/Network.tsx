@@ -1,3 +1,4 @@
+import { useState } from 'react';
 import { REDIRECT_RISK, devicesText, useConfirm } from '../../components/ConfirmContext';
 import { useDeviceActions } from '../../lib/actions';
 import { api } from '../../lib/api';
@@ -10,6 +11,49 @@ const MODES = [
   ['mirror', 'Mirror port', 'For a cable from the mirror port of the switch. Sees the traffic of all devices, and never redirects.'],
   ['redirect', 'Redirect watched devices', 'Leads the traffic of watched devices through this computer (ARP). Works without a special switch, but touches the network.'],
 ] as const;
+
+const names = (list: string) => list.split(/[\s,;]+/).filter(Boolean);
+
+/** A site with VLANs or several switches: more cards, and the ranges that are its own. */
+function More({ settings: s, cards, status, isAdmin, save }: { settings: Settings; cards: Card[]; status: SystemStatus | null; isAdmin: boolean; save: (body: Partial<Settings>, done: string) => Promise<unknown> }) {
+  const extra = names(s.extra_ifaces ?? ''), was = s.own_networks ?? '', [own, setOwn] = useState(was), now = own.trim();
+  const others = [...cards.filter((c) => c.name !== s.capture_iface && c.kind !== 'loopback'), ...extra.filter((n) => !cards.some((c) => c.name === n)).map((name) => ({ name, cidr: '', ip: '', is_up: false }))];
+  return (
+    <>
+      <h3>Listen on more cards</h3>
+      <p className="secondary">For a second switch or a VLAN with a card of its own. A packet that comes in twice counts once. Cards with an address are searched for devices too.</p>
+      <div className="set-list">
+        {others.map((c) => {
+          const on = extra.includes(c.name), live = status?.capture?.more?.find((m) => m.iface === c.name);
+          return (
+            <Toggle key={c.name} title={c.name} on={on} disabled={!isAdmin || (!on && extra.length >= 7)} onChange={(v) => void save({ extra_ifaces: (v ? [...extra, c.name] : extra.filter((n) => n !== c.name)).join(', ') }, v ? `Ashwire listens on ${c.name} too` : `Ashwire no longer listens on ${c.name}`)}>
+              {on && live?.state === 'lost' ? `Not listening: ${live.error}` : [c.cidr || c.ip || 'no address', c.is_up ? 'connected' : 'not connected'].join(', ')}
+            </Toggle>
+          );
+        })}
+        {!others.length && <p className="secondary">This computer has no other network card.</p>}
+      </div>
+      <h3>Networks of this site</h3>
+      <p className="secondary">Ranges that belong to you though no card of this computer is in them, such as the VLANs on a mirror port. Their devices count as yours, not as the internet.</p>
+      <form
+        className="set-line"
+        onSubmit={(e) => {
+          e.preventDefault();
+          void save({ own_networks: now }, now ? 'These networks count as yours' : 'Only the networks of the cards count as yours');
+        }}
+      >
+        <label className="policy-field">
+          Ranges, with commas
+          <input className="input" value={own} maxLength={250} disabled={!isAdmin} onChange={(e) => setOwn(e.target.value)} placeholder="10.20.0.0/24, 10.30.0.0/24" spellCheck={false} />
+        </label>
+        <button type="submit" className="btn" disabled={!isAdmin || now === was}>
+          Save
+        </button>
+      </form>
+      <p className="secondary">Two networks with the same addresses cannot be told apart.</p>
+    </>
+  );
+}
 
 /** Which network card, how the traffic gets here, and what comes back after a restart. */
 export function Network({ settings: s, cards, status, isAdmin }: { settings: Settings; cards: Card[]; status: SystemStatus | null; isAdmin: boolean }) {
@@ -55,6 +99,7 @@ export function Network({ settings: s, cards, status, isAdmin }: { settings: Set
             </Pick>
           ))}
         </div>
+        <More settings={s} cards={cards} status={status} isAdmin={isAdmin} save={save} />
       </section>
       <section className="panel set-panel" aria-label="Traffic">
         <h3>How the traffic gets here</h3>

@@ -7,6 +7,7 @@
  * - OUI tabanli uretici + DHCP/mDNS/SSDP/LLDP sinyaliyle cihaz siniflandirma.
  */
 #include "arp_scanner.h"
+#include "networks.h"
 #include "passive_discovery.h"
 #include "oui_db.h"
 #include "storage.h"
@@ -1419,6 +1420,54 @@ static int choose_interface(const char *requested, PlatformIface *out) {
     return -1;
 }
 
+/* The other cards that are listened on, if they have an address (networks.h). Adds who answers. */
+static int sweep_more(const char *main_iface, int cfg_pps, int pps_custom, Device *devs, int count, time_t now) {
+    char cards[NETWORKS_MAX_CARDS][MAX_IFACE_LEN];
+    const int nc = networks_cards(cards, NETWORKS_MAX_CARDS);
+    PlatformIface *list = nc ? calloc(64, sizeof(*list)) : NULL;
+    const int nl = list ? platform_list_interfaces(list, 64) : 0;
+    for (int c = 0; c < nc; c++) {
+        const PlatformIface *p = NULL;
+        for (int i = 0; i < nl && !p; i++) if (!strcmp(list[i].name, cards[c])) p = &list[i];
+        unsigned char own[6];
+        if (!p || !strcmp(cards[c], main_iface) || !p->ip[0] || !p->is_up || (p->flags & (IFF_NOARP | IFF_POINTOPOINT)) || parse_mac(p->mac, own) != 0) continue;
+        uint32_t *hosts = malloc(sizeof(uint32_t) * ARP_MAX_HOSTS);
+        char sub[4][MAX_IP_LEN + 8], range[64] = "", err[128] = "";
+        int n = 0;
+        const int ns = hosts ? platform_get_iface_subnets(cards[c], sub, 4) : 0;
+        for (int s = 0, added = 0; s < ns; s++, added = 0)
+            if (parse_target_spec(sub[s], hosts + n, ARP_MAX_HOSTS - n, &added, range, sizeof(range)) == 0 && added > 0) n += added;
+        if (n > 1) {
+            qsort(hosts, (size_t)n, sizeof(uint32_t), u32_cmp);
+            int u = 1;
+            for (int i = 1; i < n; i++) if (hosts[i] != hosts[u - 1]) hosts[u++] = hosts[i];
+            n = u;
+        }
+        unsigned char *macs = calloc((size_t)n + 1, 6), *got = calloc((size_t)n + 1, 1), *none = calloc((size_t)n + 1, 1);
+        int sent = 0, replies = 0, bad = 0, rounds = 0, pps = 0, ms = 0;
+        if (n && macs && got && none &&
+            raw_arp_sweep(cards[c], p->ip, own, p->is_wireless, cfg_pps, pps_custom, hosts, n, macs, none, macs, got,
+                          &sent, &replies, &bad, &rounds, &pps, &ms, err, sizeof(err)) == 0) {
+            for (int i = 0; i < n && count < MAX_DEVICES; i++) {
+                char ip[INET_ADDRSTRLEN];
+                u32_to_ip(hosts[i], ip, sizeof(ip));
+                int known = !got[i];
+                for (int k = 0; k < count && !known; k++) known = !strcmp(devs[k].ip, ip);
+                if (known) continue;
+                Device *d = &devs[count++];
+                set_str(d->ip, sizeof(d->ip), ip);
+                format_mac(macs + (size_t)i * 6, d->mac, sizeof(d->mac));
+                scanner_oui_lookup(d->mac, d->vendor, sizeof(d->vendor), NULL, 0);
+                d->discovered_at = d->last_seen = now;
+            }
+            scanner_log("Additional card %s (%s): %d addresses asked, %d answered", cards[c], range, n, replies);
+        } else if (n) scanner_log("Additional card %s: %s", cards[c], err[0] ? err : "not searched");
+        free(macs); free(got); free(none); free(hosts);
+    }
+    free(list);
+    return count;
+}
+
 static int device_cmp(const void *a, const void *b) {
     const Device *da = (const Device *)a;
     const Device *db = (const Device *)b;
@@ -1732,6 +1781,8 @@ static int scanner_full_scan_impl(int *was_busy) {
             neigh_seen++;
         }
     }
+
+    if (!cfg_cidr[0]) new_count = sweep_more(iface, cfg_pps, pps_custom, new_devs, new_count, now);
 
     /* 2) Pasif kesif kayitlarini birlestir (DHCP/mDNS/SSDP/LLDP/NDP...) */
     int passive_seen = 0;

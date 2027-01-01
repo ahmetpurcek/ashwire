@@ -152,6 +152,7 @@ export function DevicePanel({
       ? [
           { label: d.watched ? 'Stop watching' : 'Watch', onClick: () => void act.watch([d], !d.watched, status) },
           ...(fixed ? [] : [{ label: d.redirected ? 'Stop redirecting' : 'Redirect its traffic', onClick: () => void act.redirect(d, !d.redirected) }]),
+          ...(fixed ? [] : [d.port_closed ? { label: 'Open its switch port', onClick: () => void act.openPort(ip, name) } : { label: 'Close its switch port', onClick: () => void act.closePort(d) }]),
           ...(fixed ? [] : [{ label: 'Run the playbook', onClick: () => void playbook() }]),
         ]
       : []),

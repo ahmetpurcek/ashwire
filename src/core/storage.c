@@ -70,7 +70,7 @@ static fn_last_rowid_t   p_last_rowid = NULL;
 static fn_busy_timeout_t p_busy_timeout = NULL;
 static fn_changes_t      p_changes = NULL;
 
-static sqlite3          *g_db = NULL;
+static _Atomic(sqlite3 *)  g_db = NULL;      /* set under g_st_lock; storage_is_ready() asks without it */
 static sqlite3          *g_ro_db = NULL; /* Dedicated read-only WAL connection for lock-free concurrent reads */
 static char              g_db_path[512] = "";
 static char              g_network_id[64] = "";
@@ -625,7 +625,10 @@ int storage_init_path(const char *custom_path) {
         snprintf(g_db_path, sizeof(g_db_path), "%s", path);
 
 reopen:
-    if (p_open(g_db_path, &g_db) != SQLITE_OK || !g_db) {
+    sqlite3 *opened = NULL;
+    const int open_rc = p_open(g_db_path, &opened);
+    g_db = opened;
+    if (open_rc != SQLITE_OK || !opened) {
         fprintf(stderr, "[STORAGE] Failed to open SQLite DB: %s\n", g_db_path);
         if (g_db) { p_close(g_db); g_db = NULL; }
         platform_mutex_unlock(&g_st_lock);

@@ -449,8 +449,11 @@ try {
 
   /* DOSSIER: the grade, a device's file, what to do, the report */
   await go('#/dossier');
-  check('DOSSIER opens with the grade and the riskiest device', await until("document.querySelector('.grade')?.innerText === 'F' && document.querySelectorAll('.files .target').length === 12 && document.querySelector('.file h2')?.innerText.startsWith('prod-web-01')"));
-  check('the holes of a program are one task', await js("[...document.querySelectorAll('.file-task')].some((x) => /Update Apache httpd to 2\\.4\\.\\d+ or newer[\\s\\S]*closes 11 CVEs/.test(x.innerText))"), await text('.file-body'));
+  const worst = await js("fetch('/api/dossier/summary').then((r) => r.json()).then((d) => d.hosts.filter((h) => h.measured).sort((a, b) => b.risk_total - a.risk_total)[0].hostname)");
+  check('DOSSIER opens with the grade and the riskiest device', await until(`document.querySelector('.grade')?.innerText === 'F' && document.querySelectorAll('.files .target').length === 12 && document.querySelector('.file h2')?.innerText.startsWith(${JSON.stringify(worst)})`), [worst, await text('.file h2')]);
+  await js("[...document.querySelectorAll('.files .target')].find((b) => b.innerText.includes('prod-web-01')).querySelector('button').click()");
+  await until("document.querySelector('.file h2')?.innerText.startsWith('prod-web-01')");
+  check('the holes of a program are one task', await until("[...document.querySelectorAll('.file-task')].some((x) => /Update Apache httpd to 2\\.4\\.\\d+ or newer[\\s\\S]*closes 11 CVEs/.test(x.innerText))"), await text('.file-body'));
   await js("[...document.querySelectorAll('.files .target')].find((b) => b.innerText.includes('nas-vault-01')).querySelector('button').click()");
   check('a click opens the file of another device', await until("document.querySelector('.file h2')?.innerText.startsWith('nas-vault-01')") && (await hash()) === '#/dossier/10.42.0.15', await hash());
   await fill('.file-note input', 'Backup server');

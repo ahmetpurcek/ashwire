@@ -80,6 +80,42 @@ export function useDeviceActions() {
     [confirm, run, setBlock, unblock],
   );
 
+  const openPort = useCallback((ip: string, name: string) => run(() => api.post(`/api/devices/${encodeURIComponent(ip)}/switch`, { do: 'open' }), `The port of ${name} is open again`), [run]);
+
+  /** Looks for the port first: the question names it, and what else is behind it. */
+  const closePort = useCallback(
+    async (d: DeviceItem) => {
+      const name = nameOf(d), at = `/api/devices/${encodeURIComponent(d.ip)}/switch`;
+      let p: { switch: string; port: string; note: string; devices: number; refuse: string };
+      try {
+        p = await api.post(at, { do: 'find', mac: d.mac });
+      } catch (err) {
+        push(err instanceof Error ? err.message : 'That did not work', 'error');
+        return false;
+      }
+      if (p.refuse) {
+        push(`Not possible: ${p.refuse}`, 'error');
+        return false;
+      }
+      const others = p.devices - 1;
+      if (
+        !(await confirm({
+          title: `Close ${p.port} on ${p.switch}?`,
+          effects: [
+            `${name} is plugged in there${p.note ? ` (${p.note})` : ''}. It loses every connection, to its neighbours too.`,
+            ...(others > 0 ? [`${others === 1 ? 'Another device is' : `${others} other devices are`} behind the same port and lose${others === 1 ? 's' : ''} the network as well.`] : []),
+            'The port stays closed until somebody opens it, also if Ashwire is switched off.',
+          ],
+          confirmLabel: `Close ${p.port}`,
+          danger: true,
+        }))
+      )
+        return false;
+      return run(() => api.post(at, { do: 'close', mac: d.mac, shared: others > 0 }), `${name} is off the network`, () => void openPort(d.ip, name));
+    },
+    [confirm, openPort, push, run],
+  );
+
   const undo = useCallback(
     async (i: Intervention) => {
       const label = i.cut ? 'Put it back' : i.what === 'speed limited' ? 'Remove the limit' : 'Allow the site';
@@ -266,5 +302,5 @@ export function useDeviceActions() {
     [confirm, run],
   );
 
-  return { run, block, blockMany, unblock, undo, keepBlocked, undoAll, watch, redirect, policy, decide, assign };
+  return { run, block, blockMany, unblock, closePort, openPort, undo, keepBlocked, undoAll, watch, redirect, policy, decide, assign };
 }

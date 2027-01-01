@@ -15,6 +15,7 @@
  * toparlar. MAC'i hiç çözülememiş hedeflerde kendiliğinden düzelme beklenir.
  */
 #include "arp_block.h"
+#include "networks.h"
 #include "demo.h"
 #include "storage.h"
 #include "platform.h"
@@ -326,7 +327,11 @@ static void router6_ask(int raw_fd, const char *iface, const unsigned char *eth_
 }
 
 #define ONLY4_MAX 1024
-#define ONLY4_MS  2500
+/* A router repeats itself when it likes, and every device that starts asks it to. Seen by the capture
+ * it is taken back at once; this is for what the capture does not see. */
+#define ONLY4_MS(n) ((n) > 64 ? 2500 : 1000)
+static _Atomic int g_router_spoke;
+void arp_block_router_spoke(void) { g_router_spoke = 1; }
 static unsigned char g_only4[ONLY4_MAX][6];
 static int           g_only4_n, g_ask_router;
 
@@ -463,7 +468,8 @@ static void *arp_block_worker(void *arg) {
         Router6 r6[ROUTERS];
         int want6 = g_ask_router, n6 = 0;
         for (int i = 0; i < ARP_BLOCK_MAX_BLOCKED && !want6; i++) want6 = g_entries[i].restore_pending;
-        const int round6 = now - last6 >= ONLY4_MS;
+        const int round6 = now - last6 >= ONLY4_MS(g_only4_n) || g_router_spoke;
+        g_router_spoke = 0;
         if (want6 || round6) n6 = router6_list(r6, g_iface, g_gateway_mac_str, g_gateway_mac, g_gateway_mac_valid);
 
         /* --- Restore beklemede olan slotları gerçek eşleşmelerle onar --- */
@@ -668,6 +674,11 @@ static int block_set(const char *ip, const char *target_mac, int block) {
         (g_local_ip[0] && strcmp(ip, g_local_ip) == 0)) {
         platform_mutex_unlock(&g_lock);
         return -1;
+    }
+
+    if (block && !demo_is_active() && !networks_on_link(g_iface, ip)) {
+        platform_mutex_unlock(&g_lock);
+        return ARP_BLOCK_FAR;
     }
 
     if (block) {

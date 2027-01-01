@@ -2,6 +2,7 @@
  * engine_runtime.c — Headless C11 Engine Scheduler & Daemon Main Loop
  */
 #include "engine_runtime.h"
+#include "networks.h"
 #include "app_config.h"
 #include "aegis.h"
 #include "agent_server.h"
@@ -235,6 +236,7 @@ void engine_runtime_tick(double now_sec) {
 
         static int cycle;
         if (++cycle % 15 == 0) {
+            if (!demo_is_active()) networks_apply();      /* addresses of cards change */
             ids_save_changed_rows();
             restore_heartbeat();
         }

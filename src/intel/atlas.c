@@ -653,13 +653,18 @@ static const AtBuiltinGeo k_builtin_geo[] = {
     { NULL, NULL, NULL, NULL, NULL }
 };
 
-static int at_geo_cidr_match(uint32_t iph, const char *cidr) {
-    unsigned a, b, c, d, pfx;
-    if (sscanf(cidr, "%u.%u.%u.%u/%u", &a, &b, &c, &d, &pfx) != 5 || pfx > 32)
-        return 0;
-    uint32_t net = (a << 24) | (b << 16) | (c << 8) | d;
-    uint32_t mask = (pfx == 0) ? 0u : (~0u << (32u - pfx));
-    return (iph & mask) == (net & mask);
+static struct { uint32_t net, mask; } g_at_builtin_net[sizeof(k_builtin_geo) / sizeof(k_builtin_geo[0])];
+static pthread_once_t g_at_builtin_once = PTHREAD_ONCE_INIT;
+
+/* Once: the lookup runs for every new connection. */
+static void at_builtin_read(void) {
+    for (int i = 0; k_builtin_geo[i].cidr; i++) {
+        unsigned a, b, c, d, pfx;
+        g_at_builtin_net[i].net = 1;      /* matches nothing */
+        if (sscanf(k_builtin_geo[i].cidr, "%u.%u.%u.%u/%u", &a, &b, &c, &d, &pfx) != 5 || pfx > 32) continue;
+        g_at_builtin_net[i].mask = pfx ? ~0u << (32u - pfx) : 0u;
+        g_at_builtin_net[i].net = ((a << 24) | (b << 16) | (c << 8) | d) & g_at_builtin_net[i].mask;
+    }
 }
 
 static int at_fetch_geoip_builtin(const char *ip, AtGeoEntry *out) {
@@ -667,8 +672,9 @@ static int at_fetch_geoip_builtin(const char *ip, AtGeoEntry *out) {
     struct in_addr a;
     if (inet_pton(AF_INET, ip, &a) == 1) {
         uint32_t iph = ntohl(a.s_addr);
+        pthread_once(&g_at_builtin_once, at_builtin_read);
         for (int i = 0; k_builtin_geo[i].cidr; i++) {
-            if (at_geo_cidr_match(iph, k_builtin_geo[i].cidr)) {
+            if ((iph & g_at_builtin_net[i].mask) == g_at_builtin_net[i].net) {
                 snprintf(out->country, sizeof(out->country), "%.39s", k_builtin_geo[i].country);
                 snprintf(out->city,    sizeof(out->city),    "%.39s", k_builtin_geo[i].city);
                 snprintf(out->isp,     sizeof(out->isp),     "%.63s", k_builtin_geo[i].org);

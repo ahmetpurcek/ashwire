@@ -3,11 +3,18 @@
  * its own: nothing reaches a real network. Exit code 77 = not possible here.
  *   1) a forged ARP answer under the MAC address of the sensor is seen, an echo is not reported
  *   2) the card disappears and comes back: the capture says so and goes on
+ *   1b) a second card is listened on, what comes in on both counts once, a rush brings in more
+ *       threads and loses nothing, and devices on the second card are found
  *   3) --headless finds the router itself
  *   4) the daily clean-up keeps what the setting says
  */
 #include "app_config.h"
+#include "arbiter.h"
+#include "arp_block.h"
+#include "arp_scanner.h"
 #include "engine_runtime.h"
+#include "networks.h"
+#include "capture_lanes.h"
 #include "platform.h"
 #include "siphon.h"
 #include "storage.h"
@@ -96,11 +103,144 @@ static void *router(void *arg) {
     return NULL;
 }
 
+/* A TCP SYN. `id` makes every packet another one. */
+static void syn_frame(uint8_t f[60], const char *s, const char *d, int dp, int id) {
+    memset(f, 0, 60);
+    memcpy(f, GW, 6);
+    memcpy(f + 6, EVIL, 6);
+    f[12] = 8; f[14] = 0x45; f[17] = 40; f[18] = (uint8_t)(id >> 8); f[19] = (uint8_t)id; f[22] = 64; f[23] = 6;
+    inet_pton(AF_INET, s, f + 26);
+    inet_pton(AF_INET, d, f + 30);
+    f[34] = 0xA0; f[35] = 1; f[36] = (uint8_t)(dp >> 8); f[37] = (uint8_t)dp; f[38] = (uint8_t)(id >> 16); f[46] = 0x50; f[47] = 2;
+}
+
+static int wire(const char *card) {
+    struct sockaddr_ll at = { .sll_family = AF_PACKET, .sll_ifindex = (int)if_nametoindex(card) };
+    int fd = socket(AF_PACKET, SOCK_RAW | SOCK_CLOEXEC, 0);
+    if (fd < 0 || bind(fd, (struct sockaddr *)&at, sizeof(at)) != 0) perror("wire");
+    return fd;
+}
+
+/* TCP only: the kernel says something on its cards now and then. */
+static long long seen(void) { FullStats s; full_monitor_get_stats(&s); return s.tcp; }
+static int more_state(void) { CardHealth c[MORE_CARDS]; return full_monitor_get_more_cards(c, MORE_CARDS) == 1 ? c[0].state : -1; }
+
+static int card2_up(void) {
+    return sh("ip link add veth2 address 02:00:00:00:00:02 type veth peer name veth3 address 02:00:00:00:00:67 && "
+              "ip addr add 10.20.0.1/24 dev veth2 && ip link set veth2 up && ip link set veth3 up");
+}
+
+/* The machine at the other end of the second card: answers for 10.20.0.9 */
+static _Atomic int g_far = 1;
+static void *far_host(void *arg) {
+    (void)arg;
+    int fd = socket(AF_PACKET, SOCK_RAW | SOCK_CLOEXEC, htons(ETH_P_ARP));
+    struct sockaddr_ll at = { .sll_family = AF_PACKET, .sll_protocol = htons(ETH_P_ARP), .sll_ifindex = (int)if_nametoindex("veth3") };
+    struct timeval tv = {0, 200000};
+    setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv));
+    if (bind(fd, (struct sockaddr *)&at, sizeof(at)) != 0) perror("bind");
+    uint8_t f[128];
+    static const uint8_t it[6] = {2, 0, 0, 0, 0, 0x99}, ip[4] = {10, 20, 0, 9};
+    while (g_far)
+        if (recv(fd, f, sizeof(f), 0) >= 42 && f[21] == 1 && memcmp(f + 38, ip, 4) == 0) frame("veth3", it, it, "10.20.0.9", "10.20.0.1", 2);
+    close(fd);
+    return NULL;
+}
+
+static void test_more_cards(void) {
+    uint8_t f[60];
+    check(card2_up() == 0, "a second card");
+    ash_settings_set(NETWORKS_CARDS_SETTING, "veth2");
+    networks_apply();
+    WAIT(more_state() == CAPTURE_OK, 3000);
+    check(more_state() == CAPTURE_OK, "is listened on without a restart");
+    const int a = wire("veth1"), b = wire("veth3");
+    for (int i = 0; i < 60; i++) {
+        syn_frame(f, "10.20.0.66", "10.20.0.5", 20 + i, i);
+        if (send(b, f, 60, 0) != 60) perror("send");
+        /* closed: the answer comes from the port that was asked */
+        syn_frame(f, "10.20.0.5", "10.20.0.66", 0xA001, 900 + i);
+        memcpy(f, EVIL, 6); memcpy(f + 6, GW, 6);
+        f[34] = 0; f[35] = (uint8_t)(20 + i); f[47] = 0x14;
+        if (send(b, f, 60, 0) != 60) perror("send");
+    }
+    WAIT(alerts("Port Scan"), 3000);
+    check(alerts("Port Scan") == 1, "a port scan on the second card is seen");
+
+    platform_sleep_ms(200);
+    long long was = seen();
+    for (int i = 0; i < 50; i++) {
+        syn_frame(f, "10.9.0.254", "10.9.0.1", 443, 5000 + i);
+        if (send(a, f, 60, 0) != 60 || send(b, f, 60, 0) != 60) perror("send");
+    }
+    platform_sleep_ms(400);
+    printf("        %lld of 50 packets\n", seen() - was);
+    check(seen() - was == 50, "a packet that comes in on both cards counts once");
+    was = seen();
+    for (int i = 0; i < 20; i++) if (send(a, f, 60, 0) != 60) perror("send");
+    platform_sleep_ms(300);
+    check(seen() - was == 20, "a repetition on one card counts every time");
+
+    CaptureHealth h;
+    was = seen();
+    enum { RUSH = 40000 };
+    for (int i = 0; i < RUSH; i++) { syn_frame(f, "10.9.0.254", "10.9.0.1", 1 + i % 50, 70000 + i); while (send(i & 1 ? a : b, f, 60, 0) != 60) platform_sleep_ms(1); if (i % 400 == 399) platform_sleep_ms(1); /* the queue of a virtual card holds 1,000 */ }
+    WAIT(seen() - was >= RUSH, 8000);
+    full_monitor_get_health(&h);
+    printf("        %lld of %d packets, several threads helped %u times, lost %.2f %%\n", seen() - was, RUSH, h.rushes, h.drop_pct);
+    check(seen() - was == RUSH && h.drop_pct == 0.0, "a rush is counted to the last packet");
+    check(h.rushes > 0 || lanes_default_workers() == 0, "more threads took part");
+
+    /* A blocked site has to be answered fast: the capture changes over and misses nothing. */
+    was = seen();
+    arbiter_init();
+    arbiter_add_rule("10.9.0.77", "blocked.example", ARB_MODE_SINKHOLE);
+    for (int i = 0; i < 400; i++) { syn_frame(f, "10.9.0.254", "10.9.0.1", 1 + i % 50, 200000 + i); if (send(a, f, 60, 0) != 60) perror("send"); platform_sleep_ms(5); }
+    platform_sleep_ms(200);
+    printf("        %lld of 400 packets\n", seen() - was);
+    check(seen() - was == 400, "the change to fast answers loses nothing");
+    arbiter_clear_rules();
+    close(a);
+    close(b);
+
+    pthread_t th;
+    pthread_create(&th, NULL, far_host, NULL);
+    scanner_set_interface("veth0");
+    scanner_full_scan_wait(20000);
+    ScanResults *r = calloc(1, sizeof(*r));
+    scanner_get_results(r);
+    int found = 0;
+    for (int i = 0; i < r->device_count; i++) found |= !strcmp(r->devices[i].ip, "10.20.0.9") && !strcasecmp(r->devices[i].mac, "02:00:00:00:00:99");
+    check(found, "the search finds the device behind the second card");
+    free(r);
+    g_far = 0;
+    pthread_join(th, NULL);
+
+    arp_block_init();
+    arp_block_set_context("veth0", "02:00:00:00:00:01", "10.9.0.254", "02:00:00:00:00:fe", "10.9.0.1");
+    WAIT(arp_block_engine_ok(), 3000);
+    check(arp_block_set("10.20.0.9", "02:00:00:00:00:99", 1) == ARP_BLOCK_FAR && !arp_block_is_blocked("10.20.0.9"), "cutting it off by ARP through the first card is refused, not pretended");
+    arp_block_cleanup();
+
+    sh("ip link del veth2");
+    WAIT(more_state() == CAPTURE_LOST, 4000);
+    check(more_state() == CAPTURE_LOST && state() == CAPTURE_OK, "the second card is gone, the first goes on");
+    card2_up();
+    WAIT(more_state() == CAPTURE_OK, 9000);
+    check(more_state() == CAPTURE_OK, "and is taken up again when it is back");
+    ash_settings_set(NETWORKS_CARDS_SETTING, "");
+    networks_apply();
+    WAIT(more_state() == -1, 2000);
+    platform_sleep_ms(200);
+    sh("ip link del veth2");
+    ids_purge_alerts();
+}
+
 static void test_capture(void) {
-    const char *who[] = { "10.9.0.1", "10.9.0.254" };
+    const char *who[] = { "10.9.0.1", "10.9.0.254", "10.20.0.5" };
     full_monitor_init();
     ids_init();
-    ids_scope_set(who, 2);
+    ids_scope_set(who, 3);
     ids_set_mac_context("02:00:00:00:00:01", "02:00:00:00:00:fe", "10.9.0.254", "10.9.0.1");
     full_monitor_start("veth0");
     WAIT(state() == CAPTURE_OK, 3000);
@@ -119,6 +259,7 @@ static void test_capture(void) {
     check(alerts("Sensor MAC Address Forged") == 1, "and that somebody hides behind the sensor");
 
     ids_purge_alerts();
+    test_more_cards();
     sh("ip link del veth0");
     WAIT(state() == CAPTURE_LOST, 4000);
     CaptureHealth h;

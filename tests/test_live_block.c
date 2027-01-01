@@ -169,8 +169,20 @@ static void test_only4(void) {
     check(WAIT(!route6(), 8), "a device for IPv4 only loses its IPv6 route");
     check(!v6() && v4(), "and goes on over IPv4");
     check(sh(g_dev, "ping -6 -c1 -W1 2001:db8:50::1") == 0, "neighbours still reach each other over IPv6");
-    platform_sleep_ms(3000);
-    check(!route6(), "it stays so");
+    /* The router announces itself again and again, and is taken back each time: how long is the gap? */
+    const time_t until = time(NULL) + 6;
+    double with = 0, worst = 0;
+    while (time(NULL) < until) {
+        struct timespec x, y;
+        clock_gettime(CLOCK_MONOTONIC, &x);
+        const int open = route6();
+        platform_sleep_ms(50);
+        clock_gettime(CLOCK_MONOTONIC, &y);
+        with = open ? with + (double)(y.tv_sec - x.tv_sec) + (double)(y.tv_nsec - x.tv_nsec) / 1e9 : 0;
+        if (with > worst) worst = with;
+    }
+    printf("        longest time with a route: %.1f s\n", worst);
+    check(worst < 1.6 && WAIT(!route6(), 2), "it stays so but for moments");
     arp_block_ipv4_only(mac, 0);
     check(WAIT(v6(), 12), "without the limit, IPv6 is back in seconds");
     arp_block_ipv4_only(mac, 1);

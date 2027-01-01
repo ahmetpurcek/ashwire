@@ -187,6 +187,19 @@ void ids_process_packet(const PacketRecord *pkt);
 
 /* Sprint 2.1: tam kare (caplen) ile besleme — 512 B kirpmasi yok.
  * raw: Ethernet cercevesi (VLAN etiketli olabilir), raw_len: caplen. */
+/* The inspection of a packet in three steps, for several threads (siphon/capture_lanes.h). Together
+ * they do exactly what ids_process_packet_dlt() does.
+ *   ids_intake             one thread, in order: reads the packet, puts fragments and segments together
+ *   ids_prepare            any thread, any order: searches it for the texts of all rules, most of the work
+ *   ids_process_prepared   one thread, in order: decides
+ * `raw` has to stay where it is until the last step. */
+typedef struct IdsPrepared IdsPrepared;
+IdsPrepared *ids_prepared_new(void);
+void ids_prepared_free(IdsPrepared *q);
+void ids_intake(IdsPrepared *q, int dlt, const PacketRecord *pkt, const uint8_t *raw, int raw_len, int forged);
+void ids_prepare(IdsPrepared *q);
+void ids_process_prepared(const IdsPrepared *q, const PacketRecord *pkt, int forged);
+
 void ids_process_packet_raw(const PacketRecord *pkt, const uint8_t *raw, int raw_len);
 /* Faz 1: Datalink-bilincli besleme (DLT_EN10MB=1, DLT_LINUX_SLL=113, DLT_LINUX_SLL2=276) */
 void ids_process_packet_dlt(int dlt, const PacketRecord *pkt, const uint8_t *raw, int raw_len);
@@ -275,6 +288,10 @@ uint32_t ids_host_sent_count(const char *ip);
 void ids_clear_host_data(void);
 /* Kapsam CIDR'i: "192.168.1.0/24" — verilmezse özel ağ aralıkları kullanılır */
 void ids_set_network_range(const char *cidr);
+/* More networks of the site, in host byte order (networks.h). Replaces those of the last call. */
+#define IDS_MORE_NETS 64
+void ids_set_more_networks(const uint32_t *base, const uint32_t *mask, int n);
+int  ids_ip_in_more_networks(uint32_t ip_host);
 
 /* ========== İzleme kapsamı API ==========
  * GUI'deki izleme listesinin motor kopyası. Boş = hiçbir paket işlenmez;
