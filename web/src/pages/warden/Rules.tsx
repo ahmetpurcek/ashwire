@@ -8,7 +8,7 @@ import { nameOf } from '../../lib/device';
 import { formatNum, formatSince, formatUnixTime } from '../../lib/format';
 import { LEVELS } from '../../lib/incidents';
 import { useDevices } from '../../lib/live';
-import type { WardenAlertsResponse, WardenRulesInfo, WardenSuppressRule } from '../../lib/types';
+import type { WardenAlertsResponse, WardenRulesInfo, WardenSuppressRule, WardenVerdict } from '../../lib/types';
 import { useLoad } from '../../lib/useLoad';
 import { MuteDialog } from './MuteDialog';
 
@@ -16,6 +16,7 @@ import { MuteDialog } from './MuteDialog';
 export function Rules({ isAdmin, stats, onSettings }: { isAdmin: boolean; stats?: WardenAlertsResponse['stats']; onSettings: () => void }) {
   return (
     <div className="ward-scroll">
+      <Learned isAdmin={isAdmin} />
       <Muted isAdmin={isAdmin} stats={stats} />
       <Lists isAdmin={isAdmin} onSettings={onSettings} />
       <OwnRules isAdmin={isAdmin} />
@@ -110,6 +111,74 @@ function Muted({ isAdmin, stats }: { isAdmin: boolean; stats?: WardenAlertsRespo
             setAsk('');
           }}
         />
+      )}
+    </section>
+  );
+}
+
+/** What people called a false alarm, and what came of it. */
+function Learned({ isAdmin }: { isAdmin: boolean }) {
+  const learned = useLoad<{ verdicts: WardenVerdict[] }>('/api/warden/verdicts', { every: 20 }), devices = useDevices(), act = useDeviceActions(), list = learned.data?.verdicts ?? [];
+  const name = (who: string) => {
+    const d = devices.list.find((x) => x.mac.toLowerCase() === who.toLowerCase() || x.ip === who);
+    return d ? nameOf(d) : who;
+  };
+  return (
+    <section>
+      <header className="ward-head">
+        <div>
+          <h2>Learned from you</h2>
+          <p className="secondary">
+            {list.length ? 'You called these a false alarm. The same alert of the same device comes in closed: not counted, no notification, no action by AEGIS. If it comes back worse, it is shown.' : 'Mark an alert as a false alarm, and the same one from the same device comes in closed from then on.'}
+          </p>
+        </div>
+      </header>
+      {learned.error && <p className="dv-note" role="alert">{learned.error}</p>}
+      {list.length > 0 && (
+        <div className="tablebox">
+          <table className="tbl">
+            <thead>
+              <tr>
+                <th>Alert</th>
+                <th>Device</th>
+                <th>Up to</th>
+                <th>Closed since the start</th>
+                <th>Until</th>
+                {isAdmin && <th />}
+              </tr>
+            </thead>
+            <tbody>
+              {list.map((v) => (
+                <tr key={`${v.who} ${v.sig}`}>
+                  <td>
+                    <b>{v.sig}</b>
+                  </td>
+                  <td>{name(v.who)}</td>
+                  <td>{v.severity.toLowerCase()}</td>
+                  <td>
+                    {formatNum(v.held)}
+                    {v.last > 0 && <small>the last {formatUnixTime(v.last)}</small>}
+                  </td>
+                  <td>{formatUnixTime(v.until)}</td>
+                  {isAdmin && (
+                    <td>
+                      <button
+                        type="button"
+                        className="btn btn-sm"
+                        onClick={async () => {
+                          await act.run(() => api.del(`/api/warden/verdicts?${new URLSearchParams({ sig: v.sig, who: v.who })}`), `WARDEN shows “${v.sig}” of ${name(v.who)} again`);
+                          learned.reload();
+                        }}
+                      >
+                        Forget
+                      </button>
+                    </td>
+                  )}
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
       )}
     </section>
   );

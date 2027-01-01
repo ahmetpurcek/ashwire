@@ -34,6 +34,10 @@
 #include "telemetry_log.h"
 #include "threat_intel.h"
 #include "tls_decrypt.h"
+#include "hands_off.h"
+#include "switches.h"
+#include "arp_block.h"
+#include "warden_verdicts.h"
 #include "warden.h"
 #include "warden_sig.h"
 
@@ -112,6 +116,28 @@ static int cmp_u32(const void *pa, const void *pb) {
     return (a > b) - (a < b);
 }
 
+/* Put on the list of devices that are never touched: what is in force against it ends now. */
+static void web_let_go(const char *value) {
+    ScanResults *scan = calloc(1, sizeof(*scan));
+    if (!scan) return;
+    scanner_get_results(scan);
+    hands_off_learn(scan);
+    for (int i = 0; i < scan->device_count; i++) {
+        const Device *d = &scan->devices[i];
+        if (strcasecmp(d->mac, value) && strcasecmp(d->ip, value)) continue;
+        char err[200];
+        arp_block_set(d->ip, d->mac, 0);
+        scope_set_redirect(d->ip, 0);
+        arbiter_ratelimit_remove(d->ip);
+        if (switches_is_cut(d->ip)) switches_release(d->ip, err, sizeof(err));
+        ArbiterRule r;
+        for (int k = arbiter_rule_count() - 1; k >= 0; k--)
+            if (arbiter_get_rule(k, &r) == 0 && !strcmp(r.ip, d->ip)) arbiter_remove_rule(k);
+    }
+    if (full_monitor_is_on()) scope_capture_refresh(scan, 1);
+    free(scan);
+}
+
 static int handle_warden(struct mg_connection *conn, const WebReqCtx *ctx) {
     const char *m = ctx->method;
     const char *u = ctx->uri;
@@ -185,6 +211,9 @@ static int handle_warden(struct mg_connection *conn, const WebReqCtx *ctx) {
                 }
                 web_jb_kv_uint(&b, &f, "evidence_bits", a->evidence_bits);
                 web_jb_kv_str(&b, &f, "fp_reason", a->fp_reason);
+                web_jb_kv_bool(&b, &f, "doubtful", ids_alert_doubtful(a));
+                web_jb_kv_uint(&b, &f, "repeats", a->repeats);
+                web_jb_kv_int(&b, &f, "last_at", (long long)a->last_at);
                 ai_buf_append_char(&b, '}');
                 emitted++;
             }
@@ -194,8 +223,8 @@ static int handle_warden(struct mg_connection *conn, const WebReqCtx *ctx) {
         ids_get_open_alerts(&op);
         IdsAgent ids;
         ids_get_state(&ids);
-        ai_buf_appendf(&b, "],\"open\":{\"critical\":%d,\"high\":%d,\"medium\":%d,\"low\":%d,\"total\":%d}",
-                       op.critical, op.high, op.medium, op.low, op.total);
+        ai_buf_appendf(&b, "],\"open\":{\"critical\":%d,\"high\":%d,\"medium\":%d,\"low\":%d,\"total\":%d,\"hidden\":%d},\"hide_doubtful\":%s",
+                       op.critical, op.high, op.medium, op.low, op.total, op.hidden, ids_hides_doubtful() ? "true" : "false");
         ai_buf_appendf(&b, ",\"total\":%d,\"stats\":{\"packets\":%llu,\"alerts\":%llu,\"suppressed\":%llu,\"rules\":%d}}",
                        matched, (unsigned long long)ids.total_pkts_processed,
                        (unsigned long long)ids.total_alerts,
@@ -295,6 +324,52 @@ static int handle_warden(struct mg_connection *conn, const WebReqCtx *ctx) {
         web_auth_audit(&ctx->session, ctx->client_ip, "warden.alert_triage", id_str, "", updated ? 200 : 404);
         if (!updated) return web_send_error(conn, 404, "Alert not found");
         return web_send_ok(conn, "Alert updated");
+    }
+
+    if (strcmp(u, "/api/warden/doubtful") == 0 && strcmp(m, "PUT") == 0) {
+        if (!require_admin(conn, ctx)) return 403;
+        AiJsonVal *body = web_read_json(conn, 1024);
+        const int hide = ai_json_obj_bool(body, "hide", 1);
+        ai_json_free(body);
+        ids_hide_doubtful(hide);
+        web_auth_audit(&ctx->session, ctx->client_ip, "warden.hide_doubtful", hide ? "on" : "off", "", 200);
+        return web_send_ok(conn, hide ? "Alerts that are probably false are hidden" : "All alerts are shown");
+    }
+
+    if (strcmp(u, "/api/warden/verdicts") == 0) {
+        if (strcmp(m, "GET") == 0) {
+            Verdict *v = calloc(VERDICTS_MAX, sizeof(*v));
+            const int n = v ? verdicts_list(v, VERDICTS_MAX) : 0;
+            AiBuf b;
+            ai_buf_init(&b);
+            ai_buf_append_str(&b, "{\"verdicts\":[");
+            for (int i = 0; i < n; i++) {
+                int f = 1;
+                ai_buf_append_str(&b, i ? ",{" : "{");
+                web_jb_kv_str(&b, &f, "sig", v[i].sig);
+                web_jb_kv_str(&b, &f, "who", v[i].who);
+                web_jb_kv_str(&b, &f, "severity", ash_sev_canonical((AshSeverity)v[i].severity));
+                web_jb_kv_int(&b, &f, "since", (long long)v[i].since);
+                web_jb_kv_int(&b, &f, "until", (long long)v[i].since + VERDICT_DAYS * 86400);
+                web_jb_kv_uint(&b, &f, "held", v[i].held);
+                web_jb_kv_int(&b, &f, "last", (long long)v[i].last);
+                ai_buf_append_char(&b, '}');
+            }
+            ai_buf_append_str(&b, "]}");
+            free(v);
+            int rc = web_send_buf(conn, 200, &b);
+            ai_buf_free(&b);
+            return rc;
+        }
+        if (strcmp(m, "DELETE") == 0) {
+            if (!require_admin(conn, ctx)) return 403;
+            char sig[64] = "", who[46] = "";
+            web_get_query_param(conn, "sig", sig, sizeof(sig));
+            web_get_query_param(conn, "who", who, sizeof(who));
+            const int gone = verdicts_forget(sig, who);
+            web_auth_audit(&ctx->session, ctx->client_ip, "warden.verdict_forget", sig, who, gone ? 200 : 404);
+            return gone ? web_send_ok(conn, "WARDEN raises this alert again") : web_send_error(conn, 404, "That is not on the list any more");
+        }
     }
 
     if (strcmp(u, "/api/warden/suppress") == 0) {
@@ -1319,7 +1394,7 @@ static int handle_siphon(struct mg_connection *conn, const WebReqCtx *ctx) {
             CapturePolicy pol = scope_capture_policy();
             if (redirect_target && target_cp[0] && !passive_only && pol != CAPTURE_MIRROR) {
                 /* K1=A: user explicitly confirmed single-device ARP redirection from Siphon */
-                scope_set_redirect(target_cp, 1);
+                if (scope_set_redirect(target_cp, 1) != 0 && hands_off(target_cp, NULL)) { free(scan); return web_send_error(conn, 409, HANDS_OFF_WHY); }
             } else if (pol == CAPTURE_REDIRECT && target_cp[0] && !passive_only) {
                 scope_add(target_cp);
             }
@@ -2453,7 +2528,17 @@ static int handle_sonar(struct mg_connection *conn, const WebReqCtx *ctx) {
             int seq_mode = ai_json_obj_bool(body, "sequential", 0);
             portscan_set_stealth(sc);
 
-            for (int i = 0; i < tn; i++) ptrs[i] = expanded[i];
+            int spared = 0;
+            for (int i = 0, k = 0, all = tn; i < all; i++) {
+                if (hands_off(expanded[i], NULL)) { spared++; tn--; }
+                else ptrs[k++] = expanded[i];
+            }
+            if (!tn && spared) {
+                free(expanded);
+                free(ptrs);
+                ai_json_free(body);
+                return web_send_error(conn, 409, HANDS_OFF_WHY);
+            }
             if (demo_is_active()) {
                 free(expanded);
                 free(ptrs);
@@ -2467,7 +2552,7 @@ static int handle_sonar(struct mg_connection *conn, const WebReqCtx *ctx) {
             web_auth_audit(&ctx->session, ctx->client_ip, "sonar.scan_start", target, "", started ? 200 : 409);
             ai_json_free(body);
             if (!started) return web_send_error(conn, 409, "Failed to start SONAR scan (already running or invalid options)");
-            return web_send_ok(conn, "SONAR scan started");
+            return web_send_ok(conn, spared ? "SONAR scan started, without the devices that are never touched" : "SONAR scan started");
         }
         if (strcmp(m, "DELETE") == 0) {
             if (!require_admin(conn, ctx)) return 403;
@@ -2883,6 +2968,7 @@ static int handle_arbiter(struct mg_connection *conn, const WebReqCtx *ctx) {
                 if (scan->local_ip[0]) arbiter_set_own_ip(scan->local_ip);
             }
 
+            if (hands_off(use_ip, NULL)) { free(scan); return web_send_error(conn, 409, HANDS_OFF_WHY); }
             /* arbiter_add_rule() handles priming iptables/nftables and SQLite persistence */
             int rc = arbiter_add_rule(use_ip, dom, mode);
             if (rc >= 0) aegis_admin_took_over(AEGIS_ACT_ARBITER_BLK, use_ip, dom);
@@ -3509,6 +3595,7 @@ static int handle_aegis(struct mg_connection *conn, const WebReqCtx *ctx) {
                 web_jb_kv_int(&b, &f, "index", i);
                 web_jb_kv_str(&b, &f, "value", list[i].value);
                 web_jb_kv_str(&b, &f, "note", list[i].note);
+                web_jb_kv_bool(&b, &f, "hands_off", list[i].hands_off);
                 ai_buf_append_char(&b, '}');
             }
             free(list);
@@ -3541,6 +3628,11 @@ static int handle_aegis(struct mg_connection *conn, const WebReqCtx *ctx) {
                 snprintf(val, sizeof(val), "%02x:%02x:%02x:%02x:%02x:%02x", x[0], x[1], x[2], x[3], x[4], x[5]);
             else if (given && arbiter_validate_ip(given)) snprintf(val, sizeof(val), "%.63s", given);
             int added = val[0] ? aegis_safelist_add(val, note ? note : "") : -2;
+            const AiJsonVal *all = ai_json_obj_get(body, "hands_off");
+            if (added >= 0 && all && aegis_safelist_hands_off(val, note ? note : "", ai_json_obj_bool(body, "hands_off", 0)) > 0) {
+                added = 1;
+                if (ai_json_obj_bool(body, "hands_off", 0)) web_let_go(val);
+            }
             web_auth_audit(&ctx->session, ctx->client_ip, "aegis.safelist_add", val[0] ? val : given ? given : "", "", added >= 0 ? 200 : 400);
             ai_json_free(body);
             if (added == -2) return web_send_error(conn, 400, "That is neither an IP nor a MAC address");

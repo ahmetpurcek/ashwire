@@ -38,7 +38,8 @@ enum {
     ARB_RL_ERR_IFACE    = -4,  /* ag arayuzu henuz bilinmiyor */
     ARB_RL_ERR_IFB      = -5,  /* ifb/ingress hatti kurulamadi */
     ARB_RL_ERR_FULL     = -6,  /* kural tablosu dolu */
-    ARB_RL_ERR_NOTFOUND = -7   /* kayit yok */
+    ARB_RL_ERR_NOTFOUND = -7,  /* kayit yok */
+    ARB_RL_ERR_HANDS_OFF = -8  /* hands_off.h */
 };
 
 typedef struct {

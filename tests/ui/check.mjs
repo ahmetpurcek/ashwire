@@ -447,6 +447,30 @@ try {
   await js("document.querySelector('.play footer .link').click()");
   check('a rule shows only what it did', await until("location.hash.startsWith('#/aegis/rule') && document.querySelectorAll('section[aria-label=History] tbody tr').length > 0 && [...document.querySelectorAll('section[aria-label=History] tbody tr')].every((t) => t.innerText.includes('ARP Spoof / MITM Quarantine'))"));
 
+  /* False alarms: hidden by the engine, and learned from a verdict */
+  const openAlerts = () => js("fetch('/api/warden/alerts?limit=1').then((r) => r.json()).then((d) => d.open)");
+  await go('#/warden');
+  await until("[...document.querySelectorAll('.fchip')].some((b) => b.innerText.startsWith('Hide false alarms'))");
+  const before = await openAlerts();
+  await js("[...document.querySelectorAll('.fchip')].find((b) => b.innerText.startsWith('Hide false alarms')).click()");
+  check('"Hide false alarms" is kept by the engine', await until(`[...document.querySelectorAll('.fchip')].some((b) => b.innerText.startsWith('Hide false alarms') && b.getAttribute('aria-pressed') === 'true') && fetch('/api/warden/alerts?limit=1').then((r) => r.json()).then((d) => d.hide_doubtful === true && d.open.total + d.open.hidden === ${before.total})`), [before, await openAlerts()]);
+  await js("[...document.querySelectorAll('.fchip')].find((b) => b.innerText.startsWith('Hide false alarms')).click()");
+  check('and come back', await until(`fetch('/api/warden/alerts?limit=1').then((r) => r.json()).then((d) => d.open.total === ${before.total})`));
+  await go('#/warden/10.42.0.22');
+  await until("[...document.querySelectorAll('.case .dv-foot button')].some((b) => b.innerText.trim() === 'False alarm')");
+  await press('False alarm', '.case .dv-foot');
+  check('a false alarm is remembered for the device', await until("fetch('/api/warden/verdicts').then((r) => r.json()).then((d) => d.verdicts.length > 0)"));
+  await js("[...document.querySelectorAll('.toast')].find((t) => t.innerText.includes('comes in closed')).querySelector('button').click()");
+  check('Undo takes the verdict back', await until("fetch('/api/warden/verdicts').then((r) => r.json()).then((d) => d.verdicts.length === 0)"));
+  await go('#/warden/rules');
+  check('what was learned stands under Rules', await until("document.body.innerText.includes('Learned from you')"));
+
+  /* A device that no tool touches */
+  await js("fetch('/api/devices').then((r) => r.json()).then(() => 0)");
+  await go('#/aegis/safe');
+  await until("document.querySelectorAll('section[aria-label^=Safe] tr').length > 2");
+  check('the safe list says from what', await js("document.querySelector('section[aria-label^=Safe] thead').innerText.toLowerCase().includes('safe from')"));
+
   /* DOSSIER: the grade, a device's file, what to do, the report */
   await go('#/dossier');
   const worst = await js("fetch('/api/dossier/summary').then((r) => r.json()).then((d) => d.hosts.filter((h) => h.measured).sort((a, b) => b.risk_total - a.risk_total)[0].hostname)");

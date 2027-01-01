@@ -126,6 +126,7 @@ static void test_false_positive_and_triage(void) {
     int idx1 = ids_ingest_remote_alert(&a);
     assert(idx1 >= 0);
     snprintf(a.description, sizeof(a.description), "Second SQLi alert");
+    snprintf(a.dst_ip, sizeof(a.dst_ip), "10.1.0.11");      /* the same again at the same server would count in the first */
     int idx2 = ids_ingest_remote_alert(&a);
     assert(idx2 > idx1);
 

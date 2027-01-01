@@ -18,8 +18,10 @@
 #define DLT_LINUX_SLL2 276
 #endif
 
-int siphon_replay_file_ex(const char *path, int max_packets, int use_scope_all,
-                          int run_ids, SiphonReplayStats *st) {
+/* own_clock: for WARDEN it is the time of the recording. Five minutes that are read in a second would
+ * be a storm otherwise, and a slow scan a fast one. Only where nothing is watched live meanwhile. */
+static int replay(const char *path, int max_packets, int use_scope_all,
+                  int run_ids, int own_clock, SiphonReplayStats *st) {
     if (!st) return -1;
     memset(st, 0, sizeof(*st));
     if (!path || !path[0]) {
@@ -65,6 +67,10 @@ int siphon_replay_file_ex(const char *path, int max_packets, int use_scope_all,
 
         /* WARDEN: yalnizca acikca offline IDS replay istendiginde (run_ids=1) beslenir;
          * Ethernet, Linux SLL ve SLL2 ("any") hepsi desteklenir. */
+        if (own_clock) {
+            ids_set_virtual_clock(ts);
+            behavior_set_virtual_clock(ts);
+        }
         if (run_ids && (dlt == DLT_EN10MB || dlt == DLT_LINUX_SLL || dlt == DLT_LINUX_SLL2))
             ids_process_packet_dlt(dlt, &pkt, data, (int)hdr->caplen);
 
@@ -82,6 +88,7 @@ int siphon_replay_file_ex(const char *path, int max_packets, int use_scope_all,
     }
     pcap_close(h);
 
+    if (own_clock && st->packets) ids_settle(st->last_ts);      /* who waited for an answer got none */
     if (run_ids && use_scope_all) ids_scope_set_allow_all(0);
 
     st->alerts = run_ids ? g_ids.total_alerts : 0;
@@ -89,6 +96,15 @@ int siphon_replay_file_ex(const char *path, int max_packets, int use_scope_all,
     st->hosts = run_ids ? (int)g_ids.host_count : 0;
     st->active_flows = run_ids ? (int)g_ids.active_flows : 0;
     return rc;
+}
+
+int siphon_replay_file_ex(const char *path, int max_packets, int use_scope_all,
+                          int run_ids, SiphonReplayStats *st) {
+    return replay(path, max_packets, use_scope_all, run_ids, 0, st);
+}
+
+int siphon_replay_recording(const char *path, int max_packets, SiphonReplayStats *st) {
+    return replay(path, max_packets, 1, 1, 1, st);
 }
 
 int siphon_open_recording(const char *path, int run_ids, SiphonReplayStats *st) {

@@ -400,6 +400,47 @@ static void o_logon(void) {
     for (int r = 0; r < 3; r++) for (int i = 0; i < 8; i++) { ticket(PC, "ayse", s[i][0], s[i][1], i == 5 ? 23 : 18, 0); T += 0.3; }      /* one old NAS still takes RC4 */
 }
 static void o_tv(void) { for (int i = 0; i < 20; i++) { name_answer(TV, "224.0.0.251", 5353, "samsung-tv.local", TV); T += 1.5; } }
+/* What a TV does while nobody watches it, and while somebody does. */
+static void tls(const char *c, int cp, const char *s) { http(c, cp, s, 443, "\x16\3\1\1\1", "\x16\3\3\1\1"); }
+static void o_tv_standby(void) {      /* three hours: one connection is kept open, others come by the minute */
+    Conn keep = open_conn(TV, 40000, "203.0.113.20", 443);
+    uint8_t b[60]; noise(b, sizeof(b)); b[0] = 0x17; b[1] = b[2] = 3;
+    static const char *const names[] = {"osb-v1.samsungqbe.com", "time.samsungcloudsolution.com", "log-config.samsungacr.com", "gpm.samsungqbe.com"};
+    for (int i = 0; i < 360; i++) {
+        up(&keep, b, 60); down(&keep, b, 60);
+        if (i % 2 == 0) { char ip[20]; snprintf(ip, sizeof(ip), "203.0.113.%d", 21 + i / 2 % 4); const char *p = ip; dns(TV, names[i / 2 % 4], &p, 1, 60); tls(TV, 41000 + i, ip); }
+        T += 30;
+    }
+}
+static void o_tv_ads(void) {          /* names that do not exist any more, or that a filter in the network takes away */
+    for (int i = 0; i < 400; i++) { char n[60]; snprintf(n, sizeof(n), "ads%d.%s", i % 7, i % 3 ? "samsungads.com" : "smartclip.net"); dns(TV, n, NULL, -1, 0); T += 4; }
+}
+static void o_tv_lan(void) {          /* looks for phones and speakers; most have the door closed */
+    static const int port[] = {8001, 9197, 8060, 7678};
+    static const char ask[] = "M-SEARCH * HTTP/1.1\r\nHOST: 239.255.255.250:1900\r\nMAN: \"ssdp:discover\"\r\nMX: 3\r\nST: urn:dial-multiscreen-org:service:dial:1\r\n\r\n";
+    static const char *const who[] = {PC, PC2, PC3, NAS, DC};
+    for (int i = 0; i < 12; i++) {
+        for (int k = 0; k < 20; k++) { udp(TV, 50100, "239.255.255.250", 1900, ask, (int)sizeof(ask) - 1); T += 0.05; }
+        for (int k = 0; k < 20; k++) { const int cp = 42000 + i * 20 + k; tcp(TV, cp, who[k % 5], port[k / 5], 1, 0, SYN, NULL, 0); tcp(who[k % 5], port[k / 5], TV, cp, 0, 2, RST | ACK, NULL, 0); T += 0.1; }
+        T += 300;
+    }
+}
+static void o_tv_film(void) {         /* a film from 30 servers of a content network, over QUIC and TLS */
+    uint8_t b[1350]; noise(b, sizeof(b)); b[0] = 0x43;
+    for (int i = 0; i < 30; i++) {
+        char ip[20], n[60]; snprintf(ip, sizeof(ip), "198.51.100.%d", 30 + i); snprintf(n, sizeof(n), "ipv4-c%03d-ist001-ix.1.oca.nflxvideo.net", i); const char *p = ip;
+        dns(TV, n, &p, 1, 60); tls(TV, 43000 + i, ip);
+        for (int k = 0; k < 300; k++) { udp(ip, 443, TV, 51000 + i, b, 1350); if (k % 8 == 0) udp(TV, 51000 + i, ip, 443, b, 40); T += 0.003; }
+        T += 20;
+    }
+}
+/* The search of another Ashwire, or of any inventory tool, as it is now: a slice at a time. */
+static void o_inventory(void) {
+    for (int i = 0; i < 120; i++) {
+        for (int k = 0; k < 32; k++) { char ip[20]; snprintf(ip, sizeof(ip), "192.168.50.%d", 1 + (i * 32 + k) % 254); arp(lab_office[H_DC].mac, 1, lab_office[H_DC].mac, DC, "00:00:00:00:00:00", ip); T += 0.007; }
+        T += 14.8;
+    }
+}
 static void o_own_name(void) { for (int i = 0; i < 20; i++) { name_answer(PC3, PC, 5355, "desktop-muh", PC3); name_answer(PC3, PC, 137, "DESKTOP-MUH", PC3); T += 2; } }
 static void o_tail(void) { Conn k = open_conn(PC, 51000, DC, 22); uint8_t b[36]; noise(b, 36); say(&k, "SSH-2.0-OpenSSH_10.6\r\n"); answer(&k, "SSH-2.0-OpenSSH_10.6\r\n"); for (int i = 0; i < 450; i++) { down(&k, b, 36); tcp(PC, 51000, DC, 22, k.cq, k.sq, ACK, NULL, 0); T += 1; } }
 static void o_failed_xss(void) {      /* somebody on the internet tries, the server is not even impressed */
@@ -538,6 +579,10 @@ static const Scene k_scenes[] = {
     ORDINARY(o_dhcp_vlan, "DHCP of other VLANs on a trunk mirror"),
     ORDINARY(o_logon, "three people sign in to Windows"),
     ORDINARY(o_tv, "a TV announces itself"),
+    ORDINARY(o_tv_standby, "a TV in standby, three hours"),
+    ORDINARY(o_tv_ads, "a TV asks for names that are gone"),
+    ORDINARY(o_tv_lan, "a TV looks for phones and speakers"),
+    ORDINARY(o_tv_film, "a TV plays a film"),
     ORDINARY(o_own_name, "a PC answers for its own name"),
     ORDINARY(o_tail, "a log file is watched over SSH"),
     ORDINARY(o_failed_xss, "a refused attack, later much DNS"),
@@ -580,6 +625,7 @@ static const Scene k_scenes[] = {
     ATTACK(a_command_gzip, "a command in a request with gzip", "Command Injection", NET, MEDIUM),
     ATTACK(a_smuggling, "a request with two lengths", "HTTP Request Smuggling", NET, MEDIUM),
     ATTACK(a_ssh_443, "SSH over the port of the web", "SSH On A Web Port", PC, MEDIUM),
+    ATTACK(o_inventory, "somebody asks for every address, for half an hour", "ARP Network Discovery", DC, MEDIUM),
     ATTACK(a_ssh_2222, "SSH guessing on port 2222", "SSH Brute Force", PC2, HIGH),
     ATTACK(a_sqli_body, "SQL injection in a form", "SQL Injection", NET, HIGH),
     ATTACK(a_log4shell, "Log4Shell in disguise", "Log4Shell", NET, CRITICAL),
@@ -623,6 +669,15 @@ static int judge(const Scene *s, int verbose) {
         if (!s->sig && wrong) bad = 1;
         if ((wrong || s->sig || verbose) && (verbose || shown++ < 4))
             printf("          %-8s %3d  %s | %s -> %s | %.110s\n", a[i].severity, a[i].confidence, a[i].sig_name, a[i].src_ip, a[i].dst_ip, a[i].description);
+    }
+    /* One matter, one alert: whoever repeats himself hides the rest. */
+    for (int i = 0; i < n; i++) {
+        int same = 0;
+        for (int k = 0; k < n; k++) same += !strcmp(a[i].sig_name, a[k].sig_name) && !strcmp(a[i].src_ip, a[k].src_ip) && !strcmp(a[i].severity, a[k].severity);
+        if (same <= 4) continue;
+        printf("          %d times: %s | %s\n", same, a[i].sig_name, a[i].src_ip);
+        bad = 1;
+        break;
     }
     fflush(stdout);
     return bad;

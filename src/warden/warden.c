@@ -9,6 +9,7 @@
 #include "warden.h"
 #include "demo.h"
 #include "warden_defrag.h"
+#include "warden_verdicts.h"
 #include "arp_block.h"
 #include "warden_gate.h"
 #include "slot_index.h"
@@ -108,7 +109,7 @@ typedef struct {
     uint32_t dns_min_ttl;       /* Faz 1: yanit kayitlarindaki en dusuk TTL */
     int      dns_txt_bytes;     /* Faz 1: TXT/NULL/CNAME yanit bayt toplami */
     uint32_t mdns_ans_ip;       /* mDNS yaniti A-kaydi IP'si */
-    char     nbns_name[64];     /* NetBIOS adi (NBNS sorgusu) */
+    char     nbns_name[64];     /* NetBIOS name that the sender registers as its own */
     int      dhcp_op;           /* 1=REQUEST 2=REPLY */
     uint32_t dhcp_yiaddr;       /* kiralanan IP */
     uint8_t  dhcp_chaddr[6];    /* istemci MAC */
@@ -622,12 +623,12 @@ static void ids_parse_pkt_dlt(int dlt, const PacketRecord *pkt,
             pi->is_dhcpv6 = 1;
             pi->dhcpv6_msgtype = pay[0];
         }
-        /* NBNS (137): ad sorgusu (0x20), 32 bayt kodlanmış ad @pay[13] */
-        if (pi->dst_port == 137 && paylen >= 45) {
-            if (pay[12] == 0x20) {
-                ids_decode_nbns(pay + 13, 32, pi->nbns_name,
-                                (int)sizeof(pi->nbns_name));
-            }
+        /* NetBIOS: only who registers a name has it. A question holds the name of somebody else, or
+         * "*" for "tell me yours"; a group has many members. */
+        if (pi->dst_port == 137 && paylen >= 68 && pay[12] == 0x20 && !(pay[2] & 0x80)) {
+            const int op = pay[2] >> 3 & 15, kind = (pay[43] - 'A') << 4 | ((pay[44] - 'A') & 15);
+            if ((op == 5 || op == 8 || op == 9) && (pay[50] & 0xC0) == 0xC0 && !(pay[62] & 0x80) && (kind == 0 || kind == 0x20))
+                ids_decode_nbns(pay + 13, 30, pi->nbns_name, (int)sizeof(pi->nbns_name));
         }
         if (paylen > 0) {
             pi->payload = pay;
@@ -735,6 +736,7 @@ static uint8_t g_gateway_mac[6];
 static _Atomic int      g_gateway_mac_valid = 0;
 static _Atomic uint32_t g_gateway_ip = 0;
 static _Atomic uint32_t g_local_ip = 0;
+static _Atomic int      g_hide_doubtful = 0;      /* IDS_HIDE_DOUBTFUL */
 /* The same for those who ask for every packet, without a lock and never half changed: ids_macs_publish() */
 static _Atomic uint64_t g_local_mac_now, g_gateway_mac_now, g_gw_known_now[8];
 static uint64_t mac48(const uint8_t m[6]) {
@@ -1160,6 +1162,7 @@ static void ids_incident_update(uint32_t att, uint32_t vic, const char *sig,
                                 const char *sev, double score);
 static int  ids_is_self_control_plane(uint32_t dst_ip, uint16_t dst_port);
 static void ids_check_post_exploit_backdoor(const IdsPktInfo *pi);
+static int ids_is_context_row(const char *sig, const char *sev);
 static void ids_storyline_correlate_locked(const char *src_ip, const char *dst_ip,
                                            const char *sig, const char *tactic,
                                            const char *mitre_id, const char *sev,
@@ -1867,6 +1870,66 @@ static void ids_describe(IdsGuiAlert *a, const IdsPktInfo *pi, const char *desc)
     snprintf(a->description, sizeof(a->description), "%.*s%s", (int)room, desc, via);
 }
 
+static void ids_who(const char *ip, char out[46]);
+/* A person judged the same alert of the same device: it comes in closed. */
+static int ids_judged(const char *sig, const char *src_ip, const char *sev) {
+    char who[46];
+    if (g_ids_sandbox_mode) return 0;
+    ids_who(src_ip, who);
+    return verdicts_hit(sig, who, (int)ash_sev_parse(sev));
+}
+#define IDS_JUDGED "you called the same alert of this device a false alarm"
+
+/* One matter, one open alert. What goes on and on (a device that looks around every minute, a program
+ * that calls home) used to add a row every two minutes, and the one that mattered was lost among
+ * them. So the open alert counts instead. A new one comes when it is worse than that, when somebody
+ * closed the old one, or after a day without it. Scans and floods have many targets and are one
+ * matter for each source. An agent names the program: another program, or another port that it opens,
+ * is another matter. Under ids_lock(); -1 = there is none. */
+#define IDS_MATTER_SEC 86400
+static int ids_open_matter(const char *sig, const char *src, const char *dst, const char *sev, const IdsGuiAlert *remote, time_t now) {
+    const IdsGuiAlert *rows = g_ids_sandbox_mode ? g_ids_sandbox_sink : g_alert_buf;
+    const int n = !rows ? 0 : g_ids_sandbox_mode ? (g_ids_sandbox_cnt ? *g_ids_sandbox_cnt : 0) : g_alert_count;
+    const int spread = ids_is_scan_sig(sig) || strstr(sig, "Storm") || strstr(sig, "Flood");
+    for (int i = n - 1; i >= 0; i--) {
+        const IdsGuiAlert *a = &rows[i];
+        if (strcmp(a->sig_name, sig) || strcmp(a->src_ip, src) || (!spread && strcmp(a->dst_ip, dst))) continue;
+        if (remote && (strcmp(a->process_name, remote->process_name) || strcmp(a->sensor_id, remote->sensor_id[0] ? remote->sensor_id : "probe:remote") || (!spread && a->dst_port != remote->dst_port))) continue;
+        if (a->status == IDS_ALERT_STATUS_FALSEPOS || a->status == IDS_ALERT_STATUS_RESOLVED) return -1;
+        return now - a->last_at < IDS_MATTER_SEC && ash_sev_parse(a->severity) >= ash_sev_parse(sev) ? i : -1;
+    }
+    return -1;
+}
+
+/* The open alert `at` counts once more. Called with ids_lock() held, returns without it. */
+static void ids_again_unlock(int at, const IdsGuiAlert *now) {
+    IdsGuiAlert *o = g_ids_sandbox_mode ? &g_ids_sandbox_sink[at] : &g_alert_buf[at];
+    /* Another target of the same scan belongs to the story. */
+    if (!g_ids_sandbox_mode && strcmp(o->dst_ip, now->dst_ip) && !ids_is_context_row(o->sig_name, o->severity))
+        ids_storyline_correlate_locked(o->src_ip, now->dst_ip, o->sig_name, o->mitre_tactic, o->mitre_id, o->severity, o->score, ids_now_sec());
+    o->repeats++;
+    o->last_at = ids_now_sec();
+    snprintf(o->description, sizeof(o->description), "%s", now->description);
+    snprintf(o->dst_ip, sizeof(o->dst_ip), "%s", now->dst_ip);
+    o->dst_port = now->dst_port;
+    o->src_port = now->src_port;
+    o->evidence_bits |= now->evidence_bits;
+    o->text_changed = 1;
+    if (now->confidence > o->confidence) o->confidence = now->confidence;
+    if (g_ids_sandbox_mode) { ids_unlock(); return; }
+    g_alert_revision++;
+    const IdsGuiAlert again = *o;
+    /* A number of its own: for the automatic responses it happens now, whatever they did before. */
+    const uint64_t seq = ++g_alert_seq;
+    ids_alert_cb_t hear[IDS_MAX_ALERT_LISTENERS];
+    void *who[IDS_MAX_ALERT_LISTENERS];
+    const int n = g_alert_listener_count < IDS_MAX_ALERT_LISTENERS ? g_alert_listener_count : IDS_MAX_ALERT_LISTENERS;
+    memcpy(hear, g_alert_listeners, sizeof(hear));
+    memcpy(who, g_alert_listener_users, sizeof(who));
+    ids_unlock();
+    for (int i = 0; i < n; i++) if (hear[i]) hear[i](&again, seq, who[i]);
+}
+
 /* The one place that makes an alert. Every caller says what it has seen (ev_bits). Without that
  * an alert is a guess and is shown as one.
  * Donus: >=0 alert indeksi, -1 dedup/kapali, -2 suppression kurali ile bastirildi. */
@@ -1924,10 +1987,20 @@ static int ids_raise_alert_ev(const char *sig, const char *sev, double score,
                                &prep.score, &prep.confidence,
                                prep.description, sizeof(prep.description));
 
+    const int judged = ids_judged(sig, att_s, prep.severity);
+
     ids_lock();
     if (!g_ids.running) {
         ids_unlock();
         return -1;
+    }
+
+    const int same = judged ? -1 : ids_open_matter(sig, att_s, vic_s, prep.severity, NULL, ids_now_sec());
+    if (same >= 0) {
+        prep.evidence_bits = ev_bits;
+        if (!g_ids_sandbox_mode) ids_incident_update(att, vic, sig, prep.severity, score);
+        ids_again_unlock(same, &prep);
+        return g_ids_sandbox_mode ? 0 : same;
     }
 
     IdsGuiAlert sb_local;
@@ -1942,6 +2015,7 @@ static int ids_raise_alert_ev(const char *sig, const char *sev, double score,
 
     *a = prep;
     a->alert_seq = my_seq;
+    a->last_at = ids_now_sec();
     a->evidence_bits = ev_bits;
     strncpy(a->fp_reason, fp_reason,
             sizeof(a->fp_reason) - 1);
@@ -1984,6 +2058,17 @@ static int ids_raise_alert_ev(const char *sig, const char *sev, double score,
     g_ids.total_alerts++;
     g_alert_revision++;
 
+    if (judged && ash_sev_parse(a->severity) <= ash_sev_parse(prep.severity)) {
+        a->status = IDS_ALERT_STATUS_FALSEPOS;
+        snprintf(a->fp_reason, sizeof(a->fp_reason), "%s", IDS_JUDGED);
+        g_ids.suppressed_fps++;
+        IdsGuiAlert kept = *a;
+        const int at = g_alert_count - 1;
+        ids_unlock();
+        ids_store_alert(&kept, my_seq);
+        return at;
+    }
+
     /* LAN katmanı: host skorları ve olay korelasyonu */
     {
         uint32_t pts = ids_sev_points(out_sev);
@@ -2012,7 +2097,7 @@ static int ids_raise_alert_ev(const char *sig, const char *sev, double score,
     int ret = g_alert_count - 1;
     ids_unlock();
     ids_store_alert(&out_copy, my_seq);
-    notifier_emit(NOTIF_EVT_ALERT, out_copy.severity, out_copy.sig_name,
+    if (!(g_hide_doubtful && ids_alert_doubtful(&out_copy))) notifier_emit(NOTIF_EVT_ALERT, out_copy.severity, out_copy.sig_name,
                   out_copy.src_ip, out_copy.dst_ip, out_copy.description);
     if (cb) cb(&out_copy, my_seq, cb_user);
     for (int li = 0; li < ln; li++)
@@ -3010,7 +3095,7 @@ static void ids_flow_update(const IdsPktInfo *pi, const PacketRecord *pkt) {
         /* mDNS yaniti: A-kaydi IP'sine ad bagla */
         if (pi->dst_port == 5353 && pi->dns_is_response && pi->mdns_ans_ip)
             ids_hostname_from_mdns(pi);
-        /* NBNS sorgusu: kaynak IP'ye NetBIOS adi bagla */
+        /* NetBIOS: the name that the sender registers */
         if (pi->dst_port == 137 && pi->nbns_name[0] && sh)
             ids_hostname_learn(pi->src_ip, pi->nbns_name);
 
@@ -3668,6 +3753,20 @@ static int ids_binding_find(uint32_t ip) {
     while (i >= 0 && g_bindings[i].ip != ip) i = slotidx_next(&g_binding_ix, i);
     if (i >= 0) slotidx_touch(&g_binding_ix, i);
     return i;
+}
+
+/* Who did it, for a memory that outlives an IP address: the MAC address of a device of ours. */
+static void ids_who(const char *ip, char out[46]) {
+    char own[46];
+    devaddr_device(ip, own);
+    const uint32_t v4 = devaddr_parse(own);
+    snprintf(out, 46, "%s", own[0] ? own : ip);
+    if (!v4 || devaddr_is_id(v4)) return;
+    ids_lock();
+    const int at = g_bindings ? ids_binding_find(v4) : -1;
+    if (at >= 0 && !ids_mac_zero(g_bindings[at].mac))
+        snprintf(out, 46, "%02x:%02x:%02x:%02x:%02x:%02x", g_bindings[at].mac[0], g_bindings[at].mac[1], g_bindings[at].mac[2], g_bindings[at].mac[3], g_bindings[at].mac[4], g_bindings[at].mac[5]);
+    ids_unlock();
 }
 
 static uint32_t ids_binding_find_ip_by_mac(const uint8_t mac[6], uint32_t exclude_ip) {
@@ -6970,6 +7069,8 @@ void ids_init(void) {
     g_ids_initialized = 1;
     ids_ext_engine_init();
     ids_suppress_reload();
+    verdicts_load();
+    g_hide_doubtful = ash_settings_get_int(IDS_HIDE_DOUBTFUL, 0) != 0;
     behavior_init();
     /* Restore persisted detection tuning parameters if previously saved */
     {
@@ -7540,12 +7641,23 @@ int ids_get_alerts_snapshot(IdsGuiAlert *out, int max_count) {
     return n;
 }
 
+int  ids_hides_doubtful(void) { return g_hide_doubtful; }
+void ids_hide_doubtful(int on) {
+    g_hide_doubtful = on != 0;
+    ash_settings_set_int(IDS_HIDE_DOUBTFUL, on != 0);
+    ids_lock();
+    g_alert_revision++;
+    ids_unlock();
+}
+int ids_alert_doubtful(const IdsGuiAlert *a) { return a->confidence < 40 && ash_sev_parse(a->severity) < ASH_SEV_HIGH; }
+
 void ids_get_open_alerts(IdsOpenAlerts *out) {
     memset(out, 0, sizeof(*out));
     ids_lock();
     for (int i = 0; i < g_alert_count; i++) {
         if (g_alert_buf[i].status == IDS_ALERT_STATUS_FALSEPOS ||
             g_alert_buf[i].status == IDS_ALERT_STATUS_RESOLVED) continue;
+        if (g_hide_doubtful && ids_alert_doubtful(&g_alert_buf[i])) { out->hidden++; continue; }
         int sev = ash_sev_parse(g_alert_buf[i].severity);
         if (sev >= ASH_SEV_CRITICAL) out->critical++;
         else if (sev == ASH_SEV_HIGH) out->high++;
@@ -8284,6 +8396,14 @@ int ids_get_mitre_heatmap(IdsMitreTacticCell *out, int max_count) {
     return n;
 }
 
+/* Only people come here (the API). Another status than "false alarm" takes the verdict back. */
+static void ids_verdict_given(const IdsGuiAlert *a, int status) {
+    char who[46];
+    ids_who(a->src_ip, who);
+    if (status == IDS_ALERT_STATUS_FALSEPOS) verdicts_learn(a->sig_name, who, (int)ash_sev_parse(a->severity));
+    else verdicts_forget(a->sig_name, who);
+}
+
 /* Uyari triyaji: durum guncelle (index/durum gecersizse 0) */
 int ids_set_alert_status(int index, int status) {
     ids_writer_flush();
@@ -8311,6 +8431,7 @@ int ids_set_alert_status(int index, int status) {
             else
                 storage_update_alert_triage_ex(cp.sig_name, cp.src_ip, cp.dst_ip, cp.status, cp.note);
         }
+        ids_verdict_given(&cp, status);
         if (status == IDS_ALERT_STATUS_FALSEPOS)
             aegis_on_alert_falsepos(cp.alert_seq);
     }
@@ -8370,6 +8491,7 @@ int ids_set_alert_status_by_seq(uint64_t seq, int status) {
             else
                 storage_update_alert_triage_ex(cp.sig_name, cp.src_ip, cp.dst_ip, cp.status, cp.note);
         }
+        ids_verdict_given(&cp, status);
         if (status == IDS_ALERT_STATUS_FALSEPOS)
             aegis_on_alert_falsepos(cp.alert_seq);
     }
@@ -8786,6 +8908,7 @@ int ids_restore_from_storage(int days_back) {
         memset(dst, 0, sizeof(*dst));
         dst->alert_seq = ++g_alert_seq;
         dst->db_id = recs[i].id;
+        dst->last_at = (time_t)recs[i].ts;
         snprintf(dst->sig_name, sizeof(dst->sig_name), "%.63s", recs[i].sig_name);
         snprintf(dst->src_ip, sizeof(dst->src_ip), "%.45s", recs[i].src_ip);
         snprintf(dst->dst_ip, sizeof(dst->dst_ip), "%.45s", recs[i].dst_ip);
@@ -9498,6 +9621,18 @@ int ids_ingest_remote_alert(const IdsGuiAlert *reported) {
         ids_unlock();
         return -1;
     }
+    ids_unlock();
+    const int judged = ids_judged(remote->sig_name, remote->src_ip, out_sev);
+    const int judged_sev = (int)ash_sev_parse(out_sev);
+    ids_lock();
+    const int same = judged ? -1 : ids_open_matter(remote->sig_name, remote->src_ip, remote->dst_ip, out_sev, remote, ids_now_sec());
+    if (same >= 0) {
+        IdsGuiAlert now = *remote;
+        now.confidence = boost_conf;
+        snprintf(now.description, sizeof(now.description), "%.127s", boost_desc);
+        ids_again_unlock(same, &now);
+        return same;
+    }
     IdsGuiAlert *a = ids_alert_slot_locked();
     *a = *remote;
     a->score = boost_score;
@@ -9505,6 +9640,8 @@ int ids_ingest_remote_alert(const IdsGuiAlert *reported) {
     snprintf(a->description, sizeof(a->description), "%.127s", boost_desc);
     uint64_t my_seq = ++g_alert_seq;
     a->alert_seq = my_seq;
+    a->repeats = 0;
+    a->last_at = ids_now_sec();
     snprintf(a->severity, sizeof(a->severity), "%.15s", out_sev);
     if (!a->timestamp[0]) {
         time_t now = time(NULL);
@@ -9530,6 +9667,16 @@ int ids_ingest_remote_alert(const IdsGuiAlert *reported) {
 
     g_ids.total_alerts++;
     g_alert_revision++;
+    if (judged && (int)ash_sev_parse(out_sev) <= judged_sev) {
+        a->status = IDS_ALERT_STATUS_FALSEPOS;
+        snprintf(a->fp_reason, sizeof(a->fp_reason), "%s", IDS_JUDGED);
+        g_ids.suppressed_fps++;
+        IdsGuiAlert kept = *a;
+        const int at = g_alert_count - 1;
+        ids_unlock();
+        ids_store_alert(&kept, my_seq);
+        return at;
+    }
     int context = ids_is_context_row(a->sig_name, out_sev);
     if ((att || vic) && !context) {
         uint32_t pts = ids_sev_points(out_sev);
@@ -9558,7 +9705,7 @@ int ids_ingest_remote_alert(const IdsGuiAlert *reported) {
     ids_unlock();
 
     ids_store_alert(&out_copy, my_seq);
-    notifier_emit(NOTIF_EVT_ALERT, out_copy.severity, out_copy.sig_name,
+    if (!(g_hide_doubtful && ids_alert_doubtful(&out_copy))) notifier_emit(NOTIF_EVT_ALERT, out_copy.severity, out_copy.sig_name,
                   out_copy.src_ip, out_copy.dst_ip, out_copy.description);
     if (cb) cb(&out_copy, my_seq, cb_user);
     for (int li = 0; li < ln; li++)

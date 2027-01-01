@@ -8,6 +8,7 @@
  */
 #include "arp_scanner.h"
 #include "networks.h"
+#include "hands_off.h"
 #include "passive_discovery.h"
 #include "oui_db.h"
 #include "storage.h"
@@ -853,6 +854,7 @@ static int raw_arp_sweep(const char *iface, const char *local_ip,
                          const uint32_t *hosts, int nhosts,
                          const unsigned char *known_macs,
                          const unsigned char *has_known,
+                         const unsigned char *leave_out,      /* NULL: ask everybody, three times */
                          unsigned char *macs, unsigned char *got,
                          int *sent_out, int *replies_out,
                          int *send_errors_out, int *rounds_out,
@@ -918,8 +920,9 @@ static int raw_arp_sweep(const char *iface, const char *local_ip,
 
     int expected_targets = 0;
     for (int i = 0; i < nhosts; i++) {
-        if (hosts[i] != own_ip_h) expected_targets++;
+        if (hosts[i] != own_ip_h && !(leave_out && leave_out[i])) expected_targets++;
     }
+    if (leave_out) max_rounds = 2;
 
     int sent = 0, replies = 0, send_errors = 0, rounds_done = 0;
     unsigned char frame[ARP_FRAME_LEN];
@@ -933,7 +936,9 @@ static int raw_arp_sweep(const char *iface, const char *local_ip,
         int64_t next_send_ns = mono_ns();
         for (int i = 0; i < nhosts; i++) {
             if (atomic_load(&g_scanner_stopping)) break;
-            if (hosts[i] == own_ip_h || got[i]) continue;
+            if (hosts[i] == own_ip_h || got[i] || (leave_out && leave_out[i])) continue;
+            const int known = known_macs && has_known && has_known[i];
+            if (leave_out && round && !known) continue;      /* nobody there, most likely; asked again next time round */
 
             int64_t now = mono_ns();
             if (now < next_send_ns) {
@@ -945,7 +950,7 @@ static int raw_arp_sweep(const char *iface, const char *local_ip,
             /* On round 1+, wake sleeping Wi-Fi phones/IoT devices via unicast ARP
              * directly to their previously known MAC (802.11 ACK + TIM wakeup + retry!)
              * in addition to broadcast ARP on round 0 and round 2. */
-            if (round == 1 && known_macs && has_known && has_known[i]) {
+            if (known && round == (leave_out ? 0 : 1)) {
                 const unsigned char *km = known_macs + (size_t)i * 6;
                 struct sockaddr_ll udst = dst;
                 memcpy(udst.sll_addr, km, 6);
@@ -1446,7 +1451,7 @@ static int sweep_more(const char *main_iface, int cfg_pps, int pps_custom, Devic
         unsigned char *macs = calloc((size_t)n + 1, 6), *got = calloc((size_t)n + 1, 1), *none = calloc((size_t)n + 1, 1);
         int sent = 0, replies = 0, bad = 0, rounds = 0, pps = 0, ms = 0;
         if (n && macs && got && none &&
-            raw_arp_sweep(cards[c], p->ip, own, p->is_wireless, cfg_pps, pps_custom, hosts, n, macs, none, macs, got,
+            raw_arp_sweep(cards[c], p->ip, own, p->is_wireless, cfg_pps, pps_custom, hosts, n, macs, none, NULL, macs, got,
                           &sent, &replies, &bad, &rounds, &pps, &ms, err, sizeof(err)) == 0) {
             for (int i = 0; i < n && count < MAX_DEVICES; i++) {
                 char ip[INET_ADDRSTRLEN];
@@ -1479,7 +1484,47 @@ static int device_cmp(const void *a, const void *b) {
 }
 
 /* ========== Tam Ag Taramasi ========== */
-static int scanner_full_scan_impl(int *was_busy) {
+/* ---- Looking without shouting ----
+ * A sweep of the whole network every 15 seconds is 50 broadcasts a second, for ever: other security
+ * tools call that an attack, and on Wi-Fi it costs everybody air time. Who joins speaks up by
+ * himself (DHCP, ARP), and that is heard at once. So after the first complete search every round
+ * asks only for a slice of the addresses, and asks known devices that were silent for a minute
+ * directly, not through everybody. The pace is two broadcasts a second on average: a network of 254
+ * addresses is gone through in two minutes, one of 1,022 in nine. No network waits longer than half
+ * an hour. */
+#define ROLL_PER_SEC  2
+#define ROLL_MIN_SEC  120
+#define ROLL_MAX_SEC  1800
+#define ROLL_SILENT   60
+static struct { char range[64]; int at; time_t cards_at; } g_roll;      /* one scan at a time */
+
+int scanner_roll_slice(int nhosts, int every_sec) {
+    int whole = nhosts / ROLL_PER_SEC;
+    if (whole < ROLL_MIN_SEC) whole = ROLL_MIN_SEC;
+    if (whole > ROLL_MAX_SEC) whole = ROLL_MAX_SEC;
+    const int rounds = whole / (every_sec > 0 ? every_sec : 1);
+    return (nhosts + rounds - 1) / (rounds > 0 ? rounds : 1);
+}
+
+/* Marks everybody who is not asked this time. NULL: ask all, this is another network. */
+static unsigned char *roll_next(const char *range, const uint32_t *hosts, int nhosts, const Device *now_known, int known, time_t now) {
+    if (strcmp(g_roll.range, range)) return NULL;
+    unsigned char *out = malloc((size_t)nhosts + 1);
+    if (!out) return NULL;
+    memset(out, 1, (size_t)nhosts + 1);
+    const int slice = scanner_roll_slice(nhosts, g_scan_interval);
+    for (int i = 0; i < slice && i < nhosts; i++) out[(g_roll.at + i) % nhosts] = 0;
+    g_roll.at = (g_roll.at + slice) % nhosts;
+    for (int i = 0; i < known; i++) {
+        uint32_t ip;
+        const int at = ip_to_u32(now_known[i].ip, &ip) == 0 ? hosts_bsearch(hosts, nhosts, ip) : -1;
+        if (at >= 0) out[at] = now - now_known[i].last_seen < ROLL_SILENT;      /* heard: no need to ask */
+    }
+    return out;
+}
+
+/* rolling: the regular look in the background. Otherwise somebody wants to know it all, now. */
+static int scanner_full_scan_impl(int *was_busy, int rolling) {
     if (was_busy) *was_busy = 0;
 
     if (demo_is_active()) {
@@ -1618,11 +1663,11 @@ static int scanner_full_scan_impl(int *was_busy) {
 
     int effective_pps = pps_custom ? cfg_pps :
                         (pif.is_wireless ? ARP_DEFAULT_PPS_WIRELESS : ARP_DEFAULT_PPS_WIRED);
-    scanner_log("Discovery: iface=%s (%s) ip=%s mac=%s net=%s hosts=%d pps=%d",
+    if (!rolling || strcmp(g_roll.range, network_range)) scanner_log("Discovery: iface=%s (%s) ip=%s mac=%s net=%s hosts=%d pps=%d",
                 iface, pif.is_wireless ? "wifi" : pif.kind,
                 local_ip, local_mac[0] ? local_mac : "-",
                 network_range, nhosts, effective_pps);
-    scanner_log("Gateway: %s (%s)", gateway_ip[0] ? gateway_ip : "-",
+    if (!rolling || strcmp(g_roll.range, network_range)) scanner_log("Gateway: %s (%s)", gateway_ip[0] ? gateway_ip : "-",
                 gateway_mac[0] ? gateway_mac : "-");
 
     int noarp_iface = (pif.flags & (IFF_NOARP | IFF_POINTOPOINT)) != 0;
@@ -1687,6 +1732,13 @@ static int scanner_full_scan_impl(int *was_busy) {
             }
         }
     }
+    unsigned char *leave_out = NULL;
+    if (rolling && !cfg_cidr[0]) {
+        platform_mutex_lock(&g_results_lock);
+        leave_out = roll_next(network_range, hosts, nhosts, g_results.devices, g_results.device_count, time(NULL));
+        platform_mutex_unlock(&g_results_lock);
+    }
+    const int whole = leave_out == NULL;
     int sent = 0, replies = 0, send_errors = 0, rounds = 0, pps_used = effective_pps, elapsed_ms = 0;
     int used_fallback = 0;
     int sweep_ok = 0;
@@ -1694,13 +1746,15 @@ static int scanner_full_scan_impl(int *was_busy) {
     if (!noarp_iface && macs && got) {
         sweep_ok = raw_arp_sweep(iface, local_ip, own_mac, pif.is_wireless,
                                  cfg_pps, pps_custom, hosts, nhosts,
-                                 known_macs, has_known,
+                                 known_macs, has_known, leave_out,
                                  macs, got, &sent, &replies, &send_errors,
                                  &rounds, &pps_used, &elapsed_ms,
                                  sweep_err, sizeof(sweep_err)) == 0;
     }
     free(known_macs);
     free(has_known);
+    free(leave_out);
+    if (whole && sweep_ok) { set_str(g_roll.range, sizeof(g_roll.range), network_range); g_roll.at = 0; }
     if (!sweep_ok && !noarp_iface) {
         /* Fallback: non-root UDP trigger -> kernel ARP neighbor tablosu */
         used_fallback = 1;
@@ -1713,7 +1767,7 @@ static int scanner_full_scan_impl(int *was_busy) {
         }
         scanner_log("Raw ARP unavailable (%s); used kernel neighbor fallback (probes=%d, %d ms)",
                     sweep_err[0] ? sweep_err : "socket error", sent, elapsed_ms);
-    } else if (sweep_ok) {
+    } else if (sweep_ok && whole) {
         scanner_log("Raw ARP sweep: sent=%d replies=%d rounds=%d pps=%d errors=%d elapsed=%d ms",
                     sent, replies, rounds, pps_used, send_errors, elapsed_ms);
     }
@@ -1766,6 +1820,7 @@ static int scanner_full_scan_impl(int *was_busy) {
             int hidx = hosts_bsearch(hosts, nhosts, nip);
             if (hidx < 0 && cfg_cidr[0]) continue;
             if (hidx >= 0 && got && got[hidx]) continue;
+            if (sweep_ok && !neighs[i].reachable) continue;      /* a memory of the kernel, no sign of life */
 
             int exists = 0;
             for (int k = 0; k < new_count; k++) {
@@ -1782,7 +1837,7 @@ static int scanner_full_scan_impl(int *was_busy) {
         }
     }
 
-    if (!cfg_cidr[0]) new_count = sweep_more(iface, cfg_pps, pps_custom, new_devs, new_count, now);
+    if (!cfg_cidr[0] && (whole || now - g_roll.cards_at >= ROLL_MIN_SEC * 2) && (g_roll.cards_at = now)) new_count = sweep_more(iface, cfg_pps, pps_custom, new_devs, new_count, now);
 
     /* 2) Pasif kesif kayitlarini birlestir (DHCP/mDNS/SSDP/LLDP/NDP...) */
     int passive_seen = 0;
@@ -2041,7 +2096,7 @@ static int scanner_full_scan_impl(int *was_busy) {
     }
     free(persist_snap);
 
-    scanner_log("Discovery complete: %d hosts (ARP=%d, neigh=%d, passive=%d, %d ms)",
+    if (whole) scanner_log("Discovery complete: %d hosts (ARP=%d, neigh=%d, passive=%d, %d ms)",
                 total_now, replies, neigh_seen, passive_seen, elapsed_ms);
 
     free(neighs);
@@ -2054,12 +2109,12 @@ static int scanner_full_scan_impl(int *was_busy) {
 }
 
 int scanner_full_scan(void) {
-    return scanner_full_scan_impl(NULL);
+    return scanner_full_scan_impl(NULL, 0);
 }
 
 int scanner_full_scan_wait(int timeout_ms) {
     int busy = 0;
-    int rc = scanner_full_scan_impl(&busy);
+    int rc = scanner_full_scan_impl(&busy, 0);
     if (!busy) return rc;
     if (timeout_ms <= 0) timeout_ms = 10000;
     int waited = 0;
@@ -2212,7 +2267,7 @@ static void *auto_scan_thread(void *arg) {
     (void)arg;
     for (int i = 0; i < 20 && g_auto_scan_running; i++) platform_sleep_ms(100);
     while (g_auto_scan_running) {
-        scanner_full_scan();
+        scanner_full_scan_impl(NULL, 1);
         for (int i = 0; i < g_scan_interval * 10 && g_auto_scan_running; i++)
             platform_sleep_ms(100);
     }
@@ -2847,7 +2902,7 @@ static void scanner_trigger_auto_profile(const Device *devs, int count,
     pthread_mutex_lock(&g_prof_lock);
     for (int i = 0; i < count && job->count < PROF_MAX_TARGETS; i++) {
         const Device *d = &devs[i];
-        if (!d->ip[0] || is_ipv6_text(d->ip) || d->is_local) continue;
+        if (!d->ip[0] || is_ipv6_text(d->ip) || d->is_local || hands_off(d->ip, d->mac)) continue;      /* seen, not asked */
         if (local_ip && local_ip[0] && strcmp(d->ip, local_ip) == 0) continue;
         uint32_t ip_h = 0;
         if (ip_to_u32(d->ip, &ip_h) != 0 || !prof_is_private_ipv4(ip_h)) continue;

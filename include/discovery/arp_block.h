@@ -53,6 +53,7 @@ int  arp_block_set_context(const char *iface, const char *local_mac,
 /* An IPv6 router announced itself: devices that are to have no IPv6 heard it, too. Any thread. */
 void arp_block_router_spoke(void);
 #define ARP_BLOCK_FAR (-2)      /* another network: ARP does not get there */
+#define ARP_BLOCK_HANDS_OFF (-3)   /* hands_off.h */
 int  arp_block_set(const char *ip, const char *target_mac, int block);
 
 int  arp_block_is_blocked(const char *ip);

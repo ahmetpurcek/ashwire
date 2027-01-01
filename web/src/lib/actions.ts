@@ -116,6 +116,28 @@ export function useDeviceActions() {
     [confirm, openPort, push, run],
   );
 
+  /** Seen and watched, but out of reach for every tool, until somebody takes it off again. */
+  const handsOff = useCallback(
+    async (d: DeviceItem, on: boolean) => {
+      const name = nameOf(d), value = d.mac || d.ip, set = (v: boolean) => (v ? api.put('/api/aegis/safelist', { value, note: name, hands_off: true }) : api.del(`/api/aegis/safelist?value=${encodeURIComponent(value)}`));
+      if (
+        on &&
+        !(await confirm({
+          title: `Never touch ${name}?`,
+          effects: [
+            'No tool can block it, redirect it, limit it, block sites for it or scan its ports: no person, no rule of AEGIS, no AI.',
+            'What is in force against it now ends.',
+            'Ashwire still sees it on the network, and WARDEN still reports what it does.',
+          ],
+          confirmLabel: 'Never touch it',
+        }))
+      )
+        return false;
+      return run(() => set(on), on ? `${name} is never touched from now on` : `${name} is an ordinary device again`, on ? () => void run(() => set(false), `${name} is an ordinary device again`) : undefined);
+    },
+    [confirm, run],
+  );
+
   const undo = useCallback(
     async (i: Intervention) => {
       const label = i.cut ? 'Put it back' : i.what === 'speed limited' ? 'Remove the limit' : 'Allow the site';
@@ -302,5 +324,5 @@ export function useDeviceActions() {
     [confirm, run],
   );
 
-  return { run, block, blockMany, unblock, closePort, openPort, undo, keepBlocked, undoAll, watch, redirect, policy, decide, assign };
+  return { run, block, blockMany, unblock, closePort, openPort, handsOff, undo, keepBlocked, undoAll, watch, redirect, policy, decide, assign };
 }

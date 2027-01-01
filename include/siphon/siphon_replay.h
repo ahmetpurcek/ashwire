@@ -52,6 +52,9 @@ int siphon_replay_file_ex(const char *path, int max_packets, int use_scope_all,
                           int run_ids, SiphonReplayStats *st);
 /* Shows only this recording in SIPHON until full_monitor_hold_live(0). */
 int siphon_open_recording(const char *path, int run_ids, SiphonReplayStats *st);
+/* For the command line: WARDEN lives in the time of the recording, also afterwards, so that the report
+ * is made at its end. Not in an engine that watches a network. */
+int siphon_replay_recording(const char *path, int max_packets, SiphonReplayStats *st);
 int siphon_replay_file(const char *path, int max_packets, int use_scope_all,
                        SiphonReplayStats *st);
 int siphon_replay_sandbox(const char *path, int max_packets, SiphonSandboxReport *rep);

@@ -38,6 +38,7 @@
  * Kilit altinda canli bir kayit memset ile sifirlanmaz; yalnizca yeni
  * ayrilan slot sifirlanir.
  */
+#include "hands_off.h"
 #include "arbiter.h"
 #include "arbiter_ratelimit.h"
 #include "arbiter_internal.h"
@@ -554,6 +555,7 @@ int arbiter_ratelimit_set(const char *ip, int down_kbps, int up_kbps) {
         arbiter_ratelimit_remove(ip);
         return ARB_RL_OK;
     }
+    if (hands_off(ip, NULL)) return ARB_RL_ERR_HANDS_OFF;
 
     char iface[64] = {0};
     int have_iface = (dc_get_iface(iface, sizeof(iface)) == 0);
@@ -697,6 +699,7 @@ const char *arbiter_ratelimit_strerror(int code) {
     case ARB_RL_ERR_IFACE:    return "unknown network interface";
     case ARB_RL_ERR_IFB:      return "ifb/ingress setup failed";
     case ARB_RL_ERR_FULL:     return "rate limit table full";
+    case ARB_RL_ERR_HANDS_OFF: return HANDS_OFF_WHY;
     case ARB_RL_ERR_NOTFOUND: return "entry not found";
     default:                  return "unknown error";
     }

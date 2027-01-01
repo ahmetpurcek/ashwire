@@ -125,6 +125,7 @@ typedef struct {
 typedef struct {
     char             value[64];        /* IP veya MAC */
     char             note[64];
+    int              hands_off;        /* safe from every tool, not only from AEGIS (hands_off.h) */
 } AegisSafeEntry;
 
 /* ===== Ozet Istatistik ===== */
@@ -193,6 +194,8 @@ int  aegis_toggle_rule(int rule_id);
 /* ===== Beyaz Liste & Baseline ===== */
 int  aegis_get_safelist(AegisSafeEntry *out, int max_count);
 int  aegis_safelist_add(const char *ip_or_mac, const char *note);
+/* Adds it if it is not there. 0 if nothing changed, -1 if the list is full. */
+int  aegis_safelist_hands_off(const char *ip_or_mac, const char *note, int on);
 int  aegis_safelist_remove(int index);
 int  aegis_safelist_remove_value(const char *value);   /* 1 = removed; an index can move */
 int  aegis_is_protected(const char *ip, const char *mac,

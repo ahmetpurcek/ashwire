@@ -949,7 +949,7 @@ static int cmd_pcap(int argc, char *argv[]) {
     if (!quiet) printf("[REPLAY] SIPHON + WARDEN + ATLAS pipeline: %s\n", path);
 
     SiphonReplayStats st;
-    int rc = siphon_replay_file(path, limit, 1, &st);
+    int rc = siphon_replay_recording(path, limit, &st);
     if (rc != 0) {
         fprintf(stderr, "[REPLAY] Error: %s\n", st.err[0] ? st.err : "unknown error");
         dossier_cleanup();

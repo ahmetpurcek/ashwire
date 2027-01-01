@@ -19,6 +19,7 @@
 #include "arbiter_ratelimit.h"
 #include "arp_block.h"
 #include "switches.h"
+#include "hands_off.h"
 #include "atlas.h"
 #include "notifier.h"
 #include "scope_manager.h"
@@ -465,8 +466,11 @@ static void ag_load_defaults_locked(void) {
 }
 
 /* ===== Beyaz Liste & Koruma Kontrolu (kilit icinden cagir) ===== */
+static void ag_hands_off_tell(void);
+/* hands_off() has a lock of its own and asks nobody. */
 static int ag_is_protected_locked(const char *ip, const char *mac,
                                   const char *gw_ip, const char *local_ip) {
+    if (hands_off(ip, mac)) return 1;
     if (ip && ip[0]) {
         /* Always protect loopback / unspecified addresses against self-lockout */
         if (strcmp(ip, "127.0.0.1") == 0 || strcmp(ip, "::1") == 0 ||
@@ -832,7 +836,7 @@ static void ag_execute_actions_unlocked(AegisEvent *ev) {
             ag_append_txt(out, sizeof(out), "ARP Cut");
         } else {
             any_fail = 1;
-            ag_append_txt(out, sizeof(out), rc == ARP_BLOCK_FAR ? "Not cut off: in another network, ARP does not reach it" : "ARP error");
+            ag_append_txt(out, sizeof(out), rc == ARP_BLOCK_HANDS_OFF ? "Never touched: it is on the list" : rc == ARP_BLOCK_FAR ? "Not cut off: in another network, ARP does not reach it" : "ARP error");
         }
         /* ARP keeps it from the router, the switch from its neighbours too. */
         if (!by_hand && switches_automatic()) {
@@ -1661,7 +1665,7 @@ int aegis_save_config(void) {
         char val[64], note[64];
         ag_sanitize_field(g_ag_safe[i].value, val, sizeof(val));
         ag_sanitize_field(g_ag_safe[i].note, note, sizeof(note));
-        fprintf(fp, "SAFE|%s|%s\n", val, note);
+        fprintf(fp, "%s|%s|%s\n", g_ag_safe[i].hands_off ? "HANDSOFF" : "SAFE", val, note);
     }
     platform_mutex_unlock(&g_ag_lock);
 
@@ -1732,14 +1736,16 @@ int aegis_load_config(void) {
                 if (r->id > max_id) max_id = r->id;
                 rn++;
             }
-        } else if (strncmp(line, "SAFE|", 5) == 0 && sn < AEGIS_MAX_SAFELIST) {
-            char *p = line + 5;
+        } else if ((strncmp(line, "SAFE|", 5) == 0 || strncmp(line, "HANDSOFF|", 9) == 0) && sn < AEGIS_MAX_SAFELIST) {
+            const int all = line[0] == 'H';
+            char *p = line + (all ? 9 : 5);
             char *bar = strchr(p, '|');
             if (bar) {
                 *bar = '\0';
                 if (p[0]) {
                     snprintf(loaded_safe[sn].value, sizeof(loaded_safe[sn].value), "%.63s", p);
                     snprintf(loaded_safe[sn].note, sizeof(loaded_safe[sn].note), "%.63s", bar + 1);
+                    loaded_safe[sn].hands_off = all;
                     sn++;
                 }
             }
@@ -1759,6 +1765,7 @@ int aegis_load_config(void) {
         g_ag_safe_n = sn;
     }
     platform_mutex_unlock(&g_ag_lock);
+    ag_hands_off_tell();
     return 0;
 }
 
@@ -1854,6 +1861,30 @@ int aegis_toggle_rule(int rule_id) {
 }
 
 /* ===== Beyaz Liste & Baseline ===== */
+/* Every tool asks hands_off() itself; it gets a copy, so it never waits for AEGIS. */
+static void ag_hands_off_tell(void) {
+    char (*v)[64] = calloc(AEGIS_MAX_SAFELIST, sizeof(*v));
+    if (!v) return;
+    int n = 0;
+    platform_mutex_lock(&g_ag_lock);
+    for (int i = 0; i < g_ag_safe_n; i++) if (g_ag_safe[i].hands_off) snprintf(v[n++], 64, "%s", g_ag_safe[i].value);
+    platform_mutex_unlock(&g_ag_lock);
+    hands_off_set((const char (*)[64])v, n);
+    free(v);
+}
+
+int aegis_safelist_hands_off(const char *ip_or_mac, const char *note, int on) {
+    const int added = on ? aegis_safelist_add(ip_or_mac, note) : 0;
+    if (added < 0) return -1;
+    int changed = 0;
+    platform_mutex_lock(&g_ag_lock);
+    for (int i = 0; i < g_ag_safe_n; i++)
+        if (!strcasecmp(g_ag_safe[i].value, ip_or_mac) && g_ag_safe[i].hands_off != !!on) { g_ag_safe[i].hands_off = !!on; changed = 1; }
+    platform_mutex_unlock(&g_ag_lock);
+    if (changed) { ag_hands_off_tell(); aegis_save_config(); }
+    return changed;
+}
+
 int aegis_get_safelist(AegisSafeEntry *out, int max_count) {
     if (!g_ag_inited || !out || max_count <= 0) return 0;
     platform_mutex_lock(&g_ag_lock);
@@ -1881,6 +1912,7 @@ int aegis_safelist_add(const char *ip_or_mac, const char *note) {
     }
     snprintf(g_ag_safe[g_ag_safe_n].value, sizeof(g_ag_safe[g_ag_safe_n].value),
              "%.63s", ip_or_mac);
+    g_ag_safe[g_ag_safe_n].hands_off = 0;
     snprintf(g_ag_safe[g_ag_safe_n].note, sizeof(g_ag_safe[g_ag_safe_n].note),
              "%.63s", (note && note[0]) ? note : "Trusted Device");
     g_ag_safe_n++;
@@ -1900,7 +1932,7 @@ int aegis_safelist_remove(int index) {
         removed = 1;
     }
     platform_mutex_unlock(&g_ag_lock);
-    if (removed) aegis_save_config();
+    if (removed) { ag_hands_off_tell(); aegis_save_config(); }
     return removed;
 }
 
@@ -1915,7 +1947,7 @@ int aegis_safelist_remove_value(const char *value) {
         g_ag_safe_n--;
     }
     platform_mutex_unlock(&g_ag_lock);
-    if (at >= 0) aegis_save_config();
+    if (at >= 0) { ag_hands_off_tell(); aegis_save_config(); }
     return at >= 0;
 }
 
@@ -1926,7 +1958,7 @@ int aegis_is_protected(const char *ip, const char *mac,
     int p = ag_is_protected_locked(ip, mac, gw_ip, local_ip);
     platform_mutex_unlock(&g_ag_lock);
     char role[100];
-    return p || ids_infra_role(ip, role, sizeof(role));
+    return p || hands_off(ip, mac) || ids_infra_role(ip, role, sizeof(role));
 }
 
 void aegis_refresh_baseline(const ScanResults *scan) {

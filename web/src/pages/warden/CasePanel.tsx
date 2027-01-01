@@ -12,7 +12,7 @@ import { useToast } from '../../components/ToastContext';
 import { useDeviceActions } from '../../lib/actions';
 import { api } from '../../lib/api';
 import { KIND_NAME, isFixed, kindOf, measured, nameOf } from '../../lib/device';
-import { formatBytes } from '../../lib/format';
+import { formatBytes, formatNum, formatUnixTime } from '../../lib/format';
 import { STATUS, TACTICS, alertPath, evidenceOf, levelOf, verdictOf, type Incident } from '../../lib/incidents';
 import { useAegisEvents, useDevices, useInterventions } from '../../lib/live';
 import { useOpenDevice } from '../../lib/openDevice';
@@ -210,6 +210,7 @@ export function CasePanel({
                   <b>{a.sig_name}</b>
                   <small>
                     {i.kind === 'device' ? `To ${name(a.dst_ip)}${a.dst_port ? `, port ${a.dst_port}` : ''}` : `From ${name(a.src_ip)}`}
+                    {(a.repeats ?? 0) > 0 && `, ${formatNum(a.repeats! + 1)} times`}
                     {a.status > 0 && `. ${STATUS[a.status]}`}
                   </small>
                 </span>
@@ -230,6 +231,11 @@ export function CasePanel({
         {isAdmin && d && !fixed && !d.arp_blocked && (
           <button type="button" className="btn btn-white" onClick={() => void act.block(d)}>
             Block
+          </button>
+        )}
+        {i.alerts.some((a) => a.status !== 3) && (
+          <button type="button" className="btn" title="Closes them. The same alerts of the same device come in closed from now on, unless they are worse." onClick={() => onStatus(i.alerts.filter((a) => a.status !== 3), 3)}>
+            False alarm
           </button>
         )}
         {i.kind === 'device' && (
@@ -322,6 +328,11 @@ function AlertDetail({ a, name, isAdmin, onStatus, onGo, onHunt, onMute }: { a: 
   return (
     <div className="case-detail">
       <p className="case-why">{a.description}</p>
+      {(a.repeats ?? 0) > 0 && (
+        <p className="case-doubt">
+          <b>Goes on:</b> seen {formatNum(a.repeats! + 1)} times, the last time {formatUnixTime(a.last_at ?? 0)}
+        </p>
+      )}
       {(verdict || signs.length > 0) && (
         <ul className="case-signs">
           {verdict && <li data-strong>{verdict}</li>}

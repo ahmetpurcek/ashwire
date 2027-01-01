@@ -16,6 +16,7 @@
 #include "notifier.h"
 #include "own_frames.h"
 #include "capture_lanes.h"
+#include "hands_off.h"
 #include <pthread.h>
 #include <stdatomic.h>
 #include <stdio.h>
@@ -5064,6 +5065,7 @@ static void spoof_lock_ensure_init(void) {
 static _Atomic int g_arp_thread_joinable = 0;
 
 void arp_spoof_start(const char *target_ip, const char *gateway_ip, const char *iface) {
+    if (hands_off(target_ip, NULL)) { fprintf(stderr, "[ARP_SPOOF] %s: " HANDS_OFF_WHY "\n", target_ip); return; }
     if (demo_is_active()) {
         spoof_lock_ensure_init();
         if (target_ip) strncpy(g_spoof_target_ip, target_ip, sizeof(g_spoof_target_ip) - 1);
@@ -5163,6 +5165,7 @@ void arp_spoof_sync_targets(const Device *devices, int count,
             const Device *d = &devices[i];
             if (!d->ip[0] || !d->mac[0]) continue;
             if (gateway_ip && strcmp(d->ip, gateway_ip) == 0) continue;
+            if (hands_off(d->ip, d->mac)) continue;
             if (local_ip && strcmp(d->ip, local_ip) == 0) continue;
             SpoofTarget *t = &g_spoof_targets[g_spoof_target_count];
             memset(t, 0, sizeof(*t));
@@ -5271,6 +5274,7 @@ void arp_spoof_sync_partners(const Device *devices, int count,
         if (target_ip && strcmp(d->ip, target_ip) == 0) continue;
         if (local_ip && strcmp(d->ip, local_ip) == 0) continue;
         if (gateway_ip && strcmp(d->ip, gateway_ip) == 0) continue;
+        if (hands_off(d->ip, d->mac)) continue;
         SpoofTarget *t = &g_spoof_partners[g_spoof_partner_count];
         strncpy(t->ip, d->ip, sizeof(t->ip) - 1);
         t->mac_valid = (spoof_parse_mac(d->mac, t->mac) == 0);

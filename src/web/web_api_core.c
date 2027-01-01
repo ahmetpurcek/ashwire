@@ -31,6 +31,7 @@
 #include "log_import.h"
 #include "restore.h"
 #include "networks.h"
+#include "hands_off.h"
 #include "switches.h"
 #include "scope_manager.h"
 #include "sensor_ca.h"
@@ -642,6 +643,7 @@ static int handle_devices_list(struct mg_connection *conn) {
         web_jb_kv_bool(&b, &f, "watched", scope_has(d->ip));
         web_jb_kv_bool(&b, &f, "arp_blocked", arp_block_is_blocked(d->ip));
         web_jb_kv_bool(&b, &f, "port_closed", switches_is_cut(d->ip));
+        web_jb_kv_bool(&b, &f, "hands_off", hands_off(d->ip, d->mac));
         web_jb_kv_str(&b, &f, "visibility", device_visibility_source(d, mirror));
         web_jb_kv_bool(&b, &f, "redirected", scope_redirect_active(d->ip));   /* also when an agent sees it */
         web_jb_kv_str(&b, &f, "scope_mode", scope_host_mode_label(scope_host_mode(d->ip)));
@@ -1324,6 +1326,7 @@ int web_api_handle_core(struct mg_connection *conn, const WebReqCtx *ctx) {
                 ai_json_free(body);
                 char p[64]; snprintf(p, sizeof(p), "{\"block\":%s}", blk ? "true" : "false");
                 web_auth_audit(&ctx->session, ctx->client_ip, "device.arp_block", ip, p, rc >= 0 ? 200 : 500);
+                if (rc == ARP_BLOCK_HANDS_OFF) return web_send_error(conn, 409, HANDS_OFF_WHY);
                 if (rc == ARP_BLOCK_FAR) return web_send_error(conn, 409, "This device is in another network. ARP does not reach it from here: block it at its switch, or listen with a card in that network");
                 if (rc < 0) return web_send_error(conn, 500, "ARP black-hole engine unavailable (root/CAP_NET_RAW required)");
                 return web_send_ok(conn, blk ? "Device isolated via ARP black-hole" : "Device unblocked");
@@ -1380,6 +1383,8 @@ int web_api_handle_core(struct mg_connection *conn, const WebReqCtx *ctx) {
                         refuse = "The router and this machine cannot be redirected";
                     else if (!networks_on_link(scan->local_iface, ip))
                         refuse = "This device is in another network. ARP does not reach it from here: a mirror port shows its traffic";
+                    else if (hands_off(ip, NULL))
+                        refuse = HANDS_OFF_WHY;
                     else if (scope_set_redirect(ip, 1) != 0)
                         refuse = "The watchlist is full";
                     else {

@@ -71,6 +71,7 @@ A local network always has two kinds of devices: computers you can install softw
 - **Endpoint Agents (Windows, macOS, Linux):** Install a tiny background app on PCs and servers. It runs quietly in the system tray / menu bar and streams live network connections and process information straight to Ashwire over an encrypted connection.
 - **24/7 Remote Probes (Linux / Raspberry Pi / Gateways):** Deploy `ashwire-probe` on a gateway or dedicated sensor machine to continuously capture traffic and stream alerts/packets back to the main console.
 - **More Than One Network:** Ashwire listens on up to eight network cards at once, VLAN interfaces included, and counts a packet that comes in twice only once. Address ranges of VLANs on a mirror port can be named as your own. Two networks with the same addresses cannot be told apart.
+- **A Quiet Search for Devices:** After the first complete look Ashwire asks for a slice of the addresses every 15 seconds, two broadcasts a second on average, and asks silent devices it knows directly. Who joins is heard at once.
 - **Busy Links:** When packets wait, several processor cores take them apart and search them, while one thread decides in the order of arrival, so the alerts are the same as with one core.
 - **ARP-Based Traffic Capture (Unmanaged Devices):** For devices where you cannot install an agent (phones, IoT, printers, smart TVs), Ashwire can pull their traffic through the engine using selective **ARP spoofing** — or read traffic passively from a switch mirror/SPAN port and router flow exports. Redirection is off until you allow it: the default capture mode only listens, and you can redirect single devices or, in Settings, all watched devices.
 
@@ -80,6 +81,10 @@ All captured packets and agent reports flow into the C11 engine, where **WARDEN*
 - Keeps its threat lists, rules and CVE data up to date by itself, once a day (can be turned off in Settings). ThreatFox and URLhaus need a free personal key from [abuse.ch](https://auth.abuse.ch/), entered in Settings; every other list works without one. If a download fails or arrives damaged, the previous list stays in use, and the WARDEN page shows how old each list is.
 - Learns normal host behavior over time to flag anomalies such as unusual upload spikes, new internal lateral connections, and periodic C2 callbacks.
 - Scores risky hosts, links related alerts into incidents, lets you mute false positives, and lets you tune behavioral and slow-scan detection thresholds directly from the UI.
+
+- **One matter, one alert:** what goes on counts in the alert that is open. A new one comes when it gets worse, when the old one was closed, or after a day.
+- **False alarms:** an alert that you call a false alarm is remembered for that device and comes in closed from then on, unless it is worse. One switch hides the alerts that have little evidence, in the list, the counts and the notifications; high and critical ones always stay.
+- **Devices that are never touched:** choose a device, and no tool can block, redirect, limit or scan it, neither a person nor AEGIS nor the AI. It is still seen and watched.
 
 ### 3. Connected Security & Response Modules
 Built directly around WARDEN and the live capture engine, Ashwire includes a full set of tools in the same web console:

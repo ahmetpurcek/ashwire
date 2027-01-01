@@ -18,6 +18,7 @@
 #include "arbiter_backend.h"
 #include "storage.h"
 #include "raw_inject.h"
+#include "hands_off.h"
 #include "demo.h"
 #include "slot_index.h"
 #include "device_addr.h"
@@ -519,7 +520,7 @@ int arbiter_add_rule(const char *ip, const char *domain, int mode) {
     if (!dc_inited) arbiter_init();
     if (!domain || !domain[0]) return -1;
     if (!ip || !ip[0]) ip = "*";
-    if (strcmp(ip, "*") != 0 && !arbiter_validate_ip(ip)) return -1;
+    if (strcmp(ip, "*") != 0 && (!arbiter_validate_ip(ip) || hands_off(ip, NULL))) return -1;
     if (!dc_valid_mode(mode)) mode = ARB_MODE_BOTH;
 
     char ndom[ARB_DOMAIN_LEN];
@@ -805,7 +806,7 @@ int arbiter_match(const char *ip, const char *domain, ArbiterRule *out) {
     if (!ip || !ip[0]) ip = "";
     char ndom[ARB_DOMAIN_LEN];
     dc_norm_domain(domain, ndom, sizeof(ndom));
-    if (!ndom[0]) return 0;
+    if (!ndom[0] || hands_off(ip, NULL)) return 0;      /* rules for everybody do not mean them */
     int found = 0;
     platform_mutex_lock(&dc_lock);
     for (int i = 0; i < dc_rule_count; i++) {
@@ -825,7 +826,7 @@ int arbiter_match(const char *ip, const char *domain, ArbiterRule *out) {
 static int dc_match_over_pause(const char *ip, const char *domain, ArbiterRule *out) {
     char ndom[ARB_DOMAIN_LEN];
     dc_norm_domain(domain, ndom, sizeof(ndom));
-    if (!ndom[0]) return 0;
+    if (!ndom[0] || hands_off(ip, NULL)) return 0;
     int found = 0;
     platform_mutex_lock(&dc_lock);
     for (int i = 0; i < dc_rule_count && !found; i++) {

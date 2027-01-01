@@ -22,6 +22,8 @@ export const levelOf = (a: WardenAlert) => {
   const s = a.severity.toLowerCase() as Level;
   return LEVELS.includes(s) ? s : 'low';
 };
+/** Hidden while "Hide false alarms" is on. */
+export const isDoubtful = (a: WardenAlert) => Boolean(a.doubtful) && !isClosed(a);
 export const isClosed = (a: WardenAlert) => a.status === 3 || a.status === 4;
 
 export const STATUS = ['New', 'Reviewing', 'Confirmed', 'False alarm', 'Resolved'];

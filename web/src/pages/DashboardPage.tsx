@@ -13,7 +13,7 @@ import { Skeleton, StateView } from '../components/State';
 import { useToast } from '../components/ToastContext';
 import { useDeviceActions } from '../lib/actions';
 import { api } from '../lib/api';
-import { ATTACKING, KIND_GROUPS, KIND_NAME, SEEN_BY, byUrgency, isFixed, kindOf, measured, nameOf, trafficOf } from '../lib/device';
+import { ATTACKING, KIND_GROUPS, KIND_NAME, SEEN_BY, byUrgency, isFixed, isOwn, kindOf, measured, nameOf, trafficOf, whyFixed } from '../lib/device';
 import { devicesError, placeOf, refreshDevices, useDevices, useZones, zonesKnown } from '../lib/live';
 import { useOpenDevice } from '../lib/openDevice';
 import { RISK_HIGH, RISK_MEDIUM } from '../lib/risk';
@@ -150,7 +150,7 @@ export function DashboardPage({ status, isAdmin, current, onGo }: { status: Syst
 
   const menu = (d: DeviceItem): MenuAction[] => {
     const fixed = isFixed(d);
-    const why = d.is_gateway ? 'This is the router' : 'This is the computer Ashwire runs on';
+    const why = whyFixed(d);
     const look: MenuAction[] = [
       { label: 'Open', onClick: () => open(d.ip) },
       { label: 'Show its alerts', onClick: () => open(d.ip, 'alerts') },
@@ -159,7 +159,7 @@ export function DashboardPage({ status, isAdmin, current, onGo }: { status: Syst
     if (!isAdmin) return look;
     return [
       ...look,
-      { label: 'Scan its ports', onClick: () => void scanPorts([d]) },
+      { label: 'Scan its ports', disabled: d.hands_off, title: d.hands_off ? why : undefined, onClick: () => void scanPorts([d]) },
       { label: d.watched ? 'Stop watching' : 'Watch', onClick: () => void act.watch([d], !d.watched, status) },
       { label: 'Limit its speed', disabled: fixed, title: fixed ? why : undefined, onClick: () => ask('limit', [d]) },
       { label: 'Block a site for it', disabled: fixed, title: fixed ? why : undefined, onClick: () => ask('site', [d]) },
@@ -172,6 +172,7 @@ export function DashboardPage({ status, isAdmin, current, onGo }: { status: Syst
       d.port_closed
         ? { label: 'Open its switch port', onClick: () => void act.openPort(d.ip, nameOf(d)) }
         : { label: 'Close its switch port', disabled: fixed, title: fixed ? why : undefined, onClick: () => void act.closePort(d) },
+      ...(isOwn(d) ? [] : [{ label: d.hands_off ? 'Allow actions again' : 'Never touch this device', onClick: () => void act.handsOff(d, !d.hands_off) }]),
     ];
   };
 

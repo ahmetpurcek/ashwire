@@ -466,7 +466,7 @@ static void test_storylines_and_mitre_heatmap(void) {
         assert(strncmp(cells[i].id, "TA0", 3) == 0);
         if (strcmp(cells[i].name, "Discovery") == 0) {
             saw_disc = 1;
-            assert(cells[i].alert_count == 3);
+            assert(cells[i].alert_count == 1 /* one scan of three devices is one alert, as in the list */);
             assert(strcmp(cells[i].coverage, "STRONG") == 0);
         } else if (strcmp(cells[i].name, "Lateral Movement") == 0) {
             saw_lat = 1;

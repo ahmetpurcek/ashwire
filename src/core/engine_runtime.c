@@ -3,6 +3,7 @@
  */
 #include "engine_runtime.h"
 #include "networks.h"
+#include "hands_off.h"
 #include "app_config.h"
 #include "aegis.h"
 #include "agent_server.h"
@@ -214,6 +215,7 @@ void engine_runtime_tick(double now_sec) {
                 scope_capture_start(snap, 0);
             }
 
+            hands_off_learn(snap);
             rt_sync_contexts(snap);
             ai_llm_tick();
 

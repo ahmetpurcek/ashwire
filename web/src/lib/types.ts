@@ -103,6 +103,8 @@ export interface DeviceItem {
   arp_blocked: boolean;
   /** its port at the switch is closed by Ashwire */
   port_closed?: boolean;
+  /** no tool may block, redirect, limit or scan it */
+  hands_off?: boolean;
   visibility: string;
   scope_mode: string;
   passive_sources?: string;
@@ -316,14 +318,33 @@ export interface WardenAlert {
   evidence_pcap: string;
   evidence_bits?: number;
   fp_reason?: string;
+  /** more speaks against it than for it */
+  doubtful?: boolean;
+  /** it went on while the alert was open */
+  repeats?: number;
+  last_at?: number;
 }
 
 export interface WardenAlertsResponse {
   alerts: WardenAlert[];
   total: number;
   /** all alerts not marked as a false alarm, whatever the filter */
-  open: { critical: number; high: number; medium: number; low: number; total: number };
+  open: { critical: number; high: number; medium: number; low: number; total: number; hidden?: number };
+  /** the engine leaves doubtful alerts out of every list and count */
+  hide_doubtful?: boolean;
   stats: { packets: number; alerts: number; suppressed: number; rules?: number };
+}
+
+/** "False alarm", said by a person: the same alert of the same device comes in closed. */
+export interface WardenVerdict {
+  sig: string;
+  /** MAC or IP address */
+  who: string;
+  severity: string;
+  since: number;
+  until: number;
+  held: number;
+  last: number;
 }
 
 export interface WardenSuppressRule {

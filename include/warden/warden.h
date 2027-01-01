@@ -91,6 +91,8 @@ typedef struct {
     char        evidence_pcap[128];
     uint8_t     text_changed;  /* description is newer than the stored record */
     long long   db_id;         /* SQLite warden_alerts.id primary key (0 if unpersisted) */
+    unsigned    repeats;       /* the same again, while this alert was open */
+    time_t      last_at;       /* when it was seen last */
 } IdsGuiAlert;
 
 /* ---  Kanıt bitleri (IDS_EV_*) --- */
@@ -227,8 +229,14 @@ void ids_process_decrypted_payload(const char *src_ip, const char *dst_ip,
 /* GUI snapshot: son IDS_MAX_GUI_ALERTS uyarıyı düz diziye kopyalar */
 int  ids_get_alerts_snapshot(IdsGuiAlert *out, int max_count);
 /* Alerts nobody marked as a false alarm. Every screen shows this number. */
-typedef struct { int critical, high, medium, low, total; } IdsOpenAlerts;
+typedef struct { int critical, high, medium, low, total, hidden; } IdsOpenAlerts;   /* hidden: doubtful ones, not in the total */
 void ids_get_open_alerts(IdsOpenAlerts *out);
+/* More speaks against it than for it. */
+int  ids_alert_doubtful(const IdsGuiAlert *a);
+/* Doubtful alerts are neither listed nor counted, until somebody switches this off. Kept. */
+#define IDS_HIDE_DOUBTFUL "warden_hide_doubtful"
+int  ids_hides_doubtful(void);
+void ids_hide_doubtful(int on);
 void ids_clear_alerts(void);
 void ids_purge_alerts(void);
 

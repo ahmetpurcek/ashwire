@@ -8,7 +8,7 @@ import { Skeleton, StateView } from '../components/State';
 import { useDeviceActions } from '../lib/actions';
 import { api } from '../lib/api';
 import { nameOf } from '../lib/device';
-import { LEVELS, STATUS, alertPath, incidentsOf, isClosed, levelOf, type Incident } from '../lib/incidents';
+import { LEVELS, STATUS, alertPath, incidentsOf, isClosed, isDoubtful, levelOf, type Incident } from '../lib/incidents';
 import { placeOf, useAegisEvents, useDevices, useZones } from '../lib/live';
 import { readRoute, replaceParam } from '../lib/route';
 import type { WardenAlert, WardenAlertsResponse } from '../lib/types';
@@ -59,19 +59,20 @@ export function WardenPage({ isAdmin, device, onNavigate, onAskAi }: { isAdmin: 
   const all = useMemo(() => [...alerts, ...(missing ? single.data?.alerts ?? [] : [])], [alerts, missing, single.data]);
 
   const asked = useMemo(() => new Set([...events.filter((e) => e.status === 0).map((e) => e.target_ip), ...(ip ? [ip] : [])]), [events, ip]);
-  const inOpen = useMemo(() => all.filter((a) => !isClosed(a)), [all]);
+  const hide = Boolean(load.data?.hide_doubtful), doubtful = useMemo(() => all.filter(isDoubtful).length, [all]);
+  const inOpen = useMemo(() => all.filter((a) => !isClosed(a) && !(hide && isDoubtful(a))), [all, hide]);
 
   const shown = useMemo(() => {
     const q = query.trim().toLowerCase(), name = (x: string) => devices.byIp.get(x)?.hostname?.toLowerCase() ?? '';
     return all.filter(
       (a) =>
-        (show === 'closed' ? isClosed(a) : !isClosed(a) && (show === 'open' || levelOf(a) === show)) &&
+        (show === 'closed' ? isClosed(a) : !isClosed(a) && !(hide && isDoubtful(a)) && (show === 'open' || levelOf(a) === show)) &&
         (!direction || a.direction === direction) &&
         (!tactic || a.mitre_tactic === tactic) &&
         (!zone || devices.byIp.get(a.src_ip)?.zone_id === zone || devices.byIp.get(a.dst_ip)?.zone_id === zone) &&
         (!q || [a.sig_name, a.src_ip, a.dst_ip, String(a.dst_port), a.description, a.note, a.mitre_id, a.mitre_tactic, a.process_name, a.username, name(a.src_ip), name(a.dst_ip)].some((t) => t?.toLowerCase().includes(q))),
     );
-  }, [all, show, direction, tactic, zone, query, devices]);
+  }, [all, show, direction, tactic, zone, query, devices, hide]);
   const items = useMemo(() => incidentsOf(shown, asked), [shown, asked]);
   const whole = useMemo(() => incidentsOf(all, asked), [all, asked]);
 
@@ -101,7 +102,7 @@ export function WardenPage({ isAdmin, device, onNavigate, onAskAi }: { isAdmin: 
     const send = async (to: (k: number) => number) => {
       for (let k = 0; k < todo.length; k += 8) await Promise.all(todo.slice(k, k + 8).map((a, j) => api.patch(alertPath(a), { status: to(k + j) })));
     };
-    if (todo.length) await act.run(() => send(() => status), `${todo.length === 1 ? todo[0].sig_name : `${todo.length} alerts`}: ${STATUS[status].toLowerCase()}`, () => void act.run(() => send((k) => before[k]), 'Undone'));
+    if (todo.length) await act.run(() => send(() => status), `${todo.length === 1 ? todo[0].sig_name : `${todo.length} alerts`}: ${STATUS[status].toLowerCase()}${status === 3 ? '. The same from this device comes in closed from now on' : ''}`, () => void act.run(() => send((k) => before[k]), 'Undone'));
   }
 
   useEffect(() => {
@@ -125,7 +126,7 @@ export function WardenPage({ isAdmin, device, onNavigate, onAskAi }: { isAdmin: 
 
   if (!load.data) return load.error ? <StateView kind="error" title="The alerts did not load" action={<button type="button" className="btn btn-white" onClick={load.reload}>Try again</button>}>{load.error}</StateView> : <Skeleton rows={9} />;
 
-  const incidents = items.filter((i) => i.kind === 'device').length, closed = all.length - inOpen.length, filtered = Boolean(direction || tactic || zone || query || show !== 'open' || watched);
+  const incidents = items.filter((i) => i.kind === 'device').length, closed = all.filter(isClosed).length, filtered = Boolean(direction || tactic || zone || query || show !== 'open' || watched);
   const head = show === 'closed' ? `${shown.length} closed alert${shown.length === 1 ? '' : 's'}` : incidents ? `${incidents} incident${incidents === 1 ? '' : 's'}` : shown.length ? 'No incident' : 'Nothing to do';
   const reset = () => {
     setShow('open');
@@ -186,6 +187,18 @@ export function WardenPage({ isAdmin, device, onNavigate, onAskAi }: { isAdmin: 
                 {(closed > 0 || show === 'closed') && (
                   <button type="button" className="fchip" aria-pressed={show === 'closed'} onClick={() => setShow(show === 'closed' ? 'open' : 'closed')} title="False alarms and resolved alerts">
                     Closed <span>{closed}</span>
+                  </button>
+                )}
+                {(isAdmin || hide) && (
+                  <button
+                    type="button"
+                    className="fchip"
+                    aria-pressed={hide}
+                    disabled={!isAdmin}
+                    title="Hides alerts with little evidence, here, in the counts and in the notifications. High and critical ones always stay. What you marked yourself is under Closed."
+                    onClick={() => void act.run(() => api.put('/api/warden/doubtful', { hide: !hide }), hide ? 'All alerts are shown' : `${doubtful === 1 ? 'One alert that is' : `${doubtful} alerts that are`} probably false ${doubtful === 1 ? 'is' : 'are'} hidden`).then(() => load.reload())}
+                  >
+                    Hide false alarms {doubtful > 0 && <span>{doubtful}</span>}
                   </button>
                 )}
                 <button type="button" className="fchip" aria-pressed={watched} onClick={() => setWatched(!watched)}>
@@ -272,7 +285,7 @@ export function WardenPage({ isAdmin, device, onNavigate, onAskAi }: { isAdmin: 
                 {all.length ? `${all.length} alerts are hidden by the filter.` : 'There are no alerts at all.'}
               </StateView>
             ) : (
-              <StateView kind="empty" title="No open alerts" action={closed > 0 && <button type="button" className="btn" onClick={() => setShow('closed')}>Show the {closed} closed</button>}>
+              <StateView kind="empty" title="No open alerts" action={hide && doubtful > 0 && isAdmin ? <button type="button" className="btn" onClick={() => void act.run(() => api.put('/api/warden/doubtful', { hide: false }), 'All alerts are shown').then(() => load.reload())}>Show the {doubtful} hidden</button> : closed > 0 && <button type="button" className="btn" onClick={() => setShow('closed')}>Show the {closed} closed</button>}>
                 WARDEN has checked {load.data.stats.packets.toLocaleString('en')} packets since it started.
               </StateView>
             )}

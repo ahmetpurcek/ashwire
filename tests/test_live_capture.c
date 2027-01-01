@@ -14,6 +14,7 @@
 #include "arp_scanner.h"
 #include "engine_runtime.h"
 #include "networks.h"
+#include "hands_off.h"
 #include "capture_lanes.h"
 #include "platform.h"
 #include "siphon.h"
@@ -220,6 +221,10 @@ static void test_more_cards(void) {
     arp_block_set_context("veth0", "02:00:00:00:00:01", "10.9.0.254", "02:00:00:00:00:fe", "10.9.0.1");
     WAIT(arp_block_engine_ok(), 3000);
     check(arp_block_set("10.20.0.9", "02:00:00:00:00:99", 1) == ARP_BLOCK_FAR && !arp_block_is_blocked("10.20.0.9"), "cutting it off by ARP through the first card is refused, not pretended");
+    hands_off_set((const char[1][64]){"10.9.0.33"}, 1);
+    check(arp_block_set("10.9.0.33", "02:00:00:00:00:33", 1) == ARP_BLOCK_HANDS_OFF && arp_block_set("10.9.0.34", "02:00:00:00:00:34", 1) >= 0, "a device that is never touched cannot be blocked, its neighbour can");
+    hands_off_set(NULL, 0);
+    arp_block_set("10.9.0.34", "", 0);
     arp_block_cleanup();
 
     sh("ip link del veth2");

@@ -537,6 +537,7 @@ void flight_rec_push(const unsigned char *frame, int caplen, int orig_len,
 }
 
 void flight_rec_on_alert(const IdsGuiAlert *a, uint64_t seq, void *user) {
+    if (a && a->repeats) return;      /* the packets of the first time are kept */
     (void)user;
     if (!g_fr_inited || !a) return;
     AshSeverity sv = ash_sev_parse(a->severity);

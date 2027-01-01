@@ -4,7 +4,7 @@ import { Component, Suspense, lazy, useEffect, useRef, useState, type ReactNode 
 import type { NavKey } from '../App';
 import { useDeviceActions } from '../lib/actions';
 import { api } from '../lib/api';
-import { KIND_NAME, SEEN_BY, isFixed, kindOf, measured, nameOf, pictureOf } from '../lib/device';
+import { KIND_NAME, SEEN_BY, isFixed, isOwn, kindOf, measured, nameOf, pictureOf } from '../lib/device';
 import { formatRate, formatSince, formatUnixTime } from '../lib/format';
 import { placeOf, useAegisEvents, useDevices, useInterventions, useZones } from '../lib/live';
 import type { DeviceTab } from '../lib/openDevice';
@@ -153,6 +153,7 @@ export function DevicePanel({
           { label: d.watched ? 'Stop watching' : 'Watch', onClick: () => void act.watch([d], !d.watched, status) },
           ...(fixed ? [] : [{ label: d.redirected ? 'Stop redirecting' : 'Redirect its traffic', onClick: () => void act.redirect(d, !d.redirected) }]),
           ...(fixed ? [] : [d.port_closed ? { label: 'Open its switch port', onClick: () => void act.openPort(ip, name) } : { label: 'Close its switch port', onClick: () => void act.closePort(d) }]),
+          ...(isOwn(d) ? [] : [{ label: d.hands_off ? 'Allow actions again' : 'Never touch this device', onClick: () => void act.handsOff(d, !d.hands_off) }]),
           ...(fixed ? [] : [{ label: 'Run the playbook', onClick: () => void playbook() }]),
         ]
       : []),

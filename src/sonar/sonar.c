@@ -18,6 +18,7 @@
  *  - T0-T5 timing template + token-bucket pacing + adaptif RTT timeout
  */
 #include "sonar.h"
+#include "hands_off.h"
 #include "demo.h"
 #include "service_probe.h"
 #include "cve_db.h"
@@ -3327,6 +3328,7 @@ int portscan_start_multi(const char **targets, int target_count,
                          PortScanType type, const PortSpec *port_spec,
                          ScanConcurrencyMode mode) {
     if (demo_is_active()) return 0;
+    for (int i = 0; targets && i < target_count; i++) if (hands_off(targets[i], NULL)) return 0;      /* the callers leave them out and say so */
     if (!g_initialized || !targets || target_count <= 0 ||
         target_count > PS_MAX_TARGETS || !port_spec ||
         type < 0 || type >= PS_SCAN_TYPE_COUNT)

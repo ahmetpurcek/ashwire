@@ -111,6 +111,9 @@ void scanner_get_results(ScanResults *out);
 /* 1 = aktif post-discovery cihaz profilleme (mDNS/SSDP/NBSTAT/TCP) suruyor */
 int  scanner_is_profiling(void);
 
+/* How many addresses the background search asks for in each round (for tests). */
+int  scanner_roll_slice(int nhosts, int every_sec);
+
 /* Arka plan otonom tarama başlat */
 void scanner_start_auto_scan(int interval_sec);
 

@@ -117,7 +117,9 @@ set(ASHWIRE_CORE_SOURCES
     src/warden/warden_http.c
     src/warden/device_addr.c
     src/warden/text_find.c
+    src/warden/warden_verdicts.c
     src/core/networks.c
+    src/core/hands_off.c
     src/siphon/capture_lanes.c
     src/warden/warden_stream.c
     src/warden/behavior.c
@@ -389,6 +391,9 @@ if(BUILD_TESTING)
         test_http_reader
         test_text_find
         test_networks
+        test_recording
+        test_hands_off
+        test_verdicts
         test_log_import
         test_iot_names
     )
@@ -421,6 +426,10 @@ if(BUILD_TESTING)
         target_link_libraries(test_switches PRIVATE ashwire_web ashwire_core)
         add_test(NAME test_switches COMMAND test_switches WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR})
         set_tests_properties(test_switches PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 180)
+        add_executable(test_live_scan tests/test_live_scan.c)
+        target_link_libraries(test_live_scan PRIVATE ashwire_core)
+        add_test(NAME test_live_scan COMMAND test_live_scan WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR})
+        set_tests_properties(test_live_scan PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 120)
         add_executable(test_live_capture tests/test_live_capture.c)
         target_link_libraries(test_live_capture PRIVATE ashwire_core)
         target_compile_definitions(test_live_capture PRIVATE ASHWIRE_BIN="$<TARGET_FILE:ashwire>")

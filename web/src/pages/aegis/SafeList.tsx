@@ -6,7 +6,7 @@ import { DevicePicker } from '../../components/DevicePicker';
 import { Who } from '../../components/Who';
 import { useDeviceActions } from '../../lib/actions';
 import { api } from '../../lib/api';
-import { isFixed, nameOf } from '../../lib/device';
+import { isOwn, nameOf } from '../../lib/device';
 import { useDevices } from '../../lib/live';
 import type { DeviceItem } from '../../lib/types';
 
@@ -14,6 +14,8 @@ export interface Safe {
   index: number;
   value: string;
   note: string;
+  /** safe from every tool, not only from AEGIS */
+  hands_off?: boolean;
 }
 
 /** A server that WARDEN saw others depend on */
@@ -25,15 +27,15 @@ export interface Server {
 /** Devices AEGIS never cuts off, limits or blocks sites for. */
 export function SafeList({ list = [], servers = [], error, isAdmin }: { list?: Safe[]; servers?: Server[]; error?: string; isAdmin: boolean }) {
   const devices = useDevices(), act = useDeviceActions(), confirm = useConfirm();
-  const [open, setOpen] = useState(false), [picked, setPicked] = useState<Map<string, DeviceItem>>(new Map()), [free, setFree] = useState(''), [note, setNote] = useState('');
+  const [open, setOpen] = useState(false), [picked, setPicked] = useState<Map<string, DeviceItem>>(new Map()), [free, setFree] = useState(''), [note, setNote] = useState(''), [all, setAll] = useState(true);
   const find = (v: string) => devices.list.find((d) => d.ip === v || d.mac.toLowerCase() === v.toLowerCase());
-  const safe = new Set(list.map((s) => find(s.value)?.ip).filter((x): x is string => Boolean(x))), fixed = devices.list.filter((d) => isFixed(d) && !safe.has(d.ip));
+  const safe = new Set(list.map((s) => find(s.value)?.ip).filter((x): x is string => Boolean(x))), fixed = devices.list.filter((d) => isOwn(d) && !safe.has(d.ip));
   const todo = [...[...picked.values()].map((d) => ({ value: d.mac || d.ip, note: note.trim() || nameOf(d) })), ...free.split(/[\s,;]+/).filter(Boolean).map((value) => ({ value, note: note.trim() }))];
 
   return (
     <section className="panel" aria-label="Safe devices">
       <header className="tab-head">
-        <p className="secondary">AEGIS never acts against these, in any mode. It still reports them, and your own blocks work as usual.</p>
+        <p className="secondary">Devices that are left alone: from AEGIS only, or from every tool, your own buttons included. They are still seen and watched.</p>
         {isAdmin && (
           <button type="button" className="btn btn-white" onClick={() => setOpen(true)}>
             <Plus size={14} aria-hidden="true" />
@@ -47,6 +49,7 @@ export function SafeList({ list = [], servers = [], error, isAdmin }: { list?: S
           <thead>
             <tr>
               <th>Device</th>
+              <th>Safe from</th>
               <th>Kept by</th>
               <th>Note</th>
               <th aria-label="Remove" />
@@ -58,6 +61,7 @@ export function SafeList({ list = [], servers = [], error, isAdmin }: { list?: S
                 <td>
                   <Who ip={d.ip} />
                 </td>
+                <td>Every tool</td>
                 <td>Always</td>
                 <td>{d.is_gateway ? 'The router' : 'This computer'}</td>
                 <td />
@@ -68,6 +72,7 @@ export function SafeList({ list = [], servers = [], error, isAdmin }: { list?: S
                 <td>
                   <Who ip={ip} />
                 </td>
+                <td>AEGIS</td>
                 <td>
                   By itself
                   <small>In Ask me, you can still say yes</small>
@@ -84,8 +89,21 @@ export function SafeList({ list = [], servers = [], error, isAdmin }: { list?: S
                     <Who ip={d?.ip ?? s.value} />
                   </td>
                   <td>
+                    {isAdmin ? (
+                      <select
+                        className="select"
+                        aria-label={`What ${d ? nameOf(d) : s.value} is safe from`}
+                        value={s.hands_off ? 'all' : 'aegis'}
+                        onChange={(e) => void act.run(() => api.put('/api/aegis/safelist', { value: s.value, note: s.note, hands_off: e.target.value === 'all' }), e.target.value === 'all' ? 'No tool touches it from now on' : 'Only AEGIS leaves it alone now')}
+                      >
+                        <option value="all">Every tool</option>
+                        <option value="aegis">AEGIS</option>
+                      </select>
+                    ) : s.hands_off ? 'Every tool' : 'AEGIS'}
+                  </td>
+                  <td>
                     {s.value}
-                    {!s.value.includes(':') && d && !isFixed(d) && <small title="Its address may change. Protect it again from the list, then it is kept by its MAC address">by its IP</small>}
+                    {!s.value.includes(':') && d && !isOwn(d) && <small title="Its address may change. Protect it again from the list, then it is kept by its MAC address">by its IP</small>}
                   </td>
                   <td>{s.note}</td>
                   <td>
@@ -95,8 +113,8 @@ export function SafeList({ list = [], servers = [], error, isAdmin }: { list?: S
                         className="btn btn-sm"
                         onClick={async () => {
                           const n = d ? nameOf(d) : s.value;
-                          if (await confirm({ title: `Stop protecting ${n}?`, effects: d && isFixed(d) ? ['It stays spared, as the router and this computer always are.'] : ['AEGIS may cut it off, limit it or block sites for it when a rule says so.'], confirmLabel: 'Stop protecting' }))
-                            await act.run(() => api.del(`/api/aegis/safelist?value=${encodeURIComponent(s.value)}`), `${n} is no longer protected`, () => void act.run(() => api.put('/api/aegis/safelist', { value: s.value, note: s.note }), `${n} is protected again`));
+                          if (await confirm({ title: `Stop protecting ${n}?`, effects: d && isOwn(d) ? ['It stays spared, as the router and this computer always are.'] : [s.hands_off ? 'Every tool works on it again, and AEGIS may act when a rule says so.' : 'AEGIS may cut it off, limit it or block sites for it when a rule says so.'], confirmLabel: 'Stop protecting' }))
+                            await act.run(() => api.del(`/api/aegis/safelist?value=${encodeURIComponent(s.value)}`), `${n} is no longer protected`, () => void act.run(() => api.put('/api/aegis/safelist', { value: s.value, note: s.note, hands_off: s.hands_off }), `${n} is protected again`));
                         }}
                       >
                         Remove
@@ -126,14 +144,14 @@ export function SafeList({ list = [], servers = [], error, isAdmin }: { list?: S
               onSubmit={async (e) => {
                 e.preventDefault();
                 const ok = await act.run(async () => {
-                  for (const x of todo) await api.put('/api/aegis/safelist', x);
+                  for (const x of todo) await api.put('/api/aegis/safelist', { ...x, hands_off: all });
                 }, `${devicesText(todo.length)} protected`);
                 if (ok) setOpen(false);
               }}
             >
               <div className="dialog-header">
                 <Dialog.Title asChild>
-                  <h2>Protect devices from AEGIS</h2>
+                  <h2>Protect devices</h2>
                 </Dialog.Title>
                 <Dialog.Close asChild>
                   <button type="button" className="btn btn-ghost btn-icon" aria-label="Close">
@@ -141,11 +159,20 @@ export function SafeList({ list = [], servers = [], error, isAdmin }: { list?: S
                   </button>
                 </Dialog.Close>
               </div>
+              <div className="seg" role="group" aria-label="Safe from">
+                <button type="button" aria-pressed={all} onClick={() => setAll(true)}>
+                  From every tool
+                </button>
+                <button type="button" aria-pressed={!all} onClick={() => setAll(false)}>
+                  Only from AEGIS
+                </button>
+              </div>
+              <p className="secondary">{all ? 'Nobody can block, redirect, limit or scan them, not even by hand. What is in force against them now ends.' : 'AEGIS does nothing to them. Your own buttons work as usual.'}</p>
               <div className="picker-box">
                 <DevicePicker
                   many
                   chosen={new Set(picked.keys())}
-                  note={(d) => (safe.has(d.ip) || isFixed(d) ? <small className="picker-note">protected</small> : null)}
+                  note={(d) => (safe.has(d.ip) || isOwn(d) ? <small className="picker-note">protected</small> : null)}
                   onChoose={(d) => {
                     setPicked((p) => {
                       const next = new Map(p);

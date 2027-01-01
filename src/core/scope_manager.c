@@ -4,6 +4,7 @@
 #include "arp_block.h"
 #include "scope_manager.h"
 #include "networks.h"
+#include "hands_off.h"
 #include "agent_server.h"
 #include "app_config.h"
 #include "arbiter.h"
@@ -277,7 +278,7 @@ static void redirect_save(const char *ip, int on) {
 }
 
 int scope_set_redirect(const char *ip, int on) {
-    if (!ip || !ip[0]) return -1;
+    if (!ip || !ip[0] || (on && hands_off(ip, NULL))) return -1;
     if (on && scope_add_auto(ip) < 0) return -1;
     platform_mutex_lock(&g_scope_lock);
     int at = scope_find_locked(ip);
@@ -333,7 +334,7 @@ int scope_redirect_targets(const ScanResults *scan, CapturePolicy pol, Device *o
         /* Never ARP-redirect quarantined hosts (would undo ARP-block blackhole every 1s) */
         if (arp_block_is_blocked(d->ip)) continue;
         int want = redirect_target(d->ip, pol);
-        if (!want || !networks_have(near, nears, d->ip)) continue;      /* ARP ends at the router */
+        if (!want || hands_off(d->ip, d->mac) || !networks_have(near, nears, d->ip)) continue;      /* ARP ends at the router */
         if (out && want == 2) {   /* moves the first of the others to the end */
             out[n] = out[first];
             out[first++] = *d;

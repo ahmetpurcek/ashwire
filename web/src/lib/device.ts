@@ -59,7 +59,11 @@ export const pictureOf = (d: DeviceItem) => picture((d.attack_score ?? 0) >= ATT
 
 export const nameOf = (d: DeviceItem) => d.hostname || d.ip;
 export const measured = (d: DeviceItem) => d.risk_label !== 'NOT MEASURED';
-export const isFixed = (d: DeviceItem) => d.is_gateway || d.is_local;
+/** The router and this computer: nothing can be done to them. */
+export const isOwn = (d: DeviceItem) => d.is_gateway || d.is_local;
+/** No tool is offered for these. */
+export const isFixed = (d: DeviceItem) => isOwn(d) || Boolean(d.hands_off);
+export const whyFixed = (d: DeviceItem) => (d.is_gateway ? 'This is the router' : d.is_local ? 'This is the computer Ashwire runs on' : 'It is on the list of devices that are never touched');
 export const trafficOf = (d: DeviceItem) => (d.bps_in ?? 0) + (d.bps_out ?? 0);
 
 /** What needs attention first: who attacks, then the risk. */

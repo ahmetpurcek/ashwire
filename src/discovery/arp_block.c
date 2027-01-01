@@ -16,6 +16,7 @@
  */
 #include "arp_block.h"
 #include "networks.h"
+#include "hands_off.h"
 #include "demo.h"
 #include "storage.h"
 #include "platform.h"
@@ -676,6 +677,10 @@ static int block_set(const char *ip, const char *target_mac, int block) {
         return -1;
     }
 
+    if (block && hands_off(ip, target_mac)) {
+        platform_mutex_unlock(&g_lock);
+        return ARP_BLOCK_HANDS_OFF;
+    }
     if (block && !demo_is_active() && !networks_on_link(g_iface, ip)) {
         platform_mutex_unlock(&g_lock);
         return ARP_BLOCK_FAR;

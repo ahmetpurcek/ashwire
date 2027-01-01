@@ -6,6 +6,7 @@
 #include "app_config.h"
 #include "arp_scanner.h"
 #include "demo.h"
+#include "hands_off.h"
 #include "https_client.h"
 #include "notifier.h"
 #include "secrets.h"
@@ -454,6 +455,9 @@ static int port_guard(const Rows *t, const Row *port, const uint8_t me[6], char 
         const Row *r = &t->r[i];
         if (!row_same(r, port)) continue;
         const int self = !memcmp(r->mac, me, 6);
+        char text[18];
+        snprintf(text, sizeof(text), "%02x:%02x:%02x:%02x:%02x:%02x", r->mac[0], r->mac[1], r->mac[2], r->mac[3], r->mac[4], r->mac[5]);
+        if (hands_off(NULL, text)) { bad = say(why, n, "A device that Ashwire never touches is behind the port"); break; }
         for (int k = 0; k < cards && !bad; k++)
             if (mac_read(list[k].mac, m) == 0 && !memcmp(m, r->mac, 6)) bad = say(why, n, "This computer itself is behind the port");
         if (!bad && (mac_read(gw.mac, m) == 0 || mac_read(scan->gateway_mac, m) == 0) && !memcmp(m, r->mac, 6)) bad = say(why, n, "The router is behind the port");
@@ -828,6 +832,7 @@ int switches_cut(const char *ip, const char *mac, int shared, int by_aegis, Swit
     memset(out, 0, sizeof(*out));
     if (demo_is_active()) return say(err, n, "Not in the demo network");
     if (!ip || !ip[0]) return say(err, n, "Which device?");
+    if (hands_off(ip, mac)) return say(err, n, "%s", HANDS_OFF_WHY);
     pthread_mutex_lock(&g_op);
     int rc = -1;
     if (switches_is_cut(ip)) { say(err, n, "It is cut off at the switch already"); goto done; }
