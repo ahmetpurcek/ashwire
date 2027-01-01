@@ -45,6 +45,7 @@
 typedef struct {
     int    used;
     char   id[40];
+    char   owner_user[64];
     char   action_type[40];
     char   target_ip[64];
     char   value[512];
@@ -52,8 +53,16 @@ typedef struct {
     time_t expires_at;
 } AiSignedProposal;
 
-static pthread_mutex_t  g_prop_mu = PTHREAD_MUTEX_INITIALIZER;
-static AiSignedProposal g_props[AI_MAX_PROPOSALS];
+static pthread_mutex_t       g_prop_mu = PTHREAD_MUTEX_INITIALIZER;
+static AiSignedProposal      g_props[AI_MAX_PROPOSALS];
+static _Thread_local char    g_tls_prop_owner[64] = "";
+
+void ai_tools_set_proposal_owner(const char *username) {
+    if (username && username[0])
+        snprintf(g_tls_prop_owner, sizeof(g_tls_prop_owner), "%.63s", username);
+    else
+        g_tls_prop_owner[0] = '\0';
+}
 
 int ai_tools_register_proposal(const char *action_type, const char *target_ip,
                                const char *value, const char *extra,
@@ -89,6 +98,8 @@ int ai_tools_register_proposal(const char *action_type, const char *target_ip,
     memset(p, 0, sizeof(*p));
     p->used = 1;
     snprintf(p->id, sizeof(p->id), "%s", hex);
+    if (g_tls_prop_owner[0])
+        snprintf(p->owner_user, sizeof(p->owner_user), "%.63s", g_tls_prop_owner);
     snprintf(p->action_type, sizeof(p->action_type), "%.39s", action_type);
     if (target_ip) snprintf(p->target_ip, sizeof(p->target_ip), "%.63s", target_ip);
     if (value)     snprintf(p->value, sizeof(p->value), "%.511s", value);
@@ -120,7 +131,10 @@ static int ai_tools_consume_proposal(const char *pid, const char *action_type,
         int id_eq = (memcmp(pid, g_props[i].id, 32) == 0);
 #endif
         if (id_eq) {
-            if (strcmp(g_props[i].action_type, action_type ? action_type : "") == 0 &&
+            int owner_ok = (!g_props[i].owner_user[0] ||
+                            strcmp(g_props[i].owner_user, g_tls_prop_owner) == 0);
+            if (owner_ok &&
+                strcmp(g_props[i].action_type, action_type ? action_type : "") == 0 &&
                 strcmp(g_props[i].target_ip, tip) == 0 &&
                 strcmp(g_props[i].value, val) == 0 &&
                 strcmp(g_props[i].extra, ext) == 0) {

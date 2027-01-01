@@ -1314,41 +1314,72 @@ static __thread char g_ext_mitre_id[16];
 /* ==================================================================
  *  NDR Faz 3: Persistent FP Suppression + SONAR -> WARDEN Risk Boost
  * ================================================================== */
-#define IDS_MAX_SUPPRESS 128
+#define IDS_MAX_SUPPRESS 512
 static IdsSuppressRule g_suppress[IDS_MAX_SUPPRESS];
 static int             g_suppress_n = 0;
 
+static int ids_suppress_host_match(const char *ip, const char *rule_ip) {
+    if (!rule_ip || !rule_ip[0]) return 1;
+    if (!ip || !ip[0]) return 0;
+    const char *slash = strchr(rule_ip, '/');
+    if (!slash) return strcmp(ip, rule_ip) == 0;
+    /* CIDR match (IPv4 a.b.c.d/p or IPv6 via devaddr_net_parse) */
+    unsigned a, b, c, d, pfx;
+    if (sscanf(rule_ip, "%u.%u.%u.%u/%u", &a, &b, &c, &d, &pfx) == 5 &&
+        a <= 255 && b <= 255 && c <= 255 && d <= 255 && pfx <= 32) {
+        struct in_addr ia;
+        if (inet_pton(AF_INET, ip, &ia) != 1) return 0;
+        uint32_t iph = ntohl(ia.s_addr);
+        uint32_t net = (a << 24) | (b << 16) | (c << 8) | d;
+        uint32_t mask = (pfx == 0) ? 0u : (~0u << (32u - pfx));
+        return (iph & mask) == (net & mask);
+    }
+    struct in6_addr a6;
+    DevAddrNet net6;
+    if (inet_pton(AF_INET6, ip, &a6) == 1 && devaddr_net_parse(rule_ip, &net6)) {
+        return devaddr_net_has(&net6, a6.s6_addr);
+    }
+    return 0;
+}
+
 void ids_suppress_reload(void) {
+    StorageSuppression *tmp = NULL;
+    int n = 0;
+    if (storage_is_ready()) {
+        tmp = (StorageSuppression *)calloc(IDS_MAX_SUPPRESS, sizeof(*tmp));
+        if (tmp) n = storage_load_suppressions(tmp, IDS_MAX_SUPPRESS);
+    }
     ids_lock();
     g_suppress_n = 0;
-    if (storage_is_ready()) {
-        StorageSuppression tmp[IDS_MAX_SUPPRESS];
-        int n = storage_load_suppressions(tmp, IDS_MAX_SUPPRESS);
-        for (int i = 0; i < n && g_suppress_n < IDS_MAX_SUPPRESS; i++) {
-            IdsSuppressRule *r = &g_suppress[g_suppress_n++];
-            r->id = tmp[i].id;
-            snprintf(r->sig_pattern, sizeof(r->sig_pattern), "%.63s", tmp[i].sig_pattern);
-            snprintf(r->host_ip, sizeof(r->host_ip), "%.45s", tmp[i].host_ip);
-            snprintf(r->extra, sizeof(r->extra), "%.63s", tmp[i].extra);
-            snprintf(r->reason, sizeof(r->reason), "%.95s", tmp[i].reason);
-            r->created_at = tmp[i].created_at;
-        }
+    for (int i = 0; i < n && g_suppress_n < IDS_MAX_SUPPRESS; i++) {
+        IdsSuppressRule *r = &g_suppress[g_suppress_n++];
+        r->id = tmp[i].id;
+        snprintf(r->sig_pattern, sizeof(r->sig_pattern), "%.63s", tmp[i].sig_pattern);
+        snprintf(r->host_ip, sizeof(r->host_ip), "%.45s", tmp[i].host_ip);
+        snprintf(r->extra, sizeof(r->extra), "%.63s", tmp[i].extra);
+        snprintf(r->reason, sizeof(r->reason), "%.95s", tmp[i].reason);
+        r->created_at = tmp[i].created_at;
+        r->expires_at = tmp[i].expires_at;
     }
     ids_unlock();
+    free(tmp);
 }
 
 static int ids_is_suppressed_locked(const char *sig_name, const char *src_ip,
                                     const char *dst_ip, const char *desc) {
+    time_t now = time(NULL);
     for (int i = 0; i < g_suppress_n; i++) {
         const IdsSuppressRule *r = &g_suppress[i];
         /* Defense-in-depth: never allow an all-empty rule to blind the entire IDS */
         if (!r->sig_pattern[0] && !r->host_ip[0] && !r->extra[0])
             continue;
+        if (r->expires_at > 0 && now >= r->expires_at)
+            continue;
         if (r->sig_pattern[0] && (!sig_name || !strcasestr(sig_name, r->sig_pattern)))
             continue;
         if (r->host_ip[0] &&
-            (!src_ip || strcmp(src_ip, r->host_ip) != 0) &&
-            (!dst_ip || strcmp(dst_ip, r->host_ip) != 0))
+            !ids_suppress_host_match(src_ip, r->host_ip) &&
+            !ids_suppress_host_match(dst_ip, r->host_ip))
             continue;
         if (r->extra[0] && (!desc || !strcasestr(desc, r->extra)))
             continue;
@@ -1368,12 +1399,18 @@ int ids_is_suppressed(const char *sig_name, const char *src_ip,
 static void ids_story_status_changed_locked(const IdsGuiAlert *a, int before);
 static void ids_story_forget_locked(const IdsGuiAlert *a);
 
-long long ids_suppress_add(const char *sig_pattern, const char *host_ip,
-                           const char *extra, const char *reason) {
+long long ids_suppress_add_ttl(const char *sig_pattern, const char *host_ip,
+                               const char *extra, const char *reason,
+                               int ttl_sec) {
     if ((!sig_pattern || !sig_pattern[0]) &&
         (!host_ip || !host_ip[0]) &&
         (!extra || !extra[0]))
         return -1;
+    /* Reject overly broad /0 CIDR wildcards that would blind all hosts */
+    if (host_ip && host_ip[0]) {
+        const char *sl = strchr(host_ip, '/');
+        if (sl && atoi(sl + 1) <= 0) return -1;
+    }
 
     ids_lock();
     if (g_suppress_n >= IDS_MAX_SUPPRESS) {
@@ -1382,9 +1419,11 @@ long long ids_suppress_add(const char *sig_pattern, const char *host_ip,
     }
     ids_unlock();
 
+    time_t now = time(NULL);
+    time_t exp = (ttl_sec > 0) ? (now + (time_t)ttl_sec) : 0;
     long long id = storage_is_ready()
-                       ? storage_add_suppression(sig_pattern, host_ip, extra, reason)
-                       : (long long)(time(NULL) & 0x7FFFFFFF);
+                       ? storage_add_suppression_ttl(sig_pattern, host_ip, extra, reason, exp)
+                       : (long long)(now & 0x7FFFFFFF);
     if (id <= 0) return -1;
 
     IdsGuiAlert *retro = (IdsGuiAlert *)calloc(IDS_MAX_ALERTS, sizeof(*retro));
@@ -1399,7 +1438,8 @@ long long ids_suppress_add(const char *sig_pattern, const char *host_ip,
         if (host_ip) snprintf(r->host_ip, sizeof(r->host_ip), "%.45s", host_ip);
         if (extra) snprintf(r->extra, sizeof(r->extra), "%.63s", extra);
         if (reason) snprintf(r->reason, sizeof(r->reason), "%.95s", reason);
-        r->created_at = time(NULL);
+        r->created_at = now;
+        r->expires_at = exp;
         id = r->id;
 
         /* Retroactively mark matching open alerts as FALSEPOS */
@@ -1436,6 +1476,11 @@ long long ids_suppress_add(const char *sig_pattern, const char *host_ip,
     }
     free(retro);
     return id;
+}
+
+long long ids_suppress_add(const char *sig_pattern, const char *host_ip,
+                           const char *extra, const char *reason) {
+    return ids_suppress_add_ttl(sig_pattern, host_ip, extra, reason, 0);
 }
 
 int ids_suppress_remove(long long id) {

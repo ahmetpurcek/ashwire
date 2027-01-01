@@ -81,6 +81,7 @@ set(ASHWIRE_CORE_SOURCES
     src/core/restore.c
     src/core/feed_update.c
     src/core/https_client.c
+    src/core/secrets.c
     src/core/oui_db.c
     src/core/storage.c
     src/core/demo.c

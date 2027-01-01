@@ -189,6 +189,8 @@ void disable_ipv6_forward(void);
 /* ===== Tek kare dissect (yalıtılmış birim testi için) ===== */
 int  full_monitor_dissect_frame(int datalink_type, const unsigned char *data,
                                 int caplen, PacketRecord *out);
+int  full_monitor_dissect_frame_sandbox(int datalink_type, const unsigned char *data,
+                                        int caplen, PacketRecord *out);
 /* Sprint 3: offline PCAP replay icin dissect + ring buffer + pasif kesif +
  * istatistik; aktif mudahale (arbiter/spoof) YAPMAZ. */
 int  full_monitor_feed_frame(int datalink_type, const unsigned char *data,

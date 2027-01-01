@@ -379,7 +379,7 @@ void        ids_ingest_remote_flow(const char *sensor_id, const char *src_ip,
                                    uint16_t dst_port, uint8_t proto,
                                    uint64_t pkt_count, uint64_t byte_count);
 
-/* NDR Faz 3: Persistent False-Positive Suppression / Whitelist */
+/* NDR Faz 3: Persistent False-Positive Suppression / Whitelist (exact IP or CIDR + optional TTL) */
 typedef struct {
     long long id;
     char      sig_pattern[64];
@@ -387,10 +387,14 @@ typedef struct {
     char      extra[64];
     char      reason[96];
     time_t    created_at;
+    time_t    expires_at; /* 0 = permanent */
 } IdsSuppressRule;
 
 long long ids_suppress_add(const char *sig_pattern, const char *host_ip,
                            const char *extra, const char *reason);
+long long ids_suppress_add_ttl(const char *sig_pattern, const char *host_ip,
+                               const char *extra, const char *reason,
+                               int ttl_sec);
 int       ids_suppress_remove(long long id);
 int       ids_suppress_list(IdsSuppressRule *out, int max);
 int       ids_suppress_count(void);

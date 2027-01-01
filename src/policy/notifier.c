@@ -6,6 +6,7 @@
 #include "app_config.h"
 #include "https_client.h"
 #include "platform.h"
+#include "secrets.h"
 
 #include <arpa/inet.h>
 #include <errno.h>
@@ -85,7 +86,7 @@ static void cfg_load_locked(void) {
     if (conf_path(p, sizeof(p)) != 0) return;
     FILE *f = fopen(p, "r");
     if (!f) return;
-    char line[512];
+    char line[1024];
     while (fgets(line, sizeof(line), f)) {
         char *nl = strpbrk(line, "\r\n");
         if (nl) *nl = '\0';
@@ -101,7 +102,7 @@ static void cfg_load_locked(void) {
         else if (!strcmp(k, "trig_aegis")) g_cfg.trig_aegis = atoi(v);
         else if (!strcmp(k, "rate_limit_per_min")) g_cfg.rate_limit_per_min = atoi(v);
         else if (!strcmp(k, "tg_enabled")) g_cfg.tg_enabled = atoi(v);
-        else if (!strcmp(k, "tg_bot_token")) snprintf(g_cfg.tg_bot_token, sizeof(g_cfg.tg_bot_token), "%s", v);
+        else if (!strcmp(k, "tg_bot_token")) ash_secret_unseal(v, g_cfg.tg_bot_token, sizeof(g_cfg.tg_bot_token));
         else if (!strcmp(k, "tg_chat_id")) snprintf(g_cfg.tg_chat_id, sizeof(g_cfg.tg_chat_id), "%s", v);
         else if (!strcmp(k, "slack_enabled")) g_cfg.slack_enabled = atoi(v);
         else if (!strcmp(k, "slack_webhook")) snprintf(g_cfg.slack_webhook, sizeof(g_cfg.slack_webhook), "%s", v);
@@ -110,12 +111,12 @@ static void cfg_load_locked(void) {
         else if (!strcmp(k, "webhook_enabled")) g_cfg.webhook_enabled = atoi(v);
         else if (!strcmp(k, "webhook_url")) snprintf(g_cfg.webhook_url, sizeof(g_cfg.webhook_url), "%s", v);
         else if (!strcmp(k, "webhook_header")) snprintf(g_cfg.webhook_header, sizeof(g_cfg.webhook_header), "%s", v);
-        else if (!strcmp(k, "webhook_hmac")) snprintf(g_cfg.webhook_hmac, sizeof(g_cfg.webhook_hmac), "%s", v);
+        else if (!strcmp(k, "webhook_hmac")) ash_secret_unseal(v, g_cfg.webhook_hmac, sizeof(g_cfg.webhook_hmac));
         else if (!strcmp(k, "smtp_enabled")) g_cfg.smtp_enabled = atoi(v);
         else if (!strcmp(k, "smtp_host")) snprintf(g_cfg.smtp_host, sizeof(g_cfg.smtp_host), "%s", v);
         else if (!strcmp(k, "smtp_port")) g_cfg.smtp_port = atoi(v);
         else if (!strcmp(k, "smtp_user")) snprintf(g_cfg.smtp_user, sizeof(g_cfg.smtp_user), "%s", v);
-        else if (!strcmp(k, "smtp_pass")) snprintf(g_cfg.smtp_pass, sizeof(g_cfg.smtp_pass), "%s", v);
+        else if (!strcmp(k, "smtp_pass")) ash_secret_unseal(v, g_cfg.smtp_pass, sizeof(g_cfg.smtp_pass));
         else if (!strcmp(k, "smtp_from")) snprintf(g_cfg.smtp_from, sizeof(g_cfg.smtp_from), "%s", v);
         else if (!strcmp(k, "smtp_to")) snprintf(g_cfg.smtp_to, sizeof(g_cfg.smtp_to), "%s", v);
         else if (!strcmp(k, "syslog_enabled")) g_cfg.syslog_enabled = atoi(v);
@@ -151,26 +152,37 @@ static int cfg_save_locked(void) {
     snprintf(tmp, sizeof(tmp), "%s.tmp", p);
     FILE *f = ash_fopen_private(tmp, "w");
     if (!f) return -1;
-    char s1[256], s2[256], s3[256], s4[256], s5[256];
+    char s1[256], s2[256], s3[256], s4[256], s5[256], sec_buf[768];
     fprintf(f, "# Ashwire Notifier & SIEM config (chmod 600)\n");
     fprintf(f, "enabled=%d\ntrig_crit_high=%d\ntrig_new_mac=%d\ntrig_crit_cve=%d\ntrig_aegis=%d\n",
             g_cfg.enabled, g_cfg.trig_crit_high, g_cfg.trig_new_mac, g_cfg.trig_crit_cve, g_cfg.trig_aegis);
     fprintf(f, "rate_limit_per_min=%d\n", g_cfg.rate_limit_per_min);
     cfg_san(g_cfg.tg_bot_token, s1, sizeof(s1)); cfg_san(g_cfg.tg_chat_id, s2, sizeof(s2));
-    fprintf(f, "tg_enabled=%d\ntg_bot_token=%s\ntg_chat_id=%s\n", g_cfg.tg_enabled, s1, s2);
+    if (s1[0] && ash_secret_seal(s1, sec_buf, sizeof(sec_buf)) == 0)
+        fprintf(f, "tg_enabled=%d\ntg_bot_token=%s\ntg_chat_id=%s\n", g_cfg.tg_enabled, sec_buf, s2);
+    else
+        fprintf(f, "tg_enabled=%d\ntg_bot_token=%s\ntg_chat_id=%s\n", g_cfg.tg_enabled, s1, s2);
     cfg_san(g_cfg.slack_webhook, s1, sizeof(s1));
     fprintf(f, "slack_enabled=%d\nslack_webhook=%s\n", g_cfg.slack_enabled, s1);
     cfg_san(g_cfg.discord_webhook, s1, sizeof(s1));
     fprintf(f, "discord_enabled=%d\ndiscord_webhook=%s\n", g_cfg.discord_enabled, s1);
     cfg_san(g_cfg.webhook_url, s1, sizeof(s1)); cfg_san(g_cfg.webhook_header, s2, sizeof(s2));
     cfg_san(g_cfg.webhook_hmac, s3, sizeof(s3));
-    fprintf(f, "webhook_enabled=%d\nwebhook_url=%s\nwebhook_header=%s\nwebhook_hmac=%s\n",
-            g_cfg.webhook_enabled, s1, s2, s3);
+    if (s3[0] && ash_secret_seal(s3, sec_buf, sizeof(sec_buf)) == 0)
+        fprintf(f, "webhook_enabled=%d\nwebhook_url=%s\nwebhook_header=%s\nwebhook_hmac=%s\n",
+                g_cfg.webhook_enabled, s1, s2, sec_buf);
+    else
+        fprintf(f, "webhook_enabled=%d\nwebhook_url=%s\nwebhook_header=%s\nwebhook_hmac=%s\n",
+                g_cfg.webhook_enabled, s1, s2, s3);
     cfg_san(g_cfg.smtp_host, s1, sizeof(s1)); cfg_san(g_cfg.smtp_user, s2, sizeof(s2));
     cfg_san(g_cfg.smtp_pass, s3, sizeof(s3)); cfg_san(g_cfg.smtp_from, s4, sizeof(s4));
     cfg_san(g_cfg.smtp_to, s5, sizeof(s5));
-    fprintf(f, "smtp_enabled=%d\nsmtp_host=%s\nsmtp_port=%d\nsmtp_user=%s\nsmtp_pass=%s\nsmtp_from=%s\nsmtp_to=%s\n",
-            g_cfg.smtp_enabled, s1, g_cfg.smtp_port, s2, s3, s4, s5);
+    if (s3[0] && ash_secret_seal(s3, sec_buf, sizeof(sec_buf)) == 0)
+        fprintf(f, "smtp_enabled=%d\nsmtp_host=%s\nsmtp_port=%d\nsmtp_user=%s\nsmtp_pass=%s\nsmtp_from=%s\nsmtp_to=%s\n",
+                g_cfg.smtp_enabled, s1, g_cfg.smtp_port, s2, sec_buf, s4, s5);
+    else
+        fprintf(f, "smtp_enabled=%d\nsmtp_host=%s\nsmtp_port=%d\nsmtp_user=%s\nsmtp_pass=%s\nsmtp_from=%s\nsmtp_to=%s\n",
+                g_cfg.smtp_enabled, s1, g_cfg.smtp_port, s2, s3, s4, s5);
     cfg_san(g_cfg.syslog_host, s1, sizeof(s1));
     fprintf(f, "syslog_enabled=%d\nsyslog_host=%s\nsyslog_port=%d\nsyslog_tcp=%d\n",
             g_cfg.syslog_enabled, s1, g_cfg.syslog_port, g_cfg.syslog_tcp);

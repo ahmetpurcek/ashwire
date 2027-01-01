@@ -299,8 +299,8 @@ static int handle_warden(struct mg_connection *conn, const WebReqCtx *ctx) {
 
     if (strcmp(u, "/api/warden/suppress") == 0) {
         if (strcmp(m, "GET") == 0) {
-            IdsSuppressRule rules[128];
-            int n = ids_suppress_list(rules, 128);
+            IdsSuppressRule *rules = (IdsSuppressRule *)calloc(512, sizeof(*rules));
+            int n = rules ? ids_suppress_list(rules, 512) : 0;
             AiBuf b; ai_buf_init(&b);
             ai_buf_append_str(&b, "{\"rules\":[");
             for (int i = 0; i < n; i++) {
@@ -313,8 +313,10 @@ static int handle_warden(struct mg_connection *conn, const WebReqCtx *ctx) {
                 web_jb_kv_str(&b, &f, "extra", rules[i].extra);
                 web_jb_kv_str(&b, &f, "reason", rules[i].reason);
                 web_jb_kv_int(&b, &f, "created_at", (long long)rules[i].created_at);
+                web_jb_kv_int(&b, &f, "expires_at", (long long)rules[i].expires_at);
                 ai_buf_append_char(&b, '}');
             }
+            free(rules);
             ai_buf_append_str(&b, "]}");
             int rc = web_send_buf(conn, 200, &b);
             ai_buf_free(&b);
@@ -328,6 +330,9 @@ static int handle_warden(struct mg_connection *conn, const WebReqCtx *ctx) {
             const char *hip = ai_json_obj_str(body, "host_ip");
             const char *ext = ai_json_obj_str(body, "extra");
             const char *rsn = ai_json_obj_str(body, "reason");
+            int ttl_sec = ai_json_obj_int(body, "ttl_sec", 0);
+            int ttl_hours = ai_json_obj_int(body, "ttl_hours", 0);
+            if (ttl_sec <= 0 && ttl_hours > 0) ttl_sec = ttl_hours * 3600;
             int has_sig = (sig && sig[0] != '\0');
             int has_hip = (hip && hip[0] != '\0');
             int has_ext = (ext && ext[0] != '\0');
@@ -337,7 +342,7 @@ static int handle_warden(struct mg_connection *conn, const WebReqCtx *ctx) {
             }
             char sig_cp[128] = "";
             if (sig) snprintf(sig_cp, sizeof(sig_cp), "%.127s", sig);
-            long long id = ids_suppress_add(sig ? sig : "", hip ? hip : "", ext ? ext : "", rsn ? rsn : "");
+            long long id = ids_suppress_add_ttl(sig ? sig : "", hip ? hip : "", ext ? ext : "", rsn ? rsn : "", ttl_sec);
             ai_json_free(body);
             web_auth_audit(&ctx->session, ctx->client_ip, "warden.suppress_add", sig_cp, "", id > 0 ? 200 : 400);
             if (id <= 0) return web_send_error(conn, 400, "Failed to add suppression rule");
@@ -1887,13 +1892,35 @@ static int handle_siphon(struct mg_connection *conn, const WebReqCtx *ctx) {
                                        &pc2s, &pc2s_len, &ps2c, &ps2c_len,
                                        dec_info, sizeof(dec_info)) == 0) {
                 decrypted = 1;
-                /* Faz 1: Bridge decrypted TLS 1.3/1.2 plaintext directly into WARDEN IDS */
-                if (pc2s && pc2s_len > 0)
-                    ids_process_decrypted_payload(ipa, ipb, (uint16_t)pa, (uint16_t)pb,
-                                                  1, pc2s, (int)(pc2s_len > 16384 ? 16384 : pc2s_len));
-                if (ps2c && ps2c_len > 0)
-                    ids_process_decrypted_payload(ipb, ipa, (uint16_t)pb, (uint16_t)pa,
-                                                  0, ps2c, (int)(ps2c_len > 16384 ? 16384 : ps2c_len));
+                /* Bridge decrypted TLS 1.3/1.2 plaintext into WARDEN once per unique stream
+                 * (dedup cache prevents repeated UI stream views from injecting duplicate alerts). */
+                static pthread_mutex_t s_dec_dedup_mu = PTHREAD_MUTEX_INITIALIZER;
+                static char s_dec_keys[64][128];
+                static int s_dec_head = 0;
+                char dkey[128];
+                snprintf(dkey, sizeof(dkey), "%.40s:%d->%.40s:%d|%zu|%zu",
+                         ipa, pa, ipb, pb, pc2s_len, ps2c_len);
+                int already_fed = 0;
+                pthread_mutex_lock(&s_dec_dedup_mu);
+                for (int dk = 0; dk < 64; dk++) {
+                    if (s_dec_keys[dk][0] && strcmp(s_dec_keys[dk], dkey) == 0) {
+                        already_fed = 1;
+                        break;
+                    }
+                }
+                if (!already_fed) {
+                    snprintf(s_dec_keys[s_dec_head], sizeof(s_dec_keys[0]), "%s", dkey);
+                    s_dec_head = (s_dec_head + 1) % 64;
+                }
+                pthread_mutex_unlock(&s_dec_dedup_mu);
+                if (!already_fed) {
+                    if (pc2s && pc2s_len > 0)
+                        ids_process_decrypted_payload(ipa, ipb, (uint16_t)pa, (uint16_t)pb,
+                                                      1, pc2s, (int)(pc2s_len > 16384 ? 16384 : pc2s_len));
+                    if (ps2c && ps2c_len > 0)
+                        ids_process_decrypted_payload(ipb, ipa, (uint16_t)pb, (uint16_t)pa,
+                                                      0, ps2c, (int)(ps2c_len > 16384 ? 16384 : ps2c_len));
+                }
             }
         }
 

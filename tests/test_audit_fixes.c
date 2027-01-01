@@ -27,8 +27,10 @@
 #include "demo.h"
 #include "device_risk.h"
 #include "filter_engine.h"
+#include "app_config.h"
 #include "passive_discovery.h"
 #include "platform.h"
+#include "secrets.h"
 #include "storage.h"
 #include "telemetry_log.h"
 #include "warden.h"
@@ -620,6 +622,91 @@ static void test_phase2_upgrades(void) {
     printf("  [OK] 7. Atomic SQLite backup/retention, distributed password-spray lockout & DNS compression pointer\n");
 }
 
+/* 8. Phase 3 Architectural Upgrades (AES-256-GCM secrets vault, SQLite RO WAL pool,
+ *    WARDEN CIDR/TTL suppressions, AI user-bound signed proposals & SIPHON sandbox isolation) */
+static void test_phase3_upgrades(void) {
+    /* 8a. AES-256-GCM Secrets Vault seal/unseal, tamper rejection & legacy passthrough */
+    char secdir[] = "/tmp/ashwire_p3_sec_XXXXXX";
+    assert(mkdtemp(secdir) != NULL);
+    ash_set_config_dir(secdir);
+    char sealed[512] = "", plain[256] = "";
+    assert(ash_secret_seal("sk-ant-api03-supersecret", sealed, sizeof(sealed)) == 0);
+    assert(ash_secret_is_sealed(sealed) == 1);
+    assert(strstr(sealed, "supersecret") == NULL);
+    assert(ash_secret_unseal(sealed, plain, sizeof(plain)) == 0);
+    assert(strcmp(plain, "sk-ant-api03-supersecret") == 0);
+    /* Flip last hex nibble -> GCM auth tag must reject */
+    size_t slen = strlen(sealed);
+    sealed[slen - 1] = (sealed[slen - 1] == 'a') ? 'b' : 'a';
+    assert(ash_secret_unseal(sealed, plain, sizeof(plain)) == -1);
+    /* Legacy plaintext passes through transparently */
+    assert(ash_secret_unseal("legacy-plain-token", plain, sizeof(plain)) == 0);
+    assert(strcmp(plain, "legacy-plain-token") == 0);
+
+    /* 8b. File-backed SQLite Read-Only WAL reader connection */
+    char dbpath[256];
+    snprintf(dbpath, sizeof(dbpath), "%s/wal_test.db", secdir);
+    demo_set_active(0);
+    assert(storage_init_path(dbpath) == 0);
+    assert(storage_upsert_device("aa:bb:cc:dd:ee:01", "10.88.0.5", "wal-host",
+                                 "Acme", "Linux", "Server", time(NULL)) >= 0);
+    StorageStats st;
+    storage_get_stats(&st);
+    assert(st.ready == 1 && st.in_memory == 0 && st.device_count == 1);
+    assert(storage_get_device_first_seen("aa:bb:cc:dd:ee:01") > 0);
+    storage_cleanup();
+
+    /* 8c. WARDEN CIDR + TTL suppressions (rejects /0 wildcard) */
+    ids_init();
+    assert(storage_init_path(":memory:") == 0);
+    ids_suppress_reload();
+    assert(ids_suppress_add_ttl("Port Scan", "0.0.0.0/0", "", "bad", 60) < 0);
+    long long cid = ids_suppress_add_ttl("Port Scan", "10.77.0.0/24", "", "lab subnet", 300);
+    assert(cid > 0);
+    assert(ids_is_suppressed("TCP Port Scan", "10.77.0.42", "10.77.0.1", "test") == 1);
+    assert(ids_is_suppressed("TCP Port Scan", "10.78.0.42", "10.78.0.1", "test") == 0);
+    assert(ids_suppress_remove(cid) == 0);
+    storage_cleanup();
+    ids_cleanup();
+
+    /* 8d. AI user-bound signed proposals (cross-user replay rejected, owner succeeds once) */
+    char pid[40] = "";
+    ai_tools_set_proposal_owner("alice");
+    assert(ai_tools_register_proposal("add_suppression", "10.77.0.9", "Port Scan", "fp", pid, sizeof(pid)) == 0);
+    char act_json[512], msg[256];
+    snprintf(act_json, sizeof(act_json),
+             "{\"action_type\":\"add_suppression\",\"target_ip\":\"10.77.0.9\","
+             "\"value\":\"Port Scan\",\"extra\":\"fp\",\"proposal_id\":\"%s\"}", pid);
+    ai_tools_set_proposal_owner("bob");
+    assert(ai_tools_execute_signed_action(act_json, NULL, msg, sizeof(msg)) != 0);
+    ids_init();
+    ai_tools_set_proposal_owner("alice");
+    assert(ai_tools_execute_signed_action(act_json, NULL, msg, sizeof(msg)) == 0);
+    /* Replay by alice must also fail (single-use) */
+    assert(ai_tools_execute_signed_action(act_json, NULL, msg, sizeof(msg)) != 0);
+    ai_tools_set_proposal_owner(NULL);
+    ids_cleanup();
+
+    /* 8e. SIPHON sandbox dissection does not mutate live protocol stats */
+    FullStats before_st, after_st;
+    full_monitor_get_stats(&before_st);
+    uint8_t dns_pay[] = {
+        0x12, 0x34, 0x01, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+        4, 't','e','s','t', 3, 'c','o','m', 0, 0x00, 0x01, 0x00, 0x01
+    };
+    uint8_t frame[256];
+    uint8_t sm[6] = {1,2,3,4,5,6}, dm[6] = {6,5,4,3,2,1};
+    int flen = build_udp_eth(frame, sizeof(frame), sm, dm, "10.0.0.5", "8.8.8.8",
+                             55000, 53, dns_pay, sizeof(dns_pay));
+    PacketRecord pr;
+    assert(full_monitor_dissect_frame_sandbox(1, frame, flen, &pr) == 1);
+    assert(strcmp(pr.app_domain, "test.com") == 0);
+    full_monitor_get_stats(&after_st);
+    assert(after_st.dns == before_st.dns);
+
+    printf("  [OK] 8. AES-256-GCM vault, SQLite RO WAL pool, CIDR/TTL suppress, AI user-bound proposals & sandbox isolation\n");
+}
+
 int main(void) {
     printf("=== test_audit_fixes ===\n");
     assert(platform_init() == 0);
@@ -630,6 +717,7 @@ int main(void) {
     test_other_engine_fixes();
     test_extended_audit_fixes();
     test_phase2_upgrades();
+    test_phase3_upgrades();
     platform_cleanup();
     printf("ALL test_audit_fixes CHECKS PASSED\n");
     return 0;

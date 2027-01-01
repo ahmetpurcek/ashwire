@@ -261,6 +261,7 @@ typedef struct {
     char      extra[64];
     char      reason[96];
     time_t    created_at;
+    time_t    expires_at;
 } StorageSuppression;
 
 /* Behavioral baseline & FP suppression persistence */
@@ -277,6 +278,9 @@ int  storage_clear_behavior(void);
 
 long long storage_add_suppression(const char *sig_pattern, const char *host_ip,
                                   const char *extra, const char *reason);
+long long storage_add_suppression_ttl(const char *sig_pattern, const char *host_ip,
+                                      const char *extra, const char *reason,
+                                      time_t expires_at);
 int  storage_delete_suppression(long long id);
 int  storage_load_suppressions(StorageSuppression *out, int max);
 

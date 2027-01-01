@@ -107,6 +107,7 @@ static void monitor_break_loop(void) {
     pthread_mutex_unlock(&g_handle_lock);
 }
 static atomic_int g_datalink_type = 1; /* DLT_EN10MB default */
+static _Thread_local int g_siphon_sandbox_dissect = 0;
 
 /* ---- Ileri bildirimler (sonra tanimlananlar) ---- */
 static void arp_spoof_note_seen(PacketRecord *pkt);
@@ -931,7 +932,7 @@ static void dissect_dns(PacketRecord *pkt, const u_char *data, int len, int base
                 char ip4[32];
                 snprintf(ip4, sizeof(ip4), "%u.%u.%u.%u",
                          data[off], data[off + 1], data[off + 2], data[off + 3]);
-                atlas_note_dns_answer(dom, ip4);
+                if (!g_siphon_sandbox_dissect) atlas_note_dns_answer(dom, ip4);
             }
             off += rdlen;
         }
@@ -947,7 +948,7 @@ static void dissect_dns(PacketRecord *pkt, const u_char *data, int len, int base
               tx_id, flags, opcode, is_resp ? "Yes" : "No",
               qdcount, ancount, nscount, arcount, rcode);
 
-    __sync_fetch_and_add(&stats.dns, 1);
+    if (!g_siphon_sandbox_dissect) __sync_fetch_and_add(&stats.dns, 1);
 }
 
 /* ---------- DNS TCP ---------- */
@@ -2134,6 +2135,16 @@ int full_monitor_dissect_frame(int datalink_type, const unsigned char *data,
     return 1;
 }
 
+int full_monitor_dissect_frame_sandbox(int datalink_type, const unsigned char *data,
+                                       int caplen, PacketRecord *out) {
+    FullStats saved = stats;
+    g_siphon_sandbox_dissect = 1;
+    int rc = full_monitor_dissect_frame(datalink_type, data, caplen, out);
+    g_siphon_sandbox_dissect = 0;
+    stats = saved;
+    return rc;
+}
+
 /* Sprint 3: offline PCAP replay icin tek kare isleyici.
  * Dissect + ring buffer + pasif kesif + istatistik; aktif mudahale YOK. */
 int full_monitor_feed_frame(int datalink_type, const unsigned char *data,
@@ -2212,7 +2223,9 @@ int full_monitor_set_bpf(const char *expr, char *err, size_t err_sz) {
     if (err && err_sz) err[0] = '\0';
     const char *e = (expr && expr[0]) ? expr : "";
     if (e[0]) {
-        pcap_t *dead = pcap_open_dead(DLT_EN10MB, 65535);
+        int export_dlt = atomic_load(&g_datalink_type);
+    if (export_dlt <= 0) export_dlt = DLT_EN10MB;
+    pcap_t *dead = pcap_open_dead(export_dlt, 65535);
         if (dead) {
             struct bpf_program prog;
             int rc = pcap_compile(dead, &prog, e, 1, PCAP_NETMASK_UNKNOWN);
@@ -2250,7 +2263,9 @@ int siphon_export_pcap(const char *path, const PacketRecord *pkts, int count,
         if (err && err_sz) snprintf(err, err_sz, "no packets to export");
         return -1;
     }
-    pcap_t *dead = pcap_open_dead(DLT_EN10MB, 65535);
+    int export_dlt = atomic_load(&g_datalink_type);
+    if (export_dlt <= 0) export_dlt = DLT_EN10MB;
+    pcap_t *dead = pcap_open_dead(export_dlt, 65535);
     if (!dead) {
         if (err && err_sz) snprintf(err, err_sz, "pcap_open_dead failed");
         return -1;
@@ -2441,13 +2456,31 @@ static void pcap_cb(u_char *user, const struct pcap_pkthdr *h, const u_char *pkt
     handle_packet(h, pkt);
 }
 
+/* Open pcap handle with 16 MB kernel ring buffer + immediate mode to avoid drops */
+static pcap_t *siphon_open_pcap_tuned(const char *name, char *errbuf) {
+    pcap_t *h = pcap_create(name, errbuf);
+    if (!h) return pcap_open_live(name, 65535, 1, 100, errbuf);
+    (void)pcap_set_snaplen(h, 65535);
+    (void)pcap_set_promisc(h, 1);
+    (void)pcap_set_timeout(h, 100);
+    (void)pcap_set_buffer_size(h, 16 * 1024 * 1024);
+    (void)pcap_set_immediate_mode(h, 1);
+    int rc = pcap_activate(h);
+    if (rc < 0) {
+        snprintf(errbuf, PCAP_ERRBUF_SIZE, "%s", pcap_geterr(h));
+        pcap_close(h);
+        return pcap_open_live(name, 65535, 1, 100, errbuf);
+    }
+    return h;
+}
+
 /* Try to open an interface, only accept Ethernet (DLT_EN10MB) datalink */
 static pcap_t *try_open_ethernet(const char *name, char *errbuf) {
     /* libpcap also lists the message buses of the desktop, bluetooth and USB. Only opening a bus
      * makes us an observer of it, and libpcap keeps that connection after pcap_close(): the bus
      * fills up and other programs, a browser for one, wait for it. */
     if (if_nametoindex(name) == 0) return NULL;
-    pcap_t *h = pcap_open_live(name, 65535, 1, 100, errbuf);
+    pcap_t *h = siphon_open_pcap_tuned(name, errbuf);
     if (!h) return NULL;
     int dlt = pcap_datalink(h);
     if (dlt != DLT_EN10MB) {
@@ -2814,7 +2847,7 @@ static void *monitor_thread(void *arg) {
         handle = try_open_ethernet(iface, errbuf);
         /* If explicit iface requested, also try without DLT check as fallback */
         if (!handle) {
-            handle = pcap_open_live(iface, 65535, 1, 100, errbuf);
+            handle = siphon_open_pcap_tuned(iface, errbuf);
         }
     }
 

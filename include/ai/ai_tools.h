@@ -41,7 +41,8 @@ int ai_tools_execute_action(const char *action_json,
                             const AiActionUiHooks *hooks,
                             char *msg_out, size_t msg_sz);
 
-/* Faz 4: Server-signed single-use proposal registry (anti-forgery / anti-replay) */
+/* Faz 4: Server-signed single-use proposal registry (anti-forgery / anti-replay / user-bound) */
+void ai_tools_set_proposal_owner(const char *username);
 int ai_tools_register_proposal(const char *action_type, const char *target_ip,
                                const char *value, const char *extra,
                                char *proposal_id_out, size_t id_sz);

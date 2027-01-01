@@ -14,6 +14,7 @@
 #include "demo.h"
 #include "filter_engine.h"
 #include "platform.h"
+#include "secrets.h"
 
 #include <ctype.h>
 #include <errno.h>
@@ -189,9 +190,13 @@ static void ai_persist_locked(void) {
     if (ash_config_dir(d, sizeof(d)) == 0)
         ash_ensure_dir(d, 0700);
     if (ai_conf_path(p, sizeof(p)) == 0) {
-        FILE *f = fopen(p, "w");
+        FILE *f = ash_fopen_private(p, "w");
         if (f) {
-            fprintf(f, "enabled=%d\napi_key=%s\n", g_ai.enabled, g_ai.api_key);
+            char sealed[768] = "";
+            if (g_ai.api_key[0] && ash_secret_seal(g_ai.api_key, sealed, sizeof(sealed)) == 0)
+                fprintf(f, "enabled=%d\napi_key=%s\n", g_ai.enabled, sealed);
+            else
+                fprintf(f, "enabled=%d\napi_key=%s\n", g_ai.enabled, g_ai.api_key);
             fclose(f);
             chmod(p, 0600);
         }
@@ -207,7 +212,7 @@ void ai_analyst_init(void) {
         if (ai_conf_path(p, sizeof(p)) == 0) {
             FILE *f = fopen(p, "r");
             if (f) {
-                char line[512];
+                char line[1024];
                 while (fgets(line, sizeof(line), f)) {
                     char *nl = strpbrk(line, "\r\n");
                     if (nl) *nl = '\0';
@@ -216,7 +221,9 @@ void ai_analyst_init(void) {
                     *eq = '\0';
                     const char *k = line, *v = eq + 1;
                     if (strcmp(k, "api_key") == 0) {
-                        snprintf(g_ai.api_key, sizeof(g_ai.api_key), "%s", v);
+                        char plain[256] = "";
+                        if (ash_secret_unseal(v, plain, sizeof(plain)) == 0)
+                            snprintf(g_ai.api_key, sizeof(g_ai.api_key), "%s", plain);
                         sanitize_header_val(g_ai.api_key);
                     } else if (strcmp(k, "enabled") == 0) {
                         g_ai.enabled = atoi(v) ? 1 : 0;

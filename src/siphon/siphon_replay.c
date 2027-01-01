@@ -172,7 +172,7 @@ int siphon_replay_sandbox(const char *path, int max_packets, SiphonSandboxReport
 
         PacketRecord pkt;
         memset(&pkt, 0, sizeof(pkt));
-        if (!full_monitor_dissect_frame(dlt, data, (int)hdr->caplen, &pkt))
+        if (!full_monitor_dissect_frame_sandbox(dlt, data, (int)hdr->caplen, &pkt))
             continue;
         pkt.timestamp = ts;
         pkt.length = hdr->len > 0 ? (int)hdr->len : (int)hdr->caplen;

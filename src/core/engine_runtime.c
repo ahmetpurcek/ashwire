@@ -15,6 +15,7 @@
 #include "restore.h"
 #include "scope_manager.h"
 #include "siphon.h"
+#include "storage.h"
 #include "warden.h"
 
 #include <signal.h>
@@ -216,6 +217,16 @@ void engine_runtime_tick(double now_sec) {
         if (++cycle % 15 == 0) {
             ids_save_changed_rows();
             restore_heartbeat();
+        }
+        /* Periodic daily SQLite retention (runs every 24h in addition to startup) */
+        static double s_last_retention_ts = 0.0;
+        if (!demo_is_active() && storage_is_ready()) {
+            if (s_last_retention_ts == 0.0) {
+                s_last_retention_ts = now_sec;
+            } else if ((now_sec - s_last_retention_ts) >= 86400.0) {
+                storage_apply_retention(30);
+                s_last_retention_ts = now_sec;
+            }
         }
 
         g_last_maint_ts = now_sec;

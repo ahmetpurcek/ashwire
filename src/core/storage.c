@@ -20,12 +20,14 @@
 typedef struct sqlite3 sqlite3;
 typedef struct sqlite3_stmt sqlite3_stmt;
 
-#define SQLITE_OK         0
-#define SQLITE_ROW        100
-#define SQLITE_DONE       101
-#define SQLITE_TRANSIENT  ((void (*)(void *))-1)
+#define SQLITE_OK             0
+#define SQLITE_ROW            100
+#define SQLITE_DONE           101
+#define SQLITE_OPEN_READONLY  0x00000001
+#define SQLITE_TRANSIENT      ((void (*)(void *))-1)
 
 typedef int (*fn_open_t)(const char *, sqlite3 **);
+typedef int (*fn_open_v2_t)(const char *, sqlite3 **, int, const char *);
 typedef int (*fn_close_t)(sqlite3 *);
 typedef int (*fn_exec_t)(sqlite3 *, const char *, void *, void *, char **);
 typedef void (*fn_free_t)(void *);
@@ -47,6 +49,7 @@ typedef int (*fn_changes_t)(sqlite3 *);
 
 static void             *g_sql_dl = NULL;
 static fn_open_t         p_open = NULL;
+static fn_open_v2_t      p_open_v2 = NULL;
 static fn_close_t        p_close = NULL;
 static fn_exec_t         p_exec = NULL;
 static fn_free_t         p_free = NULL;
@@ -67,17 +70,40 @@ static fn_busy_timeout_t p_busy_timeout = NULL;
 static fn_changes_t      p_changes = NULL;
 
 static sqlite3          *g_db = NULL;
+static sqlite3          *g_ro_db = NULL; /* Dedicated read-only WAL connection for lock-free concurrent reads */
 static char              g_db_path[512] = "";
 static char              g_network_id[64] = "";
 static int               g_in_memory = 0;
 static platform_mutex_t  g_st_lock;
+static platform_mutex_t  g_ro_lock;
 static int               g_st_lock_init = 0;
 
 static void st_lock_ensure(void) {
     if (!g_st_lock_init) {
         platform_mutex_init(&g_st_lock);
+        platform_mutex_init(&g_ro_lock);
         g_st_lock_init = 1;
     }
+}
+
+/* Acquire read-only WAL connection when available (file-backed DB), or fall back
+ * seamlessly to the primary write connection (e.g. :memory: DB). */
+static int st_read_lock(sqlite3 **db_out) {
+    st_lock_ensure();
+    platform_mutex_lock(&g_ro_lock);
+    if (g_ro_db) {
+        *db_out = g_ro_db;
+        return 1;
+    }
+    platform_mutex_unlock(&g_ro_lock);
+    platform_mutex_lock(&g_st_lock);
+    *db_out = g_db;
+    return 0;
+}
+
+static void st_read_unlock(int used_ro) {
+    if (used_ro) platform_mutex_unlock(&g_ro_lock);
+    else         platform_mutex_unlock(&g_st_lock);
 }
 
 static int load_sqlite_lib(void) {
@@ -96,6 +122,7 @@ static int load_sqlite_lib(void) {
     if (!g_sql_dl) return -1;
 
     p_open         = (fn_open_t)dlsym(g_sql_dl, "sqlite3_open");
+    p_open_v2      = (fn_open_v2_t)dlsym(g_sql_dl, "sqlite3_open_v2");
     p_close        = (fn_close_t)dlsym(g_sql_dl, "sqlite3_close");
     p_exec         = (fn_exec_t)dlsym(g_sql_dl, "sqlite3_exec");
     p_free         = (fn_free_t)dlsym(g_sql_dl, "sqlite3_free");
@@ -397,7 +424,8 @@ static int init_schema_locked(void) {
         "ALTER TABLE web_users ADD COLUMN totp_secret TEXT DEFAULT '';",
         "ALTER TABLE web_users ADD COLUMN totp_last INTEGER DEFAULT 0;",
         "ALTER TABLE aegis_events ADD COLUMN webhook_auth TEXT DEFAULT '';",
-        "ALTER TABLE warden_alerts ADD COLUMN network_id TEXT DEFAULT '';"
+        "ALTER TABLE warden_alerts ADD COLUMN network_id TEXT DEFAULT '';",
+        "ALTER TABLE warden_suppressions ADD COLUMN expires_at INTEGER DEFAULT 0;"
     };
     for (unsigned i = 0; i < sizeof(migrations) / sizeof(migrations[0]); i++) {
         char *err = NULL;
@@ -653,6 +681,18 @@ reopen:
         }
     }
 
+    if (!g_in_memory && p_open_v2) {
+        sqlite3 *ro = NULL;
+        if (p_open_v2(g_db_path, &ro, SQLITE_OPEN_READONLY, NULL) == SQLITE_OK && ro) {
+            if (p_busy_timeout) p_busy_timeout(ro, 5000);
+            p_exec(ro, "PRAGMA query_only=ON;", NULL, NULL, NULL);
+            platform_mutex_lock(&g_ro_lock);
+            if (g_ro_db) p_close(g_ro_db);
+            g_ro_db = ro;
+            platform_mutex_unlock(&g_ro_lock);
+        }
+    }
+
     platform_mutex_unlock(&g_st_lock);
     fprintf(stderr, "[STORAGE] SQLite3 ready (%s)\n", g_db_path);
     return 0;
@@ -664,6 +704,12 @@ int storage_init(void) {
 
 void storage_cleanup(void) {
     if (!g_st_lock_init) return;
+    platform_mutex_lock(&g_ro_lock);
+    if (g_ro_db) {
+        p_close(g_ro_db);
+        g_ro_db = NULL;
+    }
+    platform_mutex_unlock(&g_ro_lock);
     platform_mutex_lock(&g_st_lock);
     if (g_db) {
         p_close(g_db);
@@ -677,10 +723,10 @@ int storage_is_ready(void) {
     return g_db != NULL;
 }
 
-static int query_count_locked(const char *sql) {
+static int query_count_db(sqlite3 *db, const char *sql) {
     sqlite3_stmt *st = NULL;
     int val = 0;
-    if (p_prepare(g_db, sql, -1, &st, NULL) == SQLITE_OK) {
+    if (db && p_prepare(db, sql, -1, &st, NULL) == SQLITE_OK) {
         if (p_step(st) == SQLITE_ROW) val = p_col_int(st, 0);
         p_finalize(st);
     }
@@ -690,25 +736,26 @@ static int query_count_locked(const char *sql) {
 void storage_get_stats(StorageStats *out) {
     if (!out) return;
     memset(out, 0, sizeof(*out));
-    if (!g_st_lock_init) return;
-    platform_mutex_lock(&g_st_lock);
-    if (!g_db) {
-        platform_mutex_unlock(&g_st_lock);
+    if (!g_st_lock_init || !g_db) return;
+    sqlite3 *db = NULL;
+    int ro = st_read_lock(&db);
+    if (!db) {
+        st_read_unlock(ro);
         return;
     }
     out->ready = 1;
     out->in_memory = g_in_memory;
     snprintf(out->db_path, sizeof(out->db_path), "%s", g_db_path);
-    out->device_count   = query_count_locked("SELECT COUNT(*) FROM devices");
-    out->alert_count    = query_count_locked("SELECT COUNT(*) FROM warden_alerts");
-    out->scan_count     = query_count_locked("SELECT COUNT(*) FROM sonar_scans");
-    out->rule_count     = query_count_locked("SELECT COUNT(*) FROM arbiter_rules");
-    out->snapshot_count = query_count_locked("SELECT COUNT(*) FROM risk_snapshots");
+    out->device_count   = query_count_db(db, "SELECT COUNT(*) FROM devices");
+    out->alert_count    = query_count_db(db, "SELECT COUNT(*) FROM warden_alerts");
+    out->scan_count     = query_count_db(db, "SELECT COUNT(*) FROM sonar_scans");
+    out->rule_count     = query_count_db(db, "SELECT COUNT(*) FROM arbiter_rules");
+    out->snapshot_count = query_count_db(db, "SELECT COUNT(*) FROM risk_snapshots");
     if (!g_in_memory) {
         struct stat st;
         if (stat(g_db_path, &st) == 0) out->db_bytes = (uint64_t)st.st_size;
     }
-    platform_mutex_unlock(&g_st_lock);
+    st_read_unlock(ro);
 }
 
 static int st_is_generic_vendor(const char *v) {
@@ -805,16 +852,17 @@ int storage_upsert_device(const char *mac, const char *ip, const char *hostname,
 
 time_t storage_get_device_first_seen(const char *mac) {
     if (!mac || !mac[0] || !g_db) return 0;
-    platform_mutex_lock(&g_st_lock);
+    sqlite3 *db = NULL;
+    int ro = st_read_lock(&db);
     time_t res = 0;
     sqlite3_stmt *st = NULL;
-    if (g_db && p_prepare(g_db, "SELECT first_seen FROM devices WHERE mac=?",
-                          -1, &st, NULL) == SQLITE_OK) {
+    if (db && p_prepare(db, "SELECT first_seen FROM devices WHERE mac=?",
+                        -1, &st, NULL) == SQLITE_OK) {
         p_bind_text(st, 1, mac, -1, SQLITE_TRANSIENT);
         if (p_step(st) == SQLITE_ROW) res = (time_t)p_col_int64(st, 0);
         p_finalize(st);
     }
-    platform_mutex_unlock(&g_st_lock);
+    st_read_unlock(ro);
     return res;
 }
 
@@ -1952,25 +2000,32 @@ int storage_clear_behavior(void) {
     return rc;
 }
 
-long long storage_add_suppression(const char *sig_pattern, const char *host_ip,
-                                  const char *extra, const char *reason) {
+long long storage_add_suppression_ttl(const char *sig_pattern, const char *host_ip,
+                                      const char *extra, const char *reason,
+                                      time_t expires_at) {
     if (!g_db) return -1;
     platform_mutex_lock(&g_st_lock);
     sqlite3_stmt *st = NULL;
     long long id = -1;
     if (g_db && p_prepare(g_db,
-            "INSERT INTO warden_suppressions(sig_pattern,host_ip,extra,reason,created_at) VALUES(?,?,?,?,?)",
+            "INSERT INTO warden_suppressions(sig_pattern,host_ip,extra,reason,created_at,expires_at) VALUES(?,?,?,?,?,?)",
             -1, &st, NULL) == SQLITE_OK) {
         p_bind_text(st, 1, sig_pattern ? sig_pattern : "", -1, SQLITE_TRANSIENT);
         p_bind_text(st, 2, host_ip ? host_ip : "", -1, SQLITE_TRANSIENT);
         p_bind_text(st, 3, extra ? extra : "", -1, SQLITE_TRANSIENT);
         p_bind_text(st, 4, reason ? reason : "", -1, SQLITE_TRANSIENT);
         p_bind_int64(st, 5, (long long)time(NULL));
+        p_bind_int64(st, 6, (long long)(expires_at > 0 ? expires_at : 0));
         if (p_step(st) == SQLITE_DONE) id = p_last_rowid(g_db);
         p_finalize(st);
     }
     platform_mutex_unlock(&g_st_lock);
     return id;
+}
+
+long long storage_add_suppression(const char *sig_pattern, const char *host_ip,
+                                  const char *extra, const char *reason) {
+    return storage_add_suppression_ttl(sig_pattern, host_ip, extra, reason, 0);
 }
 
 int storage_delete_suppression(long long id) {
@@ -1989,13 +2044,17 @@ int storage_delete_suppression(long long id) {
 
 int storage_load_suppressions(StorageSuppression *out, int max) {
     if (!out || max <= 0 || !g_db) return 0;
-    platform_mutex_lock(&g_st_lock);
+    sqlite3 *db = NULL;
+    int ro = st_read_lock(&db);
     sqlite3_stmt *st = NULL;
     int n = 0;
-    if (g_db && p_prepare(g_db,
-            "SELECT id,sig_pattern,host_ip,extra,reason,created_at FROM warden_suppressions ORDER BY id DESC LIMIT ?",
+    time_t now = time(NULL);
+    if (db && p_prepare(db,
+            "SELECT id,sig_pattern,host_ip,extra,reason,created_at,COALESCE(expires_at,0) "
+            "FROM warden_suppressions WHERE COALESCE(expires_at,0)=0 OR expires_at>? ORDER BY id DESC LIMIT ?",
             -1, &st, NULL) == SQLITE_OK) {
-        p_bind_int(st, 1, max);
+        p_bind_int64(st, 1, (long long)now);
+        p_bind_int(st, 2, max);
         while (p_step(st) == SQLITE_ROW && n < max) {
             memset(&out[n], 0, sizeof(out[n]));
             out[n].id = p_col_int64(st, 0);
@@ -2004,11 +2063,12 @@ int storage_load_suppressions(StorageSuppression *out, int max) {
             st_col_copy(st, 3, out[n].extra, sizeof(out[n].extra));
             st_col_copy(st, 4, out[n].reason, sizeof(out[n].reason));
             out[n].created_at = (time_t)p_col_int64(st, 5);
+            out[n].expires_at = (time_t)p_col_int64(st, 6);
             n++;
         }
         p_finalize(st);
     }
-    platform_mutex_unlock(&g_st_lock);
+    st_read_unlock(ro);
     return n;
 }
 
@@ -2028,7 +2088,8 @@ int storage_apply_retention(int keep_days) {
         { "DELETE FROM warden_alerts WHERE ts < ? AND (severity IN ('LOW','MEDIUM') OR status IN (3,4))", 0 },
         { "DELETE FROM device_ip_history WHERE seen_at < ?", 0 },
         { "DELETE FROM aegis_events WHERE ts < ?", 0 },
-        { "DELETE FROM telemetry_events WHERE ts < ?", 0 },
+        { "DELETE FROM telemetry_archive WHERE ts < ?", 0 },
+        { "DELETE FROM warden_suppressions WHERE expires_at > 0 AND expires_at < ?", 0 },
         { "DELETE FROM sonar_ports WHERE recorded_at < ?", 0 },
         { "DELETE FROM sonar_scans WHERE started_at < ?", 0 },
         { "DELETE FROM audit_log WHERE ts < ?", 1 },
@@ -2482,10 +2543,11 @@ int storage_web_session_create(const StorageWebSession *s) {
 int storage_web_session_get(const char *sid, StorageWebSession *out) {
     if (!g_db || !sid || !sid[0] || !out) return -1;
     memset(out, 0, sizeof(*out));
-    platform_mutex_lock(&g_st_lock);
+    sqlite3 *db = NULL;
+    int ro = st_read_lock(&db);
     sqlite3_stmt *st = NULL;
     int rc = -1;
-    if (g_db && p_prepare(g_db,
+    if (db && p_prepare(db,
             /* the role as it is now; no session outlives its user */
             "SELECT s.sid, s.user_id, s.username, u.role, s.csrf_token, s.client_ip, s.created_at, s.expires_at "
             "FROM web_sessions s JOIN web_users u ON u.id=s.user_id AND u.username=s.username WHERE s.sid=?", -1, &st, NULL) == SQLITE_OK) {
@@ -2503,7 +2565,7 @@ int storage_web_session_get(const char *sid, StorageWebSession *out) {
         }
         p_finalize(st);
     }
-    platform_mutex_unlock(&g_st_lock);
+    st_read_unlock(ro);
     return rc;
 }
 

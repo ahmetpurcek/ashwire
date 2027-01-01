@@ -1974,7 +1974,9 @@ int web_api_handle_core(struct mg_connection *conn, const WebReqCtx *ctx) {
         hooks.on_focus_host = web_ai_hook_focus_host;
 
         char msg[256] = "";
+        ai_tools_set_proposal_owner(ctx->session.username);
         int rc = ai_tools_execute_signed_action(ab.data ? ab.data : "", &hooks, msg, sizeof(msg));
+        ai_tools_set_proposal_owner(NULL);
         ai_buf_free(&ab);
         web_auth_audit(&ctx->session, ctx->client_ip, "ai.execute_action", atype_copy, "", rc == 0 ? 200 : 400);
 
@@ -2006,7 +2008,9 @@ int web_api_handle_core(struct mg_connection *conn, const WebReqCtx *ctx) {
         const char *desc = ai_json_obj_str(body, "description");
         char *jout = (char *)calloc(1, 8192);
         if (!jout) { ai_json_free(body); return web_send_error(conn, 500, "OOM"); }
+        ai_tools_set_proposal_owner(ctx->session.username);
         int cnt = ai_tools_generate_alert_proposals(aseq, sig, sip, dip, (uint16_t)dport, desc, jout, 8192);
+        ai_tools_set_proposal_owner(NULL);
         web_auth_audit(&ctx->session, ctx->client_ip, "ai.alert_proposals", sig ? sig : "", "", cnt > 0 ? 200 : 400);
         ai_json_free(body);
         if (cnt <= 0) { free(jout); return web_send_error(conn, 400, "Failed to generate proposals"); }
@@ -2108,7 +2112,9 @@ int web_api_handle_core(struct mg_connection *conn, const WebReqCtx *ctx) {
 
         uint64_t req_id = ai_analyst_next_req_id();
         chat_note(ctx->session.username, ai_json_obj_int(body, "req_id", 0), req_id, 1);
+        ai_tools_set_proposal_owner(ctx->session.username);
         int rc = ai_analyst_chat_stream(req_id, sys_prompt, hist, hcnt, &cb, reply, 16384);
+        ai_tools_set_proposal_owner(NULL);
         chat_note("", 0, req_id, 0);
         ai_json_free(body);
         AiConfig acfg;
