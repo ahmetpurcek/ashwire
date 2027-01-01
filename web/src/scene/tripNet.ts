@@ -30,7 +30,8 @@ function plainFloor(y: number, heat: { value: number }): T.Mesh {
 }
 
 const RING = 3.15, HALF = 3.5, TWIST = 2.05;   /* radius and half height of the rings, turn of a wire on its way up */
-const PAIRS = 46, SPOKES = 7, WIRES = PAIRS * 2, ALL = WIRES + SPOKES * 2;
+const GAP = 0.075;     /* one family of wires hangs this far outside the ring line, the other this far inside: taut wires pass each other and never run through one another */
+const PAIRS = 32, SPOKES = 7, WIRES = PAIRS * 2, ALL = WIRES + SPOKES * 2;
 const ROCK = 0.92, INNER = Math.hypot(RING, HALF) + 0.12, OUTER = INNER + 0.5;
 const RUN = 1.5;       /* a signal crosses a whole wire in 1/RUN seconds */
 const REACH = 0.62;    /* so far a wire follows the cursor before it slips off */
@@ -48,7 +49,7 @@ export function netWires(): Array<[T.Vector3, T.Vector3]> {
   const on = (a: number, y: number, r = RING) => v3(Math.cos(a) * r, y, Math.sin(a) * r), out: Array<[T.Vector3, T.Vector3]> = [];
   for (const way of [1, -1]) for (let i = 0; i < PAIRS; i++) {
     const a = ((i + (way < 0 ? 0.5 : 0)) / PAIRS) * Math.PI * 2;
-    out.push([on(a - (way * TWIST) / 2, -HALF), on(a + (way * TWIST) / 2, HALF)]);
+    out.push([on(a - (way * TWIST) / 2, -HALF, RING + way * GAP), on(a + (way * TWIST) / 2, HALF, RING + way * GAP)]);
   }
   for (const y of [-HALF, HALF]) for (let i = 0; i < SPOKES; i++) {
     const a = ((i + (y > 0 ? 0.5 : 0)) / SPOKES) * Math.PI * 2, end = on(a, y);
@@ -85,7 +86,7 @@ class Wires {
     this.ends.forEach(([p, q], i) => {
       a.setXYZ(i, p.x, p.y, p.z);
       b.setXYZ(i, q.x, q.y, q.z);
-      thick.setX(i, i < WIRES ? 0.02 : 0.015);
+      thick.setX(i, i < WIRES ? 0.024 : 0.015);
       this.pull.setW(i, 0.5);
       this.sign.setX(i, -99);
     });
@@ -97,7 +98,7 @@ class Wires {
       Object.assign(s.uniforms, { uTime: this.time, uPixel: PIXEL });
       s.vertexShader = s.vertexShader
         .replace('#include <common>', `#include <common>
-          attribute vec3 aFrom,aTo,aSign;attribute vec4 aPull;attribute float aThick;uniform float uPixel;varying vec4 vSign;varying float vRun;`)
+          attribute vec3 aFrom,aTo,aSign;attribute vec4 aPull;attribute float aThick;uniform float uPixel;varying vec4 vSign;varying float vRun,vDeep;`)
         .replace('#include <beginnormal_vertex>', `
           vec3 along=normalize(aTo-aFrom),one=normalize(cross(along,abs(along.y)>.95?vec3(1.,0.,0.):vec3(0.,1.,0.))),two=cross(along,one);
           vec3 objectNormal=position.x*one+position.y*two;`)
@@ -106,9 +107,12 @@ class Wires {
           vec3 transformed=mix(aFrom,aTo,t)+aPull.xyz*mix(sin(3.14159*t),tent,aSign.z);
           float thick=max(aThick,uPixel*.75*-(modelViewMatrix*vec4(transformed,1.)).z);
           transformed+=objectNormal*thick;
+          vDeep=(modelViewMatrix*vec4(0.,0.,0.,1.)).z-(modelViewMatrix*vec4(transformed,1.)).z;
           vRun=t;vSign=vec4(aSign,s);`);
       s.fragmentShader = s.fragmentShader
-        .replace('#include <common>', '#include <common>\nvarying vec4 vSign;varying float vRun;uniform float uTime;')
+        .replace('#include <common>', '#include <common>\nvarying vec4 vSign;varying float vRun,vDeep;uniform float uTime;')
+        /* the far side of the net lies in the dark, so that the near side reads as one clean net */
+        .replace('#include <color_fragment>', '#include <color_fragment>\ndiffuseColor.rgb*=mix(1.,.1,smoothstep(-.6,.9,vDeep));')
         .replace('#include <emissivemap_fragment>', `
           float away=abs(vRun-vSign.w),front=(uTime-vSign.x)*${RUN.toFixed(2)},gap=front-away;
           float lit=front<0.?0.:exp(-pow(gap*18.,2.))*2.6+step(0.,gap)*exp(-gap*5.)*.4;

@@ -65,10 +65,16 @@ export function Graph({ paused, onJump }: { paused: boolean; onJump: (t: number)
         <p className="gr-now">
           {x ? (
             <>
-              <b>{clock(x.t, false)}</b> {formatNum(x.pkts)} packets, {formatBytes(x.bytes)}: TCP {x.tcp}, UDP {x.udp}, web {x.web}, DNS {x.dns}
+              <b>{clock(x.t, false)}</b> {formatNum(x.pkts)} packets, {formatBytes(x.bytes)}
+              <span>TCP {x.tcp}, UDP {x.udp}, web {x.web}, DNS {x.dns}</span>
             </>
           ) : (
-            r.data && `${formatNum(r.data.total_pkts)} packets, ${formatBytes(r.data.total_bytes)}, one point is ${Number(step.toFixed(1))} s`
+            r.data && (
+              <>
+                {formatNum(r.data.total_pkts)} packets, {formatBytes(r.data.total_bytes)}
+                <span>one point is {Number(step.toFixed(1))} s</span>
+              </>
+            )
           )}
         </p>
       </div>
