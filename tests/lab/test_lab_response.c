@@ -347,7 +347,7 @@ static const char *redirect_says(void) {
 static void boot_redirect_elsewhere(void) {
     elsewhere();
     ticks(8);
-    LAB_CHECK(redirect_is(RESTORE_WAITING), "in another network nothing is redirected: %s", redirect_says());
+    LAB_CHECK(redirect_is(RESTORE_OFF), "in another network nothing is redirected: %s", redirect_says());
     /* Without a known gateway it cannot be the same network either. */
     storage_state_put("run", "capture", "all\tlo\t");
 }

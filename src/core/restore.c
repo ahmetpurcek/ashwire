@@ -416,7 +416,11 @@ static void tick_capture(const ScanResults *s) {
         if (!arp_spoof_is_running()) {
             if (!s->gateway_mac[0] || !s->device_count) return;
             if (strcasecmp(g_cap_gw, s->gateway_mac) != 0) {
-                item_set("traffic redirection", RESTORE_WAITING, 0, 1, "this is another network (different gateway)");
+                /* On purpose and not a fault, so nobody has to be told. It still starts again back there. */
+                if (g_cap_gw[0])
+                    item_set("traffic redirection", RESTORE_OFF, 0, 1, "it was switched on in another network and starts again only there");
+                else
+                    item_set("traffic redirection", RESTORE_WAITING, 0, 1, "it is not known in which network it was switched on. Start monitoring by hand if you want it back");
                 return;
             }
             if ((g_agent_port > 0 || g_flow_nf > 0 || g_flow_sf > 0) && g_cap_waited < SENSOR_WAIT_CYCLES) {
