@@ -1,4 +1,4 @@
-/* Sign-in and first setup: the ash cloud fills the window, the form is a pane of glass in front of them. */
+/* Sign-in and first setup: the ember in its shell fills the window, the form is a pane of glass in front of them. */
 
 .gate {
   position: relative;
@@ -15,7 +15,7 @@
 .gate-scene canvas {
   display: block;
   cursor: grab;
-  touch-action: none;
+  touch-action: pan-y;
   animation: gate-in 900ms var(--ease-out);
 }
 
@@ -34,9 +34,12 @@
   width: min(62vw, 78dvh);
   height: 78dvh;
   fill: none;
-  stroke: rgba(236, 232, 226, 0.5);
-  stroke-width: 3;
-  stroke-linecap: round;
+  stroke: rgba(236, 232, 226, 0.28);
+  stroke-width: 2;
+}
+
+.gate-drawing path {
+  fill: #17171a;
 }
 
 .gate-drawing ellipse {
@@ -98,8 +101,8 @@
   padding: 32px;
   border: 1px solid var(--glass-border-strong);
   border-radius: 24px;
-  background: var(--glass-bg);
-  backdrop-filter: var(--blur);
+  /* no blur here: what is behind it changes with every picture, and blurring that anew cost as much as the whole scene */
+  background: var(--glass-bg), rgba(8, 8, 10, 0.86);
   box-shadow: var(--shadow-xl);
   transition: opacity 420ms var(--ease-out), transform 420ms var(--ease-out);
 }

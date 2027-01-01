@@ -41,6 +41,9 @@ export interface Lens {
   bloom: [number, number, number];
 }
 
+/** So many pixels of a scene that is never at rest a small card draws at most. */
+const LIVELY_PIXELS = 1.5e6;
+
 /** A dedicated graphics card gets real refraction, reflections and smooth edges. */
 function strongGpu(gl: WebGLRenderingContext | WebGL2RenderingContext): boolean {
   const info = gl.getExtension('WEBGL_debug_renderer_info');
@@ -57,6 +60,14 @@ export class Stage {
   /** seconds since the start; stands still for people who asked for less motion */
   time = 0;
   onFrame: (time: number, dt: number) => void = () => {};
+  /**
+   * 1 down to 0.2: how much of a lively scene this card draws in time. Such a scene is
+   * never at rest, so a card that falls behind would slow the whole desktop down.
+   */
+  share = 1;
+  onShare: (share: number) => void = () => {};
+  /** A lively scene on a small card goes straight to the window: no light that blooms, no passes in between. */
+  readonly plain: boolean;
 
   private composer: EffectComposer;
   private bloom: UnrealBloomPass;
@@ -76,16 +87,19 @@ export class Stage {
   private last = performance.now();
   private slow: number[] = [];
   private born = performance.now();
+  private most = 1;
+  private calmAt = 0;
   private nextTags = 0;
   private dead = false;
 
   /** `lively`: nothing in this scene stands still, so it is drawn whole each time. */
   constructor(private box: HTMLElement, private tagBox: HTMLElement, private lively = false) {
-    this.renderer = new T.WebGLRenderer({ antialias: false, powerPreference: 'high-performance' });
+    this.renderer = new T.WebGLRenderer({ antialias: lively, powerPreference: 'high-performance' });
     const r = this.renderer;
     this.rich = strongGpu(r.getContext());
+    this.plain = lively && !this.rich;
     this.ratio = this.sharp();
-    this.quick = this.rich ? this.ratio : Math.min(lively ? Math.sqrt(2.7e6 / Math.max(1, box.clientWidth * box.clientHeight)) : 1, this.ratio);
+    this.quick = this.rich ? this.ratio : Math.min(lively ? Math.sqrt(LIVELY_PIXELS / Math.max(1, box.clientWidth * box.clientHeight)) : 1, this.ratio);
     r.shadowMap.enabled = true;
     r.shadowMap.autoUpdate = false;   /* nothing that throws one moves by itself */
     r.toneMapping = T.ACESFilmicToneMapping;
@@ -144,11 +158,14 @@ export class Stage {
   private resize() {
     const w = Math.max(1, this.box.clientWidth), h = Math.max(1, this.box.clientHeight), f = this.free;
     this.ratio = this.moving ? Math.min(this.quick, this.sharp()) : this.sharp();
+    if (this.plain) this.ratio = Math.max(0.5, Math.min(this.quick, this.sharp()) * Math.min(1, 0.5 + this.share * 0.6));
     this.renderer.setPixelRatio(this.ratio);
     this.renderer.setSize(w, h);
-    this.composer.setPixelRatio(this.ratio);
-    this.composer.setSize(w, h);
-    this.bloom.setSize(w * (this.rich ? this.ratio : 0.5), h * (this.rich ? this.ratio : 0.5));   /* a glow has no edges to lose */
+    if (!this.plain) {
+      this.composer.setPixelRatio(this.ratio);
+      this.composer.setSize(w, h);
+    }
+    if (!this.plain) this.bloom.setSize(w * (this.rich ? this.ratio : 0.5), h * (this.rich ? this.ratio : 0.5));   /* a glow has no edges to lose */
     this.camera.aspect = w / h;
     this.camera.setViewOffset(w, h, (f.right - f.left) / 2, (f.bottom - f.top) / 2, w, h);
     this.camera.updateProjectionMatrix();
@@ -183,7 +200,10 @@ export class Stage {
   }
 
   private frame = () => {
-    const now = performance.now(), ms = now - this.last, dt = Math.min(0.05, ms / 1000), f = this.flight;
+    const now = performance.now();
+    /* a screen with 120 or 180 pictures a second does not need as many of these */
+    if (this.lively && now - this.last < 13) return;
+    const ms = now - this.last, dt = Math.min(0.05, ms / 1000), f = this.flight;
     this.last = now;
     if (!calmMotion()) this.time += dt;
     if (f) {
@@ -213,8 +233,11 @@ export class Stage {
     /* A strong card draws everything anew each time: its glass bends what moves behind it. */
     this.scenePass.still = !moving && !this.rich;
     this.renderer.info.reset();
-    this.composer.render();
+    if (this.plain) this.renderer.render(this.scene, this.camera);
+    else this.composer.render();
     this.placeTags(now);
+
+    if (this.plain) return this.keepUp(now, ms);
 
     /* A tab that was in the background has one long frame: that says nothing. */
     if (!moving || ms > 400 || now - this.born < 2500) return;
@@ -226,6 +249,27 @@ export class Stage {
     else if (each < 14) this.quick = Math.min(this.sharp(), this.quick * 1.1);
     if (Math.abs(old - this.quick) > 0.01) this.resize();
   };
+
+  /** Less ash and fewer pixels until the card is in time again. What was too much once is not tried again. */
+  private keepUp(now: number, ms: number) {
+    if (ms > 1000 || now - this.born < 700) return;
+    this.slow.push(ms);
+    if (this.slow.length < (ms > 60 ? 5 : 20)) return;
+    const each = this.slow.sort((a, b) => a - b)[this.slow.length >> 1], old = this.share;
+    this.slow = [];
+    if (each > 21) {
+      this.most = Math.max(0.2, old * 0.9);
+      this.share = Math.max(0.2, old * (each > 45 ? 0.45 : 0.75));
+      this.calmAt = now;
+    } else if (each < 18.5 && now - this.calmAt > 2500) {
+      this.share = Math.min(this.most, old * 1.15);
+      this.calmAt = now;
+    }
+    if (Math.abs(this.share - old) < 0.01) return;
+    this.onShare(this.share);
+    this.resize();   /* the pixels shrink with the share; a new size empties the window, so it is drawn again at once */
+    this.renderer.render(this.scene, this.camera);
+  }
 
   setTags(tags: Tag[]) {
     const old = new Map(this.tags.map((t) => [t.tag.key, t]));

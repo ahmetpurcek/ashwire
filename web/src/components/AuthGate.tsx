@@ -2,20 +2,26 @@ import { Suspense, lazy, useCallback, useEffect, useRef, useState } from 'react'
 import { Setup } from '../gate/Setup';
 import { SignIn } from '../gate/SignIn';
 import type { AuthMe } from '../lib/types';
-import type { Mood } from '../scene/ashCloud';
+import type { Mood } from '../scene/emberShell';
 import { hasWebGL } from '../scene/webgl';
 import { BrandMark } from './BrandMark';
 
 const AuthScene = lazy(() => import('./AuthScene'));
 const LEAVE_MS = 620;
 
-/** The same ash as a drawing, for a browser without WebGL. */
+/** The same shell as a drawing, for a browser without WebGL: the plates on the near half of a ball. */
 function Drawing() {
-  /* strewn by chance, thicker along two arms that wind around the ember */
-  const specks: string[] = [], chance = (n: number) => Math.abs(Math.sin(n * 12.9898) * 43758.5453) % 1;
-  for (let i = 0; i < 5200; i++) {
-    const a = chance(i) * Math.PI * 2, r = 100 + 290 * chance(i + 0.37) ** 0.8;
-    if (chance(i + 0.71) < (0.5 + 0.42 * Math.cos(2 * a + r / 55)) * (1.15 - r / 430)) specks.push(`M${(500 + Math.cos(a) * r).toFixed(1)} ${(500 + Math.sin(a) * r * 0.9).toFixed(1)}h.1`);
+  const cuts: string[] = [], count = 92;
+  for (let i = 0; i < count; i++) {
+    const y = 1 - (2 * (i + 0.5)) / count, a = i * 2.39996, x = Math.cos(a) * Math.sqrt(1 - y * y), z = Math.sin(a) * Math.sqrt(1 - y * y);
+    if (z < 0.12 || i % 13 === 4) continue;
+    const far = Math.hypot(x, y) || 1, [ox, oy] = [x / far, y / far];
+    /* a plate at the rim is seen from the side: it gets narrow towards the rim */
+    const corner = (k: number) => {
+      const c = (k / 6) * Math.PI * 2 + i, u = Math.cos(c) * 0.155 * z, v = Math.sin(c) * 0.155;
+      return `${(500 + 300 * (x + ox * u - oy * v)).toFixed(1)} ${(500 - 300 * (y + oy * u + ox * v)).toFixed(1)}`;
+    };
+    cuts.push(`M${[0, 1, 2, 3, 4, 5].map(corner).join('L')}Z`);
   }
   return (
     <svg className="gate-scene gate-drawing" viewBox="0 0 1000 1000" aria-hidden="true">
@@ -24,8 +30,8 @@ function Drawing() {
         <stop offset="0.4" stopColor="var(--kor)" stopOpacity="0.5" />
         <stop offset="1" stopColor="var(--kor)" stopOpacity="0" />
       </radialGradient>
-      <circle cx="500" cy="500" r="150" fill="url(#gate-ember)" stroke="none" />
-      <path d={specks.join('')} />
+      <circle cx="500" cy="500" r="330" fill="url(#gate-ember)" stroke="none" />
+      <path d={cuts.join('')} />
       <ellipse cx="500" cy="500" rx="440" ry="470" />
       <ellipse cx="500" cy="500" rx="405" ry="425" />
     </svg>
