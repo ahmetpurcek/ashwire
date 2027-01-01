@@ -397,6 +397,15 @@ if(BUILD_TESTING)
         test_log_import
         test_iot_names
     )
+    # No test reaches the network of whoever runs it (tests/no_network.c).
+    set(ASHWIRE_ALONE "")
+    if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+        add_executable(no_network tests/no_network.c)
+        # The thread checker starts a thread of its own, and then there is no namespace to be had.
+        target_compile_options(no_network PRIVATE -fno-sanitize=all)
+        target_link_options(no_network PRIVATE -fno-sanitize=all)
+        set(ASHWIRE_ALONE $<TARGET_FILE:no_network>)
+    endif()
     foreach(t ${ASHWIRE_TESTS})
         add_executable(${t} tests/${t}.c)
         target_compile_options(${t} PRIVATE -UNDEBUG)
@@ -413,7 +422,7 @@ if(BUILD_TESTING)
                 target_link_options(${t} PRIVATE "LINKER:--wrap=${sym}")
             endforeach()
         endif()
-        add_test(NAME ${t} COMMAND ${t} WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR})
+        add_test(NAME ${t} COMMAND ${ASHWIRE_ALONE} $<TARGET_FILE:${t}> WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR})
         # Never the settings of the person who runs the tests.
         file(MAKE_DIRECTORY ${CMAKE_BINARY_DIR}/home/${t})
         set_tests_properties(${t} PROPERTIES ENVIRONMENT
@@ -424,7 +433,7 @@ if(BUILD_TESTING)
     if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
         add_executable(test_switches tests/test_switches.c)
         target_link_libraries(test_switches PRIVATE ashwire_web ashwire_core)
-        add_test(NAME test_switches COMMAND test_switches WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR})
+        add_test(NAME test_switches COMMAND ${ASHWIRE_ALONE} $<TARGET_FILE:test_switches> WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR})
         set_tests_properties(test_switches PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 180)
         add_executable(test_live_scan tests/test_live_scan.c)
         target_link_libraries(test_live_scan PRIVATE ashwire_core)

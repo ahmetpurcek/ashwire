@@ -142,10 +142,16 @@ static int https_request(int port, const char *method, const char *path,
 }
 
 int main(void) {
-    ash_set_config_dir("/tmp/ashwire_web_test_cfg");
-    ash_set_data_dir("/tmp/ashwire_web_test_data");
-    ash_ensure_dir("/tmp/ashwire_web_test_cfg", 0700);
-    ash_ensure_dir("/tmp/ashwire_web_test_data", 0700);
+    /* A place of its own each time: in a common one the rules of all earlier runs filled the table. */
+    static char dir[] = "/tmp/ashwire_web_XXXXXX";
+    char cfg_dir[64], data_dir[64];
+    assert(mkdtemp(dir) != NULL);
+    snprintf(cfg_dir, sizeof(cfg_dir), "%s/c", dir);
+    snprintf(data_dir, sizeof(data_dir), "%s/d", dir);
+    ash_set_config_dir(cfg_dir);
+    ash_set_data_dir(data_dir);
+    ash_ensure_dir(cfg_dir, 0700);
+    ash_ensure_dir(data_dir, 0700);
 
     assert(platform_init() == 0);
     assert(storage_init_path(":memory:") == 0);
@@ -283,14 +289,17 @@ int main(void) {
            sizeof(get_paths) / sizeof(get_paths[0]));
 
     /* 6b) POST /api/devices/scan returns fresh snapshot + scan_stats + scan_log */
-    assert(https_request(port, "POST", "/api/devices/scan", sid, csrf, "{}",
-                         &st, body, sizeof(body), NULL, 0) == 0);
-    assert(st == 200);
-    assert(strstr(body, "\"scan_stats\":{") != NULL);
-    assert(strstr(body, "\"used_fallback\":") != NULL);
-    assert(strstr(body, "\"scan_log\":[") != NULL);
-    assert(strstr(body, "\"scan_count\":") != NULL);
-    printf("[PASS] POST /api/devices/scan returns fresh snapshot with scan_stats and scan_log\n");
+    /* This is a real scan. It must never reach the devices of the person who runs the test. */
+    if (getenv("ASHWIRE_TEST_NO_NETWORK")) {
+        assert(https_request(port, "POST", "/api/devices/scan", sid, csrf, "{}",
+                             &st, body, sizeof(body), NULL, 0) == 0);
+        assert(st == 200);
+        assert(strstr(body, "\"scan_stats\":{") != NULL);
+        assert(strstr(body, "\"used_fallback\":") != NULL);
+        assert(strstr(body, "\"scan_log\":[") != NULL);
+        assert(strstr(body, "\"scan_count\":") != NULL);
+        printf("[PASS] POST /api/devices/scan returns fresh snapshot with scan_stats and scan_log\n");
+    } else printf("[SKIP] POST /api/devices/scan: only without a network (tests/no_network.c)\n");
 
     /* 7) Bootstrap token + install scripts */
     assert(https_request(port, "POST", "/api/bootstrap/token", sid, csrf, "{\"max_uses\":3}",
@@ -552,5 +561,8 @@ int main(void) {
     platform_cleanup();
 
     printf("ALL test_web_plane CHECKS PASSED\n");
+    char rm[64];
+    snprintf(rm, sizeof(rm), "rm -rf %s", dir);
+    if (system(rm) != 0) return 1;
     return 0;
 }

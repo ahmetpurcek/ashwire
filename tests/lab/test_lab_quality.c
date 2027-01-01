@@ -479,6 +479,9 @@ static void a_scan_half(void) {      /* nmap -sS against a machine with many ser
 }
 static void a_sweep(void) { for (int i = 0; i < 60; i++) { char d[20]; snprintf(d, sizeof(d), "192.168.50.%d", 100 + i); tcp(PC, 41000 + i, d, 445, 1, 0, SYN, NULL, 0); T += 0.1; } }
 static void a_worm(void) { for (int i = 0; i < 100; i++) { char d[20]; snprintf(d, sizeof(d), "198.18.%d.%d", i, 7 + i); tcp(TV, 41000 + i, d, 23, 1, 0, SYN, NULL, 0); T += 0.1; } }
+static void o_blocked_app(void) {     /* a phone whose app is blocked tries 18 times a second, and nobody answers */
+    for (int i = 0; i < 1200; i++) { tcp(TV, 20000 + i, "203.0.113.63", 443, (uint32_t)i, 0, SYN, NULL, 0); T += 0.055; }
+}
 static void a_flood_out(void) { for (int i = 0; i < 12000; i++) { tcp(PC, 1024 + i, "203.0.113.9", 80, (uint32_t)i, 0, SYN, NULL, 0); T += 0.001; } }
 static void a_flood_in(void) { for (int i = 0; i < 6000; i++) { char s[20]; snprintf(s, sizeof(s), "198.18.%d.%d", i % 250, 1 + i / 250); tcp(s, 1024 + i, NAS, 80, 1, 0, SYN, NULL, 0); tcp(NAS, 80, s, 1024 + i, 1, 2, SYN | ACK, NULL, 0); T += 0.002; } }
 static void a_udp_flood(void) { uint8_t b[1000] = {0}; for (int i = 0; i < 20000; i++) { udp(PC, 5000, "203.0.113.9", 7777, b, 1000); T += 0.0005; } }
@@ -556,6 +559,7 @@ typedef struct { const char *name; void (*run)(void); const char *sig, *who; Ash
 
 static const Scene k_scenes[] = {
     ORDINARY(o_comtr, "ordinary sites under .com.tr and .co.uk"),
+    ORDINARY(o_blocked_app, "an app that is blocked keeps trying"),
     ORDINARY(o_loadbalancer, "a site behind eight load balancers"),
     ORDINARY(o_wpad, "a PC looks for a proxy that does not exist"),
     ORDINARY(o_ads, "pages full of advertising domains"),

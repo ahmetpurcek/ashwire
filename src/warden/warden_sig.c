@@ -2671,7 +2671,7 @@ int wardensig_ioc_check_ip(uint32_t ip_be, char *hit, size_t hitlen) {
 
 int wardensig_ioc_check_domain(const char *domain, char *hit, size_t hitlen) {
     if (!domain || !domain[0]) return 0;
-    char d[192];
+    char d[256];
     ws_lower_copy(d, sizeof(d), domain);
     size_t n = strlen(d);
     while (n > 0 && d[n - 1] == '.') d[--n] = 0;

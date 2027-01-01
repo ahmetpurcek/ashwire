@@ -299,6 +299,16 @@ static void test_behavioral_and_jitter_c2(void) {
     behavior_observe_flow("10.50.0.10", "198.51.100.25", 443, 6, IDS_DIR_OUTBOUND,
                           2000, "cobalt_implant.exe", "t13d1516h2_rare_999");
     assert(has_alert_matching("Rare Outbound Fingerprint"));
+    /* A second device with the same one: a program that is in use here */
+    for (int i = 0; i < 6; i++)
+        behavior_observe_flow("10.50.0.11", "198.51.100.10", 443, 6, IDS_DIR_OUTBOUND, 4000, "firefox", "t13d1516h2_abc_def");
+    behavior_observe_flow("10.50.0.11", "198.51.100.25", 443, 6, IDS_DIR_OUTBOUND, 2000, "firefox", "t13d1516h2_rare_999");
+    {
+        static IdsGuiAlert all[IDS_MAX_GUI_ALERTS];
+        const int n = ids_get_alerts_snapshot(all, IDS_MAX_GUI_ALERTS);
+        for (int i = 0; i < n; i++) assert(strcmp(all[i].src_ip, "10.50.0.11") || !strstr(all[i].sig_name, "Rare Outbound Fingerprint"));
+        for (int i = 0; i < n; i++) if (strstr(all[i].sig_name, "Rare Outbound Fingerprint")) assert(ids_alert_doubtful(&all[i]));
+    }
 
     /* 1D) Jitter-tolerant +/-25% C2 beacon detector (base ~60s with 48s..72s jitter) */
     uint32_t sip = inet_addr("10.50.0.10");

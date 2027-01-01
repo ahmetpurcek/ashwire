@@ -11,6 +11,7 @@
 #include "platform.h"
 #include "siphon_replay.h"
 #include "storage.h"
+#include "threat_intel.h"
 #include "warden_sig.h"
 #include "warden_slowscan.h"
 
@@ -212,6 +213,34 @@ static void t_beacon_ioc(void) {
     callbacks(c, T0, 90, bad, "cdn-update-sync.example");
     replay(c, "c2_ioc");
     expect_beacon("address on the threat list", "C2 Beaconing (Periodic Callback)", "HIGH", bad);
+    unlink(file);
+}
+
+/* A name may have 253 characters, and who it belongs to stands at its end. */
+static void t_long_name(void) {
+    setup();
+    char dir[512], file[600], pad[200], own[240], feed[240];
+    LAB_CHECK(ash_config_path("ioc", dir, sizeof(dir)) == 0, "threat list folder");
+    mkdir(dir, 0700);
+    snprintf(file, sizeof(file), "%s/lab.txt", dir);
+    FILE *f = fopen(file, "w");
+    if (f) { fprintf(f, "listed-by-us.example\n"); fclose(f); }
+    wardensig_ioc_reload();
+    static const char feed_text[] = "\"1\",\"2027-01-01 10:00:00\",\"http://listed-by-feed.example/x\",\"online\",\"2027-01-01\",\"malware_download\",\"\",\"\",\"\"\n";
+    LAB_CHECK(threat_intel_parse_buffer(TI_FEED_URLHAUS, feed_text, strlen(feed_text)) == 1, "the feed holds the name");
+    memset(pad, 'a', sizeof(pad));
+    pad[63] = pad[127] = pad[191] = '.'; pad[192] = '\0';
+    snprintf(own, sizeof(own), "%slisted-by-us.example", pad);
+    snprintf(feed, sizeof(feed), "%slisted-by-feed.example", pad);
+    for (int i = 0; i < 4; i++) {
+        LabCap *c = lab_cap_new(T0, 7);
+        const char *name = i % 2 ? feed : own;
+        if (i < 2) lab_dns(c, T0, bad, gw, name, C2_IP);
+        else lab_tls(c, T0, bad, out_ip(C2_IP), 50123, name, 900, 300);
+        replay(c, "long_name");
+        const char *sig = i % 2 ? "Threat Intel Domain Match" : "IOC Match (Domain)";
+        LAB_CHECK(hit(sig, NULL) != NULL, "%s, %d characters long, %s", i % 2 ? "a name on a feed" : "a name on the own list", (int)strlen(name), i < 2 ? "asked for in DNS" : "in TLS");
+    }
     unlink(file);
 }
 
@@ -681,6 +710,7 @@ int main(void) {
     lab_boot("periodic callback, TLS without a name", t_beacon_unnamed, 0);
     lab_boot("periodic callback used by the whole office", t_beacon_common, 0);
     lab_boot("periodic callback to a listed address", t_beacon_ioc, 0);
+    lab_boot("a listed name behind a very long one", t_long_name, 0);
     lab_boot("periodic callback, then the device attacks", t_beacon_escalates, 0);
     lab_boot("alert list full of minor findings", t_full_list, 0);
     lab_boot("nightly backup", t_backup, 0);

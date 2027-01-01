@@ -1251,7 +1251,7 @@ int threat_intel_check_ip(uint32_t ip_be, char *source_out, size_t ssz,
 int threat_intel_check_domain(const char *domain, char *source_out, size_t ssz,
                               char *label_out, size_t lsz) {
     if (!domain || !domain[0] || !g_ti_inited) return 0;
-    char norm[119];
+    char norm[256];
     size_t n = 0;
     for (; domain[n] && n + 1 < sizeof(norm); n++)
         norm[n] = (char)tolower((unsigned char)domain[n]);

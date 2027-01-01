@@ -909,7 +909,7 @@ static void dissect_dns(PacketRecord *pkt, const u_char *data, int len, int base
     /* Arbiter: yapısal alan adı + sinkhole için ham DNS mesajı */
     char dom[MAX_DOMAIN_LEN] = "";
     if (qdcount > 0 && qname[0] && strcmp(qname, "?") != 0) {
-        snprintf(dom, sizeof(dom), "%.159s", qname);
+        snprintf(dom, sizeof(dom), "%s", qname);
         domain_normalize(dom);
     }
     if (!is_resp && dom[0]) {
@@ -2395,13 +2395,13 @@ static void packet_judge(PacketRecord *rec, const struct pcap_pkthdr *header, co
     rec->packet_number = total_captured + 1;  /* yaklaşık, lock öncesi */
 
     /* Pasif coklu protokol kesfi: ham kare (VLAN ve SLL2 dahil) passive_discovery'e */
-    if (!forged) passive_discovery_observe_frame(
+    int own_src = !forged && own_src_mac(rec);      /* Kendi karelerimizi ayirt et (kaynak MAC = bizim MAC). */
+    /* Not what we send ourselves: while we redirect, we say that the router is here, and pass on
+     * the traffic of others. Believing that put our own address next to the router and the devices. */
+    if (!forged && !own_src) passive_discovery_observe_frame(
         g_datalink_type == DLT_LINUX_SLL ? PD_DLT_LINUX_SLL :
         (g_datalink_type == DLT_LINUX_SLL2 ? PD_DLT_LINUX_SLL2 : PD_DLT_EN10MB),
         packet, (int)header->caplen, rec->timestamp);
-
-    /* Kendi karelerimizi ayirt et (kaynak MAC = bizim MAC). */
-    int own_src = !forged && own_src_mac(rec);
 
     /* IDS besleme: Ethernet, SLL, SLL2 ("any"), ve RAW IP (VPN/TUN) datalink'lerinin tamami desteklenir. */
     int own_local_out = own_src && is_own_local_ip(rec->src_ip);
@@ -4355,7 +4355,6 @@ static void spoof_repoison_target(int raw_fd, SpoofTarget *t) {
     if (!t || !t->mac_valid || raw_fd < 0) return;
     send_arp_reply(raw_fd, g_spoof_iface, g_my_mac, g_spoof_gateway_ip, t->mac, t->ip);
     send_arp_reply(raw_fd, g_spoof_iface, g_my_mac, t->ip, g_gateway_mac, g_spoof_gateway_ip);
-    fprintf(stderr, "[ARP_SPOOF] Watchdog: yeniden zehirlendi: %s\n", t->ip);
 }
 
 /* Watchdog: son 5 saniyede trafigi gorulmeyen hedefi yeniden zehirle */
@@ -4402,8 +4401,7 @@ static void arp_spoof_watchdog(int raw_fd, int single_mode) {
     }
     platform_mutex_unlock(&g_spoof_lock);
 
-    if (acted)
-        fprintf(stderr, "[ARP_SPOOF] Watchdog: sessiz kanallar yeniden zehirlendi\n");
+    (void)acted;
 }
 
 static int spoof_ip_is_unicast_v4(const char *ip) {

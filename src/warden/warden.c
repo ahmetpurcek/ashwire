@@ -4437,7 +4437,7 @@ static void ids_ext_check(const IdsPktInfo *pi, const PacketRecord *pkt) {
     }
 
     /* --- TLS ClientHello: JA3 / JA4 / SNI + DoH + QUIC v1/v2 ML-KEM --- */
-    char sni[128] = {0};
+    char sni[256] = {0};
     char ja3[64] = {0}, ja4[64] = {0};
     char cert_subj[128] = {0}, cert_iss[128] = {0}, cert_fp[72] = {0};
     char ssh_hassh[40] = {0};
@@ -6004,7 +6004,23 @@ static void ids_attempt_ended(const Attempt *a, int end) {
         snprintf(key, sizeof(key), "F|%u|%u", a->dst, a->dport);
         t = ids_tracker_get(key);
         ids_tracker_bump(t, a->src);
-        if (t->count >= 200 && t->unique_len >= 20) {
+        const uint32_t all = t->count;
+        /* Nobody answers: the server is gone, or its address is blocked here, and the program keeps
+         * trying. A flood keeps a server busy that does answer, or is a good deal faster. */
+        uint32_t silent = 0;
+        if (end & ATTEMPT_FAILED) {
+            snprintf(key, sizeof(key), "FS|%u|%u", a->dst, a->dport);
+            IdsTracker *q = ids_tracker_get(key);
+            ids_tracker_bump(q, a->src);
+            silent = q->count;
+            snprintf(key, sizeof(key), "F|%u|%u", a->dst, a->dport);
+            t = ids_tracker_get(key);
+        }
+        if (all >= 150 && all < 500 && t->unique_len < 20 && silent * 10 >= all * 9) {
+            snprintf(desc, sizeof(desc), "%s keeps trying %s:%u and gets no answer (%u times in %ds): server gone or blocked",
+                     s, d, a->dport, all, IDS_WINDOW_SEC);
+            ids_raise_or_update("Server Does Not Answer", "LOW", SCORE_DUSUK, &pi, desc, IDS_EV_THRESHOLD_MET, t);
+        } else if (t->count >= 200 && t->unique_len >= 20) {
             snprintf(desc, sizeof(desc), "SYN flood against %s:%u from %u distinct sources (%u unfinished connections)",
                      d, a->dport, t->unique_len, t->count);
             ids_raise_or_update("SYN Flood (DDoS)", "CRITICAL", SCORE_KRITIK, &pi, desc,
@@ -7417,8 +7433,11 @@ static void ids_process_packet_gated(const IdsPrepared *q, const PacketRecord *p
                      "Conflicting overlapping TCP segments on %s:%u -> %s:%u (chaff/evasion)",
                      pi.src_ip_str, (unsigned)pi.src_port,
                      pi.dst_ip_str, (unsigned)pi.dst_port);
-            ids_raise_alert_ev("TCP Segment Overlap Evasion Attempt", "HIGH",
-                               SCORE_YUKSEK, &pi, desc, IDS_EV_PAYLOAD_MATCH);
+            /* What slips past a sensor this way goes to a server. In an answer it is nearly always
+             * a box on the way that cut the stream anew. */
+            const int answer = pi.src_port < pi.dst_port;
+            ids_raise_alert_ev("TCP Segment Overlap Evasion Attempt", answer ? "MEDIUM" : "HIGH",
+                               answer ? SCORE_ORTA : SCORE_YUKSEK, &pi, desc, IDS_EV_PAYLOAD_MATCH);
         }
     }
 
@@ -8602,6 +8621,8 @@ void ids_set_mac_context(const char *local_mac, const char *gateway_mac,
     uint8_t gm[6], lm[6], saved[GW_TRUST_MAX][6], before[6] = {0};
     int have_gm = ids_parse_mac(gateway_mac, gm), have_lm = ids_parse_mac(local_mac, lm);
     uint32_t gip = ids_parse_ip4(gateway_ip), lip = ids_parse_ip4(local_ip);
+    /* This computer is not its own router: that is our own redirection, looked at from behind. */
+    if (have_gm && have_lm && memcmp(gm, lm, 6) == 0) have_gm = 0;
     char gw_id[24] = "", key[46] = "";
     int report = 0, save = 0, saved_n = 0;
 

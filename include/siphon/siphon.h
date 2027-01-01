@@ -17,7 +17,7 @@
  * Uygulama katmanında görülen alan adı (domain) bu alanlarda YAPISAL olarak
  * taşınır; böylece hem GUI listeleri hem de arbiter motoru tek bir
  * kaynaktan beslenir. (Eskiden yalnızca info string'ine gömülüyordu.) */
-#define MAX_DOMAIN_LEN  160   /* normalize edilmiş alan adı (küçük harf) */
+#define MAX_DOMAIN_LEN  256   /* normalize edilmiş alan adı (küçük harf). A name has at most 253; cut, it loses its end, and that says whose it is */
 #define DNS_MSG_MAX     320   /* ham DNS başlığı + soru bölümü (sinkhole yanıtı) */
 
 /* Alan adının hangi protokol katmanından çıkarıldığı */

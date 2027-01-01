@@ -637,7 +637,7 @@ void behavior_get_params(int *learning_sec, int *min_samples, uint64_t *min_exfi
     beh_unlock();
 }
 
-static void beh_emit_alert(const char *sig, const char *sev, double score,
+static void beh_emit_alert_sure(int confidence, const char *sig, const char *sev, double score,
                            const char *src_ip, const char *dst_ip, uint16_t dport,
                            uint8_t dir, const char *tactic, const char *mitre_id,
                            const char *proc, const char *desc) {
@@ -649,7 +649,7 @@ static void beh_emit_alert(const char *sig, const char *sev, double score,
     al.dst_port = dport;
     al.score = score;
     snprintf(al.severity, sizeof(al.severity), "%.15s", sev);
-    al.confidence = 86;
+    al.confidence = (uint8_t)confidence;
     al.direction = dir;
     snprintf(al.mitre_tactic, sizeof(al.mitre_tactic), "%.31s", tactic);
     snprintf(al.mitre_id, sizeof(al.mitre_id), "%.15s", mitre_id);
@@ -658,6 +658,7 @@ static void beh_emit_alert(const char *sig, const char *sev, double score,
     snprintf(al.description, sizeof(al.description), "%.127s", desc);
     ids_ingest_remote_alert(&al);
 }
+#define beh_emit_alert(...) beh_emit_alert_sure(86, __VA_ARGS__)
 
 /* DHCP gives an address to another device. Habits belong to the device: they move with it, and
  * the one that had the address before leaves nothing behind. */
@@ -862,12 +863,17 @@ void behavior_observe_flow_at(const char *src_ip, const char *dst_ip,
             for (int i = 0; i < h->fp_n; i++)
                 if (strcmp(h->fps[i], fp) == 0) { seen = 1; break; }
             if (!seen) {
+                /* Another device here uses it already: then it is an ordinary program. */
+                int common = 0;
+                for (int k = 0; !common && k < g_host_ix.used; k++)
+                    for (int i = 0; !common && g_hosts[k].used && &g_hosts[k] != h && i < g_hosts[k].fp_n; i++)
+                        common = !strcmp(g_hosts[k].fps[i], fp);
                 int capped = (h->fp_n >= BEH_MAX_FPS);
                 if (!capped) {
                     snprintf(h->fps[h->fp_n++], sizeof(h->fps[0]), "%.47s", fp);
                     beh_queue_attr_locked(src_ip, "ja4", fp, now);
                 }
-                if (baseline_ready && !capped && h->fp_n > 1 &&
+                if (baseline_ready && !common && !capped && h->fp_n > 1 &&
                     (h->last_alert_fp == 0 || (now - h->last_alert_fp) >= 60)) {
                     h->last_alert_fp = now;
                     raise_fp = 1;
@@ -965,8 +971,9 @@ void behavior_observe_flow_at(const char *src_ip, const char *dst_ip,
         beh_emit_alert("Behavioral Anomaly: Anomalous Process Network Activity", "HIGH", 0.87,
                        src_ip, dst_ip, dst_port, direction,
                        "Execution", "T1059", process_name, proc_desc);
+    /* Every new app and every update of a browser brings one. Worth a look next to something else. */
     if (raise_fp)
-        beh_emit_alert("Behavioral Anomaly: Rare Outbound Fingerprint", "MEDIUM", 0.68,
+        beh_emit_alert_sure(30, "Behavioral Anomaly: Rare Outbound Fingerprint", "LOW", 0.35,
                        src_ip, dst_ip, dst_port, IDS_DIR_OUTBOUND,
                        "Command and Control", "T1071", process_name, fp_desc);
     if (raise_geo)

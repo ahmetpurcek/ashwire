@@ -13,6 +13,7 @@
 #include "arp_block.h"
 #include "arp_scanner.h"
 #include "engine_runtime.h"
+#include "passive_discovery.h"
 #include "networks.h"
 #include "hands_off.h"
 #include "capture_lanes.h"
@@ -203,6 +204,21 @@ static void test_more_cards(void) {
     arbiter_clear_rules();
     close(a);
     close(b);
+
+    /* What Ashwire sends while it redirects: "the router is here". The capture sees it as well. */
+    {
+        unsigned char m[60] = {2, 0, 0, 0, 0, 0x50, 2, 0, 0, 0, 0, 1, 8, 6, 0, 1, 8, 0, 6, 4, 0, 2, 2, 0, 0, 0, 0, 1, 10, 9, 0, 254, 2, 0, 0, 0, 0, 0x50, 10, 9, 0, 50};
+        struct sockaddr_ll to = {.sll_family = AF_PACKET, .sll_protocol = htons(ETH_P_ALL), .sll_ifindex = (int)if_nametoindex("veth0")};
+        const int fd = socket(AF_PACKET, SOCK_RAW | SOCK_CLOEXEC, htons(ETH_P_ALL));
+        for (int i = 0; i < 20; i++) { if (sendto(fd, m, sizeof(m), 0, (struct sockaddr *)&to, sizeof(to)) < 0) perror("sendto"); platform_sleep_ms(5); }
+        close(fd);
+        platform_sleep_ms(300);
+        PassiveHost *h = calloc(PASSIVE_MAX_HOSTS, sizeof(*h));
+        int fooled = 0;
+        for (int i = passive_discovery_snapshot(h, PASSIVE_MAX_HOSTS) - 1; i >= 0; i--) fooled |= !strcmp(h[i].ip, "10.9.0.254") && !strcasecmp(h[i].mac, "02:00:00:00:00:01");
+        free(h);
+        check(!fooled, "the search for devices does not believe our own redirection");
+    }
 
     pthread_t th;
     pthread_create(&th, NULL, far_host, NULL);

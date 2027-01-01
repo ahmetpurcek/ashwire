@@ -192,6 +192,12 @@ static void test_router(void) {
     feed(f, n, 0);
     assert(alerts("ARP Spoof", NULL) == 1);
 
+    /* While Ashwire redirects it says itself that the router is here. */
+    const int before = alerts("Gateway MAC Address Changed", NULL);
+    context(ME);
+    ids_get_gateway_state(&g);
+    assert(strcasecmp(g.mac, txt(GW)) == 0 && alerts("Gateway MAC Address Changed", NULL) == before);
+
     /* "That is not my router" */
     assert(ids_gateway_decide(txt(GW2), 1) == -1);
     assert(ids_gateway_decide(txt(EVIL), 0) == 0);

@@ -294,7 +294,7 @@ static int inspect_clienthello(const unsigned char *buf, int len,
     if (!buf || len < 4 || buf[0] != 0x01) return 0;
     int got_ja4 = 0, got_sni = 0;
     if (ja4_out && ja4_len >= 40) {
-        char tmp_sni[128] = {0};
+        char tmp_sni[256] = {0};
         if (wardensig_tls_clienthello_ex(buf, len, 1, NULL, 0,
                                          ja4_out, (size_t)ja4_len,
                                          tmp_sni, sizeof(tmp_sni)) > 0) {
