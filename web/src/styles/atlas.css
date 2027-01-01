@@ -23,6 +23,11 @@
   backdrop-filter: var(--blur);
 }
 
+/* The scene itself draws the blurred ground of these panels (sceneGlass.ts). */
+.app-shell:has(.atlas-stage canvas[data-glass]) :is(.glass, .dv.panel) {
+  backdrop-filter: none;
+}
+
 .atlas-stage {
   position: fixed;
   inset: 0;

@@ -11,6 +11,7 @@ import { OutputPass } from 'three/examples/jsm/postprocessing/OutputPass.js';
 import { UnrealBloomPass } from 'three/examples/jsm/postprocessing/UnrealBloomPass.js';
 import { studioEnvironment } from './deviceModels';
 import { LIVELY, ScenePass } from './scenePass';
+import { SceneGlass } from './sceneGlass';
 
 export const v3 = (x = 0, y = 0, z = 0) => new T.Vector3(x, y, z);
 export const glow = (color: string, power: number) => new T.Color(color).multiplyScalar(power);
@@ -72,6 +73,8 @@ export class Stage {
   private composer: EffectComposer;
   private bloom: UnrealBloomPass;
   private scenePass: ScenePass;
+  /** the blurred glass of the panels over the map */
+  private glass: SceneGlass | null = null;
   /** pixels drawn per CSS pixel: now, and while the camera moves */
   private ratio: number;
   private quick: number;
@@ -120,6 +123,7 @@ export class Stage {
     this.scenePass = new ScenePass(this.scene, this.camera, this.rich);
     this.composer.addPass(this.scenePass);
     this.composer.addPass(this.bloom);
+    if (!lively) this.composer.addPass((this.glass = new SceneGlass(r.domElement)));
     this.composer.addPass(new OutputPass());
 
     this.observer = new ResizeObserver(() => this.resize());
@@ -202,7 +206,7 @@ export class Stage {
   private frame = () => {
     const now = performance.now();
     /* a screen with 120 or 180 pictures a second does not need as many of these */
-    if (this.lively && now - this.last < 13) return;
+    if ((this.lively || !this.rich) && now - this.last < 13) return;
     const ms = now - this.last, dt = Math.min(0.05, ms / 1000), f = this.flight;
     this.last = now;
     if (!calmMotion()) this.time += dt;
@@ -235,6 +239,7 @@ export class Stage {
     this.renderer.info.reset();
     if (this.plain) this.renderer.render(this.scene, this.camera);
     else this.composer.render();
+    this.glass?.place(this.renderer);
     this.placeTags(now);
 
     if (this.plain) return this.keepUp(now, ms);
@@ -333,6 +338,7 @@ export class Stage {
     this.scene.environment?.dispose();
     this.bloom.dispose();
     this.scenePass.dispose();
+    this.glass?.dispose();
     this.composer.dispose();
     this.renderer.dispose();
     this.renderer.forceContextLoss();
