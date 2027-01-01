@@ -277,6 +277,9 @@ int engine_runtime_run(void) {
     g_rt_running = 1;
     signal(SIGINT, rt_on_signal);
     signal(SIGTERM, rt_on_signal);
+    /* Closing the terminal window. Without this the engine dies on the spot: redirected
+     * devices do not get their route back and the next start reports a crash. */
+    if (signal(SIGHUP, rt_on_signal) == SIG_IGN) signal(SIGHUP, SIG_IGN);   /* nohup */
 
     while (!g_rt_stop) {
         engine_runtime_tick(rt_monotonic_sec());

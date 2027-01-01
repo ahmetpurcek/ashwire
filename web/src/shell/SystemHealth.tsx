@@ -1,6 +1,7 @@
 import * as Dialog from '@radix-ui/react-dialog';
 import { Copy, X } from 'lucide-react';
 import { useEffect, useState, type ReactNode } from 'react';
+import { restartGap } from '../components/RestoreNotice';
 import { useToast } from '../components/ToastContext';
 import { copyToClipboard, formatBytes, formatNum, formatUptime } from '../lib/format';
 import type { SystemStatus } from '../lib/types';
@@ -135,10 +136,14 @@ export function SystemHealth({
                   {copy(s.key_pin, 'key pin')}
                 </Row>
               </dl>
-              {s.restore && s.restore.items.length > 0 && (
+              {s.restore && s.restore.last_alive_ts > 0 && (
                 <>
                   <h3>After the last start</h3>
                   <dl>
+                    <Row name="Before it" warn={!s.restore.clean_stop}>
+                      {s.restore.clean_stop ? 'stopped normally' : 'stopped unexpectedly'}
+                    </Row>
+                    {restartGap(s.restore) > 0 && <Row name="Nothing monitored for">{formatUptime(restartGap(s.restore))}</Row>}
                     {s.restore.items.map((i) => (
                       <Row key={i.what} name={i.what} warn={i.state === 'failed'}>
                         {i.state !== 'ok' && i.total > 1 ? `${i.done} of ${i.total} ` : ''}

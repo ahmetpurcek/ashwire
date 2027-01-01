@@ -1,6 +1,6 @@
 import { Suspense, lazy, useCallback, useEffect, useMemo, useState } from 'react';
 import { Activity, HeartPulse, Keyboard, LogOut, Menu, Play, Search, Sparkles, Square, Undo2, User } from 'lucide-react';
-import { api, setCsrfToken, setServerTime } from './lib/api';
+import { ApiError, api, setCsrfToken, setServerTime } from './lib/api';
 import { useDeviceActions } from './lib/actions';
 import { useInterventions, useLive } from './lib/live';
 import { ashWs, type WsChannel } from './lib/ws';
@@ -77,8 +77,11 @@ export function App() {
         setStatus(s);
         if (s.restore?.started_ts) setServerTime(s.restore.started_ts + s.uptime_sec);
       })
-      .catch(() => {});
-  }, []);
+      .catch((e) => {
+        /* The session has ended: ask to sign in, and do not say that Ashwire is gone. */
+        if (e instanceof ApiError && e.status === 401) loadAuth();
+      });
+  }, [loadAuth]);
 
   useEffect(() => {
     loadAuth();

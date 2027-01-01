@@ -82,7 +82,9 @@ class AshwireSocket {
     try {
       const ws = new WebSocket(url);
       this.ws = ws;
+      /* An old socket can close after a new one was opened. It has no say any more. */
       ws.onopen = () => {
+        if (this.ws !== ws) return;
         this.setConnected(true);
         this.sendSub();
       };
@@ -99,6 +101,7 @@ class AshwireSocket {
         }
       };
       ws.onclose = () => {
+        if (this.ws !== ws) return;
         this.setConnected(false);
         this.ws = null;
         if (this.active) {
