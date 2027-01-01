@@ -68,6 +68,7 @@ typedef struct {
     int      total_agents;
     uint64_t events_rx;
     uint64_t alerts_raised;
+    uint64_t refused;         /* connections turned away: every place was taken */
     char     token[128];
     char     cert_fp[65];     /* SHA-256 fingerprint of persistent CA-signed server cert */
     char     ca_fp[65];       /* SHA-256 fingerprint of persistent Local CA */

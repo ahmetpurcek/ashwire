@@ -10,6 +10,9 @@ export interface Listener {
   total_agents: number;
   events_rx: number;
   alerts_raised: number;
+  /** connections turned away because every place was taken */
+  refused?: number;
+  max_agents?: number;
   /** only for an admin */
   token: string;
   cert_fp: string;

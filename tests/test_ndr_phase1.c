@@ -268,8 +268,12 @@ static void test_threat_intel_and_ja3s(void) {
 
     /* Built-in JA3 & JA3S baseline */
     char src[64], lbl[64];
-    assert(threat_intel_check_ja3("72a589da586844d7f0818ce684948eea", src, sizeof(src), lbl, sizeof(lbl)) == 1);
-    assert(strstr(lbl, "Cobalt Strike") != NULL);
+    assert(threat_intel_check_ja3("6734f37431670b3ab4292b8f60f29984", src, sizeof(src), lbl, sizeof(lbl)) == 1);
+    assert(strstr(lbl, "TrickBot") != NULL);
+    /* The TLS client of Windows itself is on no list of ours. */
+    static const char *const windows[] = { "72a589da586844d7f0818ce684948eea", "a0e9f5d64349fb13191bc781f81f42e1", "51c64c77e60f3980eea90869b68c58a8",
+                                           "3b5074b1b5d032e5620f69f9f700ff0e", "c12f54a3f91dc7bafd92cb59fe009a35" };
+    for (int i = 0; i < 5; i++) assert(threat_intel_check_ja3(windows[i], src, sizeof(src), lbl, sizeof(lbl)) == 0);
     assert(threat_intel_check_ja3s("ae4edc6faf64d08308082ad26be60767", src, sizeof(src), lbl, sizeof(lbl)) == 1);
 
     /* Direct parser checks for all feed formats */

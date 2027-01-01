@@ -3580,13 +3580,13 @@ int wardensig_ssh_hassh(const uint8_t *payload, int len, int is_server,
 
 int wardensig_hassh_known_bad(const char *hassh, const char **name) {
     if (!hassh || !hassh[0]) return 0;
+    /* Not here, although lists on the internet name them: ec7378c1... is the OpenSSH 7.9 - 8.1
+     * client as it is shipped, 06046964... that of 7.4 - 7.8. */
     static const struct { const char *hash; const char *label; } k_bad[] = {
         { "b12d2871a1189eff20364cf5333619ee", "Paramiko / Python SSH Scanner" },
-        { "ec7378c1a92f5a8dde7e8b7a1ddf33d1", "Hydra / libssh Brute-Forcer" },
         { "c0f08b90d8f2899038c4c3979f6b8e3e", "Metasploit / Ruby Net::SSH" },
         { "51cba57125523ce4b9db67714a90bf6e", "Cobalt Strike / libssh2" },
         { "92674389fa1e47a27ddd8d9b63ecd42b", "AsyncSSH / Automated Tool" },
-        { "06046964c022c6407d15a27b12a6a4fb", "Nmap NSE SSH Script" },
     };
     for (unsigned i = 0; i < sizeof(k_bad) / sizeof(k_bad[0]); i++) {
         if (strcasecmp(hassh, k_bad[i].hash) == 0) {

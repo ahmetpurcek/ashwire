@@ -245,7 +245,7 @@ static void ws_emit_system_metrics(int device_count) {
     snprintf(payload, sizeof(payload),
              "{\"devices\":%d,\"packets\":%llu,\"alerts\":%llu,\"open_alerts\":%d,\"active_flows\":%u,"
              "\"agents_online\":%d,\"probes_online\":%d,\"netflow_running\":%d,"
-             "\"aegis_pending\":%d,\"aegis_active\":%d,\"capture_mode\":%d,\"siphon_pkts\":%d}",
+             "\"aegis_pending\":%d,\"aegis_active\":%d,\"capture_mode\":%d,\"siphon_pkts\":%lld}",
              device_count,
              (unsigned long long)ids.total_pkts_processed,
              (unsigned long long)ids.total_alerts,
@@ -279,7 +279,7 @@ static void *ws_broadcaster_fn(void *arg) {
     int prev_scan = 0;
     int prev_aegis_pending = -1, prev_aegis_active = -1;
     uint64_t prev_aegis_triggers = (uint64_t)-1;
-    int pkt_cursor = full_monitor_packet_count();
+    long long pkt_cursor = full_monitor_packet_count();
 
     while (g_ws_run) {
         platform_sleep_ms(200);
@@ -322,7 +322,7 @@ static void *ws_broadcaster_fn(void *arg) {
             int pn = full_monitor_get_new_packets(&pkt_cursor, batch_pkts, 12);
             if (pn > 0) {
                 char p[256];
-                snprintf(p, sizeof(p), "{\"count\":%d,\"latest_num\":%d,\"latest_proto\":\"%s\",\"src\":\"%s\",\"dst\":\"%s\"}",
+                snprintf(p, sizeof(p), "{\"count\":%d,\"latest_num\":%lld,\"latest_proto\":\"%s\",\"src\":\"%s\",\"dst\":\"%s\"}",
                          pn, batch_pkts[pn - 1].packet_number, batch_pkts[pn - 1].protocol,
                          batch_pkts[pn - 1].src_ip, batch_pkts[pn - 1].dst_ip);
                 web_ws_publish(WS_CH_SIPHON_LIVE, "siphon_live", p);

@@ -2616,6 +2616,8 @@ static int dos_run_plain(char *const argv[], const char *dir, int max_sec) {
     snprintf(env_home, sizeof(env_home), "HOME=%.240s", dir);
     char *child_env[] = { env_path, env_home, NULL };
 
+    if (need_drop && lchown(dir, u, g) != 0) return -1;      /* it may be ours since the last attempt */
+
     pid_t pid = fork();
     if (pid < 0) return -1;
     if (pid == 0) {
@@ -2651,8 +2653,11 @@ static int dos_run_plain(char *const argv[], const char *dir, int max_sec) {
     return -1;
 }
 
-/* Takes the finished file out of a directory that another user owns: no link, a real PDF. */
-static int dos_take_pdf(const char *from, const char *to) {
+/* Takes the finished file out of a directory that another user owns: no link, a real PDF. The
+ * directory and the file are made ours for that: the service runs as root without the right to
+ * look into the directories of others. */
+static int dos_take_pdf(const char *dir, const char *from, const char *to) {
+    if (geteuid() == 0 && (lchown(dir, 0, 0) != 0 || lchown(from, 0, 0) != 0)) { /* open() tells */ }
     int in = open(from, O_RDONLY | O_NOFOLLOW | O_CLOEXEC);
     struct stat sb;
     char buf[65536];
@@ -2692,21 +2697,22 @@ static int dos_render_pdf(const char *pdf_path, const DossierSnapshot *snap, con
         for (size_t i = 0; ok != 0 && i < sizeof(chromes) / sizeof(chromes[0]); i++)
             if (dos_find_exe(chromes[i], exe, sizeof(exe)) == 0) {
                 char *av[] = { exe, "--headless", "--disable-gpu", "--no-sandbox", "--no-pdf-header-footer", data_arg, pdf_arg, url, NULL };
-                ok = dos_run_plain(av, dir, 60) == 0 ? dos_take_pdf(made, pdf_path) : -1;
+                ok = dos_run_plain(av, dir, 60) == 0 ? dos_take_pdf(dir, made, pdf_path) : -1;
             }
         if (ok != 0 && dos_find_exe("weasyprint", exe, sizeof(exe)) == 0) {
             char *av[] = { exe, html, made, NULL };
-            ok = dos_run_plain(av, dir, 90) == 0 ? dos_take_pdf(made, pdf_path) : -1;
+            ok = dos_run_plain(av, dir, 90) == 0 ? dos_take_pdf(dir, made, pdf_path) : -1;
         }
         if (ok != 0 && dos_find_exe("wkhtmltopdf", exe, sizeof(exe)) == 0) {
             char *av[] = { exe, "--quiet", html, made, NULL };
-            ok = dos_run_plain(av, dir, 60) == 0 ? dos_take_pdf(made, pdf_path) : -1;
+            ok = dos_run_plain(av, dir, 60) == 0 ? dos_take_pdf(dir, made, pdf_path) : -1;
         }
     } else if (hfd >= 0) close(hfd);
     /* Emptied by the user it belongs to, so that root follows no link left in there. */
     char *empty[] = { "find", ".", "-mindepth", "1", "-delete", NULL };
     dos_run_plain(empty, dir, 10);
-    if (rmdir(dir) != 0) { /* something is left in /tmp */ }
+    /* In /tmp only the owner may remove it. */
+    if ((geteuid() == 0 && lchown(dir, 0, 0) != 0) || rmdir(dir) != 0) { /* something is left in /tmp */ }
     return ok;
 }
 

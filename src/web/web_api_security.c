@@ -1009,6 +1009,21 @@ static int handle_warden(struct mg_connection *conn, const WebReqCtx *ctx) {
         }
     }
 
+    /* Is the device with this MAC address the router? */
+    if (strcmp(u, "/api/warden/gateway") == 0 && strcmp(m, "POST") == 0) {
+        if (!require_admin(conn, ctx)) return 403;
+        AiJsonVal *body = web_read_json(conn, 1024);
+        const char *mac = body ? ai_json_obj_str(body, "mac") : NULL;
+        char cp[18] = "";
+        snprintf(cp, sizeof(cp), "%s", mac ? mac : "");
+        int yes = body ? ai_json_obj_bool(body, "is_router", 0) : 0;
+        ai_json_free(body);
+        int rc = ids_gateway_decide(cp, yes);
+        web_auth_audit(&ctx->session, ctx->client_ip, yes ? "warden.gateway_trust" : "warden.gateway_refuse", cp, "", rc == 0 ? 200 : 409);
+        if (rc != 0) return web_send_error(conn, 409, "There is no question about this MAC address any more");
+        return web_send_ok(conn, yes ? "The new router is trusted" : "The old router stays the trusted one");
+    }
+
     if (strcmp(u, "/api/warden/behavior/reset") == 0 && strcmp(m, "POST") == 0) {
         if (!require_admin(conn, ctx)) return 403;
         behavior_reset_persistent();
@@ -1651,7 +1666,7 @@ static int handle_siphon(struct mg_connection *conn, const WebReqCtx *ctx) {
     }
 
     if (strncmp(u, "/api/siphon/packets/", 20) == 0 && strcmp(m, "GET") == 0) {
-        int want_num = atoi(u + 20);
+        long long want_num = strtoll(u + 20, NULL, 10);
         PacketRecord *found = (PacketRecord *)calloc(1, sizeof(*found));
         if (!found) return web_send_error(conn, 500, "OOM");
         if (!full_monitor_get_packet_by_num(want_num, found)) {

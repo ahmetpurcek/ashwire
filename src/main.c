@@ -54,6 +54,9 @@
 #include <time.h>
 #include <ctype.h>
 #include <sys/stat.h>
+#include <sys/socket.h>
+#include <netinet/in.h>
+#include <arpa/inet.h>
 
 /* ==================== HEADLESS MODU ==================== */
 
@@ -130,25 +133,19 @@ static int expand_cidr(const char *cidr, const char **out, int max_out) {
     return n;
 }
 
-/* /proc/net/route'tan varsayilan ag gecidi IP'sini okur (0 = bulunamadi). */
-static uint32_t read_default_gateway(void) {
-    FILE *fp = fopen("/proc/net/route", "r");
-    if (!fp) return 0;
-    char line[256];
-    if (!fgets(line, sizeof(line), fp)) { fclose(fp); return 0; }
-    uint32_t gw = 0;
-    while (fgets(line, sizeof(line), fp)) {
-        char iface[64];
-        unsigned dest, gateway, flags;
-        if (sscanf(line, "%63s %x %x %x", iface, &dest, &gateway, &flags) == 4) {
-            if (dest == 0 && (flags & 0x2)) { gw = gateway; break; }
-        }
+/* The MAC address of the router from the system. known_ip/mac: what was found already. */
+static int headless_gateway_mac(const char *ip, const char *known_ip, const char *iface, char mac[MAX_MAC_LEN]) {
+    if (mac[0] && strcmp(ip, known_ip) == 0) return 1;
+    mac[0] = '\0';
+    if (platform_get_mac_for_ip(ip, iface, mac, MAX_MAC_LEN) == 0 && mac[0]) return 1;
+    /* Nobody has talked to it yet. An empty datagram makes the system ask for its address. */
+    struct sockaddr_in to = { .sin_family = AF_INET, .sin_port = htons(9) };
+    int fd = inet_pton(AF_INET, ip, &to.sin_addr) == 1 ? socket(AF_INET, SOCK_DGRAM | SOCK_CLOEXEC, 0) : -1;
+    if (fd >= 0) {
+        (void)sendto(fd, "", 0, MSG_DONTWAIT, (struct sockaddr *)&to, sizeof(to));
+        close(fd);
     }
-    fclose(fp);
-    /* /proc/net/route little-endian hex verir: ters cevirmek gerekir. */
-    uint32_t le = gw;
-    return ((le & 0xFF) << 24) | ((le & 0xFF00) << 8) |
-           ((le >> 8) & 0xFF00) | ((le >> 24) & 0xFF);
+    return 0;
 }
 
 static void json_escape(const char *in, char *out, int outlen) {
@@ -283,20 +280,31 @@ static int headless_run(int argc, char *argv[]) {
     if (!local_mac && full_monitor_own_mac(own_mac, sizeof(own_mac)) == 0 &&
         own_mac[0])
         local_mac = own_mac;
-    if (!gateway_ip) {
-        uint32_t gw = read_default_gateway();
-        if (gw) {
-            static char gwbuf[16];
-            snprintf(gwbuf, sizeof(gwbuf), "%u.%u.%u.%u",
-                     (gw >> 24) & 0xFF, (gw >> 16) & 0xFF,
-                     (gw >> 8) & 0xFF, gw & 0xFF);
-            gateway_ip = gwbuf;
-        }
+    /* What was not given is asked of the system, like the full engine does. */
+    char auto_if[MAX_IFACE_LEN] = "", auto_ip[MAX_IP_LEN] = "", auto_mac[MAX_MAC_LEN] = "";
+    static char gw_ip[MAX_IP_LEN], gw_mac[MAX_MAC_LEN];
+    if (iface && strcmp(iface, "any") != 0) snprintf(auto_if, sizeof(auto_if), "%s", iface);
+    else platform_get_default_interface(auto_if, sizeof(auto_if));
+    if (!local_ip && auto_if[0] && platform_get_local_ip(auto_if, auto_ip, sizeof(auto_ip)) == 0 && auto_ip[0])
+        local_ip = auto_ip;
+    if (!local_mac && auto_if[0] && platform_get_local_mac(auto_if, auto_mac, sizeof(auto_mac)) == 0 && auto_mac[0])
+        local_mac = auto_mac;
+    int gw_auto = !gateway_mac;
+    if (!gateway_ip || gw_auto) {
+        platform_get_gateway(gw_ip, sizeof(gw_ip), gw_mac, sizeof(gw_mac));
+        if (!gateway_ip && gw_ip[0]) gateway_ip = gw_ip;
+        if (gw_auto && gateway_ip && !headless_gateway_mac(gateway_ip, gw_ip, auto_if, gw_mac)) gw_mac[0] = '\0';
+        if (gw_auto && gw_mac[0]) gateway_mac = gw_mac;
     }
     ids_set_mac_context(local_mac, gateway_mac, gateway_ip, local_ip);
     printf("[HEADLESS] local_ip=%s local_mac=%s gw_ip=%s gw_mac=%s\n",
            local_ip ? local_ip : "-", local_mac ? local_mac : "-",
            gateway_ip ? gateway_ip : "-", gateway_mac ? gateway_mac : "-");
+    if (nscope == 0)
+        fprintf(stderr, "[HEADLESS] WARNING: no --scope and no --scope-cidr: nobody is watched and no alert will be raised\n");
+    if (!gateway_mac)
+        fprintf(stderr, "[HEADLESS] WARNING: the MAC address of the router is not known yet: forged ARP answers cannot be "
+                        "recognised until it is (or give --gateway-mac)\n");
 
     signal(SIGINT, headless_on_sigint);
     signal(SIGTERM, headless_on_sigint);
@@ -305,7 +313,7 @@ static int headless_run(int argc, char *argv[]) {
     g_hl_quiet = quiet;
     g_hl_outf = NULL;
     if (out_path) {
-        g_hl_outf = fopen(out_path, "w");
+        g_hl_outf = fopen(out_path, "a");
         if (!g_hl_outf)
             fprintf(stderr, "[HEADLESS] Failed to open --out file: %s\n", out_path);
     }
@@ -333,7 +341,8 @@ static int headless_run(int argc, char *argv[]) {
            mode == 2 ? "pcap (live)" : (mode == 1 ? "procfs fallback" : "off"));
     fflush(stdout);
 
-    time_t start = time(NULL);
+    time_t start = time(NULL), gw_asked = 0;
+    int cap_state = CAPTURE_OK;
     printf("[HEADLESS] Running... (Ctrl+C to stop)\n");
     fflush(stdout);
 
@@ -342,7 +351,31 @@ static int headless_run(int argc, char *argv[]) {
      * sure dolumunu / SIGINT'i bekler. */
     while (!g_headless_stop) {
         platform_sleep_ms(100);
-        if (duration > 0 && (time(NULL) - start) >= duration) break;
+        time_t now = time(NULL);
+        if (duration > 0 && (now - start) >= duration) break;
+        /* The router answers sooner or later. Never again once it is known: the system's ARP
+         * table is the first thing an attacker changes. */
+        if (!gateway_mac && gateway_ip && now != gw_asked) {
+            gw_asked = now;
+            if (headless_gateway_mac(gateway_ip, "", auto_if, gw_mac)) {
+                gateway_mac = gw_mac;
+                ids_set_mac_context(local_mac, gateway_mac, gateway_ip, local_ip);
+                printf("[HEADLESS] gw_mac=%s\n", gateway_mac);
+                fflush(stdout);
+            }
+        }
+        CaptureHealth ch;
+        full_monitor_get_health(&ch);
+        if (ch.state != cap_state) {
+            cap_state = ch.state;
+            if (g_hl_outf) {
+                char why[200];
+                json_escape(ch.error, why, sizeof(why));
+                fprintf(g_hl_outf, "{\"capture\":\"%s\",\"iface\":\"%s\",\"error\":\"%s\"}\n",
+                        cap_state == CAPTURE_OK ? "ok" : cap_state == CAPTURE_LOST ? "lost" : "off", ch.iface, why);
+                fflush(g_hl_outf);
+            }
+        }
     }
 
     printf("\n[HEADLESS] === SUMMARY ===\n");

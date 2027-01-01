@@ -82,6 +82,11 @@ export function Computers({ listener: l, agents, host, isAdmin, onGo }: { listen
           </div>
         )}
       </header>
+      {(l.refused ?? 0) > 0 && (
+        <p className="ward-lost" role="alert">
+          {formatNum(l.refused!)} connection{l.refused === 1 ? ' was' : 's were'} turned away: there is room for {formatNum(l.max_agents ?? 0)} computers.
+        </p>
+      )}
       <div className="bench-table">
         <table className="tbl roomy">
           <thead>

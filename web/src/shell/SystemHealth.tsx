@@ -3,6 +3,7 @@ import { Copy, X } from 'lucide-react';
 import { useEffect, useState, type ReactNode } from 'react';
 import { restartGap } from '../components/RestoreNotice';
 import { useToast } from '../components/ToastContext';
+import { serverNow } from '../lib/api';
 import { copyToClipboard, formatBytes, formatNum, formatUptime } from '../lib/format';
 import type { SystemStatus } from '../lib/types';
 import type { Extras } from './StatusStrip';
@@ -29,6 +30,12 @@ function Clock() {
   return <>{now.toLocaleString('en-GB', { hour12: false })}</>;
 }
 
+/** Percent. More than this is lost: attacks can be among it. */
+export const LOSS_PCT = 1;
+/** Even a small network says something in this time: ARP, DHCP, announcements. */
+export const SILENT_SEC = 300;
+export const silentFor = (s: SystemStatus) => (s.capture?.last_frame_ts ? serverNow() - s.capture.last_frame_ts : 0);
+
 /** Everything about this Ashwire itself. */
 export function SystemHealth({
   open,
@@ -44,6 +51,7 @@ export function SystemHealth({
   live: boolean;
 }) {
   const { push } = useToast();
+  const eyes = Boolean(s && !s.demo_mode && s.capture_mode === 2);
   const copy = (text: string, what: string) => (
     <button
       type="button"
@@ -74,12 +82,30 @@ export function SystemHealth({
             <div className="health-body">
               <h3>Watching</h3>
               <dl>
-                <Row name="Capture" warn={!s.demo_mode && s.capture_mode < 2}>
-                  {s.demo_mode ? 'Sample traffic' : CAPTURE[s.capture_mode] ?? s.capture_mode}
+                <Row name="Capture" warn={!s.demo_mode && (s.capture_mode < 2 || s.capture?.state === 'lost')}>
+                  {s.demo_mode ? 'Sample traffic' : s.capture_mode === 2 && s.capture?.state === 'lost' ? `Lost: ${s.capture.error}. Ashwire tries again by itself` : CAPTURE[s.capture_mode] ?? s.capture_mode}
                 </Row>
+                {eyes && s.capture && (
+                  <>
+                    <Row name="Last packet" warn={silentFor(s) > SILENT_SEC}>
+                      {s.capture.last_frame_ts ? `${formatUptime(Math.max(0, silentFor(s)))} ago, from another device` : 'none from another device yet'}
+                    </Row>
+                    <Row name="Lost in the last minute" warn={s.capture.drop_pct >= LOSS_PCT}>
+                      {s.capture.drop_pct < 0.01 ? 'nothing' : `${s.capture.drop_pct.toFixed(s.capture.drop_pct < 1 ? 2 : 1)} % of the packets`}
+                    </Row>
+                    <Row name="Load of the inspection" warn={s.capture.load_pct >= 85}>
+                      {Math.round(s.capture.load_pct)} % of one processor core
+                    </Row>
+                    {s.capture.restarts > 0 && <Row name="Reconnected">{s.capture.restarts} times since the start</Row>}
+                  </>
+                )}
                 <Row name="Interface">{s.local_iface || 'none'}</Row>
                 <Row name="Network">{s.network_range || 'not known yet'}</Row>
-                <Row name="Router">{s.gateway_ip || 'not found yet'}</Row>
+                <Row name="Router" warn={Boolean(s.gateway && s.gateway.state !== 'ok')}>
+                  {s.gateway_ip || 'not found yet'}
+                  {s.gateway?.mac && `, ${s.gateway.mac}`}
+                  {s.gateway && s.gateway.state !== 'ok' && ' (not confirmed)'}
+                </Row>
                 <Row name="Packets seen">{formatNum(s.packets_processed)}</Row>
                 <Row name="Capture filter">{extras.bpf || 'none'}</Row>
                 <Row name="Recording">{extras.recording ? formatBytes(extras.recordBytes) : 'off'}</Row>

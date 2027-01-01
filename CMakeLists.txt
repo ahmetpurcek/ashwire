@@ -94,6 +94,7 @@ set(ASHWIRE_CORE_SOURCES
 
     # siphon (packet capture & forensics)
     src/siphon/siphon.c
+    src/siphon/own_frames.c
     src/siphon/siphon_replay.c
     src/siphon/siphon_stats.c
     src/siphon/tcp_stream.c
@@ -371,6 +372,7 @@ if(BUILD_TESTING)
         test_phase4_fixes
         test_phase5_fixes
         test_audit_fixes
+        test_hardening
     )
     foreach(t ${ASHWIRE_TESTS})
         add_executable(${t} tests/${t}.c)
@@ -394,6 +396,16 @@ if(BUILD_TESTING)
         set_tests_properties(${t} PROPERTIES ENVIRONMENT
             "HOME=${CMAKE_BINARY_DIR}/home/${t};XDG_CONFIG_HOME=${CMAKE_BINARY_DIR}/home/${t}/config;XDG_DATA_HOME=${CMAKE_BINARY_DIR}/home/${t}/data")
     endforeach()
+
+    # The capture on a virtual network card in a namespace of its own; 77 = not possible here.
+    if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+        add_executable(test_live_capture tests/test_live_capture.c)
+        target_link_libraries(test_live_capture PRIVATE ashwire_core)
+        target_compile_definitions(test_live_capture PRIVATE ASHWIRE_BIN="$<TARGET_FILE:ashwire>")
+        add_dependencies(test_live_capture ashwire)
+        add_test(NAME test_live_capture COMMAND test_live_capture WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR})
+        set_tests_properties(test_live_capture PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 120)
+    endif()
 
     # --- Lab: offline behaviour tests on synthetic devices and traffic (tests/lab/README.md) ---
     # Each test isolates itself in a private network namespace; exit code 77 = not possible here.

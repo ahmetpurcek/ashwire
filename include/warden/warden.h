@@ -100,6 +100,7 @@ typedef struct {
 #define IDS_EV_MULTI_PORT      (1u << 3)  /* çok porta yayıldı */
 #define IDS_EV_PAYLOAD_MATCH   (1u << 4)  /* payload imzası eşleşti */
 #define IDS_EV_EXTERNAL_SRC    (1u << 5)  /* kaynak internet'ten (daha ciddi) */
+#define IDS_EV_CONCLUSIVE      (1u << 7)  /* no ordinary explanation: on a list of known attackers, or it contradicts what is certain */
 #define IDS_EV_KNOWN_BAD_PORT  (1u << 6)  /* bilinen kötü amaçlı port */
 
 /* SOC v3 triyaj durumlari */
@@ -189,6 +190,8 @@ void ids_process_packet(const PacketRecord *pkt);
 void ids_process_packet_raw(const PacketRecord *pkt, const uint8_t *raw, int raw_len);
 /* Faz 1: Datalink-bilincli besleme (DLT_EN10MB=1, DLT_LINUX_SLL=113, DLT_LINUX_SLL2=276) */
 void ids_process_packet_dlt(int dlt, const PacketRecord *pkt, const uint8_t *raw, int raw_len);
+/* The same for a frame that came in from the network with the MAC address of this sensor. */
+void ids_process_forged_dlt(int dlt, const PacketRecord *pkt, const uint8_t *raw, int raw_len);
 /* Faz 1: Cozulmus TLS 1.3/1.2 uygulama verisini WARDEN imza/L7 motoruna besle */
 void ids_process_decrypted_payload(const char *src_ip, const char *dst_ip,
                                    uint16_t src_port, uint16_t dst_port,
@@ -209,6 +212,25 @@ int  ids_remove_alert_by_seq(uint64_t seq);
 
 /* MAC/IP bağlamı: ARP zehirlenmesi tespiti ve self-origin uyari
  * bastirmasi icin gateway/kendi MAC ve yerel IP bilgisi */
+/* The MAC address of the router. The first one is learned; a later change is reported and is not
+ * believed until an administrator says so. */
+enum {
+    IDS_GW_OK = 0,
+    IDS_GW_CHANGED = 1,     /* changed while we watched: the old one stays in force */
+    IDS_GW_ADOPTED = 2      /* was another one at the last start: in force, but not confirmed */
+};
+typedef struct {
+    int    state;
+    time_t since;
+    char   ip[46];
+    char   mac[18];          /* in force */
+    char   trusted_mac[18];  /* confirmed */
+    char   new_mac[18];      /* the one in question; empty when state is IDS_GW_OK */
+} IdsGatewayState;
+void ids_get_gateway_state(IdsGatewayState *out);
+/* The answer for new_mac. 0, or -1 when nobody asked about it. */
+int  ids_gateway_decide(const char *mac, int is_router);
+
 void ids_set_mac_context(const char *local_mac, const char *gateway_mac,
                          const char *gateway_ip, const char *local_ip);
 

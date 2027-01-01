@@ -2,10 +2,11 @@ import { ChevronRight } from 'lucide-react';
 import { useMemo } from 'react';
 import type { NavKey } from '../App';
 import { useDeviceActions } from '../lib/actions';
-import { serverNow } from '../lib/api';
+import { api, serverNow } from '../lib/api';
 import { useAegisEvents, useDevices, useInterventions, type Intervention } from '../lib/live';
 import { useOpenDevice } from '../lib/openDevice';
 import type { AegisEvent, SystemStatus, VisibilitySummary, WardenAlert, WardenAlertsResponse, WardenRulesInfo } from '../lib/types';
+import { LOSS_PCT, SILENT_SEC, silentFor } from '../shell/SystemHealth';
 import { devicesText } from './ConfirmContext';
 import { Severity } from './Severity';
 
@@ -52,6 +53,8 @@ export function minutesLeft(until: number): string {
   return m <= 1 ? 'about a minute left' : m < 90 ? `${m} minutes left` : `${Math.round(m / 60)} hours left`;
 }
 
+const minutes = (sec: number) => `${Math.round(sec / 60)} minutes`;
+
 interface Case {
   ip: string;
   alerts: WardenAlert[];
@@ -81,7 +84,7 @@ export function NeedsNow({
   onGo: (page: NavKey, param?: string) => void;
 }) {
   const devices = useDevices(), events = useAegisEvents(), running = useInterventions();
-  const open = useOpenDevice();
+  const open = useOpenDevice(), act = useDeviceActions();
   const name = (ip: string) => devices.byIp.get(ip)?.hostname || ip;
 
   const cases = useMemo(() => {
@@ -105,6 +108,13 @@ export function NeedsNow({
   const setup: Array<{ key: string; title: string; text: string; go?: [string, () => void] }> = [];
   if (status && status.capture_mode === 0 && !status.demo_mode)
     setup.push({ key: 'start', title: 'Monitoring is stopped', text: `No traffic is inspected. ${isAdmin ? 'Start it at the top of the page.' : 'An admin can start it.'}` });
+  const cap = status && !status.demo_mode && status.capture_mode === 2 ? status.capture : undefined;
+  if (cap?.state === 'lost')
+    setup.push({ key: 'lost', title: 'Ashwire sees no traffic', text: `${status!.local_iface || 'The network card'}: ${cap.error}. It is opened again as soon as it is back.` });
+  else if (cap && cap.last_frame_ts > 0 && silentFor(status!) > SILENT_SEC)
+    setup.push({ key: 'silent', title: 'The network is silent', text: `No packet from another device for ${minutes(silentFor(status!))}. Check the cable and the mirror port of the switch.` });
+  if (cap && cap.drop_pct >= LOSS_PCT)
+    setup.push({ key: 'loss', title: `${cap.drop_pct.toFixed(1)} % of the packets are lost`, text: 'More arrives than Ashwire can inspect. An attack can be among what is lost.' });
   if (devices.list.length > 1 && !devices.list.some((d) => d.watched))
     setup.push({ key: 'watch', title: 'Choose the devices to watch', text: 'WARDEN raises alerts for watched devices only. Select them in the list and choose Watch.' });
   if (!devices.blockReady && !status?.demo_mode)
@@ -116,7 +126,9 @@ export function NeedsNow({
   if (lists.length)
     setup.push({ key: 'lists', title: `${lists.length === 1 ? 'A threat list' : `${lists.length} threat lists`} could not be updated`, text: `${lists.map((x) => x.name).join(', ')}. The last version stays in use.`, go: ['Open WARDEN', () => onGo('warden')] });
 
-  const o = alerts?.open;
+  const o = alerts?.open, gw = status?.gateway;
+  const answer = (isRouter: boolean) =>
+    act.run(() => api.post('/api/warden/gateway', { mac: gw!.new_mac, is_router: isRouter }), isRouter ? 'The new router is trusted' : 'The old router stays the trusted one');
   return (
     <section className="panel needs" aria-label="Needs you now">
       <header>
@@ -133,6 +145,28 @@ export function NeedsNow({
           <p className="needs-none" role="alert">
             The alerts did not load. {failed}
           </p>
+        )}
+        {gw && gw.state !== 'ok' && (
+          <article className="need">
+            <div className="ask">
+              <p>
+                <b>Is this your router?</b> {gw.ip} {gw.state === 'adopted' ? 'has another MAC address than last time' : 'suddenly answers from another device'}: {gw.new_mac} instead of {gw.trusted_mac}. After a change of the router that is right. Otherwise somebody
+                is reading along.
+              </p>
+              {isAdmin ? (
+                <div>
+                  <button type="button" className="btn btn-white btn-sm" onClick={() => void answer(true)}>
+                    Yes, trust it
+                  </button>
+                  <button type="button" className="btn btn-sm" onClick={() => void answer(false)}>
+                    No, keep the old one
+                  </button>
+                </div>
+              ) : (
+                <p>An admin has to decide.</p>
+              )}
+            </div>
+          </article>
         )}
         {cases.slice(0, MAX).map((c) => {
           const high = c.alerts.length - c.critical;
@@ -173,7 +207,7 @@ export function NeedsNow({
             {cases.length - MAX} more devices in WARDEN
           </button>
         )}
-        {alerts && cases.length === 0 && (
+        {alerts && cases.length === 0 && (!gw || gw.state === 'ok') && (
           <p className="needs-none">
             <b>Nothing needs an answer</b>
             {o && o.total > 0 ? `${o.total} medium and low alerts are in WARDEN.` : 'No open alerts.'}

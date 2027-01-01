@@ -54,7 +54,7 @@ typedef struct {
 
 typedef struct {
     double timestamp;
-    int packet_number;
+    long long packet_number;
     char src_ip[MAX_IP_LEN];
     char dst_ip[MAX_IP_LEN];
     char src_mac[MAX_MAC_LEN];
@@ -93,20 +93,34 @@ typedef struct {
 } PacketRecord;
 
 typedef struct {
-    int total;
-    int tcp;
-    int udp;
-    int icmp;
-    int arp;
-    int dns;
-    int http;
-    int tls;
-    int dhcp;
-    int mdns;
+    long long total;      /* 64 bits: a busy link counts 2^31 packets in a few days */
+    long long tcp;
+    long long udp;
+    long long icmp;
+    long long arp;
+    long long dns;
+    long long http;
+    long long tls;
+    long long dhcp;
+    long long mdns;
     unsigned long long pcap_recv;
     unsigned long long pcap_drop;
     unsigned long long pcap_ifdrop;
 } FullStats;
+
+/* Is the sensor itself all right? A capture that died looks like a quiet network. */
+enum { CAPTURE_OFF = 0, CAPTURE_OK = 1, CAPTURE_LOST = 2 };
+typedef struct {
+    int       state;            /* CAPTURE_* */
+    char      iface[32];
+    char      error[160];       /* why it was lost */
+    time_t    since;            /* in this state since */
+    int       restarts;         /* how often the card was opened again */
+    long long last_frame_ts;    /* last packet of another device; 0 = none yet */
+    double    drop_pct;         /* lost in the last minute */
+    double    load_pct;         /* how busy the capture thread was in the last minute */
+} CaptureHealth;
+void full_monitor_get_health(CaptureHealth *out);
 
 void full_monitor_init(void);
 void full_monitor_cleanup(void);
@@ -131,12 +145,12 @@ void full_monitor_clear(void);
 /* 1: live packets are not stored for display, because a recording is open. */
 void full_monitor_hold_live(int hold);
 int  full_monitor_get_packets(PacketRecord *out, int max_count, int offset);
-int  full_monitor_get_packet_by_num(int num, PacketRecord *out);
+int  full_monitor_get_packet_by_num(long long num, PacketRecord *out);
 int  full_monitor_get_filtered(PacketRecord *out, int max_count, const char *filter_proto);
 /* Delta cekme: cursor'dan sonra gelen yeni paketleri dondurur (kronolojik).
  * Ring tasarsa en yeni max_count paket doldurulur. cursor giris/cikis olarak
  * kullanilir (son gorulen paket numarasi). */
-int  full_monitor_get_new_packets(int *cursor, PacketRecord *out, int max_count);
+int  full_monitor_get_new_packets(long long *cursor, PacketRecord *out, int max_count);
 /* Ring'deki mevcut paket sayisi (kilitli okuma) */
 int  full_monitor_packet_count(void);
 /* Ring nesli: full_monitor_clear sonrasi degisir; GUI tam yenileme karari verir */

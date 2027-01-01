@@ -3,7 +3,7 @@ import { api, onChanged } from '../lib/api';
 import { formatNum } from '../lib/format';
 import { useScanProgress } from '../lib/scans';
 import type { SystemStatus } from '../lib/types';
-import { MODE_TEXT } from './SystemHealth';
+import { LOSS_PCT, MODE_TEXT } from './SystemHealth';
 
 /** Parts of the state that only other endpoints know. */
 export interface Extras {
@@ -54,9 +54,10 @@ export function StatusStrip({
 }) {
   const scan = useScanProgress();
   if (!s) return null;
-  const seeing = s.capture_mode > 0 || s.demo_mode;
+  const lost = s.capture_mode === 2 && s.capture?.state === 'lost', seeing = (s.capture_mode > 0 && !lost) || s.demo_mode;
   const notes = [
     scan && `Scanning ports, ${Math.floor((scan.scanned / Math.max(1, scan.total)) * 100)}%`,
+    s.capture_mode === 2 && (s.capture?.drop_pct ?? 0) >= LOSS_PCT && 'Packets are lost',
     extras.arbiterOn === false && 'Site blocks paused',
     s.redirect_skipped > 0 && `${s.redirect_skipped} devices not redirected`,
     s.mitm_running && 'Redirecting traffic',
@@ -66,7 +67,7 @@ export function StatusStrip({
   return (
     <button type="button" className="status-strip glass" onClick={onOpen} title="Open system health">
       <span className="status-main" data-light={!live ? 'off' : seeing ? 'on' : 'off'}>
-        {!live ? 'Not live' : s.demo_mode ? 'Demo network' : seeing ? `Watching ${s.local_iface || 'the network'}` : 'Not watching'}
+        {!live ? 'Not live' : s.demo_mode ? 'Demo network' : seeing ? `Watching ${s.local_iface || 'the network'}` : lost ? 'Network card lost' : 'Not watching'}
       </span>
       <span>{formatNum(s.device_count)} devices</span>
       <span className="status-wide">AEGIS {MODE_TEXT[s.aegis_mode] ?? s.aegis_mode}</span>

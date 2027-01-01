@@ -47,6 +47,10 @@ export interface SystemStatus {
   cert_fp: string;
   key_pin: string;
   capture_mode: number;
+  /** is the sensor itself all right? */
+  capture?: { state: 'off' | 'ok' | 'lost'; error: string; since: number; restarts: number; last_frame_ts: number; drop_pct: number; load_pct: number };
+  /** the MAC address of the router; `new_mac` waits for an answer when the state is not ok */
+  gateway?: { state: 'ok' | 'changed' | 'adopted'; ip: string; mac: string; trusted_mac: string; new_mac: string; since: number };
   mirror_suspected: boolean;
   mitm_running: boolean;
   capture_policy: 'passive' | 'mirror' | 'redirect';

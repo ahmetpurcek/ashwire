@@ -149,21 +149,19 @@ static const char *k_feed_urls[TI_FEED_COUNT] = {
     "https://www.spamhaus.org/drop/dropv6.txt"
 };
 
-/* Curated baseline of well-known C2 / malware JA3 & JA3S fingerprints */
+/* Baseline of JA3 & JA3S fingerprints that malware was seen with. They are a hint, never a proof.
+ * Not here, although lists on the internet name them: 72a589da..., a0e9f5d6..., 51c64c77...,
+ * 3b5074b1... and c12f54a3... are the TLS client of Windows itself, which every program on a
+ * Windows PC uses (https://engineering.salesforce.com/tls-fingerprinting-with-ja3-and-ja3s/). */
 static const struct { const char *hash; const char *label; } k_builtin_ja3[] = {
-    { "72a589da586844d7f0818ce684948eea", "Cobalt Strike" },
-    { "a0e9f5d64349fb13191bc781f81f42e1", "Metasploit / Meterpreter" },
     { "6734f37431670b3ab4292b8f60f29984", "TrickBot" },
     { "4d7a28d6f2263ed61de88ca66eb011e3", "AsyncRAT" },
-    { "51c64c77e60f3980eea90869b68c58a8", "Cobalt Strike (WinINet)" },
     { "e7d705a3286e19ea42f587b344ee6865", "Tor Browser / Tor Client" },
     { "652358a663590cfc624787f06b82d9ae", "Emotet" },
     { "e35df3e00ca4ef31d42b34bebaa2f86e", "QakBot / QBot" },
     { "b386946a5a44d1ddcc843bc75336dfce", "Dridex" },
     { "473cd7cb9faa642487833865d516e578", "Gozi / ISFB" },
     { "19e29534fd49dd27d09234e639c4057e", "IcedID / BokBot" },
-    { "3b5074b1b5d032e5620f69f9f700ff0e", "BazarLoader" },
-    { "c12f54a3f91dc7bafd92cb59fe009a35", "Sliver C2" },
     { "9e10692f1b7f78228b2d4e424db3a98c", "Havoc / Go C2" },
     { "8f52d1ce303fb4a6515836aec3cc16b1", "RedLine Stealer" },
     { "f5253871092a32200a587c24c283295b", "Remcos RAT" },

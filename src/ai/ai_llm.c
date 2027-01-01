@@ -49,6 +49,22 @@
 #define AI_LLM_ENGINE_URL_ARM64 \
     "https://github.com/ggml-org/llama.cpp/releases/download/b13665/llama-b13665-bin-ubuntu-arm64.tar.gz"
 
+/* The model runs without root and has to reach its files. The data directory of the service is
+ * closed to everybody, so the service keeps them in a directory of their own. */
+static int llm_path(const char *rel, char *out, size_t sz) {
+    const char *own = getenv("ASHWIRE_AI_DIR");
+    if (!own || own[0] != '/') return ash_data_path(rel, out, sz);
+    snprintf(out, sz, "%s/%s", own, rel);
+    return 0;
+}
+
+static void llm_make_dir(const char *dir) {
+    const char *own = getenv("ASHWIRE_AI_DIR");
+    int open_dir = own && own[0] == '/';
+    ash_ensure_dir(dir, open_dir ? 0755 : 0700);
+    if (open_dir && (chmod(own, 0755) != 0 || chmod(dir, 0755) != 0)) { /* the start of the model tells */ }
+}
+
 static platform_mutex_t g_llm_lock;
 static int              g_llm_lock_init = 0;
 
@@ -194,7 +210,7 @@ static int find_llm_binary(char *out, size_t sz) {
     }
 
     char data_llm[512];
-    if (ash_data_path("llm", data_llm, sizeof(data_llm)) == 0) {
+    if (llm_path("llm", data_llm, sizeof(data_llm)) == 0) {
         if (find_bin_in_dir(data_llm, 0, out, sz)) return 1;
     }
 
@@ -502,6 +518,7 @@ static void *llm_supervisor_thread(void *arg) {
             }
             if (setgroups(0, NULL) != 0 || setgid(drop_g) != 0 || setuid(drop_u) != 0)
                 _exit(126);
+            prctl(PR_SET_PDEATHSIG, SIGTERM);      /* a change of user clears it */
         }
 
         char *argv[] = {
@@ -1055,10 +1072,10 @@ static void *llm_download_thread(void *arg) {
     (void)arg;
     char llm_dir[512] = "/tmp/ashwire_llm";
     char models_dir[512];
-    if (ash_data_path("models", models_dir, sizeof(models_dir)) == 0)
-        ash_ensure_dir(models_dir, 0700);
-    if (ash_data_path("llm", llm_dir, sizeof(llm_dir)) == 0)
-        ash_ensure_dir(llm_dir, 0700);
+    if (llm_path("models", models_dir, sizeof(models_dir)) == 0)
+        llm_make_dir(models_dir);
+    if (llm_path("llm", llm_dir, sizeof(llm_dir)) == 0)
+        llm_make_dir(llm_dir);
 
     char murl[512], mpath[512], pname[64];
     int need_engine = 0, need_model = 0;
@@ -1184,13 +1201,20 @@ void ai_llm_init(void) {
         snprintf(g_model_path, sizeof(g_model_path), "%s", env_model);
     } else {
         char mdir[448];
-        if (ash_data_path("models", mdir, sizeof(mdir)) == 0)
+        if (llm_path("models", mdir, sizeof(mdir)) == 0)
             snprintf(g_model_path, sizeof(g_model_path), "%s/%s", mdir, g_model_file);
         else
             snprintf(g_model_path, sizeof(g_model_path), "/tmp/%s", g_model_file);
     }
 
-    if (ash_data_path("llm/server.log", g_log_path, sizeof(g_log_path)) != 0) {
+    /* The service manager closes the directory again at every start. */
+    char own_dir[512];
+    if (getenv("ASHWIRE_AI_DIR")) {
+        if (llm_path("llm", own_dir, sizeof(own_dir)) == 0) llm_make_dir(own_dir);
+        if (llm_path("models", own_dir, sizeof(own_dir)) == 0) llm_make_dir(own_dir);
+    }
+
+    if (llm_path("llm/server.log", g_log_path, sizeof(g_log_path)) != 0) {
         snprintf(g_log_path, sizeof(g_log_path), "/tmp/ashwire_llm_server.log");
     }
 

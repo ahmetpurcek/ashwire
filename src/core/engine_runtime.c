@@ -2,6 +2,7 @@
  * engine_runtime.c — Headless C11 Engine Scheduler & Daemon Main Loop
  */
 #include "engine_runtime.h"
+#include "app_config.h"
 #include "aegis.h"
 #include "agent_server.h"
 #include "ai_llm.h"
@@ -112,8 +113,13 @@ static void rt_sync_contexts(const ScanResults *snap) {
     if (snap->network_range[0])
         ids_set_network_range(snap->network_range);
 
+    /* From here on the router that is trusted, not the one that the ARP table names. */
+    IdsGatewayState gw;
+    ids_get_gateway_state(&gw);
+    const char *gw_mac = gw.mac[0] && strcmp(gw.ip, snap->gateway_ip) == 0 ? gw.mac : snap->gateway_mac;
+
     arp_block_set_context(snap->local_iface, snap->local_mac,
-                          snap->gateway_ip, snap->gateway_mac,
+                          snap->gateway_ip, gw_mac,
                           snap->local_ip);
 
     /* Keep ARBITER network context continuously synced even before SIPHON
@@ -126,7 +132,7 @@ static void rt_sync_contexts(const ScanResults *snap) {
     unsigned char mac[6];
     if (rt_parse_mac(snap->local_mac, mac) == 0)
         arbiter_set_own_mac(mac);
-    if (rt_parse_mac(snap->gateway_mac, mac) == 0)
+    if (rt_parse_mac(gw_mac, mac) == 0)
         arbiter_set_gateway_mac(mac);
     if (!demo_is_active() && snap->local_iface[0] && !arbiter_fw_active()) {
         static time_t last_fw_try = 0;
@@ -224,7 +230,7 @@ void engine_runtime_tick(double now_sec) {
             if (s_last_retention_ts == 0.0) {
                 s_last_retention_ts = now_sec;
             } else if ((now_sec - s_last_retention_ts) >= 86400.0) {
-                storage_apply_retention(30);
+                storage_apply_retention(ash_settings_get_int("retention_days", 90));
                 s_last_retention_ts = now_sec;
             }
         }

@@ -69,6 +69,7 @@ export function incidentsOf(alerts: WardenAlert[], asked: Set<string>): Incident
 }
 
 const EVIDENCE: Array<[bit: number, text: string]> = [
+  [1 << 7, 'There is no ordinary explanation for it'],
   [1 << 4, 'The content matches a known attack'],
   [1 << 1, 'The connection was established'],
   [1 << 0, 'Far more than normal'],

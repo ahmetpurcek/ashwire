@@ -11,14 +11,18 @@ Restart=on-failure
 RestartSec=3
 TimeoutStopSec=15
 KillSignal=SIGTERM
-StateDirectory=ashwire
+StateDirectory=ashwire ashwire-ai
+Environment=ASHWIRE_AI_DIR=/var/lib/ashwire-ai
 StateDirectoryMode=0750
 ConfigurationDirectory=ashwire
 ConfigurationDirectoryMode=0750
 LimitNOFILE=65536
+# One thread for each connected agent.
+TasksMax=8192
 
-# Root, but only with the rights to capture packets and to change the firewall.
-CapabilityBoundingSet=CAP_NET_RAW CAP_NET_ADMIN
+# Root, but only with the rights to capture packets, to change the firewall, and to run the PDF
+# writer and the local AI model as a user without any rights (SETUID, SETGID, CHOWN, KILL).
+CapabilityBoundingSet=CAP_NET_RAW CAP_NET_ADMIN CAP_SETUID CAP_SETGID CAP_CHOWN CAP_KILL
 NoNewPrivileges=yes
 ProtectSystem=full
 ReadWritePaths=/etc/ashwire

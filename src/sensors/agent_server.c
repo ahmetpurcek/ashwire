@@ -100,15 +100,33 @@ static SSL_CTX          *g_as_ssl_ctx = NULL;
 #endif
 static pthread_mutex_t   g_as_conn_mu = PTHREAD_MUTEX_INITIALIZER;
 static pthread_cond_t    g_as_conn_cv = PTHREAD_COND_INITIALIZER;
+/* Every agent there is room for, and some to spare for those that come back before their old
+ * connection has ended. One thread each. */
+#define AS_MAX_CONNS (AGENT_MAX_HOSTS + 256)
 static int               g_as_active_conns = 0;
-static int               g_as_conn_fds[AGENT_MAX_HOSTS * 2];
+/* Strangers can open connections too: only so many may be before their sign-in at a time. The
+ * others wait in the queue of the socket, which is no loss for an agent. */
+#define AS_MAX_UNPROVEN 512
+static int               g_as_unproven = 0;
+static uint64_t          g_as_refused = 0;          /* turned away because all places were taken */
+static int               g_as_conn_fds[AS_MAX_CONNS];
 static int               g_as_conn_fd_n = 0;
 
 static void as_conn_register(int fd) {
     pthread_mutex_lock(&g_as_conn_mu);
     g_as_active_conns++;
+    g_as_unproven++;
     if (g_as_conn_fd_n < (int)(sizeof(g_as_conn_fds) / sizeof(g_as_conn_fds[0])))
         g_as_conn_fds[g_as_conn_fd_n++] = fd;
+    pthread_mutex_unlock(&g_as_conn_mu);
+}
+
+/* The connection has signed in, or has ended without doing so. Once per connection. */
+static void as_conn_proven(int *proven) {
+    if (*proven) return;
+    *proven = 1;
+    pthread_mutex_lock(&g_as_conn_mu);
+    if (g_as_unproven > 0) g_as_unproven--;
     pthread_mutex_unlock(&g_as_conn_mu);
 }
 
@@ -1095,7 +1113,7 @@ static void as_handle_event(int slot_idx, const char *line) {
 
 static void *as_client_thread(void *arg) {
     AgentConnArg *ca = (AgentConnArg *)arg;
-    int fd = ca->fd;
+    int fd = ca->fd, proven = 0;
     char peer_ip[46];
     snprintf(peer_ip, sizeof(peer_ip), "%s", ca->peer_ip);
     free(ca);
@@ -1107,11 +1125,12 @@ static void *as_client_thread(void *arg) {
     void *ssl_ptr = NULL;
 #ifdef HAVE_OPENSSL
     SSL *ssl = SSL_new(g_as_ssl_ctx);
-    if (!ssl) { close(fd); as_conn_unregister(fd); return NULL; }
+    if (!ssl) { close(fd); as_conn_proven(&proven); as_conn_unregister(fd); return NULL; }
     SSL_set_fd(ssl, fd);
     if (SSL_accept(ssl) != 1) {
         SSL_free(ssl);
         close(fd);
+        as_conn_proven(&proven);
         as_conn_unregister(fd);
         return NULL;
     }
@@ -1267,6 +1286,7 @@ static void *as_client_thread(void *arg) {
         as_send_all(fd, ssl_ptr, "{\"type\":\"auth_err\",\"reason\":\"server_full\"}\n");
         goto cleanup;
     }
+    as_conn_proven(&proven);
     as_persist_verified(host, os, ip, peer_ip, mac);
 
     char ok_msg[192];
@@ -1312,6 +1332,7 @@ cleanup:
     (void)ssl_ptr;
 #endif
     close(fd);
+    as_conn_proven(&proven);
     as_conn_unregister(fd);
     return NULL;
 }
@@ -1337,6 +1358,10 @@ static void *as_accept_thread(void *arg) {
     while (g_as_run) {
         int lfd = g_as_fd;
         if (lfd < 0) break;
+        pthread_mutex_lock(&g_as_conn_mu);
+        int wait = g_as_unproven >= AS_MAX_UNPROVEN;
+        pthread_mutex_unlock(&g_as_conn_mu);
+        if (wait) { platform_sleep_ms(20); continue; }
         struct pollfd pf = {.fd = lfd, .events = POLLIN};      /* select() ends at descriptor 1023 */
         if (poll(&pf, 1, 200) <= 0) continue;
         struct sockaddr_storage sa;
@@ -1344,7 +1369,8 @@ static void *as_accept_thread(void *arg) {
         int cfd = accept(lfd, (struct sockaddr *)&sa, &slen);
         if (cfd < 0) continue;
         pthread_mutex_lock(&g_as_conn_mu);
-        int too_many = (g_as_active_conns >= 512);
+        int too_many = (g_as_active_conns >= AS_MAX_CONNS);
+        if (too_many) g_as_refused++;
         pthread_mutex_unlock(&g_as_conn_mu);
         if (too_many) {
             close(cfd);
@@ -1359,6 +1385,8 @@ static void *as_accept_thread(void *arg) {
         if (platform_thread_create(&cth, as_client_thread, ca) == 0) {
             pthread_detach(cth);
         } else {
+            int proven = 0;
+            as_conn_proven(&proven);
             as_conn_unregister(cfd);
             free(ca);
             close(cfd);
@@ -1818,6 +1846,9 @@ void agent_server_get_stats(AgentServerStats *out) {
     out->port = g_as_port;
     out->mtls_required = sensor_ca_get_mtls_required();
     out->events_rx = g_as_events;
+    pthread_mutex_lock(&g_as_conn_mu);
+    out->refused = g_as_refused;
+    pthread_mutex_unlock(&g_as_conn_mu);
     out->alerts_raised = g_as_alerts;
     snprintf(out->token, sizeof(out->token), "%s", g_as_token);
     snprintf(out->cert_fp, sizeof(out->cert_fp), "%s", g_as_cert_fp);
