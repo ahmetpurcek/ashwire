@@ -8,7 +8,7 @@
 #include <stddef.h>
 
 #define WEB_AUTH_SESSION_TTL_SEC (12 * 3600)
-#define WEB_AUTH_PBKDF2_ITERS    210000
+#define WEB_AUTH_PBKDF2_ITERS    600000      /* OWASP, for PBKDF2 with SHA-256 */
 
 void web_auth_init(void);
 
@@ -45,6 +45,14 @@ int  web_auth_login(const char *username, const char *password, const char *clie
  * code. -3 = the password is right and a code is needed, -4 = wrong code. */
 int  web_auth_login_code(const char *username, const char *password, const char *code,
                          const char *client_ip, StorageWebSession *out_session, int *retry_after_sec);
+
+/* The same from a browser that may carry the cookie of an earlier sign-in. Who guesses passwords
+ * from many addresses locks the account for strangers, but not for a browser that is known.
+ * device_out gets the new cookie. */
+#define WEB_DEVICE_LEN 97
+#define WEB_DEVICE_TTL_SEC (90 * 86400)
+int  web_auth_login_device(const char *username, const char *password, const char *code, const char *client_ip,
+                           const char *device, StorageWebSession *out_session, int *retry_after_sec, char device_out[WEB_DEVICE_LEN + 1]);
 
 /* ---- one's own account ---- each needs the current password again.
  * 0 = done, -1 = refused (err), -2 = too many attempts (err) */

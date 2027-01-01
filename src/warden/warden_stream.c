@@ -137,8 +137,20 @@ static WstFlow *wst_get_flow_locked(int is_ipv6, const uint8_t src[16],
     return f;
 }
 
+static WstPiece g_new[1 + 2 * WST_MAX_OOO];
+static int      g_new_n, g_new_begin, g_new_lost;
+
+int warden_stream_new(const WstPiece **out, int *begin, int *lost) {
+    *out = g_new;
+    *begin = g_new_begin;
+    *lost = g_new_lost;
+    return g_new_n;
+}
+
 static void wst_append_contig(WstDir *d, const uint8_t *data, int len) {
     if (len <= 0) return;
+    if (g_new_n < (int)(sizeof(g_new) / sizeof(g_new[0]))) g_new[g_new_n++] = (WstPiece){data, len};
+    else g_new_lost = 1;
     d->fresh += len;
     d->gap_since = 0;
     if (len >= WST_WIN_SIZE) {
@@ -215,6 +227,7 @@ static void wst_skip_gap(WstDir *d, uint32_t seq) {
     d->base_seq = d->next_seq = seq;
     d->win_len = d->fresh = 0;
     d->gap_since = 0;
+    g_new_lost = 1;
     __atomic_fetch_add(&g_wst_gaps, 1, __ATOMIC_RELAXED);
 }
 
@@ -237,6 +250,7 @@ int warden_stream_feed(int is_ipv6, const uint8_t src[16], const uint8_t dst[16]
                        uint8_t tcp_flags, const uint8_t *payload, int payload_len,
                        time_t now, uint8_t *out_stream, int out_cap, int *out_len,
                        int *out_established, int *out_overlap_evasion) {
+    g_new_n = g_new_begin = g_new_lost = 0;
     if (out_len) *out_len = 0;
     if (out_established) *out_established = 0;
     if (out_overlap_evasion) *out_overlap_evasion = 0;
@@ -257,6 +271,7 @@ int warden_stream_feed(int is_ipv6, const uint8_t src[16], const uint8_t dst[16]
 
     if (is_syn) {
         f->syn_seen = 1;
+        g_new_begin = 1;
         d->has_seq = 1;
         d->base_seq = seq + 1u;
         d->next_seq = seq + 1u;

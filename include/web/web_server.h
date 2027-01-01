@@ -32,4 +32,10 @@ void web_server_stop(void);
 int  web_server_is_running(void);
 void web_server_get_info(WebServerInfo *out);
 
+/* Networks that may open the console ("192.168.10.0/24, 2001:db8::/64"); "" = all. */
+#define WEB_ACCESS_SETTING "web_allow"
+#define WEB_ACCESS_MAX     250       /* a setting that is cut would open or close something else */
+int  web_access_check(const char *list, const char *client_ip, char *err, size_t err_sz);   /* 0 = fine, and the asker stays in */
+void web_access_reload(void);
+
 #endif /* ASHWIRE_WEB_SERVER_H */

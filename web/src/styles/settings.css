@@ -11,6 +11,11 @@
   gap: 14px;
 }
 
+.set.users {
+  grid-template-columns: minmax(0, 1fr);
+  grid-template-rows: minmax(0, 1fr) auto;
+}
+
 .deck .panel.set-panel {
   display: block;
   padding: 24px 28px 30px;

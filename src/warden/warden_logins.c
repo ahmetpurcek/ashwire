@@ -16,10 +16,10 @@ typedef struct { int skip; uint8_t banner, sealed; } SshSide;
 
 typedef struct {
     uint32_t client, server;
-    uint16_t sport, port;
+    uint16_t sport, port, kind;
     double   start;
     uint32_t next_seq[2];       /* [0] client, [1] server: what was seen already */
-    uint8_t  has_seq[2], pass_sent, outcome;      /* outcome: 1 = signed in, 2 = refused */
+    uint8_t  kinded, has_seq[2], pass_sent, outcome;      /* outcome: 1 = signed in, 2 = refused */
     int      bytes[2], failed;
     SshSide  ssh[2];
     int      accept;            /* size of the sealed "you may try" */
@@ -69,12 +69,26 @@ static int contains(const uint8_t *d, int n, const void *what, int l) {
     return 0;
 }
 
+/* What is spoken here, whatever the port? Most administrators move SSH away from 22. */
+static uint16_t kind_of(const uint8_t *d, int n, int server) {
+    if (starts(d, n, "SSH-")) return 22;
+    if (!server) return 0;
+    if (starts(d, n, "HTTP/1.")) return 80;
+    if (starts(d, n, "RFB 00")) return 5900;
+    if (starts(d, n, "220")) return contains(d, n < 100 ? n : 100, "FTP", 3) ? 21 : contains(d, n < 100 ? n : 100, "SMTP", 4) ? 25 : 0;
+    if (starts(d, n, "* OK ")) return 143;
+    if (starts(d, n, "+OK ")) return 110;
+    if (n > 20 && !memcmp(d + 4, "\xfeSMB", 4)) return 445;
+    if (n > 30 && !d[3] && d[4] == 10 && d[5] >= '5' && d[5] <= '9' && contains(d, n, "_password", 9)) return 3306;
+    return 0;
+}
+
 static int server_says(const Conn *c, const uint8_t *d, int n) {
-    if (is_web(c->port)) {
+    if (is_web(c->kind)) {
         if (!starts(d, n, "HTTP/1.") || n < 12) return 0;
         return !memcmp(d + 9, "401", 3) ? 2 : d[9] == '2' || d[9] == '3' ? 1 : 0;
     }
-    switch (c->port) {
+    switch (c->kind) {
     case 21:  return starts(d, n, "530") ? 2 : starts(d, n, "230") ? 1 : 0;
     case 25:
     case 587: return starts(d, n, "535") ? 2 : starts(d, n, "235") ? 1 : 0;
@@ -94,7 +108,7 @@ static int server_says(const Conn *c, const uint8_t *d, int n) {
 }
 
 static int client_sends_password(const Conn *c, const uint8_t *d, int n) {
-    switch (c->port) {
+    switch (c->kind) {
     case 110:  return starts(d, n, "PASS ");
     case 143:  return contains(d, n < 64 ? n : 64, " LOGIN ", 7) || contains(d, n < 64 ? n : 64, " AUTHENTICATE ", 14);
     case 6379: return contains(d, n < 32 ? n : 32, "AUTH", 4) || contains(d, n < 32 ? n : 32, "auth", 4);
@@ -158,9 +172,9 @@ static double ago(const Pair *p, int k, double ts) { return p->n < k ? 1e18 : ts
 static LoginVerdict verdict(const Conn *c, int failed, int ok, int said, double ts, LoginFinding *out) {
     Pair *p = pair_of(c, ts);
     /* A web page that needs a password answers "401" once or twice before every success. */
-    const int web = is_web(c->port), few = web ? 30 : 10, many = web ? 32 : 20;
+    const int web = is_web(c->kind), few = web ? 30 : 10, many = web ? 32 : 20;
     LoginVerdict v = LOGINS_NOTHING;
-    *out = (LoginFinding){.client = c->client, .server = c->server, .sport = c->sport, .port = c->port, .said = said};
+    *out = (LoginFinding){.client = c->client, .server = c->server, .sport = c->sport, .port = c->port, .kind = c->kind, .said = said};
     if (ok) {
         if (p->told > 0 && ts - p->told < 3600 && !web) {
             out->failed = p->n;
@@ -189,8 +203,8 @@ static LoginVerdict verdict(const Conn *c, int failed, int ok, int said, double 
 LoginVerdict logins_feed(const LoginPacket *k, double ts, LoginFinding *out) {
     enum { FIN = 1, SYN = 2, RST = 4, ACK = 16 };
     int to_server = has_logins(k->dport), from_server = has_logins(k->sport);
-    if (to_server && from_server) to_server = k->dport < k->sport, from_server = !to_server;
-    if (!to_server && !from_server) return LOGINS_NOTHING;
+    const int odd = !to_server && !from_server;      /* the protocol shows when somebody speaks */
+    if (to_server == from_server) to_server = k->dport < k->sport, from_server = !to_server;
     if (!table()) return LOGINS_NOTHING;
 
     uint32_t client = to_server ? k->src : k->dst, server = to_server ? k->dst : k->src;
@@ -203,9 +217,17 @@ LoginVerdict logins_feed(const LoginPacket *k, double ts, LoginFinding *out) {
         if (x->client == client && x->server == server && x->sport == sport && x->port == port) { c = x; slot = i; }
     }
     if ((k->flags & (SYN | ACK)) == SYN) {
+        if (odd) { if (c) slotidx_drop(&g_t->ci, slot), c->client = c->server = 0; return LOGINS_NOTHING; }
         if (!c) c = &g_t->c[slot = slotidx_take(&g_t->ci, h)];
-        *c = (Conn){.client = client, .server = server, .sport = sport, .port = port, .start = ts};
+        *c = (Conn){.client = client, .server = server, .sport = sport, .port = port, .kind = port, .start = ts};
         return LOGINS_NOTHING;
+    }
+    if (!c && odd && k->len > 3) {
+        const uint16_t spoken = kind_of(k->data, k->len, from_server);
+        /* A page on any port is ordinary. One that asks for a password is of interest. */
+        if (!spoken || (spoken == 80 && !(k->len > 12 && !memcmp(k->data + 9, "401", 3)))) return LOGINS_NOTHING;
+        c = &g_t->c[slot = slotidx_take(&g_t->ci, h)];
+        *c = (Conn){.client = client, .server = server, .sport = sport, .port = port, .kind = spoken, .kinded = 1, .start = ts};
     }
     if (!c) return LOGINS_NOTHING;      /* only connections seen from their start */
     slotidx_touch(&g_t->ci, slot);
@@ -217,7 +239,10 @@ LoginVerdict logins_feed(const LoginPacket *k, double ts, LoginFinding *out) {
         c->next_seq[side] = k->seq + (uint32_t)k->len;
         if (c->bytes[side] < 1 << 30) c->bytes[side] += k->len;
         int says = 0;
-        if (port == 22) {
+        const uint16_t spoken = !c->kinded ? kind_of(k->data, k->len, side) : 0;
+        if (spoken) { c->kind = spoken; c->kinded = 1; }
+        const uint16_t kind = c->kind;
+        if (kind == 22) {
             int size = ssh_sealed(&c->ssh[side], k->data, k->len);
             if (side && c->outcome != 1) says = ssh_says(c, size);
         } else if (side) says = server_says(c, k->data, k->len);
@@ -230,21 +255,27 @@ LoginVerdict logins_feed(const LoginPacket *k, double ts, LoginFinding *out) {
             c->failed++;
             /* SSH: the first refusal belongs to the question which methods there are. It is settled
              * at the end, because a later key may still fit. */
-            if (port != 22) v = verdict(c, 1, 0, 1, ts, out);
+            if (kind != 22) v = verdict(c, 1, 0, 1, ts, out);
         }
-        if (is_web(port)) c->outcome = 0;      /* the next request */
+        if (is_web(kind)) c->outcome = 0;      /* the next request */
     }
     if ((k->flags & (FIN | RST)) && !v) {
-        if (port == 22 && c->outcome != 1 && c->ssh[0].banner)
+        if (c->kind == 22 && c->outcome != 1 && c->ssh[0].banner)
             v = c->outcome == 2 ? verdict(c, c->failed > 1 ? c->failed - 1 : 1, 0, 1, ts, out)
                                 : c->bytes[1] < 6000 && ts - c->start < 15 ? verdict(c, 1, 0, 0, ts, out) : LOGINS_NOTHING;
         /* Remote desktop, screen sharing and telnet say nothing. Whoever is in stays longer. */
-        else if ((port == 3389 || port == 5900 || port == 23) && c->bytes[0] > 30 && c->bytes[1] > 0 && c->bytes[1] < 6000 && ts - c->start < 20)
+        else if ((c->kind == 3389 || c->kind == 5900 || c->kind == 23) && c->bytes[0] > 30 && c->bytes[1] > 0 && c->bytes[1] < 6000 && ts - c->start < 20)
             v = verdict(c, 1, 0, 0, ts, out);
         slotidx_drop(&g_t->ci, slot);
         c->client = c->server = 0;
     }
     return v;
+}
+
+LoginVerdict logins_web(uint32_t client, uint32_t server, uint16_t sport, uint16_t port, int status, double ts, LoginFinding *out) {
+    const Conn c = {.client = client, .server = server, .sport = sport, .port = port, .kind = 80};
+    if (!table() || (status != 401 && (status < 200 || status > 399))) return LOGINS_NOTHING;
+    return verdict(&c, status == 401, status != 401, 1, ts, out);
 }
 
 void logins_reset(void) {

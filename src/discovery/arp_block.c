@@ -19,6 +19,7 @@
 #include "storage.h"
 #include "platform.h"
 #include "raw_inject.h"
+#include "device_addr.h"
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -240,42 +241,18 @@ static int block_resolve_mac(const char *ip, unsigned char *mac_out, const char 
     return result;
 }
 
-/* IPv6 NDP Unsolicited Neighbor Advertisement (RFC 4861) black-hole / restore frame */
-static void block_send_ndp_na(int raw_fd, const char *iface,
-                              const unsigned char *eth_src,
-                              const unsigned char *dst_mac,
-                              const char *target_ipv6,
-                              const unsigned char *ll_mac) {
-    struct in6_addr tgt;
-    if (!target_ipv6 || inet_pton(AF_INET6, target_ipv6, &tgt) != 1) return;
-    /* All-nodes link-local multicast destination ff02::1 (Ethernet 33:33:00:00:00:01) or unicast dst_mac */
-    unsigned char dmac[6] = { 0x33, 0x33, 0x00, 0x00, 0x00, 0x01 };
-    const char *dst_ip6 = "ff02::1";
-    if (dst_mac && (dst_mac[0] | dst_mac[1] | dst_mac[2] | dst_mac[3] | dst_mac[4] | dst_mac[5])) {
-        memcpy(dmac, dst_mac, 6);
-    }
-
-    /* ICMPv6 NA body: 4-byte flags (O=0x20000000) + 16-byte Target Address + 8-byte TLLA option */
-    unsigned char body[4 + 16 + 8];
-    memset(body, 0, sizeof(body));
-    body[0] = 0x20; /* Override flag */
-    memcpy(body + 4, &tgt, 16);
-    body[20] = 2;   /* Option Type: Target Link-Layer Address */
-    body[21] = 1;   /* Length = 1 (8 bytes) */
-    memcpy(body + 22, ll_mac, 6);
-
-    unsigned char icmp6[4 + sizeof(body)];
-    int il = ri_build_icmpv6(icmp6, (int)sizeof(icmp6), target_ipv6, dst_ip6,
-                             136 /* Neighbor Advertisement */, 0, body, (int)sizeof(body));
+/* One Neighbor Discovery message (RFC 4861) to the Ethernet address dmac. */
+static void block_send_nd(int raw_fd, const char *iface, const unsigned char *eth_src, const unsigned char *dmac,
+                          const char *src6, const char *dst6, int type, const unsigned char *body, int body_len) {
+    unsigned char icmp6[64], frame[14 + 40 + sizeof(icmp6)];
+    const int il = ri_build_icmpv6(icmp6, (int)sizeof(icmp6), src6, dst6, (unsigned char)type, 0, body, body_len);
     if (il < 0) return;
-
-    unsigned char frame[14 + 40 + sizeof(icmp6)];
     memcpy(frame, dmac, 6);
     memcpy(frame + 6, eth_src, 6);
     frame[12] = 0x86; frame[13] = 0xDD;
-    int ip6l = ri_build_ipv6(frame + 14, (int)sizeof(frame) - 14, target_ipv6, dst_ip6, 58, icmp6, il);
-    if (ip6l < 0) return;
-    frame[14 + 7] = 255; /* RFC 4861 requires Hop Limit = 255 for NDP */
+    const int n = ri_build_ipv6(frame + 14, (int)sizeof(frame) - 14, src6, dst6, 58, icmp6, il);
+    if (n < 0) return;
+    frame[14 + 7] = 255;                     /* others are ignored */
 
     struct sockaddr_ll addr;
     memset(&addr, 0, sizeof(addr));
@@ -284,7 +261,86 @@ static void block_send_ndp_na(int raw_fd, const char *iface,
     addr.sll_protocol = htons(ETH_P_IPV6);
     memcpy(addr.sll_addr, dmac, 6);
     addr.sll_halen    = 6;
-    sendto(raw_fd, frame, (size_t)(14 + ip6l), 0, (struct sockaddr *)&addr, sizeof(addr));
+    sendto(raw_fd, frame, (size_t)(14 + n), 0, (struct sockaddr *)&addr, sizeof(addr));
+}
+
+/* "target_ipv6 is at ll_mac", to one device, or to all of them (dst_mac NULL) */
+static void block_send_ndp_na(int raw_fd, const char *iface, const unsigned char *eth_src, const unsigned char *dst_mac,
+                              const char *target_ipv6, const unsigned char *ll_mac, int router) {
+    static const unsigned char all[6] = { 0x33, 0x33, 0, 0, 0, 1 }, none[6];
+    unsigned char body[4 + 16 + 8] = { (unsigned char)(router ? 0xA0 : 0x20) };      /* override what you know */
+    if (!target_ipv6 || inet_pton(AF_INET6, target_ipv6, body + 4) != 1) return;
+    body[20] = 2; body[21] = 1;
+    memcpy(body + 22, ll_mac, 6);
+    block_send_nd(raw_fd, iface, eth_src, dst_mac && memcmp(dst_mac, none, 6) ? dst_mac : all, target_ipv6, "ff02::1", 136, body, (int)sizeof(body));
+}
+
+/* ---- IPv6 ----
+ * A device has a handful of IPv6 addresses and changes them daily. Whoever cuts or limits its IPv4
+ * address only, leaves the other door open. What it needs for IPv6 is one thing: a router. */
+#define ROUTERS 6
+typedef struct { char ll[46]; int gateway; } Router6;      /* gateway: has the MAC address we know */
+
+static int router6_add(Router6 *r, int n, const char *ll, int gateway) {
+    for (int i = 0; i < n; i++)
+        if (!strcmp(r[i].ll, ll)) { r[i].gateway |= gateway; return n; }
+    if (n < ROUTERS) { snprintf(r[n].ll, sizeof(r[n].ll), "%s", ll); r[n++].gateway = gateway; }
+    return n;
+}
+
+static int router6_list(Router6 out[ROUTERS], const char *iface, const char *gw_mac_str, const unsigned char gw_mac[6], int gw_ok) {
+    int n = 0;
+    if (gw_ok) {
+        char seen[DEVADDR_LIST][46], guess[46];
+        const int k = devaddr_list(gw_mac_str, seen);
+        for (int i = 0; i < k; i++) if (!strncasecmp(seen[i], "fe80:", 5)) n = router6_add(out, n, seen[i], 1);
+        const unsigned char e[16] = { 0xfe, 0x80, 0, 0, 0, 0, 0, 0, (unsigned char)(gw_mac[0] ^ 2), gw_mac[1], gw_mac[2], 0xff, 0xfe, gw_mac[3], gw_mac[4], gw_mac[5] };
+        if (inet_ntop(AF_INET6, e, guess, sizeof(guess))) n = router6_add(out, n, guess, 1);
+    }
+    FILE *f = fopen("/proc/net/ipv6_route", "re");
+    char line[256];
+    while (f && fgets(line, sizeof(line), f)) {
+        char dst[40], via[40], dev[33];
+        unsigned plen;
+        if (sscanf(line, "%39s %x %*s %*s %39s %*s %*s %*s %*s %32s", dst, &plen, via, dev) != 4 || plen || strcmp(dev, iface) || strncmp(via, "fe80", 4)) continue;
+        unsigned char a[16];
+        for (int i = 0; i < 16; i++) { unsigned v = 0; sscanf(via + 2 * i, "%2x", &v); a[i] = (unsigned char)v; }
+        char text[46];
+        if (inet_ntop(AF_INET6, a, text, sizeof(text))) n = router6_add(out, n, text, 0);
+    }
+    if (f) fclose(f);
+    return n;
+}
+
+/* To one device: "I am no longer a router" (lifetime 0). It forgets the way at once and takes
+ * IPv4, as it would when a provider has no IPv6. Addresses and neighbours stay. */
+static void router6_off(int raw_fd, const char *iface, const unsigned char *eth_src, const unsigned char mac[6], const Router6 *r, int n) {
+    static const unsigned char body[12];
+    for (int i = 0; i < n; i++) block_send_nd(raw_fd, iface, eth_src, mac, r[i].ll, "ff02::1", 134, body, (int)sizeof(body));
+}
+
+/* "Which routers are there?" from nobody: the answer goes to all, also to those who forgot. */
+static void router6_ask(int raw_fd, const char *iface, const unsigned char *eth_src) {
+    static const unsigned char routers[6] = { 0x33, 0x33, 0, 0, 0, 2 }, body[4];
+    block_send_nd(raw_fd, iface, eth_src, routers, "::", "ff02::2", 133, body, (int)sizeof(body));
+}
+
+#define ONLY4_MAX 1024
+#define ONLY4_MS  2500
+static unsigned char g_only4[ONLY4_MAX][6];
+static int           g_only4_n, g_ask_router;
+
+/* The IPv6 side of a block by IPv4 address. off: to a dead end, or back to the truth. */
+static void block_ipv6(int raw_fd, const BlockEntry *e, const char *iface, const unsigned char *eth_src, const unsigned char *gw_mac,
+                       const unsigned char *dead, int off, const Router6 *r, int n) {
+    char mac[MAX_MAC_LEN], own[DEVADDR_LIST][46];
+    if (off) router6_off(raw_fd, iface, eth_src, e->target_mac, r, n);
+    for (int i = 0; i < n; i++)      /* who has the route by hand does not listen to the above */
+        if (r[i].gateway) block_send_ndp_na(raw_fd, iface, eth_src, e->target_mac, r[i].ll, off ? dead : gw_mac, 1);
+    block_mac_to_str(e->target_mac, mac, sizeof(mac));
+    const int k = devaddr_list(mac, own);
+    for (int i = 0; i < k; i++)
+        if (strncasecmp(own[i], "fe80:", 5)) block_send_ndp_na(raw_fd, iface, eth_src, gw_mac, own[i], off ? dead : e->target_mac, 0);
 }
 
 /* Slot indeksine göre tekil bogus (ölü) MAC üret */
@@ -309,7 +365,7 @@ static void block_poison(int raw_fd, int slot, const BlockEntry *e,
 
     if (e->is_ipv6) {
         /* IPv6 NDP black-hole: poison gateway/LAN neighbor cache for target IPv6 -> bogus MAC */
-        block_send_ndp_na(raw_fd, iface, eth_src, gw_mac_valid ? gw_mac : NULL, e->ip, bogus);
+        block_send_ndp_na(raw_fd, iface, eth_src, gw_mac_valid ? gw_mac : NULL, e->ip, bogus, 0);
         return;
     }
 
@@ -332,7 +388,7 @@ static void block_restore(int raw_fd, const BlockEntry *e,
                           const char *gw_ip) {
     if (e->is_ipv6) {
         if (e->mac_valid)
-            block_send_ndp_na(raw_fd, iface, eth_src, gw_mac_valid ? gw_mac : NULL, e->ip, e->target_mac);
+            block_send_ndp_na(raw_fd, iface, eth_src, gw_mac_valid ? gw_mac : NULL, e->ip, e->target_mac, 0);
         return;
     }
     if (!e->mac_valid) return;
@@ -403,6 +459,13 @@ static void *arp_block_worker(void *arg) {
             }
         }
 
+        static long long last6;
+        Router6 r6[ROUTERS];
+        int want6 = g_ask_router, n6 = 0;
+        for (int i = 0; i < ARP_BLOCK_MAX_BLOCKED && !want6; i++) want6 = g_entries[i].restore_pending;
+        const int round6 = now - last6 >= ONLY4_MS;
+        if (want6 || round6) n6 = router6_list(r6, g_iface, g_gateway_mac_str, g_gateway_mac, g_gateway_mac_valid);
+
         /* --- Restore beklemede olan slotları gerçek eşleşmelerle onar --- */
         for (int i = 0; i < ARP_BLOCK_MAX_BLOCKED; i++) {
             BlockEntry *e = &g_entries[i];
@@ -410,7 +473,22 @@ static void *arp_block_worker(void *arg) {
             for (int r = 0; r < BLOCK_RESTORE_COUNT && raw_fd >= 0; r++)
                 block_restore(raw_fd, e, g_iface, g_local_mac,
                               g_gateway_mac, g_gateway_mac_valid, g_gateway_ip);
+            if (!e->is_ipv6 && e->mac_valid && g_gateway_mac_valid)
+                for (int r = 0; r < BLOCK_RESTORE_COUNT; r++) block_ipv6(raw_fd, e, g_iface, g_local_mac, g_gateway_mac, NULL, 0, r6, n6);
+            g_ask_router = 1;
             memset(e, 0, sizeof(*e));
+        }
+        if (g_ask_router && g_local_mac_valid) { router6_ask(raw_fd, g_iface, g_local_mac); g_ask_router = 0; }
+        if (round6 && g_local_mac_valid) {
+            last6 = now;
+            for (int i = 0; i < g_only4_n; i++) router6_off(raw_fd, g_iface, g_local_mac, g_only4[i], r6, n6);
+            for (int i = 0; i < ARP_BLOCK_MAX_BLOCKED; i++) {
+                const BlockEntry *e = &g_entries[i];
+                unsigned char dead[6];
+                if (!e->active || e->is_ipv6 || !e->mac_valid || !g_gateway_mac_valid) continue;
+                block_bogus_mac(i, dead);
+                block_ipv6(raw_fd, e, g_iface, g_local_mac, g_gateway_mac, dead, 1, r6, n6);
+            }
         }
 
         /* --- Zehirleme (her hedef kendi periyodunda) --- */
@@ -481,14 +559,22 @@ static void *arp_block_worker(void *arg) {
     int raw_fd = g_raw_fd;
     if (raw_fd >= 0) {
         platform_mutex_lock(&g_lock);
+        Router6 r6[ROUTERS];
+        const int n6 = router6_list(r6, g_iface, g_gateway_mac_str, g_gateway_mac, g_gateway_mac_valid);
+        int ask = g_only4_n > 0 || g_ask_router;
         for (int i = 0; i < ARP_BLOCK_MAX_BLOCKED; i++) {
             BlockEntry *e = &g_entries[i];
-            if (!e->active || !e->ip[0]) continue;
-            for (int r = 0; r < BLOCK_RESTORE_COUNT; r++)
+            if ((!e->active && !e->restore_pending) || !e->ip[0]) continue;
+            for (int r = 0; r < BLOCK_RESTORE_COUNT; r++) {
                 block_restore(raw_fd, e, g_iface, g_local_mac,
                               g_gateway_mac, g_gateway_mac_valid, g_gateway_ip);
+                if (!e->is_ipv6 && e->mac_valid && g_gateway_mac_valid) block_ipv6(raw_fd, e, g_iface, g_local_mac, g_gateway_mac, NULL, 0, r6, n6);
+            }
+            ask = 1;
             memset(e, 0, sizeof(*e));
         }
+        g_only4_n = g_ask_router = 0;
+        if (ask && g_local_mac_valid) router6_ask(raw_fd, g_iface, g_local_mac);
         platform_mutex_unlock(&g_lock);
         close(raw_fd);
         g_raw_fd = -1;
@@ -646,6 +732,23 @@ int arp_block_set(const char *ip, const char *target_mac, int block) {
         storage_state_put("quarantine", ip, val);
     }
     return rc;
+}
+
+void arp_block_ipv4_only(const char (*macs)[MAX_MAC_LEN], int n) {
+    if (demo_is_active()) return;
+    unsigned char next[ONLY4_MAX][6];
+    int k = 0;
+    for (int i = 0; i < n && k < ONLY4_MAX; i++) k += block_parse_mac(macs[i], next[k]) == 0;
+    block_lock_ensure();
+    platform_mutex_lock(&g_lock);
+    for (int i = 0; i < g_only4_n && !g_ask_router; i++) {      /* somebody gets IPv6 back */
+        int still = 0;
+        for (int j = 0; j < k && !still; j++) still = !memcmp(g_only4[i], next[j], 6);
+        g_ask_router = !still;
+    }
+    memcpy(g_only4, next, (size_t)k * 6);
+    g_only4_n = k;
+    platform_mutex_unlock(&g_lock);
 }
 
 int arp_block_is_blocked(const char *ip) {

@@ -11,6 +11,9 @@ export interface Settings {
   capture_iface?: string;
   whitelabel_company?: string;
   whitelabel_client?: string;
+  /** networks that may open the console, '' = all; only administrators get it */
+  web_allow?: string;
+  your_address?: string;
 }
 
 export interface Card {

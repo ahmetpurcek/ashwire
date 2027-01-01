@@ -46,7 +46,7 @@ export function PolicyDialog({ kind, devices, site = '', onClose }: { kind: 'sit
               <label className="policy-field">
                 Site
                 <input className="input" autoFocus value={domain} onChange={(e) => setDomain(e.target.value)} placeholder="example.com" spellCheck={false} />
-                <small>Its subdomains are blocked as well. It stays until somebody removes it in ARBITER or here.</small>
+                <small>Its subdomains are blocked as well. It stays until somebody removes it in ARBITER or here. An address that other sites use as well stays open, there only the name is blocked.</small>
               </label>
             ) : (
               <>
@@ -76,7 +76,7 @@ export function PolicyDialog({ kind, devices, site = '', onClose }: { kind: 'sit
                     <input className="input" type="number" min={0} value={up} onChange={(e) => setUp(e.target.value)} />
                   </label>
                 </div>
-                <small className="secondary">0 means no limit in that direction.</small>
+                <small className="secondary">0 means no limit in that direction. Meanwhile the device uses IPv4 only, because IPv6 would lead around the limit.</small>
               </>
             )}
             <div className="dialog-footer">

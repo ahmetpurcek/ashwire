@@ -8,6 +8,7 @@ import { Pick } from './parts';
 import { useDeviceActions } from '../../lib/actions';
 import { api } from '../../lib/api';
 import { formatUnixTime } from '../../lib/format';
+import type { Settings } from '../../lib/settings';
 import { PASSWORD_HINT, passwordRules, userNameOk } from '../../lib/password';
 
 export interface UserRow {
@@ -80,8 +81,47 @@ function Add({ onClose }: { onClose: () => void }) {
   );
 }
 
-/** Everybody who may sign in. */
-export function Users({ users, me }: { users: UserRow[]; me: string }) {
+/** Only from these networks the sign-in page opens at all. */
+function From({ settings: s, reload }: { settings: Settings; reload: () => void }) {
+  const act = useDeviceActions(), confirm = useConfirm(), was = s.web_allow ?? '', [list, setList] = useState(was), now = list.trim();
+  async function save(next: string) {
+    if (next && !(await confirm({ title: 'Open the console only from these networks?', effects: [`Allowed: ${next}.`, 'Everybody else gets an error instead of the sign-in page, from the next click on.', 'This computer itself always gets in. Agents and probes are not affected.'], confirmLabel: 'Only these networks' }))) return;
+    if (await act.run(() => api.put('/api/settings', { web_allow: next }), next ? 'Only these networks can open the console' : 'Every network that reaches Ashwire can open the console')) {
+      setList(next);
+      reload();
+    }
+  }
+  return (
+    <section className="panel set-panel" aria-label="Where from">
+      <h3>From which networks</h3>
+      <p className="secondary">{was ? 'The console opens only from the networks below.' : 'Everybody who reaches this computer sees the sign-in page. In a company, only the network of the administrators should.'}</p>
+      <form
+        className="set-line"
+        onSubmit={(e) => {
+          e.preventDefault();
+          void save(now);
+        }}
+      >
+        <label className="policy-field">
+          Networks or addresses, with commas
+          <input className="input" value={list} maxLength={250} onChange={(e) => setList(e.target.value)} placeholder="192.168.10.0/24, 2001:db8:10::/64" spellCheck={false} />
+        </label>
+        <button type="submit" className="btn" disabled={now === was}>
+          Save
+        </button>
+        {was && (
+          <button type="button" className="btn" onClick={() => void save('')}>
+            Allow every network
+          </button>
+        )}
+      </form>
+      <p className="secondary">You are at {s.your_address ?? 'an unknown address'}. A list without you is refused.</p>
+    </section>
+  );
+}
+
+/** Everybody who may sign in, and from where. */
+export function Users({ users, me, settings, reload }: { users: UserRow[]; me: string; settings: Settings; reload: () => void }) {
   const act = useDeviceActions(), confirm = useConfirm(), [add, setAdd] = useState(false), [reset, setReset] = useState('');
   const patch = (body: Record<string, unknown>, done: string) => act.run(() => api.patch('/api/users', body), done);
 
@@ -96,6 +136,7 @@ export function Users({ users, me }: { users: UserRow[]; me: string }) {
   };
 
   return (
+    <div className="set users">
     <section className="panel" aria-label="Users">
       <header className="tab-head">
         <p className="secondary">Everybody who may open this console.</p>
@@ -136,5 +177,7 @@ export function Users({ users, me }: { users: UserRow[]; me: string }) {
       {add && <Add onClose={() => setAdd(false)} />}
       {reset && <Password about={reset} onClose={() => setReset('')} />}
     </section>
+    <From settings={settings} reload={reload} />
+    </div>
   );
 }

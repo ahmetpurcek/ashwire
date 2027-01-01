@@ -47,6 +47,21 @@ export interface Flows {
   last_exporter: string;
   status: string;
 }
+/** A log of Suricata or Zeek that Ashwire follows */
+export interface LogSource {
+  kind: 'suricata' | 'zeek';
+  name: string;
+  path: string;
+  flows: boolean;
+  ok: boolean;
+  status: string;
+  lines: number;
+  alerts: number;
+  repeats: number;
+  connections: number;
+  broken: number;
+  last: number;
+}
 export interface Probe {
   id: number;
   name: string;

@@ -144,6 +144,19 @@ static void rt_sync_contexts(const ScanResults *snap) {
     }
 }
 
+/* Redirection works for IPv4. A device with a limit or a blocked site would simply go on over IPv6. */
+static void rt_close_ipv6(const ScanResults *snap) {
+    char (*macs)[MAX_MAC_LEN] = calloc((size_t)snap->device_count + 1, sizeof(*macs));
+    int n = 0;
+    for (int i = 0; macs && i < snap->device_count; i++) {
+        const Device *d = &snap->devices[i];
+        if (!d->mac[0] || !scope_redirect_active(d->ip)) continue;
+        if (arbiter_has_host_policy(d->ip)) snprintf(macs[n++], MAX_MAC_LEN, "%s", d->mac);
+    }
+    if (macs) arp_block_ipv4_only((const char (*)[MAX_MAC_LEN])macs, n);
+    free(macs);
+}
+
 void engine_runtime_setup_demo(void) {
     if (!demo_is_active()) return;
 
@@ -210,6 +223,7 @@ void engine_runtime_tick(double now_sec) {
             scope_add_many(aips, an, 0);
 
             scope_capture_refresh(snap, 0);
+            rt_close_ipv6(snap);
             if (!demo_is_active()) agent_server_check_silent(snap, now_sec);
             /* After the first AEGIS round, which ends what expired while the engine was off. */
             if (g_last_aegis_ts != 0.0) restore_tick(snap);

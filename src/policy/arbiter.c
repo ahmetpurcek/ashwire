@@ -10,6 +10,8 @@
  * Enjeksiyon raw_inject uzerinden yapilir; test sirasinda sink kancasi ile
  * gercek gonderim engellenir.
  */
+#include "device_addr.h"
+#include "warden.h"
 #include "arbiter.h"
 #include "scope_manager.h"
 #include "arbiter_internal.h"
@@ -83,6 +85,8 @@ static int   dc_test_raw_ok = 0;
  * ================================================================== */
 #define ARB_FW_CHAIN "ASHWIRE_SB"
 #define ARB_FW_MAX   4096
+#define ARB_FW_KEEP_SEC 3600
+#define ARB_FW_LOOK_SEC 1500      /* look again before they expire */
 
 enum { ARB_FW_KIND_IP = 0, ARB_FW_KIND_DNS = 1 };
 
@@ -92,6 +96,8 @@ typedef struct {
     char owner_ip[ARB_IP_LEN];      /* bu kurali ureten ArbiterRule.ip */
     char owner_domain[ARB_DOMAIN_LEN]; /* ureten ArbiterRule.domain */
     int  kind;                     /* ARB_FW_KIND_* */
+    int  fixed;                    /* the rule names the address itself */
+    time_t seen;                   /* last time the site was at this address */
 } DecFwEnt;
 
 static DecFwEnt dc_fw[ARB_FW_MAX];
@@ -130,6 +136,7 @@ static atomic_int      dc_enf_run = 0;
 
 static void dc_prime_resolve(const char *victim, const char *domain,
                              const char *owner_ip, const char *owner_domain);
+static void dc_idle(void);
 
 static void *dc_enf_worker_fn(void *arg) {
     (void)arg;
@@ -137,7 +144,7 @@ static void *dc_enf_worker_fn(void *arg) {
         DcEnfJob job;
         int has = 0;
         pthread_mutex_lock(&dc_enf_mu);
-        while (dc_enf_cnt == 0 && dc_enf_run) {
+        for (int nap = 0; dc_enf_cnt == 0 && dc_enf_run && nap < 10; nap++) {
             struct timespec ts;
             clock_gettime(CLOCK_REALTIME, &ts);
             ts.tv_nsec += 100000000L;
@@ -151,6 +158,7 @@ static void *dc_enf_worker_fn(void *arg) {
             has = 1;
         }
         pthread_mutex_unlock(&dc_enf_mu);
+        if (!has && dc_inited && dc_enf_run) dc_idle();
         if (!has || !dc_inited) continue;
         if (job.op == DC_ENF_RESOLVE) {
             dc_prime_resolve(job.victim, job.target, job.owner_ip, job.owner_domain);
@@ -348,6 +356,13 @@ void arbiter_set_gateway_mac(const unsigned char mac[6]) {
     memcpy(dc_gw_mac, mac, 6);
     dc_gw_mac_valid = 1;
     platform_mutex_unlock(&dc_lock);
+}
+
+int arbiter_is_gateway_mac(const unsigned char mac[6]) {
+    platform_mutex_lock(&dc_lock);
+    const int is = dc_gw_mac_valid && !memcmp(dc_gw_mac, mac, 6);
+    platform_mutex_unlock(&dc_lock);
+    return is;
 }
 
 int arbiter_raw_ready(void) {
@@ -618,6 +633,43 @@ int arbiter_restore_rule(const char *ip, const char *domain, int mode) {
     return idx;
 }
 
+static void dc_prime_one(const ArbiterRule *r) {
+    if (!dc_enabled && !r->over_pause) return;
+    arbiter_fw_prime(r->ip, r->domain);
+    if (!dc_inited) return;
+    /* Removed or paused during the name lookup? */
+    int there = 0, over = 0;
+    platform_mutex_lock(&dc_lock);
+    for (int k = 0; k < dc_rule_count && !there; k++) {
+        there = strcmp(dc_rules[k].ip, r->ip) == 0 && strcmp(dc_rules[k].domain, r->domain) == 0;
+        if (there) over = dc_rules[k].over_pause;
+    }
+    platform_mutex_unlock(&dc_lock);
+    if (!there || (!dc_enabled && !over)) arbiter_fw_unblock_domain(r->ip, r->domain);
+}
+
+/* Nothing to do: look whether the sites are still where they were, one at a time. */
+static void dc_idle(void) {
+    static double sweep, round;
+    static int at;
+    const double now = dc_now();
+    if (demo_is_active() || dc_test_sink) return;
+    if (!sweep) { sweep = now + 60; round = now + ARB_FW_LOOK_SEC; }
+    if (now >= sweep) { sweep = now + 60; arbiter_fw_sweep(time(NULL)); }
+    if (now < round) return;
+    ArbiterRule r;
+    platform_mutex_lock(&dc_lock);
+    const int have = at < dc_rule_count;
+    if (have) r = dc_rules[at++];
+    platform_mutex_unlock(&dc_lock);
+    if (have) { dc_prime_one(&r); return; }
+    at = 0;
+    round = now + ARB_FW_LOOK_SEC;
+    platform_mutex_lock(&dc_fw_lock);
+    dc_primed_count = 0;
+    platform_mutex_unlock(&dc_fw_lock);
+}
+
 void arbiter_prime_rules(atomic_int *stop) {
     if (!dc_inited) return;
     ArbiterRule *copy = calloc(ARB_MAX_RULES, sizeof(*copy));
@@ -626,20 +678,7 @@ void arbiter_prime_rules(atomic_int *stop) {
     int n = dc_inited ? dc_rule_count : 0;
     if (n > 0) memcpy(copy, dc_rules, (size_t)n * sizeof(*copy));
     platform_mutex_unlock(&dc_lock);
-    for (int i = 0; i < n && dc_inited && (!stop || !*stop); i++) {
-        if (!dc_enabled && !copy[i].over_pause) continue;
-        arbiter_fw_prime(copy[i].ip, copy[i].domain);
-        if (!dc_inited) break;
-        /* Removed or paused during the name lookup? */
-        int there = 0, over = 0;
-        platform_mutex_lock(&dc_lock);
-        for (int k = 0; k < dc_rule_count && !there; k++) {
-            there = strcmp(dc_rules[k].ip, copy[i].ip) == 0 && strcmp(dc_rules[k].domain, copy[i].domain) == 0;
-            if (there) over = dc_rules[k].over_pause;
-        }
-        platform_mutex_unlock(&dc_lock);
-        if (!there || (!dc_enabled && !over)) arbiter_fw_unblock_domain(copy[i].ip, copy[i].domain);
-    }
+    for (int i = 0; i < n && dc_inited && (!stop || !*stop); i++) dc_prime_one(&copy[i]);
     free(copy);
 }
 
@@ -1573,6 +1612,20 @@ static int dc_fw_count_key(const char *victim, const char *arg, int kind) {
     return c;
 }
 
+/* "*.site.com" -> "site.com"; 1 = it is an address */
+static int dc_rule_base(const char *rule, char out[ARB_DOMAIN_LEN]) {
+    while (*rule == '*' || *rule == '.') rule++;
+    snprintf(out, ARB_DOMAIN_LEN, "%s", rule);
+    return arbiter_validate_ip(out);
+}
+
+/* Large providers serve thousands of sites from one address: YouTube sits where Google's search
+ * and mail do. Dropping that address takes them all. There, only the name is blocked. */
+static int dc_address_shared(const char *ip, const char *owner_domain) {
+    char base[ARB_DOMAIN_LEN];
+    return owner_domain && !dc_rule_base(owner_domain, base) && ids_address_shared(ip, base);
+}
+
 static void dc_fw_store(const char *victim, const char *arg, int kind,
                         const char *owner_ip, const char *owner_domain) {
     if (dc_fw_count >= ARB_FW_MAX) return;
@@ -1583,7 +1636,12 @@ static void dc_fw_store(const char *victim, const char *arg, int kind,
     strncpy(e->owner_ip, owner_ip ? owner_ip : "*", ARB_IP_LEN - 1);
     strncpy(e->owner_domain, owner_domain ? owner_domain : "*", ARB_DOMAIN_LEN - 1);
     e->kind = kind;
+    e->seen = time(NULL);
+    char base[ARB_DOMAIN_LEN];
+    e->fixed = kind != ARB_FW_KIND_IP || dc_rule_base(e->owner_domain, base);
 }
+
+static void dc_fw_del_at(int i);
 
 int arbiter_fw_block_ip(const char *victim, const char *ip,
                            const char *owner_ip, const char *owner_domain) {
@@ -1602,7 +1660,14 @@ int arbiter_fw_block_ip(const char *victim, const char *ip,
     platform_mutex_lock(&dc_fw_lock);
     if (!dc_fw_ready) arbiter_fw_init_locked();
     if (!dc_fw_ready) { platform_mutex_unlock(&dc_fw_lock); return -1; }
-    if (dc_fw_find_exact(victim, ip, ARB_FW_KIND_IP, owner_ip, owner_domain) >= 0) {
+    const int had = dc_fw_find_exact(victim, ip, ARB_FW_KIND_IP, owner_ip, owner_domain);
+    if (dc_address_shared(ip, owner_domain)) {
+        if (had >= 0) dc_fw_del_at(had);
+        platform_mutex_unlock(&dc_fw_lock);
+        return 1;
+    }
+    if (had >= 0) {
+        dc_fw[had].seen = time(NULL);
         platform_mutex_unlock(&dc_fw_lock);
         return 0;
     }
@@ -1825,6 +1890,17 @@ static void dc_fw_del_at(int i) {
     }
 }
 
+/* A site moves and others move in where it was. An address that nobody saw it at for an hour is
+ * free again, and so is one that turns out to serve others. */
+void arbiter_fw_sweep(time_t now) {
+    if (!dc_inited || !dc_fw_ready) return;
+    platform_mutex_lock(&dc_fw_lock);
+    for (int i = dc_fw_count - 1; i >= 0; i--)
+        if (!dc_fw[i].fixed && (now - dc_fw[i].seen > ARB_FW_KEEP_SEC || dc_address_shared(dc_fw[i].arg, dc_fw[i].owner_domain))) dc_fw_del_at(i);
+    dc_stats.fw_ip_rules = dc_stats.fw_dns_rules = (unsigned long)dc_fw_count;
+    platform_mutex_unlock(&dc_fw_lock);
+}
+
 void arbiter_fw_unblock_domain(const char *owner_ip, const char *owner_domain) {
     if (!dc_inited || !dc_fw_ready) return;
     const char *oip = (owner_ip && owner_ip[0]) ? owner_ip : "*";
@@ -1988,9 +2064,11 @@ void arbiter_observe(const PacketRecord *pkt) {
 
     /* Kural var mi? (SPAN/mirror modunda kurali olan unwatched cihazlar da islenir) */
     ArbiterRule rule;
-    int matched = arbiter_match(victim, pkt->app_domain, &rule);
+    char device[46];                       /* a rule names it by IPv4, also when it uses IPv6 */
+    devaddr_device(victim, device);
+    int matched = arbiter_match(device, pkt->app_domain, &rule);
 
-    if (!arbiter_scope_contains(victim) &&
+    if (!arbiter_scope_contains(device) &&
         !(matched && (scope_capture_policy() == CAPTURE_MIRROR || full_monitor_mirror_suspected())))
         return;
 
@@ -2000,13 +2078,13 @@ void arbiter_observe(const PacketRecord *pkt) {
     /* Gozlem kaydi */
     platform_mutex_lock(&dc_lock);
     /* the address a lookup goes to is the name server, not the site */
-    dc_note_obs(victim, pkt->app_domain, pkt->domain_kind, matched, pkt->domain_kind == DOMAIN_KIND_DNS ? NULL : pkt->dst_ip,
+    dc_note_obs(device, pkt->app_domain, pkt->domain_kind, matched, pkt->domain_kind == DOMAIN_KIND_DNS ? NULL : pkt->dst_ip,
                 dc_obs_method_from_kind(pkt->domain_kind));
     platform_mutex_unlock(&dc_lock);
 
     __sync_fetch_and_add(&dc_stats.observed, 1);
 
-    if (!dc_enabled) matched = dc_match_over_pause(victim, pkt->app_domain, &rule);
+    if (!dc_enabled) matched = dc_match_over_pause(device, pkt->app_domain, &rule);
     if (!matched) return;
 
     int local = dc_is_own_ip(victim);
@@ -2016,12 +2094,12 @@ void arbiter_observe(const PacketRecord *pkt) {
     if (!dc_test_sink) {
         const char *dstip = pkt->dst_ip;
         if (pkt->domain_kind == DOMAIN_KIND_DNS) {
-            dc_enf_enqueue(DC_ENF_RESOLVE, victim, pkt->app_domain, rule.ip, rule.domain);
+            dc_enf_enqueue(DC_ENF_RESOLVE, device, pkt->app_domain, rule.ip, rule.domain);
             if (is_udp)
-                dc_enf_enqueue(DC_ENF_BLOCK_DNS, victim, pkt->app_domain, rule.ip, rule.domain);
+                dc_enf_enqueue(DC_ENF_BLOCK_DNS, device, pkt->app_domain, rule.ip, rule.domain);
         } else if (dstip && dstip[0] && strcmp(dstip, victim) != 0) {
             dc_enf_enqueue(DC_ENF_BLOCK_IP, victim, dstip, rule.ip, rule.domain);
-            dc_enf_enqueue(DC_ENF_RESOLVE, victim, pkt->app_domain, rule.ip, rule.domain);
+            dc_enf_enqueue(DC_ENF_RESOLVE, device, pkt->app_domain, rule.ip, rule.domain);
         }
     }
 

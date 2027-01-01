@@ -6,6 +6,7 @@
  * Tüm erişimler sınır kontrollüdür; bozuk/kısaltılmış kareler sessizce atlanır.
  */
 #include "passive_discovery.h"
+#include "iot_names.h"
 #include <arpa/inet.h>
 #include <ctype.h>
 #include <errno.h>
@@ -226,6 +227,8 @@ static void pd_lower(char *s) {
 /* ==================================================================
  *  HOST TABLOSU (kilit çağıran tarafta tutulur)
  * ================================================================== */
+static IotNames g_pd_names[PASSIVE_MAX_HOSTS];      /* what each host asks the DNS for */
+
 static int pd_find_by_mac(const char *mac) {
     for (int i = 0; i < g_pd_count; i++)
         if (g_pd_hosts[i].mac[0] && strcasecmp(g_pd_hosts[i].mac, mac) == 0)
@@ -258,6 +261,7 @@ static PassiveHost *pd_get(const char *ip4, const char *ip6, const char *mac,
         idx = g_pd_count++;
         memset(&g_pd_hosts[idx], 0, sizeof(PassiveHost));
         g_pd_host_prio[idx] = 0;
+        memset(&g_pd_names[idx], 0, sizeof(g_pd_names[idx]));
     }
     PassiveHost *h = &g_pd_hosts[idx];
     if (mac && pd_mac_text_valid(mac) && !h->mac[0])
@@ -659,9 +663,16 @@ static void pd_mdns_apply_os(PassiveHost *h) {
     if (strstr(sv, "mdns:_adb")) pd_set_os(h, "Android", 3);
     if (strstr(sv, "mdns:_airplay") || strstr(sv, "mdns:_raop") ||
         strstr(sv, "mdns:_companion-link") || strstr(sv, "mdns:_apple-mobdev2") ||
-        strstr(sv, "mdns:_homekit") || strstr(sv, "mdns:_hap.") ||
-        strstr(sv, "mdns:_sleep-proxy"))
+        strstr(sv, "mdns:_homekit") || strstr(sv, "mdns:_sleep-proxy"))
         pd_set_os(h, "Apple/iOS", 2);
+    /* Accessories for HomeKit and Matter are made by everybody but Apple. A computer that only
+     * passes them on has shown what it is by the services above. */
+    if (strstr(sv, "mdns:_matter") || strstr(sv, "mdns:_hue.") || strstr(sv, "mdns:_shelly.") || strstr(sv, "mdns:_esphomelib.") || strstr(sv, "mdns:_miio.") ||
+        strstr(sv, "mdns:_nanoleafapi.") || strstr(sv, "mdns:_wled.") || strstr(sv, "mdns:_ewelink.") ||
+        (strstr(sv, "mdns:_hap.") && !strstr(sv, "mdns:_companion-link") && !strstr(sv, "mdns:_apple-mobdev2")))
+        pd_set_os(h, "IoT", 3);
+    if (strstr(sv, "mdns:_sonos.") || strstr(sv, "mdns:_spotify-connect.") || strstr(sv, "mdns:_amzn-wplay."))
+        pd_set_os(h, "Media", 3);
     if (strstr(sv, "mdns:_googlecast") || strstr(sv, "mdns:_androidtvremote"))
         pd_set_os(h, "Media", 3);
     if (strstr(sv, "mdns:_ipp") || strstr(sv, "mdns:_printer") ||
@@ -1193,6 +1204,25 @@ static void pd_handle_icmpv6(const unsigned char *p, int len, double ts,
     pthread_mutex_unlock(&g_pd_lock);
 }
 
+/* A question for the DNS. Makes no new host and changes no address: through a router come the
+ * questions of other networks, all with its MAC address. */
+static void pd_handle_dns_query(const unsigned char *p, int len, double ts, const char *src4, const char *eth_src) {
+    char name[256];
+    if (len < 17 || (p[2] & 0x80) || pd_u16(p + 4) != 1 || pd_dns_read_name(p, len, 12, name, sizeof(name)) < 0) return;
+    pthread_mutex_lock(&g_pd_lock);
+    const int i = eth_src && eth_src[0] ? pd_find_by_mac(eth_src) : -1;
+    if (i >= 0 && (!src4 || !strcmp(g_pd_hosts[i].ip, src4))) {
+        PassiveHost *h = &g_pd_hosts[i];
+        const char *kind, *maker;
+        iot_names_note(&g_pd_names[i], name, ts);
+        if (iot_names_verdict(&g_pd_names[i], ts, &kind, &maker)) {
+            pd_set_os(h, kind, 3);
+            if (!h->model[0]) snprintf(h->model, sizeof(h->model), "%s", maker);
+        }
+    }
+    pthread_mutex_unlock(&g_pd_lock);
+}
+
 /* ==================================================================
  *  UDP / IPv4 / IPv6 DAĞITIMI
  * ================================================================== */
@@ -1217,6 +1247,8 @@ static void pd_handle_udp(const unsigned char *u, int len, double ts,
         if (src4) pd_handle_nbns(p, plen, ts, src4, eth_src);
     } else if (sport == 5355 || dport == 5355) {
         pd_handle_llmnr(p, plen, ts, src4, src6, eth_src);
+    } else if (dport == 53) {
+        pd_handle_dns_query(p, plen, ts, src4, eth_src);
     }
 }
 

@@ -591,7 +591,7 @@ static void test_phase2_upgrades(void) {
     int retry = 0;
     for (int i = 0; i < 15; i++) {
         char dip[48];
-        snprintf(dip, sizeof(dip), "2001:db8::%x", i + 1);
+        snprintf(dip, sizeof(dip), "2001:db8:%x::1", i + 1);      /* 15 networks */
         int rc = web_auth_login("sprayuser", "WrongPass#1", dip, &sess, &retry);
         assert(rc == -1);
     }

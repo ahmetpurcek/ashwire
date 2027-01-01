@@ -552,6 +552,8 @@ static void apply_passive_host(Device *d, const PassiveHost *h,
     }
     if (h->os_hint[0] && !type_is_informative(d->type)) {
         const char *t = type_from_os_hint(h->os_hint);
+        if (t && !strcmp(t, "Apple/iOS") && h->os_confidence <= 2 && (strstr(h->services, "mdns:_airplay") || strstr(h->services, "mdns:_raop")) &&
+            !vendor_is_generic(d->vendor) && !strcasestr(d->vendor, "apple")) t = "IoT / Media";
         if (t && !(vendor_is_pc_hardware(d->vendor) &&
                    (strcmp(t, "Android") == 0 || strcmp(t, "Mobil") == 0))) {
             set_type(d, t);
@@ -561,8 +563,8 @@ static void apply_passive_host(Device *d, const PassiveHost *h,
     if (!type_is_informative(d->type) && h->services[0]) {
         const char *sv = h->services;
         if (strstr(sv, "mdns:_adb")) set_type(d, "Android");
-        else if (strstr(sv, "mdns:_airplay") || strstr(sv, "mdns:_raop"))
-            set_type(d, "Apple/iOS");
+        else if (strstr(sv, "mdns:_airplay") || strstr(sv, "mdns:_raop"))      /* televisions and speakers speak it, too */
+            set_type(d, vendor_is_generic(d->vendor) || strcasestr(d->vendor, "apple") ? "Apple/iOS" : "IoT / Media");
         else if (strstr(sv, "mdns:_ipp") || strstr(sv, "mdns:_printer") ||
                  strstr(sv, "mdns:_pdl-datastream")) set_type(d, "Printer");
         else if (strstr(sv, "mdns:_rtsp") || strstr(sv, "mdns:_camera") ||
@@ -601,8 +603,9 @@ static void apply_passive_host(Device *d, const PassiveHost *h,
         else if (strcasestr(m, "linux")) set_type(d, "Linux");
     }
     /* Vendor bos/anonimse pasif sinyallerden doldur */
-    if (vendor_is_generic(d->vendor)) {
-        if (h->vendor_class[0] && h->model[0])
+    if (vendor_is_generic(d->vendor) || !strcasecmp(d->vendor, "Espressif Inc.")) {      /* the maker of the chip, not of the lamp */
+        if (!vendor_is_generic(d->vendor)) { if (h->model[0]) set_str(d->vendor, sizeof(d->vendor), h->model); }
+        else if (h->vendor_class[0] && h->model[0])
             set_str(d->vendor, sizeof(d->vendor), h->model);
         else if (h->vendor_class[0])
             set_str(d->vendor, sizeof(d->vendor), h->vendor_class);

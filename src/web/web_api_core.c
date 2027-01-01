@@ -28,6 +28,7 @@
 #include "passive_discovery.h"
 #include "platform.h"
 #include "probe_client.h"
+#include "log_import.h"
 #include "restore.h"
 #include "scope_manager.h"
 #include "sensor_ca.h"
@@ -154,6 +155,12 @@ static const char *device_visibility_source(const Device *d, int mirror_mode) {
 
 /* ==================== Auth & Setup ==================== */
 
+/* Sent to the sign-in address only. It opens nothing, it only tells a known browser from a stranger. */
+static void device_cookie(const char *device, char *out, size_t sz) {
+    out[0] = '\0';
+    if (device[0]) snprintf(out, sz, "Set-Cookie: ashwire_device=%s; HttpOnly; Secure; SameSite=Strict; Path=/api/auth; Max-Age=%d\r\n", device, WEB_DEVICE_TTL_SEC);
+}
+
 static int handle_setup_status(struct mg_connection *conn) {
     /* Without a login: names and addresses of the interfaces are for setup only. */
     if (web_auth_is_configured()) {
@@ -253,7 +260,9 @@ static int handle_setup_init(struct mg_connection *conn, const WebReqCtx *ctx) {
 
     StorageWebSession sess;
     int retry = 0;
-    int lrc = web_auth_login(user ? user : "admin", pass ? pass : "", ctx->client_ip, &sess, &retry);
+    char device[WEB_DEVICE_LEN + 1], remember[256];
+    int lrc = web_auth_login_device(user ? user : "admin", pass ? pass : "", NULL, ctx->client_ip, NULL, &sess, &retry, device);
+    device_cookie(device, remember, sizeof(remember));
     ai_json_free(body);
     if (lrc != 0) return web_send_ok(conn, "Admin created; please log in");
 
@@ -271,10 +280,11 @@ static int handle_setup_init(struct mg_connection *conn, const WebReqCtx *ctx) {
               "HTTP/1.1 200 OK\r\n"
               "Content-Type: application/json; charset=utf-8\r\n"
               "Set-Cookie: ashwire_sid=%s; HttpOnly; Secure; SameSite=Strict; Path=/; Max-Age=%d\r\n"
+              "%s"
               "Content-Length: %zu\r\n"
               WEB_SEC_HEADERS
               "\r\n",
-              sess.sid, WEB_AUTH_SESSION_TTL_SEC, b.len);
+              sess.sid, WEB_AUTH_SESSION_TTL_SEC, remember, b.len);
     mg_write(conn, b.data, b.len);
     ai_buf_free(&b);
     return 200;
@@ -291,8 +301,11 @@ static int handle_auth_login(struct mg_connection *conn, const WebReqCtx *ctx) {
 
     StorageWebSession sess;
     int retry = 0;
-    int rc = web_auth_login_code(user ? user : "", pass ? pass : "", ai_json_obj_str(body, "code"),
-                                 ctx->client_ip, &sess, &retry);
+    char known[160] = "", device[WEB_DEVICE_LEN + 1], remember[256];
+    web_get_cookie(conn, "ashwire_device", known, sizeof(known));
+    int rc = web_auth_login_device(user ? user : "", pass ? pass : "", ai_json_obj_str(body, "code"),
+                                   ctx->client_ip, known, &sess, &retry, device);
+    device_cookie(device, remember, sizeof(remember));
     ai_json_free(body);
 
     if (rc == -2) {
@@ -323,10 +336,11 @@ static int handle_auth_login(struct mg_connection *conn, const WebReqCtx *ctx) {
               "HTTP/1.1 200 OK\r\n"
               "Content-Type: application/json; charset=utf-8\r\n"
               "Set-Cookie: ashwire_sid=%s; HttpOnly; Secure; SameSite=Strict; Path=/; Max-Age=%d\r\n"
+              "%s"
               "Content-Length: %zu\r\n"
               WEB_SEC_HEADERS
               "\r\n",
-              sess.sid, WEB_AUTH_SESSION_TTL_SEC, b.len);
+              sess.sid, WEB_AUTH_SESSION_TTL_SEC, remember, b.len);
     mg_write(conn, b.data, b.len);
     ai_buf_free(&b);
     return 200;
@@ -1778,6 +1792,61 @@ int web_api_handle_core(struct mg_connection *conn, const WebReqCtx *ctx) {
         }
     }
 
+    if (strcmp(u, "/api/sensors/logs") == 0) {
+        if (strcmp(m, "GET") == 0) {
+            LogSource *l = calloc(LOG_IMPORT_MAX, sizeof(*l));
+            if (!l) return web_send_error(conn, 500, "Out of memory");
+            const int n = log_import_list(l, LOG_IMPORT_MAX);
+            AiBuf b;
+            ai_buf_init(&b);
+            ai_buf_append_str(&b, "{\"logs\":[");
+            for (int i = 0; i < n; i++) {
+                if (i) ai_buf_append_char(&b, ',');
+                ai_buf_append_char(&b, '{');
+                int f = 1;
+                web_jb_kv_str(&b, &f, "kind", l[i].kind == LOG_ZEEK ? "zeek" : "suricata");
+                web_jb_kv_str(&b, &f, "name", l[i].name);
+                web_jb_kv_str(&b, &f, "path", l[i].path);
+                web_jb_kv_bool(&b, &f, "flows", l[i].flows);
+                web_jb_kv_bool(&b, &f, "ok", l[i].ok);
+                web_jb_kv_str(&b, &f, "status", l[i].status);
+                web_jb_kv_uint(&b, &f, "lines", l[i].lines);
+                web_jb_kv_uint(&b, &f, "alerts", l[i].alerts);
+                web_jb_kv_uint(&b, &f, "repeats", l[i].repeats);
+                web_jb_kv_uint(&b, &f, "connections", l[i].connections);
+                web_jb_kv_uint(&b, &f, "broken", l[i].broken);
+                web_jb_kv_int(&b, &f, "last", (long long)l[i].last);
+                ai_buf_append_char(&b, '}');
+            }
+            free(l);
+            ai_buf_append_str(&b, "]}");
+            int rc = web_send_buf(conn, 200, &b);
+            ai_buf_free(&b);
+            return rc;
+        }
+        if (strcmp(m, "POST") == 0) {
+            if (!require_admin(conn, ctx)) return 403;
+            if (demo_is_active()) return web_send_error(conn, 400, "Not in the demo network");
+            AiJsonVal *body = web_read_json(conn, 4096);
+            if (!body) return web_send_error(conn, 400, "Invalid JSON");
+            const char *kind = ai_json_obj_str(body, "kind"), *path = ai_json_obj_str(body, "path");
+            char err[200] = "", at[220];
+            const int rc = log_import_add(kind && !strcmp(kind, "zeek") ? LOG_ZEEK : LOG_SURICATA, ai_json_obj_str(body, "name"), path, ai_json_obj_bool(body, "flows", 0), err, sizeof(err));
+            snprintf(at, sizeof(at), "%s", path ? path : "");
+            ai_json_free(body);
+            web_auth_audit(&ctx->session, ctx->client_ip, "sensors.log_add", at, "", rc == 0 ? 200 : 400);
+            return rc == 0 ? web_send_ok(conn, "The log is read from now on") : web_send_error(conn, 400, err);
+        }
+        if (strcmp(m, "DELETE") == 0) {
+            if (!require_admin(conn, ctx)) return 403;
+            char path[220] = "";
+            web_get_query_param(conn, "path", path, sizeof(path));
+            const int gone = log_import_remove(path);
+            web_auth_audit(&ctx->session, ctx->client_ip, "sensors.log_remove", path, "", gone ? 200 : 404);
+            return gone ? web_send_ok(conn, "The log is no longer read") : web_send_error(conn, 404, "There is no such log");
+        }
+    }
+
     if (strncmp(u, "/api/sensors/probes/", 20) == 0 && strcmp(m, "POST") == 0 &&
         strstr(u + 20, "/pcap") != NULL) {
         if (!require_admin(conn, ctx)) return 403;
@@ -2198,6 +2267,12 @@ int web_api_handle_core(struct mg_connection *conn, const WebReqCtx *ctx) {
             }
             web_jb_kv_str(&b, &f, "capture_mode", cm[0] ? cm : "passive");
             web_jb_kv_str(&b, &f, "capture_iface", cif);
+            if (ctx->is_admin) {
+                char nets[1024] = "";
+                ash_settings_get(WEB_ACCESS_SETTING, nets, sizeof(nets));
+                web_jb_kv_str(&b, &f, WEB_ACCESS_SETTING, nets);
+                web_jb_kv_str(&b, &f, "your_address", ctx->client_ip);
+            }
             for (int i = 0; i < 2; i++) {
                 char name[64] = "";
                 ash_settings_get(k_report_names[i], name, sizeof(name));
@@ -2224,9 +2299,21 @@ int web_api_handle_core(struct mg_connection *conn, const WebReqCtx *ctx) {
                 const char *name = ai_json_obj_str(body, k_report_names[i]);
                 if (name && (strlen(name) > 63 || strpbrk(name, "\r\n"))) bad = "Names on reports can have at most 63 characters";
             }
+            const char *nets = ai_json_obj_str(body, WEB_ACCESS_SETTING);
+            char why[160];
+            if (nets && web_access_check(nets, ctx->client_ip, why, sizeof(why)) != 0) bad = why;
             if (bad) {
+                char said[160];
+                snprintf(said, sizeof(said), "%s", bad);
                 ai_json_free(body);
-                return web_send_error(conn, 400, bad);
+                return web_send_error(conn, 400, said);
+            }
+            if (nets) {
+                char line[WEB_ACCESS_MAX + 1];      /* a setting is one line */
+                snprintf(line, sizeof(line), "%s", nets);
+                for (char *c = line; *c; c++) if (strchr("\r\n\t;", *c)) *c = ' ';
+                ash_settings_set(WEB_ACCESS_SETTING, line);
+                web_access_reload();
             }
             for (int i = 0; i < 2; i++) {
                 const char *name = ai_json_obj_str(body, k_report_names[i]);
@@ -2257,7 +2344,7 @@ int web_api_handle_core(struct mg_connection *conn, const WebReqCtx *ctx) {
             }
             /* Which settings, never their values: one of them is a key. */
             static const char *const known[] = { "retention_days", "geoip_online", RESTORE_KEY_BLOCKS, RESTORE_KEY_REDIRECT, FEED_UPDATE_SETTING,
-                                                 TI_KEY_SETTING, "capture_mode", "whitelabel_company", "whitelabel_client" };
+                                                 TI_KEY_SETTING, "capture_mode", "whitelabel_company", "whitelabel_client", WEB_ACCESS_SETTING };
             char what[256] = "";
             for (size_t i = 0, n = 0; i < sizeof(known) / sizeof(known[0]); i++)
                 if (ai_json_obj_get(body, known[i])) n += (size_t)snprintf(what + n, sizeof(what) - n, "%s%s", n ? ", " : "", known[i]);

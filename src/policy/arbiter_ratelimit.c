@@ -52,6 +52,9 @@
 #include <unistd.h>
 #include <limits.h>
 #include <arpa/inet.h>
+#include <net/if_arp.h>
+#include <sys/ioctl.h>
+#include <sys/socket.h>
 
 #define RL_TAG "[ARBITER][RL]"
 
@@ -326,6 +329,32 @@ static void dc_rl_teardown(void) {
     }
 }
 
+/* The device behind an IPv4 address, if it is a neighbour and not the router: behind that address
+ * would be everybody. */
+static int dc_rl_mac(const char *iface, const char *ip, char out[18]) {
+    struct arpreq q;
+    memset(&q, 0, sizeof(q));
+    struct sockaddr_in *a = (struct sockaddr_in *)&q.arp_pa;
+    a->sin_family = AF_INET;
+    snprintf(q.arp_dev, sizeof(q.arp_dev), "%.15s", iface);
+    const int fd = inet_pton(AF_INET, ip, &a->sin_addr) == 1 ? socket(AF_INET, SOCK_DGRAM | SOCK_CLOEXEC, 0) : -1;
+    if (fd < 0) return -1;
+    const int ok = ioctl(fd, SIOCGARP, &q) == 0 && (q.arp_flags & ATF_COM);
+    close(fd);
+    const unsigned char *m = (const unsigned char *)q.arp_ha.sa_data;
+    if (!ok || !(m[0] | m[1] | m[2] | m[3] | m[4] | m[5]) || arbiter_is_gateway_mac(m)) return -1;
+    snprintf(out, 18, "%02x:%02x:%02x:%02x:%02x:%02x", m[0], m[1], m[2], m[3], m[4], m[5]);
+    return 0;
+}
+
+/* All IPv6 of the device goes into the same class: one limit, however many addresses. */
+static void dc_rl_ipv6(const char *tc, const char *dev, const char *parent, unsigned slot, const char *dir, const char *mac, const char *cls) {
+    char prio[16];
+    snprintf(prio, sizeof(prio), "%u", slot + ARB_RL_MAX);
+    dc_tc_cmd(tc, "filter", "del", dev, "parent", parent, "prio", prio, NULL);
+    if (mac) dc_tc_cmd(tc, "filter", "add", dev, "parent", parent, "protocol", "ipv6", "prio", prio, "u32", "match", "ether", dir, mac, "flowid", cls, NULL);
+}
+
 /* ==================================================================
  *   Cekirdek kural kur / sok  (dc_rl_lock tutulur)
  * ================================================================== */
@@ -350,6 +379,8 @@ static int dc_rl_kernel_apply(const char *tc, const char *ipt,
     snprintf(cls_ifb, sizeof(cls_ifb), "2:%u", slot);
     snprintf(prio, sizeof(prio), "%u", slot);
     snprintf(ip_cidr, sizeof(ip_cidr), "%s/%d", r->target_ip, is_v6 ? 128 : 32);
+    char mac[18];
+    const int by_mac = !is_v6 && !is_own && dc_rl_mac(iface, r->target_ip, mac) == 0;
 
     /* Direction mapping:
      * - Remote LAN host (MITM forwarded): egress(LAN) = download (dst=host), ingress(ifb0) = upload (src=host)
@@ -374,6 +405,7 @@ static int dc_rl_kernel_apply(const char *tc, const char *ipt,
                       proto_kw, "prio", prio, "u32", "match", match_kw, egress_dir, ip_cidr,
                       "flowid", cls_lan, NULL) != 0)
             return ARB_RL_ERR_TC;
+        if (by_mac) dc_rl_ipv6(tc, iface, "1:", slot, "dst", mac, cls_lan);
         if (is_own) r->up_eff_kbps = egress_kbps;
         else        r->down_eff_kbps = egress_kbps;
     }
@@ -393,6 +425,7 @@ static int dc_rl_kernel_apply(const char *tc, const char *ipt,
                       "protocol", proto_kw, "prio", prio, "u32", "match", match_kw, ingress_dir,
                       ip_cidr, "flowid", cls_ifb, NULL) != 0)
             return ARB_RL_ERR_IFB;
+        if (by_mac) dc_rl_ipv6(tc, ARB_RL_IFB, "2:", slot, "src", mac, cls_ifb);
         if (is_own) r->down_eff_kbps = ingress_kbps;
         else        r->up_eff_kbps = ingress_kbps;
     }
@@ -420,11 +453,13 @@ static void dc_rl_kernel_clear(const char *tc, const char *ipt,
 
     if (tc && iface && iface[0]) {
         dc_tc_cmd(tc, "filter", "del", iface, "parent", "1:", "prio", prio, NULL);
+        if (arbiter_validate_ipv4(r->target_ip)) dc_rl_ipv6(tc, iface, "1:", slot, NULL, NULL, NULL);
         dc_tc_cmd(tc, "class", "del", iface, "parent", "1:", "classid",
                   cls_lan, NULL);
         if (dc_rl_ifb_ready) {
             dc_tc_cmd(tc, "filter", "del", ARB_RL_IFB, "parent", "2:", "prio",
                       prio, NULL);
+            if (arbiter_validate_ipv4(r->target_ip)) dc_rl_ipv6(tc, ARB_RL_IFB, "2:", slot, NULL, NULL, NULL);
             dc_tc_cmd(tc, "class", "del", ARB_RL_IFB, "parent", "2:",
                       "classid", cls_ifb, NULL);
         }

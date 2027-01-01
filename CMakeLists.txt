@@ -90,6 +90,7 @@ set(ASHWIRE_CORE_SOURCES
     src/discovery/arp_scanner.c
     src/discovery/arp_block.c
     src/discovery/passive_discovery.c
+    src/discovery/iot_names.c
     src/discovery/raw_inject.c
 
     # siphon (packet capture & forensics)
@@ -113,6 +114,7 @@ set(ASHWIRE_CORE_SOURCES
     src/warden/warden_attempts.c
     src/warden/warden_logins.c
     src/warden/warden_web.c
+    src/warden/warden_http.c
     src/warden/device_addr.c
     src/warden/warden_stream.c
     src/warden/behavior.c
@@ -137,6 +139,7 @@ set(ASHWIRE_CORE_SOURCES
     src/sensors/agent_server.c
     src/sensors/flow_collector.c
     src/sensors/probe_client.c
+    src/sensors/log_import.c
 
     # ai (analyst, JSON, local LLM & action tools)
     src/ai/ai_json.c
@@ -360,6 +363,7 @@ if(BUILD_TESTING)
         test_phase4_features
         test_engine_v2
         test_web_plane
+        test_web_access
         test_accounts
         test_faz0_security
         test_faz1_warden_v4
@@ -377,11 +381,14 @@ if(BUILD_TESTING)
         test_audit_fixes
         test_hardening
         test_guard
+        test_http_reader
+        test_log_import
+        test_iot_names
     )
     foreach(t ${ASHWIRE_TESTS})
         add_executable(${t} tests/${t}.c)
         target_compile_options(${t} PRIVATE -UNDEBUG)
-        if(t STREQUAL "test_web_plane" OR t STREQUAL "test_accounts" OR t STREQUAL "test_faz0_security" OR t STREQUAL "test_faz1_warden_v4" OR t STREQUAL "test_faz2_behavioral" OR t STREQUAL "test_faz3_sensors" OR t STREQUAL "test_faz4_soar_ai" OR t STREQUAL "test_phase5_fixes" OR t STREQUAL "test_audit_fixes")
+        if(t STREQUAL "test_web_plane" OR t STREQUAL "test_web_access" OR t STREQUAL "test_accounts" OR t STREQUAL "test_faz0_security" OR t STREQUAL "test_faz1_warden_v4" OR t STREQUAL "test_faz2_behavioral" OR t STREQUAL "test_faz3_sensors" OR t STREQUAL "test_faz4_soar_ai" OR t STREQUAL "test_phase5_fixes" OR t STREQUAL "test_audit_fixes")
             target_link_libraries(${t} PRIVATE ashwire_web ashwire_core)
         else()
             target_link_libraries(${t} PRIVATE ashwire_core)
@@ -409,6 +416,10 @@ if(BUILD_TESTING)
         add_dependencies(test_live_capture ashwire)
         add_test(NAME test_live_capture COMMAND test_live_capture WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR})
         set_tests_properties(test_live_capture PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 120)
+        add_executable(test_live_block tests/test_live_block.c)
+        target_link_libraries(test_live_block PRIVATE ashwire_core)
+        add_test(NAME test_live_block COMMAND test_live_block WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR})
+        set_tests_properties(test_live_block PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 180)
     endif()
 
     # --- Lab: offline behaviour tests on synthetic devices and traffic (tests/lab/README.md) ---

@@ -195,6 +195,8 @@ void ids_process_packet_dlt(int dlt, const PacketRecord *pkt, const uint8_t *raw
 int  ids_writer_start(void);
 void ids_writer_flush(void);
 
+int  ids_address_shared(const char *ip, const char *site);
+
 /* Servers that other devices depend on, learned from the traffic. */
 typedef struct { char ip[46], role[40]; } IdsInfraInfo;
 int ids_infra_list(IdsInfraInfo *out, int max);

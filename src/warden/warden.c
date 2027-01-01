@@ -15,6 +15,7 @@
 #include "warden_attempts.h"
 #include "warden_logins.h"
 #include "warden_web.h"
+#include "warden_http.h"
 #include "warden_stream.h"
 #include "quic_sni.h"
 #include "app_config.h"
@@ -117,6 +118,7 @@ typedef struct {
     uint32_t dhcp_dns;          /* option 6: first name server (0 = none) */
     uint32_t dhcp_relay;        /* the relay it goes through (0 = none) */
     uint16_t vlan;              /* tag of the frame (0 = none) */
+    uint32_t http_stream;       /* HTTP/2: which of the exchanges in this connection */
 } IdsPktInfo;
 
 static int ids_dns_name(const uint8_t *d, int dlen, int off, char *out, int outlen);
@@ -1356,6 +1358,8 @@ void ids_lookup_mitre(const char *sig_name, char *tactic_out, size_t tsz,
         { "Web Scanner", "Reconnaissance", "T1595.002" },
         { "SQL", "Initial Access", "T1190" },
         { "XSS", "Initial Access", "T1190" },
+        { "Request Smuggling", "Initial Access", "T1190" },
+        { "Web Port", "Command and Control", "T1571" },
         { "Path Traversal", "Initial Access", "T1190" },
         { "Shellshock", "Initial Access", "T1190" },
         { "PHP", "Initial Access", "T1190" },
@@ -1373,6 +1377,8 @@ void ids_lookup_mitre(const char *sig_name, char *tactic_out, size_t tsz,
         { "Shellcode", "Execution", "T1203" },
         { "Backdoor Port", "Command and Control", "T1571" },
         { "Meterpreter", "Command and Control", "T1071" },
+        { "Header Flood", "Impact", "T1499" },
+        { "Decompression Bomb", "Impact", "T1499" },
         { "Flood", "Impact", "T1498" },
         { "Broadcast", "Impact", "T1498" },
     };
@@ -2352,6 +2358,23 @@ static void ids_pdns_learn(const IdsPktInfo *pi) {
         if (i == p->n) { if (p->n < 4) p->n++; else { memmove(p->name, p->name + 1, 3 * sizeof(h)); i = 3; } p->name[i] = h; }
     }
     ids_unlock();
+}
+
+/* 1 = the DNS gave this address for sites of somebody else, too. "site": name, or a part of one. */
+int ids_address_shared(const char *ip, const char *site) {
+    char reg[128] = "";
+    const uint32_t a = devaddr_parse(ip);
+    if (!a || devaddr_is_id(a) || !g_ids_initialized) return 0;
+    if (site && !strchr(site, '*')) ids_registrable_domain(site, reg, (int)sizeof(reg));
+    for (char *c = reg; *c; c++) *c = (char)tolower((unsigned char)*c);
+    const uint32_t h = reg[0] ? slotidx_hash_str(reg) : 0;
+    int shared = 0;
+    ids_lock();
+    const IdsPdns *p = ids_pdns_locked(a, 0);
+    if (p && !h) shared = p->n > 1;
+    for (int i = 0; p && h && i < p->n; i++) shared |= p->name[i] != h;
+    ids_unlock();
+    return shared;
 }
 
 static void ids_fastflux_observe(const IdsPktInfo *pi) {
@@ -3866,6 +3889,7 @@ static void ids_ext_engine_init(void) {
     attempts_reset();
     ids_web_forget();
     logins_reset();
+    http_reset();
     wardensig_kerberos_reset();
     wardensig_ja4ssh_reset();
     wardensig_flowbits_reset();
@@ -3917,7 +3941,7 @@ static void ids_web_answers(const IdsPktInfo *pi) {
         IdsWebWait *w = &g_web_wait[i];
         if (!w->used) continue;
         if (now - w->at >= WEB_WAIT_SEC || now < w->at) ids_web_raise(w, 0);
-        else if (status && w->pi.src_ip == pi->dst_ip && w->pi.dst_ip == pi->src_ip && w->pi.src_port == pi->dst_port && w->pi.dst_port == pi->src_port)
+        else if (status && w->pi.src_ip == pi->dst_ip && w->pi.dst_ip == pi->src_ip && w->pi.src_port == pi->dst_port && w->pi.dst_port == pi->src_port && w->pi.http_stream == pi->http_stream)
             ids_web_raise(w, status);
     }
 }
@@ -5848,36 +5872,88 @@ static void ids_attempt_ended(const Attempt *a, int end) {
 }
 
 /* Sign-ins that failed (warden_logins.h). */
-static void ids_check_logins(const IdsPktInfo *pi, double ts) {
-    LoginPacket k = {.src = pi->src_ip, .dst = pi->dst_ip, .sport = pi->src_port, .dport = pi->dst_port, .seq = pi->tcp_seq,
-                     .flags = pi->tcp_flags, .data = pi->payload, .len = pi->payload ? pi->payload_len : 0};
-    LoginFinding f;
-    LoginVerdict v = logins_feed(&k, ts, &f);
-    if (!v || (!g_ids_sandbox_mode && g_local_ip && f.client == g_local_ip)) return;
+static void ids_login_report(const IdsPktInfo *pi, LoginVerdict v, const LoginFinding *f) {
+    if (!v || (!g_ids_sandbox_mode && g_local_ip && f->client == g_local_ip)) return;
     IdsPktInfo who = *pi;
-    who.src_ip = f.client;
-    who.dst_ip = f.server;
-    who.src_port = f.sport;
-    who.dst_port = f.port;
+    who.src_ip = f->client;
+    who.dst_ip = f->server;
+    who.src_port = f->sport;
+    who.dst_port = f->port;
     who.payload = NULL;
     who.payload_len = 0;
-    ids_ip_to_str(f.client, who.src_ip_str, sizeof(who.src_ip_str));
-    ids_ip_to_str(f.server, who.dst_ip_str, sizeof(who.dst_ip_str));
+    ids_ip_to_str(f->client, who.src_ip_str, sizeof(who.src_ip_str));
+    ids_ip_to_str(f->server, who.dst_ip_str, sizeof(who.dst_ip_str));
     char desc[192], when[32];
-    if (f.span >= 7200) snprintf(when, sizeof(when), "%d hours", f.span / 3600);
-    else if (f.span > 120) snprintf(when, sizeof(when), "%d minutes", f.span / 60);
+    if (f->span >= 7200) snprintf(when, sizeof(when), "%d hours", f->span / 3600);
+    else if (f->span > 120) snprintf(when, sizeof(when), "%d minutes", f->span / 60);
     else snprintf(when, sizeof(when), "a minute");
     if (v == LOGINS_BROKEN_IN) {
-        snprintf(desc, sizeof(desc), "%s signed in to %s:%u after %d refused attempts: the password was guessed", who.src_ip_str, who.dst_ip_str, f.port, f.failed);
+        snprintf(desc, sizeof(desc), "%s signed in to %s:%u after %d refused attempts: the password was guessed", who.src_ip_str, who.dst_ip_str, f->port, f->failed);
         ids_raise_alert_ev("Login After Password Guessing", "CRITICAL", SCORE_KRITIK, &who, desc, IDS_EV_CONCLUSIVE | IDS_EV_REPEATED);
         return;
     }
     const int fast = v == LOGINS_GUESSING_FAST;
-    snprintf(desc, sizeof(desc), f.said ? "%s -> %s:%u refused %d sign-ins within %s" : "%s -> %s:%u %d short connections that led to nothing within %s",
-             who.src_ip_str, who.dst_ip_str, f.port, f.failed, when);
-    ids_raise_alert_ev(brute_force_name(f.port), fast ? "CRITICAL" : "HIGH", fast ? SCORE_KRITIK : SCORE_YUKSEK, &who, desc,
-                       IDS_EV_REPEATED | IDS_EV_THRESHOLD_MET | (f.said ? IDS_EV_CONCLUSIVE : IDS_EV_KNOWN_BAD_PORT) |
-                       (ids_ip_is_inside(f.client) ? 0 : IDS_EV_EXTERNAL_SRC));
+    snprintf(desc, sizeof(desc), f->said ? "%s -> %s:%u refused %d sign-ins within %s" : "%s -> %s:%u %d short connections that led to nothing within %s",
+             who.src_ip_str, who.dst_ip_str, f->port, f->failed, when);
+    ids_raise_alert_ev(brute_force_name(f->kind), fast ? "CRITICAL" : "HIGH", fast ? SCORE_KRITIK : SCORE_YUKSEK, &who, desc,
+                       IDS_EV_REPEATED | IDS_EV_THRESHOLD_MET | (f->said ? IDS_EV_CONCLUSIVE : IDS_EV_KNOWN_BAD_PORT) |
+                       (ids_ip_is_inside(f->client) ? 0 : IDS_EV_EXTERNAL_SRC));
+}
+
+static void ids_check_logins(const IdsPktInfo *pi, double ts) {
+    LoginPacket k = {.src = pi->src_ip, .dst = pi->dst_ip, .sport = pi->src_port, .dport = pi->dst_port, .seq = pi->tcp_seq,
+                     .flags = pi->tcp_flags, .data = pi->payload, .len = pi->payload ? pi->payload_len : 0};
+    LoginFinding f;
+    ids_login_report(pi, logins_feed(&k, ts, &f), &f);
+}
+
+/* One message of a web connection, unpacked (warden_http.h). */
+static void ids_http_piece(const HttpPiece *h, void *ctx) {
+    IdsPktInfo pi = *(const IdsPktInfo *)ctx;
+    pi.payload = h->text;
+    pi.payload_len = h->len;
+    pi.http_stream = h->stream;
+    const uint8_t ev = IDS_EV_PAYLOAD_MATCH | IDS_EV_HANDSHAKE_SEEN | (ids_ip_is_inside(pi.src_ip) ? IDS_EV_REPEATED : IDS_EV_EXTERNAL_SRC);
+    if (h->to_server && h->wrong & (HTTP_TWO_LENGTHS | HTTP_ODD_CHUNKED | HTTP_LINE_BREAK))
+        ids_raise_alert_ev("HTTP Request Smuggling", "MEDIUM", SCORE_ORTA, &pi,
+                           h->wrong & HTTP_LINE_BREAK ? "a header line with a line break in it: behind a proxy it becomes two"
+                           : h->wrong & HTTP_TWO_LENGTHS ? "a request that says its length in two ways: a proxy and the server behind it can read it differently"
+                                                         : "\"chunked\" written so that not every server recognises it", ev);
+    if (h->to_server && h->wrong & HTTP_BOMB)
+        ids_raise_alert_ev("HTTP Decompression Bomb", "MEDIUM", SCORE_ORTA, &pi, "a few bytes that unpack to a hundred times their size", ev);
+    if (h->to_server && h->wrong & HTTP_HEADER_FLOOD)
+        ids_raise_alert_ev("HTTP/2 Header Flood", "MEDIUM", SCORE_ORTA, &pi, "header lines without an end: they fill the memory of the server", ev);
+    ids_web_answers(&pi);
+    if (h->to_server) ids_check_cleartext_creds(&pi);
+    else if (h->stream) {
+        LoginFinding f;
+        ids_login_report(&pi, logins_web(pi.dst_ip, pi.src_ip, pi.dst_port, pi.src_port, h->status, ids_now_dbl(), &f), &f);
+    }
+    ids_check_payload_ex(&pi, 1);
+}
+
+static void ids_http_feed(const IdsPktInfo *pi, const uint8_t *d, int n, int how) {
+    HttpKey k;
+    memset(&k, 0, sizeof(k));
+    if (pi->is_ipv6) { memcpy(k.a, pi->src_ip6, 16); memcpy(k.b, pi->dst_ip6, 16); }
+    else { memcpy(k.a, &pi->src_ip, 4); memcpy(k.b, &pi->dst_ip, 4); }
+    k.port_a = pi->src_port;
+    k.port_b = pi->dst_port;
+    http_feed(&k, d, n, how, ids_http_piece, (void *)(uintptr_t)pi);
+}
+
+/* SSH goes through every firewall when it sits on the port of the web. */
+static void ids_check_ssh_place(const IdsPktInfo *pi) {
+    if (!pi->is_tcp || !pi->payload || pi->payload_len < 8 || memcmp(pi->payload, "SSH-", 4) || ids_ip_is_inside(pi->src_ip) == ids_ip_is_inside(pi->dst_ip)) return;
+    const uint16_t p = pi->src_port < pi->dst_port ? pi->src_port : pi->dst_port;
+    if (p != 443 && p != 80 && p != 53) return;
+    IdsPktInfo who = *pi;
+    if (p == pi->src_port) {      /* the server speaks; named is who connected */
+        who.src_ip = pi->dst_ip; who.dst_ip = pi->src_ip; who.src_port = pi->dst_port; who.dst_port = pi->src_port;
+        memcpy(who.src_ip6, pi->dst_ip6, 16); memcpy(who.dst_ip6, pi->src_ip6, 16);
+        snprintf(who.src_ip_str, sizeof(who.src_ip_str), "%s", pi->dst_ip_str); snprintf(who.dst_ip_str, sizeof(who.dst_ip_str), "%s", pi->src_ip_str);
+    }
+    ids_raise_alert_ev("SSH On A Web Port", "MEDIUM", SCORE_ORTA, &who, "an SSH connection over a port that firewalls leave open for the web or for DNS", IDS_EV_PAYLOAD_MATCH | IDS_EV_HANDSHAKE_SEEN | IDS_EV_KNOWN_BAD_PORT);
 }
 
 static void ids_check_rules(const IdsPktInfo *pi) {
@@ -5885,6 +5961,7 @@ static void ids_check_rules(const IdsPktInfo *pi) {
     IdsTracker *t;
     /* ---------- 0. Yeni siniflar: duz metin kimlik bilgisi + DHCP ---------- */
     ids_check_cleartext_creds(pi);
+    ids_check_ssh_place(pi);
     ids_check_dhcp(pi);
 
     /* ---------- 1. ARP Zehirlenmesi (sahte gateway: ARP Reply veya Gratuitous ARP) ---------- */
@@ -6845,6 +6922,7 @@ void ids_cleanup(void) {
     attempts_reset();
     ids_web_forget();
     logins_reset();
+    http_reset();
     wardensig_kerberos_reset();
     wardensig_ja4ssh_reset();
     wardensig_flowbits_reset();
@@ -7099,6 +7177,12 @@ static void ids_process_packet_gated(int dlt, const PacketRecord *pkt,
                                           stream_buf, (int)sizeof(stream_buf),
                                           &stream_len, &tcp_estab, &tcp_overlap);
         pi.tcp_established = tcp_estab;
+        const WstPiece *fresh;
+        int begin, lost;
+        const int fresh_n = warden_stream_new(&fresh, &begin, &lost);
+        for (int i = 0; i < fresh_n || (!i && (begin || lost)); i++)
+            ids_http_feed(&pi, i < fresh_n ? fresh[i].d : NULL, i < fresh_n ? fresh[i].n : 0, i ? 0 : (begin ? HTTP_BEGIN : 0) | (lost ? HTTP_LOST : 0));
+        if (pi.tcp_flags & 0x05) ids_http_feed(&pi, NULL, 0, HTTP_END);
         if (tcp_overlap) {
             char desc[192];
             snprintf(desc, sizeof(desc),
@@ -7212,6 +7296,7 @@ static void ids_process_decrypted_gated(const char *src_ip, const char *dst_ip,
     ids_check_cleartext_creds(&pi);
     ids_check_payload_ex(&pi, 1);
     ids_ext_check(&pi, NULL);
+    ids_http_feed(&pi, payload, payload_len, 0);
 }
 
 void ids_process_decrypted_payload(const char *src_ip, const char *dst_ip,
@@ -7474,7 +7559,7 @@ enum { TAC_RECON, TAC_RESOURCE, TAC_INITIAL, TAC_EXECUTION, TAC_PERSISTENCE, TAC
 static const IdsMitreTacticSpec k_mitre_tactics[IDS_MITRE_TACTIC_COUNT] = {
     { "TA0043", "Reconnaissance", 1 },
     { "TA0042", "Resource Development", 0 },
-    { "TA0001", "Initial Access", 8 },
+    { "TA0001", "Initial Access", 9 },
     { "TA0002", "Execution", 5 },
     { "TA0003", "Persistence", 0 },
     { "TA0004", "Privilege Escalation", 0 },
@@ -7484,9 +7569,9 @@ static const IdsMitreTacticSpec k_mitre_tactics[IDS_MITRE_TACTIC_COUNT] = {
     { "TA0007", "Discovery", 11 },
     { "TA0008", "Lateral Movement", 2 },
     { "TA0009", "Collection", 0 },
-    { "TA0011", "Command and Control", 14 },
+    { "TA0011", "Command and Control", 15 },
     { "TA0010", "Exfiltration", 2 },
-    { "TA0040", "Impact", 4 }
+    { "TA0040", "Impact", 6 }
 };
 
 const char *ids_mitre_tactic_name(int i) {
@@ -9351,6 +9436,7 @@ static void ids_sandbox_exchange(void) {
     slowscan_sandbox_exchange();
     attempts_sandbox_exchange();
     logins_sandbox_exchange();
+    http_sandbox_exchange();
     devaddr_sandbox_exchange();
     behavior_sandbox_exchange();
 }
@@ -9376,6 +9462,7 @@ static void ids_sandbox_release(void) {
     slowscan_sandbox_free();
     attempts_sandbox_free();
     logins_sandbox_free();
+    http_sandbox_free();
     devaddr_sandbox_free();
     behavior_sandbox_free();
 }

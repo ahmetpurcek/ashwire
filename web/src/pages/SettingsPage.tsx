@@ -65,7 +65,7 @@ export function SettingsPage({ status, isAdmin, me, param, onNavigate, onAccount
       {tab === 'ai' && <Ai isAdmin={isAdmin} />}
       {tab === 'tls' && <Certificate status={status} isAdmin={isAdmin} />}
       {tab === 'account' && <Account me={me} onChanged={onAccountChanged} />}
-      {tab === 'users' && users.data && <Users users={users.data.users} me={me.username ?? ''} />}
+      {tab === 'users' && users.data && <Users users={users.data.users} me={me.username ?? ''} settings={s} reload={settings.reload} />}
       {tab === 'log' && <AuditLog />}
     </div>
   );

@@ -100,6 +100,8 @@ void arbiter_cleanup(void);
 /* ---- Ag baglami (siphon tarafindan beslenir) ---- */
 void arbiter_set_iface(const char *iface);      /* ham soketi bu arayuzde acar */
 void arbiter_set_own_mac(const unsigned char mac[6]);
+void arbiter_fw_sweep(time_t now);             /* called by its own thread; for tests */
+int  arbiter_is_gateway_mac(const unsigned char mac[6]);
 void arbiter_set_own_ip(const char *ip);
 void arbiter_set_gateway_mac(const unsigned char mac[6]);
 int  arbiter_raw_ready(void);

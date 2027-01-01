@@ -33,6 +33,7 @@
 #include "ai_llm.h"
 #include "ai_tools.h"
 #include "probe_client.h"
+#include "log_import.h"
 #include "threat_intel.h"
 #include "telemetry_log.h"
 #include "flow_collector.h"
@@ -567,6 +568,7 @@ int main(int argc, char *argv[]) {
     ai_llm_init();
     ai_tools_init();
     probe_client_init();
+    log_import_init();
     telemetry_init();
     flow_collector_init();
     agent_server_init();
@@ -681,6 +683,7 @@ int main(int argc, char *argv[]) {
     agent_server_cleanup();
     flow_collector_cleanup();
     telemetry_cleanup();
+    log_import_cleanup();
     probe_client_cleanup();
     tls_keylog_cleanup();
     ai_analyst_cleanup();

@@ -6,6 +6,9 @@
 #include "demo.h"
 #include "platform.h"
 
+#include <arpa/inet.h>
+#include <netinet/in.h>
+#include <sys/socket.h>
 #include <ctype.h>
 #include <fcntl.h>
 #include <stdio.h>
@@ -34,6 +37,7 @@ typedef struct {
 static BruteSlot        g_bf[BF_SLOTS];
 static BruteSlot        g_totp_bf[TOTP_BF_SLOTS]; /* dedicated table: immune to IP-login flood eviction */
 static BruteSlot        g_user_bf[TOTP_BF_SLOTS]; /* dedicated per-account password-spray table */
+static BruteSlot        g_known_bf[TOTP_BF_SLOTS]; /* browsers that signed in before, and open sessions */
 static char             g_setup_code[WEB_SETUP_CODE_LEN + 1];
 static platform_mutex_t g_auth_lock, g_setup_lock;
 static int              g_auth_lock_init = 0;
@@ -80,26 +84,37 @@ static int random_hex(size_t nbytes, char *out) {
 #endif
 }
 
-static int pbkdf2_hash_password(const char *password, const char *salt_hex, char hash_hex[65]) {
+/* A stored salt is "600000:hex". Without a number it is from the time of 210,000 rounds. */
+#define OLD_ROUNDS 210000
+static int rounds_of(const char *salt) {
+    const int n = strchr(salt, ':') ? atoi(salt) : OLD_ROUNDS;
+    return n >= 1000 && n <= 10000000 ? n : OLD_ROUNDS;
+}
+
+static int pbkdf2_hash_password(const char *password, const char *stored_salt, int rounds, char hash_hex[65]) {
+    const char *colon = strchr(stored_salt, ':'), *salt_hex = colon ? colon + 1 : stored_salt;
     unsigned char salt[32];
     int slen = hex_to_bytes(salt_hex, salt, sizeof(salt));
     if (slen <= 0) return -1;
     unsigned char dk[32];
 #ifdef HAVE_OPENSSL
     if (PKCS5_PBKDF2_HMAC(password, (int)strlen(password),
-                          salt, slen, WEB_AUTH_PBKDF2_ITERS,
+                          salt, slen, rounds,
                           EVP_sha256(), sizeof(dk), dk) != 1)
         return -1;
     bytes_to_hex(dk, sizeof(dk), hash_hex);
     return 0;
 #else
-    (void)password; (void)dk; (void)hash_hex;
+    (void)password; (void)dk; (void)hash_hex; (void)rounds;
     return -1; /* Fail closed without OpenSSL PBKDF2 */
 #endif
 }
 
 static int new_hash(const char *password, char salt_hex[65], char hash_hex[65]) {
-    return random_hex(16, salt_hex) == 0 && pbkdf2_hash_password(password, salt_hex, hash_hex) == 0 ? 0 : -1;
+    char rnd[33];
+    if (random_hex(16, rnd) != 0) return -1;
+    snprintf(salt_hex, 65, "%d:%s", WEB_AUTH_PBKDF2_ITERS, rnd);
+    return pbkdf2_hash_password(password, salt_hex, WEB_AUTH_PBKDF2_ITERS, hash_hex);
 }
 
 static int say(char *err, size_t err_sz, const char *why) {
@@ -310,9 +325,19 @@ int web_auth_reset_admin_password(const char *username, const char *new_password
     return 0;
 }
 
+/* Who has one IPv6 address has the 18 trillion others of its network, too. */
+static const char *bf_place(const char *ip, char out[46]) {
+    struct in6_addr a;
+    if (!strchr(ip, ':') || inet_pton(AF_INET6, ip, &a) != 1 || IN6_IS_ADDR_V4MAPPED(&a)) { snprintf(out, 46, "%.45s", ip); return out; }
+    memset(a.s6_addr + 8, 0, 8);
+    inet_ntop(AF_INET6, &a, out, 46);
+    return out;
+}
+
 static void bf_make_key(const char *ip, const char *user, char *out, size_t sz) {
+    char place[46];
     snprintf(out, sz, "%.45s|%.60s",
-             (ip && ip[0]) ? ip : "unknown",
+             (ip && ip[0]) ? bf_place(ip, place) : "unknown",
              (user && user[0]) ? user : "*");
 }
 
@@ -437,28 +462,111 @@ static void bf_clear_pair(const char *ip, const char *user) {
     platform_mutex_unlock(&g_auth_lock);
 }
 
-/* 0 = right, -1 = wrong, -2 = locked. A right answer does not clear the counter yet. */
-static int check_password(const char *username, const char *password, const char *ip,
+static int known_locked(const char *known, int *retry_after_sec) {
+    auth_lock_ensure();
+    platform_mutex_lock(&g_auth_lock);
+    const int locked = bf_check_table_locked(g_known_bf, TOTP_BF_SLOTS, known, time(NULL), retry_after_sec);
+    platform_mutex_unlock(&g_auth_lock);
+    return locked;
+}
+
+static void known_fail(const char *known) {
+    auth_lock_ensure();
+    platform_mutex_lock(&g_auth_lock);
+    bf_record_table_locked(g_known_bf, TOTP_BF_SLOTS, known, time(NULL), 5, 10, 15);
+    platform_mutex_unlock(&g_auth_lock);
+}
+
+static void known_clear(const char *known) {
+    auth_lock_ensure();
+    platform_mutex_lock(&g_auth_lock);
+    for (int i = 0; i < TOTP_BF_SLOTS; i++)
+        if (!strcmp(g_known_bf[i].key, known)) memset(&g_known_bf[i], 0, sizeof(g_known_bf[i]));
+    platform_mutex_unlock(&g_auth_lock);
+}
+
+/* ---- browsers that signed in before (OWASP, device cookies) ----
+ * "nonce.mac", and the mac binds it to the account and to its password. */
+static int device_mac(const StorageWebUser *u, const char *nonce, char hex[65]) {
+#ifdef HAVE_OPENSSL
+    static char key[65];
+    auth_lock_ensure();
+    platform_mutex_lock(&g_setup_lock);
+    if (!key[0]) {
+        StorageState st;
+        if (storage_state_load("auth", "device_key", &st, 1) == 1 && strlen(st.val) == 64) snprintf(key, sizeof(key), "%s", st.val);
+        else if (random_hex(32, key) == 0) storage_state_put("auth", "device_key", key);
+    }
+    char use[65];
+    memcpy(use, key, sizeof(use));
+    platform_mutex_unlock(&g_setup_lock);
+    char text[260];
+    unsigned char md[32];
+    unsigned n = 0;
+    snprintf(text, sizeof(text), "%s|%.64s|%.32s", u->username, u->pass_salt, nonce);
+    if (!use[0] || !HMAC(EVP_sha256(), use, 64, (const unsigned char *)text, strlen(text), md, &n) || n != 32) return -1;
+    bytes_to_hex(md, 32, hex);
+    return 0;
+#else
+    (void)u; (void)nonce; (void)hex;
+    return -1;
+#endif
+}
+
+static int device_known(const StorageWebUser *u, const char *cookie) {
+    char nonce[33], mac[65];
+    if (!cookie || strlen(cookie) != WEB_DEVICE_LEN || cookie[32] != '.') return 0;
+    snprintf(nonce, sizeof(nonce), "%.32s", cookie);
+    return device_mac(u, nonce, mac) == 0 && const_time_streq(mac, cookie + 33);
+}
+
+static void device_new(const StorageWebUser *u, char out[WEB_DEVICE_LEN + 1]) {
+    char nonce[33], mac[65];
+    out[0] = '\0';
+    if (random_hex(16, nonce) == 0 && device_mac(u, nonce, mac) == 0) snprintf(out, WEB_DEVICE_LEN + 1, "%s.%s", nonce, mac);
+}
+
+/* Right password, old rounds: this is the only moment when it can be made stronger. */
+static void renew_hash(StorageWebUser *u, const char *password) {
+    char salt[65], hash[65];
+    if (rounds_of(u->pass_salt) >= WEB_AUTH_PBKDF2_ITERS) return;
+    if (new_hash(password, salt, hash) != 0 || storage_web_user_update_password(u->username, salt, hash) != 0) return;
+    snprintf(u->pass_salt, sizeof(u->pass_salt), "%s", salt);
+    snprintf(u->pass_hash, sizeof(u->pass_hash), "%s", hash);
+}
+
+/* 0 = right, -1 = wrong, -2 = locked. A right answer does not clear the counter yet.
+ * known: a name for the browser or session that is trusted, or NULL. It has a counter of its own. */
+static int check_password(const char *username, const char *password, const char *ip, const char *known,
                           StorageWebUser *u, int *retry_after_sec) {
     if (retry_after_sec) *retry_after_sec = 0;
-    if (bf_check_locked(ip, username, retry_after_sec)) {
+    if (known ? known_locked(known, retry_after_sec) : bf_check_locked(ip, username, retry_after_sec)) {
         storage_audit_append(username ? username : "unknown", ip, "auth.locked_out", ip, "", 429);
         return -2;
     }
     if (!username || !password || !username[0] || !password[0]) {
-        bf_record_fail(ip, username);
+        known ? known_fail(known) : bf_record_fail(ip, username);
         return -1;
     }
     char calc[65];
     int user_exists = (storage_web_user_get(username, u) == 0);
     if (!user_exists) {
         /* Constant-work dummy hash to mitigate user enumeration timing */
-        pbkdf2_hash_password(password, "00112233445566778899aabbccddeeff", calc);
-    } else if (pbkdf2_hash_password(password, u->pass_salt, calc) == 0 && const_time_streq(calc, u->pass_hash)) {
-        return 0;
+        pbkdf2_hash_password(password, "00112233445566778899aabbccddeeff", WEB_AUTH_PBKDF2_ITERS, calc);
+    } else {
+        const int rounds = rounds_of(u->pass_salt);
+        if (pbkdf2_hash_password(password, u->pass_salt, rounds, calc) == 0 && const_time_streq(calc, u->pass_hash)) {
+            renew_hash(u, password);
+            return 0;
+        }
+        /* as long as for a name that does not exist */
+        if (rounds < WEB_AUTH_PBKDF2_ITERS) pbkdf2_hash_password(password, "00112233445566778899aabbccddeeff", WEB_AUTH_PBKDF2_ITERS - rounds, calc);
     }
-    bf_record_fail(ip, username);
-    if (user_exists) user_bf_record_fail(username);
+    if (known) known_fail(known);
+    else {
+        bf_record_fail(ip, username);
+        if (user_exists) user_bf_record_fail(username);
+    }
     storage_audit_append(username, ip, "auth.login_failed", username, "", 401);
     return -1;
 }
@@ -548,6 +656,11 @@ static int second_factor_ok(const StorageWebUser *u, const char *given) {
     return storage_web_recovery_use(u->username, hex) ? 2 : 0;
 }
 
+static void sessions_end_others(const StorageWebSession *s) {
+    char key[65];
+    if (sha256_hex(s->sid, key) == 0) storage_web_session_delete_others(s->username, key);
+}
+
 static int open_session(const StorageWebUser *u, const char *ip, StorageWebSession *out_session) {
     time_t now = time(NULL);
     StorageWebSession s;
@@ -560,7 +673,9 @@ static int open_session(const StorageWebUser *u, const char *ip, StorageWebSessi
     s.created_at = now;
     s.expires_at = now + WEB_AUTH_SESSION_TTL_SEC;
 
-    if (storage_web_session_create(&s) != 0) return -1;
+    /* A copy of the database must not open the console: it gets the hash of the cookie. */
+    StorageWebSession kept = s;
+    if (sha256_hex(s.sid, kept.sid) != 0 || storage_web_session_create(&kept) != 0) return -1;
     storage_web_user_seen(u->username);
     storage_audit_append(u->username, ip, "auth.login", u->username, "", 200);
     if (out_session) *out_session = s;
@@ -574,9 +689,17 @@ int web_auth_login(const char *username, const char *password, const char *clien
 
 int web_auth_login_code(const char *username, const char *password, const char *code,
                         const char *client_ip, StorageWebSession *out_session, int *retry_after_sec) {
+    return web_auth_login_device(username, password, code, client_ip, NULL, out_session, retry_after_sec, NULL);
+}
+
+int web_auth_login_device(const char *username, const char *password, const char *code, const char *client_ip,
+                          const char *device, StorageWebSession *out_session, int *retry_after_sec, char device_out[WEB_DEVICE_LEN + 1]) {
     const char *ip = (client_ip && client_ip[0]) ? client_ip : "unknown";
     StorageWebUser u;
-    int rc = check_password(username, password, ip, &u, retry_after_sec);
+    char known[40] = "";
+    if (device_out) device_out[0] = '\0';
+    if (device && username && username[0] && storage_web_user_get(username, &u) == 0 && device_known(&u, device)) snprintf(known, sizeof(known), "dev|%.32s", device);
+    int rc = check_password(username, password, ip, known[0] ? known : NULL, &u, retry_after_sec);
     if (rc != 0) return rc;
 
     if (u.totp_secret[0]) {
@@ -587,7 +710,7 @@ int web_auth_login_code(const char *username, const char *password, const char *
         int kind = second_factor_ok(&u, code);
         if (!kind) {
             totp_bf_record_fail(u.username);
-            bf_record_fail(ip, username);
+            known[0] ? known_fail(known) : bf_record_fail(ip, username);
             storage_audit_append(u.username, ip, "auth.code_failed", u.username, "", 401);
             return -4;
         }
@@ -595,7 +718,9 @@ int web_auth_login_code(const char *username, const char *password, const char *
         if (kind == 2) storage_audit_append(u.username, ip, "auth.recovery_code_used", u.username, "", 200);
     }
 
-    bf_clear_pair(ip, username);
+    /* A known browser says nothing about those who are locked out. */
+    known[0] ? known_clear(known) : bf_clear_pair(ip, username);
+    if (device_out) device_new(&u, device_out);
     return open_session(&u, ip, out_session);
 }
 
@@ -604,10 +729,13 @@ int web_auth_login_code(const char *username, const char *password, const char *
 static int confirm_password(const StorageWebSession *s, const char *password, StorageWebUser *u,
                             char *err, size_t err_sz) {
     int wait = 0;
-    int rc = check_password(s->username, password, s->client_ip, u, &wait);
+    char known[40], key[65];
+    if (sha256_hex(s->sid, key) != 0) return say(err, err_sz, "The password could not be checked");
+    snprintf(known, sizeof(known), "ses|%.32s", key);
+    int rc = check_password(s->username, password, s->client_ip, known, u, &wait);
     if (rc == -2) snprintf(err, err_sz, "Too many failed attempts. Try again in %d s", wait);
     else if (rc != 0) snprintf(err, err_sz, "The current password is not right");
-    else bf_clear_pair(s->client_ip, s->username);
+    else known_clear(known);
     return rc;
 }
 
@@ -622,7 +750,7 @@ int web_auth_change_password(const StorageWebSession *s, const char *current, co
     if (weak) return say(err, err_sz, weak);
     if (new_hash(wanted, salt, hash) != 0 || storage_web_user_update_password(s->username, salt, hash) != 0)
         return say(err, err_sz, "The password could not be saved");
-    storage_web_session_delete_others(s->username, s->sid);
+    sessions_end_others(s);
     return 0;
 }
 
@@ -657,7 +785,7 @@ int web_auth_totp_enable(const StorageWebSession *s, const char *password, const
     if (storage_web_totp_set(s->username, secret, (const char (*)[65])hashes, WEB_RECOVERY_CODES) != 0)
         return say(err, err_sz, "Two-step sign-in could not be saved");
     storage_web_totp_use(s->username, step);
-    storage_web_session_delete_others(s->username, s->sid);
+    sessions_end_others(s);
     return 0;
 }
 
@@ -667,7 +795,7 @@ int web_auth_totp_disable(const StorageWebSession *s, const char *password, char
     if (rc != 0) return rc;
     if (storage_web_totp_set(s->username, "", NULL, 0) != 0)
         return say(err, err_sz, "The change could not be saved");
-    storage_web_session_delete_others(s->username, s->sid);
+    sessions_end_others(s);
     return 0;
 }
 
@@ -703,10 +831,12 @@ int web_auth_delete_user(const StorageWebSession *by, const char *username, char
 static int web_auth_verify_session_impl(const char *sid, StorageWebSession *out_session, int allow_slide) {
     if (!sid || strlen(sid) < 32) return -1;
     StorageWebSession s;
-    if (storage_web_session_get(sid, &s) != 0) return -1;
+    char key[65];
+    if (sha256_hex(sid, key) != 0 || storage_web_session_get(key, &s) != 0) return -1;
+    snprintf(s.sid, sizeof(s.sid), "%s", sid);
     time_t now = time(NULL);
     if (s.expires_at < now || (s.created_at > 0 && now - s.created_at > WEB_AUTH_SESSION_ABS_MAX_SEC)) {
-        storage_web_session_delete(sid);
+        storage_web_session_delete(key);
         return -1;
     }
     /* Sliding TTL refresh only on active user HTTP requests, capped by absolute max lifetime */
@@ -715,7 +845,7 @@ static int web_auth_verify_session_impl(const char *sid, StorageWebSession *out_
         if (s.created_at > 0 && next_exp > s.created_at + WEB_AUTH_SESSION_ABS_MAX_SEC)
             next_exp = s.created_at + WEB_AUTH_SESSION_ABS_MAX_SEC;
         s.expires_at = next_exp;
-        storage_web_session_touch(sid, s.expires_at);
+        storage_web_session_touch(key, s.expires_at);
     }
     if (out_session) *out_session = s;
     return 0;
@@ -732,10 +862,12 @@ int web_auth_verify_session_readonly(const char *sid, StorageWebSession *out_ses
 void web_auth_logout(const char *sid, const char *client_ip) {
     if (!sid || !sid[0]) return;
     StorageWebSession s;
-    if (storage_web_session_get(sid, &s) == 0) {
+    char key[65];
+    if (sha256_hex(sid, key) != 0) return;
+    if (storage_web_session_get(key, &s) == 0) {
         storage_audit_append(s.username, client_ip ? client_ip : "", "auth.logout", s.username, "", 200);
     }
-    storage_web_session_delete(sid);
+    storage_web_session_delete(key);
 }
 
 int web_auth_verify_csrf(const StorageWebSession *s, const char *provided_csrf) {

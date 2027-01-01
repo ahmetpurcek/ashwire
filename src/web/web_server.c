@@ -1,6 +1,7 @@
 /*
  * web_server.c — Embedded C11 HTTPS + WebSocket Server (CivetWeb + OpenSSL)
  */
+#include "app_config.h"
 #include "device_addr.h"
 #include "web_server.h"
 #include "web_assets.h"
@@ -12,6 +13,8 @@
 #include "demo.h"
 #include "platform.h"
 
+#include <pthread.h>
+#include <arpa/inet.h>
 #include <ctype.h>
 #include <dlfcn.h>
 #include <fcntl.h>
@@ -150,6 +153,101 @@ void web_get_client_ip(struct mg_connection *conn, char *out, size_t sz) {
         snprintf(out, sz, "%s", ri->remote_addr);
     else
         snprintf(out, sz, "127.0.0.1");
+}
+
+/* ---- who may open the console ----
+ * A list of networks from the settings. Empty: everybody who reaches the port. This computer always. */
+#define WEB_ALLOW_MAX 32
+typedef struct { uint8_t net[16]; int bits; } AllowNet;
+static AllowNet         g_allow[WEB_ALLOW_MAX];
+static int              g_allow_n;
+static pthread_rwlock_t g_allow_lock = PTHREAD_RWLOCK_INITIALIZER;
+
+/* IPv4 as ::ffff:a.b.c.d */
+static int allow_addr(const char *text, uint8_t out[16]) {
+    struct in_addr a4;
+    if (inet_pton(AF_INET6, text, out) == 1) return 6;
+    if (inet_pton(AF_INET, text, &a4) != 1) return 0;
+    memset(out, 0, 10);
+    out[10] = out[11] = 0xff;
+    memcpy(out + 12, &a4, 4);
+    return 4;
+}
+
+static int allow_parse(const char *list, AllowNet *out, char *bad, size_t bad_sz) {
+    char buf[1024];
+    int n = 0;
+    snprintf(buf, sizeof(buf), "%s", list ? list : "");
+    char *save = NULL;
+    for (char *tok = strtok_r(buf, " ,;\t\r\n", &save); tok; tok = strtok_r(NULL, " ,;\t\r\n", &save)) {
+        char one[80], *slash, *end = NULL;
+        snprintf(one, sizeof(one), "%s", tok);
+        if ((slash = strchr(one, '/'))) *slash = '\0';
+        AllowNet a = {.bits = 128};
+        const int kind = allow_addr(one, a.net), most = kind == 4 ? 32 : 128;
+        const long bits = slash ? strtol(slash + 1, &end, 10) : most;
+        if (!kind || n >= WEB_ALLOW_MAX || bits < 1 || bits > most || (slash && (!slash[1] || *end))) {
+            if (bad) snprintf(bad, bad_sz, "%.60s", tok);
+            return -1;
+        }
+        a.bits = (int)bits + (kind == 4 ? 96 : 0);
+        out[n++] = a;
+    }
+    return n;
+}
+
+static int allow_has(const AllowNet *nets, int n, const char *ip) {
+    uint8_t a[16];
+    static const uint8_t self6[16] = {[15] = 1};
+    if (!n) return 1;
+    if (!allow_addr(ip, a)) return 0;
+    if (!memcmp(a, self6, 16)) return 1;
+    static const uint8_t v4[12] = {[10] = 0xff, [11] = 0xff};
+    if (!memcmp(a, v4, 12) && a[12] == 127) return 1;
+    for (int i = 0; i < n; i++) {
+        const int whole = nets[i].bits / 8, rest = nets[i].bits % 8;
+        if (!memcmp(a, nets[i].net, (size_t)whole) && (!rest || !((a[whole] ^ nets[i].net[whole]) >> (8 - rest)))) return 1;
+    }
+    return 0;
+}
+
+int web_access_check(const char *list, const char *client_ip, char *err, size_t err_sz) {
+    AllowNet nets[WEB_ALLOW_MAX];
+    char bad[64] = "";
+    if (list && strlen(list) > WEB_ACCESS_MAX) { snprintf(err, err_sz, "The list can have at most %d characters", WEB_ACCESS_MAX); return -1; }
+    const int n = allow_parse(list, nets, bad, sizeof(bad));
+    if (n < 0) { snprintf(err, err_sz, "This is no address or network: %s", bad); return -1; }
+    if (!allow_has(nets, n, client_ip)) { snprintf(err, err_sz, "Your own address %s is not in the list. You would lock yourself out", client_ip); return -1; }
+    return 0;
+}
+
+void web_access_reload(void) {
+    AllowNet nets[WEB_ALLOW_MAX];
+    char list[1024] = "";
+    ash_settings_get(WEB_ACCESS_SETTING, list, sizeof(list));
+    const int n = allow_parse(list, nets, NULL, 0);
+    pthread_rwlock_wrlock(&g_allow_lock);
+    g_allow_n = n < 0 ? 1 : n;
+    if (n > 0) memcpy(g_allow, nets, sizeof(*nets) * (size_t)n);
+    else if (n < 0) g_allow[0] = (AllowNet){.net = {[15] = 1}, .bits = 128};      /* damaged: this computer only */
+    pthread_rwlock_unlock(&g_allow_lock);
+    if (n < 0) fprintf(stderr, "[WEB] The setting " WEB_ACCESS_SETTING " is damaged: only this computer may open the console\n");
+}
+
+/* Agents and probes sit in any network. They come with a token or a certificate of their own. */
+static int for_sensors(const char *uri) {
+    return !strncmp(uri, "/bootstrap/", 11) || !strcmp(uri, "/api/sensors/pki/enroll") || !strcmp(uri, "/api/sensors/pki/ca.crt");
+}
+
+static int refuse_strangers(struct mg_connection *conn) {
+    char ip[64];
+    web_get_client_ip(conn, ip, sizeof(ip));
+    pthread_rwlock_rdlock(&g_allow_lock);
+    const int ok = allow_has(g_allow, g_allow_n, ip);
+    pthread_rwlock_unlock(&g_allow_lock);
+    const struct mg_request_info *ri = mg_get_request_info(conn);
+    if (ok || (ri && ri->local_uri && for_sensors(ri->local_uri))) return 0;
+    return web_send_error(conn, 403, "This console is not open to your network");
 }
 
 int web_get_cookie(struct mg_connection *conn, const char *name, char *out, size_t sz) {
@@ -709,6 +807,8 @@ int web_server_start(const WebServerConfig *cfg) {
 
     struct mg_callbacks callbacks;
     memset(&callbacks, 0, sizeof(callbacks));
+    callbacks.begin_request = refuse_strangers;      /* pages, API and live channel */
+    web_access_reload();
 
     struct mg_context *ctx = mg_start(&callbacks, NULL, options);
     if (!ctx) {

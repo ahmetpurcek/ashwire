@@ -54,6 +54,10 @@ int  arp_block_set(const char *ip, const char *target_mac, int block);
 
 int  arp_block_is_blocked(const char *ip);
 
+/* These devices get no IPv6 router for now, so that they use IPv4, where a limit or a site block
+ * holds. The whole list each time. Who leaves it has IPv6 again within seconds. */
+void arp_block_ipv4_only(const char (*macs)[MAX_MAC_LEN], int n);
+
 /* Thread-safe snapshot (GUI listesi için) */
 void arp_block_get_snapshot(ArpBlockSnapshot *out);
 

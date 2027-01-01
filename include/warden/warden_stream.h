@@ -30,6 +30,11 @@ int warden_stream_feed(int is_ipv6, const uint8_t src[16], const uint8_t dst[16]
                        time_t now, uint8_t *out_stream, int out_cap, int *out_len,
                        int *out_established, int *out_overlap_evasion);
 
+/* What the last call of warden_stream_feed() added to the stream, in order; valid until the next
+ * call. *begin: a new connection, *lost: a hole was skipped before these bytes. */
+typedef struct { const uint8_t *d; int n; } WstPiece;
+int warden_stream_new(const WstPiece **out, int *begin, int *lost);
+
 /* Holes in connections that were skipped: packets that the capture did not see. */
 uint64_t warden_stream_gaps(void);
 
