@@ -251,6 +251,7 @@ static int headless_run(int argc, char *argv[]) {
     /* Moduller */
     full_monitor_init();
     ids_init();
+    ids_writer_start();
     ids_register_alert_cb(headless_alert_cb, NULL);
 
     /* Izleme kapsami: --scope (liste) oncelikli, yoksa --scope-cidr. */
@@ -552,6 +553,7 @@ int main(int argc, char *argv[]) {
     scanner_init();
     full_monitor_init();
     ids_init();
+    ids_writer_start();
     arbiter_init();
     arp_block_init();
     portscan_init();

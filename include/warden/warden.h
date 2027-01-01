@@ -191,6 +191,17 @@ void ids_process_packet_raw(const PacketRecord *pkt, const uint8_t *raw, int raw
 /* Faz 1: Datalink-bilincli besleme (DLT_EN10MB=1, DLT_LINUX_SLL=113, DLT_LINUX_SLL2=276) */
 void ids_process_packet_dlt(int dlt, const PacketRecord *pkt, const uint8_t *raw, int raw_len);
 /* The same for a frame that came in from the network with the MAC address of this sensor. */
+/* Stores alerts on a thread of its own from now on, until ids_cleanup(). */
+int  ids_writer_start(void);
+void ids_writer_flush(void);
+
+/* Servers that other devices depend on, learned from the traffic. */
+typedef struct { char ip[46], role[40]; } IdsInfraInfo;
+int ids_infra_list(IdsInfraInfo *out, int max);
+int ids_infra_role(const char *ip, char *role, size_t sz);      /* 1 = it is one */
+
+/* After the last packet of a file. */
+void ids_settle(double last_ts);
 void ids_process_forged_dlt(int dlt, const PacketRecord *pkt, const uint8_t *raw, int raw_len);
 /* Faz 1: Cozulmus TLS 1.3/1.2 uygulama verisini WARDEN imza/L7 motoruna besle */
 void ids_process_decrypted_payload(const char *src_ip, const char *dst_ip,
@@ -303,7 +314,8 @@ int  ids_get_incidents_snapshot(IdsIncident *out, int max_count);
 #define IDS_MAX_STORYLINES     64
 #define IDS_STORY_MAX_HOSTS    64      /* one attacker can reach a whole floor */
 #define IDS_STORY_MAX_HOPS     32
-#define IDS_MITRE_TACTIC_COUNT 14
+#define IDS_MITRE_TACTIC_COUNT 15
+const char *ids_mitre_tactic_name(int i);
 
 typedef struct {
     char     src_ip[46];

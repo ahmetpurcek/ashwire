@@ -234,6 +234,36 @@ static void test_warden_ring_snapshot_and_incidents(void) {
     assert(storage_load_alerts(30, NULL, db_recs, 8) == 0);
 }
 
+/* A TGS-REP over TCP: length, [APPLICATION 13] { [5] ticket { [2] service, [3] { [0] etype } } } */
+static int krb_wrap(uint8_t *b, int at, int end, uint8_t tag) {
+    b[at - 2] = tag;
+    b[at - 1] = (uint8_t)(end - at);
+    return at - 2;
+}
+static int krb_ticket(uint8_t *out, const char *service, uint8_t etype) {
+    uint8_t b[120] = {0};
+    const int end = 110, n = (int)strlen(service);
+    int at = end;
+    memset(b + end - 20, 0x5a, 20);                               /* the sealed part */
+    at = krb_wrap(b, krb_wrap(b, end - 20, end, 0x04), end, 0xA2);
+    b[--at] = etype; b[--at] = 1; b[--at] = 2; b[--at] = 3; b[--at] = 0xA0;
+    at = krb_wrap(b, krb_wrap(b, at, end, 0x30), end, 0xA3);
+    const int name_end = at;
+    memcpy(b + at - n, service, (size_t)n);
+    at = krb_wrap(b, at - n, name_end, 0x1B);
+    at = krb_wrap(b, krb_wrap(b, at, name_end, 0x30), name_end, 0xA1);
+    b[--at] = 2; b[--at] = 1; b[--at] = 2; b[--at] = 3; b[--at] = 0xA0;
+    at = krb_wrap(b, krb_wrap(b, at, name_end, 0x30), name_end, 0xA2);
+    at = krb_wrap(b, krb_wrap(b, at, end, 0x30), end, 0x61);
+    at = krb_wrap(b, at, end, 0xA5);
+    at = krb_wrap(b, krb_wrap(b, at, end, 0x30), end, 0x6D);
+    const int len = end - at;
+    out[0] = out[1] = out[2] = 0;
+    out[3] = (uint8_t)len;
+    memcpy(out + 4, b + at, (size_t)len);
+    return len + 4;
+}
+
 static void test_warden_sig_detectors_faz0(void) {
     printf("  [2] FoxIO JA4, TLS SAN 0x30 + coalesced Cert, Exfil/Kerberos cooldown & TCP prefix...\n");
 
@@ -326,19 +356,29 @@ static void test_warden_sig_detectors_faz0(void) {
 
     /* 2d. Kerberos TCP 4-byte length prefix + cooldown across window roll */
     wardensig_kerberos_reset();
-    uint8_t krb_tcp[] = { 0x00, 0x00, 0x00, 0x0C, 0x6C, 0x0A, 0x30, 0x08, 0x02, 0x01, 0x17, 0x00, 0x00, 0x00 };
-    int kk = 0;
+    const uint32_t dc = (192u << 24) | (168u << 16) | (1u << 8) | 5u;
+    int kk = 0, k_hit = 0, k_hit2 = 0;
     char kdesc[160] = "";
-    int k_hit = 0;
-    for (int i = 0; i < 5; i++)
-        k_hit |= wardensig_kerberos_observe(lan_ip, (192u << 24) | (168u << 16) | (1u << 8) | 5u,
-                                            krb_tcp, (int)sizeof(krb_tcp), 100.0 + i, &kk, kdesc, sizeof(kdesc));
+    uint8_t tkt[300];
+    /* Tickets sealed with AES are what every office computer gets. */
+    for (int i = 0; i < 5; i++) {
+        char svc[16];
+        snprintf(svc, sizeof(svc), "sql%d", i);
+        k_hit |= wardensig_kerberos_observe(dc, lan_ip, tkt, krb_ticket(tkt, svc, 18), 100.0 + i, &kk, kdesc, sizeof(kdesc));
+    }
+    assert(k_hit == 0);
+    /* Sealed with RC4, for one service after the other: that is Kerberoasting, and said once. */
+    for (int i = 0; i < 5; i++) {
+        char svc[16];
+        snprintf(svc, sizeof(svc), "sql%d", i);
+        k_hit += wardensig_kerberos_observe(dc, lan_ip, tkt, krb_ticket(tkt, svc, 23), 110.0 + i, &kk, kdesc, sizeof(kdesc));
+    }
     assert(k_hit == 1 && kk == 1);
-    /* Next 10s window (t=120..124) is still inside 120s cooldown -> MUST suppress! */
-    int k_hit2 = 0;
-    for (int i = 0; i < 5; i++)
-        k_hit2 |= wardensig_kerberos_observe(lan_ip, (192u << 24) | (168u << 16) | (1u << 8) | 5u,
-                                             krb_tcp, (int)sizeof(krb_tcp), 120.0 + i, &kk, kdesc, sizeof(kdesc));
+    for (int i = 0; i < 5; i++) {
+        char svc[16];
+        snprintf(svc, sizeof(svc), "web%d", i);
+        k_hit2 |= wardensig_kerberos_observe(dc, lan_ip, tkt, krb_ticket(tkt, svc, 23), 120.0 + i, &kk, kdesc, sizeof(kdesc));
+    }
     assert(k_hit2 == 0);
 }
 

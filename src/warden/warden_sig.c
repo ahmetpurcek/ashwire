@@ -1047,8 +1047,6 @@ static void ws_classtype_map(WsExtRule *r, const char *ct) {
     } else if (strstr(low, "credential-theft")) {
         if (r->score < 0.85) { snprintf(r->sev, sizeof(r->sev), "HIGH"); r->score = 0.85; }
         if (!r->mitre_id[0]) { snprintf(r->mitre_tactic, sizeof(r->mitre_tactic), "Credential Access"); snprintf(r->mitre_id, sizeof(r->mitre_id), "T1110"); }
-    } else if (strstr(low, "policy-violation") || strstr(low, "bad-unknown")) {
-        if (!r->mitre_id[0]) { snprintf(r->mitre_tactic, sizeof(r->mitre_tactic), "Defense Evasion"); snprintf(r->mitre_id, sizeof(r->mitre_id), "T1036"); }
     }
 }
 
@@ -3690,7 +3688,11 @@ int wardensig_ja4ssh_observe(uint32_t src_ip, uint32_t dst_ip,
         if (role_out && role_sz) {
             if (mc >= 500 || ms >= 500)
                 snprintf(role_out, role_sz, "File Transfer (SCP/SFTP)");
-            else if (ms <= 64 && ms > 0 && f->s_pkts > f->c_pkts && f->c_acks > f->s_acks)
+            /* A key pressed in a plain session makes 36 bytes, and 36 come back. Inside a tunnel
+             * everything is wrapped twice: 76 and 76 (FoxIO, JA4SSH). And here it is the server
+             * who types: it sends first, the client echoes. Many small lines from the server
+             * alone are a log file that somebody watches. */
+            else if (mc >= 68 && mc <= 120 && ms == mc && f->c_pkts >= 20 && f->s_pkts >= 20)
                 snprintf(role_out, role_sz, "Reverse Shell / Tunnel");
             else
                 snprintf(role_out, role_sz, "Interactive Shell");
@@ -3740,13 +3742,17 @@ void wardensig_beacon_reset(void) {
  *  RESPONDER (LLMNR / NBT-NS / mDNS zehirleme) + SMB LATERAL
  * ================================================================== */
 
-#define WS_RESP_MAX 64
+#define WS_RESP_MAX   64
+#define WS_RESP_NAMES 8
+#define WS_RESP_SEC   600.0
 
+/* A computer answers for its own name, over and over. A poisoner answers for every name that
+ * somebody asks for. So the different names count, not the answers. */
 typedef struct {
     uint32_t ip;
-    double   first;
-    double   last;
-    int      count;
+    double   first, last;
+    int      n, told;
+    uint32_t name[WS_RESP_NAMES];
 } WsResp;
 
 static WsResp g_resp[3][WS_RESP_MAX];
@@ -3757,9 +3763,64 @@ void wardensig_responder_reset(void) {
     pthread_mutex_unlock(&g_ws_state_lock);
 }
 
-int wardensig_responder_response(uint32_t src_ip, int kind, double ts,
-                                 char *desc, size_t desclen) {
-    if (!src_ip || ts <= 0.0 || kind < 0 || kind > 2) return 0;
+/* One DNS name at p[*at], small letters. Moves *at behind it. */
+static int ws_dns_name(const uint8_t *p, int len, int *at, char *out, int cap) {
+    int o = *at, w = 0, end = -1;
+    for (int hops = 0; o < len && hops < 16;) {
+        int l = p[o];
+        if (!l) { if (end < 0) end = o + 1; break; }
+        if (l >= 0xC0) {
+            if (o + 1 >= len) return 0;
+            if (end < 0) end = o + 2;
+            o = (l & 0x3F) << 8 | p[o + 1];
+            hops++;
+            continue;
+        }
+        if (l > 63 || o + 1 + l > len) return 0;
+        if (w && w < cap - 1) out[w++] = '.';
+        for (int i = 0; i < l && w < cap - 1; i++) out[w++] = (char)tolower(p[o + 1 + i]);
+        o += 1 + l;
+    }
+    out[w] = 0;
+    if (end < 0) return 0;
+    *at = end;
+    return w > 0;
+}
+
+/* The name of a computer that this answer gives an address for; 0 = something else. */
+static int ws_answered_name(int kind, const uint8_t *p, int len, char *out, int cap) {
+    if (len < 13) return 0;
+    if (kind == 1) {                                          /* NetBIOS: 16 letters in half bytes */
+        if (len < 46 || p[12] != 32) return 0;
+        int w = 0, type = (p[43] - 'A') << 4 | (p[44] - 'A');
+        if (type >= 0x1B && type <= 0x1E) return 0;           /* the name of a workgroup: many may */
+        for (int i = 0; i < 15 && w < cap - 1; i++) {
+            int c = (p[13 + 2 * i] - 'A') << 4 | (p[14 + 2 * i] - 'A');
+            if (c <= ' ' || c > 126) break;
+            out[w++] = (char)tolower(c);
+        }
+        out[w] = 0;
+        return w > 0;
+    }
+    int questions = p[4] << 8 | p[5], answers = p[6] << 8 | p[7], at = 12;
+    for (int i = 0; i < questions && i < 4; i++) {
+        if (!ws_dns_name(p, len, &at, out, cap)) return 0;
+        at += 4;
+    }
+    for (int i = 0; i < answers && i < 16; i++) {
+        if (!ws_dns_name(p, len, &at, out, cap) || at + 10 > len) return 0;
+        int type = p[at] << 8 | p[at + 1];
+        if (type == 1 || type == 28) return 1;
+        at += 10 + (p[at + 8] << 8 | p[at + 9]);
+    }
+    return 0;
+}
+
+int wardensig_name_answer(uint32_t src_ip, int kind, const uint8_t *p, int len, double ts,
+                          char *desc, size_t desclen) {
+    static const char *const what[] = {"LLMNR", "NetBIOS", "mDNS"};
+    char name[128];
+    if (!src_ip || ts <= 0.0 || kind < 0 || kind > 2 || !p || !ws_answered_name(kind, p, len, name, sizeof(name))) return 0;
     pthread_mutex_lock(&g_ws_state_lock);
     WsResp *arr = g_resp[kind];
     int slot = -1, empty = -1, oldest = 0;
@@ -3768,27 +3829,25 @@ int wardensig_responder_response(uint32_t src_ip, int kind, double ts,
         if (arr[i].ip == 0 && empty < 0) empty = i;
         if (arr[i].last < arr[oldest].last) oldest = i;
     }
-    if (slot < 0) slot = (empty >= 0) ? empty : oldest;
+    if (slot < 0) slot = empty >= 0 ? empty : oldest;
     WsResp *r = &arr[slot];
-    if (r->ip != src_ip || ts - r->first > 10.0 || ts < r->first) {
-        r->ip = src_ip;
-        r->first = ts;
-        r->count = 0;
-    }
-    r->count++;
+    if (r->ip != src_ip || ts - r->first > WS_RESP_SEC || ts < r->first) *r = (WsResp){.ip = src_ip, .first = ts};
     r->last = ts;
-    int thr = (kind == 2) ? 5 : 3;
-    int hit = (r->count == thr);
+    const uint32_t h = slotidx_hash_str(name);
+    int k = 0;
+    while (k < r->n && r->name[k] != h) k++;
+    const int is_new = k == r->n;
+    if (is_new && r->n < WS_RESP_NAMES) r->name[r->n++] = h;
+    const int proxy = is_new && !strncmp(name, "wpad", 4) && (!name[4] || name[4] == '.');
+    const int need = kind == 2 ? 6 : 3;      /* mDNS: one server may offer several names */
+    const int many = r->n >= need && !r->told;
+    if (many) r->told = 1;
+    const int n = r->n;
     pthread_mutex_unlock(&g_ws_state_lock);
-    if (hit) {
-        const char *what = kind == 0 ? "LLMNR" : (kind == 1 ? "NBT-NS" : "mDNS");
-        if (desc && desclen)
-            snprintf(desc, desclen,
-                     "%s responses %d times in 10s: suspected spoofing/poisoning (Responder)",
-                     what, thr);
-        return 1;
-    }
-    return 0;
+    if (!proxy && !many) return 0;
+    if (proxy) snprintf(desc, desclen, "answers by %s for \"wpad\": it wants to be the proxy of everybody", what[kind]);
+    else snprintf(desc, desclen, "answers by %s for %d different names, lastly \"%.40s\": it wants to be everybody", what[kind], n, name);
+    return 1;
 }
 
 int wardensig_smb_admin_share(const uint8_t *p, int len, char *desc, size_t desclen) {
@@ -3827,9 +3886,17 @@ int wardensig_smb_admin_share(const uint8_t *p, int len, char *desc, size_t desc
  *  isaretler.
  * ================================================================== */
 
+static uint32_t g_home_base, g_home_mask;      /* mask 0: only the private ranges */
+
+void wardensig_set_home_net(uint32_t base, uint32_t mask) {
+    g_home_base = base & mask;
+    g_home_mask = mask;
+}
+
 int wardensig_ip_is_private(uint32_t ip) {
     if (!ip) return 1;
     if (devaddr_is_id(ip)) return devaddr_id_inside(ip);
+    if (g_home_mask && (ip & g_home_mask) == g_home_base) return 1;      /* a university, a provider */
     uint8_t a = (uint8_t)(ip >> 24), b = (uint8_t)(ip >> 16);
     if (a == 0 || a == 10 || a == 127) return 1;
     if (a == 172 && b >= 16 && b <= 31) return 1;
@@ -4328,24 +4395,24 @@ int wardensig_exfil_step(uint32_t src_ip, uint32_t dst_ip, int payload_len,
 
 /* ==================================================================
  *  KERBEROS: AS-REP ROASTING / KERBEROASTING
- *  - TGS-REQ (APPLICATION 12 = 0x6C) icinde RC4-HMAC etype 23 (0x17)
- *    patlamasi: Kerberoasting (ayni istemciden 10 sn'de >=5 istek).
- *  - AS-REP (APPLICATION 11 = 0x6B) icinde etype 23 patlamasi: AS-REP
- *    roasting (ayni istemciye 10 sn'de >=3 yanit).
+ *
+ *  What a client asks for proves nothing: every Windows PC still offers RC4. What counts is the
+ *  ticket that it gets (TGS-REP, AS-REP), for whom and how it is sealed. Somebody who wants to
+ *  crack passwords collects tickets for many services (T1558.003) or many users (T1558.004).
  * ================================================================== */
 
-#define WS_KRB_MAX        64
-#define WS_KRB_WINDOW     10.0
-#define WS_KRB_TGS_THR    5
-#define WS_KRB_ASREP_THR  3
-#define WS_KRB_COOLDOWN   120.0
+#define WS_KRB_MAX    256
+#define WS_KRB_NAMES  40
+#define WS_KRB_SEC    300.0
+#define WS_KRB_RC4    5      /* different services with RC4: one or two old devices are normal */
+#define WS_KRB_ANY    25     /* different services at all: a sign-in needs less than ten */
+#define WS_KRB_USERS  4
 
 typedef struct {
     uint32_t client;
     double   first, last;
-    int      tgs23, asrep23;
-    double   last_alert_tgs, last_alert_asrep;
-    int      used;
+    int      n[3], told[3];                   /* [0] RC4 services, [1] all services, [2] users */
+    uint32_t name[3][WS_KRB_NAMES];
 } WsKrb;
 
 static WsKrb g_krb[WS_KRB_MAX];
@@ -4356,97 +4423,110 @@ void wardensig_kerberos_reset(void) {
     pthread_mutex_unlock(&g_ws_state_lock);
 }
 
-static int ws_krb_has_etype23(const uint8_t *p, int len) {
-    /* KDC-REQ-BODY/KDC-REP icindeki etype INTEGER degerleri 02 01 17
-     * (RC4-HMAC = 23) olarak kodlanir; bounded tarama patlama tespiti icin
-     * yeterli gostergedir. */
-    for (int i = 0; i + 2 < len; i++) {
-        if (p[i] == 0x02 && p[i + 1] == 0x01 && p[i + 2] == 0x17) return 1;
+typedef struct { const uint8_t *p, *end; } WsDer;
+
+/* The next element if it has this tag: *in is what is inside, d moves behind it. */
+static int ws_der(WsDer *d, int tag, WsDer *in) {
+    if (d->end - d->p < 2 || d->p[0] != tag) return 0;
+    const uint8_t *q = d->p + 2;
+    size_t n = d->p[1];
+    if (n & 0x80) {
+        int k = (int)(n & 0x7F);
+        if (k < 1 || k > 3 || d->end - q < k) return 0;
+        for (n = 0; k--; q++) n = n << 8 | *q;
     }
-    return 0;
+    /* A reply over TCP can go on in the next segment. What is needed stands at its beginning. */
+    const uint8_t *e = n > (size_t)(d->end - q) ? d->end : q + n;
+    *in = (WsDer){q, e};
+    d->p = e;
+    return 1;
+}
+
+/* PrincipalName as "service/host" */
+static int ws_krb_name(WsDer d, char *out, size_t cap) {
+    WsDer seq, type, list, names, s;
+    size_t w = 0;
+    if (!ws_der(&d, 0x30, &seq) || !ws_der(&seq, 0xA0, &type) || !ws_der(&seq, 0xA1, &list) || !ws_der(&list, 0x30, &names)) return 0;
+    while (ws_der(&names, 0x1B, &s)) {
+        if (w && w + 1 < cap) out[w++] = '/';
+        for (; s.p < s.end && w + 1 < cap; s.p++) out[w++] = (char)tolower(*s.p);
+    }
+    out[w] = 0;
+    return w > 0;
+}
+
+static int ws_krb_etype(WsDer d) {
+    WsDer seq, e, i;
+    return ws_der(&d, 0x30, &seq) && ws_der(&seq, 0xA0, &e) && ws_der(&e, 0x02, &i) && i.end - i.p == 1 ? *i.p : -1;
+}
+
+/* Remembers the name; the number of different ones. */
+static int ws_krb_note(WsKrb *k, int which, const char *name) {
+    const uint32_t h = slotidx_hash_str(name);
+    for (int i = 0; i < k->n[which]; i++)
+        if (k->name[which][i] == h) return k->n[which];
+    if (k->n[which] < WS_KRB_NAMES) k->name[which][k->n[which]++] = h;
+    return k->n[which];
 }
 
 int wardensig_kerberos_observe(uint32_t src_ip, uint32_t dst_ip,
                                const uint8_t *payload, int len, double ts,
                                int *kind, char *desc, size_t desclen) {
-    if (!payload || len < 8 || ts <= 0.0) return 0;
-    /* Kerberos over TCP (RFC 4120 s7.2.2) prepends a 4-byte big-endian record length */
-    if (len >= 12 && payload[0] == 0x00 &&
-        (payload[4] == 0x6C || payload[4] == 0x6B)) {
-        payload += 4;
-        len -= 4;
+    (void)src_ip;
+    if (!payload || len < 16 || ts <= 0.0 || !dst_ip) return 0;
+    if (payload[0] == 0 && (payload[4] == 0x6B || payload[4] == 0x6D)) { payload += 4; len -= 4; }      /* TCP: length first */
+    const int as = payload[0] == 0x6B;
+    if (!as && payload[0] != 0x6D) return 0;
+
+    /* KDC-REP: [3] realm, [4] user, [5] ticket, [6] the part for the client */
+    WsDer d = {payload, payload + len}, rep, seq, x, t, ticket;
+    char user[96] = "", service[128] = "";
+    int ticket_type = -1, reply_type = -1;
+    if (!ws_der(&d, payload[0], &rep) || !ws_der(&rep, 0x30, &seq)) return 0;
+    for (int tag = 0xA0; tag <= 0xA6; tag++) {
+        if (!ws_der(&seq, tag, &x)) continue;
+        if (tag == 0xA4) ws_krb_name(x, user, sizeof(user));
+        else if (tag == 0xA5 && ws_der(&x, 0x61, &t) && ws_der(&t, 0x30, &ticket)) {
+            WsDer y;
+            for (int u = 0xA0; u <= 0xA3; u++) {
+                if (!ws_der(&ticket, u, &y)) continue;
+                if (u == 0xA2) ws_krb_name(y, service, sizeof(service));
+                else if (u == 0xA3) ticket_type = ws_krb_etype(y);
+            }
+        } else if (tag == 0xA6) reply_type = ws_krb_etype(x);
     }
-    uint8_t atag = payload[0];
-    int is_tgs = (atag == 0x6C);      /* TGS-REQ (APPLICATION 12) */
-    int is_asrep = (atag == 0x6B);    /* AS-REP (APPLICATION 11) */
-    if (!is_tgs && !is_asrep) return 0;
-    if (!ws_krb_has_etype23(payload, len)) return 0;
-    uint32_t client = is_tgs ? src_ip : dst_ip;
-    if (!client) return 0;
+    const int rc4 = (as ? reply_type : ticket_type) == 23;
+    if (as ? !rc4 || !user[0] : !service[0] || !strncmp(service, "krbtgt", 6)) return 0;
 
     pthread_mutex_lock(&g_ws_state_lock);
-    int slot = -1, empty = -1, oldest = -1;
-    for (int i = 0; i < WS_KRB_MAX; i++) {
-        WsKrb *k = &g_krb[i];
-        if (k->used && k->client == client) { slot = i; break; }
-        if (!k->used && empty < 0) empty = i;
-        if (k->used && (oldest < 0 || k->last < g_krb[oldest].last)) oldest = i;
+    WsKrb *k = NULL, *old = &g_krb[0];
+    for (int i = 0; i < WS_KRB_MAX && !k; i++) {
+        if (g_krb[i].client == dst_ip) k = &g_krb[i];
+        else if (g_krb[i].last < old->last) old = &g_krb[i];
     }
-    if (slot < 0) slot = (empty >= 0) ? empty : oldest;
-    if (slot < 0) { pthread_mutex_unlock(&g_ws_state_lock); return 0; }
-    WsKrb *k = &g_krb[slot];
-    if (!k->used || k->client != client || ts - k->first > WS_KRB_WINDOW ||
-        ts < k->first) {
-        double lat = (k->used && k->client == client) ? k->last_alert_tgs : 0;
-        double laa = (k->used && k->client == client) ? k->last_alert_asrep : 0;
-        memset(k, 0, sizeof(*k));
-        k->used = 1;
-        k->client = client;
-        k->first = ts;
-        k->last_alert_tgs = (lat > 0.0 && ts >= lat &&
-                             ts - lat < WS_KRB_COOLDOWN) ? lat : 0.0;
-        k->last_alert_asrep = (laa > 0.0 && ts >= laa &&
-                               ts - laa < WS_KRB_COOLDOWN) ? laa : 0.0;
+    if (!k || ts - k->first > WS_KRB_SEC || ts < k->first) {
+        if (!k) k = old;
+        *k = (WsKrb){.client = dst_ip, .first = ts};
     }
     k->last = ts;
-    int ret = 0, out_kind = 0, out_cnt = 0;
-    double out_dur = ts - k->first;
-    if (is_tgs) {
-        k->tgs23++;
-        if (k->tgs23 == WS_KRB_TGS_THR &&
-            (k->last_alert_tgs <= 0 ||
-             ts - k->last_alert_tgs >= WS_KRB_COOLDOWN)) {
-            k->last_alert_tgs = ts;
-            out_kind = 1;
-            out_cnt = k->tgs23;
-            ret = 1;
-        }
-    } else {
-        k->asrep23++;
-        if (k->asrep23 == WS_KRB_ASREP_THR &&
-            (k->last_alert_asrep <= 0 ||
-             ts - k->last_alert_asrep >= WS_KRB_COOLDOWN)) {
-            k->last_alert_asrep = ts;
-            out_kind = 2;
-            out_cnt = k->asrep23;
-            ret = 1;
-        }
+    int which = -1, n = 0;
+    if (as) { if ((n = ws_krb_note(k, 2, user)) >= WS_KRB_USERS) which = 2; }
+    else {
+        int all = ws_krb_note(k, 1, service);
+        if (rc4 && (n = ws_krb_note(k, 0, service)) >= WS_KRB_RC4) which = 0;
+        else if (all >= WS_KRB_ANY) { which = 1; n = all; }
     }
+    const int say = which >= 0 && !k->told[which];
+    if (say) k->told[which] = 1;
+    const double since = ts - k->first;
     pthread_mutex_unlock(&g_ws_state_lock);
-    if (ret) {
-        if (kind) *kind = out_kind;
-        if (desc && desclen) {
-            if (out_kind == 1)
-                snprintf(desc, desclen,
-                         "TGS-REQ RC4-HMAC (etype 23) burst: %d requests / "
-                         "%.0fs - suspected Kerberoasting", out_cnt, out_dur);
-            else
-                snprintf(desc, desclen,
-                         "AS-REP etype 23 burst: %d replies / %.0fs - "
-                         "suspected AS-REP roasting", out_cnt, out_dur);
-        }
-    }
-    return ret;
+    if (!say) return 0;
+    *kind = which == 2 ? 2 : which == 1 ? 3 : 1;
+    snprintf(desc, desclen,
+             which == 2 ? "got sign-in replies for %d users within %.0fs, sealed with RC4: their passwords can be cracked"
+             : which == 1 ? "got tickets for %d different services within %.0fs: they can be cracked at leisure"
+                          : "got tickets for %d services within %.0fs, sealed with RC4: their passwords can be cracked", n, since);
+    return 1;
 }
 
 /* Detector state that must not be shared between live traffic and a sandbox. */

@@ -696,7 +696,7 @@ static void as_alert_identity_mismatch(const char *peer_ip, const char *host, co
     snprintf(al.severity, sizeof(al.severity), "MEDIUM");
     al.confidence = 80;
     al.direction = IDS_DIR_LATERAL;
-    snprintf(al.mitre_tactic, sizeof(al.mitre_tactic), "Defense Evasion");
+    snprintf(al.mitre_tactic, sizeof(al.mitre_tactic), "Stealth");
     snprintf(al.mitre_id, sizeof(al.mitre_id), "T1036");
     snprintf(al.sensor_id, sizeof(al.sensor_id), "local");
     snprintf(al.description, sizeof(al.description),
@@ -1562,8 +1562,8 @@ static void as_alert_quiet(const AgentQuiet *q, int n) {
     snprintf(al.severity, sizeof(al.severity), "%s", grave ? "HIGH" : "MEDIUM");
     al.confidence = grave ? 75 : 65;
     al.direction = IDS_DIR_LATERAL;
-    snprintf(al.mitre_tactic, sizeof(al.mitre_tactic), "Defense Evasion");
-    snprintf(al.mitre_id, sizeof(al.mitre_id), "T1562.001");
+    snprintf(al.mitre_tactic, sizeof(al.mitre_tactic), "Defense Impairment");
+    snprintf(al.mitre_id, sizeof(al.mitre_id), "T1685");
     snprintf(al.sensor_id, sizeof(al.sensor_id), "local");
     if (many)
         snprintf(al.description, sizeof(al.description),

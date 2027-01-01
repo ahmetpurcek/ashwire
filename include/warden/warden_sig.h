@@ -151,8 +151,9 @@ void wardensig_beacon_reset(void);
 
 /* ---- Responder + SMB ---- */
 void wardensig_responder_reset(void);
-int  wardensig_responder_response(uint32_t src_ip, int kind, double ts,
-                                  char *desc, size_t desclen);
+/* kind: 0 = LLMNR, 1 = NetBIOS, 2 = mDNS. 1 = this device answers for others, too. */
+int  wardensig_name_answer(uint32_t src_ip, int kind, const uint8_t *payload, int len, double ts,
+                           char *desc, size_t desclen);
 int  wardensig_smb_admin_share(const uint8_t *payload, int len,
                                char *desc, size_t desclen);
 
@@ -164,7 +165,8 @@ void wardensig_lock(void);
 void wardensig_unlock(void);
 
 /* ---- Ag sinifi yardimcisi (host-order IP) ---- */
-int  wardensig_ip_is_private(uint32_t ip_host);
+int  wardensig_ip_is_private(uint32_t ip_host);      /* private, or in the network set here */
+void wardensig_set_home_net(uint32_t base, uint32_t mask);
 
 /* ---- TLS sertifika anomalisi (TLS <= 1.2 Certificate) ----
  * Donus: 0 = anomali yok / ayristirilamadi, >0 = anomali bit maskesi:

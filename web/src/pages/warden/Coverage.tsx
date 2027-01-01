@@ -23,7 +23,7 @@ export function Coverage({ alerts, onTactic, onAlert }: { alerts: WardenAlert[];
     return out;
   }, [alerts]);
   if (r.error && !r.data) return <StateView kind="error" title="ATT&CK did not load">{r.error}</StateView>;
-  const d = r.data;
+  const d = r.data, none = [...(seen.get('')?.values() ?? [])];
   if (!d) return null;
   return (
     <div className="ward-scroll">
@@ -47,13 +47,12 @@ export function Coverage({ alerts, onTactic, onAlert }: { alerts: WardenAlert[];
                 </p>
               </div>
               {hits.slice(0, SHOWN).map(({ a, n }) => (
-                <button key={a.sig_name} type="button" className="tactic-hit" onClick={() => onAlert(a.seq)} title={`${a.sig_name}, ${a.mitre_id}. Open the newest`}>
+                <button key={a.sig_name} type="button" className="tactic-hit" onClick={() => onAlert(a.seq)} title={`${[a.sig_name, a.mitre_id].filter(Boolean).join(', ')}. Open the newest`}>
                   <Severity level={levelOf(a)} word={false} />
                   <span>
                     {a.sig_name}
                     <small>
-                      {a.mitre_id}
-                      {n > 1 && `, ${n} times`}
+                      {[a.mitre_id, n > 1 && `${n} times`].filter(Boolean).join(', ')}
                     </small>
                   </span>
                 </button>
@@ -67,6 +66,11 @@ export function Coverage({ alerts, onTactic, onAlert }: { alerts: WardenAlert[];
           );
         })}
       </ol>
+      {none.length > 0 && (
+        <p className="secondary ward-lead">
+          Open alerts that fit no tactic: {none.map(({ a, n }) => (n > 1 ? `${a.sig_name} (${n})` : a.sig_name)).join(', ')}.
+        </p>
+      )}
     </div>
   );
 }

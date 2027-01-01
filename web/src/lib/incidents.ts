@@ -28,7 +28,7 @@ export const STATUS = ['New', 'Reviewing', 'Confirmed', 'False alarm', 'Resolved
 
 /* ATT&CK order: how far an attack has come */
 export const TACTICS = [
-  'Reconnaissance', 'Resource Development', 'Initial Access', 'Execution', 'Persistence', 'Privilege Escalation', 'Defense Evasion',
+  'Reconnaissance', 'Resource Development', 'Initial Access', 'Execution', 'Persistence', 'Privilege Escalation', 'Stealth', 'Defense Impairment',
   'Credential Access', 'Discovery', 'Lateral Movement', 'Collection', 'Command and Control', 'Exfiltration', 'Impact',
 ];
 

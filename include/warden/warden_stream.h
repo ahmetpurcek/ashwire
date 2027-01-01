@@ -30,4 +30,7 @@ int warden_stream_feed(int is_ipv6, const uint8_t src[16], const uint8_t dst[16]
                        time_t now, uint8_t *out_stream, int out_cap, int *out_len,
                        int *out_established, int *out_overlap_evasion);
 
+/* Holes in connections that were skipped: packets that the capture did not see. */
+uint64_t warden_stream_gaps(void);
+
 #endif /* WARDEN_STREAM_H */

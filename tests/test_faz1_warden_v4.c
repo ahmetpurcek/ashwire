@@ -350,6 +350,11 @@ static void test_live_tcp_stream(void) {
     l = build_ipv4_tcp(ip4, sizeof(ip4), "198.51.100.30", "192.168.10.30", 52001, 80,
                        1001 + (uint32_t)strlen(p1), 0x18, (const uint8_t *)p2, (int)strlen(p2));
     feed_dlt(DLT_EN10MB, eth, build_eth_frame(eth, sizeof(eth), smac, dmac, 0x0800, ip4, l));
+    /* What the server makes of it decides how serious it is. */
+    const char *ok = "HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n";
+    l = build_ipv4_tcp(ip4, sizeof(ip4), "192.168.10.30", "198.51.100.30", 80, 52001,
+                       5001, 0x18, (const uint8_t *)ok, (int)strlen(ok));
+    feed_dlt(DLT_EN10MB, eth, build_eth_frame(eth, sizeof(eth), dmac, smac, 0x0800, ip4, l));
     assert(has_alert("SQL"));
 
     /* 3b. Out-of-order TCP segments (seg 2 arrives before seg 1) */
@@ -434,7 +439,7 @@ static void test_ipv6_and_flight_rec(void) {
     feed_dlt(DLT_EN10MB, eth, build_eth_frame(eth, sizeof(eth), rogue_mac, mcast_mac, 0x86DD, ip6, 56));
     assert(has_alert("Rogue DHCPv6 Server"));
 
-    /* 4d. IPv6 TCP SYN Port Scan */
+    /* 4d. IPv6 TCP SYN Port Scan: 22 ports, all of them closed */
     ids_clear_alerts();
     ids_scope_set_allow_all(1);
     inet_pton(AF_INET6, "2001:db8::99", &s6);
@@ -443,11 +448,17 @@ static void test_ipv6_and_flight_rec(void) {
         memset(ip6, 0, 60);
         ip6[0] = 0x60; ip6[5] = 20; ip6[6] = 6; ip6[7] = 64;
         memcpy(ip6 + 8, &s6, 16); memcpy(ip6 + 24, &d6, 16);
-        uint16_t dp = (uint16_t)(100 + (i % 12));
+        uint16_t dp = (uint16_t)(100 + i);
         ip6[40] = 0xC0; ip6[41] = (uint8_t)i;
         ip6[42] = (uint8_t)(dp >> 8); ip6[43] = (uint8_t)(dp & 0xFF);
         ip6[52] = 0x50; ip6[53] = 0x02; /* SYN */
         feed_dlt(DLT_EN10MB, eth, build_eth_frame(eth, sizeof(eth), rogue_mac, legit_mac, 0x86DD, ip6, 60));
+        uint8_t no[60];
+        memcpy(no, ip6, 60);
+        memcpy(no + 8, &d6, 16); memcpy(no + 24, &s6, 16);
+        memcpy(no + 40, ip6 + 42, 2); memcpy(no + 42, ip6 + 40, 2);
+        no[53] = 0x14; /* RST+ACK */
+        feed_dlt(DLT_EN10MB, eth, build_eth_frame(eth, sizeof(eth), legit_mac, rogue_mac, 0x86DD, no, 60));
     }
     assert(has_alert("Rapid TCP SYN Port Scan"));
 
@@ -798,10 +809,10 @@ static void test_ja4_plus_quic_v2_and_tls_bridge(void) {
     char j4ssh[64] = {0}, jrole[48] = {0};
     int emitted = 0;
     for (int i = 0; i < 200; i++) {
-        /* Server sends small 36B keystrokes; client mostly ACKs -> Reverse Shell / Tunnel */
-        int c2s = (i % 3 == 0);
-        int ack = c2s ? 1 : 0;
-        int plen = ack ? 0 : 36;
+        /* The server types (76 bytes), the client echoes (76 bytes) -> Reverse Shell / Tunnel */
+        int c2s = (i % 3 != 1);
+        int ack = (i % 3 == 0);
+        int plen = ack ? 0 : 76;      /* one key and its echo, as OpenSSH sends them */
         if (wardensig_ja4ssh_observe(ip4_host("10.0.0.5"), ip4_host("198.51.100.5"),
                                      54000, 22, c2s, plen, ack,
                                      j4ssh, sizeof(j4ssh), jrole, sizeof(jrole))) {
@@ -862,6 +873,9 @@ static void test_ja4_plus_quic_v2_and_tls_bridge(void) {
     const char *dec_http = "POST /api HTTP/1.1\r\nHost: bank.local\r\n\r\nq=1 UNION SELECT * FROM accounts";
     ids_process_decrypted_payload("198.51.100.60", "192.168.10.60", 54321, 443, 1,
                                   (const uint8_t *)dec_http, (int)strlen(dec_http));
+    const char *dec_ok = "HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok";
+    ids_process_decrypted_payload("192.168.10.60", "198.51.100.60", 443, 54321, 0,
+                                  (const uint8_t *)dec_ok, (int)strlen(dec_ok));
     assert(has_alert("SQL"));
     ids_cleanup();
     printf("    OK\n");
@@ -950,13 +964,20 @@ static void test_deep_dns(void) {
     feed_dlt(DLT_EN10MB, eth, l);
     assert(!has_alert("DNS Tunneling"));
 
-    /* 7c. 3x high-entropy 32-char tunneling queries -> triggers DNS Tunneling (C2) */
-    const char *tun_q[3] = {
-        "a9f3k2m8x4q7w1z6b5n0c8v2p4r9t3y7.c2tun.evil",
-        "k7m2p9x5q1w8z4b6n3c0v7r2t8y5a1f4.c2tun.evil",
-        "z4b8n2c6v0p5r9t3y7a1f4k8m2x6q9w3.c2tun.evil"
-    };
-    for (int i = 0; i < 3; i++) {
+    /* 7c. Twelve long random names of one domain -> DNS Tunneling. The same name twelve times is none. */
+    for (int i = 0; i < 12; i++) {
+        l = build_dns_udp_eth(eth, sizeof(eth), "192.168.10.75", "8.8.8.8", (uint16_t)(55400 + i), 53,
+                              0, 0, "a9f3k2m8x4q7w1z6b5n0c8v2p4r9t3y7.cdn.example", 0, 0);
+        feed_dlt(DLT_EN10MB, eth, l);
+    }
+    char tun_q[12][64];
+    uint32_t rnd = 7;
+    for (int i = 0; i < 12; i++) {
+        char *c = tun_q[i];
+        for (int k = 0; k < 32; k++) { rnd = rnd * 1103515245u + 12345u; *c++ = "abcdefghijklmnopqrstuvwxyz0123456789"[(rnd >> 16) % 36]; }
+        snprintf(c, sizeof(tun_q[i]) - 32, ".c2tun.evil");
+    }
+    for (int i = 0; i < 12; i++) {
         l = build_dns_udp_eth(eth, sizeof(eth), "192.168.10.72", "8.8.8.8", (uint16_t)(55100 + i), 53,
                               0, 0, tun_q[i], 0, 0);
         feed_dlt(DLT_EN10MB, eth, l);
@@ -967,23 +988,25 @@ static void test_deep_dns(void) {
                           0, 0, "ping.c2tun.evil", 0, 0);
     feed_dlt(DLT_EN10MB, eth, l);
     assert(has_alert("DNS Tunneling"));
+    IdsGuiAlert seen[64];
+    for (int i = ids_get_alerts_snapshot(seen, 64) - 1; i >= 0; i--) assert(strcmp(seen[i].src_ip, "192.168.10.75") != 0);
 
-    /* 7d. NXDOMAIN storm (16 NXDOMAIN responses) -> triggers Suspected DGA (NXDOMAIN Storm) */
+    /* 7d. NXDOMAIN storm (16 NXDOMAIN responses, each for another domain) -> triggers Suspected DGA (NXDOMAIN Storm) */
     ids_clear_alerts();
     for (int i = 0; i < 16; i++) {
         char qn[64];
-        snprintf(qn, sizeof(qn), "xk9q%d2m8z%d.dga-bot.biz", i, i * 7);
+        snprintf(qn, sizeof(qn), "xk9q%c2m8z%c.biz", 'a' + i, 'a' + (i * 7) % 26);
         l = build_dns_udp_eth(eth, sizeof(eth), "8.8.8.8", "192.168.10.73", 53, (uint16_t)(55200 + i),
                               1, 3, qn, 0, 0);
         feed_dlt(DLT_EN10MB, eth, l);
     }
     assert(has_alert("NXDOMAIN Storm"));
 
-    /* 7e. Fast-Flux C2: 6 distinct external IPs with TTL=60s for same domain */
+    /* 7e. Fast-Flux C2: 14 addresses in 14 networks with TTL=60s for the same name */
     ids_clear_alerts();
-    for (int i = 0; i < 6; i++) {
+    for (int i = 0; i < 14; i++) {
         char ip_s[32];
-        snprintf(ip_s, sizeof(ip_s), "185.20.%d.%d", i + 1, 10 + i);
+        snprintf(ip_s, sizeof(ip_s), "185.%d.7.%d", 20 + i, 10 + i);
         l = build_dns_udp_eth(eth, sizeof(eth), "8.8.8.8", "192.168.10.74", 53, (uint16_t)(55300 + i),
                               1, 0, "bot.fastflux-c2.xyz", ip4_host(ip_s), 60);
         feed_dlt(DLT_EN10MB, eth, l);

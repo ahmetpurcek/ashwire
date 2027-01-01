@@ -255,8 +255,21 @@ static void test_confidence(void) {
     warden_start();
     context(GW);
     for (int i = 0; i < 400; i++) { udp(f, 160, "203.0.113.80"); feed(f, 160, 0); }      /* a voice call */
+    assert(alerts("UDP Flood", NULL) == 0);
+    for (int i = 0; i < 5000; i++) { udp(f, 160, "203.0.113.80"); feed(f, 160, 0); }     /* much more, and nothing comes back */
     assert(alerts("UDP Flood", &a) == 1);
-    assert(a.confidence < 40 && strcmp(a.severity, "LOW") == 0 && a.evidence_bits && a.fp_reason[0]);
+    assert(a.confidence >= 40 && a.confidence < 60 && strcmp(a.severity, "MEDIUM") == 0 && a.evidence_bits);
+
+    /* Many DNS questions are a hint and no more: the alert says so itself. */
+    for (int i = 0; i < 160; i++) {
+        static const uint8_t ask[] = {0, 1, 1, 0, 0, 1, 0, 0, 0, 0, 0, 0, 1, 'a', 7, 'e', 'x', 'a', 'm', 'p', 'l', 'e', 0, 0, 1, 0, 1};
+        udp(f, 42 + (int)sizeof(ask), "203.0.113.53");
+        f[36] = 0; f[37] = 53;
+        memcpy(f + 42, ask, sizeof(ask));
+        feed(f, 42 + (int)sizeof(ask), 0);
+    }
+    assert(alerts("DNS Anomaly", &a) == 1);
+    assert(a.confidence < 40 && strcmp(a.severity, "LOW") == 0 && a.evidence_bits && a.fp_reason[0] && !a.mitre_id[0]);
 
     const char *who;
     assert(wardensig_hassh_known_bad("ec7378c1a92f5a8dde7e8b7a1ddf33d1", &who) == 0);     /* OpenSSH 7.9 - 8.1 */

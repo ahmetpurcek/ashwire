@@ -1069,12 +1069,6 @@ static int handle_warden(struct mg_connection *conn, const WebReqCtx *ctx) {
         IdsStoryline *rows = (IdsStoryline *)calloc(IDS_MAX_STORYLINES, sizeof(IdsStoryline));
         if (!rows) return web_send_error(conn, 500, "Out of memory");
         int n = ids_get_storylines_snapshot(rows, IDS_MAX_STORYLINES);
-        static const char *const k_tname[IDS_MITRE_TACTIC_COUNT] = {
-            "Reconnaissance", "Resource Development", "Initial Access", "Execution",
-            "Persistence", "Privilege Escalation", "Defense Evasion", "Credential Access",
-            "Discovery", "Lateral Movement", "Collection", "Command and Control",
-            "Exfiltration", "Impact"
-        };
         AiBuf b; ai_buf_init(&b);
         ai_buf_appendf(&b, "{\"count\":%d,\"storylines\":[", n);
         for (int i = 0; i < n; i++) {
@@ -1104,7 +1098,7 @@ static int handle_warden(struct mg_connection *conn, const WebReqCtx *ctx) {
             for (int ti = 0; ti < IDS_MITRE_TACTIC_COUNT; ti++) {
                 if (st->tactic_mask & (1u << ti)) {
                     if (tf++) ai_buf_append_char(&b, ',');
-                    ai_buf_append_json_str(&b, k_tname[ti]);
+                    ai_buf_append_json_str(&b, ids_mitre_tactic_name(ti));
                 }
             }
             ai_buf_append_str(&b, "],\"hops\":[");
@@ -3518,6 +3512,17 @@ static int handle_aegis(struct mg_connection *conn, const WebReqCtx *ctx) {
                 ai_buf_append_char(&b, '}');
             }
             free(list);
+            ai_buf_append_str(&b, "],\"servers\":[");
+            IdsInfraInfo srv[64];
+            const int sn = ids_infra_list(srv, 64);
+            for (int i = 0; i < sn; i++) {
+                if (i > 0) ai_buf_append_char(&b, ',');
+                ai_buf_append_char(&b, '{');
+                int f = 1;
+                web_jb_kv_str(&b, &f, "ip", srv[i].ip);
+                web_jb_kv_str(&b, &f, "role", srv[i].role);
+                ai_buf_append_char(&b, '}');
+            }
             ai_buf_append_str(&b, "]}");
             int rc = web_send_buf(conn, 200, &b);
             ai_buf_free(&b);

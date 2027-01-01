@@ -16,8 +16,14 @@ export interface Safe {
   note: string;
 }
 
+/** A server that WARDEN saw others depend on */
+export interface Server {
+  ip: string;
+  role: string;
+}
+
 /** Devices AEGIS never cuts off, limits or blocks sites for. */
-export function SafeList({ list = [], error, isAdmin }: { list?: Safe[]; error?: string; isAdmin: boolean }) {
+export function SafeList({ list = [], servers = [], error, isAdmin }: { list?: Safe[]; servers?: Server[]; error?: string; isAdmin: boolean }) {
   const devices = useDevices(), act = useDeviceActions(), confirm = useConfirm();
   const [open, setOpen] = useState(false), [picked, setPicked] = useState<Map<string, DeviceItem>>(new Map()), [free, setFree] = useState(''), [note, setNote] = useState('');
   const find = (v: string) => devices.list.find((d) => d.ip === v || d.mac.toLowerCase() === v.toLowerCase());
@@ -54,6 +60,19 @@ export function SafeList({ list = [], error, isAdmin }: { list?: Safe[]; error?:
                 </td>
                 <td>Always</td>
                 <td>{d.is_gateway ? 'The router' : 'This computer'}</td>
+                <td />
+              </tr>
+            ))}
+            {[...new Set(servers.map((s) => s.ip))].filter((ip) => !safe.has(ip) && !fixed.some((d) => d.ip === ip)).map((ip) => (
+              <tr key={`server-${ip}`}>
+                <td>
+                  <Who ip={ip} />
+                </td>
+                <td>
+                  By itself
+                  <small>In Ask me, you can still say yes</small>
+                </td>
+                <td>Others need it: {servers.filter((s) => s.ip === ip).map((s) => s.role).join(', ')}</td>
                 <td />
               </tr>
             ))}

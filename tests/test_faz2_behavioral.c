@@ -14,8 +14,8 @@
  *   3. Graph-Based Attack Storylines (Incident Engine v2):
  *      - Multi-target scan + multi-hop lateral pivot + C2/exfil + out-of-order
  *        connected-component bridging merge into ONE unified Attack Storyline
- *   4. MITRE ATT&CK 14-Tactic Coverage Matrix:
- *      - All 14 official tactics (TA0043..TA0040), live Suricata rule counts, live alert
+ *   4. MITRE ATT&CK 15-Tactic Coverage Matrix:
+ *      - All 15 official tactics (TA0043..TA0040), live Suricata rule counts, live alert
  *        counts, and honest STRONG / PARTIAL / BLIND_SPOT coverage grading
  *   5. Live HTTPS API endpoints:
  *      - GET /api/warden/storylines
@@ -389,6 +389,7 @@ static void ingest_simple(const char *sig, const char *sev, double score,
     snprintf(al.sig_name, sizeof(al.sig_name), "%s", sig);
     snprintf(al.severity, sizeof(al.severity), "%s", sev);
     al.score = score;
+    al.confidence = 80;
     snprintf(al.src_ip, sizeof(al.src_ip), "%s", src);
     snprintf(al.dst_ip, sizeof(al.dst_ip), "%s", dst);
     al.dst_port = dp;
@@ -399,7 +400,7 @@ static void ingest_simple(const char *sig, const char *sev, double score,
 }
 
 static void test_storylines_and_mitre_heatmap(void) {
-    printf("  [3] Graph-Based Attack Storylines & 14-Tactic MITRE ATT&CK Heatmap...\n");
+    printf("  [3] Graph-Based Attack Storylines & 15-Tactic MITRE ATT&CK Heatmap...\n");
     ids_purge_alerts();
 
     /* Stage 1: Multi-target scan from 10.90.0.5 -> H1, H2, H3 */
@@ -449,7 +450,7 @@ static void test_storylines_and_mitre_heatmap(void) {
         assert(stories[0].hops[hi - 1].ts <= stories[0].hops[hi].ts);
     }
 
-    /* 4. MITRE ATT&CK 14-Tactic Heatmap */
+    /* 4. MITRE ATT&CK 15-Tactic Heatmap */
     wardensig_lock();
     wardensig_rules_clear();
     assert(wardensig_rules_parse_line(
@@ -459,10 +460,10 @@ static void test_storylines_and_mitre_heatmap(void) {
 
     IdsMitreTacticCell cells[IDS_MITRE_TACTIC_COUNT];
     int cn = ids_get_mitre_heatmap(cells, IDS_MITRE_TACTIC_COUNT);
-    assert(cn == 14);
+    assert(cn == IDS_MITRE_TACTIC_COUNT);
     int saw_disc = 0, saw_lat = 0, saw_exf = 0, saw_pers = 0, saw_blind = 0;
     for (int i = 0; i < cn; i++) {
-        assert(strncmp(cells[i].id, "TA00", 4) == 0);
+        assert(strncmp(cells[i].id, "TA0", 3) == 0);
         if (strcmp(cells[i].name, "Discovery") == 0) {
             saw_disc = 1;
             assert(cells[i].alert_count == 3);
@@ -598,7 +599,7 @@ static void test_faz2_web_api(void) {
     /* 5b. GET /api/warden/mitre-heatmap */
     assert(https_req(port, "GET", "/api/warden/mitre-heatmap", s_ad.sid, NULL, NULL, &st, body, sizeof(body)) == 0);
     assert(st == 200);
-    assert(strstr(body, "\"total_tactics\":14") != NULL);
+    assert(strstr(body, "\"total_tactics\":15") != NULL);
     assert(strstr(body, "\"TA0043\"") != NULL);
     assert(strstr(body, "\"TA0040\"") != NULL);
     assert(strstr(body, "\"BLIND_SPOT\"") != NULL);

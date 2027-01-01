@@ -97,6 +97,8 @@ void behavior_observe_flow(const char *src_ip, const char *dst_ip,
                            const char *ja4);
 
 /* Deterministic-timestamp variant for time-of-day/day-of-week baseline & testing */
+/* DHCP gave `ip` to the device with this MAC address. */
+void behavior_device_at(const uint8_t mac[6], const char *ip);
 void behavior_observe_flow_at(const char *src_ip, const char *dst_ip,
                               uint16_t dst_port, uint8_t proto, uint8_t direction,
                               uint64_t bytes, const char *process_name,

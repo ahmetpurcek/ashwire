@@ -3,6 +3,7 @@
  */
 #include "warden_stream.h"
 #include "warden_gate.h"
+#include "warden_web.h"
 #include "slot_index.h"
 #include "platform.h"
 
@@ -28,6 +29,8 @@ typedef struct {
     uint32_t  base_seq;      /* seq corresponding to win[0] */
     uint32_t  next_seq;      /* next expected contiguous seq */
     int       win_len;
+    int       fresh;         /* at the end of the window, not handed out yet */
+    time_t    gap_since;     /* something is missing since then; 0 = nothing */
     uint8_t   win[WST_WIN_SIZE];
     WstOooSeg ooo[WST_MAX_OOO];
 } WstDir;
@@ -85,7 +88,8 @@ void warden_stream_cleanup(void) {
 /* Empties a flow without touching the buffers. */
 static void wst_blank(WstFlow *f) {
     for (int d = 0; d < 2; d++) {
-        f->dir[d].has_seq = f->dir[d].win_len = 0;
+        f->dir[d].has_seq = f->dir[d].win_len = f->dir[d].fresh = 0;
+        f->dir[d].gap_since = 0;
         f->dir[d].base_seq = f->dir[d].next_seq = 0;
         for (int i = 0; i < WST_MAX_OOO; i++)
             if (f->dir[d].ooo[i].used) f->dir[d].ooo[i].used = 0;
@@ -135,6 +139,8 @@ static WstFlow *wst_get_flow_locked(int is_ipv6, const uint8_t src[16],
 
 static void wst_append_contig(WstDir *d, const uint8_t *data, int len) {
     if (len <= 0) return;
+    d->fresh += len;
+    d->gap_since = 0;
     if (len >= WST_WIN_SIZE) {
         int drop = len - WST_WIN_SIZE;
         memcpy(d->win, data + drop, WST_WIN_SIZE);
@@ -197,6 +203,35 @@ static int wst_drain_ooo(WstDir *d, int *overlap_evasion) {
     return appended;
 }
 
+static uint64_t g_wst_gaps;
+
+uint64_t warden_stream_gaps(void) { return __atomic_load_n(&g_wst_gaps, __ATOMIC_RELAXED); }
+
+/* A mirror port loses a segment now and then. It does not come again, the two that talk have it.
+ * So after a moment reading goes on behind the hole, as a new beginning. */
+static void wst_skip_gap(WstDir *d, uint32_t seq) {
+    for (int i = 0; i < WST_MAX_OOO; i++)
+        if (d->ooo[i].used && (int32_t)(d->ooo[i].seq - seq) < 0) seq = d->ooo[i].seq;
+    d->base_seq = d->next_seq = seq;
+    d->win_len = d->fresh = 0;
+    d->gap_since = 0;
+    __atomic_fetch_add(&g_wst_gaps, 1, __ATOMIC_RELAXED);
+}
+
+/* How much of the end of the window has to be read (again). A request is read as a whole. In a
+ * long transfer only what is new counts, and a piece before it, for what was cut in two. */
+#define WST_WHOLE   4096
+#define WST_STEP    2048
+#define WST_OVERLAP 1024
+static int wst_due(WstDir *d, int last_piece) {
+    const int whole = d->win[0] == 0x16 ? 2 * WST_WHOLE : d->win[0] >= 'A' && d->win[0] <= 'Z' && web_is_request(d->win, d->win_len) ? WST_WIN_SIZE - 1 : WST_WHOLE;
+    if (d->win_len <= whole) { d->fresh = 0; return d->win_len; }
+    if (d->fresh < WST_STEP && !last_piece) return 0;
+    int n = d->fresh + WST_OVERLAP;
+    d->fresh = 0;
+    return n < d->win_len ? n : d->win_len;
+}
+
 int warden_stream_feed(int is_ipv6, const uint8_t src[16], const uint8_t dst[16],
                        uint16_t sport, uint16_t dport, uint32_t seq,
                        uint8_t tcp_flags, const uint8_t *payload, int payload_len,
@@ -225,15 +260,17 @@ int warden_stream_feed(int is_ipv6, const uint8_t src[16], const uint8_t dst[16]
         d->has_seq = 1;
         d->base_seq = seq + 1u;
         d->next_seq = seq + 1u;
-        d->win_len = 0;
-        memset(d->ooo, 0, sizeof(d->ooo));
+        d->win_len = d->fresh = 0;
+        d->gap_since = 0;
+        for (int i = 0; i < WST_MAX_OOO; i++) d->ooo[i].used = 0;      /* not the 32 KB behind it */
     } else if (is_synack) {
         f->synack_seen = 1;
         d->has_seq = 1;
         d->base_seq = seq + 1u;
         d->next_seq = seq + 1u;
-        d->win_len = 0;
-        memset(d->ooo, 0, sizeof(d->ooo));
+        d->win_len = d->fresh = 0;
+        d->gap_since = 0;
+        for (int i = 0; i < WST_MAX_OOO; i++) d->ooo[i].used = 0;      /* not the 32 KB behind it */
     } else if (is_ack) {
         if (f->syn_seen && f->synack_seen) f->established = 1;
     }
@@ -252,6 +289,16 @@ int warden_stream_feed(int is_ipv6, const uint8_t src[16], const uint8_t dst[16]
             f->established = 1;
 
         int32_t diff = (int32_t)(seq - d->next_seq);
+        if (diff > 0) {
+            int held = 0;
+            for (int i = 0; i < WST_MAX_OOO; i++) held += d->ooo[i].used;
+            if (!d->gap_since) d->gap_since = now;
+            if (held == WST_MAX_OOO || diff > WST_WIN_SIZE || now - d->gap_since >= 2) {
+                wst_skip_gap(d, seq);
+                appended |= wst_drain_ooo(d, out_overlap_evasion);
+                diff = (int32_t)(seq - d->next_seq);
+            }
+        }
         if (diff == 0) {
             wst_append_contig(d, payload, payload_len);
             appended = 1;
@@ -297,9 +344,10 @@ int warden_stream_feed(int is_ipv6, const uint8_t src[16], const uint8_t dst[16]
     if (out_established) *out_established = f->established;
 
     if (appended && out_stream && out_cap > 0 && d->win_len > 0) {
-        int copy = d->win_len < out_cap ? d->win_len : out_cap;
-        int start = d->win_len - copy;
-        memcpy(out_stream, d->win + start, (size_t)copy);
+        /* A short segment is the end of what somebody had to say. */
+        int copy = wst_due(d, payload_len < 1000 || is_rstfin);
+        if (copy > out_cap) copy = out_cap;
+        memcpy(out_stream, d->win + (d->win_len - copy), (size_t)copy);
         if (out_len) *out_len = copy;
     }
 

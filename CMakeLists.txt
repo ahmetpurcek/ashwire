@@ -110,6 +110,9 @@ set(ASHWIRE_CORE_SOURCES
     src/warden/warden_defrag.c
     src/warden/warden_gate.c
     src/warden/warden_slowscan.c
+    src/warden/warden_attempts.c
+    src/warden/warden_logins.c
+    src/warden/warden_web.c
     src/warden/device_addr.c
     src/warden/warden_stream.c
     src/warden/behavior.c
@@ -373,6 +376,7 @@ if(BUILD_TESTING)
         test_phase5_fixes
         test_audit_fixes
         test_hardening
+        test_guard
     )
     foreach(t ${ASHWIRE_TESTS})
         add_executable(${t} tests/${t}.c)
@@ -418,7 +422,7 @@ if(BUILD_TESTING)
         foreach(sym socket close bind sendto recvfrom ioctl if_nametoindex)
             target_link_options(ashwire_lab INTERFACE "LINKER:--wrap=${sym}")
         endforeach()
-        foreach(t posture detection sandbox capture agents response restart feeds routers scale ipv6)
+        foreach(t posture detection quality sandbox capture agents response restart feeds routers scale ipv6)
             add_executable(test_lab_${t} tests/lab/test_lab_${t}.c)
             target_compile_options(test_lab_${t} PRIVATE -UNDEBUG)
             target_link_libraries(test_lab_${t} PRIVATE ashwire_lab)

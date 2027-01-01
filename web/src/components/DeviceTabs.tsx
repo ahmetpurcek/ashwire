@@ -91,7 +91,7 @@ export function AlertsTab({ ip, name, alerts, state, onGo }: { ip: string; name:
           </summary>
           <p>{a.description}</p>
           <p className="secondary">
-            {a.mitre_tactic && `${a.mitre_tactic} (${a.mitre_id}). `}
+            {a.mitre_tactic && `${a.mitre_tactic}${a.mitre_id && ` (${a.mitre_id})`}. `}
             {a.confidence}% sure.{a.process_name && ` Program: ${a.process_name}.`}
             {a.note && ` Note: ${a.note}`}
           </p>

@@ -13,7 +13,7 @@ import { useLoad } from '../../lib/useLoad';
 const FORMATS = [['generic', 'Generic JSON'], ['splunk_hec', 'Splunk HEC'], ['thehive', 'TheHive'], ['pagerduty', 'PagerDuty v2'], ['teams', 'Microsoft Teams'], ['wazuh', 'Wazuh'], ['jira', 'Jira'], ['slack', 'Slack'], ['discord', 'Discord'], ['telegram', 'Telegram']];
 const TIMES = [[60, '1 minute'], [300, '5 minutes'], [900, '15 minutes'], [3600, '1 hour'], [28800, '8 hours'], [86400, '1 day'], [0, 'Until somebody ends it']] as const;
 const PATTERN = [
-  ['Only alerts about', 'Port, Scan, Brute', 'Words in the name or text of the alert, with commas. Empty: every alert'],
+  ['Only alerts about', '=SYN Flood, =* Brute Force', 'With commas. =Name is the exact name of an alert, * stands for anything. Without = the words may be anywhere in its name or text. Empty: every alert'],
   ['Only when maker, type or name has', 'Hikvision, camera', 'Empty: every new device'],
   ['Sites', '*coinhive*, *.badsite.com', 'With commas. * stands for anything. Without a site the rule never fires'],
   ['Or one of these ports is open', '23, 445, 3389', 'With commas'],

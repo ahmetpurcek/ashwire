@@ -233,7 +233,8 @@ static void test_warden_and_sig_fixes(void) {
     uint8_t dmac[6] = {0x02,0x11,0x22,0x33,0x44,0x88};
     uint8_t frame[256];
     const uint8_t upay[] = "flood";
-    for (int i = 0; i < 260; i++) {
+    /* 500 in a second and no answer. 260 would be five seconds of a phone call. */
+    for (int i = 0; i < 5200; i++) {
         int flen = build_udp_eth(frame, sizeof(frame), smac, dmac,
                                  "192.168.50.77", "192.168.50.88", 40000,
                                  (uint16_t)(100 + (i % 20)), upay, sizeof(upay) - 1);

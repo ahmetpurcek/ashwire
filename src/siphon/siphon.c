@@ -112,6 +112,8 @@ static void monitor_break_loop(void) {
 }
 static atomic_int g_datalink_type = 1; /* DLT_EN10MB default */
 static _Thread_local int g_siphon_sandbox_dissect = 0;
+/* A recording that somebody looks at is no traffic. */
+#define SEEN(kind) do { if (!g_siphon_sandbox_dissect) __sync_fetch_and_add(&stats.kind, 1); } while (0)
 
 /* ---- Ileri bildirimler (sonra tanimlananlar) ---- */
 static void arp_spoof_note_seen(PacketRecord *pkt);
@@ -569,7 +571,7 @@ static void dissect_arp(PacketRecord *pkt, const u_char *data, int len, int base
               "Sender MAC: %s\nSender IP: %s\nTarget MAC: %s\nTarget IP: %s",
               htype, ptype, op_str, op, sha, spa, tha, tpa);
 
-    __sync_fetch_and_add(&stats.arp, 1);
+    SEEN(arp);
 }
 
 /* ---------- ICMP ---------- */
@@ -594,7 +596,7 @@ static void dissect_icmp(PacketRecord *pkt, const u_char *data, int len, int bas
               "Type: %d (%s)\nCode: %d\nChecksum: 0x%04x",
               type, type_str, code, (data[2] << 8) | data[3]);
 
-    __sync_fetch_and_add(&stats.icmp, 1);
+    SEEN(icmp);
 }
 
 /* ---------- ICMPv6 ---------- */
@@ -624,7 +626,7 @@ static void dissect_icmpv6(PacketRecord *pkt, const u_char *data, int len, int b
               "Type: %d (%s)\nCode: %d\nChecksum: 0x%04x",
               type, type_str, code, (data[2] << 8) | data[3]);
 
-    __sync_fetch_and_add(&stats.icmp, 1);
+    SEEN(icmp);
 }
 
 /* ==================================================================
@@ -767,7 +769,7 @@ static void dissect_tcp(PacketRecord *pkt, const u_char *data, int len, int base
               sport, svc_name(sport), dport, svc_name(dport),
               seq, ack, hdr_len, flags, fbuf, window);
 
-    __sync_fetch_and_add(&stats.tcp, 1);
+    SEEN(tcp);
 
     /* Application layer dissection */
     int app_off = base_off + hdr_len;
@@ -832,7 +834,7 @@ static void dissect_udp(PacketRecord *pkt, const u_char *data, int len, int base
               "Source Port: %d (%s)\nDestination Port: %d (%s)\nLength: %d",
               sport, svc_name(sport), dport, svc_name(dport), ulen);
 
-    __sync_fetch_and_add(&stats.udp, 1);
+    SEEN(udp);
 
     /* Application layer */
     int avail_payload = len - 8;
@@ -952,7 +954,7 @@ static void dissect_dns(PacketRecord *pkt, const u_char *data, int len, int base
               tx_id, flags, opcode, is_resp ? "Yes" : "No",
               qdcount, ancount, nscount, arcount, rcode);
 
-    if (!g_siphon_sandbox_dissect) __sync_fetch_and_add(&stats.dns, 1);
+    SEEN(dns);
 }
 
 /* ---------- DNS TCP ---------- */
@@ -1000,7 +1002,7 @@ static void dissect_http(PacketRecord *pkt, const u_char *data, int len, int bas
 
     add_layer(pkt, LAYER_HTTP, "Hypertext Transfer Protocol", line, base_off, len,
               "%s", line);
-    __sync_fetch_and_add(&stats.http, 1);
+    SEEN(http);
 }
 
 /* ---------- TLS ---------- */
@@ -1029,7 +1031,7 @@ static void dissect_tls(PacketRecord *pkt, const u_char *data, int len, int base
 
     add_layer(pkt, LAYER_TLS, "Transport Layer Security", pkt->info, base_off, len,
               "Content Type: %d (%s)\nVersion: %s\nLength: %d", ct, ct_str, vstr, tls_len);
-    __sync_fetch_and_add(&stats.tls, 1);
+    SEEN(tls);
 
     /* Client Hello icindeki SNI -> yapısal alan adı (Arbiter) */
     if (ct == 22 && len > 5 && data[5] == 1) {
@@ -1113,7 +1115,7 @@ static void dissect_dhcp(PacketRecord *pkt, const u_char *data, int len, int bas
               "Op: %s (%d)\nClient IP: %s\nYour IP: %s\nServer IP: %s\nMessage Type: %s (%d)",
               op == 1 ? "Request" : "Reply", op, client_ip, yiaddr, server_ip, type_str, dhcp_type);
 
-    __sync_fetch_and_add(&stats.dhcp, 1);
+    SEEN(dhcp);
 }
 
 /* ---------- mDNS ---------- */
@@ -1132,7 +1134,7 @@ static void dissect_mdns(PacketRecord *pkt, const u_char *data, int len, int bas
              is_resp ? "Response" : "Query", qname, ancount);
     add_layer(pkt, LAYER_MDNS, "Multicast DNS", pkt->info, base_off, len,
               "Name: %s\nResponse: %d\nAnswers: %d", qname, is_resp, ancount);
-    __sync_fetch_and_add(&stats.mdns, 1);
+    SEEN(mdns);
 }
 
 /* ---------- LLMNR ---------- */
@@ -2141,11 +2143,9 @@ int full_monitor_dissect_frame(int datalink_type, const unsigned char *data,
 
 int full_monitor_dissect_frame_sandbox(int datalink_type, const unsigned char *data,
                                        int caplen, PacketRecord *out) {
-    FullStats saved = stats;
     g_siphon_sandbox_dissect = 1;
     int rc = full_monitor_dissect_frame(datalink_type, data, caplen, out);
     g_siphon_sandbox_dissect = 0;
-    stats = saved;
     return rc;
 }
 

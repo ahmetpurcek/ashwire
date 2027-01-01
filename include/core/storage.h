@@ -275,6 +275,8 @@ int  storage_save_behavior_batch(const StorageBehProfile *profs, int nprofs,
 int  storage_load_behavior_attrs(StorageBehAttr *out, int max);
 int  storage_delete_behavior_attr(const char *host_ip, const char *kind, const char *val);
 int  storage_clear_behavior(void);
+/* What is stored about new_ip is forgotten; what is stored about old_ip (or NULL) becomes its. */
+int  storage_behavior_move(const char *old_ip, const char *new_ip);
 
 long long storage_add_suppression(const char *sig_pattern, const char *host_ip,
                                   const char *extra, const char *reason);

@@ -1336,7 +1336,7 @@ int ai_tools_summarize_story(const char *host_ip, const char *lang,
 
     int matched = 0, crit = 0, high = 0, med = 0;
     char hosts[16][46]; int hn = 0;
-    char tactics[14][32]; int tn = 0;
+    char tactics[IDS_MITRE_TACTIC_COUNT][32]; int tn = 0;
     char procs[8][64]; int pn = 0;
     char top_sigs[8][64]; int sn = 0;
     char primary_host[46] = "";
@@ -1360,7 +1360,7 @@ int ai_tools_summarize_story(const char *host_ip, const char *lang,
             for (int k = 0; k < hn; k++) if (strcmp(hosts[k], a->src_ip) == 0) { dup = 1; break; }
             if (!dup) snprintf(hosts[hn++], 46, "%.45s", a->src_ip);
         }
-        if (a->mitre_tactic[0] && tn < 14) {
+        if (a->mitre_tactic[0] && tn < IDS_MITRE_TACTIC_COUNT) {
             int dup = 0;
             for (int k = 0; k < tn; k++) if (strcmp(tactics[k], a->mitre_tactic) == 0) { dup = 1; break; }
             if (!dup) snprintf(tactics[tn++], 32, "%.31s", a->mitre_tactic);

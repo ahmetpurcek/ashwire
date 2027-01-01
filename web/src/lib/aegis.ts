@@ -32,7 +32,7 @@ export const lower = (t: string) => t[0].toLowerCase() + t.slice(1);
 
 export const TRIGGERS = ['WARDEN alert', 'New device', 'Visited site', 'SONAR result', 'Traffic spike'];
 export const SEVERITIES = ['', 'low or higher', 'medium or higher', 'high or higher', 'critical'];
-const list = (csv: string) => csv.split(',').map((x) => x.trim()).filter(Boolean).join(', ');
+const list = (csv: string) => csv.split(',').map((x) => x.trim().replace(/^=(\* )?/, '')).filter(Boolean).join(', ');
 
 /** The condition of a rule as a sentence. */
 export function whenText(r: Pick<AegisRule, 'trigger' | 'min_sev' | 'min_conf' | 'threshold_val' | 'pattern'>): string {
@@ -64,13 +64,30 @@ export function matches(csv: string, text: string): boolean {
   return parts.some((p) => (/[*?]/.test(p) ? new RegExp(`^${p.replace(/[.+^${}()|[\]\\]/g, '\\$&').replace(/\*/g, '.*').replace(/\?/g, '.')}$`, 's').test(t) : t.includes(p)));
 }
 
+/** A rule against an alert: "=Name" is the exact name of a WARDEN rule, other words are looked for in name and text. */
+export function alertMatches(csv: string, a: Pick<WardenAlert, 'sig_name' | 'description'>): boolean {
+  const parts = csv.split(',').map((x) => x.trim()).filter(Boolean), text = `${a.sig_name.slice(0, 63)} ${(a.description ?? '').slice(0, 127)}`;
+  return !csv.trim() || parts.some((p) => (p[0] !== '=' ? matches(p, text) : /[*?]/.test(p) ? matches(p.slice(1), a.sig_name) : p.slice(1).toLowerCase() === a.sig_name.toLowerCase()));
+}
+
+/** What the simulation of the last days adds up to: which devices Auto would have touched, and how. */
+export function simulated(events: AegisEvent[], since: number): { does: Array<{ what: string; ips: string[] }>; spared: string[]; times: number } {
+  const would = events.filter((e) => e.status === 1 && e.created_ts >= since), by = new Map<number, Set<string>>();
+  for (const e of would) for (const [bit] of ACTIONS) if (e.actions & bit & (HARD | ACT.chain)) by.set(bit, (by.get(bit) ?? new Set()).add(e.target_ip));
+  return {
+    does: ACTIONS.filter(([bit]) => by.has(bit)).map(([bit, name]) => ({ what: name, ips: [...by.get(bit)!] })),
+    spared: [...new Set(events.filter((e) => e.status === 6 && e.created_ts >= since).map((e) => e.target_ip))],
+    times: would.length,
+  };
+}
+
 const RANK: Record<string, number> = { LOW: 1, MEDIUM: 2, HIGH: 3, CRITICAL: 4 };
 
 /** Which devices a rule would have answered, with what WARDEN and ARBITER hold now. */
 export function wouldAnswer(r: Pick<AegisRule, 'trigger' | 'min_sev' | 'min_conf' | 'pattern' | 'target_ip'>, alerts: WardenAlert[], sites: ArbiterObservation[]): { hits: number; ips: string[] } {
   const ips = r.trigger === 0
     ? alerts
-        .filter((a) => a.status !== 3 && (RANK[a.severity.toUpperCase()] ?? 0) >= r.min_sev && a.confidence >= r.min_conf && matches(r.pattern, `${a.sig_name.slice(0, 63)} ${(a.description ?? '').slice(0, 127)}`))
+        .filter((a) => a.status !== 3 && (RANK[a.severity.toUpperCase()] ?? 0) >= r.min_sev && a.confidence >= r.min_conf && alertMatches(r.pattern, a))
         .map((a) => a.src_ip || a.dst_ip)
     : r.pattern.trim() ? sites.filter((o) => !o.blocked && matches(r.pattern, o.domain)).map((o) => o.ip) : [];
   const mine = ips.filter((ip) => ip && (!r.target_ip || r.target_ip === ip));

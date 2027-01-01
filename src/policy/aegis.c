@@ -313,6 +313,33 @@ static int ag_pattern_matches(const char *pattern_csv, const char *text) {
     return 0;
 }
 
+/* The words of a rule against an alert. "=Name" is the exact name of a WARDEN rule (* and ? may
+ * stand in it). Anything else is looked for in the name and the text, and the text can quote what
+ * an attacker wrote. */
+static int ag_alert_matches(const char *pattern_csv, const IdsGuiAlert *al) {
+    if (!pattern_csv[0]) return 1;
+    char buf[160], hay[220];
+    snprintf(buf, sizeof(buf), "%.159s", pattern_csv);
+    snprintf(hay, sizeof(hay), "%.63s %.127s", al->sig_name, al->description);
+    char *save = NULL;
+    for (char *tok = strtok_r(buf, ",", &save); tok; tok = strtok_r(NULL, ",", &save)) {
+        while (*tok == ' ' || *tok == '\t') tok++;
+        for (size_t l = strlen(tok); l && (tok[l - 1] == ' ' || tok[l - 1] == '\t'); ) tok[--l] = '\0';
+        if (tok[0] == '=' ? ag_glob_ci(tok + 1, al->sig_name) : tok[0] && ag_pattern_matches(tok, hay)) return 1;
+    }
+    return 0;
+}
+
+/* The rules that come with Ashwire, and the words they had before. "Flood" also met the flood with
+ * forged senders, and "Port" a break-in where the named device is the victim. */
+#define AG_SPOOF_RULES "=ARP Spoof / MITM Attack,=ARP IP Conflict (Spoof)"
+#define AG_BRAKE_RULES "=Rapid TCP SYN Port Scan,=Horizontal Port Scan,=UDP Port Scan,=SYN Flood,=* Brute Force,=Login After Password Guessing"
+static void ag_renew_pattern(AegisRule *r) {
+    if (r->trigger != AEGIS_TRG_IDS_ALERT) return;
+    if (!strcmp(r->pattern, "ARP,MITM,Spoof")) snprintf(r->pattern, sizeof(r->pattern), "%s", AG_SPOOF_RULES);
+    else if (!strcmp(r->pattern, "Port,Scan,Brute,Flood,SYN")) snprintf(r->pattern, sizeof(r->pattern), "%s", AG_BRAKE_RULES);
+}
+
 static int ag_port_in_csv(const char *csv, int port) {
     if (!csv || !csv[0] || port <= 0) return 0;
     char buf[160];
@@ -361,7 +388,7 @@ static void ag_load_defaults_locked(void) {
     r.trigger = AEGIS_TRG_IDS_ALERT;
     r.min_sev = 4;
     r.min_conf = 70;
-    snprintf(r.pattern, sizeof(r.pattern), "ARP,MITM,Spoof");
+    snprintf(r.pattern, sizeof(r.pattern), "%s", AG_SPOOF_RULES);
     r.actions = AEGIS_ACT_ARP_BLOCK | AEGIS_ACT_PCAP_REC;
     r.ttl_sec = 300;
     r.cooldown_sec = 90;
@@ -375,7 +402,7 @@ static void ag_load_defaults_locked(void) {
     r.trigger = AEGIS_TRG_IDS_ALERT;
     r.min_sev = 3;
     r.min_conf = 60;
-    snprintf(r.pattern, sizeof(r.pattern), "Port,Scan,Brute,Flood,SYN");
+    snprintf(r.pattern, sizeof(r.pattern), "%s", AG_BRAKE_RULES);
     r.actions = AEGIS_ACT_RATE_LIMIT | AEGIS_ACT_WATCHLIST;
     r.rl_down_kbps = 1000;
     r.rl_up_kbps = 500;
@@ -1207,11 +1234,7 @@ static void ag_process_live_alert(const AgLiveAlertItem *item) {
         if (!ag_target_matches(&rules[r], offender)) continue;
         if (sev < rules[r].min_sev) continue;
         if ((int)al->confidence < rules[r].min_conf) continue;
-        if (rules[r].pattern[0]) {
-            char hay[220];
-            snprintf(hay, sizeof(hay), "%.63s %.127s", al->sig_name, al->description);
-            if (!ag_pattern_matches(rules[r].pattern, hay)) continue;
-        }
+        if (!ag_alert_matches(rules[r].pattern, al)) continue;
         char det[192];
         snprintf(det, sizeof(det), "%.56s (%.15s, %%%u) -> %.45s:%u",
                  al->sig_name, al->severity, al->confidence,
@@ -1691,6 +1714,7 @@ int aegis_load_config(void) {
                 r->cooldown_sec  = atoi(fields[10]);
                 snprintf(r->name, sizeof(r->name), "%.63s", fields[11]);
                 if (nf >= 13) snprintf(r->pattern, sizeof(r->pattern), "%.127s", fields[12]);
+                ag_renew_pattern(r);
                 if (nf >= 14) snprintf(r->target_ip, sizeof(r->target_ip), "%.45s", fields[13]);
                 if (nf >= 15) snprintf(r->action_domain, sizeof(r->action_domain), "%.159s", fields[14]);
                 if (nf >= 16) snprintf(r->webhook_url, sizeof(r->webhook_url), "%.255s", fields[15]);
@@ -1893,7 +1917,8 @@ int aegis_is_protected(const char *ip, const char *mac,
     platform_mutex_lock(&g_ag_lock);
     int p = ag_is_protected_locked(ip, mac, gw_ip, local_ip);
     platform_mutex_unlock(&g_ag_lock);
-    return p;
+    char role[100];
+    return p || ids_infra_role(ip, role, sizeof(role));
 }
 
 void aegis_refresh_baseline(const ScanResults *scan) {
@@ -1919,6 +1944,10 @@ static void ag_fire_candidate_ex(const AegisRule *rule, const char *ip, const ch
     AegisEvent ev;
     memset(&ev, 0, sizeof(ev));
     ev.alert_seq = alert_seq;
+    /* What others depend on is not cut off without a person. A rogue DHCP server is also one that
+     * serves addresses: the alert about the service itself is no reason to spare it. */
+    char role[100];
+    const int serves = ids_infra_role(ip, role, sizeof(role)) && !(detail && strstr(detail, "DHCP"));
 
     platform_mutex_lock(&g_ag_lock);
     mode = g_ag_mode;
@@ -1938,6 +1967,8 @@ static void ag_fire_candidate_ex(const AegisRule *rule, const char *ip, const ch
         ag_is_protected_locked(ip, mac, gw_ip, local_ip)) {
         blocked_safe = 1;
     }
+    const int spared = !blocked_safe && serves && (rule->actions & restrictive) && mode != AEGIS_MODE_APPROVAL;
+    blocked_safe |= spared;
 
     ag_cooldown_mark_locked(rule->id, cool_key, now_mono);
     for (int i = 0; i < g_ag_rule_n; i++) {
@@ -1970,10 +2001,13 @@ static void ag_fire_candidate_ex(const AegisRule *rule, const char *ip, const ch
         if (eff_dom[0]) snprintf(ev.domain, sizeof(ev.domain), "%.159s", eff_dom);
     }
     snprintf(ev.detail, sizeof(ev.detail), "%.191s", detail ? detail : "");
+    if (serves && mode == AEGIS_MODE_APPROVAL)
+        snprintf(ev.detail, sizeof(ev.detail), "%.90s. Careful, other devices need it: %.60s", detail ? detail : "", role);
 
     if (blocked_safe) {
         ev.status = AEGIS_EV_BLOCKED_SAFE;
-        snprintf(ev.outcome, sizeof(ev.outcome), "Protected by safelist / gateway / local guard");
+        if (spared) snprintf(ev.outcome, sizeof(ev.outcome), "Spared, other devices need it: %.80s", role);
+        else snprintf(ev.outcome, sizeof(ev.outcome), "Protected by safelist / gateway / local guard");
         ev.id = ag_push_event_locked(&ev);
         platform_mutex_unlock(&g_ag_lock);
         ag_persist_event_sqlite(&ev);
@@ -2154,11 +2188,7 @@ void aegis_tick(const ScanResults *scan) {
                 if (!ag_target_matches(&rules[r], offender)) continue;
                 if (sev < rules[r].min_sev) continue;
                 if ((int)al->confidence < rules[r].min_conf) continue;
-                if (rules[r].pattern[0]) {
-                    char hay[220];
-                    snprintf(hay, sizeof(hay), "%.63s %.127s", al->sig_name, al->description);
-                    if (!ag_pattern_matches(rules[r].pattern, hay)) continue;
-                }
+                if (!ag_alert_matches(rules[r].pattern, al)) continue;
                 char det[192];
                 snprintf(det, sizeof(det), "%.56s (%.15s, %%%u) -> %.45s:%u",
                          al->sig_name, al->severity, al->confidence,

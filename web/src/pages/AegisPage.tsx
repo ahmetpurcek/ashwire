@@ -15,7 +15,7 @@ import { useLoad } from '../lib/useLoad';
 import { Board } from './aegis/Board';
 import { History } from './aegis/History';
 import { RuleList } from './aegis/RuleList';
-import { SafeList, type Safe } from './aegis/SafeList';
+import { SafeList, type Safe, type Server } from './aegis/SafeList';
 
 const MODES = [
   ['Off', 'No rule acts. WARDEN still raises its alerts.'],
@@ -38,7 +38,7 @@ export function AegisPage({ isAdmin, onNavigate }: { isAdmin: boolean; onNavigat
   const go = (x: string) => onNavigate('aegis', x);
 
   const live = { on: ['aegis_events'], every: 15, gap: 1 };
-  const info = useLoad<AegisModeInfo>('/api/aegis/mode', live), ruleset = useLoad<{ rules: AegisRule[] }>('/api/aegis/rules', live), safe = useLoad<{ safelist: Safe[] }>('/api/aegis/safelist');
+  const info = useLoad<AegisModeInfo>('/api/aegis/mode', live), ruleset = useLoad<{ rules: AegisRule[] }>('/api/aegis/rules', live), safe = useLoad<{ safelist: Safe[]; servers?: Server[] }>('/api/aegis/safelist');
   const events = useAegisEvents(), devices = useDevices(), act = useDeviceActions(), confirm = useConfirm();
   const m = info.data, rules = ruleset.data?.rules ?? [];
   if (!m || !ruleset.data) return info.error ?? ruleset.error ? <StateView kind="error" title="AEGIS did not load" action={<button type="button" className="btn btn-white" onClick={() => { info.reload(); ruleset.reload(); }}>Try again</button>}>{info.error ?? ruleset.error}</StateView> : <Skeleton rows={9} />;
@@ -58,7 +58,7 @@ export function AegisPage({ isAdmin, onNavigate }: { isAdmin: boolean; onNavigat
           ...(cut.length ? [`Can cut a device off from the internet: ${cut.join(', ')}.`] : []),
           ...(limit.length ? [`Can limit the speed: ${limit.join(', ')}.`] : []),
           ...(site.length ? [`Can block sites: ${site.join(', ')}.`] : []),
-          'Safe devices, the router and this computer are spared. Undo stays at the bottom of every screen.',
+          'Safe devices, the router, this computer and servers that others depend on are spared. Undo stays at the bottom of every screen.',
           ...(waiting.length ? [`The ${waiting.length} proposal${waiting.length === 1 ? '' : 's'} waiting now still need an answer.`] : []),
         ],
         confirmLabel: 'Act without asking',
@@ -148,7 +148,7 @@ export function AegisPage({ isAdmin, onNavigate }: { isAdmin: boolean; onNavigat
       {tab === '' && <Board rules={rules} mode={m.mode} isAdmin={isAdmin} onGo={onNavigate} onRule={(id) => go(`rule:${id}`)} />}
       {tab === 'history' && <History rule={rule} rules={rules} isAdmin={isAdmin} onGo={onNavigate} onRule={(id) => go(id ? `rule:${id}` : 'history')} />}
       {tab === 'rules' && <RuleList rules={rules} mode={m.mode} isAdmin={isAdmin} onActivity={(id) => go(`rule:${id}`)} />}
-      {tab === 'safe' && <SafeList list={safe.data?.safelist} error={safe.error} isAdmin={isAdmin} />}
+      {tab === 'safe' && <SafeList list={safe.data?.safelist} servers={safe.data?.servers} error={safe.error} isAdmin={isAdmin} />}
     </div>
   );
 }

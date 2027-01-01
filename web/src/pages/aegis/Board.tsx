@@ -4,7 +4,7 @@ import { devicesText, useConfirm } from '../../components/ConfirmContext';
 import { proposal } from '../../components/NeedsNow';
 import { useToast } from '../../components/ToastContext';
 import { Who } from '../../components/Who';
-import { actionsText, groupOf, lower } from '../../lib/aegis';
+import { actionsText, groupOf, lower, simulated } from '../../lib/aegis';
 import { useDeviceActions } from '../../lib/actions';
 import { api, serverNow } from '../../lib/api';
 import { useAegisEvents, useDevices } from '../../lib/live';
@@ -78,8 +78,35 @@ export function Board({ rules, mode, isAdmin, onGo, onRule }: { rules: AegisRule
       </button>
     );
 
+  const week = simulated(events, serverNow() - 7 * 86400), some = (ips: string[]) => `${ips.slice(0, 3).map(name).join(', ')}${ips.length > 3 ? ` and ${ips.length - 3} more` : ''}`;
+  const trial = mode === 1 && (
+    <section className="panel trial" aria-label="What Auto would have done">
+      <h3>What Auto would have done in the last 7 days</h3>
+      {week.does.length || week.spared.length ? (
+        <ul>
+          {week.does.map((d) => (
+            <li key={d.what}>
+              {d.what}: {devicesText(d.ips.length)} <small>{some(d.ips)}</small>
+            </li>
+          ))}
+          {week.spared.length > 0 && (
+            <li>
+              Spared although a rule fired: {devicesText(week.spared.length)} <small>{some(week.spared)}</small>
+            </li>
+          )}
+        </ul>
+      ) : (
+        <p className="secondary">{week.times ? `Nothing that a device would notice. The rules fired ${week.times === 1 ? 'once' : `${week.times} times`}, only to watch, scan or record.` : 'Nothing. No rule fired.'}</p>
+      )}
+      <button type="button" className="link" onClick={() => onGo('aegis', 'history')}>
+        Every case, one by one
+      </button>
+    </section>
+  );
+
   return (
     <div className="lanes">
+      {trial}
       <section className="panel lane" aria-label="Waiting">
         <header>
           <h3>Waiting</h3>

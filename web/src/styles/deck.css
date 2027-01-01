@@ -1037,6 +1037,25 @@
   gap: 14px;
 }
 
+/* above both lanes: what the simulation adds up to */
+.lanes:has(> .trial) {
+  grid-template-rows: auto minmax(0, 1fr);
+}
+
+.lanes > .trial {
+  grid-column: 1 / -1;
+  display: grid;
+  gap: 6px;
+  justify-items: start;
+  padding: 12px 16px;
+}
+
+.trial ul {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
 .with-devices {
   min-height: 0;
   display: grid;

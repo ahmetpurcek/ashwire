@@ -191,6 +191,7 @@ int siphon_replay_sandbox(const char *path, int max_packets, SiphonSandboxReport
         rc = -1;
     }
     rep->span_sec = (rep->last_ts >= rep->first_ts) ? (rep->last_ts - rep->first_ts) : 0.0;
+    if (rep->packets) ids_settle(rep->last_ts);
 
     /* Extract sandbox-detected confirmed C2 beacons before restoring live Behavior state */
     BehBeaconSummary bsum[SIPHON_SANDBOX_MAX_BEACONS];

@@ -270,7 +270,7 @@ function AlertDetail({ a, name, isAdmin, onStatus, onGo, onHunt, onMute }: { a: 
     ['From', `${name(a.src_ip)}${name(a.src_ip) !== a.src_ip ? ` (${a.src_ip})` : ''}${a.src_port ? `, port ${a.src_port}` : ''}`],
     ['To', `${name(a.dst_ip)}${name(a.dst_ip) !== a.dst_ip ? ` (${a.dst_ip})` : ''}${a.dst_port ? `, port ${a.dst_port}` : ''}`],
     ['Direction', { INBOUND: 'From the internet', OUTBOUND: 'To the internet', LATERAL: 'Inside the network' }[a.direction] ?? ''],
-    ['ATT&CK', a.mitre_tactic ? `${a.mitre_tactic}, ${a.mitre_id}` : ''],
+    ['ATT&CK', [a.mitre_tactic, a.mitre_id].filter(Boolean).join(', ') || 'No matching technique'],
     ['Program', a.process_name ? `${a.process_name}${a.process_pid ? `, process ${a.process_pid}` : ''}${a.username ? `, user ${a.username}` : ''}` : ''],
     ['Seen by', !a.sensor_id || a.sensor_id === 'local' ? 'This computer' : a.sensor_id.replace(':', ' ')],
   ];

@@ -2030,6 +2030,27 @@ int storage_delete_behavior_attr(const char *host_ip, const char *kind, const ch
     return rc;
 }
 
+int storage_behavior_move(const char *old_ip, const char *new_ip) {
+    static const char *const sql[] = {
+        "DELETE FROM behavior_profiles WHERE host_ip=?1", "DELETE FROM behavior_edges WHERE host_ip=?1", "DELETE FROM behavior_attrs WHERE host_ip=?1",
+        "UPDATE OR REPLACE behavior_profiles SET host_ip=?1 WHERE host_ip=?2", "UPDATE OR REPLACE behavior_edges SET host_ip=?1 WHERE host_ip=?2",
+        "UPDATE OR REPLACE behavior_attrs SET host_ip=?1 WHERE host_ip=?2" };
+    if (!g_db || !new_ip || !new_ip[0]) return -1;
+    platform_mutex_lock(&g_st_lock);
+    int rc = g_db ? 0 : -1, tx = g_db && p_exec(g_db, "BEGIN IMMEDIATE;", NULL, NULL, NULL) == SQLITE_OK;
+    for (int i = 0; g_db && i < (old_ip ? 6 : 3); i++) {
+        sqlite3_stmt *st = NULL;
+        if (p_prepare(g_db, sql[i], -1, &st, NULL) != SQLITE_OK) { rc = -1; continue; }
+        p_bind_text(st, 1, new_ip, -1, SQLITE_TRANSIENT);
+        if (i >= 3) p_bind_text(st, 2, old_ip, -1, SQLITE_TRANSIENT);
+        if (p_step(st) != SQLITE_DONE) rc = -1;
+        p_finalize(st);
+    }
+    if (tx) p_exec(g_db, "COMMIT;", NULL, NULL, NULL);
+    platform_mutex_unlock(&g_st_lock);
+    return rc;
+}
+
 int storage_clear_behavior(void) {
     if (!g_db) return -1;
     platform_mutex_lock(&g_st_lock);
@@ -2130,7 +2151,7 @@ int storage_apply_retention(int keep_days) {
     static const struct { const char *sql; int use_audit; } k_prune[] = {
         { "DELETE FROM warden_alerts WHERE ts < ? AND (severity IN ('LOW','MEDIUM') OR status IN (3,4))", 0 },
         { "DELETE FROM device_ip_history WHERE seen_at < ?", 0 },
-        { "DELETE FROM aegis_events WHERE ts < ?", 0 },
+        { "DELETE FROM aegis_events WHERE created_ts < ? AND status NOT IN (0, 2)", 0 },
         { "DELETE FROM telemetry_archive WHERE ts < ?", 0 },
         { "DELETE FROM warden_suppressions WHERE expires_at > 0 AND expires_at < ?", 0 },
         { "DELETE FROM sonar_ports WHERE recorded_at < ?", 0 },

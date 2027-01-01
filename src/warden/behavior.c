@@ -32,7 +32,7 @@
 #endif
 
 #define BEH_MAX_HOSTS       8192   /* twice the largest scan */
-#define BEH_MAX_EDGES         64
+#define BEH_MAX_EDGES        512   /* a file server has hundreds of partners */
 #define BEH_MAX_FPS           32
 #define BEH_MAX_PROCS         24
 #define BEH_MAX_COUNTRIES     16
@@ -52,14 +52,10 @@
 #define BEH_FLUSH_INTERVAL    10 /* seconds */
 
 typedef struct {
-    char     peer_ip[46];
-    uint16_t dst_port;
-} BehEdge;
-
-typedef struct {
     int      used;
     int      dirty;
     char     host_ip[46];
+    uint8_t  mac[6];                 /* from DHCP: whose habits these are */
     time_t   first_seen;
     int      samples;
     /* Welford online mean + M2 for outbound upload bytes */
@@ -74,8 +70,10 @@ typedef struct {
     uint32_t hour_hist[24];
     uint32_t active_hours_mask;
     uint8_t  dow_mask;
+    uint32_t admin_hours_mask;      /* when it reached for other devices */
+    uint8_t  admin_dow_mask;
     /* Known East-West lateral edges */
-    BehEdge  edges[BEH_MAX_EDGES];
+    uint32_t edges[BEH_MAX_EDGES];   /* hash of address and port */
     int      edge_n;
     /* Known external JA4 / general fingerprints */
     char     fps[BEH_MAX_FPS][48];
@@ -294,6 +292,16 @@ static void beh_queue_attr_locked(const char *host_ip, const char *kind,
     a->first_seen = ts;
 }
 
+/* 1 = this partner was known already. 2 = there is no room to remember it: nobody can say. */
+static int beh_edge_known(BehHost *h, const char *peer, uint16_t port) {
+    const uint32_t e = slotidx_hash_bytes(port, peer, strlen(peer)) | 1u;
+    for (int i = 0; i < h->edge_n; i++)
+        if (h->edges[i] == e) return 1;
+    if (h->edge_n >= BEH_MAX_EDGES) return 2;
+    h->edges[h->edge_n++] = e;
+    return 0;
+}
+
 static BehHost *beh_get_host_locked(const char *ip, time_t init_ts) {
     if (!g_hosts || !ip || !ip[0]) return NULL;
     char key[46];
@@ -336,9 +344,11 @@ static void beh_collect_batch_locked(StorageBehProfile *profs, int *nprofs, int 
             np++;
             if ((h->active_hours_mask != 0 || h->dow_mask != 0) && na < max_attrs) {
                 char hval[32];
-                snprintf(hval, sizeof(hval), "%06x:%02x",
+                snprintf(hval, sizeof(hval), "%06x:%02x:%06x:%02x",
                          (unsigned)(h->active_hours_mask & 0xFFFFFFu),
-                         (unsigned)(h->dow_mask & 0x7Fu));
+                         (unsigned)(h->dow_mask & 0x7Fu),
+                         (unsigned)(h->admin_hours_mask & 0xFFFFFFu),
+                         (unsigned)(h->admin_dow_mask & 0x7Fu));
                 memset(&attrs[na], 0, sizeof(attrs[na]));
                 snprintf(attrs[na].host_ip, sizeof(attrs[na].host_ip), "%.45s", h->host_ip);
                 snprintf(attrs[na].kind, sizeof(attrs[na].kind), "hours");
@@ -475,16 +485,8 @@ void behavior_init(void) {
             int en = storage_load_behavior_edges(edges, BEH_LOAD_EDGES);
             for (int i = 0; i < en; i++) {
                 BehHost *h = beh_get_host_locked(edges[i].host_ip, edges[i].first_seen);
-                if (!h || h->edge_n >= BEH_MAX_EDGES) continue;
-                int dup = 0;
-                for (int j = 0; j < h->edge_n; j++) {
-                    if (h->edges[j].dst_port == (uint16_t)edges[i].dst_port &&
-                        strcmp(h->edges[j].peer_ip, edges[i].peer_ip) == 0) { dup = 1; break; }
-                }
-                if (dup) continue;
-                snprintf(h->edges[h->edge_n].peer_ip, sizeof(h->edges[0].peer_ip), "%.45s", edges[i].peer_ip);
-                h->edges[h->edge_n].dst_port = (uint16_t)edges[i].dst_port;
-                h->edge_n++;
+                if (!h) continue;
+                beh_edge_known(h, edges[i].peer_ip, (uint16_t)edges[i].dst_port);
                 h->dirty = 0;
             }
             free(edges);
@@ -530,8 +532,10 @@ void behavior_init(void) {
                     if (!dup && h->asn_n < BEH_MAX_ASNS)
                         snprintf(h->asns[h->asn_n++], sizeof(h->asns[0]), "%.47s", attrs[i].val);
                 } else if (strcmp(attrs[i].kind, "hours") == 0) {
-                    unsigned hm = 0, dm = 0;
-                    if (sscanf(attrs[i].val, "%x:%x", &hm, &dm) >= 1) {
+                    unsigned hm = 0, dm = 0, ahm = 0, adm = 0;      /* older rows have two parts */
+                    if (sscanf(attrs[i].val, "%x:%x:%x:%x", &hm, &dm, &ahm, &adm) >= 1) {
+                        h->admin_hours_mask |= (uint32_t)(ahm & 0xFFFFFFu);
+                        h->admin_dow_mask |= (uint8_t)(adm & 0x7Fu);
                         h->active_hours_mask |= (uint32_t)(hm & 0xFFFFFFu);
                         h->dow_mask |= (uint8_t)(dm & 0x7Fu);
                         for (int hr = 0; hr < 24; hr++) {
@@ -655,6 +659,42 @@ static void beh_emit_alert(const char *sig, const char *sev, double score,
     ids_ingest_remote_alert(&al);
 }
 
+/* DHCP gives an address to another device. Habits belong to the device: they move with it, and
+ * the one that had the address before leaves nothing behind. */
+void behavior_device_at(const uint8_t mac[6], const char *ip) {
+    char was[46] = "";
+    int moved = 0;
+    beh_lock();
+    if (g_hosts) {
+        int at = -1, from = -1;
+        for (int i = 0; i < g_host_ix.used; i++) {
+            if (!g_hosts[i].used) continue;
+            if (!strcmp(g_hosts[i].host_ip, ip)) at = i;
+            else if (!memcmp(g_hosts[i].mac, mac, 6)) from = i;
+        }
+        static const uint8_t none[6];
+        const int other = at >= 0 && memcmp(g_hosts[at].mac, none, 6) && memcmp(g_hosts[at].mac, mac, 6);
+        if (other || (from >= 0 && at < 0)) {
+            if (at >= 0) { slotidx_drop(&g_host_ix, at); memset(&g_hosts[at], 0, sizeof(BehHost)); }
+            if (from >= 0) {
+                BehHost h = g_hosts[from];
+                snprintf(was, sizeof(was), "%s", h.host_ip);
+                slotidx_drop(&g_host_ix, from);
+                memset(&g_hosts[from], 0, sizeof(BehHost));
+                snprintf(h.host_ip, sizeof(h.host_ip), "%.45s", ip);
+                h.dirty = 1;
+                *beh_get_host_locked(ip, h.first_seen) = h;
+            }
+            moved = 1;
+        }
+        for (int i = slotidx_first(&g_host_ix, slotidx_hash_str(ip)); i >= 0; i = slotidx_next(&g_host_ix, i))
+            if (!strcmp(g_hosts[i].host_ip, ip)) memcpy(g_hosts[i].mac, mac, 6);
+    }
+    const int keep = moved && storage_is_ready() && !g_beh_sandbox;
+    beh_unlock();
+    if (keep) storage_behavior_move(was[0] ? was : NULL, ip);
+}
+
 void behavior_observe_flow_at(const char *src_ip, const char *dst_ip,
                               uint16_t dst_port, uint8_t proto, uint8_t direction,
                               uint64_t bytes, const char *process_name,
@@ -700,25 +740,30 @@ void behavior_observe_flow_at(const char *src_ip, const char *dst_ip,
     if (baseline_ready && direction == IDS_DIR_LATERAL && beh_is_lateral_port(dst_port) &&
         (h->last_alert_offhours == 0 || (now - h->last_alert_offhours) >= 60)) {
         int active_hrs = 0, active_days = 0;
+        /* A device that is always on talks around the clock. If it has habits of its own in
+         * reaching for others, those tell day from night. */
+        const int habits = __builtin_popcount(h->admin_hours_mask) >= 2;
+        const uint32_t hours = habits ? h->admin_hours_mask : h->active_hours_mask;
+        const uint8_t days = habits ? h->admin_dow_mask : h->dow_mask;
         for (int i = 0; i < 24; i++) {
-            if (h->active_hours_mask & (1u << i)) active_hrs++;
+            if (hours & (1u << i)) active_hrs++;
         }
         for (int i = 0; i < 7; i++) {
-            if (h->dow_mask & (1u << i)) active_days++;
+            if (days & (1u << i)) active_days++;
         }
         int prev_hr = (hr + 23) % 24;
         int next_hr = (hr + 1) % 24;
         if (active_hrs >= 2 &&
-            !(h->active_hours_mask & (1u << hr)) &&
-            !(h->active_hours_mask & (1u << prev_hr)) &&
-            !(h->active_hours_mask & (1u << next_hr))) {
+            !(hours & (1u << hr)) &&
+            !(hours & (1u << prev_hr)) &&
+            !(hours & (1u << next_hr))) {
             h->last_alert_offhours = now;
             raise_offhours = 1;
             g_anomalies++;
             snprintf(off_desc, sizeof(off_desc),
                      "Off-hours sensitive lateral access %s -> %s:%u at %02d:00 (outside %d learned active hours)",
                      src_ip, dst_ip, (unsigned)dst_port, hr, active_hrs);
-        } else if (active_days >= 3 && !(h->dow_mask & (1u << dow))) {
+        } else if (active_days >= 3 && !(days & (1u << dow))) {
             h->last_alert_offhours = now;
             raise_offhours = 1;
             g_anomalies++;
@@ -732,27 +777,17 @@ void behavior_observe_flow_at(const char *src_ip, const char *dst_ip,
     h->hour_hist[hr]++;
     h->active_hours_mask |= (1u << hr);
     h->dow_mask |= (uint8_t)(1u << dow);
+    if (direction == IDS_DIR_LATERAL && beh_is_lateral_port(dst_port)) {
+        h->admin_hours_mask |= (1u << hr);
+        h->admin_dow_mask |= (uint8_t)(1u << dow);
+    }
     h->dirty = 1;
 
     /* 1) East-West New Lateral Edge */
     if (direction == IDS_DIR_LATERAL && beh_is_lateral_port(dst_port)) {
-        int seen = 0;
-        for (int i = 0; i < h->edge_n; i++) {
-            if (h->edges[i].dst_port == dst_port &&
-                strcmp(h->edges[i].peer_ip, dst_ip) == 0) {
-                seen = 1;
-                break;
-            }
-        }
-        if (!seen) {
-            int capped = (h->edge_n >= BEH_MAX_EDGES);
-            if (!capped) {
-                snprintf(h->edges[h->edge_n].peer_ip, sizeof(h->edges[0].peer_ip), "%.45s", dst_ip);
-                h->edges[h->edge_n].dst_port = dst_port;
-                h->edge_n++;
-                beh_queue_edge_locked(src_ip, dst_ip, dst_port, now);
-            }
-            if (baseline_ready && !capped && (h->last_alert_lat == 0 || (now - h->last_alert_lat) >= 60)) {
+        if (!beh_edge_known(h, dst_ip, dst_port)) {
+            beh_queue_edge_locked(src_ip, dst_ip, dst_port, now);
+            if (baseline_ready && (h->last_alert_lat == 0 || (now - h->last_alert_lat) >= 60)) {
                 h->last_alert_lat = now;
                 raise_lat = 1;
                 g_anomalies++;
@@ -856,8 +891,9 @@ void behavior_observe_flow_at(const char *src_ip, const char *dst_ip,
                 if (strcasecmp(h->countries[i], geo_country) == 0) { seen = 1; break; }
             }
             if (!seen) {
-                country_new = 1;
+                /* A device that already talks to half the world has no rare country. */
                 if (h->country_n < BEH_MAX_COUNTRIES) {
+                    country_new = 1;
                     snprintf(h->countries[h->country_n++], sizeof(h->countries[0]), "%.39s", geo_country);
                     beh_queue_attr_locked(src_ip, "country", geo_country, now);
                 }
@@ -869,8 +905,8 @@ void behavior_observe_flow_at(const char *src_ip, const char *dst_ip,
                 if (strcasecmp(h->asns[i], geo_asn) == 0) { seen = 1; break; }
             }
             if (!seen) {
-                asn_new = 1;
                 if (h->asn_n < BEH_MAX_ASNS) {
+                    asn_new = 1;
                     snprintf(h->asns[h->asn_n++], sizeof(h->asns[0]), "%.47s", geo_asn);
                     beh_queue_attr_locked(src_ip, "asn", geo_asn, now);
                 }
