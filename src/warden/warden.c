@@ -733,14 +733,25 @@ static int ids_mac_zero(const uint8_t mac[6]) {
 }
 
 static int ids_is_self_originated(const IdsPktInfo *pi) {
-    if (!ids_mac_zero(pi->src_mac)) {
-        /* pcap modu: gercek cerceve — kendi NIC MAC'imiz mi? */
-        if (memcmp(pi->src_mac, g_local_mac, 6) == 0) return 1;
-        /* Yabanci MAC: bastirma yok (ARP poisoning/spoof tespiti korunur) */
-        return 0;
+    int have_local_mac = !ids_mac_zero(g_local_mac);
+    if (have_local_mac) {
+        if (!ids_mac_zero(pi->src_mac)) {
+            /* pcap mode: real frame — our own NIC MAC? */
+            if (memcmp(pi->src_mac, g_local_mac, 6) == 0) return 1;
+            if (pi->is_arp && memcmp(pi->arp_sender_mac, g_local_mac, 6) == 0) return 1;
+            /* Foreign MAC: do NOT suppress (preserves ARP poisoning / IP conflict detection) */
+            return 0;
+        }
+        if (pi->is_arp && !ids_mac_zero(pi->arp_sender_mac)) {
+            return memcmp(pi->arp_sender_mac, g_local_mac, 6) == 0;
+        }
     }
-    /* Fallback modu: sentetik cerceve (MAC yok) — IP eslesmesine bak */
-    if (g_local_ip && pi->src_ip == g_local_ip) return 1;
+    /* Fallback when g_local_mac is not yet known or frame has no L2 MAC (DLT_RAW / procfs):
+     * check both IPv4 src_ip and ARP sender IP against g_local_ip. */
+    if (g_local_ip) {
+        if (pi->is_arp && pi->arp_sender_ip == g_local_ip) return 1;
+        if (!pi->is_arp && pi->src_ip == g_local_ip) return 1;
+    }
     return 0;
 }
 
@@ -1882,7 +1893,11 @@ static int ids_aggregate_alert(const char *sig, const IdsPktInfo *pi,
     if (!sig || !desc) return 0;
     char satt[46], svic[46];
     ids_pi_endpoints_str(pi, satt, sizeof(satt), svic, sizeof(svic), NULL, NULL);
-    int two_pass = !pi->is_arp;
+    /* Scan/sweep/storm rules (including ARP Network Discovery Scan across 253 IPs)
+     * MUST aggregate by (sig, src_ip) across distinct dst_ip targets so one scan
+     * never explodes into 253 separate alert rows! */
+    int two_pass = !pi->is_arp || ids_is_scan_sig(sig) ||
+                   (strstr(sig, "Broadcast Storm") != NULL);
     int found = 0;
 
     ids_lock();
@@ -5951,16 +5966,30 @@ static void ids_check_rules(const IdsPktInfo *pi) {
         }
     }
 
-    /* ---------- 6. Broadcast / multicast storm ---------- */
+    /* ---------- 6. Broadcast / multicast storm (per-source MAC/IP) ---------- */
     if (pi->is_broadcast || pi->is_multicast) {
-        t = ids_tracker_get(pi->is_ipv6 ? "B6" : "B");
+        if (!ids_mac_zero(pi->src_mac)) {
+            snprintf(key, sizeof(key), "%s|%02x%02x%02x%02x%02x%02x",
+                     pi->is_ipv6 ? "B6" : "B",
+                     pi->src_mac[0], pi->src_mac[1], pi->src_mac[2],
+                     pi->src_mac[3], pi->src_mac[4], pi->src_mac[5]);
+        } else {
+            uint32_t bsrc = pi->is_arp ? pi->arp_sender_ip : pi->src_ip;
+            snprintf(key, sizeof(key), "%s|%u", pi->is_ipv6 ? "B6" : "B", bsrc);
+        }
+        t = ids_tracker_get(key);
         if (t) {
-            ids_tracker_bump(t, 0);
-            /* 150 -> 500: ARP/NetBIOS/mDNS gibi normal
-             * keşif protokolleri surekli broadcast uretir. */
-            if (t->count >= 500 && ids_tracker_can_alert(t))
-                ids_raise_alert("Broadcast Storm", "MEDIUM", SCORE_ORTA, pi,
-                                "Excessive broadcast/multicast traffic storm");
+            ids_tracker_bump(t, pi->is_arp ? pi->arp_target_ip : pi->dst_ip);
+            /* Per-source threshold: single host emitting >= 500 broadcast/multicast
+             * frames within 10s, consolidated into 1 alert row via ids_raise_or_update. */
+            if (t->count >= 500) {
+                char bdesc[160];
+                snprintf(bdesc, sizeof(bdesc),
+                         "Excessive broadcast/multicast traffic storm (%u pkts in %ds)",
+                         t->count, IDS_WINDOW_SEC);
+                ids_raise_or_update("Broadcast Storm", "MEDIUM", SCORE_ORTA, pi,
+                                    bdesc, 0, t);
+            }
         }
     }
 
@@ -7897,10 +7926,27 @@ int ids_restore_from_storage(int days_back) {
     struct tm now_tm;
     localtime_r(&now_ts, &now_tm);
 
+    char own_ip_s[46] = "";
+    long long *stale_self_ids = (long long *)calloc((size_t)n, sizeof(long long));
+    int stale_self_n = 0;
+
     ids_lock();
+    if (g_local_ip) ids_ip_to_str(g_local_ip, own_ip_s, sizeof(own_ip_s));
     int added = 0;
     for (int i = n - 1; i >= 0; i--) {
         if (g_alert_count >= IDS_MAX_ALERTS) break;
+        /* Purge stale self-originated L2/ARP/Broadcast scan artifacts that could only
+         * come from a prior startup before local MAC/IP context was populated. */
+        if (own_ip_s[0] && strcmp(recs[i].src_ip, own_ip_s) == 0 &&
+            (strcmp(recs[i].sig_name, "Broadcast Storm") == 0 ||
+             strcmp(recs[i].sig_name, "ARP Network Discovery Scan") == 0 ||
+             strcmp(recs[i].sig_name, "Slow ARP Network Scan") == 0 ||
+             strcmp(recs[i].sig_name, "ARP Spoof / MITM Attack") == 0 ||
+             strcmp(recs[i].sig_name, "ARP IP Conflict (Spoof)") == 0 ||
+             strcmp(recs[i].sig_name, "IPv6 Neighbor Discovery Scan") == 0)) {
+            if (stale_self_ids && recs[i].id > 0) stale_self_ids[stale_self_n++] = recs[i].id;
+            continue;
+        }
         IdsGuiAlert *dst = &g_alert_buf[g_alert_count++];
         memset(dst, 0, sizeof(*dst));
         dst->alert_seq = ++g_alert_seq;
@@ -7986,6 +8032,11 @@ int ids_restore_from_storage(int days_back) {
         g_alert_revision++;
     }
     ids_unlock();
+    if (stale_self_ids) {
+        for (int i = 0; i < stale_self_n; i++)
+            storage_delete_alert_by_id(stale_self_ids[i]);
+        free(stale_self_ids);
+    }
     free(recs);
     return added;
 }

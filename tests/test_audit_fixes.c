@@ -707,6 +707,115 @@ static void test_phase3_upgrades(void) {
     printf("  [OK] 8. AES-256-GCM vault, SQLite RO WAL pool, CIDR/TTL suppress, AI user-bound proposals & sandbox isolation\n");
 }
 
+static void test_live_bug_regressions(void) {
+    /* 9a. Reject ephemeral WebRTC/Cast UUID hostnames; allow spaces in friendly names */
+    passive_discovery_reset();
+    passive_discovery_inject_hint("192.168.0.15", "AA:BB:CC:11:22:33",
+                                  "fcd572c3-25f7-58f1-1445-45bf4e1d8136", "Media", "Android TV", "googlecast", 4, 100.0);
+    PassiveHost ph[8];
+    int pn = passive_discovery_snapshot(ph, 8);
+    assert(pn == 1);
+    assert(ph[0].hostname[0] == '\0'); /* UUID must be rejected */
+    passive_discovery_inject_hint("192.168.0.15", "AA:BB:CC:11:22:33",
+                                  "Salon TV", "Media", "Android TV", "upnp", 5, 101.0);
+    pn = passive_discovery_snapshot(ph, 8);
+    assert(pn == 1 && strcmp(ph[0].hostname, "Salon TV") == 0);
+
+    /* 9b. SQLite upsert refuses UUID hostnames and purges stale UUIDs */
+    demo_set_active(0);
+    assert(storage_init_path(":memory:") == 0);
+    assert(storage_upsert_device("AA:BB:CC:11:22:33", "192.168.0.15",
+                                 "774097dc-e115-4af5-8520-075cd7f0e44d",
+                                 "Unknown", "Media", "IoT / Media", time(NULL)) >= 0);
+    StorageDeviceRecord sdev[4];
+    int sn = storage_load_devices(sdev, 4);
+    assert(sn == 1 && sdev[0].hostname[0] == '\0');
+    storage_cleanup();
+
+    /* 9c. PC hardware vendor (Micro-Star / MSI) never misclassified as Android/Phone */
+    Device msi;
+    memset(&msi, 0, sizeof(msi));
+    snprintf(msi.ip, sizeof(msi.ip), "192.168.0.16");
+    snprintf(msi.mac, sizeof(msi.mac), "D8:BB:C1:11:22:33");
+    snprintf(msi.hostname, sizeof(msi.hostname), "purcek");
+    snprintf(msi.vendor, sizeof(msi.vendor), "Micro-Star INTL CO., LTD.");
+    snprintf(msi.type, sizeof(msi.type), "Android"); /* simulate old poisoned type */
+    scanner_classify_device(&msi, "192.168.0.1", "192.168.0.11");
+    assert(strcmp(msi.type, "Bilgisayar") == 0);
+
+    /* 9d. WARDEN: own ARP sweep produces 0 alerts even if local_mac is unset (IP fallback),
+     *     and foreign 253-host ARP sweep consolidates to 1 single ARP scan alert (NOT 253!) */
+    ids_init();
+    ids_purge_alerts();
+    const char *scope[2] = { "192.168.0.11", "192.168.0.99" };
+    ids_scope_set(scope, 2);
+    ids_set_network_range("192.168.0.0/24");
+    /* Intentionally pass empty local_mac to test startup IP-fallback protection */
+    ids_set_mac_context("", "AA:AA:AA:00:00:01", "192.168.0.1", "192.168.0.11");
+
+    uint8_t bcast[6] = { 0xFF,0xFF,0xFF,0xFF,0xFF,0xFF };
+    uint8_t own_m[6] = { 0x10,0x20,0x30,0x40,0x50,0x11 };
+    uint8_t att_m[6] = { 0xDE,0xAD,0xBE,0xEF,0x00,0x99 };
+    uint8_t arp[60];
+    PacketRecord pkt;
+    memset(&pkt, 0, sizeof(pkt));
+    pkt.timestamp = 1700000000.0;
+
+    /* Own host sweeps 253 IPs x 3 rounds (= 759 broadcast ARP frames) -> MUST be 0 alerts! */
+    for (int r = 0; r < 3; r++) {
+        for (int h = 1; h <= 253; h++) {
+            if (h == 11) continue;
+            memset(arp, 0, sizeof(arp));
+            memcpy(arp, bcast, 6);
+            memcpy(arp + 6, own_m, 6);
+            arp[12] = 0x08; arp[13] = 0x06;
+            arp[14] = 0x00; arp[15] = 0x01;
+            arp[16] = 0x08; arp[17] = 0x00;
+            arp[18] = 6; arp[19] = 4;
+            arp[20] = 0x00; arp[21] = 0x01;
+            memcpy(arp + 22, own_m, 6);
+            arp[28] = 192; arp[29] = 168; arp[30] = 0; arp[31] = 11;
+            arp[38] = 192; arp[39] = 168; arp[40] = 0; arp[41] = (uint8_t)h;
+            ids_process_packet_raw(&pkt, arp, (int)sizeof(arp));
+        }
+    }
+    IdsGuiAlert alerts[64];
+    int na = ids_get_alerts_snapshot(alerts, 64);
+    assert(na == 0);
+
+    /* Foreign host sweeps 253 IPs x 3 rounds -> MUST consolidate to <= 2 alerts (1 ARP scan + 1 Broadcast Storm), NOT 258! */
+    ids_set_mac_context("10:20:30:40:50:11", "AA:AA:AA:00:00:01", "192.168.0.1", "192.168.0.11");
+    for (int r = 0; r < 3; r++) {
+        for (int h = 1; h <= 253; h++) {
+            if (h == 99) continue;
+            memset(arp, 0, sizeof(arp));
+            memcpy(arp, bcast, 6);
+            memcpy(arp + 6, att_m, 6);
+            arp[12] = 0x08; arp[13] = 0x06;
+            arp[14] = 0x00; arp[15] = 0x01;
+            arp[16] = 0x08; arp[17] = 0x00;
+            arp[18] = 6; arp[19] = 4;
+            arp[20] = 0x00; arp[21] = 0x01;
+            memcpy(arp + 22, att_m, 6);
+            arp[28] = 192; arp[29] = 168; arp[30] = 0; arp[31] = 99;
+            arp[38] = 192; arp[39] = 168; arp[40] = 0; arp[41] = (uint8_t)h;
+            ids_process_packet_raw(&pkt, arp, (int)sizeof(arp));
+        }
+    }
+    na = ids_get_alerts_snapshot(alerts, 64);
+    int arp_scan_cnt = 0, bcast_cnt = 0;
+    for (int i = 0; i < na; i++) {
+        if (strcmp(alerts[i].sig_name, "ARP Network Discovery Scan") == 0) arp_scan_cnt++;
+        if (strcmp(alerts[i].sig_name, "Broadcast Storm") == 0) bcast_cnt++;
+    }
+    assert(arp_scan_cnt == 1);
+    assert(bcast_cnt == 1);
+    assert(na <= 2);
+    ids_cleanup();
+
+    printf("  [OK] 9. Live bug regressions (UUID purge, friendly names, MSI PC type, own ARP sweep 0 alerts & ARP scan consolidation)\n");
+}
+
 int main(void) {
     printf("=== test_audit_fixes ===\n");
     assert(platform_init() == 0);
@@ -718,6 +827,7 @@ int main(void) {
     test_extended_audit_fixes();
     test_phase2_upgrades();
     test_phase3_upgrades();
+    test_live_bug_regressions();
     platform_cleanup();
     printf("ALL test_audit_fixes CHECKS PASSED\n");
     return 0;

@@ -12,6 +12,7 @@
 #include "storage.h"
 #include "notifier.h"
 #include "demo.h"
+#include "warden.h"
 #include <stdatomic.h>
 #include <stddef.h>
 #include <stdio.h>
@@ -44,6 +45,7 @@ static atomic_int g_auto_scan_alive = 0;
 static atomic_int g_scanner_stopping = 0;
 static atomic_int g_profiler_running = 0;
 static atomic_int g_profiler_alive = 0;
+static atomic_llong g_profiler_last_end_ts = 0;
 static int g_scan_interval = SCAN_INTERVAL;
 
 #define PROF_CACHE_MAX     256
@@ -81,9 +83,9 @@ static ScanStats g_last_stats;
 #define ARP_DEFAULT_PPS_WIRED     300
 #define ARP_DEFAULT_PPS_WIRELESS  150
 #define ARP_TAIL_WAIT_WIRED_MS    1000
-#define ARP_TAIL_WAIT_WIRELESS_MS 1200
+#define ARP_TAIL_WAIT_WIRELESS_MS 1400
 #define ARP_INTER_ROUND_WIRED_MS  250
-#define ARP_INTER_ROUND_WIRELESS_MS 350
+#define ARP_INTER_ROUND_WIRELESS_MS 400
 #define ARP_PPS_MIN               50
 #define ARP_PPS_MAX               20000
 #define ARP_FRAME_LEN             60
@@ -361,17 +363,82 @@ static void set_type(Device *d, const char *type) {
     snprintf(d->type, sizeof(d->type), "%s", type);
 }
 
+static int scanner_is_uuid_or_garbage_hostname(const char *s) {
+    if (!s || !s[0]) return 1;
+    if (!strncasecmp(s, "uuid:", 5) || !strncasecmp(s, "urn:uuid:", 9)) return 1;
+    if (strcasestr(s, ".in-addr.arpa") || strcasestr(s, ".ip6.arpa")) return 1;
+    size_t n = strlen(s);
+    if (n > 6 && strcasecmp(s + n - 6, ".local") == 0) n -= 6;
+    if (n == 36 && s[8] == '-' && s[13] == '-' && s[18] == '-' && s[23] == '-') {
+        int ok = 1;
+        for (size_t i = 0; i < 36; i++) {
+            if (i == 8 || i == 13 || i == 18 || i == 23) continue;
+            if (!isxdigit((unsigned char)s[i])) { ok = 0; break; }
+        }
+        if (ok) return 1;
+    }
+    size_t hex_cnt = 0, digit_cnt = 0, alpha_hex = 0, other_cnt = 0;
+    for (size_t i = 0; i < n; i++) {
+        unsigned char c = (unsigned char)s[i];
+        if (c == '-' || c == '_') continue;
+        if (isxdigit(c)) {
+            hex_cnt++;
+            if (isdigit(c)) digit_cnt++;
+            else alpha_hex++;
+        } else {
+            other_cnt++;
+        }
+    }
+    return (other_cnt == 0 && hex_cnt >= 20 && digit_cnt >= 3 && alpha_hex >= 3);
+}
+
+static void scanner_fill_local_hostname(Device *d) {
+    if (!d) return;
+    char host[MAX_HOSTNAME_LEN] = "";
+    if (gethostname(host, sizeof(host) - 1) == 0) {
+        host[sizeof(host) - 1] = '\0';
+        char *dot = strchr(host, '.');
+        if (dot && (strcasecmp(dot, ".local") == 0 || strcasecmp(dot, ".localdomain") == 0))
+            *dot = '\0';
+        if (host[0] && strcasecmp(host, "localhost") != 0 &&
+            !scanner_is_uuid_or_garbage_hostname(host)) {
+            set_str(d->hostname, sizeof(d->hostname), host);
+        }
+    }
+}
+
+static int vendor_is_pc_hardware(const char *v) {
+    if (!v || !v[0]) return 0;
+    return strcasestr(v, "micro-star") != NULL ||
+           strcasestr(v, "giga-byte") != NULL ||
+           strcasestr(v, "asrock") != NULL ||
+           strcasestr(v, "intel") != NULL ||
+           strcasestr(v, "realtek") != NULL ||
+           strcasestr(v, "dell") != NULL ||
+           strcasestr(v, "lenovo") != NULL ||
+           strcasestr(v, "hp inc") != NULL ||
+           strcasestr(v, "hewlett packard") != NULL ||
+           strcasestr(v, "asustek") != NULL ||
+           strcasestr(v, "acer") != NULL;
+}
+
 static const char *type_from_os_hint(const char *hint) {
     if (!hint || !hint[0]) return NULL;
+    if (strcasestr(hint, "workstation") || strcasestr(hint, "pc") ||
+        strcasestr(hint, "bilgisayar") || strcasestr(hint, "computer")) return "Bilgisayar";
+    if (strcasestr(hint, "virtual")) return "Sanal Makine";
+    if (strcasestr(hint, "nas") || strcasestr(hint, "storage")) return "NAS";
     if (strcasestr(hint, "apple")) return "Apple/iOS";
-    if (strcasestr(hint, "android")) return "Android";
+    if (strcasestr(hint, "android") || strcasestr(hint, "mobile") ||
+        strcasestr(hint, "mobil")) return "Android";
     if (strcasestr(hint, "windows")) return "Windows";
     if (strcasestr(hint, "linux")) return "Linux";
     if (strcasestr(hint, "camera") || strcasestr(hint, "kamera")) return "IP Kamera";
     if (strcasestr(hint, "printer") || strcasestr(hint, "yazici")) return "Printer";
     if (strcasestr(hint, "switch")) return "Switch";
-    if (strcasestr(hint, "router")) return "Router/Gateway";
-    if (strcasestr(hint, "media")) return "IoT / Media";
+    if (strcasestr(hint, "router") || strcasestr(hint, "network / ap")) return "Router/Gateway";
+    if (strcasestr(hint, "media") || strcasestr(hint, "tv")) return "IoT / Media";
+    if (strcasestr(hint, "iot") || strcasestr(hint, "embedded")) return "IoT";
     return NULL;
 }
 
@@ -409,12 +476,24 @@ static void type_from_vendor(Device *d) {
     const char *t = type_from_os_hint(hint);
     if (t) { set_type(d, t); return; }
     if (strcasestr(v, "apple")) set_type(d, "Apple/iOS");
+    else if (strcasestr(v, "micro-star") || strcasestr(v, "giga-byte") ||
+             strcasestr(v, "asrock") || strcasestr(v, "intel") ||
+             strcasestr(v, "realtek") || strcasestr(v, "acer") ||
+             strcasestr(v, "dell") || strcasestr(v, "hp inc") ||
+             strcasestr(v, "asustek") || strcasestr(v, "lenovo"))
+        set_type(d, "Bilgisayar");
+    else if (strcasestr(v, "vmware") || strcasestr(v, "qemu") ||
+             strcasestr(v, "proxmox") || strcasestr(v, "virtualbox"))
+        set_type(d, "Sanal Makine");
+    else if (strcasestr(v, "synology") || strcasestr(v, "qnap"))
+        set_type(d, "NAS");
+    else if (strcasestr(v, "dreame") || strcasestr(v, "roborock") ||
+             strcasestr(v, "tuya") || strcasestr(v, "espressif") ||
+             strcasestr(v, "sonos") || strcasestr(v, "raspberry"))
+        set_type(d, "IoT");
     else if (strcasestr(v, "samsung") || strcasestr(v, "xiaomi") ||
              strcasestr(v, "huawei") || strcasestr(v, "google"))
         set_type(d, "Android");
-    else if (strcasestr(v, "dell") || strcasestr(v, "hp inc") ||
-             strcasestr(v, "asustek") || strcasestr(v, "lenovo"))
-        set_type(d, "Windows");
     else if (strcasestr(v, "hikvision") || strcasestr(v, "dahua") ||
              strcasestr(v, "axis")) set_type(d, "IP Kamera");
     else if (strcasestr(v, "canon") || strcasestr(v, "epson") ||
@@ -437,7 +516,15 @@ void scanner_classify_device(Device *d, const char *gateway_ip, const char *loca
         d->risk = RISK_NONE;
         if (!type_is_informative(d->type)) set_type(d, "Bilgisayar");
         if (!d->vendor[0]) scanner_oui_lookup(d->mac, d->vendor, sizeof(d->vendor), NULL, 0);
+        if (!d->hostname[0] || scanner_is_uuid_or_garbage_hostname(d->hostname))
+            scanner_fill_local_hostname(d);
         return;
+    }
+    if (d->hostname[0] && scanner_is_uuid_or_garbage_hostname(d->hostname))
+        d->hostname[0] = '\0';
+    if (vendor_is_pc_hardware(d->vendor) &&
+        (strcmp(d->type, "Android") == 0 || strcmp(d->type, "Mobil") == 0)) {
+        set_type(d, "Bilgisayar");
     }
     if (vendor_is_generic(d->vendor)) {
         char hint[32] = {0};
@@ -459,11 +546,16 @@ void scanner_classify_device(Device *d, const char *gateway_ip, const char *loca
 static void apply_passive_host(Device *d, const PassiveHost *h,
                                const char *gateway_ip, const char *local_ip) {
     if (!d || !h) return;
-    if (!d->hostname[0] && h->hostname[0])
+    if (h->hostname[0] && !scanner_is_uuid_or_garbage_hostname(h->hostname) &&
+        (!d->hostname[0] || scanner_is_uuid_or_garbage_hostname(d->hostname))) {
         set_str(d->hostname, sizeof(d->hostname), h->hostname);
+    }
     if (h->os_hint[0] && !type_is_informative(d->type)) {
         const char *t = type_from_os_hint(h->os_hint);
-        if (t) set_type(d, t);
+        if (t && !(vendor_is_pc_hardware(d->vendor) &&
+                   (strcmp(t, "Android") == 0 || strcmp(t, "Mobil") == 0))) {
+            set_type(d, t);
+        }
     }
     /* Servis/model ipuclari (os_hint bos kaldiysa) */
     if (!type_is_informative(d->type) && h->services[0]) {
@@ -602,12 +694,13 @@ static int hosts_bsearch(const uint32_t *hosts, int nhosts, uint32_t ip_h) {
     return -1;
 }
 
-static void build_arp_request(unsigned char frame[ARP_FRAME_LEN],
-                              const unsigned char own_mac[6],
-                              uint32_t own_ip_h, uint32_t target_ip_h) {
+static void build_arp_request_to(unsigned char frame[ARP_FRAME_LEN],
+                                 const unsigned char dst_mac[6],
+                                 const unsigned char own_mac[6],
+                                 uint32_t own_ip_h, uint32_t target_ip_h) {
     /* 60-byte minimum Ethernet frame (42-byte ARP + 18-byte zero padding) */
     memset(frame, 0, ARP_FRAME_LEN);
-    memset(frame, 0xFF, 6);                       /* dst: broadcast */
+    memcpy(frame, dst_mac, 6);                    /* dst: broadcast or unicast wake */
     memcpy(frame + 6, own_mac, 6);                /* src */
     frame[12] = 0x08; frame[13] = 0x06;           /* EtherType ARP */
     frame[14] = 0x00; frame[15] = 0x01;           /* htype Ethernet */
@@ -620,6 +713,13 @@ static void build_arp_request(unsigned char frame[ARP_FRAME_LEN],
     /* target MAC = 0 */
     x = htonl(target_ip_h);
     memcpy(frame + 38, &x, 4);
+}
+
+static void build_arp_request(unsigned char frame[ARP_FRAME_LEN],
+                              const unsigned char own_mac[6],
+                              uint32_t own_ip_h, uint32_t target_ip_h) {
+    static const unsigned char k_bcast[6] = { 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF };
+    build_arp_request_to(frame, k_bcast, own_mac, own_ip_h, target_ip_h);
 }
 
 /* Gelen ARP yanitlarini (ve agdaki ARP istek/gratuitous ARP karelerini)
@@ -747,6 +847,8 @@ static int raw_arp_sweep(const char *iface, const char *local_ip,
                          const unsigned char own_mac[6], int is_wireless,
                          int cfg_pps, int pps_custom,
                          const uint32_t *hosts, int nhosts,
+                         const unsigned char *known_macs,
+                         const unsigned char *has_known,
                          unsigned char *macs, unsigned char *got,
                          int *sent_out, int *replies_out,
                          int *send_errors_out, int *rounds_out,
@@ -836,13 +938,30 @@ static int raw_arp_sweep(const char *iface, const char *local_ip,
                                    expected_targets);
                 if (got[i]) continue; /* bekleme sirasinda yanit geldi */
             }
-            build_arp_request(frame, own_mac, own_ip_h, hosts[i]);
-            if (arp_sendto_retry(fd, frame, sizeof(frame), &dst,
-                                 own_mac, own_ip_h, hosts, nhosts,
-                                 macs, got, &replies) == 0) {
-                sent++;
+            /* On round 1+, wake sleeping Wi-Fi phones/IoT devices via unicast ARP
+             * directly to their previously known MAC (802.11 ACK + TIM wakeup + retry!)
+             * in addition to broadcast ARP on round 0 and round 2. */
+            if (round == 1 && known_macs && has_known && has_known[i]) {
+                const unsigned char *km = known_macs + (size_t)i * 6;
+                struct sockaddr_ll udst = dst;
+                memcpy(udst.sll_addr, km, 6);
+                build_arp_request_to(frame, km, own_mac, own_ip_h, hosts[i]);
+                if (arp_sendto_retry(fd, frame, sizeof(frame), &udst,
+                                     own_mac, own_ip_h, hosts, nhosts,
+                                     macs, got, &replies) == 0) {
+                    sent++;
+                } else {
+                    send_errors++;
+                }
             } else {
-                send_errors++;
+                build_arp_request(frame, own_mac, own_ip_h, hosts[i]);
+                if (arp_sendto_retry(fd, frame, sizeof(frame), &dst,
+                                     own_mac, own_ip_h, hosts, nhosts,
+                                     macs, got, &replies) == 0) {
+                    sent++;
+                } else {
+                    send_errors++;
+                }
             }
             /* Drift korumasi: gecikme birikince wire-speed burst yapma */
             int64_t after_send = mono_ns();
@@ -947,6 +1066,7 @@ static int ptr_hostname_ok(const char *s) {
     if (n < 2 || n >= MAX_HOSTNAME_LEN) return 0;
     if (!strcasecmp(s, "localhost") || !strcasecmp(s, "localhost.localdomain"))
         return 0;
+    if (scanner_is_uuid_or_garbage_hostname(s)) return 0;
     for (size_t i = 0; i < n; i++) {
         unsigned char c = (unsigned char)s[i];
         if (!(isalnum(c) || c == '-' || c == '_' || c == '.')) return 0;
@@ -1467,8 +1587,54 @@ static int scanner_full_scan_impl(int *was_busy) {
         memset(own_mac, 0, sizeof(own_mac));
         own_mac[0] = 0x02;   /* fallback: LAA, gonderim yine de denenir */
     }
+    /* Ensure WARDEN knows our own MAC/IP/CIDR BEFORE sending a single ARP probe
+     * so Ashwire's own discovery sweep can NEVER trigger self-alerts! */
+    if (!demo_is_active()) {
+        if (network_range[0]) ids_set_network_range(network_range);
+        ids_set_mac_context(local_mac, gateway_mac, gateway_ip, local_ip);
+    }
+
     unsigned char *macs = (unsigned char *)calloc((size_t)nhosts, 6);
     unsigned char *got  = (unsigned char *)calloc((size_t)nhosts, 1);
+    unsigned char *known_macs = (unsigned char *)calloc((size_t)nhosts, 6);
+    unsigned char *has_known  = (unsigned char *)calloc((size_t)nhosts, 1);
+    if (known_macs && has_known) {
+        /* Populate previously known IP->MAC hints from current results & SQLite
+         * so Round 2 sends 802.11-ACKed unicast ARP wakeups to sleeping Wi-Fi devices. */
+        platform_mutex_lock(&g_results_lock);
+        for (int i = 0; i < g_results.device_count; i++) {
+            uint32_t kip = 0;
+            unsigned char kmac[6];
+            if (ip_to_u32(g_results.devices[i].ip, &kip) == 0 &&
+                parse_mac(g_results.devices[i].mac, kmac) == 0) {
+                int hidx = hosts_bsearch(hosts, nhosts, kip);
+                if (hidx >= 0 && !has_known[hidx]) {
+                    memcpy(known_macs + (size_t)hidx * 6, kmac, 6);
+                    has_known[hidx] = 1;
+                }
+            }
+        }
+        platform_mutex_unlock(&g_results_lock);
+        if (storage_is_ready()) {
+            StorageDeviceRecord *sdev = (StorageDeviceRecord *)calloc(MAX_DEVICES, sizeof(*sdev));
+            if (sdev) {
+                int sn = storage_load_devices(sdev, MAX_DEVICES);
+                for (int i = 0; i < sn; i++) {
+                    uint32_t kip = 0;
+                    unsigned char kmac[6];
+                    if (ip_to_u32(sdev[i].last_ip, &kip) == 0 &&
+                        parse_mac(sdev[i].mac, kmac) == 0) {
+                        int hidx = hosts_bsearch(hosts, nhosts, kip);
+                        if (hidx >= 0 && !has_known[hidx]) {
+                            memcpy(known_macs + (size_t)hidx * 6, kmac, 6);
+                            has_known[hidx] = 1;
+                        }
+                    }
+                }
+                free(sdev);
+            }
+        }
+    }
     int sent = 0, replies = 0, send_errors = 0, rounds = 0, pps_used = effective_pps, elapsed_ms = 0;
     int used_fallback = 0;
     int sweep_ok = 0;
@@ -1476,10 +1642,13 @@ static int scanner_full_scan_impl(int *was_busy) {
     if (!noarp_iface && macs && got) {
         sweep_ok = raw_arp_sweep(iface, local_ip, own_mac, pif.is_wireless,
                                  cfg_pps, pps_custom, hosts, nhosts,
+                                 known_macs, has_known,
                                  macs, got, &sent, &replies, &send_errors,
                                  &rounds, &pps_used, &elapsed_ms,
                                  sweep_err, sizeof(sweep_err)) == 0;
     }
+    free(known_macs);
+    free(has_known);
     if (!sweep_ok && !noarp_iface) {
         /* Fallback: non-root UDP trigger -> kernel ARP neighbor tablosu */
         used_fallback = 1;
@@ -1643,17 +1812,21 @@ static int scanner_full_scan_impl(int *was_busy) {
         }
     }
 
-    /* 3b) Yerel cihaz her zaman listede */
-    int local_found = 0;
+    /* 3b) Yerel cihaz her zaman listede (gercek sistem hostname'i ile) */
+    int local_idx = -1;
     for (int i = 0; i < new_count; i++)
-        if (strcmp(new_devs[i].ip, local_ip) == 0) { local_found = 1; break; }
-    if (!local_found && new_count < MAX_DEVICES && local_ip[0]) {
-        Device *d = &new_devs[new_count++];
+        if (strcmp(new_devs[i].ip, local_ip) == 0) { local_idx = i; break; }
+    if (local_idx < 0 && new_count < MAX_DEVICES && local_ip[0]) {
+        local_idx = new_count++;
+        Device *d = &new_devs[local_idx];
         set_str(d->ip, sizeof(d->ip), local_ip);
         set_str(d->mac, sizeof(d->mac), local_mac);
         scanner_oui_lookup(local_mac, d->vendor, sizeof(d->vendor), NULL, 0);
         d->discovered_at = now;
         d->last_seen = now;
+    }
+    if (local_idx >= 0) {
+        scanner_fill_local_hostname(&new_devs[local_idx]);
     }
 
     /* 3c) Hizli non-blocking /etc/hosts + reverse DNS (PTR) cozumlemesi */
@@ -1672,11 +1845,15 @@ static int scanner_full_scan_impl(int *was_busy) {
                     if (saved[j].first_seen > 0 &&
                         (d->discovered_at == 0 || saved[j].first_seen < d->discovered_at))
                         d->discovered_at = saved[j].first_seen;
-                    if (!d->hostname[0] && saved[j].hostname[0])
+                    if ((!d->hostname[0] || scanner_is_uuid_or_garbage_hostname(d->hostname)) &&
+                        saved[j].hostname[0] && !scanner_is_uuid_or_garbage_hostname(saved[j].hostname))
                         set_str(d->hostname, sizeof(d->hostname), saved[j].hostname);
                     if (vendor_is_generic(d->vendor) && !vendor_is_generic(saved[j].vendor))
                         set_str(d->vendor, sizeof(d->vendor), saved[j].vendor);
-                    if (!type_is_informative(d->type) && type_is_informative(saved[j].device_type))
+                    if (!type_is_informative(d->type) && type_is_informative(saved[j].device_type) &&
+                        !(vendor_is_pc_hardware(d->vendor) &&
+                          (strcmp(saved[j].device_type, "Android") == 0 ||
+                           strcmp(saved[j].device_type, "Mobil") == 0)))
                         set_str(d->type, sizeof(d->type), saved[j].device_type);
                     break;
                 }
@@ -1716,11 +1893,14 @@ static int scanner_full_scan_impl(int *was_busy) {
                 cur->discovered_at = prev.discovered_at;
             if (!cur->mac[0] && prev.mac[0])
                 set_str(cur->mac, sizeof(cur->mac), prev.mac);
-            if (!cur->hostname[0] && prev.hostname[0])
+            if ((!cur->hostname[0] || scanner_is_uuid_or_garbage_hostname(cur->hostname)) &&
+                prev.hostname[0] && !scanner_is_uuid_or_garbage_hostname(prev.hostname))
                 set_str(cur->hostname, sizeof(cur->hostname), prev.hostname);
             if (vendor_is_generic(cur->vendor) && !vendor_is_generic(prev.vendor))
                 set_str(cur->vendor, sizeof(cur->vendor), prev.vendor);
-            if (!type_is_informative(cur->type) && type_is_informative(prev.type)) {
+            if (!type_is_informative(cur->type) && type_is_informative(prev.type) &&
+                !(vendor_is_pc_hardware(cur->vendor) &&
+                  (strcmp(prev.type, "Android") == 0 || strcmp(prev.type, "Mobil") == 0))) {
                 set_str(cur->type, sizeof(cur->type), prev.type);
                 if (cur->risk == RISK_LOW && prev.risk == RISK_NONE)
                     cur->risk = RISK_NONE;
@@ -2001,7 +2181,10 @@ void scanner_start_auto_scan(int interval_sec) {
 }
 
 int scanner_is_profiling(void) {
-    return atomic_load(&g_profiler_running) != 0;
+    if (atomic_load(&g_profiler_running) != 0) return 1;
+    long long last_end = atomic_load(&g_profiler_last_end_ts);
+    if (last_end > 0 && (long long)time(NULL) - last_end <= 5) return 1;
+    return 0;
 }
 
 /* ========== Post-Discovery Active Device Auto-Profiler ==========
@@ -2065,7 +2248,12 @@ static void prof_probe_mdns(const AutoProfJob *job, double now_ts) {
         "_apple-mobdev2._tcp.local",
         "_companion-link._tcp.local",
         "_airplay._tcp.local",
+        "_raop._tcp.local",
         "_googlecast._tcp.local",
+        "_androidtvremote2._tcp.local",
+        "_device-info._tcp.local",
+        "_workstation._tcp.local",
+        "_smb._tcp.local",
         "_ipp._tcp.local",
         "_http._tcp.local",
         NULL
@@ -2096,7 +2284,7 @@ static void prof_probe_mdns(const AutoProfJob *job, double now_ts) {
         }
     }
 
-    int64_t deadline = mono_ns() + 200LL * 1000000LL;
+    int64_t deadline = mono_ns() + 700LL * 1000000LL;
     while (!atomic_load(&g_scanner_stopping)) {
         int64_t rem_ns = deadline - mono_ns();
         if (rem_ns <= 0) break;
@@ -2260,7 +2448,7 @@ static void prof_probe_ssdp(const AutoProfJob *job, double now_ts) {
     char loc_urls[8][256];
     int loc_n = 0;
 
-    int64_t deadline = mono_ns() + 200LL * 1000000LL;
+    int64_t deadline = mono_ns() + 1100LL * 1000000LL;
     while (!atomic_load(&g_scanner_stopping)) {
         int64_t rem_ns = deadline - mono_ns();
         if (rem_ns <= 0) break;
@@ -2342,7 +2530,7 @@ static void prof_probe_nbstat(const AutoProfJob *job, double now_ts) {
     }
     if (sent == 0) { close(fd); return; }
 
-    int64_t deadline = mono_ns() + 180LL * 1000000LL;
+    int64_t deadline = mono_ns() + 450LL * 1000000LL;
     while (!atomic_load(&g_scanner_stopping)) {
         int64_t rem_ns = deadline - mono_ns();
         if (rem_ns <= 0) break;
@@ -2405,13 +2593,13 @@ static void prof_probe_nbstat(const AutoProfJob *job, double now_ts) {
 
 static void prof_probe_tcp_hints(const AutoProfJob *job, double now_ts) {
     /* High-signal characteristic ports (identifies iPhones w/ randomized MACs, Windows, Chromecast, Android, Printers, SSH) */
-    static const uint16_t k_ports[] = { 62078, 5357, 445, 8008, 5555, 9100, 22 };
+    static const uint16_t k_ports[] = { 62078, 5357, 445, 8008, 8009, 5555, 9100, 22 };
     const int nports = (int)(sizeof(k_ports) / sizeof(k_ports[0]));
     const int max_hosts = job->count < 16 ? job->count : 16;
-    const int max_slots = 112;
-    struct pollfd pfds[112];
-    int slot_host[112];
-    uint16_t slot_port[112];
+    const int max_slots = 128;
+    struct pollfd pfds[128];
+    int slot_host[128];
+    uint16_t slot_port[128];
     int nslots = 0;
 
     for (int i = 0; i < max_hosts && !atomic_load(&g_scanner_stopping); i++) {
@@ -2443,7 +2631,7 @@ static void prof_probe_tcp_hints(const AutoProfJob *job, double now_ts) {
     if (nslots == 0) return;
 
     int pending = nslots;
-    int64_t deadline = mono_ns() + 220LL * 1000000LL;
+    int64_t deadline = mono_ns() + 450LL * 1000000LL;
     while (pending > 0 && !atomic_load(&g_scanner_stopping)) {
         int64_t rem_ns = deadline - mono_ns();
         if (rem_ns <= 0) break;
@@ -2466,7 +2654,7 @@ static void prof_probe_tcp_hints(const AutoProfJob *job, double now_ts) {
                     passive_discovery_inject_hint(hip, NULL, NULL, "Windows", NULL, "wsdapi", 5, now_ts);
                 } else if (port == 445) {
                     passive_discovery_inject_hint(hip, NULL, NULL, "Windows", NULL, "smb", 3, now_ts);
-                } else if (port == 8008) {
+                } else if (port == 8008 || port == 8009) {
                     passive_discovery_inject_hint(hip, NULL, NULL, "Media", "Google Cast / Smart TV", "googlecast", 5, now_ts);
                 } else if (port == 5555) {
                     passive_discovery_inject_hint(hip, NULL, NULL, "Android", NULL, "adb", 5, now_ts);
@@ -2583,6 +2771,7 @@ static void *auto_profile_thread(void *arg) {
     }
 
     free(job);
+    atomic_store(&g_profiler_last_end_ts, (long long)time(NULL));
     atomic_store(&g_profiler_running, 0);
     atomic_store(&g_profiler_alive, 0);
     return NULL;

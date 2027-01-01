@@ -537,21 +537,6 @@ int main(int argc, char *argv[]) {
     agent_server_init();
     tls_keylog_init();
 
-    if (!demo_mode && storage_is_ready()) {
-        /* Scope restored alerts to the current gateway MAC so switching networks
-         * never pollutes newly discovered devices on a different LAN with old alerts. */
-        char gw_ip[MAX_IP_LEN] = "", gw_mac[MAX_MAC_LEN] = "";
-        if (platform_get_gateway(gw_ip, sizeof(gw_ip), gw_mac, sizeof(gw_mac)) == 0 && gw_mac[0]) {
-            storage_set_network_id(gw_mac);
-        }
-        ids_restore_from_storage(30);
-        if (gw_mac[0]) {
-            char norm_mac[64] = "";
-            storage_get_network_id(norm_mac, sizeof(norm_mac));
-            if (norm_mac[0]) storage_state_put("network", "last_gateway_mac", norm_mac);
-        }
-    }
-
     char saved_if[MAX_IFACE_LEN] = "";
     if (!demo_mode) {
         ash_settings_get("capture_iface", saved_if, sizeof(saved_if));
@@ -564,6 +549,38 @@ int main(int argc, char *argv[]) {
             char def_if[MAX_IFACE_LEN] = "";
             platform_get_default_interface(def_if, sizeof(def_if));
             if (def_if[0]) arbiter_set_iface(def_if);
+        }
+
+        /* Seed WARDEN MAC/IP/CIDR context BEFORE restoring alerts, starting pcap
+         * capture (restore_start), or launching the initial ARP sweep — prevents the
+         * startup race where Ashwire's own ARP discovery triggered 250+ self-alerts. */
+        char boot_if[MAX_IFACE_LEN] = "", boot_ip[MAX_IP_LEN] = "", boot_mac[MAX_MAC_LEN] = "";
+        char boot_gw_ip[MAX_IP_LEN] = "", boot_gw_mac[MAX_MAC_LEN] = "", boot_net[64] = "";
+        if (saved_if[0]) snprintf(boot_if, sizeof(boot_if), "%s", saved_if);
+        else platform_get_default_interface(boot_if, sizeof(boot_if));
+        if (boot_if[0]) {
+            platform_get_local_ip(boot_if, boot_ip, sizeof(boot_ip));
+            platform_get_local_mac(boot_if, boot_mac, sizeof(boot_mac));
+            if (boot_ip[0])
+                platform_get_network_range(boot_if, boot_ip, boot_net, sizeof(boot_net));
+        }
+        platform_get_gateway(boot_gw_ip, sizeof(boot_gw_ip), boot_gw_mac, sizeof(boot_gw_mac));
+        if (boot_net[0]) ids_set_network_range(boot_net);
+        ids_set_mac_context(boot_mac, boot_gw_mac, boot_gw_ip, boot_ip);
+    }
+
+    if (!demo_mode && storage_is_ready()) {
+        /* Scope restored alerts to the current gateway MAC so switching networks
+         * never pollutes newly discovered devices on a different LAN with old alerts. */
+        char gw_ip[MAX_IP_LEN] = "", gw_mac[MAX_MAC_LEN] = "";
+        if (platform_get_gateway(gw_ip, sizeof(gw_ip), gw_mac, sizeof(gw_mac)) == 0 && gw_mac[0]) {
+            storage_set_network_id(gw_mac);
+        }
+        ids_restore_from_storage(30);
+        if (gw_mac[0]) {
+            char norm_mac[64] = "";
+            storage_get_network_id(norm_mac, sizeof(norm_mac));
+            if (norm_mac[0]) storage_state_put("network", "last_gateway_mac", norm_mac);
         }
     }
 

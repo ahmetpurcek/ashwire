@@ -18,6 +18,7 @@
 #include <poll.h>
 #include <pthread.h>
 #include <stdatomic.h>
+#include <stddef.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -30,6 +31,7 @@
  *  GLOBAL DURUM
  * ================================================================== */
 static PassiveHost g_pd_hosts[PASSIVE_MAX_HOSTS];
+static uint8_t     g_pd_host_prio[PASSIVE_MAX_HOSTS];
 static int g_pd_count = 0;
 static int g_pd_inited = 0;
 static pthread_mutex_t g_pd_lock = PTHREAD_MUTEX_INITIALIZER;
@@ -109,18 +111,112 @@ static void pd_clean_copy(char *dst, size_t dstlen, const char *src, size_t srcl
     dst[o] = '\0';
 }
 
-static int pd_hostname_plausible(const char *s) {
+/* Reject WebRTC mDNS ICE UUIDs (774097dc-e115-4af5-8520-075cd7f0e44d),
+ * Chromecast/Android TV UUIDs, 24+ char pure hex hashes, and reverse-DNS labels. */
+static int pd_is_uuid_or_hex_id(const char *s) {
+    if (!s || !s[0]) return 1;
+    if (!strncasecmp(s, "uuid:", 5) || !strncasecmp(s, "urn:uuid:", 9)) return 1;
+    if (strcasestr(s, ".in-addr.arpa") || strcasestr(s, ".ip6.arpa")) return 1;
+    size_t n = strlen(s);
+    /* Strip trailing .local if present for pattern check */
+    if (n > 6 && strcasecmp(s + n - 6, ".local") == 0) n -= 6;
+    /* Standard RFC 4122 UUID: 8-4-4-4-12 hex (36 chars) */
+    if (n == 36 && s[8] == '-' && s[13] == '-' && s[18] == '-' && s[23] == '-') {
+        int ok = 1;
+        for (size_t i = 0; i < 36; i++) {
+            if (i == 8 || i == 13 || i == 18 || i == 23) continue;
+            if (!isxdigit((unsigned char)s[i])) { ok = 0; break; }
+        }
+        if (ok) return 1;
+    }
+    /* Pure hex or hex+hyphen IDs >= 24 hex chars (e.g. 32-char compact UUID / random hash) */
+    size_t hex_cnt = 0, digit_cnt = 0, alpha_hex = 0, other_cnt = 0;
+    for (size_t i = 0; i < n; i++) {
+        unsigned char c = (unsigned char)s[i];
+        if (c == '-' || c == '_') continue;
+        if (isxdigit(c)) {
+            hex_cnt++;
+            if (isdigit(c)) digit_cnt++;
+            else alpha_hex++;
+        } else {
+            other_cnt++;
+        }
+    }
+    if (other_cnt == 0 && hex_cnt >= 20 && digit_cnt >= 3 && alpha_hex >= 3)
+        return 1;
+    return 0;
+}
+
+/* Strip trailing Cast/mDNS 32-char hex UUID suffix from DNS-SD instance names,
+ * e.g. "Android-TV-fcd572c325f758f1144545bf4e1d8136" -> "Android TV". */
+static void pd_clean_dnssd_instance(const char *raw, char *out, size_t out_sz) {
+    if (!out || out_sz == 0) return;
+    out[0] = '\0';
+    if (!raw || !raw[0]) return;
+    const char *svc = strstr(raw, "._");
+    size_t len = svc ? (size_t)(svc - raw) : strlen(raw);
+    if (len == 0) return;
+    if (len >= out_sz) len = out_sz - 1;
+    memcpy(out, raw, len);
+    out[len] = '\0';
+    /* Strip trailing -<32hex> or -<36uuid> or _<32hex> */
+    if (len > 33) {
+        char sep = out[len - 33];
+        if (sep == '-' || sep == '_' || sep == ' ') {
+            int all_hex = 1;
+            for (size_t i = len - 32; i < len; i++) {
+                if (!isxdigit((unsigned char)out[i])) { all_hex = 0; break; }
+            }
+            if (all_hex) {
+                out[len - 33] = '\0';
+                len -= 33;
+            }
+        }
+    }
+    if (len > 37) {
+        char sep = out[len - 37];
+        if ((sep == '-' || sep == '_' || sep == ' ') && pd_is_uuid_or_hex_id(out + len - 36)) {
+            out[len - 37] = '\0';
+            len -= 37;
+        }
+    }
+    /* Strip leading MAC prefix like "AA11BB22CC33@" used by _raop._tcp */
+    char *at = strchr(out, '@');
+    if (at && (at - out) == 12) {
+        int all_hex = 1;
+        for (int i = 0; i < 12; i++)
+            if (!isxdigit((unsigned char)out[i])) { all_hex = 0; break; }
+        if (all_hex && at[1]) {
+            memmove(out, at + 1, strlen(at + 1) + 1);
+            len = strlen(out);
+        }
+    }
+    while (len > 0 && (out[len - 1] == ' ' || out[len - 1] == '-' || out[len - 1] == '_'))
+        out[--len] = '\0';
+}
+
+static int pd_hostname_plausible_ex(const char *s, int allow_spaces) {
     if (!s || !s[0]) return 0;
     size_t n = strlen(s);
     if (n < 2 || n > 100) return 0;
-    if (!strcmp(s, "*") || !strcasecmp(s, "local") || !strcasecmp(s, "localhost"))
+    if (!strcmp(s, "*") || !strcasecmp(s, "local") || !strcasecmp(s, "localhost") ||
+        !strcasecmp(s, "localhost.localdomain") || !strcasecmp(s, "unknown"))
         return 0;
-    if (s[0] == '_' || s[0] == '-' || s[0] == '.') return 0;
+    if (s[0] == '_' || s[0] == '-' || s[0] == '.' || s[0] == ' ') return 0;
+    if (pd_is_uuid_or_hex_id(s)) return 0;
+    int alnum_cnt = 0;
     for (size_t i = 0; i < n; i++) {
         unsigned char c = (unsigned char)s[i];
-        if (!(isalnum(c) || c == '-' || c == '_' || c == '.')) return 0;
+        if (isalnum(c)) { alnum_cnt++; continue; }
+        if (c == '-' || c == '_' || c == '.') continue;
+        if (allow_spaces && (c == ' ' || c == '\'' || c == '(' || c == ')')) continue;
+        return 0;
     }
-    return 1;
+    return alnum_cnt >= 2;
+}
+
+static int pd_hostname_plausible(const char *s) {
+    return pd_hostname_plausible_ex(s, 0);
 }
 
 static void pd_lower(char *s) {
@@ -161,6 +257,7 @@ static PassiveHost *pd_get(const char *ip4, const char *ip6, const char *mac,
         if (!create || g_pd_count >= PASSIVE_MAX_HOSTS) return NULL;
         idx = g_pd_count++;
         memset(&g_pd_hosts[idx], 0, sizeof(PassiveHost));
+        g_pd_host_prio[idx] = 0;
     }
     PassiveHost *h = &g_pd_hosts[idx];
     if (mac && pd_mac_text_valid(mac) && !h->mac[0])
@@ -178,14 +275,25 @@ static void pd_touch(PassiveHost *h, unsigned int src_flag, double ts) {
     if (ts > 0) h->last_seen = ts;
 }
 
-static void pd_set_hostname(PassiveHost *h, const char *cand) {
-    if (!h || h->hostname[0] || !cand) return;
+static void pd_set_hostname_ex(PassiveHost *h, const char *cand, int allow_spaces, int prio) {
+    if (!h || !cand || !cand[0]) return;
+    ptrdiff_t idx = h - g_pd_hosts;
+    if (idx < 0 || idx >= PASSIVE_MAX_HOSTS) return;
     char clean[160];
     pd_clean_copy(clean, sizeof(clean), cand, strlen(cand));
     size_t n = strlen(clean);
     while (n > 0 && clean[n - 1] == '.') clean[--n] = '\0';
-    if (!pd_hostname_plausible(clean)) return;
+    if (!pd_hostname_plausible_ex(clean, allow_spaces)) return;
+    if (h->hostname[0] && !pd_is_uuid_or_hex_id(h->hostname) &&
+        prio <= (int)g_pd_host_prio[idx]) {
+        return;
+    }
     snprintf(h->hostname, sizeof(h->hostname), "%s", clean);
+    g_pd_host_prio[idx] = (uint8_t)(prio > 0 ? prio : 1);
+}
+
+static void pd_set_hostname(PassiveHost *h, const char *cand) {
+    pd_set_hostname_ex(h, cand, 0, 2);
 }
 
 static void pd_set_os(PassiveHost *h, const char *hint, int confidence) {
@@ -226,6 +334,7 @@ void passive_discovery_init(void) {
     pthread_mutex_lock(&g_pd_lock);
     if (!g_pd_inited) {
         memset(g_pd_hosts, 0, sizeof(g_pd_hosts));
+        memset(g_pd_host_prio, 0, sizeof(g_pd_host_prio));
         g_pd_count = 0;
         g_pd_inited = 1;
     }
@@ -236,6 +345,7 @@ void passive_discovery_reset(void) {
     passive_discovery_init();
     pthread_mutex_lock(&g_pd_lock);
     memset(g_pd_hosts, 0, sizeof(g_pd_hosts));
+    memset(g_pd_host_prio, 0, sizeof(g_pd_host_prio));
     g_pd_count = 0;
     pthread_mutex_unlock(&g_pd_lock);
 }
@@ -302,7 +412,7 @@ static void pd_os_from_opt55(PassiveHost *h) {
     if (n <= 0) return;
 
     int has_119 = 0, has_252 = 0, has_95 = 0, has_26 = 0, has_28 = 0;
-    int has_51 = 0, has_59 = 0;
+    int has_51 = 0, has_59 = 0, has_121 = 0, has_44 = 0;
     for (int i = 0; i < n; i++) {
         if (o[i] == 119) has_119 = 1;
         if (o[i] == 252) has_252 = 1;
@@ -311,6 +421,8 @@ static void pd_os_from_opt55(PassiveHost *h) {
         if (o[i] == 28) has_28 = 1;
         if (o[i] == 51) has_51 = 1;
         if (o[i] == 59) has_59 = 1;
+        if (o[i] == 121) has_121 = 1;
+        if (o[i] == 44) has_44 = 1;
     }
     /* Windows: 1,15,3,6,44/40,... */
     if (n >= 5 && o[0] == 1 && o[1] == 15 && o[2] == 3 && o[3] == 6 &&
@@ -319,12 +431,18 @@ static void pd_os_from_opt55(PassiveHost *h) {
     /* Apple: 1,121,3,6,15,119,252 */
     else if (n >= 4 && o[0] == 1 && o[1] == 121 && o[2] == 3 && o[3] == 6)
         pd_set_os(h, "Apple/iOS", 3);
-    /* Android: 26,28,51,59 birlikte */
-    else if (has_26 && has_28 && has_51 && has_59)
-        pd_set_os(h, "Android", 3);
-    /* Linux (dhclient/systemd): 95 + 119 + 252 */
-    else if (has_95 && has_119 && has_252)
+    /* Linux (dhclient/NetworkManager/systemd): requests 119 (Domain Search) or 95+252 or 121+26+28 */
+    else if ((has_95 && has_119 && has_252) ||
+             (has_119 && (has_26 || has_121) && !strcasestr(h->vendor_class, "android")))
         pd_set_os(h, "Linux", 2);
+    /* Android: 26,28,51,59 WITHOUT desktop Linux/Windows options (119/252/95/44)
+     * — standard Linux dhclient/NetworkManager also requests 26,28,51,59! */
+    else if (has_26 && has_28 && has_51 && has_59 &&
+             !has_119 && !has_252 && !has_95 && !has_44 &&
+             !strcasestr(h->vendor_class, "dhcpcd") &&
+             !strcasestr(h->vendor_class, "udhcp") &&
+             !strcasestr(h->vendor_class, "MSFT"))
+        pd_set_os(h, "Android", 2);
 }
 
 static void pd_os_from_vendor_class(PassiveHost *h) {
@@ -482,7 +600,8 @@ static void pd_try_local_hostname(PassiveHost *h, const char *name) {
     memcpy(cand, name, n);
     cand[n] = '\0';
     pd_lower(cand);
-    pd_set_hostname(h, cand);
+    /* Low priority (1) so WebRTC/mDNS host labels never beat real DHCP/friendly names */
+    pd_set_hostname_ex(h, cand, 0, 1);
 }
 
 /* ==================================================================
@@ -510,6 +629,12 @@ static void pd_mdns_parse_txt(PassiveHost *h, const unsigned char *rd, int rdlen
         pd_clean_copy(item, sizeof(item), (const char *)(rd + o), (size_t)l);
         o += l;
         if (!item[0]) continue;
+        if (!strncasecmp(item, "fn=", 3) || !strncasecmp(item, "dn=", 3)) {
+            /* Google Cast / AirPlay / Android TV human-readable friendly name */
+            const char *fn = item + 3;
+            if (fn[0]) pd_set_hostname_ex(h, fn, 1, 3);
+            continue;
+        }
         const char *val = NULL;
         if (!strncasecmp(item, "model=", 6)) val = item + 6;
         else if (!strncasecmp(item, "md=", 3)) val = item + 3;
@@ -537,7 +662,8 @@ static void pd_mdns_apply_os(PassiveHost *h) {
         strstr(sv, "mdns:_homekit") || strstr(sv, "mdns:_hap.") ||
         strstr(sv, "mdns:_sleep-proxy"))
         pd_set_os(h, "Apple/iOS", 2);
-    if (strstr(sv, "mdns:_googlecast")) pd_set_os(h, "Media", 2);
+    if (strstr(sv, "mdns:_googlecast") || strstr(sv, "mdns:_androidtvremote"))
+        pd_set_os(h, "Media", 3);
     if (strstr(sv, "mdns:_ipp") || strstr(sv, "mdns:_printer") ||
         strstr(sv, "mdns:_pdl-datastream") || strstr(sv, "mdns:_uscan"))
         pd_set_os(h, "Printer", 5);
@@ -628,6 +754,13 @@ static void pd_handle_mdns(const unsigned char *m, int len, double ts,
                         }
                     } else {
                         pd_mdns_note_service(h, target);
+                        /* Extract human-readable DNS-SD instance name (e.g. "Salon TV._googlecast._tcp.local",
+                         * "Android-TV-<32hex>._googlecast._tcp.local", "Ahmet-MacBook._airplay._tcp.local") */
+                        if (target[0] != '_' && strstr(target, "._")) {
+                            char inst[128] = "";
+                            pd_clean_dnssd_instance(target, inst, sizeof(inst));
+                            if (inst[0]) pd_set_hostname_ex(h, inst, 1, 2);
+                        }
                     }
                 }
             } else if (type == 33 && rdlen >= 7) {   /* SRV */
@@ -1540,7 +1673,7 @@ void passive_discovery_inject_hint(const char *ip, const char *mac,
     PassiveHost *h = pd_get(ip, NULL, mac, 1);
     if (h) {
         h->last_seen = ts;
-        if (hostname && hostname[0]) pd_set_hostname(h, hostname);
+        if (hostname && hostname[0]) pd_set_hostname_ex(h, hostname, 1, 3);
         if (os_hint && os_hint[0])   pd_set_os(h, os_hint, confidence > 0 ? confidence : 3);
         if (model && model[0] && !h->model[0])
             pd_clean_copy(h->model, sizeof(h->model), model, strlen(model));

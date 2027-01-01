@@ -13,6 +13,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <ctype.h>
 #include <sys/stat.h>
 #include <unistd.h>
 
@@ -774,24 +775,57 @@ static int st_is_generic_type(const char *t) {
            strcasecmp(t, "Not identified") == 0;
 }
 
+static int st_is_uuid_hostname(const char *s) {
+    if (!s || !s[0]) return 0;
+    if (!strncasecmp(s, "uuid:", 5) || !strncasecmp(s, "urn:uuid:", 9)) return 1;
+    size_t n = strlen(s);
+    if (n > 6 && strcasecmp(s + n - 6, ".local") == 0) n -= 6;
+    if (n == 36 && s[8] == '-' && s[13] == '-' && s[18] == '-' && s[23] == '-') {
+        int ok = 1;
+        for (size_t i = 0; i < 36; i++) {
+            if (i == 8 || i == 13 || i == 18 || i == 23) continue;
+            if (!isxdigit((unsigned char)s[i])) { ok = 0; break; }
+        }
+        if (ok) return 1;
+    }
+    size_t hex_cnt = 0, digit_cnt = 0, alpha_hex = 0, other_cnt = 0;
+    for (size_t i = 0; i < n; i++) {
+        unsigned char c = (unsigned char)s[i];
+        if (c == '-' || c == '_') continue;
+        if (isxdigit(c)) {
+            hex_cnt++;
+            if (isdigit(c)) digit_cnt++;
+            else alpha_hex++;
+        } else {
+            other_cnt++;
+        }
+    }
+    return (other_cnt == 0 && hex_cnt >= 20 && digit_cnt >= 3 && alpha_hex >= 3);
+}
+
 int storage_upsert_device(const char *mac, const char *ip, const char *hostname,
                           const char *vendor, const char *os_guess,
                           const char *device_type, time_t seen_at) {
     if (!mac || !mac[0] || !g_db) return -1;
     if (seen_at <= 0) seen_at = time(NULL);
 
+    const char *clean_host = (hostname && !st_is_uuid_hostname(hostname)) ? hostname : "";
+
     platform_mutex_lock(&g_st_lock);
     if (!g_db) { platform_mutex_unlock(&g_st_lock); return -1; }
 
     int existed = 0;
     char prev_ip[MAX_IP_LEN] = "";
+    char prev_host[MAX_HOSTNAME_LEN] = "";
     sqlite3_stmt *st = NULL;
-    if (p_prepare(g_db, "SELECT last_ip FROM devices WHERE mac=?", -1, &st, NULL) == SQLITE_OK) {
+    if (p_prepare(g_db, "SELECT last_ip, hostname FROM devices WHERE mac=?", -1, &st, NULL) == SQLITE_OK) {
         p_bind_text(st, 1, mac, -1, SQLITE_TRANSIENT);
         if (p_step(st) == SQLITE_ROW) {
             existed = 1;
             const unsigned char *t = p_col_text(st, 0);
             if (t) snprintf(prev_ip, sizeof(prev_ip), "%s", (const char *)t);
+            const unsigned char *h = p_col_text(st, 1);
+            if (h) snprintf(prev_host, sizeof(prev_host), "%s", (const char *)h);
         }
         p_finalize(st);
     }
@@ -802,7 +836,7 @@ int storage_upsert_device(const char *mac, const char *ip, const char *hostname,
                 " VALUES(?,?,?,?,?,?,?,?)", -1, &st, NULL) == SQLITE_OK) {
             p_bind_text(st, 1, mac, -1, SQLITE_TRANSIENT);
             p_bind_text(st, 2, ip ? ip : "", -1, SQLITE_TRANSIENT);
-            p_bind_text(st, 3, hostname ? hostname : "", -1, SQLITE_TRANSIENT);
+            p_bind_text(st, 3, clean_host, -1, SQLITE_TRANSIENT);
             p_bind_text(st, 4, vendor ? vendor : "", -1, SQLITE_TRANSIENT);
             p_bind_text(st, 5, os_guess ? os_guess : "", -1, SQLITE_TRANSIENT);
             p_bind_text(st, 6, device_type ? device_type : "", -1, SQLITE_TRANSIENT);
@@ -812,18 +846,27 @@ int storage_upsert_device(const char *mac, const char *ip, const char *hostname,
             p_finalize(st);
         }
     } else {
-        /* Never overwrite an informative saved vendor/device_type with generic placeholders */
+        /* Never overwrite an informative saved vendor/device_type with generic placeholders,
+         * but ALWAYS purge previously saved ephemeral UUID hostnames! */
         const char *upd_vendor = st_is_generic_vendor(vendor) ? "" : vendor;
         const char *upd_type   = st_is_generic_type(device_type) ? "" : device_type;
-        if (p_prepare(g_db,
-                "UPDATE devices SET last_ip=COALESCE(NULLIF(?,''),last_ip),"
-                " hostname=COALESCE(NULLIF(?,''),hostname),"
-                " vendor=COALESCE(NULLIF(?,''),vendor),"
-                " os_guess=COALESCE(NULLIF(?,''),os_guess),"
-                " device_type=COALESCE(NULLIF(?,''),device_type),"
-                " last_seen=? WHERE mac=?", -1, &st, NULL) == SQLITE_OK) {
+        int purge_prev_host = st_is_uuid_hostname(prev_host);
+        const char *sql = purge_prev_host
+            ? "UPDATE devices SET last_ip=COALESCE(NULLIF(?,''),last_ip),"
+              " hostname=?,"
+              " vendor=COALESCE(NULLIF(?,''),vendor),"
+              " os_guess=COALESCE(NULLIF(?,''),os_guess),"
+              " device_type=COALESCE(NULLIF(?,''),device_type),"
+              " last_seen=? WHERE mac=?"
+            : "UPDATE devices SET last_ip=COALESCE(NULLIF(?,''),last_ip),"
+              " hostname=COALESCE(NULLIF(?,''),hostname),"
+              " vendor=COALESCE(NULLIF(?,''),vendor),"
+              " os_guess=COALESCE(NULLIF(?,''),os_guess),"
+              " device_type=COALESCE(NULLIF(?,''),device_type),"
+              " last_seen=? WHERE mac=?";
+        if (p_prepare(g_db, sql, -1, &st, NULL) == SQLITE_OK) {
             p_bind_text(st, 1, ip ? ip : "", -1, SQLITE_TRANSIENT);
-            p_bind_text(st, 2, hostname ? hostname : "", -1, SQLITE_TRANSIENT);
+            p_bind_text(st, 2, clean_host, -1, SQLITE_TRANSIENT);
             p_bind_text(st, 3, upd_vendor ? upd_vendor : "", -1, SQLITE_TRANSIENT);
             p_bind_text(st, 4, os_guess ? os_guess : "", -1, SQLITE_TRANSIENT);
             p_bind_text(st, 5, upd_type ? upd_type : "", -1, SQLITE_TRANSIENT);
