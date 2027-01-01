@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react';
 import { PasswordInput } from '../components/PasswordInput';
 import { ApiError, api, setCsrfToken } from '../lib/api';
-import type { Mood } from '../scene/tripNet';
+import type { Mood } from '../scene/ashCloud';
 
 /** Name and password, then the code of the phone when the account has two steps. */
 export function SignIn({ demo, setMood, onType, onIn }: { demo: boolean; setMood: (m: Mood) => void; onType: () => void; onIn: () => void }) {

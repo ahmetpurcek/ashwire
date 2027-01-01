@@ -1,10 +1,10 @@
 import { useEffect, useRef } from 'react';
 import { Stage } from '../scene/stage';
-import { TripNet, type Mood } from '../scene/tripNet';
+import { AshCloud, type Mood } from '../scene/ashCloud';
 
-/** The trip wires behind the sign-in form. `keys` counts what was typed, `free` is the part of the window that the form leaves. */
+/** The ash cloud behind the sign-in form. `keys` counts what was typed, `free` is the part of the window that the form leaves. */
 export default function AuthScene({ mood, warmth, keys, free, onFail }: { mood: Mood; warmth: number; keys: number; free: [left: number, right: number, bottom: number]; onFail: () => void }) {
-  const box = useRef<HTMLDivElement>(null), net = useRef<{ stage: Stage; view: TripNet } | null>(null), typed = useRef(keys);
+  const box = useRef<HTMLDivElement>(null), net = useRef<{ stage: Stage; view: AshCloud } | null>(null), typed = useRef(keys);
   const [left, right, bottom] = free;
 
   useEffect(() => {
@@ -16,7 +16,7 @@ export default function AuthScene({ mood, warmth, keys, free, onFail }: { mood: 
       return;
     }
     stage.setFree(left, right, 0, bottom);
-    const view = new TripNet(stage, warmth);
+    const view = new AshCloud(stage, warmth);
     net.current = { stage, view };
     
     stage.start();

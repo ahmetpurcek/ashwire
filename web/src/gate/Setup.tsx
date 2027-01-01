@@ -4,7 +4,7 @@ import { PasswordInput } from '../components/PasswordInput';
 import { ApiError, api, setCsrfToken } from '../lib/api';
 import { passwordRules, userNameOk } from '../lib/password';
 import type { SetupStatus } from '../lib/types';
-import type { Mood } from '../scene/tripNet';
+import type { Mood } from '../scene/ashCloud';
 
 const STEPS = ['Administrator', 'Network', 'Certificate'];
 const MODES = [

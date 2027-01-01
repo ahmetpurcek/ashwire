@@ -1,4 +1,4 @@
-/* Sign-in and first setup: the trip wires fill the window, the form is a pane of glass in front of them. */
+/* Sign-in and first setup: the ash cloud fills the window, the form is a pane of glass in front of them. */
 
 .gate {
   position: relative;
@@ -34,13 +34,14 @@
   width: min(62vw, 78dvh);
   height: 78dvh;
   fill: none;
-  stroke: rgba(236, 232, 226, 0.34);
-  stroke-width: 1.4;
+  stroke: rgba(236, 232, 226, 0.5);
+  stroke-width: 3;
+  stroke-linecap: round;
 }
 
 .gate-drawing ellipse {
-  stroke: rgba(236, 232, 226, 0.7);
-  stroke-width: 6;
+  stroke: rgba(236, 232, 226, 0.22);
+  stroke-width: 7;
 }
 
 .gate-brand,
