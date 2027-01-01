@@ -2346,8 +2346,10 @@ static time_t g_last_flow_analysis = 0;
 static time_t g_last_score_decay = 0;
 
 void ids_set_network_range(const char *cidr) {
+    ids_lock();
     if (!cidr || !cidr[0]) {
         g_net_range_set = 0;
+        ids_unlock();
         return;
     }
     unsigned int a, b, c, d, pp;
@@ -2360,6 +2362,7 @@ void ids_set_network_range(const char *cidr) {
     } else {
         g_net_range_set = 0;
     }
+    ids_unlock();
 }
 
 /* IP, izlenen ağ kapsamında mı? (CIDR yoksa özel ağ fallback) */
@@ -6162,9 +6165,25 @@ static void ids_check_ipv6_rules(const IdsPktInfo *pi) {
             }
         }
         if (idx < 0) {
-            IdsV6Binding *b = (g_dhcp6_count < IDS_DHCP6_MAX)
-                                  ? &g_dhcp6_srv[g_dhcp6_count++]
-                                  : &g_dhcp6_srv[0];
+            IdsV6Binding *b = NULL;
+            if (g_dhcp6_count < IDS_DHCP6_MAX) {
+                b = &g_dhcp6_srv[g_dhcp6_count++];
+            } else {
+                int evict = -1;
+                for (int i = 0; i < IDS_DHCP6_MAX; i++) {
+                    if (!g_dhcp6_srv[i].active) { evict = i; break; }
+                }
+                if (evict < 0) {
+                    for (int i = 0; i < IDS_DHCP6_MAX; i++) {
+                        int is_gw = (g_gateway_mac_valid && memcmp(g_dhcp6_srv[i].mac, g_gateway_mac, 6) == 0);
+                        if (is_gw) continue;
+                        if (evict < 0 || g_dhcp6_srv[i].last_seen < g_dhcp6_srv[evict].last_seen)
+                            evict = i;
+                    }
+                }
+                if (evict < 0) evict = IDS_DHCP6_MAX - 1;
+                b = &g_dhcp6_srv[evict];
+            }
             memset(b, 0, sizeof(*b));
             memcpy(b->ip6, pi->src_ip6, 16);
             memcpy(b->mac, pi->src_mac, 6);
@@ -7675,16 +7694,15 @@ int ids_set_alert_note_by_seq(uint64_t seq, const char *note) {
 void ids_set_mac_context(const char *local_mac, const char *gateway_mac,
                          const char *gateway_ip, const char *local_ip) {
     unsigned int b[6];
+    char gw_id[24] = "";
+    ids_lock();
     if (gateway_mac && sscanf(gateway_mac, "%x:%x:%x:%x:%x:%x",
                               &b[0], &b[1], &b[2], &b[3], &b[4], &b[5]) == 6) {
         for (int i = 0; i < 6; i++) g_gateway_mac[i] = (uint8_t)b[i];
         g_gateway_mac_valid = 1;
-        if (!g_ids_sandbox_mode && storage_is_ready()) {
-            char gw_id[24];
+        if (!g_ids_sandbox_mode)
             snprintf(gw_id, sizeof(gw_id), "%02x:%02x:%02x:%02x:%02x:%02x",
                      b[0], b[1], b[2], b[3], b[4], b[5]);
-            storage_set_network_id(gw_id);
-        }
     }
     if (local_mac && sscanf(local_mac, "%x:%x:%x:%x:%x:%x",
                             &b[0], &b[1], &b[2], &b[3], &b[4], &b[5]) == 6) {
@@ -7706,23 +7724,25 @@ void ids_set_mac_context(const char *local_mac, const char *gateway_mac,
      * baslar baslamaz dogru alt ag kapsami hazirdir. */
     if (!g_net_range_set && g_local_ip) {
         uint8_t a = (uint8_t)(g_local_ip >> 24);
-        uint8_t b = (uint8_t)(g_local_ip >> 16);
+        uint8_t b2 = (uint8_t)(g_local_ip >> 16);
         uint32_t bits = 24;
         if (a == 10) bits = 8;
-        else if (a == 172 && b >= 16 && b <= 31) bits = 12;
-        else if (a == 192 && b == 168) bits = 16;
+        else if (a == 172 && b2 >= 16 && b2 <= 31) bits = 12;
+        else if (a == 192 && b2 == 168) bits = 16;
         g_net_mask = (bits == 32) ? 0xFFFFFFFFu : (0xFFFFFFFFu << (32 - bits));
         g_net_base = g_local_ip & g_net_mask;
         g_net_range_set = 1;
     }
 
     /* Binding map'ine guvenilir taban kayitlarini ekle */
-    ids_lock();
     if (g_bindings) {
         if (g_gateway_mac_valid) ids_binding_seed(g_gateway_ip, g_gateway_mac);
         ids_binding_seed(g_local_ip, g_local_mac);
     }
     ids_unlock();
+
+    if (gw_id[0] && storage_is_ready())
+        storage_set_network_id(gw_id);
 }
 
 /* ========== Demo modu tohumlama ========== */

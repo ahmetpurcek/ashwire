@@ -2604,6 +2604,18 @@ static void dos_plain_user(uid_t *u, gid_t *g) {
 
 /* Runs a program without root in `dir`, which belongs to that user. 0 when it ended well. */
 static int dos_run_plain(char *const argv[], const char *dir, int max_sec) {
+    /* Prepare privilege-drop IDs and child environment BEFORE fork() (async-signal-safe) */
+    int need_drop = (geteuid() == 0);
+    uid_t u = 65534;
+    gid_t g = 65534;
+    if (need_drop) dos_plain_user(&u, &g);
+    const char *path_v = getenv("PATH");
+    char env_path[512], env_home[256];
+    snprintf(env_path, sizeof(env_path), "PATH=%s",
+             (path_v && path_v[0]) ? path_v : "/usr/local/bin:/usr/bin:/bin");
+    snprintf(env_home, sizeof(env_home), "HOME=%.240s", dir);
+    char *child_env[] = { env_path, env_home, NULL };
+
     pid_t pid = fork();
     if (pid < 0) return -1;
     if (pid == 0) {
@@ -2619,14 +2631,11 @@ static int dos_run_plain(char *const argv[], const char *dir, int max_sec) {
         if (maxfd <= 0 || maxfd > 4096) maxfd = 4096;
         for (int fd = 3; fd < (int)maxfd; fd++) close(fd);
         setpgid(0, 0);
-        if (geteuid() == 0) {
-            uid_t u; gid_t g;
-            dos_plain_user(&u, &g);
+        if (need_drop) {
             if (setgroups(0, NULL) != 0 || setgid(g) != 0 || setuid(u) != 0) _exit(126);
         }
         if (chdir(dir) != 0) _exit(125);
-        setenv("HOME", dir, 1);
-        execvp(argv[0], argv);
+        execvpe(argv[0], argv, child_env);
         _exit(127);
     }
     int st = 0;

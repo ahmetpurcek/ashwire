@@ -3817,8 +3817,15 @@ static int handle_dossier(struct mg_connection *conn, const WebReqCtx *ctx) {
 
         DossierSnapshot *snap = build_live_dossier();
         if (!snap) { rmdir(export_dir); return web_send_error(conn, 500, "OOM"); }
+        static _Atomic int s_pdf_in_flight = 0;
+        if (opts.format == DOSSIER_FMT_PDF && atomic_exchange(&s_pdf_in_flight, 1) != 0) {
+            dossier_free_snapshot(snap);
+            rmdir(export_dir);
+            return web_send_error(conn, 429, "A PDF export is already in progress; please retry shortly");
+        }
         char produced[512] = "", err[256] = "";
         int rc = dossier_export_report(snap, &opts, produced, sizeof(produced), err, sizeof(err));
+        if (opts.format == DOSSIER_FMT_PDF) atomic_store(&s_pdf_in_flight, 0);
         dossier_free_snapshot(snap);
         web_auth_audit(&ctx->session, ctx->client_ip, "dossier.export", dl, "", rc == 0 ? 200 : 500);
         if (rc != 0 || !produced[0]) {
